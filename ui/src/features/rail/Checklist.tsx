@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { setCardsOpen } from "../../state/ui";
 import { listRailCards, type RailCard } from "./cards";
 import { orderedCards, resetCards, setHidden, useRailPrefs } from "./prefs";
@@ -12,28 +12,28 @@ function GroupBox({ on, total, ...p }: { on: number; total: number; name: string
   useEffect(() => { if (ref.current) ref.current.indeterminate = mixed; }, [mixed]);
   return (
     <label className="ck grp">
-      <input ref={ref} type="checkbox" checked={on === total} aria-checked={mixed ? "mixed" : on === total} onChange={p.onChange} aria-label={p.name} />
+      <input ref={ref} type="checkbox" checked={on === total} onChange={p.onChange} aria-label={p.name} />
       <span>{p.name}</span><span className="dim">{on} of {total}</span>
     </label>
   );
 }
 
 /** Popover over the rail footer: show, hide and reset cards, grouped by provider. */
-export function Checklist() {
+export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | null> }) {
   const hiddenMap = useRailPrefs((p) => p.hidden);
   const order = useRailPrefs((p) => p.order);
   const [q, setQ] = useState("");
   const [seg, setSeg] = useState<(typeof SEGS)[number][0]>("all");
   const root = useRef<HTMLDivElement>(null);
-  const close = () => { setCardsOpen(false); document.getElementById("rail-cards-btn")?.focus(); };
+  const close = () => { setCardsOpen(null); anchor.current?.focus(); };
   useEffect(() => {
     const away = (e: PointerEvent) => {
       const t = e.target;
-      if (t instanceof Node && !root.current?.contains(t) && !document.getElementById("rail-cards-btn")?.contains(t)) setCardsOpen(false);
+      if (t instanceof Node && !root.current?.contains(t) && !anchor.current?.contains(t)) setCardsOpen(null);
     };
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
-  }, []);
+  }, [anchor]);
 
   const cards = orderedCards(order);
   const groups = new Map<string, RailCard[]>();
@@ -51,8 +51,8 @@ export function Checklist() {
     <div ref={root} className="rail-pop" role="dialog" aria-label="Cards in the rail" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}>
       <div className="pop-head"><b>Cards</b><span className="dim">{total - hiddenN} of {total} shown</span></div>
       <input className="pop-q" type="search" autoFocus aria-label="Filter cards" placeholder="Filter cards" value={q} onChange={(e) => setQ(e.target.value)} />
-      <div role="radiogroup" aria-label="Show" className="pop-seg">
-        {SEGS.map(([id, label]) => <button key={id} role="radio" aria-checked={seg === id} onClick={() => setSeg(id)}>{label}</button>)}
+      <div role="group" aria-label="Show" className="pop-seg">
+        {SEGS.map(([id, label]) => <button key={id} aria-pressed={seg === id} onClick={() => setSeg(id)}>{label}</button>)}
       </div>
       <div className="pop-list">
         {rows.map((g) => {

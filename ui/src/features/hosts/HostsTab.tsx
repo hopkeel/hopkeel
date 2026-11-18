@@ -88,7 +88,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     <div className="hosts-tab">
       <FolderTree sel={sel} onSelect={(s) => { setSel(s); setErr(null); }} connectedCount={connected.size} extraFolders={extraFolders}
         onNewView={() => setDlg({ k: "view", view: null })} onOpenKeychain={() => onOpenTool("tool:keychain")} onError={setNotice} />
-      <main className="hosts-main fade-in" key={selKey(sel)} aria-label="Hosts list">
+      <main className="hosts-main canvas fade-in" key={selKey(sel)} aria-label="Hosts list">
         <LoadErrorsBanner />
         <header className="hosts-head">
           <nav aria-label="Breadcrumb" className="crumbs">
@@ -121,7 +121,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           onMove={(ids) => setDlg({ k: "move", ids })} onAddTag={(ids) => setDlg({ k: "tag", ids })} onDelete={(id) => setDlg({ k: "delete", id })} />
         <p className="hint dim small">Double-click or Enter to connect · drag rows onto a folder to move them · right-click or ⋯ for more</p>
       </main>
-      <Rail hostId={selIds.length === 1 ? selIds[0] : null} />
+      <Rail tabId="hosts" hostId={selIds.length === 1 ? selIds[0] : null} />
 
       {dlg?.k === "host" && <HostEditor hostId={dlg.id} folder={path} onClose={() => setDlg(null)} />}
       {dlg?.k === "folder" && <FolderSettingsEditor folder={path} onClose={() => setDlg(null)} />}

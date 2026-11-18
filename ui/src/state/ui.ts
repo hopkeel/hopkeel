@@ -12,8 +12,8 @@ type Store = {
   locks: number;
   /** Rail open; remembered per device. */
   railOpen: boolean;
-  /** The Cards… checklist popover in the rail footer. */
-  cardsOpen: boolean;
+  /** Id of the tab whose rail has its Cards… checklist open (several rails stay mounted, only one may show it). */
+  cardsOpen: string | null;
 };
 
 const RAIL_KEY = "hopline.rail.open";
@@ -28,16 +28,16 @@ const readOpen = () => {
   } catch { return true; }
 };
 
-export const useUi = create<Store>(() => ({ editor: null, active: "hosts", onLocked: () => {}, locks: 0, railOpen: readOpen(), cardsOpen: false }));
+export const useUi = create<Store>(() => ({ editor: null, active: "hosts", onLocked: () => {}, locks: 0, railOpen: readOpen(), cardsOpen: null }));
 export const toggleRail = () => {
   const railOpen = !useUi.getState().railOpen;
   useUi.setState({ railOpen });
   try { localStorage.setItem(RAIL_KEY, railOpen ? "1" : "0"); } catch { /* not persisted */ }
 };
-export const setCardsOpen = (cardsOpen: boolean) => useUi.setState({ cardsOpen });
-/** Opens the rail if needed, then the Cards… checklist. */
+export const setCardsOpen = (cardsOpen: string | null) => useUi.setState({ cardsOpen });
+/** Opens the rail if needed, then the Cards… checklist of the active tab. */
 export const showCards = () => {
   if (!useUi.getState().railOpen) toggleRail();
-  setCardsOpen(true);
+  setCardsOpen(useUi.getState().active);
 };
 export const openEditor = (kind: EditorKind) => useUi.setState({ editor: { kind } });

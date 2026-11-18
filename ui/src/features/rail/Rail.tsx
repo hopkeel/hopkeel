@@ -1,5 +1,5 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useHosts } from "../../state/hosts";
 import { setCardsOpen, useUi } from "../../state/ui";
 import { Checklist } from "./Checklist";
@@ -37,8 +37,16 @@ function CardView({ card, ctx, body, shown, drag }: { card: RailCard; ctx: RailC
   const collapsed = useRailPrefs((p) => isCollapsed(p.collapsed, card));
   const { id: dragId, drop, setId: setDragId, setDrop } = drag;
   const ref = useRef<HTMLElement>(null);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const raf = useRef(0);
+  const uid = useId();
   const summary = card.summary?.(ctx);
-  const move = (dir: -1 | 1) => { moveBy(card.id, dir, shown); requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>(".rcard-toggle")?.focus()); };
+  useEffect(() => () => cancelAnimationFrame(raf.current), []);
+  // Moving the node can drop focus, so the keyboard path refocuses; the menu path leaves focus to Radix.
+  const move = (dir: -1 | 1, refocus: boolean) => {
+    moveBy(card.id, dir, shown);
+    if (refocus) raf.current = requestAnimationFrame(() => toggle.current?.focus());
+  };
   const over = (e: DragEvent) => {
     if (!dragId) return;
     e.preventDefault();
@@ -46,34 +54,35 @@ function CardView({ card, ctx, body, shown, drag }: { card: RailCard; ctx: RailC
     setDrop({ id: card.id, after: e.clientY > r.top + r.height / 2 });
   };
   return (
-    <section ref={ref} className="rcard" aria-labelledby={`rcard-t-${card.id}`}
+    <section ref={ref} className="rcard" aria-labelledby={`${uid}-t`}
       data-dragging={dragId === card.id} data-drop={drop?.id === card.id ? (drop.after ? "after" : "before") : undefined}
-      onDragOver={over} onDragLeave={() => setDrop(null)}
+      onDragOver={over} onDragLeave={(e) => { if (!(e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget))) setDrop(null); }}
       onDrop={(e) => { e.preventDefault(); if (dragId && drop) moveCard(dragId, drop.id, drop.after); setDrop(null); setDragId(null); }}>
       <span className="rcard-grip" draggable aria-hidden="true" title="Drag to reorder"
         onDragStart={(e) => { setDragId(card.id); if (ref.current) e.dataTransfer?.setDragImage?.(ref.current, 0, 0); if (e.dataTransfer) e.dataTransfer.effectAllowed = "move"; }}
         onDragEnd={() => { setDragId(null); setDrop(null); }}>⠿</span>
       <div className="rcard-head">
-        <h3 id={`rcard-t-${card.id}`}>
-          <button className="rcard-toggle" aria-expanded={!collapsed} aria-controls={`rcard-b-${card.id}`}
+        <h3 id={`${uid}-t`}>
+          <button ref={toggle} className="rcard-toggle" aria-expanded={!collapsed} aria-controls={`${uid}-b`}
             onClick={() => setCollapsed(card, !collapsed)}
-            onKeyDown={(e) => { if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); move(e.key === "ArrowUp" ? -1 : 1); } }}>
+            onKeyDown={(e) => { if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) { e.preventDefault(); move(e.key === "ArrowUp" ? -1 : 1, true); } }}>
             <svg className="rcard-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M4 2.5 7.5 6 4 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" /></svg>
             <span className="rcard-title">{card.title}</span>
             {summary && <span className="rcard-sum">{summary}</span>}
           </button>
         </h3>
-        <CardMenu card={card} onMove={move} />
+        <CardMenu card={card} onMove={(dir) => move(dir, false)} />
       </div>
-      <div id={`rcard-b-${card.id}`} className="rcard-body" hidden={collapsed}>{body}</div>
+      <div id={`${uid}-b`} className="rcard-body" hidden={collapsed}>{body}</div>
     </section>
   );
 }
 
 /** The right-hand rail: collapsible, reorderable cards for one host. Open state is shared by every place it appears. */
-export function Rail({ hostId, session }: { hostId: string | null; session?: RailCardCtx["session"] }) {
+export function Rail({ tabId, hostId, session }: { tabId: string; hostId: string | null; session?: RailCardCtx["session"] }) {
   const open = useUi((s) => s.railOpen);
-  const cardsOpen = useUi((s) => s.cardsOpen);
+  const cardsOpen = useUi((s) => s.cardsOpen === tabId);
+  const cardsBtn = useRef<HTMLButtonElement>(null);
   const hiddenMap = useRailPrefs((p) => p.hidden);
   const order = useRailPrefs((p) => p.order);
   const host = useHosts((s) => s.hosts.find((h) => h.id === hostId)) ?? null;
@@ -89,7 +98,7 @@ export function Rail({ hostId, session }: { hostId: string | null; session?: Rai
   const shown = rendered.map((r) => r.card.id);
   const hidden = all.filter((c) => hiddenMap[c.id]).length;
   return (
-    <aside aria-label="Rail" className="rail" data-open>
+    <aside aria-label="Rail" className="rail">
       <div className="rail-cards">
         {host || session ? rendered.map(({ card, body }) => (
           <CardView key={card.id} card={card} ctx={ctx} body={body} shown={shown} drag={drag} />
@@ -97,13 +106,9 @@ export function Rail({ hostId, session }: { hostId: string | null; session?: Rai
       </div>
       <footer className="rail-foot">
         <span>{hidden ? `${hidden} hidden ${hidden === 1 ? "card" : "cards"}` : ""}</span>
-        <CardsButton open={cardsOpen} />
+        <button ref={cardsBtn} className="link-btn" aria-haspopup="dialog" aria-expanded={cardsOpen} onClick={() => setCardsOpen(cardsOpen ? null : tabId)}>Cards…</button>
       </footer>
-      {cardsOpen && <Checklist />}
+      {cardsOpen && <Checklist anchor={cardsBtn} />}
     </aside>
   );
-}
-
-function CardsButton({ open }: { open: boolean }) {
-  return <button id="rail-cards-btn" className="link-btn" aria-haspopup="dialog" aria-expanded={open} onClick={() => setCardsOpen(!open)}>Cards…</button>;
 }

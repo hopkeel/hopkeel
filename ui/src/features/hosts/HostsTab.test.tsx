@@ -32,7 +32,7 @@ it("drag host onto folder calls moveHost", async () => {
   await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", ["staging"]));
 });
 
-it("details follow the clicked host, and a multi-selection shows the hint", async () => {
+it("rail cards follow the clicked host, and a multi-selection shows the hint", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   expect(await screen.findByText("Select a host to see its details")).toBeInTheDocument();
   fireEvent.click(await screen.findByRole("row", { name: /^db-1\b/ }));

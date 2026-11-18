@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HostSummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
-import { toggleRail, useUi } from "../../state/ui";
+import { showCards, toggleRail, useUi } from "../../state/ui";
 import { Rail } from "./Rail";
 import { listRailCards, registerRailCard, unregisterRailCard } from "./cards";
 import { useRailPrefs } from "./prefs";
@@ -20,7 +20,7 @@ const ext = () => registerRailCard({ id: "t-ext", title: "Disk usage", order: 45
 afterEach(() => TEST_IDS.forEach(unregisterRailCard));
 beforeEach(() => {
   vi.stubGlobal("localStorage", mem());
-  useUi.setState({ railOpen: true, cardsOpen: false });
+  useUi.setState({ railOpen: true, cardsOpen: null, active: "hosts" });
   useRailPrefs.setState({ collapsed: {}, order: [], hidden: {} });
   useSessions.setState({ sessions: {} });
 });
@@ -32,7 +32,7 @@ it("registry orders by order, hides null renders, and unregister removes", () =>
   const ids = listRailCards().map((c) => c.id);
   expect(ids.indexOf("t-a")).toBeLessThan(ids.indexOf("t-b"));
   set({});
-  render(<Rail hostId="h1" />);
+  render(<Rail tabId="hosts" hostId="h1" />);
   expect(toggleOf("B")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: /^Hidden/ })).toBeNull();
   unregisterRailCard("t-b");
@@ -41,7 +41,7 @@ it("registry orders by order, hides null renders, and unregister removes", () =>
 
 it("shows username-only and identity variants with header summaries", () => {
   set({ username: "root" });
-  const { unmount } = render(<Rail hostId="h1" />);
+  const { unmount } = render(<Rail tabId="hosts" hostId="h1" />);
   expect(screen.getAllByText("root").length).toBeGreaterThan(0);
   expect(screen.getByText("username only")).toBeInTheDocument();
   expect(screen.getByText("10.0.0.1:22")).toBeInTheDocument();
@@ -49,7 +49,7 @@ it("shows username-only and identity variants with header summaries", () => {
   expect(toggleOf("Host")).toHaveTextContent("10.0.0.1");
   unmount();
   set({ username: "dev", identity: "Dev", auth: "agent", chain_labels: ["bastion"] });
-  render(<Rail hostId="h1" />);
+  render(<Rail tabId="hosts" hostId="h1" />);
   expect(screen.getByText("Dev · SSH agent")).toBeInTheDocument();
   expect(screen.getByText("bastion → db")).toBeInTheDocument();
   expect(toggleOf("Route")).toHaveTextContent("2 hops");
@@ -60,14 +60,14 @@ it("route shows live hop states from the session", () => {
   const id = useSessions.getState().open({ hostId: "h1" }, "db");
   useSessions.getState().applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
   useSessions.getState().applyEvent(id, { type: "Progress", data: { hop_index: 1, label: "db", state: { type: "Failed", data: "refused" } } });
-  render(<Rail hostId="h1" session={useSessions.getState().sessions[id]} />);
+  render(<Rail tabId="hosts" hostId="h1" session={useSessions.getState().sessions[id]} />);
   expect(screen.getByText("refused")).toBeInTheDocument();
   expect(toggleOf("Session")).toHaveTextContent("Connecting");
 });
 
 it("has no title row or hide button, and renders nothing when closed", () => {
   set({});
-  const { container } = render(<Rail hostId="h1" />);
+  const { container } = render(<Rail tabId="hosts" hostId="h1" />);
   expect(screen.getByRole("complementary", { name: "Rail" })).toBeInTheDocument();
   expect(screen.queryByRole("heading", { name: "Details" })).toBeNull();
   expect(screen.queryByRole("button", { name: /hide details/i })).toBeNull();
@@ -77,7 +77,7 @@ it("has no title row or hide button, and renders nothing when closed", () => {
 });
 
 it("hints when no host is selected", () => {
-  render(<Rail hostId={null} />);
+  render(<Rail tabId="hosts" hostId={null} />);
   expect(screen.getByText("Select a host to see its details")).toBeInTheDocument();
 });
 
@@ -93,24 +93,24 @@ it("migrates the old details key to hopline.rail.open once", async () => {
   expect(store.getItem(OLD)).toBeNull();
 });
 
-it("collapse toggles aria-expanded, persists per id across a remount, honours defaultCollapsed", () => {
+it("collapse toggles aria-expanded, persists across a remount, and honours defaultCollapsed", () => {
   set({});
-  const { unmount } = render(<Rail hostId="h1" />);
+  const { unmount } = render(<Rail tabId="hosts" hostId="h1" />);
   expect(toggleOf("Tunnels")).toHaveAttribute("aria-expanded", "false");
   expect(toggleOf("Host")).toHaveAttribute("aria-expanded", "true");
   fireEvent.click(toggleOf("Host"));
   expect(toggleOf("Host")).toHaveAttribute("aria-expanded", "false");
   expect(JSON.parse(localStorage.getItem("hopline.rail.cards") ?? "null").collapsed).toEqual({ "core.host": true });
   unmount();
-  render(<Rail hostId="h1" />);
+  render(<Rail tabId="hosts" hostId="h1" />);
   expect(toggleOf("Host")).toHaveAttribute("aria-expanded", "false");
   expect(toggleOf("Login")).toHaveAttribute("aria-expanded", "true");
   expect(document.getElementById(toggleOf("Host").getAttribute("aria-controls") ?? "")).toBeInTheDocument();
 });
 
-it("Alt+ArrowDown moves a card and persists; unknown stored ids are ignored; new cards slot in by order", () => {
+it("Alt+ArrowDown moves a card and persists", () => {
   set({});
-  render(<Rail hostId="h1" />);
+  render(<Rail tabId="hosts" hostId="h1" />);
   expect(headers().slice(0, 2)).toEqual(["Host", "Login"]);
   fireEvent.keyDown(toggleOf("Host"), { key: "ArrowDown", altKey: true });
   expect(headers().slice(0, 2)).toEqual(["Login", "Host"]);
@@ -123,7 +123,7 @@ it("ignores an unknown stored id and slots a new card in by order", () => {
   set({});
   useRailPrefs.setState({ order: ["ghost", "core.route", "core.host", "core.login", "core.session", "core.tunnels"] });
   ext();
-  render(<Rail hostId="h1" />);
+  render(<Rail tabId="hosts" hostId="h1" />);
   // Disk usage (45) was not stored: it goes before the first stored card with a larger order (Tunnels, 50).
   expect(headers()).toEqual(["Route", "Host", "Login", "Disk usage", "Tunnels"]);
 });
@@ -131,7 +131,7 @@ it("ignores an unknown stored id and slots a new card in by order", () => {
 it("card menu: provider line, extension settings only for provider cards, hide updates footer", () => {
   set({});
   ext();
-  render(<Rail hostId="h1" />);
+  render(<Rail tabId="hosts" hostId="h1" />);
   menuOf("Host");
   expect(screen.getByRole("menu")).toHaveTextContent("Built into Hopline");
   expect(screen.getByRole("menuitem", { name: /Move up/ })).toHaveTextContent("Alt+↑");
@@ -146,29 +146,30 @@ it("card menu: provider line, extension settings only for provider cards, hide u
 
 const openChecklist = () => { fireEvent.click(screen.getByRole("button", { name: "Cards…" })); return screen.getByRole("dialog", { name: "Cards in the rail" }); };
 
-it("checklist groups by provider, group checkbox toggles all and is mixed", () => {
+it("checklist groups by provider; the group checkbox toggles all and is partially checked when mixed", () => {
   set({});
   ext();
-  render(<Rail hostId="h1" />);
+  render(<Rail tabId="hosts" hostId="h1" />);
   const dlg = openChecklist();
-  const groups = within(dlg).getAllByRole("group").map((g) => g.getAttribute("aria-label"));
+  const groups = within(dlg).getAllByRole("group").map((g) => g.getAttribute("aria-label")).filter((n) => n !== "Show");
   expect(groups).toEqual(["Built into Hopline", "Host Stats"]);
   expect(dlg).toHaveTextContent("6 of 6 shown");
   const core = within(dlg).getByRole("checkbox", { name: "Built into Hopline" });
   fireEvent.click(within(dlg).getByRole("checkbox", { name: "Tunnels" }));
-  expect(core).toHaveAttribute("aria-checked", "mixed");
+  expect(core).toBePartiallyChecked();
   expect(dlg).toHaveTextContent("4 of 5");
   fireEvent.click(core); // mixed -> show all
-  expect(core).toHaveAttribute("aria-checked", "true");
+  expect(core).toBeChecked();
   fireEvent.click(core); // all -> hide all
-  expect(core).toHaveAttribute("aria-checked", "false");
+  expect(core).not.toBeChecked();
+  expect(core).not.toBePartiallyChecked();
   expect(screen.getByText("5 hidden cards")).toBeInTheDocument();
 });
 
 it("checklist filter, segmented control and reset", () => {
   set({});
   ext();
-  render(<Rail hostId="h1" />);
+  render(<Rail tabId="hosts" hostId="h1" />);
   const dlg = openChecklist();
   fireEvent.change(within(dlg).getByRole("searchbox", { name: "Filter cards" }), { target: { value: "host stats" } });
   expect(within(dlg).queryByRole("checkbox", { name: "Tunnels" })).toBeNull();
@@ -176,11 +177,11 @@ it("checklist filter, segmented control and reset", () => {
   fireEvent.change(within(dlg).getByRole("searchbox", { name: "Filter cards" }), { target: { value: "zzz" } });
   expect(within(dlg).getByText("No cards match.")).toBeInTheDocument();
   fireEvent.change(within(dlg).getByRole("searchbox", { name: "Filter cards" }), { target: { value: "" } });
-  fireEvent.click(within(dlg).getByRole("radio", { name: "Built-in" }));
+  fireEvent.click(within(dlg).getByRole("button", { name: "Built-in" }));
   expect(within(dlg).queryByRole("checkbox", { name: "Disk usage" })).toBeNull();
-  fireEvent.click(within(dlg).getByRole("radio", { name: "Extensions" }));
+  fireEvent.click(within(dlg).getByRole("button", { name: "Extensions" }));
   expect(within(dlg).queryByRole("checkbox", { name: "Tunnels" })).toBeNull();
-  fireEvent.click(within(dlg).getByRole("radio", { name: "All" }));
+  fireEvent.click(within(dlg).getByRole("button", { name: "All" }));
   fireEvent.click(within(dlg).getByRole("checkbox", { name: "Tunnels" }));
   fireEvent.click(toggleOf("Host"));
   fireEvent.keyDown(toggleOf("Host"), { key: "ArrowDown", altKey: true });
@@ -192,9 +193,51 @@ it("checklist filter, segmented control and reset", () => {
 
 it("Escape closes the checklist and returns focus to Cards…", () => {
   set({});
-  render(<Rail hostId="h1" />);
+  render(<Rail tabId="hosts" hostId="h1" />);
   const dlg = openChecklist();
   fireEvent.keyDown(dlg, { key: "Escape" });
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("button", { name: "Cards…" })).toHaveFocus();
+});
+
+it("with several rails mounted, only the active tab's rail shows a working checklist", () => {
+  set({});
+  useUi.setState({ active: "s1" });
+  render(<div hidden><Rail tabId="hosts" hostId="h1" /></div>);
+  render(<Rail tabId="s1" hostId="h1" />);
+  const btn = screen.getByRole("button", { name: "Cards…" }); // the hidden rail's button is not exposed
+  fireEvent.click(btn);
+  const dlg = screen.getByRole("dialog", { name: "Cards in the rail" });
+  const box = within(dlg).getByRole("checkbox", { name: "Tunnels" });
+  expect(box).toBeChecked();
+  fireEvent.pointerDown(box);
+  fireEvent.click(box);
+  expect(box).not.toBeChecked();
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+  fireEvent.keyDown(dlg, { key: "Escape" });
+  expect(btn).toHaveFocus();
+});
+
+it("showCards opens the active tab's checklist only", () => {
+  set({});
+  useUi.setState({ railOpen: true, active: "s1" });
+  render(<div hidden><Rail tabId="hosts" hostId="h1" /></div>);
+  render(<Rail tabId="s1" hostId="h1" />);
+  act(() => showCards());
+  expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+});
+
+it.each([
+  ["corrupted JSON", "{not json"],
+  ["wrong shapes", JSON.stringify({ collapsed: { "core.host": "yes", "core.login": true }, order: [1, "core.login"], hidden: [] })],
+])("ignores bad stored card prefs: %s", async (_n, raw) => {
+  const store = mem();
+  store.setItem("hopline.rail.cards", raw);
+  vi.stubGlobal("localStorage", store);
+  vi.resetModules();
+  const { useRailPrefs: fresh } = await import("./prefs");
+  const p = fresh.getState();
+  expect(p.hidden).toEqual({});
+  if (raw === "{not json") expect(p).toMatchObject({ collapsed: {}, order: [] });
+  else expect(p).toMatchObject({ collapsed: { "core.login": true }, order: ["core.login"] });
 });

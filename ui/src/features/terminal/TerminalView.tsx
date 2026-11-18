@@ -132,7 +132,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
         {s.warnings.length > 0 && <span className="warn" title={s.warnings.join("\n")}>{s.warnings.length} warning(s): {s.warnings[s.warnings.length - 1]}</span>}
       </footer>
     </div>
-    <Rail hostId={s.hostId} session={s} />
+    <Rail tabId={sessionId} hostId={s.hostId} session={s} />
     </div>
   );
 }
