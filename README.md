@@ -4,6 +4,10 @@ An open-source SSH client built with Tauri 2, a Rust core crate and a React/Type
 
 ## What works (M1)
 
+> Status: M1 is complete and tested headless on Linux (unit, Docker SSH integration, UI tests).
+> It has not yet been run in a desktop window or built on Windows/macOS, so there are no
+> screenshots yet.
+
 - **Personal vault in git.** Hosts, identities, SSH keys, folder settings and saved views are
   plain TOML files, one per entity, and every change is its own git commit.
 - **Encrypted secrets.** Passwords and private keys are sealed with age to this device's key and
