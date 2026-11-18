@@ -12,7 +12,7 @@ vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() {} } }));
 vi.mock("./useSession", () => ({ useSession: () => {} }));
 import { useSessions } from "../../state/sessions";
-import { toggleDetails } from "../../state/ui";
+import { toggleRail } from "../../state/ui";
 import { TerminalView } from "./TerminalView";
 
 beforeEach(() => {
@@ -34,7 +34,7 @@ it("does not fit (so never resizes the PTY) while the host has zero size, and fi
   expect(fit).toHaveBeenCalledTimes(1);
 });
 
-it("refits when the details panel toggles", async () => {
+it("refits when the rail toggles", async () => {
   const id = useSessions.getState().open({ quick: "a@b" });
   const { container } = render(<TerminalView sessionId={id} />);
   await vi.waitFor(() => expect(roCb).not.toBeNull());
@@ -43,15 +43,15 @@ it("refits when the details panel toggles", async () => {
   Object.defineProperty(host, "clientWidth", { value: 800 });
   Object.defineProperty(host, "clientHeight", { value: 600 });
   fit.mockClear();
-  act(() => toggleDetails());
+  act(() => toggleRail());
   expect(fit).toHaveBeenCalledTimes(1);
 });
 
-it("does not fit on details toggle while the host is hidden (0x0)", async () => {
+it("does not fit on rail toggle while the host is hidden (0x0)", async () => {
   const id = useSessions.getState().open({ quick: "a@b" });
   render(<TerminalView sessionId={id} />);
   await new Promise((r) => setTimeout(r, 10));
   fit.mockClear();
-  act(() => toggleDetails());
+  act(() => toggleRail());
   expect(fit).not.toHaveBeenCalled();
 });

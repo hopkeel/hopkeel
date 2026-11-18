@@ -1,0 +1,26 @@
+import type { ReactNode } from "react";
+import type { HostSummary } from "../../bindings";
+import type { Session } from "../../state/sessions";
+
+export type RailCardCtx = { host: HostSummary | null; session?: Session };
+export type RailCard = {
+  /** Namespaced: "core.host"; extensions later "<ext>.<card>". */
+  id: string;
+  title: string;
+  /** Default position. */
+  order: number;
+  /** Display name of the extension; undefined = built in. */
+  provider?: string;
+  defaultCollapsed?: boolean;
+  /** Short text in the header, shown even when collapsed. */
+  summary?: (ctx: RailCardCtx) => string | null;
+  /** Returning null hides the card. */
+  render: (ctx: RailCardCtx) => ReactNode | null;
+};
+
+const registry = new Map<string, RailCard>();
+/** The extension contribution point: re-registering an id replaces the card. */
+export const registerRailCard = (c: RailCard) => void registry.set(c.id, c);
+/** Test seam: removes a card. */
+export const unregisterRailCard = (id: string) => void registry.delete(id);
+export const listRailCards = () => [...registry.values()].sort((a, b) => a.order - b.order);

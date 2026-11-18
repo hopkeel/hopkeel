@@ -1,0 +1,76 @@
+import { useEffect, useRef, useState } from "react";
+import { setCardsOpen } from "../../state/ui";
+import { listRailCards, type RailCard } from "./cards";
+import { orderedCards, resetCards, setHidden, useRailPrefs } from "./prefs";
+
+const BUILT_IN = "Built into Hopline";
+const SEGS = [["all", "All"], ["core", "Built-in"], ["ext", "Extensions"]] as const;
+
+function GroupBox({ on, total, ...p }: { on: number; total: number; name: string; onChange: () => void }) {
+  const ref = useRef<HTMLInputElement>(null);
+  const mixed = on > 0 && on < total;
+  useEffect(() => { if (ref.current) ref.current.indeterminate = mixed; }, [mixed]);
+  return (
+    <label className="ck grp">
+      <input ref={ref} type="checkbox" checked={on === total} aria-checked={mixed ? "mixed" : on === total} onChange={p.onChange} aria-label={p.name} />
+      <span>{p.name}</span><span className="dim">{on} of {total}</span>
+    </label>
+  );
+}
+
+/** Popover over the rail footer: show, hide and reset cards, grouped by provider. */
+export function Checklist() {
+  const prefs = useRailPrefs();
+  const [q, setQ] = useState("");
+  const [seg, setSeg] = useState<(typeof SEGS)[number][0]>("all");
+  const root = useRef<HTMLDivElement>(null);
+  const close = () => { setCardsOpen(false); document.getElementById("rail-cards-btn")?.focus(); };
+  useEffect(() => {
+    const away = (e: PointerEvent) => {
+      const t = e.target as Node;
+      if (!root.current?.contains(t) && !document.getElementById("rail-cards-btn")?.contains(t)) setCardsOpen(false);
+    };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, []);
+
+  const cards = orderedCards(prefs);
+  const groups = new Map<string, RailCard[]>();
+  for (const c of cards) groups.set(c.provider ?? BUILT_IN, [...(groups.get(c.provider ?? BUILT_IN) ?? []), c]);
+  const names = [...groups.keys()].sort((a, b) => (a === BUILT_IN ? -1 : b === BUILT_IN ? 1 : a.localeCompare(b)));
+  const ql = q.trim().toLowerCase();
+  const rows = names
+    .filter((n) => seg === "all" || (seg === "core") === (n === BUILT_IN))
+    .map((n) => ({ name: n, all: groups.get(n)!, list: groups.get(n)!.filter((c) => !ql || c.title.toLowerCase().includes(ql) || n.toLowerCase().includes(ql)) }))
+    .filter((g) => g.list.length);
+  const total = listRailCards().length;
+  const hiddenN = cards.filter((c) => prefs.hidden[c.id]).length;
+
+  return (
+    <div ref={root} className="rail-pop" role="dialog" aria-label="Cards in the rail" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}>
+      <div className="pop-head"><b>Cards</b><span className="dim">{total - hiddenN} of {total} shown</span></div>
+      <input className="pop-q" type="search" autoFocus aria-label="Filter cards" placeholder="Filter cards" value={q} onChange={(e) => setQ(e.target.value)} />
+      <div role="radiogroup" aria-label="Show" className="pop-seg">
+        {SEGS.map(([id, label]) => <button key={id} role="radio" aria-checked={seg === id} onClick={() => setSeg(id)}>{label}</button>)}
+      </div>
+      <div className="pop-list">
+        {rows.map((g) => {
+          const on = g.all.filter((c) => !prefs.hidden[c.id]).length;
+          return (
+            <div key={g.name} role="group" aria-label={g.name}>
+              <GroupBox name={g.name} on={on} total={g.all.length} onChange={() => setHidden(g.all.map((c) => c.id), on === g.all.length)} />
+              {g.list.map((c) => (
+                <label key={c.id} className="ck sub">
+                  <input type="checkbox" checked={!prefs.hidden[c.id]} onChange={() => setHidden([c.id], !prefs.hidden[c.id])} />
+                  <span>{c.title}</span>
+                </label>
+              ))}
+            </div>
+          );
+        })}
+        {rows.length === 0 && <span className="dim pop-none">No cards match.</span>}
+      </div>
+      <div className="pop-foot"><button className="link-btn" onClick={() => { resetCards(); setQ(""); setSeg("all"); }}>Reset order and visibility</button></div>
+    </div>
+  );
+}

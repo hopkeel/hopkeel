@@ -8,9 +8,9 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { HOP_LABEL, useSessions } from "../../state/sessions";
 import { MismatchPanel } from "../prompts/HostKeyDialog";
-import { isDetailsShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
+import { isRailShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
 import { useUi } from "../../state/ui";
-import { DetailsPanel } from "../details/DetailsPanel";
+import { Rail } from "../rail/Rail";
 import "./terminal.css";
 import { useSession } from "./useSession";
 
@@ -25,9 +25,9 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   const [searching, setSearching] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const refit = useRef(() => {});
-  const detailsOpen = useUi((x) => x.detailsOpen);
+  const railOpen = useUi((x) => x.railOpen);
   // The panel changes the terminal's width; fit now rather than wait for the observer.
-  useEffect(() => { refit.current(); }, [detailsOpen]);
+  useEffect(() => { refit.current(); }, [railOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -60,7 +60,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
     t.attachCustomKeyEventHandler((e) => {
       // Cmd+F on macOS, Ctrl+Shift+F elsewhere: plain Ctrl+F must reach the shell.
       const wantFind = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
-      if (isHostsShortcut(e) || isPaletteShortcut(e, true) || isDetailsShortcut(e)) return false; // let the app handle it
+      if (isHostsShortcut(e) || isPaletteShortcut(e, true) || isRailShortcut(e)) return false; // let the app handle it
       if (e.type === "keydown" && wantFind && e.key.toLowerCase() === "f") { setSearching(true); return false; }
       return true;
     });
@@ -82,7 +82,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="tv-wrap">
-    <div className="tv">
+    <div className="tv canvas">
       <div className="tv-chain" aria-label="Connection chain">
         <span className="dim">via</span>
         {chain.length ? chain.map((l, i) => <span key={i}>{i > 0 && <span className="dim"> › </span>}{l}</span>) : <span className="dim">{s.title}</span>}
@@ -132,7 +132,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
         {s.warnings.length > 0 && <span className="warn" title={s.warnings.join("\n")}>{s.warnings.length} warning(s): {s.warnings[s.warnings.length - 1]}</span>}
       </footer>
     </div>
-    <DetailsPanel hostId={s.hostId} session={s} />
+    <Rail hostId={s.hostId} session={s} />
     </div>
   );
 }

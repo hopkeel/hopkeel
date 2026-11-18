@@ -10,17 +10,34 @@ type Store = {
   onLocked: () => void;
   /** Bumped on lock so views can drop transient state (pending prompts). */
   locks: number;
-  /** Details sidebar open; remembered per device. */
-  detailsOpen: boolean;
+  /** Rail open; remembered per device. */
+  railOpen: boolean;
+  /** The Cards… checklist popover in the rail footer. */
+  cardsOpen: boolean;
 };
 
-const DETAILS_KEY = "hopline.details.open";
-const readOpen = () => { try { return localStorage.getItem(DETAILS_KEY) !== "0"; } catch { return true; } };
+const RAIL_KEY = "hopline.rail.open";
+const OLD_KEY = "hopline.details.open";
+const readOpen = () => {
+  try {
+    let v = localStorage.getItem(RAIL_KEY);
+    const old = localStorage.getItem(OLD_KEY);
+    if (v == null && old != null) { v = old; localStorage.setItem(RAIL_KEY, old); }
+    if (old != null) localStorage.removeItem(OLD_KEY);
+    return v !== "0";
+  } catch { return true; }
+};
 
-export const useUi = create<Store>(() => ({ editor: null, active: "hosts", onLocked: () => {}, locks: 0, detailsOpen: readOpen() }));
-export const toggleDetails = () => {
-  const detailsOpen = !useUi.getState().detailsOpen;
-  useUi.setState({ detailsOpen });
-  try { localStorage.setItem(DETAILS_KEY, detailsOpen ? "1" : "0"); } catch { /* not persisted */ }
+export const useUi = create<Store>(() => ({ editor: null, active: "hosts", onLocked: () => {}, locks: 0, railOpen: readOpen(), cardsOpen: false }));
+export const toggleRail = () => {
+  const railOpen = !useUi.getState().railOpen;
+  useUi.setState({ railOpen });
+  try { localStorage.setItem(RAIL_KEY, railOpen ? "1" : "0"); } catch { /* not persisted */ }
+};
+export const setCardsOpen = (cardsOpen: boolean) => useUi.setState({ cardsOpen });
+/** Opens the rail if needed, then the Cards… checklist. */
+export const showCards = () => {
+  if (!useUi.getState().railOpen) toggleRail();
+  setCardsOpen(true);
 };
 export const openEditor = (kind: EditorKind) => useUi.setState({ editor: { kind } });

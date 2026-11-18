@@ -36,9 +36,9 @@ it("details follow the clicked host, and a multi-selection shows the hint", asyn
   render(<HostsTab onOpenTool={() => {}} />);
   expect(await screen.findByText("Select a host to see its details")).toBeInTheDocument();
   fireEvent.click(await screen.findByRole("row", { name: /^db-1\b/ }));
-  const aside = screen.getByRole("complementary", { name: "Details" });
+  const aside = screen.getByRole("complementary", { name: "Rail" });
   expect(within(aside).getByText("10.0.0.1:22")).toBeInTheDocument();
-  expect(within(aside).getByText("root")).toBeInTheDocument();
+  expect(within(aside).getAllByText("root")[0]).toBeInTheDocument();
   fireEvent.click(screen.getByRole("checkbox", { name: "Select db-1" }));
   fireEvent.click(screen.getByRole("checkbox", { name: "Select web" }));
   expect(within(aside).getByText("Select a host to see its details")).toBeInTheDocument();

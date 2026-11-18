@@ -3,7 +3,7 @@ import { commands, type ViewForm } from "../../bindings";
 import { bulk, mutate, useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
-import { DetailsPanel } from "../details/DetailsPanel";
+import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
 import { FolderSettingsEditor } from "./FolderSettingsEditor";
 import { FolderTree, selKey, type Sel } from "./FolderTree";
@@ -121,7 +121,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           onMove={(ids) => setDlg({ k: "move", ids })} onAddTag={(ids) => setDlg({ k: "tag", ids })} onDelete={(id) => setDlg({ k: "delete", id })} />
         <p className="hint dim small">Double-click or Enter to connect · drag rows onto a folder to move them · right-click or ⋯ for more</p>
       </main>
-      <DetailsPanel hostId={selIds.length === 1 ? selIds[0] : null} />
+      <Rail hostId={selIds.length === 1 ? selIds[0] : null} />
 
       {dlg?.k === "host" && <HostEditor hostId={dlg.id} folder={path} onClose={() => setDlg(null)} />}
       {dlg?.k === "folder" && <FolderSettingsEditor folder={path} onClose={() => setDlg(null)} />}
