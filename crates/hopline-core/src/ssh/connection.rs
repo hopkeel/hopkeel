@@ -47,13 +47,16 @@ pub struct Connection {
     alive: watch::Receiver<()>,
 }
 
+/// Where a host key accepted with `AcceptAndSave` lands, owned by the caller.
+pub(crate) type Saved = Arc<Mutex<Option<KnownHostEntry>>>;
+
 pub(crate) struct Client {
     hop: String,
     host: String,
     port: u16,
     known: KnownHosts,
     prompter: Arc<dyn Prompter>,
-    save: Arc<Mutex<Option<KnownHostEntry>>>,
+    save: Saved,
     /// Resolves when `connect` returns or is dropped, so a pending prompt is dropped too
     /// instead of outliving the attempt inside russh's session task.
     cancel: oneshot::Receiver<()>,
@@ -235,11 +238,26 @@ impl Connection {
         agent_sock: Option<PathBuf>,
         limit: Duration,
     ) -> Result<(Connection, Option<KnownHostEntry>)> {
-        Self::connect_reporting(hop, known, prompter, transport, agent_sock, limit, || {}).await
+        let save = Saved::default();
+        let conn = Self::connect_reporting(
+            hop,
+            known,
+            prompter,
+            transport,
+            agent_sock,
+            limit,
+            save.clone(),
+            || {},
+        )
+        .await?;
+        let entry = save.lock().unwrap_or_else(|e| e.into_inner()).take();
+        Ok((conn, entry))
     }
 
     /// `connect_with` that calls `on_auth` once the host key is accepted and
-    /// authentication starts.
+    /// authentication starts. A key accepted with `AcceptAndSave` is put in `save` as soon as
+    /// it is accepted, so it is there even when authentication then fails.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn connect_reporting(
         hop: Hop,
         known: &KnownHosts,
@@ -247,8 +265,9 @@ impl Connection {
         transport: Transport,
         agent_sock: Option<PathBuf>,
         limit: Duration,
+        save: Saved,
         on_auth: impl FnOnce() + Send,
-    ) -> Result<(Connection, Option<KnownHostEntry>)> {
+    ) -> Result<Connection> {
         let (clock, mut tick) = watch::channel(Clock {
             deadline: Instant::now() + limit,
             paused_at: None,
@@ -258,7 +277,7 @@ impl Connection {
             inner: prompter,
             clock: clock.clone(),
         });
-        let attempt = Self::establish(hop, known, prompter, transport, agent_sock, on_auth);
+        let attempt = Self::establish(hop, known, prompter, transport, agent_sock, save, on_auth);
         tokio::pin!(attempt);
         loop {
             let c = *tick.borrow_and_update();
@@ -278,10 +297,10 @@ impl Connection {
         prompter: Arc<dyn Prompter>,
         transport: Transport,
         agent_sock: Option<PathBuf>,
+        save: Saved,
         on_auth: impl FnOnce() + Send,
-    ) -> Result<(Connection, Option<KnownHostEntry>)> {
+    ) -> Result<Connection> {
         let config = Arc::new(config());
-        let save = Arc::new(Mutex::new(None));
         // Dropped when this attempt ends, which cancels a host-key prompt still pending.
         let (_cancel, cancel) = oneshot::channel();
         let (alive_tx, alive) = watch::channel(());
@@ -305,14 +324,12 @@ impl Connection {
         };
         on_auth();
         authenticate(&mut handle, &hop, &*prompter, agent_sock).await?;
-        let entry = save.lock().unwrap_or_else(|e| e.into_inner()).take();
-        let conn = Connection {
+        Ok(Connection {
             handle,
             label: hop.label,
             parent: None,
             alive,
-        };
-        Ok((conn, entry))
+        })
     }
 }
 

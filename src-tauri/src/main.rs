@@ -63,7 +63,7 @@ fn main() {
     let builder = specta_builder();
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .manage(app_state)
+        .manage(std::sync::Arc::new(app_state))
         .invoke_handler(builder.invoke_handler())
         .run(tauri::generate_context!())
         .expect("error while running Hopline");
@@ -78,5 +78,13 @@ mod tests {
         super::specta_builder()
             .export(specta_typescript::Typescript::default(), out)
             .expect("export bindings");
+        let ts = std::fs::read_to_string(
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/src/bindings.ts"),
+        )
+        .unwrap();
+        assert!(
+            ts.contains("onData: Channel<ArrayBuffer>"),
+            "terminal bytes go raw"
+        );
     }
 }

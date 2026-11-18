@@ -40,9 +40,30 @@ pub struct Session {
     /// The pool holds connections weakly; this keeps the route up while the tab is open.
     pub _conn: Arc<Connection>,
     pub shell: Arc<ShellChannel>,
+    pub pump: tokio::task::JoinHandle<()>,
+    pub on_event: crate::commands::session::Sink<crate::commands::session::SessionEvent>,
 }
 
-pub type Pending = Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Answer>>>>;
+impl Session {
+    /// Ends the session from our side: stop the pump, close the channel, tell the UI.
+    /// sshd does not answer a client close while the shell runs, so nothing is awaited.
+    pub async fn end(self) {
+        self.pump.abort();
+        let _ = self.shell.close().await;
+        (self.on_event)(crate::commands::session::SessionEvent::Closed(None));
+    }
+}
+
+/// Prompts waiting for the UI. `open` is false while locked; `generation` counts locks, so
+/// a prompter made before a lock never registers after it.
+#[derive(Default)]
+pub struct Prompts {
+    pub waiting: HashMap<String, tokio::sync::oneshot::Sender<Answer>>,
+    pub open: bool,
+    pub generation: u64,
+}
+
+pub type Pending = Arc<Mutex<Prompts>>;
 
 /// Where prompts go: the webview in the app, a recorder in tests.
 pub trait Emitter: Send + Sync {
@@ -57,6 +78,20 @@ pub struct AppState {
     pub sessions: Arc<Mutex<HashMap<String, Session>>>,
     pub prompts: Pending,
     pub prompt_timeout: Duration,
+    /// Serialises the read-modify-write of `recent.json`.
+    pub recent_lock: Mutex<()>,
+}
+
+/// Runs `f` on the blocking pool: vault commits, scrypt and key generation must not stall
+/// the async runtime.
+pub async fn blocking<T: Send + 'static>(
+    s: &Arc<AppState>,
+    f: impl FnOnce(&AppState) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let s = s.clone();
+    tauri::async_runtime::spawn_blocking(move || f(&s))
+        .await
+        .map_err(|e| AppError::new("Internal", e.to_string()))?
 }
 
 pub fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -86,6 +121,7 @@ impl AppState {
             sessions: Arc::default(),
             prompts: Arc::default(),
             prompt_timeout: PROMPT_TIMEOUT,
+            recent_lock: Mutex::new(()),
         }
     }
 
@@ -128,8 +164,7 @@ pub mod test_support {
     /// Set up and unlocked.
     pub async fn unlocked() -> (tempfile::TempDir, AppState) {
         let (d, s) = state();
-        s.setup("correct horse".into(), "test".into())
-            .await
+        s.setup("correct horse battery".into(), "test".into())
             .unwrap();
         (d, s)
     }

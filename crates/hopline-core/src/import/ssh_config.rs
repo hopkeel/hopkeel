@@ -11,7 +11,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use russh::keys::{decode_secret_key, HashAlg, PrivateKey, PublicKey};
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use zeroize::Zeroizing;
 
@@ -316,6 +316,7 @@ fn import_key(
                     created: today(),
                     secret,
                     passphrase: None,
+                    encrypted: enc,
                 })?;
                 rep.keys_added += 1;
                 st.fps.insert(print, id);
@@ -330,6 +331,14 @@ fn import_key(
 /// Ok = (key, original text, passphrase-protected OpenSSH key). Err is a reason fit for
 /// the report: never key bytes. The text is stored as read; `ssh/auth.rs` decodes it at connect.
 fn load_key(path: &Path) -> std::result::Result<(PrivateKey, SecretString, bool), String> {
+    let text = read_key_file(path)?;
+    let (key, enc) = parse_key_text(text.expose_secret(), None)?;
+    Ok((key, text, enc))
+}
+
+/// A private key file's text. Refuses symlinks and anything not a regular file; Err is a
+/// reason fit for display.
+pub(crate) fn read_key_file(path: &Path) -> std::result::Result<SecretString, String> {
     let io = |e: std::io::Error| format!("cannot read: {}", e.kind());
     let m = path.symlink_metadata().map_err(io)?;
     if m.file_type().is_symlink() {
@@ -340,8 +349,7 @@ fn load_key(path: &Path) -> std::result::Result<(PrivateKey, SecretString, bool)
     }
     let bytes = Zeroizing::new(fs::read(path).map_err(io)?);
     let text = std::str::from_utf8(&bytes).map_err(|_| "not a text private key")?;
-    let (key, enc) = parse_key_text(text, None)?;
-    Ok((key, SecretString::from(text.to_owned()), enc))
+    Ok(SecretString::from(text.to_owned()))
 }
 
 /// Parse private key text. Ok = (key, passphrase-protected). An encrypted OpenSSH key parses

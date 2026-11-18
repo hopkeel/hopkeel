@@ -11,7 +11,7 @@ use specta::Type;
 use tauri::State;
 
 use crate::error::{AppError, Result};
-use crate::state::{guard, AppState, Emitter, Pending};
+use crate::state::{blocking, guard, AppState, Emitter, Pending};
 
 /// Event name the UI listens on.
 pub const PROMPT_EVENT: &str = "prompt";
@@ -94,6 +94,8 @@ pub struct UiPrompter {
     pub emitter: Arc<dyn Emitter>,
     pub pending: Pending,
     pub timeout: Duration,
+    /// `Prompts::generation` when this prompter was made; a lock since then refuses asks.
+    pub generation: u64,
 }
 
 impl UiPrompter {
@@ -101,13 +103,20 @@ impl UiPrompter {
     async fn ask(&self, kind: PromptKind) -> Option<Answer> {
         let prompt_id = hopline_core::model::EntityId::new().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
-        guard(&self.pending).insert(prompt_id.clone(), tx);
+        {
+            // Checked under the same lock `lock()` takes, so no prompt opens after a lock.
+            let mut p = guard(&self.pending);
+            if !p.open || p.generation != self.generation {
+                return None;
+            }
+            p.waiting.insert(prompt_id.clone(), tx);
+        }
         self.emitter.prompt(&PromptRequest {
             prompt_id: prompt_id.clone(),
             kind,
         });
         let got = tokio::time::timeout(self.timeout, rx).await;
-        guard(&self.pending).remove(&prompt_id);
+        guard(&self.pending).waiting.remove(&prompt_id);
         got.ok()?.ok()
     }
 }
@@ -173,12 +182,14 @@ impl AppState {
             emitter,
             pending: self.prompts.clone(),
             timeout: self.prompt_timeout,
+            generation: guard(&self.prompts).generation,
         }
     }
 
     pub fn respond_prompt(&self, prompt_id: String, response: PromptResponse) -> Result<()> {
         let answer = Answer::from(response);
         let tx = guard(&self.prompts)
+            .waiting
             .remove(&prompt_id)
             .ok_or_else(|| AppError::not_found("prompt (answered or timed out)"))?;
         // The asker may have just timed out; that is the same as expired.
@@ -191,11 +202,14 @@ impl AppState {
 #[tauri::command]
 #[specta::specta]
 pub async fn respond_prompt(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     prompt_id: String,
     response: PromptResponse,
 ) -> Result<()> {
-    state.respond_prompt(prompt_id, response)
+    blocking(state.inner(), move |s| {
+        s.respond_prompt(prompt_id, response)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -206,7 +220,7 @@ mod tests {
 
     #[tokio::test]
     async fn prompt_times_out_to_reject() {
-        let (_d, mut s) = state();
+        let (_d, mut s) = unlocked().await;
         s.prompt_timeout = Duration::from_millis(50);
         let rec = Arc::new(Recorder(Mutex::new(vec![])));
         let p = s.prompter(rec.clone());
@@ -215,7 +229,10 @@ mod tests {
             .await;
         assert_eq!(d, HostKeyDecision::Reject);
         let id = guard(&rec.0)[0].prompt_id.clone();
-        assert!(guard(&s.prompts).is_empty(), "pending entry removed");
+        assert!(
+            guard(&s.prompts).waiting.is_empty(),
+            "pending entry removed"
+        );
         let e = s
             .respond_prompt(id, PromptResponse::HostKey(HostKeyChoice::AcceptOnce))
             .unwrap_err();
@@ -224,8 +241,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn prompt_after_lock_rejects_without_emitting() {
+        let (_d, s) = unlocked().await;
+        let rec = Arc::new(Recorder(Mutex::new(vec![])));
+        let p = s.prompter(rec.clone());
+        s.lock().await.unwrap();
+        let t = std::time::Instant::now();
+        let d = p.host_key("web", "h", 22, "SHA256:x", "art").await;
+        assert_eq!(d, HostKeyDecision::Reject);
+        assert!(t.elapsed() < Duration::from_secs(1), "answered at once");
+        assert!(guard(&rec.0).is_empty(), "nothing shown after lock");
+        assert!(guard(&s.prompts).waiting.is_empty());
+    }
+
+    #[tokio::test]
     async fn prompt_answered_by_respond() {
-        let (_d, s) = state();
+        let (_d, s) = unlocked().await;
         let s = Arc::new(s);
         let rec = Arc::new(Recorder(Mutex::new(vec![])));
         let p = s.prompter(rec.clone());

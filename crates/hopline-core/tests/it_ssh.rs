@@ -1033,6 +1033,7 @@ fn build_hops_from_vault_inheritance() {
         created: "2026-11-18".into(),
         secret: key_secret,
         passphrase: Some(key_pass),
+        encrypted: true,
     };
     v.put_key(key.clone()).unwrap();
     let ident = |label: &str, user: &str, auth| Identity {
@@ -1152,4 +1153,39 @@ async fn unread_shell_does_not_stall_connection() {
         within(flood.events.recv()).await,
         Some(ShellEvent::Data(_))
     ));
+}
+
+/// A key accepted with AcceptAndSave is kept even when authentication then fails, so a
+/// retry with other credentials is not asked again.
+#[tokio::test]
+async fn accepted_key_kept_when_auth_fails() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let pool = ConnectionPool::new();
+    let p = Scripted::with(HostKeyDecision::AcceptAndSave, None, None);
+    let (tx, _rx) = mpsc::channel(8);
+    let e = within(pool.connect_chain(
+        vec![hop(ResolvedAuth::Password(secret("nope")))],
+        &known(None),
+        p.clone(),
+        tx,
+    ))
+    .await
+    .err()
+    .expect("auth fails");
+    assert!(matches!(e, CoreError::AuthFailed { .. }), "{e}");
+    let saved = pool.take_new_host_keys();
+    assert_eq!(saved.len(), 1, "accepted key survives the auth failure");
+
+    let (tx, _rx) = mpsc::channel(8);
+    within(pool.connect_chain(
+        vec![hop(ResolvedAuth::Password(secret("test")))],
+        &known_with(saved),
+        p.clone(),
+        tx,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(p.calls().len(), 1, "one host-key prompt in total");
 }

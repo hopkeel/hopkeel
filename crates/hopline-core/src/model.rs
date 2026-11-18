@@ -204,6 +204,10 @@ pub struct SshKey {
     pub secret: EntityId,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub passphrase: Option<EntityId>,
+    /// The stored private key is passphrase-protected; recorded when it is stored, so
+    /// listing keys never decrypts them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub encrypted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

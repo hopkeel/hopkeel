@@ -138,7 +138,8 @@ impl ConnectionPool {
             .count()
     }
 
-    /// Host keys the user chose to save while connecting; the caller persists them.
+    /// Host keys the user chose to save while connecting, including on attempts that then
+    /// failed authentication; the caller persists them.
     pub fn take_new_host_keys(&self) -> Vec<KnownHostEntry> {
         std::mem::take(&mut *self.new_host_keys.lock().unwrap_or_else(|e| e.into_inner()))
     }
@@ -238,22 +239,26 @@ impl ConnectionPool {
                 Transport::Stream(Box::new(ch.into_stream()))
             }
         };
-        let (mut conn, entry) = Connection::connect_reporting(
+        let save = super::connection::Saved::default();
+        let res = Connection::connect_reporting(
             hop,
             known,
             prompter,
             transport,
             None,
             super::connection::CONNECT_TIMEOUT,
+            save.clone(),
             on_auth,
         )
-        .await?;
-        if let Some(e) = entry {
+        .await;
+        // Kept even when authentication failed: the user did accept this key.
+        if let Some(e) = save.lock().unwrap_or_else(|e| e.into_inner()).take() {
             self.new_host_keys
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push(e);
         }
+        let mut conn = res?;
         conn.parent = parent;
         Ok(Arc::new(conn))
     }

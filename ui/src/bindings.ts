@@ -48,7 +48,7 @@ export const commands = {
 	changeKeyPassphrase: (id: string, oldPassphrase: string | null, newPassphrase: string | null, options?: InvokeOptions) => __TAURI_INVOKE<KeySummary>("change_key_passphrase", { id, oldPassphrase, newPassphrase }, options),
 	/**  Refused with `KeyInUse` while an identity uses the key. */
 	deleteKey: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_key", { id }, options),
-	connect: (hostId: string | null, quick: string | null, cols: number, rows: number, onData: Channel<number[]>, onEvent: Channel<SessionEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("connect", { hostId, quick, cols, rows, onData, onEvent }, options),
+	connect: (hostId: string | null, quick: string | null, cols: number, rows: number, onData: Channel<ArrayBuffer>, onEvent: Channel<SessionEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("connect", { hostId, quick, cols, rows, onData, onEvent }, options),
 	sessionWrite: (id: string, data: number[], options?: InvokeOptions) => __TAURI_INVOKE<null>("session_write", { id, data }, options),
 	sessionResize: (id: string, cols: number, rows: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_resize", { id, cols, rows }, options),
 	sessionClose: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_close", { id }, options),
@@ -205,7 +205,9 @@ export type SessionEvent = { type: "Progress"; data: ChainProgressDto } |
 /**  Exit status; None when the remote process died from a signal. */
 { type: "Exit"; data?: number | null } | 
 /**  Some(reason) when the connection was lost rather than the shell closed. */
-{ type: "Closed"; data?: string | null };
+{ type: "Closed"; data?: string | null } | 
+/**  Something went wrong that does not end the session (never secret). */
+{ type: "Warning"; data: string };
 
 export type TerminalForm = {
 	theme: string | null,

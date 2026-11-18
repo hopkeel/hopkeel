@@ -48,6 +48,7 @@ pub struct NewKey {
     comment: String,
     /// Sealed beside the key; only for an encrypted key.
     passphrase: Option<SecretString>,
+    encrypted: bool,
 }
 
 /// Seal the key text (and passphrase) and add the key, as one commit.
@@ -57,6 +58,7 @@ pub fn add_key(v: &mut Vault, ks: &KeyStore, label: &str, new: NewKey) -> Result
         public,
         comment,
         passphrase,
+        encrypted,
     } = new;
     let key_type = public.split(' ').next().unwrap_or_default().to_owned();
     v.batch(
@@ -76,6 +78,7 @@ pub fn add_key(v: &mut Vault, ks: &KeyStore, label: &str, new: NewKey) -> Result
                 created: today(),
                 secret,
                 passphrase,
+                encrypted,
             };
             v.put_key(key.clone())?;
             Ok(v.key(key.id).cloned().unwrap_or(key))
@@ -99,6 +102,7 @@ pub fn generate(kind: KeyKind, label: &str, passphrase: Option<SecretString>) ->
         text: openssh(&key, passphrase.as_ref())?,
         public: key.public_key().to_openssh().map_err(invalid)?,
         comment: label.to_owned(),
+        encrypted: passphrase.is_some(),
         passphrase,
     })
 }
@@ -120,7 +124,13 @@ pub fn parse(text: SecretString, passphrase: Option<SecretString>) -> Result<New
         public,
         comment: k.comment().to_string(),
         passphrase: passphrase.filter(|_| enc),
+        encrypted: enc,
     })
+}
+
+/// A private key file, read in core: symlinks and non-regular files are refused.
+pub fn read_key_file(path: &std::path::Path) -> Result<SecretString> {
+    crate::import::ssh_config::read_key_file(path).map_err(invalid)
 }
 
 pub fn generate_key(
@@ -198,6 +208,7 @@ pub fn change_passphrase(
         |v| {
             let mut k = key.clone();
             k.secret = v.put_secret(new_text, &recipients(ks))?.0;
+            k.encrypted = new.is_some();
             k.passphrase = new
                 .map(|p| v.put_secret(p, &recipients(ks)).map(|(id, _)| id))
                 .transpose()?;
@@ -238,6 +249,7 @@ mod tests {
         for kind in [KeyKind::Ed25519, KeyKind::Ecdsa256] {
             let k = generate_key(&mut v, &ks, "gen", kind, pass("hunter2")).unwrap();
             assert!(is_encrypted(&v, &ks, &k).unwrap());
+            assert!(k.encrypted);
             let text = v.get_secret(k.secret, &ks).unwrap();
             let back =
                 russh::keys::decode_secret_key(text.expose_secret(), Some("hunter2")).unwrap();
@@ -272,7 +284,7 @@ mod tests {
         let c = repo.find_commit(head(&d)).unwrap();
         assert_eq!(c.parent_id(0).unwrap(), before);
         assert!(v.get_secret(k.secret, &ks).is_err(), "old secret removed");
-        assert!(is_encrypted(&v, &ks, &k2).unwrap());
+        assert!(is_encrypted(&v, &ks, &k2).unwrap() && k2.encrypted);
         let text = v.get_secret(k2.secret, &ks).unwrap();
         russh::keys::decode_secret_key(text.expose_secret(), Some("new")).unwrap();
         // Wrong old passphrase is refused; stored passphrase is used when old is None.
@@ -281,7 +293,7 @@ mod tests {
             Err(CoreError::InvalidKey(_))
         ));
         let k3 = change_passphrase(&mut v, &ks, k.id, None, None).unwrap();
-        assert!(!is_encrypted(&v, &ks, &k3).unwrap());
+        assert!(!is_encrypted(&v, &ks, &k3).unwrap() && !k3.encrypted);
         assert!(k3.passphrase.is_none());
     }
 
@@ -303,7 +315,7 @@ mod tests {
             Err(CoreError::InvalidKey(_))
         ));
         let k = import_key(&mut v, &ks, "k", text(), pass("pw")).unwrap();
-        assert!(is_encrypted(&v, &ks, &k).unwrap());
+        assert!(is_encrypted(&v, &ks, &k).unwrap() && k.encrypted);
         assert_eq!(
             v.get_secret(k.passphrase.unwrap(), &ks)
                 .unwrap()

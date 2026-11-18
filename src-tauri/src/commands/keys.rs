@@ -6,12 +6,12 @@ use hopline_core::ssh::known_hosts::fingerprint;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use std::sync::Arc;
 use tauri::State;
-use zeroize::Zeroizing;
 
 use super::vault::ImportReportDto;
 use crate::error::{AppError, Result};
-use crate::state::{parse_id, AppState, Unlocked};
+use crate::state::{blocking, parse_id, AppState, Unlocked};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
@@ -47,8 +47,8 @@ fn summary(u: &Unlocked, k: &SshKey) -> KeySummary {
         label: k.label.clone(),
         key_type: k.key_type.clone(),
         fingerprint: ssh_key_fingerprint(&k.public_key),
-        // A secret that will not open must not fail the whole list.
-        has_passphrase: keys::is_encrypted(&u.vault, &u.keys, k).unwrap_or(k.passphrase.is_some()),
+        // Recorded when the key was stored: listing never decrypts.
+        has_passphrase: k.encrypted || k.passphrase.is_some(),
         vault: u.vault.id().to_string(),
         used_by: used_by(u, k.id),
         created: k.created.clone(),
@@ -122,17 +122,11 @@ impl AppState {
         passphrase: Option<String>,
         vault_id: String,
     ) -> Result<KeySummary> {
+        self.with(|u| check_vault(u, &vault_id))?;
         let text = match (pem, path) {
             (Some(p), None) => SecretString::from(p),
-            (None, Some(path)) => {
-                if !std::fs::metadata(&path)?.is_file() {
-                    return Err(AppError::new("InvalidKey", "not a regular file"));
-                }
-                let bytes = Zeroizing::new(std::fs::read(path)?);
-                let s = std::str::from_utf8(&bytes)
-                    .map_err(|_| AppError::new("InvalidKey", "not a text private key"))?;
-                SecretString::from(s.to_owned())
-            }
+            // Read in core, which refuses symlinks and non-regular files.
+            (None, Some(path)) => keys::read_key_file(std::path::Path::new(&path))?,
             _ => return Err(AppError::invalid("give either pem or path")),
         };
         let passphrase = secret(passphrase);
@@ -209,8 +203,8 @@ impl AppState {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn list_keys(state: State<'_, AppState>) -> Result<Vec<KeySummary>> {
-    state.list_keys()
+pub async fn list_keys(state: State<'_, Arc<AppState>>) -> Result<Vec<KeySummary>> {
+    blocking(state.inner(), move |s| s.list_keys()).await
 }
 
 /// `key_type` defaults to ed25519. A passphrase encrypts the stored key and is itself
@@ -218,68 +212,77 @@ pub async fn list_keys(state: State<'_, AppState>) -> Result<Vec<KeySummary>> {
 #[tauri::command]
 #[specta::specta]
 pub async fn generate_key(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     label: String,
     key_type: Option<KeyType>,
     passphrase: Option<String>,
     vault_id: String,
 ) -> Result<KeySummary> {
-    state.generate_key(label, key_type, passphrase, vault_id)
+    blocking(state.inner(), move |s| {
+        s.generate_key(label, key_type, passphrase, vault_id)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn import_key(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     label: String,
     pem: Option<String>,
     path: Option<String>,
     passphrase: Option<String>,
     vault_id: String,
 ) -> Result<KeySummary> {
-    state.import_key(label, pem, path, passphrase, vault_id)
+    blocking(state.inner(), move |s| {
+        s.import_key(label, pem, path, passphrase, vault_id)
+    })
+    .await
 }
 
 /// Imports `~/.ssh/id_*` (not `.pub`, not symlinks), skipping keys already present.
 #[tauri::command]
 #[specta::specta]
-pub async fn import_ssh_dir(state: State<'_, AppState>) -> Result<ImportReportDto> {
-    state.import_ssh_dir()
+pub async fn import_ssh_dir(state: State<'_, Arc<AppState>>) -> Result<ImportReportDto> {
+    blocking(state.inner(), move |s| s.import_ssh_dir()).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn public_key(state: State<'_, AppState>, id: String) -> Result<String> {
-    state.public_key(id)
+pub async fn public_key(state: State<'_, Arc<AppState>>, id: String) -> Result<String> {
+    blocking(state.inner(), move |s| s.public_key(id)).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn rename_key(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     id: String,
     label: String,
 ) -> Result<KeySummary> {
-    state.rename_key(id, label)
+    blocking(state.inner(), move |s| s.rename_key(id, label)).await
 }
 
 /// `new` is reserved in TypeScript, hence the longer argument names.
 #[tauri::command]
 #[specta::specta]
 pub async fn change_key_passphrase(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     id: String,
     old_passphrase: Option<String>,
     new_passphrase: Option<String>,
 ) -> Result<KeySummary> {
-    state.change_key_passphrase(id, old_passphrase, new_passphrase)
+    blocking(state.inner(), move |s| {
+        s.change_key_passphrase(id, old_passphrase, new_passphrase)
+    })
+    .await
 }
 
 /// Refused with `KeyInUse` while an identity uses the key.
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_key(state: State<'_, AppState>, id: String) -> Result<()> {
-    state.delete_key(id)
+pub async fn delete_key(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
+    blocking(state.inner(), move |s| s.delete_key(id)).await
 }
 
 #[cfg(test)]
@@ -321,6 +324,74 @@ mod tests {
         .unwrap();
         s.delete_key(k.id).unwrap();
         assert!(s.list_keys().unwrap().is_empty());
+    }
+
+    fn ed25519(pass: Option<&str>) -> String {
+        let k = ssh_key::PrivateKey::random(
+            &mut ssh_key::rand_core::OsRng,
+            ssh_key::Algorithm::Ed25519,
+        )
+        .unwrap();
+        let k = match pass {
+            Some(p) => k.encrypt(&mut ssh_key::rand_core::OsRng, p).unwrap(),
+            None => k,
+        };
+        k.to_openssh(ssh_key::LineEnding::LF).unwrap().to_string()
+    }
+
+    #[tokio::test]
+    async fn import_key_path_goes_through_core_loader() {
+        let (d, s) = state();
+        let e = s
+            .import_key(
+                "k".into(),
+                None,
+                Some("/nonexistent".into()),
+                None,
+                "v".into(),
+            )
+            .unwrap_err();
+        assert_eq!(e.kind, "Locked", "locked check before any read");
+        let (d2, s) = unlocked().await;
+        drop(d);
+        let real = d2.path().join("real_key");
+        std::fs::write(&real, ed25519(None)).unwrap();
+        #[cfg(unix)]
+        {
+            let link = d2.path().join("link_key");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            let e = s
+                .import_key(
+                    "k".into(),
+                    None,
+                    Some(link.display().to_string()),
+                    None,
+                    vault_id(&s),
+                )
+                .unwrap_err();
+            assert_eq!(e.kind, "InvalidKey", "{}", e.message);
+        }
+        s.import_key(
+            "k".into(),
+            None,
+            Some(real.display().to_string()),
+            None,
+            vault_id(&s),
+        )
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn list_keys_never_decrypts() {
+        let (d, s) = unlocked().await;
+        let ssh = d.path().join("ssh");
+        std::fs::create_dir_all(&ssh).unwrap();
+        // Encrypted, imported without its passphrase: only the stored flag knows.
+        std::fs::write(ssh.join("id_enc"), ed25519(Some("pw"))).unwrap();
+        assert_eq!(s.import_ssh_dir().unwrap().keys_added, 1);
+        std::fs::remove_dir_all(s.paths.vault.join("secrets")).unwrap();
+        let keys = s.list_keys().unwrap();
+        assert!(keys[0].has_passphrase);
     }
 
     #[tokio::test]
@@ -384,10 +455,21 @@ mod tests {
         std::fs::write(ssh.join("id_ed25519"), text.as_bytes()).unwrap();
         std::fs::write(ssh.join("id_ed25519.pub"), "ssh-ed25519 AAAA x").unwrap();
         std::fs::write(ssh.join("config"), "").unwrap();
+        // The symlink points at a different key, so skipping it is observable.
+        let other = d.path().join("elsewhere_key");
+        std::fs::write(&other, ed25519(None)).unwrap();
         #[cfg(unix)]
-        std::os::unix::fs::symlink(ssh.join("id_ed25519"), ssh.join("id_link")).unwrap();
+        std::os::unix::fs::symlink(&other, ssh.join("id_link")).unwrap();
         let r = s.import_ssh_dir().unwrap();
         assert_eq!(r.keys_added, 1);
+        #[cfg(unix)]
+        assert!(
+            r.skipped
+                .iter()
+                .any(|(f, why)| f.ends_with("id_link") && why.contains("symlink")),
+            "{:?}",
+            r.skipped
+        );
         assert_eq!(s.import_ssh_dir().unwrap().keys_added, 0, "deduped");
         // The same key pasted as text is a conflict.
         let e = s

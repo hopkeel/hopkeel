@@ -1,6 +1,7 @@
 //! Hosts, identities and folder settings. Forms carry ids as strings and never carry
 //! secret plaintext back to the webview.
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use hopline_core::model::{
     AuthMethod, EntityId, FolderPath, FolderSettings, Host, Identity, TerminalPrefs,
@@ -12,7 +13,7 @@ use specta::Type;
 use tauri::State;
 
 use crate::error::{AppError, Result};
-use crate::state::{parse_id, AppState};
+use crate::state::{blocking, parse_id, AppState};
 
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct HostSummary {
@@ -423,71 +424,75 @@ impl AppState {
 
 #[tauri::command]
 #[specta::specta]
-pub async fn list_hosts(state: State<'_, AppState>) -> Result<Vec<HostSummary>> {
-    state.list_hosts()
+pub async fn list_hosts(state: State<'_, Arc<AppState>>) -> Result<Vec<HostSummary>> {
+    blocking(state.inner(), move |s| s.list_hosts()).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_host(state: State<'_, AppState>, id: String) -> Result<HostForm> {
-    state.get_host(id)
+pub async fn get_host(state: State<'_, Arc<AppState>>, id: String) -> Result<HostForm> {
+    blocking(state.inner(), move |s| s.get_host(id)).await
 }
 
 /// Returns the host id (new or existing).
 #[tauri::command]
 #[specta::specta]
-pub async fn save_host(state: State<'_, AppState>, form: HostForm) -> Result<String> {
-    state.save_host(form)
+pub async fn save_host(state: State<'_, Arc<AppState>>, form: HostForm) -> Result<String> {
+    blocking(state.inner(), move |s| s.save_host(form)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_host(state: State<'_, AppState>, id: String) -> Result<()> {
-    state.delete_host(id)
+pub async fn delete_host(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
+    blocking(state.inner(), move |s| s.delete_host(id)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn move_host(state: State<'_, AppState>, id: String, folder: Vec<String>) -> Result<()> {
-    state.move_host(id, folder)
+pub async fn move_host(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    folder: Vec<String>,
+) -> Result<()> {
+    blocking(state.inner(), move |s| s.move_host(id, folder)).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn get_folder_settings(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     folder: Vec<String>,
 ) -> Result<FolderSettingsForm> {
-    state.get_folder_settings(folder)
+    blocking(state.inner(), move |s| s.get_folder_settings(folder)).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn save_folder_settings(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     folder: Vec<String>,
     form: FolderSettingsForm,
 ) -> Result<()> {
-    state.save_folder_settings(folder, form)
+    blocking(state.inner(), move |s| s.save_folder_settings(folder, form)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn list_identities(state: State<'_, AppState>) -> Result<Vec<IdentitySummary>> {
-    state.list_identities()
+pub async fn list_identities(state: State<'_, Arc<AppState>>) -> Result<Vec<IdentitySummary>> {
+    blocking(state.inner(), move |s| s.list_identities()).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn get_identity(state: State<'_, AppState>, id: String) -> Result<IdentityView> {
-    state.get_identity(id)
+pub async fn get_identity(state: State<'_, Arc<AppState>>, id: String) -> Result<IdentityView> {
+    blocking(state.inner(), move |s| s.get_identity(id)).await
 }
 
 /// Returns the identity id. A given password is sealed at once and never returned.
 #[tauri::command]
 #[specta::specta]
-pub async fn save_identity(state: State<'_, AppState>, form: IdentityForm) -> Result<String> {
-    state.save_identity(form)
+pub async fn save_identity(state: State<'_, Arc<AppState>>, form: IdentityForm) -> Result<String> {
+    blocking(state.inner(), move |s| s.save_identity(form)).await
 }
 
 #[cfg(test)]

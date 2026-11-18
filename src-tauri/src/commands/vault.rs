@@ -14,7 +14,7 @@ use tauri::State;
 use zeroize::Zeroizing;
 
 use crate::error::{AppError, Result};
-use crate::state::{guard, parse_id, AppState, Unlocked};
+use crate::state::{blocking, guard, parse_id, AppState, Unlocked};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub enum AppStatus {
@@ -76,6 +76,8 @@ impl From<ImportReport> for ImportReportDto {
 }
 
 const RECENT_MAX: usize = 20;
+/// Same rule as the setup screen.
+const MIN_PASSPHRASE: usize = 12;
 
 fn open_or_create(root: &std::path::Path) -> Result<Vault> {
     if root.join(".hopline").join("vault.toml").exists() {
@@ -96,10 +98,15 @@ impl AppState {
         }
     }
 
-    pub async fn setup(&self, passphrase: String, device_name: String) -> Result<RecoveryText> {
+    pub fn setup(&self, passphrase: String, device_name: String) -> Result<RecoveryText> {
         let passphrase = SecretString::from(passphrase);
         if self.app_status() != AppStatus::Setup {
             return Err(AppError::new("Conflict", "Hopline is already set up"));
+        }
+        if passphrase.expose_secret().chars().count() < MIN_PASSPHRASE {
+            return Err(AppError::invalid(format!(
+                "the passphrase needs at least {MIN_PASSPHRASE} characters"
+            )));
         }
         if device_name.trim().is_empty() {
             return Err(AppError::invalid("device name is required"));
@@ -114,18 +121,20 @@ impl AppState {
         let (keys, recovery) = created?;
         let known = self.known_hosts(&vault)?;
         *guard(&self.inner) = Some(Unlocked { keys, vault, known });
+        guard(&self.prompts).open = true;
         let text = recovery.display();
         Ok(RecoveryText(Zeroizing::new(
             text.expose_secret().to_owned(),
         )))
     }
 
-    pub async fn unlock(&self, passphrase: String) -> Result<()> {
+    pub fn unlock(&self, passphrase: String) -> Result<()> {
         let passphrase = SecretString::from(passphrase);
         let keys = KeyStore::unlock(&self.paths.keys, &passphrase)?;
         let vault = open_or_create(&self.paths.vault)?;
         let known = self.known_hosts(&vault)?;
         *guard(&self.inner) = Some(Unlocked { keys, vault, known });
+        guard(&self.prompts).open = true;
         Ok(())
     }
 
@@ -135,10 +144,15 @@ impl AppState {
         guard(&self.inner).take();
         // Before the closes below, so a stalled close cannot delay rejecting a connect.
         *guard(&self.pool) = Arc::new(ConnectionPool::new());
-        guard(&self.prompts).clear();
+        {
+            let mut p = guard(&self.prompts);
+            p.open = false;
+            p.generation += 1;
+            p.waiting.clear();
+        }
         let sessions: Vec<_> = guard(&self.sessions).drain().map(|(_, s)| s).collect();
         for s in sessions {
-            let _ = s.shell.close().await;
+            s.end().await;
         }
         Ok(())
     }
@@ -204,33 +218,49 @@ impl AppState {
         self.with(|_| Ok(self.read_recent()))
     }
 
-    fn read_recent(&self) -> Vec<String> {
+    pub(crate) fn read_recent(&self) -> Vec<String> {
         std::fs::read(&self.paths.recent)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default()
     }
 
-    /// Most recent first, at most 20, replaced atomically (temp file + rename).
+    /// Most recent first, at most 20. Read-modify-write under `recent_lock`; replaced
+    /// atomically through a unique, fsynced temp file.
     pub fn record_recent(&self, host_id: &str) -> Result<()> {
+        use std::io::Write;
+        let _one_writer = guard(&self.recent_lock);
         let mut list = self.read_recent();
         list.retain(|x| x != host_id);
         list.insert(0, host_id.to_owned());
         list.truncate(RECENT_MAX);
         let body = serde_json::to_vec(&list).map_err(|e| AppError::new("Io", e.to_string()))?;
-        let tmp = self.paths.recent.with_extension("json.tmp");
-        if let Some(dir) = self.paths.recent.parent() {
-            std::fs::create_dir_all(dir)?;
+        let dir = self
+            .paths
+            .recent
+            .parent()
+            .unwrap_or(std::path::Path::new("."));
+        std::fs::create_dir_all(dir)?;
+        let tmp = dir.join(format!(".recent.json.{}.tmp", EntityId::new()));
+        let res = (|| -> std::io::Result<()> {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            f.write_all(&body)?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, &self.paths.recent)
+        })();
+        if res.is_err() {
+            let _ = std::fs::remove_file(&tmp);
         }
-        std::fs::write(&tmp, body)?;
-        std::fs::rename(&tmp, &self.paths.recent)?;
-        Ok(())
+        Ok(res?)
     }
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn app_status(state: State<'_, AppState>) -> Result<AppStatus> {
+pub async fn app_status(state: State<'_, Arc<AppState>>) -> Result<AppStatus> {
     Ok(state.app_status())
 }
 
@@ -239,64 +269,64 @@ pub async fn app_status(state: State<'_, AppState>) -> Result<AppStatus> {
 #[tauri::command]
 #[specta::specta]
 pub async fn setup(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     passphrase: String,
     device_name: String,
 ) -> Result<RecoveryText> {
-    state.setup(passphrase, device_name).await
+    blocking(state.inner(), move |s| s.setup(passphrase, device_name)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn unlock(state: State<'_, AppState>, passphrase: String) -> Result<()> {
-    state.unlock(passphrase).await
+pub async fn unlock(state: State<'_, Arc<AppState>>, passphrase: String) -> Result<()> {
+    blocking(state.inner(), move |s| s.unlock(passphrase)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn lock(state: State<'_, AppState>) -> Result<()> {
+pub async fn lock(state: State<'_, Arc<AppState>>) -> Result<()> {
     state.lock().await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn vault_load_errors(state: State<'_, AppState>) -> Result<Vec<LoadErrorDto>> {
-    state.vault_load_errors()
+pub async fn vault_load_errors(state: State<'_, Arc<AppState>>) -> Result<Vec<LoadErrorDto>> {
+    blocking(state.inner(), move |s| s.vault_load_errors()).await
 }
 
 /// `path` defaults to `~/.ssh/config`.
 #[tauri::command]
 #[specta::specta]
 pub async fn import_ssh_config(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     path: Option<String>,
 ) -> Result<ImportReportDto> {
-    state.import_ssh_config(path)
+    blocking(state.inner(), move |s| s.import_ssh_config(path)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn list_views(state: State<'_, AppState>) -> Result<Vec<ViewForm>> {
-    state.list_views()
+pub async fn list_views(state: State<'_, Arc<AppState>>) -> Result<Vec<ViewForm>> {
+    blocking(state.inner(), move |s| s.list_views()).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn save_view(state: State<'_, AppState>, view: ViewForm) -> Result<String> {
-    state.save_view(view)
+pub async fn save_view(state: State<'_, Arc<AppState>>, view: ViewForm) -> Result<String> {
+    blocking(state.inner(), move |s| s.save_view(view)).await
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_view(state: State<'_, AppState>, id: String) -> Result<()> {
-    state.delete_view(id)
+pub async fn delete_view(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
+    blocking(state.inner(), move |s| s.delete_view(id)).await
 }
 
 /// Host ids, most recently connected first.
 #[tauri::command]
 #[specta::specta]
-pub async fn recent_hosts(state: State<'_, AppState>) -> Result<Vec<String>> {
-    state.recent_hosts()
+pub async fn recent_hosts(state: State<'_, Arc<AppState>>) -> Result<Vec<String>> {
+    blocking(state.inner(), move |s| s.recent_hosts()).await
 }
 
 #[cfg(test)]
@@ -308,23 +338,51 @@ mod tests {
     async fn setup_then_unlock_roundtrip() {
         let (_d, s) = state();
         assert_eq!(s.app_status(), AppStatus::Setup);
-        let rec = s.setup("correct horse".into(), "dev".into()).await.unwrap();
+        let rec = s
+            .setup("correct horse battery".into(), "dev".into())
+            .unwrap();
         let text = serde_json::to_string(&rec).unwrap();
         assert!(
             text.starts_with("\"AGE-SECRET-KEY-1"),
             "recovery key shown once"
         );
         assert_eq!(s.app_status(), AppStatus::Unlocked);
-        let e = s.setup("x".into(), "dev".into()).await.err().unwrap();
+        let e = s.setup("x".into(), "dev".into()).err().unwrap();
         assert_eq!(e.kind, "Conflict", "setup refuses an existing store");
 
         s.lock().await.unwrap();
         assert_eq!(s.app_status(), AppStatus::Locked);
-        let e = s.unlock("wrong".into()).await.unwrap_err();
+        let e = s.unlock("wrong".into()).unwrap_err();
         assert_eq!(e.kind, "WrongPassphrase");
-        s.unlock("correct horse".into()).await.unwrap();
+        s.unlock("correct horse battery".into()).unwrap();
         assert_eq!(s.app_status(), AppStatus::Unlocked);
         assert!(s.list_views().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn setup_rejects_short_passphrase() {
+        let (_d, s) = state();
+        let e = s.setup("elevenchars".into(), "dev".into()).err().unwrap();
+        assert_eq!(e.kind, "InvalidInput");
+        assert_eq!(s.app_status(), AppStatus::Setup);
+    }
+
+    #[test]
+    fn recent_survives_concurrent_writers() {
+        let (_d, s) = state();
+        let s = std::sync::Arc::new(s);
+        let threads: Vec<_> = (0..8)
+            .map(|i| {
+                let s = s.clone();
+                std::thread::spawn(move || {
+                    for j in 0..10 {
+                        s.record_recent(&format!("t{i}-{j}")).unwrap();
+                    }
+                })
+            })
+            .collect();
+        threads.into_iter().for_each(|t| t.join().unwrap());
+        assert_eq!(s.read_recent().len(), 20, "no lost or torn writes");
     }
 
     #[tokio::test]
@@ -333,7 +391,7 @@ mod tests {
         s.lock().await.unwrap();
         std::fs::write(d.path().join("device").join("device.age"), b"junk").unwrap();
         assert_eq!(
-            s.unlock("correct horse".into()).await.unwrap_err().kind,
+            s.unlock("correct horse battery".into()).unwrap_err().kind,
             "KeyFileDamaged"
         );
     }

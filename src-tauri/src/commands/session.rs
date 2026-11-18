@@ -45,6 +45,8 @@ pub enum SessionEvent {
     Exit(Option<u32>),
     /// Some(reason) when the connection was lost rather than the shell closed.
     Closed(Option<String>),
+    /// Something went wrong that does not end the session (never secret).
+    Warning(String),
 }
 
 impl From<ChainProgress> for ChainProgressDto {
@@ -63,6 +65,22 @@ impl From<ChainProgress> for ChainProgressDto {
 }
 
 pub type Sink<T> = Arc<dyn Fn(T) + Send + Sync>;
+
+/// Terminal output sent as a raw IPC body: the UI's channel receives an `ArrayBuffer`
+/// (read it with `new Uint8Array(buf)`), not a JSON number array.
+pub struct RawBytes(pub Vec<u8>);
+
+impl tauri::ipc::IpcResponse for RawBytes {
+    fn body(self) -> tauri::Result<tauri::ipc::InvokeResponseBody> {
+        Ok(tauri::ipc::InvokeResponseBody::Raw(self.0))
+    }
+}
+
+impl specta::Type for RawBytes {
+    fn definition(_: &mut specta::Types) -> specta::datatype::DataType {
+        specta::datatype::DataType::Reference(specta_typescript::define("ArrayBuffer"))
+    }
+}
 
 /// `[user@]host[:port]`, with `[v6addr]` brackets for IPv6. The user defaults to the OS
 /// user and the port to 22.
@@ -158,15 +176,26 @@ impl AppState {
         })
     }
 
-    /// Dials `hops`, forwarding progress, then persists any host keys saved meanwhile (also
-    /// on failure: an earlier hop may have been accepted). Outer error: locked meanwhile.
+    /// A failed save must not cost the user a live connection: warn and carry on.
+    pub fn persist_or_warn(&self, entries: Vec<KnownHostEntry>, on_event: &Sink<SessionEvent>) {
+        if let Err(e) = self.persist_host_keys(entries) {
+            on_event(SessionEvent::Warning(format!(
+                "the accepted host key was not saved: {}",
+                e.message
+            )));
+        }
+    }
+
+    /// Dials `hops`, forwarding progress, then persists any host keys accepted with
+    /// AcceptAndSave, also when the dial failed (the core keeps a key accepted before an
+    /// authentication failure).
     async fn dial(
         &self,
         hops: Vec<Hop>,
         known: &KnownHosts,
         prompter: Arc<dyn Prompter>,
         on_event: &Sink<SessionEvent>,
-    ) -> Result<std::result::Result<Arc<Connection>, CoreError>> {
+    ) -> std::result::Result<Arc<Connection>, CoreError> {
         let pool = guard(&self.pool).clone();
         // The core reports Connecting only once it holds the hop's pool slot; a tab queued
         // behind another tab's prompt on a shared hop would otherwise show nothing.
@@ -188,8 +217,8 @@ impl AppState {
         };
         let res = pool.connect_chain(hops, known, prompter, tx).await;
         let _ = fwd.await;
-        self.persist_host_keys(pool.take_new_host_keys())?;
-        Ok(res)
+        self.persist_or_warn(pool.take_new_host_keys(), on_event);
+        res
     }
 
     /// Connects (`host_id` from the vault, or `quick` = `user@host:port`), opens a shell and
@@ -228,14 +257,15 @@ impl AppState {
             )),
         })?;
         let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter));
-        let mut res = self.dial(hops, &known, prompter.clone(), &on_event).await?;
+        let mut res = self.dial(hops, &known, prompter.clone(), &on_event).await;
         if let (Target::Quick(user, host, port), Err(CoreError::AuthFailed { .. })) =
             (&target, &res)
         {
-            // Re-read known hosts so a key saved on the first try is not asked again.
+            // `dial` saved a key accepted on the first try (even though auth failed) and
+            // rebuilt `known`, so re-reading it here means the retry is not asked again.
             let known = self.with(|u| Ok(u.known.clone()))?;
             let hop = quick_hop(user, host, *port, ResolvedAuth::KeyboardInteractive);
-            res = self.dial(vec![hop], &known, prompter, &on_event).await?;
+            res = self.dial(vec![hop], &known, prompter, &on_event).await;
         }
         let conn = res?;
         let mut shell = conn
@@ -253,28 +283,38 @@ impl AppState {
             if guard(&self.inner).is_none() {
                 return Err(AppError::locked());
             }
-            sessions.insert(
-                id.clone(),
-                Session {
-                    _conn: conn,
-                    shell: Arc::new(shell),
-                },
-            );
             let (all, sid) = (self.sessions.clone(), id.clone());
-            tokio::spawn(async move {
+            let events_sink = on_event.clone();
+            let pump = tokio::spawn(async move {
+                let mut closed = false;
                 while let Some(ev) = events.recv().await {
                     match ev {
                         ShellEvent::Data(b) => on_data(b.to_vec()),
                         ShellEvent::Exit(c) => on_event(SessionEvent::Exit(c)),
                         ShellEvent::Closed(r) => {
                             on_event(SessionEvent::Closed(r));
+                            closed = true;
                             break;
                         }
                     }
                 }
+                // The UI always gets a final Closed, even if the stream just ended.
+                if !closed {
+                    on_event(SessionEvent::Closed(None));
+                }
                 // Drops the session's Arc<Connection>, letting the pool evict it.
                 guard(&all).remove(&sid);
             });
+            // Still under the sessions lock, so the pump cannot remove before this insert.
+            sessions.insert(
+                id.clone(),
+                Session {
+                    _conn: conn,
+                    shell: Arc::new(shell),
+                    pump,
+                    on_event: events_sink,
+                },
+            );
         }
         if let Target::Host(h) = target {
             // Best effort: a failed write must not fail a live session.
@@ -298,12 +338,12 @@ impl AppState {
         Ok(self.session_shell(&id)?.resize(cols, rows).await?)
     }
 
-    /// The pump still delivers the final `Closed` event.
+    /// Ends the session at once and delivers `Closed(None)`; its connection is released.
     pub async fn session_close(&self, id: String) -> Result<()> {
         let s = guard(&self.sessions)
             .remove(&id)
             .ok_or_else(|| AppError::not_found("session"))?;
-        let _ = s.shell.close().await;
+        s.end().await;
         Ok(())
     }
 }
@@ -321,12 +361,12 @@ impl Emitter for AppEmitter {
 #[allow(clippy::too_many_arguments)]
 pub async fn connect(
     app: AppHandle,
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     host_id: Option<String>,
     quick: Option<String>,
     cols: u16,
     rows: u16,
-    on_data: Channel<Vec<u8>>,
+    on_data: Channel<RawBytes>,
     on_event: Channel<SessionEvent>,
 ) -> Result<String> {
     state
@@ -337,7 +377,7 @@ pub async fn connect(
             cols,
             rows,
             Arc::new(move |b| {
-                let _ = on_data.send(b);
+                let _ = on_data.send(RawBytes(b));
             }),
             Arc::new(move |e| {
                 let _ = on_event.send(e);
@@ -348,14 +388,18 @@ pub async fn connect(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn session_write(state: State<'_, AppState>, id: String, data: Vec<u8>) -> Result<()> {
+pub async fn session_write(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    data: Vec<u8>,
+) -> Result<()> {
     state.session_write(id, data).await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn session_resize(
-    state: State<'_, AppState>,
+    state: State<'_, Arc<AppState>>,
     id: String,
     cols: u16,
     rows: u16,
@@ -365,7 +409,7 @@ pub async fn session_resize(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn session_close(state: State<'_, AppState>, id: String) -> Result<()> {
+pub async fn session_close(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
     state.session_close(id).await
 }
 
@@ -434,6 +478,224 @@ mod tests {
             .unwrap();
         let n = s.with(|u| Ok(u.vault.known_hosts().count())).unwrap();
         assert_eq!(n, 2);
+    }
+
+    #[tokio::test]
+    async fn persist_failure_warns_instead_of_failing() {
+        let (_d, s) = state(); // locked: persisting cannot work
+        let got = Arc::new(std::sync::Mutex::new(vec![]));
+        let sink: Sink<SessionEvent> = {
+            let got = got.clone();
+            Arc::new(move |e| got.lock().unwrap().push(e))
+        };
+        s.persist_or_warn(vec![entry("a.example.com", 22, "K1")], &sink);
+        let got = got.lock().unwrap();
+        assert!(
+            matches!(&got[..], [SessionEvent::Warning(m)] if m.contains("host key")),
+            "{got:?}"
+        );
+    }
+
+    /// Answers every prompt at once: host keys AcceptAndSave, keyboard-interactive "test".
+    struct AutoAnswer {
+        pending: crate::state::Pending,
+        host_key_prompts: std::sync::atomic::AtomicU32,
+    }
+
+    impl Emitter for AutoAnswer {
+        fn prompt(&self, req: &PromptRequest) {
+            use super::super::prompt::{Answer, PromptKind};
+            use hopline_core::ssh::HostKeyDecision;
+            let answer = match &req.kind {
+                PromptKind::HostKey { .. } => {
+                    self.host_key_prompts
+                        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    Answer::HostKey(HostKeyDecision::AcceptAndSave)
+                }
+                PromptKind::KeyboardInteractive { prompts, .. } => Answer::Answers(
+                    prompts
+                        .iter()
+                        .map(|_| secrecy::SecretString::from("test".to_owned()))
+                        .collect(),
+                ),
+                PromptKind::Passphrase { .. } => Answer::Passphrase(None),
+            };
+            if let Some(tx) = guard(&self.pending).waiting.remove(&req.prompt_id) {
+                let _ = tx.send(answer);
+            }
+        }
+    }
+
+    fn live() -> bool {
+        let on = std::env::var("HOPLINE_IT").as_deref() == Ok("1");
+        if !on {
+            eprintln!("skipping: set HOPLINE_IT=1 and run scripts/it-up.sh");
+        }
+        on
+    }
+
+    fn fixture_key() -> String {
+        concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/sshd/keys/id_ed25519"
+        )
+        .into()
+    }
+
+    type Captured = (
+        Arc<std::sync::Mutex<Vec<u8>>>,
+        Arc<std::sync::Mutex<Vec<SessionEvent>>>,
+        Sink<Vec<u8>>,
+        Sink<SessionEvent>,
+    );
+
+    fn capture() -> Captured {
+        let data = Arc::new(std::sync::Mutex::new(vec![]));
+        let events = Arc::new(std::sync::Mutex::new(vec![]));
+        let (d, e) = (data.clone(), events.clone());
+        let on_data: Sink<Vec<u8>> = Arc::new(move |b| d.lock().unwrap().extend(b));
+        let on_event: Sink<SessionEvent> = Arc::new(move |ev| e.lock().unwrap().push(ev));
+        (data, events, on_data, on_event)
+    }
+
+    async fn until(what: &str, f: impl Fn() -> bool) {
+        let t = std::time::Instant::now();
+        while !f() {
+            assert!(
+                t.elapsed() < std::time::Duration::from_secs(10),
+                "timed out: {what}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn live_connect_echo_close() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let vid = s.with(|u| Ok(u.vault.id().to_string())).unwrap();
+        let key = s
+            .import_key("fixture".into(), None, Some(fixture_key()), None, vid)
+            .unwrap();
+        let ident = s
+            .save_identity(crate::commands::hosts::IdentityForm {
+                id: None,
+                label: "Test".into(),
+                username: "test".into(),
+                auth_type: crate::commands::hosts::AuthType::Key,
+                password: None,
+                key_id: Some(key.id),
+            })
+            .unwrap();
+        let host = s
+            .save_host(crate::commands::hosts::HostForm {
+                id: None,
+                label: "direct".into(),
+                hostname: "127.0.0.1".into(),
+                port: Some(2201),
+                folder: vec![],
+                identity: Some(ident),
+                jump: None,
+                env: Default::default(),
+                startup_snippet: None,
+                tags: vec![],
+                terminal: None,
+            })
+            .unwrap();
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let (data, events, on_data, on_event) = capture();
+        let id = s
+            .connect(
+                auto.clone(),
+                Some(host.clone()),
+                None,
+                80,
+                24,
+                on_data,
+                on_event,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            auto.host_key_prompts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        let saved: Vec<(String, u16)> = s
+            .with(|u| {
+                Ok(u.vault
+                    .known_hosts()
+                    .map(|e| (e.host.clone(), e.port))
+                    .collect())
+            })
+            .unwrap();
+        assert_eq!(saved, vec![("127.0.0.1".to_string(), 2201)]);
+        assert!(events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, SessionEvent::Progress(p) if p.state == HopStateDto::Up)));
+        assert_eq!(s.recent_hosts().unwrap(), vec![host]);
+
+        s.session_write(id.clone(), b"echo hi\n".to_vec())
+            .await
+            .unwrap();
+        until("hi", || {
+            String::from_utf8_lossy(&data.lock().unwrap()).contains("hi\r\n")
+        })
+        .await;
+        s.session_close(id.clone()).await.unwrap();
+        until("Closed", || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Closed(_)))
+        })
+        .await;
+        until("session removed", || guard(&s.sessions).is_empty()).await;
+    }
+
+    /// I1: quick connect with no agent fails auth, retries keyboard-interactive, and the
+    /// host key accepted on the first try is saved and not asked again.
+    #[tokio::test]
+    async fn live_quick_connect_retry_prompts_host_key_once() {
+        if !live() {
+            return;
+        }
+        // No agent, so the first attempt fails authentication after the host-key prompt.
+        std::env::remove_var("SSH_AUTH_SOCK");
+        let (_d, s) = unlocked().await;
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let (_data, _events, on_data, on_event) = capture();
+        let id = s
+            .connect(
+                auto.clone(),
+                None,
+                Some("test@127.0.0.1:2201".into()),
+                80,
+                24,
+                on_data,
+                on_event,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            auto.host_key_prompts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        let n = s.with(|u| Ok(u.vault.known_hosts().count())).unwrap();
+        assert_eq!(n, 1);
+        s.session_close(id).await.unwrap();
     }
 
     #[tokio::test]

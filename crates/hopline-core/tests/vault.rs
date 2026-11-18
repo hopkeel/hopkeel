@@ -301,6 +301,7 @@ fn keys_views_and_other_entities_roundtrip() {
         created: "2026-11-18".into(),
         secret: EntityId::new(),
         passphrase: None,
+        encrypted: false,
     };
     let w = View {
         id: EntityId::new(),
