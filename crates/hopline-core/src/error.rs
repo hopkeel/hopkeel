@@ -6,6 +6,19 @@ pub enum CoreError {
     Io(#[from] std::io::Error),
     #[error("parse error: {0}")]
     Parse(String),
+    #[error("vault was written by a newer version and is read-only")]
+    ReadOnlyVault,
+    #[error("dangling reference from {from:?} to {to:?}")]
+    DanglingRef {
+        from: crate::model::EntityId,
+        to: crate::model::EntityId,
+    },
+    #[error("jump cycle: {0:?}")]
+    JumpCycle(Vec<crate::model::EntityId>),
+    #[error("not found: {0}")]
+    NotFound(String),
+    #[error("conflict: {0}")]
+    Conflict(String),
 }
 
 impl From<toml::de::Error> for CoreError {

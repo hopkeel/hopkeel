@@ -1,0 +1,319 @@
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use hopline_core::model::*;
+use hopline_core::vault::Vault;
+use hopline_core::CoreError;
+use tempfile::TempDir;
+
+fn host(label: &str) -> Host {
+    Host {
+        id: EntityId::new(),
+        slug: String::new(),
+        label: label.into(),
+        hostname: format!("{label}.example.com"),
+        port: None,
+        identity: None,
+        jump: None,
+        env: BTreeMap::new(),
+        startup_snippet: None,
+        tags: vec![],
+        terminal: None,
+    }
+}
+
+fn identity(label: &str) -> Identity {
+    Identity {
+        id: EntityId::new(),
+        slug: String::new(),
+        label: label.into(),
+        username: "root".into(),
+        auth: AuthMethod::Agent,
+    }
+}
+
+fn folder(segs: &[&str]) -> FolderPath {
+    FolderPath::new(segs.iter().map(|s| s.to_string()).collect()).unwrap()
+}
+
+fn new_vault() -> (TempDir, Vault) {
+    let d = TempDir::new().unwrap();
+    let v = Vault::create(d.path(), "test").unwrap();
+    (d, v)
+}
+
+fn set_folder(v: &mut Vault, segs: &[&str], f: FolderSettings) {
+    v.put_folder_settings(&folder(segs), f).unwrap();
+}
+
+#[test]
+fn create_then_open_roundtrip() {
+    let (d, mut v) = new_vault();
+    assert!(Vault::create(d.path(), "again").is_err());
+    let i = identity("Me");
+    v.put_identity(i.clone()).unwrap();
+    let mut h = host("Web");
+    h.identity = Some(i.id);
+    let paths = v.put_host(&folder(&["prod"]), h.clone()).unwrap();
+    assert_eq!(paths, vec![PathBuf::from("hosts/prod/web.toml")]);
+    let v2 = Vault::open(d.path()).unwrap();
+    assert!(v2.load_errors().is_empty(), "{:?}", v2.load_errors());
+    assert!(!v2.read_only());
+    let (f, got) = v2.hosts().next().unwrap();
+    assert_eq!(f, &folder(&["prod"]));
+    assert_eq!(got.slug, "web");
+    assert_eq!(got.id, h.id);
+    assert_eq!(v2.identity(i.id).unwrap().slug, "me");
+    assert!(fs::read_to_string(d.path().join(".hopline/vault.toml"))
+        .unwrap()
+        .contains("format_version = \"1.0\""));
+}
+
+#[test]
+fn inherits_identity_from_grandparent_folder() {
+    let (_d, mut v) = new_vault();
+    let i = identity("Deploy");
+    v.put_identity(i.clone()).unwrap();
+    set_folder(
+        &mut v,
+        &["a"],
+        FolderSettings {
+            identity: Some(i.id),
+            ..Default::default()
+        },
+    );
+    let h = host("Deep");
+    v.put_host(&folder(&["a", "b", "c"]), h.clone()).unwrap();
+    let r = v.resolve_host(h.id).unwrap();
+    assert_eq!(r.identity.unwrap().id, i.id);
+    assert_eq!(r.folder, folder(&["a", "b", "c"]));
+}
+
+#[test]
+fn host_overrides_folder_jump() {
+    let (_d, mut v) = new_vault();
+    let (j1, j2, j3) = (host("J1"), host("J2"), host("J3"));
+    for j in [&j1, &j2, &j3] {
+        v.put_host(&FolderPath::root(), j.clone()).unwrap();
+    }
+    set_folder(
+        &mut v,
+        &["p"],
+        FolderSettings {
+            jump: Some(vec![j1.id, j2.id]),
+            ..Default::default()
+        },
+    );
+    let inherits = host("Inherits");
+    let mut overrides = host("Overrides");
+    overrides.jump = Some(vec![j3.id]);
+    v.put_host(&folder(&["p"]), inherits.clone()).unwrap();
+    v.put_host(&folder(&["p"]), overrides.clone()).unwrap();
+    assert_eq!(
+        v.resolve_host(inherits.id).unwrap().jump,
+        vec![j1.id, j2.id]
+    );
+    assert_eq!(v.resolve_host(overrides.id).unwrap().jump, vec![j3.id]);
+}
+
+#[test]
+fn env_merges_child_wins() {
+    let (_d, mut v) = new_vault();
+    let env = |kv: &[(&str, &str)]| -> BTreeMap<String, String> {
+        kv.iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect()
+    };
+    set_folder(
+        &mut v,
+        &[],
+        FolderSettings {
+            env: Some(env(&[("A", "root"), ("B", "root")])),
+            ..Default::default()
+        },
+    );
+    set_folder(
+        &mut v,
+        &["x"],
+        FolderSettings {
+            env: Some(env(&[("B", "x"), ("C", "x")])),
+            ..Default::default()
+        },
+    );
+    let mut h = host("H");
+    h.env = env(&[("C", "host")]);
+    v.put_host(&folder(&["x"]), h.clone()).unwrap();
+    assert_eq!(
+        v.resolve_host(h.id).unwrap().env,
+        env(&[("A", "root"), ("B", "x"), ("C", "host")])
+    );
+}
+
+#[test]
+fn dangling_identity_ref_errors() {
+    let (_d, mut v) = new_vault();
+    let mut h = host("H");
+    let ghost = EntityId::new();
+    h.identity = Some(ghost);
+    v.put_host(&FolderPath::root(), h.clone()).unwrap();
+    match v.resolve_host(h.id) {
+        Err(CoreError::DanglingRef { from, to }) => assert_eq!((from, to), (h.id, ghost)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn jump_cycle_detected() {
+    let (_d, mut v) = new_vault();
+    let (mut a, mut b) = (host("A"), host("B"));
+    a.jump = Some(vec![b.id]);
+    b.jump = Some(vec![a.id]);
+    v.put_host(&FolderPath::root(), a.clone()).unwrap();
+    v.put_host(&FolderPath::root(), b.clone()).unwrap();
+    assert!(
+        matches!(v.resolve_host(a.id), Err(CoreError::JumpCycle(c)) if c.contains(&a.id) && c.contains(&b.id))
+    );
+}
+
+#[test]
+fn invalid_toml_listed_not_fatal() {
+    let (d, mut v) = new_vault();
+    v.put_host(&folder(&["prod"]), host("Ok")).unwrap();
+    let bad = d.path().join("hosts/prod/bad.toml");
+    fs::write(&bad, "this is = = not toml").unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.hosts().count(), 1);
+    assert_eq!(v.load_errors().len(), 1);
+    assert_eq!(v.load_errors()[0].path, Path::new("hosts/prod/bad.toml"));
+    v.put_host(&folder(&["prod"]), host("Other")).unwrap();
+    assert_eq!(fs::read(&bad).unwrap(), b"this is = = not toml");
+}
+
+#[test]
+fn newer_major_version_is_read_only() {
+    let (d, mut v) = new_vault();
+    v.put_host(&FolderPath::root(), host("H")).unwrap();
+    let p = d.path().join(".hopline/vault.toml");
+    let s = fs::read_to_string(&p)
+        .unwrap()
+        .replace("\"1.0\"", "\"2.0\"");
+    fs::write(&p, s).unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    assert!(v.read_only());
+    assert_eq!(v.hosts().count(), 1);
+    let id = v.hosts().next().unwrap().1.id;
+    assert!(matches!(
+        v.put_host(&FolderPath::root(), host("New")),
+        Err(CoreError::ReadOnlyVault)
+    ));
+    assert!(matches!(v.delete_host(id), Err(CoreError::ReadOnlyVault)));
+    assert!(matches!(
+        v.put_folder_settings(&FolderPath::root(), FolderSettings::default()),
+        Err(CoreError::ReadOnlyVault)
+    ));
+    assert!(!d.path().join("hosts/new.toml").exists());
+}
+
+#[test]
+fn slug_collisions_and_stable_updates() {
+    let (_d, mut v) = new_vault();
+    let (a, b) = (host("Web"), host("Web"));
+    v.put_host(&FolderPath::root(), a.clone()).unwrap();
+    let p = v.put_host(&FolderPath::root(), b.clone()).unwrap();
+    assert_eq!(p, vec![PathBuf::from("hosts/web-2.toml")]);
+    // Updating b (slug now empty in caller's copy, label unchanged) keeps web-2.
+    let p = v.put_host(&FolderPath::root(), b.clone()).unwrap();
+    assert_eq!(p, vec![PathBuf::from("hosts/web-2.toml")]);
+    assert_eq!(v.hosts().count(), 2);
+}
+
+#[test]
+fn move_host_returns_both_paths() {
+    let (d, mut v) = new_vault();
+    let h = host("Web");
+    v.put_host(&folder(&["a"]), h.clone()).unwrap();
+    let p = v.move_host(h.id, &folder(&["b"])).unwrap();
+    assert_eq!(
+        p,
+        vec![
+            PathBuf::from("hosts/a/web.toml"),
+            PathBuf::from("hosts/b/web.toml")
+        ]
+    );
+    assert!(!d.path().join("hosts/a/web.toml").exists());
+    assert!(d.path().join("hosts/b/web.toml").exists());
+    assert_eq!(
+        v.delete_host(h.id).unwrap(),
+        vec![PathBuf::from("hosts/b/web.toml")]
+    );
+    assert!(!d.path().join("hosts/b/web.toml").exists());
+}
+
+#[test]
+fn bad_slug_and_duplicate_ids_are_load_errors() {
+    let (d, mut v) = new_vault();
+    let h = host("Web");
+    v.put_host(&FolderPath::root(), h.clone()).unwrap();
+    let body = fs::read_to_string(d.path().join("hosts/web.toml")).unwrap();
+    fs::write(
+        d.path().join("hosts/copy.toml"),
+        body.replace("web", "copy"),
+    )
+    .unwrap();
+    fs::write(
+        d.path().join("hosts/dup.toml"),
+        body.replace("\"web\"", "\"dup\""),
+    )
+    .unwrap();
+    fs::write(d.path().join("hosts/Weird.toml"), &body).unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    // web.toml, copy.toml and dup.toml share an id: none load. Weird.toml has a bad stem.
+    assert_eq!(v.hosts().count(), 0);
+    assert_eq!(v.load_errors().len(), 4, "{:?}", v.load_errors());
+}
+
+#[cfg(unix)]
+#[test]
+fn symlinks_are_skipped() {
+    let (d, mut v) = new_vault();
+    v.put_host(&FolderPath::root(), host("Web")).unwrap();
+    std::os::unix::fs::symlink(
+        d.path().join("hosts/web.toml"),
+        d.path().join("hosts/link.toml"),
+    )
+    .unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.hosts().count(), 1);
+}
+
+#[test]
+fn keys_views_and_other_entities_roundtrip() {
+    let (d, mut v) = new_vault();
+    let k = SshKey {
+        id: EntityId::new(),
+        slug: String::new(),
+        label: "Laptop Key".into(),
+        key_type: "ssh-ed25519".into(),
+        public_key: "ssh-ed25519 AAAA".into(),
+        comment: "c".into(),
+        created: "2026-11-18".into(),
+        secret: EntityId::new(),
+        passphrase: None,
+    };
+    let w = View {
+        id: EntityId::new(),
+        slug: String::new(),
+        label: "Prod".into(),
+        query: "tag:prod".into(),
+    };
+    assert_eq!(
+        v.put_key(k.clone()).unwrap(),
+        vec![PathBuf::from("keys/laptop-key.toml")]
+    );
+    v.put_view(w.clone()).unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.key(k.id).unwrap().public_key, k.public_key);
+    assert_eq!(v.views().count(), 1);
+    assert_eq!(v.keys().count(), 1);
+}

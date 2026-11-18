@@ -24,7 +24,7 @@ impl Default for EntityId {
 }
 
 /// Folder under `hosts/`, one element per directory level.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Default)]
 pub struct FolderPath(Vec<String>);
 
 impl FolderPath {

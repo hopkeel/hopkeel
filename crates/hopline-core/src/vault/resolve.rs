@@ -1,0 +1,101 @@
+use std::collections::BTreeMap;
+
+use super::Vault;
+use crate::model::*;
+use crate::{CoreError, Result};
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResolvedHost {
+    pub host: Host,
+    pub folder: FolderPath,
+    pub identity: Option<Identity>,
+    pub jump: Vec<EntityId>,
+    pub env: BTreeMap<String, String>,
+    pub startup_snippet: Option<EntityId>,
+    /// Nearest-wins as a whole; fields are not merged.
+    pub terminal: Option<TerminalPrefs>,
+}
+
+impl Vault {
+    /// Folder settings from the root down to `folder`, root first.
+    fn chain(&self, folder: &FolderPath) -> Vec<&FolderSettings> {
+        let segs = folder.segments();
+        (0..=segs.len())
+            .filter_map(|n| self.folders.get(&FolderPath::new(segs[..n].to_vec()).ok()?))
+            .collect()
+    }
+
+    fn jump_of(&self, id: EntityId) -> Result<Vec<EntityId>> {
+        let h = self
+            .host(id)
+            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
+        let folder = self.host_folder(id).expect("host has a folder");
+        Ok(h.jump
+            .clone()
+            .or_else(|| self.chain(folder).iter().rev().find_map(|s| s.jump.clone()))
+            .unwrap_or_default())
+    }
+
+    /// Follows each jump host's own resolved jumps transitively.
+    fn check_jumps(&self, id: EntityId, stack: &mut Vec<EntityId>) -> Result<()> {
+        if let Some(p) = stack.iter().position(|s| *s == id) {
+            let mut cycle = stack[p..].to_vec();
+            cycle.push(id);
+            return Err(CoreError::JumpCycle(cycle));
+        }
+        stack.push(id);
+        for j in self.jump_of(id)? {
+            if self.host(j).is_none() {
+                return Err(CoreError::DanglingRef { from: id, to: j });
+            }
+            self.check_jumps(j, stack)?;
+        }
+        stack.pop();
+        Ok(())
+    }
+
+    pub fn resolve_host(&self, id: EntityId) -> Result<ResolvedHost> {
+        let host = self
+            .host(id)
+            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?
+            .clone();
+        let folder = self.host_folder(id).expect("host has a folder").clone();
+        let chain = self.chain(&folder);
+        let dangling = |to| CoreError::DanglingRef { from: id, to };
+
+        let identity = match host
+            .identity
+            .or_else(|| chain.iter().rev().find_map(|s| s.identity))
+        {
+            Some(i) => Some(self.identity(i).ok_or_else(|| dangling(i))?.clone()),
+            None => None,
+        };
+        let startup_snippet = host
+            .startup_snippet
+            .or_else(|| chain.iter().rev().find_map(|s| s.startup_snippet));
+        if let Some(s) = startup_snippet.filter(|s| self.snippet(*s).is_none()) {
+            return Err(dangling(s));
+        }
+        self.check_jumps(id, &mut vec![])?;
+        let mut env = BTreeMap::new();
+        for e in chain
+            .iter()
+            .filter_map(|s| s.env.as_ref())
+            .chain(Some(&host.env))
+        {
+            env.extend(e.clone());
+        }
+        Ok(ResolvedHost {
+            jump: self.jump_of(id)?,
+            terminal: host
+                .terminal
+                .clone()
+                .or_else(|| chain.iter().rev().find_map(|s| s.terminal.clone())),
+            identity,
+            startup_snippet,
+            env,
+            folder,
+            host,
+        })
+    }
+}

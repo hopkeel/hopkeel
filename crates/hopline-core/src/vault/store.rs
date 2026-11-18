@@ -1,0 +1,442 @@
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
+
+use super::paths::*;
+use crate::model::*;
+use crate::{CoreError, Result};
+
+const META_FILE: &str = ".hopline/vault.toml";
+const FORMAT_VERSION: &str = "1.0";
+const SUPPORTED_MAJOR: u64 = 1;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoadError {
+    /// Vault-relative.
+    pub path: PathBuf,
+    pub reason: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Meta {
+    id: EntityId,
+    name: String,
+    format_version: String,
+}
+
+/// Common surface the generic store needs from every entity type.
+pub(super) trait Entity: Serialize + DeserializeOwned + Clone {
+    fn id(&self) -> EntityId;
+    fn slug(&self) -> &str;
+    fn set_slug(&mut self, slug: String);
+    fn label(&self) -> &str;
+}
+
+macro_rules! entity {
+    ($t:ty, $label:ident) => {
+        impl Entity for $t {
+            fn id(&self) -> EntityId {
+                self.id
+            }
+            fn slug(&self) -> &str {
+                &self.slug
+            }
+            fn set_slug(&mut self, slug: String) {
+                self.slug = slug;
+            }
+            fn label(&self) -> &str {
+                &self.$label
+            }
+        }
+    };
+}
+entity!(Host, label);
+entity!(Identity, label);
+entity!(SshKey, label);
+entity!(Snippet, label);
+entity!(Tunnel, label);
+entity!(KnownHostEntry, host);
+entity!(View, label);
+
+pub(super) struct Guard {
+    root: PathBuf,
+    read_only: bool,
+}
+
+impl Guard {
+    fn writable(&self) -> Result<()> {
+        if self.read_only {
+            Err(CoreError::ReadOnlyVault)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Temp file in the same directory, then rename.
+    fn write(&self, rel: &Path, body: &str) -> Result<()> {
+        let path = self.root.join(rel);
+        fs::create_dir_all(path.parent().expect("vault paths have a parent"))?;
+        let mut tmp = path.clone().into_os_string();
+        tmp.push(".tmp");
+        let mut f = fs::File::create(&tmp)?;
+        f.write_all(body.as_bytes())?;
+        f.sync_all()?;
+        fs::rename(&tmp, &path)?;
+        Ok(())
+    }
+
+    fn occupied(&self, rel: &Path) -> bool {
+        self.root.join(rel).symlink_metadata().is_ok()
+    }
+}
+
+/// All entities of one kind. Flat kinds keep every item in the root folder.
+pub(super) struct Store<T> {
+    dir: &'static str,
+    pub(super) items: Vec<(FolderPath, T)>,
+}
+
+impl<T: Entity> Store<T> {
+    fn rel(&self, folder: &FolderPath, slug: &str) -> PathBuf {
+        let mut p = PathBuf::from(self.dir);
+        p.extend(folder.segments());
+        p.join(format!("{slug}.toml"))
+    }
+
+    pub(super) fn get(&self, id: EntityId) -> Option<&T> {
+        self.items.iter().map(|(_, t)| t).find(|t| t.id() == id)
+    }
+
+    pub(super) fn put(&mut self, g: &Guard, folder: &FolderPath, mut e: T) -> Result<Vec<PathBuf>> {
+        g.writable()?;
+        let old = self.items.iter().position(|(_, t)| t.id() == e.id());
+        let old_rel = old.map(|i| self.rel(&self.items[i].0, self.items[i].1.slug()));
+        let keep = old.is_some_and(|i| self.items[i].1.label() == e.label());
+        // Free = no file there, or it is this entity's own file.
+        let free = |s: &Self, slug: &str| {
+            let r = s.rel(folder, slug);
+            !g.occupied(&r) || old_rel.as_ref() == Some(&r)
+        };
+        if e.slug().is_empty() && keep {
+            e.set_slug(self.items[old.unwrap()].1.slug().to_owned());
+        }
+        if validate_slug(e.slug()).is_err() || !free(self, e.slug()) {
+            let base = slugify(e.label());
+            let mut slug = base.clone();
+            for n in 2.. {
+                if free(self, &slug) {
+                    break;
+                }
+                slug = format!("{}-{n}", &base[..base.len().min(60)]);
+            }
+            e.set_slug(slug);
+        }
+        let new_rel = self.rel(folder, e.slug());
+        g.write(
+            &new_rel,
+            &toml::to_string(&e).map_err(|x| CoreError::Parse(x.to_string()))?,
+        )?;
+        let mut changed = vec![];
+        if let Some(r) = old_rel.filter(|r| *r != new_rel) {
+            fs::remove_file(g.root.join(&r))?;
+            changed.push(r);
+        }
+        changed.push(new_rel);
+        match old {
+            Some(i) => self.items[i] = (folder.clone(), e),
+            None => self.items.push((folder.clone(), e)),
+        }
+        Ok(changed)
+    }
+
+    pub(super) fn delete(&mut self, g: &Guard, id: EntityId) -> Result<Vec<PathBuf>> {
+        g.writable()?;
+        let i = self
+            .items
+            .iter()
+            .position(|(_, t)| t.id() == id)
+            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
+        let rel = self.rel(&self.items[i].0, self.items[i].1.slug());
+        fs::remove_file(g.root.join(&rel))?;
+        self.items.remove(i);
+        Ok(vec![rel])
+    }
+}
+
+pub struct Vault {
+    guard: Guard,
+    meta: Meta,
+    errors: Vec<LoadError>,
+    hosts: Store<Host>,
+    identities: Store<Identity>,
+    keys: Store<SshKey>,
+    snippets: Store<Snippet>,
+    tunnels: Store<Tunnel>,
+    known_hosts: Store<KnownHostEntry>,
+    views: Store<View>,
+    pub(super) folders: BTreeMap<FolderPath, FolderSettings>,
+}
+
+fn flat<T: Entity>(s: &Store<T>) -> impl Iterator<Item = &T> {
+    s.items.iter().map(|(_, t)| t)
+}
+
+impl Vault {
+    pub fn create(root: &Path, name: &str) -> Result<Vault> {
+        if root.exists() && fs::read_dir(root)?.next().is_some() {
+            return Err(CoreError::Conflict(format!(
+                "{} is not empty",
+                root.display()
+            )));
+        }
+        let meta = Meta {
+            id: EntityId::new(),
+            name: name.into(),
+            format_version: FORMAT_VERSION.into(),
+        };
+        let guard = Guard {
+            root: root.into(),
+            read_only: false,
+        };
+        let body = toml::to_string(&meta).map_err(|e| CoreError::Parse(e.to_string()))?;
+        guard.write(Path::new(META_FILE), &body)?;
+        Vault::open(root)
+    }
+
+    pub fn open(root: &Path) -> Result<Vault> {
+        let meta: Meta = toml::from_str(&fs::read_to_string(root.join(META_FILE))?)?;
+        let major = meta
+            .format_version
+            .split('.')
+            .next()
+            .and_then(|m| m.parse::<u64>().ok())
+            .ok_or_else(|| {
+                CoreError::Parse(format!("bad format_version: {:?}", meta.format_version))
+            })?;
+        let mut errors = vec![];
+        let mut folders = BTreeMap::new();
+        let hosts = load(root, HOSTS_DIR, true, &mut errors, &mut folders);
+        let mut none = BTreeMap::new();
+        Ok(Vault {
+            guard: Guard {
+                root: root.into(),
+                read_only: major > SUPPORTED_MAJOR,
+            },
+            identities: load(root, IDENTITIES_DIR, false, &mut errors, &mut none),
+            keys: load(root, KEYS_DIR, false, &mut errors, &mut none),
+            snippets: load(root, SNIPPETS_DIR, false, &mut errors, &mut none),
+            tunnels: load(root, TUNNELS_DIR, false, &mut errors, &mut none),
+            known_hosts: load(root, KNOWN_HOSTS_DIR, false, &mut errors, &mut none),
+            views: load(root, VIEWS_DIR, false, &mut errors, &mut none),
+            hosts,
+            folders,
+            errors,
+            meta,
+        })
+    }
+
+    pub fn id(&self) -> EntityId {
+        self.meta.id
+    }
+    pub fn name(&self) -> &str {
+        &self.meta.name
+    }
+    pub fn read_only(&self) -> bool {
+        self.guard.read_only
+    }
+    pub fn load_errors(&self) -> &[LoadError] {
+        &self.errors
+    }
+
+    pub fn hosts(&self) -> impl Iterator<Item = (&FolderPath, &Host)> {
+        self.hosts.items.iter().map(|(f, h)| (f, h))
+    }
+    pub fn host(&self, id: EntityId) -> Option<&Host> {
+        self.hosts.get(id)
+    }
+    pub(super) fn host_folder(&self, id: EntityId) -> Option<&FolderPath> {
+        self.hosts().find(|(_, h)| h.id == id).map(|(f, _)| f)
+    }
+    pub fn identities(&self) -> impl Iterator<Item = &Identity> {
+        flat(&self.identities)
+    }
+    pub fn identity(&self, id: EntityId) -> Option<&Identity> {
+        self.identities.get(id)
+    }
+    pub fn keys(&self) -> impl Iterator<Item = &SshKey> {
+        flat(&self.keys)
+    }
+    pub fn key(&self, id: EntityId) -> Option<&SshKey> {
+        self.keys.get(id)
+    }
+    pub fn snippets(&self) -> impl Iterator<Item = &Snippet> {
+        flat(&self.snippets)
+    }
+    pub fn snippet(&self, id: EntityId) -> Option<&Snippet> {
+        self.snippets.get(id)
+    }
+    pub fn tunnels(&self) -> impl Iterator<Item = &Tunnel> {
+        flat(&self.tunnels)
+    }
+    pub fn known_hosts(&self) -> impl Iterator<Item = &KnownHostEntry> {
+        flat(&self.known_hosts)
+    }
+    pub fn views(&self) -> impl Iterator<Item = &View> {
+        flat(&self.views)
+    }
+    pub fn folder_settings(&self, f: &FolderPath) -> Option<&FolderSettings> {
+        self.folders.get(f)
+    }
+
+    pub fn put_host(&mut self, folder: &FolderPath, h: Host) -> Result<Vec<PathBuf>> {
+        self.hosts.put(&self.guard, folder, h)
+    }
+    pub fn move_host(&mut self, id: EntityId, folder: &FolderPath) -> Result<Vec<PathBuf>> {
+        let h = self
+            .host(id)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
+        self.put_host(folder, h)
+    }
+    pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
+        self.hosts.delete(&self.guard, id)
+    }
+    pub fn put_folder_settings(
+        &mut self,
+        f: &FolderPath,
+        s: FolderSettings,
+    ) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let rel = folder_settings_file(f);
+        if !self.folders.contains_key(f) && self.guard.occupied(&rel) {
+            return Err(CoreError::Conflict(format!(
+                "{} exists but did not load",
+                rel.display()
+            )));
+        }
+        self.guard.write(
+            &rel,
+            &toml::to_string(&s).map_err(|e| CoreError::Parse(e.to_string()))?,
+        )?;
+        self.folders.insert(f.clone(), s);
+        Ok(vec![rel])
+    }
+    pub fn put_identity(&mut self, e: Identity) -> Result<Vec<PathBuf>> {
+        self.identities.put(&self.guard, &FolderPath::root(), e)
+    }
+    pub fn delete_identity(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
+        self.identities.delete(&self.guard, id)
+    }
+    pub fn put_key(&mut self, e: SshKey) -> Result<Vec<PathBuf>> {
+        self.keys.put(&self.guard, &FolderPath::root(), e)
+    }
+    pub fn delete_key(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
+        self.keys.delete(&self.guard, id)
+    }
+    pub fn put_snippet(&mut self, e: Snippet) -> Result<Vec<PathBuf>> {
+        self.snippets.put(&self.guard, &FolderPath::root(), e)
+    }
+    pub fn put_tunnel(&mut self, e: Tunnel) -> Result<Vec<PathBuf>> {
+        self.tunnels.put(&self.guard, &FolderPath::root(), e)
+    }
+    pub fn put_known_host(&mut self, e: KnownHostEntry) -> Result<Vec<PathBuf>> {
+        self.known_hosts.put(&self.guard, &FolderPath::root(), e)
+    }
+    pub fn put_view(&mut self, e: View) -> Result<Vec<PathBuf>> {
+        self.views.put(&self.guard, &FolderPath::root(), e)
+    }
+    pub fn delete_view(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
+        self.views.delete(&self.guard, id)
+    }
+}
+
+/// `.toml` files under `root/rel`, sorted; symlinks are never followed.
+fn walk(
+    root: &Path,
+    rel: &Path,
+    recursive: bool,
+    out: &mut Vec<PathBuf>,
+    errs: &mut Vec<LoadError>,
+) {
+    let rd = match fs::read_dir(root.join(rel)) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+        Err(e) => {
+            return errs.push(LoadError {
+                path: rel.into(),
+                reason: e.to_string(),
+            })
+        }
+    };
+    let mut names: Vec<_> = rd.filter_map(|e| e.ok()).collect();
+    names.sort_by_key(|e| e.file_name());
+    for e in names {
+        let r = rel.join(e.file_name());
+        match e.file_type() {
+            Ok(t) if t.is_dir() && recursive => walk(root, &r, true, out, errs),
+            Ok(t) if t.is_file() && r.extension().is_some_and(|x| x == "toml") => out.push(r),
+            _ => {}
+        }
+    }
+}
+
+fn load<T: Entity>(
+    root: &Path,
+    dir: &'static str,
+    recursive: bool,
+    errs: &mut Vec<LoadError>,
+    folders: &mut BTreeMap<FolderPath, FolderSettings>,
+) -> Store<T> {
+    let mut files = vec![];
+    walk(root, Path::new(dir), recursive, &mut files, errs);
+    let mut parsed: Vec<(PathBuf, FolderPath, T)> = vec![];
+    for rel in files {
+        let mut one = || -> Result<()> {
+            let folder = FolderPath::from_rel(rel.parent().unwrap().strip_prefix(dir).unwrap())?;
+            let text = fs::read_to_string(root.join(&rel))?;
+            let stem = rel.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            if recursive && stem == "_folder" {
+                folders.insert(folder, toml::from_str(&text)?);
+                return Ok(());
+            }
+            validate_slug(stem)?;
+            let e: T = toml::from_str(&text)?;
+            if e.slug() != stem {
+                return Err(CoreError::Parse(format!(
+                    "slug {:?} does not match file name",
+                    e.slug()
+                )));
+            }
+            parsed.push((rel.clone(), folder, e));
+            Ok(())
+        };
+        if let Err(e) = one() {
+            errs.push(LoadError {
+                path: rel,
+                reason: e.to_string(),
+            });
+        }
+    }
+    // A duplicated id makes every file carrying it untrustworthy: load none of them.
+    let mut count: HashMap<EntityId, usize> = HashMap::new();
+    parsed
+        .iter()
+        .for_each(|(_, _, e)| *count.entry(e.id()).or_default() += 1);
+    let mut items = vec![];
+    for (rel, folder, e) in parsed {
+        if count[&e.id()] > 1 {
+            errs.push(LoadError {
+                path: rel,
+                reason: "duplicate id".into(),
+            });
+        } else {
+            items.push((folder, e));
+        }
+    }
+    Store { dir, items }
+}
