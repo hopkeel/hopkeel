@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { commands, type HostForm } from "../../bindings";
 import { errText, mutate, useHosts } from "../../state/hosts";
 import {
-  EMPTY_TERM, EnvRow, IdentitySelect, InheritRow, JumpPicker, Modal, TerminalEditor, fromIdentityChoice, identityChoice, identityName, jumpText, inheritedJump, loadChain, nearest, normaliseIdentity, parseEnv, same, termText, type Level,
+  EMPTY_TERM, EnvRow, IdentitySelect, InheritRow, JumpPicker, Modal, TerminalEditor, fromIdentityChoice, identityChoice, inheritedIdentity, inheritedIdentityRow, jumpText, inheritedJump, loadChain, nearest, normaliseIdentity, parseEnv, same, termText, type Level,
 } from "./common";
 
 const blank = (folder: string[]): HostForm => ({ id: null, label: "", hostname: "", port: null, username: null, folder, identity: null, no_identity: false, jump: null, env: {}, startup_snippet: null, tags: [], terminal: null });
@@ -30,8 +30,8 @@ export function HostEditor({ hostId, folder, onClose }: { hostId: string | null;
   if (!f) return <Modal title="Host settings" onClose={onClose}>{err ? <p role="alert" className="err">{err}</p> : <p>Loading…</p>}</Modal>;
   const set = (p: Partial<HostForm>) => setF({ ...f, ...p });
 
-  const inhId = nearest(chain, "identity");
-  const inhIdRow = inhId && { value: identityName(inhId.value), from: inhId.from };
+  const inhId = inheritedIdentity(chain);
+  const inhIdRow = inheritedIdentityRow(inhId);
   const resolvedId = f.no_identity ? null : f.identity ?? inhId?.value ?? null;
   const idUser = identities.find((i) => i.id === resolvedId)?.username;
   const inhJump = inheritedJump(chain, f.id);

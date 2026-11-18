@@ -50,6 +50,15 @@ export function nearest<K extends "identity" | "jump" | "terminal" | "startup_sn
   return null;
 }
 
+/** Like core identity resolution: the nearest folder setting `identity` or `no_identity` decides; value null means none. */
+export function inheritedIdentity(chain: Level[]): Inherited<string | null> {
+  for (const l of [...chain].reverse()) {
+    if (l.s.identity) return { value: l.s.identity, from: levelName(l.path) };
+    if (l.s.no_identity) return { value: null, from: levelName(l.path) };
+  }
+  return null;
+}
+
 /** Like core `jump_of`: a host inside its own inherited jump list only hops through the entries before it. */
 export function inheritedJump(chain: Level[], hostId: string | null): Inherited<string[]> {
   const j = nearest(chain, "jump");
@@ -85,7 +94,7 @@ export function InheritRow({ label, own, inherited, children, reset, plain }: {
   label: string; own: boolean; inherited: Inherited<string>; children: ReactNode; reset?: () => void; plain?: boolean;
 }) {
   const caption = own
-    ? inherited ? `overrides ${inherited.from}: ${inherited.value}` : "set here"
+    ? inherited ? `${plain ? "adds to" : "overrides"} ${inherited.from}: ${inherited.value}` : "set here"
     : inherited ? `from ${inherited.from}` : "not set";
   return (
     <div role="group" aria-label={label} className="irow" data-own={own}>
@@ -115,11 +124,12 @@ export function IdentitySelect({ value, onChange, label, inherited }: { value: s
 /** Form identity fields to the select value, and back. */
 export const identityChoice = (f: { identity: string | null; no_identity: boolean }) => (f.no_identity ? NO_IDENTITY : f.identity ?? "");
 export const fromIdentityChoice = (v: string) => ({ identity: v && v !== NO_IDENTITY ? v : null, no_identity: v === NO_IDENTITY });
-/** Save form: a choice equal to the inherited one is stored as inherited. */
-export function normaliseIdentity<T extends { identity: string | null; no_identity: boolean }>(f: T, inh: Inherited<string>): T {
-  const same_ = f.no_identity ? inh === null : f.identity === (inh?.value ?? null);
-  return same_ ? { ...f, identity: null, no_identity: false } : f;
+/** Save form: an identity equal to the inherited one is stored as inherited. An explicit "none" is always kept. */
+export function normaliseIdentity<T extends { identity: string | null; no_identity: boolean }>(f: T, inh: Inherited<string | null>): T {
+  return !f.no_identity && f.identity && f.identity === inh?.value ? { ...f, identity: null } : f;
 }
+/** The inherited identity as a caption/option value. */
+export const inheritedIdentityRow = (inh: Inherited<string | null>): Inherited<string> => inh && { value: identityName(inh.value), from: inh.from };
 
 /** Ordered jump hosts: chips with remove, plus a select to append. */
 export function JumpPicker({ value, onChange, exclude }: { value: string[]; onChange: (v: string[]) => void; exclude?: string | null }) {
@@ -151,7 +161,7 @@ export function TerminalEditor({ value, inherited, onChange }: { value: Terminal
     <div className="term-ed">
       {TERM_FIELDS.map(([k, l]) => (
         <label key={k}>{l}
-          <input type={k === "font_size" ? "number" : "text"} value={value?.[k] ?? ""} placeholder={String(inherited?.[k] ?? "")}
+          <input type={k === "font_size" ? "number" : "text"} value={value?.[k] ?? ""} placeholder={value === null ? String(inherited?.[k] ?? "") : ""}
             onChange={(e) => onChange({ ...(value ?? inherited ?? EMPTY_TERM), [k]: e.target.value === "" ? null : k === "font_size" ? Number(e.target.value) : e.target.value })} />
         </label>
       ))}

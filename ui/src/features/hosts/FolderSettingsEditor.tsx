@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { commands, type FolderSettingsForm } from "../../bindings";
 import { errText, mutate, useHosts } from "../../state/hosts";
 import {
-  EMPTY_TERM, EnvRow, IdentitySelect, InheritRow, JumpPicker, Modal, TerminalEditor, fromIdentityChoice, identityChoice, identityName, jumpText, levelName, loadChain, nearest, normaliseIdentity, parseEnv, same, termText, type Level,
+  EMPTY_TERM, EnvRow, IdentitySelect, InheritRow, JumpPicker, Modal, TerminalEditor, fromIdentityChoice, identityChoice, identityName, inheritedIdentity, inheritedIdentityRow, jumpText, levelName, loadChain, nearest, normaliseIdentity, parseEnv, same, termText, type Level,
 } from "./common";
 
 const under = (f: string[], path: string[]) => path.length >= f.length && f.every((s, i) => path[i] === s);
@@ -26,16 +26,16 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
       setEnv(Object.entries(own.env ?? {}).map(([k, v]) => `${k}=${v}`).join("\n"));
     }, (e) => setErr(errText(e)));
     // shortcut: one getHost per host because HostSummary has no identity; fine for M1 vault sizes, add a summary field if it gets slow.
-    Promise.all(inside.map((h) => commands.getHost(h.id))).then((all) => setOverriding(all.filter((h) => h.identity).map((h) => h.label)), () => setOverriding(null));
+    Promise.all(inside.map((h) => commands.getHost(h.id))).then((all) => setOverriding(all.filter((h) => h.identity || h.no_identity).map((h) => h.label)), () => setOverriding(null));
   }, [folder.join("/")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const name = levelName(folder);
   if (!f) return <Modal title={`Folder settings: ${name}`} onClose={onClose}>{err ? <p role="alert" className="err">{err}</p> : <p>Loading…</p>}</Modal>;
   const set = (p: Partial<FolderSettingsForm>) => setF({ ...f, ...p });
-  const inhId = nearest(chain, "identity");
+  const inhId = inheritedIdentity(chain);
   const inhJump = nearest(chain, "jump");
   const inhTerm = nearest(chain, "terminal");
-  const inhIdRow = inhId && { value: identityName(inhId.value), from: inhId.from };
+  const inhIdRow = inheritedIdentityRow(inhId);
   const parent = chain.length ? levelName(chain[chain.length - 1].path) : null;
 
   async function save() {

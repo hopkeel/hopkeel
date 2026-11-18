@@ -17,12 +17,12 @@ import { commands, type IdentitySummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { HostEditor } from "./HostEditor";
 
-const open = async () => {
+const open = async (hosts: never[] = []) => {
   const ids: IdentitySummary[] = [{ id: "i1", label: "ops", username: "ops", auth_type: "key" as const }, { id: "i2", label: "dev", username: "dev", auth_type: "key" as const }];
   const orig = vi.mocked(commands.listIdentities).getMockImplementation(); // saving refreshes the store from this
   vi.mocked(commands.listIdentities).mockResolvedValue(ids);
   onTestFinished(() => void vi.mocked(commands.listIdentities).mockImplementation(orig!));
-  useHosts.setState({ identities: ids, hosts: [], vault: { id: "v", name: "personal" } });
+  useHosts.setState({ identities: ids, hosts, vault: { id: "v", name: "personal" } });
   render(<HostEditor hostId="h1" folder={[]} onClose={() => {}} />);
   return screen.findByRole("group", { name: "Identity" });
 };
@@ -84,4 +84,36 @@ it("HostEditor saves a trimmed username and hints when nothing resolves", async 
   expect(screen.queryByText(/will need a username/)).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   expect(commands.saveHost).toHaveBeenCalledWith(expect.objectContaining({ username: "admin" }));
+});
+
+it("a folder's no_identity is the inherited identity; picking the root identity is kept", async () => {
+  const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
+  vi.mocked(commands.getFolderSettings).mockImplementation(async (f: string[]) => (f.length === 1 ? { ...empty, identity: "i1" } : f.length === 2 ? { ...empty, no_identity: true } : empty));
+  onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
+  await open();
+  expect(await screen.findByDisplayValue("Inherit: None (from replicas)")).toBeInTheDocument();
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Identity for this host" }), "i1");
+  await save();
+  expect(saved()).toMatchObject({ identity: "i1", no_identity: false });
+});
+
+it("None — username only is kept when nothing is inherited", async () => {
+  const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
+  vi.mocked(commands.getFolderSettings).mockResolvedValue(empty);
+  onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
+  await open();
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Identity for this host" }), "None — username only");
+  await save();
+  expect(saved()).toMatchObject({ identity: null, no_identity: true });
+});
+
+it("a jump route equal to the inherited one saves as inherited", async () => {
+  const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
+  vi.mocked(commands.getFolderSettings).mockImplementation(async (f: string[]) => (f.length === 1 ? { ...empty, jump: ["b1"] } : empty));
+  onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
+  await open([{ id: "b1", label: "bastion" }, { id: "b2", label: "other" }] as never[]);
+  await userEvent.selectOptions(screen.getByLabelText("Add jump host"), "b2");
+  await userEvent.click(screen.getByRole("button", { name: "Remove other from route" }));
+  await save();
+  expect(saved().jump).toBeNull();
 });
