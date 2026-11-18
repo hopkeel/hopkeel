@@ -8,6 +8,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { useSessions } from "../../state/sessions";
 import { MismatchPanel } from "../prompts/HostKeyDialog";
+import { isHostsShortcut } from "../../app/Tabs";
 import "./terminal.css";
 import { useSession } from "./useSession";
 
@@ -54,11 +55,14 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
     t.attachCustomKeyEventHandler((e) => {
       // Cmd+F on macOS, Ctrl+Shift+F elsewhere: plain Ctrl+F must reach the shell.
       const wantFind = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
+      if (isHostsShortcut(e)) return false; // let the app switch to the Hosts tab
       if (e.type === "keydown" && wantFind && e.key.toLowerCase() === "f") { setSearching(true); return false; }
       return true;
     });
-    fit.fit();
-    const ro = new ResizeObserver(() => fit.fit()); // onResize in useSession debounces the backend call
+    // A hidden tab (display:none) measures 0x0; fitting then would shrink the remote PTY to 2x1.
+    const fitIfVisible = () => { const h = host.current; if (h && h.clientWidth > 0 && h.clientHeight > 0) fit.fit(); };
+    fitIfVisible();
+    const ro = new ResizeObserver(fitIfVisible); // fires again when the tab is shown; useSession debounces the backend resize
     ro.observe(host.current!);
     setTerm(t);
     return () => { ro.disconnect(); t.dispose(); setTerm(null); };

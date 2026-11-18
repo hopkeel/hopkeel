@@ -7,9 +7,10 @@
 .tab-wrap .tab { padding-right: 28px; }
 .tab-x { position: absolute; right: 4px; width: 20px; height: 20px; padding: 0; background: transparent; color: var(--text-dim); border: 0; border-radius: 4px; cursor: pointer; font: inherit; line-height: 1; }
 .tab-x:hover { background: var(--line); color: var(--text); }
-.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
-.dot[data-state="connecting"] { background: var(--warning); }
-.dot[data-state="closed"] { background: var(--text-dim); }
+/* State is shape as well as colour: filled circle = up, ring = connecting, square = closed. */
+.dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent); box-sizing: border-box; }
+.dot[data-state="connecting"] { background: transparent; border: 2px solid var(--warning); }
+.dot[data-state="closed"] { background: var(--text-dim); border-radius: 1px; }
 .palette-btn { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; margin-bottom: 6px; background: transparent; color: var(--text-dim); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font: inherit; font-size: 12px; }
 .palette-btn kbd { font: 11px var(--font-mono); }
 .panels { flex: 1; min-height: 0; position: relative; }

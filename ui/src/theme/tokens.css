@@ -4,7 +4,7 @@
   --bar: #111418;
   --terminal-bg: #0b0d10;
   --surface: #161a20;
-  --border: #2e3540;
+  --border: #3a414d;
   --line: #232831;
   --text: #e6e8ec;
   --text-dim: #a3acba;
@@ -18,18 +18,13 @@
   --font-head: "Space Grotesk", "Inter", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
 }
-/* Light palette: text pairs are >= 4.5:1 on --ground and --surface. */
+/* theme.ts always sets data-theme to the resolved value, so the light palette lives in one place.
+   Text pairs are >= 4.5:1, borders and indicator fills >= 3:1 on --ground and --surface. */
 :root[data-theme="light"] {
   color-scheme: light;
-  --ground: #f6f7f9; --bar: #eceff3; --surface: #ffffff; --border: #b8c0cc; --line: #d5dae2;
-  --text: #161a20; --text-dim: #4b5563; --accent-text: #0f6b62; --warning: #8f5200; --danger: #b91c1c; --focus: #1a56db;
-}
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) {
-    color-scheme: light;
-    --ground: #f6f7f9; --bar: #eceff3; --surface: #ffffff; --border: #b8c0cc; --line: #d5dae2;
-    --text: #161a20; --text-dim: #4b5563; --accent-text: #0f6b62; --warning: #8f5200; --danger: #b91c1c; --focus: #1a56db;
-  }
+  --ground: #f6f7f9; --bar: #eceff3; --surface: #ffffff; --border: #7b8494; --line: #d5dae2;
+  --text: #161a20; --text-dim: #4b5563; --accent: #0f766e; --accent-text: #0f6b62; --on-accent: #ffffff;
+  --warning: #8f5200; --danger: #b91c1c; --focus: #1a56db;
 }
 body { margin: 0; background: var(--ground); color: var(--text); font-family: var(--font-ui); font-size: 13px; }
 :focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }

@@ -4,6 +4,10 @@ import "./app.css";
 
 export const HOSTS = "hosts";
 const IS_MAC = /Mac/i.test(navigator.platform);
+const STATE_LABEL = { connecting: "connecting", up: "connected", closed: "closed" } as const;
+
+/** Cmd+1 on macOS, Ctrl+1 elsewhere. */
+export const isHostsShortcut = (e: globalThis.KeyboardEvent) => e.key === "1" && (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
 
 export function Tabs({ active, onSelect, onOpenPalette }: { active: string; onSelect: (id: string) => void; onOpenPalette?: () => void }) {
   const sessions = useSessions((s) => s.sessions);
@@ -12,8 +16,10 @@ export function Tabs({ active, onSelect, onOpenPalette }: { active: string; onSe
   const ids = Object.keys(sessions);
 
   function closeTab(id: string) {
-    if (active === id) onSelect(HOSTS);
+    const wasActive = active === id;
+    if (wasActive) onSelect(HOSTS);
     close(id);
+    if (wasActive) setTimeout(() => document.getElementById("tab-hosts")?.focus(), 0);
   }
   function onKey(e: KeyboardEvent) {
     const tabs = [...list.current!.querySelectorAll<HTMLElement>('[role="tab"]')];
@@ -35,7 +41,7 @@ export function Tabs({ active, onSelect, onOpenPalette }: { active: string; onSe
         {ids.map((id) => (
           <span key={id} className="tab-wrap" data-active={active === id} onAuxClick={(e) => { if (e.button === 1) closeTab(id); }}>
             <button role="tab" id={`tab-${id}`} data-tab={id} aria-selected={active === id} aria-controls={`panel-${id}`} tabIndex={active === id ? 0 : -1} className="tab" onClick={() => onSelect(id)}>
-              <span className="dot" data-state={sessions[id].state} aria-label={sessions[id].state} role="img" />{sessions[id].title}
+              <span className="dot" data-state={sessions[id].state} aria-hidden="true" />{sessions[id].title}{" "}<span className="sr">({STATE_LABEL[sessions[id].state]})</span>
             </button>
             <button className="tab-x" aria-label={`Close ${sessions[id].title}`} onClick={() => closeTab(id)}>×</button>
           </span>

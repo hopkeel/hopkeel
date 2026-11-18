@@ -1,10 +1,18 @@
 export type ThemeChoice = "system" | "light" | "dark";
 const KEY = "hopline.theme";
+const dark = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
+let choice: ThemeChoice = "system";
+
+function apply() {
+  const resolved = choice === "system" ? (dark && !dark.matches ? "light" : "dark") : choice;
+  document.documentElement.setAttribute("data-theme", resolved);
+}
+dark?.addEventListener?.("change", apply);
 
 /** Applies the choice (system = follow the OS) and remembers it. */
 export function setTheme(t: ThemeChoice) {
-  if (t === "system") document.documentElement.removeAttribute("data-theme");
-  else document.documentElement.setAttribute("data-theme", t);
+  choice = t;
+  apply();
   try { localStorage.setItem(KEY, t); } catch { /* private mode: not persisted */ }
 }
 

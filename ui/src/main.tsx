@@ -10,6 +10,7 @@ import "@fontsource/jetbrains-mono/latin-700.css";
 import "@fontsource/jetbrains-mono/latin-ext-700.css";
 import "./theme/tokens.css";
 import "./theme/motion.css";
+import "./theme/controls.css";
 import { App } from "./app/App";
 import { initTheme } from "./theme/theme";
 import React from "react";

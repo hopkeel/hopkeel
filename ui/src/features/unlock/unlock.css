@@ -10,6 +10,3 @@
 .card .row { display: flex; gap: 8px; flex-wrap: wrap; }
 .meter { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
 .meter > i { display: block; height: 100%; width: 100%; transform-origin: left; background: var(--accent); transition: transform var(--t) var(--ease), background-color var(--t) var(--ease); }
-.btn { height: 38px; padding: 0 16px; background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; font: inherit; }
-.btn-primary { background: var(--accent); color: var(--on-accent); border: 0; font-weight: 600; }
-.btn:disabled { opacity: .5; cursor: not-allowed; }

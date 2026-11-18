@@ -14,7 +14,7 @@ vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => <div>hosts-stub</
 import { useSessions } from "../state/sessions";
 import { Shell } from "./App";
 
-beforeEach(() => useSessions.setState({ sessions: {} }));
+beforeEach(() => { mounts.mockReset(); unmounts.mockReset(); useSessions.setState({ sessions: {} }); });
 
 it("switching tabs does not unmount a session view", async () => {
   const id = useSessions.getState().open({ quick: "a@b" });
@@ -34,4 +34,23 @@ it("Hosts tab is not closable and arrow keys move between tabs", async () => {
   screen.getByRole("tab", { name: /Hosts/ }).focus();
   await userEvent.keyboard("{ArrowRight}");
   expect(screen.getByRole("tab", { name: /a@b/ })).toHaveFocus();
+});
+
+it("close button and middle-click close a session tab; focus returns to Hosts", async () => {
+  useSessions.getState().open({ quick: "a@b" });
+  useSessions.getState().open({ quick: "c@d" });
+  render(<Shell />);
+  await userEvent.click(screen.getByRole("tab", { name: /c@d/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Close c@d" }));
+  expect(screen.queryByRole("tab", { name: /c@d/ })).toBeNull();
+  await vi.waitFor(() => expect(screen.getByRole("tab", { name: /Hosts/ })).toHaveFocus());
+  const { fireEvent } = await import("@testing-library/react");
+  fireEvent(screen.getByRole("tab", { name: /a@b/ }).parentElement!, new MouseEvent("auxclick", { button: 1, bubbles: true }));
+  expect(screen.queryByRole("tab", { name: /a@b/ })).toBeNull();
+});
+
+it("tab accessible name includes the session state", () => {
+  useSessions.getState().open({ quick: "a@b" });
+  render(<Shell />);
+  expect(screen.getByRole("tab", { name: /a@b \(connecting\)/ })).toBeInTheDocument();
 });

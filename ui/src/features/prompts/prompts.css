@@ -6,13 +6,10 @@
 .dlg dl { margin: 0; display: grid; grid-template-columns: 100px minmax(0,1fr); gap: 8px 12px; }
 .dlg dt { color: var(--text-dim); }
 .dlg dd { margin: 0; font-family: var(--font-mono); word-break: break-all; }
-.dlg .fp { color: #99f6e4; }
-.dlg pre { margin: 0; align-self: flex-start; padding: 10px 14px; background: #0f1216; border: 1px solid #262c36; border-radius: 8px; font: 12px/1.25 var(--font-mono); }
+.dlg .fp { color: var(--accent-text); }
+.dlg pre { margin: 0; align-self: flex-start; padding: 10px 14px; background: var(--ground); border: 1px solid var(--border); border-radius: 8px; font: 12px/1.25 var(--font-mono); }
 .dlg-actions { display: flex; gap: 8px; justify-content: flex-end; flex-wrap: wrap; }
-.btn { height: 38px; padding: 0 16px; background: transparent; color: var(--text); border: 1px solid #3a414d; border-radius: 8px; cursor: pointer; font: inherit; }
-.btn:focus-visible { outline: 2px solid #8ab4f8; outline-offset: 2px; }
-.btn-primary { background: var(--accent); color: #062925; border: 0; font-weight: 600; }
-.dlg input { height: 36px; padding: 0 10px; background: #0f1216; color: var(--text); border: 1px solid #3a414d; border-radius: 8px; font: inherit; }
+.dlg input { height: 36px; padding: 0 10px; background: var(--ground); color: var(--text); border: 1px solid var(--border); border-radius: 8px; font: inherit; }
 .dlg label { display: flex; flex-direction: column; gap: 6px; }
 .mismatch { border-color: var(--danger); }
 .mismatch h2 { color: var(--danger); }

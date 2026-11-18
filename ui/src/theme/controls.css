@@ -1,0 +1,5 @@
+/* Shared button style (prompts, unlock, terminal). */
+.btn { height: 38px; padding: 0 16px; background: transparent; color: var(--text); border: 1px solid var(--border); border-radius: 8px; cursor: pointer; font: inherit; }
+.btn-primary { background: var(--accent); color: var(--on-accent); border: 0; font-weight: 600; }
+.btn:disabled { opacity: .5; cursor: not-allowed; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }

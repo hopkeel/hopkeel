@@ -12,7 +12,7 @@ button, a, input, select, textarea, [role="tab"], [role="treeitem"], [role="row"
 [data-state="closed"]:is([role="dialog"], [role="menu"], [data-radix-popper-content-wrapper] > *) { animation: pop-out var(--t) var(--ease) forwards; }
 
 /* Tab content and Hosts folder switches. Never applied to the terminal canvas. */
-.fade-in, [role="tabpanel"]:not([hidden]) { animation: fade-in var(--t) var(--ease); }
+.fade-in, #panel-hosts:not([hidden]) { animation: fade-in var(--t) var(--ease); }
 
 /* Selection bar and tree expand: put the content in one child with overflow hidden. */
 .reveal { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--t) var(--ease); }
