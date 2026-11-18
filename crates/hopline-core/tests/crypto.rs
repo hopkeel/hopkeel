@@ -1,3 +1,6 @@
+// Marks the whole file as test code, so clippy.toml's allow-unwrap/expect-in-tests covers the helpers too.
+#![cfg(test)]
+
 use std::fs;
 use std::path::Path;
 

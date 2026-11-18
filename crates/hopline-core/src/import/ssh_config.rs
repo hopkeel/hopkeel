@@ -524,6 +524,10 @@ fn blocks(lines: Vec<(String, String)>, skipped: &mut Vec<(String, String)>) -> 
                     opts: vec![],
                 });
             }
+            #[expect(
+                clippy::expect_used,
+                reason = "`out` starts with the global block and only grows"
+            )]
             _ => out.last_mut().expect("seeded").opts.push((k, val)),
         }
     }

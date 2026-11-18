@@ -567,6 +567,10 @@ mod tests {
         }
     }
 
+    #[expect(
+        clippy::print_stderr,
+        reason = "tells the developer why a live test was skipped"
+    )]
     fn live() -> bool {
         let on = std::env::var("HOPLINE_IT").as_deref() == Ok("1");
         if !on {
@@ -709,6 +713,10 @@ mod tests {
     /// arrive whole, with no "output buffer overflow", whether acks are instant or throttled
     /// to ~20 MiB/s (a slow renderer). Run in release: debug throughput hides the problem.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    #[expect(
+        clippy::print_stderr,
+        reason = "reports the skip reason and the measured burst numbers"
+    )]
     async fn live_rf5_burst_through_ack_gate() {
         if !live() {
             return;

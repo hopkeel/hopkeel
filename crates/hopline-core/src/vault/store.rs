@@ -104,8 +104,14 @@ impl Guard {
     fn write(&self, rel: &Path, body: impl AsRef<[u8]>) -> Result<()> {
         self.no_symlinks(rel)?;
         let path = self.root.join(rel);
-        fs::create_dir_all(path.parent().expect("vault paths have a parent"))?;
-        let name = path.file_name().expect("file name").to_string_lossy();
+        let not_a_file = || {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!("not a vault file path: {}", rel.display()),
+            )
+        };
+        fs::create_dir_all(path.parent().ok_or_else(not_a_file)?)?;
+        let name = path.file_name().ok_or_else(not_a_file)?.to_string_lossy();
         let tmp = path.with_file_name(format!(".{name}.{}.tmp", ulid::Ulid::generate()));
         let res = (|| -> std::io::Result<()> {
             let mut f = fs::OpenOptions::new()
@@ -185,8 +191,8 @@ impl<T: Entity> Store<T> {
             let r = s.rel(folder, slug);
             !g.occupied(&r) || old_rel.as_ref() == Some(&r)
         };
-        if e.slug().is_empty() && keep {
-            e.set_slug(self.items[old.unwrap()].1.slug().to_owned());
+        if let Some(i) = old.filter(|_| keep && e.slug().is_empty()) {
+            e.set_slug(self.items[i].1.slug().to_owned());
         }
         if validate_slug(e.slug()).is_err() || !free(self, e.slug()) {
             let base = slugify(e.label());
@@ -406,6 +412,10 @@ impl Vault {
             b.extend(paths.iter().cloned());
             return Ok(paths);
         }
+        #[expect(
+            clippy::expect_used,
+            reason = "callers pass the paths a put or delete just wrote, never none"
+        )]
         let subject = detail.unwrap_or_else(|| subject(paths.last().expect("a change has a path")));
         self.repo
             .as_ref()
@@ -421,6 +431,10 @@ impl Vault {
         old: Option<PathBuf>,
         paths: Vec<PathBuf>,
     ) -> Result<Vec<PathBuf>> {
+        #[expect(
+            clippy::expect_used,
+            reason = "a put always returns the entity's own path"
+        )]
         let new = paths.last().expect("a put has a path");
         let (verb, detail) = match &old {
             None => ("add", None),
@@ -563,7 +577,10 @@ impl Vault {
             .host(id)
             .cloned()
             .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
-        let old = self.hosts.path_of(id).expect("host exists");
+        let old = self
+            .hosts
+            .path_of(id)
+            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
         let p = self.hosts.put(&self.guard, folder, h)?;
         let msg = format!("{} -> {}", subject(&old), folder_label(folder));
         self.commit("host", "move", p, Some(msg))
@@ -729,7 +746,13 @@ fn load<T: Entity>(
     let mut parsed: Vec<(PathBuf, FolderPath, T)> = vec![];
     for rel in files {
         let mut one = || -> Result<()> {
-            let folder = FolderPath::from_rel(rel.parent().unwrap().strip_prefix(dir).unwrap())?;
+            let parent = rel
+                .parent()
+                .and_then(|p| p.strip_prefix(dir).ok())
+                .ok_or_else(|| {
+                    CoreError::Parse(format!("unexpected vault path {}", rel.display()))
+                })?;
+            let folder = FolderPath::from_rel(parent)?;
             let text = fs::read_to_string(root.join(&rel))?;
             let stem = rel.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
             if recursive && stem == "_folder" {

@@ -57,6 +57,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "startup: with no data directory or no Tauri runtime there is nothing to run, and the panic says why"
+)]
 fn main() {
     let root = dirs::data_dir()
         .expect("no data directory on this platform")

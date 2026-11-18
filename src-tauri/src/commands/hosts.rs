@@ -436,10 +436,18 @@ impl AppState {
                             Some(p) => AuthMethod::Password {
                                 secret: v.put_secret(p, &recipients)?.0,
                             },
+                            #[expect(
+                                clippy::expect_used,
+                                reason = "a password identity without a new or old secret was rejected above"
+                            )]
                             None => AuthMethod::Password {
                                 secret: old_secret.expect("checked above"),
                             },
                         },
+                        #[expect(
+                            clippy::expect_used,
+                            reason = "a key identity without a key id was rejected above"
+                        )]
                         AuthType::Key => AuthMethod::Key {
                             key: key_id.expect("checked above"),
                         },

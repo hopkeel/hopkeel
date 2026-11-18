@@ -34,3 +34,6 @@ ulid = { version = "3.0.0", features = ["serde"] }
 hopline-core = { path = ".", features = ["test-kdf"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread", "process"] }
+
+[lints]
+workspace = true

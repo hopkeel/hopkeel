@@ -41,6 +41,10 @@ const COMMANDS: &[&str] = &[
     "respond_prompt",
 ];
 
+#[expect(
+    clippy::expect_used,
+    reason = "a build script reports failure by panicking"
+)]
 fn main() {
     tauri_build::try_build(
         tauri_build::Attributes::new()

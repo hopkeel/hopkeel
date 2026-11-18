@@ -133,9 +133,9 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-fn tmp_for(path: &Path) -> PathBuf {
-    let name = path.file_name().expect("file name").to_string_lossy();
-    path.with_file_name(format!(".{name}.{}.tmp", ulid::Ulid::generate()))
+/// A unique temp path next to `dir/name`.
+fn tmp_for(dir: &Path, name: &str) -> PathBuf {
+    dir.join(format!(".{name}.{}.tmp", ulid::Ulid::generate()))
 }
 
 /// `create_new` (never overwrites) with mode 0600 on unix, fsynced.
@@ -261,7 +261,7 @@ impl KeyStore {
         // (it is the commit point); on failure we remove only the files we linked.
         // shortcut: needs a filesystem with hard links (not FAT/exFAT).
         let names = [RECOVERY_FILE, PUB_FILE, DEVICE_FILE];
-        let tmps: Vec<PathBuf> = names.iter().map(|n| tmp_for(&dir.join(n))).collect();
+        let tmps: Vec<PathBuf> = names.iter().map(|n| tmp_for(dir, n)).collect();
         let mut linked = vec![];
         let res = (|| -> std::io::Result<()> {
             write_tmp(&tmps[0], rec_pub.to_string().as_bytes())?;
@@ -408,10 +408,7 @@ impl KeyStore {
         };
 
         let f = fresh(&name, new_passphrase, log_n)?;
-        let (new_age, new_pub) = (
-            tmp_for(&dir.join(DEVICE_FILE)),
-            tmp_for(&dir.join(PUB_FILE)),
-        );
+        let (new_age, new_pub) = (tmp_for(dir, DEVICE_FILE), tmp_for(dir, PUB_FILE));
         let res = (|| -> std::io::Result<()> {
             write_tmp(&new_age, &f.device_age)?;
             write_tmp(&new_pub, f.pub_toml.as_bytes())?;

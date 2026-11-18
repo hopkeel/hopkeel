@@ -167,7 +167,8 @@ async fn pump(
         tokio::select! {
             permit = tx.reserve(), if !queue.is_empty() => {
                 let Ok(permit) = permit else { return };
-                let ev = queue.pop_front().expect("queue is not empty");
+                // The branch only runs when the queue is not empty.
+                let Some(ev) = queue.pop_front() else { continue };
                 queued -= size(&ev);
                 let last = matches!(ev, ShellEvent::Closed(_));
                 permit.send(ev);
@@ -175,14 +176,23 @@ async fn pump(
                     return;
                 }
             }
-            msg = async { read.as_mut().expect("guarded").wait().await }, if read.is_some() => {
+            msg = async {
+                #[expect(clippy::expect_used, reason = "the branch is only polled while `read` is Some")]
+                let read = read.as_mut().expect("guarded");
+                read.wait().await
+            }, if read.is_some() => {
                 let ev = match msg {
                     Some(m) => match to_event(m) {
                         Some(ev) => ev,
                         None => continue,
                     },
                     None => {
-                        let reason = lost.take().expect("lost once").reason().await;
+                        #[expect(
+                            clippy::expect_used,
+                            reason = "the channel ends once: this arm queues Closed and sets `read` to None"
+                        )]
+                        let lost = lost.take().expect("lost once");
+                        let reason = lost.reason().await;
                         ShellEvent::Closed(Some(reason))
                     }
                 };

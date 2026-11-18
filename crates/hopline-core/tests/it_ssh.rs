@@ -1,5 +1,7 @@
 //! Integration tests against the dockerised sshd fixtures (`scripts/it-up.sh`).
 //! Skipped unless `HOPLINE_IT=1`.
+// Marks the whole file as test code, so clippy.toml's allow-unwrap/expect-in-tests covers the helpers too.
+#![cfg(test)]
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -38,6 +40,10 @@ static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 /// there take it exclusively. Always taken before `GATE`, never while holding a slot.
 static ROUTE: RwLock<()> = RwLock::const_new(());
 
+#[expect(
+    clippy::print_stderr,
+    reason = "tells the developer why the tests were skipped"
+)]
 fn enabled() -> bool {
     let on = std::env::var("HOPLINE_IT").as_deref() == Ok("1");
     if !on {
@@ -1110,6 +1116,7 @@ impl Drop for Unpause {
 /// A silent drop (paused bastion1: TCP stays up, nothing answers) is detected by keepalive
 /// within 60 s and blamed on bastion1, although the leaf's keepalive may time out first.
 #[tokio::test]
+#[expect(clippy::print_stderr, reason = "reports how long detection took")]
 async fn silent_bastion_drop_names_dead_hop() {
     let Some(_sole) = sole_route().await else {
         return;

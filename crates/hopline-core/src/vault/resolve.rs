@@ -29,7 +29,9 @@ impl Vault {
         let h = self
             .host(id)
             .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
-        let folder = self.host_folder(id).expect("host has a folder");
+        let folder = self
+            .host_folder(id)
+            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
         if let Some(j) = &h.jump {
             return Ok(j.clone());
         }
@@ -69,7 +71,10 @@ impl Vault {
             .host(id)
             .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?
             .clone();
-        let folder = self.host_folder(id).expect("host has a folder").clone();
+        let folder = self
+            .host_folder(id)
+            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?
+            .clone();
         let chain = self.chain(&folder);
         let dangling = |to| CoreError::DanglingRef { from: id, to };
 
