@@ -1,7 +1,7 @@
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
-import { openEditor, useUi } from "../../state/ui";
+import { openEditor, toggleDetails, useUi } from "../../state/ui";
 import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
 
 export type Command = { id: string; title: string; keywords: string[]; shortcut?: string; run: () => void | Promise<unknown> };
@@ -35,3 +35,4 @@ registerCommand({
   id: "tab.close", title: "Close tab", keywords: ["session", "disconnect"],
   run: () => { const id = useUi.getState().active; if (id in useSessions.getState().sessions) useSessions.getState().close(id); },
 });
+registerCommand({ id: "details.toggle", title: "Toggle details panel", keywords: ["sidebar", "info", "host"], run: toggleDetails });

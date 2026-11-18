@@ -1,6 +1,6 @@
 import { beforeEach, expect, it, vi } from "vitest";
 
-const h = (id: string) => ({ id, label: id, folder: [], hostname: id, port: 22, tags: [], chain_labels: [] });
+const h = (id: string) => ({ id, label: id, folder: [], hostname: id, port: 22, tags: [], chain_labels: [], username: null, identity: null, auth: null });
 vi.mock("../bindings", () => ({
   commands: {
     listHosts: vi.fn(), listViews: vi.fn(async () => []), recentHosts: vi.fn(async () => []), listIdentities: vi.fn(async () => []),

@@ -25,6 +25,11 @@ pub struct HostSummary {
     pub tags: Vec<String>,
     /// Jump hosts in connection order, first hop first.
     pub chain_labels: Vec<String>,
+    /// The host's own username, else the resolved identity's.
+    pub username: Option<String>,
+    /// Label of the resolved identity; `None` when there is none or `no_identity` applies.
+    pub identity: Option<String>,
+    pub auth: Option<AuthType>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -200,6 +205,8 @@ impl AppState {
                 .map(|(f, h)| {
                     let mut jumps = vec![];
                     chain(v, h.id, &mut jumps);
+                    // An unresolvable host (dangling ref) lists without login details.
+                    let ident = v.resolve_host(h.id).ok().and_then(|r| r.identity);
                     HostSummary {
                         id: h.id.to_string(),
                         label: h.label.clone(),
@@ -211,6 +218,12 @@ impl AppState {
                             .iter()
                             .filter_map(|j| v.host(*j).map(|j| j.label.clone()))
                             .collect(),
+                        username: h
+                            .username
+                            .clone()
+                            .or_else(|| ident.as_ref().map(|i| i.username.clone())),
+                        identity: ident.as_ref().map(|i| i.label.clone()),
+                        auth: ident.as_ref().map(|i| auth_type(&i.auth)),
                     }
                 })
                 .collect())
@@ -650,6 +663,47 @@ mod tests {
         assert_eq!(row.chain_labels, vec!["bastion".to_string()]);
         assert_eq!(row.folder, vec!["prod".to_string()]);
         assert_eq!(row.port, 22);
+        assert_eq!(
+            (row.username.clone(), row.identity.clone(), row.auth),
+            (None, None, None)
+        );
+        let ident = s
+            .save_identity(IdentityForm {
+                id: None,
+                label: "Dev".into(),
+                username: "dev".into(),
+                auth_type: AuthType::Agent,
+                password: None,
+                key_id: None,
+            })
+            .unwrap();
+        let mut f = host_form("app");
+        f.identity = Some(ident);
+        let app = s.save_host(f.clone()).unwrap();
+        let find = |id: &str| {
+            s.list_hosts()
+                .unwrap()
+                .into_iter()
+                .find(|h| h.id == id)
+                .unwrap()
+        };
+        let r = find(&app);
+        assert_eq!(
+            (r.username.as_deref(), r.identity.as_deref(), r.auth),
+            (Some("dev"), Some("Dev"), Some(AuthType::Agent))
+        );
+        f.id = Some(app.clone());
+        f.username = Some("root".into());
+        s.save_host(f.clone()).unwrap();
+        assert_eq!(find(&app).username.as_deref(), Some("root"));
+        f.identity = None;
+        f.no_identity = true;
+        s.save_host(f).unwrap();
+        let r = find(&app);
+        assert_eq!(
+            (r.username.as_deref(), r.identity, r.auth),
+            (Some("root"), None, None)
+        );
         assert_eq!(s.get_host(db.clone()).unwrap().jump, Some(vec![bastion]));
         s.move_host(db.clone(), vec![]).unwrap();
         assert!(s.get_host(db.clone()).unwrap().folder.is_empty());

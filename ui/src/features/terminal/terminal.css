@@ -1,3 +1,5 @@
+.tv-wrap { display: flex; height: 100%; }
+.tv-wrap > .tv { flex: 1; min-width: 0; }
 .tv { display: flex; flex-direction: column; height: 100%; background: var(--terminal-bg); }
 .tv .dim { color: var(--text-dim); }
 .tv-chain { display: flex; gap: 8px; align-items: center; padding: 8px 16px; background: #0f1216; border-bottom: 1px solid #1c2128; font-size: 12px; flex-wrap: wrap; }

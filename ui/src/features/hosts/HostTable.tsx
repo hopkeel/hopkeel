@@ -13,6 +13,7 @@ type Props = {
   onMove: (ids: string[]) => void;
   onDelete: (id: string) => void;
   onAddTag: (ids: string[]) => void;
+  onSelectionChange?: (ids: string[]) => void;
 };
 
 /** Marks drags that carry host rows; anything else (a file from the OS) is external. */
@@ -41,6 +42,8 @@ export function HostTable(p: Props) {
     setSel((s) => new Set([...s].filter((id) => hosts.some((h) => h.id === id))));
     setFocus((f) => Math.min(f, Math.max(hosts.length - 1, 0)));
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  useEffect(() => { p.onSelectionChange?.([...sel]); }, [sel]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggle = (id: string) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
   const moveFocus = (i: number) => { const j = Math.max(0, Math.min(hosts.length - 1, i)); setFocus(j); rows.current[j]?.focus(); };

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
+import { AUTH } from "./common";
 import { IdentityEditor } from "./IdentityEditor";
 import { KeysPanel } from "./KeysPanel";
 import { KnownHostsPanel } from "./KnownHostsPanel";
@@ -8,7 +9,6 @@ import "./hosts.css";
 
 const SUBS = ["Identities", "Keys", "Known hosts"] as const;
 const slug = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
-const AUTH = { key: "SSH key", password: "password", agent: "SSH agent", keyboard_interactive: "asks each time", none: "username only" } as const;
 
 /** Keychain tool tab: identities, keys and known hosts. */
 export function Keychain() {

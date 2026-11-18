@@ -6,14 +6,15 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
-import { useSessions } from "../../state/sessions";
+import { HOP_LABEL, useSessions } from "../../state/sessions";
 import { MismatchPanel } from "../prompts/HostKeyDialog";
-import { isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
+import { isDetailsShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
+import { useUi } from "../../state/ui";
+import { DetailsPanel } from "../details/DetailsPanel";
 import "./terminal.css";
 import { useSession } from "./useSession";
 
 const IS_MAC = /Mac/i.test(navigator.platform);
-const HOP_LABEL = { Connecting: "Connecting", Authenticating: "Authenticating", Up: "Connected" } as const;
 
 export function TerminalView({ sessionId }: { sessionId: string }) {
   const s = useSessions((x) => x.sessions[sessionId]);
@@ -23,6 +24,10 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   const search = useRef<SearchAddon | null>(null);
   const [searching, setSearching] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const refit = useRef(() => {});
+  const detailsOpen = useUi((x) => x.detailsOpen);
+  // The panel changes the terminal's width; fit now rather than wait for the observer.
+  useEffect(() => { refit.current(); }, [detailsOpen]);
 
   useEffect(() => {
     let cancelled = false;
@@ -55,12 +60,13 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
     t.attachCustomKeyEventHandler((e) => {
       // Cmd+F on macOS, Ctrl+Shift+F elsewhere: plain Ctrl+F must reach the shell.
       const wantFind = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
-      if (isHostsShortcut(e) || isPaletteShortcut(e, true)) return false; // let the app switch to the Hosts tab
+      if (isHostsShortcut(e) || isPaletteShortcut(e, true) || isDetailsShortcut(e)) return false; // let the app handle it
       if (e.type === "keydown" && wantFind && e.key.toLowerCase() === "f") { setSearching(true); return false; }
       return true;
     });
     // A hidden tab (display:none) measures 0x0; fitting then would shrink the remote PTY to 2x1.
     const fitIfVisible = () => { const h = host.current; if (h && h.clientWidth > 0 && h.clientHeight > 0) fit.fit(); };
+    refit.current = fitIfVisible;
     fitIfVisible();
     const ro = new ResizeObserver(fitIfVisible); // fires again when the tab is shown; useSession debounces the backend resize
     ro.observe(host.current!);
@@ -75,6 +81,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   const chain = s.progress.map((p) => p.label);
 
   return (
+    <div className="tv-wrap">
     <div className="tv">
       <div className="tv-chain" aria-label="Connection chain">
         <span className="dim">via</span>
@@ -124,6 +131,8 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
         <span>{s.state === "up" ? "Connected" : s.state === "closed" ? "Closed" : "Connecting"}</span>
         {s.warnings.length > 0 && <span className="warn" title={s.warnings.join("\n")}>{s.warnings.length} warning(s): {s.warnings[s.warnings.length - 1]}</span>}
       </footer>
+    </div>
+    <DetailsPanel hostId={s.hostId} session={s} />
     </div>
   );
 }

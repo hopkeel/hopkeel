@@ -1,4 +1,4 @@
-import { render } from "@testing-library/react";
+import { act, render } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const fit = vi.fn();
@@ -12,6 +12,7 @@ vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() {} } }));
 vi.mock("./useSession", () => ({ useSession: () => {} }));
 import { useSessions } from "../../state/sessions";
+import { toggleDetails } from "../../state/ui";
 import { TerminalView } from "./TerminalView";
 
 beforeEach(() => {
@@ -30,5 +31,18 @@ it("does not fit (so never resizes the PTY) while the host has zero size, and fi
   Object.defineProperty(host, "clientWidth", { value: 800 });
   Object.defineProperty(host, "clientHeight", { value: 600 });
   roCb();
+  expect(fit).toHaveBeenCalledTimes(1);
+});
+
+it("refits when the details panel toggles", async () => {
+  const id = useSessions.getState().open({ quick: "a@b" });
+  const { container } = render(<TerminalView sessionId={id} />);
+  await vi.waitFor(() => expect(roCb).not.toBeNull());
+  await new Promise((r) => setTimeout(r, 10));
+  const host = container.querySelector(".tv-term") as HTMLElement;
+  Object.defineProperty(host, "clientWidth", { value: 800 });
+  Object.defineProperty(host, "clientHeight", { value: 600 });
+  fit.mockClear();
+  act(() => toggleDetails());
   expect(fit).toHaveBeenCalledTimes(1);
 });

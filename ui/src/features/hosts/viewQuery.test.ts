@@ -3,7 +3,7 @@ import type { HostSummary } from "../../bindings";
 import { matchesView, parseViewQuery } from "./viewQuery";
 
 const h = (id: string, tags: string[], folder: string[] = ["prod"], label = id): HostSummary =>
-  ({ id, label, folder, hostname: `${id}.example`, port: 22, tags, chain_labels: [] });
+  ({ id, label, folder, hostname: `${id}.example`, port: 22, tags, chain_labels: [], username: null, identity: null, auth: null });
 const hosts = [h("db-1", ["postgres"]), h("db-2", ["postgres", "eu"]), h("api-1", ["eu"]), h("web", [], ["staging"])];
 const ids = (q: string, ctx: { connected: Set<string>; vault?: string }) => hosts.filter((x) => matchesView(x, parseViewQuery(q), ctx)).map((x) => x.id);
 

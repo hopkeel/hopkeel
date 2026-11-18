@@ -12,7 +12,7 @@ import { App } from "../../app/App";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 
-const host = { id: "h1", label: "db-1", folder: ["prod"], hostname: "10.0.0.1", port: 22, tags: [], chain_labels: [] };
+const host = { id: "h1", label: "db-1", folder: ["prod"], hostname: "10.0.0.1", port: 22, tags: [], chain_labels: [], username: null, identity: null, auth: null };
 beforeEach(() => {
   lock.mockClear();
   useSessions.setState({ sessions: {} });

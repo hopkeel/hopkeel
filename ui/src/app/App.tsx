@@ -11,8 +11,8 @@ import { SetupScreen } from "../features/unlock/SetupScreen";
 import { UnlockScreen } from "../features/unlock/UnlockScreen";
 import { CommandPalette } from "../features/palette/CommandPalette";
 import { useSessions } from "../state/sessions";
-import { useUi } from "../state/ui";
-import { HOSTS, TOOLS, Tabs, isHostsShortcut, isPaletteShortcut, type ToolId } from "./Tabs";
+import { toggleDetails, useUi } from "../state/ui";
+import { HOSTS, TOOLS, Tabs, isDetailsShortcut, isHostsShortcut, isPaletteShortcut, type ToolId } from "./Tabs";
 import "./app.css";
 import "../features/unlock/unlock.css";
 
@@ -49,6 +49,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (isHostsShortcut(e)) { e.preventDefault(); setActive(HOSTS); }
+      else if (isDetailsShortcut(e)) { e.preventDefault(); toggleDetails(); }
     };
     // Capture phase so a focused terminal cannot swallow it.
     window.addEventListener("keydown", onKey, true);

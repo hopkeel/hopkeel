@@ -11,6 +11,10 @@ const STATE_LABEL = { connecting: "connecting", up: "connected", closed: "closed
 /** Cmd+1 on macOS, Ctrl+1 elsewhere. */
 export const isHostsShortcut = (e: globalThis.KeyboardEvent) => e.key === "1" && (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
 
+/** Cmd+I on macOS, Ctrl+Alt+I elsewhere (Ctrl+Shift+I opens the webview devtools). */
+export const isDetailsShortcut = (e: globalThis.KeyboardEvent) =>
+  e.key.toLowerCase() === "i" && (IS_MAC ? e.metaKey && !e.ctrlKey && !e.altKey : e.ctrlKey && e.altKey && !e.metaKey);
+
 /** Cmd+K on macOS. Elsewhere Ctrl+K, except in the terminal (readline kill-line), where only Ctrl+Shift+K opens it. */
 export const isPaletteShortcut = (e: globalThis.KeyboardEvent, inTerminal = false) =>
   e.key.toLowerCase() === "k" && (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey && (e.shiftKey || !inTerminal));

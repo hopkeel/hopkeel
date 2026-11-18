@@ -7,7 +7,7 @@ import { useHosts } from "../../state/hosts";
 import { FolderTree } from "./FolderTree";
 import { guardExternalDrops } from "./HostTable";
 
-const h = (id: string, folder: string[]) => ({ id, label: id, folder, hostname: id, port: 22, tags: [], chain_labels: [] });
+const h = (id: string, folder: string[]) => ({ id, label: id, folder, hostname: id, port: 22, tags: [], chain_labels: [], username: null, identity: null, auth: null });
 const props = { connectedCount: 0, extraFolders: [], onNewView: () => {}, onOpenKeychain: () => {}, onError: () => {}, onSelect: () => {} };
 beforeEach(() => { vi.mocked(commands.moveHost).mockClear(); useHosts.setState({ hosts: [h("a", ["prod", "db"]), h("b", ["staging"])], views: [], dragging: [] }); });
 

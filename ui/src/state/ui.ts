@@ -10,7 +10,17 @@ type Store = {
   onLocked: () => void;
   /** Bumped on lock so views can drop transient state (pending prompts). */
   locks: number;
+  /** Details sidebar open; remembered per device. */
+  detailsOpen: boolean;
 };
 
-export const useUi = create<Store>(() => ({ editor: null, active: "hosts", onLocked: () => {}, locks: 0 }));
+const DETAILS_KEY = "hopline.details.open";
+const readOpen = () => { try { return localStorage.getItem(DETAILS_KEY) !== "0"; } catch { return true; } };
+
+export const useUi = create<Store>(() => ({ editor: null, active: "hosts", onLocked: () => {}, locks: 0, detailsOpen: readOpen() }));
+export const toggleDetails = () => {
+  const detailsOpen = !useUi.getState().detailsOpen;
+  useUi.setState({ detailsOpen });
+  try { localStorage.setItem(DETAILS_KEY, detailsOpen ? "1" : "0"); } catch { /* not persisted */ }
+};
 export const openEditor = (kind: EditorKind) => useUi.setState({ editor: { kind } });

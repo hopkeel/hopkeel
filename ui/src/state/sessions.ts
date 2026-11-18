@@ -65,3 +65,6 @@ export const useSessions = create<Store>((set) => ({
       }),
     ),
 }));
+
+/** Wording for a hop's state, shared by the connecting view and the details panel. */
+export const HOP_LABEL = { Connecting: "Connecting", Authenticating: "Authenticating", Up: "Connected" } as const;

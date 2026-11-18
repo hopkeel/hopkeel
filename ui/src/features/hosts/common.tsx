@@ -189,3 +189,6 @@ export async function pickFile(title: string): Promise<string | null> {
   const r = await open({ title, multiple: false, directory: false });
   return typeof r === "string" ? r : null;
 }
+
+/** Auth type in words; shared by the keychain list and the details panel. */
+export const AUTH = { key: "SSH key", password: "password", agent: "SSH agent", keyboard_interactive: "asks each time", none: "username only" } as const;

@@ -3,6 +3,7 @@ import { commands, type ViewForm } from "../../bindings";
 import { bulk, mutate, useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
+import { DetailsPanel } from "../details/DetailsPanel";
 import { Confirm, Modal } from "./common";
 import { FolderSettingsEditor } from "./FolderSettingsEditor";
 import { FolderTree, selKey, type Sel } from "./FolderTree";
@@ -44,6 +45,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const [view, setView] = useState<"list" | "grid">("list");
   const [filter, setFilter] = useState("");
   const [extraFolders, setExtraFolders] = useState<string[][]>([]);
+  const [selIds, setSelIds] = useState<string[]>([]);
   const [dlg, setDlg] = useState<Dlg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
@@ -114,11 +116,12 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         <input type="search" className="filter" aria-label="Filter hosts" placeholder="Filter: words, #tag, folder:path, is:connected" value={filter} onChange={(e) => setFilter(e.target.value)} />
         {(err || error) && <p role="alert" className="err">{err ?? error}</p>}
         {notice && <p role="status" className="banner">{notice} <button className="link-btn" onClick={() => setNotice(null)}>Dismiss</button></p>}
-        <HostTable hosts={listed} view={view} connected={connected} onOpen={open}
+        <HostTable hosts={listed} onSelectionChange={setSelIds} view={view} connected={connected} onOpen={open}
           onEdit={(id) => setDlg({ k: "host", id })} onDuplicate={duplicate}
           onMove={(ids) => setDlg({ k: "move", ids })} onAddTag={(ids) => setDlg({ k: "tag", ids })} onDelete={(id) => setDlg({ k: "delete", id })} />
         <p className="hint dim small">Double-click or Enter to connect · drag rows onto a folder to move them · right-click or ⋯ for more</p>
       </main>
+      <DetailsPanel hostId={selIds.length === 1 ? selIds[0] : null} />
 
       {dlg?.k === "host" && <HostEditor hostId={dlg.id} folder={path} onClose={() => setDlg(null)} />}
       {dlg?.k === "folder" && <FolderSettingsEditor folder={path} onClose={() => setDlg(null)} />}

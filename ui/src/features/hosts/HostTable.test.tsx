@@ -5,7 +5,7 @@ import type { HostSummary } from "../../bindings";
 import { HostTable } from "./HostTable";
 
 const h = (id: string, chain: string[] = []): HostSummary =>
-  ({ id, label: id, folder: ["prod"], hostname: `10.0.0.${id.length}`, port: 22, tags: ["pg"], chain_labels: chain });
+  ({ id, label: id, folder: ["prod"], hostname: `10.0.0.${id.length}`, port: 22, tags: ["pg"], chain_labels: chain, username: null, identity: null, auth: null });
 const hosts = [h("a", ["bastion1", "bastion2"]), h("b"), h("c"), h("d")];
 const noop = () => {};
 const props = { hosts, view: "list" as const, connected: new Set<string>(), onEdit: noop, onDuplicate: noop, onMove: noop, onDelete: noop, onAddTag: noop };
