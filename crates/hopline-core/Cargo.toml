@@ -5,6 +5,7 @@ edition = "2021"
 license = "Apache-2.0"
 
 [dependencies]
+git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2"
 toml = "1.2.1"

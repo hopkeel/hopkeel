@@ -7,10 +7,12 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::paths::*;
+use super::repo::VaultRepo;
 use crate::model::*;
 use crate::{CoreError, Result};
 
 const META_FILE: &str = ".hopline/vault.toml";
+const GITIGNORE: &str = ".gitignore";
 const FORMAT_VERSION: &str = "1.0";
 const SUPPORTED_MAJOR: u64 = 1;
 
@@ -208,8 +210,11 @@ impl<T: Entity> Store<T> {
     }
 }
 
+/// Every mutation writes its files, then makes exactly one commit. If the write succeeds
+/// but the commit fails the error is returned and the file is NOT rolled back.
 pub struct Vault {
     guard: Guard,
+    repo: VaultRepo,
     meta: Meta,
     errors: Vec<LoadError>,
     hosts: Store<Host>,
@@ -245,7 +250,13 @@ impl Vault {
         };
         let body = toml::to_string(&meta).map_err(|e| CoreError::Parse(e.to_string()))?;
         guard.write(Path::new(META_FILE), &body)?;
-        Vault::open(root)
+        guard.write(Path::new(GITIGNORE), "*.tmp\n")?;
+        let v = Vault::open(root)?;
+        v.repo.commit_paths(
+            &[META_FILE.into(), GITIGNORE.into()],
+            &format!("vault: create {name}"),
+        )?;
+        Ok(v)
     }
 
     pub fn open(root: &Path) -> Result<Vault> {
@@ -270,7 +281,12 @@ impl Vault {
         let mut folders = BTreeMap::new();
         let hosts = load(root, HOSTS_DIR, true, &mut errors, &mut folders);
         let mut none = BTreeMap::new();
+        let repo = match VaultRepo::open(root) {
+            Ok(r) => r,
+            Err(_) => VaultRepo::init(root)?,
+        };
         Ok(Vault {
+            repo,
             guard: Guard {
                 root: root.into(),
                 read_only: major > SUPPORTED_MAJOR,
@@ -341,18 +357,39 @@ impl Vault {
         self.folders.get(f)
     }
 
+    /// Commit `paths` as `"<kind>: <verb> <subject>"`; the subject is the last path
+    /// minus its kind directory and `.toml` (e.g. `prod/db-1`), or `detail` if given.
+    fn commit(
+        &self,
+        kind: &str,
+        verb: &str,
+        paths: Vec<PathBuf>,
+        detail: Option<String>,
+    ) -> Result<Vec<PathBuf>> {
+        let subject = detail.unwrap_or_else(|| subject(paths.last().expect("a change has a path")));
+        self.repo
+            .commit_paths(&paths, &format!("{kind}: {verb} {subject}"))?;
+        Ok(paths)
+    }
+
     pub fn put_host(&mut self, folder: &FolderPath, h: Host) -> Result<Vec<PathBuf>> {
-        self.hosts.put(&self.guard, folder, h)
+        let verb = add_or_update(self.hosts.get(h.id).is_some());
+        let p = self.hosts.put(&self.guard, folder, h)?;
+        self.commit("host", verb, p, None)
     }
     pub fn move_host(&mut self, id: EntityId, folder: &FolderPath) -> Result<Vec<PathBuf>> {
         let h = self
             .host(id)
             .cloned()
             .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
-        self.put_host(folder, h)
+        let p = self.hosts.put(&self.guard, folder, h)?;
+        // `put` lists the removed old path first.
+        let msg = format!("{} -> {}", subject(&p[0]), folder_label(folder));
+        self.commit("host", "move", p, Some(msg))
     }
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
-        self.hosts.delete(&self.guard, id)
+        let p = self.hosts.delete(&self.guard, id)?;
+        self.commit("host", "delete", p, None)
     }
     pub fn put_folder_settings(
         &mut self,
@@ -372,35 +409,76 @@ impl Vault {
             &toml::to_string(&s).map_err(|e| CoreError::Parse(e.to_string()))?,
         )?;
         self.folders.insert(f.clone(), s);
-        Ok(vec![rel])
+        self.commit("folder", "update", vec![rel], Some(folder_label(f)))
     }
     pub fn put_identity(&mut self, e: Identity) -> Result<Vec<PathBuf>> {
-        self.identities.put(&self.guard, &FolderPath::root(), e)
+        let verb = add_or_update(self.identities.get(e.id).is_some());
+        let p = self.identities.put(&self.guard, &FolderPath::root(), e)?;
+        self.commit("identity", verb, p, None)
     }
     pub fn delete_identity(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
-        self.identities.delete(&self.guard, id)
+        let p = self.identities.delete(&self.guard, id)?;
+        self.commit("identity", "delete", p, None)
     }
     pub fn put_key(&mut self, e: SshKey) -> Result<Vec<PathBuf>> {
-        self.keys.put(&self.guard, &FolderPath::root(), e)
+        let verb = add_or_update(self.keys.get(e.id).is_some());
+        let p = self.keys.put(&self.guard, &FolderPath::root(), e)?;
+        self.commit("key", verb, p, None)
     }
     pub fn delete_key(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
-        self.keys.delete(&self.guard, id)
+        let p = self.keys.delete(&self.guard, id)?;
+        self.commit("key", "delete", p, None)
     }
     pub fn put_snippet(&mut self, e: Snippet) -> Result<Vec<PathBuf>> {
-        self.snippets.put(&self.guard, &FolderPath::root(), e)
+        let verb = add_or_update(self.snippets.get(e.id).is_some());
+        let p = self.snippets.put(&self.guard, &FolderPath::root(), e)?;
+        self.commit("snippet", verb, p, None)
     }
     pub fn put_tunnel(&mut self, e: Tunnel) -> Result<Vec<PathBuf>> {
-        self.tunnels.put(&self.guard, &FolderPath::root(), e)
+        let verb = add_or_update(self.tunnels.get(e.id).is_some());
+        let p = self.tunnels.put(&self.guard, &FolderPath::root(), e)?;
+        self.commit("tunnel", verb, p, None)
     }
     pub fn put_known_host(&mut self, e: KnownHostEntry) -> Result<Vec<PathBuf>> {
-        self.known_hosts.put(&self.guard, &FolderPath::root(), e)
+        let verb = add_or_update(self.known_hosts.get(e.id).is_some());
+        let p = self.known_hosts.put(&self.guard, &FolderPath::root(), e)?;
+        self.commit("known_host", verb, p, None)
     }
     pub fn put_view(&mut self, e: View) -> Result<Vec<PathBuf>> {
-        self.views.put(&self.guard, &FolderPath::root(), e)
+        let verb = add_or_update(self.views.get(e.id).is_some());
+        let p = self.views.put(&self.guard, &FolderPath::root(), e)?;
+        self.commit("view", verb, p, None)
     }
     pub fn delete_view(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
-        self.views.delete(&self.guard, id)
+        let p = self.views.delete(&self.guard, id)?;
+        self.commit("view", "delete", p, None)
     }
+}
+
+fn add_or_update(existed: bool) -> &'static str {
+    if existed {
+        "update"
+    } else {
+        "add"
+    }
+}
+
+fn folder_label(f: &FolderPath) -> String {
+    if f.segments().is_empty() {
+        "/".into()
+    } else {
+        f.segments().join("/")
+    }
+}
+
+/// `hosts/prod/db-1.toml` -> `prod/db-1`.
+fn subject(rel: &Path) -> String {
+    let parts: Vec<_> = rel
+        .components()
+        .skip(1)
+        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts.join("/").trim_end_matches(".toml").to_owned()
 }
 
 /// `.toml` files under `root/rel`, sorted; symlinks are never followed.

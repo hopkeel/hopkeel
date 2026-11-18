@@ -4,6 +4,8 @@ use thiserror::Error;
 pub enum CoreError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("git error: {0}")]
+    Git(#[from] git2::Error),
     #[error("parse error: {0}")]
     Parse(String),
     #[error("vault was written by a newer version and is read-only")]
