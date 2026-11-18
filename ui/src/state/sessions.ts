@@ -1,8 +1,8 @@
 import { create } from "zustand";
-import type { ChainProgressDto, SessionEvent } from "../bindings";
+import type { ChainProgressDto, MismatchDetails, SessionEvent } from "../bindings";
 
 export type Target = { hostId: string | null; quick: string | null };
-export type SessionError = { kind: string; message: string };
+export type SessionError = { kind: string; message: string; details?: MismatchDetails | null };
 export type Session = {
   title: string;
   hostId: string | null;
@@ -21,7 +21,9 @@ type Store = {
   open: (target: { hostId?: string | null; quick?: string | null }, title?: string) => string;
   close: (id: string) => void;
   reconnect: (id: string) => void;
-  applyEvent: (id: string, ev: SessionEvent) => void;
+  /** `attempt`, when given, must match the session's current attempt or the event is dropped (stale channel). */
+  applyEvent: (id: string, ev: SessionEvent, attempt?: number) => void;
+  markUp: (id: string) => void;
   fail: (id: string, err: SessionError) => void;
 };
 
@@ -45,14 +47,15 @@ export const useSessions = create<Store>((set) => ({
   close: (id) => set((s) => { const { [id]: _, ...rest } = s.sessions; return { sessions: rest }; }),
   reconnect: (id) => set((s) => patch(s, id, (x) => ({ state: "connecting", progress: [], reason: null, error: null, warnings: [], attempt: x.attempt + 1 }))),
   fail: (id, error) => set((s) => patch(s, id, () => ({ state: "closed", error }))),
-  applyEvent: (id, ev) =>
+  markUp: (id) => set((s) => patch(s, id, (x) => (x.state === "connecting" ? { state: "up" } : {}))),
+  applyEvent: (id, ev, attempt) =>
     set((s) =>
       patch(s, id, (x) => {
+        if (attempt !== undefined && attempt !== x.attempt) return {};
         switch (ev.type) {
           case "Progress": {
             const progress = [...x.progress.filter((p) => p.hop_index !== ev.data.hop_index), ev.data].sort((a, b) => a.hop_index - b.hop_index);
-            const up = progress.length > 0 && progress.every((p) => p.state.type === "Up");
-            return { progress, state: x.state === "connecting" && up ? "up" : x.state };
+            return { progress };
           }
           case "Warning": return { warnings: [...x.warnings, ev.data] };
           case "Exit": return x.state === "closed" ? {} : { state: "closed", reason: ev.data == null ? "Session ended" : `Exited with status ${ev.data}` };

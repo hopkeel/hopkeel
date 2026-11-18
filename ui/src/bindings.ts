@@ -63,6 +63,8 @@ export const PROMPT_EVENT = "prompt" as const;
 export type AppError = {
 	kind: string,
 	message: string,
+	/**  Structured fields for errors the UI renders specially (host-key mismatch); null otherwise. */
+	details: MismatchDetails | null,
 };
 
 export type AppStatus = "Setup" | "Locked" | "Unlocked";
@@ -179,6 +181,14 @@ export type KiPrompt = {
 export type LoadErrorDto = {
 	path: string,
 	reason: string,
+};
+
+export type MismatchDetails = {
+	hop: string,
+	host: string,
+	port: number,
+	presented: string,
+	expected: string[],
 };
 
 export type PromptKind = { type: "HostKey"; hop: string; host: string; port: number; fingerprint: string; randomart: string } | { type: "KeyboardInteractive"; hop: string; name: string; instructions: string; prompts: KiPrompt[] } | { type: "Passphrase"; hop: string };

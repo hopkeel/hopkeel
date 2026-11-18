@@ -20,5 +20,27 @@ test("progress persists per hop", () => {
   applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "a", state: { type: "Up" } } });
   const s = useSessions.getState().sessions[id];
   expect(s.progress).toHaveLength(1);
-  expect(s.state).toBe("up");
+  expect(s.state).toBe("connecting");
+});
+
+test("up only after markUp, not from Progress", () => {
+  const { open, applyEvent } = useSessions.getState();
+  const id = open({ hostId: "h" });
+  applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "a", state: { type: "Up" } } });
+  applyEvent(id, { type: "Progress", data: { hop_index: 1, label: "b", state: { type: "Connecting" } } });
+  expect(useSessions.getState().sessions[id].state).toBe("connecting");
+  useSessions.getState().markUp(id);
+  expect(useSessions.getState().sessions[id].state).toBe("up");
+  applyEvent(id, { type: "Closed", data: null });
+  useSessions.getState().markUp(id);
+  expect(useSessions.getState().sessions[id].state).toBe("closed");
+});
+
+test("stale attempt events are ignored after reconnect", () => {
+  const { open, applyEvent, reconnect } = useSessions.getState();
+  const id = open({ hostId: "h" });
+  const a0 = useSessions.getState().sessions[id].attempt;
+  reconnect(id);
+  applyEvent(id, { type: "Closed", data: "old" }, a0);
+  expect(useSessions.getState().sessions[id].state).toBe("connecting");
 });

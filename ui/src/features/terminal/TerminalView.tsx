@@ -11,6 +11,7 @@ import { MismatchPanel } from "../prompts/HostKeyDialog";
 import "./terminal.css";
 import { useSession } from "./useSession";
 
+const IS_MAC = /Mac/i.test(navigator.platform);
 const HOP_LABEL = { Connecting: "Connecting", Authenticating: "Authenticating", Up: "Connected" } as const;
 
 export function TerminalView({ sessionId }: { sessionId: string }) {
@@ -23,6 +24,17 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
+    let cancelled = false;
+    let cleanup = () => {};
+    // Measure the mono font only once it is loaded, or cell size is wrong until the next resize.
+    const ready = document.fonts?.load("14px 'JetBrains Mono'").catch(() => {}) ?? Promise.resolve();
+    void ready.then(() => { if (!cancelled) cleanup = init(); });
+    return () => { cancelled = true; cleanup(); };
+  }, []);
+
+  useEffect(() => { if (term) term.options.disableStdin = s?.state === "closed"; }, [term, s?.state]);
+
+  function init() {
     const t = new Terminal({ fontFamily: "JetBrains Mono, monospace", fontSize: 14, allowProposedApi: true, cursorBlink: true, theme: { background: "#0B0D10", foreground: "#D7DCE3", cursor: "#5EEAD4" } });
     const fit = new FitAddon();
     const find = new SearchAddon();
@@ -40,7 +52,9 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       t.loadAddon(gl);
     } catch { /* no WebGL: DOM renderer */ }
     t.attachCustomKeyEventHandler((e) => {
-      if (e.type === "keydown" && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") { setSearching(true); return false; }
+      // Cmd+F on macOS, Ctrl+Shift+F elsewhere: plain Ctrl+F must reach the shell.
+      const wantFind = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
+      if (e.type === "keydown" && wantFind && e.key.toLowerCase() === "f") { setSearching(true); return false; }
       return true;
     });
     fit.fit();
@@ -48,7 +62,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
     ro.observe(host.current!);
     setTerm(t);
     return () => { ro.disconnect(); t.dispose(); setTerm(null); };
-  }, []);
+  }
 
   useSession(sessionId, term);
   if (!s) return null;
@@ -93,7 +107,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
         )}
         {s.state === "closed" && (
           <div className="tv-closed" role="status">
-            {mismatch ? <MismatchPanel message={s.error!.message} /> : (
+            {mismatch ? <MismatchPanel error={s.error!} /> : (
               <>
                 <p>{s.error?.message ?? s.reason ?? "Session closed"}</p>
                 <button className="btn btn-primary" onClick={() => reconnect(sessionId)}>Reconnect</button>

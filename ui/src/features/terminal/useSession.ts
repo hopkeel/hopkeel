@@ -12,31 +12,37 @@ export function useSession(tabId: string, term: Terminal | null) {
     if (!term) return;
     const { target } = useSessions.getState().sessions[tabId];
     term.reset();
-    const batcher = createFrameBatcher((c) => term.write(c));
-    const onData = new Channel<ArrayBuffer>();
-    onData.onmessage = (buf) => batcher.push(new Uint8Array(buf));
-    const onEvent = new Channel<SessionEvent>();
-    onEvent.onmessage = (ev) => useSessions.getState().applyEvent(tabId, ev);
-
     let backendId: string | null = null;
     let disposed = false;
+    const batcher = createFrameBatcher((c, done) => term.write(c, done));
+    const onData = new Channel<ArrayBuffer>();
+    onData.onmessage = (buf) => { if (!disposed) batcher.push(new Uint8Array(buf)); };
+    const onEvent = new Channel<SessionEvent>();
+    onEvent.onmessage = (ev) => { if (!disposed) useSessions.getState().applyEvent(tabId, ev, attempt); };
+
     const enc = new TextEncoder();
-    const subs = [
-      term.onData((d) => backendId && void commands.sessionWrite(backendId, Array.from(enc.encode(d))).catch(() => {})),
-      term.onBinary((d) => backendId && void commands.sessionWrite(backendId, Array.from(d, (c) => c.charCodeAt(0))).catch(() => {})),
-    ];
+    // One promise chain per session keeps keystroke order.
+    let chain: Promise<unknown> = Promise.resolve();
+    const send = (bytes: number[]) => {
+      chain = chain.then(() => (backendId ? commands.sessionWrite(backendId, bytes) : undefined)).catch(() => {});
+    };
+    const subs = [term.onData((d) => send(Array.from(enc.encode(d)))), term.onBinary((d) => send(Array.from(d, (c) => c.charCodeAt(0))))];
     let timer: ReturnType<typeof setTimeout> | undefined;
     subs.push(term.onResize(({ cols, rows }) => {
       clearTimeout(timer);
       timer = setTimeout(() => backendId && void commands.sessionResize(backendId, cols, rows).catch(() => {}), 50);
     }));
 
-    commands.connect(target.hostId, target.quick, term.cols, term.rows, onData, onEvent).then(
+    const [c0, r0] = [term.cols, term.rows];
+    commands.connect(target.hostId, target.quick, c0, r0, onData, onEvent).then(
       (id) => {
-        if (disposed) void commands.sessionClose(id).catch(() => {});
-        else backendId = id;
+        if (disposed) return void commands.sessionClose(id).catch(() => {});
+        backendId = id;
+        useSessions.getState().markUp(tabId);
+        // The size may have changed while connecting; the debounced resize was dropped then.
+        if (term.cols !== c0 || term.rows !== r0) void commands.sessionResize(id, term.cols, term.rows).catch(() => {});
       },
-      (e: AppError) => !disposed && useSessions.getState().fail(tabId, { kind: e?.kind ?? "Error", message: e?.message ?? String(e) }),
+      (e: AppError) => !disposed && useSessions.getState().fail(tabId, { kind: e?.kind ?? "Error", message: e?.message ?? String(e), details: e?.details }),
     );
 
     return () => {
