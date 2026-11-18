@@ -5,6 +5,7 @@ const COMMANDS: &[&str] = &[
     "setup",
     "unlock",
     "lock",
+    "vault_info",
     "vault_load_errors",
     "import_ssh_config",
     "list_views",

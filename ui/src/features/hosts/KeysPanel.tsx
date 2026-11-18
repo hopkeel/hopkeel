@@ -1,0 +1,183 @@
+import { useEffect, useState } from "react";
+import { commands, type ImportReportDto, type KeySummary, type KeyType } from "../../bindings";
+import { errText, mutate, useHosts } from "../../state/hosts";
+import { Confirm, Modal, pickFile } from "./common";
+import { ReportView } from "./ImportDialog";
+
+const DAY = 86_400_000;
+function age(created: string, now = Date.now()) {
+  const days = Math.floor((now - Date.parse(created)) / DAY);
+  if (!(days >= 0)) return { text: created, old: false };
+  const mo = Math.floor(days / 30.44), yr = Math.floor(mo / 12);
+  const text = days < 1 ? "today" : days < 31 ? `${days} d` : yr ? `${yr} yr${mo % 12 ? ` ${mo % 12} mo` : ""}` : `${mo} mo`;
+  return { text, old: days > 730 };
+}
+
+/** Keychain › Keys: table, detail pane, generate and import. Private keys never reach the UI. */
+export function KeysPanel() {
+  const keys = useHosts((s) => s.keys);
+  const identities = useHosts((s) => s.identities);
+  const [selId, setSelId] = useState<string | null>(null);
+  const [dialog, setDialog] = useState<"generate" | "import" | null>(null);
+  const [report, setReport] = useState<ImportReportDto | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const sel = keys.find((k) => k.id === selId) ?? null;
+  const usedBy = (k: KeySummary) => k.used_by.map((id) => identities.find((i) => i.id === id)?.label ?? "unknown identity");
+
+  async function importDir() {
+    setErr(null);
+    try { setReport(await commands.importSshDir()); } catch (e) { setErr(errText(e)); }
+    await useHosts.getState().refresh();
+  }
+
+  return (
+    <div className="keys">
+      <div className="toolbar">
+        <button className="btn btn-sm" onClick={importDir}>Import from ~/.ssh</button>
+        <button className="btn btn-sm" onClick={() => setDialog("import")}>Import file</button>
+        <button className="btn btn-sm btn-primary" onClick={() => setDialog("generate")}>Generate key</button>
+      </div>
+      {err && <p role="alert" className="err">{err}</p>}
+      <div className="keys-split">
+        <div>
+          <table role="grid" aria-label="Keys" className="ht-list">
+            <thead><tr><th>Key</th><th>Fingerprint</th><th>Protection</th><th>Used by</th><th>Age</th></tr></thead>
+            <tbody>
+              {keys.map((k) => {
+                const a = age(k.created);
+                return (
+                  <tr key={k.id} role="row" aria-label={k.label} aria-selected={k.id === selId} tabIndex={0}
+                    onClick={() => setSelId(k.id)} onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setSelId(k.id); } }}>
+                    <td role="gridcell"><b>{k.label}</b> <span className="dim">{k.key_type}</span></td>
+                    <td role="gridcell" className="mono">{k.fingerprint}</td>
+                    <td role="gridcell" className={k.has_passphrase ? "accent-text" : ""}>{k.has_passphrase ? "Passphrase + vault" : "Vault-encrypted"}</td>
+                    <td role="gridcell">{usedBy(k).join(", ") || <span className="dim">Not used</span>}</td>
+                    <td role="gridcell" className={a.old ? "warn-text" : "dim"} title={a.old ? "Older than 2 years" : undefined}>{a.text}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+          {keys.length === 0 && <p className="empty">No keys yet. Generate one or import from ~/.ssh.</p>}
+          <p className="dim small">Private keys are encrypted in the vault and never shown in the app. Only the public key can be copied or exported.</p>
+        </div>
+        {sel && <KeyDetail key={sel.id} k={sel} usedBy={usedBy(sel)} onDeleted={() => setSelId(null)} />}
+      </div>
+      {dialog && <NewKeyDialog mode={dialog} onClose={() => setDialog(null)} onCreated={setSelId} />}
+      {report && <Modal title="Imported from ~/.ssh" onClose={() => setReport(null)}><ReportView r={report} /><div className="dlg-actions"><button className="btn" onClick={() => setReport(null)}>Close</button></div></Modal>}
+    </div>
+  );
+}
+
+function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; onDeleted: () => void }) {
+  const [pub, setPub] = useState("");
+  const [note, setNote] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [rename, setRename] = useState<string | null>(null);
+  const [pass, setPass] = useState<{ old: string; next: string } | null>(null);
+  const [confirm, setConfirm] = useState(false);
+  const a = age(k.created);
+  useEffect(() => { commands.publicKey(k.id).then(setPub, (e) => setErr(errText(e))); }, [k.id]);
+
+  const copy = () => navigator.clipboard.writeText(pub).then(() => setNote("Copied."), () => setNote("Copy failed."));
+  const savePub = () => {
+    const url = URL.createObjectURL(new Blob([pub + "\n"], { type: "text/plain" }));
+    const el = document.createElement("a");
+    el.href = url; el.download = `${k.label}.pub`; el.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000); // revoking at once can cancel the download
+  };
+  const run = async (f: () => Promise<unknown>) => { const e = await mutate(f); setErr(e); return e; };
+
+  return (
+    <section className="detail" aria-label={`Key ${k.label}`}>
+      <h3>{k.label}</h3>
+      <p className="dim">{k.key_type} · created {k.created}</p>
+      {a.old && <p className="warn-text">Older than 2 years. Consider replacing it with a new key.</p>}
+      <h4>Public key</h4>
+      <pre className="pub mono" aria-label="Public key">{pub}</pre>
+      <div className="row">
+        <button className="btn btn-sm" onClick={copy} disabled={!pub}>Copy</button>
+        <button className="btn btn-sm" onClick={savePub} disabled={!pub}>Save .pub file</button>
+        <span role="status" className="dim">{note}</span>
+      </div>
+      <h4>Used by</h4>
+      <p>{usedBy.length ? usedBy.map((u) => `Identity ${u}`).join(", ") : <span className="dim">Nothing yet</span>}</p>
+
+      {rename !== null ? (
+        <form className="row" onSubmit={async (e) => { e.preventDefault(); if (!(await run(() => commands.renameKey(k.id, rename)))) setRename(null); }}>
+          <input aria-label="New key name" value={rename} required onChange={(e) => setRename(e.target.value)} />
+          <button className="btn btn-sm btn-primary">Rename</button>
+          <button type="button" className="btn btn-sm" onClick={() => setRename(null)}>Cancel</button>
+        </form>
+      ) : pass !== null ? (
+        <form className="col" onSubmit={async (e) => { e.preventDefault(); const r = await run(() => commands.changeKeyPassphrase(k.id, pass.old || null, pass.next || null)); setPass(r ? { old: "", next: "" } : null); }}>
+          {k.has_passphrase && <label>Current passphrase<input type="password" autoComplete="current-password" value={pass.old} onChange={(e) => setPass({ ...pass, old: e.target.value })} /></label>}
+          <label>New passphrase (blank removes it)<input type="password" autoComplete="new-password" value={pass.next} onChange={(e) => setPass({ ...pass, next: e.target.value })} /></label>
+          <div className="row"><button className="btn btn-sm btn-primary">Change passphrase</button><button type="button" className="btn btn-sm" onClick={() => setPass(null)}>Cancel</button></div>
+        </form>
+      ) : (
+        <div className="row">
+          <button className="btn btn-sm" onClick={() => setRename(k.label)}>Rename</button>
+          <button className="btn btn-sm" onClick={() => setPass({ old: "", next: "" })}>Change passphrase</button>
+          <button className="btn btn-sm btn-danger" disabled={usedBy.length > 0} aria-describedby={usedBy.length ? `inuse-${k.id}` : undefined} onClick={() => setConfirm(true)}>Delete</button>
+        </div>
+      )}
+      {usedBy.length > 0 && <p id={`inuse-${k.id}`} className="dim small">Can't delete while an identity uses it.</p>}
+      {err && <p role="alert" className="err">{err}</p>}
+      {confirm && (
+        <Confirm title={`Delete ${k.label}?`} body="The private key is removed from the vault. Servers that only trust this key will refuse you." action="Delete key"
+          onClose={() => setConfirm(false)}
+          onConfirm={async () => { const e = await mutate(() => commands.deleteKey(k.id)); if (!e) onDeleted(); return e; }} />
+      )}
+    </section>
+  );
+}
+
+function NewKeyDialog({ mode, onClose, onCreated }: { mode: "generate" | "import"; onClose: () => void; onCreated: (id: string) => void }) {
+  const vault = useHosts((s) => s.vault);
+  const [label, setLabel] = useState("");
+  const [type, setType] = useState<KeyType>("ed25519");
+  const [path, setPath] = useState<string | null>(null);
+  const [passphrase, setPassphrase] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+
+  async function submit() {
+    if (!vault) return setErr("Vault not loaded yet.");
+    let id = "";
+    const e = await mutate(async () => {
+      const k = mode === "generate"
+        ? await commands.generateKey(label, type, passphrase || null, vault.id)
+        : await commands.importKey(label, null, path, passphrase || null, vault.id);
+      id = k.id;
+    });
+    setPassphrase("");
+    if (e) return setErr(e);
+    onCreated(id); onClose();
+  }
+  const choose = async () => {
+    const p = await pickFile("Import private key").catch(() => null);
+    if (p) { setPath(p); if (!label) setLabel(p.split(/[\\/]/).pop() ?? ""); }
+  };
+
+  return (
+    <Modal title={mode === "generate" ? "Generate key" : "Import key file"} onClose={onClose}>
+      <form className="editor" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+        {mode === "import" && <div className="row"><button type="button" className="btn btn-sm" onClick={choose}>Choose file…</button><span className="mono dim">{path ?? "No file chosen"}</span></div>}
+        <label>Name<input required value={label} onChange={(e) => setLabel(e.target.value)} /></label>
+        {mode === "generate" && (
+          <label>Key type
+            <select value={type} onChange={(e) => setType(e.target.value as KeyType)}>
+              <option value="ed25519">Ed25519 (recommended)</option><option value="rsa4096">RSA 4096</option><option value="ecdsa256">ECDSA P-256</option>
+            </select>
+          </label>
+        )}
+        <label>{mode === "generate" ? "Passphrase (optional)" : "Passphrase (if the file has one)"}<input type="password" autoComplete="new-password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} /></label>
+        {err && <p role="alert" className="err">{err}</p>}
+        <div className="dlg-actions">
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary" disabled={mode === "import" && !path}>{mode === "generate" ? "Generate" : "Import"}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

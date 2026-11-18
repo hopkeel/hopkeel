@@ -1,0 +1,134 @@
+import { useEffect, useState } from "react";
+import { commands, type AuthType, type KeyType } from "../../bindings";
+import { errText, mutate, useHosts } from "../../state/hosts";
+import { pickFile } from "./common";
+
+const METHODS: [AuthType, string, string][] = [
+  ["key", "SSH key", "Recommended"],
+  ["password", "Password", "Sealed in the vault"],
+  ["agent", "SSH agent", "Keys stay in your agent"],
+  ["keyboard_interactive", "Ask each time", "Prompts when you connect"],
+];
+type KeyMode = "generate" | "saved" | "import";
+
+/**
+ * Create or edit an identity. Secrets only flow out to the backend: an existing password is shown
+ * as a flag (`has_password`), never a value, and typed secrets are cleared after save.
+ */
+export function IdentityEditor({ identityId, onDone }: { identityId: string | null; onDone: (id: string) => void }) {
+  const keys = useHosts((s) => s.keys);
+  const vault = useHosts((s) => s.vault);
+  const [label, setLabel] = useState("");
+  const [username, setUsername] = useState("");
+  const [auth, setAuth] = useState<AuthType>("key");
+  const [keyMode, setKeyMode] = useState<KeyMode>("generate");
+  const [keyId, setKeyId] = useState<string | null>(null);
+  const [keyType, setKeyType] = useState<KeyType>("ed25519");
+  const [pem, setPem] = useState("");
+  const [path, setPath] = useState<string | null>(null);
+  const [hasPassword, setHasPassword] = useState(false);
+  // Secrets: component state only, cleared after every save.
+  const [password, setPassword] = useState("");
+  const [passphrase, setPassphrase] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [note, setNote] = useState("");
+
+  useEffect(() => {
+    setPassword(""); setPassphrase(""); setErr(null); setNote("");
+    if (!identityId) { setLabel(""); setUsername(""); setAuth("key"); setKeyMode("generate"); setKeyId(null); setHasPassword(false); return; }
+    commands.getIdentity(identityId).then((v) => {
+      setLabel(v.label); setUsername(v.username); setAuth(v.auth_type); setKeyId(v.key_id); setHasPassword(v.has_password);
+      setKeyMode(v.key_id ? "saved" : "generate");
+    }, (e) => setErr(errText(e)));
+  }, [identityId]);
+
+  async function save() {
+    setErr(null);
+    let key_id = keyId;
+    let id = "";
+    const e = await mutate(async () => {
+      if (auth === "key" && keyMode !== "saved") {
+        if (!vault) throw new Error("Vault not loaded yet.");
+        const k = keyMode === "generate"
+          ? await commands.generateKey(label, keyType, passphrase || null, vault.id)
+          : await commands.importKey(label, pem.trim() || null, pem.trim() ? null : path, passphrase || null, vault.id);
+        key_id = k.id;
+        // Keep the new key even if saving the identity fails, so a retry does not make another.
+        setKeyId(k.id); setKeyMode("saved");
+      }
+      id = await commands.saveIdentity({ id: identityId, label, username, auth_type: auth, password: auth === "password" ? password || null : null, key_id: auth === "key" ? key_id : null });
+    });
+    setPassword(""); setPassphrase(""); setPem("");
+    if (e) return setErr(e);
+    if (auth === "password" && (password || hasPassword)) setHasPassword(true);
+    if (key_id) { setKeyId(key_id); setKeyMode("saved"); }
+    setNote("Saved.");
+    onDone(id);
+  }
+
+  const pwLabel = hasPassword ? "New password (leave blank to keep the saved one)" : "Password";
+  return (
+    <form className="editor" aria-label={identityId ? `Edit identity ${label}` : "New identity"} onSubmit={(e) => { e.preventDefault(); save(); }}>
+      <h2>{identityId ? label || "Identity" : "New identity"}</h2>
+      <p className="dim">An identity is a username plus how to prove it. Give it to a folder once and every host inside uses it.</p>
+      <label>Name<input required value={label} onChange={(e) => setLabel(e.target.value)} /></label>
+      <label>Username<input required value={username} autoComplete="off" onChange={(e) => setUsername(e.target.value)} /></label>
+      <fieldset className="methods">
+        <legend>Sign in with</legend>
+        {METHODS.map(([v, name, hint]) => (
+          <label key={v} className="method" data-on={auth === v}>
+            <input type="radio" name="auth" value={v} checked={auth === v} onChange={() => setAuth(v)} />
+            <span>{name}</span><span className="dim">{hint}</span>
+          </label>
+        ))}
+      </fieldset>
+
+      {auth === "key" && (
+        <fieldset className="sub">
+          <legend>Key</legend>
+          <div role="radiogroup" aria-label="Key source" className="seg">
+            {([["generate", "Generate new"], ["saved", "Use a saved key"], ["import", "Import file or paste"]] as const).map(([m, t]) => (
+              <label key={m} data-on={keyMode === m}><input type="radio" name="keymode" checked={keyMode === m} onChange={() => setKeyMode(m)} />{t}</label>
+            ))}
+          </div>
+          {keyMode === "generate" && (
+            <label>Key type
+              <select value={keyType} onChange={(e) => setKeyType(e.target.value as KeyType)}>
+                <option value="ed25519">Ed25519 (recommended)</option><option value="rsa4096">RSA 4096</option><option value="ecdsa256">ECDSA P-256</option>
+              </select>
+            </label>
+          )}
+          {keyMode === "saved" && (
+            <label>Saved key
+              <select required value={keyId ?? ""} onChange={(e) => setKeyId(e.target.value || null)}>
+                <option value="">Choose a key…</option>
+                {keys.map((k) => <option key={k.id} value={k.id}>{k.label} · {k.key_type}</option>)}
+              </select>
+            </label>
+          )}
+          {keyMode === "import" && (
+            <>
+              <label>Paste a private key<textarea rows={3} className="mono" value={pem} autoComplete="off" spellCheck={false} onChange={(e) => setPem(e.target.value)} /></label>
+              <div className="row">
+                <button type="button" className="btn btn-sm" onClick={async () => setPath(await pickFile("Import private key").catch(() => null))}>Choose file…</button>
+                <span className="mono dim">{path ?? "No file chosen"}</span>
+              </div>
+            </>
+          )}
+          {keyMode !== "saved" && <label>Passphrase (optional)<input type="password" autoComplete="new-password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} /></label>}
+        </fieldset>
+      )}
+      {auth === "password" && (
+        <>
+          {hasPassword && <p className="dim">Password saved. It is never shown.</p>}
+          <label>{pwLabel}<input type="password" autoComplete="new-password" value={password} required={!hasPassword} onChange={(e) => setPassword(e.target.value)} /></label>
+        </>
+      )}
+      {err && <p role="alert" className="err">{err}</p>}
+      <div className="dlg-actions">
+        <span role="status" className="dim">{note}</span>
+        <button type="submit" className="btn btn-primary">{identityId ? "Save" : "Create identity"}</button>
+      </div>
+    </form>
+  );
+}

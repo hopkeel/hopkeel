@@ -12,6 +12,7 @@
     "allow-setup",
     "allow-unlock",
     "allow-lock",
+    "allow-vault-info",
     "allow-vault-load-errors",
     "allow-import-ssh-config",
     "allow-list-views",

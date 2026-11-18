@@ -42,6 +42,13 @@ pub struct ViewForm {
     pub query: String,
 }
 
+/// The one (personal) vault in M1: the UI needs its id for key commands and its name for `vault:` queries.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct VaultInfo {
+    pub id: String,
+    pub name: String,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct LoadErrorDto {
     pub path: String,
@@ -155,6 +162,15 @@ impl AppState {
             s.end().await;
         }
         Ok(())
+    }
+
+    pub fn vault_info(&self) -> Result<VaultInfo> {
+        self.with(|u| {
+            Ok(VaultInfo {
+                id: u.vault.id().to_string(),
+                name: u.vault.name().to_owned(),
+            })
+        })
     }
 
     pub fn vault_load_errors(&self) -> Result<Vec<LoadErrorDto>> {
@@ -290,6 +306,12 @@ pub async fn lock(state: State<'_, Arc<AppState>>) -> Result<()> {
 
 #[tauri::command]
 #[specta::specta]
+pub async fn vault_info(state: State<'_, Arc<AppState>>) -> Result<VaultInfo> {
+    blocking(state.inner(), move |s| s.vault_info()).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn vault_load_errors(state: State<'_, Arc<AppState>>) -> Result<Vec<LoadErrorDto>> {
     blocking(state.inner(), move |s| s.vault_load_errors()).await
 }
@@ -357,6 +379,14 @@ mod tests {
         s.unlock("correct horse battery".into()).unwrap();
         assert_eq!(s.app_status(), AppStatus::Unlocked);
         assert!(s.list_views().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn vault_info_names_the_personal_vault() {
+        let (_d, s) = unlocked().await;
+        let v = s.vault_info().unwrap();
+        assert_eq!(v.name, "personal");
+        assert!(!v.id.is_empty());
     }
 
     #[tokio::test]

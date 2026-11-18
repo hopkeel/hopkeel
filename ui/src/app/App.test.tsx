@@ -6,6 +6,7 @@ const appStatus = vi.fn(), setup = vi.fn();
 vi.mock("../bindings", () => ({ commands: { appStatus: () => appStatus(), setup: (p: string, d: string) => setup(p, d) } }));
 vi.mock("../features/prompts/PromptHost", () => ({ PromptHost: () => null }));
 vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => <div>hosts-stub</div> }));
+vi.mock("../features/hosts/Keychain", () => ({ Keychain: () => null }));
 vi.mock("../features/terminal/TerminalView", () => ({ TerminalView: () => null }));
 import { App } from "./App";
 

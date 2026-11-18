@@ -1,4 +1,144 @@
-/** Placeholder; Task 13 part B replaces this with the explorer. */
-export function HostsTab() {
-  return <div className="hosts-tab" aria-label="Hosts" />;
+import { useEffect, useMemo, useState } from "react";
+import { commands, type ViewForm } from "../../bindings";
+import { mutate, useHosts } from "../../state/hosts";
+import { useSessions } from "../../state/sessions";
+import { Confirm, Modal } from "./common";
+import { FolderSettingsEditor } from "./FolderSettingsEditor";
+import { FolderTree, selKey, type Sel } from "./FolderTree";
+import { HostEditor, splitPath } from "./HostEditor";
+import { HostTable } from "./HostTable";
+import { ImportDialog } from "./ImportDialog";
+import { LoadErrorsBanner } from "./LoadErrorsBanner";
+import { ViewEditor } from "./ViewEditor";
+import { matchesView, parseViewQuery } from "./viewQuery";
+import "./hosts.css";
+
+type Dlg =
+  | { k: "host"; id: string | null } | { k: "folder" } | { k: "view"; view: ViewForm | null } | { k: "import" }
+  | { k: "move"; ids: string[] } | { k: "tag"; ids: string[] } | { k: "delete"; id: string } | { k: "newfolder" };
+
+/** One text field and a submit; for Move to…, Add tag and New folder. */
+function Ask({ title, label, options, action, onSubmit, onClose }: { title: string; label: string; options?: string[]; action: string; onSubmit: (v: string) => Promise<string | null>; onClose: () => void }) {
+  const [v, setV] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <Modal title={title} onClose={onClose}>
+      <form className="editor" onSubmit={async (e) => { e.preventDefault(); const r = await onSubmit(v.trim()); r ? setErr(r) : onClose(); }}>
+        <label>{label}<input autoFocus value={v} list={options && "ask-options"} onChange={(e) => setV(e.target.value)} /></label>
+        {options && <datalist id="ask-options">{options.map((o) => <option key={o} value={o} />)}</datalist>}
+        {err && <p role="alert" className="err">{err}</p>}
+        <div className="dlg-actions">
+          <button type="button" className="btn" onClick={onClose}>Cancel</button>
+          <button type="submit" className="btn btn-primary">{action}</button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
+  const { hosts, views, recent, vault, error, refresh } = useHosts();
+  const sessions = useSessions((s) => s.sessions);
+  const [sel, setSel] = useState<Sel>({ kind: "folder", path: [] });
+  const [view, setView] = useState<"list" | "grid">("list");
+  const [filter, setFilter] = useState("");
+  const [extraFolders, setExtraFolders] = useState<string[][]>([]);
+  const [dlg, setDlg] = useState<Dlg | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+
+  const sessionCount = Object.keys(sessions).length;
+  // Recent changes when a session opens, so reload then too.
+  const connected = useMemo(() => new Set(Object.values(sessions).filter((s) => s.state === "up" && s.hostId).map((s) => s.hostId!)), [sessions]);
+  // The backend records Recent when connect returns, about when a session goes up.
+  useEffect(() => { refresh(); }, [sessionCount, connected.size, refresh]);
+  const ctx = { connected, vault: vault?.name };
+  const viewForm = sel.kind === "view" ? views.find((v) => v.id === sel.id) : undefined;
+  const listed = useMemo(() => {
+    let base = hosts;
+    if (sel.kind === "recent") base = recent.map((id) => hosts.find((h) => h.id === id)!).filter(Boolean);
+    else if (sel.kind === "connected") base = hosts.filter((h) => connected.has(h.id));
+    else if (sel.kind === "view") base = viewForm ? hosts.filter((h) => matchesView(h, parseViewQuery(viewForm.query), ctx)) : [];
+    else base = hosts.filter((h) => sel.path.every((s, i) => h.folder[i] === s));
+    const q = parseViewQuery(filter);
+    return base.filter((h) => matchesView(h, q, ctx));
+  }, [hosts, recent, connected, sel, viewForm, filter, vault]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const open = (id: string) => useSessions.getState().open({ hostId: id }, hosts.find((h) => h.id === id)?.label);
+  const path = sel.kind === "folder" ? sel.path : [];
+  const allFolders = [...new Set([...hosts.map((h) => h.folder.join("/")), ...extraFolders.map((f) => f.join("/"))])].filter(Boolean).sort();
+  const title = sel.kind === "recent" ? "Recent" : sel.kind === "connected" ? "Connected" : sel.kind === "view" ? viewForm?.label ?? "View" : null;
+
+  async function duplicate(id: string) {
+    setErr(await mutate(async () => { const h = await commands.getHost(id); await commands.saveHost({ ...h, id: null, label: `${h.label} copy` }); }));
+  }
+
+  return (
+    <div className="hosts-tab">
+      <FolderTree sel={sel} onSelect={(s) => { setSel(s); setErr(null); }} connectedCount={connected.size} extraFolders={extraFolders}
+        onNewView={() => setDlg({ k: "view", view: null })} onOpenKeychain={() => onOpenTool("tool:keychain")} onError={setErr} />
+      <main className="hosts-main fade-in" key={selKey(sel)} aria-label="Hosts list">
+        <LoadErrorsBanner />
+        <header className="hosts-head">
+          <nav aria-label="Breadcrumb" className="crumbs">
+            {title ? <span aria-current="page">{title}</span> : (
+              <>
+                <button className="link-btn" onClick={() => setSel({ kind: "folder", path: [] })} aria-current={path.length === 0 ? "page" : undefined}>{vault?.name ?? "Vault"}</button>
+                {path.map((seg, i) => (
+                  <span key={i}> › <button className="link-btn" aria-current={i === path.length - 1 ? "page" : undefined} onClick={() => setSel({ kind: "folder", path: path.slice(0, i + 1) })}>{seg}</button></span>
+                ))}
+              </>
+            )}
+          </nav>
+          <div className="toolbar" role="toolbar" aria-label="Hosts actions">
+            <div className="seg" role="group" aria-label="Layout">
+              <button aria-pressed={view === "list"} onClick={() => setView("list")}>List</button>
+              <button aria-pressed={view === "grid"} onClick={() => setView("grid")}>Grid</button>
+            </div>
+            {sel.kind === "folder" && path.length > 0 && <button className="btn btn-sm" onClick={() => setDlg({ k: "folder" })}>Folder settings</button>}
+            {sel.kind === "view" && viewForm && <button className="btn btn-sm" onClick={() => setDlg({ k: "view", view: viewForm })}>Edit view</button>}
+            <button className="btn btn-sm" onClick={() => setDlg({ k: "import" })}>Import</button>
+            <button className="btn btn-sm" onClick={() => setDlg({ k: "newfolder" })}>New folder</button>
+            <button className="btn btn-sm btn-primary" onClick={() => setDlg({ k: "host", id: null })}>New host</button>
+          </div>
+        </header>
+        <input type="search" className="filter" aria-label="Filter hosts" placeholder="Filter: words, #tag, folder:path, is:connected" value={filter} onChange={(e) => setFilter(e.target.value)} />
+        {(err || error) && <p role="alert" className="err">{err ?? error}</p>}
+        <HostTable hosts={listed} view={view} connected={connected} onOpen={open}
+          onEdit={(id) => setDlg({ k: "host", id })} onDuplicate={duplicate}
+          onMove={(ids) => setDlg({ k: "move", ids })} onAddTag={(ids) => setDlg({ k: "tag", ids })} onDelete={(id) => setDlg({ k: "delete", id })} />
+        <p className="hint dim small">Double-click or Enter to connect · drag rows onto a folder to move them · right-click or ⋯ for more</p>
+      </main>
+
+      {dlg?.k === "host" && <HostEditor hostId={dlg.id} folder={path} onClose={() => setDlg(null)} />}
+      {dlg?.k === "folder" && <FolderSettingsEditor folder={path} onClose={() => setDlg(null)} />}
+      {dlg?.k === "view" && <ViewEditor view={dlg.view} connected={connected} onClose={() => setDlg(null)} onSaved={(id) => setSel(id ? { kind: "view", id } : { kind: "folder", path: [] })} />}
+      {dlg?.k === "import" && <ImportDialog onClose={() => setDlg(null)} />}
+      {dlg?.k === "move" && (
+        <Ask title={`Move ${dlg.ids.length} ${dlg.ids.length === 1 ? "host" : "hosts"}`} label="Folder (blank for the top level)" options={allFolders} action="Move" onClose={() => setDlg(null)}
+          onSubmit={(v) => mutate(() => Promise.all(dlg.ids.map((id) => commands.moveHost(id, splitPath(v)))))} />
+      )}
+      {dlg?.k === "tag" && (
+        <Ask title="Add tag" label="Tag" action="Add tag" onClose={() => setDlg(null)}
+          onSubmit={async (v) => {
+            const tag = v.replace(/^#/, "");
+            if (!tag) return "Enter a tag.";
+            return mutate(() => Promise.all(dlg.ids.map(async (id) => { const h = await commands.getHost(id); if (!h.tags.includes(tag)) await commands.saveHost({ ...h, tags: [...h.tags, tag] }); })));
+          }} />
+      )}
+      {dlg?.k === "newfolder" && (
+        <Ask title="New folder" label={`Name, inside ${path.join("/") || vault?.name || "the vault"}`} action="Create" onClose={() => setDlg(null)}
+          onSubmit={async (v) => {
+            const p = path.concat(splitPath(v));
+            if (p.length === path.length) return "Enter a name.";
+            // Client-side until a host or folder settings are saved in it.
+            setExtraFolders((x) => [...x, p]); setSel({ kind: "folder", path: p });
+            return null;
+          }} />
+      )}
+      {dlg?.k === "delete" && (
+        <Confirm title={`Delete ${hosts.find((h) => h.id === dlg.id)?.label ?? "host"}?`} body="The host is removed from the vault. Hosts that jump through it will fail to connect." action="Delete host"
+          onClose={() => setDlg(null)} onConfirm={() => mutate(() => commands.deleteHost(dlg.id))} />
+      )}
+    </div>
+  );
 }

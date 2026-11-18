@@ -10,7 +10,11 @@ vi.mock("../features/terminal/TerminalView", async () => {
     return <div data-testid={`term-${sessionId}`} />;
   } };
 });
-vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => <div>hosts-stub</div> }));
+vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: ({ onOpenTool }: { onOpenTool: (id: string) => void }) => <button onClick={() => onOpenTool("tool:keychain")}>open keychain</button> }));
+vi.mock("../features/hosts/Keychain", async () => {
+  const React = await import("react");
+  return { Keychain: () => { React.useEffect(() => { mounts("keychain"); return () => unmounts("keychain"); }, []); return <div data-testid="keychain" />; } };
+});
 import { useSessions } from "../state/sessions";
 import { Shell } from "./App";
 
@@ -53,4 +57,15 @@ it("tab accessible name includes the session state", () => {
   useSessions.getState().open({ quick: "a@b" });
   render(<Shell />);
   expect(screen.getByRole("tab", { name: /a@b \(connecting\)/ })).toBeInTheDocument();
+});
+
+it("Keychain opens as a closable tool tab that stays mounted while hidden", async () => {
+  render(<Shell />);
+  await userEvent.click(screen.getByRole("button", { name: "open keychain" }));
+  expect(screen.getByRole("tab", { name: "Keychain" })).toHaveAttribute("aria-selected", "true");
+  await userEvent.click(screen.getByRole("tab", { name: /Hosts/ }));
+  expect(screen.getByTestId("keychain")).not.toBeVisible();
+  expect(unmounts).not.toHaveBeenCalledWith("keychain");
+  await userEvent.click(screen.getByRole("button", { name: "Close Keychain" }));
+  expect(screen.queryByRole("tab", { name: "Keychain" })).toBeNull();
 });

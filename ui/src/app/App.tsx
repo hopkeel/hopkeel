@@ -1,13 +1,14 @@
 import { useCallback, useEffect, useState } from "react";
 import { commands, type AppStatus } from "../bindings";
 import { HostsTab } from "../features/hosts/HostsTab";
+import { Keychain } from "../features/hosts/Keychain";
 import { PromptHost } from "../features/prompts/PromptHost";
 import { TerminalView } from "../features/terminal/TerminalView";
 import { RecoveryKeyScreen } from "../features/unlock/RecoveryKeyScreen";
 import { SetupScreen } from "../features/unlock/SetupScreen";
 import { UnlockScreen } from "../features/unlock/UnlockScreen";
 import { useSessions } from "../state/sessions";
-import { HOSTS, Tabs, isHostsShortcut } from "./Tabs";
+import { HOSTS, TOOLS, Tabs, isHostsShortcut, type ToolId } from "./Tabs";
 import "./app.css";
 import "../features/unlock/unlock.css";
 
@@ -15,7 +16,14 @@ import "../features/unlock/unlock.css";
 export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const ids = Object.keys(useSessions((s) => s.sessions));
   const [active, setActive] = useState(HOSTS);
-  const current = active === HOSTS || ids.includes(active) ? active : HOSTS;
+  // Closable tool tabs (M1: only the Keychain); they stay mounted while hidden.
+  const [tools, setTools] = useState<ToolId[]>([]);
+  const current = active === HOSTS || ids.includes(active) || tools.includes(active as ToolId) ? active : HOSTS;
+  const openTool = useCallback((id: string) => {
+    if (!(id in TOOLS)) return;
+    setTools((t) => (t.includes(id as ToolId) ? t : [...t, id as ToolId]));
+    setActive(id);
+  }, []);
 
   // Newly opened sessions take focus.
   const [seen, setSeen] = useState<string[]>(ids);
@@ -36,9 +44,14 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
 
   return (
     <div className="shell">
-      <Tabs active={current} onSelect={setActive} onOpenPalette={onOpenPalette} />
+      <Tabs active={current} onSelect={setActive} onOpenPalette={onOpenPalette} tools={tools} onCloseTool={(id) => setTools((t) => t.filter((x) => x !== id))} />
       <div className="panels">
-        <div role="tabpanel" id="panel-hosts" aria-labelledby="tab-hosts" className="panel" hidden={current !== HOSTS}><HostsTab /></div>
+        <div role="tabpanel" id="panel-hosts" aria-labelledby="tab-hosts" className="panel" hidden={current !== HOSTS}><HostsTab onOpenTool={openTool} /></div>
+        {tools.map((id) => (
+          <div key={id} role="tabpanel" id={`panel-${id}`} aria-labelledby={`tab-${id}`} className="panel" hidden={current !== id}>
+            {id === "tool:keychain" && <Keychain />}
+          </div>
+        ))}
         {ids.map((id) => (
           <div key={id} role="tabpanel" id={`panel-${id}`} aria-labelledby={`tab-${id}`} className="panel" hidden={current !== id}>
             <TerminalView sessionId={id} />

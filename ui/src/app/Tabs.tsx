@@ -3,13 +3,17 @@ import { useSessions } from "../state/sessions";
 import "./app.css";
 
 export const HOSTS = "hosts";
+export const TOOLS = { "tool:keychain": "Keychain" } as const;
+export type ToolId = keyof typeof TOOLS;
 const IS_MAC = /Mac/i.test(navigator.platform);
 const STATE_LABEL = { connecting: "connecting", up: "connected", closed: "closed" } as const;
 
 /** Cmd+1 on macOS, Ctrl+1 elsewhere. */
 export const isHostsShortcut = (e: globalThis.KeyboardEvent) => e.key === "1" && (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
 
-export function Tabs({ active, onSelect, onOpenPalette }: { active: string; onSelect: (id: string) => void; onOpenPalette?: () => void }) {
+export function Tabs({ active, onSelect, onOpenPalette, tools = [], onCloseTool }: {
+  active: string; onSelect: (id: string) => void; onOpenPalette?: () => void; tools?: ToolId[]; onCloseTool?: (id: ToolId) => void;
+}) {
   const sessions = useSessions((s) => s.sessions);
   const close = useSessions((s) => s.close);
   const list = useRef<HTMLDivElement>(null);
@@ -18,7 +22,7 @@ export function Tabs({ active, onSelect, onOpenPalette }: { active: string; onSe
   function closeTab(id: string) {
     const wasActive = active === id;
     if (wasActive) onSelect(HOSTS);
-    close(id);
+    if (id in TOOLS) onCloseTool?.(id as ToolId); else close(id);
     if (wasActive) setTimeout(() => document.getElementById("tab-hosts")?.focus(), 0);
   }
   function onKey(e: KeyboardEvent) {
@@ -38,6 +42,12 @@ export function Tabs({ active, onSelect, onOpenPalette }: { active: string; onSe
         <button role="tab" id="tab-hosts" data-tab={HOSTS} aria-selected={active === HOSTS} aria-controls="panel-hosts" tabIndex={active === HOSTS ? 0 : -1} className="tab" onClick={() => onSelect(HOSTS)}>
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M3 11l9-7 9 7v9H3z" /></svg>Hosts
         </button>
+        {tools.map((id) => (
+          <span key={id} className="tab-wrap" data-active={active === id} onAuxClick={(e) => { if (e.button === 1) closeTab(id); }}>
+            <button role="tab" id={`tab-${id}`} data-tab={id} aria-selected={active === id} aria-controls={`panel-${id}`} tabIndex={active === id ? 0 : -1} className="tab" onClick={() => onSelect(id)}>{TOOLS[id]}</button>
+            <button className="tab-x" aria-label={`Close ${TOOLS[id]}`} onClick={() => closeTab(id)}>×</button>
+          </span>
+        ))}
         {ids.map((id) => (
           <span key={id} className="tab-wrap" data-active={active === id} onAuxClick={(e) => { if (e.button === 1) closeTab(id); }}>
             <button role="tab" id={`tab-${id}`} data-tab={id} aria-selected={active === id} aria-controls={`panel-${id}`} tabIndex={active === id ? 0 : -1} className="tab" onClick={() => onSelect(id)}>

@@ -13,6 +13,7 @@ export const commands = {
 	setup: (passphrase: string, deviceName: string, options?: InvokeOptions) => __TAURI_INVOKE<RecoveryText>("setup", { passphrase, deviceName }, options),
 	unlock: (passphrase: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("unlock", { passphrase }, options),
 	lock: (options?: InvokeOptions) => __TAURI_INVOKE<null>("lock", undefined, options),
+	vaultInfo: (options?: InvokeOptions) => __TAURI_INVOKE<VaultInfo>("vault_info", undefined, options),
 	vaultLoadErrors: (options?: InvokeOptions) => __TAURI_INVOKE<LoadErrorDto[]>("vault_load_errors", undefined, options),
 	/**  `path` defaults to `~/.ssh/config`. */
 	importSshConfig: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ImportReportDto>("import_ssh_config", { path }, options),
@@ -225,6 +226,12 @@ export type TerminalForm = {
 	font_size: number | null,
 	encoding: string | null,
 	term: string | null,
+};
+
+/**  The one (personal) vault in M1: the UI needs its id for key commands and its name for `vault:` queries. */
+export type VaultInfo = {
+	id: string,
+	name: string,
 };
 
 export type ViewForm = {
