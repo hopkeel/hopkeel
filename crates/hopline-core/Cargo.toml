@@ -10,12 +10,15 @@ test-kdf = []
 
 [dependencies]
 age = "0.12.1"
+base64ct = { version = "1", features = ["alloc"] }
 dirs = "6"
+hmac = "0.12"
 secrecy = "0.10"
 ssh-key = { version = "0.6", default-features = false, features = ["ed25519", "rand_core", "std"] }
 zeroize = "1"
 git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
 serde = { version = "1.0.229", features = ["derive"] }
+sha1 = "0.10"
 thiserror = "2"
 toml = "1.2.1"
 ulid = { version = "3.0.0", features = ["serde"] }
