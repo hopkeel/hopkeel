@@ -241,6 +241,8 @@ pub struct Vault {
     repo: Option<VaultRepo>,
     meta: Meta,
     errors: Vec<LoadError>,
+    /// Some while inside `batch`: paths changed so far, committed once at the end.
+    batch: Option<Vec<PathBuf>>,
     hosts: Store<Host>,
     identities: Store<Identity>,
     keys: Store<SshKey>,
@@ -327,6 +329,7 @@ impl Vault {
             hosts,
             folders,
             errors,
+            batch: None,
             meta,
         })
     }
@@ -387,12 +390,16 @@ impl Vault {
     /// Commit `paths` as `"<kind>: <verb> <subject>"`; the subject is the last path
     /// minus its kind directory and `.toml` (e.g. `prod/db-1`), or `detail` if given.
     fn commit(
-        &self,
+        &mut self,
         kind: &str,
         verb: &str,
         paths: Vec<PathBuf>,
         detail: Option<String>,
     ) -> Result<Vec<PathBuf>> {
+        if let Some(b) = &mut self.batch {
+            b.extend(paths.iter().cloned());
+            return Ok(paths);
+        }
         let subject = detail.unwrap_or_else(|| subject(paths.last().expect("a change has a path")));
         self.repo
             .as_ref()
@@ -403,7 +410,7 @@ impl Vault {
 
     /// Commit after a `put`; `old` is the entity's path before it (None if new).
     fn committed(
-        &self,
+        &mut self,
         kind: &str,
         old: Option<PathBuf>,
         paths: Vec<PathBuf>,
@@ -422,6 +429,34 @@ impl Vault {
             }
         };
         self.commit(kind, verb, paths, detail)
+    }
+
+    /// Run `f` with commits deferred, then make one commit of everything it changed, with
+    /// the message `message(&result)` returns. If `f` errors nothing is committed; files it
+    /// already wrote stay in the working tree, uncommitted (not rolled back), like
+    /// `reseal_all`. A nested call joins the outer batch.
+    pub fn batch<T>(
+        &mut self,
+        message: impl FnOnce(&T) -> String,
+        f: impl FnOnce(&mut Vault) -> Result<T>,
+    ) -> Result<T> {
+        self.guard.writable()?;
+        if self.batch.is_some() {
+            return f(self);
+        }
+        self.batch = Some(vec![]);
+        let res = f(self);
+        let mut paths = self.batch.take().unwrap_or_default();
+        let out = res?;
+        let mut seen = std::collections::HashSet::new();
+        paths.retain(|p| seen.insert(p.clone()));
+        if !paths.is_empty() {
+            self.repo
+                .as_ref()
+                .ok_or(CoreError::ReadOnlyVault)?
+                .commit_paths(&paths, &message(&out))?;
+        }
+        Ok(out)
     }
 
     /// Seal `value` to `recipients` (personal vault: device + recovery) into `secrets/<id>.age`.
