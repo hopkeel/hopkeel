@@ -15,4 +15,7 @@ npm run tauri build    # bundle it
 cargo test --workspace
 ```
 
+`ui/dist` must exist before `cargo build/test` (the Tauri build embeds it): run
+`cd ui && npm ci && npm run build` first.
+
 See `CLEAN_ROOM.md` for contribution rules. Licensed under Apache-2.0.
