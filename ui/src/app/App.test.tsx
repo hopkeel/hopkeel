@@ -10,8 +10,15 @@ vi.mock("../bindings", () => ({
 vi.mock("../features/prompts/PromptHost", () => ({ PromptHost: () => null }));
 vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => <div>hosts-stub</div> }));
 vi.mock("../features/hosts/Keychain", () => ({ Keychain: () => null }));
-vi.mock("../features/terminal/TerminalView", () => ({ TerminalView: () => null }));
-import { openEditor } from "../state/ui";
+let crashFor: string | null = null;
+vi.mock("../features/terminal/TerminalView", () => ({
+  TerminalView: ({ sessionId }: { sessionId: string }) => {
+    if (sessionId === crashFor) throw new Error("render failed");
+    return null;
+  },
+}));
+import { useSessions } from "../state/sessions";
+import { openEditor, useUi } from "../state/ui";
 import { App, Shell } from "./App";
 
 beforeEach(() => {
@@ -50,4 +57,35 @@ it("palette editors show their owning tab: New identity opens the Keychain, New 
   expect(screen.getByRole("tab", { name: "Keychain" })).toHaveAttribute("aria-selected", "true");
   act(() => openEditor("host"));
   expect(screen.getByRole("tab", { name: "Hosts" })).toHaveAttribute("aria-selected", "true");
+});
+
+it("a crashed terminal panel is contained, says its session ended, and Reload reconnects it", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {}); // React logs the caught error
+  useSessions.setState({ sessions: {} });
+  const s = useSessions.getState();
+  const a = s.open({ quick: "a@a" }, "alpha");
+  const b = s.open({ quick: "b@b" }, "bravo");
+  s.markUp(a);
+  s.markUp(b);
+  crashFor = a;
+  render(<Shell />);
+  // Only alpha's panel failed; its view unmounted (ending the backend session), so the store says closed.
+  expect(screen.getByRole("alert", { hidden: true })).toHaveTextContent("This panel hit an error");
+  expect(useSessions.getState().sessions[a]?.state).toBe("closed");
+  expect(useSessions.getState().sessions[b]?.state).toBe("up");
+  // The other tabs and the title bar keep working.
+  await userEvent.click(screen.getByRole("tab", { name: /Hosts/ }));
+  expect(screen.getByText("hosts-stub")).toBeVisible();
+  await userEvent.click(screen.getByRole("tab", { name: /bravo/ }));
+  expect(screen.getByRole("tab", { name: /bravo/ })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getByRole("button", { name: "New tab" })).toBeEnabled();
+  // Reload remounts the view as a reconnect (connecting, next attempt), and focus returns to its tab.
+  crashFor = null;
+  await userEvent.click(screen.getByRole("tab", { name: /alpha/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Reload panel" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(useSessions.getState().sessions[a]).toMatchObject({ state: "connecting", attempt: 1 });
+  expect(screen.getByRole("tab", { name: /alpha/ })).toHaveFocus();
+  useUi.setState({ active: "hosts" });
+  vi.restoreAllMocks();
 });

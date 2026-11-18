@@ -96,7 +96,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       </TitleBar>
       <div className="panels">
         <div role="tabpanel" id="panel-hosts" aria-labelledby="tab-hosts" className="panel" hidden={current !== HOSTS}>
-          <PanelBoundary>
+          <PanelBoundary focusId="tab-hosts">
             <HostsTab onOpenTool={openTool} />
           </PanelBoundary>
         </div>
@@ -109,7 +109,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
             className="panel"
             hidden={current !== id}
           >
-            <PanelBoundary>{id === "tool:keychain" && <Keychain />}</PanelBoundary>
+            <PanelBoundary focusId={`tab-${id}`}>{id === "tool:keychain" && <Keychain />}</PanelBoundary>
           </div>
         ))}
         {ids.map((id) => (
@@ -121,7 +121,14 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
             className="panel"
             hidden={current !== id}
           >
-            <PanelBoundary>
+            {/* A crash unmounts the view, which ends its backend session: say so, and Reload reconnects. */}
+            <PanelBoundary
+              focusId={`tab-${id}`}
+              onCrash={() =>
+                useSessions.getState().fail(id, { kind: "Error", message: "The terminal view hit an error" })
+              }
+              onReload={() => useSessions.getState().reconnect(id)}
+            >
               <TerminalView sessionId={id} />
             </PanelBoundary>
           </div>

@@ -83,9 +83,12 @@
   transform: rotate(90deg);
   transition: transform 160ms ease;
 }
-.rcard-toggle[aria-expanded="false"] .rcard-chev,
-.rcard[data-empty] .rcard-chev {
+.rcard-toggle[aria-expanded="false"] .rcard-chev {
   transform: none;
+}
+/* A header-only card (a direct route) has nothing to expand: no chevron, but its space is kept for alignment. */
+.rcard[data-empty] .rcard-chev {
+  visibility: hidden;
 }
 .rcard-title {
   flex: 1 0 auto;
