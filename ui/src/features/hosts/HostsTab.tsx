@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { commands, type ViewForm } from "../../bindings";
-import { mutate, useHosts } from "../../state/hosts";
+import { bulk, mutate, useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { Confirm, Modal } from "./common";
 import { FolderSettingsEditor } from "./FolderSettingsEditor";
@@ -45,6 +45,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const [extraFolders, setExtraFolders] = useState<string[][]>([]);
   const [dlg, setDlg] = useState<Dlg | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const sessionCount = Object.keys(sessions).length;
   // Recent changes when a session opens, so reload then too.
@@ -75,7 +76,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   return (
     <div className="hosts-tab">
       <FolderTree sel={sel} onSelect={(s) => { setSel(s); setErr(null); }} connectedCount={connected.size} extraFolders={extraFolders}
-        onNewView={() => setDlg({ k: "view", view: null })} onOpenKeychain={() => onOpenTool("tool:keychain")} onError={setErr} />
+        onNewView={() => setDlg({ k: "view", view: null })} onOpenKeychain={() => onOpenTool("tool:keychain")} onError={setNotice} />
       <main className="hosts-main fade-in" key={selKey(sel)} aria-label="Hosts list">
         <LoadErrorsBanner />
         <header className="hosts-head">
@@ -103,6 +104,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         </header>
         <input type="search" className="filter" aria-label="Filter hosts" placeholder="Filter: words, #tag, folder:path, is:connected" value={filter} onChange={(e) => setFilter(e.target.value)} />
         {(err || error) && <p role="alert" className="err">{err ?? error}</p>}
+        {notice && <p role="status" className="banner">{notice} <button className="link-btn" onClick={() => setNotice(null)}>Dismiss</button></p>}
         <HostTable hosts={listed} view={view} connected={connected} onOpen={open}
           onEdit={(id) => setDlg({ k: "host", id })} onDuplicate={duplicate}
           onMove={(ids) => setDlg({ k: "move", ids })} onAddTag={(ids) => setDlg({ k: "tag", ids })} onDelete={(id) => setDlg({ k: "delete", id })} />
@@ -115,14 +117,15 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       {dlg?.k === "import" && <ImportDialog onClose={() => setDlg(null)} />}
       {dlg?.k === "move" && (
         <Ask title={`Move ${dlg.ids.length} ${dlg.ids.length === 1 ? "host" : "hosts"}`} label="Folder (blank for the top level)" options={allFolders} action="Move" onClose={() => setDlg(null)}
-          onSubmit={(v) => mutate(() => Promise.all(dlg.ids.map((id) => commands.moveHost(id, splitPath(v)))))} />
+          onSubmit={async (v) => { setNotice(await bulk(dlg.ids, (id) => commands.moveHost(id, splitPath(v)))); return null; }} />
       )}
       {dlg?.k === "tag" && (
         <Ask title="Add tag" label="Tag" action="Add tag" onClose={() => setDlg(null)}
           onSubmit={async (v) => {
             const tag = v.replace(/^#/, "");
             if (!tag) return "Enter a tag.";
-            return mutate(() => Promise.all(dlg.ids.map(async (id) => { const h = await commands.getHost(id); if (!h.tags.includes(tag)) await commands.saveHost({ ...h, tags: [...h.tags, tag] }); })));
+            setNotice(await bulk(dlg.ids, async (id) => { const h = await commands.getHost(id); if (!h.tags.includes(tag)) await commands.saveHost({ ...h, tags: [...h.tags, tag] }); }));
+            return null;
           }} />
       )}
       {dlg?.k === "newfolder" && (

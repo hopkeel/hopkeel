@@ -50,6 +50,13 @@ export function nearest<K extends "identity" | "jump" | "terminal" | "startup_sn
   return null;
 }
 
+/** Like core `jump_of`: a host inside its own inherited jump list only hops through the entries before it. */
+export function inheritedJump(chain: Level[], hostId: string | null): Inherited<string[]> {
+  const j = nearest(chain, "jump");
+  const at = j && hostId ? j.value.indexOf(hostId) : -1;
+  return j && at >= 0 ? { ...j, value: j.value.slice(0, at) } : j;
+}
+
 /** Env merges per key, root first; returns each key's value and the folder it came from. */
 export function mergedEnv(chain: Level[]): Record<string, { value: string; from: string }> {
   const out: Record<string, { value: string; from: string }> = {};

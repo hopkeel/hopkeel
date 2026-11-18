@@ -65,7 +65,14 @@ impl From<CoreError> for AppError {
             CoreError::InvalidKey(_) => "InvalidKey",
         };
         let mut out = Self::new(kind, e.to_string());
-        if let CoreError::HostKeyMismatch { hop, host, port, presented, expected } = &e {
+        if let CoreError::HostKeyMismatch {
+            hop,
+            host,
+            port,
+            presented,
+            expected,
+        } = &e
+        {
             out.details = Some(Box::new(MismatchDetails {
                 hop: hop.clone(),
                 host: host.clone(),

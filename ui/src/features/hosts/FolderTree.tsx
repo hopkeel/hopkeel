@@ -1,6 +1,6 @@
 import { useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { commands } from "../../bindings";
-import { mutate, useHosts } from "../../state/hosts";
+import { bulk, useHosts } from "../../state/hosts";
 
 export type Sel = { kind: "recent" } | { kind: "connected" } | { kind: "view"; id: string } | { kind: "folder"; path: string[] };
 export const selKey = (s: Sel) => (s.kind === "folder" ? `folder:${s.path.join("/")}` : s.kind === "view" ? `view:${s.id}` : s.kind);
@@ -21,19 +21,14 @@ function buildTree(paths: string[][]): Node[] {
   return root.children;
 }
 
-/** Moves the dragged hosts (or every host of a dragged folder) into `target`. */
+/**
+ * Moves the dragged host rows into `target`. Folders are not draggable: moving hosts alone would
+ * leave the folder's `_folder.toml` behind and change how they connect (folder move is M2).
+ */
 export async function dropOn(target: string[]) {
-  const { dragging, dragFolder, hosts } = useHosts.getState();
-  useHosts.setState({ dragging: [], dragFolder: null });
-  let moves: [string, string[]][];
-  if (dragFolder) {
-    // A folder dropped on itself or inside itself would loop.
-    if (target.length >= dragFolder.length && dragFolder.every((s, i) => target[i] === s)) return null;
-    const keep = dragFolder.length - 1;
-    moves = hosts.filter((h) => dragFolder.every((s, i) => h.folder[i] === s)).map((h) => [h.id, target.concat(h.folder.slice(keep))]);
-  } else moves = dragging.map((id) => [id, target]);
-  if (!moves.length) return null;
-  return mutate(() => Promise.all(moves.map(([id, f]) => commands.moveHost(id, f))));
+  const { dragging } = useHosts.getState();
+  useHosts.setState({ dragging: [] });
+  return dragging.length ? bulk(dragging, (id) => commands.moveHost(id, target)) : null;
 }
 
 type Props = {
@@ -43,6 +38,7 @@ type Props = {
   extraFolders: string[][];
   onNewView: () => void;
   onOpenKeychain: () => void;
+  /** Non-blocking notice after a drop, e.g. which hosts failed to move. */
   onError: (e: string | null) => void;
 };
 
@@ -55,6 +51,12 @@ export function FolderTree({ sel, onSelect, connectedCount, extraFolders, onNewV
   const tree = useRef<HTMLUListElement>(null);
   const folders = buildTree([...hosts.map((h) => h.folder), ...extraFolders]);
   const current = selKey(sel);
+  // The selected item is the tab stop unless it is gone or collapsed away; then the first item is.
+  const shown = (s: Sel) => s.kind === "recent" || s.kind === "connected" ? true
+    : s.kind === "view" ? views.some((v) => v.id === s.id)
+    : s.path.length === 0 || ([...hosts.map((h) => h.folder), ...extraFolders].some((p) => s.path.every((x, i) => p[i] === x))
+      && s.path.slice(0, -1).every((_, i) => !collapsed.has(selKey({ kind: "folder", path: s.path.slice(0, i + 1) }))));
+  const tabStop = shown(sel) ? current : selKey({ kind: "recent" });
 
   const toggle = (k: string, open?: boolean) => setCollapsed((c) => { const n = new Set(c); (open ?? n.has(k)) ? n.delete(k) : n.add(k); return n; });
 
@@ -77,11 +79,8 @@ export function FolderTree({ sel, onSelect, connectedCount, extraFolders, onNewV
     };
     return (
       <div role="treeitem" aria-selected={current === k} aria-expanded={n && n.children.length ? open : undefined} aria-level={opts.level ?? 1}
-        tabIndex={current === k ? 0 : -1} className={`ti${opts.drop ? " drop-target" : ""}`} data-over={over === k}
+        tabIndex={tabStop === k ? 0 : -1} className={`ti${opts.drop ? " drop-target" : ""}`} data-over={over === k}
         style={{ paddingLeft: 10 + ((opts.level ?? 1) - 1) * 14 }}
-        draggable={!!n}
-        onDragStart={n && ((e: DragEvent) => { e.stopPropagation(); useHosts.setState({ dragFolder: n.path, dragging: [] }); e.dataTransfer?.setData("text/plain", n.path.join("/")); })}
-        onDragEnd={n && (() => useHosts.setState({ dragFolder: null }))}
         onClick={() => onSelect(s)}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;

@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { commands, type HostForm } from "../../bindings";
 import { errText, mutate } from "../../state/hosts";
 import {
-  EMPTY_TERM, IdentitySelect, InheritRow, JumpPicker, Modal, TerminalEditor, envText, identityName, jumpText, loadChain, mergedEnv, nearest, parseEnv, termText, type Level,
+  EMPTY_TERM, IdentitySelect, InheritRow, JumpPicker, Modal, TerminalEditor, envText, identityName, jumpText, inheritedJump, loadChain, mergedEnv, nearest, parseEnv, termText, type Level,
 } from "./common";
 
 const blank = (folder: string[]): HostForm => ({ id: null, label: "", hostname: "", port: null, folder, identity: null, jump: null, env: {}, startup_snippet: null, tags: [], terminal: null });
@@ -30,7 +30,7 @@ export function HostEditor({ hostId, folder, onClose }: { hostId: string | null;
   const set = (p: Partial<HostForm>) => setF({ ...f, ...p });
 
   const inhId = nearest(chain, "identity");
-  const inhJump = nearest(chain, "jump");
+  const inhJump = inheritedJump(chain, f.id);
   const inhTerm = nearest(chain, "terminal");
   const inhEnv = mergedEnv(chain);
   const envFrom = [...new Set(Object.values(inhEnv).map((x) => x.from))].join(" + ");

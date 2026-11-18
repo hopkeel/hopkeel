@@ -25,3 +25,14 @@ it("IdentityEditor never renders password value", async () => {
   await waitFor(() => expect(commands.saveIdentity).toHaveBeenCalledWith(expect.objectContaining({ password: "hunter2" })));
   await waitFor(() => expect(pw).toHaveValue(""));
 });
+
+it("IdentityEditor clears a pasted key when the selected identity changes", async () => {
+  const { rerender } = render(<IdentityEditor identityId={null} onDone={() => {}} />);
+  await userEvent.click(screen.getByLabelText("Import file or paste"));
+  await userEvent.type(screen.getByLabelText("Paste a private key"), "-----BEGIN KEY");
+  rerender(<IdentityEditor identityId="i1" onDone={() => {}} />);
+  await screen.findByDisplayValue("root");
+  rerender(<IdentityEditor identityId={null} onDone={() => {}} />);
+  await userEvent.click(screen.getByLabelText("Import file or paste"));
+  expect(screen.getByLabelText("Paste a private key")).toHaveValue("");
+});

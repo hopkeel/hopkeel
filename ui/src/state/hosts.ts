@@ -12,30 +12,43 @@ type Store = {
   error: string | null;
   /** Host ids being dragged; jsdom and some webviews lack a usable DataTransfer. */
   dragging: string[];
-  /** Folder path being dragged (moves every host under it). */
-  dragFolder: string[] | null;
   refresh: () => Promise<void>;
 };
 
 export const errText = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
 
+const LOADERS = {
+  hosts: commands.listHosts, views: commands.listViews, recent: commands.recentHosts, identities: commands.listIdentities,
+  keys: commands.listKeys, vault: commands.vaultInfo, loadErrors: commands.vaultLoadErrors,
+};
+let generation = 0;
+
 export const useHosts = create<Store>((set) => ({
-  hosts: [], views: [], recent: [], identities: [], keys: [], vault: null, loadErrors: [], error: null, dragging: [], dragFolder: null,
+  hosts: [], views: [], recent: [], identities: [], keys: [], vault: null, loadErrors: [], error: null, dragging: [],
   // Call after every mutation.
+  // A refresh started later always wins; a failed field keeps its last good value.
   refresh: async () => {
-    try {
-      const [hosts, views, recent, identities, keys, vault, loadErrors] = await Promise.all([
-        commands.listHosts(), commands.listViews(), commands.recentHosts(), commands.listIdentities(),
-        commands.listKeys(), commands.vaultInfo(), commands.vaultLoadErrors(),
-      ]);
-      set({ hosts, views, recent, identities, keys, vault, loadErrors, error: null });
-    } catch (e) {
-      set({ error: errText(e) });
-    }
+    const mine = ++generation;
+    const names = Object.keys(LOADERS) as (keyof typeof LOADERS)[];
+    const results = await Promise.allSettled(names.map((n) => LOADERS[n]()));
+    if (mine !== generation) return;
+    const patch: Record<string, unknown> = {};
+    const errors = new Set<string>();
+    results.forEach((r, i) => (r.status === "fulfilled" ? (patch[names[i]] = r.value) : errors.add(errText(r.reason))));
+    set({ ...(patch as Partial<Store>), error: errors.size ? [...errors].join("; ") : null });
   },
 }));
 
 /** Runs a mutation, refreshes the store, and returns an error message or null. */
 export async function mutate(f: () => Promise<unknown>): Promise<string | null> {
   try { await f(); return null; } catch (e) { return errText(e); } finally { await useHosts.getState().refresh(); }
+}
+
+/** Runs `f` for every host id, refreshes once, and returns null or which hosts failed. */
+export async function bulk(ids: string[], f: (id: string) => Promise<unknown>): Promise<string | null> {
+  const results = await Promise.allSettled(ids.map(f));
+  await useHosts.getState().refresh();
+  const label = (id: string) => useHosts.getState().hosts.find((h) => h.id === id)?.label ?? id;
+  const failed = results.flatMap((r, i) => (r.status === "rejected" ? [`${label(ids[i])} (${errText(r.reason)})`] : []));
+  return failed.length ? `${failed.length} of ${ids.length} failed: ${failed.join(", ")}` : null;
 }

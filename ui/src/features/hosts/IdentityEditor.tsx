@@ -34,7 +34,7 @@ export function IdentityEditor({ identityId, onDone }: { identityId: string | nu
   const [note, setNote] = useState("");
 
   useEffect(() => {
-    setPassword(""); setPassphrase(""); setErr(null); setNote("");
+    setPassword(""); setPassphrase(""); setPem(""); setPath(null); setErr(null); setNote("");
     if (!identityId) { setLabel(""); setUsername(""); setAuth("key"); setKeyMode("generate"); setKeyId(null); setHasPassword(false); return; }
     commands.getIdentity(identityId).then((v) => {
       setLabel(v.label); setUsername(v.username); setAuth(v.auth_type); setKeyId(v.key_id); setHasPassword(v.has_password);

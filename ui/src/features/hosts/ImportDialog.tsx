@@ -32,7 +32,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
     <Modal title="Import SSH config" onClose={onClose}>
       {report ? <ReportView r={report} /> : (
         <>
-          <p>Hosts, identities and keys from an OpenSSH config file are added to your vault in one step.</p>
+          <p>Hosts, identities and keys from an SSH config file are added to your vault in one step.</p>
           <div className="row">
             <span className="mono">{path ?? "~/.ssh/config"}</span>
             <button className="btn btn-sm" onClick={async () => { const p = await pickFile("Choose an ssh config file").catch(() => null); if (p) setPath(p); }}>Choose another file…</button>

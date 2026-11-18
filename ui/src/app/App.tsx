@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { commands, type AppStatus } from "../bindings";
 import { HostsTab } from "../features/hosts/HostsTab";
 import { Keychain } from "../features/hosts/Keychain";
+import { guardExternalDrops } from "../features/hosts/HostTable";
 import { PromptHost } from "../features/prompts/PromptHost";
 import { TerminalView } from "../features/terminal/TerminalView";
 import { RecoveryKeyScreen } from "../features/unlock/RecoveryKeyScreen";
@@ -69,6 +70,7 @@ export function App() {
   const [failed, setFailed] = useState(false);
   const refresh = useCallback(() => { setFailed(false); commands.appStatus().then(setStatus, () => setFailed(true)); }, []);
   useEffect(refresh, [refresh]);
+  useEffect(() => guardExternalDrops(document), []);
 
   let body = null;
   if (failed) body = (

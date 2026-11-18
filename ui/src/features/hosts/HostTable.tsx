@@ -15,6 +15,16 @@ type Props = {
   onAddTag: (ids: string[]) => void;
 };
 
+/** Marks drags that carry host rows; anything else (a file from the OS) is external. */
+export const HOST_MIME = "application/x-hopline-hosts";
+/** Blocks external drops at the document so a dropped file never navigates the webview. */
+export function guardExternalDrops(doc: Document) {
+  const block = (e: DragEvent) => { if (!e.dataTransfer?.types.includes(HOST_MIME)) { e.preventDefault(); if (e.dataTransfer) e.dataTransfer.dropEffect = "none"; } };
+  doc.addEventListener("dragover", block);
+  doc.addEventListener("drop", block);
+  return () => { doc.removeEventListener("dragover", block); doc.removeEventListener("drop", block); };
+}
+
 export const route = (h: HostSummary) => [...h.chain_labels, h.hostname].join(" › ");
 
 export function HostTable(p: Props) {
@@ -60,7 +70,7 @@ export function HostTable(p: Props) {
   function onDragStart(e: React.DragEvent, id: string) {
     const ids = sel.has(id) ? [...sel] : [id];
     useHosts.setState({ dragging: ids });
-    e.dataTransfer?.setData("text/plain", ids.join(","));
+    e.dataTransfer?.setData(HOST_MIME, ids.join(","));
     if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
   }
 
