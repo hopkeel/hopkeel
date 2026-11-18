@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import type { HostSummary } from "../../bindings";
@@ -51,4 +51,31 @@ it("HostTable shift-click selects range and shows selection bar", async () => {
   const bar = screen.getByRole("toolbar", { name: /selection/i });
   expect(within(bar).getByText("3 hosts selected")).toBeInTheDocument();
   expect(within(bar).getByRole("button", { name: "Connect all" })).toBeInTheDocument();
+});
+
+it("row menu: right-click and the ContextMenu key open it, Esc returns focus to ⋯, items fire on Enter", async () => {
+  const onEdit = vi.fn();
+  render(<HostTable {...props} onOpen={noop} onEdit={onEdit} />);
+  const row = screen.getByRole("row", { name: /^b\b/ });
+  const more = screen.getByRole("button", { name: "Actions for b" });
+  // Right-click opens it; Esc returns to ⋯, not to the focused row.
+  row.focus();
+  fireEvent.contextMenu(row);
+  await screen.findByRole("menu");
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await waitFor(() => expect(more).toHaveFocus());
+
+  row.focus();
+  await userEvent.keyboard("{ContextMenu}");
+  const first = await screen.findByRole("menuitem", { name: "Connect" });
+  await waitFor(() => expect(first).toHaveFocus());
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await waitFor(() => expect(more).toHaveFocus());
+
+  await userEvent.click(more);
+  await screen.findByRole("menu");
+  await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
+  expect(onEdit).toHaveBeenCalledWith("b");
 });
