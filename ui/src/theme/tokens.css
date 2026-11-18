@@ -14,6 +14,8 @@
   --warning: #f5a524;
   --danger: #f87171;
   --focus: #8ab4f8;
+  --scroll-thumb: #2c323c;
+  --scroll-thumb-hover: #4a525f;
   --font-ui: "Inter", system-ui, sans-serif;
   --font-head: "Space Grotesk", "Inter", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
@@ -35,6 +37,8 @@
   --warning: #8f5200;
   --danger: #b91c1c;
   --focus: #1a56db;
+  --scroll-thumb: #c3c9d2;
+  --scroll-thumb-hover: #9aa3af;
 }
 body {
   margin: 0;
@@ -46,4 +50,27 @@ body {
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+/* Themed scrollbars for every scroll area, xterm's .xterm-viewport included (xterm 6 also draws its own slider,
+   coloured from the terminal theme in TerminalView). */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--scroll-thumb) transparent;
+}
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: var(--scroll-thumb);
+  border: 2px solid transparent;
+  border-radius: 6px;
+  background-clip: padding-box;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: var(--scroll-thumb-hover);
+  background-clip: padding-box;
 }

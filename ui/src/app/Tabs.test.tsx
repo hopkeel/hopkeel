@@ -81,7 +81,7 @@ it("close button and middle-click close a session tab; focus returns to Hosts", 
 it("tab accessible name includes the session state", () => {
   useSessions.getState().open({ quick: "a@b" });
   render(<Shell />);
-  expect(screen.getByRole("tab", { name: /a@b \(connecting\)/ })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: "Connecting a@b" })).toBeInTheDocument();
 });
 
 it("Keychain opens as a closable tool tab that stays mounted while hidden", async () => {

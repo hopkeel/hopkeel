@@ -1,5 +1,5 @@
 .gate {
-  min-height: 100vh;
+  min-height: calc(100vh - 40px); /* under the 40px title bar */
   display: grid;
   place-items: center;
   padding: 16px;

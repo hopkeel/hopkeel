@@ -1,3 +1,4 @@
+import { IS_MAC } from "../../app/platform";
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
@@ -69,6 +70,7 @@ registerCommand({
   id: "tab.close",
   title: "Close tab",
   keywords: ["session", "disconnect"],
+  shortcut: IS_MAC ? "⌘W" : "Ctrl+W",
   run: () => {
     const id = useUi.getState().active;
     if (id in useSessions.getState().sessions) useSessions.getState().close(id);
@@ -78,7 +80,7 @@ registerCommand({
   id: "rail.toggle",
   title: "Toggle rail",
   keywords: ["sidebar", "info", "host"],
-  shortcut: /Mac/i.test(navigator.platform) ? "⌘I" : "Ctrl+Alt+I",
+  shortcut: IS_MAC ? "⌘I" : "Ctrl+Alt+I",
   run: toggleRail,
 });
 registerCommand({

@@ -4,102 +4,299 @@
   flex-direction: column;
   background: var(--ground);
 }
-.tabbar {
+/* Title bar: 40px, tabs sit on its bottom edge. Only the tab strip scrolls; the pill and window buttons never move off. */
+.titlebar {
   display: flex;
   align-items: flex-end;
-  gap: 8px;
-  padding: 6px 8px 0;
+  gap: 2px;
+  height: 40px;
+  flex-shrink: 0;
+  padding-left: 6px;
   background: var(--bar);
-  border-bottom: 1px solid var(--line);
+  user-select: none;
+}
+.titlebar[data-mac] {
+  padding-left: 70px; /* the system traffic lights */
+}
+.mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  flex-shrink: 0;
 }
 .tablist {
   display: flex;
   align-items: flex-end;
   gap: 2px;
-  flex: 1;
   min-width: 0;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
+}
+.tablist::-webkit-scrollbar {
+  display: none;
+}
+.tab-wrap {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  height: 34px;
+  border-radius: 8px 8px 0 0;
+  color: var(--text-dim);
+}
+.tab-wrap:hover {
+  background: var(--surface);
+}
+.tab-wrap[data-active="true"] {
+  background: var(--ground);
+  color: var(--text);
+}
+.tab-wrap[data-active="true"][data-terminal] {
+  background: var(--terminal-bg);
+  color: #e6e8ec; /* the terminal stays dark in both themes */
 }
 .tab {
   display: flex;
   align-items: center;
-  gap: 8px;
-  height: 34px;
+  gap: 7px;
+  height: 100%;
+  max-width: 190px;
   padding: 0 12px;
   background: transparent;
-  color: var(--text-dim);
-  border: 1px solid transparent;
+  color: inherit;
+  border: 0;
   border-radius: 8px 8px 0 0;
   cursor: pointer;
   font: inherit;
   white-space: nowrap;
 }
-.tab[aria-selected="true"] {
-  background: var(--ground);
-  color: var(--text);
-  border-color: var(--line);
-  border-bottom-color: var(--ground);
+.tab:focus-visible {
+  outline-offset: -2px;
+}
+.tab-wrap:has(.tab-x) .tab {
+  padding-right: 6px;
+}
+.tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
   font-weight: 500;
 }
-.tab-wrap {
-  display: flex;
-  align-items: center;
-  position: relative;
+.env {
+  padding: 0 5px;
+  border: 1px solid;
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  line-height: 15px;
 }
-.tab-wrap .tab {
-  padding-right: 28px;
+.env[data-env="PROD"] {
+  color: var(--warning);
+}
+.env[data-env="STG"] {
+  color: var(--focus);
 }
 .tab-x {
-  position: absolute;
-  right: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   width: 20px;
   height: 20px;
+  margin-right: 6px;
   padding: 0;
   background: transparent;
   color: var(--text-dim);
   border: 0;
-  border-radius: 4px;
+  border-radius: 5px;
   cursor: pointer;
-  font: inherit;
-  line-height: 1;
+  visibility: hidden;
+}
+.tab-wrap[data-active="true"] .tab-x,
+.tab-wrap:hover .tab-x,
+.tab-wrap:focus-within .tab-x {
+  visibility: visible;
 }
 .tab-x:hover {
   background: var(--line);
   color: var(--text);
 }
-/* State is shape as well as colour: filled circle = up, ring = connecting, square = closed. */
-.dot {
+.tab-x:focus-visible {
+  outline-offset: 0;
+}
+/* Status dot: filled accent = up, accent ring = connecting, filled danger = failed, grey ring = closed. */
+.dot,
+.node {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  box-sizing: border-box;
+  background: var(--accent);
+}
+.dot[data-state="connecting"],
+.node[data-state="connecting"] {
+  background: transparent;
+  border: 1.6px solid var(--accent);
+}
+.dot[data-state="failed"],
+.node[data-state="failed"] {
+  background: var(--danger);
+}
+.dot[data-state="closed"],
+.node[data-state="closed"] {
+  background: transparent;
+  border: 1.4px solid var(--text-dim);
+}
+.route-card {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 300px;
+  padding: 12px 14px;
+  box-sizing: border-box;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  cursor: default;
+}
+.route-status {
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.route-line {
+  display: flex;
+  align-items: center;
+  height: 8px;
+  padding: 0 3px;
+}
+.route-line .node {
   width: 8px;
   height: 8px;
-  border-radius: 50%;
+}
+.seg {
+  flex-grow: 1;
+  min-width: 10px;
+  height: 1.6px;
+  background: var(--border);
+}
+.seg[data-state="up"] {
   background: var(--accent);
-  box-sizing: border-box;
 }
-.dot[data-state="connecting"] {
+.seg[data-state="failed"] {
+  background: var(--danger);
+}
+.route-hop {
+  display: grid;
+  grid-template-columns: 12px 1fr auto;
+  gap: 10px;
+  align-items: center;
+}
+.route-hop .node {
+  width: 9px;
+  height: 9px;
+}
+.route-name {
+  font-weight: 500;
+}
+.route-note {
+  font: 12px var(--font-mono);
+  color: var(--text-dim);
+}
+.route-note[data-state="failed"] {
+  color: var(--danger);
+}
+.icon-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  padding: 0;
   background: transparent;
-  border: 2px solid var(--warning);
+  color: var(--text-dim);
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
 }
-.dot[data-state="closed"] {
-  background: var(--text-dim);
-  border-radius: 1px;
+.icon-btn:hover {
+  border-color: var(--border);
+  color: var(--text);
 }
-.palette-btn {
+.icon-btn[aria-pressed="true"] {
+  color: var(--text);
+}
+.new-tab {
+  margin: 0 0 2px 4px;
+}
+.bar-fill {
+  flex-grow: 1;
+  align-self: stretch;
+  min-width: 8px;
+}
+.bar-actions {
+  display: flex;
+  align-items: center;
+  align-self: stretch;
+  flex-shrink: 0;
+  gap: 6px;
+  padding-right: 6px;
+}
+.cmd-pill {
   display: flex;
   align-items: center;
   gap: 8px;
+  width: 250px;
   height: 28px;
-  padding: 0 10px;
-  margin-bottom: 6px;
+  padding: 0 6px 0 10px;
+  background: var(--ground);
+  color: var(--text-dim);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  cursor: pointer;
+  font: 12.5px var(--font-ui);
+}
+.cmd-pill kbd {
+  margin-left: auto;
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font: 11px var(--font-mono);
+}
+.wc-group {
+  display: flex;
+  align-self: stretch;
+  flex-shrink: 0;
+}
+.wc {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 46px;
+  padding: 0;
   background: transparent;
   color: var(--text-dim);
-  border: 1px solid var(--border);
-  border-radius: 6px;
+  border: 0;
   cursor: pointer;
-  font: inherit;
-  font-size: 12px;
 }
-.palette-btn kbd {
-  font: 11px var(--font-mono);
+.wc:hover {
+  background: var(--line);
+  color: var(--text);
+}
+.wc-x:hover {
+  background: #c42b1c;
+  color: #ffffff;
+}
+.cmd-pill:focus-visible,
+.icon-btn:focus-visible,
+.wc:focus-visible {
+  outline-offset: -2px;
 }
 .panels {
   flex: 1;

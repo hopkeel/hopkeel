@@ -72,7 +72,7 @@ it("palette Lock vault calls lock and returns to unlock screen", async () => {
 it("Ctrl/Cmd+K opens palette and Escape restores focus", async () => {
   render(<App />);
   await screen.findByText("hosts-stub");
-  const btn = screen.getByRole("button", { name: "Open command palette" });
+  const btn = screen.getByRole("button", { name: "Search or connect" });
   btn.focus();
   await userEvent.keyboard("{Control>}k{/Control}");
   expect(await screen.findByRole("combobox")).toHaveFocus();

@@ -8,13 +8,12 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { HOP_LABEL, useSessions } from "../../state/sessions";
 import { MismatchPanel } from "../prompts/HostKeyDialog";
-import { isRailShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
+import { IS_MAC } from "../../app/platform";
+import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
 import { useUi } from "../../state/ui";
 import { Rail } from "../rail/Rail";
 import "./terminal.css";
 import { useSession } from "./useSession";
-
-const IS_MAC = /Mac/i.test(navigator.platform);
 
 export function TerminalView({ sessionId }: { sessionId: string }) {
   const s = useSessions((x) => x.sessions[sessionId]);
@@ -41,7 +40,15 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
         fontSize: 14,
         allowProposedApi: true,
         cursorBlink: true,
-        theme: { background: "#0B0D10", foreground: "#D7DCE3", cursor: "#5EEAD4" },
+        // The terminal is dark in both themes, so its own scrollbar slider uses the dark --scroll-thumb values.
+        theme: {
+          background: "#0B0D10",
+          foreground: "#D7DCE3",
+          cursor: "#5EEAD4",
+          scrollbarSliderBackground: "#2c323c",
+          scrollbarSliderHoverBackground: "#4a525f",
+          scrollbarSliderActiveBackground: "#4a525f",
+        },
       });
       const fit = new FitAddon();
       const find = new SearchAddon();
@@ -68,7 +75,8 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       t.attachCustomKeyEventHandler((e) => {
         // Cmd+F on macOS, Ctrl+Shift+F elsewhere: plain Ctrl+F must reach the shell.
         const wantFind = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
-        if (isHostsShortcut(e) || isPaletteShortcut(e, true) || isRailShortcut(e)) return false; // let the app handle it
+        if (isHostsShortcut(e) || isPaletteShortcut(e, true) || isRailShortcut(e) || isCloseTabShortcut(e, true))
+          return false; // let the app handle it
         if (e.type === "keydown" && wantFind && e.key.toLowerCase() === "f") {
           setSearching(true);
           return false;

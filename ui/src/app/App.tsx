@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { commands, type AppStatus } from "../bindings";
 import { HostsTab } from "../features/hosts/HostsTab";
 import { Keychain } from "../features/hosts/Keychain";
@@ -12,11 +12,21 @@ import { UnlockScreen } from "../features/unlock/UnlockScreen";
 import { CommandPalette } from "../features/palette/CommandPalette";
 import { useSessions } from "../state/sessions";
 import { toggleRail, useUi } from "../state/ui";
-import { HOSTS, TOOLS, Tabs, isRailShortcut, isHostsShortcut, isPaletteShortcut, type ToolId } from "./Tabs";
+import {
+  HOSTS,
+  TOOLS,
+  Tabs,
+  isCloseTabShortcut,
+  isRailShortcut,
+  isHostsShortcut,
+  isPaletteShortcut,
+  type ToolId,
+} from "./Tabs";
+import { BarActions, TitleBar } from "./TitleBar";
 import "./app.css";
 import "../features/unlock/unlock.css";
 
-/** Unlocked main layout: tab strip plus every tab's view. Session views stay mounted (unmounting closes the SSH session). */
+/** Unlocked main layout: title bar with the tabs, plus every tab's view. Session views stay mounted (unmounting closes the SSH session). */
 export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const ids = Object.keys(useSessions((s) => s.sessions));
   const [active, setActive] = useState(HOSTS);
@@ -52,9 +62,27 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
     else if (editor) setActive(HOSTS);
   }
 
+  const close = useSessions((s) => s.close);
+  const closeTab = useCallback(
+    (id: string) => {
+      if (id === HOSTS) return;
+      const wasActive = current === id;
+      if (wasActive) setActive(HOSTS);
+      if (id in TOOLS) setTools((t) => t.filter((x) => x !== id));
+      else close(id);
+      if (wasActive) setTimeout(() => document.getElementById("tab-hosts")?.focus(), 0);
+    },
+    [current, close],
+  );
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isHostsShortcut(e)) {
+      const inTerminal = e.target instanceof Element && !!e.target.closest(".xterm");
+      if (isCloseTabShortcut(e, inTerminal)) {
+        // Never under another modal; the shortcut is still swallowed so the webview cannot act on it.
+        e.preventDefault();
+        if (!document.querySelector('[role="dialog"][data-state="open"]')) closeTab(current);
+      } else if (isHostsShortcut(e)) {
         e.preventDefault();
         setActive(HOSTS);
       } else if (isRailShortcut(e)) {
@@ -65,17 +93,13 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
     // Capture phase so a focused terminal cannot swallow it.
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, []);
+  }, [closeTab, current]);
 
   return (
     <div className="shell">
-      <Tabs
-        active={current}
-        onSelect={setActive}
-        onOpenPalette={onOpenPalette}
-        tools={tools}
-        onCloseTool={(id) => setTools((t) => t.filter((x) => x !== id))}
-      />
+      <TitleBar right={<BarActions onOpenPalette={onOpenPalette} />}>
+        <Tabs active={current} onSelect={setActive} onClose={closeTab} onNew={onOpenPalette} tools={tools} />
+      </TitleBar>
       <div className="panels">
         <div role="tabpanel" id="panel-hosts" aria-labelledby="tab-hosts" className="panel" hidden={current !== HOSTS}>
           <HostsTab onOpenTool={openTool} />
@@ -149,6 +173,8 @@ export function App() {
     return () => window.removeEventListener("keydown", onKey, true);
   }, [status]);
 
+  // The window is undecorated: every screen but the Shell (which has its own) gets a bare frame.
+  let bar: ReactNode = <TitleBar />;
   let body = null;
   if (failed)
     body = (
@@ -185,15 +211,18 @@ export function App() {
     );
   else if (status === "Locked")
     body = <UnlockScreen onUnlocked={() => setStatus("Unlocked")} onRecover={() => setRecovering(true)} />;
-  else if (status === "Unlocked")
+  else if (status === "Unlocked") {
+    bar = null;
     body = (
       <>
         <Shell onOpenPalette={() => setPalette(true)} />
         {palette && <CommandPalette onClose={() => setPalette(false)} />}
       </>
     );
+  }
   return (
     <>
+      {bar}
       {body}
       <PromptHost />
     </>

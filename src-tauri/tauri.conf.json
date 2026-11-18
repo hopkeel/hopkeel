@@ -21,6 +21,7 @@
         "title": "Hopline",
         "width": 1100,
         "height": 720,
+        "decorations": false,
         "dragDropEnabled": false
       }
     ],

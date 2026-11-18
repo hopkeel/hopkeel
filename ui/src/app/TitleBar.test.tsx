@@ -1,0 +1,114 @@
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+
+vi.mock("../features/terminal/TerminalView", () => ({ TerminalView: () => <textarea className="xterm" /> }));
+vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => null }));
+vi.mock("../features/hosts/Keychain", () => ({ Keychain: () => null }));
+import { useHosts } from "../state/hosts";
+import { useSessions } from "../state/sessions";
+import { useUi } from "../state/ui";
+import { Shell } from "./App";
+
+const open = (quick: string) => useSessions.getState().open({ quick });
+
+beforeEach(() => {
+  useSessions.setState({ sessions: {} });
+  useHosts.setState({ hosts: [] });
+  useUi.setState({ railOpen: true, active: "hosts" });
+});
+
+it("shows a status dot per session state", () => {
+  const up = open("up@h"),
+    failed = open("bad@h"),
+    closed = open("old@h");
+  open("wait@h");
+  const s = useSessions.getState();
+  s.markUp(up);
+  s.fail(failed, { kind: "Ssh", message: "refused" });
+  s.applyEvent(closed, { type: "Closed", data: "Session ended" });
+  render(<Shell />);
+  const tabs = screen.getByRole("tablist");
+  expect(within(tabs).getByRole("img", { name: "Connected" })).toBeInTheDocument();
+  expect(within(tabs).getByRole("img", { name: "Connecting" })).toBeInTheDocument();
+  expect(within(tabs).getByRole("img", { name: "Failed" })).toBeInTheDocument();
+  expect(within(tabs).getByRole("img", { name: "Closed" })).toBeInTheDocument();
+  expect(screen.getByRole("tab", { name: /wait@h/ })).toHaveAccessibleName("Connecting wait@h");
+});
+
+it("Hosts has no close button, the active tab has one, and it closes the tab", async () => {
+  open("a@b");
+  render(<Shell />);
+  expect(screen.queryByRole("button", { name: /close hosts/i })).toBeNull();
+  await userEvent.click(screen.getByRole("tab", { name: /a@b/ }));
+  expect(screen.getByRole("tab", { name: /a@b/ })).toHaveAttribute("aria-selected", "true");
+  await userEvent.click(screen.getByRole("button", { name: "Close a@b" }));
+  expect(screen.queryByRole("tab", { name: /a@b/ })).toBeNull();
+  expect(useSessions.getState().sessions).toEqual({});
+});
+
+it("shows an env tag from the host's tags", () => {
+  useHosts.setState({
+    hosts: [{ id: "h1", label: "db", tags: ["production"] } as never], // why: only id and tags are read
+  });
+  useSessions.getState().open({ hostId: "h1" }, "db");
+  render(<Shell />);
+  expect(screen.getByRole("tab", { name: "Connecting db PROD" })).toBeInTheDocument();
+  expect(screen.getByText("PROD")).toBeInTheDocument();
+});
+
+it("Ctrl+W closes the active tab but not Hosts; in the terminal only Ctrl+Shift+W does", async () => {
+  open("a@b");
+  open("c@d");
+  render(<Shell />);
+  await userEvent.keyboard("{Control>}w{/Control}");
+  expect(screen.getByRole("tab", { name: /Hosts/ })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("tab", { name: /c@d/ }));
+  await userEvent.keyboard("{Control>}w{/Control}");
+  expect(screen.queryByRole("tab", { name: /c@d/ })).toBeNull();
+  await userEvent.click(screen.getByRole("tab", { name: /a@b/ }));
+  const term = screen.getByRole("textbox");
+  term.focus();
+  await userEvent.keyboard("{Control>}w{/Control}");
+  expect(screen.getByRole("tab", { name: /a@b/ })).toBeInTheDocument();
+  await userEvent.keyboard("{Control>}{Shift>}w{/Shift}{/Control}");
+  expect(screen.queryByRole("tab", { name: /a@b/ })).toBeNull();
+});
+
+it("route card shows the hops from progress on focus and hides on Escape", async () => {
+  const id = open("db");
+  const s = useSessions.getState();
+  s.applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
+  s.applyEvent(id, { type: "Progress", data: { hop_index: 1, label: "db", state: { type: "Authenticating" } } });
+  render(<Shell />);
+  const tab = screen.getByRole("tab", { name: /db/ });
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  act(() => tab.focus());
+  const card = screen.getByRole("tooltip");
+  expect(tab).toHaveAttribute("aria-describedby", card.id);
+  expect(card).toHaveTextContent("Connecting · hop 2 of 2");
+  expect(within(card).getByText("bastion")).toBeInTheDocument();
+  expect(within(card).getByText("Connected")).toBeInTheDocument();
+  expect(within(card).getByText("Authenticating")).toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(tab).not.toHaveAttribute("aria-describedby");
+});
+
+it("the pill and the + button open the palette", async () => {
+  const onOpen = vi.fn();
+  render(<Shell onOpenPalette={onOpen} />);
+  await userEvent.click(screen.getByRole("button", { name: "Search or connect" }));
+  await userEvent.click(screen.getByRole("button", { name: "New tab" }));
+  expect(onOpen).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("Ctrl+K")).toBeInTheDocument();
+});
+
+it("the rail toggle reflects and changes railOpen", async () => {
+  render(<Shell />);
+  const btn = screen.getByRole("button", { name: "Rail" });
+  expect(btn).toHaveAttribute("aria-pressed", "true");
+  await userEvent.click(btn);
+  expect(useUi.getState().railOpen).toBe(false);
+  expect(btn).toHaveAttribute("aria-pressed", "false");
+});

@@ -1,12 +1,14 @@
-import { useRef, type KeyboardEvent } from "react";
+import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
+import { IS_MAC } from "./platform";
+import { RouteCard } from "./RouteCard";
+import { STATUS_LABEL, envTag, sessionStatus } from "./tabInfo";
 import "./app.css";
 
 export const HOSTS = "hosts";
 export const TOOLS = { "tool:keychain": "Keychain" } as const;
 export type ToolId = keyof typeof TOOLS;
-const IS_MAC = /Mac/i.test(navigator.platform);
-const STATE_LABEL = { connecting: "connecting", up: "connected", closed: "closed" } as const;
 
 /** Cmd+1 on macOS, Ctrl+1 elsewhere. */
 export const isHostsShortcut = (e: globalThis.KeyboardEvent) =>
@@ -21,31 +23,40 @@ export const isPaletteShortcut = (e: globalThis.KeyboardEvent, inTerminal = fals
   e.key.toLowerCase() === "k" &&
   (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey && (e.shiftKey || !inTerminal));
 
+/** Cmd+W on macOS. Elsewhere Ctrl+W, except in the terminal (readline delete-word), where only Ctrl+Shift+W closes. */
+export const isCloseTabShortcut = (e: globalThis.KeyboardEvent, inTerminal = false) =>
+  e.key.toLowerCase() === "w" &&
+  !e.altKey &&
+  (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey && (e.shiftKey || !inTerminal));
+
+type Peek = { id: string; top: number; left: number };
+
 export function Tabs({
   active,
   onSelect,
-  onOpenPalette,
+  onClose,
+  onNew,
   tools = [],
-  onCloseTool,
 }: {
   active: string;
   onSelect: (id: string) => void;
-  onOpenPalette?: () => void;
-  tools?: ToolId[];
-  onCloseTool?: (id: ToolId) => void;
+  onClose: (id: string) => void;
+  onNew?: () => void;
+  tools?: readonly ToolId[];
 }) {
   const sessions = useSessions((s) => s.sessions);
-  const close = useSessions((s) => s.close);
+  const hosts = useHosts((h) => h.hosts);
   const list = useRef<HTMLDivElement>(null);
+  const [peek, setPeek] = useState<Peek | null>(null);
+  // Fixed position from the tab's rect: the scrolling tablist would clip an absolute child.
+  const show = (id: string, el: Element | null) => {
+    const r = el?.getBoundingClientRect();
+    if (r) setPeek({ id, top: r.bottom + 4, left: r.left });
+  };
+  const hide = () => setPeek(null);
 
-  function closeTab(id: string) {
-    const wasActive = active === id;
-    if (wasActive) onSelect(HOSTS);
-    if (id in TOOLS) onCloseTool?.(id as ToolId);
-    else close(id);
-    if (wasActive) setTimeout(() => document.getElementById("tab-hosts")?.focus(), 0);
-  }
   function onKey(e: KeyboardEvent) {
+    if (e.key === "Escape") return hide();
     if (!list.current) return;
     const tabs = [...list.current.querySelectorAll<HTMLElement>('[role="tab"]')];
     const i = tabs.findIndex((x) => x === document.activeElement);
@@ -59,90 +70,132 @@ export function Tabs({
     onSelect(tab);
   }
 
+  const common = (id: string) => ({ id, active: active === id, onSelect, onClose: () => onClose(id) });
   return (
-    <div className="tabbar">
+    <>
       {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- roving tabindex: each tab is focusable, the tablist itself is not (APG tabs) */}
-      <div className="tablist" role="tablist" aria-label="Tabs" ref={list} onKeyDown={onKey}>
-        <button
-          role="tab"
-          id="tab-hosts"
-          data-tab={HOSTS}
-          aria-selected={active === HOSTS}
-          aria-controls="panel-hosts"
-          tabIndex={active === HOSTS ? 0 : -1}
-          className="tab"
-          onClick={() => onSelect(HOSTS)}
-        >
-          <svg
-            width="14"
-            height="14"
-            viewBox="0 0 24 24"
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2"
-            aria-hidden="true"
-          >
-            <path d="M3 11l9-7 9 7v9H3z" />
-          </svg>
-          Hosts
-        </button>
+      <div
+        className="tablist"
+        role="tablist"
+        aria-label="Tabs"
+        ref={list}
+        onKeyDown={onKey}
+        onScroll={hide}
+        // The strip's scrollbar is hidden (it would not fit the 40px bar), so a vertical wheel scrolls it sideways.
+        onWheel={(e) => {
+          if (list.current) list.current.scrollLeft += e.deltaY;
+        }}
+      >
+        <Tab {...common(HOSTS)} onClose={undefined} label="Hosts" lead={<HomeIcon />} />
         {tools.map((id) => (
-          <span
-            key={id}
-            className="tab-wrap"
-            data-active={active === id}
-            onAuxClick={(e) => {
-              if (e.button === 1) closeTab(id);
-            }}
-          >
-            <button
-              role="tab"
-              id={`tab-${id}`}
-              data-tab={id}
-              aria-selected={active === id}
-              aria-controls={`panel-${id}`}
-              tabIndex={active === id ? 0 : -1}
-              className="tab"
-              onClick={() => onSelect(id)}
-            >
-              {TOOLS[id]}
-            </button>
-            <button className="tab-x" aria-label={`Close ${TOOLS[id]}`} onClick={() => closeTab(id)}>
-              ×
-            </button>
-          </span>
+          <Tab key={id} {...common(id)} label={TOOLS[id]} />
         ))}
-        {Object.entries(sessions).map(([id, s]) => (
-          <span
-            key={id}
-            className="tab-wrap"
-            data-active={active === id}
-            onAuxClick={(e) => {
-              if (e.button === 1) closeTab(id);
-            }}
-          >
-            <button
-              role="tab"
-              id={`tab-${id}`}
-              data-tab={id}
-              aria-selected={active === id}
-              aria-controls={`panel-${id}`}
-              tabIndex={active === id ? 0 : -1}
-              className="tab"
-              onClick={() => onSelect(id)}
-            >
-              <span className="dot" data-state={s.state} aria-hidden="true" />
-              {s.title} <span className="sr">({STATE_LABEL[s.state]})</span>
-            </button>
-            <button className="tab-x" aria-label={`Close ${s.title}`} onClick={() => closeTab(id)}>
-              ×
-            </button>
-          </span>
-        ))}
+        {Object.entries(sessions).map(([id, s]) => {
+          const st = sessionStatus(s);
+          const host = s.hostId ? hosts.find((h) => h.id === s.hostId) : undefined;
+          const env = host ? envTag(host.tags) : null;
+          return (
+            <Tab
+              key={id}
+              {...common(id)}
+              terminal
+              label={s.title}
+              lead={<span className="dot" role="img" aria-label={STATUS_LABEL[st]} data-state={st} />}
+              env={env}
+              name={[STATUS_LABEL[st], s.title, env].filter(Boolean).join(" ")}
+              describedBy={peek?.id === id ? `route-${id}` : undefined}
+              onPeek={(el) => show(id, el)}
+              onUnpeek={hide}
+            />
+          );
+        })}
       </div>
-      <button className="palette-btn" aria-label="Open command palette" onClick={onOpenPalette}>
-        Search or connect <kbd>{IS_MAC ? "⌘K" : "Ctrl+K"}</kbd>
+      <button className="icon-btn new-tab" aria-label="New tab" title="New tab" onClick={onNew}>
+        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+          <path d="M6 2v8M2 6h8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+        </svg>
       </button>
-    </div>
+      {peek && sessions[peek.id] && (
+        <RouteCard id={`route-${peek.id}`} sessionId={peek.id} top={peek.top} left={peek.left} />
+      )}
+    </>
   );
 }
+
+function Tab({
+  id,
+  label,
+  active,
+  lead,
+  env,
+  name,
+  terminal,
+  describedBy,
+  onSelect,
+  onClose,
+  onPeek,
+  onUnpeek,
+}: {
+  id: string;
+  label: string;
+  active: boolean;
+  lead?: ReactNode;
+  env?: "PROD" | "STG" | null;
+  /** Accessible name when the content alone would run words together (status dot + title + env). */
+  name?: string;
+  terminal?: boolean;
+  describedBy?: string;
+  onSelect: (id: string) => void;
+  onClose?: () => void;
+  onPeek?: (el: Element | null) => void;
+  onUnpeek?: () => void;
+}) {
+  return (
+    <span
+      className="tab-wrap"
+      data-active={active}
+      data-terminal={terminal || undefined}
+      onAuxClick={(e) => {
+        if (e.button === 1) onClose?.();
+      }}
+      onMouseEnter={(e) => onPeek?.(e.currentTarget)}
+      onMouseLeave={onUnpeek}
+    >
+      <button
+        role="tab"
+        id={`tab-${id}`}
+        data-tab={id}
+        aria-selected={active}
+        aria-controls={`panel-${id}`}
+        aria-label={name}
+        aria-describedby={describedBy}
+        tabIndex={active ? 0 : -1}
+        className="tab"
+        onClick={() => onSelect(id)}
+        onFocus={(e) => onPeek?.(e.currentTarget.parentElement)}
+        onBlur={onUnpeek}
+      >
+        {lead}
+        <span className="tab-name">{label}</span>
+        {env && (
+          <span className="env" data-env={env}>
+            {env}
+          </span>
+        )}
+      </button>
+      {onClose && (
+        <button className="tab-x" aria-label={`Close ${label}`} title="Close tab" onClick={onClose}>
+          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
+            <path d="M2 2l6 6M8 2 2 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
+          </svg>
+        </button>
+      )}
+    </span>
+  );
+}
+
+const HomeIcon = () => (
+  <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+    <path d="M2 6.5 7 2.5l5 4V12H2z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
+  </svg>
+);
