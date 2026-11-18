@@ -1,0 +1,310 @@
+//! What to connect to, how to ask the user, and user authentication on an open session.
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use russh::client::{AuthResult, Handle, Handler, KeyboardInteractiveAuthResponse};
+use russh::keys::agent::client::{AgentClient, AgentStream};
+use russh::keys::{decode_secret_key, HashAlg, PrivateKey, PrivateKeyWithHashAlg};
+use russh::MethodSet;
+use secrecy::{ExposeSecret, SecretString};
+
+use crate::error::{CoreError, Result};
+
+/// One SSH server on a route, with its credentials already resolved from the vault.
+#[derive(Debug)]
+pub struct Hop {
+    /// Shown to the user in prompts and errors.
+    pub label: String,
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub auth: ResolvedAuth,
+}
+
+#[derive(Debug)]
+pub enum ResolvedAuth {
+    Password(SecretString),
+    /// OpenSSH, PKCS#1 RSA PEM or PKCS#8 text, each optionally encrypted. SEC1
+    /// (`BEGIN EC PRIVATE KEY`) is not supported by russh.
+    Key {
+        private_key: SecretString,
+        passphrase: Option<SecretString>,
+    },
+    /// `SSH_AUTH_SOCK` on Unix; the OpenSSH named pipe, then Pageant, on Windows.
+    Agent,
+    KeyboardInteractive,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HostKeyDecision {
+    AcceptAndSave,
+    AcceptOnce,
+    Reject,
+}
+
+/// User interaction needed while connecting. `hop` is the hop's label.
+#[async_trait]
+pub trait Prompter: Send + Sync {
+    async fn host_key(
+        &self,
+        hop: &str,
+        host: &str,
+        port: u16,
+        fingerprint: &str,
+        randomart: &str,
+    ) -> HostKeyDecision;
+    /// One answer per prompt; `bool` is whether the answer may be echoed. `None` cancels.
+    async fn keyboard_interactive(
+        &self,
+        hop: &str,
+        name: &str,
+        instructions: &str,
+        prompts: Vec<(String, bool)>,
+    ) -> Option<Vec<SecretString>>;
+    async fn key_passphrase(&self, hop: &str) -> Option<SecretString>;
+}
+
+fn failed(hop: &Hop, reason: impl Into<String>) -> CoreError {
+    CoreError::AuthFailed {
+        hop: hop.label.clone(),
+        reason: reason.into(),
+    }
+}
+
+fn offered(methods: &MethodSet) -> String {
+    let names: Vec<&str> = methods.iter().map(<&str>::from).collect();
+    format!("server offers: {}", names.join(", "))
+}
+
+/// Runs the hop's method once. `agent_sock` overrides the agent location (tests).
+pub(crate) async fn authenticate<H: Handler>(
+    h: &mut Handle<H>,
+    hop: &Hop,
+    prompter: &dyn Prompter,
+    agent_sock: Option<PathBuf>,
+) -> Result<()> {
+    let user = hop.username.clone();
+    let res = match &hop.auth {
+        // russh copies the password into a String it owns; that copy is not zeroized.
+        ResolvedAuth::Password(p) => h.authenticate_password(user, p.expose_secret()).await?,
+        ResolvedAuth::Key {
+            private_key,
+            passphrase,
+        } => {
+            let key = load_key(hop, private_key, passphrase.as_ref(), prompter).await?;
+            let hash = rsa_hash(h, key.algorithm().is_rsa()).await?;
+            h.authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+                .await?
+        }
+        ResolvedAuth::KeyboardInteractive => keyboard_interactive(h, hop, prompter).await?,
+        ResolvedAuth::Agent => agent(h, hop, agent_sock).await?,
+    };
+    match res {
+        AuthResult::Success => Ok(()),
+        AuthResult::Failure {
+            remaining_methods, ..
+        } => Err(failed(hop, offered(&remaining_methods))),
+    }
+}
+
+/// `PrivateKey` zeroizes its secret half on drop.
+async fn load_key(
+    hop: &Hop,
+    text: &SecretString,
+    passphrase: Option<&SecretString>,
+    prompter: &dyn Prompter,
+) -> Result<PrivateKey> {
+    let decode = |p: Option<&SecretString>| {
+        decode_secret_key(text.expose_secret(), p.map(|s| s.expose_secret()))
+    };
+    match decode(passphrase) {
+        Ok(k) => Ok(k),
+        Err(e)
+            if passphrase.is_none()
+                && (matches!(e, russh::keys::Error::KeyIsEncrypted)
+                    // Encrypted PKCS#8 without a passphrase fails as a plain parse error.
+                    || text.expose_secret().contains("BEGIN ENCRYPTED PRIVATE KEY")) =>
+        {
+            let p = prompter
+                .key_passphrase(&hop.label)
+                .await
+                .ok_or_else(|| failed(hop, "key passphrase not provided"))?;
+            decode(Some(&p)).map_err(|_| failed(hop, "wrong passphrase or unreadable private key"))
+        }
+        Err(_) => Err(failed(hop, "wrong passphrase or unreadable private key")),
+    }
+}
+
+/// Never ssh-rsa (SHA-1): SHA-256 when the server advertises nothing better.
+async fn rsa_hash<H: Handler>(h: &Handle<H>, is_rsa: bool) -> Result<Option<HashAlg>> {
+    if !is_rsa {
+        return Ok(None);
+    }
+    let best = h.best_supported_rsa_hash().await?.flatten();
+    Ok(Some(best.unwrap_or(HashAlg::Sha256)))
+}
+
+async fn keyboard_interactive<H: Handler>(
+    h: &mut Handle<H>,
+    hop: &Hop,
+    prompter: &dyn Prompter,
+) -> Result<AuthResult> {
+    let mut r = h
+        .authenticate_keyboard_interactive_start(hop.username.clone(), None::<String>)
+        .await?;
+    loop {
+        match r {
+            KeyboardInteractiveAuthResponse::Success => return Ok(AuthResult::Success),
+            KeyboardInteractiveAuthResponse::Failure {
+                remaining_methods,
+                partial_success,
+            } => {
+                return Ok(AuthResult::Failure {
+                    remaining_methods,
+                    partial_success,
+                })
+            }
+            KeyboardInteractiveAuthResponse::InfoRequest {
+                name,
+                instructions,
+                prompts,
+            } => {
+                // Servers may send an empty round; answer it without bothering the user.
+                let answers = if prompts.is_empty() {
+                    vec![]
+                } else {
+                    let prompts = prompts.into_iter().map(|p| (p.prompt, p.echo)).collect();
+                    prompter
+                        .keyboard_interactive(&hop.label, &name, &instructions, prompts)
+                        .await
+                        .ok_or_else(|| failed(hop, "keyboard-interactive cancelled"))?
+                };
+                let answers = answers
+                    .iter()
+                    .map(|a| a.expose_secret().to_string())
+                    .collect();
+                r = h.authenticate_keyboard_interactive_respond(answers).await?;
+            }
+        }
+    }
+}
+
+type Agent = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
+
+#[cfg(unix)]
+async fn connect_agent(sock: Option<PathBuf>) -> std::result::Result<Agent, String> {
+    let path = sock
+        .or_else(|| std::env::var_os("SSH_AUTH_SOCK").map(PathBuf::from))
+        .ok_or("SSH_AUTH_SOCK is not set")?;
+    AgentClient::connect_uds(path)
+        .await
+        .map(AgentClient::dynamic)
+        .map_err(|e| e.to_string())
+}
+
+/// shortcut: compile-checked only (CI); never run against a live Windows agent.
+#[cfg(windows)]
+async fn connect_agent(pipe: Option<PathBuf>) -> std::result::Result<Agent, String> {
+    let pipe = pipe.map_or_else(
+        || r"\\.\pipe\openssh-ssh-agent".into(),
+        |p| p.into_os_string(),
+    );
+    match AgentClient::connect_named_pipe(pipe).await {
+        Ok(a) => Ok(a.dynamic()),
+        Err(_) => AgentClient::connect_pageant()
+            .await
+            .map(AgentClient::dynamic)
+            .map_err(|e| e.to_string()),
+    }
+}
+
+async fn agent<H: Handler>(
+    h: &mut Handle<H>,
+    hop: &Hop,
+    sock: Option<PathBuf>,
+) -> Result<AuthResult> {
+    let mut agent = connect_agent(sock)
+        .await
+        .map_err(|e| failed(hop, format!("no SSH agent available: {e}")))?;
+    let ids = agent
+        .request_identities()
+        .await
+        .map_err(|e| failed(hop, format!("SSH agent error: {e}")))?;
+    if ids.is_empty() {
+        return Err(failed(hop, "SSH agent holds no keys"));
+    }
+    let mut last = Err(failed(hop, "SSH agent could not sign"));
+    for id in ids {
+        let key = id.public_key().into_owned();
+        let hash = rsa_hash(h, key.algorithm().is_rsa()).await?;
+        match h
+            .authenticate_publickey_with(hop.username.clone(), key, hash, &mut agent)
+            .await
+        {
+            Ok(AuthResult::Success) => return Ok(AuthResult::Success),
+            Ok(f) => last = Ok(f),
+            // The agent declined this key; try the next one.
+            Err(_) => {}
+        }
+    }
+    last
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use russh::keys::{encode_pkcs8_pem, encode_pkcs8_pem_encrypted};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    struct Asks(AtomicU32);
+
+    #[async_trait]
+    impl Prompter for Asks {
+        async fn host_key(&self, _: &str, _: &str, _: u16, _: &str, _: &str) -> HostKeyDecision {
+            HostKeyDecision::Reject
+        }
+        async fn keyboard_interactive(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Vec<(String, bool)>,
+        ) -> Option<Vec<SecretString>> {
+            None
+        }
+        async fn key_passphrase(&self, _: &str) -> Option<SecretString> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Some("pw".to_string().into())
+        }
+    }
+
+    #[tokio::test]
+    async fn pkcs8_plain_and_encrypted_prompts_once() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/sshd/keys/id_ed25519"
+        );
+        let key = decode_secret_key(&std::fs::read_to_string(path).unwrap(), None).unwrap();
+        let (mut plain, mut enc) = (vec![], vec![]);
+        encode_pkcs8_pem(&key, &mut plain).unwrap();
+        encode_pkcs8_pem_encrypted(&key, b"pw", 2, &mut enc).unwrap();
+        let text = |v: Vec<u8>| SecretString::from(String::from_utf8(v).unwrap());
+        let hop = Hop {
+            label: "h".into(),
+            host: "x".into(),
+            port: 22,
+            username: "u".into(),
+            auth: ResolvedAuth::Agent,
+        };
+        let asks = Asks(AtomicU32::new(0));
+
+        let got = load_key(&hop, &text(plain), None, &asks).await.unwrap();
+        assert_eq!(got.public_key().key_data(), key.public_key().key_data());
+        assert_eq!(asks.0.load(Ordering::SeqCst), 0);
+
+        let got = load_key(&hop, &text(enc), None, &asks).await.unwrap();
+        assert_eq!(got.public_key().key_data(), key.public_key().key_data());
+        assert_eq!(asks.0.load(Ordering::SeqCst), 1);
+    }
+}

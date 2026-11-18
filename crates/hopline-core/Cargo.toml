@@ -9,10 +9,16 @@ license = "Apache-2.0"
 test-kdf = []
 
 [dependencies]
-age = "0.12.1"
+# 0.11, not 0.12: age 0.12 needs ml-kem 0.2 (kem =0.3.0-pre.0), russh >=0.60 needs ml-kem 0.3 (kem ^0.3);
+# both kem versions share one semver slot. Return to 0.12+ once age moves to ml-kem 0.3.
+age = "0.11.5"
+async-trait = "0.1"
+bytes = "1"
 base64ct = { version = "1", features = ["alloc"] }
 dirs = "6"
 hmac = "0.12"
+# ring instead of the default aws-lc-rs: no cmake/nasm needed on the Windows CI runner.
+russh = { version = "0.65.2", default-features = false, features = ["ring", "rsa", "flate2"] }
 secrecy = "0.10"
 ssh-key = { version = "0.6", default-features = false, features = ["ecdsa", "ed25519", "rsa", "rand_core", "std"] }
 zeroize = "1"
@@ -20,9 +26,11 @@ git2 = { version = "0.21.0", default-features = false, features = ["vendored-lib
 serde = { version = "1.0.229", features = ["derive"] }
 sha1 = "0.10"
 thiserror = "2"
+tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros"] }
 toml = "1.2.1"
 ulid = { version = "3.0.0", features = ["serde"] }
 
 [dev-dependencies]
 hopline-core = { path = ".", features = ["test-kdf"] }
 tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "process"] }

@@ -30,6 +30,30 @@ pub enum CoreError {
     /// Never carries secret material, only a generic reason.
     #[error("crypto error: {0}")]
     Crypto(String),
+    /// Hard block: never prompted. Fingerprints only.
+    #[error("host key for {host}:{port} ({hop}) has changed: presented {presented}, expected one of {expected:?}")]
+    HostKeyMismatch {
+        hop: String,
+        host: String,
+        port: u16,
+        presented: String,
+        expected: Vec<String>,
+    },
+    #[error("host key rejected")]
+    HostKeyRejected,
+    /// `reason` names the methods the server offered; never secret material.
+    #[error("authentication failed for {hop}: {reason}")]
+    AuthFailed { hop: String, reason: String },
+    #[error("ssh error: {0}")]
+    Ssh(String),
+    #[error("timed out")]
+    Timeout,
+}
+
+impl From<russh::Error> for CoreError {
+    fn from(e: russh::Error) -> Self {
+        CoreError::Ssh(e.to_string())
+    }
 }
 
 impl From<toml::de::Error> for CoreError {

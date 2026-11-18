@@ -20,6 +20,7 @@ pub enum HostKeyStatus {
     },
 }
 
+#[derive(Clone)]
 pub struct KnownHosts {
     vault_entries: Vec<KnownHostEntry>,
     /// Contents of the user file (lossy UTF-8); empty if the file does not exist.
