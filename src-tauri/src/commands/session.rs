@@ -116,7 +116,7 @@ pub fn parse_quick(s: &str) -> Result<(String, String, u16)> {
     Ok((user, host.to_owned(), port))
 }
 
-/// Quick connect has no vault identity: agent first, then keyboard-interactive.
+/// Quick connect has no vault identity: signs in like `ssh user@host`.
 fn quick_hop(user: &str, host: &str, port: u16, auth: ResolvedAuth) -> Hop {
     Hop {
         label: format!("{user}@{host}"),
@@ -298,24 +298,14 @@ impl AppState {
                 Ok((hops, term, r.env))
             }
             Target::Quick(user, host, port) => Ok((
-                vec![quick_hop(user, host, *port, ResolvedAuth::Agent)],
+                vec![quick_hop(user, host, *port, ResolvedAuth::Default)],
                 None,
                 BTreeMap::new(),
             )),
         })?;
         let known = self.known_hosts()?;
         let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter));
-        let mut res = self.dial(hops, &known, prompter.clone(), &on_event).await;
-        if let (Target::Quick(user, host, port), Err(CoreError::AuthFailed { .. })) =
-            (&target, &res)
-        {
-            // `dial` saved a key accepted on the first try (even though auth failed), so
-            // re-reading the pins here means the retry is not asked again.
-            let known = self.known_hosts()?;
-            let hop = quick_hop(user, host, *port, ResolvedAuth::KeyboardInteractive);
-            res = self.dial(vec![hop], &known, prompter, &on_event).await;
-        }
-        let conn = res?;
+        let conn = self.dial(hops, &known, prompter, &on_event).await?;
         let mut shell = conn
             .open_shell(PtyRequest {
                 cols,
@@ -648,6 +638,7 @@ mod tests {
                 label: "direct".into(),
                 hostname: "127.0.0.1".into(),
                 port: Some(2201),
+                username: None,
                 folder: vec![],
                 identity: Some(ident),
                 jump: None,
@@ -766,6 +757,7 @@ mod tests {
                 label: "direct".into(),
                 hostname: "127.0.0.1".into(),
                 port: Some(2201),
+                username: None,
                 folder: vec![],
                 identity: Some(ident),
                 jump: None,
@@ -867,8 +859,8 @@ mod tests {
         )
     }
 
-    /// I1: quick connect with no agent fails auth, retries keyboard-interactive, and the
-    /// host key accepted on the first try is saved and not asked again.
+    /// I1: quick connect with no agent falls through to the prompts on one session, and the
+    /// host key is prompted once and saved.
     #[tokio::test]
     async fn live_quick_connect_retry_prompts_host_key_once() {
         if !live() {

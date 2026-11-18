@@ -77,7 +77,9 @@ export type AppError = {
 export type AppStatus = "Setup" | "Locked" | "Unlocked";
 
 /**  "Ask each time" in the editor is `keyboard_interactive`. */
-export type AuthType = "password" | "key" | "agent" | "keyboard_interactive";
+export type AuthType = "password" | "key" | "agent" | "keyboard_interactive" | 
+/**  Username only; no secret. */
+"none";
 
 export type ChainProgressDto = {
 	hop_index: number,
@@ -100,6 +102,8 @@ export type HostForm = {
 	label: string,
 	hostname: string,
 	port: number | null,
+	/**  Overrides the identity's username; empty means none. */
+	username: string | null,
 	folder: string[],
 	identity: string | null,
 	jump: string[] | null,

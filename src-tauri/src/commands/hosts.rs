@@ -42,6 +42,8 @@ pub struct HostForm {
     pub label: String,
     pub hostname: String,
     pub port: Option<u16>,
+    /// Overrides the identity's username; empty means none.
+    pub username: Option<String>,
     pub folder: Vec<String>,
     pub identity: Option<String>,
     pub jump: Option<Vec<String>>,
@@ -68,6 +70,8 @@ pub enum AuthType {
     Key,
     Agent,
     KeyboardInteractive,
+    /// Username only; no secret.
+    None,
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -107,6 +111,7 @@ fn auth_type(a: &AuthMethod) -> AuthType {
         AuthMethod::Key { .. } => AuthType::Key,
         AuthMethod::Agent => AuthType::Agent,
         AuthMethod::KeyboardInteractive => AuthType::KeyboardInteractive,
+        AuthMethod::None => AuthType::None,
     }
 }
 
@@ -221,6 +226,7 @@ impl AppState {
                 label: h.label.clone(),
                 hostname: h.hostname.clone(),
                 port: h.port,
+                username: h.username.clone(),
                 folder: f.segments().to_vec(),
                 identity: h.identity.map(|i| i.to_string()),
                 jump: strs(&h.jump),
@@ -238,6 +244,16 @@ impl AppState {
         let jump = ids(form.jump)?;
         let startup_snippet = opt_id(form.startup_snippet)?;
         let folder = folder(form.folder)?;
+        let username = form
+            .username
+            .map(|u| u.trim().to_string())
+            .filter(|u| !u.is_empty());
+        if username
+            .as_deref()
+            .is_some_and(|u| u.contains(char::is_whitespace))
+        {
+            return Err(AppError::invalid("username must not contain spaces"));
+        }
         if form.hostname.trim().is_empty() || form.label.trim().is_empty() {
             return Err(AppError::invalid("label and hostname are required"));
         }
@@ -252,6 +268,7 @@ impl AppState {
                     label: form.label,
                     hostname: form.hostname,
                     port: form.port,
+                    username,
                     identity,
                     jump,
                     env: form.env,
@@ -401,6 +418,7 @@ impl AppState {
                         },
                         AuthType::Agent => AuthMethod::Agent,
                         AuthType::KeyboardInteractive => AuthMethod::KeyboardInteractive,
+                        AuthType::None => AuthMethod::None,
                     };
                     let replaced =
                         old_secret.filter(|s| auth != AuthMethod::Password { secret: *s });
@@ -506,6 +524,7 @@ mod tests {
             label: label.into(),
             hostname: format!("{label}.example.com"),
             port: None,
+            username: None,
             folder: vec!["prod".into()],
             identity: None,
             jump: None,
@@ -565,6 +584,43 @@ mod tests {
         })
         .unwrap();
         assert!(s.get_identity(id).unwrap().has_password);
+    }
+
+    #[tokio::test]
+    async fn none_identity_drops_password_secret_and_host_username_roundtrips() {
+        let (_d, s) = unlocked().await;
+        let form = |auth_type, password: Option<&str>, id| IdentityForm {
+            id,
+            label: "Dev".into(),
+            username: "dev".into(),
+            auth_type,
+            password: password.map(Into::into),
+            key_id: None,
+        };
+        let id = s
+            .save_identity(form(AuthType::Password, Some("pw"), None))
+            .unwrap();
+        let secrets = || {
+            std::fs::read_dir(s.paths.vault.join("secrets"))
+                .unwrap()
+                .count()
+        };
+        assert_eq!(secrets(), 1);
+        s.save_identity(form(AuthType::None, None, Some(id.clone())))
+            .unwrap();
+        assert_eq!(secrets(), 0);
+        let v = s.get_identity(id).unwrap();
+        assert!(!v.has_password && v.auth_type == AuthType::None);
+
+        let mut f = host_form("pi");
+        f.username = Some("  admin ".into());
+        let hid = s.save_host(f.clone()).unwrap();
+        assert_eq!(s.get_host(hid).unwrap().username.as_deref(), Some("admin"));
+        f.username = Some("  ".into());
+        let hid = s.save_host(f.clone()).unwrap();
+        assert_eq!(s.get_host(hid).unwrap().username, None);
+        f.username = Some("a b".into());
+        assert_eq!(s.save_host(f).unwrap_err().kind, "InvalidInput");
     }
 
     #[tokio::test]
