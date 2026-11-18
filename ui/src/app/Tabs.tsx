@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useShallow } from "zustand/shallow";
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
 import { IS_MAC } from "./platform";
@@ -44,8 +45,8 @@ export function Tabs({
   onNew?: () => void;
   tools?: readonly ToolId[];
 }) {
-  const sessions = useSessions((s) => s.sessions);
-  const hosts = useHosts((h) => h.hosts);
+  // Ids only: each SessionTab selects its own session, so one session's events re-render one tab (P-02).
+  const ids = useSessions(useShallow((s) => Object.keys(s.sessions)));
   const list = useRef<HTMLDivElement>(null);
   const [peek, setPeek] = useState<Peek | null>(null);
   // Fixed position from the tab's rect: the scrolling tablist would clip an absolute child.
@@ -99,35 +100,63 @@ export function Tabs({
         {tools.map((id) => (
           <Tab key={id} {...common(id)} label={TOOLS[id]} />
         ))}
-        {Object.entries(sessions).map(([id, s]) => {
-          const st = sessionStatus(s);
-          const host = s.hostId ? hosts.find((h) => h.id === s.hostId) : undefined;
-          const env = host ? envTag(host.tags) : null;
-          return (
-            <Tab
-              key={id}
-              {...common(id)}
-              terminal
-              label={s.title}
-              lead={<span className="dot" role="img" aria-label={STATUS_LABEL[st]} data-state={st} />}
-              env={env}
-              name={[STATUS_LABEL[st], s.title, env].filter(Boolean).join(" ")}
-              describedBy={peek?.id === id ? `route-${id}` : undefined}
-              onPeek={(el) => show(id, el)}
-              onUnpeek={hide}
-            />
-          );
-        })}
+        {ids.map((id) => (
+          <SessionTab
+            key={id}
+            {...common(id)}
+            describedBy={peek?.id === id ? `route-${id}` : undefined}
+            onPeek={(el) => show(id, el)}
+            onUnpeek={hide}
+          />
+        ))}
       </div>
       <button className="bar-btn new-tab" aria-label="New tab" title="New tab" onClick={onNew}>
         <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
           <path d="M6 2v8M2 6h8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       </button>
-      {peek && sessions[peek.id] && (
+      {peek && ids.includes(peek.id) && (
         <RouteCard id={`route-${peek.id}`} sessionId={peek.id} top={peek.top} left={peek.left} />
       )}
     </>
+  );
+}
+
+type TabProps = {
+  id: string;
+  label: string;
+  active: boolean;
+  lead?: ReactNode;
+  env?: "PROD" | "STG" | null;
+  /** Accessible name when the content alone would run words together (status dot + title + env). */
+  name?: string;
+  terminal?: boolean;
+  describedBy?: string;
+  onSelect: (id: string) => void;
+  onClose?: () => void;
+  onPeek?: (el: Element | null) => void;
+  onUnpeek?: () => void;
+};
+
+/** A session's tab: selects only its own session and its host's env tag. */
+function SessionTab(p: Readonly<Omit<TabProps, "label" | "lead" | "env" | "name" | "terminal">>) {
+  const s = useSessions((x) => x.sessions[p.id]);
+  const hostId = s?.hostId;
+  const env = useHosts((h) => {
+    const host = hostId ? h.hosts.find((x) => x.id === hostId) : undefined;
+    return host ? envTag(host.tags) : null;
+  });
+  if (!s) return null;
+  const st = sessionStatus(s);
+  return (
+    <Tab
+      {...p}
+      terminal
+      label={s.title}
+      lead={<span className="dot" role="img" aria-label={STATUS_LABEL[st]} data-state={st} />}
+      env={env}
+      name={[STATUS_LABEL[st], s.title, env].filter(Boolean).join(" ")}
+    />
   );
 }
 
@@ -144,21 +173,7 @@ function Tab({
   onClose,
   onPeek,
   onUnpeek,
-}: {
-  id: string;
-  label: string;
-  active: boolean;
-  lead?: ReactNode;
-  env?: "PROD" | "STG" | null;
-  /** Accessible name when the content alone would run words together (status dot + title + env). */
-  name?: string;
-  terminal?: boolean;
-  describedBy?: string;
-  onSelect: (id: string) => void;
-  onClose?: () => void;
-  onPeek?: (el: Element | null) => void;
-  onUnpeek?: () => void;
-}) {
+}: Readonly<TabProps>) {
   return (
     <span className="tab-wrap" data-active={active} data-terminal={terminal || undefined}>
       <button

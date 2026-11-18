@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
+import { useShallow } from "zustand/shallow";
 import { commands, type ViewForm } from "../../bindings";
 import { bulk, mutate, useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
@@ -84,16 +85,22 @@ function Ask({
   );
 }
 
-/** Hosts with a live session. */
-const connectedHosts = (sessions: ReturnType<typeof useSessions.getState>["sessions"]) =>
-  new Set(Object.values(sessions).flatMap((s) => (s.state === "up" && s.hostId ? [s.hostId] : [])));
+/** Ids of hosts with a live session. */
+const connectedHosts = (sessions: Readonly<ReturnType<typeof useSessions.getState>["sessions"]>) =>
+  Object.values(sessions).flatMap((s) => (s.state === "up" && s.hostId ? [s.hostId] : []));
 
 // Stable so the editors, which reload when `folder` changes, do not reload on every render.
 const ROOT: string[] = [];
 
 export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
-  const { hosts, views, recent, vault, error, refresh } = useHosts();
-  const sessions = useSessions((s) => s.sessions);
+  const hosts = useHosts((s) => s.hosts);
+  const views = useHosts((s) => s.views);
+  const recent = useHosts((s) => s.recent);
+  const vault = useHosts((s) => s.vault);
+  const error = useHosts((s) => s.error);
+  const refresh = useHosts((s) => s.refresh);
+  // Only the connected host ids: progress and warnings of a session never re-render the list (P-02).
+  const connectedIds = useSessions(useShallow((s) => connectedHosts(s.sessions)));
   const [sel, setSel] = useState<Sel>({ kind: "folder", path: [] });
   const [view, setView] = useState<"list" | "grid">("list");
   const [filter, setFilter] = useState("");
@@ -115,14 +122,14 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     if (editor?.kind === "host" || editor?.kind === "import") useUi.setState({ editor: null });
   }, [editor]);
 
-  const connected = useMemo(() => connectedHosts(sessions), [sessions]);
+  const connected = useMemo(() => new Set(connectedIds), [connectedIds]);
   // Recent changes when a session opens or goes up (the backend records it when connect returns), so reload then.
   useEffect(() => {
     refresh();
     return useSessions.subscribe((s, prev) => {
       const changed =
         Object.keys(s.sessions).length !== Object.keys(prev.sessions).length ||
-        connectedHosts(s.sessions).size !== connectedHosts(prev.sessions).size;
+        connectedHosts(s.sessions).length !== connectedHosts(prev.sessions).length;
       if (changed) refresh();
     });
   }, [refresh]);

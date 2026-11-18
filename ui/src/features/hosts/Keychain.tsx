@@ -12,7 +12,9 @@ const slug = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
 
 /** Keychain tool tab: identities, keys and known hosts. */
 export function Keychain() {
-  const { identities, keys, refresh } = useHosts();
+  const identities = useHosts((s) => s.identities);
+  const keys = useHosts((s) => s.keys);
+  const refresh = useHosts((s) => s.refresh);
   const [sub, setSub] = useState<(typeof SUBS)[number]>("Identities");
   const [selId, setSelId] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);

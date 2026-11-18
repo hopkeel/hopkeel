@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useShallow } from "zustand/shallow";
 import { commands, type AppStatus } from "../bindings";
 import { HostsTab } from "../features/hosts/HostsTab";
 import { Keychain } from "../features/hosts/Keychain";
@@ -29,7 +30,8 @@ import "../features/unlock/unlock.css";
 
 /** Unlocked main layout: title bar with the tabs, plus every tab's view. Session views stay mounted (unmounting closes the SSH session). */
 export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
-  const ids = Object.keys(useSessions((s) => s.sessions));
+  // Ids only: each TerminalView selects its own session (P-02).
+  const ids = useSessions(useShallow((s) => Object.keys(s.sessions)));
   const [active, setActive] = useState(HOSTS);
   // Closable tool tabs (M1: only the Keychain); they stay mounted while hidden.
   const [tools, setTools] = useState<ToolId[]>([]);
