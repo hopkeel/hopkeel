@@ -57,6 +57,7 @@ export function KeysPanel() {
       )}
       <div className="keys-split">
         <div>
+          {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-to-interactive-role -- APG data grid: a table with role="grid" and selectable rows */}
           <table role="grid" aria-label="Keys" className="ht-list">
             <thead>
               <tr>
@@ -73,7 +74,6 @@ export function KeysPanel() {
                 return (
                   <tr
                     key={k.id}
-                    role="row"
                     aria-label={k.label}
                     aria-selected={k.id === selId}
                     tabIndex={0}
@@ -85,21 +85,15 @@ export function KeysPanel() {
                       }
                     }}
                   >
-                    <td role="gridcell">
+                    <td>
                       <b>{k.label}</b> <span className="dim">{k.key_type}</span>
                     </td>
-                    <td role="gridcell" className="mono">
-                      {k.fingerprint}
-                    </td>
-                    <td role="gridcell" className={k.has_passphrase ? "accent-text" : ""}>
+                    <td className="mono">{k.fingerprint}</td>
+                    <td className={k.has_passphrase ? "accent-text" : ""}>
                       {k.has_passphrase ? "Passphrase + vault" : "Vault-encrypted"}
                     </td>
-                    <td role="gridcell">{usedBy(k).join(", ") || <span className="dim">Not used</span>}</td>
-                    <td
-                      role="gridcell"
-                      className={a.old ? "warn-text" : "dim"}
-                      title={a.old ? "Older than 2 years" : undefined}
-                    >
+                    <td>{usedBy(k).join(", ") || <span className="dim">Not used</span>}</td>
+                    <td className={a.old ? "warn-text" : "dim"} title={a.old ? "Older than 2 years" : undefined}>
                       {a.text}
                     </td>
                   </tr>

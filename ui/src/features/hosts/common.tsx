@@ -61,7 +61,8 @@ export function Confirm({
           className="btn btn-danger"
           onClick={async () => {
             const e = await onConfirm();
-            e ? setErr(e) : onClose();
+            if (e) setErr(e);
+            else onClose();
           }}
         >
           {action}

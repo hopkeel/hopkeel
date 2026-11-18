@@ -22,6 +22,7 @@ export function ViewEditor({
   const [query, setQuery] = useState(view?.query ?? "");
   const [err, setErr] = useState<string | null>(null);
   const [del, setDel] = useState(false);
+  const viewId = view?.id;
   const q = parseViewQuery(query);
   const n = hosts.filter((h) => matchesView(h, q, { connected, vault: vault?.name })).length;
 
@@ -30,7 +31,12 @@ export function ViewEditor({
     const e = await mutate(async () => {
       id = await commands.saveView({ id: view?.id ?? null, label, query });
     });
-    e ? setErr(e) : (onSaved(id), onClose());
+    if (e) {
+      setErr(e);
+    } else {
+      onSaved(id);
+      onClose();
+    }
   }
 
   return (
@@ -83,14 +89,14 @@ export function ViewEditor({
           </button>
         </div>
       </form>
-      {del && view?.id && (
+      {del && viewId && (
         <Confirm
           title={`Delete view ${view.label}?`}
           body="Only the view is removed; its hosts stay where they are."
           action="Delete view"
           onClose={() => setDel(false)}
           onConfirm={async () => {
-            const e = await mutate(() => commands.deleteView(view.id!));
+            const e = await mutate(() => commands.deleteView(viewId));
             if (!e) {
               onSaved(null);
               onClose();

@@ -17,7 +17,11 @@ export function PromptHost() {
 
   // The backend rejects pending prompts on lock; drop them from the UI too.
   const locks = useUi((s) => s.locks);
-  useEffect(() => setQueue([]), [locks]);
+  const [seenLocks, setSeenLocks] = useState(locks);
+  if (locks !== seenLocks) {
+    setSeenLocks(locks);
+    setQueue([]);
+  }
 
   const cur = queue[0];
   if (!cur) return null;

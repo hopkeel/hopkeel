@@ -72,15 +72,17 @@ export function FolderTree({ sel, onSelect, connectedCount, extraFolders, onNewV
   const toggle = (k: string, open?: boolean) =>
     setCollapsed((c) => {
       const n = new Set(c);
-      (open ?? n.has(k)) ? n.delete(k) : n.add(k);
+      if (open ?? n.has(k)) n.delete(k);
+      else n.add(k);
       return n;
     });
 
   function onKey(e: KeyboardEvent) {
-    const items = [...tree.current!.querySelectorAll<HTMLElement>('[role="treeitem"]')].filter(
+    if (!tree.current) return;
+    const items = [...tree.current.querySelectorAll<HTMLElement>('[role="treeitem"]')].filter(
       (x) => !x.closest('.reveal[data-open="false"]'),
     );
-    const i = items.indexOf(document.activeElement as HTMLElement);
+    const i = items.findIndex((x) => x === document.activeElement);
     if (i < 0) return;
     const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: items.length - 1 }[e.key];
     if (to !== undefined) {
@@ -93,7 +95,8 @@ export function FolderTree({ sel, onSelect, connectedCount, extraFolders, onNewV
     const k = selKey(s);
     const n = opts.node;
     const open = n ? !collapsed.has(k) : undefined;
-    const dropProps = opts.drop && {
+    const drop = opts.drop;
+    const dropProps = drop && {
       onDragOver: (e: DragEvent) => {
         e.preventDefault();
         setOver(k);
@@ -102,7 +105,7 @@ export function FolderTree({ sel, onSelect, connectedCount, extraFolders, onNewV
       onDrop: async (e: DragEvent) => {
         e.preventDefault();
         setOver(null);
-        const err = await dropOn(opts.drop!);
+        const err = await dropOn(drop);
         onError(err);
       },
     };
@@ -173,11 +176,16 @@ export function FolderTree({ sel, onSelect, connectedCount, extraFolders, onNewV
         <li role="none" className="tree-head">
           Views
         </li>
-        {views.map((v) => (
-          <li role="none" key={v.id}>
-            {item({ kind: "view", id: v.id! }, v.label, { level: 2 })}
-          </li>
-        ))}
+        {views.flatMap((v) =>
+          // Saved views always carry an id; a form without one is not listed.
+          v.id
+            ? [
+                <li role="none" key={v.id}>
+                  {item({ kind: "view", id: v.id }, v.label, { level: 2 })}
+                </li>,
+              ]
+            : [],
+        )}
         <li role="none">
           <button className="link-btn tree-new" onClick={onNewView}>
             + New view

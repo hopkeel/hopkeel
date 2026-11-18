@@ -66,20 +66,18 @@ export function HostEditor({
   const [err, setErr] = useState<string | null>(null);
   const identities = useHosts((s) => s.identities);
 
+  // `folder` must be referentially stable (the caller passes state or a constant), or this reloads the form.
   useEffect(() => {
     (hostId ? commands.getHost(hostId) : Promise.resolve(blank(folder))).then(
       (h) => {
         setF(h);
         setFolderText(h.folder.join("/"));
         setEnv(envLines(h.env));
+        loadChain(h.folder).then(setChain, (e) => setErr(errText(e)));
       },
       (e) => setErr(errText(e)),
     );
-  }, [hostId]); // eslint-disable-line react-hooks/exhaustive-deps
-  const folderKey = f?.folder.join("/");
-  useEffect(() => {
-    if (f) loadChain(f.folder).then(setChain, (e) => setErr(errText(e)));
-  }, [folderKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hostId, folder]);
 
   if (!f)
     return (
@@ -113,7 +111,8 @@ export function HostEditor({
       terminal: f.terminal && same(f.terminal, inhTerm?.value ?? EMPTY_TERM) ? null : f.terminal,
     };
     const e = await mutate(() => commands.saveHost(form));
-    e ? setErr(e) : onClose();
+    if (e) setErr(e);
+    else onClose();
   }
 
   return (
@@ -152,7 +151,12 @@ export function HostEditor({
             value={folderText}
             placeholder="prod/replicas"
             onChange={(e) => setFolderText(e.target.value)}
-            onBlur={() => set({ folder: splitPath(folderText) })}
+            onBlur={() => {
+              const next = splitPath(folderText);
+              set({ folder: next });
+              // The inherited values come from the folder chain, so a new folder reloads it.
+              if (next.join("/") !== f.folder.join("/")) loadChain(next).then(setChain, (e) => setErr(errText(e)));
+            }}
           />
         </label>
         <label>

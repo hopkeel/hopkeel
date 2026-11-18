@@ -39,6 +39,7 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
   const subfolders = new Set(inside.filter((h) => h.folder.length > folder.length).map((h) => h.folder[folder.length]))
     .size;
 
+  // Loads once per folder (the caller passes a stable array); a hosts refresh must not reset the form.
   useEffect(() => {
     loadChain(folder).then(
       (c) => {
@@ -54,11 +55,12 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
       (e) => setErr(errText(e)),
     );
     // shortcut: one getHost per host because HostSummary has no identity; fine for M1 vault sizes, add a summary field if it gets slow.
-    Promise.all(inside.map((h) => commands.getHost(h.id))).then(
+    const insideNow = useHosts.getState().hosts.filter((h) => under(folder, h.folder));
+    Promise.all(insideNow.map((h) => commands.getHost(h.id))).then(
       (all) => setOverriding(all.filter((h) => h.identity || h.no_identity).map((h) => h.label)),
       () => setOverriding(null),
     );
-  }, [folder.join("/")]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [folder]);
 
   const name = levelName(folder);
   if (!f)
@@ -89,7 +91,8 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
       terminal: f.terminal && same(f.terminal, inhTerm?.value ?? EMPTY_TERM) ? null : f.terminal,
     };
     const e = await mutate(() => commands.saveFolderSettings(folder, form));
-    e ? setErr(e) : onClose();
+    if (e) setErr(e);
+    else onClose();
   }
 
   return (

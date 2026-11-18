@@ -29,24 +29,28 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
     setActive(id);
   }, []);
 
-  // Newly opened sessions take focus.
+  // Newly opened sessions take focus. Adjusted during render, so the new tab shows on the first paint.
   const [seen, setSeen] = useState<string[]>(ids);
-  useEffect(() => {
-    const added = ids.filter((i) => !seen.includes(i));
-    if (added.length) setActive(added[added.length - 1]);
-    if (added.length || seen.length !== ids.length) setSeen(ids);
-  }, [ids.join()]); // eslint-disable-line react-hooks/exhaustive-deps
+  const added = ids.filter((i) => !seen.includes(i));
+  if (added.length || seen.length !== ids.length) {
+    const last = added[added.length - 1];
+    if (last !== undefined) setActive(last);
+    setSeen(ids);
+  }
 
   // Mirror the active tab for the Close tab command.
   useEffect(() => {
     useUi.setState({ active: current });
   }, [current]);
   // Editors requested from the palette: Hosts owns host/import, the Keychain owns identity.
+  // Adjusted during render when the request changes; `null` first so a request made before mount still applies.
   const editor = useUi((s) => s.editor);
-  useEffect(() => {
+  const [seenEditor, setSeenEditor] = useState<typeof editor>(null);
+  if (editor !== seenEditor) {
+    setSeenEditor(editor);
     if (editor?.kind === "identity") openTool("tool:keychain");
     else if (editor) setActive(HOSTS);
-  }, [editor, openTool]);
+  }
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -111,11 +115,14 @@ export function App() {
   const [recovery, setRecovery] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [recovering, setRecovering] = useState(false);
-  const refresh = useCallback(() => {
-    setFailed(false);
+  const load = useCallback(() => {
     commands.appStatus().then(setStatus, () => setFailed(true));
   }, []);
-  useEffect(refresh, [refresh]);
+  const refresh = () => {
+    setFailed(false);
+    load();
+  };
+  useEffect(load, [load]);
   useEffect(() => guardExternalDrops(document), []);
   const [palette, setPalette] = useState(false);
   useEffect(() => {
@@ -126,9 +133,8 @@ export function App() {
       },
     });
   }, []);
-  useEffect(() => {
-    if (status !== "Unlocked") setPalette(false);
-  }, [status]);
+  // The palette only lives while unlocked; reset during render rather than in an effect.
+  if (status !== "Unlocked" && palette) setPalette(false);
   useEffect(() => {
     if (status !== "Unlocked") return;
     const onKey = (e: KeyboardEvent) => {

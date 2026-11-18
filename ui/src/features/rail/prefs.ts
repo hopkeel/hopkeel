@@ -55,7 +55,7 @@ export const resetCards = () => save({ collapsed: {}, order: [], hidden: {} });
 export const orderCards = (cards: RailCard[], stored: string[]): RailCard[] => {
   const byId = new Map(cards.map((c) => [c.id, c]));
   const out = [...new Set(stored)].flatMap((id) => byId.get(id) ?? []);
-  for (const c of cards.filter((c) => !stored.includes(c.id))) {
+  for (const c of cards.filter((card) => !stored.includes(card.id))) {
     const i = out.findIndex((o) => o.order > c.order);
     out.splice(i < 0 ? out.length : i, 0, c);
   }

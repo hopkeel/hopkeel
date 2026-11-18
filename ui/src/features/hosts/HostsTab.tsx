@@ -50,7 +50,8 @@ function Ask({
         onSubmit={async (e) => {
           e.preventDefault();
           const r = await onSubmit(v.trim());
-          r ? setErr(r) : onClose();
+          if (r) setErr(r);
+          else onClose();
         }}
       >
         <label>
@@ -60,6 +61,7 @@ function Ask({
         {options && (
           <datalist id="ask-options">
             {options.map((o) => (
+              // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- a datalist option is named by its value
               <option key={o} value={o} />
             ))}
           </datalist>
@@ -82,6 +84,13 @@ function Ask({
   );
 }
 
+/** Hosts with a live session. */
+const connectedHosts = (sessions: ReturnType<typeof useSessions.getState>["sessions"]) =>
+  new Set(Object.values(sessions).flatMap((s) => (s.state === "up" && s.hostId ? [s.hostId] : [])));
+
+// Stable so the editors, which reload when `folder` changes, do not reload on every render.
+const ROOT: string[] = [];
+
 export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const { hosts, views, recent, vault, error, refresh } = useHosts();
   const sessions = useSessions((s) => s.sessions);
@@ -94,44 +103,45 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
+  // Editors requested from the palette: open the dialog during render, then clear the request after commit.
   const editor = useUi((s) => s.editor);
-  useEffect(() => {
+  const [seenEditor, setSeenEditor] = useState<typeof editor>(null);
+  if (editor !== seenEditor) {
+    setSeenEditor(editor);
     if (editor?.kind === "host") setDlg({ k: "host", id: null });
     else if (editor?.kind === "import") setDlg({ k: "import" });
-    else return;
-    useUi.setState({ editor: null });
+  }
+  useEffect(() => {
+    if (editor?.kind === "host" || editor?.kind === "import") useUi.setState({ editor: null });
   }, [editor]);
 
-  const sessionCount = Object.keys(sessions).length;
-  // Recent changes when a session opens, so reload then too.
-  const connected = useMemo(
-    () =>
-      new Set(
-        Object.values(sessions)
-          .filter((s) => s.state === "up" && s.hostId)
-          .map((s) => s.hostId!),
-      ),
-    [sessions],
-  );
-  // The backend records Recent when connect returns, about when a session goes up.
+  const connected = useMemo(() => connectedHosts(sessions), [sessions]);
+  // Recent changes when a session opens or goes up (the backend records it when connect returns), so reload then.
   useEffect(() => {
     refresh();
-  }, [sessionCount, connected.size, refresh]);
-  const ctx = { connected, vault: vault?.name };
+    return useSessions.subscribe((s, prev) => {
+      const changed =
+        Object.keys(s.sessions).length !== Object.keys(prev.sessions).length ||
+        connectedHosts(s.sessions).size !== connectedHosts(prev.sessions).size;
+      if (changed) refresh();
+    });
+  }, [refresh]);
+  const vaultName = vault?.name;
   const viewForm = sel.kind === "view" ? views.find((v) => v.id === sel.id) : undefined;
   const listed = useMemo(() => {
+    const ctx = { connected, vault: vaultName };
     let base = hosts;
-    if (sel.kind === "recent") base = recent.map((id) => hosts.find((h) => h.id === id)!).filter(Boolean);
+    if (sel.kind === "recent") base = recent.flatMap((id) => hosts.find((h) => h.id === id) ?? []);
     else if (sel.kind === "connected") base = hosts.filter((h) => connected.has(h.id));
     else if (sel.kind === "view")
       base = viewForm ? hosts.filter((h) => matchesView(h, parseViewQuery(viewForm.query), ctx)) : [];
     else base = hosts.filter((h) => sel.path.every((s, i) => h.folder[i] === s));
     const q = parseViewQuery(filter);
     return base.filter((h) => matchesView(h, q, ctx));
-  }, [hosts, recent, connected, sel, viewForm, filter, vault]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [hosts, recent, connected, sel, viewForm, filter, vaultName]);
 
   const open = (id: string) => useSessions.getState().open({ hostId: id }, hosts.find((h) => h.id === id)?.label);
-  const path = sel.kind === "folder" ? sel.path : [];
+  const path = sel.kind === "folder" ? sel.path : ROOT;
   const allFolders = [...new Set([...hosts.map((h) => h.folder.join("/")), ...extraFolders.map((f) => f.join("/"))])]
     .filter(Boolean)
     .sort();

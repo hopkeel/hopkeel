@@ -24,8 +24,11 @@ vi.mock("@xterm/addon-fit", () => ({
     fit = fit;
   },
 }));
+// oxlint-disable-next-line typescript/no-extraneous-class -- empty stand-in for a constructor the view calls
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
+// oxlint-disable-next-line typescript/no-extraneous-class -- empty stand-in for a constructor the view calls
 vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
+// oxlint-disable-next-line typescript/no-extraneous-class -- empty stand-in for a constructor the view calls
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({
   WebglAddon: class {

@@ -19,12 +19,18 @@ export function Keychain() {
   useEffect(() => {
     refresh();
   }, [refresh]);
+  // A palette request opens a new identity: switch during render, clear the request after commit.
   const editor = useUi((s) => s.editor);
+  const [seenEditor, setSeenEditor] = useState<typeof editor>(null);
+  if (editor !== seenEditor) {
+    setSeenEditor(editor);
+    if (editor?.kind === "identity") {
+      setSub("Identities");
+      setSelId(null);
+    }
+  }
   useEffect(() => {
-    if (editor?.kind !== "identity") return;
-    setSub("Identities");
-    setSelId(null);
-    useUi.setState({ editor: null });
+    if (editor?.kind === "identity") useUi.setState({ editor: null });
   }, [editor]);
 
   function onKey(e: KeyboardEvent) {
@@ -41,6 +47,7 @@ export function Keychain() {
     <div className="keychain">
       <header className="kc-head">
         <h1>Keychain</h1>
+        {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- roving tabindex: each tab is focusable, the tablist itself is not (APG tabs) */}
         <div role="tablist" aria-label="Keychain sections" className="subtabs" ref={list} onKeyDown={onKey}>
           {SUBS.map((s) => (
             <button

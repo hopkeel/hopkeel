@@ -37,7 +37,7 @@ export function guardExternalDrops(doc: Document) {
 export const route = (h: HostSummary) => [...h.chain_labels, h.hostname].join(" › ");
 
 export function HostTable(p: Props) {
-  const { hosts, view, connected } = p;
+  const { hosts, view, connected, onSelectionChange } = p;
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [focus, setFocus] = useState(0);
   /** The last row clicked or arrowed to; drives the details panel when nothing is selected. */
@@ -46,22 +46,25 @@ export function HostTable(p: Props) {
   const anchor = useRef(0);
   const rows = useRef<(HTMLElement | null)[]>([]);
 
-  // Drop selections that left the current listing (folder switch, filter, delete).
+  // Drop selections that left the current listing (folder switch, filter, delete); adjusted during render.
   const key = hosts.map((h) => h.id).join();
-  useEffect(() => {
+  const [seenKey, setSeenKey] = useState(key);
+  if (key !== seenKey) {
+    setSeenKey(key);
     setSel((s) => new Set([...s].filter((id) => hosts.some((h) => h.id === id))));
     setCurrent((c) => (c && hosts.some((h) => h.id === c) ? c : null));
     setFocus((f) => Math.min(f, Math.max(hosts.length - 1, 0)));
-  }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
+  }
 
   useEffect(() => {
-    p.onSelectionChange?.(sel.size ? [...sel] : current ? [current] : []);
-  }, [sel, current]); // eslint-disable-line react-hooks/exhaustive-deps
+    onSelectionChange?.(sel.size ? [...sel] : current ? [current] : []);
+  }, [sel, current, onSelectionChange]);
 
   const toggle = (id: string) =>
     setSel((s) => {
       const n = new Set(s);
-      n.has(id) ? n.delete(id) : n.add(id);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
       return n;
     });
   const moveFocus = (i: number) => {
@@ -223,6 +226,7 @@ export function HostTable(p: Props) {
       {hosts.length === 0 ? (
         <p className="empty">No hosts here.</p>
       ) : view === "list" ? (
+        // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-to-interactive-role -- APG data grid: a table with role="grid" and keyboard row navigation
         <table role="grid" aria-label="Hosts" aria-multiselectable="true" className="ht-list">
           <thead>
             <tr>
@@ -240,20 +244,16 @@ export function HostTable(p: Props) {
           <tbody>
             {hosts.map((h, i) => (
               <tr key={h.id} {...rowProps(h, i)}>
-                <td role="gridcell">{check(h)}</td>
-                <td role="gridcell">
+                <td>{check(h)}</td>
+                <td>
                   <span className="ht-name">
                     {dot(h)}
                     {h.label}
                   </span>
                 </td>
-                <td role="gridcell" className="mono">
-                  {route(h)}
-                </td>
-                <td role="gridcell">{tags(h)}</td>
-                <td role="gridcell" className="ht-act">
-                  {actions(h)}
-                </td>
+                <td className="mono">{route(h)}</td>
+                <td>{tags(h)}</td>
+                <td className="ht-act">{actions(h)}</td>
               </tr>
             ))}
           </tbody>

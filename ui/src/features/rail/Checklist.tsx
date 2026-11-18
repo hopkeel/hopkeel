@@ -67,6 +67,7 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
   const hiddenN = cards.filter((c) => hiddenMap[c.id]).length;
 
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Escape closes the dialog from anywhere inside it
     <div
       ref={root}
       className="rail-pop"

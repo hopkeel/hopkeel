@@ -34,7 +34,10 @@ export function IdentityEditor({ identityId, onDone }: { identityId: string | nu
   const [err, setErr] = useState<string | null>(null);
   const [note, setNote] = useState("");
 
-  useEffect(() => {
+  // A different identity resets the form during render; the initial state already is the reset state.
+  const [seenId, setSeenId] = useState(identityId);
+  if (identityId !== seenId) {
+    setSeenId(identityId);
     setPassword("");
     setPassphrase("");
     setPem("");
@@ -48,8 +51,10 @@ export function IdentityEditor({ identityId, onDone }: { identityId: string | nu
       setKeyMode("generate");
       setKeyId(null);
       setHasPassword(false);
-      return;
     }
+  }
+  useEffect(() => {
+    if (!identityId) return;
     commands.getIdentity(identityId).then(
       (v) => {
         setLabel(v.label);

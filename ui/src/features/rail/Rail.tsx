@@ -5,6 +5,7 @@ import { setCardsOpen, useUi } from "../../state/ui";
 import { Checklist } from "./Checklist";
 import type { RailCard, RailCardCtx } from "./cards";
 import { isCollapsed, moveBy, moveCard, orderedCards, setCollapsed, setHidden, useRailPrefs } from "./prefs";
+// oxlint-disable-next-line import/no-unassigned-import -- registers the built-in rail cards on load
 import "./builtin";
 import "./rail.css";
 
@@ -87,6 +88,7 @@ function CardView({
     setDrop({ id: card.id, after: e.clientY > r.top + r.height / 2 });
   };
   return (
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- pointer drop target; the keyboard reorders with Alt+Arrow on the card toggle
     <section
       ref={ref}
       className="rcard"

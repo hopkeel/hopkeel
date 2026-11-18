@@ -26,12 +26,71 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   const [toast, setToast] = useState<string | null>(null);
   const refit = useRef(() => {});
   const railOpen = useUi((x) => x.railOpen);
-  // The panel changes the terminal's width; fit now rather than wait for the observer.
+  // The panel changes the terminal's width; fit after that commit rather than wait for the observer.
   useEffect(() => {
     refit.current();
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- railOpen is the trigger: refit once the new layout is committed
   }, [railOpen]);
 
   useEffect(() => {
+    function init() {
+      const el = host.current;
+      if (!el) return () => {};
+      const t = new Terminal({
+        fontFamily: "JetBrains Mono, monospace",
+        fontSize: 14,
+        allowProposedApi: true,
+        cursorBlink: true,
+        theme: { background: "#0B0D10", foreground: "#D7DCE3", cursor: "#5EEAD4" },
+      });
+      const fit = new FitAddon();
+      const find = new SearchAddon();
+      search.current = find;
+      t.loadAddon(fit);
+      t.loadAddon(find);
+      t.loadAddon(new Unicode11Addon());
+      t.unicode.activeVersion = "11";
+      // shortcut: links are not opened in M1 (no opener plugin/capability yet); revisit with the opener plugin and a confirm.
+      t.loadAddon(
+        new WebLinksAddon(() => {
+          setToast("Opening links arrives later");
+          setTimeout(() => setToast(null), 2500);
+        }),
+      );
+      t.open(el);
+      try {
+        const gl = new WebglAddon();
+        gl.onContextLoss(() => gl.dispose()); // continue on the DOM renderer
+        t.loadAddon(gl);
+      } catch {
+        /* no WebGL: DOM renderer */
+      }
+      t.attachCustomKeyEventHandler((e) => {
+        // Cmd+F on macOS, Ctrl+Shift+F elsewhere: plain Ctrl+F must reach the shell.
+        const wantFind = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
+        if (isHostsShortcut(e) || isPaletteShortcut(e, true) || isRailShortcut(e)) return false; // let the app handle it
+        if (e.type === "keydown" && wantFind && e.key.toLowerCase() === "f") {
+          setSearching(true);
+          return false;
+        }
+        return true;
+      });
+      // A hidden tab (display:none) measures 0x0; fitting then would shrink the remote PTY to 2x1.
+      const fitIfVisible = () => {
+        const h = host.current;
+        if (h && h.clientWidth > 0 && h.clientHeight > 0) fit.fit();
+      };
+      refit.current = fitIfVisible;
+      fitIfVisible();
+      const ro = new ResizeObserver(fitIfVisible); // fires again when the tab is shown; useSession debounces the backend resize
+      ro.observe(el);
+      setTerm(t);
+      return () => {
+        ro.disconnect();
+        t.dispose();
+        setTerm(null);
+      };
+    }
     let cancelled = false;
     let cleanup = () => {};
     // Measure the mono font only once it is loaded, or cell size is wrong until the next resize.
@@ -46,65 +105,9 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   }, []);
 
   useEffect(() => {
+    // oxlint-disable-next-line react/immutability -- xterm options are its imperative API, not React data
     if (term) term.options.disableStdin = s?.state === "closed";
   }, [term, s?.state]);
-
-  function init() {
-    const t = new Terminal({
-      fontFamily: "JetBrains Mono, monospace",
-      fontSize: 14,
-      allowProposedApi: true,
-      cursorBlink: true,
-      theme: { background: "#0B0D10", foreground: "#D7DCE3", cursor: "#5EEAD4" },
-    });
-    const fit = new FitAddon();
-    const find = new SearchAddon();
-    search.current = find;
-    t.loadAddon(fit);
-    t.loadAddon(find);
-    t.loadAddon(new Unicode11Addon());
-    t.unicode.activeVersion = "11";
-    // shortcut: links are not opened in M1 (no opener plugin/capability yet); revisit with the opener plugin and a confirm.
-    t.loadAddon(
-      new WebLinksAddon(() => {
-        setToast("Opening links arrives later");
-        setTimeout(() => setToast(null), 2500);
-      }),
-    );
-    t.open(host.current!);
-    try {
-      const gl = new WebglAddon();
-      gl.onContextLoss(() => gl.dispose()); // continue on the DOM renderer
-      t.loadAddon(gl);
-    } catch {
-      /* no WebGL: DOM renderer */
-    }
-    t.attachCustomKeyEventHandler((e) => {
-      // Cmd+F on macOS, Ctrl+Shift+F elsewhere: plain Ctrl+F must reach the shell.
-      const wantFind = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
-      if (isHostsShortcut(e) || isPaletteShortcut(e, true) || isRailShortcut(e)) return false; // let the app handle it
-      if (e.type === "keydown" && wantFind && e.key.toLowerCase() === "f") {
-        setSearching(true);
-        return false;
-      }
-      return true;
-    });
-    // A hidden tab (display:none) measures 0x0; fitting then would shrink the remote PTY to 2x1.
-    const fitIfVisible = () => {
-      const h = host.current;
-      if (h && h.clientWidth > 0 && h.clientHeight > 0) fit.fit();
-    };
-    refit.current = fitIfVisible;
-    fitIfVisible();
-    const ro = new ResizeObserver(fitIfVisible); // fires again when the tab is shown; useSession debounces the backend resize
-    ro.observe(host.current!);
-    setTerm(t);
-    return () => {
-      ro.disconnect();
-      t.dispose();
-      setTerm(null);
-    };
-  }
 
   useSession(sessionId, term);
   if (!s) return null;
@@ -168,8 +171,8 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           )}
           {s.state === "closed" && (
             <div className="tv-closed" role="status">
-              {mismatch ? (
-                <MismatchPanel error={s.error!} />
+              {mismatch && s.error ? (
+                <MismatchPanel error={s.error} />
               ) : (
                 <>
                   <p>{s.error?.message ?? s.reason ?? "Session closed"}</p>

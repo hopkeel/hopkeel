@@ -33,6 +33,8 @@ jobs:
         working-directory: ui
       - run: bun run fmt:check
         working-directory: ui
+      - run: bun run lint
+        working-directory: ui
       - run: bun run check
         working-directory: ui
       - run: bun run test

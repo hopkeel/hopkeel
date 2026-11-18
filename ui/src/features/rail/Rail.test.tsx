@@ -108,6 +108,7 @@ it("hints when no host is selected", () => {
 });
 
 it("migrates the old details key to hopline.rail.open once", async () => {
+  // oxlint-disable-next-line eslint/no-useless-concat -- split on purpose, see the trailing comment
   const OLD = "hopline.details" + ".open"; // split so the rename grep gate only sees the real read
   const store = mem();
   store.setItem(OLD, "0");

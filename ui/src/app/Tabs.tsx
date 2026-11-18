@@ -47,18 +47,22 @@ export function Tabs({
     if (wasActive) setTimeout(() => document.getElementById("tab-hosts")?.focus(), 0);
   }
   function onKey(e: KeyboardEvent) {
-    const tabs = [...list.current!.querySelectorAll<HTMLElement>('[role="tab"]')];
-    const i = tabs.indexOf(document.activeElement as HTMLElement);
+    if (!list.current) return;
+    const tabs = [...list.current.querySelectorAll<HTMLElement>('[role="tab"]')];
+    const i = tabs.findIndex((x) => x === document.activeElement);
     const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
     if (to === undefined || i < 0) return;
     e.preventDefault();
     const t = tabs[(to + tabs.length) % tabs.length];
+    const tab = t?.dataset.tab;
+    if (!t || tab === undefined) return;
     t.focus();
-    onSelect(t.dataset.tab!);
+    onSelect(tab);
   }
 
   return (
     <div className="tabbar">
+      {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- roving tabindex: each tab is focusable, the tablist itself is not (APG tabs) */}
       <div className="tablist" role="tablist" aria-label="Tabs" ref={list} onKeyDown={onKey}>
         <button
           role="tab"

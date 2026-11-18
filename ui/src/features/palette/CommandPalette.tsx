@@ -145,6 +145,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
                       {sec}
                     </div>
                     {rows.map(({ it, i }) => (
+                      // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus -- combobox pattern: focus stays in the input, which drives the options via aria-activedescendant
                       <div
                         key={it.id}
                         role="option"
