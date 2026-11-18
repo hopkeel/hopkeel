@@ -1,0 +1,49 @@
+import { useRef, type KeyboardEvent } from "react";
+import { useSessions } from "../state/sessions";
+import "./app.css";
+
+export const HOSTS = "hosts";
+const IS_MAC = /Mac/i.test(navigator.platform);
+
+export function Tabs({ active, onSelect, onOpenPalette }: { active: string; onSelect: (id: string) => void; onOpenPalette?: () => void }) {
+  const sessions = useSessions((s) => s.sessions);
+  const close = useSessions((s) => s.close);
+  const list = useRef<HTMLDivElement>(null);
+  const ids = Object.keys(sessions);
+
+  function closeTab(id: string) {
+    if (active === id) onSelect(HOSTS);
+    close(id);
+  }
+  function onKey(e: KeyboardEvent) {
+    const tabs = [...list.current!.querySelectorAll<HTMLElement>('[role="tab"]')];
+    const i = tabs.indexOf(document.activeElement as HTMLElement);
+    const to = { ArrowRight: i + 1, ArrowLeft: i - 1, Home: 0, End: tabs.length - 1 }[e.key];
+    if (to === undefined || i < 0) return;
+    e.preventDefault();
+    const t = tabs[(to + tabs.length) % tabs.length];
+    t.focus();
+    onSelect(t.dataset.tab!);
+  }
+
+  return (
+    <div className="tabbar">
+      <div className="tablist" role="tablist" aria-label="Tabs" ref={list} onKeyDown={onKey}>
+        <button role="tab" id="tab-hosts" data-tab={HOSTS} aria-selected={active === HOSTS} aria-controls="panel-hosts" tabIndex={active === HOSTS ? 0 : -1} className="tab" onClick={() => onSelect(HOSTS)}>
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M3 11l9-7 9 7v9H3z" /></svg>Hosts
+        </button>
+        {ids.map((id) => (
+          <span key={id} className="tab-wrap" data-active={active === id} onAuxClick={(e) => { if (e.button === 1) closeTab(id); }}>
+            <button role="tab" id={`tab-${id}`} data-tab={id} aria-selected={active === id} aria-controls={`panel-${id}`} tabIndex={active === id ? 0 : -1} className="tab" onClick={() => onSelect(id)}>
+              <span className="dot" data-state={sessions[id].state} aria-label={sessions[id].state} role="img" />{sessions[id].title}
+            </button>
+            <button className="tab-x" aria-label={`Close ${sessions[id].title}`} onClick={() => closeTab(id)}>×</button>
+          </span>
+        ))}
+      </div>
+      <button className="palette-btn" aria-label="Open command palette" onClick={onOpenPalette}>
+        Search or connect <kbd>{IS_MAC ? "⌘K" : "Ctrl+K"}</kbd>
+      </button>
+    </div>
+  );
+}

@@ -1,0 +1,17 @@
+.shell { height: 100vh; display: flex; flex-direction: column; background: var(--ground); }
+.tabbar { display: flex; align-items: flex-end; gap: 8px; padding: 6px 8px 0; background: var(--bar); border-bottom: 1px solid var(--line); }
+.tablist { display: flex; align-items: flex-end; gap: 2px; flex: 1; min-width: 0; overflow-x: auto; }
+.tab { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 12px; background: transparent; color: var(--text-dim); border: 1px solid transparent; border-radius: 8px 8px 0 0; cursor: pointer; font: inherit; white-space: nowrap; }
+.tab[aria-selected="true"] { background: var(--ground); color: var(--text); border-color: var(--line); border-bottom-color: var(--ground); font-weight: 500; }
+.tab-wrap { display: flex; align-items: center; position: relative; }
+.tab-wrap .tab { padding-right: 28px; }
+.tab-x { position: absolute; right: 4px; width: 20px; height: 20px; padding: 0; background: transparent; color: var(--text-dim); border: 0; border-radius: 4px; cursor: pointer; font: inherit; line-height: 1; }
+.tab-x:hover { background: var(--line); color: var(--text); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.dot[data-state="connecting"] { background: var(--warning); }
+.dot[data-state="closed"] { background: var(--text-dim); }
+.palette-btn { display: flex; align-items: center; gap: 8px; height: 28px; padding: 0 10px; margin-bottom: 6px; background: transparent; color: var(--text-dim); border: 1px solid var(--border); border-radius: 6px; cursor: pointer; font: inherit; font-size: 12px; }
+.palette-btn kbd { font: 11px var(--font-mono); }
+.panels { flex: 1; min-height: 0; position: relative; }
+.panel { position: absolute; inset: 0; overflow: auto; }
+.panel[hidden] { display: none; }

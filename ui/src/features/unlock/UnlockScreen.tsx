@@ -1,0 +1,39 @@
+import { useState, type FormEvent } from "react";
+import { commands, type AppError } from "../../bindings";
+import "./unlock.css";
+
+const MESSAGES: Record<string, string> = {
+  WrongPassphrase: "That passphrase is not correct. Try again.",
+  KeyFileDamaged: "The device key file is damaged and cannot be read. Restore it from a backup or use your recovery key.",
+};
+
+export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
+  const [pass, setPass] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    try {
+      await commands.unlock(pass);
+      setPass("");
+      onUnlocked();
+    } catch (x) {
+      const a = x as Partial<AppError>;
+      setErr(MESSAGES[a?.kind ?? ""] ?? a?.message ?? "Could not unlock.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="gate">
+      <form className="card" onSubmit={submit} aria-labelledby="unlock-h">
+        <h1 id="unlock-h">Unlock Hopline</h1>
+        <label>Passphrase<input type="password" autoFocus autoComplete="current-password" value={pass} onChange={(e) => setPass(e.target.value)} /></label>
+        {err && <p role="alert" className="err">{err}</p>}
+        <button className="btn btn-primary" type="submit" disabled={busy || !pass}>Unlock</button>
+      </form>
+    </main>
+  );
+}

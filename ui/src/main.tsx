@@ -9,11 +9,15 @@ import "@fontsource/jetbrains-mono/latin-ext-400.css";
 import "@fontsource/jetbrains-mono/latin-700.css";
 import "@fontsource/jetbrains-mono/latin-ext-700.css";
 import "./theme/tokens.css";
+import "./theme/motion.css";
+import { App } from "./app/App";
+import { initTheme } from "./theme/theme";
 import React from "react";
 import { createRoot } from "react-dom/client";
 
+initTheme();
 createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <h1>Hopline</h1>
+    <App />
   </React.StrictMode>,
 );
