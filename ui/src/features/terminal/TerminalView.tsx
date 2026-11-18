@@ -8,7 +8,7 @@ import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState } from "react";
 import { useSessions } from "../../state/sessions";
 import { MismatchPanel } from "../prompts/HostKeyDialog";
-import { isHostsShortcut } from "../../app/Tabs";
+import { isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
 import "./terminal.css";
 import { useSession } from "./useSession";
 
@@ -55,7 +55,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
     t.attachCustomKeyEventHandler((e) => {
       // Cmd+F on macOS, Ctrl+Shift+F elsewhere: plain Ctrl+F must reach the shell.
       const wantFind = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
-      if (isHostsShortcut(e)) return false; // let the app switch to the Hosts tab
+      if (isHostsShortcut(e) || isPaletteShortcut(e)) return false; // let the app switch to the Hosts tab
       if (e.type === "keydown" && wantFind && e.key.toLowerCase() === "f") { setSearching(true); return false; }
       return true;
     });

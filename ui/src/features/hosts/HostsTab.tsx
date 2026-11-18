@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { commands, type ViewForm } from "../../bindings";
 import { bulk, mutate, useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
+import { useUi } from "../../state/ui";
 import { Confirm, Modal } from "./common";
 import { FolderSettingsEditor } from "./FolderSettingsEditor";
 import { FolderTree, selKey, type Sel } from "./FolderTree";
@@ -46,6 +47,14 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const [dlg, setDlg] = useState<Dlg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+
+  const editor = useUi((s) => s.editor);
+  useEffect(() => {
+    if (editor?.kind === "host") setDlg({ k: "host", id: null });
+    else if (editor?.kind === "import") setDlg({ k: "import" });
+    else return;
+    useUi.setState({ editor: null });
+  }, [editor]);
 
   const sessionCount = Object.keys(sessions).length;
   // Recent changes when a session opens, so reload then too.

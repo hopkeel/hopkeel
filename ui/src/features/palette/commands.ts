@@ -1,0 +1,37 @@
+import { commands } from "../../bindings";
+import { useHosts } from "../../state/hosts";
+import { useSessions } from "../../state/sessions";
+import { openEditor, useUi } from "../../state/ui";
+import { setTheme, type ThemeChoice } from "../../theme/theme";
+
+export type Command = { id: string; title: string; keywords: string[]; shortcut?: string; run: () => void | Promise<unknown> };
+
+const registry = new Map<string, Command>();
+/** Re-registering an id replaces the entry. */
+export const registerCommand = (c: Command) => void registry.set(c.id, c);
+export const listCommands = () => [...registry.values()];
+
+const CYCLE: ThemeChoice[] = ["system", "light", "dark"];
+let theme: ThemeChoice = "system";
+
+registerCommand({ id: "host.new", title: "New host", keywords: ["add", "create", "server"], run: () => openEditor("host") });
+registerCommand({ id: "identity.new", title: "New identity", keywords: ["add", "create", "keychain", "login"], run: () => openEditor("identity") });
+registerCommand({ id: "import.ssh", title: "Import ~/.ssh/config", keywords: ["ssh", "config", "openssh"], run: () => openEditor("import") });
+registerCommand({
+  id: "vault.lock", title: "Lock vault", keywords: ["lock", "secure", "passphrase"],
+  run: async () => {
+    await commands.lock();
+    // Locking ends every backend session; drop host data so nothing shows behind the unlock screen.
+    useSessions.setState({ sessions: {} });
+    useHosts.setState({ hosts: [], views: [], recent: [], identities: [], keys: [], vault: null, loadErrors: [], error: null });
+    useUi.getState().onLocked();
+  },
+});
+registerCommand({
+  id: "theme.toggle", title: "Toggle theme", keywords: ["dark", "light", "appearance"],
+  run: () => { theme = CYCLE[(CYCLE.indexOf(theme) + 1) % CYCLE.length]; setTheme(theme); },
+});
+registerCommand({
+  id: "tab.close", title: "Close tab", keywords: ["session", "disconnect"],
+  run: () => { const id = useUi.getState().active; if (id in useSessions.getState().sessions) useSessions.getState().close(id); },
+});

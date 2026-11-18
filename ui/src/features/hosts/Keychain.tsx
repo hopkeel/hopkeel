@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useHosts } from "../../state/hosts";
+import { useUi } from "../../state/ui";
 import { IdentityEditor } from "./IdentityEditor";
 import { KeysPanel } from "./KeysPanel";
 import "./hosts.css";
@@ -15,6 +16,12 @@ export function Keychain() {
   const [selId, setSelId] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => { refresh(); }, [refresh]);
+  const editor = useUi((s) => s.editor);
+  useEffect(() => {
+    if (editor?.kind !== "identity") return;
+    setSub("Identities"); setSelId(null);
+    useUi.setState({ editor: null });
+  }, [editor]);
 
   function onKey(e: KeyboardEvent) {
     const i = SUBS.indexOf(sub);

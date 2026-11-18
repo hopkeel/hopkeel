@@ -11,6 +11,9 @@ const STATE_LABEL = { connecting: "connecting", up: "connected", closed: "closed
 /** Cmd+1 on macOS, Ctrl+1 elsewhere. */
 export const isHostsShortcut = (e: globalThis.KeyboardEvent) => e.key === "1" && (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
 
+/** Cmd+K on macOS, Ctrl+K elsewhere. */
+export const isPaletteShortcut = (e: globalThis.KeyboardEvent) => e.key.toLowerCase() === "k" && (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
+
 export function Tabs({ active, onSelect, onOpenPalette, tools = [], onCloseTool }: {
   active: string; onSelect: (id: string) => void; onOpenPalette?: () => void; tools?: ToolId[]; onCloseTool?: (id: ToolId) => void;
 }) {
