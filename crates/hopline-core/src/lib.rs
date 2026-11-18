@@ -6,4 +6,4 @@ pub mod model;
 pub mod ssh;
 pub mod vault;
 
-pub use error::{CoreError, Result};
+pub use error::{CoreError, Mismatch, Result};

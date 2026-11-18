@@ -31,14 +31,8 @@ pub enum CoreError {
     #[error("crypto error: {0}")]
     Crypto(String),
     /// Hard block: never prompted. Fingerprints only.
-    #[error("host key for {host}:{port} ({hop}) has changed: presented {presented}, expected one of {expected:?}")]
-    HostKeyMismatch {
-        hop: String,
-        host: String,
-        port: u16,
-        presented: String,
-        expected: Vec<String>,
-    },
+    #[error("host key for {}:{} ({}) has changed: presented {}, expected one of {:?}", .0.host, .0.port, .0.hop, .0.presented, .0.expected)]
+    HostKeyMismatch(Box<Mismatch>),
     #[error("host key rejected")]
     HostKeyRejected,
     /// `reason` names the methods the server offered; never secret material.
@@ -76,4 +70,16 @@ mod tests {
         let e: CoreError = std::io::Error::other("x").into();
         assert!(matches!(e, CoreError::Io(_)));
     }
+}
+
+/// Details of a changed host key. Boxed in `CoreError` to keep the error small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mismatch {
+    pub hop: String,
+    pub host: String,
+    pub port: u16,
+    pub presented: String,
+    pub expected: Vec<String>,
+    /// Where the blocking pins live.
+    pub sources: Vec<crate::ssh::known_hosts::PinSource>,
 }

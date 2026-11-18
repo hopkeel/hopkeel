@@ -19,6 +19,8 @@
     "allow-save-view",
     "allow-delete-view",
     "allow-recent-hosts",
+    "allow-list-known-hosts",
+    "allow-delete-known-host",
     "allow-list-hosts",
     "allow-get-host",
     "allow-save-host",

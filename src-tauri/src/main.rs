@@ -22,6 +22,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vault::save_view,
             vault::delete_view,
             vault::recent_hosts,
+            vault::list_known_hosts,
+            vault::delete_known_host,
             hosts::list_hosts,
             hosts::get_host,
             hosts::save_host,

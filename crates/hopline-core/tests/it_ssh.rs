@@ -11,7 +11,7 @@ use hopline_core::model::{
     AuthMethod, EntityId, FolderPath, FolderSettings, Host, Identity, KnownHostEntry, SshKey,
 };
 use hopline_core::ssh::chain::build_hops;
-use hopline_core::ssh::known_hosts::{fingerprint, KnownHosts};
+use hopline_core::ssh::known_hosts::{fingerprint, KnownHosts, PinSource};
 use hopline_core::ssh::{
     ChainProgress, Connection, ConnectionPool, Hop, HopState, HostKeyDecision, Prompter,
     PtyRequest, ResolvedAuth, ShellChannel, ShellEvent, Transport,
@@ -543,19 +543,22 @@ async fn mismatch_blocks_without_prompt() {
     .err()
     .unwrap();
     match e {
-        CoreError::HostKeyMismatch {
-            hop,
-            host,
-            port,
-            presented,
-            expected,
-        } => {
+        CoreError::HostKeyMismatch(m) => {
+            let hopline_core::Mismatch {
+                hop,
+                host,
+                port,
+                presented,
+                expected,
+                sources,
+            } = *m;
             assert_eq!(
                 (hop.as_str(), host.as_str(), port),
                 ("direct", "127.0.0.1", 2201)
             );
             assert_eq!(presented, fingerprint(&host_pub("direct")));
             assert_eq!(expected, vec![fingerprint(&host_pub("bastion1"))]);
+            assert_eq!(sources, vec![PinSource::Vault]);
         }
         e => panic!("{e:?}"),
     }
@@ -854,10 +857,8 @@ async fn middle_hop_key_mismatch_stops_chain() {
     let wrong = known_route(host_pub("direct"));
     let (r, seen) = connect_route(&pool, route(3), &wrong, p.clone()).await;
     match r.err().unwrap() {
-        CoreError::HostKeyMismatch {
-            hop, host, port, ..
-        } => assert_eq!(
-            (hop.as_str(), host.as_str(), port),
+        CoreError::HostKeyMismatch(m) => assert_eq!(
+            (m.hop.as_str(), m.host.as_str(), m.port),
             ("bastion2", "bastion2", 22)
         ),
         e => panic!("{e:?}"),

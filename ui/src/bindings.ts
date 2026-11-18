@@ -22,6 +22,8 @@ export const commands = {
 	deleteView: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_view", { id }, options),
 	/**  Host ids, most recently connected first. */
 	recentHosts: (options?: InvokeOptions) => __TAURI_INVOKE<string[]>("recent_hosts", undefined, options),
+	listKnownHosts: (options?: InvokeOptions) => __TAURI_INVOKE<KnownHostSummary[]>("list_known_hosts", undefined, options),
+	deleteKnownHost: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_known_host", { id }, options),
 	listHosts: (options?: InvokeOptions) => __TAURI_INVOKE<HostSummary[]>("list_hosts", undefined, options),
 	getHost: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<HostForm>("get_host", { id }, options),
 	/**  Returns the host id (new or existing). */
@@ -179,6 +181,15 @@ export type KiPrompt = {
 	echo: boolean,
 };
 
+/**  A host key saved in the vault, for the Keychain's Known hosts list. */
+export type KnownHostSummary = {
+	id: string,
+	host: string,
+	port: number,
+	key_type: string,
+	fingerprint: string,
+};
+
 export type LoadErrorDto = {
 	path: string,
 	reason: string,
@@ -190,7 +201,18 @@ export type MismatchDetails = {
 	port: number,
 	presented: string,
 	expected: string[],
+	/**  Where the blocking pins live, so the UI can say how to clear them. */
+	sources: PinSource[],
 };
+
+/**  Mirrors the core `PinSource`. */
+export type PinSource = 
+/**  A saved key in the vault (Keychain > Known hosts). */
+"Vault" | 
+/**  A line in the user's `~/.ssh/known_hosts`. */
+"UserFile" | 
+/**  An `@revoked` line in `~/.ssh/known_hosts` matches the presented key. */
+"Revoked";
 
 export type PromptKind = { type: "HostKey"; hop: string; host: string; port: number; fingerprint: string; randomart: string } | { type: "KeyboardInteractive"; hop: string; name: string; instructions: string; prompts: KiPrompt[] } | { type: "Passphrase"; hop: string };
 

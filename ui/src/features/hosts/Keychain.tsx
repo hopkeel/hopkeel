@@ -3,6 +3,7 @@ import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { IdentityEditor } from "./IdentityEditor";
 import { KeysPanel } from "./KeysPanel";
+import { KnownHostsPanel } from "./KnownHostsPanel";
 import "./hosts.css";
 
 const SUBS = ["Identities", "Keys", "Known hosts"] as const;
@@ -63,8 +64,7 @@ export function Keychain() {
       </div>
       <div role="tabpanel" id="kc-panel-keys" aria-labelledby="kc-keys" hidden={sub !== "Keys"}><KeysPanel /></div>
       <div role="tabpanel" id="kc-panel-known-hosts" aria-labelledby="kc-known-hosts" hidden={sub !== "Known hosts"}>
-        {/* No binding lists known hosts in M1. */}
-        <p className="empty">Known hosts are saved when you trust a host.</p>
+        {sub === "Known hosts" && <KnownHostsPanel />}
       </div>
     </div>
   );

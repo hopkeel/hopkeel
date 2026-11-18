@@ -44,7 +44,7 @@ test("AuthPromptDialog clears values after send", async () => {
 });
 
 test("mismatch renders without trust button", () => {
-  render(<MismatchPanel error={{ message: "m", details: { hop: "bastion", host: "h.example", port: 22, presented: "SHA256:new", expected: ["SHA256:old1", "SHA256:old2"] } }} />);
+  render(<MismatchPanel error={{ message: "m", details: { hop: "bastion", host: "h.example", port: 22, presented: "SHA256:new", expected: ["SHA256:old1", "SHA256:old2"], sources: ["Vault"] } }} />);
   expect(screen.getByText("SHA256:new")).toBeInTheDocument();
   expect(screen.getByText("SHA256:old2")).toBeInTheDocument();
   expect(screen.queryByRole("button")).toBeNull();
@@ -59,4 +59,29 @@ test("AuthPromptDialog masks non-echo prompts", () => {
 test("mismatch without details shows message verbatim", () => {
   render(<MismatchPanel error={{ message: "odd format", details: null }} />);
   expect(screen.getByText("odd format")).toBeInTheDocument();
+});
+
+const base = { hop: "web", host: "h.example", presented: "SHA256:new", expected: ["SHA256:old"] };
+
+test("mismatch from the user file gives the ssh-keygen -R hint, bracketed off port 22", () => {
+  const { unmount } = render(<MismatchPanel error={{ message: "m", details: { ...base, port: 2222, sources: ["UserFile"] } }} />);
+  expect(screen.getByRole("alert").textContent).toContain('ssh-keygen -R "[h.example]:2222"');
+  expect(screen.getByRole("alert").textContent).toContain("~/.ssh/known_hosts");
+  unmount();
+  render(<MismatchPanel error={{ message: "m", details: { ...base, port: 22, sources: ["UserFile"] } }} />);
+  expect(screen.getByRole("alert").textContent).toContain('ssh-keygen -R "h.example"');
+});
+
+test("mismatch from the vault points to Keychain known hosts", () => {
+  render(<MismatchPanel error={{ message: "m", details: { ...base, port: 22, sources: ["Vault"] } }} />);
+  const t = screen.getByRole("alert").textContent!;
+  expect(t).toMatch(/Keychain.*Known hosts/);
+  expect(t).not.toContain("ssh-keygen");
+});
+
+test("revoked key says so and offers no removal hint", () => {
+  render(<MismatchPanel error={{ message: "m", details: { ...base, port: 22, sources: ["Revoked"] } }} />);
+  const t = screen.getByRole("alert").textContent!;
+  expect(t).toMatch(/revoked/i);
+  expect(t).not.toContain("ssh-keygen");
 });

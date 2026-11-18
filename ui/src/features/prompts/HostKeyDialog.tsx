@@ -35,6 +35,19 @@ export function HostKeyDialog({ info, onChoose }: { info: HostKeyInfo; onChoose:
   );
 }
 
+/** Where the blocking pin lives and how to clear it once the change is confirmed legitimate. */
+function ClearHint({ d }: { d: MismatchDetails }) {
+  if (d.sources.includes("Revoked"))
+    return <p>The presented key is marked <code>@revoked</code> in <code>~/.ssh/known_hosts</code>. Hopline never connects with a revoked key.</p>;
+  const name = d.port === 22 ? d.host : `[${d.host}]:${d.port}`;
+  return (
+    <>
+      {d.sources.includes("Vault") && <p>The old key is saved in Hopline. If the change is legitimate, delete it under Keychain › Known hosts, then reconnect.</p>}
+      {d.sources.includes("UserFile") && <p>The old key is in <code>~/.ssh/known_hosts</code>. If the change is legitimate, remove it with <code>ssh-keygen -R "{name}"</code>, then reconnect.</p>}
+    </>
+  );
+}
+
 /** Blocking panel for a changed host key. No trust button by design. */
 export function MismatchPanel({ error }: { error: { message: string; details?: MismatchDetails | null } }) {
   const d = error.details;
@@ -52,7 +65,8 @@ export function MismatchPanel({ error }: { error: { message: string; details?: M
         // No structured details: show the message verbatim rather than hide detail.
         <p>{error.message}</p>
       )}
-      <p>Someone may be intercepting this connection. Contact the server's administrator. If the change is legitimate, remove the old key from the known hosts first.</p>
+      <p>Someone may be intercepting this connection. Contact the server's administrator.</p>
+      {d && <ClearHint d={d} />}
     </section>
   );
 }

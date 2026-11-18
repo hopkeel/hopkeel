@@ -618,6 +618,10 @@ impl Vault {
         let p = self.known_hosts.put(&self.guard, &FolderPath::root(), e)?;
         self.committed("known_host", old, p)
     }
+    pub fn delete_known_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
+        let p = self.known_hosts.delete(&self.guard, id)?;
+        self.commit("known_host", "delete", p, None)
+    }
     pub fn put_view(&mut self, e: View) -> Result<Vec<PathBuf>> {
         let old = self.views.path_of(e.id);
         let p = self.views.put(&self.guard, &FolderPath::root(), e)?;

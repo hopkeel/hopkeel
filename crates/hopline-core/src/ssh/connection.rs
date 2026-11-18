@@ -139,13 +139,16 @@ impl client::Handler for Client {
         let fp = fingerprint(&key);
         match self.known.check(&self.host, self.port, &key) {
             HostKeyStatus::Trusted => Ok(true),
-            HostKeyStatus::Mismatch { expected } => Err(CoreError::HostKeyMismatch {
-                hop: self.hop.clone(),
-                host: self.host.clone(),
-                port: self.port,
-                presented: fp,
-                expected,
-            }),
+            HostKeyStatus::Mismatch { expected, sources } => Err(CoreError::HostKeyMismatch(
+                Box::new(crate::error::Mismatch {
+                    hop: self.hop.clone(),
+                    host: self.host.clone(),
+                    port: self.port,
+                    presented: fp,
+                    expected,
+                    sources,
+                }),
+            )),
             HostKeyStatus::Unknown => {
                 let art = randomart(&key);
                 let decision = tokio::select! {

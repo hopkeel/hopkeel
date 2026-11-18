@@ -14,10 +14,23 @@ pub enum HostKeyStatus {
     Trusted,
     Unknown,
     /// Entries exist for this host:port but none match (or the key is revoked).
-    /// `expected` holds the SHA256 fingerprints of the non-revoked entries.
+    /// `expected` holds the SHA256 fingerprints of the non-revoked entries; `sources` says
+    /// where the blocking pins live, so the user knows what to clear.
     Mismatch {
         expected: Vec<String>,
+        sources: Vec<PinSource>,
     },
+}
+
+/// Where a pin that blocks a connection lives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PinSource {
+    /// A `known_hosts/<slug>.toml` entry in the vault.
+    Vault,
+    /// A line in the user's OpenSSH `known_hosts` file.
+    UserFile,
+    /// An `@revoked` line in the user's file matches the presented key.
+    Revoked,
 }
 
 #[derive(Clone)]
@@ -203,11 +216,20 @@ impl KnownHosts {
             .filter(|e| e.port == port && e.host.eq_ignore_ascii_case(host))
             .map(|e| PublicKey::from_openssh(&e.public_key).ok())
             .collect();
+        let mut sources = vec![];
+        if !entries.is_empty() {
+            sources.push(PinSource::Vault);
+        }
         let mut revoked = false;
         for line in self.user_text.lines().filter_map(|l| parse_line(l, &name)) {
             match line {
                 Line::Revoked(k) => revoked |= k.key_data() == key.key_data(),
-                Line::Entry(k) => entries.push(k),
+                Line::Entry(k) => {
+                    if !sources.contains(&PinSource::UserFile) {
+                        sources.push(PinSource::UserFile);
+                    }
+                    entries.push(k)
+                }
             }
         }
         let expected = || {
@@ -222,6 +244,7 @@ impl KnownHosts {
         if revoked {
             return HostKeyStatus::Mismatch {
                 expected: expected(),
+                sources: vec![PinSource::Revoked],
             };
         }
         if entries
@@ -236,6 +259,7 @@ impl KnownHosts {
         }
         HostKeyStatus::Mismatch {
             expected: expected(),
+            sources,
         }
     }
 }
@@ -373,7 +397,8 @@ mod tests {
         assert_eq!(
             kh.check("example.com", 22, &other()),
             HostKeyStatus::Mismatch {
-                expected: vec![FP.to_string()]
+                expected: vec![FP.to_string()],
+                sources: vec![PinSource::Vault],
             }
         );
     }
@@ -410,8 +435,40 @@ mod tests {
         assert_eq!(kh.check("x.x", 22, &key()), HostKeyStatus::Unknown);
         assert_eq!(
             kh.check("bad.com", 22, &pk(ECKEY)),
-            HostKeyStatus::Mismatch { expected: vec![] }
+            HostKeyStatus::Mismatch {
+                expected: vec![],
+                sources: vec![PinSource::Revoked],
+            }
         );
+    }
+
+    #[test]
+    fn mismatch_names_its_sources() {
+        use PinSource::*;
+        let (_d, p) = file(&format!("h.com {ECKEY}\n"));
+        let both = mk(vec![entry("h.com", 22, &key())], Some(p.clone()));
+        assert_eq!(
+            both.check("h.com", 22, &other()),
+            HostKeyStatus::Mismatch {
+                expected: vec![FP.to_string(), ECFP.to_string()],
+                sources: vec![Vault, UserFile],
+            }
+        );
+        let user = mk(vec![], Some(p));
+        assert!(matches!(
+            user.check("h.com", 22, &other()),
+            HostKeyStatus::Mismatch { sources, .. } if sources == vec![UserFile]
+        ));
+        let vault = mk(vec![entry("h.com", 22, &key())], none());
+        assert!(matches!(
+            vault.check("h.com", 22, &other()),
+            HostKeyStatus::Mismatch { sources, .. } if sources == vec![Vault]
+        ));
+        let revoked = hostfile(&format!("@revoked * {KEY}\nh.com {KEY}\n"));
+        assert!(matches!(
+            revoked.check("h.com", 22, &key()),
+            HostKeyStatus::Mismatch { sources, .. } if sources == vec![Revoked]
+        ));
     }
 
     #[test]
@@ -426,7 +483,8 @@ mod tests {
         assert_eq!(
             kh.check("h.com", 22, &key()),
             HostKeyStatus::Mismatch {
-                expected: vec![ECFP.to_string()]
+                expected: vec![ECFP.to_string()],
+                sources: vec![PinSource::UserFile],
             }
         );
         assert_eq!(kh.check("h.com", 22, &pk(ECKEY)), HostKeyStatus::Trusted);
@@ -448,7 +506,8 @@ mod tests {
         assert_eq!(
             kh.check("h.com", 22, &key()),
             HostKeyStatus::Mismatch {
-                expected: vec!["<unparseable key>".into(); 2]
+                expected: vec!["<unparseable key>".into(); 2],
+                sources: vec![PinSource::UserFile],
             }
         );
     }
@@ -458,7 +517,10 @@ mod tests {
         let kh = hostfile(&format!("@revoked * {KEY}\n"));
         assert_eq!(
             kh.check("any.host", 22, &key()),
-            HostKeyStatus::Mismatch { expected: vec![] }
+            HostKeyStatus::Mismatch {
+                expected: vec![],
+                sources: vec![PinSource::Revoked],
+            }
         );
         let kh = hostfile(&format!("@revoked * {KEY}\nh.com {KEY}\n"));
         assert!(matches!(

@@ -12,6 +12,8 @@ const COMMANDS: &[&str] = &[
     "save_view",
     "delete_view",
     "recent_hosts",
+    "list_known_hosts",
+    "delete_known_host",
     "list_hosts",
     "get_host",
     "save_host",

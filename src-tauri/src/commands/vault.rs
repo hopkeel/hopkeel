@@ -5,6 +5,7 @@ use std::sync::Arc;
 use hopline_core::crypto::KeyStore;
 use hopline_core::import::ssh_config::{self, ImportReport};
 use hopline_core::model::{EntityId, View};
+use hopline_core::ssh::known_hosts::fingerprint;
 use hopline_core::ssh::ConnectionPool;
 use hopline_core::vault::Vault;
 use secrecy::{ExposeSecret, SecretString};
@@ -80,6 +81,16 @@ impl From<ImportReport> for ImportReportDto {
             notes: r.notes,
         }
     }
+}
+
+/// A host key saved in the vault, for the Keychain's Known hosts list.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct KnownHostSummary {
+    pub id: String,
+    pub host: String,
+    pub port: u16,
+    pub key_type: String,
+    pub fingerprint: String,
 }
 
 const RECENT_MAX: usize = 20;
@@ -187,6 +198,34 @@ impl AppState {
     pub fn import_ssh_config(&self, path: Option<String>) -> Result<ImportReportDto> {
         let path = path.map_or_else(|| self.paths.ssh_dir.join("config"), PathBuf::from);
         self.with(|u| Ok(ssh_config::import_ssh_config(&path, &mut u.vault, &u.keys)?.into()))
+    }
+
+    pub fn list_known_hosts(&self) -> Result<Vec<KnownHostSummary>> {
+        self.with(|u| {
+            Ok(u.vault
+                .known_hosts()
+                .map(|e| KnownHostSummary {
+                    id: e.id.to_string(),
+                    host: e.host.clone(),
+                    port: e.port,
+                    key_type: e.key_type.clone(),
+                    fingerprint: ssh_key::PublicKey::from_openssh(&e.public_key)
+                        .map_or_else(|_| "<unparseable key>".into(), |k| fingerprint(&k)),
+                })
+                .collect())
+        })
+    }
+
+    /// Forgets a saved host key (one commit). The pool is replaced, as on lock, so no
+    /// connection verified against the old pin is reused for a new tab.
+    pub fn delete_known_host(&self, id: String) -> Result<()> {
+        let id = parse_id(&id)?;
+        self.with(|u| {
+            u.vault.delete_known_host(id)?;
+            Ok(())
+        })?;
+        *guard(&self.pool) = Arc::new(ConnectionPool::new());
+        Ok(())
     }
 
     pub fn list_views(&self) -> Result<Vec<ViewForm>> {
@@ -338,6 +377,18 @@ pub async fn delete_view(state: State<'_, Arc<AppState>>, id: String) -> Result<
     blocking(state.inner(), move |s| s.delete_view(id)).await
 }
 
+#[tauri::command]
+#[specta::specta]
+pub async fn list_known_hosts(state: State<'_, Arc<AppState>>) -> Result<Vec<KnownHostSummary>> {
+    blocking(state.inner(), move |s| s.list_known_hosts()).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_known_host(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
+    blocking(state.inner(), move |s| s.delete_known_host(id)).await
+}
+
 /// Host ids, most recently connected first.
 #[tauri::command]
 #[specta::specta]
@@ -451,6 +502,47 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.kind, "Io");
         assert!(e.message.contains("known_hosts"), "{}", e.message);
+    }
+
+    /// I3: known hosts can be listed and deleted (one commit), and deletion evicts the pool.
+    #[tokio::test]
+    async fn known_hosts_list_and_delete() {
+        let (d, s) = unlocked().await;
+        let key =
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC8RUSxlzcvuUYzbvjLo/ZYp6kBW4u8nCfE9t4x9LBZD";
+        s.persist_host_keys(vec![hopline_core::model::KnownHostEntry {
+            id: EntityId::new(),
+            slug: "h-example-2222".into(),
+            host: "h.example".into(),
+            port: 2222,
+            key_type: "ssh-ed25519".into(),
+            public_key: key.into(),
+        }])
+        .unwrap();
+        let list = s.list_known_hosts().unwrap();
+        assert_eq!(list.len(), 1);
+        let k = &list[0];
+        assert_eq!((k.host.as_str(), k.port), ("h.example", 2222));
+        assert_eq!(k.key_type, "ssh-ed25519");
+        assert_eq!(
+            k.fingerprint,
+            "SHA256:SGFkfTzv+/KJTTuk9guMNdtdpCTlxwHwdF4ZE9AVGvU"
+        );
+
+        let pool = guard(&s.pool).clone();
+        s.delete_known_host(k.id.clone()).unwrap();
+        assert!(s.list_known_hosts().unwrap().is_empty());
+        assert!(!Arc::ptr_eq(&pool, &guard(&s.pool)), "pool replaced");
+        let repo = git2::Repository::open(d.path().join("vaults").join("personal")).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        assert_eq!(
+            head.message().unwrap().trim(),
+            "known_host: delete h-example-2222"
+        );
+        assert_eq!(
+            s.delete_known_host(k.id.clone()).unwrap_err().kind,
+            "NotFound"
+        );
     }
 
     #[tokio::test]
