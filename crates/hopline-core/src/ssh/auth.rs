@@ -179,12 +179,17 @@ async fn load_key(
             "EC key in SEC1 format is not supported yet; convert it with: ssh-keygen -p -m PKCS8 -f <file>",
         ));
     }
+    // Decrypting runs the key's KDF (bcrypt-pbkdf, scrypt): keep it off the runtime workers.
     let decode = |p: Option<&SecretString>| {
-        decode_secret_key(text.expose_secret(), p.map(|s| s.expose_secret()))
+        let (text, p) = (text.clone(), p.cloned());
+        tokio::task::spawn_blocking(move || {
+            decode_secret_key(text.expose_secret(), p.as_ref().map(|s| s.expose_secret()))
+        })
     };
-    match decode(passphrase) {
-        Ok(k) => Ok(k),
-        Err(e)
+    let unreadable = || failed(hop, "wrong passphrase or unreadable private key");
+    match decode(passphrase).await {
+        Ok(Ok(k)) => Ok(k),
+        Ok(Err(e))
             if passphrase.is_none()
                 && (matches!(e, russh::keys::Error::KeyIsEncrypted)
                     // Encrypted PKCS#8 without a passphrase fails as a plain parse error.
@@ -194,9 +199,13 @@ async fn load_key(
                 .key_passphrase(&hop.label)
                 .await
                 .ok_or_else(|| failed(hop, "key passphrase not provided"))?;
-            decode(Some(&p)).map_err(|_| failed(hop, "wrong passphrase or unreadable private key"))
+            match decode(Some(&p)).await {
+                Ok(Ok(k)) => Ok(k),
+                _ => Err(unreadable()),
+            }
         }
-        Err(_) => Err(failed(hop, "wrong passphrase or unreadable private key")),
+        // A join error (the blocking task panicked or was cancelled) reads as unreadable too.
+        _ => Err(unreadable()),
     }
 }
 
