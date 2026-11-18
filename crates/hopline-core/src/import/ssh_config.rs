@@ -185,6 +185,7 @@ fn new_host(label: &str, hostname: &str, port: Option<u16>, identity: Option<Ent
         port,
         username: None,
         identity,
+        no_identity: false,
         jump: None,
         env: Default::default(),
         startup_snippet: None,

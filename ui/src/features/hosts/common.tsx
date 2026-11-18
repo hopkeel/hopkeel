@@ -74,39 +74,51 @@ export const jumpText = (ids: string[]) => (ids.length ? ids.map(hostName).join(
 export const envText = (e: Record<string, string>) => Object.entries(e).map(([k, v]) => `${k}=${v}`).join(" · ") || "None";
 export const parseEnv = (t: string) => Object.fromEntries(t.split("\n").map((l) => l.trim()).filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1)]));
 
+/** Deep equality for the JSON-shaped values a form field holds. */
+export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
+
 /**
- * One inheritable setting: its value, where it comes from, and Override / Reset to inherited.
- * `own` is true when this level sets the value; `editor` renders it when set here.
+ * One inheritable setting. The editor is always live: dimmed while the value is inherited, and
+ * an accent bar plus a caption when this level sets it. `reset` (the ↺ button) shows only when set here.
  */
-export function InheritRow({ label, own, inherited, shown, editor, onOverride, onReset }: {
-  label: string; own: boolean; inherited: Inherited<string>; shown: string; editor: ReactNode; onOverride: () => void; onReset: () => void;
+export function InheritRow({ label, own, inherited, children, reset, plain }: {
+  label: string; own: boolean; inherited: Inherited<string>; children: ReactNode; reset?: () => void; plain?: boolean;
 }) {
-  const source = own
-    ? inherited ? `Set here · overrides ${inherited.from}: ${inherited.value}` : "Set here"
-    : inherited ? `From ${inherited.from}` : "Not set";
+  const caption = own
+    ? inherited ? `overrides ${inherited.from}: ${inherited.value}` : "set here"
+    : inherited ? `from ${inherited.from}` : "not set";
   return (
     <div role="group" aria-label={label} className="irow" data-own={own}>
-      <span className="irow-dot" aria-hidden="true" />
       <span className="irow-label">{label}</span>
       <div className="irow-value">
-        {own ? editor : <span className="mono dim">{inherited?.value ?? shown}</span>}
-        <span className="irow-src">{source}</span>
+        <div className="irow-edit" data-dim={!own && !plain}>{children}</div>
+        <span className="irow-src">{caption}</span>
       </div>
-      {own
-        ? <button type="button" className="btn btn-sm btn-reset" aria-label={`Reset ${label} to inherited`} onClick={onReset}>Reset to inherited</button>
-        : <button type="button" className="btn btn-sm" aria-label={`Override ${label}`} onClick={onOverride}>Override</button>}
+      {own && reset && <button type="button" className="btn btn-sm irow-reset" aria-label={`Reset ${label} to inherited`} title="Reset to inherited" onClick={reset}>↺</button>}
     </div>
   );
 }
 
-export function IdentitySelect({ value, onChange, label }: { value: string | null; onChange: (v: string | null) => void; label: string }) {
+/** `value` is "" to inherit, NO_IDENTITY for "username only", or an identity id. */
+export const NO_IDENTITY = "none";
+export function IdentitySelect({ value, onChange, label, inherited }: { value: string; onChange: (v: string) => void; label: string; inherited: Inherited<string> }) {
   const identities = useHosts((s) => s.identities);
   return (
-    <select aria-label={label} value={value ?? ""} onChange={(e) => onChange(e.target.value || null)}>
-      <option value="">None</option>
+    <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
+      <option value="">{inherited ? `Inherit: ${inherited.value} (from ${inherited.from})` : "Inherit: none"}</option>
+      <option value={NO_IDENTITY}>None — username only</option>
       {identities.map((i) => <option key={i.id} value={i.id}>{i.label} ({i.username})</option>)}
     </select>
   );
+}
+
+/** Form identity fields to the select value, and back. */
+export const identityChoice = (f: { identity: string | null; no_identity: boolean }) => (f.no_identity ? NO_IDENTITY : f.identity ?? "");
+export const fromIdentityChoice = (v: string) => ({ identity: v && v !== NO_IDENTITY ? v : null, no_identity: v === NO_IDENTITY });
+/** Save form: a choice equal to the inherited one is stored as inherited. */
+export function normaliseIdentity<T extends { identity: string | null; no_identity: boolean }>(f: T, inh: Inherited<string>): T {
+  const same_ = f.no_identity ? inh === null : f.identity === (inh?.value ?? null);
+  return same_ ? { ...f, identity: null, no_identity: false } : f;
 }
 
 /** Ordered jump hosts: chips with remove, plus a select to append. */
@@ -134,16 +146,30 @@ export const termText = (t: Record<string, unknown> | null | undefined) =>
   t ? TERM_FIELDS.filter(([k]) => t[k] != null).map(([k, l]) => `${l} ${t[k]}`).join(" · ") || "Defaults" : "Defaults";
 
 export const EMPTY_TERM: TerminalForm = { theme: null, font_family: null, font_size: null, encoding: null, term: null };
-export function TerminalEditor({ value, onChange }: { value: TerminalForm; onChange: (t: TerminalForm) => void }) {
+export function TerminalEditor({ value, inherited, onChange }: { value: TerminalForm | null; inherited: TerminalForm | null; onChange: (t: TerminalForm) => void }) {
   return (
     <div className="term-ed">
       {TERM_FIELDS.map(([k, l]) => (
         <label key={k}>{l}
-          <input type={k === "font_size" ? "number" : "text"} value={value[k] ?? ""}
-            onChange={(e) => onChange({ ...value, [k]: e.target.value === "" ? null : k === "font_size" ? Number(e.target.value) : e.target.value })} />
+          <input type={k === "font_size" ? "number" : "text"} value={value?.[k] ?? ""} placeholder={String(inherited?.[k] ?? "")}
+            onChange={(e) => onChange({ ...(value ?? inherited ?? EMPTY_TERM), [k]: e.target.value === "" ? null : k === "font_size" ? Number(e.target.value) : e.target.value })} />
         </label>
       ))}
     </div>
+  );
+}
+
+/** Variables stay additive: inherited ones as a read-only list, this level's own below, merged on top. */
+export function EnvRow({ env, setEnv, chain, textareaLabel }: { env: string; setEnv: (v: string) => void; chain: Level[]; textareaLabel: string }) {
+  const inh = mergedEnv(chain);
+  const keys = Object.keys(inh);
+  const from = [...new Set(Object.values(inh).map((x) => x.from))].join(" + ");
+  return (
+    <InheritRow label="Variables" own={env.trim() !== ""} plain reset={() => setEnv("")}
+      inherited={keys.length ? { value: envText(Object.fromEntries(keys.map((k) => [k, inh[k].value]))), from } : null}>
+      {keys.length > 0 && <ul className="env-inh dim mono" aria-label="Inherited variables">{keys.map((k) => <li key={k}>{k}={inh[k].value} (from {inh[k].from})</li>)}</ul>}
+      <textarea aria-label={textareaLabel} rows={3} value={env} onChange={(e) => setEnv(e.target.value)} />
+    </InheritRow>
   );
 }
 

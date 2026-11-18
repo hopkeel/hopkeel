@@ -1,11 +1,11 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, onTestFinished, vi } from "vitest";
 
-const empty = { identity: null, jump: null, env: null, startup_snippet: null, terminal: null };
+const empty = { identity: null, no_identity: false, jump: null, env: null, startup_snippet: null, terminal: null };
 vi.mock("../../bindings", () => ({
   commands: {
-    getHost: vi.fn(async () => ({ id: "h1", label: "db-5", hostname: "10.20.4.15", port: null, username: null, folder: ["prod", "replicas"], identity: null, jump: null, env: {}, startup_snippet: null, tags: [], terminal: null })),
+    getHost: vi.fn(async () => ({ id: "h1", label: "db-5", hostname: "10.20.4.15", port: null, username: null, folder: ["prod", "replicas"], identity: null, no_identity: false, jump: null, env: {}, startup_snippet: null, tags: [], terminal: null })),
     getFolderSettings: vi.fn(async (f: string[]) => (f.join("/") === "prod" ? { ...empty, identity: "i1" } : empty)),
     saveHost: vi.fn(async () => "h1"),
     listHosts: vi.fn(async () => []), listViews: vi.fn(async () => []), recentHosts: vi.fn(async () => []),
@@ -13,19 +13,62 @@ vi.mock("../../bindings", () => ({
     vaultInfo: vi.fn(async () => ({ id: "v", name: "personal" })),
   },
 }));
-import { commands } from "../../bindings";
+import { commands, type IdentitySummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { HostEditor } from "./HostEditor";
 
-it("HostEditor shows inherited source and Override toggles", async () => {
-  useHosts.setState({ identities: [{ id: "i1", label: "ops", username: "ops", auth_type: "key" }], hosts: [], vault: { id: "v", name: "personal" } });
+const open = async () => {
+  const ids: IdentitySummary[] = [{ id: "i1", label: "ops", username: "ops", auth_type: "key" as const }, { id: "i2", label: "dev", username: "dev", auth_type: "key" as const }];
+  const orig = vi.mocked(commands.listIdentities).getMockImplementation(); // saving refreshes the store from this
+  vi.mocked(commands.listIdentities).mockResolvedValue(ids);
+  onTestFinished(() => void vi.mocked(commands.listIdentities).mockImplementation(orig!));
+  useHosts.setState({ identities: ids, hosts: [], vault: { id: "v", name: "personal" } });
   render(<HostEditor hostId="h1" folder={[]} onClose={() => {}} />);
-  const row = await screen.findByRole("group", { name: "Identity" });
-  expect(row).toHaveTextContent("ops");
-  expect(row).toHaveTextContent("From prod");
-  await userEvent.click(screen.getByRole("button", { name: "Override Identity" }));
-  expect(screen.getByRole("button", { name: "Reset Identity to inherited" })).toBeInTheDocument();
-  expect(screen.getByRole("group", { name: "Identity" })).toHaveTextContent("Set here · overrides prod: ops");
+  return screen.findByRole("group", { name: "Identity" });
+};
+const saved = () => vi.mocked(commands.saveHost).mock.lastCall![0];
+const save = () => userEvent.click(screen.getByRole("button", { name: "Save" }));
+
+it("an inherited field is live, dimmed, and has no Override button", async () => {
+  const row = await open();
+  expect(row).toHaveTextContent("from prod");
+  expect(await screen.findByDisplayValue("Inherit: ops (key) (from prod)")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /Override/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Reset Identity to inherited" })).toBeNull();
+});
+
+it("editing an inherited field saves an own value; the reset arrow returns it to null", async () => {
+  await open();
+  const jump = screen.getByRole("group", { name: "Terminal" });
+  await userEvent.type(within(jump).getByLabelText("Size"), "14");
+  expect(jump).toHaveTextContent("set here");
+  await save();
+  expect(saved().terminal).toMatchObject({ font_size: 14 });
+  await userEvent.click(screen.getByRole("button", { name: "Reset Terminal to inherited" }));
+  await save();
+  expect(saved().terminal).toBeNull();
+});
+
+it("choosing an identity, None, or Inherit sets or resets identity", async () => {
+  await open();
+  const sel = screen.getByRole("combobox", { name: "Identity for this host" });
+  await userEvent.selectOptions(sel, "None — username only");
+  await save();
+  expect(saved()).toMatchObject({ identity: null, no_identity: true });
+  await userEvent.selectOptions(sel, "i2");
+  expect(screen.getByRole("group", { name: "Identity" })).toHaveTextContent("overrides prod: ops (key)");
+  await save();
+  expect(saved()).toMatchObject({ identity: "i2", no_identity: false });
+  await userEvent.selectOptions(sel, screen.getByRole("option", { name: /^Inherit/ }));
+  await save();
+  expect(saved()).toMatchObject({ identity: null, no_identity: false });
+});
+
+it("a value equal to the inherited one saves as inherited", async () => {
+  await open();
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Identity for this host" }), "i1");
+  await save();
+  expect(saved()).toMatchObject({ identity: null, no_identity: false });
 });
 
 it("HostEditor saves a trimmed username and hints when nothing resolves", async () => {

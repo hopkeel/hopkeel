@@ -73,9 +73,11 @@ impl Vault {
         let chain = self.chain(&folder);
         let dangling = |to| CoreError::DanglingRef { from: id, to };
 
-        let identity = match host
-            .identity
-            .or_else(|| chain.iter().rev().find_map(|s| s.identity))
+        // The first level that sets either field decides; `no_identity` stops the walk.
+        let identity = match std::iter::once((host.identity, host.no_identity))
+            .chain(chain.iter().rev().map(|s| (s.identity, s.no_identity)))
+            .find(|(i, n)| i.is_some() || *n)
+            .and_then(|(i, _)| i)
         {
             Some(i) => Some(self.identity(i).ok_or_else(|| dangling(i))?.clone()),
             None => None,

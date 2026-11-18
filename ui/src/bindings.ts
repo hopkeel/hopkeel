@@ -89,6 +89,8 @@ export type ChainProgressDto = {
 
 export type FolderSettingsForm = {
 	identity: string | null,
+	/**  Sign in with the username only; excludes `identity`. */
+	no_identity: boolean,
 	jump: string[] | null,
 	env: { [key in string]: string } | null,
 	startup_snippet: string | null,
@@ -106,6 +108,8 @@ export type HostForm = {
 	username: string | null,
 	folder: string[],
 	identity: string | null,
+	/**  Sign in with the username only; excludes `identity`. */
+	no_identity: boolean,
 	jump: string[] | null,
 	env: { [key in string]: string },
 	startup_snippet: string | null,

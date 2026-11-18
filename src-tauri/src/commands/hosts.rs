@@ -46,6 +46,8 @@ pub struct HostForm {
     pub username: Option<String>,
     pub folder: Vec<String>,
     pub identity: Option<String>,
+    /// Sign in with the username only; excludes `identity`.
+    pub no_identity: bool,
     pub jump: Option<Vec<String>>,
     pub env: BTreeMap<String, String>,
     pub startup_snippet: Option<String>,
@@ -56,6 +58,8 @@ pub struct HostForm {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
 pub struct FolderSettingsForm {
     pub identity: Option<String>,
+    /// Sign in with the username only; excludes `identity`.
+    pub no_identity: bool,
     pub jump: Option<Vec<String>>,
     pub env: Option<BTreeMap<String, String>>,
     pub startup_snippet: Option<String>,
@@ -229,6 +233,7 @@ impl AppState {
                 username: h.username.clone(),
                 folder: f.segments().to_vec(),
                 identity: h.identity.map(|i| i.to_string()),
+                no_identity: h.no_identity,
                 jump: strs(&h.jump),
                 env: h.env.clone(),
                 startup_snippet: h.startup_snippet.map(|i| i.to_string()),
@@ -241,6 +246,9 @@ impl AppState {
     pub fn save_host(&self, form: HostForm) -> Result<String> {
         let id = opt_id(form.id)?;
         let identity = opt_id(form.identity)?;
+        if identity.is_some() && form.no_identity {
+            return Err(AppError::invalid("choose an identity or none, not both"));
+        }
         let jump = ids(form.jump)?;
         let startup_snippet = opt_id(form.startup_snippet)?;
         let folder = folder(form.folder)?;
@@ -270,6 +278,7 @@ impl AppState {
                     port: form.port,
                     username,
                     identity,
+                    no_identity: form.no_identity,
                     jump,
                     env: form.env,
                     startup_snippet,
@@ -304,6 +313,7 @@ impl AppState {
             let s = u.vault.folder_settings(&path).cloned().unwrap_or_default();
             Ok(FolderSettingsForm {
                 identity: s.identity.map(|i| i.to_string()),
+                no_identity: s.no_identity,
                 jump: strs(&s.jump),
                 env: s.env,
                 startup_snippet: s.startup_snippet.map(|i| i.to_string()),
@@ -315,6 +325,9 @@ impl AppState {
     pub fn save_folder_settings(&self, path: Vec<String>, form: FolderSettingsForm) -> Result<()> {
         let path = folder(path)?;
         let identity = opt_id(form.identity)?;
+        if identity.is_some() && form.no_identity {
+            return Err(AppError::invalid("choose an identity or none, not both"));
+        }
         let jump = ids(form.jump)?;
         let startup_snippet = opt_id(form.startup_snippet)?;
         self.with(|u| {
@@ -323,6 +336,7 @@ impl AppState {
                 &path,
                 FolderSettings {
                     identity,
+                    no_identity: form.no_identity,
                     jump,
                     env: form.env,
                     startup_snippet,
@@ -527,6 +541,7 @@ mod tests {
             username: None,
             folder: vec!["prod".into()],
             identity: None,
+            no_identity: false,
             jump: None,
             env: BTreeMap::new(),
             startup_snippet: None,
@@ -641,5 +656,28 @@ mod tests {
         let mut bad = host_form("x");
         bad.identity = Some(hopline_core::model::EntityId::new().to_string());
         assert_eq!(s.save_host(bad).unwrap_err().kind, "InvalidInput");
+    }
+
+    #[tokio::test]
+    async fn no_identity_roundtrips_and_excludes_identity() {
+        let (_d, s) = unlocked().await;
+        let mut f = host_form("db");
+        f.no_identity = true;
+        let id = s.save_host(f).unwrap();
+        assert!(s.get_host(id).unwrap().no_identity);
+        let mut both = host_form("x");
+        both.no_identity = true;
+        both.identity = Some(hopline_core::model::EntityId::new().to_string());
+        assert_eq!(s.save_host(both).unwrap_err().kind, "InvalidInput");
+        let fs = FolderSettingsForm {
+            no_identity: true,
+            ..Default::default()
+        };
+        s.save_folder_settings(vec!["prod".into()], fs).unwrap();
+        assert!(
+            s.get_folder_settings(vec!["prod".into()])
+                .unwrap()
+                .no_identity
+        );
     }
 }

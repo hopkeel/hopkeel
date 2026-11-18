@@ -1187,6 +1187,7 @@ fn build_hops_from_vault_inheritance() {
         port,
         username: None,
         identity: identity.map(|i| i.id),
+        no_identity: false,
         jump: None,
         env: Default::default(),
         startup_snippet: None,
@@ -1282,6 +1283,15 @@ fn build_hops_from_vault_inheritance() {
     assert!(matches!(b.auth, ResolvedAuth::Agent));
     assert!(matches!(c.auth, ResolvedAuth::None));
     assert_eq!(c.username, "pat");
+
+    // Username + no_identity under a folder password identity is a default-auth hop.
+    let mut off = host("off", None, None);
+    off.username = Some("pat".into());
+    off.no_identity = true;
+    v.put_host(&prod, off.clone()).unwrap();
+    let d = build_hops(&v, &ks, off.id).unwrap().pop().unwrap();
+    assert_eq!((d.username.as_str(), d.identity), ("pat", None));
+    assert!(matches!(d.auth, ResolvedAuth::Default));
 }
 
 /// A shell nobody reads must not stall its connection. (The 64 MiB overflow close is not

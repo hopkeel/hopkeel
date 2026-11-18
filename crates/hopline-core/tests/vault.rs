@@ -16,6 +16,7 @@ fn host(label: &str) -> Host {
         port: None,
         username: None,
         identity: None,
+        no_identity: false,
         jump: None,
         env: BTreeMap::new(),
         startup_snippet: None,
@@ -424,6 +425,61 @@ fn parent_folder_overrides_grandparent_identity() {
     let h = host("H");
     v.put_host(&folder(&["a", "b", "c"]), h.clone()).unwrap();
     assert_eq!(v.resolve_host(h.id).unwrap().identity.unwrap().id, p.id);
+}
+
+#[test]
+fn no_identity_stops_inheritance_and_nearest_level_wins() {
+    let (_d, mut v) = new_vault();
+    let (a, b) = (identity("Root"), identity("Own"));
+    v.put_identity(a.clone()).unwrap();
+    v.put_identity(b.clone()).unwrap();
+    set_folder(
+        &mut v,
+        &["a"],
+        FolderSettings {
+            identity: Some(a.id),
+            ..Default::default()
+        },
+    );
+    set_folder(
+        &mut v,
+        &["a", "off"],
+        FolderSettings {
+            no_identity: true,
+            ..Default::default()
+        },
+    );
+    let id_of = |v: &Vault, h: &Host| v.resolve_host(h.id).unwrap().identity.map(|i| i.id);
+
+    let mut h = host("H");
+    h.no_identity = true;
+    v.put_host(&folder(&["a"]), h.clone()).unwrap();
+    assert_eq!(id_of(&v, &h), None);
+
+    let plain = host("Plain");
+    v.put_host(&folder(&["a", "off", "deep"]), plain.clone())
+        .unwrap();
+    assert_eq!(id_of(&v, &plain), None);
+
+    let mut own = host("Own");
+    own.identity = Some(b.id);
+    v.put_host(&folder(&["a", "off"]), own.clone()).unwrap();
+    assert_eq!(id_of(&v, &own), Some(b.id));
+
+    own.no_identity = true;
+    assert!(matches!(
+        v.put_host(&folder(&["a"]), own),
+        Err(CoreError::Parse(_))
+    ));
+    let both = FolderSettings {
+        identity: Some(a.id),
+        no_identity: true,
+        ..Default::default()
+    };
+    assert!(matches!(
+        v.put_folder_settings(&folder(&["z"]), both),
+        Err(CoreError::Parse(_))
+    ));
 }
 
 #[test]

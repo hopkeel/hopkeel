@@ -553,6 +553,7 @@ impl Vault {
     }
 
     pub fn put_host(&mut self, folder: &FolderPath, h: Host) -> Result<Vec<PathBuf>> {
+        check_identity_choice(h.identity, h.no_identity)?;
         let old = self.hosts.path_of(h.id);
         let p = self.hosts.put(&self.guard, folder, h)?;
         self.committed("host", old, p)
@@ -576,6 +577,7 @@ impl Vault {
         f: &FolderPath,
         s: FolderSettings,
     ) -> Result<Vec<PathBuf>> {
+        check_identity_choice(s.identity, s.no_identity)?;
         self.guard.writable()?;
         let rel = folder_settings_file(f);
         if !self.folders.contains_key(f) && self.guard.occupied(&rel) {
@@ -769,4 +771,14 @@ fn load<T: Entity>(
         }
     }
     Store { dir, items }
+}
+
+/// An identity and "no identity" at one level contradict each other.
+fn check_identity_choice(identity: Option<EntityId>, no_identity: bool) -> Result<()> {
+    if identity.is_some() && no_identity {
+        return Err(CoreError::Parse(
+            "identity and no_identity are both set".into(),
+        ));
+    }
+    Ok(())
 }

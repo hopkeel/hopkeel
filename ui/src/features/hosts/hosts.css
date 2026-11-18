@@ -11,7 +11,6 @@
 .col { display: flex; flex-direction: column; gap: 8px; }
 .btn-sm { height: 30px; padding: 0 12px; font-size: 12px; border-radius: 6px; }
 .btn-danger { color: var(--danger); border-color: var(--danger); }
-.btn-reset { color: var(--accent-text); border-color: var(--accent); }
 .link-btn { background: none; border: 0; padding: 4px 2px; color: var(--accent-text); cursor: pointer; font: inherit; border-radius: 4px; }
 .icon-btn { width: 26px; height: 26px; padding: 0; background: transparent; color: var(--text-dim); border: 1px solid transparent; border-radius: 6px; cursor: pointer; font: inherit; }
 .icon-btn:hover { border-color: var(--border); color: var(--text); }
@@ -80,9 +79,11 @@ textarea { font-family: var(--font-mono); font-size: 12px; resize: vertical; }
 .editor h3, .chain h3 { margin: 10px 0 0; font: 600 13px var(--font-head); color: var(--text-dim); text-transform: uppercase; letter-spacing: .05em; }
 .editor label { display: flex; flex-direction: column; gap: 4px; }
 .editor-split { display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 20px; }
-.irow { display: grid; grid-template-columns: 10px 120px minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
-.irow-dot { width: 8px; height: 8px; margin-top: 5px; border-radius: 50%; border: 1.5px dashed var(--text-dim); box-sizing: border-box; }
-.irow[data-own="true"] .irow-dot { background: var(--accent); border: 0; }
+.irow { display: grid; grid-template-columns: 120px minmax(0, 1fr) auto; align-items: start; gap: 10px; padding: 8px 0 8px 10px; border-top: 1px solid var(--line); border-left: 3px solid transparent; }
+.irow[data-own="true"] { border-left-color: var(--accent); }
+.irow-edit[data-dim="true"] { opacity: 0.6; }
+.irow-reset { padding: 0 8px; }
+.env-inh { list-style: none; margin: 0 0 4px; padding: 0; font-size: 12px; }
 .irow-label { color: var(--text-dim); padding-top: 2px; }
 .irow-value { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .irow-src { font-size: 12px; color: var(--text-dim); }

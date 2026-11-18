@@ -94,6 +94,9 @@ pub struct Host {
     pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<EntityId>,
+    /// Sign in with the username only; stops identity inheritance from the folders above.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_identity: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<Vec<EntityId>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -112,6 +115,9 @@ pub struct Host {
 pub struct FolderSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<EntityId>,
+    /// Sign in with the username only; stops identity inheritance from the folders above.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_identity: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<Vec<EntityId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -292,6 +298,7 @@ mod tests {
             port: Some(2222),
             username: None,
             identity: Some(EntityId::new()),
+            no_identity: false,
             jump: Some(vec![EntityId::new(), EntityId::new(), EntityId::new()]),
             env: BTreeMap::from([("LANG".into(), "C".into())]),
             startup_snippet: None,
