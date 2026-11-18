@@ -31,6 +31,7 @@ it("toAppError keeps a valid error and wraps anything else", () => {
   expect(toAppError(e)).toBe(e);
   expect(toAppError(new Error("boom"))).toEqual({ kind: "Error", message: "boom", details: null });
   expect(toAppError("nope")).toEqual({ kind: "Error", message: "nope", details: null });
+  expect(toAppError({ kind: "Io", message: "near miss" }).message).toBe("near miss");
 });
 
 it("isPromptRequest checks the id and every field of the kind", () => {

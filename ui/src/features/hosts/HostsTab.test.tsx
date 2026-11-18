@@ -91,3 +91,21 @@ it("New host from the palette opens the host editor", async () => {
   act(() => openEditor("host"));
   expect(await screen.findByRole("dialog", { name: /host/i })).toBeInTheDocument();
 });
+
+it("a host the list forgot stays forgotten: filter out and back, or leave the folder and return", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  const aside = screen.getByRole("complementary", { name: "Rail" });
+  const filter = screen.getByRole("searchbox", { name: "Filter hosts" });
+  fireEvent.click(await screen.findByRole("row", { name: /^db-1\b/ }));
+  fireEvent.change(filter, { target: { value: "web" } });
+  fireEvent.change(filter, { target: { value: "" } });
+  expect(screen.getByRole("row", { name: /^db-1\b/ })).not.toHaveAttribute("aria-current");
+  expect(within(aside).getByText("Select a host to see its details")).toBeInTheDocument();
+
+  fireEvent.click(screen.getByRole("row", { name: /^db-1\b/ }));
+  expect(within(aside).getByText("10.0.0.1:22")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("treeitem", { name: /^staging/ }));
+  fireEvent.click(screen.getByRole("button", { name: "personal" }));
+  expect(await screen.findByRole("row", { name: /^db-1\b/ })).not.toHaveAttribute("aria-current");
+  expect(within(aside).getByText("Select a host to see its details")).toBeInTheDocument();
+});

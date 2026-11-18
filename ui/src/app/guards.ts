@@ -32,7 +32,7 @@ export function isAppError(x: unknown): x is AppError {
 
 /** Anything a command rejected with, as an AppError; a malformed rejection keeps its text under kind "Error". */
 export const toAppError = (x: unknown): AppError =>
-  isAppError(x) ? x : { kind: "Error", message: x instanceof Error ? x.message : String(x), details: null };
+  isAppError(x) ? x : { kind: "Error", message: isObj(x) && isStr(x.message) ? x.message : String(x), details: null };
 
 const isKiPrompt = (x: unknown): x is KiPrompt => isObj(x) && isStr(x.text) && typeof x.echo === "boolean";
 

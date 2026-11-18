@@ -145,10 +145,24 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     return base.filter((h) => matchesView(h, q, ctx));
   }, [hosts, recent, connected, sel, viewForm, filter, vaultName]);
 
-  // The rail's host: the one checked host, else the current row; both pruned to the listing, as the table prunes them.
-  const listedIds = new Set(listed.map((h) => h.id));
-  const checked = picked.sel.filter((id) => listedIds.has(id));
-  const railIds = checked.length ? checked : picked.current && listedIds.has(picked.current) ? [picked.current] : [];
+  // Forget what the table forgets, adjusted during render: a new folder or view remounts it (keyed main),
+  // and a changed listing prunes it to the hosts still listed.
+  const listKey = listed.map((h) => h.id).join();
+  const [seenList, setSeenList] = useState({ view: selKey(sel), list: listKey });
+  if (seenList.view !== selKey(sel) || seenList.list !== listKey) {
+    const listedIds = new Set(listed.map((h) => h.id));
+    setSeenList({ view: selKey(sel), list: listKey });
+    setPicked((p) =>
+      seenList.view !== selKey(sel)
+        ? { sel: [], current: null }
+        : {
+            sel: p.sel.filter((id) => listedIds.has(id)),
+            current: p.current && listedIds.has(p.current) ? p.current : null,
+          },
+    );
+  }
+  // The rail's host: the one checked host, else the current row.
+  const railIds = picked.sel.length ? picked.sel : picked.current ? [picked.current] : [];
   const open = (id: string) => useSessions.getState().open({ hostId: id }, hosts.find((h) => h.id === id)?.label);
   const path = sel.kind === "folder" ? sel.path : ROOT;
   const allFolders = [...new Set([...hosts.map((h) => h.folder.join("/")), ...extraFolders.map((f) => f.join("/"))])]
