@@ -1,0 +1,111 @@
+import { FitAddon } from "@xterm/addon-fit";
+import { SearchAddon } from "@xterm/addon-search";
+import { Unicode11Addon } from "@xterm/addon-unicode11";
+import { WebLinksAddon } from "@xterm/addon-web-links";
+import { WebglAddon } from "@xterm/addon-webgl";
+import { Terminal } from "@xterm/xterm";
+import "@xterm/xterm/css/xterm.css";
+import { useEffect, useRef, useState } from "react";
+import { useSessions } from "../../state/sessions";
+import { MismatchPanel } from "../prompts/HostKeyDialog";
+import "./terminal.css";
+import { useSession } from "./useSession";
+
+const HOP_LABEL = { Connecting: "Connecting", Authenticating: "Authenticating", Up: "Connected" } as const;
+
+export function TerminalView({ sessionId }: { sessionId: string }) {
+  const s = useSessions((x) => x.sessions[sessionId]);
+  const reconnect = useSessions((x) => x.reconnect);
+  const host = useRef<HTMLDivElement>(null);
+  const [term, setTerm] = useState<Terminal | null>(null);
+  const search = useRef<SearchAddon | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    const t = new Terminal({ fontFamily: "JetBrains Mono, monospace", fontSize: 14, allowProposedApi: true, cursorBlink: true, theme: { background: "#0B0D10", foreground: "#D7DCE3", cursor: "#5EEAD4" } });
+    const fit = new FitAddon();
+    const find = new SearchAddon();
+    search.current = find;
+    t.loadAddon(fit);
+    t.loadAddon(find);
+    t.loadAddon(new Unicode11Addon());
+    t.unicode.activeVersion = "11";
+    // shortcut: links are not opened in M1 (no opener plugin/capability yet); revisit with the opener plugin and a confirm.
+    t.loadAddon(new WebLinksAddon(() => { setToast("Opening links arrives later"); setTimeout(() => setToast(null), 2500); }));
+    t.open(host.current!);
+    try {
+      const gl = new WebglAddon();
+      gl.onContextLoss(() => gl.dispose()); // continue on the DOM renderer
+      t.loadAddon(gl);
+    } catch { /* no WebGL: DOM renderer */ }
+    t.attachCustomKeyEventHandler((e) => {
+      if (e.type === "keydown" && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f") { setSearching(true); return false; }
+      return true;
+    });
+    fit.fit();
+    const ro = new ResizeObserver(() => fit.fit()); // onResize in useSession debounces the backend call
+    ro.observe(host.current!);
+    setTerm(t);
+    return () => { ro.disconnect(); t.dispose(); setTerm(null); };
+  }, []);
+
+  useSession(sessionId, term);
+  if (!s) return null;
+  const connecting = s.state === "connecting";
+  const mismatch = s.error?.kind === "HostKeyMismatch";
+  const chain = s.progress.map((p) => p.label);
+
+  return (
+    <div className="tv">
+      <div className="tv-chain" aria-label="Connection chain">
+        <span className="dim">via</span>
+        {chain.length ? chain.map((l, i) => <span key={i}>{i > 0 && <span className="dim"> › </span>}{l}</span>) : <span className="dim">{s.title}</span>}
+      </div>
+      <div className="tv-body">
+        <div ref={host} className="tv-term" role="region" aria-label="Terminal" />
+        {searching && (
+          <div className="tv-search" role="search">
+            <input
+              autoFocus
+              aria-label="Search terminal"
+              placeholder="Find"
+              onChange={(e) => search.current?.findNext(e.target.value, { incremental: true })}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") { setSearching(false); term?.focus(); }
+                else if (e.key === "Enter") search.current?.[e.shiftKey ? "findPrevious" : "findNext"]((e.target as HTMLInputElement).value);
+              }}
+            />
+          </div>
+        )}
+        {toast && <div className="tv-toast" role="status">{toast}</div>}
+        {connecting && (
+          <ol className="tv-hops" aria-label="Connection progress">
+            <li className="hops-title">Connecting to {s.title}</li>
+            {s.progress.length === 0 && <li className="dim">Starting…</li>}
+            {s.progress.map((p) => (
+              <li key={p.hop_index} data-state={p.state.type}>
+                <strong>{p.label}</strong>
+                <span className={p.state.type === "Failed" ? "bad" : "dim"}>{p.state.type === "Failed" ? p.state.data : HOP_LABEL[p.state.type]}</span>
+              </li>
+            ))}
+          </ol>
+        )}
+        {s.state === "closed" && (
+          <div className="tv-closed" role="status">
+            {mismatch ? <MismatchPanel message={s.error!.message} /> : (
+              <>
+                <p>{s.error?.message ?? s.reason ?? "Session closed"}</p>
+                <button className="btn btn-primary" onClick={() => reconnect(sessionId)}>Reconnect</button>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+      <footer className="tv-foot">
+        <span>{s.state === "up" ? "Connected" : s.state === "closed" ? "Closed" : "Connecting"}</span>
+        {s.warnings.length > 0 && <span className="warn" title={s.warnings.join("\n")}>{s.warnings.length} warning(s): {s.warnings[s.warnings.length - 1]}</span>}
+      </footer>
+    </div>
+  );
+}
