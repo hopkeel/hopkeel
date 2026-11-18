@@ -36,3 +36,13 @@ it("IdentityEditor clears a pasted key when the selected identity changes", asyn
   await userEvent.click(screen.getByLabelText("Import file or paste"));
   expect(screen.getByLabelText("Paste a private key")).toHaveValue("");
 });
+
+it("IdentityEditor saves the none type with no secret fields", async () => {
+  render(<IdentityEditor identityId={null} onDone={() => {}} />);
+  await userEvent.type(await screen.findByLabelText("Name"), "Lab");
+  await userEvent.type(screen.getByLabelText("Username"), "open");
+  await userEvent.click(screen.getByRole("radio", { name: /None \(username only\)/ }));
+  expect(document.querySelector("input[type=password], textarea")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: /create identity/i }));
+  await waitFor(() => expect(commands.saveIdentity).toHaveBeenLastCalledWith({ id: null, label: "Lab", username: "open", auth_type: "none", password: null, key_id: null }));
+});

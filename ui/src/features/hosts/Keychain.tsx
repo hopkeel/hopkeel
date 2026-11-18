@@ -8,7 +8,7 @@ import "./hosts.css";
 
 const SUBS = ["Identities", "Keys", "Known hosts"] as const;
 const slug = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
-const AUTH = { key: "SSH key", password: "password", agent: "SSH agent", keyboard_interactive: "asks each time" } as const;
+const AUTH = { key: "SSH key", password: "password", agent: "SSH agent", keyboard_interactive: "asks each time", none: "username only" } as const;
 
 /** Keychain tool tab: identities, keys and known hosts. */
 export function Keychain() {

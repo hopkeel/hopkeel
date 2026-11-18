@@ -8,6 +8,7 @@ const METHODS: [AuthType, string, string][] = [
   ["password", "Password", "Sealed in the vault"],
   ["agent", "SSH agent", "Keys stay in your agent"],
   ["keyboard_interactive", "Ask each time", "Prompts when you connect"],
+  ["none", "None (username only)", "For servers that need no authentication"],
 ];
 type KeyMode = "generate" | "saved" | "import";
 

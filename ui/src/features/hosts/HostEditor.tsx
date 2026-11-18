@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
 import { commands, type HostForm } from "../../bindings";
-import { errText, mutate } from "../../state/hosts";
+import { errText, mutate, useHosts } from "../../state/hosts";
 import {
   EMPTY_TERM, IdentitySelect, InheritRow, JumpPicker, Modal, TerminalEditor, envText, identityName, jumpText, inheritedJump, loadChain, mergedEnv, nearest, parseEnv, termText, type Level,
 } from "./common";
 
-const blank = (folder: string[]): HostForm => ({ id: null, label: "", hostname: "", port: null, folder, identity: null, jump: null, env: {}, startup_snippet: null, tags: [], terminal: null });
+const blank = (folder: string[]): HostForm => ({ id: null, label: "", hostname: "", port: null, username: null, folder, identity: null, jump: null, env: {}, startup_snippet: null, tags: [], terminal: null });
 export const splitPath = (t: string) => t.split("/").map((x) => x.trim()).filter(Boolean);
 const envLines = (e: Record<string, string>) => Object.entries(e).map(([k, v]) => `${k}=${v}`).join("\n");
 
@@ -16,6 +16,7 @@ export function HostEditor({ hostId, folder, onClose }: { hostId: string | null;
   const [env, setEnv] = useState<string | null>(null); // null: no host-level variables
   const [folderText, setFolderText] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const identities = useHosts((s) => s.identities);
 
   useEffect(() => {
     (hostId ? commands.getHost(hostId) : Promise.resolve(blank(folder))).then((h) => {
@@ -30,6 +31,8 @@ export function HostEditor({ hostId, folder, onClose }: { hostId: string | null;
   const set = (p: Partial<HostForm>) => setF({ ...f, ...p });
 
   const inhId = nearest(chain, "identity");
+  const resolvedId = f.identity !== null ? f.identity || null : inhId?.value ?? null;
+  const idUser = identities.find((i) => i.id === resolvedId)?.username;
   const inhJump = inheritedJump(chain, f.id);
   const inhTerm = nearest(chain, "terminal");
   const inhEnv = mergedEnv(chain);
@@ -37,7 +40,7 @@ export function HostEditor({ hostId, folder, onClose }: { hostId: string | null;
 
   async function save() {
     if (!f) return;
-    const form = { ...f, folder: splitPath(folderText), identity: f.identity || null, env: env === null ? {} : parseEnv(env) };
+    const form = { ...f, username: f.username?.trim() || null, folder: splitPath(folderText), identity: f.identity || null, env: env === null ? {} : parseEnv(env) };
     const e = await mutate(() => commands.saveHost(form));
     e ? setErr(e) : onClose();
   }
@@ -55,7 +58,8 @@ export function HostEditor({ hostId, folder, onClose }: { hostId: string | null;
         <label>Tags<input value={f.tags.join(" ")} placeholder="postgres eu-west" onChange={(e) => set({ tags: e.target.value.split(/[\s,]+/).map((t) => t.replace(/^#/, "")).filter(Boolean) })} /></label>
 
         <h3>Login</h3>
-        <InheritRow label="Identity" own={f.identity !== null} shown="None"
+        <label>Username<input autoComplete="off" value={f.username ?? ""} placeholder={idUser ?? "e.g. admin"} onChange={(e) => set({ username: e.target.value })} /></label>
+        <InheritRow label="Identity" own={f.identity !== null} shown="None — sign in with username only"
           inherited={inhId && { value: identityName(inhId.value), from: inhId.from }}
           editor={<IdentitySelect label="Identity for this host" value={f.identity} onChange={(identity) => set({ identity: identity ?? "" })} />}
           onOverride={() => set({ identity: inhId?.value ?? "" })} onReset={() => set({ identity: null })} />
@@ -76,6 +80,7 @@ export function HostEditor({ hostId, folder, onClose }: { hostId: string | null;
           editor={<TerminalEditor value={f.terminal ?? EMPTY_TERM} onChange={(terminal) => set({ terminal })} />}
           onOverride={() => set({ terminal: inhTerm?.value ?? EMPTY_TERM })} onReset={() => set({ terminal: null })} />
 
+        {!f.username?.trim() && !resolvedId && <p className="dim">Connecting will need a username or an identity.</p>}
         {err && <p role="alert" className="err">{err}</p>}
         <div className="dlg-actions">
           <button type="button" className="btn" onClick={onClose}>Cancel</button>
