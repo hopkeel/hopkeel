@@ -37,7 +37,9 @@ export function routeLine(s: Session, hops: number): string {
     }
     case "connecting": {
       const at = s.progress.find((p) => p.state.type !== "Up") ?? s.progress[s.progress.length - 1];
-      return at ? `Connecting · hop ${at.hop_index + 1} of ${n}` : "Connecting";
+      if (!at) return "Connecting";
+      // Without a saved host the chain length is unknown, so no "of M".
+      return hops > 0 ? `Connecting · hop ${at.hop_index + 1} of ${n}` : `Connecting · hop ${at.hop_index + 1}`;
     }
     case "failed": {
       const f = s.progress.find((p) => p.state.type === "Failed");

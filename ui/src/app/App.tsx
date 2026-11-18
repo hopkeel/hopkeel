@@ -75,6 +75,11 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
     [current, close],
   );
 
+  // The palette's Close tab command uses the same path as Ctrl+W.
+  useEffect(() => {
+    useUi.setState({ closeTab });
+  }, [closeTab]);
+
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const inTerminal = e.target instanceof Element && !!e.target.closest(".xterm");

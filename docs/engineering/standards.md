@@ -340,8 +340,11 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   `gate: bindings` + `review`
 - **TB-03** Capabilities are minimal. Today they are the app's own `allow-*` permissions plus
   `core:event:default`, `dialog:allow-open` and the custom window frame's `core:window:*` set
-  (minimize, toggle-maximize, internal-toggle-maximize, close, start-dragging, is-maximized,
-  start-resize-dragging). A new plugin permission needs a stated reason in
+  (minimize, toggle-maximize, internal-toggle-maximize for the drag region's double-click, close,
+  start-dragging, is-maximized). Edge resizing is native (tauri-runtime-wry), so
+  `start-resize-dragging` is not granted. `src-tauri/tauri.macos.conf.json` replaces the whole
+  `app.windows` array (JSON Merge Patch), so it repeats title, width, height, minWidth and
+  `dragDropEnabled`: keep it in sync with `tauri.conf.json`. A new plugin permission needs a stated reason in
   the change.
   **Why:** the webview is the attack surface. `review`
 - **TB-04** The CSP stays strict: no remote origins, no `unsafe-eval`, no new relaxations. The
@@ -409,7 +412,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   plain Ctrl+F, Ctrl+K and Ctrl+W inside the terminal reach the shell. A new shortcut is shown through the
   palette's `shortcut` field.
   **Why:** the terminal is the primary input surface. `review`
-- **A-07** Colour is never the only signal; the tab state dot is a `role="img"` with a state label. Motion
+- **A-07** Colour is never the only signal; the tab state dots differ by shape and carry a state label. Motion
   respects `prefers-reduced-motion`, as in `theme/motion.css`.
   **Why:** colour-blind users and users sensitive to motion. `review`
 

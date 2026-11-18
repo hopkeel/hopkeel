@@ -72,8 +72,8 @@ registerCommand({
   keywords: ["session", "disconnect"],
   shortcut: IS_MAC ? "⌘W" : "Ctrl+W",
   run: () => {
-    const id = useUi.getState().active;
-    if (id in useSessions.getState().sessions) useSessions.getState().close(id);
+    const { active, closeTab } = useUi.getState();
+    closeTab(active);
   },
 });
 registerCommand({

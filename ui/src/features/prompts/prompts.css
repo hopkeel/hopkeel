@@ -1,6 +1,7 @@
 .dlg-overlay {
   position: fixed;
   inset: 0;
+  top: 40px; /* leaves the title bar usable for dragging and the window buttons */
   background: rgba(0, 0, 0, 0.55);
 }
 .dlg {

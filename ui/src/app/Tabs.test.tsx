@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -33,6 +33,7 @@ vi.mock("../features/hosts/Keychain", async () => {
     },
   };
 });
+import { listCommands } from "../features/palette/commands";
 import { useSessions } from "../state/sessions";
 import { Shell } from "./App";
 
@@ -71,10 +72,7 @@ it("close button and middle-click close a session tab; focus returns to Hosts", 
   expect(screen.queryByRole("tab", { name: /c@d/ })).toBeNull();
   await vi.waitFor(() => expect(screen.getByRole("tab", { name: /Hosts/ })).toHaveFocus());
   const { fireEvent } = await import("@testing-library/react");
-  fireEvent(
-    screen.getByRole("tab", { name: /a@b/ }).parentElement!,
-    new MouseEvent("auxclick", { button: 1, bubbles: true }),
-  );
+  fireEvent(screen.getByRole("tab", { name: /a@b/ }), new MouseEvent("auxclick", { button: 1, bubbles: true }));
   expect(screen.queryByRole("tab", { name: /a@b/ })).toBeNull();
 });
 
@@ -93,4 +91,17 @@ it("Keychain opens as a closable tool tab that stays mounted while hidden", asyn
   expect(unmounts).not.toHaveBeenCalledWith("keychain");
   await userEvent.click(screen.getByRole("button", { name: "Close Keychain" }));
   expect(screen.queryByRole("tab", { name: "Keychain" })).toBeNull();
+});
+
+it("the palette's Close tab closes the Keychain like Ctrl+W and returns focus to Hosts", async () => {
+  render(<Shell />);
+  await userEvent.click(screen.getByRole("button", { name: "open keychain" }));
+  expect(screen.getByRole("tab", { name: "Keychain" })).toHaveAttribute("aria-selected", "true");
+  act(() => {
+    void listCommands()
+      .find((c) => c.id === "tab.close")
+      ?.run();
+  });
+  expect(screen.queryByRole("tab", { name: "Keychain" })).toBeNull();
+  await vi.waitFor(() => expect(screen.getByRole("tab", { name: /Hosts/ })).toHaveFocus());
 });

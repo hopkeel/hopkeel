@@ -45,9 +45,9 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           background: "#0B0D10",
           foreground: "#D7DCE3",
           cursor: "#5EEAD4",
-          scrollbarSliderBackground: "#2c323c",
-          scrollbarSliderHoverBackground: "#4a525f",
-          scrollbarSliderActiveBackground: "#4a525f",
+          scrollbarSliderBackground: "#626b79",
+          scrollbarSliderHoverBackground: "#7d8696",
+          scrollbarSliderActiveBackground: "#7d8696",
         },
       });
       const fit = new FitAddon();

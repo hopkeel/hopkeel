@@ -47,6 +47,7 @@ it("routeLine words each state without inventing hops", () => {
   expect(routeLine(s({ state: "up", progress: [hop(0, up), hop(1, up)] }), 0)).toBe("Connected through 1 jump");
   expect(routeLine(s({ state: "up", progress: [hop(0, up)] }), 0)).toBe("Connected directly");
   expect(routeLine(s({}), 0)).toBe("Connecting");
+  expect(routeLine(s({ progress: [hop(0, up), hop(1, { type: "Authenticating" })] }), 0)).toBe("Connecting · hop 2");
   expect(routeLine(s({ progress: [hop(0, up), hop(1, { type: "Authenticating" })] }), 3)).toBe(
     "Connecting · hop 2 of 3",
   );

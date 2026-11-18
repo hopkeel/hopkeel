@@ -6,6 +6,8 @@ type Store = {
   editor: { kind: EditorKind } | null;
   /** The active tab id, mirrored from Shell so commands can act on it. */
   active: string;
+  /** Registered by Shell; closes a tab exactly like Ctrl+W (Hosts never closes, focus returns to Hosts). */
+  closeTab: (id: string) => void;
   /** Registered by App; returns the UI to the unlock screen. */
   onLocked: () => void;
   /** Bumped on lock so views can drop transient state (pending prompts). */
@@ -36,6 +38,7 @@ const readOpen = () => {
 export const useUi = create<Store>(() => ({
   editor: null,
   active: "hosts",
+  closeTab: () => {},
   onLocked: () => {},
   locks: 0,
   railOpen: readOpen(),

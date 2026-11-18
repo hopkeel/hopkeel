@@ -14,8 +14,8 @@
   --warning: #f5a524;
   --danger: #f87171;
   --focus: #8ab4f8;
-  --scroll-thumb: #2c323c;
-  --scroll-thumb-hover: #4a525f;
+  --scroll-thumb: #626b79;
+  --scroll-thumb-hover: #7d8696;
   --font-ui: "Inter", system-ui, sans-serif;
   --font-head: "Space Grotesk", "Inter", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
@@ -37,8 +37,8 @@
   --warning: #8f5200;
   --danger: #b91c1c;
   --focus: #1a56db;
-  --scroll-thumb: #c3c9d2;
-  --scroll-thumb-hover: #9aa3af;
+  --scroll-thumb: #848d9b;
+  --scroll-thumb-hover: #6b7380;
 }
 body {
   margin: 0;

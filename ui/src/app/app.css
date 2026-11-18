@@ -5,7 +5,10 @@
   background: var(--ground);
 }
 /* Title bar: 40px, tabs sit on its bottom edge. Only the tab strip scrolls; the pill and window buttons never move off. */
+/* Radix modal dialogs set body pointer-events: none; the frame stays usable (drag, window buttons)
+   while the tabs and actions do not, so nothing closes a session under a prompt. */
 .titlebar {
+  pointer-events: auto;
   display: flex;
   align-items: flex-end;
   gap: 2px;
@@ -133,7 +136,8 @@
 .tab-x:focus-visible {
   outline-offset: 0;
 }
-/* Status dot: filled accent = up, accent ring = connecting, filled danger = failed, grey ring = closed. */
+/* Status dot, shape as well as colour (A-07): filled circle = up, hollow circle = connecting,
+   filled diamond = failed, hollow square = closed. */
 .dot,
 .node {
   flex-shrink: 0;
@@ -151,11 +155,14 @@
 .dot[data-state="failed"],
 .node[data-state="failed"] {
   background: var(--danger);
+  border-radius: 1px;
+  transform: rotate(45deg);
 }
 .dot[data-state="closed"],
 .node[data-state="closed"] {
   background: transparent;
   border: 1.4px solid var(--text-dim);
+  border-radius: 1px;
 }
 .route-card {
   position: fixed;
@@ -248,11 +255,12 @@
   align-self: stretch;
   min-width: 8px;
 }
+/* Never shrinks: the tab strip gives way (and scrolls) first; the window's minWidth keeps all of this on screen. */
 .bar-actions {
   display: flex;
   align-items: center;
   align-self: stretch;
-  min-width: 0;
+  flex-shrink: 0;
   gap: 6px;
   padding-right: 6px;
 }
@@ -260,10 +268,8 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  flex: 0 1 250px;
-  min-width: 0;
+  width: 250px;
   height: 28px;
-  overflow: hidden;
   white-space: nowrap;
   padding: 0 6px 0 10px;
   background: var(--ground);
@@ -321,4 +327,7 @@
 }
 .panel[hidden] {
   display: none;
+}
+body:has([role="dialog"][data-state="open"]) :is(.tablist, .new-tab, .bar-actions) {
+  pointer-events: none;
 }

@@ -2,6 +2,7 @@
 
 mod commands;
 mod error;
+mod menu;
 mod state;
 
 use commands::{hosts, keys, prompt, session, vault};
@@ -70,12 +71,14 @@ fn main() {
         app_state.paths.keys = d;
     }
     let builder = specta_builder();
+    let app = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let app = app.menu(menu::app_menu);
     #[expect(
         clippy::expect_used,
         reason = "startup: if the Tauri runtime cannot run there is no app, and the panic says why"
     )]
-    tauri::Builder::default()
-        .plugin(tauri_plugin_dialog::init())
+    app.plugin(tauri_plugin_dialog::init())
         .manage(std::sync::Arc::new(app_state))
         .invoke_handler(builder.invoke_handler())
         .run(tauri::generate_context!())

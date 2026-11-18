@@ -86,13 +86,29 @@ it("route card shows the hops from progress on focus and hides on Escape", async
   act(() => tab.focus());
   const card = screen.getByRole("tooltip");
   expect(tab).toHaveAttribute("aria-describedby", card.id);
-  expect(card).toHaveTextContent("Connecting · hop 2 of 2");
+  expect(card).toHaveTextContent("Connecting · hop 2");
+  expect(card).not.toHaveTextContent(" of ");
   expect(within(card).getByText("bastion")).toBeInTheDocument();
   expect(within(card).getByText("Connected")).toBeInTheDocument();
   expect(within(card).getByText("Authenticating")).toBeInTheDocument();
   await userEvent.keyboard("{Escape}");
   expect(screen.queryByRole("tooltip")).toBeNull();
   expect(tab).not.toHaveAttribute("aria-describedby");
+});
+
+it("route card opens on hover, closes on unhover, and Esc dismisses it with focus elsewhere", async () => {
+  const id = open("db");
+  useSessions.getState().markUp(id);
+  render(<Shell />);
+  const tab = screen.getByRole("tab", { name: /db/ });
+  await userEvent.hover(tab);
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Connected directly");
+  await userEvent.unhover(tab);
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  await userEvent.hover(tab);
+  expect(document.activeElement).toBe(document.body);
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("tooltip")).toBeNull();
 });
 
 it("the pill and the + button open the palette", async () => {

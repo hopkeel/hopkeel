@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
 import { IS_MAC } from "./platform";
@@ -54,9 +54,18 @@ export function Tabs({
     if (r) setPeek({ id, top: r.bottom + 4, left: r.left });
   };
   const hide = () => setPeek(null);
+  // Esc dismisses the card wherever focus is, including when the mouse opened it (WCAG 1.4.13).
+  const peeking = peek !== null;
+  useEffect(() => {
+    if (!peeking) return;
+    const onEsc = (e: globalThis.KeyboardEvent) => {
+      if (e.key === "Escape") setPeek(null);
+    };
+    document.addEventListener("keydown", onEsc);
+    return () => document.removeEventListener("keydown", onEsc);
+  }, [peeking]);
 
   function onKey(e: KeyboardEvent) {
-    if (e.key === "Escape") return hide();
     if (!list.current) return;
     const tabs = [...list.current.querySelectorAll<HTMLElement>('[role="tab"]')];
     const i = tabs.findIndex((x) => x === document.activeElement);
@@ -151,16 +160,7 @@ function Tab({
   onUnpeek?: () => void;
 }) {
   return (
-    <span
-      className="tab-wrap"
-      data-active={active}
-      data-terminal={terminal || undefined}
-      onAuxClick={(e) => {
-        if (e.button === 1) onClose?.();
-      }}
-      onMouseEnter={(e) => onPeek?.(e.currentTarget)}
-      onMouseLeave={onUnpeek}
-    >
+    <span className="tab-wrap" data-active={active} data-terminal={terminal || undefined}>
       <button
         role="tab"
         id={`tab-${id}`}
@@ -172,6 +172,11 @@ function Tab({
         tabIndex={active ? 0 : -1}
         className="tab"
         onClick={() => onSelect(id)}
+        onAuxClick={(e) => {
+          if (e.button === 1) onClose?.();
+        }}
+        onMouseEnter={(e) => onPeek?.(e.currentTarget.parentElement)}
+        onMouseLeave={onUnpeek}
         onFocus={(e) => onPeek?.(e.currentTarget.parentElement)}
         onBlur={onUnpeek}
       >
