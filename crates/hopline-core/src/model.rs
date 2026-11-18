@@ -89,6 +89,9 @@ pub struct Host {
     pub hostname: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port: Option<u16>,
+    /// Overrides the identity's username.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub identity: Option<EntityId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -119,14 +122,20 @@ pub struct FolderSettings {
     pub terminal: Option<TerminalPrefs>,
 }
 
-/// Serialized as a table with `type = "password" | "key" | "agent" | "keyboard_interactive"`.
+/// Serialized as a table with `type = "password" | "key" | "agent" | "keyboard_interactive" | "none"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "AuthRaw", into = "AuthRaw")]
 pub enum AuthMethod {
-    Password { secret: EntityId },
-    Key { key: EntityId },
+    Password {
+        secret: EntityId,
+    },
+    Key {
+        key: EntityId,
+    },
     Agent,
     KeyboardInteractive,
+    /// Username only; the server accepts SSH `none` authentication.
+    None,
 }
 
 // serde ignores `deny_unknown_fields` on internally tagged enums, so the wire
@@ -149,6 +158,7 @@ enum AuthKind {
     Key,
     Agent,
     KeyboardInteractive,
+    None,
 }
 
 impl TryFrom<AuthRaw> for AuthMethod {
@@ -160,6 +170,7 @@ impl TryFrom<AuthRaw> for AuthMethod {
             (AuthKind::Key, None, Some(key)) => Ok(Self::Key { key }),
             (AuthKind::Agent, None, None) => Ok(Self::Agent),
             (AuthKind::KeyboardInteractive, None, None) => Ok(Self::KeyboardInteractive),
+            (AuthKind::None, None, None) => Ok(Self::None),
             _ => Err("auth: fields do not match `type` (password needs secret, key needs key, others take none)".into()),
         }
     }
@@ -172,6 +183,7 @@ impl From<AuthMethod> for AuthRaw {
             AuthMethod::Key { key } => (AuthKind::Key, None, Some(key)),
             AuthMethod::Agent => (AuthKind::Agent, None, None),
             AuthMethod::KeyboardInteractive => (AuthKind::KeyboardInteractive, None, None),
+            AuthMethod::None => (AuthKind::None, None, None),
         };
         Self { kind, secret, key }
     }
@@ -278,6 +290,7 @@ mod tests {
             label: "Web".into(),
             hostname: "web.example.com".into(),
             port: Some(2222),
+            username: None,
             identity: Some(EntityId::new()),
             jump: Some(vec![EntityId::new(), EntityId::new(), EntityId::new()]),
             env: BTreeMap::from([("LANG".into(), "C".into())]),
@@ -324,6 +337,28 @@ mod tests {
         let s = toml::to_string(&i).unwrap();
         assert!(s.contains("type = \"agent\""), "{s}");
         assert_eq!(toml::from_str::<Identity>(&s).unwrap(), i);
+    }
+
+    #[test]
+    fn none_auth_and_host_username_roundtrip() {
+        let i = Identity {
+            id: EntityId::new(),
+            slug: "open".into(),
+            label: "Open".into(),
+            username: "open".into(),
+            auth: AuthMethod::None,
+        };
+        let s = toml::to_string(&i).unwrap();
+        assert!(s.contains("type = \"none\""), "{s}");
+        assert_eq!(toml::from_str::<Identity>(&s).unwrap(), i);
+        let bad = s.replace("type = \"none\"", "type = \"none\", secret = \"x\"");
+        assert!(toml::from_str::<Identity>(&bad).is_err());
+
+        let mut h = host();
+        h.username = Some("admin".into());
+        let s = toml::to_string(&h).unwrap();
+        assert!(s.contains("username = \"admin\""), "{s}");
+        assert_eq!(toml::from_str::<Host>(&s).unwrap(), h);
     }
 
     #[test]

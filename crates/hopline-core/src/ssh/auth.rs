@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use russh::client::{AuthResult, Handle, Handler, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::client::{AgentClient, AgentStream};
 use russh::keys::{decode_secret_key, HashAlg, PrivateKey, PrivateKeyWithHashAlg};
-use russh::{AgentAuthError, MethodSet};
+use russh::{AgentAuthError, MethodKind, MethodSet};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::error::{CoreError, Result};
@@ -36,6 +36,11 @@ pub enum ResolvedAuth {
     /// `SSH_AUTH_SOCK` on Unix; the OpenSSH named pipe, then Pageant, on Windows.
     Agent,
     KeyboardInteractive,
+    /// SSH `none` authentication: the server needs only a username.
+    None,
+    /// Like `ssh user@host`: none, then the agent, keyboard-interactive and a password
+    /// prompt, on one session. Nothing is stored.
+    Default,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,6 +106,8 @@ pub(crate) async fn authenticate<H: Handler>(
         }
         ResolvedAuth::KeyboardInteractive => keyboard_interactive(h, hop, prompter).await?,
         ResolvedAuth::Agent => agent(h, hop, agent_sock).await?,
+        ResolvedAuth::None => h.authenticate_none(user).await?,
+        ResolvedAuth::Default => default_auth(h, hop, prompter, agent_sock).await?,
     };
     match res {
         AuthResult::Success => Ok(()),
@@ -108,6 +115,51 @@ pub(crate) async fn authenticate<H: Handler>(
             remaining_methods, ..
         } => Err(failed(hop, offered(&remaining_methods))),
     }
+}
+
+/// Each step uses the methods the server listed after the previous failure.
+async fn default_auth<H: Handler>(
+    h: &mut Handle<H>,
+    hop: &Hop,
+    prompter: &dyn Prompter,
+    agent_sock: Option<PathBuf>,
+) -> Result<AuthResult> {
+    let mut res = h.authenticate_none(hop.username.clone()).await?;
+    let offers = |r: &AuthResult| match r {
+        AuthResult::Failure {
+            remaining_methods, ..
+        } => remaining_methods.clone(),
+        AuthResult::Success => MethodSet::empty(),
+    };
+    if matches!(res, AuthResult::Success) {
+        return Ok(res);
+    }
+    if offers(&res).contains(&MethodKind::PublicKey) {
+        // No agent, no keys or a refusal are not fatal here; a lost connection is.
+        if let Ok(r) = try_agent(h, hop, agent_sock).await? {
+            res = r;
+        }
+    }
+    if matches!(res, AuthResult::Success) {
+        return Ok(res);
+    }
+    if offers(&res).contains(&MethodKind::KeyboardInteractive) {
+        res = keyboard_interactive(h, hop, prompter).await?;
+        if matches!(res, AuthResult::Success) {
+            return Ok(res);
+        }
+    }
+    if offers(&res).contains(&MethodKind::Password) {
+        let answer = prompter
+            .keyboard_interactive(&hop.label, "", "", vec![("Password: ".to_string(), false)])
+            .await
+            .and_then(|a| a.into_iter().next())
+            .ok_or_else(|| failed(hop, "password prompt cancelled"))?;
+        res = h
+            .authenticate_password(hop.username.clone(), answer.expose_secret())
+            .await?;
+    }
+    Ok(res)
 }
 
 /// `PrivateKey` zeroizes its secret half on drop.
@@ -236,17 +288,27 @@ async fn agent<H: Handler>(
     hop: &Hop,
     sock: Option<PathBuf>,
 ) -> Result<AuthResult> {
-    let mut agent = connect_agent(sock)
-        .await
-        .map_err(|e| failed(hop, format!("no SSH agent available: {e}")))?;
-    let ids = agent
-        .request_identities()
-        .await
-        .map_err(|e| failed(hop, format!("SSH agent error: {e}")))?;
+    try_agent(h, hop, sock).await?.map_err(|e| failed(hop, e))
+}
+
+/// The inner `Err` is why the agent could not be used; the outer one is fatal.
+async fn try_agent<H: Handler>(
+    h: &mut Handle<H>,
+    hop: &Hop,
+    sock: Option<PathBuf>,
+) -> Result<std::result::Result<AuthResult, String>> {
+    let mut agent = match connect_agent(sock).await {
+        Ok(a) => a,
+        Err(e) => return Ok(Err(format!("no SSH agent available: {e}"))),
+    };
+    let ids = match agent.request_identities().await {
+        Ok(i) => i,
+        Err(e) => return Ok(Err(format!("SSH agent error: {e}"))),
+    };
     if ids.is_empty() {
-        return Err(failed(hop, "SSH agent holds no keys"));
+        return Ok(Err("SSH agent holds no keys".into()));
     }
-    let mut last = Err(failed(hop, "SSH agent could not sign"));
+    let mut last = Err("SSH agent could not sign".to_string());
     for id in ids {
         let key = id.public_key().into_owned();
         let hash = rsa_hash(h, key.algorithm().is_rsa()).await?;
@@ -254,7 +316,7 @@ async fn agent<H: Handler>(
             .authenticate_publickey_with(hop.username.clone(), key, hash, &mut agent)
             .await
         {
-            Ok(AuthResult::Success) => return Ok(AuthResult::Success),
+            Ok(AuthResult::Success) => return Ok(Ok(AuthResult::Success)),
             Ok(f) => last = Ok(f),
             // The agent declined or failed to sign with this key; try the next one.
             Err(AgentAuthError::Key(_)) => {}
@@ -265,7 +327,7 @@ async fn agent<H: Handler>(
             }
         }
     }
-    last
+    Ok(last)
 }
 
 #[cfg(test)]

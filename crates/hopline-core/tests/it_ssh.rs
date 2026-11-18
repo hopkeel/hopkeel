@@ -418,6 +418,82 @@ async fn keyboard_interactive_auth() {
     assert!(matches!(e, CoreError::AuthFailed { .. }), "{e:?}");
 }
 
+async fn connect_default(user: &str, p: Arc<Scripted>) -> hopline_core::Result<Connection> {
+    let mut h = hop(ResolvedAuth::Default);
+    h.username = user.into();
+    let missing = std::env::temp_dir().join("hopline-no-such-agent.sock");
+    let (c, _) = within(Connection::connect_with(
+        h,
+        &known(Some(host_pub("direct"))),
+        p,
+        Transport::Tcp,
+        Some(missing),
+        CONNECT_TIMEOUT,
+    ))
+    .await?;
+    Ok(c)
+}
+
+#[tokio::test]
+async fn none_auth_open_user() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let p = Scripted::new();
+    let mut h = hop(ResolvedAuth::None);
+    h.username = "open".into();
+    let (c, _) = within(Connection::connect(
+        h,
+        &known(Some(host_pub("direct"))),
+        p.clone(),
+        Transport::Tcp,
+    ))
+    .await
+    .unwrap();
+    assert_echo(&c).await;
+    assert!(p.calls().is_empty(), "{:?}", p.calls());
+
+    // `test` has a password, so none is refused.
+    let e = connect(ResolvedAuth::None, Scripted::new())
+        .await
+        .err()
+        .unwrap();
+    assert!(matches!(e, CoreError::AuthFailed { .. }), "{e:?}");
+}
+
+#[tokio::test]
+async fn default_auth_open_user() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let p = Scripted::new();
+    let c = connect_default("open", p.clone()).await.unwrap();
+    assert_echo(&c).await;
+    assert!(p.calls().is_empty(), "{:?}", p.calls());
+}
+
+#[tokio::test]
+async fn default_auth_falls_through_to_prompt() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let p = Scripted::with(HostKeyDecision::Reject, None, Some("test"));
+    let c = connect_default("test", p.clone()).await.unwrap();
+    assert_echo(&c).await;
+    assert!(!p.calls().is_empty());
+}
+
+#[tokio::test]
+async fn default_auth_cancel_is_final() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let p = Scripted::new();
+    let e = connect_default("test", p.clone()).await.err().unwrap();
+    assert!(matches!(e, CoreError::AuthFailed { .. }), "{e:?}");
+    assert_eq!(p.calls().len(), 1, "{:?}", p.calls());
+}
+
 /// `ssh-agent` in the foreground on a private socket; killed on drop.
 struct Agent {
     child: std::process::Child,
@@ -1078,6 +1154,7 @@ fn build_hops_from_vault_inheritance() {
         label: label.into(),
         hostname: format!("{label}.internal"),
         port,
+        username: None,
         identity: identity.map(|i| i.id),
         jump: None,
         env: Default::default(),
@@ -1149,10 +1226,30 @@ fn build_hops_from_vault_inheritance() {
     match build_hops(&v, &ks, lone.id).err().unwrap() {
         CoreError::AuthFailed { hop, reason } => {
             assert_eq!(hop, "lone");
-            assert_eq!(reason, "no identity configured for lone");
+            assert_eq!(reason, "no username or identity configured for lone");
         }
         e => panic!("{e:?}"),
     }
+
+    // The other three cells: username only, identity only (above), and both.
+    let mut named = host("named", None, None);
+    named.username = Some("pat".into());
+    let mut over = host("over", None, Some(&agent));
+    over.username = Some("pat".into());
+    let open = ident("open", "ignored", AuthMethod::None);
+    v.put_identity(open.clone()).unwrap();
+    let mut none_id = host("noneid", None, Some(&open));
+    none_id.username = Some("pat".into());
+    for h in [&named, &over, &none_id] {
+        v.put_host(&root, h.clone()).unwrap();
+    }
+    let one = |h: &Host| build_hops(&v, &ks, h.id).unwrap().remove(0);
+    let (a, b, c) = (one(&named), one(&over), one(&none_id));
+    assert_eq!((a.username.as_str(), a.identity), ("pat", None));
+    assert!(matches!(a.auth, ResolvedAuth::Default));
+    assert_eq!((b.username.as_str(), b.identity), ("pat", Some(agent.id)));
+    assert!(matches!(b.auth, ResolvedAuth::Agent));
+    assert!(matches!(c.auth, ResolvedAuth::None));
 }
 
 /// A shell nobody reads must not stall its connection. (The 64 MiB overflow close is not

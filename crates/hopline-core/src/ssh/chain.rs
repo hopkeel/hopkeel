@@ -48,9 +48,19 @@ fn flatten(
 fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost) -> Result<Hop> {
     let label = r.host.label;
     let Some(identity) = r.identity else {
-        return Err(CoreError::AuthFailed {
-            reason: format!("no identity configured for {label}"),
-            hop: label,
+        let Some(username) = r.host.username else {
+            return Err(CoreError::AuthFailed {
+                reason: format!("no username or identity configured for {label}"),
+                hop: label,
+            });
+        };
+        return Ok(Hop {
+            label,
+            host: r.host.hostname,
+            port: r.host.port.unwrap_or(22),
+            username,
+            identity: None,
+            auth: ResolvedAuth::Default,
         });
     };
     let auth = match identity.auth {
@@ -69,12 +79,13 @@ fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost) -> Result<Hop> {
         }
         AuthMethod::Agent => ResolvedAuth::Agent,
         AuthMethod::KeyboardInteractive => ResolvedAuth::KeyboardInteractive,
+        AuthMethod::None => ResolvedAuth::None,
     };
     Ok(Hop {
         label,
         host: r.host.hostname,
         port: r.host.port.unwrap_or(22),
-        username: identity.username,
+        username: r.host.username.unwrap_or(identity.username),
         identity: Some(identity.id),
         auth,
     })
@@ -106,6 +117,8 @@ fn credentials(hop: &Hop) -> String {
         (None, ResolvedAuth::Key { .. }) => "key".into(),
         (None, ResolvedAuth::Agent) => "agent".into(),
         (None, ResolvedAuth::KeyboardInteractive) => "keyboard-interactive".into(),
+        (None, ResolvedAuth::None) => "none".into(),
+        (None, ResolvedAuth::Default) => "default".into(),
     }
 }
 /// Locked while dialling, so concurrent routes through the same prefix dial it once.

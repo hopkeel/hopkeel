@@ -14,6 +14,7 @@ fn host(label: &str) -> Host {
         label: label.into(),
         hostname: format!("{label}.example.com"),
         port: None,
+        username: None,
         identity: None,
         jump: None,
         env: BTreeMap::new(),

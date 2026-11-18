@@ -183,6 +183,7 @@ fn new_host(label: &str, hostname: &str, port: Option<u16>, identity: Option<Ent
         label: label.into(),
         hostname: hostname.into(),
         port,
+        username: None,
         identity,
         jump: None,
         env: Default::default(),

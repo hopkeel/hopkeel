@@ -7,3 +7,7 @@ AllowTcpForwarding yes
 PermitRootLogin no
 UsePAM yes
 LogLevel VERBOSE
+
+# `open` has an empty password and signs in with SSH none authentication.
+Match User open
+    PermitEmptyPasswords yes
