@@ -20,6 +20,7 @@ const h = (id: string, folder: string[]) => ({
   username: null,
   identity: null,
   auth: null,
+  terminal: null,
 });
 const props = {
   connectedCount: 0,

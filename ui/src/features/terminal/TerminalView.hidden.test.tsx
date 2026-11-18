@@ -7,6 +7,8 @@ const refresh = vi.fn();
 let lose: () => void = () => {};
 let roCb: () => void = () => {};
 let opts: Record<string, unknown> = {};
+const constructed: Record<string, unknown>[] = [];
+const sessionSaw: { fontSize: unknown; fits: number }[] = [];
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     unicode = { activeVersion: "" };
@@ -14,6 +16,7 @@ vi.mock("@xterm/xterm", () => ({
     constructor(o: Record<string, unknown>) {
       this.options = { ...o };
       opts = this.options;
+      constructed.push({ ...o });
     }
     cols = 80;
     rows = 24;
@@ -54,7 +57,13 @@ vi.mock("@xterm/addon-webgl", () => ({
     dispose() {}
   },
 }));
-vi.mock("./useSession", () => ({ useSession: () => {} }));
+vi.mock("./useSession", () => ({
+  useSession: (_id: string, t: { options: { fontSize?: unknown } } | null) => {
+    if (t && !sessionSaw.length) sessionSaw.push({ fontSize: t.options.fontSize, fits: fit.mock.calls.length });
+  },
+}));
+import type { HostSummary } from "../../bindings";
+import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { toggleRail } from "../../state/ui";
 import { TerminalView } from "./TerminalView";
@@ -65,7 +74,24 @@ const termHost = (c: HTMLElement) => {
   return el;
 };
 
+const HOST: HostSummary = {
+  id: "h1",
+  label: "db",
+  folder: [],
+  hostname: "10.0.0.1",
+  port: 22,
+  tags: [],
+  chain_labels: [],
+  username: null,
+  identity: null,
+  auth: null,
+  terminal: null,
+};
+
 beforeEach(() => {
+  constructed.length = 0;
+  sessionSaw.length = 0;
+  useHosts.setState({ hosts: [] });
   fit.mockReset();
   refresh.mockReset();
   vi.stubGlobal(
@@ -193,34 +219,35 @@ it("session warnings: announced, dismissible, shown again for a new one, and nev
   expect(live).toHaveTextContent("1 warning(s): second");
 });
 
-it("applies the host's resolved settings when the session opens, refitting only a visible terminal", async () => {
-  const s = useSessions.getState();
-  const id = s.open({ hostId: "h1" });
-  const { container } = render(<TerminalView sessionId={id} />);
-  await act(async () => {}); // xterm is created once the font-load promise settles
-  expect(opts).toMatchObject({ fontFamily: "JetBrains Mono, monospace", fontSize: 14 });
-  fit.mockClear();
-  refresh.mockClear();
-  // Opened while the tab is hidden: options change, but a 0x0 host is never fitted.
-  await act(async () =>
-    s.markUp(id, { font_family: "Fira Code", font_size: 40, theme: "nope", encoding: null, term: null }),
-  );
-  expect(opts).toMatchObject({ fontFamily: "Fira Code, JetBrains Mono, monospace", fontSize: 32 });
-  expect(opts.theme).toMatchObject({ background: "#0B0D10" });
-  expect(fit).not.toHaveBeenCalled();
-  // Shown: fit with the new cell size, and the first fit after hidden repaints every row (Task 23).
-  const host = termHost(container);
-  show(host, 800, 600);
-  roCb();
-  expect(fit).toHaveBeenCalledTimes(1);
-  expect(refresh).toHaveBeenCalledWith(0, 23);
-  // A later change while visible refits at once (Task 18), without a forced repaint.
-  fit.mockClear();
-  refresh.mockClear();
-  await act(async () => s.markUp(id, { font_family: null, font_size: 12, theme: null, encoding: null, term: null }));
-  expect(opts).toMatchObject({ fontFamily: "JetBrains Mono, monospace", fontSize: 12 });
-  expect(fit).toHaveBeenCalledTimes(1);
-  expect(refresh).not.toHaveBeenCalled();
+it("builds xterm from the host's resolved settings, loaded before the first fit, so connect gets the right size", async () => {
+  const load = vi.fn(async () => []);
+  Object.defineProperty(document, "fonts", { value: { load }, configurable: true });
+  try {
+    const terminal = { font_family: "Fira Code", font_size: 40, theme: "nope", encoding: null, term: null };
+    useHosts.setState({ hosts: [{ ...HOST, terminal }] });
+    const id = useSessions.getState().open({ hostId: HOST.id });
+    const { container } = render(<TerminalView sessionId={id} />);
+    show(termHost(container), 800, 600);
+    expect(constructed).toHaveLength(0); // xterm waits for the font
+    await act(async () => {});
+    expect(load).toHaveBeenCalledWith("32px Fira Code, JetBrains Mono, monospace");
+    expect(constructed).toEqual([
+      expect.objectContaining({ fontFamily: "Fira Code, JetBrains Mono, monospace", fontSize: 32 }),
+    ]);
+    expect(constructed[0]?.theme).toMatchObject({ background: "#0B0D10" }); // unknown theme: default
+    // useSession (which sends cols/rows with connect) first sees the terminal after the fit at that font.
+    expect(sessionSaw).toEqual([{ fontSize: 32, fits: 1 }]);
+    expect(opts.fontSize).toBe(32); // and the font never changes afterwards
+  } finally {
+    Object.defineProperty(document, "fonts", { value: undefined, configurable: true });
+  }
+});
+
+it("a quick connect (no host) uses the default font and size", async () => {
+  const id = useSessions.getState().open({ quick: "a@b" });
+  render(<TerminalView sessionId={id} />);
+  await act(async () => {});
+  expect(constructed).toEqual([expect.objectContaining({ fontFamily: "JetBrains Mono, monospace", fontSize: 14 })]);
 });
 
 it("clears the link toast's timer on unmount", async () => {

@@ -16,7 +16,6 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter as _, State};
 use tokio::sync::mpsc;
 
-use super::hosts::TerminalForm;
 use super::prompt::{PromptRequest, PROMPT_EVENT};
 use crate::error::{AppError, Result};
 use crate::state::{blocking, guard, parse_id, AppState, Emitter, Session};
@@ -185,15 +184,6 @@ enum Target {
     Quick(String, String, u16),
 }
 
-/// What `connect` returns.
-#[derive(Debug, Clone, PartialEq, Serialize, Type)]
-pub struct Connected {
-    pub id: String,
-    /// The host's resolved terminal settings (folder inheritance, nearest wins as a whole),
-    /// applied by the UI when the session opens; `None` for quick connect or no settings.
-    pub terminal: Option<TerminalForm>,
-}
-
 /// Everything `connect` reads from disk before dialing.
 struct Prepared {
     hops: Vec<Hop>,
@@ -321,7 +311,7 @@ impl AppState {
     }
 
     /// Connects (`host_id` from the vault, or `quick` = `user@host:port`), opens a shell and
-    /// starts pumping it. Returns the session id and the host's resolved terminal settings.
+    /// starts pumping it. Returns the session id.
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors the connect command's IPC arguments one to one"
@@ -335,7 +325,7 @@ impl AppState {
         rows: u16,
         on_data: Sink<Vec<u8>>,
         on_event: Sink<SessionEvent>,
-    ) -> Result<Connected> {
+    ) -> Result<String> {
         let target = match (host_id, quick) {
             (Some(h), None) => Target::Host(parse_id(&h)?),
             (None, Some(q)) => {
@@ -396,10 +386,7 @@ impl AppState {
             // Best effort: a failed write must not fail a live session.
             let _ = blocking(self, move |s| s.record_recent(&h.to_string())).await;
         }
-        Ok(Connected {
-            id,
-            terminal: terminal.map(Into::into),
-        })
+        Ok(id)
     }
 
     fn session_shell(&self, id: &str) -> Result<Arc<hopline_core::ssh::ShellChannel>> {
@@ -460,7 +447,7 @@ pub async fn connect(
     rows: u16,
     on_data: Channel<RawBytes>,
     on_event: Channel<SessionEvent>,
-) -> Result<Connected> {
+) -> Result<String> {
     state
         .inner()
         .connect(
@@ -516,7 +503,7 @@ pub async fn session_close(state: State<'_, Arc<AppState>>, id: String) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::hosts::HostForm;
+    use crate::commands::hosts::{HostForm, TerminalForm};
     use crate::state::test_support::*;
 
     #[test]
@@ -704,7 +691,7 @@ mod tests {
                 hostname: "127.0.0.1".into(),
                 port: Some(2201),
                 username: None,
-                folder: vec!["it".into()],
+                folder: vec![],
                 identity: Some(ident),
                 no_identity: false,
                 jump: None,
@@ -714,17 +701,12 @@ mod tests {
                 terminal: None,
             })
             .unwrap();
-        let prefs = TerminalForm {
-            font_size: Some(16.0),
-            ..Default::default()
-        };
-        folder_term(&s, &["it"], prefs.clone());
         let auto = Arc::new(AutoAnswer {
             pending: s.prompts.clone(),
             host_key_prompts: Default::default(),
         });
         let (data, events, on_data, on_event) = capture();
-        let connected = s
+        let id = s
             .connect(
                 auto.clone(),
                 Some(host.clone()),
@@ -736,9 +718,6 @@ mod tests {
             )
             .await
             .unwrap();
-        // The folder's terminal settings reach the UI with the session.
-        assert_eq!(connected.terminal, Some(prefs));
-        let id = connected.id;
         assert_eq!(
             auto.host_key_prompts
                 .load(std::sync::atomic::Ordering::SeqCst),
@@ -887,8 +866,7 @@ mod tests {
         let id = s
             .connect(auto, Some(host), None, 200, 50, on_data, on_event)
             .await
-            .unwrap()
-            .id;
+            .unwrap();
         // The UI's ack loop: one ack per written chunk, optionally at a renderer's pace.
         let acker = {
             let (s, id, acked) = (s.clone(), id.clone(), acked.clone());
@@ -966,8 +944,7 @@ mod tests {
                 on_event,
             )
             .await
-            .unwrap()
-            .id;
+            .unwrap();
         assert_eq!(
             auto.host_key_prompts
                 .load(std::sync::atomic::Ordering::SeqCst),
@@ -1044,8 +1021,9 @@ mod tests {
         .unwrap();
     }
 
-    /// Task 22: the terminal settings a session opens with are the host's resolved ones:
-    /// inherited from the nearest folder, and a host's own replace them as a whole.
+    /// Task 22: the terminal settings a session opens with (TERM for the PTY here, font, size
+    /// and theme in the UI through `list_hosts`) are the host's resolved ones: inherited from
+    /// the nearest folder, and a host's own replace them as a whole.
     #[tokio::test]
     async fn prepare_resolves_terminal_settings() {
         let (_d, s) = unlocked().await;
@@ -1076,6 +1054,10 @@ mod tests {
             let id = parse_id(&s.save_host(form).unwrap()).unwrap();
             let p = s.prepare(&Target::Host(id)).unwrap();
             assert_eq!(p.terminal.map(TerminalForm::from), want, "{label}");
+            // The same resolution reaches the UI in the host list, before any connect.
+            let listed = s.list_hosts().unwrap();
+            let h = listed.iter().find(|h| h.label == label).unwrap();
+            assert_eq!(h.terminal, want, "{label}");
         }
         let q = s
             .prepare(&Target::Quick("u".into(), "h".into(), 22))

@@ -10,6 +10,7 @@ import { HOP_LABEL, useSessions } from "../../state/sessions";
 import { MismatchPanel } from "../prompts/HostKeyDialog";
 import { IS_MAC } from "../../app/platform";
 import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
+import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { Rail } from "../rail/Rail";
 import "./terminal.css";
@@ -35,10 +36,14 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   }, [railOpen]);
 
   useEffect(() => {
+    // The host's resolved settings, taken once when the session opens (quick connect: defaults).
+    const { hostId } = useSessions.getState().sessions[sessionId] ?? {};
+    const prefs = useHosts.getState().hosts.find((h) => h.id === hostId)?.terminal ?? null;
+    const opts = termOptions(prefs);
     function init() {
       const el = host.current;
       if (!el) return () => {};
-      const t = new Terminal({ ...termOptions(null), allowProposedApi: true, cursorBlink: true });
+      const t = new Terminal({ ...opts, allowProposedApi: true, cursorBlink: true });
       const fit = new FitAddon();
       const find = new SearchAddon();
       search.current = find;
@@ -106,8 +111,8 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
     }
     let cancelled = false;
     let cleanup = () => {};
-    // Measure the mono font only once it is loaded, or cell size is wrong until the next resize.
-    const ready = document.fonts?.load("14px 'JetBrains Mono'").catch(() => {}) ?? Promise.resolve();
+    // Measure the font only once it is loaded, or the cell size (and so the PTY size sent with connect) is wrong.
+    const ready = document.fonts?.load(`${opts.fontSize}px ${opts.fontFamily}`).catch(() => {}) ?? Promise.resolve();
     void ready.then(() => {
       if (!cancelled) cleanup = init();
     });
@@ -115,26 +120,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       cancelled = true;
       cleanup();
     };
-  }, []);
-
-  // The host's settings arrive with the session; apply them once the font is loaded, then refit
-  // (fitIfVisible: a hidden tab waits until it is shown, and then repaints).
-  const prefs = useSessions((x) => x.sessions[sessionId]?.terminal ?? null);
-  useEffect(() => {
-    if (!term) return;
-    const o = termOptions(prefs);
-    let cancelled = false;
-    const ready = document.fonts?.load(`${o.fontSize}px ${o.fontFamily}`).catch(() => {}) ?? Promise.resolve();
-    void ready.then(() => {
-      if (cancelled) return;
-      // oxlint-disable-next-line react/immutability -- xterm options are its imperative API, not React data
-      Object.assign(term.options, o);
-      refit.current();
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [term, prefs]);
+  }, [sessionId]);
 
   useEffect(() => {
     // oxlint-disable-next-line react/immutability -- xterm options are its imperative API, not React data

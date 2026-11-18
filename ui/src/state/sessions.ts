@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { setActive } from "./ui";
-import type { ChainProgressDto, MismatchDetails, SessionEvent, TerminalForm } from "../bindings";
+import type { ChainProgressDto, MismatchDetails, SessionEvent } from "../bindings";
 
 export type Target = { hostId: string | null; quick: string | null };
 export type SessionError = { kind: string; message: string; details?: MismatchDetails | null };
@@ -15,8 +15,6 @@ export type Session = {
   /** Bumped by reconnect(); useSession re-runs connect when it changes. */
   attempt: number;
   warnings: string[];
-  /** The host's resolved terminal settings, as returned by the last successful connect. */
-  terminal: TerminalForm | null;
 };
 
 type Store = {
@@ -26,7 +24,7 @@ type Store = {
   reconnect: (id: string) => void;
   /** `attempt`, when given, must match the session's current attempt or the event is dropped (stale channel). */
   applyEvent: (id: string, ev: SessionEvent, attempt?: number) => void;
-  markUp: (id: string, terminal?: TerminalForm | null) => void;
+  markUp: (id: string) => void;
   fail: (id: string, err: SessionError) => void;
 };
 
@@ -51,7 +49,6 @@ export const useSessions = create<Store>((set) => ({
           error: null,
           attempt: 0,
           warnings: [],
-          terminal: null,
         },
       },
     }));
@@ -77,8 +74,7 @@ export const useSessions = create<Store>((set) => ({
       })),
     ),
   fail: (id, error) => set((s) => patch(s, id, () => ({ state: "closed", error }))),
-  markUp: (id, terminal = null) =>
-    set((s) => patch(s, id, (x) => (x.state === "connecting" ? { state: "up", terminal } : { terminal }))),
+  markUp: (id) => set((s) => patch(s, id, (x) => (x.state === "connecting" ? { state: "up" } : {}))),
   applyEvent: (id, ev, attempt) =>
     set((s) =>
       patch(s, id, (x) => {

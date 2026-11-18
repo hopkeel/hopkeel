@@ -11,6 +11,7 @@ const h = (id: string) => ({
   username: null,
   identity: null,
   auth: null,
+  terminal: null,
 });
 vi.mock("../bindings", () => ({
   commands: {

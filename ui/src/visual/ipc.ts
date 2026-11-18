@@ -11,6 +11,7 @@ const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "host
   username: null,
   identity: null,
   auth: null,
+  terminal: null,
   ...h,
 });
 
@@ -70,7 +71,7 @@ mockIPC(
       const data = a.onData;
       const bytes = enc.encode(SCREEN);
       if (data instanceof Channel) setTimeout(() => data.onmessage(bytes.buffer), 50);
-      return { id: `backend-${next++}`, terminal: null };
+      return `backend-${next++}`;
     }
     return RESULTS[cmd] ?? null;
   },

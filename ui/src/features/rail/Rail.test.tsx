@@ -19,6 +19,7 @@ const base: HostSummary = {
   username: null,
   identity: null,
   auth: null,
+  terminal: null,
 };
 const set = (h: Partial<HostSummary>) => useHosts.setState({ hosts: [{ ...base, ...h }] });
 const TEST_IDS = ["t-a", "t-b", "t-null", "t-ext"];

@@ -30,6 +30,9 @@ pub struct HostSummary {
     /// Label of the resolved identity; `None` when there is none or `no_identity` applies.
     pub identity: Option<String>,
     pub auth: Option<AuthType>,
+    /// Resolved terminal settings (folder inheritance, nearest wins as a whole); the UI builds a
+    /// session's terminal from them before connecting, so the first PTY size uses that font.
+    pub terminal: Option<TerminalForm>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -206,7 +209,9 @@ impl AppState {
                     let mut jumps = vec![];
                     chain(v, h.id, &mut jumps);
                     // An unresolvable host (dangling ref) lists without login details.
-                    let ident = v.resolve_host(h.id).ok().and_then(|r| r.identity);
+                    let r = v.resolve_host(h.id).ok();
+                    let terminal = r.as_ref().and_then(|r| r.terminal.clone()).map(Into::into);
+                    let ident = r.and_then(|r| r.identity);
                     HostSummary {
                         id: h.id.to_string(),
                         label: h.label.clone(),
@@ -224,6 +229,7 @@ impl AppState {
                             .or_else(|| ident.as_ref().map(|i| i.username.clone())),
                         identity: ident.as_ref().map(|i| i.label.clone()),
                         auth: ident.as_ref().map(|i| auth_type(&i.auth)),
+                        terminal,
                     }
                 })
                 .collect())

@@ -15,6 +15,7 @@ vi.mock("../../bindings", () => ({
         username: "root",
         identity: null,
         auth: null,
+        terminal: null,
       },
       {
         id: "h2",
@@ -27,6 +28,7 @@ vi.mock("../../bindings", () => ({
         username: null,
         identity: null,
         auth: null,
+        terminal: null,
       },
     ]),
     listViews: vi.fn(async () => []),

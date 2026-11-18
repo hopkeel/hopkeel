@@ -24,6 +24,7 @@ const host = {
   username: null,
   identity: null,
   auth: null,
+  terminal: null,
 };
 beforeEach(() => {
   lock.mockClear();

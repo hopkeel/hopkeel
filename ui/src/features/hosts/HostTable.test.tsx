@@ -15,6 +15,7 @@ const h = (id: string, chain: string[] = []): HostSummary => ({
   username: null,
   identity: null,
   auth: null,
+  terminal: null,
 });
 const hosts = [h("a", ["bastion1", "bastion2"]), h("b"), h("c"), h("d")];
 const noop = () => {};

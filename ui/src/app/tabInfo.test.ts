@@ -18,7 +18,6 @@ const s = (p: Partial<Session>): Session => ({
   error: null,
   attempt: 0,
   warnings: [],
-  terminal: null,
   ...p,
 });
 
