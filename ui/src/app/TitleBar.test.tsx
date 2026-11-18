@@ -102,13 +102,34 @@ it("route card opens on hover, closes on unhover, and Esc dismisses it with focu
   render(<Shell />);
   const tab = screen.getByRole("tab", { name: /db/ });
   await userEvent.hover(tab);
-  expect(screen.getByRole("tooltip")).toHaveTextContent("Connected directly");
+  expect(screen.getByRole("tooltip")).toHaveTextContent("Connected · direct");
   await userEvent.unhover(tab);
   expect(screen.queryByRole("tooltip")).toBeNull();
   await userEvent.hover(tab);
   expect(document.activeElement).toBe(document.body);
   await userEvent.keyboard("{Escape}");
   expect(screen.queryByRole("tooltip")).toBeNull();
+});
+
+it("the route card of a direct connection has only its status line; a multi-hop route keeps the hop line", async () => {
+  const direct = useSessions.getState().open({ quick: "root@edge" }, "edge");
+  useSessions
+    .getState()
+    .applyEvent(direct, { type: "Progress", data: { hop_index: 0, label: "edge", state: { type: "Up" } } });
+  useSessions.getState().markUp(direct);
+  const multi = open("db");
+  const s = useSessions.getState();
+  s.applyEvent(multi, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
+  s.applyEvent(multi, { type: "Progress", data: { hop_index: 1, label: "db-host", state: { type: "Up" } } });
+  s.markUp(multi);
+  render(<Shell />);
+  await userEvent.hover(screen.getByRole("tab", { name: /edge/ }));
+  expect(screen.getByRole("tooltip").textContent).toBe("Connected · direct");
+  await userEvent.hover(screen.getByRole("tab", { name: /db/ }));
+  const card = screen.getByRole("tooltip");
+  expect(card).toHaveTextContent("Connected through 1 jump");
+  expect(card).toHaveTextContent("bastion");
+  expect(card.querySelector(".route-line")).not.toBeNull();
 });
 
 it("the pill and the + button open the palette", async () => {

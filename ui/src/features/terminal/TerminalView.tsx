@@ -10,6 +10,7 @@ import { HOP_LABEL, useSessions } from "../../state/sessions";
 import { MismatchPanel } from "../prompts/HostKeyDialog";
 import { IS_MAC } from "../../app/platform";
 import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
+import { isDirect, useChainHops } from "../../app/tabInfo";
 import { useUi } from "../../state/ui";
 import { Rail } from "../rail/Rail";
 import "./terminal.css";
@@ -131,6 +132,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   }, [term, s?.state]);
 
   useSession(sessionId, term);
+  const hops = useChainHops(s?.hostId);
   if (!s) return null;
   const connecting = s.state === "connecting";
   const mismatch = s.error?.kind === "HostKeyMismatch";
@@ -139,19 +141,22 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   return (
     <div className="tv-wrap">
       <div className="tv canvas">
-        <div className="tv-chain" aria-label="Connection chain">
-          <span className="dim">via</span>
-          {chain.length ? (
-            chain.map((l, i) => (
-              <span key={i}>
-                {i > 0 && <span className="dim"> › </span>}
-                {l}
-              </span>
-            ))
-          ) : (
-            <span className="dim">{s.title}</span>
-          )}
-        </div>
+        {/* A direct connection has no hop line (owner, 2026-11-18). */}
+        {!isDirect(s, hops) && (
+          <div className="tv-chain" aria-label="Connection chain">
+            <span className="dim">via</span>
+            {chain.length ? (
+              chain.map((l, i) => (
+                <span key={i}>
+                  {i > 0 && <span className="dim"> › </span>}
+                  {l}
+                </span>
+              ))
+            ) : (
+              <span className="dim">{s.title}</span>
+            )}
+          </div>
+        )}
         <div className="tv-body">
           <div ref={host} className="tv-term" role="region" aria-label="Terminal" />
           {searching && (

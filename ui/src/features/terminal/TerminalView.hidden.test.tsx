@@ -1,4 +1,4 @@
-import { act, render } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const fit = vi.fn();
@@ -143,4 +143,18 @@ it("repaints on the DOM renderer when the WebGL context is lost", async () => {
   refresh.mockClear();
   lose();
   expect(refresh).toHaveBeenCalledWith(0, 23);
+});
+
+it("shows the connection chain only for a multi-hop route", () => {
+  const s = useSessions.getState();
+  const direct = s.open({ quick: "root@edge" });
+  s.applyEvent(direct, { type: "Progress", data: { hop_index: 0, label: "edge", state: { type: "Up" } } });
+  const { unmount } = render(<TerminalView sessionId={direct} />);
+  expect(screen.queryByLabelText("Connection chain")).toBeNull();
+  unmount();
+  const multi = s.open({ quick: "db" });
+  s.applyEvent(multi, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
+  s.applyEvent(multi, { type: "Progress", data: { hop_index: 1, label: "db", state: { type: "Up" } } });
+  render(<TerminalView sessionId={multi} />);
+  expect(screen.getByLabelText("Connection chain")).toHaveTextContent("bastion");
 });
