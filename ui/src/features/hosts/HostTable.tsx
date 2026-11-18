@@ -135,6 +135,8 @@ export function HostTable(p: Props) {
     },
     "aria-label": `${h.label}, ${route(h)}`,
     "aria-selected": sel.has(h.id),
+    // The rail's host when nothing is checked: drawn like a selected row.
+    "data-current": (!sel.size && current === h.id) || undefined,
     tabIndex: i === focus ? 0 : -1,
     draggable: true,
     onClick: (e: MouseEvent) => onClick(e, i),

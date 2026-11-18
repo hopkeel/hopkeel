@@ -132,7 +132,7 @@ textarea {
   background: var(--line);
 }
 .ti[aria-selected="true"] {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  background: var(--selected-bg);
   color: var(--text);
   font-weight: 500;
 }
@@ -282,8 +282,10 @@ textarea {
 .tile:hover {
   background: color-mix(in srgb, var(--text) 4%, transparent);
 }
-[role="row"][aria-selected="true"] {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+[role="row"]:is([aria-selected="true"], [data-current]) {
+  background: var(--selected-bg);
+  outline: 1px solid var(--selected-line);
+  outline-offset: -1px;
 }
 .ht-act {
   width: 32px;
