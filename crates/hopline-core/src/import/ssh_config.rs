@@ -10,9 +10,9 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use russh::keys::{decode_secret_key, HashAlg, PrivateKey, PublicKey};
 use secrecy::SecretString;
 use serde::Serialize;
-use ssh_key::{HashAlg, PrivateKey, PublicKey};
 use zeroize::Zeroizing;
 
 use crate::crypto::KeyStore;
@@ -30,6 +30,8 @@ pub struct ImportReport {
     pub tunnels_added: usize,
     /// (subject, reason)
     pub skipped: Vec<(String, String)>,
+    /// (subject, note): imported, but the user should know.
+    pub notes: Vec<(String, String)>,
 }
 
 struct Block {
@@ -287,7 +289,13 @@ fn import_key(
     };
     let id = match parsed {
         None => None,
-        Some((pk, text)) => {
+        Some((pk, text, enc)) => {
+            if enc {
+                rep.notes.push((
+                    raw.to_owned(),
+                    "key is passphrase-protected; you will be asked for it on connect".into(),
+                ));
+            }
             let public = pk.public_key();
             let print = fp(public);
             if let Some(id) = st.fps.get(&print) {
@@ -322,8 +330,9 @@ fn import_key(
     Ok(id)
 }
 
-/// Err is a reason fit for the report: never key bytes.
-fn load_key(path: &Path) -> std::result::Result<(PrivateKey, SecretString), String> {
+/// Ok = (key, original text, passphrase-protected OpenSSH key). Err is a reason fit for
+/// the report: never key bytes. The text is stored as read; `ssh/auth.rs` decodes it at connect.
+fn load_key(path: &Path) -> std::result::Result<(PrivateKey, SecretString, bool), String> {
     let io = |e: std::io::Error| format!("cannot read: {}", e.kind());
     let m = path.symlink_metadata().map_err(io)?;
     if m.file_type().is_symlink() {
@@ -337,8 +346,18 @@ fn load_key(path: &Path) -> std::result::Result<(PrivateKey, SecretString), Stri
     if text.contains("-----BEGIN EC PRIVATE KEY-----") {
         return Err("EC key in SEC1 format is not supported; convert it with: ssh-keygen -p -m PKCS8 -f <file>".into());
     }
-    let key = PrivateKey::from_openssh(text).map_err(|_| "not an OpenSSH-format private key")?;
-    Ok((key, SecretString::from(text.to_owned())))
+    let (key, enc) = if text.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
+        // The public half of an encrypted OpenSSH key is readable without the passphrase.
+        let k = PrivateKey::from_openssh(text).map_err(|_| "unreadable OpenSSH private key")?;
+        let enc = k.is_encrypted();
+        (k, enc)
+    } else if text.contains("ENCRYPTED") {
+        return Err("encrypted PEM key: import it from the Keychain with its passphrase".into());
+    } else {
+        let k = decode_secret_key(text, None).map_err(|_| "not a supported private key")?;
+        (k, false)
+    };
+    Ok((key, SecretString::from(text.to_owned()), enc))
 }
 
 fn tunnel(alias: &str, host: EntityId, kind: TunnelKind, val: &str) -> Option<Tunnel> {
@@ -384,10 +403,13 @@ fn lookup(blocks: &[Block], alias: &str) -> Opts {
         .filter(|b| b.pats.as_ref().is_some_and(|p| matches(p, alias)))
     {
         for (k, val) in &b.opts {
-            if MULTI.contains(&k.as_str()) {
+            let word = tokens(val).into_iter().next();
+            if k == "identityfile" {
+                o.multi.entry(k.clone()).or_default().extend(word);
+            } else if MULTI.contains(&k.as_str()) {
                 o.multi.entry(k.clone()).or_default().push(val.clone());
-            } else {
-                o.first.entry(k.clone()).or_insert_with(|| val.clone());
+            } else if let Some(w) = word {
+                o.first.entry(k.clone()).or_insert(w);
             }
         }
     }
@@ -847,6 +869,104 @@ mod tests {
         );
         assert!(r.is_err());
         assert_eq!(e.commits(), before + 1);
+    }
+
+    const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../tests/fixtures/");
+
+    #[test]
+    fn pem_keys_imported() {
+        for name in ["rsa_pkcs1", "rsa_pkcs8"] {
+            let mut e = env();
+            let src = format!("{FIX}import/{name}");
+            fs::copy(&src, e.dir.path().join("k")).unwrap();
+            let r = e.run("Host a\n IdentityFile {d}/k\n");
+            assert!(r.skipped.is_empty(), "{name}: {:?}", r.skipped);
+            let k = e.vault.keys().next().unwrap().clone();
+            assert_eq!(k.key_type, "ssh-rsa");
+            let back = e.vault.get_secret(k.secret, &e.ks).unwrap();
+            assert_eq!(back.expose_secret(), &fs::read_to_string(&src).unwrap());
+            russh::keys::decode_secret_key(back.expose_secret(), None).unwrap();
+        }
+    }
+
+    #[test]
+    fn encrypted_pem_skipped_with_reason() {
+        let mut e = env();
+        fs::copy(format!("{FIX}import/rsa_pkcs1_enc"), e.dir.path().join("k")).unwrap();
+        let r = e.run("Host a\n IdentityFile {d}/k\n");
+        assert_eq!(r.hosts_added, 1);
+        assert!(
+            r.skipped[0].1.contains("encrypted PEM key"),
+            "{:?}",
+            r.skipped
+        );
+        assert_eq!(e.vault.keys().count(), 0);
+    }
+
+    #[test]
+    fn encrypted_openssh_key_noted() {
+        let mut e = env();
+        fs::copy(format!("{KEY}_enc"), e.dir.path().join("k")).unwrap();
+        let r = e.run("Host a\n IdentityFile {d}/k\n");
+        assert_eq!(e.vault.keys().count(), 1);
+        assert!(
+            r.notes[0].1.contains("passphrase-protected"),
+            "{:?}",
+            r.notes
+        );
+        assert!(r.skipped.is_empty());
+    }
+
+    #[test]
+    fn quoted_values_unquoted() {
+        let mut e = env();
+        fs::copy(KEY, e.dir.path().join("my key")).unwrap();
+        let r = e.run("Host a\n HostName \"x.example\"\n User \"bob\"\n Port \"22\"\n IdentityFile \"{d}/my key\"\n");
+        assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+        let h = e.host("a");
+        assert_eq!((h.hostname.as_str(), h.port), ("x.example", Some(22)));
+        assert_eq!(
+            e.vault.identity(h.identity.unwrap()).unwrap().username,
+            "bob"
+        );
+        assert_eq!(e.vault.keys().count(), 1);
+    }
+
+    #[test]
+    fn batch_recovers_after_error_panic_and_nests() {
+        let mut e = env();
+        let f = FolderPath::root();
+        let n0 = e.commits();
+        let _: Result<()> = e
+            .vault
+            .batch(|_| "x".into(), |_| Err(CoreError::Conflict("x".into())));
+        e.vault
+            .put_host(&f, new_host("p", "p", None, None))
+            .unwrap();
+        assert_eq!(e.commits(), n0 + 1);
+        let boom = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = e
+                .vault
+                .batch(|_: &()| "x".into(), |_| -> Result<()> { panic!("boom") });
+        }));
+        assert!(boom.is_err());
+        e.vault
+            .put_host(&f, new_host("q", "q", None, None))
+            .unwrap();
+        assert_eq!(e.commits(), n0 + 2);
+        e.vault
+            .batch(
+                |_: &()| "outer".into(),
+                |v| {
+                    v.put_host(&f, new_host("r", "r", None, None))?;
+                    v.batch(
+                        |_: &()| "inner".into(),
+                        |v| v.put_host(&f, new_host("s", "s", None, None)).map(|_| ()),
+                    )
+                },
+            )
+            .unwrap();
+        assert_eq!(e.commits(), n0 + 3);
     }
 
     #[test]

@@ -445,7 +445,12 @@ impl Vault {
             return f(self);
         }
         self.batch = Some(vec![]);
-        let res = f(self);
+        // A panic must not leave the batch open, or later mutations would never commit.
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self)));
+        let res = res.unwrap_or_else(|p| {
+            self.batch = None;
+            std::panic::resume_unwind(p)
+        });
         let mut paths = self.batch.take().unwrap_or_default();
         let out = res?;
         let mut seen = std::collections::HashSet::new();
