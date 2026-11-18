@@ -5,7 +5,7 @@ import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { HOP_LABEL, useSessions } from "../../state/sessions";
 import { MismatchPanel } from "../prompts/HostKeyDialog";
 import { IS_MAC } from "../../app/platform";
@@ -23,6 +23,8 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   const search = useRef<SearchAddon | null>(null);
   const [searching, setSearching] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  // How many of the session's warnings the user has dismissed; a later warning shows again.
+  const [seenWarnings, setSeenWarnings] = useState(0);
   const refit = useRef(() => {});
   const railOpen = useUi((x) => x.railOpen);
   // The panel changes the terminal's width; fit after that commit rather than wait for the observer.
@@ -132,6 +134,9 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
 
   useSession(sessionId, term);
   if (!s) return null;
+  // Reconnect clears the session's warnings; start counting again (adjusted during render).
+  if (s.warnings.length < seenWarnings) setSeenWarnings(0);
+  const newWarnings = s.warnings.slice(seenWarnings);
   const connecting = s.state === "connecting";
   const mismatch = s.error?.kind === "HostKeyMismatch";
 
@@ -140,30 +145,43 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       <div className="tv canvas">
         <div className="tv-body">
           <div ref={host} className="tv-term" role="region" aria-label="Terminal" />
-          {searching && (
-            <div className="tv-search" role="search">
-              <input
-                autoFocus
-                aria-label="Search terminal"
-                placeholder="Find"
-                onChange={(e) => search.current?.findNext(e.target.value, { incremental: true })}
-                onKeyDown={(e) => {
-                  if (e.key === "Escape") {
-                    setSearching(false);
-                    term?.focus();
-                  } else if (e.key === "Enter")
-                    search.current?.[e.shiftKey ? "findPrevious" : "findNext"]((e.target as HTMLInputElement).value);
-                }}
-              />
+          {/* Top-right corner: search and session warnings, stacked; it lets clicks through to the terminal. */}
+          <div className="tv-corner">
+            {searching && (
+              <div className="tv-search" role="search">
+                <input
+                  autoFocus
+                  aria-label="Search terminal"
+                  placeholder="Find"
+                  onChange={(e) => search.current?.findNext(e.target.value, { incremental: true })}
+                  onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
+                    if (e.key === "Escape") {
+                      setSearching(false);
+                      term?.focus();
+                    } else if (e.key === "Enter")
+                      search.current?.[e.shiftKey ? "findPrevious" : "findNext"](e.currentTarget.value);
+                  }}
+                />
+              </div>
+            )}
+            {/* Always mounted, so inserting a warning is announced. E.g. an accepted host key that was not saved. */}
+            <div role="status" className="tv-warn-live">
+              {newWarnings.length > 0 && (
+                <div className="tv-warn">
+                  <span title={newWarnings.join("\n")}>
+                    {newWarnings.length} warning(s): {newWarnings[newWarnings.length - 1]}
+                  </span>
+                  <button
+                    className="tv-warn-x"
+                    aria-label="Dismiss warnings"
+                    onClick={() => setSeenWarnings(s.warnings.length)}
+                  >
+                    ×
+                  </button>
+                </div>
+              )}
             </div>
-          )}
-          {/* Session warnings (e.g. an accepted host key that was not saved) float over the terminal; the
-              owner removed the status footer, so they no longer take a row of their own. */}
-          {s.warnings.length > 0 && (
-            <div className="tv-warn" role="status" title={s.warnings.join("\n")}>
-              {s.warnings.length} warning(s): {s.warnings[s.warnings.length - 1]}
-            </div>
-          )}
+          </div>
           {toast && (
             <div className="tv-toast" role="status">
               {toast}

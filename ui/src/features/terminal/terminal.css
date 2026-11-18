@@ -20,17 +20,31 @@
   flex: 1;
   min-height: 0;
 }
+/* Isolated so xterm's own layers (z-index up to 11) stay under the search, warnings, toast and overlays. */
 .tv-term {
   position: absolute;
   inset: 0;
+  isolation: isolate;
   padding: 8px 12px;
   box-sizing: border-box;
 }
-.tv-search {
+.tv-corner {
   position: absolute;
   top: 8px;
   right: 16px;
   z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  max-width: calc(100% - 32px);
+  pointer-events: none;
+}
+.tv-search,
+.tv-warn {
+  pointer-events: auto;
+}
+.tv-search {
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -57,20 +71,38 @@
   z-index: 3;
 }
 .tv-warn {
-  position: absolute;
-  bottom: 8px;
-  left: 12px;
-  right: 12px;
-  z-index: 2;
-  padding: 5px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 420px;
+  padding: 4px 4px 4px 10px;
   background: var(--surface);
   border: 1px solid var(--border-soft);
   border-radius: 6px;
   color: var(--warning);
   font-size: 12px;
+}
+.tv-warn span {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.tv-warn-x {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  background: transparent;
+  color: var(--text-dim);
+  border: 0;
+  border-radius: 5px;
+  cursor: pointer;
+  font: inherit;
+}
+.tv-warn-x:hover {
+  background: var(--line);
+  color: var(--text);
 }
 .tv-hops,
 .tv-closed {

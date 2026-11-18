@@ -46,6 +46,8 @@ if (scenario === "states") {
 } else if (scenario === "direct") {
   focus = s.open({ hostId: "h-edge" }, "edge-switch");
   up(focus, ["edge-switch"]);
+  // Shows the session-warning notice (top-right of the terminal).
+  s.applyEvent(focus, { type: "Warning", data: "the accepted host key was not saved: disk full" });
 } else {
   const prod = s.open({ hostId: "h-prod-db" }, "prod-db");
   const stg = s.open({ hostId: "h-staging" }, "staging-web");

@@ -1,4 +1,5 @@
 import { act, render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const fit = vi.fn();
@@ -151,7 +152,7 @@ it("repaints on the DOM renderer when the WebGL context is lost", async () => {
   expect(refresh).toHaveBeenCalledWith(0, 23);
 });
 
-it("has no via bar or status footer, and shows session warnings over the terminal", () => {
+it("has no via bar or status footer", () => {
   const s = useSessions.getState();
   const id = s.open({ quick: "db" });
   s.applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
@@ -160,7 +161,22 @@ it("has no via bar or status footer, and shows session warnings over the termina
   const { container } = render(<TerminalView sessionId={id} />);
   expect(screen.queryByLabelText("Connection chain")).toBeNull();
   expect(container.querySelector(".tv footer")).toBeNull(); // the rail keeps its own footer
-  expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("session warnings: announced, dismissible, shown again for a new one, and never in the way of clicks", async () => {
+  const s = useSessions.getState();
+  const id = s.open({ quick: "db" });
+  s.markUp(id);
+  render(<TerminalView sessionId={id} />);
+  const live = screen.getAllByRole("status").find((el) => el.classList.contains("tv-warn-live"));
+  if (!live) throw new Error("no warnings live region");
+  expect(live).toBeEmptyDOMElement(); // mounted empty, so the warning is announced when inserted
+  // The corner lets pointer events through to the terminal (pointer-events: none in terminal.css).
+  expect(live.parentElement).toHaveClass("tv-corner");
   act(() => s.applyEvent(id, { type: "Warning", data: "the accepted host key was not saved: disk full" }));
-  expect(screen.getByRole("status")).toHaveTextContent("1 warning(s): the accepted host key was not saved: disk full");
+  expect(live).toHaveTextContent("1 warning(s): the accepted host key was not saved: disk full");
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss warnings" }));
+  expect(live).toBeEmptyDOMElement();
+  act(() => s.applyEvent(id, { type: "Warning", data: "second" }));
+  expect(live).toHaveTextContent("1 warning(s): second");
 });
