@@ -348,13 +348,15 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   the change.
   **Why:** the webview is the attack surface. `review`
 - **TB-04** The CSP stays strict: no remote origins, no `unsafe-eval`, no new relaxations. The one
-  relaxation, `style-src 'unsafe-inline'`, is required: xterm.js and Radix's dialog scroll lock
-  create `<style>` elements at runtime, and neither takes a nonce we can supply. Task 22 measured it
-  by serving the visual harness with `style-src 'self'`: the browser blocked xterm's scrollable
-  element style (one per terminal), its DOM renderer's row and theme styles (the WebGL fallback,
-  P-06), and `react-remove-scroll-bar`'s `.with-scroll-bars-hidden` sheet when the palette opened.
+  relaxation, `style-src 'unsafe-inline'`, is required by xterm.js alone: it creates `<style>`
+  elements at runtime and takes no nonce we can supply. Task 22 measured it by serving the visual
+  harness with `style-src 'self'`: the browser blocked xterm's scrollable element style (one per
+  terminal) and its DOM renderer's row and theme styles (the WebGL fallback, P-06). Task 24 replaced
+  Radix with Base UI and re-measured with the palette and a card menu open: every non-Vite violation
+  came from xterm, none from Base UI, whose scroll lock writes through the CSSOM. (Base UI's `Select`
+  and `ScrollArea` do render `<style>`; using them would need its `CSPProvider` nonce.)
   `tauri.conf.json` cannot hold a comment, so the README's security note carries the same reason.
-  Remove the relaxation if both libraries gain nonce support. React's `style` prop is not affected:
+  Remove the relaxation if xterm gains nonce support. React's `style` prop is not affected:
   it writes through the CSSOM, which CSP does not govern.
   **Why:** the CSP is the second wall if the webview is compromised. `review`
 - **TB-05** Commands are thin. They parse and validate arguments (`parse_id`), then call an
@@ -409,8 +411,14 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 - **A-03** Composite widgets follow the WAI-ARIA patterns, with a roving `tabIndex` and the arrow,
   Home and End keys. `Tabs` (tablist) and `FolderTree` (tree) are the models.
   **Why:** users expect the platform's keyboard model. `review`
-- **A-04** Dialogs use Radix `Dialog`, which handles the focus trap, Escape and returning focus.
-  Never hand-roll a modal.
+- **A-04** Dialogs and menus use the Base UI primitives (`@base-ui/react`, pinned exactly): `Dialog`
+  and `Menu`, which handle the focus trap, Escape, arrow keys, typeahead and returning focus. Hopline
+  uses Base UI primitives with its own components and CSS, not a component kit: no styled library
+  and no Tailwind. A dialog passes `modal={DIALOG_MODAL}` (`"trap-focus"`, `features/prompts/dialog.ts`)
+  and renders a `.dlg-overlay` backdrop; `modal={true}` would put Base UI's own full-window backdrop
+  over the title bar. `app.css` keys on `OPEN_DIALOG` (`[role="dialog"][data-open]`) to make the
+  page under a dialog inert. Prompts that must not close on an outside press set
+  `disablePointerDismissal`. Never hand-roll a modal.
   **Why:** focus handling is easy to get subtly wrong. `review`
 - **A-05** Errors use `role="alert"`, and transient notices and status changes use
   `role="status"`.
@@ -493,5 +501,4 @@ added `readonly` and `///` docs in the files it changed; the core files it touch
 | 28 | `crates/hopline-core/src/**` (no `#[must_use]` anywhere) | RS-06 | Add it to pure constructors and query functions as they are touched. Clippy's `must_use_candidate` (pedantic) can list them. |
 
 Index keys on static lists from one response (`ImportDialog.tsx`, `AuthPromptDialog.tsx`, the
-breadcrumb in `HostsTab.tsx`) comply with R-08. The Radix
-`import * as X` lines are namespace imports, not assertions.
+breadcrumb in `HostsTab.tsx`) comply with R-08.

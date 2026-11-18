@@ -52,9 +52,8 @@ cargo test --workspace
 
 The webview's CSP (`app.security.csp` in `src-tauri/tauri.conf.json`) allows only the app's own
 scripts, styles and images, and IPC. It keeps one relaxation, `style-src 'unsafe-inline'`, because
-two dependencies create `<style>` elements at runtime and offer no nonce we can use: xterm.js (its
-scrollbar styles, and the DOM renderer that takes over when WebGL is unavailable or lost) and the
-scroll lock under Radix dialogs (`react-remove-scroll-bar`). Without it the terminal and every
-dialog mis-render. It does not allow inline scripts. See TB-04 in `docs/engineering/standards.md`.
+xterm.js creates `<style>` elements at runtime and offers no nonce we can use (its scrollbar styles,
+and the DOM renderer that takes over when WebGL is unavailable or lost). Without it the terminal
+mis-renders. The Base UI dialogs and menus need no relaxation. It does not allow inline scripts. See TB-04 in `docs/engineering/standards.md`.
 
 See `CLEAN_ROOM.md` for contribution rules. Licensed under Apache-2.0.
