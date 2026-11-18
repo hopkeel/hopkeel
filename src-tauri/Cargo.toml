@@ -9,4 +9,22 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
 hopline-core = { path = "../crates/hopline-core" }
+# tauri-specta has no stable 2.x yet; these three rc/0.0 versions are pinned to resolve together.
+specta = { version = "=2.0.0-rc.28", features = ["derive"] }
+specta-typescript = "=0.0.15"
+tauri-specta = { version = "=2.0.0-rc.29", features = ["derive", "typescript"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+async-trait = "0.1"
+ssh-key = { version = "0.6", default-features = false, features = ["std"] }
+secrecy = "0.10"
+zeroize = "1"
+dirs = "6"
+tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
+
+[dev-dependencies]
+hopline-core = { path = "../crates/hopline-core", features = ["test-kdf"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread"] }

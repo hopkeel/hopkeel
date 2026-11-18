@@ -1,0 +1,136 @@
+//! Process-wide state: the unlocked key store and vault, the connection pool, open shell
+//! sessions and prompts waiting for the UI.
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use hopline_core::crypto::KeyStore;
+use hopline_core::model::EntityId;
+use hopline_core::ssh::known_hosts::KnownHosts;
+use hopline_core::ssh::{Connection, ConnectionPool, ShellChannel};
+use hopline_core::vault::Vault;
+use serde::de::IntoDeserializer;
+use serde::Deserialize;
+
+use crate::commands::prompt::{Answer, PromptRequest};
+use crate::error::{AppError, Result};
+
+/// Below sshd's default LoginGraceTime (120 s), so the UI hears "rejected" before the
+/// server drops the connection.
+pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(110);
+
+pub struct Paths {
+    pub vault: PathBuf,
+    pub keys: PathBuf,
+    pub recent: PathBuf,
+    /// None = the user's `~/.ssh/known_hosts`.
+    pub known_hosts: Option<PathBuf>,
+    /// Where `import_ssh_dir` and the default `import_ssh_config` look.
+    pub ssh_dir: PathBuf,
+}
+
+pub struct Unlocked {
+    pub keys: KeyStore,
+    pub vault: Vault,
+    pub known: KnownHosts,
+}
+
+pub struct Session {
+    /// The pool holds connections weakly; this keeps the route up while the tab is open.
+    pub _conn: Arc<Connection>,
+    pub shell: Arc<ShellChannel>,
+}
+
+pub type Pending = Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<Answer>>>>;
+
+/// Where prompts go: the webview in the app, a recorder in tests.
+pub trait Emitter: Send + Sync {
+    fn prompt(&self, req: &PromptRequest);
+}
+
+pub struct AppState {
+    pub paths: Paths,
+    /// std Mutex: never held across an await.
+    pub inner: Mutex<Option<Unlocked>>,
+    pub pool: Mutex<Arc<ConnectionPool>>,
+    pub sessions: Arc<Mutex<HashMap<String, Session>>>,
+    pub prompts: Pending,
+    pub prompt_timeout: Duration,
+}
+
+pub fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub fn parse_id(s: &str) -> Result<EntityId> {
+    EntityId::deserialize(IntoDeserializer::<serde::de::value::Error>::into_deserializer(s))
+        .map_err(|_| AppError::invalid(format!("not an id: {s:?}")))
+}
+
+impl AppState {
+    /// Everything under `root` (`data_dir()/hopline` in the app); the known-hosts file and
+    /// `.ssh` dir default to the user's own.
+    pub fn new(root: PathBuf) -> Self {
+        let ssh_dir = dirs::home_dir().unwrap_or_default().join(".ssh");
+        Self {
+            paths: Paths {
+                vault: root.join("vaults").join("personal"),
+                keys: root.join("device"),
+                recent: root.join("recent.json"),
+                known_hosts: None,
+                ssh_dir,
+            },
+            inner: Mutex::new(None),
+            pool: Mutex::new(Arc::new(ConnectionPool::new())),
+            sessions: Arc::default(),
+            prompts: Arc::default(),
+            prompt_timeout: PROMPT_TIMEOUT,
+        }
+    }
+
+    pub fn with<T>(&self, f: impl FnOnce(&mut Unlocked) -> Result<T>) -> Result<T> {
+        match guard(&self.inner).as_mut() {
+            Some(u) => f(u),
+            None => Err(AppError::locked()),
+        }
+    }
+
+    pub fn known_hosts(&self, vault: &Vault) -> Result<KnownHosts> {
+        Ok(KnownHosts::new(
+            vault.known_hosts().cloned().collect(),
+            self.paths.known_hosts.clone(),
+        )?)
+    }
+}
+
+#[cfg(test)]
+pub mod test_support {
+    use super::*;
+
+    pub struct Recorder(pub Mutex<Vec<PromptRequest>>);
+
+    impl Emitter for Recorder {
+        fn prompt(&self, req: &PromptRequest) {
+            guard(&self.0).push(req.clone());
+        }
+    }
+
+    /// A state rooted in a temp dir with no reach into the user's home.
+    pub fn state() -> (tempfile::TempDir, AppState) {
+        let d = tempfile::tempdir().unwrap();
+        let mut s = AppState::new(d.path().to_path_buf());
+        s.paths.known_hosts = Some(d.path().join("known_hosts"));
+        s.paths.ssh_dir = d.path().join("ssh");
+        (d, s)
+    }
+
+    /// Set up and unlocked.
+    pub async fn unlocked() -> (tempfile::TempDir, AppState) {
+        let (d, s) = state();
+        s.setup("correct horse".into(), "test".into())
+            .await
+            .unwrap();
+        (d, s)
+    }
+}

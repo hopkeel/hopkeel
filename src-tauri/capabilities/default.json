@@ -1,7 +1,45 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for the main window",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "description": "Default capability for the main window: the app's own commands, events, and the open-file dialog",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:event:default",
+    "dialog:allow-open",
+    "allow-app-status",
+    "allow-setup",
+    "allow-unlock",
+    "allow-lock",
+    "allow-vault-load-errors",
+    "allow-import-ssh-config",
+    "allow-list-views",
+    "allow-save-view",
+    "allow-delete-view",
+    "allow-recent-hosts",
+    "allow-list-hosts",
+    "allow-get-host",
+    "allow-save-host",
+    "allow-delete-host",
+    "allow-move-host",
+    "allow-get-folder-settings",
+    "allow-save-folder-settings",
+    "allow-list-identities",
+    "allow-get-identity",
+    "allow-save-identity",
+    "allow-list-keys",
+    "allow-generate-key",
+    "allow-import-key",
+    "allow-import-ssh-dir",
+    "allow-public-key",
+    "allow-rename-key",
+    "allow-change-key-passphrase",
+    "allow-delete-key",
+    "allow-connect",
+    "allow-session-write",
+    "allow-session-resize",
+    "allow-session-close",
+    "allow-respond-prompt"
+  ]
 }

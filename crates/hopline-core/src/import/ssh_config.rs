@@ -79,10 +79,7 @@ fn run(
             .filter(|(f, _)| **f == folder)
             .map(|(_, h)| (h.label.clone(), h.id))
             .collect(),
-        fps: v
-            .keys()
-            .filter_map(|k| Some((fp(&PublicKey::from_openssh(&k.public_key).ok()?), k.id)))
-            .collect(),
+        fps: vault_fps(v),
         key_cache: HashMap::new(),
         user: os_user(),
     };
@@ -195,14 +192,14 @@ fn new_host(label: &str, hostname: &str, port: Option<u16>, identity: Option<Ent
     }
 }
 
-fn os_user() -> String {
+pub fn os_user() -> String {
     ["USER", "USERNAME"]
         .iter()
         .find_map(|k| std::env::var(k).ok().filter(|s| !s.is_empty()))
         .unwrap_or_else(|| "user".into())
 }
 
-fn fp(k: &PublicKey) -> String {
+pub(crate) fn fp(k: &PublicKey) -> String {
     k.fingerprint(HashAlg::Sha256).to_string()
 }
 
@@ -343,21 +340,79 @@ fn load_key(path: &Path) -> std::result::Result<(PrivateKey, SecretString, bool)
     }
     let bytes = Zeroizing::new(fs::read(path).map_err(io)?);
     let text = std::str::from_utf8(&bytes).map_err(|_| "not a text private key")?;
+    let (key, enc) = parse_key_text(text, None)?;
+    Ok((key, SecretString::from(text.to_owned()), enc))
+}
+
+/// Parse private key text. Ok = (key, passphrase-protected). An encrypted OpenSSH key parses
+/// without `passphrase` (its public half is readable); an encrypted PEM key needs it. A given
+/// passphrase is verified against an encrypted key and ignored for a plain one. Err is a
+/// reason fit for display: never key bytes.
+pub(crate) fn parse_key_text(
+    text: &str,
+    passphrase: Option<&str>,
+) -> std::result::Result<(PrivateKey, bool), String> {
+    const WRONG: &str = "wrong passphrase or unreadable private key";
     if text.contains("-----BEGIN EC PRIVATE KEY-----") {
         return Err("EC key in SEC1 format is not supported; convert it with: ssh-keygen -p -m PKCS8 -f <file>".into());
     }
-    let (key, enc) = if text.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
+    if text.contains("-----BEGIN OPENSSH PRIVATE KEY-----") {
         // The public half of an encrypted OpenSSH key is readable without the passphrase.
         let k = PrivateKey::from_openssh(text).map_err(|_| "unreadable OpenSSH private key")?;
         let enc = k.is_encrypted();
-        (k, enc)
+        if let (true, Some(p)) = (enc, passphrase) {
+            k.decrypt(p).map_err(|_| WRONG)?;
+        }
+        Ok((k, enc))
     } else if text.contains("ENCRYPTED") {
-        return Err("encrypted PEM key: import it from the Keychain with its passphrase".into());
+        let p = passphrase
+            .ok_or("encrypted PEM key: import it from the Keychain with its passphrase")?;
+        Ok((decode_secret_key(text, Some(p)).map_err(|_| WRONG)?, true))
     } else {
         let k = decode_secret_key(text, None).map_err(|_| "not a supported private key")?;
-        (k, false)
+        Ok((k, false))
+    }
+}
+
+/// Import every `id_*` private key file in `dir` (normally `~/.ssh`), skipping `.pub` files,
+/// symlinks and keys already in the vault (by fingerprint). One commit, none if nothing new.
+pub fn import_ssh_dir(dir: &Path, vault: &mut Vault, keys: &KeyStore) -> Result<ImportReport> {
+    let mut files: Vec<PathBuf> = match fs::read_dir(dir) {
+        Ok(rd) => rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| {
+                p.file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with("id_"))
+                    && p.extension().is_none_or(|x| x != "pub")
+            })
+            .collect(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => vec![],
+        Err(e) => return Err(e.into()),
     };
-    Ok((key, SecretString::from(text.to_owned()), enc))
+    files.sort();
+    vault.batch(
+        |r: &ImportReport| format!("import: ssh keys ({} keys)", r.keys_added),
+        |v| {
+            let mut report = ImportReport::default();
+            let mut st = St {
+                labels: HashMap::new(),
+                fps: vault_fps(v),
+                key_cache: HashMap::new(),
+                user: String::new(),
+            };
+            for f in files {
+                import_key(v, keys, &mut st, &mut report, &f.to_string_lossy())?;
+            }
+            Ok(report)
+        },
+    )
+}
+
+fn vault_fps(v: &Vault) -> HashMap<String, EntityId> {
+    v.keys()
+        .filter_map(|k| Some((fp(&PublicKey::from_openssh(&k.public_key).ok()?), k.id)))
+        .collect()
 }
 
 fn tunnel(alias: &str, host: EntityId, kind: TunnelKind, val: &str) -> Option<Tunnel> {
@@ -583,7 +638,7 @@ fn tokens(s: &str) -> Vec<String> {
 }
 
 /// UTC YYYY-MM-DD (days-to-civil).
-fn today() -> String {
+pub(crate) fn today() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());

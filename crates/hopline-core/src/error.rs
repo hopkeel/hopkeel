@@ -48,6 +48,9 @@ pub enum CoreError {
     Ssh(String),
     #[error("timed out")]
     Timeout,
+    /// Unparseable or undecryptable private key; the reason never holds key bytes.
+    #[error("invalid key: {0}")]
+    InvalidKey(String),
 }
 
 impl From<russh::Error> for CoreError {

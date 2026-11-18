@@ -1,7 +1,82 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod commands;
+mod error;
+mod state;
+
+use commands::{hosts, keys, prompt, session, vault};
+use tauri_specta::{collect_commands, Builder};
+
+/// Every command the webview may call; `build.rs` lists the same names for the ACL.
+fn specta_builder() -> Builder<tauri::Wry> {
+    Builder::<tauri::Wry>::new()
+        .commands(collect_commands![
+            vault::app_status,
+            vault::setup,
+            vault::unlock,
+            vault::lock,
+            vault::vault_load_errors,
+            vault::import_ssh_config,
+            vault::list_views,
+            vault::save_view,
+            vault::delete_view,
+            vault::recent_hosts,
+            hosts::list_hosts,
+            hosts::get_host,
+            hosts::save_host,
+            hosts::delete_host,
+            hosts::move_host,
+            hosts::get_folder_settings,
+            hosts::save_folder_settings,
+            hosts::list_identities,
+            hosts::get_identity,
+            hosts::save_identity,
+            keys::list_keys,
+            keys::generate_key,
+            keys::import_key,
+            keys::import_ssh_dir,
+            keys::public_key,
+            keys::rename_key,
+            keys::change_key_passphrase,
+            keys::delete_key,
+            session::connect,
+            session::session_write,
+            session::session_resize,
+            session::session_close,
+            prompt::respond_prompt,
+        ])
+        // Not in any command signature, but the UI needs them: errors and the `prompt` event.
+        .disable_serde_phases()
+        .typ::<error::AppError>()
+        .typ::<prompt::PromptRequest>()
+        .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
+}
+
 fn main() {
+    let root = dirs::data_dir()
+        .expect("no data directory on this platform")
+        .join("hopline");
+    let mut app_state = state::AppState::new(root);
+    if let Some(d) = hopline_core::crypto::KeyStore::default_dir() {
+        app_state.paths.keys = d;
+    }
+    let builder = specta_builder();
     tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(app_state)
+        .invoke_handler(builder.invoke_handler())
         .run(tauri::generate_context!())
         .expect("error while running Hopline");
+}
+
+#[cfg(test)]
+mod tests {
+    /// Regenerates `ui/src/bindings.ts`; CI fails if the committed file differs.
+    #[test]
+    fn export_bindings() {
+        let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../ui/src/bindings.ts");
+        super::specta_builder()
+            .export(specta_typescript::Typescript::default(), out)
+            .expect("export bindings");
+    }
 }

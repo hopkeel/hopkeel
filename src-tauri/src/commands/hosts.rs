@@ -1,0 +1,584 @@
+//! Hosts, identities and folder settings. Forms carry ids as strings and never carry
+//! secret plaintext back to the webview.
+use std::collections::BTreeMap;
+
+use hopline_core::model::{
+    AuthMethod, EntityId, FolderPath, FolderSettings, Host, Identity, TerminalPrefs,
+};
+use hopline_core::vault::Vault;
+use secrecy::SecretString;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::State;
+
+use crate::error::{AppError, Result};
+use crate::state::{parse_id, AppState};
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct HostSummary {
+    pub id: String,
+    pub label: String,
+    pub folder: Vec<String>,
+    pub hostname: String,
+    pub port: u16,
+    pub tags: Vec<String>,
+    /// Jump hosts in connection order, first hop first.
+    pub chain_labels: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
+pub struct TerminalForm {
+    pub theme: Option<String>,
+    pub font_family: Option<String>,
+    pub font_size: Option<f32>,
+    pub encoding: Option<String>,
+    pub term: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+pub struct HostForm {
+    pub id: Option<String>,
+    pub label: String,
+    pub hostname: String,
+    pub port: Option<u16>,
+    pub folder: Vec<String>,
+    pub identity: Option<String>,
+    pub jump: Option<Vec<String>>,
+    pub env: BTreeMap<String, String>,
+    pub startup_snippet: Option<String>,
+    pub tags: Vec<String>,
+    pub terminal: Option<TerminalForm>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
+pub struct FolderSettingsForm {
+    pub identity: Option<String>,
+    pub jump: Option<Vec<String>>,
+    pub env: Option<BTreeMap<String, String>>,
+    pub startup_snippet: Option<String>,
+    pub terminal: Option<TerminalForm>,
+}
+
+/// "Ask each time" in the editor is `keyboard_interactive`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthType {
+    Password,
+    Key,
+    Agent,
+    KeyboardInteractive,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct IdentitySummary {
+    pub id: String,
+    pub label: String,
+    pub username: String,
+    pub auth_type: AuthType,
+}
+
+/// Input only. `password` is sealed on receipt and never sent back; on an existing
+/// password identity, `None` keeps the stored one. No Debug: it can hold a password.
+#[derive(Deserialize, Type)]
+pub struct IdentityForm {
+    pub id: Option<String>,
+    pub label: String,
+    pub username: String,
+    pub auth_type: AuthType,
+    pub password: Option<String>,
+    pub key_id: Option<String>,
+}
+
+/// What the editor loads: flags only, never the secret.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct IdentityView {
+    pub id: String,
+    pub label: String,
+    pub username: String,
+    pub auth_type: AuthType,
+    pub key_id: Option<String>,
+    pub has_password: bool,
+}
+
+fn auth_type(a: &AuthMethod) -> AuthType {
+    match a {
+        AuthMethod::Password { .. } => AuthType::Password,
+        AuthMethod::Key { .. } => AuthType::Key,
+        AuthMethod::Agent => AuthType::Agent,
+        AuthMethod::KeyboardInteractive => AuthType::KeyboardInteractive,
+    }
+}
+
+fn folder(segments: Vec<String>) -> Result<FolderPath> {
+    FolderPath::new(segments).map_err(|e| AppError::invalid(e.to_string()))
+}
+
+fn ids(v: Option<Vec<String>>) -> Result<Option<Vec<EntityId>>> {
+    v.map(|v| v.iter().map(|s| parse_id(s)).collect())
+        .transpose()
+}
+
+fn opt_id(v: Option<String>) -> Result<Option<EntityId>> {
+    v.as_deref().map(parse_id).transpose()
+}
+
+fn strs(v: &Option<Vec<EntityId>>) -> Option<Vec<String>> {
+    v.as_ref()
+        .map(|v| v.iter().map(ToString::to_string).collect())
+}
+
+/// References must exist, or the host would fail to resolve later.
+fn check_refs(
+    v: &Vault,
+    identity: Option<EntityId>,
+    jump: &Option<Vec<EntityId>>,
+    snippet: Option<EntityId>,
+) -> Result<()> {
+    if identity.is_some_and(|i| v.identity(i).is_none()) {
+        return Err(AppError::invalid("unknown identity"));
+    }
+    if jump.iter().flatten().any(|j| v.host(*j).is_none()) {
+        return Err(AppError::invalid("unknown jump host"));
+    }
+    if snippet.is_some_and(|s| v.snippet(s).is_none()) {
+        return Err(AppError::invalid("unknown snippet"));
+    }
+    Ok(())
+}
+
+impl From<TerminalPrefs> for TerminalForm {
+    fn from(t: TerminalPrefs) -> Self {
+        Self {
+            theme: t.theme,
+            font_family: t.font_family,
+            font_size: t.font_size,
+            encoding: t.encoding,
+            term: t.term,
+        }
+    }
+}
+
+impl From<TerminalForm> for TerminalPrefs {
+    fn from(t: TerminalForm) -> Self {
+        Self {
+            theme: t.theme,
+            font_family: t.font_family,
+            font_size: t.font_size,
+            encoding: t.encoding,
+            term: t.term,
+        }
+    }
+}
+
+/// Jump hosts of `id`, transitively, first hop first, each once. Unresolvable hosts give
+/// no chain rather than failing the whole list.
+fn chain(v: &Vault, id: EntityId, out: &mut Vec<EntityId>) {
+    let Ok(r) = v.resolve_host(id) else { return };
+    for j in r.jump {
+        chain(v, j, out);
+        if !out.contains(&j) {
+            out.push(j);
+        }
+    }
+}
+
+impl AppState {
+    pub fn list_hosts(&self) -> Result<Vec<HostSummary>> {
+        self.with(|u| {
+            let v = &u.vault;
+            Ok(v.hosts()
+                .map(|(f, h)| {
+                    let mut jumps = vec![];
+                    chain(v, h.id, &mut jumps);
+                    HostSummary {
+                        id: h.id.to_string(),
+                        label: h.label.clone(),
+                        folder: f.segments().to_vec(),
+                        hostname: h.hostname.clone(),
+                        port: h.port.unwrap_or(22),
+                        tags: h.tags.clone(),
+                        chain_labels: jumps
+                            .iter()
+                            .filter_map(|j| v.host(*j).map(|j| j.label.clone()))
+                            .collect(),
+                    }
+                })
+                .collect())
+        })
+    }
+
+    pub fn get_host(&self, id: String) -> Result<HostForm> {
+        let id = parse_id(&id)?;
+        self.with(|u| {
+            let (f, h) = u
+                .vault
+                .hosts()
+                .find(|(_, h)| h.id == id)
+                .ok_or_else(|| AppError::not_found("host"))?;
+            Ok(HostForm {
+                id: Some(h.id.to_string()),
+                label: h.label.clone(),
+                hostname: h.hostname.clone(),
+                port: h.port,
+                folder: f.segments().to_vec(),
+                identity: h.identity.map(|i| i.to_string()),
+                jump: strs(&h.jump),
+                env: h.env.clone(),
+                startup_snippet: h.startup_snippet.map(|i| i.to_string()),
+                tags: h.tags.clone(),
+                terminal: h.terminal.clone().map(Into::into),
+            })
+        })
+    }
+
+    pub fn save_host(&self, form: HostForm) -> Result<String> {
+        let id = opt_id(form.id)?;
+        let identity = opt_id(form.identity)?;
+        let jump = ids(form.jump)?;
+        let startup_snippet = opt_id(form.startup_snippet)?;
+        let folder = folder(form.folder)?;
+        if form.hostname.trim().is_empty() || form.label.trim().is_empty() {
+            return Err(AppError::invalid("label and hostname are required"));
+        }
+        self.with(|u| {
+            check_refs(&u.vault, identity, &jump, startup_snippet)?;
+            let id = id.unwrap_or_else(EntityId::new);
+            u.vault.put_host(
+                &folder,
+                Host {
+                    id,
+                    slug: String::new(),
+                    label: form.label,
+                    hostname: form.hostname,
+                    port: form.port,
+                    identity,
+                    jump,
+                    env: form.env,
+                    startup_snippet,
+                    tags: form.tags,
+                    terminal: form.terminal.map(Into::into),
+                },
+            )?;
+            Ok(id.to_string())
+        })
+    }
+
+    pub fn delete_host(&self, id: String) -> Result<()> {
+        let id = parse_id(&id)?;
+        self.with(|u| {
+            u.vault.delete_host(id)?;
+            Ok(())
+        })
+    }
+
+    pub fn move_host(&self, id: String, to: Vec<String>) -> Result<()> {
+        let id = parse_id(&id)?;
+        let to = folder(to)?;
+        self.with(|u| {
+            u.vault.move_host(id, &to)?;
+            Ok(())
+        })
+    }
+
+    pub fn get_folder_settings(&self, path: Vec<String>) -> Result<FolderSettingsForm> {
+        let path = folder(path)?;
+        self.with(|u| {
+            let s = u.vault.folder_settings(&path).cloned().unwrap_or_default();
+            Ok(FolderSettingsForm {
+                identity: s.identity.map(|i| i.to_string()),
+                jump: strs(&s.jump),
+                env: s.env,
+                startup_snippet: s.startup_snippet.map(|i| i.to_string()),
+                terminal: s.terminal.map(Into::into),
+            })
+        })
+    }
+
+    pub fn save_folder_settings(&self, path: Vec<String>, form: FolderSettingsForm) -> Result<()> {
+        let path = folder(path)?;
+        let identity = opt_id(form.identity)?;
+        let jump = ids(form.jump)?;
+        let startup_snippet = opt_id(form.startup_snippet)?;
+        self.with(|u| {
+            check_refs(&u.vault, identity, &jump, startup_snippet)?;
+            u.vault.put_folder_settings(
+                &path,
+                FolderSettings {
+                    identity,
+                    jump,
+                    env: form.env,
+                    startup_snippet,
+                    terminal: form.terminal.map(Into::into),
+                },
+            )?;
+            Ok(())
+        })
+    }
+
+    pub fn list_identities(&self) -> Result<Vec<IdentitySummary>> {
+        self.with(|u| {
+            Ok(u.vault
+                .identities()
+                .map(|i| IdentitySummary {
+                    id: i.id.to_string(),
+                    label: i.label.clone(),
+                    username: i.username.clone(),
+                    auth_type: auth_type(&i.auth),
+                })
+                .collect())
+        })
+    }
+
+    pub fn get_identity(&self, id: String) -> Result<IdentityView> {
+        let id = parse_id(&id)?;
+        self.with(|u| {
+            let i = u
+                .vault
+                .identity(id)
+                .ok_or_else(|| AppError::not_found("identity"))?;
+            Ok(IdentityView {
+                id: i.id.to_string(),
+                label: i.label.clone(),
+                username: i.username.clone(),
+                auth_type: auth_type(&i.auth),
+                key_id: match i.auth {
+                    AuthMethod::Key { key } => Some(key.to_string()),
+                    _ => None,
+                },
+                has_password: matches!(i.auth, AuthMethod::Password { .. }),
+            })
+        })
+    }
+
+    /// One commit: the sealed password (if any), the identity, and removal of a password
+    /// secret it no longer uses.
+    pub fn save_identity(&self, form: IdentityForm) -> Result<String> {
+        let IdentityForm {
+            id,
+            label,
+            username,
+            auth_type,
+            password,
+            key_id,
+        } = form;
+        // Wrapped at once; the IPC layer's own copy of the request is outside our reach.
+        let password = password.filter(|p| !p.is_empty()).map(SecretString::from);
+        let id = opt_id(id)?;
+        let key_id = opt_id(key_id)?;
+        if label.trim().is_empty() || username.trim().is_empty() {
+            return Err(AppError::invalid("label and username are required"));
+        }
+        self.with(|u| {
+            let old = id.and_then(|i| u.vault.identity(i)).map(|i| i.auth.clone());
+            let old_secret = match old {
+                Some(AuthMethod::Password { secret }) => Some(secret),
+                _ => None,
+            };
+            if auth_type == AuthType::Key && key_id.is_none_or(|k| u.vault.key(k).is_none()) {
+                return Err(AppError::invalid("choose an existing key"));
+            }
+            if auth_type == AuthType::Password && password.is_none() && old_secret.is_none() {
+                return Err(AppError::invalid("a password is required"));
+            }
+            let recipients = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+            let id = id.unwrap_or_else(EntityId::new);
+            let verb = if old.is_some() { "update" } else { "add" };
+            u.vault.batch(
+                |slug: &String| format!("identity: {verb} {slug}"),
+                |v| {
+                    let auth = match auth_type {
+                        AuthType::Password => match password {
+                            Some(p) => AuthMethod::Password {
+                                secret: v.put_secret(p, &recipients)?.0,
+                            },
+                            None => AuthMethod::Password {
+                                secret: old_secret.expect("checked above"),
+                            },
+                        },
+                        AuthType::Key => AuthMethod::Key {
+                            key: key_id.expect("checked above"),
+                        },
+                        AuthType::Agent => AuthMethod::Agent,
+                        AuthType::KeyboardInteractive => AuthMethod::KeyboardInteractive,
+                    };
+                    let replaced =
+                        old_secret.filter(|s| auth != AuthMethod::Password { secret: *s });
+                    v.put_identity(Identity {
+                        id,
+                        slug: String::new(),
+                        label,
+                        username,
+                        auth,
+                    })?;
+                    if let Some(s) = replaced {
+                        v.delete_secret(s)?;
+                    }
+                    Ok(v.identity(id).map(|i| i.slug.clone()).unwrap_or_default())
+                },
+            )?;
+            Ok(id.to_string())
+        })
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_hosts(state: State<'_, AppState>) -> Result<Vec<HostSummary>> {
+    state.list_hosts()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_host(state: State<'_, AppState>, id: String) -> Result<HostForm> {
+    state.get_host(id)
+}
+
+/// Returns the host id (new or existing).
+#[tauri::command]
+#[specta::specta]
+pub async fn save_host(state: State<'_, AppState>, form: HostForm) -> Result<String> {
+    state.save_host(form)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_host(state: State<'_, AppState>, id: String) -> Result<()> {
+    state.delete_host(id)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn move_host(state: State<'_, AppState>, id: String, folder: Vec<String>) -> Result<()> {
+    state.move_host(id, folder)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_folder_settings(
+    state: State<'_, AppState>,
+    folder: Vec<String>,
+) -> Result<FolderSettingsForm> {
+    state.get_folder_settings(folder)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn save_folder_settings(
+    state: State<'_, AppState>,
+    folder: Vec<String>,
+    form: FolderSettingsForm,
+) -> Result<()> {
+    state.save_folder_settings(folder, form)
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_identities(state: State<'_, AppState>) -> Result<Vec<IdentitySummary>> {
+    state.list_identities()
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn get_identity(state: State<'_, AppState>, id: String) -> Result<IdentityView> {
+    state.get_identity(id)
+}
+
+/// Returns the identity id. A given password is sealed at once and never returned.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_identity(state: State<'_, AppState>, form: IdentityForm) -> Result<String> {
+    state.save_identity(form)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::test_support::*;
+
+    fn host_form(label: &str) -> HostForm {
+        HostForm {
+            id: None,
+            label: label.into(),
+            hostname: format!("{label}.example.com"),
+            port: None,
+            folder: vec!["prod".into()],
+            identity: None,
+            jump: None,
+            env: BTreeMap::new(),
+            startup_snippet: None,
+            tags: vec!["web".into()],
+            terminal: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn commands_fail_when_locked() {
+        let (_d, s) = state();
+        assert_eq!(s.list_hosts().unwrap_err().kind, "Locked");
+        let (_d, s) = unlocked().await;
+        s.lock().await.unwrap();
+        assert_eq!(s.list_hosts().unwrap_err().kind, "Locked");
+        assert_eq!(s.list_identities().unwrap_err().kind, "Locked");
+        assert_eq!(s.list_keys().unwrap_err().kind, "Locked");
+        assert_eq!(s.list_views().unwrap_err().kind, "Locked");
+        assert_eq!(s.save_host(host_form("a")).unwrap_err().kind, "Locked");
+    }
+
+    #[tokio::test]
+    async fn save_identity_never_echoes_secret() {
+        let (_d, s) = unlocked().await;
+        let secret = "s3cr3t-Pa55w0rd";
+        let id = s
+            .save_identity(IdentityForm {
+                id: None,
+                label: "Deploy".into(),
+                username: "deploy".into(),
+                auth_type: AuthType::Password,
+                password: Some(secret.into()),
+                key_id: None,
+            })
+            .unwrap();
+        let view = s.get_identity(id.clone()).unwrap();
+        assert!(view.has_password);
+        let json = serde_json::to_string(&view).unwrap()
+            + &serde_json::to_string(&s.list_identities().unwrap()).unwrap();
+        assert!(!json.contains(secret), "{json}");
+        // The secret was sealed, not written in the clear.
+        let vault = std::fs::read_dir(s.paths.vault.join("identities")).unwrap();
+        for f in vault {
+            let body = std::fs::read_to_string(f.unwrap().path()).unwrap();
+            assert!(!body.contains(secret));
+        }
+        // Saving again without a password keeps the stored one.
+        s.save_identity(IdentityForm {
+            id: Some(id.clone()),
+            label: "Deploy".into(),
+            username: "deploy2".into(),
+            auth_type: AuthType::Password,
+            password: None,
+            key_id: None,
+        })
+        .unwrap();
+        assert!(s.get_identity(id).unwrap().has_password);
+    }
+
+    #[tokio::test]
+    async fn hosts_list_with_chain() {
+        let (_d, s) = unlocked().await;
+        let bastion = s.save_host(host_form("bastion")).unwrap();
+        let mut f = host_form("db");
+        f.jump = Some(vec![bastion.clone()]);
+        let db = s.save_host(f).unwrap();
+        let list = s.list_hosts().unwrap();
+        let row = list.iter().find(|h| h.id == db).unwrap();
+        assert_eq!(row.chain_labels, vec!["bastion".to_string()]);
+        assert_eq!(row.folder, vec!["prod".to_string()]);
+        assert_eq!(row.port, 22);
+        assert_eq!(s.get_host(db.clone()).unwrap().jump, Some(vec![bastion]));
+        s.move_host(db.clone(), vec![]).unwrap();
+        assert!(s.get_host(db.clone()).unwrap().folder.is_empty());
+        let mut bad = host_form("x");
+        bad.identity = Some(hopline_core::model::EntityId::new().to_string());
+        assert_eq!(s.save_host(bad).unwrap_err().kind, "InvalidInput");
+    }
+}

@@ -32,6 +32,8 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace
+      # `export_bindings` (run above) regenerates the UI bindings; they must be committed.
+      - run: git diff --exit-code ui/src/bindings.ts
       - run: npm run typecheck && npm test
         working-directory: ui
 

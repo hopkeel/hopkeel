@@ -20,7 +20,7 @@ hmac = "0.12"
 # ring instead of the default aws-lc-rs: no cmake/nasm needed on the Windows CI runner.
 russh = { version = "0.65.2", default-features = false, features = ["ring", "rsa", "flate2"] }
 secrecy = "0.10"
-ssh-key = { version = "0.6", default-features = false, features = ["ecdsa", "ed25519", "rsa", "rand_core", "std"] }
+ssh-key = { version = "0.6", default-features = false, features = ["ecdsa", "ed25519", "encryption", "p256", "rsa", "rand_core", "std"] }
 zeroize = "1"
 git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
 serde = { version = "1.0.229", features = ["derive"] }

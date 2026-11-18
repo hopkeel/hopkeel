@@ -1,0 +1,335 @@
+//! SSH key management for the Keychain: generate, import, re-encrypt. Private key text and
+//! passphrases stay in `secrecy`/`zeroize` types and are sealed into `secrets/` at once.
+//!
+//! Generation and re-encryption use `ssh-key` 0.6 (OpenSSH format, bcrypt-pbkdf +
+//! aes256-ctr); connect decodes with russh's own `ssh-key`, so tests cover that roundtrip.
+use secrecy::{ExposeSecret, SecretString};
+use ssh_key::rand_core::OsRng;
+use ssh_key::{Algorithm, EcdsaCurve, LineEnding, PrivateKey};
+
+use crate::crypto::KeyStore;
+use crate::import::ssh_config::{fp, parse_key_text, today};
+use crate::model::{EntityId, SshKey};
+use crate::vault::Vault;
+use crate::{CoreError, Result};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyKind {
+    Ed25519,
+    Rsa4096,
+    Ecdsa256,
+}
+
+fn invalid(e: impl std::fmt::Display) -> CoreError {
+    CoreError::InvalidKey(e.to_string())
+}
+
+fn recipients(ks: &KeyStore) -> [age::x25519::Recipient; 2] {
+    [ks.device_recipient(), ks.recovery_recipient()]
+}
+
+/// OpenSSH text of `key`, encrypted with `passphrase` when given.
+fn openssh(key: &PrivateKey, passphrase: Option<&SecretString>) -> Result<SecretString> {
+    let text = match passphrase {
+        Some(p) => key
+            .encrypt(&mut OsRng, p.expose_secret())
+            .map_err(invalid)?
+            .to_openssh(LineEnding::LF),
+        None => key.to_openssh(LineEnding::LF),
+    }
+    .map_err(invalid)?;
+    Ok(SecretString::from(text.as_str().to_owned()))
+}
+
+/// A parsed or generated key not yet in the vault. Private text stays in a `SecretString`.
+pub struct NewKey {
+    text: SecretString,
+    public: String,
+    comment: String,
+    /// Sealed beside the key; only for an encrypted key.
+    passphrase: Option<SecretString>,
+}
+
+/// Seal the key text (and passphrase) and add the key, as one commit.
+pub fn add_key(v: &mut Vault, ks: &KeyStore, label: &str, new: NewKey) -> Result<SshKey> {
+    let NewKey {
+        text,
+        public,
+        comment,
+        passphrase,
+    } = new;
+    let key_type = public.split(' ').next().unwrap_or_default().to_owned();
+    v.batch(
+        |k: &SshKey| format!("key: add {}", k.slug),
+        |v| {
+            let (secret, _) = v.put_secret(text, &recipients(ks))?;
+            let passphrase = passphrase
+                .map(|p| v.put_secret(p, &recipients(ks)).map(|(id, _)| id))
+                .transpose()?;
+            let key = SshKey {
+                id: EntityId::new(),
+                slug: String::new(),
+                label: label.to_owned(),
+                key_type,
+                public_key: public,
+                comment,
+                created: today(),
+                secret,
+                passphrase,
+            };
+            v.put_key(key.clone())?;
+            Ok(v.key(key.id).cloned().unwrap_or(key))
+        },
+    )
+}
+
+/// Generate a key (no vault access, so callers can run it outside any lock; RSA is slow).
+/// RSA keys are 4096 bits (the `ssh-key` default).
+pub fn generate(kind: KeyKind, label: &str, passphrase: Option<SecretString>) -> Result<NewKey> {
+    let alg = match kind {
+        KeyKind::Ed25519 => Algorithm::Ed25519,
+        KeyKind::Rsa4096 => Algorithm::Rsa { hash: None },
+        KeyKind::Ecdsa256 => Algorithm::Ecdsa {
+            curve: EcdsaCurve::NistP256,
+        },
+    };
+    let mut key = PrivateKey::random(&mut OsRng, alg).map_err(invalid)?;
+    key.set_comment(label);
+    Ok(NewKey {
+        text: openssh(&key, passphrase.as_ref())?,
+        public: key.public_key().to_openssh().map_err(invalid)?,
+        comment: label.to_owned(),
+        passphrase,
+    })
+}
+
+/// Parse private key text (OpenSSH, PKCS#1 or PKCS#8 PEM). `passphrase` is the key's own
+/// passphrase: verified and kept when the key is encrypted, dropped when it is not.
+pub fn parse(text: SecretString, passphrase: Option<SecretString>) -> Result<NewKey> {
+    let (k, enc) = parse_key_text(
+        text.expose_secret(),
+        passphrase.as_ref().map(|p| p.expose_secret()),
+    )
+    .map_err(invalid)?;
+    let public = k
+        .public_key()
+        .to_openssh()
+        .map_err(|_| CoreError::Parse("public key encoding".into()))?;
+    Ok(NewKey {
+        text,
+        public,
+        comment: k.comment().to_string(),
+        passphrase: passphrase.filter(|_| enc),
+    })
+}
+
+pub fn generate_key(
+    v: &mut Vault,
+    ks: &KeyStore,
+    label: &str,
+    kind: KeyKind,
+    passphrase: Option<SecretString>,
+) -> Result<SshKey> {
+    add_key(v, ks, label, generate(kind, label, passphrase)?)
+}
+
+/// `parse`, then `add_key` unless the vault already holds this key (`Conflict`).
+pub fn import_key(
+    v: &mut Vault,
+    ks: &KeyStore,
+    label: &str,
+    text: SecretString,
+    passphrase: Option<SecretString>,
+) -> Result<SshKey> {
+    let new = parse(text, passphrase)?;
+    let print = |line: &str| {
+        russh::keys::PublicKey::from_openssh(line)
+            .ok()
+            .map(|p| fp(&p))
+    };
+    let mine = print(&new.public);
+    if v.keys().any(|k| print(&k.public_key) == mine) {
+        return Err(CoreError::Conflict(
+            "this key is already in the vault".into(),
+        ));
+    }
+    add_key(v, ks, label, new)
+}
+
+/// Whether the stored private key is passphrase-protected.
+pub fn is_encrypted(v: &Vault, ks: &KeyStore, key: &SshKey) -> Result<bool> {
+    let text = v.get_secret(key.secret, ks)?;
+    Ok(parse_key_text(text.expose_secret(), None).map_or_else(
+        // Encrypted PEM is the only kind that does not parse without its passphrase.
+        |_| text.expose_secret().contains("ENCRYPTED"),
+        |(_, enc)| enc,
+    ))
+}
+
+/// Re-encrypt key `id` from `old` to `new` (None = no passphrase), stored as OpenSSH. The new
+/// key text and passphrase replace the old secrets in one commit.
+pub fn change_passphrase(
+    v: &mut Vault,
+    ks: &KeyStore,
+    id: EntityId,
+    old: Option<SecretString>,
+    new: Option<SecretString>,
+) -> Result<SshKey> {
+    let key = v
+        .key(id)
+        .cloned()
+        .ok_or_else(|| CoreError::NotFound(format!("key {id}")))?;
+    let text = v.get_secret(key.secret, ks)?;
+    let old = old.or_else(|| key.passphrase.and_then(|p| v.get_secret(p, ks).ok()));
+    let decoded = russh::keys::decode_secret_key(
+        text.expose_secret(),
+        old.as_ref().map(|p| p.expose_secret()),
+    )
+    .map_err(|_| invalid("wrong passphrase or unreadable private key"))?;
+    // Cross the russh/ssh-key version boundary through plain OpenSSH text.
+    let plain = decoded
+        .to_openssh(russh::keys::ssh_key::LineEnding::LF)
+        .map_err(invalid)?;
+    let key06 = PrivateKey::from_openssh(plain.as_str()).map_err(invalid)?;
+    drop(plain);
+    let new_text = openssh(&key06, new.as_ref())?;
+    v.batch(
+        |k: &SshKey| format!("key: change passphrase {}", k.slug),
+        |v| {
+            let mut k = key.clone();
+            k.secret = v.put_secret(new_text, &recipients(ks))?.0;
+            k.passphrase = new
+                .map(|p| v.put_secret(p, &recipients(ks)).map(|(id, _)| id))
+                .transpose()?;
+            v.put_key(k.clone())?;
+            v.delete_secret(key.secret)?;
+            if let Some(p) = key.passphrase {
+                v.delete_secret(p)?;
+            }
+            Ok(k)
+        },
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env() -> (tempfile::TempDir, Vault, KeyStore) {
+        let d = tempfile::tempdir().unwrap();
+        let (ks, _) = KeyStore::create_with_work_factor(
+            &d.path().join("dev"),
+            &SecretString::from("pw".to_owned()),
+            "t",
+            1,
+        )
+        .unwrap();
+        let v = Vault::create(&d.path().join("v"), "personal").unwrap();
+        (d, v, ks)
+    }
+
+    fn pass(s: &str) -> Option<SecretString> {
+        Some(SecretString::from(s.to_owned()))
+    }
+
+    #[test]
+    fn generated_encrypted_key_decodes_with_russh() {
+        let (_d, mut v, ks) = env();
+        for kind in [KeyKind::Ed25519, KeyKind::Ecdsa256] {
+            let k = generate_key(&mut v, &ks, "gen", kind, pass("hunter2")).unwrap();
+            assert!(is_encrypted(&v, &ks, &k).unwrap());
+            let text = v.get_secret(k.secret, &ks).unwrap();
+            let back =
+                russh::keys::decode_secret_key(text.expose_secret(), Some("hunter2")).unwrap();
+            // The comment of an encrypted key is inside the encrypted part, so compare key data.
+            assert!(back
+                .public_key()
+                .to_openssh()
+                .unwrap()
+                .starts_with(&k.public_key));
+            let p = v.get_secret(k.passphrase.unwrap(), &ks).unwrap();
+            assert_eq!(p.expose_secret(), "hunter2");
+        }
+    }
+
+    #[test]
+    fn change_passphrase_replaces_secrets_in_one_commit() {
+        let (d, mut v, ks) = env();
+        let k = generate_key(&mut v, &ks, "gen", KeyKind::Ed25519, None).unwrap();
+        assert!(!is_encrypted(&v, &ks, &k).unwrap());
+        let head = |d: &tempfile::TempDir| {
+            git2::Repository::open(d.path().join("v"))
+                .unwrap()
+                .head()
+                .unwrap()
+                .peel_to_commit()
+                .unwrap()
+                .id()
+        };
+        let before = head(&d);
+        let k2 = change_passphrase(&mut v, &ks, k.id, None, pass("new")).unwrap();
+        let repo = git2::Repository::open(d.path().join("v")).unwrap();
+        let c = repo.find_commit(head(&d)).unwrap();
+        assert_eq!(c.parent_id(0).unwrap(), before);
+        assert!(v.get_secret(k.secret, &ks).is_err(), "old secret removed");
+        assert!(is_encrypted(&v, &ks, &k2).unwrap());
+        let text = v.get_secret(k2.secret, &ks).unwrap();
+        russh::keys::decode_secret_key(text.expose_secret(), Some("new")).unwrap();
+        // Wrong old passphrase is refused; stored passphrase is used when old is None.
+        assert!(matches!(
+            change_passphrase(&mut v, &ks, k.id, pass("nope"), None),
+            Err(CoreError::InvalidKey(_))
+        ));
+        let k3 = change_passphrase(&mut v, &ks, k.id, None, None).unwrap();
+        assert!(!is_encrypted(&v, &ks, &k3).unwrap());
+        assert!(k3.passphrase.is_none());
+    }
+
+    #[test]
+    fn encrypted_pem_imports_with_passphrase() {
+        let (_d, mut v, ks) = env();
+        let key = PrivateKey::random(&mut OsRng, Algorithm::Ed25519).unwrap();
+        let plain = key.to_openssh(LineEnding::LF).unwrap();
+        let rkey = russh::keys::decode_secret_key(&plain, None).unwrap();
+        let mut pem = vec![];
+        russh::keys::encode_pkcs8_pem_encrypted(&rkey, b"pw", 2, &mut pem).unwrap();
+        let text = || SecretString::from(String::from_utf8(pem.clone()).unwrap());
+        assert!(matches!(
+            import_key(&mut v, &ks, "k", text(), None),
+            Err(CoreError::InvalidKey(_))
+        ));
+        assert!(matches!(
+            import_key(&mut v, &ks, "k", text(), pass("wrong")),
+            Err(CoreError::InvalidKey(_))
+        ));
+        let k = import_key(&mut v, &ks, "k", text(), pass("pw")).unwrap();
+        assert!(is_encrypted(&v, &ks, &k).unwrap());
+        assert_eq!(
+            v.get_secret(k.passphrase.unwrap(), &ks)
+                .unwrap()
+                .expose_secret(),
+            "pw"
+        );
+        let stored = v.get_secret(k.secret, &ks).unwrap();
+        russh::keys::decode_secret_key(stored.expose_secret(), Some("pw")).unwrap();
+        assert!(k.public_key.starts_with("ssh-ed25519 "));
+    }
+
+    #[test]
+    fn import_rejects_garbage_and_sec1_with_hint() {
+        let (_d, mut v, ks) = env();
+        let e = import_key(
+            &mut v,
+            &ks,
+            "x",
+            SecretString::from("nope".to_owned()),
+            None,
+        );
+        assert!(matches!(e, Err(CoreError::InvalidKey(_))));
+        let sec1 = "-----BEGIN EC PRIVATE KEY-----\nAAAA\n-----END EC PRIVATE KEY-----\n";
+        match import_key(&mut v, &ks, "x", SecretString::from(sec1.to_owned()), None) {
+            Err(CoreError::InvalidKey(m)) => assert!(m.contains("ssh-keygen -p -m PKCS8"), "{m}"),
+            other => panic!("{other:?}"),
+        }
+    }
+}

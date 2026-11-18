@@ -482,6 +482,15 @@ impl Vault {
         Ok((id, paths))
     }
 
+    /// Remove `secrets/<id>.age` (already gone counts as removed). Git history keeps the
+    /// old ciphertext, which stays sealed.
+    pub fn delete_secret(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let rel = PathBuf::from(SECRETS_DIR).join(format!("{id}.age"));
+        self.guard.remove(&rel)?;
+        self.commit("secret", "delete", vec![rel], Some(id.to_string()))
+    }
+
     pub fn get_secret(&self, id: EntityId, ks: &crate::crypto::KeyStore) -> Result<SecretString> {
         let blob = self
             .guard
