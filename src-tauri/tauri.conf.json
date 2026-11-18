@@ -5,12 +5,12 @@
   "identifier": "dev.hopline.app",
   "build": {
     "beforeDevCommand": {
-      "script": "npm run dev",
+      "script": "bun run dev",
       "cwd": "../ui"
     },
     "devUrl": "http://localhost:1420",
     "beforeBuildCommand": {
-      "script": "npm run build",
+      "script": "bun run build",
       "cwd": "../ui"
     },
     "frontendDist": "../ui/dist"

@@ -22,20 +22,28 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+      # Node stays: Vite, Vitest and the Tauri CLI run on it; Bun is the package manager.
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-          cache: npm
-          cache-dependency-path: ui/package-lock.json
-      - run: npm ci && npm run build
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.4
+      - run: bun install --frozen-lockfile
+        working-directory: ui
+      - run: bun run fmt:check
+        working-directory: ui
+      - run: bun run check
+        working-directory: ui
+      - run: bun run test
+        working-directory: ui
+      - run: bun run build
         working-directory: ui
       - run: cargo fmt --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --workspace
       # `export_bindings` (run above) regenerates the UI bindings; they must be committed.
       - run: git diff --exit-code ui/src/bindings.ts
-      - run: npm run typecheck && npm test
-        working-directory: ui
 
   supply-chain:
     runs-on: ubuntu-latest
