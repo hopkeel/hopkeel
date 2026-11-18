@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HostSummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
-import { showCards, toggleRail, useUi } from "../../state/ui";
+import { showCards } from "../palette/commands";
+import { toggleRail, useUi } from "../../state/ui";
 import { Rail } from "./Rail";
 import { listRailCards, registerRailCard, unregisterRailCard } from "./cards";
 import { useRailPrefs } from "./prefs";
@@ -313,15 +314,19 @@ it("with several rails mounted, only the active tab's rail shows a working check
   expect(btn).toHaveFocus();
 });
 
-it("showCards opens the active tab's checklist only", () => {
+it("showCards opens the active tab's checklist only, and ignores an id that is not an open tab", () => {
   set({});
-  useUi.setState({ railOpen: true, active: "s1" });
+  useUi.setState({ railOpen: true, active: "gone", cardsOpen: null });
+  act(() => showCards());
+  expect(useUi.getState().cardsOpen).toBeNull();
+  const s1 = useSessions.getState().open({ quick: "a@b" });
+  useUi.setState({ railOpen: true, active: s1 });
   render(
     <div hidden>
       <Rail tabId="hosts" hostId="h1" />
     </div>,
   );
-  render(<Rail tabId="s1" hostId="h1" />);
+  render(<Rail tabId={s1} hostId="h1" />);
   act(() => showCards());
   expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
 });

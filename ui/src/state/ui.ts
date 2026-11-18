@@ -51,11 +51,8 @@ export const toggleRail = () => {
   }
 };
 export const setCardsOpen = (cardsOpen: string | null) => useUi.setState({ cardsOpen });
-/** Opens the rail if needed, then the Cards… checklist of the active tab. */
-export const showCards = () => {
-  if (!useUi.getState().railOpen) toggleRail();
-  setCardsOpen(useUi.getState().active);
-};
+/** After a lock: every session tab is gone, so drop ids that pointed at them, and let views drop pending prompts. */
+export const resetOnLock = () => useUi.setState((s) => ({ active: "hosts", cardsOpen: null, locks: s.locks + 1 }));
 export const setActive = (active: string) => useUi.setState({ active });
 
 type EditorOpener = (kind: EditorKind) => void;

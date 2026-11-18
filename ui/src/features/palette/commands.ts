@@ -2,7 +2,7 @@ import { IS_MAC } from "../../app/platform";
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
-import { openEditor, showCards, toggleRail, useUi } from "../../state/ui";
+import { openEditor, resetOnLock, setCardsOpen, toggleRail, useUi } from "../../state/ui";
 import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
 
 export type Command = {
@@ -17,6 +17,14 @@ const registry = new Map<string, Command>();
 /** Re-registering an id replaces the entry. */
 export const registerCommand = (c: Command) => void registry.set(c.id, c);
 export const listCommands = () => [...registry.values()];
+
+/** Opens the rail if needed, then the Cards… checklist of the active tab, if that tab has a rail (Hosts or a session). */
+export const showCards = () => {
+  const { active } = useUi.getState();
+  if (active !== "hosts" && !Object.prototype.hasOwnProperty.call(useSessions.getState().sessions, active)) return;
+  if (!useUi.getState().railOpen) toggleRail();
+  setCardsOpen(active);
+};
 
 const CYCLE: ThemeChoice[] = ["system", "light", "dark"];
 
@@ -56,7 +64,7 @@ registerCommand({
       loadErrors: [],
       error: null,
     });
-    useUi.setState((s) => ({ active: "hosts", locks: s.locks + 1 }));
+    resetOnLock();
     useUi.getState().onLocked();
   },
 });
