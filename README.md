@@ -23,6 +23,7 @@ An open-source SSH client built with Tauri 2, a Rust core crate and a React/Type
   keyboard-interactive, or username only (no authentication), trying none → agent →
   keyboard-interactive → password like OpenSSH does.
 - **Terminal.** GPU-rendered terminal tabs with search, resize and flow control for large output.
+  Font, size and theme come from the host or its nearest folder, taken when a session opens.
 - **Hosts tab.** Folder tree, saved views (`#tag folder:prod is:connected`), recent and connected
   hosts, multi-select actions, and `~/.ssh/config` import.
 - **Keychain.** Generate, import, rename and re-protect SSH keys; manage identities and saved host
@@ -46,5 +47,14 @@ cargo test --workspace
 
 `ui/dist` must exist before `cargo build/test` (the Tauri build embeds it): run
 `cd ui && bun install --frozen-lockfile && bun run build` first.
+
+## Security note: the content security policy
+
+The webview's CSP (`app.security.csp` in `src-tauri/tauri.conf.json`) allows only the app's own
+scripts, styles and images, and IPC. It keeps one relaxation, `style-src 'unsafe-inline'`, because
+two dependencies create `<style>` elements at runtime and offer no nonce we can use: xterm.js (its
+scrollbar styles, and the DOM renderer that takes over when WebGL is unavailable or lost) and the
+scroll lock under Radix dialogs (`react-remove-scroll-bar`). Without it the terminal and every
+dialog mis-render. It does not allow inline scripts. See TB-04 in `docs/engineering/standards.md`.
 
 See `CLEAN_ROOM.md` for contribution rules. Licensed under Apache-2.0.

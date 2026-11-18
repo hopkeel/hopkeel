@@ -347,8 +347,15 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   `dragDropEnabled`: keep it in sync with `tauri.conf.json`. A new plugin permission needs a stated reason in
   the change.
   **Why:** the webview is the attack surface. `review`
-- **TB-04** The CSP stays strict: no remote origins, no `unsafe-eval`, no new relaxations. The
-  existing `style-src 'unsafe-inline'` is recorded as a gap until its reason is written down.
+- **TB-04** The CSP stays strict: no remote origins, no `unsafe-eval`, no new relaxations. The one
+  relaxation, `style-src 'unsafe-inline'`, is required: xterm.js and Radix's dialog scroll lock
+  create `<style>` elements at runtime, and neither takes a nonce we can supply. Task 22 measured it
+  by serving the visual harness with `style-src 'self'`: the browser blocked xterm's scrollable
+  element style (one per terminal), its DOM renderer's row and theme styles (the WebGL fallback,
+  P-06), and `react-remove-scroll-bar`'s `.with-scroll-bars-hidden` sheet when the palette opened.
+  `tauri.conf.json` cannot hold a comment, so the README's security note carries the same reason.
+  Remove the relaxation if both libraries gain nonce support. React's `style` prop is not affected:
+  it writes through the CSSOM, which CSP does not govern.
   **Why:** the CSP is the second wall if the webview is compromised. `review`
 - **TB-05** Commands are thin. They parse and validate arguments (`parse_id`), then call an
   `AppState` method or core, and blocking work goes through `blocking()`.
