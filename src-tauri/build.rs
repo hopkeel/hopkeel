@@ -41,11 +41,11 @@ const COMMANDS: &[&str] = &[
     "respond_prompt",
 ];
 
-#[expect(
-    clippy::expect_used,
-    reason = "a build script reports failure by panicking"
-)]
 fn main() {
+    #[expect(
+        clippy::expect_used,
+        reason = "a build script reports failure by panicking"
+    )]
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

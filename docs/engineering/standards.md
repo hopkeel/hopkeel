@@ -84,7 +84,10 @@ in `ui/package.json` and run by `bun run lint`. Do **not** set up ESLint. The co
 in `ui/.oxlintrc.json`; read it there rather than copying it here. In short:
 
 - Plugins `react`, `typescript`, `jsx-a11y` and `import`. Categories `correctness` = error,
-  `suspicious` = warn.
+  `suspicious` = warn. The explicit `plugins` list replaces Oxlint's defaults, so `unicorn` and
+  `oxc` are **not** enabled. Trying them gave 13 findings (mostly `no-array-sort` and
+  `no-array-reverse`, whose `toSorted`/`toReversed` fixes need an ES2023 `lib`, plus
+  `consistent-function-scoping` and `prefer-add-event-listener`), so they stay off for now.
 - Hooks `rules-of-hooks` and `exhaustive-deps`, `jsx-key`, `no-explicit-any` and `ban-ts-comment`
   are errors; `no-non-null-assertion` and `consistent-type-imports` warn (and so fail the gate).
 - The jsx-a11y recommended set is listed rule by rule as errors.
@@ -115,7 +118,10 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   suppress the rule. Use a ref for a latest-value read, a stable callback, or a `key` reset.
   **Why:** stale closures are silent bugs. `gate: lint` (`exhaustive-deps`). A suppression comment
   hides the bug from the linter as well, so this check must find nothing:
-  `git grep -n "eslint-disable" -- ui/src`
+  `git grep -nE "(eslint|oxlint)-disable.*(rules-of-hooks|exhaustive-deps)" -- ui/src`
+  The one accepted hooks-related suppression is a different rule, which that grep does not match:
+  `ui/src/features/terminal/TerminalView.tsx:32` disables `react/exhaustive-effect-dependencies`
+  because `railOpen` is a trigger dependency, so the terminal refits after the new layout commits.
   ❌ `}, [hostId]); // eslint-disable-line react-hooks/exhaustive-deps`
   ✅ `<HostEditor key={hostId} …/>`, or list the dependency.
 - **R-03** Don't compute state in an effect. Derive it during render, and reset per-entity state

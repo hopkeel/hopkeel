@@ -57,11 +57,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
 }
 
-#[expect(
-    clippy::expect_used,
-    reason = "startup: with no data directory or no Tauri runtime there is nothing to run, and the panic says why"
-)]
 fn main() {
+    #[expect(
+        clippy::expect_used,
+        reason = "startup: with no data directory there is nowhere to keep the vault, and the panic says why"
+    )]
     let root = dirs::data_dir()
         .expect("no data directory on this platform")
         .join("hopline");
@@ -70,6 +70,10 @@ fn main() {
         app_state.paths.keys = d;
     }
     let builder = specta_builder();
+    #[expect(
+        clippy::expect_used,
+        reason = "startup: if the Tauri runtime cannot run there is no app, and the panic says why"
+    )]
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(std::sync::Arc::new(app_state))

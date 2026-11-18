@@ -167,8 +167,8 @@ async fn pump(
         tokio::select! {
             permit = tx.reserve(), if !queue.is_empty() => {
                 let Ok(permit) = permit else { return };
-                // The branch only runs when the queue is not empty.
-                let Some(ev) = queue.pop_front() else { continue };
+                #[expect(clippy::expect_used, reason = "select guard: queue non-empty")]
+                let ev = queue.pop_front().expect("queue is not empty");
                 queued -= size(&ev);
                 let last = matches!(ev, ShellEvent::Closed(_));
                 permit.send(ev);
