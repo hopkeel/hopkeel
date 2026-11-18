@@ -1,7 +1,8 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { commands, type FolderSettingsForm, type TerminalForm } from "../../bindings";
 import { useHosts } from "../../state/hosts";
+import { THEME_IDS } from "../terminal/termOptions";
 import "../prompts/prompts.css";
 import "./hosts.css";
 
@@ -305,30 +306,47 @@ export function TerminalEditor({
   value,
   inherited,
   onChange,
-}: {
+}: Readonly<{
   value: TerminalForm | null;
   inherited: TerminalForm | null;
   onChange: (t: TerminalForm) => void;
-}) {
+}>) {
+  const id = useId();
   return (
-    <div className="term-ed">
-      {TERM_FIELDS.map(([k, l]) => (
-        <label key={k}>
-          {l}
-          <input
-            type={k === "font_size" ? "number" : "text"}
-            value={value?.[k] ?? ""}
-            placeholder={value === null ? String(inherited?.[k] ?? "") : ""}
-            onChange={(e) =>
-              onChange({
-                ...(value ?? inherited ?? EMPTY_TERM),
-                [k]: e.target.value === "" ? null : k === "font_size" ? Number(e.target.value) : e.target.value,
-              })
-            }
-          />
-        </label>
-      ))}
-    </div>
+    <>
+      <div className="term-ed">
+        {TERM_FIELDS.map(([k, l]) => (
+          <label key={k}>
+            {l}
+            <input
+              type={k === "font_size" ? "number" : "text"}
+              value={value?.[k] ?? ""}
+              placeholder={k === "encoding" ? "UTF-8" : value === null ? String(inherited?.[k] ?? "") : ""}
+              list={k === "theme" ? `${id}-themes` : undefined}
+              // Sessions are UTF-8 end to end (xterm and the PTY bridge); another encoding is not supported.
+              readOnly={k === "encoding"}
+              aria-describedby={k === "encoding" || k === "theme" ? `${id}-note` : undefined}
+              onChange={(e) =>
+                onChange({
+                  ...(value ?? inherited ?? EMPTY_TERM),
+                  [k]: e.target.value === "" ? null : k === "font_size" ? Number(e.target.value) : e.target.value,
+                })
+              }
+            />
+          </label>
+        ))}
+        <datalist id={`${id}-themes`}>
+          {THEME_IDS.map((t) => (
+            // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- a datalist option is named by its value
+            <option key={t} value={t} />
+          ))}
+        </datalist>
+      </div>
+      <p id={`${id}-note`} className="hint dim small">
+        Applies to new sessions; open tabs keep their settings. Size is 8–32. Themes: {THEME_IDS.join(", ")}. Encoding
+        is UTF-8 only.
+      </p>
+    </>
   );
 }
 

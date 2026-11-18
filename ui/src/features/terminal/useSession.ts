@@ -55,11 +55,11 @@ export function useSession(tabId: string, term: Terminal | null) {
 
     const [c0, r0] = [term.cols, term.rows];
     commands.connect(target.hostId, target.quick, c0, r0, onData, onEvent).then(
-      (id) => {
+      ({ id, terminal }) => {
         if (disposed) return void commands.sessionClose(id).catch(() => {});
         backendId = id;
         ack(0);
-        useSessions.getState().markUp(tabId);
+        useSessions.getState().markUp(tabId, terminal);
         // The size may have changed while connecting; the debounced resize was dropped then.
         if (term.cols !== c0 || term.rows !== r0) void commands.sessionResize(id, term.cols, term.rows).catch(() => {});
       },

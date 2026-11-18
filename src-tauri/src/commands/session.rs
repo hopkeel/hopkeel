@@ -3,6 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use hopline_core::model::KnownHostEntry;
+use hopline_core::model::TerminalPrefs;
 use hopline_core::ssh::chain::build_hops;
 use hopline_core::ssh::known_hosts::KnownHosts;
 use hopline_core::ssh::{
@@ -15,9 +16,10 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, Emitter as _, State};
 use tokio::sync::mpsc;
 
+use super::hosts::TerminalForm;
 use super::prompt::{PromptRequest, PROMPT_EVENT};
 use crate::error::{AppError, Result};
-use crate::state::{guard, parse_id, AppState, Emitter, Session};
+use crate::state::{blocking, guard, parse_id, AppState, Emitter, Session};
 
 const DEFAULT_TERM: &str = "xterm-256color";
 
@@ -177,9 +179,27 @@ async fn forward(
     on_event(SessionEvent::Closed(None));
 }
 
+#[derive(Clone)]
 enum Target {
     Host(hopline_core::model::EntityId),
     Quick(String, String, u16),
+}
+
+/// What `connect` returns.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+pub struct Connected {
+    pub id: String,
+    /// The host's resolved terminal settings (folder inheritance, nearest wins as a whole),
+    /// applied by the UI when the session opens; `None` for quick connect or no settings.
+    pub terminal: Option<TerminalForm>,
+}
+
+/// Everything `connect` reads from disk before dialing.
+struct Prepared {
+    hops: Vec<Hop>,
+    terminal: Option<TerminalPrefs>,
+    env: BTreeMap<String, String>,
+    known: KnownHosts,
 }
 
 impl AppState {
@@ -224,9 +244,17 @@ impl AppState {
         })
     }
 
-    /// A failed save must not cost the user a live connection: warn and carry on.
-    pub fn persist_or_warn(&self, entries: Vec<KnownHostEntry>, on_event: &Sink<SessionEvent>) {
-        if let Err(e) = self.persist_host_keys(entries) {
+    /// A failed save must not cost the user a live connection: warn and carry on. The
+    /// commit runs on the blocking pool.
+    pub async fn persist_or_warn(
+        self: &Arc<Self>,
+        entries: Vec<KnownHostEntry>,
+        on_event: &Sink<SessionEvent>,
+    ) {
+        if entries.is_empty() {
+            return;
+        }
+        if let Err(e) = blocking(self, move |s| s.persist_host_keys(entries)).await {
             on_event(SessionEvent::Warning(format!(
                 "the accepted host key was not saved: {}",
                 e.message
@@ -238,7 +266,7 @@ impl AppState {
     /// AcceptAndSave, also when the dial failed (the core keeps a key accepted before an
     /// authentication failure).
     async fn dial(
-        &self,
+        self: &Arc<Self>,
         hops: Vec<Hop>,
         known: &KnownHosts,
         prompter: Arc<dyn Prompter>,
@@ -265,15 +293,41 @@ impl AppState {
         };
         let res = pool.connect_chain(hops, known, prompter, tx).await;
         let _ = fwd.await;
-        self.persist_or_warn(pool.take_new_host_keys(), on_event);
+        self.persist_or_warn(pool.take_new_host_keys(), on_event)
+            .await;
         res
     }
 
+    /// The synchronous part of `connect`: resolves the host, decrypts its secrets (age) and
+    /// reads the known-hosts file. Run it through `blocking`.
+    fn prepare(&self, target: &Target) -> Result<Prepared> {
+        let (hops, terminal, env) = self.with(|u| match target {
+            Target::Host(id) => {
+                let r = u.vault.resolve_host(*id)?;
+                let hops = build_hops(&u.vault, &u.keys, *id)?;
+                Ok((hops, r.terminal, r.env))
+            }
+            Target::Quick(user, host, port) => {
+                Ok((vec![quick_hop(user, host, *port)], None, BTreeMap::new()))
+            }
+        })?;
+        let known = self.known_hosts()?;
+        Ok(Prepared {
+            hops,
+            terminal,
+            env,
+            known,
+        })
+    }
+
     /// Connects (`host_id` from the vault, or `quick` = `user@host:port`), opens a shell and
-    /// starts pumping it. Returns the session id.
-    #[allow(clippy::too_many_arguments)]
+    /// starts pumping it. Returns the session id and the host's resolved terminal settings.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the connect command's IPC arguments one to one"
+    )]
     pub async fn connect(
-        &self,
+        self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
         host_id: Option<String>,
         quick: Option<String>,
@@ -281,7 +335,7 @@ impl AppState {
         rows: u16,
         on_data: Sink<Vec<u8>>,
         on_event: Sink<SessionEvent>,
-    ) -> Result<String> {
+    ) -> Result<Connected> {
         let target = match (host_id, quick) {
             (Some(h), None) => Target::Host(parse_id(&h)?),
             (None, Some(q)) => {
@@ -290,18 +344,16 @@ impl AppState {
             }
             _ => return Err(AppError::invalid("give either host_id or quick")),
         };
-        let (hops, term, env) = self.with(|u| match &target {
-            Target::Host(id) => {
-                let r = u.vault.resolve_host(*id)?;
-                let hops = build_hops(&u.vault, &u.keys, *id)?;
-                let term = r.terminal.and_then(|t| t.term);
-                Ok((hops, term, r.env))
-            }
-            Target::Quick(user, host, port) => {
-                Ok((vec![quick_hop(user, host, *port)], None, BTreeMap::new()))
-            }
-        })?;
-        let known = self.known_hosts()?;
+        let Prepared {
+            hops,
+            terminal,
+            env,
+            known,
+        } = {
+            let t = target.clone();
+            blocking(self, move |s| s.prepare(&t)).await?
+        };
+        let term = terminal.as_ref().and_then(|t| t.term.clone());
         let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter));
         let conn = self.dial(hops, &known, prompter, &on_event).await?;
         let mut shell = conn
@@ -342,9 +394,12 @@ impl AppState {
         }
         if let Target::Host(h) = target {
             // Best effort: a failed write must not fail a live session.
-            let _ = self.record_recent(&h.to_string());
+            let _ = blocking(self, move |s| s.record_recent(&h.to_string())).await;
         }
-        Ok(id)
+        Ok(Connected {
+            id,
+            terminal: terminal.map(Into::into),
+        })
     }
 
     fn session_shell(&self, id: &str) -> Result<Arc<hopline_core::ssh::ShellChannel>> {
@@ -392,7 +447,10 @@ impl Emitter for AppEmitter {
 
 #[tauri::command]
 #[specta::specta]
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each IPC argument is a parameter; a struct would change the command's wire shape"
+)]
 pub async fn connect(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
@@ -402,8 +460,9 @@ pub async fn connect(
     rows: u16,
     on_data: Channel<RawBytes>,
     on_event: Channel<SessionEvent>,
-) -> Result<String> {
+) -> Result<Connected> {
     state
+        .inner()
         .connect(
             Arc::new(AppEmitter(app)),
             host_id,
@@ -457,6 +516,7 @@ pub async fn session_close(state: State<'_, Arc<AppState>>, id: String) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::hosts::HostForm;
     use crate::state::test_support::*;
 
     #[test]
@@ -524,12 +584,14 @@ mod tests {
     #[tokio::test]
     async fn persist_failure_warns_instead_of_failing() {
         let (_d, s) = state(); // locked: persisting cannot work
+        let s = Arc::new(s);
         let got = Arc::new(std::sync::Mutex::new(vec![]));
         let sink: Sink<SessionEvent> = {
             let got = got.clone();
             Arc::new(move |e| got.lock().unwrap().push(e))
         };
-        s.persist_or_warn(vec![entry("a.example.com", 22, "K1")], &sink);
+        s.persist_or_warn(vec![entry("a.example.com", 22, "K1")], &sink)
+            .await;
         let got = got.lock().unwrap();
         assert!(
             matches!(&got[..], [SessionEvent::Warning(m)] if m.contains("host key")),
@@ -620,6 +682,7 @@ mod tests {
             return;
         }
         let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
         let vid = s.with(|u| Ok(u.vault.id().to_string())).unwrap();
         let key = s
             .import_key("fixture".into(), None, Some(fixture_key()), None, vid)
@@ -641,7 +704,7 @@ mod tests {
                 hostname: "127.0.0.1".into(),
                 port: Some(2201),
                 username: None,
-                folder: vec![],
+                folder: vec!["it".into()],
                 identity: Some(ident),
                 no_identity: false,
                 jump: None,
@@ -651,12 +714,17 @@ mod tests {
                 terminal: None,
             })
             .unwrap();
+        let prefs = TerminalForm {
+            font_size: Some(16.0),
+            ..Default::default()
+        };
+        folder_term(&s, &["it"], prefs.clone());
         let auto = Arc::new(AutoAnswer {
             pending: s.prompts.clone(),
             host_key_prompts: Default::default(),
         });
         let (data, events, on_data, on_event) = capture();
-        let id = s
+        let connected = s
             .connect(
                 auto.clone(),
                 Some(host.clone()),
@@ -668,6 +736,9 @@ mod tests {
             )
             .await
             .unwrap();
+        // The folder's terminal settings reach the UI with the session.
+        assert_eq!(connected.terminal, Some(prefs));
+        let id = connected.id;
         assert_eq!(
             auto.host_key_prompts
                 .load(std::sync::atomic::Ordering::SeqCst),
@@ -816,7 +887,8 @@ mod tests {
         let id = s
             .connect(auto, Some(host), None, 200, 50, on_data, on_event)
             .await
-            .unwrap();
+            .unwrap()
+            .id;
         // The UI's ack loop: one ack per written chunk, optionally at a renderer's pace.
         let acker = {
             let (s, id, acked) = (s.clone(), id.clone(), acked.clone());
@@ -877,6 +949,7 @@ mod tests {
         // No agent, so sign-in falls through to the prompts.
         std::env::remove_var("SSH_AUTH_SOCK");
         let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
         let auto = Arc::new(AutoAnswer {
             pending: s.prompts.clone(),
             host_key_prompts: Default::default(),
@@ -893,7 +966,8 @@ mod tests {
                 on_event,
             )
             .await
-            .unwrap();
+            .unwrap()
+            .id;
         assert_eq!(
             auto.host_key_prompts
                 .load(std::sync::atomic::Ordering::SeqCst),
@@ -937,9 +1011,82 @@ mod tests {
         assert_eq!(*events.lock().unwrap(), vec![SessionEvent::Closed(None)]);
     }
 
+    fn host_in(folder: &[&str], label: &str, terminal: Option<TerminalForm>) -> HostForm {
+        HostForm {
+            id: None,
+            label: label.into(),
+            hostname: "127.0.0.1".into(),
+            port: Some(2201),
+            username: Some("test".into()),
+            folder: folder.iter().map(|f| (*f).to_owned()).collect(),
+            identity: None,
+            no_identity: false,
+            jump: None,
+            env: Default::default(),
+            startup_snippet: None,
+            tags: vec![],
+            terminal,
+        }
+    }
+
+    fn folder_term(s: &AppState, folder: &[&str], terminal: TerminalForm) {
+        s.save_folder_settings(
+            folder.iter().map(|f| (*f).to_owned()).collect(),
+            crate::commands::hosts::FolderSettingsForm {
+                identity: None,
+                no_identity: false,
+                jump: None,
+                env: None,
+                startup_snippet: None,
+                terminal: Some(terminal),
+            },
+        )
+        .unwrap();
+    }
+
+    /// Task 22: the terminal settings a session opens with are the host's resolved ones:
+    /// inherited from the nearest folder, and a host's own replace them as a whole.
+    #[tokio::test]
+    async fn prepare_resolves_terminal_settings() {
+        let (_d, s) = unlocked().await;
+        let outer = TerminalForm {
+            font_size: Some(18.0),
+            theme: Some("default".into()),
+            ..Default::default()
+        };
+        let inner = TerminalForm {
+            font_family: Some("Fira Code".into()),
+            term: Some("xterm".into()),
+            ..Default::default()
+        };
+        folder_term(&s, &["prod"], outer.clone());
+        folder_term(&s, &["prod", "db"], inner.clone());
+        let own = TerminalForm {
+            font_size: Some(11.0),
+            ..Default::default()
+        };
+        let cases = [
+            (host_in(&["prod"], "a", None), Some(outer)),
+            (host_in(&["prod", "db"], "b", None), Some(inner)),
+            (host_in(&["prod", "db"], "c", Some(own.clone())), Some(own)),
+            (host_in(&[], "d", None), None),
+        ];
+        for (form, want) in cases {
+            let label = form.label.clone();
+            let id = parse_id(&s.save_host(form).unwrap()).unwrap();
+            let p = s.prepare(&Target::Host(id)).unwrap();
+            assert_eq!(p.terminal.map(TerminalForm::from), want, "{label}");
+        }
+        let q = s
+            .prepare(&Target::Quick("u".into(), "h".into(), 22))
+            .unwrap();
+        assert!(q.terminal.is_none());
+    }
+
     #[tokio::test]
     async fn connect_and_sessions_validate_input() {
         let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
         let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
         let nop: Sink<Vec<u8>> = Arc::new(|_| {});
         let nop_e: Sink<SessionEvent> = Arc::new(|_| {});

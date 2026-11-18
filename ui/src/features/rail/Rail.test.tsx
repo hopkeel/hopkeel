@@ -112,10 +112,11 @@ it("route of a direct connection says Direct with no hop list; multi-hop lists e
     .getState()
     .applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "db", state: { type: "Up" } } });
   const { unmount } = render(<Rail tabId="t" hostId="h1" session={useSessions.getState().sessions[id]} />);
+  // "Direct" is the summary; there is no body, so the card is its header alone.
   expect(toggleOf("Route")).toHaveTextContent("Direct");
-  const body = bodyOf("Route");
-  expect(body).toHaveTextContent(/^Direct$/);
-  expect(within(body).queryByRole("term")).toBeNull();
+  expect(toggleOf("Route")).not.toHaveAttribute("aria-expanded");
+  expect(toggleOf("Route")).not.toHaveAttribute("aria-controls");
+  expect(screen.getAllByText("Direct")).toHaveLength(1);
   unmount();
   set({ chain_labels: ["bastion"] });
   const s = useSessions.getState();

@@ -83,7 +83,8 @@
   transform: rotate(90deg);
   transition: transform 160ms ease;
 }
-.rcard-toggle[aria-expanded="false"] .rcard-chev {
+.rcard-toggle[aria-expanded="false"] .rcard-chev,
+.rcard[data-empty] .rcard-chev {
   transform: none;
 }
 .rcard-title {

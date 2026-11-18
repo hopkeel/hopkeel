@@ -6,10 +6,15 @@ const fit = vi.fn();
 const refresh = vi.fn();
 let lose: () => void = () => {};
 let roCb: () => void = () => {};
+let opts: Record<string, unknown> = {};
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     unicode = { activeVersion: "" };
-    options = {};
+    options: Record<string, unknown> = {};
+    constructor(o: Record<string, unknown>) {
+      this.options = { ...o };
+      opts = this.options;
+    }
     cols = 80;
     rows = 24;
     refresh = refresh;
@@ -179,4 +184,34 @@ it("session warnings: announced, dismissible, shown again for a new one, and nev
   expect(live).toBeEmptyDOMElement();
   act(() => s.applyEvent(id, { type: "Warning", data: "second" }));
   expect(live).toHaveTextContent("1 warning(s): second");
+});
+
+it("applies the host's resolved settings when the session opens, refitting only a visible terminal", async () => {
+  const s = useSessions.getState();
+  const id = s.open({ hostId: "h1" });
+  const { container } = render(<TerminalView sessionId={id} />);
+  await act(async () => {}); // xterm is created once the font-load promise settles
+  expect(opts).toMatchObject({ fontFamily: "JetBrains Mono, monospace", fontSize: 14 });
+  fit.mockClear();
+  refresh.mockClear();
+  // Opened while the tab is hidden: options change, but a 0x0 host is never fitted.
+  await act(async () =>
+    s.markUp(id, { font_family: "Fira Code", font_size: 40, theme: "nope", encoding: null, term: null }),
+  );
+  expect(opts).toMatchObject({ fontFamily: "Fira Code, JetBrains Mono, monospace", fontSize: 32 });
+  expect(opts.theme).toMatchObject({ background: "#0B0D10" });
+  expect(fit).not.toHaveBeenCalled();
+  // Shown: fit with the new cell size, and the first fit after hidden repaints every row (Task 23).
+  const host = termHost(container);
+  show(host, 800, 600);
+  roCb();
+  expect(fit).toHaveBeenCalledTimes(1);
+  expect(refresh).toHaveBeenCalledWith(0, 23);
+  // A later change while visible refits at once (Task 18), without a forced repaint.
+  fit.mockClear();
+  refresh.mockClear();
+  await act(async () => s.markUp(id, { font_family: null, font_size: 12, theme: null, encoding: null, term: null }));
+  expect(opts).toMatchObject({ fontFamily: "JetBrains Mono, monospace", fontSize: 12 });
+  expect(fit).toHaveBeenCalledTimes(1);
+  expect(refresh).not.toHaveBeenCalled();
 });

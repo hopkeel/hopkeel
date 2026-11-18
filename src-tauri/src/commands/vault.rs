@@ -543,6 +543,7 @@ mod tests {
     async fn unreadable_user_known_hosts_fails_connect_not_setup() {
         use std::os::unix::fs::PermissionsExt;
         let (_d, s) = state();
+        let s = Arc::new(s);
         let p = s.paths.known_hosts.clone().unwrap();
         std::fs::write(&p, "").unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o0)).unwrap();

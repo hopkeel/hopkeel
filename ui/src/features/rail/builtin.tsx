@@ -68,8 +68,8 @@ registerRailCard({
   render: (ctx) => {
     const { host: h, session } = ctx;
     if (hopCount(ctx) === 0) return null;
-    // A direct connection has no hop list (owner, 2026-11-18).
-    if (direct(ctx)) return <p>Direct</p>;
+    // A direct connection has no hop list (owner, 2026-11-18); the header's "Direct" says it all.
+    if (direct(ctx)) return null;
     if (session?.progress.length)
       return (
         <dl className="kvs">

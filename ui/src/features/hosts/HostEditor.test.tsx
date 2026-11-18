@@ -148,3 +148,12 @@ it("a jump route equal to the inherited one saves as inherited", async () => {
   await save();
   expect(saved().jump).toBeNull();
 });
+
+it("terminal settings: encoding is read-only UTF-8, and the editor says changes apply to new sessions", async () => {
+  await open();
+  const term = screen.getByRole("group", { name: "Terminal" });
+  const enc = within(term).getByLabelText("Encoding");
+  expect(enc).toHaveAttribute("readonly");
+  expect(enc).toHaveAccessibleDescription(/Encoding is UTF-8 only/);
+  expect(term).toHaveTextContent("Applies to new sessions");
+});

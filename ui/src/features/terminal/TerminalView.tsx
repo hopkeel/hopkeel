@@ -13,6 +13,7 @@ import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut 
 import { useUi } from "../../state/ui";
 import { Rail } from "../rail/Rail";
 import "./terminal.css";
+import { termOptions } from "./termOptions";
 import { useSession } from "./useSession";
 
 export function TerminalView({ sessionId }: { sessionId: string }) {
@@ -37,21 +38,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
     function init() {
       const el = host.current;
       if (!el) return () => {};
-      const t = new Terminal({
-        fontFamily: "JetBrains Mono, monospace",
-        fontSize: 14,
-        allowProposedApi: true,
-        cursorBlink: true,
-        // The terminal is dark in both themes, so its own scrollbar slider uses the dark --scroll-thumb values.
-        theme: {
-          background: "#0B0D10",
-          foreground: "#D7DCE3",
-          cursor: "#5EEAD4",
-          scrollbarSliderBackground: "#626b79",
-          scrollbarSliderHoverBackground: "#7d8696",
-          scrollbarSliderActiveBackground: "#7d8696",
-        },
-      });
+      const t = new Terminal({ ...termOptions(null), allowProposedApi: true, cursorBlink: true });
       const fit = new FitAddon();
       const find = new SearchAddon();
       search.current = find;
@@ -126,6 +113,25 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       cleanup();
     };
   }, []);
+
+  // The host's settings arrive with the session; apply them once the font is loaded, then refit
+  // (fitIfVisible: a hidden tab waits until it is shown, and then repaints).
+  const prefs = useSessions((x) => x.sessions[sessionId]?.terminal ?? null);
+  useEffect(() => {
+    if (!term) return;
+    const o = termOptions(prefs);
+    let cancelled = false;
+    const ready = document.fonts?.load(`${o.fontSize}px ${o.fontFamily}`).catch(() => {}) ?? Promise.resolve();
+    void ready.then(() => {
+      if (cancelled) return;
+      // oxlint-disable-next-line react/immutability -- xterm options are its imperative API, not React data
+      Object.assign(term.options, o);
+      refit.current();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [term, prefs]);
 
   useEffect(() => {
     // oxlint-disable-next-line react/immutability -- xterm options are its imperative API, not React data

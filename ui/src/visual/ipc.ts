@@ -70,7 +70,7 @@ mockIPC(
       const data = a.onData;
       const bytes = enc.encode(SCREEN);
       if (data instanceof Channel) setTimeout(() => data.onmessage(bytes.buffer), 50);
-      return `backend-${next++}`;
+      return { id: `backend-${next++}`, terminal: null };
     }
     return RESULTS[cmd] ?? null;
   },

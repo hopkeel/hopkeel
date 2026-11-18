@@ -60,6 +60,8 @@ function CardMenu({ card, onMove }: { card: RailCard; onMove: (dir: -1 | 1) => v
   );
 }
 
+const hasBody = (b: ReactNode) => b != null && b !== false;
+
 function CardView({
   card,
   ctx,
@@ -79,7 +81,9 @@ function CardView({
   const toggle = useRef<HTMLButtonElement>(null);
   const raf = useRef(0);
   const uid = useId();
-  const summary = card.summaryWhenCollapsed && !collapsed ? null : card.summary?.(ctx);
+  // A card with only a summary to show (a direct route) is just its header.
+  const empty = !hasBody(body);
+  const summary = card.summaryWhenCollapsed && !collapsed && !empty ? null : card.summary?.(ctx);
   useEffect(() => () => cancelAnimationFrame(raf.current), []);
   // Moving the node can drop focus, so the keyboard path refocuses; the menu path leaves focus to Radix.
   const move = (dir: -1 | 1, refocus: boolean) => {
@@ -97,6 +101,7 @@ function CardView({
     <section
       ref={ref}
       className="rcard"
+      data-empty={empty || undefined}
       aria-labelledby={`${uid}-t`}
       data-dragging={dragId === card.id}
       data-drop={drop?.id === card.id ? (drop.after ? "after" : "before") : undefined}
@@ -133,9 +138,9 @@ function CardView({
           <button
             ref={toggle}
             className="rcard-toggle"
-            aria-expanded={!collapsed}
-            aria-controls={`${uid}-b`}
-            onClick={() => setCollapsed(card, !collapsed)}
+            aria-expanded={empty ? undefined : !collapsed}
+            aria-controls={empty ? undefined : `${uid}-b`}
+            onClick={() => !empty && setCollapsed(card, !collapsed)}
             onKeyDown={(e) => {
               if (e.altKey && (e.key === "ArrowUp" || e.key === "ArrowDown")) {
                 e.preventDefault();
@@ -159,9 +164,11 @@ function CardView({
         </h3>
         <CardMenu card={card} onMove={(dir) => move(dir, false)} />
       </div>
-      <div id={`${uid}-b`} className="rcard-body" hidden={collapsed}>
-        {body}
-      </div>
+      {!empty && (
+        <div id={`${uid}-b`} className="rcard-body" hidden={collapsed}>
+          {body}
+        </div>
+      )}
     </section>
   );
 }
@@ -193,7 +200,7 @@ export function Rail({
       ? all
           .filter((c) => !hiddenMap[c.id])
           .map((card) => ({ card, body: card.render(ctx) }))
-          .filter((r) => r.body != null && r.body !== false)
+          .filter((r) => hasBody(r.body) || r.card.summary?.(ctx))
       : [];
   const shown = rendered.map((r) => r.card.id);
   const hidden = all.filter((c) => hiddenMap[c.id]).length;
