@@ -9,14 +9,13 @@ pick one.
 
 | Tag | Meaning |
 |---|---|
-| `gate: check` | Type check: `bun run check` (today `npm run typecheck`) |
-| `gate: test` | `bun run test` (today `npm test`), and `cargo test --workspace` |
-| `gate: lint*` | `bun lint --no-script --max-warnings 0`. **Pending:** it is enabled once the toolchain's Bun has `bun lint`. Until then, a reviewer checks the rule. |
+| `gate: check` | Type check: `bun run check` (`bun check`, with the options in `ui/tsconfig.json`) |
+| `gate: test` | `bun run test` (Vitest), and `cargo test --workspace` |
+| `gate: lint` | `cd ui && bun run lint`: Oxlint with `ui/.oxlintrc.json`, run with `--deny-warnings` |
 | `gate: fmt` | `cargo fmt --check` and `bun run fmt:check` |
 | `gate: clippy` | `cargo clippy --all-targets -- -D warnings` |
 | `gate: bindings` | `cargo test -p hopline export_bindings && git diff --exit-code ui/src/bindings.ts` |
 | `gate: deny` | `cargo deny check` and `cargo audit`, the CI `supply-chain` job |
-| `(T20)` | The tool setting that catches this is **planned in Task 20** and is not active yet. A reviewer checks the rule until then. |
 | `review` | No tool catches this. The reviewer checks it on every change. |
 
 ---
@@ -33,12 +32,12 @@ cargo test --workspace
 cargo test -p hopline export_bindings && git diff --exit-code ui/src/bindings.ts
 
 # UI: always (run in ui/)
+bun install --frozen-lockfile
 bun run fmt:check
+bun run lint               # Oxlint
 bun run check              # type check via `bun check`
 bun run test               # Vitest
 bun run build
-bun lint --no-script --max-warnings 0   # enabled once the toolchain's Bun has `bun lint`; until then
-                                        # the hooks and a11y rules are enforced in review
 
 # SSH integration: when touching crates/hopline-core/src/ssh/**, src-tauri/src/commands/session.rs
 # or src-tauri/src/commands/prompt.rs
@@ -49,20 +48,18 @@ cargo deny check && cargo audit
 bun audit                  # in ui/
 ```
 
-**Until Task 20 lands.** The package manager is still npm, and `ui/package.json` does not yet have
-the `check` or `fmt:check` scripts. Run `npm run typecheck`, `npm test` and `npm run build` in
-`ui/`, and skip `fmt:check`. Task 20 switches to Bun. Bun is decided.
+Bun is the package manager (`ui/bun.lock`). Node still runs Vite, Vitest and the Tauri CLI.
 
-**Lint warnings fail the gate.** `--max-warnings 0` turns every `warn` into a failure, including
+**Lint warnings fail the gate.** `--deny-warnings` turns every `warn` into a failure, including
 `no-non-null-assertion`.
 
-### Planned (Task 20), not current
+### Compiler and lint settings
 
 - **`ui/tsconfig.json`** keeps `strict: true` and adds `noUnusedLocals`, `noUnusedParameters`,
   `noFallthroughCasesInSwitch`, `noImplicitOverride`, `noUncheckedIndexedAccess`,
   `noImplicitReturns` and `useUnknownInCatchVariables`. The last one is already implied by
   `strict`; it is listed so the intent is explicit.
-- **Root `Cargo.toml`** gets workspace lints, and each crate sets `lints.workspace = true`:
+- **Root `Cargo.toml`** has workspace lints, and each crate sets `lints.workspace = true`:
   ```toml
   [workspace.lints.rust]
   unsafe_code = "forbid"
@@ -76,80 +73,47 @@ the `check` or `fmt:check` scripts. Run `npm run typecheck`, `npm test` and `npm
   print_stderr = "warn"
   ```
 - **`clippy.toml`** sets `allow-unwrap-in-tests = true` and `allow-expect-in-tests = true`.
-  Because the gate passes `-D warnings`, every `warn` above fails the gate.
+  Because the gate passes `-D warnings`, every `warn` above fails the gate. Integration test files
+  (`tests/*.rs`) start with `#![cfg(test)]`, so clippy treats their helper functions as test code
+  too. Prints in tests (a skip notice) still need `#[expect(clippy::print_stderr, reason = "…")]`.
 
-### Linter configuration: `ui/bunfig.toml`
+### Linter configuration: `ui/.oxlintrc.json`
 
-The linter is `bun lint`. Do **not** set up ESLint, and do not create `bunfig.toml` yet; it is
-added once the toolchain's Bun has `bun lint`. Below is the configuration to paste then. It goes
-in `ui/` because ignore patterns are relative to `bunfig.toml`.
+The linter is [Oxlint](https://oxc.rs/docs/guide/usage/linter.html), pinned to an exact version
+in `ui/package.json` and run by `bun run lint`. Do **not** set up ESLint. The configuration lives
+in `ui/.oxlintrc.json`; read it there rather than copying it here. In short:
 
-Bun turns on these rules by default: ESLint recommended, typescript-eslint recommended, and, with
-`react` in `package.json`, `react-hooks/rules-of-hooks`, `react-hooks/exhaustive-deps` and
-`react/jsx-key`. The docs list no "recommended" preset key for jsx-a11y, so the snippet lists
-those rules one by one.
+- Plugins `react`, `typescript`, `jsx-a11y` and `import`. Categories `correctness` = error,
+  `suspicious` = warn.
+- Hooks `rules-of-hooks` and `exhaustive-deps`, `jsx-key`, `no-explicit-any` and `ban-ts-comment`
+  are errors; `no-non-null-assertion` and `consistent-type-imports` warn (and so fail the gate).
+- The jsx-a11y recommended set is listed rule by rule as errors.
+- `src/bindings.ts` and `dist/` are ignored.
 
-```toml
-[lint]
-ignorePatterns = ["src/bindings.ts", "dist/"]
+JSON has no comments, so the reasons for the settings that are off or relaxed are recorded here:
 
-[lint.rules]
-# React hooks (requested)
-"react-hooks/rules-of-hooks" = "error"
-"react-hooks/exhaustive-deps" = "error"
-# TypeScript (requested)
-"@typescript-eslint/no-explicit-any" = "error"
-"@typescript-eslint/no-non-null-assertion" = "warn"   # fails under --max-warnings 0
-# Additions beyond the request (R-03, R-08, TS-05, TS-09); drop any the owner does not want.
-# (react-hooks/rule-suppression is left out: Bun docs say it reports nothing from bunfig.toml.)
-"react-hooks/no-deriving-state-in-effects" = "error"
-"react/jsx-key" = "error"
-"@typescript-eslint/ban-ts-comment" = "error"
-"@typescript-eslint/consistent-type-imports" = "error"
-# jsx-a11y (recommended set, listed rule by rule)
-"jsx-a11y/alt-text" = "error"
-"jsx-a11y/anchor-has-content" = "error"
-"jsx-a11y/anchor-is-valid" = "error"
-"jsx-a11y/aria-activedescendant-has-tabindex" = "error"
-"jsx-a11y/aria-props" = "error"
-"jsx-a11y/aria-proptypes" = "error"
-"jsx-a11y/aria-role" = "error"
-"jsx-a11y/aria-unsupported-elements" = "error"
-"jsx-a11y/autocomplete-valid" = "error"
-"jsx-a11y/click-events-have-key-events" = "error"
-"jsx-a11y/heading-has-content" = "error"
-"jsx-a11y/html-has-lang" = "error"
-"jsx-a11y/iframe-has-title" = "error"
-"jsx-a11y/img-redundant-alt" = "error"
-"jsx-a11y/interactive-supports-focus" = "error"
-"jsx-a11y/label-has-associated-control" = "error"
-"jsx-a11y/media-has-caption" = "error"
-"jsx-a11y/mouse-events-have-key-events" = "error"
-"jsx-a11y/no-access-key" = "error"
-"jsx-a11y/no-distracting-elements" = "error"
-"jsx-a11y/no-interactive-element-to-noninteractive-role" = "error"
-"jsx-a11y/no-noninteractive-element-interactions" = "error"
-"jsx-a11y/no-noninteractive-element-to-interactive-role" = "error"
-"jsx-a11y/no-noninteractive-tabindex" = "error"
-"jsx-a11y/no-redundant-roles" = "error"
-"jsx-a11y/no-static-element-interactions" = "error"
-"jsx-a11y/role-has-required-aria-props" = "error"
-"jsx-a11y/role-supports-aria-props" = "error"
-"jsx-a11y/scope" = "error"
-"jsx-a11y/tabindex-no-positive" = "error"
-# "jsx-a11y/no-autofocus" is part of the upstream recommended set. It is left off because dialogs
-# deliberately autofocus their first field; the owner decides whether to turn it on.
-```
+- `jsx-a11y/no-autofocus` is **off**: dialogs deliberately focus their first field.
+- `jsx-a11y/prefer-tag-over-role` is **off**: it is outside the recommended set and is only on
+  through the `correctness` category. Following it means swapping ARIA roles (`dialog`, `status`,
+  `option`, `group`) for native elements, a behaviour change that needs its own task.
+- `react/react-in-jsx-scope` is **off**: the app uses the automatic JSX runtime (`jsx: react-jsx`).
+- `import/no-unassigned-import` allows `**/*.css` and `@testing-library/jest-dom/vitest`: those are
+  side-effect imports by design.
+- `typescript/no-non-null-assertion` is **off in `*.test.ts(x)`**: a test that dereferences a
+  missing value fails, which is the point.
+
+A suppression uses the directive syntax and always carries a reason after `--`:
+`// oxlint-disable-next-line <rule> -- <reason>` (in JSX, `{/* oxlint-disable-next-line … */}`).
 
 ---
 
 ## React (React 18.3)
 
 - **R-01** Call hooks only at the top level of a component or a custom hook.
-  **Why:** React matches hook state to hooks by call order. `gate: lint*`
+  **Why:** React matches hook state to hooks by call order. `gate: lint`
 - **R-02** Every effect, memo and callback lists every reactive value it reads. Fix the code; never
   suppress the rule. Use a ref for a latest-value read, a stable callback, or a `key` reset.
-  **Why:** stale closures are silent bugs. `gate: lint*` (`exhaustive-deps`). A suppression comment
+  **Why:** stale closures are silent bugs. `gate: lint` (`exhaustive-deps`). A suppression comment
   hides the bug from the linter as well, so this check must find nothing:
   `git grep -n "eslint-disable" -- ui/src`
   ❌ `}, [hostId]); // eslint-disable-line react-hooks/exhaustive-deps`
@@ -157,7 +121,7 @@ ignorePatterns = ["src/bindings.ts", "dist/"]
 - **R-03** Don't compute state in an effect. Derive it during render, and reset per-entity state
   with `key`.
   **Why:** an extra render, with one frame of wrong UI.
-  `gate: lint*` (`no-deriving-state-in-effects`)
+  `gate: lint` (`react/set-state-in-effect`)
   ❌ `useEffect(() => setSel(prune(sel, hosts)), [hosts])` ✅ `const shown = prune(sel, hosts)`
 - **R-04** Logic caused by a user event runs in the event handler, not in an effect that watches
   the resulting state.
@@ -177,7 +141,7 @@ ignorePatterns = ["src/bindings.ts", "dist/"]
   **Why:** an older response must not overwrite a newer one. `review`
 - **R-08** Keys come from domain ids: `h.id`, `prompt_id`, `hop_index`. An index key is allowed
   only for a static list from one response that is never reordered, filtered or edited.
-  **Why:** index keys move state onto the wrong row. `gate: lint*` (`jsx-key`) + `review`
+  **Why:** index keys move state onto the wrong row. `gate: lint` (`jsx-key`) + `review`
 - **R-09** An input is controlled (`value` + `onChange`) when its value is validated, submitted or
   reset. It is uncontrolled only for fire-and-forget fields such as the terminal search box. An
   input never switches between the two.
@@ -228,26 +192,25 @@ ignorePatterns = ["src/bindings.ts", "dist/"]
 
 ## TypeScript (TS 5.6)
 
-- **TS-01** Use `strict` plus the stricter options planned in Task 20. Fix each error by narrowing
-  or restructuring, never by silencing it.
-  **Why:** this catches unchecked indexing, fallthrough and dead code.
-  `gate: check` (`strict` today; the rest T20)
+- **TS-01** Use `strict` plus the stricter options in `ui/tsconfig.json`. Fix each error by
+  narrowing or restructuring, never by silencing it.
+  **Why:** this catches unchecked indexing, fallthrough and dead code. `gate: check`
 - **TS-02** No `any`. Use `unknown` and narrow it.
-  **Why:** `any` switches checking off for everything it touches. `gate: lint*`
+  **Why:** `any` switches checking off for everything it touches. `gate: lint`
 - **TS-03** No `as` assertion without a one-line `// why:` comment. Prefer a type guard,
   `instanceof` or `satisfies`. `as const` is always fine.
   **Why:** an assertion is an unchecked claim. `review`
   ❌ `const a = x as Partial<AppError>` ✅ `if (isAppError(x)) …`
 - **TS-04** No `!` non-null assertion without a one-line reason. Null-check refs and lookups
   instead.
-  **Why:** `!` turns a type error into a runtime crash. `gate: lint*` (warn, which fails the gate)
+  **Why:** `!` turns a type error into a runtime crash. `gate: lint` (warn, which fails the gate)
 - **TS-05** No `@ts-ignore` or `@ts-nocheck`. `@ts-expect-error` is allowed only with a reason.
-  **Why:** a suppression outlives the bug it hid. `gate: lint*` (`ban-ts-comment`)
+  **Why:** a suppression outlives the bug it hid. `gate: lint` (`ban-ts-comment`)
 - **TS-06** Model variants as discriminated unions on `type` or `kind`, the way the bindings do
   (`SessionEvent`, `PromptKind`). Make every switch exhaustive, either through a return type that
   forces it (as `applyEvent` does) or with a `never` default.
   **Why:** a new variant becomes a compile error, not a silent no-op.
-  `gate: check` (`noImplicitReturns` T20) + `review`
+  `gate: check` (`noImplicitReturns`) + `review`
   ✅ `default: { const _exhaustive: never = ev; return _exhaustive; }`
 - **TS-07** `ui/src/bindings.ts` is the only source of IPC types and command calls. Never
   hand-write a type that mirrors a Rust DTO, and never edit the generated file.
@@ -257,7 +220,7 @@ ignorePatterns = ["src/bindings.ts", "dist/"]
   **Why:** it documents intent and blocks accidental mutation of store data. `review`
 - **TS-09** Import types with `import type`, or with the inline `type` modifier.
   **Why:** it erases cleanly under `isolatedModules` and shows what is runtime.
-  `gate: lint*` (`consistent-type-imports`)
+  `gate: lint` (`consistent-type-imports`)
 - **TS-10** Validate external data where it enters. That covers `localStorage` (read inside
   `try`/`catch`, parse to `unknown`, then guard, as `rail/prefs.ts` does), Tauri event payloads,
   and IPC rejections (`unknown`, then an `isAppError` guard).
@@ -291,16 +254,16 @@ ignorePatterns = ["src/bindings.ts", "dist/"]
 - **RS-03** No `unwrap`, `expect` or `panic!` outside tests. Where an invariant truly holds, put
   `#[expect(clippy::unwrap_used, reason = "…")]` on the narrowest item.
   **Why:** a panic in a command kills the call, and on the main thread it kills the app.
-  `gate: clippy (T20)`
+  `gate: clippy` (`unwrap_used`, `expect_used`)
 - **RS-04** `unsafe` is forbidden.
-  **Why:** nothing here needs it, and memory safety is the point of the core. `gate: clippy (T20)`
+  **Why:** nothing here needs it, and memory safety is the point of the core. `gate: clippy` (`unsafe_code = "forbid"`)
 - **RS-05** Suppress a lint only with `#[expect(lint, reason = "…")]`, never a bare `#[allow]`.
   **Why:** an `expect` fails once the suppression stops being needed. `review`
 - **RS-06** Put `#[must_use]` on pure functions and builders whose result is the point, and on
   guard types. Discard a `Result` with `let _ =` only for best-effort work: cleanup such as
   removing a temp file, a send to a receiver that may be gone, or a non-critical write. Add a
   comment where that is not obvious, as `record_recent` has.
-  **Why:** a dropped error is a lost failure. `gate: clippy (T20 unused_must_use)` + `review`
+  **Why:** a dropped error is a lost failure. `gate: clippy` (`unused_must_use`) + `review`
 - **RS-07** Every `pub` item in `hopline-core` has a `///` doc saying what it does, what it returns
   and which errors or invariants matter. Modules have `//!`.
   **Why:** the core is the API that the app and future front ends build on. `review`
@@ -329,7 +292,7 @@ ignorePatterns = ["src/bindings.ts", "dist/"]
 - **RS-14** No `println!`, `eprintln!` or `dbg!` outside tests; a test's skip notice is allowed.
   There is no logging crate yet. If one is added, log ids and kinds, never values.
   **Why:** stdout is not a log, and values can be secrets.
-  `gate: clippy (T20 print_*, dbg_macro)`
+  `gate: clippy` (`print_*`, `dbg_macro`)
 - **RS-15** An error's `Display` text never contains secret material. Name the hop, file or
   method, never the key, password or passphrase.
   **Why:** it becomes `AppError.message` and is shown in the UI. `review`
@@ -351,7 +314,7 @@ ignorePatterns = ["src/bindings.ts", "dist/"]
   must agree move together.
   **Why:** these pins break one another silently. `review`
 - **RS-21** Never commit `todo!` or `unimplemented!`.
-  **Why:** they are runtime panics. `gate: clippy (T20)`
+  **Why:** they are runtime panics. `gate: clippy` (`todo`; `unimplemented!` is `review`)
 
 ## Tauri boundary (commands, capabilities, CSP, IPC)
 
@@ -421,10 +384,10 @@ ignorePatterns = ["src/bindings.ts", "dist/"]
 
 - **A-01** Use native interactive elements (`button`, `input`, `select`). Don't put a click
   handler on a `div` or `span`.
-  **Why:** native elements get focus and keyboard behaviour for free. `gate: lint*` (jsx-a11y)
+  **Why:** native elements get focus and keyboard behaviour for free. `gate: lint` (jsx-a11y)
 - **A-02** Every control has an accessible name. Icon-only buttons get an `aria-label`, such as
   `` `Close ${title}` ``.
-  **Why:** screen readers announce the name. `gate: lint*` + `review`
+  **Why:** screen readers announce the name. `gate: lint` + `review`
 - **A-03** Composite widgets follow the WAI-ARIA patterns, with a roving `tabIndex` and the arrow,
   Home and End keys. `Tabs` (tablist) and `FolderTree` (tree) are the models.
   **Why:** users expect the platform's keyboard model. `review`
@@ -497,8 +460,9 @@ ignorePatterns = ["src/bindings.ts", "dist/"]
 ## Known gaps
 
 These are places where the code violated a rule when this document was written. They are listed,
-not fixed. Task 20 covers the lint and strictness items (marked *T20*); the rest need their own
-task. The rows are ordered by risk.
+not fixed; each needs its own task. The rows are ordered by risk. Task 20 closed rows 9, 11, 12,
+13, 17, 18 and 25 and part of 23; row numbers are kept so references stay valid. Line numbers
+predate the Task 20 reformat (`bun fmt`), so search for the code rather than trusting them.
 
 | # | Where | Rule | Suggested fix |
 |---|---|---|---|
@@ -510,23 +474,16 @@ task. The rows are ordered by risk.
 | 6 | `ui/src/features/prompts/PromptHost.tsx:12` | TS-10 | The `listen<PromptRequest>` payload is used without validation. Check `prompt_id` and `kind.type` before queueing it. |
 | 7 | `ui/src/app/App.tsx:21`, `ui/src/app/Tabs.tsx:25`, `ui/src/features/hosts/HostsTab.tsx:43` | R-11, P-02 | These subscribe to the whole `sessions` map, so every `Progress` or `Warning` event re-renders the shell and every `TerminalView`. Select `useShallow((s) => Object.keys(s.sessions))`, and select per-tab data in each child. |
 | 8 | `ui/src/features/hosts/HostsTab.tsx:42`, `ui/src/features/hosts/Keychain.tsx:15` | R-11 | `useHosts()` without a selector subscribes to the whole store. Use one selector per field. |
-| 9 | `ui/src/features/hosts/HostTable.tsx:44-47` | R-03 | Selection pruning is state derived in an effect. Derive the pruned set during render, or reset it with `key`. |
 | 10 | `ui/src/features/hosts/HostTable.tsx:49` | R-04 | The parent is notified through an effect that watches `sel`. Call `onSelectionChange` from the handlers that change the selection. |
-| 11 | `ui/src/app/App.tsx:38`, `HostEditor.tsx:26`, `:28`, `FolderSettingsEditor.tsx:30`, `HostsTab.tsx:76`, `HostTable.tsx:47`, `:49` | R-02 *T20* | Seven `eslint-disable-line react-hooks/exhaustive-deps` comments. Fix the dependencies with a `key` reset, a stable callback or a ref, then delete the comment. |
-| 12 | `crates/hopline-core/src/vault/store.rs:107`, `108`, `189`, `409`, `424`, `566`, `732`; `vault/resolve.rs:32`, `72`; `crypto/keystore.rs:137`; `import/ssh_config.rs:527`; `ssh/shell.rs:170`, `178`, `185`; `src-tauri/src/commands/hosts.rs:440`, `444`; `src-tauri/src/main.rs:62`, `74` | RS-03 *T20* | 18 non-test `unwrap`/`expect` calls. Return a `CoreError`, restructure so the invariant is in the types, or add `#[expect(..., reason)]`. |
-| 13 | `ui/src/features/terminal/TerminalView.tsx:54`, `:72` (`host.current!`), `:121` (`s.error!`); `ui/src/app/Tabs.tsx:37`, `:44`; `ui/src/features/hosts/HostsTab.tsx:63`, `:70`; `FolderTree.tsx:64`, `:78`; `ViewEditor.tsx:41`; `ui/src/main.tsx:20` | TS-04 | Non-null assertions without a reason. Add guards; the `HostsTab.tsx:70` `find(...)!` followed by `filter(Boolean)` should use a type-guard filter. |
 | 14 | `src-tauri/src/commands/session.rs:274`, `:395`; `crates/hopline-core/src/ssh/connection.rs:275` | RS-05 | `#[allow(clippy::too_many_arguments)]` without a reason. Use `#[expect(clippy::too_many_arguments, reason = "...")]` or pass a parameter struct. |
 | 15 | `crates/hopline-core/src/ssh/auth.rs:15` (`Hop`), `:27` (`ResolvedAuth`) | RS-10 | Derived `Debug` on types that hold `SecretString`. `secrecy` redacts today, but one plain `String` field added later would leak. Write a redacting impl. |
 | 16 | `ui/src/features/terminal/TerminalView.tsx:53` | R-05 | The toast `setTimeout` is never cleared, so it can `setToast` after unmount. Keep the timer and clear it in `init`'s cleanup. |
-| 17 | `ui/src/features/prompts/PromptHost.tsx:18` | R-03 | `useEffect(() => setQueue([]), [locks])` resets state in an effect. Remount with `key={locks}` from the parent, or keep the queue in a store that `lock` clears. |
-| 18 | `ui/src/features/terminal/useSession.ts:13` | TS-01 *T20* | `sessions[tabId]` is destructured without a guard, which fails under `noUncheckedIndexedAccess`. Return early when it is missing. |
 | 19 | `ui/src/state/hosts.ts:32`, `:38` | TS-03 | `Object.keys(...) as …` and `patch as Partial<Store>`. Build a typed patch per key, or add a `// why:`. |
 | 20 | `ui/src/app/Tabs.tsx:54`, `:60` | A-01 | `onAuxClick` (middle-click to close) sits on a `span`. Move it onto the tab `button`; the × button is already the keyboard path. |
 | 21 | `src-tauri/tauri.conf.json` (`csp`) | TB-04 | `style-src 'unsafe-inline'` has no recorded reason. Document why it is needed, or remove it. |
 | 22 | `ui/src/app/App.tsx:44-47`, `HostsTab.tsx:54-58`, `Keychain.tsx:21-25` | R-04 | The palette asks to open an editor through `useUi.editor`, and each view reacts in an effect and clears the field. Use a registry or a callback the view registers, and call it from the command. |
-| 23 | `ui/src/app/App.tsx:33-38`, `:41`, `:90` | R-03, R-04 | Effects set state from state: they focus a new session, mirror `active` into `useUi`, and close the palette when `status` changes. Focus the new tab where the session is opened, derive `current` in one place, and close the palette in the handler that changes `status`. |
+| 23 | `ui/src/app/App.tsx` (`useUi.setState({ active: current })`) | R-04 | An effect mirrors `active` into `useUi`. Derive `current` in one place. (Focusing a new session and closing the palette now happen during render, not in effects.) |
 | 24 | `ui/src/features/terminal/TerminalView.tsx:101`, `HostTable.tsx:93`, `KeysPanel.tsx:169`, `IdentityEditor.tsx:97`, `CommandPalette.tsx:56`, `FolderTree.tsx:65`, `Tabs.tsx:33`, `:38`, `App.tsx:25`, `:28`, `common.tsx:49` | TS-03 | `as` without a reason. Narrow with `instanceof` for DOM targets, a guard for `ToolId` (`id in TOOLS`) and for `KeyType`, or add a `// why:`. |
-| 25 | `ui/src/features/hosts/FolderTree.tsx:120` (`v.id!`) | TS-04 | Same as row 13. |
 | 26 | `ui/src/**` (no `readonly` anywhere) | TS-08 | Apply it to new code. Add `readonly` to props and store arrays as files are touched. |
 | 27 | `crates/hopline-core/src/lib.rs:1` (no `//!`), `error.rs:4` (`CoreError` undocumented); about 100 `pub` items without `///` (rough grep) | RS-07 | Add docs as files are touched. Consider `#![warn(missing_docs)]` on core once the count is low. |
 | 28 | `crates/hopline-core/src/**` (no `#[must_use]` anywhere) | RS-06 | Add it to pure constructors and query functions as they are touched. Clippy's `must_use_candidate` (pedantic) can list them. |
