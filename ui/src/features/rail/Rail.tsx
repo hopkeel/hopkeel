@@ -1,5 +1,6 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { PanelBoundary } from "../../app/PanelBoundary";
 import { useHosts } from "../../state/hosts";
 import { setCardsOpen, useUi } from "../../state/ui";
 import { Checklist, GripIcon } from "./Checklist";
@@ -173,16 +174,23 @@ function CardView({
   );
 }
 
-/** The right-hand rail: collapsible, reorderable cards for one host. Open state is shared by every place it appears. */
-export function Rail({
-  tabId,
-  hostId,
-  session,
-}: {
+type RailProps = Readonly<{
   tabId: string;
   hostId: string | null;
   session?: RailCardCtx["session"];
-}) {
+}>;
+
+/** The right-hand rail: collapsible, reorderable cards for one host. Open state is shared by every place it appears.
+ * It has its own error boundary, so a card that fails to render never takes the terminal (and its session) with it. */
+export function Rail(props: RailProps) {
+  return (
+    <PanelBoundary>
+      <RailCards {...props} />
+    </PanelBoundary>
+  );
+}
+
+function RailCards({ tabId, hostId, session }: RailProps) {
   const open = useUi((s) => s.railOpen);
   const cardsOpen = useUi((s) => s.cardsOpen === tabId);
   const cardsBtn = useRef<HTMLButtonElement>(null);

@@ -337,3 +337,11 @@
 body:has([role="dialog"][data-state="open"]) :is(.tablist, .new-tab, .bar-actions) {
   pointer-events: none;
 }
+/* PanelBoundary's fallback: one panel (a tab, the rail, the prompt host) failed to render. */
+.panel-error {
+  padding: 16px;
+  color: var(--text);
+}
+.panel-error p {
+  margin: 0 0 8px;
+}

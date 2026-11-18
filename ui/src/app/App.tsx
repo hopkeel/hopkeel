@@ -22,6 +22,7 @@ import {
   isPaletteShortcut,
   type ToolId,
 } from "./Tabs";
+import { PanelBoundary } from "./PanelBoundary";
 import { BarActions, TitleBar } from "./TitleBar";
 import "./app.css";
 import "../features/unlock/unlock.css";
@@ -107,7 +108,9 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       </TitleBar>
       <div className="panels">
         <div role="tabpanel" id="panel-hosts" aria-labelledby="tab-hosts" className="panel" hidden={current !== HOSTS}>
-          <HostsTab onOpenTool={openTool} />
+          <PanelBoundary>
+            <HostsTab onOpenTool={openTool} />
+          </PanelBoundary>
         </div>
         {tools.map((id) => (
           <div
@@ -118,7 +121,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
             className="panel"
             hidden={current !== id}
           >
-            {id === "tool:keychain" && <Keychain />}
+            <PanelBoundary>{id === "tool:keychain" && <Keychain />}</PanelBoundary>
           </div>
         ))}
         {ids.map((id) => (
@@ -130,7 +133,9 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
             className="panel"
             hidden={current !== id}
           >
-            <TerminalView sessionId={id} />
+            <PanelBoundary>
+              <TerminalView sessionId={id} />
+            </PanelBoundary>
           </div>
         ))}
       </div>
@@ -229,7 +234,9 @@ export function App() {
     <>
       {bar}
       {body}
-      <PromptHost />
+      <PanelBoundary>
+        <PromptHost />
+      </PanelBoundary>
     </>
   );
 }
