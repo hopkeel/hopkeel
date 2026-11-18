@@ -1,12 +1,17 @@
 //! One authenticated SSH session to one hop.
+use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use async_trait::async_trait;
 use russh::client::{self, Handle};
-use russh::keys::PublicKeyOrCertificate;
+use russh::keys::{Algorithm, PublicKeyOrCertificate};
+use secrecy::SecretString;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
+use tokio::sync::{oneshot, watch};
+use tokio::time::Instant;
 
 use super::auth::{authenticate, Hop, HostKeyDecision, Prompter};
 use super::known_hosts::{fingerprint, randomart, HostKeyStatus, KnownHosts};
@@ -14,7 +19,7 @@ use crate::error::{CoreError, Result};
 use crate::model::{EntityId, KnownHostEntry};
 use crate::vault::paths::slugify;
 
-/// Covers TCP connect, key exchange, host-key prompt and authentication.
+/// Covers TCP connect, key exchange and authentication; time spent in prompts is not counted.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE: Duration = Duration::from_secs(15);
 const KEEPALIVE_MISSES: usize = 3;
@@ -42,6 +47,67 @@ pub(crate) struct Client {
     known: KnownHosts,
     prompter: Arc<dyn Prompter>,
     save: Arc<Mutex<Option<KnownHostEntry>>>,
+    /// Resolves when `connect` returns or is dropped, so a pending prompt is dropped too
+    /// instead of outliving the attempt inside russh's session task.
+    cancel: oneshot::Receiver<()>,
+}
+
+/// Connect deadline that stands still while a prompt waits for the user.
+#[derive(Clone, Copy)]
+struct Clock {
+    deadline: Instant,
+    paused_at: Option<Instant>,
+}
+
+/// Wraps the caller's prompter so every prompt pauses the connect deadline.
+struct Timed {
+    inner: Arc<dyn Prompter>,
+    clock: Arc<watch::Sender<Clock>>,
+}
+
+impl Timed {
+    async fn paused<T>(&self, f: impl Future<Output = T>) -> T {
+        self.clock
+            .send_modify(|c| c.paused_at = Some(Instant::now()));
+        let r = f.await;
+        self.clock.send_modify(|c| {
+            if let Some(t) = c.paused_at.take() {
+                c.deadline += t.elapsed();
+            }
+        });
+        r
+    }
+}
+
+#[async_trait]
+impl Prompter for Timed {
+    async fn host_key(
+        &self,
+        hop: &str,
+        host: &str,
+        port: u16,
+        fingerprint: &str,
+        randomart: &str,
+    ) -> HostKeyDecision {
+        self.paused(self.inner.host_key(hop, host, port, fingerprint, randomart))
+            .await
+    }
+    async fn keyboard_interactive(
+        &self,
+        hop: &str,
+        name: &str,
+        instructions: &str,
+        prompts: Vec<(String, bool)>,
+    ) -> Option<Vec<SecretString>> {
+        self.paused(
+            self.inner
+                .keyboard_interactive(hop, name, instructions, prompts),
+        )
+        .await
+    }
+    async fn key_passphrase(&self, hop: &str) -> Option<SecretString> {
+        self.paused(self.inner.key_passphrase(hop)).await
+    }
 }
 
 impl client::Handler for Client {
@@ -71,10 +137,10 @@ impl client::Handler for Client {
             }),
             HostKeyStatus::Unknown => {
                 let art = randomart(&key);
-                let decision = self
-                    .prompter
-                    .host_key(&self.hop, &self.host, self.port, &fp, &art)
-                    .await;
+                let decision = tokio::select! {
+                    d = self.prompter.host_key(&self.hop, &self.host, self.port, &fp, &art) => d,
+                    _ = &mut self.cancel => return Err(CoreError::Ssh("connect cancelled".into())),
+                };
                 match decision {
                     HostKeyDecision::AcceptOnce => Ok(true),
                     HostKeyDecision::AcceptAndSave => {
@@ -96,6 +162,23 @@ impl client::Handler for Client {
     }
 }
 
+fn config() -> client::Config {
+    let mut preferred = russh::Preferred::default();
+    // No ssh-rsa (SHA-1) host-key signatures; rsa-sha2-256/512 stay.
+    preferred.key = preferred
+        .key
+        .iter()
+        .filter(|a| **a != Algorithm::Rsa { hash: None })
+        .cloned()
+        .collect();
+    client::Config {
+        keepalive_interval: Some(KEEPALIVE),
+        keepalive_max: KEEPALIVE_MISSES,
+        preferred,
+        ..Default::default()
+    }
+}
+
 impl Connection {
     /// Handshake, host-key check and authentication within 15 s. Returns the entry to
     /// persist when the user chose `AcceptAndSave` for an unknown host key.
@@ -105,23 +188,41 @@ impl Connection {
         prompter: Arc<dyn Prompter>,
         transport: Transport,
     ) -> Result<(Connection, Option<KnownHostEntry>)> {
-        Self::connect_with_agent_socket(hop, known, prompter, transport, None).await
+        Self::connect_with(hop, known, prompter, transport, None, CONNECT_TIMEOUT).await
     }
 
-    /// `connect` with an explicit agent socket (pipe on Windows), so tests need not
-    /// touch the process environment.
+    /// `connect` with an explicit agent socket (pipe on Windows) and timeout, so tests
+    /// need not touch the process environment or wait 15 s.
     #[doc(hidden)]
-    pub async fn connect_with_agent_socket(
+    pub async fn connect_with(
         hop: Hop,
         known: &KnownHosts,
         prompter: Arc<dyn Prompter>,
         transport: Transport,
         agent_sock: Option<PathBuf>,
+        limit: Duration,
     ) -> Result<(Connection, Option<KnownHostEntry>)> {
+        let (clock, mut tick) = watch::channel(Clock {
+            deadline: Instant::now() + limit,
+            paused_at: None,
+        });
+        let clock = Arc::new(clock);
+        let prompter = Arc::new(Timed {
+            inner: prompter,
+            clock: clock.clone(),
+        });
         let attempt = Self::establish(hop, known, prompter, transport, agent_sock);
-        tokio::time::timeout(CONNECT_TIMEOUT, attempt)
-            .await
-            .map_err(|_| CoreError::Timeout)?
+        tokio::pin!(attempt);
+        loop {
+            let c = *tick.borrow_and_update();
+            tokio::select! {
+                r = &mut attempt => return r,
+                _ = tokio::time::sleep_until(c.deadline), if c.paused_at.is_none() => {
+                    return Err(CoreError::Timeout)
+                }
+                _ = tick.changed() => {}
+            }
+        }
     }
 
     async fn establish(
@@ -131,12 +232,10 @@ impl Connection {
         transport: Transport,
         agent_sock: Option<PathBuf>,
     ) -> Result<(Connection, Option<KnownHostEntry>)> {
-        let config = Arc::new(client::Config {
-            keepalive_interval: Some(KEEPALIVE),
-            keepalive_max: KEEPALIVE_MISSES,
-            ..Default::default()
-        });
+        let config = Arc::new(config());
         let save = Arc::new(Mutex::new(None));
+        // Dropped when this attempt ends, which cancels a host-key prompt still pending.
+        let (_cancel, cancel) = oneshot::channel();
         let handler = Client {
             hop: hop.label.clone(),
             host: hop.host.clone(),
@@ -144,6 +243,7 @@ impl Connection {
             known: known.clone(),
             prompter: prompter.clone(),
             save: save.clone(),
+            cancel,
         };
         let mut handle = match transport {
             Transport::Tcp => {
@@ -156,5 +256,40 @@ impl Connection {
         authenticate(&mut handle, &hop, &*prompter, agent_sock).await?;
         let entry = save.lock().unwrap_or_else(|e| e.into_inner()).take();
         Ok((Connection { handle }, entry))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::auth::tests::{hop, Asks};
+    use super::*;
+    use russh::keys::Algorithm;
+    use std::sync::atomic::AtomicU32;
+
+    #[test]
+    fn config_never_offers_sha1_host_keys() {
+        let c = config();
+        assert!(!c.preferred.key.contains(&Algorithm::Rsa { hash: None }));
+        assert!(c.preferred.key.contains(&Algorithm::Rsa {
+            hash: Some(russh::keys::HashAlg::Sha256)
+        }));
+        assert_eq!(c.keepalive_interval, Some(KEEPALIVE));
+        assert_eq!(c.keepalive_max, KEEPALIVE_MISSES);
+    }
+
+    #[tokio::test]
+    async fn silent_server_times_out() {
+        let (stream, _peer) = tokio::io::duplex(1024);
+        let known = KnownHosts::new(vec![], Some("/nonexistent/known_hosts".into())).unwrap();
+        let r = Connection::connect_with(
+            hop(),
+            &known,
+            Arc::new(Asks(AtomicU32::new(0))),
+            Transport::Stream(Box::new(stream)),
+            None,
+            Duration::from_millis(300),
+        )
+        .await;
+        assert!(matches!(r, Err(CoreError::Timeout)), "{:?}", r.err());
     }
 }

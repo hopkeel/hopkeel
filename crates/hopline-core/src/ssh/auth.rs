@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use russh::client::{AuthResult, Handle, Handler, KeyboardInteractiveAuthResponse};
 use russh::keys::agent::client::{AgentClient, AgentStream};
 use russh::keys::{decode_secret_key, HashAlg, PrivateKey, PrivateKeyWithHashAlg};
-use russh::MethodSet;
+use russh::{AgentAuthError, MethodSet};
 use secrecy::{ExposeSecret, SecretString};
 
 use crate::error::{CoreError, Result};
@@ -26,7 +26,7 @@ pub struct Hop {
 pub enum ResolvedAuth {
     Password(SecretString),
     /// OpenSSH, PKCS#1 RSA PEM or PKCS#8 text, each optionally encrypted. SEC1
-    /// (`BEGIN EC PRIVATE KEY`) is not supported by russh.
+    /// (`BEGIN EC PRIVATE KEY`) is refused with a conversion hint.
     Key {
         private_key: SecretString,
         passphrase: Option<SecretString>,
@@ -115,6 +115,16 @@ async fn load_key(
     passphrase: Option<&SecretString>,
     prompter: &dyn Prompter,
 ) -> Result<PrivateKey> {
+    // russh would hand SEC1 to its PKCS#8 decoder and fail with an opaque parse error.
+    if text
+        .expose_secret()
+        .contains("-----BEGIN EC PRIVATE KEY-----")
+    {
+        return Err(failed(
+            hop,
+            "EC key in SEC1 format is not supported yet; convert it with: ssh-keygen -p -m PKCS8 -f <file>",
+        ));
+    }
     let decode = |p: Option<&SecretString>| {
         decode_secret_key(text.expose_secret(), p.map(|s| s.expose_secret()))
     };
@@ -244,20 +254,25 @@ async fn agent<H: Handler>(
         {
             Ok(AuthResult::Success) => return Ok(AuthResult::Success),
             Ok(f) => last = Ok(f),
-            // The agent declined this key; try the next one.
-            Err(_) => {}
+            // The agent declined or failed to sign with this key; try the next one.
+            Err(AgentAuthError::Key(_)) => {}
+            Err(AgentAuthError::Send(_)) => {
+                return Err(CoreError::Ssh(
+                    "connection lost during agent authentication".into(),
+                ))
+            }
         }
     }
     last
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use russh::keys::{encode_pkcs8_pem, encode_pkcs8_pem_encrypted};
     use std::sync::atomic::{AtomicU32, Ordering};
 
-    struct Asks(AtomicU32);
+    pub(crate) struct Asks(pub(crate) AtomicU32);
 
     #[async_trait]
     impl Prompter for Asks {
@@ -277,6 +292,41 @@ mod tests {
             self.0.fetch_add(1, Ordering::SeqCst);
             Some("pw".to_string().into())
         }
+    }
+
+    pub(crate) fn hop() -> Hop {
+        Hop {
+            label: "h".into(),
+            host: "x".into(),
+            port: 22,
+            username: "u".into(),
+            auth: ResolvedAuth::Agent,
+        }
+    }
+
+    // openssl ecparam -genkey -name prime256v1 -noout (throwaway test key).
+    const SEC1: &str = "-----BEGIN EC PRIVATE KEY-----
+MHcCAQEEIBwRhzZEhsWEZIZFQxrOTbTgAqQrIBNV3jxKXVSvOZUXoAoGCCqGSM49
+AwEHoUQDQgAE7a1eQNh5jK7u1nfQHSZDrFMAl25F8XiKRhtZD1kIQKV5Lxem6wc+
+oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
+-----END EC PRIVATE KEY-----
+";
+
+    #[tokio::test]
+    async fn sec1_key_has_clear_error() {
+        let asks = Asks(AtomicU32::new(0));
+        let e = load_key(&hop(), &SEC1.to_string().into(), None, &asks)
+            .await
+            .err()
+            .unwrap();
+        let CoreError::AuthFailed { reason, .. } = e else {
+            panic!("{e:?}")
+        };
+        assert_eq!(
+            reason,
+            "EC key in SEC1 format is not supported yet; convert it with: ssh-keygen -p -m PKCS8 -f <file>"
+        );
+        assert_eq!(asks.0.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]

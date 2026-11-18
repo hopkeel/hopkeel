@@ -1,6 +1,8 @@
 //! Integration tests against the dockerised sshd fixtures (`scripts/it-up.sh`).
 //! Skipped unless `HOPLINE_IT=1`.
+use std::future::Future;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,13 +18,23 @@ use ssh_key::PublicKey;
 use tokio::time::timeout;
 
 const T: Duration = Duration::from_secs(10);
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-fn enabled() -> bool {
-    let on = std::env::var("HOPLINE_IT").as_deref() == Ok("1");
-    if !on {
+/// Every wait in these tests is bounded.
+async fn within<F: Future>(f: F) -> F::Output {
+    timeout(T, f).await.expect("timed out after 10 s")
+}
+
+/// sshd drops pre-auth connections past `MaxStartups` (10); keep parallel tests below it.
+static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+
+/// `None` (skip) unless `HOPLINE_IT=1`; otherwise a slot to hold for the whole test.
+async fn gate() -> Option<tokio::sync::SemaphorePermit<'static>> {
+    if std::env::var("HOPLINE_IT").as_deref() != Ok("1") {
         eprintln!("skipping: set HOPLINE_IT=1 and run scripts/it-up.sh");
+        return None;
     }
-    on
+    Some(GATE.acquire().await.unwrap())
 }
 
 fn fixtures() -> PathBuf {
@@ -73,6 +85,18 @@ struct Scripted {
     passphrase: Option<&'static str>,
     ki_answer: Option<&'static str>,
     calls: Mutex<Vec<String>>,
+    /// Host-key prompt: wait this long before answering.
+    delay: Duration,
+    /// Host-key prompt: never answer; `dropped` is set when the prompt future is dropped.
+    hang: bool,
+    dropped: Arc<AtomicBool>,
+}
+
+struct SetOnDrop(Arc<AtomicBool>);
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
 }
 
 impl Scripted {
@@ -89,6 +113,9 @@ impl Scripted {
             passphrase,
             ki_answer,
             calls: Mutex::new(vec![]),
+            delay: Duration::ZERO,
+            hang: false,
+            dropped: Arc::new(AtomicBool::new(false)),
         })
     }
     fn calls(&self) -> Vec<String> {
@@ -111,6 +138,11 @@ impl Prompter for Scripted {
             .lock()
             .unwrap()
             .push(format!("host_key {hop} {host}:{port} {fingerprint}"));
+        let _guard = SetOnDrop(self.dropped.clone());
+        if self.hang {
+            std::future::pending::<()>().await;
+        }
+        tokio::time::sleep(self.delay).await;
         self.decision
     }
     async fn keyboard_interactive(
@@ -137,24 +169,24 @@ impl Prompter for Scripted {
 }
 
 async fn connect(auth: ResolvedAuth, p: Arc<Scripted>) -> hopline_core::Result<Connection> {
-    let (c, save) = Connection::connect(
+    let (c, save) = within(Connection::connect(
         hop(auth),
         &known(Some(host_pub("direct"))),
         p,
         Transport::Tcp,
-    )
+    ))
     .await?;
     assert!(save.is_none());
     Ok(c)
 }
 
 async fn shell(c: &Connection) -> ShellChannel {
-    c.open_shell(PtyRequest {
+    within(c.open_shell(PtyRequest {
         cols: 80,
         rows: 24,
         term: "xterm-256color".into(),
         env: [("LANG".to_string(), "C.UTF-8".to_string())].into(),
-    })
+    }))
     .await
     .unwrap()
 }
@@ -179,15 +211,15 @@ async fn expect_line(sh: &mut ShellChannel, line: &str) {
 
 async fn assert_echo(c: &Connection) {
     let mut sh = shell(c).await;
-    sh.write(b"echo hi\n").await.unwrap();
+    within(sh.write(b"echo hi\n")).await.unwrap();
     expect_line(&mut sh, "hi").await;
 }
 
 #[tokio::test]
 async fn password_auth_shell_echo() {
-    if !enabled() {
+    let Some(_slot) = gate().await else {
         return;
-    }
+    };
     let p = Scripted::new();
     let c = connect(ResolvedAuth::Password(secret("test")), p.clone())
         .await
@@ -198,9 +230,9 @@ async fn password_auth_shell_echo() {
 
 #[tokio::test]
 async fn wrong_password_is_auth_failed() {
-    if !enabled() {
+    let Some(_slot) = gate().await else {
         return;
-    }
+    };
     let e = connect(ResolvedAuth::Password(secret("nope")), Scripted::new())
         .await
         .err()
@@ -215,9 +247,9 @@ async fn wrong_password_is_auth_failed() {
 
 #[tokio::test]
 async fn key_auth() {
-    if !enabled() {
+    let Some(_slot) = gate().await else {
         return;
-    }
+    };
     let auth = ResolvedAuth::Key {
         private_key: client_key("id_ed25519"),
         passphrase: None,
@@ -230,9 +262,9 @@ async fn key_auth() {
 
 #[tokio::test]
 async fn encrypted_key_with_passphrase() {
-    if !enabled() {
+    let Some(_slot) = gate().await else {
         return;
-    }
+    };
     // Supplied up front: no prompt.
     let auth = ResolvedAuth::Key {
         private_key: client_key("id_ed25519_enc"),
@@ -263,9 +295,9 @@ async fn encrypted_key_with_passphrase() {
 
 #[tokio::test]
 async fn keyboard_interactive_auth() {
-    if !enabled() {
+    let Some(_slot) = gate().await else {
         return;
-    }
+    };
     let p = Scripted::with(HostKeyDecision::Reject, None, Some("test"));
     let c = connect(ResolvedAuth::KeyboardInteractive, p.clone())
         .await
@@ -334,31 +366,33 @@ fn spawn_agent() -> Agent {
 
 #[tokio::test]
 async fn agent_auth() {
-    if !enabled() {
+    let Some(_slot) = gate().await else {
         return;
-    }
+    };
     let agent = spawn_agent();
     let p = Scripted::new();
-    let (c, _) = Connection::connect_with_agent_socket(
+    let (c, _) = within(Connection::connect_with(
         hop(ResolvedAuth::Agent),
         &known(Some(host_pub("direct"))),
         p.clone(),
         Transport::Tcp,
         Some(agent.sock.clone()),
-    )
+        CONNECT_TIMEOUT,
+    ))
     .await
     .unwrap();
     assert_echo(&c).await;
     assert!(p.calls().is_empty());
 
     let missing = agent.sock.with_file_name("missing.sock");
-    let e = Connection::connect_with_agent_socket(
+    let e = within(Connection::connect_with(
         hop(ResolvedAuth::Agent),
         &known(Some(host_pub("direct"))),
         p,
         Transport::Tcp,
         Some(missing),
-    )
+        CONNECT_TIMEOUT,
+    ))
     .await
     .err()
     .unwrap();
@@ -367,17 +401,22 @@ async fn agent_auth() {
 
 #[tokio::test]
 async fn unknown_host_prompts_then_returns_entry() {
-    if !enabled() {
+    let Some(_slot) = gate().await else {
         return;
-    }
+    };
     let direct = host_pub("direct");
     let want_call = format!("host_key direct 127.0.0.1:2201 {}", fingerprint(&direct));
     let pw = || hop(ResolvedAuth::Password(secret("test")));
 
     let p = Scripted::with(HostKeyDecision::AcceptAndSave, None, None);
-    let (c, entry) = Connection::connect(pw(), &known(None), p.clone(), Transport::Tcp)
-        .await
-        .unwrap();
+    let (c, entry) = within(Connection::connect(
+        pw(),
+        &known(None),
+        p.clone(),
+        Transport::Tcp,
+    ))
+    .await
+    .unwrap();
     assert_eq!(p.calls(), vec![want_call.clone()]);
     let entry = entry.expect("entry to persist");
     assert_eq!(entry.slug, "127-0-0-1-2201");
@@ -388,31 +427,41 @@ async fn unknown_host_prompts_then_returns_entry() {
     assert_echo(&c).await;
 
     let p = Scripted::with(HostKeyDecision::AcceptOnce, None, None);
-    let (_c, entry) = Connection::connect(pw(), &known(None), p.clone(), Transport::Tcp)
-        .await
-        .unwrap();
+    let (_c, entry) = within(Connection::connect(
+        pw(),
+        &known(None),
+        p.clone(),
+        Transport::Tcp,
+    ))
+    .await
+    .unwrap();
     assert!(entry.is_none());
     assert_eq!(p.calls(), vec![want_call]);
 
-    let e = Connection::connect(pw(), &known(None), Scripted::new(), Transport::Tcp)
-        .await
-        .err()
-        .unwrap();
+    let e = within(Connection::connect(
+        pw(),
+        &known(None),
+        Scripted::new(),
+        Transport::Tcp,
+    ))
+    .await
+    .err()
+    .unwrap();
     assert!(matches!(e, CoreError::HostKeyRejected), "{e:?}");
 }
 
 #[tokio::test]
 async fn mismatch_blocks_without_prompt() {
-    if !enabled() {
+    let Some(_slot) = gate().await else {
         return;
-    }
+    };
     let p = Scripted::with(HostKeyDecision::AcceptAndSave, None, None);
-    let e = Connection::connect(
+    let e = within(Connection::connect(
         hop(ResolvedAuth::Password(secret("test"))),
         &known(Some(host_pub("bastion1"))),
         p.clone(),
         Transport::Tcp,
-    )
+    ))
     .await
     .err()
     .unwrap();
@@ -438,28 +487,28 @@ async fn mismatch_blocks_without_prompt() {
 
 #[tokio::test]
 async fn resize_reflected() {
-    if !enabled() {
+    let Some(_slot) = gate().await else {
         return;
-    }
+    };
     let c = connect(ResolvedAuth::Password(secret("test")), Scripted::new())
         .await
         .unwrap();
     let mut sh = shell(&c).await;
-    sh.resize(100, 40).await.unwrap();
-    sh.write(b"stty size\n").await.unwrap();
+    within(sh.resize(100, 40)).await.unwrap();
+    within(sh.write(b"stty size\n")).await.unwrap();
     expect_line(&mut sh, "40 100").await;
 }
 
 #[tokio::test]
 async fn exit_status_reported() {
-    if !enabled() {
+    let Some(_slot) = gate().await else {
         return;
-    }
+    };
     let c = connect(ResolvedAuth::Password(secret("test")), Scripted::new())
         .await
         .unwrap();
     let mut sh = shell(&c).await;
-    sh.write(b"echo bye; exit 3\n").await.unwrap();
+    within(sh.write(b"echo bye; exit 3\n")).await.unwrap();
     let mut events = vec![];
     timeout(T, async {
         while let Some(ev) = sh.events.recv().await {
@@ -490,4 +539,57 @@ async fn exit_status_reported() {
     assert!(String::from_utf8_lossy(&out)
         .lines()
         .any(|l| l.trim_end_matches('\r') == "bye"));
+}
+
+#[tokio::test]
+async fn slow_host_key_prompt_not_timed() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let mut p = Scripted::with(HostKeyDecision::AcceptOnce, None, None);
+    Arc::get_mut(&mut p).unwrap().delay = Duration::from_secs(4);
+    let r = within(Connection::connect_with(
+        hop(ResolvedAuth::Password(secret("test"))),
+        &known(None),
+        p.clone(),
+        Transport::Tcp,
+        None,
+        Duration::from_secs(2),
+    ))
+    .await;
+    assert!(r.is_ok(), "{:?}", r.err());
+    assert_eq!(p.calls().len(), 1);
+}
+
+#[tokio::test]
+async fn cancelled_connect_drops_prompt() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let mut p = Scripted::with(HostKeyDecision::AcceptOnce, None, None);
+    Arc::get_mut(&mut p).unwrap().hang = true;
+    let prompter = p.clone();
+    let task = tokio::spawn(async move {
+        let _ = Connection::connect(
+            hop(ResolvedAuth::Password(secret("test"))),
+            &known(None),
+            prompter,
+            Transport::Tcp,
+        )
+        .await;
+    });
+    within(async {
+        while p.calls().is_empty() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    assert!(!p.dropped.load(Ordering::SeqCst));
+    task.abort();
+    within(async {
+        while !p.dropped.load(Ordering::SeqCst) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
 }
