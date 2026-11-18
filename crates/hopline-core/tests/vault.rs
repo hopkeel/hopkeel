@@ -463,6 +463,19 @@ mod symlinks {
     }
 
     #[test]
+    fn symlinked_vault_toml_is_refused() {
+        let (d, _v) = new_vault();
+        let outside = TempDir::new().unwrap();
+        let meta = d.path().join(".hopline/vault.toml");
+        fs::rename(&meta, outside.path().join("vault.toml")).unwrap();
+        symlink(outside.path().join("vault.toml"), &meta).unwrap();
+        assert!(matches!(
+            Vault::open(d.path()).err().unwrap(),
+            hopline_core::CoreError::Conflict(_)
+        ));
+    }
+
+    #[test]
     fn put_into_symlinked_folder_is_refused() {
         let (d, mut v) = new_vault();
         let outside = TempDir::new().unwrap();

@@ -281,7 +281,13 @@ impl Vault {
     }
 
     pub fn open(root: &Path) -> Result<Vault> {
-        let table: toml::Table = fs::read_to_string(root.join(META_FILE))?.parse()?;
+        let probe = Guard {
+            root: root.into(),
+            read_only: true,
+        };
+        let meta_text = String::from_utf8(probe.read(Path::new(META_FILE))?)
+            .map_err(|_| CoreError::Parse("vault.toml is not UTF-8".into()))?;
+        let table: toml::Table = meta_text.parse()?;
         let meta: Meta = table.clone().try_into()?;
         let major = meta
             .format_version

@@ -32,3 +32,13 @@ it("SetupScreen passes the recovery key up on success", async () => {
   await fill("a-long-enough-pass", "a-long-enough-pass");
   await vi.waitFor(() => expect(onDone).toHaveBeenCalledWith("KEY-TEXT"));
 });
+
+it("counts the passphrase in characters, as the backend does", async () => {
+  render(<SetupScreen onDone={() => {}} />);
+  const six = "😀".repeat(6); // 12 UTF-16 units, 6 characters
+  await userEvent.type(screen.getByLabelText("Passphrase"), six);
+  await userEvent.type(screen.getByLabelText("Confirm passphrase"), six);
+  await userEvent.click(screen.getByRole("button", { name: "Create vault" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(/at least 12/);
+  expect(setup).not.toHaveBeenCalled();
+});

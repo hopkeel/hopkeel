@@ -6,7 +6,8 @@ const MIN = 12;
 /** Length plus character classes; 0..4. */
 function strength(p: string) {
   const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(p)).length;
-  return Math.min(4, (p.length >= MIN ? 1 : 0) + (p.length >= 16 ? 1 : 0) + (classes >= 3 ? 1 : 0) + (p.length >= 20 ? 1 : 0));
+  const n = [...p].length;
+  return Math.min(4, (n >= MIN ? 1 : 0) + (n >= 16 ? 1 : 0) + (classes >= 3 ? 1 : 0) + (n >= 20 ? 1 : 0));
 }
 const LABELS = ["Too short", "Weak", "Fair", "Good", "Strong"];
 const COLORS = ["var(--danger)", "var(--danger)", "var(--warning)", "var(--accent)", "var(--accent)"];
@@ -22,7 +23,8 @@ export function SetupScreen({ onDone }: { onDone: (recoveryKey: string) => void 
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    if (pass.length < MIN) return setErr(`Use at least ${MIN} characters.`);
+    // Code points, as the backend counts them (UTF-16 length would let some emoji through).
+    if ([...pass].length < MIN) return setErr(`Use at least ${MIN} characters.`);
     if (pass !== again) return setErr("The passphrases do not match.");
     setErr(null);
     setBusy(true);
