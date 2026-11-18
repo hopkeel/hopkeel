@@ -1,4 +1,6 @@
 [fmt]
 # Wider than the 80 default: the code base is written at ~120 columns, so this keeps the
-# one-time reformat smaller. Everything else is the default.
+# one-time reformat smaller.
 printWidth = 120
+# Keep the checkout's line endings: a Windows CI checkout is CRLF, and fmt:check must still pass.
+endOfLine = "auto"
