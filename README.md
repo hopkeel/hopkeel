@@ -19,8 +19,9 @@ An open-source SSH client built with Tauri 2, a Rust core crate and a React/Type
   them; a changed key is a hard block. `~/.ssh/known_hosts` is honoured, hashed entries included.
 - **Jump chains.** Connect through any number of bastions; each hop is verified before the next is
   contacted, shared hops are pooled, and a dropped bastion is reported by name.
-- **Sign-in.** Password, SSH key (OpenSSH, PEM and PKCS#8, encrypted or not), SSH agent and
-  keyboard-interactive.
+- **Sign-in.** Password, SSH key (OpenSSH, PEM and PKCS#8, encrypted or not), SSH agent,
+  keyboard-interactive, or username only (no authentication), trying none → agent →
+  keyboard-interactive → password like OpenSSH does.
 - **Terminal.** GPU-rendered terminal tabs with search, resize and flow control for large output.
 - **Hosts tab.** Folder tree, saved views (`#tag folder:prod is:connected`), recent and connected
   hosts, multi-select actions, and `~/.ssh/config` import.
