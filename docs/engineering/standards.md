@@ -120,7 +120,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   hides the bug from the linter as well, so this check must find nothing:
   `git grep -nE "(eslint|oxlint)-disable.*(rules-of-hooks|exhaustive-deps)" -- ui/src`
   The one accepted hooks-related suppression is a different rule, which that grep does not match:
-  `ui/src/features/terminal/TerminalView.tsx:32` disables `react/exhaustive-effect-dependencies`
+  the `railOpen` refit effect in `ui/src/features/terminal/TerminalView.tsx` disables `react/exhaustive-effect-dependencies`
   because `railOpen` is a trigger dependency, so the terminal refits after the new layout commits.
   ❌ `}, [hostId]); // eslint-disable-line react-hooks/exhaustive-deps`
   ✅ `<HostEditor key={hostId} …/>`, or list the dependency.
@@ -478,34 +478,20 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 ## Known gaps
 
 These are places where the code violated a rule when this document was written. They are listed,
-not fixed; each needs its own task. The rows are ordered by risk. Task 20 closed rows 9, 11, 12,
-13, 17, 18 and 25 and part of 23; row numbers are kept so references stay valid. Line numbers
-predate the Task 20 reformat (`bun fmt`), so search for the code rather than trusting them.
+not fixed; each needs its own task. Row numbers are kept so references stay valid. Task 20 closed
+rows 9, 11, 12, 13, 17, 18 and 25. Task 22 closed rows 1 to 8, 10, 14 to 16, 19 and 21 to 24 (row 20
+had already been closed by Task 21: middle-click is on the tab `button`). Of those, row 19 keeps its
+two `as` casts in `state/hosts.ts` `refresh`, each with a `// why:`, and row 21 keeps
+`'unsafe-inline'` with its reason now in TB-04. Rows 26 to 28 apply as files are touched: Task 22
+added `readonly` and `///` docs in the files it changed; the core files it touched (`ssh/auth.rs`,
+`ssh/connection.rs`) have no pure public function for `#[must_use]`.
 
 | # | Where | Rule | Suggested fix |
 |---|---|---|---|
-| 1 | `crates/hopline-core/src/ssh/auth.rs:185`, `:197` | RS-11 | Decrypting an encrypted private key runs the key's KDF on a runtime worker inside `load_key`. Run `decode` in `tokio::task::spawn_blocking`, moving a cloned `SecretString` into the closure. |
-| 2 | `src-tauri/src/commands/session.rs:293`, `:304` | RS-11 | `build_hops` (age decrypt and a file read of `secrets/*.age`) and `known_hosts()` (reads `~/.ssh/known_hosts`) run inline in `async fn connect`. Wrap both in `state::blocking()`. |
-| 3 | `ui/src/app/App.tsx:63-73` | R-16 | There is no error boundary, so one panel's render error blanks the whole app. Add a small class `PanelBoundary` around each `tabpanel`, the rail and `PromptHost`. |
-| 4 | `ui/src/features/terminal/useSession.ts:55` | TS-10, TS-03 | The rejection is annotated `(e: AppError)` without checking it. Take `unknown` and narrow with a shared `isAppError` guard. |
-| 5 | `ui/src/features/unlock/UnlockScreen.tsx:23`, `RecoverScreen.tsx:32`, `SetupScreen.tsx:34` | TS-03, TS-10 | `x as Partial<AppError>` and `x as { message?: string }`. Use the same `isAppError` guard. |
-| 6 | `ui/src/features/prompts/PromptHost.tsx:12` | TS-10 | The `listen<PromptRequest>` payload is used without validation. Check `prompt_id` and `kind.type` before queueing it. |
-| 7 | `ui/src/app/App.tsx:21`, `ui/src/app/Tabs.tsx:25`, `ui/src/features/hosts/HostsTab.tsx:43` | R-11, P-02 | These subscribe to the whole `sessions` map, so every `Progress` or `Warning` event re-renders the shell and every `TerminalView`. Select `useShallow((s) => Object.keys(s.sessions))`, and select per-tab data in each child. |
-| 8 | `ui/src/features/hosts/HostsTab.tsx:42`, `ui/src/features/hosts/Keychain.tsx:15` | R-11 | `useHosts()` without a selector subscribes to the whole store. Use one selector per field. |
-| 10 | `ui/src/features/hosts/HostTable.tsx:49` | R-04 | The parent is notified through an effect that watches `sel`. Call `onSelectionChange` from the handlers that change the selection. |
-| 14 | `src-tauri/src/commands/session.rs:274`, `:395`; `crates/hopline-core/src/ssh/connection.rs:275` | RS-05 | `#[allow(clippy::too_many_arguments)]` without a reason. Use `#[expect(clippy::too_many_arguments, reason = "...")]` or pass a parameter struct. |
-| 15 | `crates/hopline-core/src/ssh/auth.rs:15` (`Hop`), `:27` (`ResolvedAuth`) | RS-10 | Derived `Debug` on types that hold `SecretString`. `secrecy` redacts today, but one plain `String` field added later would leak. Write a redacting impl. |
-| 16 | `ui/src/features/terminal/TerminalView.tsx:53` | R-05 | The toast `setTimeout` is never cleared, so it can `setToast` after unmount. Keep the timer and clear it in `init`'s cleanup. |
-| 19 | `ui/src/state/hosts.ts:32`, `:38` | TS-03 | `Object.keys(...) as …` and `patch as Partial<Store>`. Build a typed patch per key, or add a `// why:`. |
-| 20 | `ui/src/app/Tabs.tsx:54`, `:60` | A-01 | `onAuxClick` (middle-click to close) sits on a `span`. Move it onto the tab `button`; the × button is already the keyboard path. |
-| 21 | `src-tauri/tauri.conf.json` (`csp`) | TB-04 | `style-src 'unsafe-inline'` has no recorded reason. Document why it is needed, or remove it. |
-| 22 | `ui/src/app/App.tsx:44-47`, `HostsTab.tsx:54-58`, `Keychain.tsx:21-25` | R-04 | The palette asks to open an editor through `useUi.editor`, and each view reacts in an effect and clears the field. Use a registry or a callback the view registers, and call it from the command. |
-| 23 | `ui/src/app/App.tsx` (`useUi.setState({ active: current })`) | R-04 | An effect mirrors `active` into `useUi`. Derive `current` in one place. (Focusing a new session and closing the palette now happen during render, not in effects.) |
-| 24 | `ui/src/features/terminal/TerminalView.tsx:101`, `HostTable.tsx:93`, `KeysPanel.tsx:169`, `IdentityEditor.tsx:97`, `CommandPalette.tsx:56`, `Tabs.tsx` (`id as ToolId`), `App.tsx:25`, `:28`, `common.tsx:49` | TS-03 | `as` without a reason. Narrow with `instanceof` for DOM targets, a guard for `ToolId` (`id in TOOLS`) and for `KeyType`, or add a `// why:`. |
-| 26 | `ui/src/**` (no `readonly` anywhere) | TS-08 | Apply it to new code. Add `readonly` to props and store arrays as files are touched. |
+| 26 | `ui/src/**` (`readonly` is rare) | TS-08 | Apply it to new code. Add `readonly` to props and store arrays as files are touched. |
 | 27 | `crates/hopline-core/src/lib.rs:1` (no `//!`), `error.rs:4` (`CoreError` undocumented); about 100 `pub` items without `///` (rough grep) | RS-07 | Add docs as files are touched. Consider `#![warn(missing_docs)]` on core once the count is low. |
 | 28 | `crates/hopline-core/src/**` (no `#[must_use]` anywhere) | RS-06 | Add it to pure constructors and query functions as they are touched. Clippy's `must_use_candidate` (pedantic) can list them. |
 
-Index keys on static lists from one response (`ImportDialog.tsx:11-12`, `AuthPromptDialog.tsx:22`,
-`TerminalView.tsx:88`, the breadcrumb at `HostsTab.tsx:99`) comply with R-08. The Radix
+Index keys on static lists from one response (`ImportDialog.tsx`, `AuthPromptDialog.tsx`, the
+breadcrumb in `HostsTab.tsx`) comply with R-08. The Radix
 `import * as X` lines are namespace imports, not assertions.
