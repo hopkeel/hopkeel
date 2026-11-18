@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -67,4 +67,57 @@ it("Ctrl/Cmd+K opens palette and Escape restores focus", async () => {
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
   await waitFor(() => expect(btn).toHaveFocus());
+});
+
+it("scrolls the active option into view", async () => {
+  const scroll = vi.fn();
+  Element.prototype.scrollIntoView = scroll;
+  const input = await openPalette();
+  await userEvent.type(input, "e");
+  scroll.mockClear();
+  await userEvent.keyboard("{ArrowDown}");
+  expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+});
+
+it("Ctrl+K does nothing while another dialog is open", async () => {
+  render(<App />);
+  await screen.findByText("hosts-stub");
+  const d = document.createElement("div");
+  d.setAttribute("role", "dialog"); d.setAttribute("data-state", "open");
+  document.body.append(d);
+  await userEvent.keyboard("{Control>}k{/Control}");
+  expect(screen.queryByRole("combobox")).toBeNull();
+  d.remove();
+});
+
+it("Ctrl+K inside the terminal goes to the shell but Ctrl+Shift+K opens the palette", async () => {
+  render(<App />);
+  await screen.findByText("hosts-stub");
+  const term = document.createElement("div");
+  term.className = "xterm"; term.tabIndex = 0;
+  document.body.append(term); term.focus();
+  await userEvent.keyboard("{Control>}k{/Control}");
+  expect(screen.queryByRole("combobox")).toBeNull();
+  await userEvent.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");
+  expect(await screen.findByRole("combobox")).toBeInTheDocument();
+  term.remove();
+});
+
+it("quick connect matches the backend parser", async () => {
+  const input = await openPalette();
+  const first = () => screen.getAllByRole("option")[0].textContent;
+  fireEvent.change(input, { target: { value: "root@[::1]:22" } });
+  expect(first()).toContain("Quick connect to root@[::1]:22");
+  for (const bad of ["root@h:0", "root@h:99999", "a@b@c"]) {
+    await userEvent.clear(input);
+    await userEvent.type(input, bad);
+    expect(screen.queryByText(/Quick connect to/)).toBeNull();
+  }
+});
+
+it("Enter during IME composition does not run", async () => {
+  const input = await openPalette();
+  await userEvent.type(input, "root@h");
+  fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+  expect(Object.keys(useSessions.getState().sessions)).toHaveLength(0);
 });

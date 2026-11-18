@@ -8,7 +8,9 @@ type Store = {
   active: string;
   /** Registered by App; returns the UI to the unlock screen. */
   onLocked: () => void;
+  /** Bumped on lock so views can drop transient state (pending prompts). */
+  locks: number;
 };
 
-export const useUi = create<Store>(() => ({ editor: null, active: "hosts", onLocked: () => {} }));
+export const useUi = create<Store>(() => ({ editor: null, active: "hosts", onLocked: () => {}, locks: 0 }));
 export const openEditor = (kind: EditorKind) => useUi.setState({ editor: { kind } });

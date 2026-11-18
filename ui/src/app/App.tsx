@@ -84,9 +84,14 @@ export function App() {
   useEffect(() => guardExternalDrops(document), []);
   const [palette, setPalette] = useState(false);
   useEffect(() => { useUi.setState({ onLocked: () => { setPalette(false); setStatus("Locked"); } }); }, []);
+  useEffect(() => { if (status !== "Unlocked") setPalette(false); }, [status]);
   useEffect(() => {
     if (status !== "Unlocked") return;
-    const onKey = (e: KeyboardEvent) => { if (isPaletteShortcut(e)) { e.preventDefault(); setPalette(true); } };
+    const onKey = (e: KeyboardEvent) => {
+      const inTerminal = e.target instanceof Element && !!e.target.closest(".xterm");
+      // Never over another modal (host-key or password prompts, editors holding secrets).
+      if (isPaletteShortcut(e, inTerminal) && !document.querySelector('[role="dialog"][data-state="open"]')) { e.preventDefault(); setPalette(true); }
+    };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [status]);

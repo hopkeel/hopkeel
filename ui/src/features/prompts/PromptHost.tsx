@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { commands, PROMPT_EVENT, type PromptRequest, type PromptResponse } from "../../bindings";
+import { useUi } from "../../state/ui";
 import { AuthPromptDialog } from "./AuthPromptDialog";
 import { HostKeyDialog } from "./HostKeyDialog";
 
@@ -11,6 +12,10 @@ export function PromptHost() {
     const un = listen<PromptRequest>(PROMPT_EVENT, (e) => setQueue((q) => [...q, e.payload]));
     return () => { un.then((f) => f()); };
   }, []);
+
+  // The backend rejects pending prompts on lock; drop them from the UI too.
+  const locks = useUi((s) => s.locks);
+  useEffect(() => setQueue([]), [locks]);
 
   const cur = queue[0];
   if (!cur) return null;

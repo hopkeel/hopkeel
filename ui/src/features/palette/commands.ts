@@ -2,7 +2,7 @@ import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { openEditor, useUi } from "../../state/ui";
-import { setTheme, type ThemeChoice } from "../../theme/theme";
+import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
 
 export type Command = { id: string; title: string; keywords: string[]; shortcut?: string; run: () => void | Promise<unknown> };
 
@@ -12,7 +12,6 @@ export const registerCommand = (c: Command) => void registry.set(c.id, c);
 export const listCommands = () => [...registry.values()];
 
 const CYCLE: ThemeChoice[] = ["system", "light", "dark"];
-let theme: ThemeChoice = "system";
 
 registerCommand({ id: "host.new", title: "New host", keywords: ["add", "create", "server"], run: () => openEditor("host") });
 registerCommand({ id: "identity.new", title: "New identity", keywords: ["add", "create", "keychain", "login"], run: () => openEditor("identity") });
@@ -24,12 +23,13 @@ registerCommand({
     // Locking ends every backend session; drop host data so nothing shows behind the unlock screen.
     useSessions.setState({ sessions: {} });
     useHosts.setState({ hosts: [], views: [], recent: [], identities: [], keys: [], vault: null, loadErrors: [], error: null });
+    useUi.setState((s) => ({ active: "hosts", locks: s.locks + 1 }));
     useUi.getState().onLocked();
   },
 });
 registerCommand({
   id: "theme.toggle", title: "Toggle theme", keywords: ["dark", "light", "appearance"],
-  run: () => { theme = CYCLE[(CYCLE.indexOf(theme) + 1) % CYCLE.length]; setTheme(theme); },
+  run: () => setTheme(CYCLE[(CYCLE.indexOf(getTheme()) + 1) % CYCLE.length]),
 });
 registerCommand({
   id: "tab.close", title: "Close tab", keywords: ["session", "disconnect"],

@@ -1,5 +1,5 @@
 import * as Dialog from "@radix-ui/react-dialog";
-import { useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { listCommands } from "./commands";
@@ -8,7 +8,24 @@ import "./palette.css";
 
 type Item = { id: string; section: "Quick connect" | "Hosts" | "Actions"; label: string; shortcut?: string; run: () => void | Promise<unknown> };
 
-const USER_HOST = /^[^\s@]+@[^\s:]+(:\d+)?$/;
+/** Mirrors `parse_quick` in src-tauri/src/commands/session.rs: `[user@]host[:port]`, `[v6]` brackets, port 1-65535, one `@`. */
+export function isQuick(s: string): boolean {
+  if (!s || /\s/.test(s)) return false;
+  const at = s.split("@");
+  if (at.length > 2 || (at.length === 2 && !at[0])) return false;
+  const rest = at[at.length - 1];
+  let host: string, port: string | undefined;
+  if (rest.startsWith("[")) {
+    const m = /^\[([^\]]*)\](?::(.*))?$/.exec(rest);
+    if (!m) return false;
+    [, host, port] = m;
+  } else {
+    const c = rest.indexOf(":");
+    [host, port] = c < 0 ? [rest, undefined] : [rest.slice(0, c), rest.slice(c + 1)];
+  }
+  if (!host) return false;
+  return port === undefined || (/^\d+$/.test(port) && +port >= 1 && +port <= 65535);
+}
 const isBareHost = (q: string) => q === "localhost" || (/^[A-Za-z0-9.-]+$/.test(q) && /[.-]/.test(q));
 const CAP = 50;
 
@@ -25,7 +42,7 @@ export function buildItems(q: string, hosts: ReturnType<typeof useHosts.getState
   }));
   const actions = rank(listCommands(), (c) => fuzzy(q, `${c.title} ${c.keywords.join(" ")}`)).map((c): Item => ({ id: `cmd:${c.id}`, section: "Actions", label: c.title, shortcut: c.shortcut, run: c.run }));
   const items = [...hostItems.slice(0, 40), ...actions];
-  if (q && (USER_HOST.test(q) || (!hostItems.length && (isBareHost(q) || (/^\w+$/.test(q) && !actions.length))))) {
+  if (q && ((q.includes("@") && isQuick(q)) || (!hostItems.length && (isBareHost(q) || (/^\w+$/.test(q) && !actions.length))))) {
     items.unshift({ id: "quick", section: "Quick connect", label: `Quick connect to ${q}`, run: () => void useSessions.getState().open({ quick: q }) });
   }
   return items.slice(0, CAP);
@@ -39,6 +56,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const opener = useRef(document.activeElement as HTMLElement | null);
   const items = useMemo(() => buildItems(query.trim(), hosts), [query, hosts]);
   const cur = Math.min(at, items.length - 1);
+  useEffect(() => { document.getElementById(`pal-${items[cur]?.id}`)?.scrollIntoView?.({ block: "nearest" }); }, [cur, items]);
 
   function run(i: Item | undefined) {
     if (!i) return;
@@ -49,7 +67,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
     if (e.key === "ArrowDown" || e.key === "ArrowUp") {
       e.preventDefault();
       setAt((cur + (e.key === "ArrowDown" ? 1 : -1) + items.length) % Math.max(items.length, 1));
-    } else if (e.key === "Enter") { e.preventDefault(); run(items[cur]); }
+    } else if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); run(items[cur]); }
   }
 
   return (
@@ -64,14 +82,19 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
             aria-activedescendant={items[cur] ? `pal-${items[cur].id}` : undefined} placeholder="Search hosts and actions, or type user@host:port"
             value={query} autoFocus onChange={(e) => { setQuery(e.target.value); setAt(0); }} onKeyDown={onKey} />
           <div id="palette-list" role="listbox" aria-label="Results">
-            {items.map((it, i) => (
-              <div key={it.id} role="presentation">
-                {(i === 0 || items[i - 1].section !== it.section) && <div className="pal-head" role="presentation">{it.section}</div>}
-                <div role="option" id={`pal-${it.id}`} aria-selected={i === cur} className="pal-item" onMouseMove={() => setAt(i)} onClick={() => run(it)}>
-                  <span>{it.label}</span>{it.shortcut && <kbd>{it.shortcut}</kbd>}
+            {(["Quick connect", "Hosts", "Actions"] as const).map((sec) => {
+              const rows = items.map((it, i) => ({ it, i })).filter((r) => r.it.section === sec);
+              return rows.length > 0 && (
+                <div key={sec} role="group" aria-labelledby={`pal-h-${sec}`}>
+                  <div className="pal-head" id={`pal-h-${sec}`} role="presentation">{sec}</div>
+                  {rows.map(({ it, i }) => (
+                    <div key={it.id} role="option" id={`pal-${it.id}`} aria-selected={i === cur} className="pal-item" onMouseMove={() => setAt(i)} onClick={() => run(it)}>
+                      <span>{it.label}</span>{it.shortcut && <kbd>{it.shortcut}</kbd>}
+                    </div>
+                  ))}
                 </div>
-              </div>
-            ))}
+              );
+            })}
             {!items.length && <p className="pal-empty">No matches</p>}
           </div>
         </Dialog.Content>

@@ -9,6 +9,8 @@ function apply() {
 }
 dark?.addEventListener?.("change", apply);
 
+export const getTheme = () => choice;
+
 /** Applies the choice (system = follow the OS) and remembers it. */
 export function setTheme(t: ThemeChoice) {
   choice = t;
