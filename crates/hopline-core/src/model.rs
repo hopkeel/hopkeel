@@ -1,7 +1,11 @@
 use std::collections::BTreeMap;
+use std::path::{Component, Path};
 
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
+
+use crate::vault::paths::validate_segment;
+use crate::{CoreError, Result};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(transparent)]
@@ -21,7 +25,39 @@ impl Default for EntityId {
 
 /// Folder under `hosts/`, one element per directory level.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct FolderPath(pub Vec<String>);
+pub struct FolderPath(Vec<String>);
+
+impl FolderPath {
+    pub fn root() -> Self {
+        Self(Vec::new())
+    }
+
+    pub fn new(segments: Vec<String>) -> Result<Self> {
+        segments.iter().try_for_each(|s| validate_segment(s))?;
+        Ok(Self(segments))
+    }
+
+    pub fn segments(&self) -> &[String] {
+        &self.0
+    }
+
+    /// Build from a path relative to `hosts/` (user-controlled input).
+    pub fn from_rel(rel: &Path) -> Result<Self> {
+        let mut parts = Vec::new();
+        for c in rel.components() {
+            match c {
+                Component::CurDir => {}
+                Component::Normal(s) => parts.push(
+                    s.to_str()
+                        .ok_or_else(|| CoreError::Parse(format!("non-UTF-8 folder path: {rel:?}")))?
+                        .to_owned(),
+                ),
+                _ => return Err(CoreError::Parse(format!("invalid folder path: {rel:?}"))),
+            }
+        }
+        Self::new(parts)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,13 +113,62 @@ pub struct FolderSettings {
     pub terminal: Option<TerminalPrefs>,
 }
 
+/// Serialized as a table with `type = "password" | "key" | "agent" | "keyboard_interactive"`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "snake_case")]
+#[serde(try_from = "AuthRaw", into = "AuthRaw")]
 pub enum AuthMethod {
     Password { secret: EntityId },
     Key { key: EntityId },
     Agent,
     KeyboardInteractive,
+}
+
+// serde ignores `deny_unknown_fields` on internally tagged enums, so the wire
+// form is a flat strict struct that the enum converts from/to.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AuthRaw {
+    #[serde(rename = "type")]
+    kind: AuthKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secret: Option<EntityId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    key: Option<EntityId>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum AuthKind {
+    Password,
+    Key,
+    Agent,
+    KeyboardInteractive,
+}
+
+impl TryFrom<AuthRaw> for AuthMethod {
+    type Error = String;
+
+    fn try_from(r: AuthRaw) -> std::result::Result<Self, String> {
+        match (r.kind, r.secret, r.key) {
+            (AuthKind::Password, Some(secret), None) => Ok(Self::Password { secret }),
+            (AuthKind::Key, None, Some(key)) => Ok(Self::Key { key }),
+            (AuthKind::Agent, None, None) => Ok(Self::Agent),
+            (AuthKind::KeyboardInteractive, None, None) => Ok(Self::KeyboardInteractive),
+            _ => Err("auth: fields do not match `type` (password needs secret, key needs key, others take none)".into()),
+        }
+    }
+}
+
+impl From<AuthMethod> for AuthRaw {
+    fn from(a: AuthMethod) -> Self {
+        let (kind, secret, key) = match a {
+            AuthMethod::Password { secret } => (AuthKind::Password, Some(secret), None),
+            AuthMethod::Key { key } => (AuthKind::Key, None, Some(key)),
+            AuthMethod::Agent => (AuthKind::Agent, None, None),
+            AuthMethod::KeyboardInteractive => (AuthKind::KeyboardInteractive, None, None),
+        };
+        Self { kind, secret, key }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -175,7 +260,6 @@ pub struct View {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::CoreError;
 
     fn host() -> Host {
         Host {
@@ -230,6 +314,21 @@ mod tests {
         let s = toml::to_string(&i).unwrap();
         assert!(s.contains("type = \"agent\""), "{s}");
         assert_eq!(toml::from_str::<Identity>(&s).unwrap(), i);
+    }
+
+    #[test]
+    fn auth_unknown_field_rejected() {
+        let s = format!(
+            "id = \"{}\"\nslug = \"a\"\nlabel = \"A\"\nusername = \"u\"\nauth = {{ type = \"agent\", bogus = 1 }}\n",
+            EntityId::new().0
+        );
+        let e = toml::from_str::<Identity>(&s)
+            .map_err(CoreError::from)
+            .unwrap_err();
+        assert!(
+            matches!(&e, CoreError::Parse(m) if m.contains("bogus")),
+            "{e}"
+        );
     }
 
     #[test]
