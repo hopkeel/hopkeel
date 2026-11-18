@@ -53,6 +53,9 @@ jobs:
       - name: SSH integration tests
         if: hashFiles('crates/hopline-core/tests/it_ssh.rs') != ''
         run: HOPLINE_IT=1 cargo test -p hopline-core --test it_ssh
+      - name: Dump fixture logs
+        if: failure()
+        run: docker compose -f tests/fixtures/sshd/compose.yml logs
       - name: Tear down
         if: always()
         run: scripts/it-down.sh
