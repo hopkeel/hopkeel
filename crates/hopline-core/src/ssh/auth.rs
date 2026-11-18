@@ -12,19 +12,23 @@ use secrecy::{ExposeSecret, SecretString};
 use crate::error::{CoreError, Result};
 
 /// One SSH server on a route, with its credentials already resolved from the vault.
-#[derive(Debug)]
+/// `Debug` is written by hand and redacts `auth` (RS-10).
 pub struct Hop {
     /// Shown to the user in prompts and errors.
     pub label: String,
+    /// Hostname or address to dial.
     pub host: String,
+    /// TCP port, usually 22.
     pub port: u16,
+    /// The SSH user name to sign in as.
     pub username: String,
     /// The vault identity the credentials came from; never secret. Part of the pool key.
     pub identity: Option<crate::model::EntityId>,
     pub auth: ResolvedAuth,
 }
 
-#[derive(Debug)]
+/// How to authenticate on a hop, with any secret already decrypted. `Debug` never prints a
+/// password, private key or passphrase (RS-10).
 pub enum ResolvedAuth {
     Password(SecretString),
     /// OpenSSH, PKCS#1 RSA PEM or PKCS#8 text, each optionally encrypted. SEC1
@@ -43,6 +47,40 @@ pub enum ResolvedAuth {
     Default,
 }
 
+// Lists every field by name, so a field added later is not printed until someone decides to.
+impl std::fmt::Debug for Hop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Hop")
+            .field("label", &self.label)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .field("identity", &self.identity)
+            .field("auth", &self.auth)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for ResolvedAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Password(_) => "Password(<redacted>)",
+            Self::Key {
+                passphrase: Some(_),
+                ..
+            } => "Key { private_key: <redacted>, passphrase: <redacted> }",
+            Self::Key {
+                passphrase: None, ..
+            } => "Key { private_key: <redacted>, passphrase: None }",
+            Self::Agent => "Agent",
+            Self::KeyboardInteractive => "KeyboardInteractive",
+            Self::None => "None",
+            Self::Default => "Default",
+        })
+    }
+}
+
+/// The user's answer to an unknown host key.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HostKeyDecision {
     AcceptAndSave,
@@ -342,6 +380,34 @@ async fn try_agent<H: Handler>(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn debug_never_prints_secrets() {
+        let hop = |auth| Hop {
+            label: "db".into(),
+            host: "10.0.0.5".into(),
+            port: 22,
+            username: "root".into(),
+            identity: None,
+            auth,
+        };
+        for auth in [
+            ResolvedAuth::Password(SecretString::from("hunter2-pw".to_owned())),
+            ResolvedAuth::Key {
+                private_key: SecretString::from("-----BEGIN KEYMATERIAL-----".to_owned()),
+                passphrase: Some(SecretString::from("pp-secret".to_owned())),
+            },
+        ] {
+            let out = format!("{:?}", hop(auth));
+            assert!(
+                out.contains("10.0.0.5") && out.contains("<redacted>"),
+                "{out}"
+            );
+            for secret in ["hunter2-pw", "KEYMATERIAL", "pp-secret"] {
+                assert!(!out.contains(secret), "{out}");
+            }
+        }
+    }
     use russh::keys::{encode_pkcs8_pem, encode_pkcs8_pem_encrypted};
     use std::sync::atomic::{AtomicU32, Ordering};
 

@@ -30,6 +30,7 @@ const KEEPALIVE_MISSES: usize = 2;
 pub trait SshStream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send + 'static> SshStream for T {}
 
+/// How a hop's SSH session reaches its server.
 pub enum Transport {
     /// Dial `host:port` directly.
     Tcp,
@@ -38,6 +39,7 @@ pub enum Transport {
     Stream(Box<dyn SshStream>),
 }
 
+/// An authenticated SSH session to one hop, holding the hop it is tunnelled through alive.
 pub struct Connection {
     pub(crate) handle: Handle<Client>,
     pub(crate) label: String,
@@ -272,7 +274,10 @@ impl Connection {
     /// `connect_with` that calls `on_auth` once the host key is accepted and
     /// authentication starts. A key accepted with `AcceptAndSave` is put in `save` as soon as
     /// it is accepted, so it is there even when authentication then fails.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "crate-internal; each argument is a distinct dial input, and connect_with is the public front"
+    )]
     pub(crate) async fn connect_reporting(
         hop: Hop,
         known: &KnownHosts,
