@@ -2,12 +2,13 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hopline_core::crypto::KeyStore;
+use hopline_core::crypto::{KeyStore, RecoveryKey};
 use hopline_core::import::ssh_config::{self, ImportReport};
 use hopline_core::model::{EntityId, View};
 use hopline_core::ssh::known_hosts::fingerprint;
 use hopline_core::ssh::ConnectionPool;
 use hopline_core::vault::Vault;
+use hopline_core::CoreError;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -149,6 +150,56 @@ impl AppState {
         let passphrase = SecretString::from(passphrase);
         let keys = KeyStore::unlock(&self.paths.keys, &passphrase)?;
         let vault = open_or_create(&self.paths.vault)?;
+        *guard(&self.inner) = Some(Unlocked { keys, vault });
+        guard(&self.prompts).open = true;
+        Ok(())
+    }
+
+    /// Forgotten passphrase: replaces the device key using the recovery key, protects it with
+    /// `new_passphrase`, re-seals every secret to the new device key (one commit), and unlocks.
+    /// Everything that can fail is checked before the device key is replaced. If re-sealing
+    /// then fails, the new passphrase already unlocks and running recover again repairs it.
+    pub fn recover(
+        &self,
+        recovery_key: String,
+        new_passphrase: String,
+        device_name: String,
+    ) -> Result<()> {
+        let recovery_key = SecretString::from(recovery_key);
+        let passphrase = SecretString::from(new_passphrase);
+        if self.app_status() != AppStatus::Locked {
+            return Err(AppError::new(
+                "Conflict",
+                "recovery is only available while locked",
+            ));
+        }
+        if passphrase.expose_secret().chars().count() < MIN_PASSPHRASE {
+            return Err(AppError::invalid(format!(
+                "the passphrase needs at least {MIN_PASSPHRASE} characters"
+            )));
+        }
+        let rk = RecoveryKey::from_secret(&recovery_key)
+            .map_err(|_| AppError::from(CoreError::WrongRecoveryKey))?;
+        let mut vault = open_or_create(&self.paths.vault)?;
+        if vault.read_only() {
+            return Err(CoreError::ReadOnlyVault.into());
+        }
+        let name = Some(device_name.trim()).filter(|n| !n.is_empty());
+        #[cfg(test)]
+        let keys = KeyStore::recover_with_work_factor(
+            &self.paths.keys,
+            recovery_key,
+            &passphrase,
+            name,
+            1,
+        );
+        #[cfg(not(test))]
+        let keys = KeyStore::recover(&self.paths.keys, recovery_key, &passphrase, name);
+        let keys = keys?;
+        vault.reseal_all(
+            rk.identity(),
+            &[keys.device_recipient(), keys.recovery_recipient()],
+        )?;
         *guard(&self.inner) = Some(Unlocked { keys, vault });
         guard(&self.prompts).open = true;
         Ok(())
@@ -329,6 +380,21 @@ pub async fn setup(
 #[specta::specta]
 pub async fn unlock(state: State<'_, Arc<AppState>>, passphrase: String) -> Result<()> {
     blocking(state.inner(), move |s| s.unlock(passphrase)).await
+}
+
+/// Resets a forgotten passphrase with the recovery key, then unlocks.
+#[tauri::command]
+#[specta::specta]
+pub async fn recover(
+    state: State<'_, Arc<AppState>>,
+    recovery_key: String,
+    new_passphrase: String,
+    device_name: String,
+) -> Result<()> {
+    blocking(state.inner(), move |s| {
+        s.recover(recovery_key, new_passphrase, device_name)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -543,6 +609,61 @@ mod tests {
             s.delete_known_host(k.id.clone()).unwrap_err().kind,
             "NotFound"
         );
+    }
+
+    /// I5: the recovery key resets the passphrase and keeps every secret readable.
+    #[tokio::test]
+    async fn recover_resets_passphrase_and_keeps_secrets() {
+        let (_d, s) = state();
+        let rec = s
+            .setup("correct horse battery".into(), "dev".into())
+            .unwrap();
+        let rk = rec.0.to_string();
+        let sid = s
+            .with(|u| {
+                let to = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+                Ok(u.vault.put_secret("s3cret".to_owned().into(), &to)?.0)
+            })
+            .unwrap();
+        let e = s
+            .recover(rk.clone(), "new passphrase!".into(), "laptop".into())
+            .unwrap_err();
+        assert_eq!(e.kind, "Conflict", "only while locked");
+        s.lock().await.unwrap();
+
+        let other = state()
+            .1
+            .setup("another passphrase".into(), "o".into())
+            .unwrap();
+        for bad in ["garbage".to_string(), other.0.to_string()] {
+            let e = s
+                .recover(bad, "new passphrase!".into(), "laptop".into())
+                .unwrap_err();
+            assert_eq!(e.kind, "WrongRecoveryKey");
+        }
+        let e = s
+            .recover(rk.clone(), "short".into(), "laptop".into())
+            .unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
+        assert_eq!(s.app_status(), AppStatus::Locked);
+        s.unlock("correct horse battery".into()).unwrap();
+        s.lock().await.unwrap();
+
+        s.recover(rk, "new passphrase!".into(), "laptop".into())
+            .unwrap();
+        assert_eq!(s.app_status(), AppStatus::Unlocked);
+        let name = s.with(|u| Ok(u.keys.device_name().to_owned())).unwrap();
+        assert_eq!(name, "laptop");
+        s.lock().await.unwrap();
+        assert_eq!(
+            s.unlock("correct horse battery".into()).unwrap_err().kind,
+            "WrongPassphrase"
+        );
+        s.unlock("new passphrase!".into()).unwrap();
+        let got = s
+            .with(|u| Ok(u.vault.get_secret(sid, &u.keys)?.expose_secret().to_owned()))
+            .unwrap();
+        assert_eq!(got, "s3cret");
     }
 
     #[tokio::test]

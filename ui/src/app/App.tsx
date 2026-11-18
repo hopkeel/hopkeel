@@ -5,6 +5,7 @@ import { Keychain } from "../features/hosts/Keychain";
 import { guardExternalDrops } from "../features/hosts/HostTable";
 import { PromptHost } from "../features/prompts/PromptHost";
 import { TerminalView } from "../features/terminal/TerminalView";
+import { RecoverScreen } from "../features/unlock/RecoverScreen";
 import { RecoveryKeyScreen } from "../features/unlock/RecoveryKeyScreen";
 import { SetupScreen } from "../features/unlock/SetupScreen";
 import { UnlockScreen } from "../features/unlock/UnlockScreen";
@@ -79,6 +80,7 @@ export function App() {
   // Recovery key lives in component state only, never the store.
   const [recovery, setRecovery] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
+  const [recovering, setRecovering] = useState(false);
   const refresh = useCallback(() => { setFailed(false); commands.appStatus().then(setStatus, () => setFailed(true)); }, []);
   useEffect(refresh, [refresh]);
   useEffect(() => guardExternalDrops(document), []);
@@ -106,7 +108,8 @@ export function App() {
   );
   else if (recovery !== null) body = <RecoveryKeyScreen recoveryKey={recovery} onDone={() => { setRecovery(null); setStatus("Unlocked"); }} />;
   else if (status === "Setup") body = <SetupScreen onDone={setRecovery} />;
-  else if (status === "Locked") body = <UnlockScreen onUnlocked={() => setStatus("Unlocked")} />;
+  else if (status === "Locked" && recovering) body = <RecoverScreen onUnlocked={() => { setRecovering(false); setStatus("Unlocked"); }} onCancel={() => setRecovering(false)} />;
+  else if (status === "Locked") body = <UnlockScreen onUnlocked={() => setStatus("Unlocked")} onRecover={() => setRecovering(true)} />;
   else if (status === "Unlocked") body = <><Shell onOpenPalette={() => setPalette(true)} />{palette && <CommandPalette onClose={() => setPalette(false)} />}</>;
   return <>{body}<PromptHost /></>;
 }

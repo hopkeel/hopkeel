@@ -4,10 +4,10 @@ import "./unlock.css";
 
 const MESSAGES: Record<string, string> = {
   WrongPassphrase: "That passphrase is not correct. Try again.",
-  KeyFileDamaged: "The device key file is damaged and cannot be read. Restore it from a backup or use your recovery key.",
+  KeyFileDamaged: "The device key file is damaged and cannot be read. Use your recovery key below to set a new passphrase, or restore the file from a backup.",
 };
 
-export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
+export function UnlockScreen({ onUnlocked, onRecover }: { onUnlocked: () => void; onRecover?: () => void }) {
   const [pass, setPass] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -33,6 +33,7 @@ export function UnlockScreen({ onUnlocked }: { onUnlocked: () => void }) {
         <label>Passphrase<input type="password" autoFocus autoComplete="current-password" value={pass} onChange={(e) => setPass(e.target.value)} /></label>
         {err && <p role="alert" className="err">{err}</p>}
         <button className="btn btn-primary" type="submit" disabled={busy || !pass}>Unlock</button>
+        {onRecover && <button className="btn" type="button" onClick={onRecover}>Use recovery key</button>}
       </form>
     </main>
   );

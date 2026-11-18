@@ -10,8 +10,8 @@
 //! - header parses but is not a scrypt recipient (`!is_scrypt()`) -> `KeyFileDamaged`
 //! - ONLY `DecryptionFailed` (the scrypt stanza AEAD failed to unwrap the file key) -> `WrongPassphrase`
 //! - every other `decrypt` error (`InvalidMac`, `NoMatchingKeys`, `InvalidHeader`, `UnknownFormat`,
-//!   `ExcessiveWork`, `Io`, ...) -> `KeyFileDamaged`. age 0.12 checks the header MAC only after the
-//!   passphrase unwrapped the file key, so `InvalidMac` means the header is damaged.
+//!   `ExcessiveWork`, `Io`, ...) -> `KeyFileDamaged`. age (0.11.5 as locked) checks the header MAC only
+//!   after the passphrase unwrapped the file key, so `InvalidMac` means the header is damaged.
 //! - header decrypts but the payload stream fails (truncated/corrupt body) -> `KeyFileDamaged`
 //! - payload not in our format, `device.pub.toml`/`recovery.pub` missing, bad, or not matching the
 //!   decrypted keys -> `KeyFileDamaged`
@@ -353,12 +353,14 @@ impl KeyStore {
     /// `device.age.<ulid>.bak` (still encrypted under the old passphrase; unique, so no earlier
     /// backup is ever overwritten) so a failed or regretted recovery loses nothing. The recovery recipient is unchanged. The caller then calls
     /// `Vault::reseal_all` with the recovery identity so secrets decrypt on the new device key.
+    /// `device_name: None` keeps the stored name.
     pub fn recover(
         dir: &Path,
         recovery: SecretString,
         new_passphrase: &SecretString,
+        device_name: Option<&str>,
     ) -> Result<KeyStore> {
-        Self::recover_inner(dir, recovery, new_passphrase, None)
+        Self::recover_inner(dir, recovery, new_passphrase, device_name, None)
     }
 
     /// Test-only (feature `test-kdf`), see `create_with_work_factor`.
@@ -367,15 +369,17 @@ impl KeyStore {
         dir: &Path,
         recovery: SecretString,
         new_passphrase: &SecretString,
+        device_name: Option<&str>,
         log_n: u8,
     ) -> Result<KeyStore> {
-        Self::recover_inner(dir, recovery, new_passphrase, Some(log_n))
+        Self::recover_inner(dir, recovery, new_passphrase, device_name, Some(log_n))
     }
 
     fn recover_inner(
         dir: &Path,
         recovery: SecretString,
         new_passphrase: &SecretString,
+        device_name: Option<&str>,
         log_n: Option<u8>,
     ) -> Result<KeyStore> {
         for p in [
@@ -395,10 +399,13 @@ impl KeyStore {
         if stored.to_string() != rk.recipient().to_string() {
             return Err(CoreError::WrongRecoveryKey);
         }
-        let name = fs::read_to_string(dir.join(PUB_FILE))
-            .ok()
-            .and_then(|s| toml::from_str::<PubFile>(&s).ok())
-            .map_or_else(|| "recovered device".to_owned(), |p| p.name);
+        let name = match device_name {
+            Some(n) => n.to_owned(),
+            None => fs::read_to_string(dir.join(PUB_FILE))
+                .ok()
+                .and_then(|s| toml::from_str::<PubFile>(&s).ok())
+                .map_or_else(|| "recovered device".to_owned(), |p| p.name),
+        };
 
         let f = fresh(&name, new_passphrase, log_n)?;
         let (new_age, new_pub) = (

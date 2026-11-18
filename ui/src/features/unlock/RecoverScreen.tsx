@@ -1,0 +1,54 @@
+import { useState, type FormEvent } from "react";
+import { commands, type AppError } from "../../bindings";
+import "./unlock.css";
+
+const MIN = 12;
+const MESSAGES: Record<string, string> = {
+  WrongRecoveryKey: "That recovery key is not correct for this device. Check it and try again.",
+};
+
+/** Forgotten passphrase: the recovery key sets a new one and unlocks. */
+export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void; onCancel: () => void }) {
+  const [key, setKey] = useState("");
+  const [pass, setPass] = useState("");
+  const [again, setAgain] = useState("");
+  const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    // Code points, as the backend counts them (UTF-16 length would let some emoji through).
+    if ([...pass].length < MIN) return setErr(`Use at least ${MIN} characters.`);
+    if (pass !== again) return setErr("The passphrases do not match.");
+    setErr(null);
+    setBusy(true);
+    const args = [key, pass] as const;
+    // Secrets leave component state as soon as they are sent, whatever the outcome.
+    setKey(""); setPass(""); setAgain("");
+    try {
+      await commands.recover(...args, "");
+      onUnlocked();
+    } catch (x) {
+      const a = x as Partial<AppError>;
+      setErr(MESSAGES[a?.kind ?? ""] ?? a?.message ?? "Recovery failed.");
+      setBusy(false);
+    }
+  }
+
+  return (
+    <main className="gate">
+      <form className="card" onSubmit={submit} aria-labelledby="recover-h">
+        <h1 id="recover-h">Reset your passphrase</h1>
+        <p>Paste the recovery key you saved at setup. It sets a new passphrase for this device; your hosts, keys and passwords are kept.</p>
+        <label>Recovery key<textarea className="key" rows={3} spellCheck={false} autoComplete="off" autoFocus value={key} onChange={(e) => setKey(e.target.value)} /></label>
+        <label>New passphrase<input type="password" autoComplete="new-password" value={pass} onChange={(e) => setPass(e.target.value)} /></label>
+        <label>Confirm new passphrase<input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} /></label>
+        {err && <p role="alert" className="err">{err}</p>}
+        <div className="row">
+          <button className="btn btn-primary" type="submit" disabled={busy || !key.trim()}>Reset passphrase</button>
+          <button className="btn" type="button" onClick={onCancel}>Back</button>
+        </div>
+      </form>
+    </main>
+  );
+}

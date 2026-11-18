@@ -4,6 +4,7 @@ const COMMANDS: &[&str] = &[
     "app_status",
     "setup",
     "unlock",
+    "recover",
     "lock",
     "vault_info",
     "vault_load_errors",

@@ -12,6 +12,8 @@ export const commands = {
 	 */
 	setup: (passphrase: string, deviceName: string, options?: InvokeOptions) => __TAURI_INVOKE<RecoveryText>("setup", { passphrase, deviceName }, options),
 	unlock: (passphrase: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("unlock", { passphrase }, options),
+	/**  Resets a forgotten passphrase with the recovery key, then unlocks. */
+	recover: (recoveryKey: string, newPassphrase: string, deviceName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("recover", { recoveryKey, newPassphrase, deviceName }, options),
 	lock: (options?: InvokeOptions) => __TAURI_INVOKE<null>("lock", undefined, options),
 	vaultInfo: (options?: InvokeOptions) => __TAURI_INVOKE<VaultInfo>("vault_info", undefined, options),
 	vaultLoadErrors: (options?: InvokeOptions) => __TAURI_INVOKE<LoadErrorDto[]>("vault_load_errors", undefined, options),

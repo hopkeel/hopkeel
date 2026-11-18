@@ -226,8 +226,8 @@ fn recover_with_recovery_key_reseals() {
         .unwrap();
     let old_age = digest(&kd.path().join("device.age"));
 
-    let rec =
-        KeyStore::recover_with_work_factor(kd.path(), rk.display(), &pass("new"), WF).unwrap();
+    let rec = KeyStore::recover_with_work_factor(kd.path(), rk.display(), &pass("new"), None, WF)
+        .unwrap();
     assert_eq!(
         rec.recovery_recipient().to_string(),
         old.recovery_recipient().to_string()
@@ -251,7 +251,8 @@ fn recover_with_recovery_key_reseals() {
             .1;
     let before = digest(&kd.path().join("device.age"));
     assert!(
-        KeyStore::recover_with_work_factor(kd.path(), other.display(), &pass("z"), WF).is_err()
+        KeyStore::recover_with_work_factor(kd.path(), other.display(), &pass("z"), None, WF)
+            .is_err()
     );
     assert_eq!(before, digest(&kd.path().join("device.age")));
 
@@ -328,9 +329,9 @@ fn two_recovers_keep_both_backups() {
     let d = TempDir::new().unwrap();
     let (_ks, rk) = new_store(&d);
     let first = digest(&d.path().join("device.age"));
-    KeyStore::recover_with_work_factor(d.path(), rk.display(), &pass("a"), WF).unwrap();
+    KeyStore::recover_with_work_factor(d.path(), rk.display(), &pass("a"), None, WF).unwrap();
     let second = digest(&d.path().join("device.age"));
-    KeyStore::recover_with_work_factor(d.path(), rk.display(), &pass("b"), WF).unwrap();
+    KeyStore::recover_with_work_factor(d.path(), rk.display(), &pass("b"), None, WF).unwrap();
     let mut got: Vec<_> = baks(d.path()).iter().map(|p| digest(p)).collect();
     let mut want = vec![first, second];
     got.sort();

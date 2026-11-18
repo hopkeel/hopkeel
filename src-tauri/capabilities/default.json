@@ -11,6 +11,7 @@
     "allow-app-status",
     "allow-setup",
     "allow-unlock",
+    "allow-recover",
     "allow-lock",
     "allow-vault-info",
     "allow-vault-load-errors",
