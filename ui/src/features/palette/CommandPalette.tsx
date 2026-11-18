@@ -85,6 +85,9 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const [at, setAt] = useState(0);
   // Read before the input's autoFocus; Base UI would otherwise treat the input as the element to return to.
   const opener = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
+  const restore = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  // StrictMode's simulated unmount schedules a restore; the remount cancels it, so only a real close restores.
+  useEffect(() => clearTimeout(restore.current), []);
   const items = useMemo(() => buildItems(query.trim(), hosts), [query, hosts]);
   const cur = Math.min(at, items.length - 1);
   useEffect(() => {
@@ -115,7 +118,8 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
           // A command may have opened a dialog or focused a terminal: once the palette is gone, restore the opener
           // only if focus fell to body. Base UI asks for the target before removal, so the check is deferred.
           finalFocus={() => {
-            setTimeout(() => {
+            clearTimeout(restore.current);
+            restore.current = setTimeout(() => {
               if (opener.current?.isConnected && document.activeElement === document.body) opener.current.focus();
             });
             return false;

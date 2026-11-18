@@ -8,6 +8,11 @@
 /* An open dialog sets body pointer-events: none (below); the frame stays usable (drag, window buttons)
    while the tabs and actions do not, so nothing closes a session under a prompt. */
 .titlebar {
+  /* Above an open menu's full-window backdrop (Base UI, no z-index), so one press closes the menu and still lands on
+     a tab, the drag region or a window button. 20 is the route card's level: the card renders inside this stacking
+     context and must stay over the page (terminal warnings are z-index 3). Dialogs (.dlg) and menus sit higher. */
+  position: relative;
+  z-index: 20;
   pointer-events: auto;
   display: flex;
   align-items: flex-end;

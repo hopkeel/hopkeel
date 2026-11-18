@@ -2,6 +2,8 @@ import { fireEvent, render, screen, waitFor, within } from "@testing-library/rea
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import type { HostSummary } from "../../bindings";
+import { useState } from "react";
+import { Modal } from "./common";
 import { HostTable } from "./HostTable";
 
 const h = (id: string, chain: string[] = []): HostSummary => ({
@@ -78,4 +80,39 @@ it("row menu: right-click and the ContextMenu key open it, Esc returns focus to 
   await screen.findByRole("menu");
   await userEvent.keyboard("{ArrowDown}{ArrowDown}{Enter}");
   expect(onEdit).toHaveBeenCalledWith("b");
+});
+
+it("row menu: Edit opens a dialog and its initial focus stays there, not on ⋯", async () => {
+  function Harness() {
+    const [editing, setEditing] = useState<string | null>(null);
+    return (
+      <>
+        <HostTable {...props} onOpen={noop} onEdit={setEditing} />
+        {editing && (
+          <Modal title={`Edit ${editing}`} onClose={() => setEditing(null)}>
+            <input aria-label="Label" />
+          </Modal>
+        )}
+      </>
+    );
+  }
+  render(<Harness />);
+  const more = screen.getByRole("button", { name: "Actions for b" });
+  for (const open of ["click", "keyboard"] as const) {
+    if (open === "click") {
+      await userEvent.click(more);
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+    } else {
+      more.focus();
+      await userEvent.keyboard("{Enter}");
+      await screen.findByRole("menu");
+      await userEvent.keyboard("{ArrowDown}{Enter}"); // Connect is highlighted on open; ArrowDown → Edit
+    }
+    const field = await screen.findByRole("textbox", { name: "Label" });
+    await waitFor(() => expect(field).toHaveFocus());
+    await new Promise((r) => setTimeout(r, 100)); // past every queued return-focus microtask, timer and frame
+    expect(field).toHaveFocus();
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  }
 });

@@ -47,7 +47,8 @@
   display: flex;
   align-items: stretch;
 }
-.rcard-head:hover {
+/* Not while its ⋯ menu is open: the pointer still rests on ⋯, in the menu backdrop's cut-out. */
+.rcard-head:hover:not(:has([data-popup-open])) {
   background: var(--hover);
 }
 .rcard-head h3 {
@@ -114,7 +115,7 @@
   opacity: 0.55;
   user-select: none;
 }
-.rcard-head:hover .rcard-grip {
+.rcard-head:hover:not(:has([data-popup-open])) .rcard-grip {
   opacity: 1;
 }
 /* Hidden with opacity, not visibility, so it stays focusable; also shown while focus is in the header. */

@@ -191,7 +191,7 @@ export function HostTable(p: Props) {
         ⋯
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Positioner align="end" sideOffset={4} collisionPadding={0}>
+        <Menu.Positioner className="menu-pos" align="end" sideOffset={4} collisionPadding={0}>
           {/* Back to ⋯ on close, also when the row's context menu opened it. */}
           <Menu.Popup className="menu" finalFocus={() => triggers.current[h.id] ?? true}>
             <Menu.Item className="menu-item" onClick={() => p.onOpen(h.id)}>

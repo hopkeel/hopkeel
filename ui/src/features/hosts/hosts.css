@@ -357,6 +357,9 @@ textarea {
 .tile-top .ht-name {
   flex: 1;
 }
+.menu-pos {
+  z-index: 30; /* over the title bar if the menu flips up */
+}
 .menu {
   min-width: 160px;
   padding: 4px;

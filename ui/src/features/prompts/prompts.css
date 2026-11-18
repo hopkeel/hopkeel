@@ -6,6 +6,7 @@
 }
 .dlg {
   position: fixed;
+  z-index: 21; /* over the title bar (z-index 20) when a tall dialog reaches it */
   top: 50%;
   left: 50%;
   transform: translate(-50%, -50%);
