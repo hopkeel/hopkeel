@@ -83,7 +83,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(0);
   // Radix only restores focus to a Trigger; the palette has none, so remember the opener.
-  const opener = useRef(document.activeElement as HTMLElement | null);
+  const opener = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const items = useMemo(() => buildItems(query.trim(), hosts), [query, hosts]);
   const cur = Math.min(at, items.length - 1);
   useEffect(() => {

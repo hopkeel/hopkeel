@@ -1,6 +1,6 @@
 import * as Dialog from "@radix-ui/react-dialog";
 import { useId, useState, type ReactNode } from "react";
-import { commands, type FolderSettingsForm, type TerminalForm } from "../../bindings";
+import { commands, type FolderSettingsForm, type KeyType, type TerminalForm } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { THEME_IDS } from "../terminal/termOptions";
 import "../prompts/prompts.css";
@@ -94,7 +94,7 @@ export function nearest<K extends "identity" | "jump" | "terminal" | "startup_sn
 ): Inherited<NonNullable<FolderSettingsForm[K]>> {
   for (const l of [...chain].reverse()) {
     const v = l.s[key];
-    if (v != null) return { value: v as NonNullable<FolderSettingsForm[K]>, from: levelName(l.path) };
+    if (v != null) return { value: v, from: levelName(l.path) };
   }
   return null;
 }
@@ -285,6 +285,10 @@ export function JumpPicker({
     </div>
   );
 }
+
+const KEY_TYPES: Record<KeyType, true> = { ed25519: true, rsa4096: true, ecdsa256: true };
+/** A `<select>` value that names a key type the backend can generate. */
+export const isKeyType = (v: string): v is KeyType => Object.prototype.hasOwnProperty.call(KEY_TYPES, v);
 
 /** Terminal prefs override the inherited ones as a whole (core: nearest wins, no field merge). */
 export const TERM_FIELDS = [

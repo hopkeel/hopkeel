@@ -50,6 +50,7 @@ export const useHosts = create<Store>((set) => ({
   // A refresh started later always wins; a failed field keeps its last good value.
   refresh: async () => {
     const mine = ++generation;
+    // why: Object.keys widens to string[]; LOADERS is a literal object with exactly these keys.
     const names = Object.keys(LOADERS) as (keyof typeof LOADERS)[];
     const results = await Promise.allSettled(names.map((n) => LOADERS[n]()));
     if (mine !== generation) return;
@@ -60,6 +61,7 @@ export const useHosts = create<Store>((set) => ({
       if (r.status === "rejected") errors.add(errText(r.reason));
       else if (name !== undefined) patch[name] = r.value;
     });
+    // why: each patch[name] is LOADERS[name]'s result, which has the type of Store[name].
     set({ ...(patch as Partial<Store>), error: errors.size ? [...errors].join("; ") : null });
   },
 }));

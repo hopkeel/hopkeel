@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { commands, type ImportReportDto, type KeySummary, type KeyType } from "../../bindings";
 import { errText, mutate, useHosts } from "../../state/hosts";
-import { Confirm, Modal, pickFile } from "./common";
+import { Confirm, Modal, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
 
 const DAY = 86_400_000;
@@ -338,7 +338,7 @@ function NewKeyDialog({
         {mode === "generate" && (
           <label>
             Key type
-            <select value={type} onChange={(e) => setType(e.target.value as KeyType)}>
+            <select value={type} onChange={(e) => isKeyType(e.target.value) && setType(e.target.value)}>
               <option value="ed25519">Ed25519 (recommended)</option>
               <option value="rsa4096">RSA 4096</option>
               <option value="ecdsa256">ECDSA P-256</option>

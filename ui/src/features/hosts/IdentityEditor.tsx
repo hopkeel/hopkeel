@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { commands, type AuthType, type KeyType } from "../../bindings";
 import { errText, mutate, useHosts } from "../../state/hosts";
-import { pickFile } from "./common";
+import { isKeyType, pickFile } from "./common";
 
 const METHODS: [AuthType, string, string][] = [
   ["key", "SSH key", "Recommended"],
@@ -165,7 +165,7 @@ export function IdentityEditor({ identityId, onDone }: { identityId: string | nu
           {keyMode === "generate" && (
             <label>
               Key type
-              <select value={keyType} onChange={(e) => setKeyType(e.target.value as KeyType)}>
+              <select value={keyType} onChange={(e) => isKeyType(e.target.value) && setKeyType(e.target.value)}>
                 <option value="ed25519">Ed25519 (recommended)</option>
                 <option value="rsa4096">RSA 4096</option>
                 <option value="ecdsa256">ECDSA P-256</option>
