@@ -2,6 +2,29 @@
 
 An open-source SSH client built with Tauri 2, a Rust core crate and a React/TypeScript UI.
 
+## What works (M1)
+
+- **Personal vault in git.** Hosts, identities, SSH keys, folder settings and saved views are
+  plain TOML files, one per entity, and every change is its own git commit.
+- **Encrypted secrets.** Passwords and private keys are sealed with age to this device's key and
+  a printable recovery key. The device key is encrypted with your master passphrase and never
+  enters a repository. A forgotten passphrase can be reset with the recovery key.
+- **Folder inheritance.** Identity, jump route, environment and terminal settings inherit from
+  parent folders; any host can override a value, and the editor shows where each one comes from.
+- **Strict host keys.** Unknown keys are shown with fingerprint and randomart before you trust
+  them; a changed key is a hard block. `~/.ssh/known_hosts` is honoured, hashed entries included.
+- **Jump chains.** Connect through any number of bastions; each hop is verified before the next is
+  contacted, shared hops are pooled, and a dropped bastion is reported by name.
+- **Sign-in.** Password, SSH key (OpenSSH, PEM and PKCS#8, encrypted or not), SSH agent and
+  keyboard-interactive.
+- **Terminal.** GPU-rendered terminal tabs with search, resize and flow control for large output.
+- **Hosts tab.** Folder tree, saved views (`#tag folder:prod is:connected`), recent and connected
+  hosts, multi-select actions, and `~/.ssh/config` import.
+- **Keychain.** Generate, import, rename and re-protect SSH keys; manage identities and saved host
+  keys.
+- **Command palette.** ⌘K (Ctrl+K, or Ctrl+Shift+K from a terminal) for hosts, actions and quick
+  connect to `user@host:port`.
+
 ## Build
 
 Prerequisites: Rust (stable, see `rust-toolchain.toml`), Node 20+, and on Linux the
