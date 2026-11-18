@@ -21,6 +21,15 @@ pub enum CoreError {
     NotFound(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    #[error("wrong passphrase")]
+    WrongPassphrase,
+    #[error("device key file is damaged: {0}")]
+    KeyFileDamaged(String),
+    #[error("recovery key does not match this device store")]
+    WrongRecoveryKey,
+    /// Never carries secret material, only a generic reason.
+    #[error("crypto error: {0}")]
+    Crypto(String),
 }
 
 impl From<toml::de::Error> for CoreError {

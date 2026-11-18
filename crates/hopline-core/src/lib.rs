@@ -1,3 +1,4 @@
+pub mod crypto;
 mod error;
 pub mod model;
 pub mod vault;

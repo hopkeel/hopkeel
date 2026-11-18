@@ -3,6 +3,7 @@ use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use secrecy::{ExposeSecret, SecretSlice, SecretString};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -100,7 +101,7 @@ impl Guard {
     }
 
     /// Exclusive-create temp file with a unique name in the same directory, then rename.
-    fn write(&self, rel: &Path, body: &str) -> Result<()> {
+    fn write(&self, rel: &Path, body: impl AsRef<[u8]>) -> Result<()> {
         self.no_symlinks(rel)?;
         let path = self.root.join(rel);
         fs::create_dir_all(path.parent().expect("vault paths have a parent"))?;
@@ -111,7 +112,7 @@ impl Guard {
                 .write(true)
                 .create_new(true)
                 .open(&tmp)?;
-            f.write_all(body.as_bytes())?;
+            f.write_all(body.as_ref())?;
             f.sync_all()?;
             fs::rename(&tmp, &path)
         })();
@@ -119,6 +120,23 @@ impl Guard {
             let _ = fs::remove_file(&tmp);
         }
         Ok(res?)
+    }
+
+    /// Read a vault file, refusing symlinked components and a symlinked leaf.
+    fn read(&self, rel: &Path) -> Result<Vec<u8>> {
+        self.no_symlinks(rel)?;
+        let path = self.root.join(rel);
+        match path.symlink_metadata() {
+            Ok(m) if m.file_type().is_symlink() => Err(CoreError::Conflict(format!(
+                "{} is a symlink",
+                path.display()
+            ))),
+            Ok(_) => Ok(fs::read(path)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                Err(CoreError::NotFound(rel.display().to_string()))
+            }
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// A file that is already gone counts as removed.
@@ -404,6 +422,76 @@ impl Vault {
             }
         };
         self.commit(kind, verb, paths, detail)
+    }
+
+    /// Seal `value` to `recipients` (personal vault: device + recovery) into `secrets/<id>.age`.
+    pub fn put_secret(
+        &mut self,
+        value: SecretString,
+        recipients: &[age::x25519::Recipient],
+    ) -> Result<(EntityId, Vec<PathBuf>)> {
+        self.guard.writable()?;
+        let id = EntityId::new();
+        let blob = crate::crypto::secrets::seal(
+            &SecretSlice::from(value.expose_secret().as_bytes().to_vec()),
+            recipients,
+        )?;
+        let rel = PathBuf::from(SECRETS_DIR).join(format!("{id}.age"));
+        self.guard.write(&rel, blob)?;
+        let paths = self.commit("secret", "add", vec![rel], Some(id.to_string()))?;
+        Ok((id, paths))
+    }
+
+    pub fn get_secret(&self, id: EntityId, ks: &crate::crypto::KeyStore) -> Result<SecretString> {
+        let blob = self
+            .guard
+            .read(&PathBuf::from(SECRETS_DIR).join(format!("{id}.age")))?;
+        let plain = crate::crypto::secrets::open(&blob, ks.device_identity())?;
+        // from_utf8 error carries the bytes back; drop it into a generic error.
+        let s = std::str::from_utf8(plain.expose_secret())
+            .map_err(|_| CoreError::Crypto("secret is not valid UTF-8".into()))?;
+        Ok(SecretString::from(s.to_owned()))
+    }
+
+    /// Re-seal every `secrets/*.age` to `recipients` as one mutation and one commit.
+    /// All files are decrypted and re-sealed in memory first, so a failure writes nothing.
+    pub fn reseal_all(
+        &mut self,
+        identity: &age::x25519::Identity,
+        recipients: &[age::x25519::Recipient],
+    ) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let dir = PathBuf::from(SECRETS_DIR);
+        self.guard.no_symlinks(&dir.join("x"))?;
+        let mut sealed = vec![];
+        match fs::read_dir(self.guard.root.join(&dir)) {
+            Ok(rd) => {
+                for e in rd {
+                    let name = e?.file_name();
+                    let rel = dir.join(&name);
+                    if rel.extension().is_some_and(|x| x == "age")
+                        && !name.to_string_lossy().starts_with('.')
+                    {
+                        let plain =
+                            crate::crypto::secrets::open(&self.guard.read(&rel)?, identity)?;
+                        sealed.push((rel, crate::crypto::secrets::seal(&plain, recipients)?));
+                    }
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        if sealed.is_empty() {
+            return Ok(vec![]);
+        }
+        sealed.sort();
+        let mut paths = vec![];
+        for (rel, blob) in sealed {
+            self.guard.write(&rel, blob)?;
+            paths.push(rel);
+        }
+        let n = paths.len();
+        self.commit("secrets", "reseal", paths, Some(format!("({n})")))
     }
 
     pub fn put_host(&mut self, folder: &FolderPath, h: Host) -> Result<Vec<PathBuf>> {

@@ -1,0 +1,258 @@
+use std::fs;
+use std::path::Path;
+
+use git2::Repository;
+use hopline_core::crypto::{secrets, KeyStore, RecoveryKey};
+use hopline_core::vault::Vault;
+use hopline_core::CoreError;
+use secrecy::{ExposeSecret, SecretSlice, SecretString};
+use tempfile::TempDir;
+
+const WF: u8 = 10; // test-only scrypt work factor
+
+fn pass(s: &str) -> SecretString {
+    SecretString::from(s.to_owned())
+}
+
+fn new_store(d: &TempDir) -> (KeyStore, RecoveryKey) {
+    KeyStore::create_with_work_factor(d.path(), &pass("hunter2"), "laptop", WF).unwrap()
+}
+
+fn digest(p: &Path) -> Vec<u8> {
+    fs::read(p).unwrap()
+}
+
+#[test]
+fn create_unlock_roundtrip() {
+    let d = TempDir::new().unwrap();
+    let (ks, rk) = new_store(&d);
+    let ks2 = KeyStore::unlock(d.path(), &pass("hunter2")).unwrap();
+    assert_eq!(ks.device_id(), ks2.device_id());
+    assert_eq!(
+        ks.device_recipient().to_string(),
+        ks2.device_recipient().to_string()
+    );
+    assert_eq!(
+        ks.signing_public_key().to_openssh().unwrap(),
+        ks2.signing_public_key().to_openssh().unwrap()
+    );
+    assert_eq!(
+        ks2.recovery_recipient().to_string(),
+        rk.recipient().to_string()
+    );
+    assert!(rk.display().expose_secret().starts_with("AGE-SECRET-KEY-1"));
+    assert!(fs::read_to_string(d.path().join("device.pub.toml"))
+        .unwrap()
+        .contains("laptop"));
+    assert!(!format!("{ks:?}{rk:?}").contains("AGE-SECRET-KEY"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let m = |p: &str| fs::metadata(d.path().join(p)).unwrap().permissions().mode() & 0o777;
+        assert_eq!(m("device.age"), 0o600);
+    }
+}
+
+#[test]
+fn create_makes_private_dir_and_refuses_existing() {
+    let d = TempDir::new().unwrap();
+    let sub = d.path().join("a/device");
+    KeyStore::create_with_work_factor(&sub, &pass("p"), "x", WF).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&sub).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+    }
+    let before = digest(&sub.join("device.age"));
+    assert!(KeyStore::create_with_work_factor(&sub, &pass("other"), "y", WF).is_err());
+    assert_eq!(before, digest(&sub.join("device.age")));
+}
+
+#[test]
+fn wrong_passphrase_error_and_file_untouched() {
+    let d = TempDir::new().unwrap();
+    new_store(&d);
+    let before = digest(&d.path().join("device.age"));
+    let err = KeyStore::unlock(d.path(), &pass("nope")).err().unwrap();
+    assert!(matches!(err, CoreError::WrongPassphrase), "{err:?}");
+    assert_eq!(before, digest(&d.path().join("device.age")));
+}
+
+#[test]
+fn truncated_key_file_reports_damaged_and_untouched() {
+    let d = TempDir::new().unwrap();
+    new_store(&d);
+    let f = d.path().join("device.age");
+    let full = fs::read(&f).unwrap();
+    // header cut, and header intact but payload cut
+    for cut in [10, full.len() - 5] {
+        fs::write(&f, &full[..cut]).unwrap();
+        let err = KeyStore::unlock(d.path(), &pass("hunter2")).err().unwrap();
+        assert!(
+            matches!(err, CoreError::KeyFileDamaged(_)),
+            "{cut}: {err:?}"
+        );
+        assert_eq!(&full[..cut], &digest(&f)[..]);
+    }
+    fs::write(&f, b"not an age file at all").unwrap();
+    assert!(matches!(
+        KeyStore::unlock(d.path(), &pass("hunter2")).err().unwrap(),
+        CoreError::KeyFileDamaged(_)
+    ));
+}
+
+#[test]
+fn non_scrypt_key_file_is_damaged() {
+    let d = TempDir::new().unwrap();
+    new_store(&d);
+    let id = age::x25519::Identity::generate();
+    let blob = secrets::seal(&SecretSlice::from(b"x".to_vec()), &[id.to_public()]).unwrap();
+    fs::write(d.path().join("device.age"), blob).unwrap();
+    assert!(matches!(
+        KeyStore::unlock(d.path(), &pass("hunter2")).err().unwrap(),
+        CoreError::KeyFileDamaged(_)
+    ));
+}
+
+#[test]
+fn secret_sealed_to_device_and_recovery() {
+    let d = TempDir::new().unwrap();
+    let (ks, rk) = new_store(&d);
+    let plain = SecretSlice::from(b"s3cret".to_vec());
+    let blob = secrets::seal(&plain, &[ks.device_recipient(), ks.recovery_recipient()]).unwrap();
+    for id in [ks.device_identity(), rk.identity()] {
+        let out = secrets::open(&blob, id).unwrap();
+        assert_eq!(out.expose_secret(), b"s3cret");
+    }
+    let third = age::x25519::Identity::generate();
+    assert!(secrets::open(&blob, &third).is_err());
+}
+
+#[test]
+fn secret_never_in_plaintext_on_disk() {
+    let d = TempDir::new().unwrap();
+    let kd = TempDir::new().unwrap();
+    let (ks, _rk) = KeyStore::create_with_work_factor(kd.path(), &pass("p"), "n", WF).unwrap();
+    let mut v = Vault::create(d.path(), "t").unwrap();
+    let needle = "PLAINTEXT-NEEDLE-12345";
+    let (id, paths) = v
+        .put_secret(
+            pass(needle),
+            &[ks.device_recipient(), ks.recovery_recipient()],
+        )
+        .unwrap();
+    assert_eq!(
+        paths,
+        vec![std::path::PathBuf::from(format!("secrets/{id}.age"))]
+    );
+    assert_eq!(v.get_secret(id, &ks).unwrap().expose_secret(), needle);
+    // whole vault dir including .git objects
+    fn scan(p: &Path, needle: &[u8]) {
+        for e in fs::read_dir(p).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                scan(&p, needle);
+            } else {
+                let b = fs::read(&p).unwrap();
+                assert!(!b.windows(needle.len()).any(|w| w == needle), "{p:?}");
+            }
+        }
+    }
+    scan(d.path(), needle.as_bytes());
+    let r = Repository::open(d.path()).unwrap();
+    let msg = r
+        .head()
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .message()
+        .unwrap()
+        .to_owned();
+    assert_eq!(msg, format!("secret: add {id}"));
+}
+
+#[test]
+fn recover_with_recovery_key_reseals() {
+    let d = TempDir::new().unwrap();
+    let kd = TempDir::new().unwrap();
+    let (old, rk) = KeyStore::create_with_work_factor(kd.path(), &pass("old"), "n", WF).unwrap();
+    let mut v = Vault::create(d.path(), "t").unwrap();
+    let (a, _) = v
+        .put_secret(
+            pass("one"),
+            &[old.device_recipient(), old.recovery_recipient()],
+        )
+        .unwrap();
+    let (b, _) = v
+        .put_secret(
+            pass("two"),
+            &[old.device_recipient(), old.recovery_recipient()],
+        )
+        .unwrap();
+    let old_age = digest(&kd.path().join("device.age"));
+
+    let rec =
+        KeyStore::recover_with_work_factor(kd.path(), rk.display(), &pass("new"), WF).unwrap();
+    assert_eq!(
+        rec.recovery_recipient().to_string(),
+        old.recovery_recipient().to_string()
+    );
+    assert_ne!(
+        rec.device_recipient().to_string(),
+        old.device_recipient().to_string()
+    );
+    assert_eq!(old_age, digest(&kd.path().join("device.age.bak")));
+    assert!(KeyStore::unlock(kd.path(), &pass("new")).is_ok());
+    assert!(matches!(
+        KeyStore::unlock(kd.path(), &pass("old")).err().unwrap(),
+        CoreError::WrongPassphrase
+    ));
+    // a wrong recovery key is refused and changes nothing
+    let other =
+        KeyStore::create_with_work_factor(TempDir::new().unwrap().path(), &pass("p"), "o", WF)
+            .unwrap()
+            .1;
+    let before = digest(&kd.path().join("device.age"));
+    assert!(
+        KeyStore::recover_with_work_factor(kd.path(), other.display(), &pass("z"), WF).is_err()
+    );
+    assert_eq!(before, digest(&kd.path().join("device.age")));
+
+    assert!(v.get_secret(a, &rec).is_err()); // not yet resealed
+    let paths = v
+        .reseal_all(
+            rk.identity(),
+            &[rec.device_recipient(), rec.recovery_recipient()],
+        )
+        .unwrap();
+    assert_eq!(paths.len(), 2);
+    assert_eq!(v.get_secret(a, &rec).unwrap().expose_secret(), "one");
+    assert_eq!(v.get_secret(b, &rec).unwrap().expose_secret(), "two");
+    assert!(v.get_secret(a, &old).is_err());
+    let r = Repository::open(d.path()).unwrap();
+    let msg = r
+        .head()
+        .unwrap()
+        .peel_to_commit()
+        .unwrap()
+        .message()
+        .unwrap()
+        .to_owned();
+    assert_eq!(msg, "secrets: reseal (2)");
+}
+
+#[cfg(unix)]
+#[test]
+fn put_secret_refuses_symlinked_secrets_dir() {
+    let d = TempDir::new().unwrap();
+    let out = TempDir::new().unwrap();
+    let kd = TempDir::new().unwrap();
+    let (ks, _) = KeyStore::create_with_work_factor(kd.path(), &pass("p"), "n", WF).unwrap();
+    let mut v = Vault::create(d.path(), "t").unwrap();
+    std::os::unix::fs::symlink(out.path(), d.path().join("secrets")).unwrap();
+    assert!(v.put_secret(pass("x"), &[ks.device_recipient()]).is_err());
+    assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+}

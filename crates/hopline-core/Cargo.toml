@@ -5,6 +5,11 @@ edition = "2021"
 license = "Apache-2.0"
 
 [dependencies]
+age = "0.12.1"
+dirs = "6"
+secrecy = "0.10"
+ssh-key = { version = "0.6", default-features = false, features = ["ed25519", "rand_core", "std"] }
+zeroize = "1"
 git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
 serde = { version = "1.0.229", features = ["derive"] }
 thiserror = "2"
