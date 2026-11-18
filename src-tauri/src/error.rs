@@ -87,6 +87,7 @@ impl From<CoreError> for AppError {
             CoreError::Ssh(_) => "Ssh",
             CoreError::Timeout => "Timeout",
             CoreError::InvalidKey(_) => "InvalidKey",
+            CoreError::Internal(_) => "Internal",
         };
         let mut out = Self::new(kind, e.to_string());
         if let CoreError::HostKeyMismatch(m) = &e {

@@ -354,6 +354,13 @@ impl AppState {
                 env,
             })
             .await?;
+        if let Target::Host(h) = target {
+            // Best effort: a failed write must not fail a live session. Recorded before the session
+            // is registered, so nothing is awaited between registering it and returning its id
+            // (a dropped connect future must not leave a registered session behind), and before
+            // the UI's refresh on markUp reads the recent list.
+            let _ = blocking(self, move |s| s.record_recent(&h.to_string())).await;
+        }
         let events = std::mem::replace(&mut shell.events, mpsc::channel(1).1);
         let id = hopline_core::model::EntityId::new().to_string();
         {
@@ -381,10 +388,6 @@ impl AppState {
                     credit,
                 },
             );
-        }
-        if let Target::Host(h) = target {
-            // Best effort: a failed write must not fail a live session.
-            let _ = blocking(self, move |s| s.record_recent(&h.to_string())).await;
         }
         Ok(id)
     }

@@ -45,6 +45,9 @@ pub enum CoreError {
     /// Unparseable or undecryptable private key; the reason never holds key bytes.
     #[error("invalid key: {0}")]
     InvalidKey(String),
+    /// A background task failed (panicked or was cancelled); the text says what it was doing.
+    #[error("internal error: {0}")]
+    Internal(String),
 }
 
 impl From<russh::Error> for CoreError {
