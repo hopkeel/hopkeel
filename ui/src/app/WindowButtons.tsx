@@ -16,7 +16,7 @@ export function WindowButtons() {
     const unlisten = w.onResized(() => void sync());
     return () => {
       live = false;
-      unlisten.then(
+      void unlisten.then(
         (f) => f(),
         () => {},
       );

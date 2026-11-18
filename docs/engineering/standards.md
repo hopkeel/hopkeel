@@ -339,7 +339,9 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   **Why:** the ACL rejects any command that is not declared and allowed.
   `gate: bindings` + `review`
 - **TB-03** Capabilities are minimal. Today they are the app's own `allow-*` permissions plus
-  `core:event:default` and `dialog:allow-open`. A new plugin permission needs a stated reason in
+  `core:event:default`, `dialog:allow-open` and the custom window frame's `core:window:*` set
+  (minimize, toggle-maximize, internal-toggle-maximize, close, start-dragging, is-maximized,
+  start-resize-dragging). A new plugin permission needs a stated reason in
   the change.
   **Why:** the webview is the attack surface. `review`
 - **TB-04** The CSP stays strict: no remote origins, no `unsafe-eval`, no new relaxations. The
@@ -404,10 +406,10 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   `role="status"`.
   **Why:** they are announced without moving focus. `review`
 - **A-06** Everything is reachable by keyboard. App shortcuts never steal keys the shell needs:
-  plain Ctrl+F and Ctrl+K inside the terminal reach the shell. A new shortcut is shown through the
+  plain Ctrl+F, Ctrl+K and Ctrl+W inside the terminal reach the shell. A new shortcut is shown through the
   palette's `shortcut` field.
   **Why:** the terminal is the primary input surface. `review`
-- **A-07** Colour is never the only signal; the tab state dot comes with sr-only text. Motion
+- **A-07** Colour is never the only signal; the tab state dot is a `role="img"` with a state label. Motion
   respects `prefers-reduced-motion`, as in `theme/motion.css`.
   **Why:** colour-blind users and users sensitive to motion. `review`
 

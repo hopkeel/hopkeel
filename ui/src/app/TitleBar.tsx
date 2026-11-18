@@ -49,7 +49,7 @@ export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
         <kbd>{IS_MAC ? "⌘K" : "Ctrl+K"}</kbd>
       </button>
       <button
-        className="icon-btn"
+        className="bar-btn"
         aria-label="Rail"
         aria-pressed={railOpen}
         title="Rail (⌘I / Ctrl+Alt+I)"

@@ -20,7 +20,7 @@ export function RouteCard({ id, sessionId, top, left }: { id: string; sessionId:
         <span className="route-line" aria-hidden="true">
           {s.progress.map((p, i) => (
             <Fragment key={p.hop_index}>
-              {i > 0 && <i className="seg" data-state={hopStatus(p)} />}
+              {i > 0 && <i className="route-seg" data-state={hopStatus(p)} />}
               <i className="node" data-state={hopStatus(p)} />
             </Fragment>
           ))}
