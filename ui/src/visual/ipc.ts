@@ -32,6 +32,7 @@ export const HOSTS: HostSummary[] = [
     label: "prod-db-replica",
     hostname: "10.0.4.13",
     folder: ["prod", "databases"],
+    chain_labels: ["bastion-eu", "db-jump"],
     username: "deploy",
   }),
   host({ id: "h-staging", label: "staging-web", hostname: "10.2.0.8", folder: ["prod", "web"], tags: ["staging"] }),
@@ -63,6 +64,9 @@ mockWindows("main");
 mockIPC(
   (cmd, args) => {
     if (cmd === "connect") {
+      // The states scenario keeps staging-web connecting.
+      if ((args as { hostId?: string } | undefined)?.hostId === "h-staging" && location.search.includes("s=states"))
+        return new Promise(() => {});
       const data = (args as { onData?: Channel<ArrayBuffer> } | undefined)?.onData;
       const bytes = enc.encode(SCREEN);
       setTimeout(() => data?.onmessage?.(bytes.buffer), 50);

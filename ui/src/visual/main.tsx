@@ -1,4 +1,4 @@
-// Dev-only visual harness (`/visual.html?s=terminal|direct|hosts`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|direct|hosts|states`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -28,7 +28,22 @@ const up = (id: string, labels: string[]) => {
 const scenario = new URLSearchParams(location.search).get("s") ?? "terminal";
 const s = useSessions.getState();
 let focus: string | null = null;
-if (scenario === "direct") {
+if (scenario === "states") {
+  // ChromeStates board: connecting, up (active), failed at hop 2, closed.
+  s.open({ hostId: "h-staging" }, "staging-web");
+  focus = s.open({ hostId: "h-prod-db" }, "prod-db");
+  up(focus, ["bastion-eu", "db-jump", "prod-db"]);
+  const bad = s.open({ hostId: "h-replica" }, "db-replica");
+  up(bad, ["bastion-eu"]);
+  s.applyEvent(bad, {
+    type: "Progress",
+    data: { hop_index: 1, label: "db-jump", state: { type: "Failed", data: "host key changed" } },
+  });
+  s.fail(bad, { kind: "Ssh", message: "host key changed" });
+  const old = s.open({ hostId: "h-edge" }, "edge-switch");
+  up(old, ["edge-switch"]);
+  s.applyEvent(old, { type: "Closed", data: "Session ended" });
+} else if (scenario === "direct") {
   focus = s.open({ hostId: "h-edge" }, "edge-switch");
   up(focus, ["edge-switch"]);
 } else {
