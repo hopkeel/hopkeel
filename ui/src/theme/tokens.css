@@ -52,10 +52,11 @@
   --scroll-thumb: #848d9b;
   --scroll-thumb-hover: #6b7380;
   --hover: #e2e6ec;
-  --border-soft: #c3c9d3;
+  /* Light keeps --border's value here: the board's soft border is a dark-theme value and would fall under 3:1. */
+  --border-soft: #7b8494;
   --input-bg: #ffffff;
-  --warning-line: #c99a5b;
-  --focus-line: #9db5ee;
+  --warning-line: #8f5200;
+  --focus-line: #1a56db;
   --selected-bg: #d9f0ec;
   --selected-line: #2f8f82;
   --shadow-menu: 0 12px 28px rgba(16, 24, 40, 0.16);
