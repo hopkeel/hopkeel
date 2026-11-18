@@ -1,6 +1,14 @@
 [advisories]
 unmaintained = "workspace"
 yanked = "warn"
+# Both come in only through ssh-key 0.6 (known_hosts parsing, fingerprints, local key
+# generation and format conversion). No private-key operation on them is observable over
+# the network: SSH signing goes through russh's ssh-key 0.7 / rsa 0.10 / crypto-bigint 0.7.
+# Drop these once hopline-core moves to ssh-key 0.7.
+ignore = [
+  { id = "RUSTSEC-2023-0071", reason = "rsa 0.9 via ssh-key 0.6: no RSA decryption and no network-timed signing (russh signs with rsa 0.10)" },
+  { id = "RUSTSEC-2026-0387", reason = "crypto-bigint 0.5 via ssh-key 0.6 p256: local key generation only, not network-observable; russh uses crypto-bigint 0.7" },
+]
 
 [licenses]
-allow = ["Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0", "CC0-1.0"]
+allow = ["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0", "CC0-1.0"]

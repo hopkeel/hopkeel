@@ -1,0 +1,8 @@
+# Mirrors the reasoned ignores in deny.toml: both reach us only through ssh-key 0.6, used for
+# known_hosts parsing, fingerprints and local key generation, never for network-timed
+# private-key operations (russh signs with rsa 0.10 / crypto-bigint 0.7).
+[advisories]
+ignore = [
+  "RUSTSEC-2023-0071", # rsa 0.9 Marvin attack
+  "RUSTSEC-2026-0387", # crypto-bigint 0.5 timing
+]
