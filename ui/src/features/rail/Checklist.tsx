@@ -20,31 +20,32 @@ function GroupBox({ on, total, ...p }: { on: number; total: number; name: string
 
 /** Popover over the rail footer: show, hide and reset cards, grouped by provider. */
 export function Checklist() {
-  const prefs = useRailPrefs();
+  const hiddenMap = useRailPrefs((p) => p.hidden);
+  const order = useRailPrefs((p) => p.order);
   const [q, setQ] = useState("");
   const [seg, setSeg] = useState<(typeof SEGS)[number][0]>("all");
   const root = useRef<HTMLDivElement>(null);
   const close = () => { setCardsOpen(false); document.getElementById("rail-cards-btn")?.focus(); };
   useEffect(() => {
     const away = (e: PointerEvent) => {
-      const t = e.target as Node;
-      if (!root.current?.contains(t) && !document.getElementById("rail-cards-btn")?.contains(t)) setCardsOpen(false);
+      const t = e.target;
+      if (t instanceof Node && !root.current?.contains(t) && !document.getElementById("rail-cards-btn")?.contains(t)) setCardsOpen(false);
     };
     document.addEventListener("pointerdown", away);
     return () => document.removeEventListener("pointerdown", away);
   }, []);
 
-  const cards = orderedCards(prefs);
+  const cards = orderedCards(order);
   const groups = new Map<string, RailCard[]>();
   for (const c of cards) groups.set(c.provider ?? BUILT_IN, [...(groups.get(c.provider ?? BUILT_IN) ?? []), c]);
   const names = [...groups.keys()].sort((a, b) => (a === BUILT_IN ? -1 : b === BUILT_IN ? 1 : a.localeCompare(b)));
   const ql = q.trim().toLowerCase();
   const rows = names
     .filter((n) => seg === "all" || (seg === "core") === (n === BUILT_IN))
-    .map((n) => ({ name: n, all: groups.get(n)!, list: groups.get(n)!.filter((c) => !ql || c.title.toLowerCase().includes(ql) || n.toLowerCase().includes(ql)) }))
+    .map((n) => { const all = groups.get(n) ?? []; return { name: n, all, list: all.filter((c) => !ql || c.title.toLowerCase().includes(ql) || n.toLowerCase().includes(ql)) }; })
     .filter((g) => g.list.length);
   const total = listRailCards().length;
-  const hiddenN = cards.filter((c) => prefs.hidden[c.id]).length;
+  const hiddenN = cards.filter((c) => hiddenMap[c.id]).length;
 
   return (
     <div ref={root} className="rail-pop" role="dialog" aria-label="Cards in the rail" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}>
@@ -55,13 +56,13 @@ export function Checklist() {
       </div>
       <div className="pop-list">
         {rows.map((g) => {
-          const on = g.all.filter((c) => !prefs.hidden[c.id]).length;
+          const on = g.all.filter((c) => !hiddenMap[c.id]).length;
           return (
             <div key={g.name} role="group" aria-label={g.name}>
               <GroupBox name={g.name} on={on} total={g.all.length} onChange={() => setHidden(g.all.map((c) => c.id), on === g.all.length)} />
               {g.list.map((c) => (
                 <label key={c.id} className="ck sub">
-                  <input type="checkbox" checked={!prefs.hidden[c.id]} onChange={() => setHidden([c.id], !prefs.hidden[c.id])} />
+                  <input type="checkbox" checked={!hiddenMap[c.id]} onChange={() => setHidden([c.id], !hiddenMap[c.id])} />
                   <span>{c.title}</span>
                 </label>
               ))}

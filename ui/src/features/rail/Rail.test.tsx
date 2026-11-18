@@ -12,7 +12,7 @@ const base: HostSummary = { id: "h1", label: "db", folder: ["prod"], hostname: "
 const set = (h: Partial<HostSummary>) => useHosts.setState({ hosts: [{ ...base, ...h }] });
 const TEST_IDS = ["t-a", "t-b", "t-null", "t-ext"];
 const mem = () => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) }; };
-const headers = () => screen.getAllByRole("heading", { level: 3 }).map((h) => h.querySelector(".rcard-title")!.textContent);
+const headers = () => screen.getAllByRole("heading", { level: 3 }).map((h) => h.querySelector(".rcard-title")?.textContent);
 const toggleOf = (title: RegExp | string) => screen.getByRole("button", { name: new RegExp(`^${title}`) });
 const menuOf = (title: string) => fireEvent.keyDown(screen.getByRole("button", { name: `Actions for ${title} card` }), { key: "Enter" });
 const ext = () => registerRailCard({ id: "t-ext", title: "Disk usage", order: 45, provider: "Host Stats", render: () => "82%" });
@@ -100,12 +100,12 @@ it("collapse toggles aria-expanded, persists per id across a remount, honours de
   expect(toggleOf("Host")).toHaveAttribute("aria-expanded", "true");
   fireEvent.click(toggleOf("Host"));
   expect(toggleOf("Host")).toHaveAttribute("aria-expanded", "false");
-  expect(JSON.parse(localStorage.getItem("hopline.rail.cards")!).collapsed).toEqual({ "core.host": true });
+  expect(JSON.parse(localStorage.getItem("hopline.rail.cards") ?? "null").collapsed).toEqual({ "core.host": true });
   unmount();
   render(<Rail hostId="h1" />);
   expect(toggleOf("Host")).toHaveAttribute("aria-expanded", "false");
   expect(toggleOf("Login")).toHaveAttribute("aria-expanded", "true");
-  expect(document.getElementById(toggleOf("Host").getAttribute("aria-controls")!)).toBeInTheDocument();
+  expect(document.getElementById(toggleOf("Host").getAttribute("aria-controls") ?? "")).toBeInTheDocument();
 });
 
 it("Alt+ArrowDown moves a card and persists; unknown stored ids are ignored; new cards slot in by order", () => {
@@ -114,7 +114,7 @@ it("Alt+ArrowDown moves a card and persists; unknown stored ids are ignored; new
   expect(headers().slice(0, 2)).toEqual(["Host", "Login"]);
   fireEvent.keyDown(toggleOf("Host"), { key: "ArrowDown", altKey: true });
   expect(headers().slice(0, 2)).toEqual(["Login", "Host"]);
-  expect(JSON.parse(localStorage.getItem("hopline.rail.cards")!).order.slice(0, 2)).toEqual(["core.login", "core.host"]);
+  expect(JSON.parse(localStorage.getItem("hopline.rail.cards") ?? "null").order.slice(0, 2)).toEqual(["core.login", "core.host"]);
   fireEvent.keyDown(toggleOf("Host"), { key: "ArrowUp", altKey: true });
   expect(headers().slice(0, 2)).toEqual(["Host", "Login"]);
 });
