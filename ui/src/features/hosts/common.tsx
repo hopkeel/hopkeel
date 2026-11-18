@@ -298,9 +298,10 @@ export const TERM_FIELDS = [
   ["term", "TERM"],
   ["encoding", "Encoding"],
 ] as const;
+// Encoding is UTF-8 only, so it never appears in a summary.
 export const termText = (t: Record<string, unknown> | null | undefined) =>
   t
-    ? TERM_FIELDS.filter(([k]) => t[k] != null)
+    ? TERM_FIELDS.filter(([k]) => k !== "encoding" && t[k] != null)
         .map(([k, l]) => `${l} ${t[k]}`)
         .join(" · ") || "Defaults"
     : "Defaults";
@@ -316,6 +317,9 @@ export function TerminalEditor({
   onChange: (t: TerminalForm) => void;
 }>) {
   const id = useId();
+  // Overriding starts from the inherited values, but never copies an inherited encoding.
+  const base = value ?? (inherited ? { ...inherited, encoding: null } : EMPTY_TERM);
+  const oddEncoding = value?.encoding != null && !/^utf-?8$/i.test(value.encoding);
   return (
     <>
       <div className="term-ed">
@@ -332,7 +336,7 @@ export function TerminalEditor({
               aria-describedby={k === "encoding" || k === "theme" ? `${id}-note` : undefined}
               onChange={(e) =>
                 onChange({
-                  ...(value ?? inherited ?? EMPTY_TERM),
+                  ...base,
                   [k]: e.target.value === "" ? null : k === "font_size" ? Number(e.target.value) : e.target.value,
                 })
               }
@@ -349,6 +353,14 @@ export function TerminalEditor({
       <p id={`${id}-note`} className="hint dim small">
         Applies to new sessions; open tabs keep their settings. Size is 8–32. Themes: {THEME_IDS.join(", ")}. Encoding
         is UTF-8 only.
+        {oddEncoding && value && (
+          <>
+            {" "}
+            <button type="button" className="link-btn" onClick={() => onChange({ ...value, encoding: null })}>
+              Reset encoding to UTF-8
+            </button>
+          </>
+        )}
       </p>
     </>
   );
