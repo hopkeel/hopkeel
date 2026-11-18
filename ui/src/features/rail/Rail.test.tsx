@@ -33,6 +33,11 @@ const mem = () => {
 const headers = () =>
   screen.getAllByRole("heading", { level: 3 }).map((h) => h.querySelector(".rcard-title")?.textContent);
 const toggleOf = (title: RegExp | string) => screen.getByRole("button", { name: new RegExp(`^${title}`) });
+const bodyOf = (title: string) => {
+  const el = document.getElementById(toggleOf(title).getAttribute("aria-controls") ?? "");
+  if (!(el instanceof HTMLElement)) throw new Error(`no body for ${title}`);
+  return el;
+};
 const menuOf = (title: string) =>
   fireEvent.keyDown(screen.getByRole("button", { name: `Actions for ${title} card` }), { key: "Enter" });
 const ext = () =>
@@ -67,8 +72,15 @@ it("shows username-only and identity variants with header summaries", () => {
   expect(screen.getByText("username only")).toBeInTheDocument();
   expect(screen.getByText("10.0.0.1:22")).toBeInTheDocument();
   expect(toggleOf("Route")).toHaveTextContent("Direct");
+  // Host and Login repeat a body row, so their summaries show only while collapsed.
+  expect(toggleOf("Host")).not.toHaveTextContent("10.0.0.1");
+  expect(toggleOf("Login")).not.toHaveTextContent("root");
+  fireEvent.click(toggleOf("Host"));
+  fireEvent.click(toggleOf("Login"));
   expect(toggleOf("Host")).toHaveTextContent("10.0.0.1");
+  expect(toggleOf("Login")).toHaveTextContent("root");
   unmount();
+  useRailPrefs.setState({ collapsed: {} });
   set({ username: "dev", identity: "Dev", auth: "agent", chain_labels: ["bastion"] });
   render(<Rail tabId="hosts" hostId="h1" />);
   expect(screen.getByText("Dev · SSH agent")).toBeInTheDocument();
@@ -88,7 +100,9 @@ it("route shows live hop states from the session", () => {
   });
   render(<Rail tabId="hosts" hostId="h1" session={useSessions.getState().sessions[id]} />);
   expect(screen.getByText("refused")).toBeInTheDocument();
-  expect(toggleOf("Session")).toHaveTextContent("Connecting");
+  expect(toggleOf("Session")).toHaveTextContent("connecting");
+  expect(screen.getByText("Connecting")).toBeInTheDocument(); // the body keeps the capital
+  expect(screen.getByText("up")).toBeInTheDocument(); // rail wording for an Up hop
 });
 
 it("route of a direct connection says Direct with no hop list; multi-hop lists every hop", () => {
@@ -99,9 +113,9 @@ it("route of a direct connection says Direct with no hop list; multi-hop lists e
     .applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "db", state: { type: "Up" } } });
   const { unmount } = render(<Rail tabId="t" hostId="h1" session={useSessions.getState().sessions[id]} />);
   expect(toggleOf("Route")).toHaveTextContent("Direct");
-  const body = document.getElementById(toggleOf("Route").getAttribute("aria-controls") ?? "");
+  const body = bodyOf("Route");
   expect(body).toHaveTextContent(/^Direct$/);
-  expect(within(body as HTMLElement).queryByRole("term")).toBeNull();
+  expect(within(body).queryByRole("term")).toBeNull();
   unmount();
   set({ chain_labels: ["bastion"] });
   const s = useSessions.getState();
@@ -109,13 +123,25 @@ it("route of a direct connection says Direct with no hop list; multi-hop lists e
   s.applyEvent(id, { type: "Progress", data: { hop_index: 1, label: "db", state: { type: "Up" } } });
   render(<Rail tabId="t" hostId="h1" session={useSessions.getState().sessions[id]} />);
   expect(toggleOf("Route")).toHaveTextContent("2 hops");
-  const multi = document.getElementById(toggleOf("Route").getAttribute("aria-controls") ?? "") as HTMLElement;
+  const multi = bodyOf("Route");
   expect(
     within(multi)
       .getAllByRole("term")
       .map((t) => t.textContent),
   ).toEqual(["1", "2"]);
   expect(multi).toHaveTextContent("bastion");
+});
+
+it("a quick connect shows no Route card until its first progress event", () => {
+  const id = useSessions.getState().open({ quick: "root@edge" }, "edge");
+  const { unmount } = render(<Rail tabId="t" hostId={null} session={useSessions.getState().sessions[id]} />);
+  expect(screen.queryByRole("button", { name: /^Route/ })).toBeNull();
+  unmount();
+  useSessions
+    .getState()
+    .applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "edge", state: { type: "Up" } } });
+  render(<Rail tabId="t" hostId={null} session={useSessions.getState().sessions[id]} />);
+  expect(toggleOf("Route")).toHaveTextContent("Direct");
 });
 
 it("has no title row or hide button, and renders nothing when closed", () => {

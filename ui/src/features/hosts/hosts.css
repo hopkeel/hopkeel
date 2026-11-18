@@ -174,12 +174,27 @@ textarea {
   gap: 12px;
   flex-wrap: wrap;
 }
+/* One line: when the toolbar leaves too little room it wraps below; segments then shrink with an ellipsis. */
 .crumbs {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
   font: 600 16px var(--font-head);
-  flex: 1;
+}
+.crumbs > span {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
   min-width: 0;
 }
 .crumbs .link-btn {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
   color: var(--text);
   font: inherit;
 }

@@ -46,6 +46,12 @@ import { useSessions } from "../../state/sessions";
 import { toggleRail } from "../../state/ui";
 import { TerminalView } from "./TerminalView";
 
+const termHost = (c: HTMLElement) => {
+  const el = c.querySelector(".tv-term");
+  if (!(el instanceof HTMLElement)) throw new Error("no .tv-term");
+  return el;
+};
+
 beforeEach(() => {
   fit.mockReset();
   refresh.mockReset();
@@ -65,10 +71,10 @@ it("does not fit (so never resizes the PTY) while the host has zero size, and fi
   const id = useSessions.getState().open({ quick: "a@b" });
   const { container } = render(<TerminalView sessionId={id} />);
   await vi.waitFor(() => expect(roCb).not.toBeNull());
-  await new Promise((r) => setTimeout(r, 10));
+  await act(async () => {}); // xterm is created once the font-load promise settles
   roCb();
   expect(fit).not.toHaveBeenCalled();
-  const host = container.querySelector(".tv-term") as HTMLElement;
+  const host = termHost(container);
   Object.defineProperty(host, "clientWidth", { value: 800 });
   Object.defineProperty(host, "clientHeight", { value: 600 });
   roCb();
@@ -79,8 +85,8 @@ it("refits when the rail toggles", async () => {
   const id = useSessions.getState().open({ quick: "a@b" });
   const { container } = render(<TerminalView sessionId={id} />);
   await vi.waitFor(() => expect(roCb).not.toBeNull());
-  await new Promise((r) => setTimeout(r, 10));
-  const host = container.querySelector(".tv-term") as HTMLElement;
+  await act(async () => {}); // xterm is created once the font-load promise settles
+  const host = termHost(container);
   Object.defineProperty(host, "clientWidth", { value: 800 });
   Object.defineProperty(host, "clientHeight", { value: 600 });
   fit.mockClear();
@@ -91,7 +97,7 @@ it("refits when the rail toggles", async () => {
 it("does not fit on rail toggle while the host is hidden (0x0)", async () => {
   const id = useSessions.getState().open({ quick: "a@b" });
   render(<TerminalView sessionId={id} />);
-  await new Promise((r) => setTimeout(r, 10));
+  await act(async () => {}); // xterm is created once the font-load promise settles
   fit.mockClear();
   act(() => toggleRail());
   expect(fit).not.toHaveBeenCalled();
@@ -105,8 +111,8 @@ const show = (host: HTMLElement, w: number, h: number) => {
 it("repaints every row when a hidden tab is shown again", async () => {
   const id = useSessions.getState().open({ quick: "a@b" });
   const { container } = render(<TerminalView sessionId={id} />);
-  await new Promise((r) => setTimeout(r, 10));
-  const host = container.querySelector(".tv-term") as HTMLElement;
+  await act(async () => {}); // xterm is created once the font-load promise settles
+  const host = termHost(container);
   roCb();
   expect(refresh).not.toHaveBeenCalled();
   show(host, 800, 600);
@@ -124,8 +130,8 @@ it("repaints every row when a hidden tab is shown again", async () => {
 it("does not force a full repaint on a resize while visible", async () => {
   const id = useSessions.getState().open({ quick: "a@b" });
   const { container } = render(<TerminalView sessionId={id} />);
-  await new Promise((r) => setTimeout(r, 10));
-  const host = container.querySelector(".tv-term") as HTMLElement;
+  await act(async () => {}); // xterm is created once the font-load promise settles
+  const host = termHost(container);
   show(host, 800, 600);
   roCb();
   refresh.mockClear();
@@ -139,7 +145,7 @@ it("does not force a full repaint on a resize while visible", async () => {
 it("repaints on the DOM renderer when the WebGL context is lost", async () => {
   const id = useSessions.getState().open({ quick: "a@b" });
   render(<TerminalView sessionId={id} />);
-  await new Promise((r) => setTimeout(r, 10));
+  await act(async () => {}); // xterm is created once the font-load promise settles
   refresh.mockClear();
   lose();
   expect(refresh).toHaveBeenCalledWith(0, 23);

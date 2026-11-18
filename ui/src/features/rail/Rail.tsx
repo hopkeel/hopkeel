@@ -79,7 +79,7 @@ function CardView({
   const toggle = useRef<HTMLButtonElement>(null);
   const raf = useRef(0);
   const uid = useId();
-  const summary = card.summary?.(ctx);
+  const summary = card.summaryWhenCollapsed && !collapsed ? null : card.summary?.(ctx);
   useEffect(() => () => cancelAnimationFrame(raf.current), []);
   // Moving the node can drop focus, so the keyboard path refocuses; the menu path leaves focus to Radix.
   const move = (dir: -1 | 1, refocus: boolean) => {

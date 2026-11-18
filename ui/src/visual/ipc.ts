@@ -1,5 +1,5 @@
 // Dev-only visual harness: fake backend for the mockup comparison. Loaded before the app so its first IPC call is mocked.
-import type { Channel } from "@tauri-apps/api/core";
+import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { HostSummary } from "../bindings";
 
@@ -65,11 +65,11 @@ mockIPC(
   (cmd, args) => {
     if (cmd === "connect") {
       // The states scenario keeps staging-web connecting.
-      if ((args as { hostId?: string } | undefined)?.hostId === "h-staging" && location.search.includes("s=states"))
-        return new Promise(() => {});
-      const data = (args as { onData?: Channel<ArrayBuffer> } | undefined)?.onData;
+      const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
+      if (a.hostId === "h-staging" && location.search.includes("s=states")) return new Promise(() => {});
+      const data = a.onData;
       const bytes = enc.encode(SCREEN);
-      setTimeout(() => data?.onmessage?.(bytes.buffer), 50);
+      if (data instanceof Channel) setTimeout(() => data.onmessage(bytes.buffer), 50);
       return `backend-${next++}`;
     }
     return RESULTS[cmd] ?? null;

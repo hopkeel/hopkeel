@@ -59,7 +59,7 @@ const settle = () => {
   const tab = focus ? document.getElementById(`tab-${focus}`) : document.getElementById("tab-hosts");
   if (!tab) return void requestAnimationFrame(settle);
   tab.click();
-  (tab as HTMLElement).blur();
+  tab.blur();
   document.documentElement.dataset.visualReady = "1";
 };
 requestAnimationFrame(settle);

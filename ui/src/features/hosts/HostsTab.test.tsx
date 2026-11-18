@@ -69,6 +69,8 @@ it("rail cards follow the clicked host, and a multi-selection shows the hint", a
   expect(within(aside).getByText("10.0.0.1:22")).toBeInTheDocument();
   expect(within(aside).getAllByText("root")[0]).toBeInTheDocument();
   fireEvent.click(screen.getByRole("checkbox", { name: "Select db-1" }));
+  // Once rows are checked the selection is what the rail shows, so no row stays "current".
+  expect(screen.getByRole("row", { name: /^db-1\b/ })).not.toHaveAttribute("aria-current");
   fireEvent.click(screen.getByRole("checkbox", { name: "Select web" }));
   expect(within(aside).getByText("Select a host to see its details")).toBeInTheDocument();
 });

@@ -14,6 +14,8 @@ export type RailCard = {
   defaultCollapsed?: boolean;
   /** Short text in the header, shown even when collapsed. */
   summary?: (ctx: RailCardCtx) => string | null;
+  /** Show the summary only while collapsed (it repeats a body row). */
+  summaryWhenCollapsed?: boolean;
   /** Returning null hides the card. */
   render: (ctx: RailCardCtx) => ReactNode | null;
 };

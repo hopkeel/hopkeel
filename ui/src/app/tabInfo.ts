@@ -1,4 +1,4 @@
-import type { ChainProgressDto } from "../bindings";
+import type { ChainProgressDto, HostSummary } from "../bindings";
 import { useHosts } from "../state/hosts";
 import { HOP_LABEL, type Session } from "../state/sessions";
 
@@ -29,11 +29,10 @@ export const hopStatus = (p: ChainProgressDto): Status =>
 export const hopText = (p: ChainProgressDto) => (p.state.type === "Failed" ? p.state.data : HOP_LABEL[p.state.type]);
 
 /** Chain length (jumps + 1) of a saved host, so "hop 2 of 3" can count hops not reached yet; 0 when unknown. */
+export const chainHops = (host: Pick<HostSummary, "chain_labels"> | null | undefined) =>
+  host ? host.chain_labels.length + 1 : 0;
 export const useChainHops = (hostId: string | null | undefined) =>
-  useHosts((h) => {
-    const host = hostId ? h.hosts.find((x) => x.id === hostId) : undefined;
-    return host ? host.chain_labels.length + 1 : 0;
-  });
+  useHosts((h) => chainHops(hostId ? h.hosts.find((x) => x.id === hostId) : undefined));
 
 /** One hop (or none known): a direct connection, which never shows a hop line (owner, 2026-11-18). */
 export const isDirect = (s: Pick<Session, "progress">, hops: number) => Math.max(hops, s.progress.length) <= 1;

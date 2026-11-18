@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { hopStatus, hopText } from "../../app/tabInfo";
+import { chainHops, hopStatus, isDirect } from "../../app/tabInfo";
+import type { ChainProgressDto } from "../../bindings";
 import { AUTH } from "../hosts/common";
 import { registerRailCard } from "./cards";
 import type { RailCardCtx } from "./cards";
@@ -14,14 +15,19 @@ const Row = ({ k, mono, children }: { k: ReactNode; mono?: boolean; children: Re
   </div>
 );
 
-/** Hops on the way, the target included: a saved host's chain, or what the session has reported. */
-const hopCount = ({ host: h, session }: RailCardCtx) =>
-  Math.max(h ? h.chain_labels.length + 1 : 0, session?.progress.length ?? 0);
+/** The rail's own lowercase wording for a hop, as on the board ("bastion-eu up"). */
+const HOP = { Connecting: "connecting", Authenticating: "authenticating", Up: "up" } as const;
+const hopNote = (p: ChainProgressDto) => (p.state.type === "Failed" ? p.state.data : HOP[p.state.type]);
+
+/** Hops on the way, the target included; 0 until known (a quick connect before its first progress event). */
+const hopCount = ({ host: h, session }: RailCardCtx) => Math.max(chainHops(h), session?.progress.length ?? 0);
+const direct = ({ host: h, session }: RailCardCtx) => isDirect(session ?? { progress: [] }, chainHops(h));
 
 registerRailCard({
   id: "core.host",
   title: "Host",
   order: 10,
+  summaryWhenCollapsed: true,
   summary: ({ host: h }) => h?.hostname ?? null,
   render: ({ host: h }) =>
     h && (
@@ -39,6 +45,7 @@ registerRailCard({
   id: "core.login",
   title: "Login",
   order: 20,
+  summaryWhenCollapsed: true,
   summary: ({ host: h }) => h?.username ?? null,
   render: ({ host: h }) =>
     h && (
@@ -57,12 +64,12 @@ registerRailCard({
   id: "core.route",
   title: "Route",
   order: 30,
-  summary: (ctx) => (ctx.host || ctx.session ? (hopCount(ctx) > 1 ? `${hopCount(ctx)} hops` : "Direct") : null),
+  summary: (ctx) => (hopCount(ctx) === 0 ? null : direct(ctx) ? "Direct" : `${hopCount(ctx)} hops`),
   render: (ctx) => {
     const { host: h, session } = ctx;
-    if (!h && !session) return null;
+    if (hopCount(ctx) === 0) return null;
     // A direct connection has no hop list (owner, 2026-11-18).
-    if (hopCount(ctx) <= 1) return <p>Direct</p>;
+    if (direct(ctx)) return <p>Direct</p>;
     if (session?.progress.length)
       return (
         <dl className="kvs">
@@ -71,7 +78,7 @@ registerRailCard({
               <span className="hop" data-state={hopStatus(p)}>
                 <i className="node" data-state={hopStatus(p)} aria-hidden="true" />
                 <span>{p.label}</span>{" "}
-                <span className={p.state.type === "Failed" ? "bad" : undefined}>{hopText(p)}</span>
+                <span className={p.state.type === "Failed" ? "bad" : undefined}>{hopNote(p)}</span>
               </span>
             </Row>
           ))}
@@ -85,7 +92,8 @@ registerRailCard({
   id: "core.session",
   title: "Session",
   order: 40,
-  summary: ({ session: s }) => (s ? STATE[s.state] : null),
+  // Lowercase in the header, as on the board; the body keeps the capital.
+  summary: ({ session: s }) => (s ? STATE[s.state].toLowerCase() : null),
   render: ({ session: s }) =>
     s && (
       <dl className="kvs">
