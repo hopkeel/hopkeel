@@ -3,6 +3,20 @@ import { setCardsOpen } from "../../state/ui";
 import { listRailCards, type RailCard } from "./cards";
 import { orderedCards, resetCards, setHidden, useRailPrefs } from "./prefs";
 
+/** Six-dot drag handle, shared with the Cards… checklist rows. */
+export const GripIcon = () => (
+  <svg width="10" height="14" viewBox="0 0 10 14" aria-hidden="true">
+    <g fill="currentColor">
+      <circle cx="3" cy="3" r="1.2" />
+      <circle cx="7" cy="3" r="1.2" />
+      <circle cx="3" cy="7" r="1.2" />
+      <circle cx="7" cy="7" r="1.2" />
+      <circle cx="3" cy="11" r="1.2" />
+      <circle cx="7" cy="11" r="1.2" />
+    </g>
+  </svg>
+);
+
 const BUILT_IN = "Built into Hopline";
 const SEGS = [
   ["all", "All"],
@@ -19,8 +33,8 @@ function GroupBox({ on, total, ...p }: { on: number; total: number; name: string
   return (
     <label className="ck grp">
       <input ref={ref} type="checkbox" checked={on === total} onChange={p.onChange} aria-label={p.name} />
-      <span>{p.name}</span>
-      <span className="dim">
+      <span className="ck-name">{p.name}</span>
+      <span className="ck-count">
         {on} of {total}
       </span>
     </label>
@@ -81,8 +95,8 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
       }}
     >
       <div className="pop-head">
-        <b>Cards</b>
-        <span className="dim">
+        <span className="pop-title">Cards</span>
+        <span className="pop-count">
           {total - hiddenN} of {total} shown
         </span>
       </div>
@@ -106,7 +120,7 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
         {rows.map((g) => {
           const on = g.all.filter((c) => !hiddenMap[c.id]).length;
           return (
-            <div key={g.name} role="group" aria-label={g.name}>
+            <div key={g.name} role="group" aria-label={g.name} className="pop-group">
               <GroupBox
                 name={g.name}
                 on={on}
@@ -119,13 +133,19 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
                 }
               />
               {g.list.map((c) => (
-                <label key={c.id} className="ck sub">
+                <label key={c.id} className="ck ck-card">
                   <input
                     type="checkbox"
                     checked={!hiddenMap[c.id]}
                     onChange={() => setHidden([c.id], !hiddenMap[c.id])}
                   />
-                  <span>{c.title}</span>
+                  <span className="ck-name" data-off={!!hiddenMap[c.id]}>
+                    {c.title}
+                  </span>
+                  {/* Decorative, as on the board: cards reorder in the rail itself (grip or Alt+↑/↓). */}
+                  <span className="ck-grip">
+                    <GripIcon />
+                  </span>
                 </label>
               ))}
             </div>

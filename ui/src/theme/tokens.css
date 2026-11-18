@@ -16,6 +16,18 @@
   --focus: #8ab4f8;
   --scroll-thumb: #626b79;
   --scroll-thumb-hover: #7d8696;
+  /* Row and window-button hover; menu, popover and pill borders; text inputs inside popovers. */
+  --hover: #1b2028;
+  --border-soft: #2c323c;
+  --input-bg: #0b0d10;
+  /* Env chip outlines (PROD, STG). */
+  --warning-line: #6b4a12;
+  --focus-line: #2c4a7a;
+  /* Selected host row. */
+  --selected-bg: #13312d;
+  --selected-line: #1f5a52;
+  --shadow-menu: 0 12px 28px rgba(0, 0, 0, 0.45);
+  --shadow-pop: 0 14px 32px rgba(0, 0, 0, 0.5);
   --font-ui: "Inter", system-ui, sans-serif;
   --font-head: "Space Grotesk", "Inter", sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, monospace;
@@ -39,6 +51,15 @@
   --focus: #1a56db;
   --scroll-thumb: #848d9b;
   --scroll-thumb-hover: #6b7380;
+  --hover: #e2e6ec;
+  --border-soft: #c3c9d3;
+  --input-bg: #ffffff;
+  --warning-line: #c99a5b;
+  --focus-line: #9db5ee;
+  --selected-bg: #d9f0ec;
+  --selected-line: #7cc4b9;
+  --shadow-menu: 0 12px 28px rgba(16, 24, 40, 0.16);
+  --shadow-pop: 0 14px 32px rgba(16, 24, 40, 0.18);
 }
 body {
   margin: 0;

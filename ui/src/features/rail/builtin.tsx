@@ -1,8 +1,22 @@
-import { HOP_LABEL } from "../../state/sessions";
+import type { ReactNode } from "react";
+import { hopStatus, hopText } from "../../app/tabInfo";
 import { AUTH } from "../hosts/common";
 import { registerRailCard } from "./cards";
+import type { RailCardCtx } from "./cards";
 
 const STATE = { connecting: "Connecting", up: "Connected", closed: "Closed" } as const;
+
+/** One key/value line of a card body: a 72px dim key, then the value. */
+const Row = ({ k, mono, children }: { k: ReactNode; mono?: boolean; children: ReactNode }) => (
+  <div className="kv">
+    <dt>{k}</dt>
+    <dd className={mono ? "mono" : undefined}>{children}</dd>
+  </div>
+);
+
+/** Hops on the way, the target included: a saved host's chain, or what the session has reported. */
+const hopCount = ({ host: h, session }: RailCardCtx) =>
+  Math.max(h ? h.chain_labels.length + 1 : 0, session?.progress.length ?? 0);
 
 registerRailCard({
   id: "core.host",
@@ -11,16 +25,13 @@ registerRailCard({
   summary: ({ host: h }) => h?.hostname ?? null,
   render: ({ host: h }) =>
     h && (
-      <>
-        <p>
-          <b>{h.label}</b>
-        </p>
-        <p>
+      <dl className="kvs">
+        <Row k="Address" mono>
           {h.hostname}:{h.port}
-        </p>
-        {h.folder.length > 0 && <p className="dim">{h.folder.join(" / ")}</p>}
-        {h.tags.length > 0 && <p className="dim">{h.tags.map((t) => `#${t}`).join(" ")}</p>}
-      </>
+        </Row>
+        {h.folder.length > 0 && <Row k="Folder">{h.folder.join(" / ")}</Row>}
+        {h.tags.length > 0 && <Row k="Tags">{h.tags.map((t) => `#${t}`).join(" ")}</Row>}
+      </dl>
     ),
 });
 
@@ -31,10 +42,14 @@ registerRailCard({
   summary: ({ host: h }) => h?.username ?? null,
   render: ({ host: h }) =>
     h && (
-      <>
-        <p>{h.username ?? <span className="dim">not set</span>}</p>
-        <p className="dim">{h.identity ? `${h.identity} · ${h.auth ? AUTH[h.auth] : ""}` : "username only"}</p>
-      </>
+      <dl className="kvs">
+        <Row k="User" mono={!!h.username}>
+          {h.username ?? <span className="dim">not set</span>}
+        </Row>
+        <Row k="Identity">
+          {h.identity ? `${h.identity} · ${h.auth ? AUTH[h.auth] : ""}` : <span className="dim">username only</span>}
+        </Row>
+      </dl>
     ),
 });
 
@@ -42,23 +57,27 @@ registerRailCard({
   id: "core.route",
   title: "Route",
   order: 30,
-  // A hop is each machine on the way, the target included.
-  summary: ({ host: h }) => h && (h.chain_labels.length ? `${h.chain_labels.length + 1} hops` : "Direct"),
-  render: ({ host: h, session }) => {
+  summary: (ctx) => (ctx.host || ctx.session ? (hopCount(ctx) > 1 ? `${hopCount(ctx)} hops` : "Direct") : null),
+  render: (ctx) => {
+    const { host: h, session } = ctx;
+    if (!h && !session) return null;
+    // A direct connection has no hop list (owner, 2026-11-18).
+    if (hopCount(ctx) <= 1) return <p>Direct</p>;
     if (session?.progress.length)
       return (
-        <ul>
+        <dl className="kvs">
           {session.progress.map((p) => (
-            <li key={p.hop_index}>
-              {p.label}{" "}
-              <span className={p.state.type === "Failed" ? "bad" : "dim"}>
-                {p.state.type === "Failed" ? p.state.data : HOP_LABEL[p.state.type]}
+            <Row key={p.hop_index} k={p.hop_index + 1}>
+              <span className="hop" data-state={hopStatus(p)}>
+                <i className="node" data-state={hopStatus(p)} aria-hidden="true" />
+                <span>{p.label}</span>{" "}
+                <span className={p.state.type === "Failed" ? "bad" : undefined}>{hopText(p)}</span>
               </span>
-            </li>
+            </Row>
           ))}
-        </ul>
+        </dl>
       );
-    return h && <p>{h.chain_labels.length ? [...h.chain_labels, h.label].join(" → ") : "Direct"}</p>;
+    return h && <p className="route-path">{[...h.chain_labels, h.label].join(" → ")}</p>;
   },
 });
 
@@ -69,12 +88,10 @@ registerRailCard({
   summary: ({ session: s }) => (s ? STATE[s.state] : null),
   render: ({ session: s }) =>
     s && (
-      <>
-        <p>{STATE[s.state]}</p>
-        {s.state === "closed" && (s.error?.message ?? s.reason) && (
-          <p className="dim">{s.error?.message ?? s.reason}</p>
-        )}
-      </>
+      <dl className="kvs">
+        <Row k="State">{STATE[s.state]}</Row>
+        {s.state === "closed" && (s.error?.message ?? s.reason) && <Row k="Reason">{s.error?.message ?? s.reason}</Row>}
+      </dl>
     ),
 });
 

@@ -91,6 +91,33 @@ it("route shows live hop states from the session", () => {
   expect(toggleOf("Session")).toHaveTextContent("Connecting");
 });
 
+it("route of a direct connection says Direct with no hop list; multi-hop lists every hop", () => {
+  set({});
+  const id = useSessions.getState().open({ hostId: "h1" }, "db");
+  useSessions
+    .getState()
+    .applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "db", state: { type: "Up" } } });
+  const { unmount } = render(<Rail tabId="t" hostId="h1" session={useSessions.getState().sessions[id]} />);
+  expect(toggleOf("Route")).toHaveTextContent("Direct");
+  const body = document.getElementById(toggleOf("Route").getAttribute("aria-controls") ?? "");
+  expect(body).toHaveTextContent(/^Direct$/);
+  expect(within(body as HTMLElement).queryByRole("term")).toBeNull();
+  unmount();
+  set({ chain_labels: ["bastion"] });
+  const s = useSessions.getState();
+  s.applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
+  s.applyEvent(id, { type: "Progress", data: { hop_index: 1, label: "db", state: { type: "Up" } } });
+  render(<Rail tabId="t" hostId="h1" session={useSessions.getState().sessions[id]} />);
+  expect(toggleOf("Route")).toHaveTextContent("2 hops");
+  const multi = document.getElementById(toggleOf("Route").getAttribute("aria-controls") ?? "") as HTMLElement;
+  expect(
+    within(multi)
+      .getAllByRole("term")
+      .map((t) => t.textContent),
+  ).toEqual(["1", "2"]);
+  expect(multi).toHaveTextContent("bastion");
+});
+
 it("has no title row or hide button, and renders nothing when closed", () => {
   set({});
   const { container } = render(<Rail tabId="hosts" hostId="h1" />);

@@ -2,7 +2,7 @@ import * as Menu from "@radix-ui/react-dropdown-menu";
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useHosts } from "../../state/hosts";
 import { setCardsOpen, useUi } from "../../state/ui";
-import { Checklist } from "./Checklist";
+import { Checklist, GripIcon } from "./Checklist";
 import type { RailCard, RailCardCtx } from "./cards";
 import { isCollapsed, moveBy, moveCard, orderedCards, setCollapsed, setHidden, useRailPrefs } from "./prefs";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the built-in rail cards on load
@@ -22,26 +22,31 @@ function CardMenu({ card, onMove }: { card: RailCard; onMove: (dir: -1 | 1) => v
   return (
     <Menu.Root>
       <Menu.Trigger className="rcard-more" aria-label={`Actions for ${card.title} card`}>
-        ⋯
+        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+          <circle cx="3" cy="7" r="1.3" fill="currentColor" />
+          <circle cx="7" cy="7" r="1.3" fill="currentColor" />
+          <circle cx="11" cy="7" r="1.3" fill="currentColor" />
+        </svg>
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Content className="menu" align="end" sideOffset={4}>
-          <Menu.Label className="menu-label">
+        {/* 3px under the ⋯ button, right edge 2px inside it, as on the board. */}
+        <Menu.Content className="rcard-menu" align="end" sideOffset={3} alignOffset={2}>
+          <Menu.Label className="rcard-menu-label">
             {card.provider ? `Provided by ${card.provider} (extension)` : BUILT_IN}
           </Menu.Label>
-          <Menu.Separator className="menu-sep" />
-          <Menu.Item className="menu-item rcard-mi" onSelect={() => onMove(-1)}>
+          <Menu.Separator className="rcard-menu-sep" />
+          <Menu.Item className="rcard-mi" onSelect={() => onMove(-1)}>
             Move up<kbd>Alt+↑</kbd>
           </Menu.Item>
-          <Menu.Item className="menu-item rcard-mi" onSelect={() => onMove(1)}>
+          <Menu.Item className="rcard-mi" onSelect={() => onMove(1)}>
             Move down<kbd>Alt+↓</kbd>
           </Menu.Item>
-          <Menu.Item className="menu-item" onSelect={() => setHidden([card.id], true)}>
+          <Menu.Item className="rcard-mi" onSelect={() => setHidden([card.id], true)}>
             Hide card
           </Menu.Item>
           {card.provider && (
             <Menu.Item
-              className="menu-item"
+              className="rcard-mi"
               onSelect={() => {
                 /* extension settings arrive with extension loading (M2) */
               }}
@@ -106,24 +111,24 @@ function CardView({
         setDragId(null);
       }}
     >
-      <span
-        className="rcard-grip"
-        draggable
-        aria-hidden="true"
-        title="Drag to reorder"
-        onDragStart={(e) => {
-          setDragId(card.id);
-          if (ref.current) e.dataTransfer?.setDragImage?.(ref.current, 0, 0);
-          if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
-        }}
-        onDragEnd={() => {
-          setDragId(null);
-          setDrop(null);
-        }}
-      >
-        ⠿
-      </span>
       <div className="rcard-head">
+        <span
+          className="rcard-grip"
+          draggable
+          aria-hidden="true"
+          title="Drag to reorder (or Alt+↑/↓ on the header)"
+          onDragStart={(e) => {
+            setDragId(card.id);
+            if (ref.current) e.dataTransfer?.setDragImage?.(ref.current, 0, 0);
+            if (e.dataTransfer) e.dataTransfer.effectAllowed = "move";
+          }}
+          onDragEnd={() => {
+            setDragId(null);
+            setDrop(null);
+          }}
+        >
+          <GripIcon />
+        </span>
         <h3 id={`${uid}-t`}>
           <button
             ref={toggle}
