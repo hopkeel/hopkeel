@@ -8,12 +8,16 @@
 //! Unlock error mapping from `age::DecryptError` (decided in this order):
 //! - header unparseable/truncated (`Decryptor::new_buffered` fails, any variant) -> `KeyFileDamaged`
 //! - header parses but is not a scrypt recipient (`!is_scrypt()`) -> `KeyFileDamaged`
-//! - `DecryptionFailed` (scrypt AEAD), `NoMatchingKeys`, `InvalidMac`, `KeyDecryptionFailed`
-//!   -> `WrongPassphrase`
-//! - `InvalidHeader`, `UnknownFormat`, `ExcessiveWork`, `Io`, anything else in `decrypt` -> `KeyFileDamaged`
+//! - ONLY `DecryptionFailed` (the scrypt stanza AEAD failed to unwrap the file key) -> `WrongPassphrase`
+//! - every other `decrypt` error (`InvalidMac`, `NoMatchingKeys`, `InvalidHeader`, `UnknownFormat`,
+//!   `ExcessiveWork`, `Io`, ...) -> `KeyFileDamaged`. age 0.12 checks the header MAC only after the
+//!   passphrase unwrapped the file key, so `InvalidMac` means the header is damaged.
 //! - header decrypts but the payload stream fails (truncated/corrupt body) -> `KeyFileDamaged`
-//! - payload decrypts but is not our format, or `device.pub.toml`/`recovery.pub` is
-//!   missing or unparseable -> `KeyFileDamaged`
+//! - payload not in our format, `device.pub.toml`/`recovery.pub` missing, bad, or not matching the
+//!   decrypted keys -> `KeyFileDamaged`
+//!
+//! Limit: a corrupted scrypt salt, `log_n` or stanza body also fails the unwrap AEAD, so it is
+//! indistinguishable from a wrong passphrase and reported as `WrongPassphrase`.
 //!
 //! Unlock never writes.
 
@@ -34,7 +38,6 @@ use crate::{CoreError, Result};
 
 const MAGIC: &[u8; 4] = b"HLK1";
 const DEVICE_FILE: &str = "device.age";
-const BACKUP_FILE: &str = "device.age.bak";
 const PUB_FILE: &str = "device.pub.toml";
 const RECOVERY_FILE: &str = "recovery.pub";
 
@@ -112,6 +115,24 @@ fn take_field<'a>(b: &mut &'a [u8]) -> Option<&'a str> {
     std::str::from_utf8(f).ok()
 }
 
+fn refuse_symlink(p: &Path) -> Result<()> {
+    match p.symlink_metadata() {
+        Ok(m) if m.file_type().is_symlink() => {
+            Err(CoreError::Conflict(format!("{} is a symlink", p.display())))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// Make the renames/links durable (unix only; directories cannot be fsynced on Windows).
+fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir)?.sync_all()?;
+    #[cfg(not(unix))]
+    let _ = dir;
+    Ok(())
+}
+
 fn tmp_for(path: &Path) -> PathBuf {
     let name = path.file_name().expect("file name").to_string_lossy();
     path.with_file_name(format!(".{name}.{}.tmp", ulid::Ulid::generate()))
@@ -138,13 +159,21 @@ struct Fresh {
 }
 
 fn fresh(name: &str, passphrase: &SecretString, log_n: Option<u8>) -> Result<Fresh> {
+    if log_n.is_some_and(|n| !(1..=30).contains(&n)) {
+        return Err(CoreError::Crypto(
+            "scrypt work factor must be 1..=30".into(),
+        ));
+    }
     let identity = Identity::generate();
     let ssh = ssh_key::PrivateKey::random(&mut OsRng, Algorithm::Ed25519).map_err(crypto)?;
     let id = EntityId::new();
 
     let age_str = identity.to_string();
     let ssh_str = ssh.to_openssh(LineEnding::LF).map_err(crypto)?;
-    let mut payload = Zeroizing::new(MAGIC.to_vec());
+    let mut payload = Zeroizing::new(Vec::with_capacity(
+        MAGIC.len() + 8 + age_str.expose_secret().len() + ssh_str.len(),
+    ));
+    payload.extend_from_slice(MAGIC);
     put_field(&mut payload, age_str.expose_secret().as_bytes());
     put_field(&mut payload, ssh_str.as_bytes());
 
@@ -190,8 +219,8 @@ impl KeyStore {
         Self::create_inner(dir, passphrase, device_name, None)
     }
 
-    /// Test-only: a low scrypt work factor keeps the suite fast. Production never calls this.
-    #[doc(hidden)]
+    /// Test-only (feature `test-kdf`): a low scrypt work factor keeps the suite fast.
+    #[cfg(feature = "test-kdf")]
     pub fn create_with_work_factor(
         dir: &Path,
         passphrase: &SecretString,
@@ -207,12 +236,15 @@ impl KeyStore {
         name: &str,
         log_n: Option<u8>,
     ) -> Result<(KeyStore, RecoveryKey)> {
-        let device = dir.join(DEVICE_FILE);
-        if device.symlink_metadata().is_ok() {
-            return Err(CoreError::Conflict(format!(
-                "{} already exists",
-                device.display()
-            )));
+        refuse_symlink(dir)?;
+        for n in [DEVICE_FILE, PUB_FILE, RECOVERY_FILE] {
+            let p = dir.join(n);
+            if p.symlink_metadata().is_ok() {
+                return Err(CoreError::Conflict(format!(
+                    "{} already exists",
+                    p.display()
+                )));
+            }
         }
         let mut b = fs::DirBuilder::new();
         b.recursive(true);
@@ -224,24 +256,32 @@ impl KeyStore {
         let recovery = RecoveryKey(Identity::generate());
         let rec_pub = recovery.recipient();
 
-        // device.age is the commit point and goes last; hard_link fails if it appeared meanwhile.
-        let tmps: Vec<PathBuf> = [RECOVERY_FILE, PUB_FILE, DEVICE_FILE]
-            .iter()
-            .map(|n| tmp_for(&dir.join(n)))
-            .collect();
+        // Every file is published with hard_link, which fails instead of overwriting, so a
+        // concurrent create that lost the race cannot clobber the winner. device.age goes last
+        // (it is the commit point); on failure we remove only the files we linked.
+        // shortcut: needs a filesystem with hard links (not FAT/exFAT).
+        let names = [RECOVERY_FILE, PUB_FILE, DEVICE_FILE];
+        let tmps: Vec<PathBuf> = names.iter().map(|n| tmp_for(&dir.join(n))).collect();
+        let mut linked = vec![];
         let res = (|| -> std::io::Result<()> {
             write_tmp(&tmps[0], rec_pub.to_string().as_bytes())?;
             write_tmp(&tmps[1], f.pub_toml.as_bytes())?;
             write_tmp(&tmps[2], &f.device_age)?;
-            fs::rename(&tmps[0], dir.join(RECOVERY_FILE))?;
-            fs::rename(&tmps[1], dir.join(PUB_FILE))?;
-            // shortcut: hard links are needed for no-overwrite publish; FAT-like fs unsupported.
-            fs::hard_link(&tmps[2], &device)
+            for (t, n) in tmps.iter().zip(names) {
+                fs::hard_link(t, dir.join(n))?;
+                linked.push(dir.join(n));
+            }
+            sync_dir(dir)
         })();
         for t in &tmps {
             let _ = fs::remove_file(t);
         }
-        res?;
+        if let Err(e) = res {
+            for l in linked {
+                let _ = fs::remove_file(l);
+            }
+            return Err(e.into());
+        }
         Ok((
             KeyStore {
                 id: f.id,
@@ -256,6 +296,14 @@ impl KeyStore {
 
     /// Decrypt `dir/device.age`. Read-only; see the module docs for the error mapping.
     pub fn unlock(dir: &Path, passphrase: &SecretString) -> Result<KeyStore> {
+        for p in [
+            dir,
+            &dir.join(DEVICE_FILE),
+            &dir.join(PUB_FILE),
+            &dir.join(RECOVERY_FILE),
+        ] {
+            refuse_symlink(p)?;
+        }
         let blob = fs::read(dir.join(DEVICE_FILE))?;
         let dec = age::Decryptor::new_buffered(&blob[..]).map_err(damaged)?;
         if !dec.is_scrypt() {
@@ -265,10 +313,7 @@ impl KeyStore {
         let mut r = dec
             .decrypt(std::iter::once(&ident as _))
             .map_err(|e| match e {
-                DecryptError::DecryptionFailed
-                | DecryptError::NoMatchingKeys
-                | DecryptError::InvalidMac
-                | DecryptError::KeyDecryptionFailed => CoreError::WrongPassphrase,
+                DecryptError::DecryptionFailed => CoreError::WrongPassphrase,
                 other => damaged(other),
             })?;
         let mut buf = Zeroizing::new(Vec::with_capacity(blob.len()));
@@ -284,6 +329,11 @@ impl KeyStore {
 
         let p: PubFile = toml::from_str(&fs::read_to_string(dir.join(PUB_FILE)).map_err(damaged)?)
             .map_err(damaged)?;
+        if p.age_recipient != identity.to_public().to_string()
+            || ssh.public_key().to_openssh().ok().as_deref() != Some(p.ssh_public_key.as_str())
+        {
+            return Err(damaged("public key file does not match device key"));
+        }
         let recovery = fs::read_to_string(dir.join(RECOVERY_FILE))
             .map_err(damaged)?
             .trim()
@@ -300,8 +350,8 @@ impl KeyStore {
 
     /// Replace the device keypair using the recovery key, protecting it with `new_passphrase`.
     /// The new files are fully written before anything is replaced; the old key file is kept as
-    /// `device.age.bak` (still encrypted under the old passphrase) so a failed or regretted
-    /// recovery loses nothing. The recovery recipient is unchanged. The caller then calls
+    /// `device.age.<ulid>.bak` (still encrypted under the old passphrase; unique, so no earlier
+    /// backup is ever overwritten) so a failed or regretted recovery loses nothing. The recovery recipient is unchanged. The caller then calls
     /// `Vault::reseal_all` with the recovery identity so secrets decrypt on the new device key.
     pub fn recover(
         dir: &Path,
@@ -311,8 +361,8 @@ impl KeyStore {
         Self::recover_inner(dir, recovery, new_passphrase, None)
     }
 
-    /// Test-only, see [`KeyStore::create_with_work_factor`].
-    #[doc(hidden)]
+    /// Test-only (feature `test-kdf`), see `create_with_work_factor`.
+    #[cfg(feature = "test-kdf")]
     pub fn recover_with_work_factor(
         dir: &Path,
         recovery: SecretString,
@@ -328,6 +378,14 @@ impl KeyStore {
         new_passphrase: &SecretString,
         log_n: Option<u8>,
     ) -> Result<KeyStore> {
+        for p in [
+            dir,
+            &dir.join(DEVICE_FILE),
+            &dir.join(PUB_FILE),
+            &dir.join(RECOVERY_FILE),
+        ] {
+            refuse_symlink(p)?;
+        }
         let rk = RecoveryKey::from_secret(&recovery)?;
         let stored: Recipient = fs::read_to_string(dir.join(RECOVERY_FILE))
             .map_err(damaged)?
@@ -350,7 +408,10 @@ impl KeyStore {
         let res = (|| -> std::io::Result<()> {
             write_tmp(&new_age, &f.device_age)?;
             write_tmp(&new_pub, f.pub_toml.as_bytes())?;
-            let (device, backup) = (dir.join(DEVICE_FILE), dir.join(BACKUP_FILE));
+            let (device, backup) = (
+                dir.join(DEVICE_FILE),
+                dir.join(format!("{DEVICE_FILE}.{}.bak", ulid::Ulid::generate())),
+            );
             let had_old = device.symlink_metadata().is_ok();
             if had_old {
                 fs::rename(&device, &backup)?;
@@ -363,7 +424,7 @@ impl KeyStore {
                 }
                 return Err(e);
             }
-            Ok(())
+            sync_dir(dir)
         })();
         let _ = fs::remove_file(&new_age);
         let _ = fs::remove_file(&new_pub);

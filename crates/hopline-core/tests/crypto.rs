@@ -18,6 +18,19 @@ fn new_store(d: &TempDir) -> (KeyStore, RecoveryKey) {
     KeyStore::create_with_work_factor(d.path(), &pass("hunter2"), "laptop", WF).unwrap()
 }
 
+fn baks(dir: &Path) -> Vec<std::path::PathBuf> {
+    let mut v: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| {
+            let n = p.file_name().unwrap().to_string_lossy().into_owned();
+            n.starts_with("device.age.") && n.ends_with(".bak")
+        })
+        .collect();
+    v.sort();
+    v
+}
+
 fn digest(p: &Path) -> Vec<u8> {
     fs::read(p).unwrap()
 }
@@ -163,6 +176,25 @@ fn secret_never_in_plaintext_on_disk() {
     }
     scan(d.path(), needle.as_bytes());
     let r = Repository::open(d.path()).unwrap();
+    // git objects are zlib-compressed on disk: search their decompressed contents too,
+    // after proving the secret file really is in the HEAD commit.
+    let tree = r.head().unwrap().peel_to_tree().unwrap();
+    assert!(tree
+        .get_path(Path::new(&format!("secrets/{id}.age")))
+        .is_ok());
+    let odb = r.odb().unwrap();
+    let mut objects = 0;
+    odb.foreach(|oid| {
+        let o = odb.read(*oid).unwrap();
+        assert!(!o
+            .data()
+            .windows(needle.len())
+            .any(|w| w == needle.as_bytes()));
+        objects += 1;
+        true
+    })
+    .unwrap();
+    assert!(objects >= 3);
     let msg = r
         .head()
         .unwrap()
@@ -204,7 +236,9 @@ fn recover_with_recovery_key_reseals() {
         rec.device_recipient().to_string(),
         old.device_recipient().to_string()
     );
-    assert_eq!(old_age, digest(&kd.path().join("device.age.bak")));
+    let baks = baks(kd.path());
+    assert_eq!(baks.len(), 1);
+    assert_eq!(old_age, digest(&baks[0]));
     assert!(KeyStore::unlock(kd.path(), &pass("new")).is_ok());
     assert!(matches!(
         KeyStore::unlock(kd.path(), &pass("old")).err().unwrap(),
@@ -255,4 +289,77 @@ fn put_secret_refuses_symlinked_secrets_dir() {
     std::os::unix::fs::symlink(out.path(), d.path().join("secrets")).unwrap();
     assert!(v.put_secret(pass("x"), &[ks.device_recipient()]).is_err());
     assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn corrupted_header_mac_with_correct_passphrase_is_damaged() {
+    let d = TempDir::new().unwrap();
+    new_store(&d);
+    let f = d.path().join("device.age");
+    let mut b = fs::read(&f).unwrap();
+    let at = b.windows(5).position(|w| w == b"\n--- ").unwrap() + 5;
+    b[at] = if b[at] == b'A' { b'B' } else { b'A' };
+    fs::write(&f, &b).unwrap();
+    let err = KeyStore::unlock(d.path(), &pass("hunter2")).err().unwrap();
+    assert!(matches!(err, CoreError::KeyFileDamaged(_)), "{err:?}");
+    assert_eq!(b, digest(&f));
+}
+
+#[test]
+fn create_refuses_if_any_key_file_exists() {
+    for name in ["recovery.pub", "device.pub.toml"] {
+        let d = TempDir::new().unwrap();
+        fs::write(d.path().join(name), b"keep me").unwrap();
+        assert!(KeyStore::create_with_work_factor(d.path(), &pass("p"), "n", WF).is_err());
+        assert_eq!(digest(&d.path().join(name)), b"keep me");
+        assert!(!d.path().join("device.age").exists());
+    }
+}
+
+#[test]
+fn bad_work_factor_is_an_error_not_a_panic() {
+    let d = TempDir::new().unwrap();
+    assert!(KeyStore::create_with_work_factor(d.path(), &pass("p"), "n", 0).is_err());
+    assert!(KeyStore::create_with_work_factor(d.path(), &pass("p"), "n", 31).is_err());
+}
+
+#[test]
+fn two_recovers_keep_both_backups() {
+    let d = TempDir::new().unwrap();
+    let (_ks, rk) = new_store(&d);
+    let first = digest(&d.path().join("device.age"));
+    KeyStore::recover_with_work_factor(d.path(), rk.display(), &pass("a"), WF).unwrap();
+    let second = digest(&d.path().join("device.age"));
+    KeyStore::recover_with_work_factor(d.path(), rk.display(), &pass("b"), WF).unwrap();
+    let mut got: Vec<_> = baks(d.path()).iter().map(|p| digest(p)).collect();
+    let mut want = vec![first, second];
+    got.sort();
+    want.sort();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn mismatched_pub_file_is_damaged() {
+    let d = TempDir::new().unwrap();
+    let other = TempDir::new().unwrap();
+    new_store(&d);
+    KeyStore::create_with_work_factor(other.path(), &pass("p"), "o", WF).unwrap();
+    fs::copy(
+        other.path().join("device.pub.toml"),
+        d.path().join("device.pub.toml"),
+    )
+    .unwrap();
+    let err = KeyStore::unlock(d.path(), &pass("hunter2")).err().unwrap();
+    assert!(matches!(err, CoreError::KeyFileDamaged(_)), "{err:?}");
+}
+
+#[cfg(unix)]
+#[test]
+fn unlock_refuses_symlinked_key_file() {
+    let d = TempDir::new().unwrap();
+    new_store(&d);
+    let real = d.path().join("real.age");
+    fs::rename(d.path().join("device.age"), &real).unwrap();
+    std::os::unix::fs::symlink(&real, d.path().join("device.age")).unwrap();
+    assert!(KeyStore::unlock(d.path(), &pass("hunter2")).is_err());
 }

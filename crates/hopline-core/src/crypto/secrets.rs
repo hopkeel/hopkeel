@@ -26,12 +26,12 @@ pub fn open(blob: &[u8], identity: &Identity) -> Result<SecretSlice<u8>> {
     let mut r = dec
         .decrypt(std::iter::once(identity as _))
         .map_err(crypto)?;
-    // Plaintext is smaller than the ciphertext, so this never reallocates (which would
-    // leave an unzeroized copy behind).
+    // Plaintext is smaller than the ciphertext, so reading never reallocates.
     let mut buf = Vec::with_capacity(blob.len());
-    if let Err(e) = r.read_to_end(&mut buf) {
-        buf.zeroize();
-        return Err(e.into());
-    }
-    Ok(SecretSlice::from(buf))
+    let res = r.read_to_end(&mut buf);
+    // Exact-size copy: converting `buf` directly could shrink it by realloc and leave the
+    // plaintext in freed memory.
+    let out = res.map(|n| SecretSlice::from(buf[..n].to_vec()));
+    buf.zeroize();
+    Ok(out?)
 }

@@ -454,7 +454,10 @@ impl Vault {
     }
 
     /// Re-seal every `secrets/*.age` to `recipients` as one mutation and one commit.
-    /// All files are decrypted and re-sealed in memory first, so a failure writes nothing.
+    /// All files are decrypted and re-sealed in memory first, so a decrypt/seal failure writes
+    /// nothing. A later write or commit failure can leave some files resealed (already
+    /// written, not rolled back); re-running with the recovery identity (a recipient of
+    /// everything) repairs it.
     pub fn reseal_all(
         &mut self,
         identity: &age::x25519::Identity,

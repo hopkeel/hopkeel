@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
 
+[features]
+# Lets tests use a cheap scrypt work factor. Never enabled for dependents.
+test-kdf = []
+
 [dependencies]
 age = "0.12.1"
 dirs = "6"
@@ -17,4 +21,5 @@ toml = "1.2.1"
 ulid = { version = "3.0.0", features = ["serde"] }
 
 [dev-dependencies]
+hopline-core = { path = ".", features = ["test-kdf"] }
 tempfile = "3"
