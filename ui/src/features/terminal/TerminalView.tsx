@@ -67,7 +67,11 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       t.open(el);
       try {
         const gl = new WebglAddon();
-        gl.onContextLoss(() => gl.dispose()); // continue on the DOM renderer
+        // Continue on the DOM renderer, painted now rather than on the next dirty row.
+        gl.onContextLoss(() => {
+          gl.dispose();
+          t.refresh(0, t.rows - 1);
+        });
         t.loadAddon(gl);
       } catch {
         /* no WebGL: DOM renderer */
@@ -84,9 +88,18 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
         return true;
       });
       // A hidden tab (display:none) measures 0x0; fitting then would shrink the remote PTY to 2x1.
+      // A WebGL canvas can lose its pixels while hidden and fit() repaints nothing at an unchanged size,
+      // so the first fit after being hidden repaints every row.
+      let wasHidden = true;
       const fitIfVisible = () => {
         const h = host.current;
-        if (h && h.clientWidth > 0 && h.clientHeight > 0) fit.fit();
+        if (!h || h.clientWidth === 0 || h.clientHeight === 0) {
+          wasHidden = true;
+          return;
+        }
+        fit.fit();
+        if (wasHidden) t.refresh(0, t.rows - 1);
+        wasHidden = false;
       };
       refit.current = fitIfVisible;
       fitIfVisible();

@@ -2,6 +2,8 @@ import { act, render } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const fit = vi.fn();
+const refresh = vi.fn();
+let lose: () => void = () => {};
 let roCb: () => void = () => {};
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
@@ -9,6 +11,7 @@ vi.mock("@xterm/xterm", () => ({
     options = {};
     cols = 80;
     rows = 24;
+    refresh = refresh;
     loadAddon() {}
     open() {}
     attachCustomKeyEventHandler() {}
@@ -32,7 +35,10 @@ vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
 vi.mock("@xterm/addon-webgl", () => ({
   WebglAddon: class {
-    onContextLoss() {}
+    onContextLoss(cb: () => void) {
+      lose = cb;
+    }
+    dispose() {}
   },
 }));
 vi.mock("./useSession", () => ({ useSession: () => {} }));
@@ -42,6 +48,7 @@ import { TerminalView } from "./TerminalView";
 
 beforeEach(() => {
   fit.mockReset();
+  refresh.mockReset();
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -88,4 +95,52 @@ it("does not fit on rail toggle while the host is hidden (0x0)", async () => {
   fit.mockClear();
   act(() => toggleRail());
   expect(fit).not.toHaveBeenCalled();
+});
+
+const show = (host: HTMLElement, w: number, h: number) => {
+  Object.defineProperty(host, "clientWidth", { value: w, configurable: true });
+  Object.defineProperty(host, "clientHeight", { value: h, configurable: true });
+};
+
+it("repaints every row when a hidden tab is shown again", async () => {
+  const id = useSessions.getState().open({ quick: "a@b" });
+  const { container } = render(<TerminalView sessionId={id} />);
+  await new Promise((r) => setTimeout(r, 10));
+  const host = container.querySelector(".tv-term") as HTMLElement;
+  roCb();
+  expect(refresh).not.toHaveBeenCalled();
+  show(host, 800, 600);
+  roCb();
+  expect(refresh).toHaveBeenCalledTimes(1);
+  expect(refresh).toHaveBeenCalledWith(0, 23);
+  // Hidden again, then shown at the same size: still a full repaint.
+  show(host, 0, 0);
+  roCb();
+  show(host, 800, 600);
+  roCb();
+  expect(refresh).toHaveBeenCalledTimes(2);
+});
+
+it("does not force a full repaint on a resize while visible", async () => {
+  const id = useSessions.getState().open({ quick: "a@b" });
+  const { container } = render(<TerminalView sessionId={id} />);
+  await new Promise((r) => setTimeout(r, 10));
+  const host = container.querySelector(".tv-term") as HTMLElement;
+  show(host, 800, 600);
+  roCb();
+  refresh.mockClear();
+  fit.mockClear();
+  show(host, 900, 600);
+  roCb();
+  expect(fit).toHaveBeenCalledTimes(1);
+  expect(refresh).not.toHaveBeenCalled();
+});
+
+it("repaints on the DOM renderer when the WebGL context is lost", async () => {
+  const id = useSessions.getState().open({ quick: "a@b" });
+  render(<TerminalView sessionId={id} />);
+  await new Promise((r) => setTimeout(r, 10));
+  refresh.mockClear();
+  lose();
+  expect(refresh).toHaveBeenCalledWith(0, 23);
 });
