@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("../../bindings", () => ({
@@ -46,6 +46,7 @@ vi.mock("../../bindings", () => ({
   },
 }));
 import { commands } from "../../bindings";
+import { openEditor } from "../../state/ui";
 import { HostsTab } from "./HostsTab";
 
 beforeEach(() => vi.mocked(commands.moveHost).mockClear());
@@ -73,4 +74,20 @@ it("rail cards follow the clicked host, and a multi-selection shows the hint", a
   expect(screen.getByRole("row", { name: /^db-1\b/ })).not.toHaveAttribute("aria-current");
   fireEvent.click(screen.getByRole("checkbox", { name: "Select web" }));
   expect(within(aside).getByText("Select a host to see its details")).toBeInTheDocument();
+});
+
+it("filtering the clicked host out of the list clears the rail's host", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await screen.findByRole("row", { name: /^db-1\b/ }));
+  const aside = screen.getByRole("complementary", { name: "Rail" });
+  expect(within(aside).getByText("10.0.0.1:22")).toBeInTheDocument();
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter hosts" }), { target: { value: "web" } });
+  expect(within(aside).getByText("Select a host to see its details")).toBeInTheDocument();
+});
+
+it("New host from the palette opens the host editor", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  act(() => openEditor("host"));
+  expect(await screen.findByRole("dialog", { name: /host/i })).toBeInTheDocument();
 });

@@ -3,7 +3,7 @@ import { useShallow } from "zustand/shallow";
 import { commands, type ViewForm } from "../../bindings";
 import { bulk, mutate, useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
-import { useUi } from "../../state/ui";
+import { onOpenEditor } from "../../state/ui";
 import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
 import { FolderSettingsEditor } from "./FolderSettingsEditor";
@@ -105,22 +105,20 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const [view, setView] = useState<"list" | "grid">("list");
   const [filter, setFilter] = useState("");
   const [extraFolders, setExtraFolders] = useState<string[][]>([]);
-  const [selIds, setSelIds] = useState<string[]>([]);
+  const [picked, setPicked] = useState<{ sel: readonly string[]; current: string | null }>({ sel: [], current: null });
   const [dlg, setDlg] = useState<Dlg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // Editors requested from the palette: open the dialog during render, then clear the request after commit.
-  const editor = useUi((s) => s.editor);
-  const [seenEditor, setSeenEditor] = useState<typeof editor>(null);
-  if (editor !== seenEditor) {
-    setSeenEditor(editor);
-    if (editor?.kind === "host") setDlg({ k: "host", id: null });
-    else if (editor?.kind === "import") setDlg({ k: "import" });
-  }
-  useEffect(() => {
-    if (editor?.kind === "host" || editor?.kind === "import") useUi.setState({ editor: null });
-  }, [editor]);
+  // The palette's New host and Import open their dialog here.
+  useEffect(
+    () =>
+      onOpenEditor((kind) => {
+        if (kind === "host") setDlg({ k: "host", id: null });
+        else if (kind === "import") setDlg({ k: "import" });
+      }),
+    [],
+  );
 
   const connected = useMemo(() => new Set(connectedIds), [connectedIds]);
   // Recent changes when a session opens or goes up (the backend records it when connect returns), so reload then.
@@ -147,6 +145,10 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     return base.filter((h) => matchesView(h, q, ctx));
   }, [hosts, recent, connected, sel, viewForm, filter, vaultName]);
 
+  // The rail's host: the one checked host, else the current row; both pruned to the listing, as the table prunes them.
+  const listedIds = new Set(listed.map((h) => h.id));
+  const checked = picked.sel.filter((id) => listedIds.has(id));
+  const railIds = checked.length ? checked : picked.current && listedIds.has(picked.current) ? [picked.current] : [];
   const open = (id: string) => useSessions.getState().open({ hostId: id }, hosts.find((h) => h.id === id)?.label);
   const path = sel.kind === "folder" ? sel.path : ROOT;
   const allFolders = [...new Set([...hosts.map((h) => h.folder.join("/")), ...extraFolders.map((f) => f.join("/"))])]
@@ -268,7 +270,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         )}
         <HostTable
           hosts={listed}
-          onSelectionChange={setSelIds}
+          onSelectionChange={(ids, current) => setPicked({ sel: ids, current })}
           view={view}
           connected={connected}
           onOpen={open}
@@ -282,7 +284,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           Double-click or Enter to connect · drag rows onto a folder to move them · right-click or ⋯ for more
         </p>
       </main>
-      <Rail tabId="hosts" hostId={selIds.length === 1 ? (selIds[0] ?? null) : null} />
+      <Rail tabId="hosts" hostId={railIds.length === 1 ? (railIds[0] ?? null) : null} />
 
       {dlg?.k === "host" && <HostEditor hostId={dlg.id} folder={path} onClose={() => setDlg(null)} />}
       {dlg?.k === "folder" && <FolderSettingsEditor folder={path} onClose={() => setDlg(null)} />}

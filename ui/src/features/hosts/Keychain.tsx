@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useHosts } from "../../state/hosts";
-import { useUi } from "../../state/ui";
+import { onOpenEditor } from "../../state/ui";
 import { AUTH } from "./common";
 import { IdentityEditor } from "./IdentityEditor";
 import { KeysPanel } from "./KeysPanel";
@@ -21,19 +21,16 @@ export function Keychain() {
   useEffect(() => {
     refresh();
   }, [refresh]);
-  // A palette request opens a new identity: switch during render, clear the request after commit.
-  const editor = useUi((s) => s.editor);
-  const [seenEditor, setSeenEditor] = useState<typeof editor>(null);
-  if (editor !== seenEditor) {
-    setSeenEditor(editor);
-    if (editor?.kind === "identity") {
-      setSub("Identities");
-      setSelId(null);
-    }
-  }
-  useEffect(() => {
-    if (editor?.kind === "identity") useUi.setState({ editor: null });
-  }, [editor]);
+  // The palette's New identity. When the Keychain is not open yet it mounts on exactly this state.
+  useEffect(
+    () =>
+      onOpenEditor((kind) => {
+        if (kind !== "identity") return;
+        setSub("Identities");
+        setSelId(null);
+      }),
+    [],
+  );
 
   function onKey(e: KeyboardEvent) {
     const i = SUBS.indexOf(sub);

@@ -2,9 +2,7 @@ import { create } from "zustand";
 
 export type EditorKind = "host" | "identity" | "import";
 type Store = {
-  /** Set by the palette; the owning view opens the editor and clears it. */
-  editor: { kind: EditorKind } | null;
-  /** The active tab id, mirrored from Shell so commands can act on it. */
+  /** The active tab id: Shell renders it (falling back to Hosts), commands act on it. */
   active: string;
   /** Registered by Shell; closes a tab exactly like Ctrl+W (Hosts never closes, focus returns to Hosts). */
   closeTab: (id: string) => void;
@@ -36,7 +34,6 @@ const readOpen = () => {
 };
 
 export const useUi = create<Store>(() => ({
-  editor: null,
   active: "hosts",
   closeTab: () => {},
   onLocked: () => {},
@@ -59,4 +56,14 @@ export const showCards = () => {
   if (!useUi.getState().railOpen) toggleRail();
   setCardsOpen(useUi.getState().active);
 };
-export const openEditor = (kind: EditorKind) => useUi.setState({ editor: { kind } });
+export const setActive = (active: string) => useUi.setState({ active });
+
+type EditorOpener = (kind: EditorKind) => void;
+const editorOpeners = new Set<EditorOpener>();
+/** Views that own an editor (and Shell, which shows the right tab) register here; returns the unregister. */
+export const onOpenEditor = (f: EditorOpener) => {
+  editorOpeners.add(f);
+  return () => void editorOpeners.delete(f);
+};
+/** Called by the palette: each registered view opens its editor directly, no store round trip. */
+export const openEditor = (kind: EditorKind) => editorOpeners.forEach((f) => f(kind));

@@ -1,5 +1,5 @@
 import * as Menu from "@radix-ui/react-dropdown-menu";
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { HostSummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 
@@ -13,7 +13,9 @@ type Props = {
   onMove: (ids: string[]) => void;
   onDelete: (id: string) => void;
   onAddTag: (ids: string[]) => void;
-  onSelectionChange?: (ids: string[]) => void;
+  /** Called from the handlers that change the selection: the checked ids and the last row clicked or arrowed to.
+   * The parent prunes both against `hosts`, as the table does when the listing changes. */
+  onSelectionChange?: (sel: readonly string[], current: string | null) => void;
 };
 
 /** Marks drags that carry host rows; anything else (a file from the OS) is external. */
@@ -56,21 +58,22 @@ export function HostTable(p: Props) {
     setFocus((f) => Math.min(f, Math.max(hosts.length - 1, 0)));
   }
 
-  useEffect(() => {
-    onSelectionChange?.(sel.size ? [...sel] : current ? [current] : []);
-  }, [sel, current, onSelectionChange]);
-
-  const toggle = (id: string) =>
-    setSel((s) => {
-      const n = new Set(s);
-      if (n.has(id)) n.delete(id);
-      else n.add(id);
-      return n;
-    });
-  const moveFocus = (i: number) => {
+  // Every selection change goes through here, from an event handler (R-04).
+  const select = (s: Set<string>, c: string | null) => {
+    setSel(s);
+    setCurrent(c);
+    onSelectionChange?.([...s], c);
+  };
+  const toggled = (id: string) => {
+    const n = new Set(sel);
+    if (n.has(id)) n.delete(id);
+    else n.add(id);
+    return n;
+  };
+  const moveFocus = (i: number, s: Set<string> = sel) => {
     const j = Math.max(0, Math.min(hosts.length - 1, i));
     setFocus(j);
-    setCurrent(hosts[j]?.id ?? null);
+    select(s, hosts[j]?.id ?? null);
     rows.current[j]?.focus();
   };
 
@@ -78,14 +81,13 @@ export function HostTable(p: Props) {
     const id = hosts[i]?.id;
     if (id === undefined) return;
     setFocus(i);
-    setCurrent(id);
     if (e.shiftKey) {
       const [a, b] = [Math.min(anchor.current, i), Math.max(anchor.current, i)];
-      setSel(new Set(hosts.slice(a, b + 1).map((h) => h.id)));
+      select(new Set(hosts.slice(a, b + 1).map((h) => h.id)), id);
       return;
     }
     anchor.current = i;
-    if (e.metaKey || e.ctrlKey) toggle(id);
+    select(e.metaKey || e.ctrlKey ? toggled(id) : sel, id);
   }
 
   function onKey(e: KeyboardEvent, i: number) {
@@ -102,9 +104,8 @@ export function HostTable(p: Props) {
     }[e.key];
     if (to !== undefined) {
       e.preventDefault();
-      moveFocus(to);
       const target = hosts[Math.max(0, Math.min(hosts.length - 1, to))];
-      if (e.shiftKey && target) setSel((s) => new Set(s).add(target.id));
+      moveFocus(to, e.shiftKey && target ? new Set(sel).add(target.id) : sel);
       return;
     }
     if (e.key === "Enter") {
@@ -113,7 +114,7 @@ export function HostTable(p: Props) {
     } else if (e.key === " ") {
       e.preventDefault();
       anchor.current = i;
-      toggle(id);
+      select(toggled(id), current);
     } else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
       e.preventDefault();
       setMenuFor(id);
@@ -141,7 +142,7 @@ export function HostTable(p: Props) {
     draggable: true,
     onClick: (e: MouseEvent) => onClick(e, i),
     onDoubleClick: (e: MouseEvent) => {
-      if (!(e.target as HTMLElement).closest("input, button")) p.onOpen(h.id);
+      if (!(e.target instanceof Element && e.target.closest("input, button"))) p.onOpen(h.id);
     },
     onKeyDown: (e: KeyboardEvent) => onKey(e, i),
     onContextMenu: (e: MouseEvent) => {
@@ -158,7 +159,7 @@ export function HostTable(p: Props) {
       aria-label={`Select ${h.label}`}
       checked={sel.has(h.id)}
       onClick={(e) => e.stopPropagation()}
-      onChange={() => toggle(h.id)}
+      onChange={() => select(toggled(h.id), current)}
     />
   );
   const dot = (h: HostSummary) => (
@@ -221,7 +222,7 @@ export function HostTable(p: Props) {
               <button className="btn btn-sm" onClick={() => p.onAddTag(selected)}>
                 Add tag
               </button>
-              <button className="btn btn-sm" onClick={() => setSel(new Set())}>
+              <button className="btn btn-sm" onClick={() => select(new Set(), current)}>
                 Clear
               </button>
             </div>

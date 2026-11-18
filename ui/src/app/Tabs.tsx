@@ -10,6 +10,7 @@ import "./app.css";
 export const HOSTS = "hosts";
 export const TOOLS = { "tool:keychain": "Keychain" } as const;
 export type ToolId = keyof typeof TOOLS;
+export const isToolId = (id: string): id is ToolId => Object.prototype.hasOwnProperty.call(TOOLS, id);
 
 /** Cmd+1 on macOS, Ctrl+1 elsewhere. */
 export const isHostsShortcut = (e: globalThis.KeyboardEvent) =>

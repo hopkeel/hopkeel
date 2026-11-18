@@ -60,6 +60,7 @@ it("shows an env tag from the host's tags", () => {
 it("Ctrl+W closes the active tab but not Hosts; in the terminal only Ctrl+Shift+W does", async () => {
   open("a@b");
   open("c@d");
+  useUi.setState({ active: "hosts" }); // opening focused c@d; start on Hosts
   render(<Shell />);
   await userEvent.keyboard("{Control>}w{/Control}");
   expect(screen.getByRole("tab", { name: /Hosts/ })).toBeInTheDocument();

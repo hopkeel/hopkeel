@@ -12,11 +12,11 @@ import { SetupScreen } from "../features/unlock/SetupScreen";
 import { UnlockScreen } from "../features/unlock/UnlockScreen";
 import { CommandPalette } from "../features/palette/CommandPalette";
 import { useSessions } from "../state/sessions";
-import { toggleRail, useUi } from "../state/ui";
+import { onOpenEditor, setActive, toggleRail, useUi } from "../state/ui";
 import {
   HOSTS,
-  TOOLS,
   Tabs,
+  isToolId,
   isCloseTabShortcut,
   isRailShortcut,
   isHostsShortcut,
@@ -32,55 +32,41 @@ import "../features/unlock/unlock.css";
 export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   // Ids only: each TerminalView selects its own session (P-02).
   const ids = useSessions(useShallow((s) => Object.keys(s.sessions)));
-  const [active, setActive] = useState(HOSTS);
+  // The store holds the active id (set by tab clicks, shortcuts, closing, and sessions.open); a stale id shows Hosts.
+  const active = useUi((s) => s.active);
   // Closable tool tabs (M1: only the Keychain); they stay mounted while hidden.
   const [tools, setTools] = useState<ToolId[]>([]);
-  const current = active === HOSTS || ids.includes(active) || tools.includes(active as ToolId) ? active : HOSTS;
+  const current =
+    active === HOSTS || ids.includes(active) || (isToolId(active) && tools.includes(active)) ? active : HOSTS;
   const openTool = useCallback((id: string) => {
-    if (!(id in TOOLS)) return;
-    setTools((t) => (t.includes(id as ToolId) ? t : [...t, id as ToolId]));
+    if (!isToolId(id)) return;
+    setTools((t) => (t.includes(id) ? t : [...t, id]));
     setActive(id);
   }, []);
 
-  // Newly opened sessions take focus. Adjusted during render, so the new tab shows on the first paint.
-  const [seen, setSeen] = useState<string[]>(ids);
-  const added = ids.filter((i) => !seen.includes(i));
-  if (added.length || seen.length !== ids.length) {
-    const last = added[added.length - 1];
-    if (last !== undefined) setActive(last);
-    setSeen(ids);
-  }
-
-  // Mirror the active tab for the Close tab command.
-  useEffect(() => {
-    useUi.setState({ active: current });
-  }, [current]);
-  // Editors requested from the palette: Hosts owns host/import, the Keychain owns identity.
-  // Adjusted during render when the request changes; `null` first so a request made before mount still applies.
-  const editor = useUi((s) => s.editor);
-  const [seenEditor, setSeenEditor] = useState<typeof editor>(null);
-  if (editor !== seenEditor) {
-    setSeenEditor(editor);
-    if (editor?.kind === "identity") openTool("tool:keychain");
-    else if (editor) setActive(HOSTS);
-  }
+  // The palette's New host/import/identity: show the owning tab; the view itself opens the editor.
+  useEffect(
+    () => onOpenEditor((kind) => (kind === "identity" ? openTool("tool:keychain") : setActive(HOSTS))),
+    [openTool],
+  );
 
   const close = useSessions((s) => s.close);
   const closeTab = useCallback(
     (id: string) => {
       if (id === HOSTS) return;
-      const wasActive = current === id;
+      const wasActive = useUi.getState().active === id;
       if (wasActive) setActive(HOSTS);
-      if (id in TOOLS) setTools((t) => t.filter((x) => x !== id));
+      if (isToolId(id)) setTools((t) => t.filter((x) => x !== id));
       else close(id);
       if (wasActive) setTimeout(() => document.getElementById("tab-hosts")?.focus(), 0);
     },
-    [current, close],
+    [close],
   );
 
   // The palette's Close tab command uses the same path as Ctrl+W.
   useEffect(() => {
     useUi.setState({ closeTab });
+    return () => useUi.setState({ closeTab: () => {} });
   }, [closeTab]);
 
   useEffect(() => {

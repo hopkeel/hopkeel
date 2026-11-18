@@ -47,10 +47,12 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       t.loadAddon(new Unicode11Addon());
       t.unicode.activeVersion = "11";
       // shortcut: links are not opened in M1 (no opener plugin/capability yet); revisit with the opener plugin and a confirm.
+      let toastTimer: ReturnType<typeof setTimeout> | undefined;
       t.loadAddon(
         new WebLinksAddon(() => {
           setToast("Opening links arrives later");
-          setTimeout(() => setToast(null), 2500);
+          clearTimeout(toastTimer);
+          toastTimer = setTimeout(() => setToast(null), 2500);
         }),
       );
       t.open(el);
@@ -96,6 +98,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       ro.observe(el);
       setTerm(t);
       return () => {
+        clearTimeout(toastTimer);
         ro.disconnect();
         t.dispose();
         setTerm(null);

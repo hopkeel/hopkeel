@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { setActive } from "./ui";
 import type { ChainProgressDto, MismatchDetails, SessionEvent, TerminalForm } from "../bindings";
 
 export type Target = { hostId: string | null; quick: string | null };
@@ -54,6 +55,8 @@ export const useSessions = create<Store>((set) => ({
         },
       },
     }));
+    // A newly opened session takes focus.
+    setActive(id);
     return id;
   },
   // The backend session itself is closed by useSession's cleanup when the view unmounts.

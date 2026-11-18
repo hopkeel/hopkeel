@@ -37,8 +37,15 @@ vi.mock("@xterm/addon-fit", () => ({
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 // oxlint-disable-next-line typescript/no-extraneous-class -- empty stand-in for a constructor the view calls
 vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
-// oxlint-disable-next-line typescript/no-extraneous-class -- empty stand-in for a constructor the view calls
-vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
+let openLink: () => void = () => {};
+vi.mock("@xterm/addon-web-links", () => ({
+  // oxlint-disable-next-line typescript/no-extraneous-class -- stand-in that captures the link handler the view passes
+  WebLinksAddon: class {
+    constructor(onLink: () => void) {
+      openLink = onLink;
+    }
+  },
+}));
 vi.mock("@xterm/addon-webgl", () => ({
   WebglAddon: class {
     onContextLoss(cb: () => void) {
@@ -214,4 +221,20 @@ it("applies the host's resolved settings when the session opens, refitting only 
   expect(opts).toMatchObject({ fontFamily: "JetBrains Mono, monospace", fontSize: 12 });
   expect(fit).toHaveBeenCalledTimes(1);
   expect(refresh).not.toHaveBeenCalled();
+});
+
+it("clears the link toast's timer on unmount", async () => {
+  vi.useFakeTimers();
+  try {
+    const id = useSessions.getState().open({ quick: "a@b" });
+    const { unmount } = render(<TerminalView sessionId={id} />);
+    await act(async () => {}); // xterm is created once the font-load promise settles
+    act(() => openLink());
+    expect(screen.getByText("Opening links arrives later")).toBeInTheDocument();
+    expect(vi.getTimerCount()).toBeGreaterThan(0);
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
 });

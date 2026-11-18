@@ -1,4 +1,4 @@
-import { render, screen } from "@testing-library/react";
+import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -11,7 +11,8 @@ vi.mock("../features/prompts/PromptHost", () => ({ PromptHost: () => null }));
 vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => <div>hosts-stub</div> }));
 vi.mock("../features/hosts/Keychain", () => ({ Keychain: () => null }));
 vi.mock("../features/terminal/TerminalView", () => ({ TerminalView: () => null }));
-import { App } from "./App";
+import { openEditor } from "../state/ui";
+import { App, Shell } from "./App";
 
 beforeEach(() => {
   appStatus.mockReset();
@@ -40,4 +41,13 @@ it("shows an error with Retry when appStatus fails", async () => {
   expect(screen.getByRole("img", { name: "Hopline" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Close window" })).toBeInTheDocument();
   expect(await screen.findByRole("button", { name: /unlock/i })).toBeInTheDocument();
+});
+
+it("palette editors show their owning tab: New identity opens the Keychain, New host returns to Hosts", async () => {
+  render(<Shell />);
+  expect(screen.queryByRole("tab", { name: "Keychain" })).toBeNull();
+  act(() => openEditor("identity"));
+  expect(screen.getByRole("tab", { name: "Keychain" })).toHaveAttribute("aria-selected", "true");
+  act(() => openEditor("host"));
+  expect(screen.getByRole("tab", { name: "Hosts" })).toHaveAttribute("aria-selected", "true");
 });
