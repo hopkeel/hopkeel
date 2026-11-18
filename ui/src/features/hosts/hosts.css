@@ -213,8 +213,11 @@ textarea {
   border-radius: 6px;
   overflow: hidden;
 }
+/* `.editor .seg label` outranks `.editor label` (a column), so a segment stays one row inside editors too. */
 .seg button,
-.seg label {
+.seg label,
+.editor .seg label {
+  flex-direction: row;
   height: 28px;
   padding: 0 10px;
   background: transparent;
@@ -231,6 +234,10 @@ textarea {
 .seg label[data-on="true"] {
   background: var(--line);
   color: var(--text);
+}
+/* Content width, not stretched across an editor's column. */
+.editor .seg {
+  align-self: flex-start;
 }
 .seg input[type="radio"] {
   position: absolute;
