@@ -14,7 +14,16 @@ export function useSession(tabId: string, term: Terminal | null) {
     term.reset();
     let backendId: string | null = null;
     let disposed = false;
-    const batcher = createFrameBatcher((c, done) => term.write(c, done));
+    // Written bytes are acked so the backend keeps sending; output can arrive before the
+    // session id does, so acks wait for it.
+    let unacked = 0;
+    const ack = (n: number) => {
+      unacked += n;
+      if (!backendId || !unacked) return;
+      void commands.sessionAck(backendId, unacked).catch(() => {});
+      unacked = 0;
+    };
+    const batcher = createFrameBatcher((c, done) => term.write(c, done), undefined, ack);
     const onData = new Channel<ArrayBuffer>();
     onData.onmessage = (buf) => { if (!disposed) batcher.push(new Uint8Array(buf)); };
     const onEvent = new Channel<SessionEvent>();
@@ -38,6 +47,7 @@ export function useSession(tabId: string, term: Terminal | null) {
       (id) => {
         if (disposed) return void commands.sessionClose(id).catch(() => {});
         backendId = id;
+        ack(0);
         useSessions.getState().markUp(tabId);
         // The size may have changed while connecting; the debounced resize was dropped then.
         if (term.cols !== c0 || term.rows !== r0) void commands.sessionResize(id, term.cols, term.rows).catch(() => {});

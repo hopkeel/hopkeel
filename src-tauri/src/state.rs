@@ -41,6 +41,8 @@ pub struct Session {
     pub shell: Arc<ShellChannel>,
     pub pump: tokio::task::JoinHandle<()>,
     pub on_event: crate::commands::session::Sink<crate::commands::session::SessionEvent>,
+    /// Output flow control shared with the pump.
+    pub credit: Arc<crate::commands::session::Credit>,
 }
 
 impl Session {

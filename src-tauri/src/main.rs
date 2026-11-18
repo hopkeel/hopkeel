@@ -45,6 +45,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             session::connect,
             session::session_write,
             session::session_resize,
+            session::session_ack,
             session::session_close,
             prompt::respond_prompt,
         ])

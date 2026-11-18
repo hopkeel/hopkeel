@@ -128,6 +128,55 @@ fn quick_hop(user: &str, host: &str, port: u16, auth: ResolvedAuth) -> Hop {
     }
 }
 
+/// Unacked output above which the pump stops pulling shell output. The backlog then waits
+/// in the core's per-shell queue, whose 64 MiB cap closes the shell with "output buffer
+/// overflow"; russh's session loop is never blocked.
+pub const HIGH_WATER: usize = 16 * 1024 * 1024;
+
+/// Output sent to the webview that xterm has not yet written (acked via `session_ack`).
+/// `Channel::send` never waits for JavaScript, so this is the only backpressure.
+pub struct Credit(tokio::sync::watch::Sender<usize>);
+
+impl Credit {
+    pub fn new() -> Self {
+        Self(tokio::sync::watch::channel(0).0)
+    }
+    fn sent(&self, n: usize) {
+        self.0.send_modify(|u| *u += n);
+    }
+    /// Clamped at zero: the count comes from the webview.
+    pub fn ack(&self, n: usize) {
+        self.0.send_modify(|u| *u = u.saturating_sub(n));
+    }
+    async fn below_high_water(&self) {
+        let _ = self.0.subscribe().wait_for(|u| *u <= HIGH_WATER).await;
+    }
+}
+
+/// Forwards shell events to the UI, pausing while too much output is unacked. Always ends
+/// with exactly one `Closed`.
+async fn forward(
+    mut events: mpsc::Receiver<ShellEvent>,
+    credit: Arc<Credit>,
+    on_data: Sink<Vec<u8>>,
+    on_event: Sink<SessionEvent>,
+) {
+    loop {
+        credit.below_high_water().await;
+        let Some(ev) = events.recv().await else { break };
+        match ev {
+            ShellEvent::Data(b) => {
+                credit.sent(b.len());
+                on_data(b.to_vec());
+            }
+            ShellEvent::Exit(c) => on_event(SessionEvent::Exit(c)),
+            ShellEvent::Closed(r) => return on_event(SessionEvent::Closed(r)),
+        }
+    }
+    // The stream just ended.
+    on_event(SessionEvent::Closed(None));
+}
+
 enum Target {
     Host(hopline_core::model::EntityId),
     Quick(String, String, u16),
@@ -275,7 +324,7 @@ impl AppState {
                 env,
             })
             .await?;
-        let mut events = std::mem::replace(&mut shell.events, mpsc::channel(1).1);
+        let events = std::mem::replace(&mut shell.events, mpsc::channel(1).1);
         let id = hopline_core::model::EntityId::new().to_string();
         {
             let mut sessions = guard(&self.sessions);
@@ -284,23 +333,10 @@ impl AppState {
             }
             let (all, sid) = (self.sessions.clone(), id.clone());
             let events_sink = on_event.clone();
+            let credit = Arc::new(Credit::new());
+            let c = credit.clone();
             let pump = tokio::spawn(async move {
-                let mut closed = false;
-                while let Some(ev) = events.recv().await {
-                    match ev {
-                        ShellEvent::Data(b) => on_data(b.to_vec()),
-                        ShellEvent::Exit(c) => on_event(SessionEvent::Exit(c)),
-                        ShellEvent::Closed(r) => {
-                            on_event(SessionEvent::Closed(r));
-                            closed = true;
-                            break;
-                        }
-                    }
-                }
-                // The UI always gets a final Closed, even if the stream just ended.
-                if !closed {
-                    on_event(SessionEvent::Closed(None));
-                }
+                forward(events, c, on_data, on_event).await;
                 // Drops the session's Arc<Connection>, letting the pool evict it.
                 guard(&all).remove(&sid);
             });
@@ -312,6 +348,7 @@ impl AppState {
                     shell: Arc::new(shell),
                     pump,
                     on_event: events_sink,
+                    credit,
                 },
             );
         }
@@ -331,6 +368,16 @@ impl AppState {
 
     pub async fn session_write(&self, id: String, data: Vec<u8>) -> Result<()> {
         Ok(self.session_shell(&id)?.write(&data).await?)
+    }
+
+    /// The UI has written `bytes` more of this session's output.
+    pub fn session_ack(&self, id: &str, bytes: u32) -> Result<()> {
+        guard(&self.sessions)
+            .get(id)
+            .ok_or_else(|| AppError::not_found("session"))?
+            .credit
+            .ack(bytes as usize);
+        Ok(())
     }
 
     pub async fn session_resize(&self, id: String, cols: u16, rows: u16) -> Result<()> {
@@ -404,6 +451,13 @@ pub async fn session_resize(
     rows: u16,
 ) -> Result<()> {
     state.session_resize(id, cols, rows).await
+}
+
+/// Acknowledges output the terminal has written, so the backend keeps sending.
+#[tauri::command]
+#[specta::specta]
+pub async fn session_ack(state: State<'_, Arc<AppState>>, id: String, bytes: u32) -> Result<()> {
+    state.session_ack(&id, bytes)
 }
 
 #[tauri::command]
@@ -695,6 +749,39 @@ mod tests {
         let n = s.with(|u| Ok(u.vault.known_hosts().count())).unwrap();
         assert_eq!(n, 1);
         s.session_close(id).await.unwrap();
+    }
+
+    /// I1: the pump stops pulling shell output above HIGH_WATER unacked bytes (leaving it in
+    /// the core's capped queue) and resumes once the UI acks.
+    #[tokio::test]
+    async fn pump_pauses_above_high_water_and_resumes_on_ack() {
+        const MIB: usize = 1 << 20;
+        let (tx, rx) = mpsc::channel(64);
+        for _ in 0..20 {
+            tx.send(ShellEvent::Data(vec![0u8; MIB].into()))
+                .await
+                .unwrap();
+        }
+        tx.send(ShellEvent::Closed(None)).await.unwrap();
+        let (data, events, on_data, on_event) = capture();
+        let credit = Arc::new(Credit::new());
+        let task = tokio::spawn(forward(rx, credit.clone(), on_data, on_event));
+        let got = || data.lock().unwrap().len();
+        let settle = || tokio::time::sleep(std::time::Duration::from_millis(50));
+        until("first pause", || got() == HIGH_WATER + MIB).await;
+        settle().await;
+        assert_eq!(got(), HIGH_WATER + MIB, "paused above the high-water mark");
+        assert!(events.lock().unwrap().is_empty());
+
+        credit.ack(2 * MIB);
+        until("resume", || got() == HIGH_WATER + 3 * MIB).await;
+        settle().await;
+        assert_eq!(got(), HIGH_WATER + 3 * MIB, "paused again");
+
+        credit.ack(u32::MAX as usize); // a bogus ack clamps at zero
+        until("drained", || got() == 20 * MIB).await;
+        task.await.unwrap();
+        assert_eq!(*events.lock().unwrap(), vec![SessionEvent::Closed(None)]);
     }
 
     #[tokio::test]

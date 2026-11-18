@@ -35,6 +35,7 @@ const COMMANDS: &[&str] = &[
     "connect",
     "session_write",
     "session_resize",
+    "session_ack",
     "session_close",
     "respond_prompt",
 ];

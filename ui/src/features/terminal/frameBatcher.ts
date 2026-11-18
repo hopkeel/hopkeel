@@ -2,11 +2,11 @@
  * Queues channel chunks and writes at most `maxBytesPerFrame` per animation frame, with at
  * most one write in flight: the next flush is scheduled only after `done` (xterm's write
  * callback), so xterm's own write buffer never grows past one chunk.
- * `write` MUST call `done` exactly once, or output stalls.
- * Memory: the queue itself is unbounded here; it is bounded only by the backend's 64 MiB
- * per-shell cap on unflushed output.
+ * `write` MUST call `done` exactly once, or output stalls; a `write` that throws counts as done.
+ * Memory: `onWritten` reports each write's byte count once done; the caller acks it to the
+ * backend (`session_ack`), which stops sending past 16 MiB unacked. That bounds this queue.
  */
-export function createFrameBatcher(write: (chunk: Uint8Array, done: () => void) => void, maxBytesPerFrame = 1_048_576) {
+export function createFrameBatcher(write: (chunk: Uint8Array, done: () => void) => void, maxBytesPerFrame = 1_048_576, onWritten: (bytes: number) => void = () => {}) {
   let queue: Uint8Array[] = [];
   let handle: number | null = null;
   let inFlight = false;
@@ -32,12 +32,14 @@ export function createFrameBatcher(write: (chunk: Uint8Array, done: () => void) 
     if (!out.length) return;
     inFlight = true;
     let called = false;
-    write(out, () => {
+    const done = () => {
       if (called) return;
       called = true;
       inFlight = false;
+      onWritten(out.length);
       schedule();
-    });
+    };
+    try { write(out, done); } catch { done(); }
   };
 
   return {

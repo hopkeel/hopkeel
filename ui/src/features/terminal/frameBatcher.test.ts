@@ -61,3 +61,28 @@ test("frameBatcher ignores push after dispose", () => {
   expect(writes).toHaveLength(0);
   expect(frames).toHaveLength(0);
 });
+
+test("frameBatcher acks each write's byte count once xterm is done with it", () => {
+  const acks: number[] = [];
+  const dones: (() => void)[] = [];
+  const b = createFrameBatcher((_c, done) => { dones.push(done); }, CAP, (n) => acks.push(n));
+  b.push(new Uint8Array(2 * CAP + 5));
+  step();
+  expect(acks).toEqual([]); // written, not yet parsed
+  dones.shift()!(); step();
+  expect(acks).toEqual([CAP]);
+  dones.shift()!(); step();
+  dones.shift()!();
+  expect(acks).toEqual([CAP, CAP, 5]);
+});
+
+test("frameBatcher keeps going if a write throws", () => {
+  const acks: number[] = [];
+  let first = true;
+  const b = createFrameBatcher((_c, done) => { if (first) { first = false; throw new Error("boom"); } done(); }, CAP, (n) => acks.push(n));
+  b.push(new Uint8Array([1]));
+  step();
+  b.push(new Uint8Array([2, 3]));
+  step();
+  expect(acks).toEqual([1, 2]);
+});

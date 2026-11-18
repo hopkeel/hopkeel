@@ -54,6 +54,8 @@ export const commands = {
 	connect: (hostId: string | null, quick: string | null, cols: number, rows: number, onData: Channel<ArrayBuffer>, onEvent: Channel<SessionEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("connect", { hostId, quick, cols, rows, onData, onEvent }, options),
 	sessionWrite: (id: string, data: number[], options?: InvokeOptions) => __TAURI_INVOKE<null>("session_write", { id, data }, options),
 	sessionResize: (id: string, cols: number, rows: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_resize", { id, cols, rows }, options),
+	/**  Acknowledges output the terminal has written, so the backend keeps sending. */
+	sessionAck: (id: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_ack", { id, bytes }, options),
 	sessionClose: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_close", { id }, options),
 	/**  Answers a `prompt` event. Unknown or expired ids give `NotFound`. */
 	respondPrompt: (promptId: string, response: PromptResponse, options?: InvokeOptions) => __TAURI_INVOKE<null>("respond_prompt", { promptId, response }, options),
