@@ -151,16 +151,16 @@ it("repaints on the DOM renderer when the WebGL context is lost", async () => {
   expect(refresh).toHaveBeenCalledWith(0, 23);
 });
 
-it("shows the connection chain only for a multi-hop route", () => {
+it("has no via bar or status footer, and shows session warnings over the terminal", () => {
   const s = useSessions.getState();
-  const direct = s.open({ quick: "root@edge" });
-  s.applyEvent(direct, { type: "Progress", data: { hop_index: 0, label: "edge", state: { type: "Up" } } });
-  const { unmount } = render(<TerminalView sessionId={direct} />);
+  const id = s.open({ quick: "db" });
+  s.applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
+  s.applyEvent(id, { type: "Progress", data: { hop_index: 1, label: "db", state: { type: "Up" } } });
+  s.markUp(id);
+  const { container } = render(<TerminalView sessionId={id} />);
   expect(screen.queryByLabelText("Connection chain")).toBeNull();
-  unmount();
-  const multi = s.open({ quick: "db" });
-  s.applyEvent(multi, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
-  s.applyEvent(multi, { type: "Progress", data: { hop_index: 1, label: "db", state: { type: "Up" } } });
-  render(<TerminalView sessionId={multi} />);
-  expect(screen.getByLabelText("Connection chain")).toHaveTextContent("bastion");
+  expect(container.querySelector(".tv footer")).toBeNull(); // the rail keeps its own footer
+  expect(screen.queryByRole("status")).toBeNull();
+  act(() => s.applyEvent(id, { type: "Warning", data: "the accepted host key was not saved: disk full" }));
+  expect(screen.getByRole("status")).toHaveTextContent("1 warning(s): the accepted host key was not saved: disk full");
 });

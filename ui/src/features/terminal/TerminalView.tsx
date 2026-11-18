@@ -10,7 +10,6 @@ import { HOP_LABEL, useSessions } from "../../state/sessions";
 import { MismatchPanel } from "../prompts/HostKeyDialog";
 import { IS_MAC } from "../../app/platform";
 import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
-import { isDirect, useChainHops } from "../../app/tabInfo";
 import { useUi } from "../../state/ui";
 import { Rail } from "../rail/Rail";
 import "./terminal.css";
@@ -132,31 +131,13 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   }, [term, s?.state]);
 
   useSession(sessionId, term);
-  const hops = useChainHops(s?.hostId);
   if (!s) return null;
   const connecting = s.state === "connecting";
   const mismatch = s.error?.kind === "HostKeyMismatch";
-  const chain = s.progress.map((p) => p.label);
 
   return (
     <div className="tv-wrap">
       <div className="tv canvas">
-        {/* A direct connection has no hop line (owner, 2026-11-18). */}
-        {!isDirect(s, hops) && (
-          <div className="tv-chain" aria-label="Connection chain">
-            <span className="dim">via</span>
-            {chain.length ? (
-              chain.map((l, i) => (
-                <span key={i}>
-                  {i > 0 && <span className="dim"> › </span>}
-                  {l}
-                </span>
-              ))
-            ) : (
-              <span className="dim">{s.title}</span>
-            )}
-          </div>
-        )}
         <div className="tv-body">
           <div ref={host} className="tv-term" role="region" aria-label="Terminal" />
           {searching && (
@@ -174,6 +155,13 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
                     search.current?.[e.shiftKey ? "findPrevious" : "findNext"]((e.target as HTMLInputElement).value);
                 }}
               />
+            </div>
+          )}
+          {/* Session warnings (e.g. an accepted host key that was not saved) float over the terminal; the
+              owner removed the status footer, so they no longer take a row of their own. */}
+          {s.warnings.length > 0 && (
+            <div className="tv-warn" role="status" title={s.warnings.join("\n")}>
+              {s.warnings.length} warning(s): {s.warnings[s.warnings.length - 1]}
             </div>
           )}
           {toast && (
@@ -210,14 +198,6 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
             </div>
           )}
         </div>
-        <footer className="tv-foot">
-          <span>{s.state === "up" ? "Connected" : s.state === "closed" ? "Closed" : "Connecting"}</span>
-          {s.warnings.length > 0 && (
-            <span className="warn" title={s.warnings.join("\n")}>
-              {s.warnings.length} warning(s): {s.warnings[s.warnings.length - 1]}
-            </span>
-          )}
-        </footer>
       </div>
       <Rail tabId={sessionId} hostId={s.hostId} session={s} />
     </div>
