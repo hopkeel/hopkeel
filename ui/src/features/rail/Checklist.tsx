@@ -4,16 +4,25 @@ import { listRailCards, type RailCard } from "./cards";
 import { orderedCards, resetCards, setHidden, useRailPrefs } from "./prefs";
 
 const BUILT_IN = "Built into Hopline";
-const SEGS = [["all", "All"], ["core", "Built-in"], ["ext", "Extensions"]] as const;
+const SEGS = [
+  ["all", "All"],
+  ["core", "Built-in"],
+  ["ext", "Extensions"],
+] as const;
 
 function GroupBox({ on, total, ...p }: { on: number; total: number; name: string; onChange: () => void }) {
   const ref = useRef<HTMLInputElement>(null);
   const mixed = on > 0 && on < total;
-  useEffect(() => { if (ref.current) ref.current.indeterminate = mixed; }, [mixed]);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = mixed;
+  }, [mixed]);
   return (
     <label className="ck grp">
       <input ref={ref} type="checkbox" checked={on === total} onChange={p.onChange} aria-label={p.name} />
-      <span>{p.name}</span><span className="dim">{on} of {total}</span>
+      <span>{p.name}</span>
+      <span className="dim">
+        {on} of {total}
+      </span>
     </label>
   );
 }
@@ -25,7 +34,10 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
   const [q, setQ] = useState("");
   const [seg, setSeg] = useState<(typeof SEGS)[number][0]>("all");
   const root = useRef<HTMLDivElement>(null);
-  const close = () => { setCardsOpen(null); anchor.current?.focus(); };
+  const close = () => {
+    setCardsOpen(null);
+    anchor.current?.focus();
+  };
   useEffect(() => {
     const away = (e: PointerEvent) => {
       const t = e.target;
@@ -42,27 +54,76 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
   const ql = q.trim().toLowerCase();
   const rows = names
     .filter((n) => seg === "all" || (seg === "core") === (n === BUILT_IN))
-    .map((n) => { const all = groups.get(n) ?? []; return { name: n, all, list: all.filter((c) => !ql || c.title.toLowerCase().includes(ql) || n.toLowerCase().includes(ql)) }; })
+    .map((n) => {
+      const all = groups.get(n) ?? [];
+      return {
+        name: n,
+        all,
+        list: all.filter((c) => !ql || c.title.toLowerCase().includes(ql) || n.toLowerCase().includes(ql)),
+      };
+    })
     .filter((g) => g.list.length);
   const total = listRailCards().length;
   const hiddenN = cards.filter((c) => hiddenMap[c.id]).length;
 
   return (
-    <div ref={root} className="rail-pop" role="dialog" aria-label="Cards in the rail" onKeyDown={(e) => { if (e.key === "Escape") { e.stopPropagation(); close(); } }}>
-      <div className="pop-head"><b>Cards</b><span className="dim">{total - hiddenN} of {total} shown</span></div>
-      <input className="pop-q" type="search" autoFocus aria-label="Filter cards" placeholder="Filter cards" value={q} onChange={(e) => setQ(e.target.value)} />
+    <div
+      ref={root}
+      className="rail-pop"
+      role="dialog"
+      aria-label="Cards in the rail"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          e.stopPropagation();
+          close();
+        }
+      }}
+    >
+      <div className="pop-head">
+        <b>Cards</b>
+        <span className="dim">
+          {total - hiddenN} of {total} shown
+        </span>
+      </div>
+      <input
+        className="pop-q"
+        type="search"
+        autoFocus
+        aria-label="Filter cards"
+        placeholder="Filter cards"
+        value={q}
+        onChange={(e) => setQ(e.target.value)}
+      />
       <div role="group" aria-label="Show" className="pop-seg">
-        {SEGS.map(([id, label]) => <button key={id} aria-pressed={seg === id} onClick={() => setSeg(id)}>{label}</button>)}
+        {SEGS.map(([id, label]) => (
+          <button key={id} aria-pressed={seg === id} onClick={() => setSeg(id)}>
+            {label}
+          </button>
+        ))}
       </div>
       <div className="pop-list">
         {rows.map((g) => {
           const on = g.all.filter((c) => !hiddenMap[c.id]).length;
           return (
             <div key={g.name} role="group" aria-label={g.name}>
-              <GroupBox name={g.name} on={on} total={g.all.length} onChange={() => setHidden(g.all.map((c) => c.id), on === g.all.length)} />
+              <GroupBox
+                name={g.name}
+                on={on}
+                total={g.all.length}
+                onChange={() =>
+                  setHidden(
+                    g.all.map((c) => c.id),
+                    on === g.all.length,
+                  )
+                }
+              />
               {g.list.map((c) => (
                 <label key={c.id} className="ck sub">
-                  <input type="checkbox" checked={!hiddenMap[c.id]} onChange={() => setHidden([c.id], !hiddenMap[c.id])} />
+                  <input
+                    type="checkbox"
+                    checked={!hiddenMap[c.id]}
+                    onChange={() => setHidden([c.id], !hiddenMap[c.id])}
+                  />
                   <span>{c.title}</span>
                 </label>
               ))}
@@ -71,7 +132,18 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
         })}
         {rows.length === 0 && <span className="dim pop-none">No cards match.</span>}
       </div>
-      <div className="pop-foot"><button className="link-btn" onClick={() => { resetCards(); setQ(""); setSeg("all"); }}>Reset order and visibility</button></div>
+      <div className="pop-foot">
+        <button
+          className="link-btn"
+          onClick={() => {
+            resetCards();
+            setQ("");
+            setSeg("all");
+          }}
+        >
+          Reset order and visibility
+        </button>
+      </div>
     </div>
   );
 }

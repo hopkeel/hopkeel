@@ -22,17 +22,33 @@ const readOpen = () => {
   try {
     let v = localStorage.getItem(RAIL_KEY);
     const old = localStorage.getItem(OLD_KEY);
-    if (v == null && old != null) { v = old; localStorage.setItem(RAIL_KEY, old); }
+    if (v == null && old != null) {
+      v = old;
+      localStorage.setItem(RAIL_KEY, old);
+    }
     if (old != null) localStorage.removeItem(OLD_KEY);
     return v !== "0";
-  } catch { return true; }
+  } catch {
+    return true;
+  }
 };
 
-export const useUi = create<Store>(() => ({ editor: null, active: "hosts", onLocked: () => {}, locks: 0, railOpen: readOpen(), cardsOpen: null }));
+export const useUi = create<Store>(() => ({
+  editor: null,
+  active: "hosts",
+  onLocked: () => {},
+  locks: 0,
+  railOpen: readOpen(),
+  cardsOpen: null,
+}));
 export const toggleRail = () => {
   const railOpen = !useUi.getState().railOpen;
   useUi.setState({ railOpen });
-  try { localStorage.setItem(RAIL_KEY, railOpen ? "1" : "0"); } catch { /* not persisted */ }
+  try {
+    localStorage.setItem(RAIL_KEY, railOpen ? "1" : "0");
+  } catch {
+    /* not persisted */
+  }
 };
 export const setCardsOpen = (cardsOpen: string | null) => useUi.setState({ cardsOpen });
 /** Opens the rail if needed, then the Cards… checklist of the active tab. */

@@ -4,7 +4,13 @@ import { expect, test, vi } from "vitest";
 import { AuthPromptDialog } from "./AuthPromptDialog";
 import { HostKeyDialog, MismatchPanel } from "./HostKeyDialog";
 
-const info = { hop: "jump-db", host: "10.20.0.9", port: 22, fingerprint: "SHA256:abc123", randomart: "+--[ED25519]--+" };
+const info = {
+  hop: "jump-db",
+  host: "10.20.0.9",
+  port: 22,
+  fingerprint: "SHA256:abc123",
+  randomart: "+--[ED25519]--+",
+};
 
 test("HostKeyDialog default focus is Cancel and shows fingerprint", async () => {
   render(<HostKeyDialog info={info} onChoose={() => {}} />);
@@ -44,14 +50,42 @@ test("AuthPromptDialog clears values after send", async () => {
 });
 
 test("mismatch renders without trust button", () => {
-  render(<MismatchPanel error={{ message: "m", details: { hop: "bastion", host: "h.example", port: 22, presented: "SHA256:new", expected: ["SHA256:old1", "SHA256:old2"], sources: ["Vault"] } }} />);
+  render(
+    <MismatchPanel
+      error={{
+        message: "m",
+        details: {
+          hop: "bastion",
+          host: "h.example",
+          port: 22,
+          presented: "SHA256:new",
+          expected: ["SHA256:old1", "SHA256:old2"],
+          sources: ["Vault"],
+        },
+      }}
+    />,
+  );
   expect(screen.getByText("SHA256:new")).toBeInTheDocument();
   expect(screen.getByText("SHA256:old2")).toBeInTheDocument();
   expect(screen.queryByRole("button")).toBeNull();
 });
 
 test("AuthPromptDialog masks non-echo prompts", () => {
-  render(<AuthPromptDialog kind={{ type: "KeyboardInteractive", hop: "h", name: "", instructions: "", prompts: [{ text: "Password", echo: false }, { text: "Code", echo: true }] }} onSubmit={() => {}} />);
+  render(
+    <AuthPromptDialog
+      kind={{
+        type: "KeyboardInteractive",
+        hop: "h",
+        name: "",
+        instructions: "",
+        prompts: [
+          { text: "Password", echo: false },
+          { text: "Code", echo: true },
+        ],
+      }}
+      onSubmit={() => {}}
+    />,
+  );
   expect(screen.getByLabelText("Password")).toHaveAttribute("type", "password");
   expect(screen.getByLabelText("Code")).toHaveAttribute("type", "text");
 });
@@ -64,7 +98,9 @@ test("mismatch without details shows message verbatim", () => {
 const base = { hop: "web", host: "h.example", presented: "SHA256:new", expected: ["SHA256:old"] };
 
 test("mismatch from the user file gives the ssh-keygen -R hint, bracketed off port 22", () => {
-  const { unmount } = render(<MismatchPanel error={{ message: "m", details: { ...base, port: 2222, sources: ["UserFile"] } }} />);
+  const { unmount } = render(
+    <MismatchPanel error={{ message: "m", details: { ...base, port: 2222, sources: ["UserFile"] } }} />,
+  );
   expect(screen.getByRole("alert").textContent).toContain('ssh-keygen -R "[h.example]:2222"');
   expect(screen.getByRole("alert").textContent).toContain("~/.ssh/known_hosts");
   unmount();

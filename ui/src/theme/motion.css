@@ -1,28 +1,87 @@
-:root { --ease: cubic-bezier(.2,.8,.2,1); --t-fast: 120ms; --t: 180ms; --t-slow: 240ms; }
-
-button, a, input, select, textarea, [role="tab"], [role="treeitem"], [role="row"] {
-  transition: background-color var(--t-fast) var(--ease), border-color var(--t-fast) var(--ease), color var(--t-fast) var(--ease),
-    opacity var(--t-fast) var(--ease), transform var(--t-fast) var(--ease);
+:root {
+  --ease: cubic-bezier(.2,.8,.2,1);
+  --t-fast: 120ms;
+  --t: 180ms;
+  --t-slow: 240ms;
 }
 
-@keyframes pop-in { from { opacity: 0; transform: translateY(4px) scale(.98); } }
-@keyframes pop-out { to { opacity: 0; transform: translateY(4px) scale(.98); } }
-@keyframes fade-in { from { opacity: 0; } }
-[data-state="open"]:is([role="dialog"], [role="menu"], [data-radix-popper-content-wrapper] > *) { animation: pop-in var(--t) var(--ease); }
-[data-state="closed"]:is([role="dialog"], [role="menu"], [data-radix-popper-content-wrapper] > *) { animation: pop-out var(--t) var(--ease) forwards; }
+button,
+a,
+input,
+select,
+textarea,
+[role="tab"],
+[role="treeitem"],
+[role="row"] {
+  transition:
+    background-color var(--t-fast) var(--ease),
+    border-color var(--t-fast) var(--ease),
+    color var(--t-fast) var(--ease),
+    opacity var(--t-fast) var(--ease),
+    transform var(--t-fast) var(--ease);
+}
+
+@keyframes pop-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+@keyframes pop-out {
+  to {
+    opacity: 0;
+    transform: translateY(4px) scale(0.98);
+  }
+}
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+[data-state="open"]:is([role="dialog"], [role="menu"], [data-radix-popper-content-wrapper] > *) {
+  animation: pop-in var(--t) var(--ease);
+}
+[data-state="closed"]:is([role="dialog"], [role="menu"], [data-radix-popper-content-wrapper] > *) {
+  animation: pop-out var(--t) var(--ease) forwards;
+}
 
 /* Tab content and Hosts folder switches. Never applied to the terminal canvas. */
-.fade-in, #panel-hosts:not([hidden]) { animation: fade-in var(--t) var(--ease); }
+.fade-in,
+#panel-hosts:not([hidden]) {
+  animation: fade-in var(--t) var(--ease);
+}
 
 /* Selection bar and tree expand: put the content in one child with overflow hidden. */
-.reveal { display: grid; grid-template-rows: 0fr; transition: grid-template-rows var(--t) var(--ease); }
-.reveal[data-open="true"] { grid-template-rows: 1fr; }
-.reveal > * { overflow: hidden; min-height: 0; }
+.reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows var(--t) var(--ease);
+}
+.reveal[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+.reveal > * {
+  overflow: hidden;
+  min-height: 0;
+}
 
-.drop-target { transition: background-color var(--t-fast) var(--ease); }
-.drop-target[data-over="true"] { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.drop-target {
+  transition: background-color var(--t-fast) var(--ease);
+}
+.drop-target[data-over="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
 
 @media (prefers-reduced-motion: reduce) {
-  :root { --t-fast: 0ms; --t: 0ms; --t-slow: 0ms; }
-  *, *::before, *::after { animation-duration: 0ms !important; transition-duration: 0ms !important; }
+  :root {
+    --t-fast: 0ms;
+    --t: 0ms;
+    --t-slow: 0ms;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0ms !important;
+    transition-duration: 0ms !important;
+  }
 }

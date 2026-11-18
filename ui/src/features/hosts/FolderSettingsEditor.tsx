@@ -2,7 +2,27 @@ import { useEffect, useState } from "react";
 import { commands, type FolderSettingsForm } from "../../bindings";
 import { errText, mutate, useHosts } from "../../state/hosts";
 import {
-  EMPTY_TERM, EnvRow, IdentitySelect, InheritRow, JumpPicker, Modal, TerminalEditor, fromIdentityChoice, identityChoice, identityName, inheritedIdentity, inheritedIdentityRow, jumpText, levelName, loadChain, nearest, normaliseIdentity, parseEnv, same, termText, type Level,
+  EMPTY_TERM,
+  EnvRow,
+  IdentitySelect,
+  InheritRow,
+  JumpPicker,
+  Modal,
+  TerminalEditor,
+  fromIdentityChoice,
+  identityChoice,
+  identityName,
+  inheritedIdentity,
+  inheritedIdentityRow,
+  jumpText,
+  levelName,
+  loadChain,
+  nearest,
+  normaliseIdentity,
+  parseEnv,
+  same,
+  termText,
+  type Level,
 } from "./common";
 
 const under = (f: string[], path: string[]) => path.length >= f.length && f.every((s, i) => path[i] === s);
@@ -16,21 +36,43 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
   const [overriding, setOverriding] = useState<string[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const inside = hosts.filter((h) => under(folder, h.folder));
-  const subfolders = new Set(inside.filter((h) => h.folder.length > folder.length).map((h) => h.folder[folder.length])).size;
+  const subfolders = new Set(inside.filter((h) => h.folder.length > folder.length).map((h) => h.folder[folder.length]))
+    .size;
 
   useEffect(() => {
-    loadChain(folder).then((c) => {
-      setChain(c.slice(0, -1));
-      const own = c[c.length - 1].s;
-      setF(own);
-      setEnv(Object.entries(own.env ?? {}).map(([k, v]) => `${k}=${v}`).join("\n"));
-    }, (e) => setErr(errText(e)));
+    loadChain(folder).then(
+      (c) => {
+        setChain(c.slice(0, -1));
+        const own = c[c.length - 1].s;
+        setF(own);
+        setEnv(
+          Object.entries(own.env ?? {})
+            .map(([k, v]) => `${k}=${v}`)
+            .join("\n"),
+        );
+      },
+      (e) => setErr(errText(e)),
+    );
     // shortcut: one getHost per host because HostSummary has no identity; fine for M1 vault sizes, add a summary field if it gets slow.
-    Promise.all(inside.map((h) => commands.getHost(h.id))).then((all) => setOverriding(all.filter((h) => h.identity || h.no_identity).map((h) => h.label)), () => setOverriding(null));
+    Promise.all(inside.map((h) => commands.getHost(h.id))).then(
+      (all) => setOverriding(all.filter((h) => h.identity || h.no_identity).map((h) => h.label)),
+      () => setOverriding(null),
+    );
   }, [folder.join("/")]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const name = levelName(folder);
-  if (!f) return <Modal title={`Folder settings: ${name}`} onClose={onClose}>{err ? <p role="alert" className="err">{err}</p> : <p>Loading…</p>}</Modal>;
+  if (!f)
+    return (
+      <Modal title={`Folder settings: ${name}`} onClose={onClose}>
+        {err ? (
+          <p role="alert" className="err">
+            {err}
+          </p>
+        ) : (
+          <p>Loading…</p>
+        )}
+      </Modal>
+    );
   const set = (p: Partial<FolderSettingsForm>) => setF({ ...f, ...p });
   const inhId = inheritedIdentity(chain);
   const inhJump = nearest(chain, "jump");
@@ -41,7 +83,8 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
   async function save() {
     if (!f) return;
     const form = {
-      ...normaliseIdentity(f, inhId), env: env.trim() ? parseEnv(env) : null,
+      ...normaliseIdentity(f, inhId),
+      env: env.trim() ? parseEnv(env) : null,
       jump: f.jump && same(f.jump, inhJump?.value ?? []) ? null : f.jump,
       terminal: f.terminal && same(f.terminal, inhTerm?.value ?? EMPTY_TERM) ? null : f.terminal,
     };
@@ -51,38 +94,102 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
 
   return (
     <Modal title={`Folder settings: ${name}`} onClose={onClose} wide>
-      <p>Every host in {name} gets these settings.{parent && <> Leave a value inherited to follow <b>{parent}</b>, or override it here.</>} Hosts can still override any of them.</p>
+      <p>
+        Every host in {name} gets these settings.
+        {parent && (
+          <>
+            {" "}
+            Leave a value inherited to follow <b>{parent}</b>, or override it here.
+          </>
+        )}{" "}
+        Hosts can still override any of them.
+      </p>
       <div className="editor-split">
-        <form className="editor" onSubmit={(e) => { e.preventDefault(); save(); }}>
+        <form
+          className="editor"
+          onSubmit={(e) => {
+            e.preventDefault();
+            save();
+          }}
+        >
           <h3>Login</h3>
           <InheritRow label="Identity" own={f.identity !== null || f.no_identity} inherited={inhIdRow}>
-            <IdentitySelect label={`Identity for ${name}`} inherited={inhIdRow} value={identityChoice(f)} onChange={(v) => set(fromIdentityChoice(v))} />
+            <IdentitySelect
+              label={`Identity for ${name}`}
+              inherited={inhIdRow}
+              value={identityChoice(f)}
+              onChange={(v) => set(fromIdentityChoice(v))}
+            />
           </InheritRow>
           <h3>Route</h3>
-          <InheritRow label="Jump through" own={f.jump !== null} inherited={inhJump && { value: jumpText(inhJump.value), from: inhJump.from }} reset={() => set({ jump: null })}>
+          <InheritRow
+            label="Jump through"
+            own={f.jump !== null}
+            inherited={inhJump && { value: jumpText(inhJump.value), from: inhJump.from }}
+            reset={() => set({ jump: null })}
+          >
             <JumpPicker value={f.jump ?? inhJump?.value ?? []} onChange={(jump) => set({ jump })} />
           </InheritRow>
           <h3>Environment &amp; terminal</h3>
-          <EnvRow env={env} setEnv={setEnv} chain={chain} textareaLabel={`Variables for ${name}, one KEY=value per line; merged with the parent folders' variables`} />
-          <InheritRow label="Terminal" own={f.terminal !== null} inherited={inhTerm && { value: termText(inhTerm.value), from: inhTerm.from }} reset={() => set({ terminal: null })}>
-            <TerminalEditor value={f.terminal} inherited={inhTerm?.value ?? null} onChange={(terminal) => set({ terminal })} />
+          <EnvRow
+            env={env}
+            setEnv={setEnv}
+            chain={chain}
+            textareaLabel={`Variables for ${name}, one KEY=value per line; merged with the parent folders' variables`}
+          />
+          <InheritRow
+            label="Terminal"
+            own={f.terminal !== null}
+            inherited={inhTerm && { value: termText(inhTerm.value), from: inhTerm.from }}
+            reset={() => set({ terminal: null })}
+          >
+            <TerminalEditor
+              value={f.terminal}
+              inherited={inhTerm?.value ?? null}
+              onChange={(terminal) => set({ terminal })}
+            />
           </InheritRow>
-          {err && <p role="alert" className="err">{err}</p>}
+          {err && (
+            <p role="alert" className="err">
+              {err}
+            </p>
+          )}
           <div className="dlg-actions">
-            <button type="button" className="btn" onClick={onClose}>Cancel</button>
-            <button type="submit" className="btn btn-primary">Save</button>
+            <button type="button" className="btn" onClick={onClose}>
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary">
+              Save
+            </button>
           </div>
         </form>
         <aside className="chain" aria-label="Inheritance">
           <h3>How login reaches each host</h3>
           <ol>
-            {chain.map((l) => <li key={l.path.join("/") || "/"}><span>{levelName(l.path)}</span><span className="mono dim">{l.s.identity ? identityName(l.s.identity) : l.s.no_identity ? "None" : "—"}</span></li>)}
-            <li data-here="true"><span>{name}</span><span className="mono">{f.identity ? identityName(f.identity) : f.no_identity ? "None" : "—"}</span></li>
+            {chain.map((l) => (
+              <li key={l.path.join("/") || "/"}>
+                <span>{levelName(l.path)}</span>
+                <span className="mono dim">
+                  {l.s.identity ? identityName(l.s.identity) : l.s.no_identity ? "None" : "—"}
+                </span>
+              </li>
+            ))}
+            <li data-here="true">
+              <span>{name}</span>
+              <span className="mono">{f.identity ? identityName(f.identity) : f.no_identity ? "None" : "—"}</span>
+            </li>
           </ol>
           <h3>Affects</h3>
-          <p>{inside.length} {inside.length === 1 ? "host" : "hosts"} · {subfolders} {subfolders === 1 ? "subfolder" : "subfolders"}</p>
+          <p>
+            {inside.length} {inside.length === 1 ? "host" : "hosts"} · {subfolders}{" "}
+            {subfolders === 1 ? "subfolder" : "subfolders"}
+          </p>
           {overriding && overriding.length > 0 && (
-            <p className="warn-text">{overriding.length} {overriding.length === 1 ? "host" : "hosts"} ({overriding.join(", ")}) {overriding.length === 1 ? "sets its" : "set their"} own login, so changing login here won't affect {overriding.length === 1 ? "it" : "them"}.</p>
+            <p className="warn-text">
+              {overriding.length} {overriding.length === 1 ? "host" : "hosts"} ({overriding.join(", ")}){" "}
+              {overriding.length === 1 ? "sets its" : "set their"} own login, so changing login here won't affect{" "}
+              {overriding.length === 1 ? "it" : "them"}.
+            </p>
           )}
           {overriding && overriding.length === 0 && inside.length > 0 && <p>No host overrides login.</p>}
         </aside>

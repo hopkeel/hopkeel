@@ -15,11 +15,19 @@ export const getTheme = () => choice;
 export function setTheme(t: ThemeChoice) {
   choice = t;
   apply();
-  try { localStorage.setItem(KEY, t); } catch { /* private mode: not persisted */ }
+  try {
+    localStorage.setItem(KEY, t);
+  } catch {
+    /* private mode: not persisted */
+  }
 }
 
 export function initTheme() {
   let t: string | null = null;
-  try { t = localStorage.getItem(KEY); } catch { /* ignore */ }
+  try {
+    t = localStorage.getItem(KEY);
+  } catch {
+    /* ignore */
+  }
   setTheme(t === "light" || t === "dark" ? t : "system");
 }

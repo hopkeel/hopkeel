@@ -1,9 +1,61 @@
-.palette { position: fixed; top: 18%; left: 50%; transform: translateX(-50%); width: min(560px, calc(100vw - 32px)); box-sizing: border-box; background: var(--surface); border: 1px solid var(--border); border-radius: 14px; box-shadow: 0 24px 64px rgba(0,0,0,.5); overflow: hidden; }
-.palette input { width: 100%; box-sizing: border-box; height: 44px; padding: 0 16px; background: transparent; color: var(--text); border: 0; border-bottom: 1px solid var(--border); font: inherit; outline: none; }
-.palette input:focus-visible { box-shadow: inset 0 -2px 0 var(--accent); }
-.palette [role="listbox"] { max-height: 340px; overflow: auto; padding: 4px 6px 8px; }
-.pal-head { padding: 8px 10px 4px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--text-dim); }
-.pal-item { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: 8px; color: var(--text); cursor: pointer; }
-.pal-item[aria-selected="true"] { background: color-mix(in srgb, var(--accent) 18%, transparent); }
-.pal-item kbd { font: 11px var(--font-mono); color: var(--text-dim); }
-.pal-empty { margin: 0; padding: 12px; color: var(--text-dim); }
+.palette {
+  position: fixed;
+  top: 18%;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(560px, calc(100vw - 32px));
+  box-sizing: border-box;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+}
+.palette input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 44px;
+  padding: 0 16px;
+  background: transparent;
+  color: var(--text);
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  font: inherit;
+  outline: none;
+}
+.palette input:focus-visible {
+  box-shadow: inset 0 -2px 0 var(--accent);
+}
+.palette [role="listbox"] {
+  max-height: 340px;
+  overflow: auto;
+  padding: 4px 6px 8px;
+}
+.pal-head {
+  padding: 8px 10px 4px;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+}
+.pal-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  color: var(--text);
+  cursor: pointer;
+}
+.pal-item[aria-selected="true"] {
+  background: color-mix(in srgb, var(--accent) 18%, transparent);
+}
+.pal-item kbd {
+  font: 11px var(--font-mono);
+  color: var(--text-dim);
+}
+.pal-empty {
+  margin: 0;
+  padding: 12px;
+  color: var(--text-dim);
+}

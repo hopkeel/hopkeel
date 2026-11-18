@@ -2,23 +2,45 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
-const mounts = vi.fn(), unmounts = vi.fn();
+const mounts = vi.fn(),
+  unmounts = vi.fn();
 vi.mock("../features/terminal/TerminalView", async () => {
   const React = await import("react");
-  return { TerminalView: ({ sessionId }: { sessionId: string }) => {
-    React.useEffect(() => { mounts(sessionId); return () => unmounts(sessionId); }, [sessionId]);
-    return <div data-testid={`term-${sessionId}`} />;
-  } };
+  return {
+    TerminalView: ({ sessionId }: { sessionId: string }) => {
+      React.useEffect(() => {
+        mounts(sessionId);
+        return () => unmounts(sessionId);
+      }, [sessionId]);
+      return <div data-testid={`term-${sessionId}`} />;
+    },
+  };
 });
-vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: ({ onOpenTool }: { onOpenTool: (id: string) => void }) => <button onClick={() => onOpenTool("tool:keychain")}>open keychain</button> }));
+vi.mock("../features/hosts/HostsTab", () => ({
+  HostsTab: ({ onOpenTool }: { onOpenTool: (id: string) => void }) => (
+    <button onClick={() => onOpenTool("tool:keychain")}>open keychain</button>
+  ),
+}));
 vi.mock("../features/hosts/Keychain", async () => {
   const React = await import("react");
-  return { Keychain: () => { React.useEffect(() => { mounts("keychain"); return () => unmounts("keychain"); }, []); return <div data-testid="keychain" />; } };
+  return {
+    Keychain: () => {
+      React.useEffect(() => {
+        mounts("keychain");
+        return () => unmounts("keychain");
+      }, []);
+      return <div data-testid="keychain" />;
+    },
+  };
 });
 import { useSessions } from "../state/sessions";
 import { Shell } from "./App";
 
-beforeEach(() => { mounts.mockReset(); unmounts.mockReset(); useSessions.setState({ sessions: {} }); });
+beforeEach(() => {
+  mounts.mockReset();
+  unmounts.mockReset();
+  useSessions.setState({ sessions: {} });
+});
 
 it("switching tabs does not unmount a session view", async () => {
   const id = useSessions.getState().open({ quick: "a@b" });
@@ -49,7 +71,10 @@ it("close button and middle-click close a session tab; focus returns to Hosts", 
   expect(screen.queryByRole("tab", { name: /c@d/ })).toBeNull();
   await vi.waitFor(() => expect(screen.getByRole("tab", { name: /Hosts/ })).toHaveFocus());
   const { fireEvent } = await import("@testing-library/react");
-  fireEvent(screen.getByRole("tab", { name: /a@b/ }).parentElement!, new MouseEvent("auxclick", { button: 1, bubbles: true }));
+  fireEvent(
+    screen.getByRole("tab", { name: /a@b/ }).parentElement!,
+    new MouseEvent("auxclick", { button: 1, bubbles: true }),
+  );
   expect(screen.queryByRole("tab", { name: /a@b/ })).toBeNull();
 });
 

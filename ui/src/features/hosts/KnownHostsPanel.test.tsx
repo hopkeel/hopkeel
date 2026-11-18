@@ -4,8 +4,12 @@ import { expect, it, vi } from "vitest";
 
 const rows = [{ id: "kh1", host: "h.example", port: 2222, key_type: "ssh-ed25519", fingerprint: "SHA256:abc" }];
 const listKnownHosts = vi.fn(async () => rows.slice());
-const deleteKnownHost = vi.fn(async (_id: string) => { rows.length = 0; });
-vi.mock("../../bindings", () => ({ commands: { listKnownHosts: () => listKnownHosts(), deleteKnownHost: (id: string) => deleteKnownHost(id) } }));
+const deleteKnownHost = vi.fn(async (_id: string) => {
+  rows.length = 0;
+});
+vi.mock("../../bindings", () => ({
+  commands: { listKnownHosts: () => listKnownHosts(), deleteKnownHost: (id: string) => deleteKnownHost(id) },
+}));
 import { KnownHostsPanel } from "./KnownHostsPanel";
 
 it("lists saved host keys and deletes one after confirming", async () => {

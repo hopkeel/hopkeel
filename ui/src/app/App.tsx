@@ -38,7 +38,9 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   }, [ids.join()]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Mirror the active tab for the Close tab command.
-  useEffect(() => { useUi.setState({ active: current }); }, [current]);
+  useEffect(() => {
+    useUi.setState({ active: current });
+  }, [current]);
   // Editors requested from the palette: Hosts owns host/import, the Keychain owns identity.
   const editor = useUi((s) => s.editor);
   useEffect(() => {
@@ -48,8 +50,13 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (isHostsShortcut(e)) { e.preventDefault(); setActive(HOSTS); }
-      else if (isRailShortcut(e)) { e.preventDefault(); toggleRail(); }
+      if (isHostsShortcut(e)) {
+        e.preventDefault();
+        setActive(HOSTS);
+      } else if (isRailShortcut(e)) {
+        e.preventDefault();
+        toggleRail();
+      }
     };
     // Capture phase so a focused terminal cannot swallow it.
     window.addEventListener("keydown", onKey, true);
@@ -58,16 +65,38 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
 
   return (
     <div className="shell">
-      <Tabs active={current} onSelect={setActive} onOpenPalette={onOpenPalette} tools={tools} onCloseTool={(id) => setTools((t) => t.filter((x) => x !== id))} />
+      <Tabs
+        active={current}
+        onSelect={setActive}
+        onOpenPalette={onOpenPalette}
+        tools={tools}
+        onCloseTool={(id) => setTools((t) => t.filter((x) => x !== id))}
+      />
       <div className="panels">
-        <div role="tabpanel" id="panel-hosts" aria-labelledby="tab-hosts" className="panel" hidden={current !== HOSTS}><HostsTab onOpenTool={openTool} /></div>
+        <div role="tabpanel" id="panel-hosts" aria-labelledby="tab-hosts" className="panel" hidden={current !== HOSTS}>
+          <HostsTab onOpenTool={openTool} />
+        </div>
         {tools.map((id) => (
-          <div key={id} role="tabpanel" id={`panel-${id}`} aria-labelledby={`tab-${id}`} className="panel" hidden={current !== id}>
+          <div
+            key={id}
+            role="tabpanel"
+            id={`panel-${id}`}
+            aria-labelledby={`tab-${id}`}
+            className="panel"
+            hidden={current !== id}
+          >
             {id === "tool:keychain" && <Keychain />}
           </div>
         ))}
         {ids.map((id) => (
-          <div key={id} role="tabpanel" id={`panel-${id}`} aria-labelledby={`tab-${id}`} className="panel" hidden={current !== id}>
+          <div
+            key={id}
+            role="tabpanel"
+            id={`panel-${id}`}
+            aria-labelledby={`tab-${id}`}
+            className="panel"
+            hidden={current !== id}
+          >
             <TerminalView sessionId={id} />
           </div>
         ))}
@@ -82,35 +111,85 @@ export function App() {
   const [recovery, setRecovery] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [recovering, setRecovering] = useState(false);
-  const refresh = useCallback(() => { setFailed(false); commands.appStatus().then(setStatus, () => setFailed(true)); }, []);
+  const refresh = useCallback(() => {
+    setFailed(false);
+    commands.appStatus().then(setStatus, () => setFailed(true));
+  }, []);
   useEffect(refresh, [refresh]);
   useEffect(() => guardExternalDrops(document), []);
   const [palette, setPalette] = useState(false);
-  useEffect(() => { useUi.setState({ onLocked: () => { setPalette(false); setStatus("Locked"); } }); }, []);
-  useEffect(() => { if (status !== "Unlocked") setPalette(false); }, [status]);
+  useEffect(() => {
+    useUi.setState({
+      onLocked: () => {
+        setPalette(false);
+        setStatus("Locked");
+      },
+    });
+  }, []);
+  useEffect(() => {
+    if (status !== "Unlocked") setPalette(false);
+  }, [status]);
   useEffect(() => {
     if (status !== "Unlocked") return;
     const onKey = (e: KeyboardEvent) => {
       const inTerminal = e.target instanceof Element && !!e.target.closest(".xterm");
       // Never over another modal (host-key or password prompts, editors holding secrets).
-      if (isPaletteShortcut(e, inTerminal) && !document.querySelector('[role="dialog"][data-state="open"]')) { e.preventDefault(); setPalette(true); }
+      if (isPaletteShortcut(e, inTerminal) && !document.querySelector('[role="dialog"][data-state="open"]')) {
+        e.preventDefault();
+        setPalette(true);
+      }
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
   }, [status]);
 
   let body = null;
-  if (failed) body = (
-    <main className="gate"><section className="card" role="alert">
-      <h1>Could not start Hopline</h1>
-      <p>The app could not read its state. Try again.</p>
-      <button className="btn btn-primary" onClick={refresh}>Retry</button>
-    </section></main>
-  );
-  else if (recovery !== null) body = <RecoveryKeyScreen recoveryKey={recovery} onDone={() => { setRecovery(null); setStatus("Unlocked"); }} />;
+  if (failed)
+    body = (
+      <main className="gate">
+        <section className="card" role="alert">
+          <h1>Could not start Hopline</h1>
+          <p>The app could not read its state. Try again.</p>
+          <button className="btn btn-primary" onClick={refresh}>
+            Retry
+          </button>
+        </section>
+      </main>
+    );
+  else if (recovery !== null)
+    body = (
+      <RecoveryKeyScreen
+        recoveryKey={recovery}
+        onDone={() => {
+          setRecovery(null);
+          setStatus("Unlocked");
+        }}
+      />
+    );
   else if (status === "Setup") body = <SetupScreen onDone={setRecovery} />;
-  else if (status === "Locked" && recovering) body = <RecoverScreen onUnlocked={() => { setRecovering(false); setStatus("Unlocked"); }} onCancel={() => setRecovering(false)} />;
-  else if (status === "Locked") body = <UnlockScreen onUnlocked={() => setStatus("Unlocked")} onRecover={() => setRecovering(true)} />;
-  else if (status === "Unlocked") body = <><Shell onOpenPalette={() => setPalette(true)} />{palette && <CommandPalette onClose={() => setPalette(false)} />}</>;
-  return <>{body}<PromptHost /></>;
+  else if (status === "Locked" && recovering)
+    body = (
+      <RecoverScreen
+        onUnlocked={() => {
+          setRecovering(false);
+          setStatus("Unlocked");
+        }}
+        onCancel={() => setRecovering(false)}
+      />
+    );
+  else if (status === "Locked")
+    body = <UnlockScreen onUnlocked={() => setStatus("Unlocked")} onRecover={() => setRecovering(true)} />;
+  else if (status === "Unlocked")
+    body = (
+      <>
+        <Shell onOpenPalette={() => setPalette(true)} />
+        {palette && <CommandPalette onClose={() => setPalette(false)} />}
+      </>
+    );
+  return (
+    <>
+      {body}
+      <PromptHost />
+    </>
+  );
 }

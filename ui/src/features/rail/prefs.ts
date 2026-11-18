@@ -7,29 +7,46 @@ const EMPTY: Prefs = { collapsed: {}, order: [], hidden: {} };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const boolMap = (v: unknown): Record<string, boolean> =>
-  isRecord(v) ? Object.fromEntries(Object.entries(v).filter((e): e is [string, boolean] => typeof e[1] === "boolean")) : {};
+  isRecord(v)
+    ? Object.fromEntries(Object.entries(v).filter((e): e is [string, boolean] => typeof e[1] === "boolean"))
+    : {};
 
 const read = (): Prefs => {
   try {
     const raw = localStorage.getItem(KEY);
     const p: unknown = raw ? JSON.parse(raw) : null;
     if (!isRecord(p)) return EMPTY;
-    return { collapsed: boolMap(p.collapsed), order: Array.isArray(p.order) ? p.order.filter((x): x is string => typeof x === "string") : [], hidden: boolMap(p.hidden) };
-  } catch { return EMPTY; }
+    return {
+      collapsed: boolMap(p.collapsed),
+      order: Array.isArray(p.order) ? p.order.filter((x): x is string => typeof x === "string") : [],
+      hidden: boolMap(p.hidden),
+    };
+  } catch {
+    return EMPTY;
+  }
 };
 
 export const useRailPrefs = create<Prefs>(() => read());
 const save = (p: Partial<Prefs>) => {
   useRailPrefs.setState(p);
   const { collapsed, order, hidden } = useRailPrefs.getState();
-  try { localStorage.setItem(KEY, JSON.stringify({ collapsed, order, hidden })); } catch { /* not persisted */ }
+  try {
+    localStorage.setItem(KEY, JSON.stringify({ collapsed, order, hidden }));
+  } catch {
+    /* not persisted */
+  }
 };
 
-export const isCollapsed = (collapsed: Record<string, boolean>, c: RailCard) => collapsed[c.id] ?? c.defaultCollapsed ?? false;
-export const setCollapsed = (c: RailCard, v: boolean) => save({ collapsed: { ...useRailPrefs.getState().collapsed, [c.id]: v } });
+export const isCollapsed = (collapsed: Record<string, boolean>, c: RailCard) =>
+  collapsed[c.id] ?? c.defaultCollapsed ?? false;
+export const setCollapsed = (c: RailCard, v: boolean) =>
+  save({ collapsed: { ...useRailPrefs.getState().collapsed, [c.id]: v } });
 export const setHidden = (ids: string[], v: boolean) => {
   const hidden = { ...useRailPrefs.getState().hidden };
-  for (const id of ids) { if (v) hidden[id] = true; else delete hidden[id]; }
+  for (const id of ids) {
+    if (v) hidden[id] = true;
+    else delete hidden[id];
+  }
   save({ hidden });
 };
 export const resetCards = () => save({ collapsed: {}, order: [], hidden: {} });
@@ -49,7 +66,9 @@ export const orderedCards = (order: string[]) => orderCards(listRailCards(), ord
 /** Moves `id` to sit before (or after) `target` in the full order, hidden cards included. */
 export const moveCard = (id: string, target: string, after = false) => {
   if (id === target) return;
-  const ids = orderedCards(useRailPrefs.getState().order).map((c) => c.id).filter((x) => x !== id);
+  const ids = orderedCards(useRailPrefs.getState().order)
+    .map((c) => c.id)
+    .filter((x) => x !== id);
   ids.splice(ids.indexOf(target) + (after ? 1 : 0), 0, id);
   save({ order: ids });
 };

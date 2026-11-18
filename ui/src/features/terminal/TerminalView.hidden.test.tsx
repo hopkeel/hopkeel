@@ -3,13 +3,35 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const fit = vi.fn();
 let roCb: () => void = () => {};
-vi.mock("@xterm/xterm", () => ({ Terminal: class { unicode = { activeVersion: "" }; options = {}; cols = 80; rows = 24; loadAddon() {} open() {} attachCustomKeyEventHandler() {} dispose() {} onResize() { return { dispose() {} }; } } }));
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    unicode = { activeVersion: "" };
+    options = {};
+    cols = 80;
+    rows = 24;
+    loadAddon() {}
+    open() {}
+    attachCustomKeyEventHandler() {}
+    dispose() {}
+    onResize() {
+      return { dispose() {} };
+    }
+  },
+}));
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
-vi.mock("@xterm/addon-fit", () => ({ FitAddon: class { fit = fit; } }));
+vi.mock("@xterm/addon-fit", () => ({
+  FitAddon: class {
+    fit = fit;
+  },
+}));
 vi.mock("@xterm/addon-search", () => ({ SearchAddon: class {} }));
 vi.mock("@xterm/addon-unicode11", () => ({ Unicode11Addon: class {} }));
 vi.mock("@xterm/addon-web-links", () => ({ WebLinksAddon: class {} }));
-vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss() {} } }));
+vi.mock("@xterm/addon-webgl", () => ({
+  WebglAddon: class {
+    onContextLoss() {}
+  },
+}));
 vi.mock("./useSession", () => ({ useSession: () => {} }));
 import { useSessions } from "../../state/sessions";
 import { toggleRail } from "../../state/ui";
@@ -17,7 +39,16 @@ import { TerminalView } from "./TerminalView";
 
 beforeEach(() => {
   fit.mockReset();
-  vi.stubGlobal("ResizeObserver", class { constructor(cb: () => void) { roCb = cb; } observe() {} disconnect() {} });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(cb: () => void) {
+        roCb = cb;
+      }
+      observe() {}
+      disconnect() {}
+    },
+  );
 });
 
 it("does not fit (so never resizes the PTY) while the host has zero size, and fits when shown", async () => {

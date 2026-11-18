@@ -16,11 +16,14 @@ export function Keychain() {
   const [sub, setSub] = useState<(typeof SUBS)[number]>("Identities");
   const [selId, setSelId] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
   const editor = useUi((s) => s.editor);
   useEffect(() => {
     if (editor?.kind !== "identity") return;
-    setSub("Identities"); setSelId(null);
+    setSub("Identities");
+    setSelId(null);
     useUi.setState({ editor: null });
   }, [editor]);
 
@@ -40,21 +43,47 @@ export function Keychain() {
         <h1>Keychain</h1>
         <div role="tablist" aria-label="Keychain sections" className="subtabs" ref={list} onKeyDown={onKey}>
           {SUBS.map((s) => (
-            <button key={s} role="tab" data-sub={s} id={`kc-${slug(s)}`} aria-selected={sub === s} aria-controls={`kc-panel-${slug(s)}`} tabIndex={sub === s ? 0 : -1} onClick={() => setSub(s)}>
-              {s}{count[s] !== null && <span className="count">{count[s]}</span>}
+            <button
+              key={s}
+              role="tab"
+              data-sub={s}
+              id={`kc-${slug(s)}`}
+              aria-selected={sub === s}
+              aria-controls={`kc-panel-${slug(s)}`}
+              tabIndex={sub === s ? 0 : -1}
+              onClick={() => setSub(s)}
+            >
+              {s}
+              {count[s] !== null && <span className="count">{count[s]}</span>}
             </button>
           ))}
         </div>
       </header>
-      <div role="tabpanel" id="kc-panel-identities" aria-labelledby="kc-identities" hidden={sub !== "Identities"} className="kc-ids">
+      <div
+        role="tabpanel"
+        id="kc-panel-identities"
+        aria-labelledby="kc-identities"
+        hidden={sub !== "Identities"}
+        className="kc-ids"
+      >
         <div className="kc-list">
-          <button className="btn btn-sm btn-primary" onClick={() => setSelId(null)}>New identity</button>
+          <button className="btn btn-sm btn-primary" onClick={() => setSelId(null)}>
+            New identity
+          </button>
           <ul aria-label="Identities">
             {identities.map((i) => (
               <li key={i.id}>
                 <button className="kc-item" aria-current={selId === i.id || undefined} onClick={() => setSelId(i.id)}>
-                  <span className="avatar" aria-hidden="true">{i.label.slice(0, 1).toUpperCase()}</span>
-                  <span><b>{i.label}</b><br /><span className="dim">{i.username} · {AUTH[i.auth_type]}</span></span>
+                  <span className="avatar" aria-hidden="true">
+                    {i.label.slice(0, 1).toUpperCase()}
+                  </span>
+                  <span>
+                    <b>{i.label}</b>
+                    <br />
+                    <span className="dim">
+                      {i.username} · {AUTH[i.auth_type]}
+                    </span>
+                  </span>
                 </button>
               </li>
             ))}
@@ -62,7 +91,9 @@ export function Keychain() {
         </div>
         <IdentityEditor identityId={selId} onDone={setSelId} />
       </div>
-      <div role="tabpanel" id="kc-panel-keys" aria-labelledby="kc-keys" hidden={sub !== "Keys"}><KeysPanel /></div>
+      <div role="tabpanel" id="kc-panel-keys" aria-labelledby="kc-keys" hidden={sub !== "Keys"}>
+        <KeysPanel />
+      </div>
       <div role="tabpanel" id="kc-panel-known-hosts" aria-labelledby="kc-known-hosts" hidden={sub !== "Known hosts"}>
         {sub === "Known hosts" && <KnownHostsPanel />}
       </div>

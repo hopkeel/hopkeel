@@ -4,7 +4,13 @@ import { useSessions } from "../../state/sessions";
 import { openEditor, showCards, toggleRail, useUi } from "../../state/ui";
 import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
 
-export type Command = { id: string; title: string; keywords: string[]; shortcut?: string; run: () => void | Promise<unknown> };
+export type Command = {
+  id: string;
+  title: string;
+  keywords: string[];
+  shortcut?: string;
+  run: () => void | Promise<unknown>;
+};
 
 const registry = new Map<string, Command>();
 /** Re-registering an id replaces the entry. */
@@ -13,27 +19,71 @@ export const listCommands = () => [...registry.values()];
 
 const CYCLE: ThemeChoice[] = ["system", "light", "dark"];
 
-registerCommand({ id: "host.new", title: "New host", keywords: ["add", "create", "server"], run: () => openEditor("host") });
-registerCommand({ id: "identity.new", title: "New identity", keywords: ["add", "create", "keychain", "login"], run: () => openEditor("identity") });
-registerCommand({ id: "import.ssh", title: "Import ~/.ssh/config", keywords: ["ssh", "config", "openssh"], run: () => openEditor("import") });
 registerCommand({
-  id: "vault.lock", title: "Lock vault", keywords: ["lock", "secure", "passphrase"],
+  id: "host.new",
+  title: "New host",
+  keywords: ["add", "create", "server"],
+  run: () => openEditor("host"),
+});
+registerCommand({
+  id: "identity.new",
+  title: "New identity",
+  keywords: ["add", "create", "keychain", "login"],
+  run: () => openEditor("identity"),
+});
+registerCommand({
+  id: "import.ssh",
+  title: "Import ~/.ssh/config",
+  keywords: ["ssh", "config", "openssh"],
+  run: () => openEditor("import"),
+});
+registerCommand({
+  id: "vault.lock",
+  title: "Lock vault",
+  keywords: ["lock", "secure", "passphrase"],
   run: async () => {
     await commands.lock();
     // Locking ends every backend session; drop host data so nothing shows behind the unlock screen.
     useSessions.setState({ sessions: {} });
-    useHosts.setState({ hosts: [], views: [], recent: [], identities: [], keys: [], vault: null, loadErrors: [], error: null });
+    useHosts.setState({
+      hosts: [],
+      views: [],
+      recent: [],
+      identities: [],
+      keys: [],
+      vault: null,
+      loadErrors: [],
+      error: null,
+    });
     useUi.setState((s) => ({ active: "hosts", locks: s.locks + 1 }));
     useUi.getState().onLocked();
   },
 });
 registerCommand({
-  id: "theme.toggle", title: "Toggle theme", keywords: ["dark", "light", "appearance"],
+  id: "theme.toggle",
+  title: "Toggle theme",
+  keywords: ["dark", "light", "appearance"],
   run: () => setTheme(CYCLE[(CYCLE.indexOf(getTheme()) + 1) % CYCLE.length]),
 });
 registerCommand({
-  id: "tab.close", title: "Close tab", keywords: ["session", "disconnect"],
-  run: () => { const id = useUi.getState().active; if (id in useSessions.getState().sessions) useSessions.getState().close(id); },
+  id: "tab.close",
+  title: "Close tab",
+  keywords: ["session", "disconnect"],
+  run: () => {
+    const id = useUi.getState().active;
+    if (id in useSessions.getState().sessions) useSessions.getState().close(id);
+  },
 });
-registerCommand({ id: "rail.toggle", title: "Toggle rail", keywords: ["sidebar", "info", "host"], shortcut: /Mac/i.test(navigator.platform) ? "⌘I" : "Ctrl+Alt+I", run: toggleRail });
-registerCommand({ id: "rail.cards", title: "Show hidden cards", keywords: ["rail", "cards", "sidebar", "restore"], run: showCards });
+registerCommand({
+  id: "rail.toggle",
+  title: "Toggle rail",
+  keywords: ["sidebar", "info", "host"],
+  shortcut: /Mac/i.test(navigator.platform) ? "⌘I" : "Ctrl+Alt+I",
+  run: toggleRail,
+});
+registerCommand({
+  id: "rail.cards",
+  title: "Show hidden cards",
+  keywords: ["rail", "cards", "sidebar", "restore"],
+  run: showCards,
+});

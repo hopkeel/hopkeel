@@ -5,11 +5,29 @@ import { expect, it, onTestFinished, vi } from "vitest";
 const empty = { identity: null, no_identity: false, jump: null, env: null, startup_snippet: null, terminal: null };
 vi.mock("../../bindings", () => ({
   commands: {
-    getHost: vi.fn(async () => ({ id: "h1", label: "db-5", hostname: "10.20.4.15", port: null, username: null, folder: ["prod", "replicas"], identity: null, no_identity: false, jump: null, env: {}, startup_snippet: null, tags: [], terminal: null })),
+    getHost: vi.fn(async () => ({
+      id: "h1",
+      label: "db-5",
+      hostname: "10.20.4.15",
+      port: null,
+      username: null,
+      folder: ["prod", "replicas"],
+      identity: null,
+      no_identity: false,
+      jump: null,
+      env: {},
+      startup_snippet: null,
+      tags: [],
+      terminal: null,
+    })),
     getFolderSettings: vi.fn(async (f: string[]) => (f.join("/") === "prod" ? { ...empty, identity: "i1" } : empty)),
     saveHost: vi.fn(async () => "h1"),
-    listHosts: vi.fn(async () => []), listViews: vi.fn(async () => []), recentHosts: vi.fn(async () => []),
-    listIdentities: vi.fn(async () => []), listKeys: vi.fn(async () => []), vaultLoadErrors: vi.fn(async () => []),
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    vaultLoadErrors: vi.fn(async () => []),
     vaultInfo: vi.fn(async () => ({ id: "v", name: "personal" })),
   },
 }));
@@ -18,7 +36,10 @@ import { useHosts } from "../../state/hosts";
 import { HostEditor } from "./HostEditor";
 
 const open = async (hosts: never[] = []) => {
-  const ids: IdentitySummary[] = [{ id: "i1", label: "ops", username: "ops", auth_type: "key" as const }, { id: "i2", label: "dev", username: "dev", auth_type: "key" as const }];
+  const ids: IdentitySummary[] = [
+    { id: "i1", label: "ops", username: "ops", auth_type: "key" as const },
+    { id: "i2", label: "dev", username: "dev", auth_type: "key" as const },
+  ];
   const orig = vi.mocked(commands.listIdentities).getMockImplementation(); // saving refreshes the store from this
   vi.mocked(commands.listIdentities).mockResolvedValue(ids);
   onTestFinished(() => void vi.mocked(commands.listIdentities).mockImplementation(orig!));
@@ -88,7 +109,9 @@ it("HostEditor saves a trimmed username and hints when nothing resolves", async 
 
 it("a folder's no_identity is the inherited identity; picking the root identity is kept", async () => {
   const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
-  vi.mocked(commands.getFolderSettings).mockImplementation(async (f: string[]) => (f.length === 1 ? { ...empty, identity: "i1" } : f.length === 2 ? { ...empty, no_identity: true } : empty));
+  vi.mocked(commands.getFolderSettings).mockImplementation(async (f: string[]) =>
+    f.length === 1 ? { ...empty, identity: "i1" } : f.length === 2 ? { ...empty, no_identity: true } : empty,
+  );
   onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
   await open();
   expect(await screen.findByDisplayValue("Inherit: None (from replicas)")).toBeInTheDocument();
@@ -102,16 +125,24 @@ it("None — username only is kept when nothing is inherited", async () => {
   vi.mocked(commands.getFolderSettings).mockResolvedValue(empty);
   onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
   await open();
-  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Identity for this host" }), "None — username only");
+  await userEvent.selectOptions(
+    screen.getByRole("combobox", { name: "Identity for this host" }),
+    "None — username only",
+  );
   await save();
   expect(saved()).toMatchObject({ identity: null, no_identity: true });
 });
 
 it("a jump route equal to the inherited one saves as inherited", async () => {
   const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
-  vi.mocked(commands.getFolderSettings).mockImplementation(async (f: string[]) => (f.length === 1 ? { ...empty, jump: ["b1"] } : empty));
+  vi.mocked(commands.getFolderSettings).mockImplementation(async (f: string[]) =>
+    f.length === 1 ? { ...empty, jump: ["b1"] } : empty,
+  );
   onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
-  await open([{ id: "b1", label: "bastion" }, { id: "b2", label: "other" }] as never[]);
+  await open([
+    { id: "b1", label: "bastion" },
+    { id: "b2", label: "other" },
+  ] as never[]);
   await userEvent.selectOptions(screen.getByLabelText("Add jump host"), "b2");
   await userEvent.click(screen.getByRole("button", { name: "Remove other from route" }));
   await save();

@@ -10,7 +10,9 @@ export function PromptHost() {
   const [queue, setQueue] = useState<PromptRequest[]>([]);
   useEffect(() => {
     const un = listen<PromptRequest>(PROMPT_EVENT, (e) => setQueue((q) => [...q, e.payload]));
-    return () => { un.then((f) => f()); };
+    return () => {
+      un.then((f) => f());
+    };
   }, []);
 
   // The backend rejects pending prompts on lock; drop them from the UI too.
@@ -25,12 +27,17 @@ export function PromptHost() {
     commands.respondPrompt(cur.prompt_id, r).catch(() => {});
   };
   const k = cur.kind;
-  if (k.type === "HostKey") return <HostKeyDialog key={cur.prompt_id} info={k} onChoose={(value) => respond({ type: "HostKey", value })} />;
+  if (k.type === "HostKey")
+    return <HostKeyDialog key={cur.prompt_id} info={k} onChoose={(value) => respond({ type: "HostKey", value })} />;
   return (
     <AuthPromptDialog
       key={cur.prompt_id}
       kind={k}
-      onSubmit={(a) => respond(k.type === "Passphrase" ? { type: "Passphrase", value: a?.[0] ?? null } : { type: "Answers", value: a ?? [] })}
+      onSubmit={(a) =>
+        respond(
+          k.type === "Passphrase" ? { type: "Passphrase", value: a?.[0] ?? null } : { type: "Answers", value: a ?? [] },
+        )
+      }
     />
   );
 }

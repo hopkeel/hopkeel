@@ -4,10 +4,21 @@ import { expect, it, vi } from "vitest";
 
 vi.mock("../../bindings", () => ({
   commands: {
-    getIdentity: vi.fn(async () => ({ id: "i1", label: "db", username: "root", auth_type: "password", key_id: null, has_password: true })),
+    getIdentity: vi.fn(async () => ({
+      id: "i1",
+      label: "db",
+      username: "root",
+      auth_type: "password",
+      key_id: null,
+      has_password: true,
+    })),
     saveIdentity: vi.fn(async () => "i1"),
-    listHosts: vi.fn(async () => []), listViews: vi.fn(async () => []), recentHosts: vi.fn(async () => []),
-    listIdentities: vi.fn(async () => []), listKeys: vi.fn(async () => []), vaultLoadErrors: vi.fn(async () => []),
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    vaultLoadErrors: vi.fn(async () => []),
     vaultInfo: vi.fn(async () => ({ id: "v", name: "personal" })),
   },
 }));
@@ -22,7 +33,9 @@ it("IdentityEditor never renders password value", async () => {
   expect(screen.getByText(/password saved/i)).toBeInTheDocument();
   await userEvent.type(pw, "hunter2");
   await userEvent.click(screen.getByRole("button", { name: /save/i }));
-  await waitFor(() => expect(commands.saveIdentity).toHaveBeenCalledWith(expect.objectContaining({ password: "hunter2" })));
+  await waitFor(() =>
+    expect(commands.saveIdentity).toHaveBeenCalledWith(expect.objectContaining({ password: "hunter2" })),
+  );
   await waitFor(() => expect(pw).toHaveValue(""));
 });
 
@@ -44,5 +57,14 @@ it("IdentityEditor saves the none type with no secret fields", async () => {
   await userEvent.click(screen.getByRole("radio", { name: /None \(username only\)/ }));
   expect(document.querySelector("input[type=password], textarea")).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: /create identity/i }));
-  await waitFor(() => expect(commands.saveIdentity).toHaveBeenLastCalledWith({ id: null, label: "Lab", username: "open", auth_type: "none", password: null, key_id: null }));
+  await waitFor(() =>
+    expect(commands.saveIdentity).toHaveBeenLastCalledWith({
+      id: null,
+      label: "Lab",
+      username: "open",
+      auth_type: "none",
+      password: null,
+      key_id: null,
+    }),
+  );
 });

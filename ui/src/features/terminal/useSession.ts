@@ -25,9 +25,13 @@ export function useSession(tabId: string, term: Terminal | null) {
     };
     const batcher = createFrameBatcher((c, done) => term.write(c, done), undefined, ack);
     const onData = new Channel<ArrayBuffer>();
-    onData.onmessage = (buf) => { if (!disposed) batcher.push(new Uint8Array(buf)); };
+    onData.onmessage = (buf) => {
+      if (!disposed) batcher.push(new Uint8Array(buf));
+    };
     const onEvent = new Channel<SessionEvent>();
-    onEvent.onmessage = (ev) => { if (!disposed) useSessions.getState().applyEvent(tabId, ev, attempt); };
+    onEvent.onmessage = (ev) => {
+      if (!disposed) useSessions.getState().applyEvent(tabId, ev, attempt);
+    };
 
     const enc = new TextEncoder();
     // One promise chain per session keeps keystroke order.
@@ -35,12 +39,17 @@ export function useSession(tabId: string, term: Terminal | null) {
     const send = (bytes: number[]) => {
       chain = chain.then(() => (backendId ? commands.sessionWrite(backendId, bytes) : undefined)).catch(() => {});
     };
-    const subs = [term.onData((d) => send(Array.from(enc.encode(d)))), term.onBinary((d) => send(Array.from(d, (c) => c.charCodeAt(0))))];
+    const subs = [
+      term.onData((d) => send(Array.from(enc.encode(d)))),
+      term.onBinary((d) => send(Array.from(d, (c) => c.charCodeAt(0)))),
+    ];
     let timer: ReturnType<typeof setTimeout> | undefined;
-    subs.push(term.onResize(({ cols, rows }) => {
-      clearTimeout(timer);
-      timer = setTimeout(() => backendId && void commands.sessionResize(backendId, cols, rows).catch(() => {}), 50);
-    }));
+    subs.push(
+      term.onResize(({ cols, rows }) => {
+        clearTimeout(timer);
+        timer = setTimeout(() => backendId && void commands.sessionResize(backendId, cols, rows).catch(() => {}), 50);
+      }),
+    );
 
     const [c0, r0] = [term.cols, term.rows];
     commands.connect(target.hostId, target.quick, c0, r0, onData, onEvent).then(
@@ -52,7 +61,11 @@ export function useSession(tabId: string, term: Terminal | null) {
         // The size may have changed while connecting; the debounced resize was dropped then.
         if (term.cols !== c0 || term.rows !== r0) void commands.sessionResize(id, term.cols, term.rows).catch(() => {});
       },
-      (e: AppError) => !disposed && useSessions.getState().fail(tabId, { kind: e?.kind ?? "Error", message: e?.message ?? String(e), details: e?.details }),
+      (e: AppError) =>
+        !disposed &&
+        useSessions
+          .getState()
+          .fail(tabId, { kind: e?.kind ?? "Error", message: e?.message ?? String(e), details: e?.details }),
     );
 
     return () => {

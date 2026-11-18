@@ -40,16 +40,46 @@ export function SetupScreen({ onDone }: { onDone: (recoveryKey: string) => void 
     <main className="gate">
       <form className="card" onSubmit={submit} aria-labelledby="setup-h">
         <h1 id="setup-h">Set up Hopline</h1>
-        <p>Choose a passphrase. It protects the keys on this device and cannot be recovered without your recovery key.</p>
-        <label>Passphrase<input type="password" autoComplete="new-password" value={pass} onChange={(e) => setPass(e.target.value)} /></label>
-        <div role="meter" aria-label="Passphrase strength" aria-valuemin={0} aria-valuemax={4} aria-valuenow={s} aria-valuetext={pass ? LABELS[s] : "Empty"} className="meter">
+        <p>
+          Choose a passphrase. It protects the keys on this device and cannot be recovered without your recovery key.
+        </p>
+        <label>
+          Passphrase
+          <input type="password" autoComplete="new-password" value={pass} onChange={(e) => setPass(e.target.value)} />
+        </label>
+        <div
+          role="meter"
+          aria-label="Passphrase strength"
+          aria-valuemin={0}
+          aria-valuemax={4}
+          aria-valuenow={s}
+          aria-valuetext={pass ? LABELS[s] : "Empty"}
+          className="meter"
+        >
           <i style={{ transform: `scaleX(${pass ? Math.max(s, 0.1) / 4 : 0})`, background: COLORS[s] }} />
         </div>
         <p aria-hidden="true">{pass ? LABELS[s] : " "}</p>
-        <label>Confirm passphrase<input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} /></label>
-        <label>Device name<input type="text" placeholder="e.g. Work laptop" value={device} onChange={(e) => setDevice(e.target.value)} /></label>
-        {err && <p role="alert" className="err">{err}</p>}
-        <button className="btn btn-primary" type="submit" disabled={busy}>Create vault</button>
+        <label>
+          Confirm passphrase
+          <input type="password" autoComplete="new-password" value={again} onChange={(e) => setAgain(e.target.value)} />
+        </label>
+        <label>
+          Device name
+          <input
+            type="text"
+            placeholder="e.g. Work laptop"
+            value={device}
+            onChange={(e) => setDevice(e.target.value)}
+          />
+        </label>
+        {err && (
+          <p role="alert" className="err">
+            {err}
+          </p>
+        )}
+        <button className="btn btn-primary" type="submit" disabled={busy}>
+          Create vault
+        </button>
       </form>
     </main>
   );

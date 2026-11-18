@@ -1,0 +1,4 @@
+[fmt]
+# Wider than the 80 default: the code base is written at ~120 columns, so this keeps the
+# one-time reformat smaller. Everything else is the default.
+printWidth = 120

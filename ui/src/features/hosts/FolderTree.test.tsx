@@ -1,15 +1,38 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("../../bindings", () => ({ commands: { moveHost: vi.fn(async () => null), listHosts: vi.fn(async () => []) } }));
+vi.mock("../../bindings", () => ({
+  commands: { moveHost: vi.fn(async () => null), listHosts: vi.fn(async () => []) },
+}));
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { FolderTree } from "./FolderTree";
 import { guardExternalDrops } from "./HostTable";
 
-const h = (id: string, folder: string[]) => ({ id, label: id, folder, hostname: id, port: 22, tags: [], chain_labels: [], username: null, identity: null, auth: null });
-const props = { connectedCount: 0, extraFolders: [], onNewView: () => {}, onOpenKeychain: () => {}, onError: () => {}, onSelect: () => {} };
-beforeEach(() => { vi.mocked(commands.moveHost).mockClear(); useHosts.setState({ hosts: [h("a", ["prod", "db"]), h("b", ["staging"])], views: [], dragging: [] }); });
+const h = (id: string, folder: string[]) => ({
+  id,
+  label: id,
+  folder,
+  hostname: id,
+  port: 22,
+  tags: [],
+  chain_labels: [],
+  username: null,
+  identity: null,
+  auth: null,
+});
+const props = {
+  connectedCount: 0,
+  extraFolders: [],
+  onNewView: () => {},
+  onOpenKeychain: () => {},
+  onError: () => {},
+  onSelect: () => {},
+};
+beforeEach(() => {
+  vi.mocked(commands.moveHost).mockClear();
+  useHosts.setState({ hosts: [h("a", ["prod", "db"]), h("b", ["staging"])], views: [], dragging: [] });
+});
 
 it("folder treeitems are not draggable and dropping a folder payload does nothing", () => {
   render(<FolderTree {...props} sel={{ kind: "folder", path: [] }} />);

@@ -4,8 +4,30 @@ import { beforeEach, expect, it, vi } from "vitest";
 vi.mock("../../bindings", () => ({
   commands: {
     listHosts: vi.fn(async () => [
-      { id: "h1", label: "db-1", folder: ["prod"], hostname: "10.0.0.1", port: 22, tags: [], chain_labels: [], username: "root", identity: null, auth: null },
-      { id: "h2", label: "web", folder: ["staging"], hostname: "10.0.0.2", port: 22, tags: [], chain_labels: [], username: null, identity: null, auth: null },
+      {
+        id: "h1",
+        label: "db-1",
+        folder: ["prod"],
+        hostname: "10.0.0.1",
+        port: 22,
+        tags: [],
+        chain_labels: [],
+        username: "root",
+        identity: null,
+        auth: null,
+      },
+      {
+        id: "h2",
+        label: "web",
+        folder: ["staging"],
+        hostname: "10.0.0.2",
+        port: 22,
+        tags: [],
+        chain_labels: [],
+        username: null,
+        identity: null,
+        auth: null,
+      },
     ]),
     listViews: vi.fn(async () => []),
     recentHosts: vi.fn(async () => []),
@@ -13,7 +35,13 @@ vi.mock("../../bindings", () => ({
     listKeys: vi.fn(async () => []),
     vaultInfo: vi.fn(async () => ({ id: "v1", name: "personal" })),
     vaultLoadErrors: vi.fn(async () => []),
-    getFolderSettings: vi.fn(async () => ({ identity: null, jump: null, env: null, startup_snippet: null, terminal: null })),
+    getFolderSettings: vi.fn(async () => ({
+      identity: null,
+      jump: null,
+      env: null,
+      startup_snippet: null,
+      terminal: null,
+    })),
     moveHost: vi.fn(async () => null),
   },
 }));

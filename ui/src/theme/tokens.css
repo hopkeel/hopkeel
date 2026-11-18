@@ -22,9 +22,28 @@
    Text pairs are >= 4.5:1, borders and indicator fills >= 3:1 on --ground and --surface. */
 :root[data-theme="light"] {
   color-scheme: light;
-  --ground: #f6f7f9; --bar: #eceff3; --surface: #ffffff; --border: #7b8494; --line: #d5dae2;
-  --text: #161a20; --text-dim: #4b5563; --accent: #0f766e; --accent-text: #0f6b62; --on-accent: #ffffff;
-  --warning: #8f5200; --danger: #b91c1c; --focus: #1a56db;
+  --ground: #f6f7f9;
+  --bar: #eceff3;
+  --surface: #ffffff;
+  --border: #7b8494;
+  --line: #d5dae2;
+  --text: #161a20;
+  --text-dim: #4b5563;
+  --accent: #0f766e;
+  --accent-text: #0f6b62;
+  --on-accent: #ffffff;
+  --warning: #8f5200;
+  --danger: #b91c1c;
+  --focus: #1a56db;
 }
-body { margin: 0; background: var(--ground); color: var(--text); font-family: var(--font-ui); font-size: 13px; }
-:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+body {
+  margin: 0;
+  background: var(--ground);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: 13px;
+}
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}

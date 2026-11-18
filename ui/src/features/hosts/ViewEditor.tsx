@@ -5,7 +5,17 @@ import { Confirm, Modal } from "./common";
 import { matchesView, parseViewQuery } from "./viewQuery";
 
 /** Create or edit a saved view (virtual folder). */
-export function ViewEditor({ view, connected, onClose, onSaved }: { view: ViewForm | null; connected: Set<string>; onClose: () => void; onSaved: (id: string | null) => void }) {
+export function ViewEditor({
+  view,
+  connected,
+  onClose,
+  onSaved,
+}: {
+  view: ViewForm | null;
+  connected: Set<string>;
+  onClose: () => void;
+  onSaved: (id: string | null) => void;
+}) {
   const hosts = useHosts((s) => s.hosts);
   const vault = useHosts((s) => s.vault);
   const [label, setLabel] = useState(view?.label ?? "");
@@ -17,28 +27,77 @@ export function ViewEditor({ view, connected, onClose, onSaved }: { view: ViewFo
 
   async function save() {
     let id: string | null = null;
-    const e = await mutate(async () => { id = await commands.saveView({ id: view?.id ?? null, label, query }); });
+    const e = await mutate(async () => {
+      id = await commands.saveView({ id: view?.id ?? null, label, query });
+    });
     e ? setErr(e) : (onSaved(id), onClose());
   }
 
   return (
     <Modal title={view ? `Edit view ${view.label}` : "New view"} onClose={onClose}>
-      <form className="editor" onSubmit={(e) => { e.preventDefault(); save(); }}>
-        <label>Name<input required value={label} onChange={(e) => setLabel(e.target.value)} /></label>
-        <label>Query<input required className="mono" value={query} placeholder="#postgres folder:prod is:connected" aria-describedby="vq-help" onChange={(e) => setQuery(e.target.value)} /></label>
-        <p id="vq-help" className="dim small">Terms are ANDed: <code>#tag</code>, <code>vault:name</code>, <code>folder:path</code>, <code>is:connected</code>, or words matched against name and address.</p>
-        <p role="status">{n} {n === 1 ? "host matches" : "hosts match"}</p>
-        {err && <p role="alert" className="err">{err}</p>}
+      <form
+        className="editor"
+        onSubmit={(e) => {
+          e.preventDefault();
+          save();
+        }}
+      >
+        <label>
+          Name
+          <input required value={label} onChange={(e) => setLabel(e.target.value)} />
+        </label>
+        <label>
+          Query
+          <input
+            required
+            className="mono"
+            value={query}
+            placeholder="#postgres folder:prod is:connected"
+            aria-describedby="vq-help"
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </label>
+        <p id="vq-help" className="dim small">
+          Terms are ANDed: <code>#tag</code>, <code>vault:name</code>, <code>folder:path</code>,{" "}
+          <code>is:connected</code>, or words matched against name and address.
+        </p>
+        <p role="status">
+          {n} {n === 1 ? "host matches" : "hosts match"}
+        </p>
+        {err && (
+          <p role="alert" className="err">
+            {err}
+          </p>
+        )}
         <div className="dlg-actions">
-          {view?.id && <button type="button" className="btn btn-danger" onClick={() => setDel(true)}>Delete view</button>}
-          <button type="button" className="btn" onClick={onClose}>Cancel</button>
-          <button type="submit" className="btn btn-primary">Save</button>
+          {view?.id && (
+            <button type="button" className="btn btn-danger" onClick={() => setDel(true)}>
+              Delete view
+            </button>
+          )}
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary">
+            Save
+          </button>
         </div>
       </form>
       {del && view?.id && (
-        <Confirm title={`Delete view ${view.label}?`} body="Only the view is removed; its hosts stay where they are." action="Delete view"
+        <Confirm
+          title={`Delete view ${view.label}?`}
+          body="Only the view is removed; its hosts stay where they are."
+          action="Delete view"
           onClose={() => setDel(false)}
-          onConfirm={async () => { const e = await mutate(() => commands.deleteView(view.id!)); if (!e) { onSaved(null); onClose(); } return e; }} />
+          onConfirm={async () => {
+            const e = await mutate(() => commands.deleteView(view.id!));
+            if (!e) {
+              onSaved(null);
+              onClose();
+            }
+            return e;
+          }}
+        />
       )}
     </Modal>
   );

@@ -8,14 +8,35 @@ import { Rail } from "./Rail";
 import { listRailCards, registerRailCard, unregisterRailCard } from "./cards";
 import { useRailPrefs } from "./prefs";
 
-const base: HostSummary = { id: "h1", label: "db", folder: ["prod"], hostname: "10.0.0.1", port: 22, tags: ["web"], chain_labels: [], username: null, identity: null, auth: null };
+const base: HostSummary = {
+  id: "h1",
+  label: "db",
+  folder: ["prod"],
+  hostname: "10.0.0.1",
+  port: 22,
+  tags: ["web"],
+  chain_labels: [],
+  username: null,
+  identity: null,
+  auth: null,
+};
 const set = (h: Partial<HostSummary>) => useHosts.setState({ hosts: [{ ...base, ...h }] });
 const TEST_IDS = ["t-a", "t-b", "t-null", "t-ext"];
-const mem = () => { const m = new Map<string, string>(); return { getItem: (k: string) => m.get(k) ?? null, setItem: (k: string, v: string) => void m.set(k, v), removeItem: (k: string) => void m.delete(k) }; };
-const headers = () => screen.getAllByRole("heading", { level: 3 }).map((h) => h.querySelector(".rcard-title")?.textContent);
+const mem = () => {
+  const m = new Map<string, string>();
+  return {
+    getItem: (k: string) => m.get(k) ?? null,
+    setItem: (k: string, v: string) => void m.set(k, v),
+    removeItem: (k: string) => void m.delete(k),
+  };
+};
+const headers = () =>
+  screen.getAllByRole("heading", { level: 3 }).map((h) => h.querySelector(".rcard-title")?.textContent);
 const toggleOf = (title: RegExp | string) => screen.getByRole("button", { name: new RegExp(`^${title}`) });
-const menuOf = (title: string) => fireEvent.keyDown(screen.getByRole("button", { name: `Actions for ${title} card` }), { key: "Enter" });
-const ext = () => registerRailCard({ id: "t-ext", title: "Disk usage", order: 45, provider: "Host Stats", render: () => "82%" });
+const menuOf = (title: string) =>
+  fireEvent.keyDown(screen.getByRole("button", { name: `Actions for ${title} card` }), { key: "Enter" });
+const ext = () =>
+  registerRailCard({ id: "t-ext", title: "Disk usage", order: 45, provider: "Host Stats", render: () => "82%" });
 
 afterEach(() => TEST_IDS.forEach(unregisterRailCard));
 beforeEach(() => {
@@ -58,8 +79,13 @@ it("shows username-only and identity variants with header summaries", () => {
 it("route shows live hop states from the session", () => {
   set({ chain_labels: ["bastion"] });
   const id = useSessions.getState().open({ hostId: "h1" }, "db");
-  useSessions.getState().applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
-  useSessions.getState().applyEvent(id, { type: "Progress", data: { hop_index: 1, label: "db", state: { type: "Failed", data: "refused" } } });
+  useSessions
+    .getState()
+    .applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
+  useSessions.getState().applyEvent(id, {
+    type: "Progress",
+    data: { hop_index: 1, label: "db", state: { type: "Failed", data: "refused" } },
+  });
   render(<Rail tabId="hosts" hostId="h1" session={useSessions.getState().sessions[id]} />);
   expect(screen.getByText("refused")).toBeInTheDocument();
   expect(toggleOf("Session")).toHaveTextContent("Connecting");
@@ -114,7 +140,10 @@ it("Alt+ArrowDown moves a card and persists", () => {
   expect(headers().slice(0, 2)).toEqual(["Host", "Login"]);
   fireEvent.keyDown(toggleOf("Host"), { key: "ArrowDown", altKey: true });
   expect(headers().slice(0, 2)).toEqual(["Login", "Host"]);
-  expect(JSON.parse(localStorage.getItem("hopline.rail.cards") ?? "null").order.slice(0, 2)).toEqual(["core.login", "core.host"]);
+  expect(JSON.parse(localStorage.getItem("hopline.rail.cards") ?? "null").order.slice(0, 2)).toEqual([
+    "core.login",
+    "core.host",
+  ]);
   fireEvent.keyDown(toggleOf("Host"), { key: "ArrowUp", altKey: true });
   expect(headers().slice(0, 2)).toEqual(["Host", "Login"]);
 });
@@ -144,14 +173,20 @@ it("card menu: provider line, extension settings only for provider cards, hide u
   expect(screen.getByRole("menuitem", { name: "Extension settings…" })).toBeInTheDocument();
 });
 
-const openChecklist = () => { fireEvent.click(screen.getByRole("button", { name: "Cards…" })); return screen.getByRole("dialog", { name: "Cards in the rail" }); };
+const openChecklist = () => {
+  fireEvent.click(screen.getByRole("button", { name: "Cards…" }));
+  return screen.getByRole("dialog", { name: "Cards in the rail" });
+};
 
 it("checklist groups by provider; the group checkbox toggles all and is partially checked when mixed", () => {
   set({});
   ext();
   render(<Rail tabId="hosts" hostId="h1" />);
   const dlg = openChecklist();
-  const groups = within(dlg).getAllByRole("group").map((g) => g.getAttribute("aria-label")).filter((n) => n !== "Show");
+  const groups = within(dlg)
+    .getAllByRole("group")
+    .map((g) => g.getAttribute("aria-label"))
+    .filter((n) => n !== "Show");
   expect(groups).toEqual(["Built into Hopline", "Host Stats"]);
   expect(dlg).toHaveTextContent("6 of 6 shown");
   const core = within(dlg).getByRole("checkbox", { name: "Built into Hopline" });
@@ -203,7 +238,11 @@ it("Escape closes the checklist and returns focus to Cards…", () => {
 it("with several rails mounted, only the active tab's rail shows a working checklist", () => {
   set({});
   useUi.setState({ active: "s1" });
-  render(<div hidden><Rail tabId="hosts" hostId="h1" /></div>);
+  render(
+    <div hidden>
+      <Rail tabId="hosts" hostId="h1" />
+    </div>,
+  );
   render(<Rail tabId="s1" hostId="h1" />);
   const btn = screen.getByRole("button", { name: "Cards…" }); // the hidden rail's button is not exposed
   fireEvent.click(btn);
@@ -221,7 +260,11 @@ it("with several rails mounted, only the active tab's rail shows a working check
 it("showCards opens the active tab's checklist only", () => {
   set({});
   useUi.setState({ railOpen: true, active: "s1" });
-  render(<div hidden><Rail tabId="hosts" hostId="h1" /></div>);
+  render(
+    <div hidden>
+      <Rail tabId="hosts" hostId="h1" />
+    </div>,
+  );
   render(<Rail tabId="s1" hostId="h1" />);
   act(() => showCards());
   expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
@@ -229,7 +272,10 @@ it("showCards opens the active tab's checklist only", () => {
 
 it.each([
   ["corrupted JSON", "{not json"],
-  ["wrong shapes", JSON.stringify({ collapsed: { "core.host": "yes", "core.login": true }, order: [1, "core.login"], hidden: [] })],
+  [
+    "wrong shapes",
+    JSON.stringify({ collapsed: { "core.host": "yes", "core.login": true }, order: [1, "core.login"], hidden: [] }),
+  ],
 ])("ignores bad stored card prefs: %s", async (_n, raw) => {
   const store = mem();
   store.setItem("hopline.rail.cards", raw);

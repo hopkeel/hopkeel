@@ -6,7 +6,17 @@ import "../prompts/prompts.css";
 import "./hosts.css";
 
 /** Radix dialog shell shared by the editors. */
-export function Modal({ title, onClose, wide, children }: { title: string; onClose: () => void; wide?: boolean; children: ReactNode }) {
+export function Modal({
+  title,
+  onClose,
+  wide,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  wide?: boolean;
+  children: ReactNode;
+}) {
   return (
     <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
@@ -21,15 +31,41 @@ export function Modal({ title, onClose, wide, children }: { title: string; onClo
 }
 
 /** Destructive confirmation; never `window.confirm`. */
-export function Confirm({ title, body, action, onConfirm, onClose }: { title: string; body: string; action: string; onConfirm: () => Promise<string | null>; onClose: () => void }) {
+export function Confirm({
+  title,
+  body,
+  action,
+  onConfirm,
+  onClose,
+}: {
+  title: string;
+  body: string;
+  action: string;
+  onConfirm: () => Promise<string | null>;
+  onClose: () => void;
+}) {
   const [err, setErr] = useState<string | null>(null);
   return (
     <Modal title={title} onClose={onClose}>
       <p>{body}</p>
-      {err && <p role="alert" className="err">{err}</p>}
+      {err && (
+        <p role="alert" className="err">
+          {err}
+        </p>
+      )}
       <div className="dlg-actions">
-        <button className="btn" onClick={onClose}>Cancel</button>
-        <button className="btn btn-danger" onClick={async () => { const e = await onConfirm(); e ? setErr(e) : onClose(); }}>{action}</button>
+        <button className="btn" onClick={onClose}>
+          Cancel
+        </button>
+        <button
+          className="btn btn-danger"
+          onClick={async () => {
+            const e = await onConfirm();
+            e ? setErr(e) : onClose();
+          }}
+        >
+          {action}
+        </button>
       </div>
     </Modal>
   );
@@ -40,13 +76,24 @@ export type Inherited<T> = { value: T; from: string } | null;
 
 /** Folder settings from the root down to `folder`, root first (mirrors core `Vault::chain`). */
 export const loadChain = (folder: string[]): Promise<Level[]> =>
-  Promise.all(folder.concat("").map((_, n) => folder.slice(0, n)).map(async (path) => ({ path, s: await commands.getFolderSettings(path) })));
+  Promise.all(
+    folder
+      .concat("")
+      .map((_, n) => folder.slice(0, n))
+      .map(async (path) => ({ path, s: await commands.getFolderSettings(path) })),
+  );
 
 export const levelName = (path: string[]) => path[path.length - 1] ?? useHosts.getState().vault?.name ?? "vault root";
 
 /** Nearest folder that sets `key`, as core resolves identity, jump, startup snippet and terminal. */
-export function nearest<K extends "identity" | "jump" | "terminal" | "startup_snippet">(chain: Level[], key: K): Inherited<NonNullable<FolderSettingsForm[K]>> {
-  for (const l of [...chain].reverse()) { const v = l.s[key]; if (v != null) return { value: v as NonNullable<FolderSettingsForm[K]>, from: levelName(l.path) }; }
+export function nearest<K extends "identity" | "jump" | "terminal" | "startup_snippet">(
+  chain: Level[],
+  key: K,
+): Inherited<NonNullable<FolderSettingsForm[K]>> {
+  for (const l of [...chain].reverse()) {
+    const v = l.s[key];
+    if (v != null) return { value: v as NonNullable<FolderSettingsForm[K]>, from: levelName(l.path) };
+  }
   return null;
 }
 
@@ -69,7 +116,8 @@ export function inheritedJump(chain: Level[], hostId: string | null): Inherited<
 /** Env merges per key, root first; returns each key's value and the folder it came from. */
 export function mergedEnv(chain: Level[]): Record<string, { value: string; from: string }> {
   const out: Record<string, { value: string; from: string }> = {};
-  for (const l of chain) for (const [k, v] of Object.entries(l.s.env ?? {})) out[k] = { value: v, from: levelName(l.path) };
+  for (const l of chain)
+    for (const [k, v] of Object.entries(l.s.env ?? {})) out[k] = { value: v, from: levelName(l.path) };
   return out;
 }
 
@@ -80,8 +128,18 @@ export const identityName = (id: string | null | undefined) => {
 };
 export const hostName = (id: string) => useHosts.getState().hosts.find((h) => h.id === id)?.label ?? "Unknown host";
 export const jumpText = (ids: string[]) => (ids.length ? ids.map(hostName).join(" › ") : "Direct");
-export const envText = (e: Record<string, string>) => Object.entries(e).map(([k, v]) => `${k}=${v}`).join(" · ") || "None";
-export const parseEnv = (t: string) => Object.fromEntries(t.split("\n").map((l) => l.trim()).filter((l) => l.includes("=")).map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1)]));
+export const envText = (e: Record<string, string>) =>
+  Object.entries(e)
+    .map(([k, v]) => `${k}=${v}`)
+    .join(" · ") || "None";
+export const parseEnv = (t: string) =>
+  Object.fromEntries(
+    t
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l.includes("="))
+      .map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1)]),
+  );
 
 /** Deep equality for the JSON-shaped values a form field holds. */
 export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -90,79 +148,183 @@ export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.strin
  * One inheritable setting. The editor is always live: dimmed while the value is inherited, and
  * an accent bar plus a caption when this level sets it. `reset` (the ↺ button) shows only when set here.
  */
-export function InheritRow({ label, own, inherited, children, reset, plain }: {
-  label: string; own: boolean; inherited: Inherited<string>; children: ReactNode; reset?: () => void; plain?: boolean;
+export function InheritRow({
+  label,
+  own,
+  inherited,
+  children,
+  reset,
+  plain,
+}: {
+  label: string;
+  own: boolean;
+  inherited: Inherited<string>;
+  children: ReactNode;
+  reset?: () => void;
+  plain?: boolean;
 }) {
   const caption = own
-    ? inherited ? `${plain ? "adds to" : "overrides"} ${inherited.from}: ${inherited.value}` : "set here"
-    : inherited ? `from ${inherited.from}` : "not set";
+    ? inherited
+      ? `${plain ? "adds to" : "overrides"} ${inherited.from}: ${inherited.value}`
+      : "set here"
+    : inherited
+      ? `from ${inherited.from}`
+      : "not set";
   return (
     <div role="group" aria-label={label} className="irow" data-own={own}>
       <span className="irow-label">{label}</span>
       <div className="irow-value">
-        <div className="irow-edit" data-dim={!own && !plain}>{children}</div>
+        <div className="irow-edit" data-dim={!own && !plain}>
+          {children}
+        </div>
         <span className="irow-src">{caption}</span>
       </div>
-      {own && reset && <button type="button" className="btn btn-sm irow-reset" aria-label={`Reset ${label} to inherited`} title="Reset to inherited" onClick={reset}>↺</button>}
+      {own && reset && (
+        <button
+          type="button"
+          className="btn btn-sm irow-reset"
+          aria-label={`Reset ${label} to inherited`}
+          title="Reset to inherited"
+          onClick={reset}
+        >
+          ↺
+        </button>
+      )}
     </div>
   );
 }
 
 /** `value` is "" to inherit, NO_IDENTITY for "username only", or an identity id. */
 export const NO_IDENTITY = "none";
-export function IdentitySelect({ value, onChange, label, inherited }: { value: string; onChange: (v: string) => void; label: string; inherited: Inherited<string> }) {
+export function IdentitySelect({
+  value,
+  onChange,
+  label,
+  inherited,
+}: {
+  value: string;
+  onChange: (v: string) => void;
+  label: string;
+  inherited: Inherited<string>;
+}) {
   const identities = useHosts((s) => s.identities);
   return (
     <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="">{inherited ? `Inherit: ${inherited.value} (from ${inherited.from})` : "Inherit: none"}</option>
       <option value={NO_IDENTITY}>None — username only</option>
-      {identities.map((i) => <option key={i.id} value={i.id}>{i.label} ({i.username})</option>)}
+      {identities.map((i) => (
+        <option key={i.id} value={i.id}>
+          {i.label} ({i.username})
+        </option>
+      ))}
     </select>
   );
 }
 
 /** Form identity fields to the select value, and back. */
-export const identityChoice = (f: { identity: string | null; no_identity: boolean }) => (f.no_identity ? NO_IDENTITY : f.identity ?? "");
-export const fromIdentityChoice = (v: string) => ({ identity: v && v !== NO_IDENTITY ? v : null, no_identity: v === NO_IDENTITY });
+export const identityChoice = (f: { identity: string | null; no_identity: boolean }) =>
+  f.no_identity ? NO_IDENTITY : (f.identity ?? "");
+export const fromIdentityChoice = (v: string) => ({
+  identity: v && v !== NO_IDENTITY ? v : null,
+  no_identity: v === NO_IDENTITY,
+});
 /** Save form: an identity equal to the inherited one is stored as inherited. An explicit "none" is always kept. */
-export function normaliseIdentity<T extends { identity: string | null; no_identity: boolean }>(f: T, inh: Inherited<string | null>): T {
+export function normaliseIdentity<T extends { identity: string | null; no_identity: boolean }>(
+  f: T,
+  inh: Inherited<string | null>,
+): T {
   return !f.no_identity && f.identity && f.identity === inh?.value ? { ...f, identity: null } : f;
 }
 /** The inherited identity as a caption/option value. */
-export const inheritedIdentityRow = (inh: Inherited<string | null>): Inherited<string> => inh && { value: identityName(inh.value), from: inh.from };
+export const inheritedIdentityRow = (inh: Inherited<string | null>): Inherited<string> =>
+  inh && { value: identityName(inh.value), from: inh.from };
 
 /** Ordered jump hosts: chips with remove, plus a select to append. */
-export function JumpPicker({ value, onChange, exclude }: { value: string[]; onChange: (v: string[]) => void; exclude?: string | null }) {
+export function JumpPicker({
+  value,
+  onChange,
+  exclude,
+}: {
+  value: string[];
+  onChange: (v: string[]) => void;
+  exclude?: string | null;
+}) {
   const hosts = useHosts((s) => s.hosts);
   return (
     <div className="jump">
       {value.length === 0 && <span className="dim">Direct</span>}
       {value.map((id, i) => (
-        <span key={id + i} className="chip">{hostName(id)}
-          <button type="button" className="chip-x" aria-label={`Remove ${hostName(id)} from route`} onClick={() => onChange(value.filter((_, j) => j !== i))}>×</button>
+        <span key={id + i} className="chip">
+          {hostName(id)}
+          <button
+            type="button"
+            className="chip-x"
+            aria-label={`Remove ${hostName(id)} from route`}
+            onClick={() => onChange(value.filter((_, j) => j !== i))}
+          >
+            ×
+          </button>
         </span>
       ))}
-      <select aria-label="Add jump host" value="" onChange={(e) => e.target.value && onChange([...value, e.target.value])}>
+      <select
+        aria-label="Add jump host"
+        value=""
+        onChange={(e) => e.target.value && onChange([...value, e.target.value])}
+      >
         <option value="">Add hop…</option>
-        {hosts.filter((h) => h.id !== exclude && !value.includes(h.id)).map((h) => <option key={h.id} value={h.id}>{h.label}</option>)}
+        {hosts
+          .filter((h) => h.id !== exclude && !value.includes(h.id))
+          .map((h) => (
+            <option key={h.id} value={h.id}>
+              {h.label}
+            </option>
+          ))}
       </select>
     </div>
   );
 }
 
 /** Terminal prefs override the inherited ones as a whole (core: nearest wins, no field merge). */
-export const TERM_FIELDS = [["font_family", "Font"], ["font_size", "Size"], ["theme", "Theme"], ["term", "TERM"], ["encoding", "Encoding"]] as const;
+export const TERM_FIELDS = [
+  ["font_family", "Font"],
+  ["font_size", "Size"],
+  ["theme", "Theme"],
+  ["term", "TERM"],
+  ["encoding", "Encoding"],
+] as const;
 export const termText = (t: Record<string, unknown> | null | undefined) =>
-  t ? TERM_FIELDS.filter(([k]) => t[k] != null).map(([k, l]) => `${l} ${t[k]}`).join(" · ") || "Defaults" : "Defaults";
+  t
+    ? TERM_FIELDS.filter(([k]) => t[k] != null)
+        .map(([k, l]) => `${l} ${t[k]}`)
+        .join(" · ") || "Defaults"
+    : "Defaults";
 
 export const EMPTY_TERM: TerminalForm = { theme: null, font_family: null, font_size: null, encoding: null, term: null };
-export function TerminalEditor({ value, inherited, onChange }: { value: TerminalForm | null; inherited: TerminalForm | null; onChange: (t: TerminalForm) => void }) {
+export function TerminalEditor({
+  value,
+  inherited,
+  onChange,
+}: {
+  value: TerminalForm | null;
+  inherited: TerminalForm | null;
+  onChange: (t: TerminalForm) => void;
+}) {
   return (
     <div className="term-ed">
       {TERM_FIELDS.map(([k, l]) => (
-        <label key={k}>{l}
-          <input type={k === "font_size" ? "number" : "text"} value={value?.[k] ?? ""} placeholder={value === null ? String(inherited?.[k] ?? "") : ""}
-            onChange={(e) => onChange({ ...(value ?? inherited ?? EMPTY_TERM), [k]: e.target.value === "" ? null : k === "font_size" ? Number(e.target.value) : e.target.value })} />
+        <label key={k}>
+          {l}
+          <input
+            type={k === "font_size" ? "number" : "text"}
+            value={value?.[k] ?? ""}
+            placeholder={value === null ? String(inherited?.[k] ?? "") : ""}
+            onChange={(e) =>
+              onChange({
+                ...(value ?? inherited ?? EMPTY_TERM),
+                [k]: e.target.value === "" ? null : k === "font_size" ? Number(e.target.value) : e.target.value,
+              })
+            }
+          />
         </label>
       ))}
     </div>
@@ -170,14 +332,37 @@ export function TerminalEditor({ value, inherited, onChange }: { value: Terminal
 }
 
 /** Variables stay additive: inherited ones as a read-only list, this level's own below, merged on top. */
-export function EnvRow({ env, setEnv, chain, textareaLabel }: { env: string; setEnv: (v: string) => void; chain: Level[]; textareaLabel: string }) {
+export function EnvRow({
+  env,
+  setEnv,
+  chain,
+  textareaLabel,
+}: {
+  env: string;
+  setEnv: (v: string) => void;
+  chain: Level[];
+  textareaLabel: string;
+}) {
   const inh = mergedEnv(chain);
   const keys = Object.keys(inh);
   const from = [...new Set(Object.values(inh).map((x) => x.from))].join(" + ");
   return (
-    <InheritRow label="Variables" own={env.trim() !== ""} plain reset={() => setEnv("")}
-      inherited={keys.length ? { value: envText(Object.fromEntries(keys.map((k) => [k, inh[k].value]))), from } : null}>
-      {keys.length > 0 && <ul className="env-inh dim mono" aria-label="Inherited variables">{keys.map((k) => <li key={k}>{k}={inh[k].value} (from {inh[k].from})</li>)}</ul>}
+    <InheritRow
+      label="Variables"
+      own={env.trim() !== ""}
+      plain
+      reset={() => setEnv("")}
+      inherited={keys.length ? { value: envText(Object.fromEntries(keys.map((k) => [k, inh[k].value]))), from } : null}
+    >
+      {keys.length > 0 && (
+        <ul className="env-inh dim mono" aria-label="Inherited variables">
+          {keys.map((k) => (
+            <li key={k}>
+              {k}={inh[k].value} (from {inh[k].from})
+            </li>
+          ))}
+        </ul>
+      )}
       <textarea aria-label={textareaLabel} rows={3} value={env} onChange={(e) => setEnv(e.target.value)} />
     </InheritRow>
   );
@@ -191,4 +376,10 @@ export async function pickFile(title: string): Promise<string | null> {
 }
 
 /** Auth type in words; shared by the keychain list and the rail. */
-export const AUTH = { key: "SSH key", password: "password", agent: "SSH agent", keyboard_interactive: "asks each time", none: "username only" } as const;
+export const AUTH = {
+  key: "SSH key",
+  password: "password",
+  agent: "SSH agent",
+  keyboard_interactive: "asks each time",
+  none: "username only",
+} as const;

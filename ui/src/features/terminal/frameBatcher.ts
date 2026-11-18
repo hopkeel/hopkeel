@@ -6,7 +6,11 @@
  * Memory: `onWritten` reports each write's byte count once done; the caller acks it to the
  * backend (`session_ack`), which stops sending past 16 MiB unacked. That bounds this queue.
  */
-export function createFrameBatcher(write: (chunk: Uint8Array, done: () => void) => void, maxBytesPerFrame = 1_048_576, onWritten: (bytes: number) => void = () => {}) {
+export function createFrameBatcher(
+  write: (chunk: Uint8Array, done: () => void) => void,
+  maxBytesPerFrame = 1_048_576,
+  onWritten: (bytes: number) => void = () => {},
+) {
   let queue: Uint8Array[] = [];
   let handle: number | null = null;
   let inFlight = false;
@@ -19,7 +23,12 @@ export function createFrameBatcher(write: (chunk: Uint8Array, done: () => void) 
   const flush = () => {
     handle = null;
     if (dead || inFlight) return;
-    const out = new Uint8Array(Math.min(maxBytesPerFrame, queue.reduce((n, c) => n + c.length, 0)));
+    const out = new Uint8Array(
+      Math.min(
+        maxBytesPerFrame,
+        queue.reduce((n, c) => n + c.length, 0),
+      ),
+    );
     let at = 0;
     while (at < out.length) {
       const c = queue[0];
@@ -39,7 +48,11 @@ export function createFrameBatcher(write: (chunk: Uint8Array, done: () => void) 
       onWritten(out.length);
       schedule();
     };
-    try { write(out, done); } catch { done(); }
+    try {
+      write(out, done);
+    } catch {
+      done();
+    }
   };
 
   return {

@@ -2,7 +2,8 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
-const lock = vi.fn(async () => null), appStatus = vi.fn(async () => "Unlocked");
+const lock = vi.fn(async () => null),
+  appStatus = vi.fn(async () => "Unlocked");
 vi.mock("../../bindings", () => ({ commands: { lock: () => lock(), appStatus: () => appStatus(), unlock: vi.fn() } }));
 vi.mock("../prompts/PromptHost", () => ({ PromptHost: () => null }));
 vi.mock("../hosts/HostsTab", () => ({ HostsTab: () => <div>hosts-stub</div> }));
@@ -12,7 +13,18 @@ import { App } from "../../app/App";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 
-const host = { id: "h1", label: "db-1", folder: ["prod"], hostname: "10.0.0.1", port: 22, tags: [], chain_labels: [], username: null, identity: null, auth: null };
+const host = {
+  id: "h1",
+  label: "db-1",
+  folder: ["prod"],
+  hostname: "10.0.0.1",
+  port: 22,
+  tags: [],
+  chain_labels: [],
+  username: null,
+  identity: null,
+  auth: null,
+};
 beforeEach(() => {
   lock.mockClear();
   useSessions.setState({ sessions: {} });
@@ -83,7 +95,8 @@ it("Ctrl+K does nothing while another dialog is open", async () => {
   render(<App />);
   await screen.findByText("hosts-stub");
   const d = document.createElement("div");
-  d.setAttribute("role", "dialog"); d.setAttribute("data-state", "open");
+  d.setAttribute("role", "dialog");
+  d.setAttribute("data-state", "open");
   document.body.append(d);
   await userEvent.keyboard("{Control>}k{/Control}");
   expect(screen.queryByRole("combobox")).toBeNull();
@@ -94,8 +107,10 @@ it("Ctrl+K inside the terminal goes to the shell but Ctrl+Shift+K opens the pale
   render(<App />);
   await screen.findByText("hosts-stub");
   const term = document.createElement("div");
-  term.className = "xterm"; term.tabIndex = 0;
-  document.body.append(term); term.focus();
+  term.className = "xterm";
+  term.tabIndex = 0;
+  document.body.append(term);
+  term.focus();
   await userEvent.keyboard("{Control>}k{/Control}");
   expect(screen.queryByRole("combobox")).toBeNull();
   await userEvent.keyboard("{Control>}{Shift>}k{/Shift}{/Control}");

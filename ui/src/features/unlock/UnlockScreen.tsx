@@ -4,7 +4,8 @@ import "./unlock.css";
 
 const MESSAGES: Record<string, string> = {
   WrongPassphrase: "That passphrase is not correct. Try again.",
-  KeyFileDamaged: "The device key file is damaged and cannot be read. Use your recovery key below to set a new passphrase, or restore the file from a backup.",
+  KeyFileDamaged:
+    "The device key file is damaged and cannot be read. Use your recovery key below to set a new passphrase, or restore the file from a backup.",
 };
 
 export function UnlockScreen({ onUnlocked, onRecover }: { onUnlocked: () => void; onRecover?: () => void }) {
@@ -30,10 +31,29 @@ export function UnlockScreen({ onUnlocked, onRecover }: { onUnlocked: () => void
     <main className="gate">
       <form className="card" onSubmit={submit} aria-labelledby="unlock-h">
         <h1 id="unlock-h">Unlock Hopline</h1>
-        <label>Passphrase<input type="password" autoFocus autoComplete="current-password" value={pass} onChange={(e) => setPass(e.target.value)} /></label>
-        {err && <p role="alert" className="err">{err}</p>}
-        <button className="btn btn-primary" type="submit" disabled={busy || !pass}>Unlock</button>
-        {onRecover && <button className="btn" type="button" onClick={onRecover}>Use recovery key</button>}
+        <label>
+          Passphrase
+          <input
+            type="password"
+            autoFocus
+            autoComplete="current-password"
+            value={pass}
+            onChange={(e) => setPass(e.target.value)}
+          />
+        </label>
+        {err && (
+          <p role="alert" className="err">
+            {err}
+          </p>
+        )}
+        <button className="btn btn-primary" type="submit" disabled={busy || !pass}>
+          Unlock
+        </button>
+        {onRecover && (
+          <button className="btn" type="button" onClick={onRecover}>
+            Use recovery key
+          </button>
+        )}
       </form>
     </main>
   );

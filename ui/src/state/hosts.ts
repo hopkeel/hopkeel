@@ -1,5 +1,13 @@
 import { create } from "zustand";
-import { commands, type HostSummary, type IdentitySummary, type KeySummary, type LoadErrorDto, type VaultInfo, type ViewForm } from "../bindings";
+import {
+  commands,
+  type HostSummary,
+  type IdentitySummary,
+  type KeySummary,
+  type LoadErrorDto,
+  type VaultInfo,
+  type ViewForm,
+} from "../bindings";
 
 type Store = {
   hosts: HostSummary[];
@@ -15,16 +23,30 @@ type Store = {
   refresh: () => Promise<void>;
 };
 
-export const errText = (e: unknown) => (e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e));
+export const errText = (e: unknown) =>
+  e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
 
 const LOADERS = {
-  hosts: commands.listHosts, views: commands.listViews, recent: commands.recentHosts, identities: commands.listIdentities,
-  keys: commands.listKeys, vault: commands.vaultInfo, loadErrors: commands.vaultLoadErrors,
+  hosts: commands.listHosts,
+  views: commands.listViews,
+  recent: commands.recentHosts,
+  identities: commands.listIdentities,
+  keys: commands.listKeys,
+  vault: commands.vaultInfo,
+  loadErrors: commands.vaultLoadErrors,
 };
 let generation = 0;
 
 export const useHosts = create<Store>((set) => ({
-  hosts: [], views: [], recent: [], identities: [], keys: [], vault: null, loadErrors: [], error: null, dragging: [],
+  hosts: [],
+  views: [],
+  recent: [],
+  identities: [],
+  keys: [],
+  vault: null,
+  loadErrors: [],
+  error: null,
+  dragging: [],
   // Call after every mutation.
   // A refresh started later always wins; a failed field keeps its last good value.
   refresh: async () => {
@@ -41,7 +63,14 @@ export const useHosts = create<Store>((set) => ({
 
 /** Runs a mutation, refreshes the store, and returns an error message or null. */
 export async function mutate(f: () => Promise<unknown>): Promise<string | null> {
-  try { await f(); return null; } catch (e) { return errText(e); } finally { await useHosts.getState().refresh(); }
+  try {
+    await f();
+    return null;
+  } catch (e) {
+    return errText(e);
+  } finally {
+    await useHosts.getState().refresh();
+  }
 }
 
 /** Runs `f` for every host id, refreshes once, and returns null or which hosts failed. */
@@ -49,6 +78,8 @@ export async function bulk(ids: string[], f: (id: string) => Promise<unknown>): 
   const results = await Promise.allSettled(ids.map(f));
   await useHosts.getState().refresh();
   const label = (id: string) => useHosts.getState().hosts.find((h) => h.id === id)?.label ?? id;
-  const failed = results.flatMap((r, i) => (r.status === "rejected" ? [`${label(ids[i])} (${errText(r.reason)})`] : []));
+  const failed = results.flatMap((r, i) =>
+    r.status === "rejected" ? [`${label(ids[i])} (${errText(r.reason)})`] : [],
+  );
   return failed.length ? `${failed.length} of ${ids.length} failed: ${failed.join(", ")}` : null;
 }

@@ -4,12 +4,39 @@ import { errText, useHosts } from "../../state/hosts";
 import { Modal, pickFile } from "./common";
 
 export function ReportView({ r }: { r: ImportReportDto }) {
-  const counts = [["hosts", r.hosts_added], ["identities", r.identities_added], ["keys", r.keys_added], ["tunnels", r.tunnels_added]] as const;
+  const counts = [
+    ["hosts", r.hosts_added],
+    ["identities", r.identities_added],
+    ["keys", r.keys_added],
+    ["tunnels", r.tunnels_added],
+  ] as const;
   return (
     <div className="report" role="status">
       <p>Added {counts.map(([n, c]) => `${c} ${n}`).join(", ")}.</p>
-      {r.skipped.length > 0 && (<><h4>Skipped</h4><ul>{r.skipped.map(([s, why], i) => <li key={i}><span className="mono">{s}</span> — {why}</li>)}</ul></>)}
-      {r.notes.length > 0 && (<><h4>Notes</h4><ul>{r.notes.map(([s, n], i) => <li key={i}><span className="mono">{s}</span> — {n}</li>)}</ul></>)}
+      {r.skipped.length > 0 && (
+        <>
+          <h4>Skipped</h4>
+          <ul>
+            {r.skipped.map(([s, why], i) => (
+              <li key={i}>
+                <span className="mono">{s}</span> — {why}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+      {r.notes.length > 0 && (
+        <>
+          <h4>Notes</h4>
+          <ul>
+            {r.notes.map(([s, n], i) => (
+              <li key={i}>
+                <span className="mono">{s}</span> — {n}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
     </div>
   );
 }
@@ -22,27 +49,52 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   const [err, setErr] = useState<string | null>(null);
 
   async function run() {
-    setBusy(true); setErr(null);
-    try { setReport(await commands.importSshConfig(path)); } catch (e) { setErr(errText(e)); }
+    setBusy(true);
+    setErr(null);
+    try {
+      setReport(await commands.importSshConfig(path));
+    } catch (e) {
+      setErr(errText(e));
+    }
     setBusy(false);
     await useHosts.getState().refresh();
   }
 
   return (
     <Modal title="Import SSH config" onClose={onClose}>
-      {report ? <ReportView r={report} /> : (
+      {report ? (
+        <ReportView r={report} />
+      ) : (
         <>
           <p>Hosts, identities and keys from an SSH config file are added to your vault in one step.</p>
           <div className="row">
             <span className="mono">{path ?? "~/.ssh/config"}</span>
-            <button className="btn btn-sm" onClick={async () => { const p = await pickFile("Choose an ssh config file").catch(() => null); if (p) setPath(p); }}>Choose another file…</button>
+            <button
+              className="btn btn-sm"
+              onClick={async () => {
+                const p = await pickFile("Choose an ssh config file").catch(() => null);
+                if (p) setPath(p);
+              }}
+            >
+              Choose another file…
+            </button>
           </div>
         </>
       )}
-      {err && <p role="alert" className="err">{err}</p>}
+      {err && (
+        <p role="alert" className="err">
+          {err}
+        </p>
+      )}
       <div className="dlg-actions">
-        <button className="btn" onClick={onClose}>{report ? "Close" : "Cancel"}</button>
-        {!report && <button className="btn btn-primary" disabled={busy} onClick={run}>{busy ? "Importing…" : "Import"}</button>}
+        <button className="btn" onClick={onClose}>
+          {report ? "Close" : "Cancel"}
+        </button>
+        {!report && (
+          <button className="btn btn-primary" disabled={busy} onClick={run}>
+            {busy ? "Importing…" : "Import"}
+          </button>
+        )}
       </div>
     </Modal>
   );
