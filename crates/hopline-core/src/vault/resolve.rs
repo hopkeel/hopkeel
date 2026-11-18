@@ -30,10 +30,20 @@ impl Vault {
             .host(id)
             .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
         let folder = self.host_folder(id).expect("host has a folder");
-        Ok(h.jump
-            .clone()
-            .or_else(|| self.chain(folder).iter().rev().find_map(|s| s.jump.clone()))
-            .unwrap_or_default())
+        if let Some(j) = &h.jump {
+            return Ok(j.clone());
+        }
+        let mut j = self
+            .chain(folder)
+            .iter()
+            .rev()
+            .find_map(|s| s.jump.clone())
+            .unwrap_or_default();
+        // A bastion inside its own inherited jump folder only hops through the entries before it.
+        if let Some(p) = j.iter().position(|x| *x == id) {
+            j.truncate(p);
+        }
+        Ok(j)
     }
 
     /// Follows each jump host's own resolved jumps transitively.

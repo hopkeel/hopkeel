@@ -186,7 +186,8 @@ fn invalid_toml_listed_not_fatal() {
     assert_eq!(v.hosts().count(), 1);
     assert_eq!(v.load_errors().len(), 1);
     assert_eq!(v.load_errors()[0].path, Path::new("hosts/prod/bad.toml"));
-    v.put_host(&folder(&["prod"]), host("Other")).unwrap();
+    let p = v.put_host(&folder(&["prod"]), host("Bad")).unwrap();
+    assert_eq!(p, vec![PathBuf::from("hosts/prod/bad-2.toml")]);
     assert_eq!(fs::read(&bad).unwrap(), b"this is = = not toml");
 }
 
@@ -316,4 +317,182 @@ fn keys_views_and_other_entities_roundtrip() {
     assert_eq!(v.key(k.id).unwrap().public_key, k.public_key);
     assert_eq!(v.views().count(), 1);
     assert_eq!(v.keys().count(), 1);
+}
+
+#[test]
+fn unloadable_folder_settings_never_overwritten() {
+    let (d, mut v) = new_vault();
+    v.put_host(&folder(&["prod"]), host("Ok")).unwrap();
+    let bad = d.path().join("hosts/prod/_folder.toml");
+    fs::write(&bad, "garbage = = =").unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.load_errors().len(), 1);
+    let r = v.put_folder_settings(&folder(&["prod"]), FolderSettings::default());
+    assert!(matches!(r, Err(CoreError::Conflict(_))), "{r:?}");
+    assert_eq!(fs::read(&bad).unwrap(), b"garbage = = =");
+}
+
+#[test]
+fn unknown_key_in_newer_major_vault_toml_opens_read_only() {
+    let (d, _v) = new_vault();
+    let p = d.path().join(".hopline/vault.toml");
+    let s = fs::read_to_string(&p)
+        .unwrap()
+        .replace("\"1.0\"", "\"2.0\"");
+    fs::write(&p, format!("{s}future_key = true\n")).unwrap();
+    assert!(Vault::open(d.path()).unwrap().read_only());
+    // Major 1 stays strict.
+    let s = fs::read_to_string(&p)
+        .unwrap()
+        .replace("\"2.0\"", "\"1.1\"");
+    fs::write(&p, s).unwrap();
+    assert!(Vault::open(d.path()).is_err());
+}
+
+#[test]
+fn truncated_suffixed_slug_stays_valid() {
+    let (d, mut v) = new_vault();
+    let label = format!("{} b", "a".repeat(59));
+    let first = v.put_host(&FolderPath::root(), host(&label)).unwrap();
+    let second = v.put_host(&FolderPath::root(), host(&label)).unwrap();
+    assert_ne!(first, second);
+    let v = Vault::open(d.path()).unwrap();
+    assert!(v.load_errors().is_empty(), "{:?}", v.load_errors());
+    assert_eq!(v.hosts().count(), 2);
+}
+
+#[test]
+fn delete_tolerates_missing_file() {
+    let (d, mut v) = new_vault();
+    let h = host("Gone");
+    v.put_host(&FolderPath::root(), h.clone()).unwrap();
+    fs::remove_file(d.path().join("hosts/gone.toml")).unwrap();
+    assert!(v.delete_host(h.id).is_ok());
+    assert_eq!(v.hosts().count(), 0);
+}
+
+#[test]
+fn bastion_inside_its_own_jump_folder() {
+    let (_d, mut v) = new_vault();
+    let (b1, b2) = (host("B1"), host("B2"));
+    set_folder(
+        &mut v,
+        &["prod"],
+        FolderSettings {
+            jump: Some(vec![b1.id, b2.id]),
+            ..Default::default()
+        },
+    );
+    v.put_host(&folder(&["prod"]), b1.clone()).unwrap();
+    v.put_host(&folder(&["prod"]), b2.clone()).unwrap();
+    assert_eq!(v.resolve_host(b2.id).unwrap().jump, vec![b1.id]);
+    assert!(v.resolve_host(b1.id).unwrap().jump.is_empty());
+    // Explicit self-jump is still a cycle.
+    let mut s = host("Selfish");
+    s.jump = Some(vec![s.id]);
+    v.put_host(&folder(&["prod"]), s.clone()).unwrap();
+    assert!(matches!(v.resolve_host(s.id), Err(CoreError::JumpCycle(_))));
+}
+
+#[test]
+fn dangling_jump_errors() {
+    let (_d, mut v) = new_vault();
+    let mut h = host("H");
+    let ghost = EntityId::new();
+    h.jump = Some(vec![ghost]);
+    v.put_host(&FolderPath::root(), h.clone()).unwrap();
+    match v.resolve_host(h.id) {
+        Err(CoreError::DanglingRef { from, to }) => assert_eq!((from, to), (h.id, ghost)),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn parent_folder_overrides_grandparent_identity() {
+    let (_d, mut v) = new_vault();
+    let (g, p) = (identity("Grand"), identity("Parent"));
+    v.put_identity(g.clone()).unwrap();
+    v.put_identity(p.clone()).unwrap();
+    let fs_ = |i: &Identity| FolderSettings {
+        identity: Some(i.id),
+        ..Default::default()
+    };
+    set_folder(&mut v, &["a"], fs_(&g));
+    set_folder(&mut v, &["a", "b"], fs_(&p));
+    let h = host("H");
+    v.put_host(&folder(&["a", "b", "c"]), h.clone()).unwrap();
+    assert_eq!(v.resolve_host(h.id).unwrap().identity.unwrap().id, p.id);
+}
+
+#[test]
+fn root_folder_settings_load_via_open() {
+    let (d, mut v) = new_vault();
+    let i = identity("Root");
+    v.put_identity(i.clone()).unwrap();
+    set_folder(
+        &mut v,
+        &[],
+        FolderSettings {
+            identity: Some(i.id),
+            ..Default::default()
+        },
+    );
+    let h = host("H");
+    v.put_host(&folder(&["x"]), h.clone()).unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    assert!(v.load_errors().is_empty(), "{:?}", v.load_errors());
+    assert_eq!(v.resolve_host(h.id).unwrap().identity.unwrap().id, i.id);
+}
+
+#[cfg(unix)]
+mod symlinks {
+    use super::*;
+    use std::os::unix::fs::symlink;
+
+    #[test]
+    fn committed_symlink_tmp_is_not_followed() {
+        let (d, mut v) = new_vault();
+        let outside = TempDir::new().unwrap();
+        let target = outside.path().join("bashrc");
+        fs::write(&target, "precious").unwrap();
+        fs::create_dir_all(d.path().join("hosts")).unwrap();
+        symlink(&target, d.path().join("hosts/web.toml.tmp")).unwrap();
+        v.put_host(&FolderPath::root(), host("Web")).unwrap();
+        assert_eq!(fs::read_to_string(&target).unwrap(), "precious");
+    }
+
+    #[test]
+    fn put_into_symlinked_folder_is_refused() {
+        let (d, mut v) = new_vault();
+        let outside = TempDir::new().unwrap();
+        fs::create_dir_all(d.path().join("hosts")).unwrap();
+        symlink(outside.path(), d.path().join("hosts/evil")).unwrap();
+        let r = v.put_host(&folder(&["evil"]), host("Web"));
+        assert!(r.is_err());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn symlinked_kind_dir_is_not_loaded() {
+        let (d, mut v) = new_vault();
+        let i = identity("Me");
+        v.put_identity(i.clone()).unwrap();
+        let outside = TempDir::new().unwrap();
+        fs::rename(
+            d.path().join("identities"),
+            outside.path().join("identities"),
+        )
+        .unwrap();
+        symlink(
+            outside.path().join("identities"),
+            d.path().join("identities"),
+        )
+        .unwrap();
+        let v = Vault::open(d.path()).unwrap();
+        assert_eq!(v.identities().count(), 0);
+        assert!(v
+            .load_errors()
+            .iter()
+            .any(|e| e.path == Path::new("identities")));
+    }
 }

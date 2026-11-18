@@ -21,8 +21,8 @@ pub struct LoadError {
     pub reason: String,
 }
 
+// Strictness for major 1 is enforced in `open`; a newer major may add keys.
 #[derive(Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct Meta {
     id: EntityId,
     name: String,
@@ -77,17 +77,55 @@ impl Guard {
         }
     }
 
-    /// Temp file in the same directory, then rename.
+    /// Refuse if any existing component between the root and `rel`'s parent is a symlink.
+    fn no_symlinks(&self, rel: &Path) -> Result<()> {
+        let mut cur = self.root.clone();
+        for c in rel.parent().into_iter().flat_map(|p| p.components()) {
+            cur.push(c);
+            match cur.symlink_metadata() {
+                Ok(m) if m.file_type().is_symlink() => {
+                    return Err(CoreError::Conflict(format!(
+                        "{} is a symlink",
+                        cur.display()
+                    )))
+                }
+                Ok(_) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+                Err(e) => return Err(e.into()),
+            }
+        }
+        Ok(())
+    }
+
+    /// Exclusive-create temp file with a unique name in the same directory, then rename.
     fn write(&self, rel: &Path, body: &str) -> Result<()> {
+        self.no_symlinks(rel)?;
         let path = self.root.join(rel);
         fs::create_dir_all(path.parent().expect("vault paths have a parent"))?;
-        let mut tmp = path.clone().into_os_string();
-        tmp.push(".tmp");
-        let mut f = fs::File::create(&tmp)?;
-        f.write_all(body.as_bytes())?;
-        f.sync_all()?;
-        fs::rename(&tmp, &path)?;
-        Ok(())
+        let name = path.file_name().expect("file name").to_string_lossy();
+        let tmp = path.with_file_name(format!(".{name}.{}.tmp", ulid::Ulid::generate()));
+        let res = (|| -> std::io::Result<()> {
+            let mut f = fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            f.write_all(body.as_bytes())?;
+            f.sync_all()?;
+            fs::rename(&tmp, &path)
+        })();
+        if res.is_err() {
+            let _ = fs::remove_file(&tmp);
+        }
+        Ok(res?)
+    }
+
+    /// A file that is already gone counts as removed.
+    fn remove(&self, rel: &Path) -> Result<()> {
+        self.no_symlinks(rel)?;
+        match fs::remove_file(self.root.join(rel)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
 
     fn occupied(&self, rel: &Path) -> bool {
@@ -132,8 +170,10 @@ impl<T: Entity> Store<T> {
                 if free(self, &slug) {
                     break;
                 }
-                slug = format!("{}-{n}", &base[..base.len().min(60)]);
+                let head = base[..base.len().min(60)].trim_end_matches('-');
+                slug = format!("{head}-{n}");
             }
+            validate_slug(&slug)?;
             e.set_slug(slug);
         }
         let new_rel = self.rel(folder, e.slug());
@@ -143,7 +183,7 @@ impl<T: Entity> Store<T> {
         )?;
         let mut changed = vec![];
         if let Some(r) = old_rel.filter(|r| *r != new_rel) {
-            fs::remove_file(g.root.join(&r))?;
+            g.remove(&r)?;
             changed.push(r);
         }
         changed.push(new_rel);
@@ -162,7 +202,7 @@ impl<T: Entity> Store<T> {
             .position(|(_, t)| t.id() == id)
             .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
         let rel = self.rel(&self.items[i].0, self.items[i].1.slug());
-        fs::remove_file(g.root.join(&rel))?;
+        g.remove(&rel)?;
         self.items.remove(i);
         Ok(vec![rel])
     }
@@ -209,7 +249,8 @@ impl Vault {
     }
 
     pub fn open(root: &Path) -> Result<Vault> {
-        let meta: Meta = toml::from_str(&fs::read_to_string(root.join(META_FILE))?)?;
+        let table: toml::Table = fs::read_to_string(root.join(META_FILE))?.parse()?;
+        let meta: Meta = table.clone().try_into()?;
         let major = meta
             .format_version
             .split('.')
@@ -218,6 +259,13 @@ impl Vault {
             .ok_or_else(|| {
                 CoreError::Parse(format!("bad format_version: {:?}", meta.format_version))
             })?;
+        if major <= SUPPORTED_MAJOR
+            && table
+                .keys()
+                .any(|k| !["id", "name", "format_version"].contains(&k.as_str()))
+        {
+            return Err(CoreError::Parse("unknown key in vault.toml".into()));
+        }
         let mut errors = vec![];
         let mut folders = BTreeMap::new();
         let hosts = load(root, HOSTS_DIR, true, &mut errors, &mut folders);
@@ -393,6 +441,17 @@ fn load<T: Entity>(
     folders: &mut BTreeMap<FolderPath, FolderSettings>,
 ) -> Store<T> {
     let mut files = vec![];
+    if root
+        .join(dir)
+        .symlink_metadata()
+        .is_ok_and(|m| m.file_type().is_symlink())
+    {
+        errs.push(LoadError {
+            path: dir.into(),
+            reason: "symlinked directory not followed".into(),
+        });
+        return Store { dir, items: vec![] };
+    }
     walk(root, Path::new(dir), recursive, &mut files, errs);
     let mut parsed: Vec<(PathBuf, FolderPath, T)> = vec![];
     for rel in files {
