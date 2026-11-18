@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from "react";
+import { isAppError } from "../../app/guards";
 import { commands } from "../../bindings";
 import "./unlock.css";
 
@@ -31,7 +32,7 @@ export function SetupScreen({ onDone }: { onDone: (recoveryKey: string) => void 
     try {
       onDone(await commands.setup(pass, device.trim() || "This device"));
     } catch (x) {
-      setErr((x as { message?: string })?.message ?? "Setup failed.");
+      setErr(isAppError(x) ? x.message : "Setup failed.");
       setBusy(false);
     }
   }

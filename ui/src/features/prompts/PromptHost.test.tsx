@@ -23,3 +23,16 @@ it("a pending prompt disappears on lock", async () => {
   });
   expect(screen.queryByRole("dialog")).toBeNull();
 });
+
+it("drops a malformed prompt payload instead of queueing it", async () => {
+  render(<PromptHost />);
+  await act(async () => {
+    emit({ prompt_id: "p2", kind: { type: "Passphrase" } }); // no hop
+    emit({ kind: { type: "Passphrase", hop: "h" } }); // no id
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(async () => {
+    emit({ prompt_id: "p3", kind: { type: "Passphrase", hop: "h" } });
+  });
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+});

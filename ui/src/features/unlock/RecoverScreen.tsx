@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { commands, type AppError } from "../../bindings";
+import { isAppError } from "../../app/guards";
+import { commands } from "../../bindings";
 import "./unlock.css";
 
 const MIN = 12;
@@ -31,8 +32,7 @@ export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void
       await commands.recover(...args, "");
       onUnlocked();
     } catch (x) {
-      const a = x as Partial<AppError>;
-      setErr(MESSAGES[a?.kind ?? ""] ?? a?.message ?? "Recovery failed.");
+      setErr(isAppError(x) ? (MESSAGES[x.kind] ?? x.message) : "Recovery failed.");
       setBusy(false);
     }
   }

@@ -1,7 +1,8 @@
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect } from "react";
 import type { Terminal } from "@xterm/xterm";
-import { commands, type AppError, type SessionEvent } from "../../bindings";
+import { toAppError } from "../../app/guards";
+import { commands, type SessionEvent } from "../../bindings";
 import { useSessions } from "../../state/sessions";
 import { createFrameBatcher } from "./frameBatcher";
 
@@ -63,11 +64,7 @@ export function useSession(tabId: string, term: Terminal | null) {
         // The size may have changed while connecting; the debounced resize was dropped then.
         if (term.cols !== c0 || term.rows !== r0) void commands.sessionResize(id, term.cols, term.rows).catch(() => {});
       },
-      (e: AppError) =>
-        !disposed &&
-        useSessions
-          .getState()
-          .fail(tabId, { kind: e?.kind ?? "Error", message: e?.message ?? String(e), details: e?.details }),
+      (e: unknown) => !disposed && useSessions.getState().fail(tabId, toAppError(e)),
     );
 
     return () => {

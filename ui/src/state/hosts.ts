@@ -23,8 +23,7 @@ type Store = {
   refresh: () => Promise<void>;
 };
 
-export const errText = (e: unknown) =>
-  e && typeof e === "object" && "message" in e ? String((e as { message: unknown }).message) : String(e);
+export const errText = (e: unknown) => (e && typeof e === "object" && "message" in e ? String(e.message) : String(e));
 
 const LOADERS = {
   hosts: commands.listHosts,

@@ -1,5 +1,6 @@
 import { useState, type FormEvent } from "react";
-import { commands, type AppError } from "../../bindings";
+import { isAppError } from "../../app/guards";
+import { commands } from "../../bindings";
 import "./unlock.css";
 
 const MESSAGES: Record<string, string> = {
@@ -21,8 +22,7 @@ export function UnlockScreen({ onUnlocked, onRecover }: { onUnlocked: () => void
       setPass("");
       onUnlocked();
     } catch (x) {
-      const a = x as Partial<AppError>;
-      setErr(MESSAGES[a?.kind ?? ""] ?? a?.message ?? "Could not unlock.");
+      setErr(isAppError(x) ? (MESSAGES[x.kind] ?? x.message) : "Could not unlock.");
       setBusy(false);
     }
   }

@@ -1,6 +1,7 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { commands, PROMPT_EVENT, type PromptRequest, type PromptResponse } from "../../bindings";
+import { isPromptRequest } from "../../app/guards";
 import { useUi } from "../../state/ui";
 import { AuthPromptDialog } from "./AuthPromptDialog";
 import { HostKeyDialog } from "./HostKeyDialog";
@@ -9,7 +10,10 @@ import { HostKeyDialog } from "./HostKeyDialog";
 export function PromptHost() {
   const [queue, setQueue] = useState<PromptRequest[]>([]);
   useEffect(() => {
-    const un = listen<PromptRequest>(PROMPT_EVENT, (e) => setQueue((q) => [...q, e.payload]));
+    // The payload is checked before it is queued (TS-10); a malformed one is dropped.
+    const un = listen<unknown>(PROMPT_EVENT, ({ payload }) => {
+      if (isPromptRequest(payload)) setQueue((q) => [...q, payload]);
+    });
     return () => {
       un.then((f) => f());
     };
