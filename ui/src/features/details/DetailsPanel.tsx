@@ -62,12 +62,12 @@ export function DetailsPanel({ hostId, session }: { hostId: string | null; sessi
     <aside aria-label="Details" className="details" data-open={open}>
       <div className="details-head">
         {open && <h2>Details</h2>}
-        <button className="details-toggle" aria-label={open ? "Hide details" : "Show details"} aria-expanded={open} onClick={toggleDetails}>{open ? "›" : "‹"}</button>
+        <button className="details-toggle" aria-label={open ? "Hide details" : "Show details"} aria-expanded={open} aria-controls="details-body" onClick={toggleDetails}>{open ? "›" : "‹"}</button>
       </div>
-      {open && (host || session ? listSections().map((s) => {
+      {open && <div id="details-body">{host || session ? listSections().map((s) => {
         const body = s.render(ctx);
         return body == null || body === false ? null : <section key={s.id} aria-labelledby={`details-${s.id}`}><h3 id={`details-${s.id}`}>{s.title}</h3>{body}</section>;
-      }) : <p className="dim" style={{ padding: "0 12px" }}>Select a host to see its details</p>)}
+      }) : <p className="dim details-hint">Select a host to see its details</p>}</div>}
     </aside>
   );
 }

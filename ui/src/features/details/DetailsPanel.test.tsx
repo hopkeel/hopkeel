@@ -1,15 +1,16 @@
 import { fireEvent, render, screen } from "@testing-library/react";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HostSummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
 import { DetailsPanel } from "./DetailsPanel";
-import { listSections, registerSection } from "./sections";
+import { listSections, registerSection, unregisterSection } from "./sections";
 
 const base: HostSummary = { id: "h1", label: "db", folder: ["prod"], hostname: "10.0.0.1", port: 22, tags: ["web"], chain_labels: [], username: null, identity: null, auth: null };
 const set = (h: Partial<HostSummary>) => useHosts.setState({ hosts: [{ ...base, ...h }] });
 
+afterEach(() => ["t-a", "t-b", "t-null"].forEach(unregisterSection));
 beforeEach(() => {
   useUi.setState({ detailsOpen: true });
   useSessions.setState({ sessions: {} });

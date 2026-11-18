@@ -11,3 +11,4 @@
 .details ul { margin: 2px 0; padding: 0; list-style: none; }
 .details .dim { color: var(--text-dim); }
 .details .bad { color: var(--danger); }
+.details-hint { padding: 0 12px; }

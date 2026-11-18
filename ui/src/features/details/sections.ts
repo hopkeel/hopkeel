@@ -8,4 +8,6 @@ export type Section = { id: string; title: string; order: number; render: (ctx: 
 const registry = new Map<string, Section>();
 /** Re-registering an id replaces the entry. A section whose render returns null is hidden. */
 export const registerSection = (s: Section) => void registry.set(s.id, s);
+/** Test seam: removes a section. */
+export const unregisterSection = (id: string) => void registry.delete(id);
 export const listSections = () => [...registry.values()].sort((a, b) => a.order - b.order);

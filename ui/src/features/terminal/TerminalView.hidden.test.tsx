@@ -46,3 +46,12 @@ it("refits when the details panel toggles", async () => {
   act(() => toggleDetails());
   expect(fit).toHaveBeenCalledTimes(1);
 });
+
+it("does not fit on details toggle while the host is hidden (0x0)", async () => {
+  const id = useSessions.getState().open({ quick: "a@b" });
+  render(<TerminalView sessionId={id} />);
+  await new Promise((r) => setTimeout(r, 10));
+  fit.mockClear();
+  act(() => toggleDetails());
+  expect(fit).not.toHaveBeenCalled();
+});

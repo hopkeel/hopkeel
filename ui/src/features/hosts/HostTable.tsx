@@ -32,6 +32,8 @@ export function HostTable(p: Props) {
   const { hosts, view, connected } = p;
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [focus, setFocus] = useState(0);
+  /** The last row clicked or arrowed to; drives the details panel when nothing is selected. */
+  const [current, setCurrent] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const anchor = useRef(0);
   const rows = useRef<(HTMLElement | null)[]>([]);
@@ -40,17 +42,19 @@ export function HostTable(p: Props) {
   const key = hosts.map((h) => h.id).join();
   useEffect(() => {
     setSel((s) => new Set([...s].filter((id) => hosts.some((h) => h.id === id))));
+    setCurrent((c) => (c && hosts.some((h) => h.id === c) ? c : null));
     setFocus((f) => Math.min(f, Math.max(hosts.length - 1, 0)));
   }, [key]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { p.onSelectionChange?.([...sel]); }, [sel]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { p.onSelectionChange?.(sel.size ? [...sel] : current ? [current] : []); }, [sel, current]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggle = (id: string) => setSel((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; });
-  const moveFocus = (i: number) => { const j = Math.max(0, Math.min(hosts.length - 1, i)); setFocus(j); rows.current[j]?.focus(); };
+  const moveFocus = (i: number) => { const j = Math.max(0, Math.min(hosts.length - 1, i)); setFocus(j); setCurrent(hosts[j]?.id ?? null); rows.current[j]?.focus(); };
 
   function onClick(e: MouseEvent, i: number) {
     const id = hosts[i].id;
     setFocus(i);
+    setCurrent(id);
     if (e.shiftKey) {
       const [a, b] = [Math.min(anchor.current, i), Math.max(anchor.current, i)];
       setSel(new Set(hosts.slice(a, b + 1).map((h) => h.id)));

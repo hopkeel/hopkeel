@@ -35,4 +35,4 @@ registerCommand({
   id: "tab.close", title: "Close tab", keywords: ["session", "disconnect"],
   run: () => { const id = useUi.getState().active; if (id in useSessions.getState().sessions) useSessions.getState().close(id); },
 });
-registerCommand({ id: "details.toggle", title: "Toggle details panel", keywords: ["sidebar", "info", "host"], run: toggleDetails });
+registerCommand({ id: "details.toggle", title: "Toggle details panel", keywords: ["sidebar", "info", "host"], shortcut: /Mac/i.test(navigator.platform) ? "⌘I" : "Ctrl+Alt+I", run: toggleDetails });
