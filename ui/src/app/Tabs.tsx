@@ -189,7 +189,12 @@ function Tab({
         )}
       </button>
       {onClose && (
-        <button className="tab-x" aria-label={`Close ${label}`} title="Close tab" onClick={onClose}>
+        <button
+          className="tab-x"
+          aria-label={`Close ${label}`}
+          title={`Close tab (${IS_MAC ? "⌘W" : "Ctrl+W"})`}
+          onClick={onClose}
+        >
           <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
             <path d="M2 2l6 6M8 2 2 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
           </svg>

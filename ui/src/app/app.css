@@ -65,6 +65,8 @@
   --warning: #f5a524;
   --danger: #f87171;
   --focus: #8ab4f8;
+  --warning-line: #6b4a12;
+  --focus-line: #2c4a7a;
   background: var(--terminal-bg);
   color: var(--text);
 }
@@ -102,12 +104,15 @@
   font-weight: 600;
   letter-spacing: 0.04em;
   line-height: 15px;
+  text-transform: uppercase;
 }
 .env[data-env="PROD"] {
   color: var(--warning);
+  border-color: var(--warning-line);
 }
 .env[data-env="STG"] {
   color: var(--focus);
+  border-color: var(--focus-line);
 }
 .tab-x {
   display: inline-flex;
@@ -172,12 +177,12 @@
   gap: 10px;
   width: 300px;
   padding: 12px 14px;
-  box-sizing: border-box;
+  box-sizing: content-box;
   background: var(--surface);
   color: var(--text);
-  border: 1px solid var(--line);
+  border: 1px solid var(--border-soft);
   border-radius: 10px;
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  box-shadow: var(--shadow-menu);
   cursor: default;
 }
 .route-status {
@@ -245,6 +250,7 @@
   color: var(--text);
 }
 .bar-btn[aria-pressed="true"] {
+  border-color: var(--border);
   color: var(--text);
 }
 .new-tab {
@@ -274,7 +280,7 @@
   padding: 0 6px 0 10px;
   background: var(--ground);
   color: var(--text-dim);
-  border: 1px solid var(--line);
+  border: 1px solid var(--border-soft);
   border-radius: 14px;
   cursor: pointer;
   font: 12.5px var(--font-ui);
@@ -303,7 +309,7 @@
   cursor: pointer;
 }
 .wc:hover {
-  background: var(--line);
+  background: var(--hover);
   color: var(--text);
 }
 .wc-x:hover {
