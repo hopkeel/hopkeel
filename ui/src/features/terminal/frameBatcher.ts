@@ -32,6 +32,7 @@ export function createFrameBatcher(
     let at = 0;
     while (at < out.length) {
       const c = queue[0];
+      if (!c) break; // out.length is the queued total, so this does not happen
       const take = Math.min(c.length, out.length - at);
       out.set(c.subarray(0, take), at);
       at += take;

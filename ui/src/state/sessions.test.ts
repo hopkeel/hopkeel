@@ -8,8 +8,8 @@ test("Closed twice is idempotent", () => {
   const first = useSessions.getState().sessions[id];
   applyEvent(id, { type: "Closed", data: null });
   const second = useSessions.getState().sessions[id];
-  expect(second.state).toBe("closed");
-  expect(second.reason).toBe("connection lost");
+  expect(second?.state).toBe("closed");
+  expect(second?.reason).toBe("connection lost");
   expect(second).toEqual(first);
 });
 
@@ -19,8 +19,8 @@ test("progress persists per hop", () => {
   applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "a", state: { type: "Connecting" } } });
   applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "a", state: { type: "Up" } } });
   const s = useSessions.getState().sessions[id];
-  expect(s.progress).toHaveLength(1);
-  expect(s.state).toBe("connecting");
+  expect(s?.progress).toHaveLength(1);
+  expect(s?.state).toBe("connecting");
 });
 
 test("up only after markUp, not from Progress", () => {
@@ -28,19 +28,19 @@ test("up only after markUp, not from Progress", () => {
   const id = open({ hostId: "h" });
   applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "a", state: { type: "Up" } } });
   applyEvent(id, { type: "Progress", data: { hop_index: 1, label: "b", state: { type: "Connecting" } } });
-  expect(useSessions.getState().sessions[id].state).toBe("connecting");
+  expect(useSessions.getState().sessions[id]?.state).toBe("connecting");
   useSessions.getState().markUp(id);
-  expect(useSessions.getState().sessions[id].state).toBe("up");
+  expect(useSessions.getState().sessions[id]?.state).toBe("up");
   applyEvent(id, { type: "Closed", data: null });
   useSessions.getState().markUp(id);
-  expect(useSessions.getState().sessions[id].state).toBe("closed");
+  expect(useSessions.getState().sessions[id]?.state).toBe("closed");
 });
 
 test("stale attempt events are ignored after reconnect", () => {
   const { open, applyEvent, reconnect } = useSessions.getState();
   const id = open({ hostId: "h" });
-  const a0 = useSessions.getState().sessions[id].attempt;
+  const a0 = useSessions.getState().sessions[id]?.attempt;
   reconnect(id);
   applyEvent(id, { type: "Closed", data: "old" }, a0);
-  expect(useSessions.getState().sessions[id].state).toBe("connecting");
+  expect(useSessions.getState().sessions[id]?.state).toBe("connecting");
 });

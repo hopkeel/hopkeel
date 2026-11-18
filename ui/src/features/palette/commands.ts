@@ -63,7 +63,7 @@ registerCommand({
   id: "theme.toggle",
   title: "Toggle theme",
   keywords: ["dark", "light", "appearance"],
-  run: () => setTheme(CYCLE[(CYCLE.indexOf(getTheme()) + 1) % CYCLE.length]),
+  run: () => setTheme(CYCLE[(CYCLE.indexOf(getTheme()) + 1) % CYCLE.length] ?? "system"),
 });
 registerCommand({
   id: "tab.close",

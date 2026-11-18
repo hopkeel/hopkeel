@@ -10,7 +10,9 @@ export function useSession(tabId: string, term: Terminal | null) {
   const attempt = useSessions((s) => s.sessions[tabId]?.attempt);
   useEffect(() => {
     if (!term) return;
-    const { target } = useSessions.getState().sessions[tabId];
+    const session = useSessions.getState().sessions[tabId];
+    if (!session) return;
+    const { target } = session;
     term.reset();
     let backendId: string | null = null;
     let disposed = false;

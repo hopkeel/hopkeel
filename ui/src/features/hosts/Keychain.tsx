@@ -38,6 +38,7 @@ export function Keychain() {
     const to = { ArrowRight: i + 1, ArrowLeft: i - 1 }[e.key];
     if (to === undefined) return;
     const next = SUBS[(to + SUBS.length) % SUBS.length];
+    if (!next) return;
     setSub(next);
     list.current?.querySelector<HTMLElement>(`[data-sub="${next}"]`)?.focus();
   }

@@ -87,7 +87,7 @@ export function FolderTree({ sel, onSelect, connectedCount, extraFolders, onNewV
     const to = { ArrowDown: i + 1, ArrowUp: i - 1, Home: 0, End: items.length - 1 }[e.key];
     if (to !== undefined) {
       e.preventDefault();
-      items[Math.max(0, Math.min(items.length - 1, to))].focus();
+      items[Math.max(0, Math.min(items.length - 1, to))]?.focus();
     }
   }
 

@@ -11,15 +11,18 @@ export function fuzzy(query: string, text: string): number | null {
     for (let i = 0; i < t.length; i++) {
       next[i] = -Infinity;
       if (t[i] !== q[qi]) continue;
-      const own = 1 + (i === 0 || BOUNDARY.has(t[i - 1]) ? 8 : 0);
+      const own = 1 + (i === 0 || BOUNDARY.has(t.charAt(i - 1)) ? 8 : 0);
       if (qi === 0) {
         next[i] = own;
         continue;
       }
+      let score = -Infinity;
       for (let j = 0; j < i; j++) {
-        if (best[j] === -Infinity) continue;
-        next[i] = Math.max(next[i], best[j] + own + (i === j + 1 ? 5 : -0.25 * Math.min(i - j - 1, 8)));
+        const prev = best[j] ?? -Infinity;
+        if (prev === -Infinity) continue;
+        score = Math.max(score, prev + own + (i === j + 1 ? 5 : -0.25 * Math.min(i - j - 1, 8)));
       }
+      next[i] = score;
     }
     best = next;
   }

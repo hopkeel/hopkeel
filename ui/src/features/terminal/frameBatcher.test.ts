@@ -23,7 +23,7 @@ test("frameBatcher coalesces chunks into one write per frame", () => {
   expect(writes).toHaveLength(0);
   step();
   expect(writes).toHaveLength(1);
-  expect([...writes[0]]).toEqual([1, 2, 3]);
+  expect([...(writes[0] ?? [])]).toEqual([1, 2, 3]);
 });
 
 test("frameBatcher caps bytes per frame and carries remainder", () => {

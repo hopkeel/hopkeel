@@ -56,7 +56,11 @@ export const useHosts = create<Store>((set) => ({
     if (mine !== generation) return;
     const patch: Record<string, unknown> = {};
     const errors = new Set<string>();
-    results.forEach((r, i) => (r.status === "fulfilled" ? (patch[names[i]] = r.value) : errors.add(errText(r.reason))));
+    results.forEach((r, i) => {
+      const name = names[i];
+      if (r.status === "rejected") errors.add(errText(r.reason));
+      else if (name !== undefined) patch[name] = r.value;
+    });
     set({ ...(patch as Partial<Store>), error: errors.size ? [...errors].join("; ") : null });
   },
 }));
@@ -78,8 +82,9 @@ export async function bulk(ids: string[], f: (id: string) => Promise<unknown>): 
   const results = await Promise.allSettled(ids.map(f));
   await useHosts.getState().refresh();
   const label = (id: string) => useHosts.getState().hosts.find((h) => h.id === id)?.label ?? id;
-  const failed = results.flatMap((r, i) =>
-    r.status === "rejected" ? [`${label(ids[i])} (${errText(r.reason)})`] : [],
-  );
+  const failed = ids.flatMap((id, i) => {
+    const r = results[i];
+    return r?.status === "rejected" ? [`${label(id)} (${errText(r.reason)})`] : [];
+  });
   return failed.length ? `${failed.length} of ${ids.length} failed: ${failed.join(", ")}` : null;
 }

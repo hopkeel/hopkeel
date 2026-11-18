@@ -37,7 +37,6 @@ export function Tabs({
   const sessions = useSessions((s) => s.sessions);
   const close = useSessions((s) => s.close);
   const list = useRef<HTMLDivElement>(null);
-  const ids = Object.keys(sessions);
 
   function closeTab(id: string) {
     const wasActive = active === id;
@@ -113,7 +112,7 @@ export function Tabs({
             </button>
           </span>
         ))}
-        {ids.map((id) => (
+        {Object.entries(sessions).map(([id, s]) => (
           <span
             key={id}
             className="tab-wrap"
@@ -132,10 +131,10 @@ export function Tabs({
               className="tab"
               onClick={() => onSelect(id)}
             >
-              <span className="dot" data-state={sessions[id].state} aria-hidden="true" />
-              {sessions[id].title} <span className="sr">({STATE_LABEL[sessions[id].state]})</span>
+              <span className="dot" data-state={s.state} aria-hidden="true" />
+              {s.title} <span className="sr">({STATE_LABEL[s.state]})</span>
             </button>
-            <button className="tab-x" aria-label={`Close ${sessions[id].title}`} onClick={() => closeTab(id)}>
+            <button className="tab-x" aria-label={`Close ${s.title}`} onClick={() => closeTab(id)}>
               ×
             </button>
           </span>

@@ -19,8 +19,8 @@ export function isQuick(s: string): boolean {
   if (!s || /\s/.test(s)) return false;
   const at = s.split("@");
   if (at.length > 2 || (at.length === 2 && !at[0])) return false;
-  const rest = at[at.length - 1];
-  let host: string, port: string | undefined;
+  const rest = at[at.length - 1] ?? "";
+  let host: string | undefined, port: string | undefined;
   if (rest.startsWith("[")) {
     const m = /^\[([^\]]*)\](?::(.*))?$/.exec(rest);
     if (!m) return false;

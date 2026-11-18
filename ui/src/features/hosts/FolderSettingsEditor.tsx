@@ -43,8 +43,11 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
   useEffect(() => {
     loadChain(folder).then(
       (c) => {
+        // loadChain always ends with the folder's own level.
+        const last = c[c.length - 1];
+        if (!last) return;
         setChain(c.slice(0, -1));
-        const own = c[c.length - 1].s;
+        const own = last.s;
         setF(own);
         setEnv(
           Object.entries(own.env ?? {})
@@ -80,7 +83,8 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
   const inhJump = nearest(chain, "jump");
   const inhTerm = nearest(chain, "terminal");
   const inhIdRow = inheritedIdentityRow(inhId);
-  const parent = chain.length ? levelName(chain[chain.length - 1].path) : null;
+  const above = chain[chain.length - 1];
+  const parent = above ? levelName(above.path) : null;
 
   async function save() {
     if (!f) return;

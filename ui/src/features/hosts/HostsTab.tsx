@@ -275,7 +275,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           Double-click or Enter to connect · drag rows onto a folder to move them · right-click or ⋯ for more
         </p>
       </main>
-      <Rail tabId="hosts" hostId={selIds.length === 1 ? selIds[0] : null} />
+      <Rail tabId="hosts" hostId={selIds.length === 1 ? (selIds[0] ?? null) : null} />
 
       {dlg?.k === "host" && <HostEditor hostId={dlg.id} folder={path} onClose={() => setDlg(null)} />}
       {dlg?.k === "folder" && <FolderSettingsEditor folder={path} onClose={() => setDlg(null)} />}

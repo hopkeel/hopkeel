@@ -344,22 +344,21 @@ export function EnvRow({
   chain: Level[];
   textareaLabel: string;
 }) {
-  const inh = mergedEnv(chain);
-  const keys = Object.keys(inh);
-  const from = [...new Set(Object.values(inh).map((x) => x.from))].join(" + ");
+  const inh = Object.entries(mergedEnv(chain));
+  const from = [...new Set(inh.map(([, x]) => x.from))].join(" + ");
   return (
     <InheritRow
       label="Variables"
       own={env.trim() !== ""}
       plain
       reset={() => setEnv("")}
-      inherited={keys.length ? { value: envText(Object.fromEntries(keys.map((k) => [k, inh[k].value]))), from } : null}
+      inherited={inh.length ? { value: envText(Object.fromEntries(inh.map(([k, x]) => [k, x.value]))), from } : null}
     >
-      {keys.length > 0 && (
+      {inh.length > 0 && (
         <ul className="env-inh dim mono" aria-label="Inherited variables">
-          {keys.map((k) => (
+          {inh.map(([k, x]) => (
             <li key={k}>
-              {k}={inh[k].value} (from {inh[k].from})
+              {k}={x.value} (from {x.from})
             </li>
           ))}
         </ul>

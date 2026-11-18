@@ -56,7 +56,7 @@ it("palette Enter on host result opens session", async () => {
   await userEvent.type(input, "db");
   expect(screen.getAllByRole("option")[0]).toHaveTextContent("Connect: prod/db-1");
   await userEvent.keyboard("{Enter}");
-  expect(Object.values(useSessions.getState().sessions)[0].hostId).toBe("h1");
+  expect(Object.values(useSessions.getState().sessions)[0]?.hostId).toBe("h1");
   await waitFor(() => expect(screen.queryByRole("combobox")).toBeNull());
 });
 
@@ -120,7 +120,7 @@ it("Ctrl+K inside the terminal goes to the shell but Ctrl+Shift+K opens the pale
 
 it("quick connect matches the backend parser", async () => {
   const input = await openPalette();
-  const first = () => screen.getAllByRole("option")[0].textContent;
+  const first = () => screen.getAllByRole("option")[0]?.textContent;
   fireEvent.change(input, { target: { value: "root@[::1]:22" } });
   expect(first()).toContain("Quick connect to root@[::1]:22");
   for (const bad of ["root@h:0", "root@h:99999", "a@b@c"]) {

@@ -75,7 +75,8 @@ export function HostTable(p: Props) {
   };
 
   function onClick(e: MouseEvent, i: number) {
-    const id = hosts[i].id;
+    const id = hosts[i]?.id;
+    if (id === undefined) return;
     setFocus(i);
     setCurrent(id);
     if (e.shiftKey) {
@@ -89,7 +90,8 @@ export function HostTable(p: Props) {
 
   function onKey(e: KeyboardEvent, i: number) {
     if (e.target !== e.currentTarget) return; // keys inside the row's own controls
-    const id = hosts[i].id;
+    const id = hosts[i]?.id;
+    if (id === undefined) return;
     const to = {
       ArrowDown: i + 1,
       ArrowRight: i + 1,
@@ -101,7 +103,8 @@ export function HostTable(p: Props) {
     if (to !== undefined) {
       e.preventDefault();
       moveFocus(to);
-      if (e.shiftKey) setSel((s) => new Set(s).add(hosts[Math.max(0, Math.min(hosts.length - 1, to))].id));
+      const target = hosts[Math.max(0, Math.min(hosts.length - 1, to))];
+      if (e.shiftKey && target) setSel((s) => new Set(s).add(target.id));
       return;
     }
     if (e.key === "Enter") {
