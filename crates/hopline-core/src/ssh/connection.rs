@@ -22,7 +22,9 @@ use crate::vault::paths::slugify;
 /// Covers TCP connect, key exchange and authentication; time spent in prompts is not counted.
 pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE: Duration = Duration::from_secs(15);
-const KEEPALIVE_MISSES: usize = 3;
+/// russh fails on the tick after more than this many unanswered keepalives: with 15 s and 2,
+/// a silent drop is detected after ~45 s.
+const KEEPALIVE_MISSES: usize = 2;
 
 /// Any byte stream the SSH handshake can run over.
 pub trait SshStream: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
@@ -194,6 +196,15 @@ impl Connection {
     /// True once the session has ended (set before its channels are torn down).
     pub fn is_closed(&self) -> bool {
         self.handle.is_closed()
+    }
+
+    /// Whether the peer still answers: a reply-requiring keepalive within `limit`.
+    pub(crate) async fn answers(&self, limit: Duration) -> bool {
+        // `send_ping` also returns Ok when the session dies before the reply; recheck.
+        matches!(
+            tokio::time::timeout(limit, self.handle.send_ping()).await,
+            Ok(Ok(()))
+        ) && !self.is_closed()
     }
 
     /// Resolves when the session has ended, for any reason.

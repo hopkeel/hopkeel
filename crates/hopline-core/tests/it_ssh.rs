@@ -127,6 +127,7 @@ fn key_hop(label: &str, host: &str, port: u16) -> Hop {
         host: host.into(),
         port,
         username: "test".into(),
+        identity: None,
         auth: ResolvedAuth::Key {
             private_key: client_key("id_ed25519"),
             passphrase: None,
@@ -151,6 +152,7 @@ fn hop(auth: ResolvedAuth) -> Hop {
         host: "127.0.0.1".into(),
         port: 2201,
         username: "test".into(),
+        identity: None,
         auth,
     }
 }
@@ -780,6 +782,14 @@ async fn pool_shares_bastion() {
     assert_hostname(&t, "target").await;
     assert_hostname(&b2, "bastion2").await;
 
+    // A different identity on bastion1 never reuses the session authenticated as another.
+    let mut other = route(2);
+    other[0].identity = Some(EntityId::new());
+    let (o, _) = connect_route(&pool, other, &known, Scripted::new()).await;
+    let o = o.unwrap();
+    assert!(!Arc::ptr_eq(&o, &b2));
+    assert_eq!(pool.live_count(), 5);
+
     // Concurrent connects through a fresh pool dial each hop once.
     let fresh = ConnectionPool::new();
     let (x, y) = tokio::join!(
@@ -957,6 +967,49 @@ async fn dropped_route_releases_bastions() {
     .await;
 }
 
+/// Unpauses on drop, so a failing test never leaves the fixture frozen.
+struct Unpause(String);
+impl Drop for Unpause {
+    fn drop(&mut self) {
+        let _ = std::process::Command::new("docker")
+            .args(["unpause", &self.0])
+            .status();
+    }
+}
+
+/// A silent drop (paused bastion1: TCP stays up, nothing answers) is detected by keepalive
+/// within 60 s and blamed on bastion1, although the leaf's keepalive may time out first.
+#[tokio::test]
+async fn silent_bastion_drop_names_dead_hop() {
+    let Some(_sole) = sole_route().await else {
+        return;
+    };
+    let known = known_route(host_pub("bastion2"));
+    let pool = ConnectionPool::new();
+    let (c, _) = connect_route(&pool, route(3), &known, Scripted::new()).await;
+    let c = c.unwrap();
+    let mut sh = shell(&c).await;
+    within(sh.write(b"echo hi\n")).await.unwrap();
+    expect_line(&mut sh, "hi").await;
+
+    let b1 = container("bastion1").await;
+    docker(&["pause", &b1]).await;
+    let _unpause = Unpause(b1);
+    let t0 = std::time::Instant::now();
+    let closed = timeout(LONG, async {
+        while let Some(ev) = sh.events.recv().await {
+            if let ShellEvent::Closed(reason) = ev {
+                return reason;
+            }
+        }
+        None
+    })
+    .await
+    .expect("target shell not closed within 60 s of a silent drop");
+    eprintln!("silent drop detected after {:?}", t0.elapsed());
+    assert_eq!(closed.as_deref(), Some("hop bastion1 disconnected"));
+}
+
 /// No Docker: a folder sets the route, a host inherits it, jump hosts bring their own.
 #[test]
 fn build_hops_from_vault_inheritance() {
@@ -1048,6 +1101,8 @@ fn build_hops_from_vault_inheritance() {
             ("app", "app.internal", 22, "deploy"),
         ]
     );
+    let ids: Vec<_> = hops.iter().map(|h| h.identity).collect();
+    assert_eq!(ids, vec![Some(jumper.id), Some(agent.id), Some(deploy.id)]);
     match &hops[0].auth {
         ResolvedAuth::Key {
             private_key,

@@ -90,6 +90,8 @@ impl Connection {
 const OUTPUT_CAP: usize = 64 * 1024 * 1024;
 /// How long a lost session waits for its parent hop to report closed too.
 const CAUSE_GRACE: Duration = Duration::from_secs(1);
+/// How long each live-looking ancestor gets to answer a probe.
+const PROBE: Duration = Duration::from_secs(5);
 
 /// Names the hop whose loss ended a session.
 struct Lost {
@@ -99,20 +101,25 @@ struct Lost {
 
 impl Lost {
     /// The hop nearest the client that is down; this hop if none of its ancestors is.
+    /// Ancestors that still look open are probed: on a silent drop every hop's keepalive
+    /// counts inner traffic as liveness, so a descendant can time out before the dead hop.
     async fn reason(self) -> String {
         if let Some(p) = &self.parent {
             // A parent's teardown can lag its child's EOF slightly.
             let _ = tokio::time::timeout(CAUSE_GRACE, p.closed()).await;
         }
-        let mut dead = self.label;
+        let mut ancestors = vec![];
         let mut hop = self.parent;
         while let Some(c) = hop {
-            if c.is_closed() {
-                dead = c.label.clone();
-            }
             hop = c.parent.clone();
+            ancestors.push(c);
         }
-        format!("hop {dead} disconnected")
+        for c in ancestors.iter().rev() {
+            if c.is_closed() || !c.answers(PROBE).await {
+                return format!("hop {} disconnected", c.label);
+            }
+        }
+        format!("hop {} disconnected", self.label)
     }
 }
 
@@ -192,6 +199,9 @@ async fn pump(
             }
             // Consumer gone: close the channel so it stops holding the session open.
             _ = tx.closed() => {
+                // Drop the read half first: the session must never wait on it while
+                // `close` waits on the session.
+                drop(read.take());
                 let _ = writer.close().await;
                 return;
             }

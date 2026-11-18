@@ -75,6 +75,7 @@ fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost) -> Result<Hop> {
         host: r.host.hostname,
         port: r.host.port.unwrap_or(22),
         username: identity.username,
+        identity: Some(identity.id),
         auth,
     })
 }
@@ -94,8 +95,19 @@ pub enum HopState {
     Failed(String),
 }
 
-/// `(user, host, port)` of every hop from the first up to this one.
-type Key = Vec<(String, String, u16)>;
+/// `(user, host, port, credentials)` of every hop from the first up to this one, where
+/// credentials is the vault identity id or, without one, the auth method; never secret.
+type Key = Vec<(String, String, u16, String)>;
+
+fn credentials(hop: &Hop) -> String {
+    match (hop.identity, &hop.auth) {
+        (Some(id), _) => id.to_string(),
+        (None, ResolvedAuth::Password(_)) => "password".into(),
+        (None, ResolvedAuth::Key { .. }) => "key".into(),
+        (None, ResolvedAuth::Agent) => "agent".into(),
+        (None, ResolvedAuth::KeyboardInteractive) => "keyboard-interactive".into(),
+    }
+}
 /// Locked while dialling, so concurrent routes through the same prefix dial it once.
 type Slot = Arc<tokio::sync::Mutex<Weak<Connection>>>;
 
@@ -160,11 +172,22 @@ impl ConnectionPool {
         let mut key = Key::new();
         let mut parent: Option<Arc<Connection>> = None;
         for (i, hop) in hops.into_iter().enumerate() {
-            key.push((hop.username.clone(), hop.host.clone(), hop.port));
+            key.push((
+                hop.username.clone(),
+                hop.host.clone(),
+                hop.port,
+                credentials(&hop),
+            ));
             let label = hop.label.clone();
             let slot = self.slot(&key);
             let mut pooled = slot.lock().await;
-            let conn = match live(&pooled) {
+            // Only reuse a hop tunnelled through the parent just resolved (not a dead one).
+            let reusable = live(&pooled).filter(|c| match (&c.parent, &parent) {
+                (None, None) => true,
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                _ => false,
+            });
+            let conn = match reusable {
                 Some(c) => c,
                 None => {
                     report(i, &label, HopState::Connecting);

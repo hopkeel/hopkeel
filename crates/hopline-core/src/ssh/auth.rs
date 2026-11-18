@@ -19,6 +19,8 @@ pub struct Hop {
     pub host: String,
     pub port: u16,
     pub username: String,
+    /// The vault identity the credentials came from; never secret. Part of the pool key.
+    pub identity: Option<crate::model::EntityId>,
     pub auth: ResolvedAuth,
 }
 
@@ -300,6 +302,7 @@ pub(crate) mod tests {
             host: "x".into(),
             port: 22,
             username: "u".into(),
+            identity: None,
             auth: ResolvedAuth::Agent,
         }
     }
@@ -345,6 +348,7 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
             host: "x".into(),
             port: 22,
             username: "u".into(),
+            identity: None,
             auth: ResolvedAuth::Agent,
         };
         let asks = Asks(AtomicU32::new(0));
