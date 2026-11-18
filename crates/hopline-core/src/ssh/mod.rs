@@ -1,8 +1,10 @@
 mod auth;
+pub mod chain;
 mod connection;
 pub mod known_hosts;
 mod shell;
 
 pub use auth::{Hop, HostKeyDecision, Prompter, ResolvedAuth};
+pub use chain::{ChainProgress, ConnectionPool, HopState};
 pub use connection::{Connection, SshStream, Transport};
 pub use shell::{PtyRequest, ShellChannel, ShellEvent};

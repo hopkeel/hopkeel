@@ -1,5 +1,7 @@
 //! Interactive shell on a pty.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
 use russh::client::Msg;
@@ -29,7 +31,7 @@ pub enum ShellEvent {
 
 pub struct ShellChannel {
     pub events: mpsc::Receiver<ShellEvent>,
-    writer: ChannelWriteHalf<Msg>,
+    writer: Arc<ChannelWriteHalf<Msg>>,
 }
 
 impl ShellChannel {
@@ -73,41 +75,127 @@ impl Connection {
             }
         }
         let (read, writer) = ch.split();
+        let writer = Arc::new(writer);
         let (tx, events) = mpsc::channel(64);
-        tokio::spawn(pump(early, read, tx));
+        let lost = Lost {
+            label: self.label.clone(),
+            parent: self.parent.clone(),
+        };
+        tokio::spawn(pump(early, read, writer.clone(), tx, lost));
         Ok(ShellChannel { events, writer })
     }
 }
 
-/// Forwards channel messages as events. `send().await` applies backpressure instead of
-/// dropping output; EOF is not the end, since exit-status may follow it.
-async fn pump(early: Vec<ChannelMsg>, mut read: ChannelReadHalf, tx: mpsc::Sender<ShellEvent>) {
-    let mut early = early.into_iter();
+/// Output a consumer may leave unread before its shell is closed.
+const OUTPUT_CAP: usize = 64 * 1024 * 1024;
+/// How long a lost session waits for its parent hop to report closed too.
+const CAUSE_GRACE: Duration = Duration::from_secs(1);
+
+/// Names the hop whose loss ended a session.
+struct Lost {
+    label: String,
+    parent: Option<Arc<Connection>>,
+}
+
+impl Lost {
+    /// The hop nearest the client that is down; this hop if none of its ancestors is.
+    async fn reason(self) -> String {
+        if let Some(p) = &self.parent {
+            // A parent's teardown can lag its child's EOF slightly.
+            let _ = tokio::time::timeout(CAUSE_GRACE, p.closed()).await;
+        }
+        let mut dead = self.label;
+        let mut hop = self.parent;
+        while let Some(c) = hop {
+            if c.is_closed() {
+                dead = c.label.clone();
+            }
+            hop = c.parent.clone();
+        }
+        format!("hop {dead} disconnected")
+    }
+}
+
+fn to_event(msg: ChannelMsg) -> Option<ShellEvent> {
+    match msg {
+        ChannelMsg::Data { data } | ChannelMsg::ExtendedData { data, .. } => {
+            Some(ShellEvent::Data(data))
+        }
+        ChannelMsg::ExitStatus { exit_status } => Some(ShellEvent::Exit(Some(exit_status))),
+        ChannelMsg::ExitSignal { .. } => Some(ShellEvent::Exit(None)),
+        ChannelMsg::Close => Some(ShellEvent::Closed(None)),
+        _ => None,
+    }
+}
+
+fn size(ev: &ShellEvent) -> usize {
+    match ev {
+        ShellEvent::Data(b) => b.len(),
+        _ => 0,
+    }
+}
+
+/// Forwards channel messages as events. The channel is always drained, even when the
+/// consumer stops reading, because russh's session loop waits on this channel and a stall
+/// would freeze every other channel on the (possibly shared) connection, keepalive included.
+/// Unread output is queued instead; past `OUTPUT_CAP` bytes the shell is closed with
+/// `Closed(Some("output buffer overflow"))` rather than dropping data silently.
+/// EOF is not the end, since exit-status may follow it.
+async fn pump(
+    early: Vec<ChannelMsg>,
+    read: ChannelReadHalf,
+    writer: Arc<ChannelWriteHalf<Msg>>,
+    tx: mpsc::Sender<ShellEvent>,
+    lost: Lost,
+) {
+    let mut queue: VecDeque<ShellEvent> = early.into_iter().filter_map(to_event).collect();
+    let mut queued: usize = queue.iter().map(size).sum();
+    let mut lost = Some(lost);
+    // `None` once the final `Closed` is queued.
+    let mut read = Some(read);
+    if queue.iter().any(|e| matches!(e, ShellEvent::Closed(_))) {
+        read = None;
+    }
     loop {
-        let msg = match early.next() {
-            Some(m) => Some(m),
-            None => read.wait().await,
-        };
-        let ev = match msg {
-            Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
-                ShellEvent::Data(data)
+        tokio::select! {
+            permit = tx.reserve(), if !queue.is_empty() => {
+                let Ok(permit) = permit else { return };
+                let ev = queue.pop_front().expect("queue is not empty");
+                queued -= size(&ev);
+                let last = matches!(ev, ShellEvent::Closed(_));
+                permit.send(ev);
+                if last {
+                    return;
+                }
             }
-            Some(ChannelMsg::ExitStatus { exit_status }) => ShellEvent::Exit(Some(exit_status)),
-            Some(ChannelMsg::ExitSignal { .. }) => ShellEvent::Exit(None),
-            Some(ChannelMsg::Close) => {
-                let _ = tx.send(ShellEvent::Closed(None)).await;
+            msg = async { read.as_mut().expect("guarded").wait().await }, if read.is_some() => {
+                let ev = match msg {
+                    Some(m) => match to_event(m) {
+                        Some(ev) => ev,
+                        None => continue,
+                    },
+                    None => {
+                        let reason = lost.take().expect("lost once").reason().await;
+                        ShellEvent::Closed(Some(reason))
+                    }
+                };
+                if matches!(ev, ShellEvent::Closed(_)) {
+                    read = None;
+                }
+                queued += size(&ev);
+                queue.push_back(ev);
+                if queued > OUTPUT_CAP && read.is_some() {
+                    read = None;
+                    let _ = writer.close().await;
+                    queue.push_back(ShellEvent::Closed(Some("output buffer overflow".into())));
+                }
+            }
+            // Consumer gone: close the channel so it stops holding the session open.
+            _ = tx.closed() => {
+                let _ = writer.close().await;
                 return;
             }
-            None => {
-                let _ = tx
-                    .send(ShellEvent::Closed(Some("connection lost".into())))
-                    .await;
-                return;
-            }
-            Some(_) => continue,
-        };
-        if tx.send(ev).await.is_err() {
-            return;
+            else => return,
         }
     }
 }

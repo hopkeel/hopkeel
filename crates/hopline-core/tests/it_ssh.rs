@@ -6,15 +6,21 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hopline_core::model::{EntityId, KnownHostEntry};
+use hopline_core::crypto::KeyStore;
+use hopline_core::model::{
+    AuthMethod, EntityId, FolderPath, FolderSettings, Host, Identity, KnownHostEntry, SshKey,
+};
+use hopline_core::ssh::chain::build_hops;
 use hopline_core::ssh::known_hosts::{fingerprint, KnownHosts};
 use hopline_core::ssh::{
-    Connection, Hop, HostKeyDecision, Prompter, PtyRequest, ResolvedAuth, ShellChannel, ShellEvent,
-    Transport,
+    ChainProgress, Connection, ConnectionPool, Hop, HopState, HostKeyDecision, Prompter,
+    PtyRequest, ResolvedAuth, ShellChannel, ShellEvent, Transport,
 };
+use hopline_core::vault::Vault;
 use hopline_core::CoreError;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use ssh_key::PublicKey;
+use tokio::sync::{mpsc, RwLock, RwLockReadGuard, RwLockWriteGuard, SemaphorePermit};
 use tokio::time::timeout;
 
 const T: Duration = Duration::from_secs(10);
@@ -28,13 +34,40 @@ async fn within<F: Future>(f: F) -> F::Output {
 /// sshd drops pre-auth connections past `MaxStartups` (10); keep parallel tests below it.
 static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
-/// `None` (skip) unless `HOPLINE_IT=1`; otherwise a slot to hold for the whole test.
-async fn gate() -> Option<tokio::sync::SemaphorePermit<'static>> {
-    if std::env::var("HOPLINE_IT").as_deref() != Ok("1") {
+/// Routed tests share bastion1..target; tests that restart a container or count log lines
+/// there take it exclusively. Always taken before `GATE`, never while holding a slot.
+static ROUTE: RwLock<()> = RwLock::const_new(());
+
+fn enabled() -> bool {
+    let on = std::env::var("HOPLINE_IT").as_deref() == Ok("1");
+    if !on {
         eprintln!("skipping: set HOPLINE_IT=1 and run scripts/it-up.sh");
+    }
+    on
+}
+
+/// `None` (skip) unless `HOPLINE_IT=1`; otherwise a slot to hold for the whole test.
+async fn gate() -> Option<SemaphorePermit<'static>> {
+    if !enabled() {
         return None;
     }
     Some(GATE.acquire().await.unwrap())
+}
+
+async fn shared_route() -> Option<(RwLockReadGuard<'static, ()>, SemaphorePermit<'static>)> {
+    if !enabled() {
+        return None;
+    }
+    let r = ROUTE.read().await;
+    Some((r, GATE.acquire().await.unwrap()))
+}
+
+async fn sole_route() -> Option<(RwLockWriteGuard<'static, ()>, SemaphorePermit<'static>)> {
+    if !enabled() {
+        return None;
+    }
+    let w = ROUTE.write().await;
+    Some((w, GATE.acquire().await.unwrap()))
 }
 
 fn fixtures() -> PathBuf {
@@ -54,20 +87,62 @@ fn client_key(name: &str) -> SecretString {
     secret(&std::fs::read_to_string(fixtures().join("keys").join(name)).unwrap())
 }
 
-/// Pins `key` for direct's address; never reads the developer's real known_hosts.
-fn known(key: Option<PublicKey>) -> KnownHosts {
-    let entries = key
-        .map(|k| KnownHostEntry {
-            id: EntityId::new(),
-            slug: "direct".into(),
-            host: "127.0.0.1".into(),
-            port: 2201,
-            key_type: k.algorithm().as_str().into(),
-            public_key: k.to_openssh().unwrap(),
-        })
-        .into_iter()
-        .collect();
+fn pin(host: &str, port: u16, k: &PublicKey) -> KnownHostEntry {
+    KnownHostEntry {
+        id: EntityId::new(),
+        slug: format!("{host}-{port}").replace('.', "-"),
+        host: host.into(),
+        port,
+        key_type: k.algorithm().as_str().into(),
+        public_key: k.to_openssh().unwrap(),
+    }
+}
+
+/// Never reads the developer's real known_hosts.
+fn known_with(entries: Vec<KnownHostEntry>) -> KnownHosts {
     KnownHosts::new(entries, Some(PathBuf::from("/nonexistent/known_hosts"))).unwrap()
+}
+
+/// Pins `key` for direct's address.
+fn known(key: Option<PublicKey>) -> KnownHosts {
+    known_with(
+        key.map(|k| pin("127.0.0.1", 2201, &k))
+            .into_iter()
+            .collect(),
+    )
+}
+
+/// Pins the route hops by their logical names; `bastion2` gets `bastion2_key`.
+fn known_route(bastion2_key: PublicKey) -> KnownHosts {
+    known_with(vec![
+        pin("127.0.0.1", 2202, &host_pub("bastion1")),
+        pin("bastion2", 22, &bastion2_key),
+        pin("target", 22, &host_pub("target")),
+    ])
+}
+
+fn key_hop(label: &str, host: &str, port: u16) -> Hop {
+    Hop {
+        label: label.into(),
+        host: host.into(),
+        port,
+        username: "test".into(),
+        auth: ResolvedAuth::Key {
+            private_key: client_key("id_ed25519"),
+            passphrase: None,
+        },
+    }
+}
+
+/// bastion1 → bastion2 → target, truncated to `n` hops.
+fn route(n: usize) -> Vec<Hop> {
+    let mut r = vec![
+        key_hop("bastion1", "127.0.0.1", 2202),
+        key_hop("bastion2", "bastion2", 22),
+        key_hop("target", "target", 22),
+    ];
+    r.truncate(n);
+    r
 }
 
 fn hop(auth: ResolvedAuth) -> Hop {
@@ -592,4 +667,434 @@ async fn cancelled_connect_drops_prompt() {
         }
     })
     .await;
+}
+
+// ---- Routes through jump hosts ----
+
+const LONG: Duration = Duration::from_secs(60);
+
+async fn connect_route(
+    pool: &ConnectionPool,
+    hops: Vec<Hop>,
+    known: &KnownHosts,
+    p: Arc<Scripted>,
+) -> (hopline_core::Result<Arc<Connection>>, Vec<ChainProgress>) {
+    let (tx, mut rx) = mpsc::channel(64);
+    let r = timeout(LONG, pool.connect_chain(hops, known, p, tx))
+        .await
+        .expect("connect_chain timed out");
+    let mut seen = vec![];
+    while let Ok(ev) = rx.try_recv() {
+        seen.push(ev);
+    }
+    (r, seen)
+}
+
+async fn assert_hostname(c: &Connection, name: &str) {
+    let mut sh = shell(c).await;
+    within(sh.write(b"hostname\n")).await.unwrap();
+    expect_line(&mut sh, name).await;
+}
+
+fn states(seen: &[ChainProgress]) -> Vec<(usize, &str, HopState)> {
+    seen.iter()
+        .map(|p| (p.hop_index, p.label.as_str(), p.state.clone()))
+        .collect()
+}
+
+fn dialled(i: usize, label: &str) -> Vec<(usize, &str, HopState)> {
+    vec![
+        (i, label, HopState::Connecting),
+        (i, label, HopState::Authenticating),
+        (i, label, HopState::Up),
+    ]
+}
+
+#[tokio::test]
+async fn two_hop_chain_reaches_bastion2() {
+    let Some(_slot) = shared_route().await else {
+        return;
+    };
+    let pool = ConnectionPool::new();
+    let p = Scripted::new();
+    let (c, _) = connect_route(
+        &pool,
+        route(2),
+        &known_route(host_pub("bastion2")),
+        p.clone(),
+    )
+    .await;
+    let c = c.unwrap();
+    assert_hostname(&c, "bastion2").await;
+    assert!(p.calls().is_empty(), "{:?}", p.calls());
+    assert_eq!(pool.live_count(), 2);
+}
+
+#[tokio::test]
+async fn three_hop_chain_reaches_target() {
+    let Some(_slot) = shared_route().await else {
+        return;
+    };
+    let pool = ConnectionPool::new();
+    let p = Scripted::new();
+    let (c, seen) = connect_route(
+        &pool,
+        route(3),
+        &known_route(host_pub("bastion2")),
+        p.clone(),
+    )
+    .await;
+    let c = c.unwrap();
+    assert_hostname(&c, "target").await;
+    assert!(p.calls().is_empty(), "{:?}", p.calls());
+    let want: Vec<_> = [(0, "bastion1"), (1, "bastion2"), (2, "target")]
+        .into_iter()
+        .flat_map(|(i, l)| dialled(i, l))
+        .collect();
+    assert_eq!(states(&seen), want);
+}
+
+#[tokio::test]
+async fn pool_shares_bastion() {
+    let Some(_slot) = shared_route().await else {
+        return;
+    };
+    let known = known_route(host_pub("bastion2"));
+    let pool = ConnectionPool::new();
+    let (b2, _) = connect_route(&pool, route(2), &known, Scripted::new()).await;
+    let b2 = b2.unwrap();
+    assert_eq!(pool.live_count(), 2);
+
+    // Shares bastion1 and bastion2; only target is dialled.
+    let (t, seen) = connect_route(&pool, route(3), &known, Scripted::new()).await;
+    let t = t.unwrap();
+    assert_eq!(pool.live_count(), 3);
+    let mut want = vec![(0, "bastion1", HopState::Up), (1, "bastion2", HopState::Up)];
+    want.extend(dialled(2, "target"));
+    assert_eq!(states(&seen), want);
+
+    // A full-route hit is the same connection.
+    let (again, _) = connect_route(&pool, route(3), &known, Scripted::new()).await;
+    assert!(Arc::ptr_eq(&again.unwrap(), &t));
+    assert_eq!(pool.live_count(), 3);
+    assert_hostname(&t, "target").await;
+    assert_hostname(&b2, "bastion2").await;
+
+    // Concurrent connects through a fresh pool dial each hop once.
+    let fresh = ConnectionPool::new();
+    let (x, y) = tokio::join!(
+        connect_route(&fresh, route(2), &known, Scripted::new()),
+        connect_route(&fresh, route(2), &known, Scripted::new()),
+    );
+    let (x, y) = (x.0.unwrap(), y.0.unwrap());
+    assert!(Arc::ptr_eq(&x, &y));
+    assert_eq!(fresh.live_count(), 2);
+}
+
+async fn docker(args: &[&str]) -> String {
+    let out = timeout(
+        LONG,
+        tokio::process::Command::new("docker").args(args).output(),
+    )
+    .await
+    .expect("docker timed out")
+    .unwrap();
+    assert!(
+        out.status.success(),
+        "docker {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).into_owned()
+}
+
+async fn container(service: &str) -> String {
+    let id = docker(&["compose", "-p", "hopline-it", "ps", "-q", service]).await;
+    let id = id.trim().to_string();
+    assert!(!id.is_empty(), "no container for {service}");
+    id
+}
+
+/// sshd log lines on `service` for connections from `ip`.
+async fn connections_from(service: &str, ip: &str) -> usize {
+    let logs = docker(&["compose", "-p", "hopline-it", "logs", "--no-color", service]).await;
+    let needle = format!("Connection from {ip} port ");
+    logs.lines().filter(|l| l.contains(&needle)).count()
+}
+
+#[tokio::test]
+async fn middle_hop_key_mismatch_stops_chain() {
+    let Some(_sole) = sole_route().await else {
+        return;
+    };
+    let b2 = container("bastion2").await;
+    let ip = docker(&[
+        "inspect",
+        "-f",
+        "{{(index .NetworkSettings.Networks \"hopline-it_b2t\").IPAddress}}",
+        &b2,
+    ])
+    .await;
+    let ip = ip.trim();
+    assert!(!ip.is_empty(), "no b2t address for bastion2");
+    let before = connections_from("target", ip).await;
+
+    // Would accept anything it is asked about; it must not be asked.
+    let p = Scripted::with(HostKeyDecision::AcceptAndSave, None, None);
+    let pool = ConnectionPool::new();
+    let wrong = known_route(host_pub("direct"));
+    let (r, seen) = connect_route(&pool, route(3), &wrong, p.clone()).await;
+    match r.err().unwrap() {
+        CoreError::HostKeyMismatch {
+            hop, host, port, ..
+        } => assert_eq!(
+            (hop.as_str(), host.as_str(), port),
+            ("bastion2", "bastion2", 22)
+        ),
+        e => panic!("{e:?}"),
+    }
+    assert!(p.calls().is_empty(), "{:?}", p.calls());
+    assert!(seen.iter().all(|s| s.hop_index < 2), "{seen:?}");
+    assert!(matches!(seen.last().unwrap().state, HopState::Failed(_)));
+    // Pooled weakly: with the route failed nobody holds bastion1, so it is gone too.
+    assert_eq!(pool.live_count(), 0);
+    assert!(pool.take_new_host_keys().is_empty());
+
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(
+        connections_from("target", ip).await,
+        before,
+        "target was contacted"
+    );
+
+    // Control: a good route does show up in target's log under that address.
+    let (c, _) = connect_route(&pool, route(3), &known_route(host_pub("bastion2")), p).await;
+    c.unwrap();
+    within(async {
+        while connections_from("target", ip).await == before {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn bastion_restart_closes_descendants() {
+    let Some(_sole) = sole_route().await else {
+        return;
+    };
+    let known = known_route(host_pub("bastion2"));
+    let pool = ConnectionPool::new();
+    let (c, _) = connect_route(&pool, route(3), &known, Scripted::new()).await;
+    let c = c.unwrap();
+    let mut sh = shell(&c).await;
+    assert_eq!(pool.live_count(), 3);
+
+    let b1 = container("bastion1").await;
+    docker(&["restart", &b1]).await;
+
+    let closed = timeout(LONG, async {
+        while let Some(ev) = sh.events.recv().await {
+            if let ShellEvent::Closed(reason) = ev {
+                return reason;
+            }
+        }
+        None
+    })
+    .await
+    .expect("target shell not closed within 60 s");
+    assert_eq!(closed.as_deref(), Some("hop bastion1 disconnected"));
+    within(c.closed()).await;
+    assert!(c.is_closed());
+    assert_eq!(pool.live_count(), 0);
+
+    // Reconnects once bastion1 accepts connections again.
+    let fresh = timeout(LONG, async {
+        loop {
+            match connect_route(&pool, route(3), &known, Scripted::new())
+                .await
+                .0
+            {
+                Ok(c) => return c,
+                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        }
+    })
+    .await
+    .expect("no reconnect within 60 s");
+    assert_hostname(&fresh, "target").await;
+    assert_eq!(pool.live_count(), 3);
+}
+
+#[tokio::test]
+async fn dropped_route_releases_bastions() {
+    let Some(_slot) = shared_route().await else {
+        return;
+    };
+    let known = known_route(host_pub("bastion2"));
+    let pool = ConnectionPool::new();
+    let (b1, _) = connect_route(&pool, route(1), &known, Scripted::new()).await;
+    let b1 = b1.unwrap();
+    let (b2, _) = connect_route(&pool, route(2), &known, Scripted::new()).await;
+    let b2 = b2.unwrap();
+    let mut sh = shell(&b2).await;
+    within(sh.write(b"echo hi\n")).await.unwrap();
+    expect_line(&mut sh, "hi").await;
+    // Let the prompt arrive so the pump goes idle.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        Arc::strong_count(&b1),
+        3,
+        "held by bastion2 and by the shell pump"
+    );
+    // A quiet shell and its connection, dropped without close(), release their parent.
+    drop(sh);
+    drop(b2);
+    within(async {
+        while Arc::strong_count(&b1) > 1 || pool.live_count() > 1 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+}
+
+/// No Docker: a folder sets the route, a host inherits it, jump hosts bring their own.
+#[test]
+fn build_hops_from_vault_inheritance() {
+    let ks_dir = tempfile::tempdir().unwrap();
+    let (ks, _) =
+        KeyStore::create_with_work_factor(ks_dir.path(), &secret("pw"), "dev", 10).unwrap();
+    let vdir = tempfile::tempdir().unwrap();
+    let mut v = Vault::create(vdir.path(), "t").unwrap();
+    let to = [ks.device_recipient()];
+
+    let (key_secret, _) = v.put_secret(secret("PRIVATE KEY TEXT"), &to).unwrap();
+    let (key_pass, _) = v.put_secret(secret("key pass"), &to).unwrap();
+    let (pw, _) = v.put_secret(secret("target pw"), &to).unwrap();
+    let key = SshKey {
+        id: EntityId::new(),
+        slug: String::new(),
+        label: "k".into(),
+        key_type: "ssh-ed25519".into(),
+        public_key: "ssh-ed25519 AAAA".into(),
+        comment: String::new(),
+        created: "2026-11-18".into(),
+        secret: key_secret,
+        passphrase: Some(key_pass),
+    };
+    v.put_key(key.clone()).unwrap();
+    let ident = |label: &str, user: &str, auth| Identity {
+        id: EntityId::new(),
+        slug: String::new(),
+        label: label.into(),
+        username: user.into(),
+        auth,
+    };
+    let jumper = ident("jumper", "ops", AuthMethod::Key { key: key.id });
+    let agent = ident("agent", "ops2", AuthMethod::Agent);
+    let deploy = ident("deploy", "deploy", AuthMethod::Password { secret: pw });
+    for i in [&jumper, &agent, &deploy] {
+        v.put_identity(i.clone()).unwrap();
+    }
+    let host = |label: &str, port, identity: Option<&Identity>| Host {
+        id: EntityId::new(),
+        slug: String::new(),
+        label: label.into(),
+        hostname: format!("{label}.internal"),
+        port,
+        identity: identity.map(|i| i.id),
+        jump: None,
+        env: Default::default(),
+        startup_snippet: None,
+        tags: vec![],
+        terminal: None,
+    };
+    let edge = host("edge", Some(2222), Some(&jumper));
+    let mut inner = host("inner", None, Some(&agent));
+    // Nested: inner hops through edge itself, and edge also appears in the folder's list.
+    inner.jump = Some(vec![edge.id]);
+    let app = host("app", None, None);
+    let root = FolderPath::root();
+    let prod = FolderPath::new(vec!["prod".into()]).unwrap();
+    v.put_host(&root, edge.clone()).unwrap();
+    v.put_host(&root, inner.clone()).unwrap();
+    v.put_host(&prod, app.clone()).unwrap();
+    v.put_folder_settings(
+        &prod,
+        FolderSettings {
+            identity: Some(deploy.id),
+            jump: Some(vec![edge.id, inner.id]),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let hops = build_hops(&v, &ks, app.id).unwrap();
+    let summary: Vec<_> = hops
+        .iter()
+        .map(|h| {
+            (
+                h.label.as_str(),
+                h.host.as_str(),
+                h.port,
+                h.username.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        summary,
+        vec![
+            ("edge", "edge.internal", 2222, "ops"),
+            ("inner", "inner.internal", 22, "ops2"),
+            ("app", "app.internal", 22, "deploy"),
+        ]
+    );
+    match &hops[0].auth {
+        ResolvedAuth::Key {
+            private_key,
+            passphrase,
+        } => {
+            assert_eq!(private_key.expose_secret(), "PRIVATE KEY TEXT");
+            assert_eq!(passphrase.as_ref().unwrap().expose_secret(), "key pass");
+        }
+        a => panic!("{a:?}"),
+    }
+    assert!(matches!(hops[1].auth, ResolvedAuth::Agent));
+    match &hops[2].auth {
+        ResolvedAuth::Password(p) => assert_eq!(p.expose_secret(), "target pw"),
+        a => panic!("{a:?}"),
+    }
+
+    // A host with no identity anywhere is an error naming it.
+    let lone = host("lone", None, None);
+    v.put_host(&root, lone.clone()).unwrap();
+    match build_hops(&v, &ks, lone.id).err().unwrap() {
+        CoreError::AuthFailed { hop, reason } => {
+            assert_eq!(hop, "lone");
+            assert_eq!(reason, "no identity configured for lone");
+        }
+        e => panic!("{e:?}"),
+    }
+}
+
+/// A shell nobody reads must not stall its connection. (The 64 MiB overflow close is not
+/// tested here: a debug build moves ~1.6 MiB/s, so reaching the cap would take ~40 s.)
+#[tokio::test]
+async fn unread_shell_does_not_stall_connection() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = connect(ResolvedAuth::Password(secret("test")), Scripted::new())
+        .await
+        .unwrap();
+    let mut flood = shell(&c).await;
+    within(flood.write(b"yes | head -c 100000000\n"))
+        .await
+        .unwrap();
+    // Long enough to fill every bounded buffer between russh and the unread receiver.
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_echo(&c).await;
+    assert!(matches!(
+        within(flood.events.recv()).await,
+        Some(ShellEvent::Data(_))
+    ));
 }

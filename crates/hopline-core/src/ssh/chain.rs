@@ -1,0 +1,237 @@
+//! Routes through jump hosts, and a pool that shares hop connections between routes.
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, Weak};
+
+use tokio::sync::mpsc;
+
+use super::auth::{Hop, Prompter, ResolvedAuth};
+use super::connection::{Connection, Transport};
+use super::known_hosts::KnownHosts;
+use crate::crypto::KeyStore;
+use crate::error::{CoreError, Result};
+use crate::model::{AuthMethod, EntityId, KnownHostEntry};
+use crate::vault::{ResolvedHost, Vault};
+
+/// The hops to `host_id`, first jump first and the host itself last. Each jump host
+/// brings its own identity and its own jumps (placed before it); a host reached twice
+/// keeps its first place.
+pub fn build_hops(vault: &Vault, keys: &KeyStore, host_id: EntityId) -> Result<Vec<Hop>> {
+    let mut route = vec![];
+    flatten(vault, host_id, &mut vec![], &mut route)?;
+    route.into_iter().map(|r| to_hop(vault, keys, r)).collect()
+}
+
+fn flatten(
+    vault: &Vault,
+    id: EntityId,
+    stack: &mut Vec<EntityId>,
+    route: &mut Vec<ResolvedHost>,
+) -> Result<()> {
+    // `resolve_host` already rejects cycles; this only guards the recursion itself.
+    if stack.contains(&id) {
+        let mut cycle = stack.clone();
+        cycle.push(id);
+        return Err(CoreError::JumpCycle(cycle));
+    }
+    let r = vault.resolve_host(id)?;
+    stack.push(id);
+    for j in &r.jump {
+        flatten(vault, *j, stack, route)?;
+    }
+    stack.pop();
+    if !route.iter().any(|h| h.host.id == id) {
+        route.push(r);
+    }
+    Ok(())
+}
+
+fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost) -> Result<Hop> {
+    let label = r.host.label;
+    let Some(identity) = r.identity else {
+        return Err(CoreError::AuthFailed {
+            reason: format!("no identity configured for {label}"),
+            hop: label,
+        });
+    };
+    let auth = match identity.auth {
+        AuthMethod::Password { secret } => ResolvedAuth::Password(vault.get_secret(secret, keys)?),
+        AuthMethod::Key { key } => {
+            let key = vault
+                .key(key)
+                .ok_or_else(|| CoreError::NotFound(format!("key {key}")))?;
+            ResolvedAuth::Key {
+                private_key: vault.get_secret(key.secret, keys)?,
+                passphrase: key
+                    .passphrase
+                    .map(|p| vault.get_secret(p, keys))
+                    .transpose()?,
+            }
+        }
+        AuthMethod::Agent => ResolvedAuth::Agent,
+        AuthMethod::KeyboardInteractive => ResolvedAuth::KeyboardInteractive,
+    };
+    Ok(Hop {
+        label,
+        host: r.host.hostname,
+        port: r.host.port.unwrap_or(22),
+        username: identity.username,
+        auth,
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChainProgress {
+    pub hop_index: usize,
+    pub label: String,
+    pub state: HopState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HopState {
+    Connecting,
+    Authenticating,
+    Up,
+    Failed(String),
+}
+
+/// `(user, host, port)` of every hop from the first up to this one.
+type Key = Vec<(String, String, u16)>;
+/// Locked while dialling, so concurrent routes through the same prefix dial it once.
+type Slot = Arc<tokio::sync::Mutex<Weak<Connection>>>;
+
+/// Shares hop connections between routes with a common prefix. Holds them weakly: a
+/// connection lives while a caller (or a connection tunnelled through it) holds it, and is
+/// evicted once it closes.
+#[derive(Default)]
+pub struct ConnectionPool {
+    slots: Mutex<HashMap<Key, Slot>>,
+    new_host_keys: Mutex<Vec<KnownHostEntry>>,
+}
+
+fn live(w: &Weak<Connection>) -> Option<Arc<Connection>> {
+    w.upgrade().filter(|c| !c.is_closed())
+}
+
+impl ConnectionPool {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Connections currently open and pooled.
+    pub fn live_count(&self) -> usize {
+        let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        slots
+            .values()
+            .filter(|s| s.try_lock().is_ok_and(|w| live(&w).is_some()))
+            .count()
+    }
+
+    /// Host keys the user chose to save while connecting; the caller persists them.
+    pub fn take_new_host_keys(&self) -> Vec<KnownHostEntry> {
+        std::mem::take(&mut *self.new_host_keys.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn slot(&self, key: &Key) -> Slot {
+        let mut slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
+        // Evict closed connections whose slot nobody else is using.
+        slots.retain(|_, s| {
+            Arc::strong_count(s) > 1 || s.try_lock().is_ok_and(|w| live(&w).is_some())
+        });
+        slots.entry(key.clone()).or_default().clone()
+    }
+
+    /// Connects hop by hop, each over a `direct-tcpip` channel on the one before it,
+    /// reusing pooled prefixes. Stops at the first failing hop: nothing past it is dialled.
+    /// Progress is best effort (dropped if `progress` is full or closed).
+    pub async fn connect_chain(
+        &self,
+        hops: Vec<Hop>,
+        known: &KnownHosts,
+        prompter: Arc<dyn Prompter>,
+        progress: mpsc::Sender<ChainProgress>,
+    ) -> Result<Arc<Connection>> {
+        let report = |hop_index: usize, label: &str, state: HopState| {
+            let _ = progress.try_send(ChainProgress {
+                hop_index,
+                label: label.to_string(),
+                state,
+            });
+        };
+        let mut key = Key::new();
+        let mut parent: Option<Arc<Connection>> = None;
+        for (i, hop) in hops.into_iter().enumerate() {
+            key.push((hop.username.clone(), hop.host.clone(), hop.port));
+            let label = hop.label.clone();
+            let slot = self.slot(&key);
+            let mut pooled = slot.lock().await;
+            let conn = match live(&pooled) {
+                Some(c) => c,
+                None => {
+                    report(i, &label, HopState::Connecting);
+                    match self
+                        .dial(hop, parent.take(), known, prompter.clone(), || {
+                            report(i, &label, HopState::Authenticating)
+                        })
+                        .await
+                    {
+                        Ok(c) => {
+                            *pooled = Arc::downgrade(&c);
+                            c
+                        }
+                        Err(e) => {
+                            report(i, &label, HopState::Failed(e.to_string()));
+                            return Err(e);
+                        }
+                    }
+                }
+            };
+            report(i, &label, HopState::Up);
+            parent = Some(conn);
+        }
+        parent.ok_or_else(|| CoreError::NotFound("empty host chain".into()))
+    }
+
+    async fn dial(
+        &self,
+        hop: Hop,
+        parent: Option<Arc<Connection>>,
+        known: &KnownHosts,
+        prompter: Arc<dyn Prompter>,
+        on_auth: impl FnOnce() + Send,
+    ) -> Result<Arc<Connection>> {
+        let transport = match &parent {
+            None => Transport::Tcp,
+            Some(p) => {
+                // Bounded: it runs under the slot lock shared by every route through `p`.
+                let open = p.handle.channel_open_direct_tcpip(
+                    hop.host.clone(),
+                    hop.port.into(),
+                    "127.0.0.1",
+                    0,
+                );
+                let ch = tokio::time::timeout(super::connection::CONNECT_TIMEOUT, open)
+                    .await
+                    .map_err(|_| CoreError::Timeout)??;
+                Transport::Stream(Box::new(ch.into_stream()))
+            }
+        };
+        let (mut conn, entry) = Connection::connect_reporting(
+            hop,
+            known,
+            prompter,
+            transport,
+            None,
+            super::connection::CONNECT_TIMEOUT,
+            on_auth,
+        )
+        .await?;
+        if let Some(e) = entry {
+            self.new_host_keys
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .push(e);
+        }
+        conn.parent = parent;
+        Ok(Arc::new(conn))
+    }
+}

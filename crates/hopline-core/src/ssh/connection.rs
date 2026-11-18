@@ -20,7 +20,7 @@ use crate::model::{EntityId, KnownHostEntry};
 use crate::vault::paths::slugify;
 
 /// Covers TCP connect, key exchange and authentication; time spent in prompts is not counted.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 const KEEPALIVE: Duration = Duration::from_secs(15);
 const KEEPALIVE_MISSES: usize = 3;
 
@@ -38,6 +38,11 @@ pub enum Transport {
 
 pub struct Connection {
     pub(crate) handle: Handle<Client>,
+    pub(crate) label: String,
+    /// The hop this one is tunnelled through; kept alive as long as this connection is.
+    pub(crate) parent: Option<Arc<Connection>>,
+    /// Its sender lives in the session's handler, so it is dropped when the session ends.
+    alive: watch::Receiver<()>,
 }
 
 pub(crate) struct Client {
@@ -50,6 +55,7 @@ pub(crate) struct Client {
     /// Resolves when `connect` returns or is dropped, so a pending prompt is dropped too
     /// instead of outliving the attempt inside russh's session task.
     cancel: oneshot::Receiver<()>,
+    _alive: watch::Sender<()>,
 }
 
 /// Connect deadline that stands still while a prompt waits for the user.
@@ -180,6 +186,22 @@ fn config() -> client::Config {
 }
 
 impl Connection {
+    /// The hop's label, as shown to the user.
+    pub fn label(&self) -> &str {
+        &self.label
+    }
+
+    /// True once the session has ended (set before its channels are torn down).
+    pub fn is_closed(&self) -> bool {
+        self.handle.is_closed()
+    }
+
+    /// Resolves when the session has ended, for any reason.
+    pub async fn closed(&self) {
+        let mut rx = self.alive.clone();
+        while rx.changed().await.is_ok() {}
+    }
+
     /// Handshake, host-key check and authentication within 15 s. Returns the entry to
     /// persist when the user chose `AcceptAndSave` for an unknown host key.
     pub async fn connect(
@@ -202,6 +224,20 @@ impl Connection {
         agent_sock: Option<PathBuf>,
         limit: Duration,
     ) -> Result<(Connection, Option<KnownHostEntry>)> {
+        Self::connect_reporting(hop, known, prompter, transport, agent_sock, limit, || {}).await
+    }
+
+    /// `connect_with` that calls `on_auth` once the host key is accepted and
+    /// authentication starts.
+    pub(crate) async fn connect_reporting(
+        hop: Hop,
+        known: &KnownHosts,
+        prompter: Arc<dyn Prompter>,
+        transport: Transport,
+        agent_sock: Option<PathBuf>,
+        limit: Duration,
+        on_auth: impl FnOnce() + Send,
+    ) -> Result<(Connection, Option<KnownHostEntry>)> {
         let (clock, mut tick) = watch::channel(Clock {
             deadline: Instant::now() + limit,
             paused_at: None,
@@ -211,7 +247,7 @@ impl Connection {
             inner: prompter,
             clock: clock.clone(),
         });
-        let attempt = Self::establish(hop, known, prompter, transport, agent_sock);
+        let attempt = Self::establish(hop, known, prompter, transport, agent_sock, on_auth);
         tokio::pin!(attempt);
         loop {
             let c = *tick.borrow_and_update();
@@ -231,11 +267,13 @@ impl Connection {
         prompter: Arc<dyn Prompter>,
         transport: Transport,
         agent_sock: Option<PathBuf>,
+        on_auth: impl FnOnce() + Send,
     ) -> Result<(Connection, Option<KnownHostEntry>)> {
         let config = Arc::new(config());
         let save = Arc::new(Mutex::new(None));
         // Dropped when this attempt ends, which cancels a host-key prompt still pending.
         let (_cancel, cancel) = oneshot::channel();
+        let (alive_tx, alive) = watch::channel(());
         let handler = Client {
             hop: hop.label.clone(),
             host: hop.host.clone(),
@@ -244,6 +282,7 @@ impl Connection {
             prompter: prompter.clone(),
             save: save.clone(),
             cancel,
+            _alive: alive_tx,
         };
         let mut handle = match transport {
             Transport::Tcp => {
@@ -253,9 +292,16 @@ impl Connection {
             }
             Transport::Stream(s) => client::connect_stream(config, s, handler).await?,
         };
+        on_auth();
         authenticate(&mut handle, &hop, &*prompter, agent_sock).await?;
         let entry = save.lock().unwrap_or_else(|e| e.into_inner()).take();
-        Ok((Connection { handle }, entry))
+        let conn = Connection {
+            handle,
+            label: hop.label,
+            parent: None,
+            alive,
+        };
+        Ok((conn, entry))
     }
 }
 

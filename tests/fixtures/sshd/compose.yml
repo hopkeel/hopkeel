@@ -1,5 +1,6 @@
 # Tests grepping `docker compose logs <svc>` for real connection attempts should match
 # "Connection from <source-ip>" (LogLevel VERBOSE), e.g. bastion2's address on b2t for target.
+# `hostname` inside each container prints its service name.
 # Healthcheck probes come from 127.0.0.1 and run only during the first 30 s, then every 10 min.
 name: hopline-it
 
@@ -21,20 +22,24 @@ services:
     <<: *sshd
     build: .
     environment: { SVC: direct }
+    hostname: direct
     ports: ["127.0.0.1:2201:22"]
     networks: [front]
   bastion1:
     <<: *sshd
     environment: { SVC: bastion1 }
+    hostname: bastion1
     ports: ["127.0.0.1:2202:22"]
     networks: [front, b12]
   bastion2:
     <<: *sshd
     environment: { SVC: bastion2 }
+    hostname: bastion2
     networks: [b12, b2t]
   target:
     <<: *sshd
     environment: { SVC: target }
+    hostname: target
     networks: [b2t]
 
 networks:
