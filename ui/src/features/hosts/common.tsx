@@ -1,12 +1,13 @@
-import * as Dialog from "@radix-ui/react-dialog";
+import { Dialog } from "@base-ui/react/dialog";
 import { useId, useState, type ReactNode } from "react";
 import { commands, type FolderSettingsForm, type KeyType, type TerminalForm } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { THEME_IDS } from "../terminal/termOptions";
+import { DIALOG_MODAL } from "../prompts/dialog";
 import "../prompts/prompts.css";
 import "./hosts.css";
 
-/** Radix dialog shell shared by the editors. */
+/** Base UI dialog shell shared by the editors. */
 export function Modal({
   title,
   onClose,
@@ -19,13 +20,13 @@ export function Modal({
   children: ReactNode;
 }) {
   return (
-    <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
+    <Dialog.Root open modal={DIALOG_MODAL} onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
-        <Dialog.Overlay className="dlg-overlay" />
-        <Dialog.Content className={wide ? "dlg dlg-wide" : "dlg"} aria-describedby={undefined}>
+        <Dialog.Backdrop className="dlg-overlay" />
+        <Dialog.Popup className={wide ? "dlg dlg-wide" : "dlg"}>
           <Dialog.Title>{title}</Dialog.Title>
           {children}
-        </Dialog.Content>
+        </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
   );

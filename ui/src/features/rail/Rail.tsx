@@ -1,4 +1,4 @@
-import * as Menu from "@radix-ui/react-dropdown-menu";
+import { Menu } from "@base-ui/react/menu";
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { PanelBoundary } from "../../app/PanelBoundary";
 import { useHosts } from "../../state/hosts";
@@ -31,31 +31,33 @@ function CardMenu({ card, onMove }: { card: RailCard; onMove: (dir: -1 | 1) => v
       </Menu.Trigger>
       <Menu.Portal>
         {/* 3px under the ⋯ button, right edge 2px inside it, as on the board. */}
-        <Menu.Content className="rcard-menu" align="end" sideOffset={3} alignOffset={2}>
-          <Menu.Label className="rcard-menu-label">
-            {card.provider ? `Provided by ${card.provider} (extension)` : BUILT_IN}
-          </Menu.Label>
-          <Menu.Separator className="rcard-menu-sep" />
-          <Menu.Item className="rcard-mi" onSelect={() => onMove(-1)}>
-            Move up<kbd>Alt+↑</kbd>
-          </Menu.Item>
-          <Menu.Item className="rcard-mi" onSelect={() => onMove(1)}>
-            Move down<kbd>Alt+↓</kbd>
-          </Menu.Item>
-          <Menu.Item className="rcard-mi" onSelect={() => setHidden([card.id], true)}>
-            Hide card
-          </Menu.Item>
-          {card.provider && (
-            <Menu.Item
-              className="rcard-mi"
-              onSelect={() => {
-                /* extension settings arrive with extension loading (M2) */
-              }}
-            >
-              Extension settings…
+        <Menu.Positioner className="rcard-menu-pos" align="end" sideOffset={3} alignOffset={2} collisionPadding={0}>
+          <Menu.Popup className="rcard-menu">
+            <div className="rcard-menu-label">
+              {card.provider ? `Provided by ${card.provider} (extension)` : BUILT_IN}
+            </div>
+            <Menu.Separator className="rcard-menu-sep" />
+            <Menu.Item className="rcard-mi" onClick={() => onMove(-1)}>
+              Move up<kbd>Alt+↑</kbd>
             </Menu.Item>
-          )}
-        </Menu.Content>
+            <Menu.Item className="rcard-mi" onClick={() => onMove(1)}>
+              Move down<kbd>Alt+↓</kbd>
+            </Menu.Item>
+            <Menu.Item className="rcard-mi" onClick={() => setHidden([card.id], true)}>
+              Hide card
+            </Menu.Item>
+            {card.provider && (
+              <Menu.Item
+                className="rcard-mi"
+                onClick={() => {
+                  /* extension settings arrive with extension loading (M2) */
+                }}
+              >
+                Extension settings…
+              </Menu.Item>
+            )}
+          </Menu.Popup>
+        </Menu.Positioner>
       </Menu.Portal>
     </Menu.Root>
   );
@@ -86,7 +88,7 @@ function CardView({
   const empty = !hasBody(body);
   const summary = card.summaryWhenCollapsed && !collapsed && !empty ? null : card.summary?.(ctx);
   useEffect(() => () => cancelAnimationFrame(raf.current), []);
-  // Moving the node can drop focus, so the keyboard path refocuses; the menu path leaves focus to Radix.
+  // Moving the node can drop focus, so the keyboard path refocuses; the menu path leaves focus to Base UI.
   const move = (dir: -1 | 1, refocus: boolean) => {
     moveBy(card.id, dir, shown);
     if (refocus) raf.current = requestAnimationFrame(() => toggle.current?.focus());

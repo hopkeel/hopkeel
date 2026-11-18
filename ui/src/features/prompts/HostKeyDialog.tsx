@@ -1,6 +1,7 @@
-import * as Dialog from "@radix-ui/react-dialog";
+import { Dialog } from "@base-ui/react/dialog";
 import { useRef } from "react";
 import type { HostKeyChoice, MismatchDetails } from "../../bindings";
+import { DIALOG_MODAL } from "./dialog";
 import "./prompts.css";
 
 export type HostKeyInfo = { hop: string; host: string; port: number; fingerprint: string; randomart: string };
@@ -8,18 +9,10 @@ export type HostKeyInfo = { hop: string; host: string; port: number; fingerprint
 export function HostKeyDialog({ info, onChoose }: { info: HostKeyInfo; onChoose: (c: HostKeyChoice) => void }) {
   const cancel = useRef<HTMLButtonElement>(null);
   return (
-    <Dialog.Root open onOpenChange={(o) => !o && onChoose("Reject")}>
+    <Dialog.Root open modal={DIALOG_MODAL} disablePointerDismissal onOpenChange={(o) => !o && onChoose("Reject")}>
       <Dialog.Portal>
-        <Dialog.Overlay className="dlg-overlay" />
-        <Dialog.Content
-          className="dlg"
-          aria-label="Unknown host key"
-          onOpenAutoFocus={(e) => {
-            e.preventDefault();
-            cancel.current?.focus();
-          }}
-          onInteractOutside={(e) => e.preventDefault()}
-        >
+        <Dialog.Backdrop className="dlg-overlay" />
+        <Dialog.Popup className="dlg" aria-label="Unknown host key" initialFocus={cancel}>
           <Dialog.Title>First connection to {info.hop}</Dialog.Title>
           <Dialog.Description>
             Hopline hasn't seen this server before. Compare the fingerprint with one your admin gave you before trusting
@@ -45,7 +38,7 @@ export function HostKeyDialog({ info, onChoose }: { info: HostKeyInfo; onChoose:
               Trust and save
             </button>
           </div>
-        </Dialog.Content>
+        </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
   );

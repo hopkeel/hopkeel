@@ -1,4 +1,4 @@
-import * as Menu from "@radix-ui/react-dropdown-menu";
+import { Menu } from "@base-ui/react/menu";
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { HostSummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
@@ -47,6 +47,7 @@ export function HostTable(p: Props) {
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const anchor = useRef(0);
   const rows = useRef<(HTMLElement | null)[]>([]);
+  const triggers = useRef<Record<string, HTMLButtonElement | null>>({});
 
   // Drop selections that left the current listing (folder switch, filter, delete); adjusted during render.
   const key = hosts.map((h) => h.id).join();
@@ -117,7 +118,8 @@ export function HostTable(p: Props) {
       select(toggled(id), current);
     } else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
       e.preventDefault();
-      setMenuFor(id);
+      // Through the trigger, so the menu opens as from the keyboard: its first item takes focus.
+      triggers.current[id]?.click();
     }
   }
 
@@ -178,28 +180,38 @@ export function HostTable(p: Props) {
     ));
   const actions = (h: HostSummary) => (
     <Menu.Root open={menuFor === h.id} onOpenChange={(o) => setMenuFor(o ? h.id : null)}>
-      <Menu.Trigger className="icon-btn" aria-label={`Actions for ${h.label}`} onClick={(e) => e.stopPropagation()}>
+      <Menu.Trigger
+        ref={(el: HTMLButtonElement | null) => {
+          triggers.current[h.id] = el;
+        }}
+        className="icon-btn"
+        aria-label={`Actions for ${h.label}`}
+        onClick={(e) => e.stopPropagation()}
+      >
         ⋯
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Content className="menu" align="end" sideOffset={4}>
-          <Menu.Item className="menu-item" onSelect={() => p.onOpen(h.id)}>
-            Connect
-          </Menu.Item>
-          <Menu.Item className="menu-item" onSelect={() => p.onEdit(h.id)}>
-            Edit
-          </Menu.Item>
-          <Menu.Item className="menu-item" onSelect={() => p.onDuplicate(h.id)}>
-            Duplicate
-          </Menu.Item>
-          <Menu.Item className="menu-item" onSelect={() => p.onMove(sel.has(h.id) ? selected : [h.id])}>
-            Move to…
-          </Menu.Item>
-          <Menu.Separator className="menu-sep" />
-          <Menu.Item className="menu-item danger" onSelect={() => p.onDelete(h.id)}>
-            Delete
-          </Menu.Item>
-        </Menu.Content>
+        <Menu.Positioner align="end" sideOffset={4} collisionPadding={0}>
+          {/* Back to ⋯ on close, also when the row's context menu opened it. */}
+          <Menu.Popup className="menu" finalFocus={() => triggers.current[h.id] ?? true}>
+            <Menu.Item className="menu-item" onClick={() => p.onOpen(h.id)}>
+              Connect
+            </Menu.Item>
+            <Menu.Item className="menu-item" onClick={() => p.onEdit(h.id)}>
+              Edit
+            </Menu.Item>
+            <Menu.Item className="menu-item" onClick={() => p.onDuplicate(h.id)}>
+              Duplicate
+            </Menu.Item>
+            <Menu.Item className="menu-item" onClick={() => p.onMove(sel.has(h.id) ? selected : [h.id])}>
+              Move to…
+            </Menu.Item>
+            <Menu.Separator className="menu-sep" />
+            <Menu.Item className="menu-item danger" onClick={() => p.onDelete(h.id)}>
+              Delete
+            </Menu.Item>
+          </Menu.Popup>
+        </Menu.Positioner>
       </Menu.Portal>
     </Menu.Root>
   );

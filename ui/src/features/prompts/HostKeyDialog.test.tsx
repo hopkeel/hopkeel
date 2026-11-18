@@ -1,7 +1,9 @@
-import { render, screen } from "@testing-library/react";
+import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, test, vi } from "vitest";
+import { Modal } from "../hosts/common";
 import { AuthPromptDialog } from "./AuthPromptDialog";
+import { OPEN_DIALOG } from "./dialog";
 import { HostKeyDialog, MismatchPanel } from "./HostKeyDialog";
 
 const info = {
@@ -15,7 +17,9 @@ const info = {
 test("HostKeyDialog default focus is Cancel and shows fingerprint", async () => {
   render(<HostKeyDialog info={info} onChoose={() => {}} />);
   expect(screen.getByText("SHA256:abc123")).toBeInTheDocument();
-  expect(await screen.findByRole("button", { name: "Cancel" })).toHaveFocus();
+  const cancel = await screen.findByRole("button", { name: "Cancel" });
+  // Base UI moves the initial focus a frame after mount.
+  await waitFor(() => expect(cancel).toHaveFocus());
 });
 
 test("HostKeyDialog Trust and save sends AcceptAndSave", async () => {
@@ -32,10 +36,46 @@ test("Escape rejects", async () => {
   expect(onChoose).toHaveBeenCalledWith("Reject");
 });
 
+test("an outside press dismisses an editor dialog but not the host-key or auth prompt", async () => {
+  // Positive control: the same press on the backdrop closes the editor shell.
+  const onClose = vi.fn();
+  const { unmount } = render(
+    <Modal title="Edit" onClose={onClose}>
+      <button>x</button>
+    </Modal>,
+  );
+  await userEvent.click(document.querySelector(".dlg-overlay") as Element); // as: the backdrop has no role to query by
+  expect(onClose).toHaveBeenCalled();
+  unmount();
+
+  const onChoose = vi.fn();
+  const hk = render(<HostKeyDialog info={info} onChoose={onChoose} />);
+  await userEvent.click(document.querySelector(".dlg-overlay") as Element); // as: as above
+  expect(onChoose).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  hk.unmount();
+
+  const onSubmit = vi.fn();
+  render(<AuthPromptDialog kind={{ type: "Passphrase", hop: "h" }} onSubmit={onSubmit} />);
+  await userEvent.click(document.querySelector(".dlg-overlay") as Element); // as: as above
+  expect(onSubmit).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+});
+
+test("an open dialog carries the attributes that make the title bar inert", () => {
+  // app.css: body:has([role="dialog"][data-open]) :is(.tablist, .new-tab, .bar-actions) { pointer-events: none }
+  expect(OPEN_DIALOG).toBe('[role="dialog"][data-open]');
+  const { unmount } = render(<HostKeyDialog info={info} onChoose={() => {}} />);
+  expect(document.querySelector(OPEN_DIALOG)).toBe(screen.getByRole("dialog"));
+  unmount();
+  expect(document.querySelector(OPEN_DIALOG)).toBeNull();
+});
+
 test("Enter on the default focus rejects", async () => {
   const onChoose = vi.fn();
   render(<HostKeyDialog info={info} onChoose={onChoose} />);
-  await screen.findByRole("button", { name: "Cancel" });
+  const cancel = await screen.findByRole("button", { name: "Cancel" });
+  await waitFor(() => expect(cancel).toHaveFocus());
   await userEvent.keyboard("{Enter}");
   expect(onChoose).toHaveBeenCalledWith("Reject");
 });

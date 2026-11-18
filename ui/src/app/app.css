@@ -5,7 +5,7 @@
   background: var(--ground);
 }
 /* Title bar: 40px, tabs sit on its bottom edge. Only the tab strip scrolls; the pill and window buttons never move off. */
-/* Radix modal dialogs set body pointer-events: none; the frame stays usable (drag, window buttons)
+/* An open dialog sets body pointer-events: none (below); the frame stays usable (drag, window buttons)
    while the tabs and actions do not, so nothing closes a session under a prompt. */
 .titlebar {
   pointer-events: auto;
@@ -334,7 +334,15 @@
 .panel[hidden] {
   display: none;
 }
-body:has([role="dialog"][data-state="open"]) :is(.tablist, .new-tab, .bar-actions) {
+/* Dialogs trap focus but leave pointer events alone (DIALOG_MODAL), so the page under one is made inert here:
+   only the dialog, its backdrop (a press there dismisses it) and the frame take the pointer. Keys on OPEN_DIALOG. */
+body:has([role="dialog"][data-open]) {
+  pointer-events: none;
+}
+body:has([role="dialog"][data-open]) :is([role="dialog"][data-open], .dlg-overlay) {
+  pointer-events: auto;
+}
+body:has([role="dialog"][data-open]) :is(.tablist, .new-tab, .bar-actions) {
   pointer-events: none;
 }
 /* PanelBoundary's fallback: one panel (a tab, the rail, the prompt host) failed to render. */

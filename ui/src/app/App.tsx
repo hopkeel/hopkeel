@@ -4,6 +4,7 @@ import { commands, type AppStatus } from "../bindings";
 import { HostsTab } from "../features/hosts/HostsTab";
 import { Keychain } from "../features/hosts/Keychain";
 import { guardExternalDrops } from "../features/hosts/HostTable";
+import { OPEN_DIALOG } from "../features/prompts/dialog";
 import { PromptHost } from "../features/prompts/PromptHost";
 import { TerminalView } from "../features/terminal/TerminalView";
 import { RecoverScreen } from "../features/unlock/RecoverScreen";
@@ -75,7 +76,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       if (isCloseTabShortcut(e, inTerminal)) {
         // Never under another modal; the shortcut is still swallowed so the webview cannot act on it.
         e.preventDefault();
-        if (!document.querySelector('[role="dialog"][data-state="open"]')) closeTab(current);
+        if (!document.querySelector(OPEN_DIALOG)) closeTab(current);
       } else if (isHostsShortcut(e)) {
         e.preventDefault();
         setActive(HOSTS);
@@ -169,7 +170,7 @@ export function App() {
     const onKey = (e: KeyboardEvent) => {
       const inTerminal = e.target instanceof Element && !!e.target.closest(".xterm");
       // Never over another modal (host-key or password prompts, editors holding secrets).
-      if (isPaletteShortcut(e, inTerminal) && !document.querySelector('[role="dialog"][data-state="open"]')) {
+      if (isPaletteShortcut(e, inTerminal) && !document.querySelector(OPEN_DIALOG)) {
         e.preventDefault();
         setPalette(true);
       }

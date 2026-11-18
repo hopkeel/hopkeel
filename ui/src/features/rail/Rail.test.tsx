@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HostSummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
@@ -40,8 +41,7 @@ const bodyOf = (title: string) => {
   if (!(el instanceof HTMLElement)) throw new Error(`no body for ${title}`);
   return el;
 };
-const menuOf = (title: string) =>
-  fireEvent.keyDown(screen.getByRole("button", { name: `Actions for ${title} card` }), { key: "Enter" });
+const menuOf = (title: string) => fireEvent.click(screen.getByRole("button", { name: `Actions for ${title} card` }));
 const ext = () =>
   registerRailCard({ id: "t-ext", title: "Disk usage", order: 45, provider: "Host Stats", render: () => "82%" });
 
@@ -228,6 +228,22 @@ it("card menu: provider line, extension settings only for provider cards, hide u
   menuOf("Disk usage");
   expect(screen.getByRole("menu")).toHaveTextContent("Provided by Host Stats (extension)");
   expect(screen.getByRole("menuitem", { name: "Extension settings…" })).toBeInTheDocument();
+});
+
+it("card menu opens from the keyboard, arrows between items, and Escape returns focus to ⋯", async () => {
+  set({});
+  render(<Rail tabId="hosts" hostId="h1" />);
+  const more = screen.getByRole("button", { name: "Actions for Host card" });
+  more.focus();
+  await userEvent.keyboard("{Enter}");
+  expect(await screen.findByRole("menu")).toBeInTheDocument();
+  expect(more).toHaveAttribute("data-popup-open");
+  const items = screen.getAllByRole("menuitem");
+  await userEvent.keyboard("{ArrowDown}");
+  await waitFor(() => expect(items.some((i) => i === document.activeElement)).toBe(true));
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await waitFor(() => expect(more).toHaveFocus());
 });
 
 const openChecklist = () => {

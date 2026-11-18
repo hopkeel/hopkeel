@@ -38,10 +38,10 @@ textarea,
     opacity: 0;
   }
 }
-[data-state="open"]:is([role="dialog"], [role="menu"], [data-radix-popper-content-wrapper] > *) {
+[data-open]:is([role="dialog"], [role="menu"]) {
   animation: pop-in var(--t) var(--ease);
 }
-[data-state="closed"]:is([role="dialog"], [role="menu"], [data-radix-popper-content-wrapper] > *) {
+[data-closed]:is([role="dialog"], [role="menu"]) {
   animation: pop-out var(--t) var(--ease) forwards;
 }
 

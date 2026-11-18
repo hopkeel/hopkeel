@@ -1,9 +1,10 @@
-import * as Dialog from "@radix-ui/react-dialog";
+import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { listCommands } from "./commands";
 import { fuzzy } from "./fuzzy";
+import { DIALOG_MODAL } from "../prompts/dialog";
 import "./palette.css";
 
 type Item = {
@@ -82,7 +83,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const hosts = useHosts((s) => s.hosts);
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(0);
-  // Radix only restores focus to a Trigger; the palette has none, so remember the opener.
+  // Read before the input's autoFocus; Base UI would otherwise treat the input as the element to return to.
   const opener = useRef(document.activeElement instanceof HTMLElement ? document.activeElement : null);
   const items = useMemo(() => buildItems(query.trim(), hosts), [query, hosts]);
   const cur = Math.min(at, items.length - 1);
@@ -106,16 +107,18 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Dialog.Root open onOpenChange={(o) => !o && onClose()}>
+    <Dialog.Root open modal={DIALOG_MODAL} onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
-        <Dialog.Overlay className="dlg-overlay" />
-        <Dialog.Content
+        <Dialog.Backdrop className="dlg-overlay" />
+        <Dialog.Popup
           className="palette"
-          aria-describedby={undefined}
-          // A command may have opened a dialog; only restore when focus fell to body.
-          onCloseAutoFocus={(e) => {
-            e.preventDefault();
-            if (opener.current?.isConnected && document.activeElement === document.body) opener.current.focus();
+          // A command may have opened a dialog or focused a terminal: once the palette is gone, restore the opener
+          // only if focus fell to body. Base UI asks for the target before removal, so the check is deferred.
+          finalFocus={() => {
+            setTimeout(() => {
+              if (opener.current?.isConnected && document.activeElement === document.body) opener.current.focus();
+            });
+            return false;
           }}
         >
           <Dialog.Title className="sr">Command palette</Dialog.Title>
@@ -165,7 +168,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
             })}
             {!items.length && <p className="pal-empty">No matches</p>}
           </div>
-        </Dialog.Content>
+        </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
   );

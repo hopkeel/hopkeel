@@ -135,11 +135,11 @@
 }
 .rcard-head:hover .rcard-more,
 .rcard-head:focus-within .rcard-more,
-.rcard-more[data-state="open"] {
+.rcard-more[data-popup-open] {
   opacity: 1;
 }
 .rcard-more:hover,
-.rcard-more[data-state="open"] {
+.rcard-more[data-popup-open] {
   background: var(--line);
   color: var(--text);
 }
@@ -196,6 +196,8 @@
   border-radius: 8px;
   box-shadow: var(--shadow-menu);
   font: 13px var(--font-ui);
+}
+.rcard-menu-pos {
   z-index: 30;
 }
 .rcard-menu-label {

@@ -1,6 +1,7 @@
-import * as Dialog from "@radix-ui/react-dialog";
+import { Dialog } from "@base-ui/react/dialog";
 import { useState } from "react";
 import type { PromptKind } from "../../bindings";
+import { DIALOG_MODAL } from "./dialog";
 import "./prompts.css";
 
 type Auth = Extract<PromptKind, { type: "KeyboardInteractive" | "Passphrase" }>;
@@ -14,14 +15,10 @@ export function AuthPromptDialog({ kind, onSubmit }: { kind: Auth; onSubmit: (an
     onSubmit(a);
   };
   return (
-    <Dialog.Root open onOpenChange={(o) => !o && send(null)}>
+    <Dialog.Root open modal={DIALOG_MODAL} disablePointerDismissal onOpenChange={(o) => !o && send(null)}>
       <Dialog.Portal>
-        <Dialog.Overlay className="dlg-overlay" />
-        <Dialog.Content
-          className="dlg"
-          aria-label="Authentication required"
-          onInteractOutside={(e) => e.preventDefault()}
-        >
+        <Dialog.Backdrop className="dlg-overlay" />
+        <Dialog.Popup className="dlg" aria-label="Authentication required">
           <Dialog.Title>
             {kind.type === "Passphrase" ? `Passphrase for ${kind.hop}` : kind.name || `Sign in to ${kind.hop}`}
           </Dialog.Title>
@@ -56,7 +53,7 @@ export function AuthPromptDialog({ kind, onSubmit }: { kind: Auth; onSubmit: (an
               </button>
             </div>
           </form>
-        </Dialog.Content>
+        </Dialog.Popup>
       </Dialog.Portal>
     </Dialog.Root>
   );

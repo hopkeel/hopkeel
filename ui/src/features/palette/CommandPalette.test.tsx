@@ -97,7 +97,7 @@ it("Ctrl+K does nothing while another dialog is open", async () => {
   await screen.findByText("hosts-stub");
   const d = document.createElement("div");
   d.setAttribute("role", "dialog");
-  d.setAttribute("data-state", "open");
+  d.setAttribute("data-open", "");
   document.body.append(d);
   await userEvent.keyboard("{Control>}k{/Control}");
   expect(screen.queryByRole("combobox")).toBeNull();
