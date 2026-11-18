@@ -64,7 +64,7 @@ it("rail cards follow the clicked host, and a multi-selection shows the hint", a
   render(<HostsTab onOpenTool={() => {}} />);
   expect(await screen.findByText("Select a host to see its details")).toBeInTheDocument();
   fireEvent.click(await screen.findByRole("row", { name: /^db-1\b/ }));
-  expect(screen.getByRole("row", { name: /^db-1\b/ })).toHaveAttribute("data-current", "true");
+  expect(screen.getByRole("row", { name: /^db-1\b/ })).toHaveAttribute("aria-current", "true");
   const aside = screen.getByRole("complementary", { name: "Rail" });
   expect(within(aside).getByText("10.0.0.1:22")).toBeInTheDocument();
   expect(within(aside).getAllByText("root")[0]).toBeInTheDocument();

@@ -282,7 +282,7 @@ textarea {
 .tile:hover {
   background: color-mix(in srgb, var(--text) 4%, transparent);
 }
-[role="row"]:is([aria-selected="true"], [data-current]) {
+[role="row"]:is([aria-selected="true"], [aria-current="true"]) {
   background: var(--selected-bg);
   outline: 1px solid var(--selected-line);
   outline-offset: -1px;
