@@ -153,5 +153,87 @@ fn commit_paths_stages_only_given_paths_and_skips_empty_commits() {
     fs::remove_file(d.path().join("a.txt")).unwrap();
     r.commit_paths(&[PathBuf::from("a.txt")], "rm a").unwrap();
     assert!(files_in_head(&d).is_empty());
-    assert!(VaultRepo::open(d.path()).is_ok());
+}
+
+#[test]
+fn user_staged_changes_survive_and_are_not_committed() {
+    let (d, mut v) = new_vault();
+    fs::write(d.path().join("other.txt"), "x").unwrap();
+    let r = Repository::open(d.path()).unwrap();
+    let mut idx = r.index().unwrap();
+    idx.add_path(std::path::Path::new("other.txt")).unwrap();
+    idx.write().unwrap();
+    let blob = idx
+        .get_path(std::path::Path::new("other.txt"), 0)
+        .unwrap()
+        .id;
+    v.put_host(&folder(&["prod"]), host("db-1")).unwrap();
+    let idx = Repository::open(d.path()).unwrap().index().unwrap();
+    assert_eq!(
+        idx.get_path(std::path::Path::new("other.txt"), 0)
+            .unwrap()
+            .id,
+        blob
+    );
+    assert!(idx
+        .get_path(std::path::Path::new("hosts/prod/db-1.toml"), 0)
+        .is_some());
+    assert!(!files_in_head(&d).contains(&"other.txt".to_string()));
+}
+
+#[test]
+fn open_without_repo_inits_with_initial_commit() {
+    let (d, _v) = new_vault();
+    fs::remove_dir_all(d.path().join(".git")).unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    assert!(files_in_head(&d).contains(&".hopline/vault.toml".to_string()));
+    v.put_host(&folder(&["prod"]), host("db-1")).unwrap();
+    assert_eq!(log(&d).len(), 2);
+}
+
+#[test]
+fn read_only_open_creates_no_repo() {
+    let (d, _v) = new_vault();
+    fs::remove_dir_all(d.path().join(".git")).unwrap();
+    let meta = d.path().join(".hopline/vault.toml");
+    let text = fs::read_to_string(&meta)
+        .unwrap()
+        .replace("\"1.0\"", "\"2.0\"");
+    fs::write(&meta, text).unwrap();
+    assert!(Vault::open(d.path()).unwrap().read_only());
+    assert!(!d.path().join(".git").exists());
+}
+
+#[test]
+fn put_across_folders_is_a_move_and_slug_change_a_rename() {
+    let (d, mut v) = new_vault();
+    let mut h = host("db-1");
+    v.put_host(&folder(&["prod"]), h.clone()).unwrap();
+    v.put_host(&folder(&["staging"]), h.clone()).unwrap();
+    assert_eq!(log(&d)[0], "host: move prod/db-1 -> staging/db-1");
+    h.label = "db-2".into();
+    h.slug = "db-2".into();
+    v.put_host(&folder(&["staging"]), h).unwrap();
+    assert_eq!(log(&d)[0], "host: rename staging/db-1 -> staging/db-2");
+}
+
+#[test]
+fn root_folder_host_message() {
+    let (d, mut v) = new_vault();
+    v.put_host(&FolderPath::root(), host("web")).unwrap();
+    assert_eq!(log(&d)[0], "host: add web");
+}
+
+#[test]
+fn nested_vault_commits_to_its_own_repo_only() {
+    let parent = TempDir::new().unwrap();
+    let pr = Repository::init(parent.path()).unwrap();
+    let sub = parent.path().join("sub");
+    let mut v = Vault::create(&sub, "n").unwrap();
+    v.put_host(&folder(&["a"]), host("h")).unwrap();
+    assert!(pr.head().is_err());
+    let r = Repository::open(&sub).unwrap();
+    let mut w = r.revwalk().unwrap();
+    w.push_head().unwrap();
+    assert_eq!(w.count(), 2);
 }

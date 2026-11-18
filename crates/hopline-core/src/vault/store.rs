@@ -148,6 +148,11 @@ impl<T: Entity> Store<T> {
         p.join(format!("{slug}.toml"))
     }
 
+    pub(super) fn path_of(&self, id: EntityId) -> Option<PathBuf> {
+        let (f, t) = self.items.iter().find(|(_, t)| t.id() == id)?;
+        Some(self.rel(f, t.slug()))
+    }
+
     pub(super) fn get(&self, id: EntityId) -> Option<&T> {
         self.items.iter().map(|(_, t)| t).find(|t| t.id() == id)
     }
@@ -214,7 +219,8 @@ impl<T: Entity> Store<T> {
 /// but the commit fails the error is returned and the file is NOT rolled back.
 pub struct Vault {
     guard: Guard,
-    repo: VaultRepo,
+    /// None only for a read-only vault that has no repo.
+    repo: Option<VaultRepo>,
     meta: Meta,
     errors: Vec<LoadError>,
     hosts: Store<Host>,
@@ -250,13 +256,8 @@ impl Vault {
         };
         let body = toml::to_string(&meta).map_err(|e| CoreError::Parse(e.to_string()))?;
         guard.write(Path::new(META_FILE), &body)?;
-        guard.write(Path::new(GITIGNORE), "*.tmp\n")?;
-        let v = Vault::open(root)?;
-        v.repo.commit_paths(
-            &[META_FILE.into(), GITIGNORE.into()],
-            &format!("vault: create {name}"),
-        )?;
-        Ok(v)
+        // `open` finds no repo and makes the initial commit.
+        Vault::open(root)
     }
 
     pub fn open(root: &Path) -> Result<Vault> {
@@ -281,15 +282,23 @@ impl Vault {
         let mut folders = BTreeMap::new();
         let hosts = load(root, HOSTS_DIR, true, &mut errors, &mut folders);
         let mut none = BTreeMap::new();
+        let read_only = major > SUPPORTED_MAJOR;
         let repo = match VaultRepo::open(root) {
-            Ok(r) => r,
-            Err(_) => VaultRepo::init(root)?,
+            Ok(r) => Some(r),
+            Err(CoreError::Git(e)) if e.code() == git2::ErrorCode::NotFound => {
+                if read_only {
+                    None
+                } else {
+                    Some(init_repo(root, &meta.name)?)
+                }
+            }
+            Err(e) => return Err(e),
         };
         Ok(Vault {
             repo,
             guard: Guard {
                 root: root.into(),
-                read_only: major > SUPPORTED_MAJOR,
+                read_only,
             },
             identities: load(root, IDENTITIES_DIR, false, &mut errors, &mut none),
             keys: load(root, KEYS_DIR, false, &mut errors, &mut none),
@@ -368,23 +377,48 @@ impl Vault {
     ) -> Result<Vec<PathBuf>> {
         let subject = detail.unwrap_or_else(|| subject(paths.last().expect("a change has a path")));
         self.repo
+            .as_ref()
+            .ok_or(CoreError::ReadOnlyVault)?
             .commit_paths(&paths, &format!("{kind}: {verb} {subject}"))?;
         Ok(paths)
     }
 
+    /// Commit after a `put`; `old` is the entity's path before it (None if new).
+    fn committed(
+        &self,
+        kind: &str,
+        old: Option<PathBuf>,
+        paths: Vec<PathBuf>,
+    ) -> Result<Vec<PathBuf>> {
+        let new = paths.last().expect("a put has a path");
+        let (verb, detail) = match &old {
+            None => ("add", None),
+            Some(o) if o == new => ("update", None),
+            Some(o) => {
+                let verb = if o.parent() == new.parent() {
+                    "rename"
+                } else {
+                    "move"
+                };
+                (verb, Some(format!("{} -> {}", subject(o), subject(new))))
+            }
+        };
+        self.commit(kind, verb, paths, detail)
+    }
+
     pub fn put_host(&mut self, folder: &FolderPath, h: Host) -> Result<Vec<PathBuf>> {
-        let verb = add_or_update(self.hosts.get(h.id).is_some());
+        let old = self.hosts.path_of(h.id);
         let p = self.hosts.put(&self.guard, folder, h)?;
-        self.commit("host", verb, p, None)
+        self.committed("host", old, p)
     }
     pub fn move_host(&mut self, id: EntityId, folder: &FolderPath) -> Result<Vec<PathBuf>> {
         let h = self
             .host(id)
             .cloned()
             .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
+        let old = self.hosts.path_of(id).expect("host exists");
         let p = self.hosts.put(&self.guard, folder, h)?;
-        // `put` lists the removed old path first.
-        let msg = format!("{} -> {}", subject(&p[0]), folder_label(folder));
+        let msg = format!("{} -> {}", subject(&old), folder_label(folder));
         self.commit("host", "move", p, Some(msg))
     }
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
@@ -412,54 +446,46 @@ impl Vault {
         self.commit("folder", "update", vec![rel], Some(folder_label(f)))
     }
     pub fn put_identity(&mut self, e: Identity) -> Result<Vec<PathBuf>> {
-        let verb = add_or_update(self.identities.get(e.id).is_some());
+        let old = self.identities.path_of(e.id);
         let p = self.identities.put(&self.guard, &FolderPath::root(), e)?;
-        self.commit("identity", verb, p, None)
+        self.committed("identity", old, p)
     }
     pub fn delete_identity(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
         let p = self.identities.delete(&self.guard, id)?;
         self.commit("identity", "delete", p, None)
     }
     pub fn put_key(&mut self, e: SshKey) -> Result<Vec<PathBuf>> {
-        let verb = add_or_update(self.keys.get(e.id).is_some());
+        let old = self.keys.path_of(e.id);
         let p = self.keys.put(&self.guard, &FolderPath::root(), e)?;
-        self.commit("key", verb, p, None)
+        self.committed("key", old, p)
     }
     pub fn delete_key(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
         let p = self.keys.delete(&self.guard, id)?;
         self.commit("key", "delete", p, None)
     }
     pub fn put_snippet(&mut self, e: Snippet) -> Result<Vec<PathBuf>> {
-        let verb = add_or_update(self.snippets.get(e.id).is_some());
+        let old = self.snippets.path_of(e.id);
         let p = self.snippets.put(&self.guard, &FolderPath::root(), e)?;
-        self.commit("snippet", verb, p, None)
+        self.committed("snippet", old, p)
     }
     pub fn put_tunnel(&mut self, e: Tunnel) -> Result<Vec<PathBuf>> {
-        let verb = add_or_update(self.tunnels.get(e.id).is_some());
+        let old = self.tunnels.path_of(e.id);
         let p = self.tunnels.put(&self.guard, &FolderPath::root(), e)?;
-        self.commit("tunnel", verb, p, None)
+        self.committed("tunnel", old, p)
     }
     pub fn put_known_host(&mut self, e: KnownHostEntry) -> Result<Vec<PathBuf>> {
-        let verb = add_or_update(self.known_hosts.get(e.id).is_some());
+        let old = self.known_hosts.path_of(e.id);
         let p = self.known_hosts.put(&self.guard, &FolderPath::root(), e)?;
-        self.commit("known_host", verb, p, None)
+        self.committed("known_host", old, p)
     }
     pub fn put_view(&mut self, e: View) -> Result<Vec<PathBuf>> {
-        let verb = add_or_update(self.views.get(e.id).is_some());
+        let old = self.views.path_of(e.id);
         let p = self.views.put(&self.guard, &FolderPath::root(), e)?;
-        self.commit("view", verb, p, None)
+        self.committed("view", old, p)
     }
     pub fn delete_view(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
         let p = self.views.delete(&self.guard, id)?;
         self.commit("view", "delete", p, None)
-    }
-}
-
-fn add_or_update(existed: bool) -> &'static str {
-    if existed {
-        "update"
-    } else {
-        "add"
     }
 }
 
@@ -479,6 +505,23 @@ fn subject(rel: &Path) -> String {
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
     parts.join("/").trim_end_matches(".toml").to_owned()
+}
+
+/// Create the repo for a vault that has none: `.gitignore` plus an initial commit.
+fn init_repo(root: &Path, name: &str) -> Result<VaultRepo> {
+    let repo = VaultRepo::init(root)?;
+    if !root.join(GITIGNORE).exists() {
+        Guard {
+            root: root.into(),
+            read_only: false,
+        }
+        .write(Path::new(GITIGNORE), "*.tmp\n")?;
+    }
+    repo.commit_paths(
+        &[META_FILE.into(), GITIGNORE.into()],
+        &format!("vault: create {name}"),
+    )?;
+    Ok(repo)
 }
 
 /// `.toml` files under `root/rel`, sorted; symlinks are never followed.
