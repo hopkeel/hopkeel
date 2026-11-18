@@ -1,0 +1,39 @@
+x-sshd: &sshd
+  build: .
+  volumes:
+    - ./hostkeys:/hostkeys:ro
+    - ./keys:/keys:ro
+  healthcheck:
+    test: ["CMD", "nc", "-z", "127.0.0.1", "22"]
+    interval: 1s
+    timeout: 2s
+    retries: 30
+
+services:
+  direct:
+    <<: *sshd
+    image: hopline-sshd
+    environment: { SVC: direct }
+    ports: ["127.0.0.1:2201:22"]
+    networks: [front]
+  bastion1:
+    <<: *sshd
+    image: hopline-sshd
+    environment: { SVC: bastion1 }
+    ports: ["127.0.0.1:2202:22"]
+    networks: [front, b12]
+  bastion2:
+    <<: *sshd
+    image: hopline-sshd
+    environment: { SVC: bastion2 }
+    networks: [b12, b2t]
+  target:
+    <<: *sshd
+    image: hopline-sshd
+    environment: { SVC: target }
+    networks: [b2t]
+
+networks:
+  front:
+  b12:
+  b2t:

@@ -1,0 +1,9 @@
+Port 22
+HostKey /etc/ssh/host_key
+PasswordAuthentication yes
+KbdInteractiveAuthentication yes
+PubkeyAuthentication yes
+AllowTcpForwarding yes
+PermitRootLogin no
+UsePAM yes
+LogLevel VERBOSE

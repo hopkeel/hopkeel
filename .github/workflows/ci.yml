@@ -42,3 +42,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - uses: EmbarkStudios/cargo-deny-action@v2
       - run: cargo install cargo-audit --locked && cargo audit
+
+  integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: scripts/it-up.sh
+      - name: SSH integration tests
+        if: hashFiles('crates/hopline-core/tests/it_ssh.rs') != ''
+        run: HOPLINE_IT=1 cargo test -p hopline-core --test it_ssh
+      - name: Tear down
+        if: always()
+        run: scripts/it-down.sh
