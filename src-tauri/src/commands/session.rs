@@ -714,6 +714,159 @@ mod tests {
         until("session removed", || guard(&s.sessions).is_empty()).await;
     }
 
+    /// RF5 burst through the ack gate: 100 MiB of urandom through base64 (~135 MB; BusyBox
+    /// `head` has no `M` suffix) must
+    /// arrive whole, with no "output buffer overflow", whether acks are instant or throttled
+    /// to ~20 MiB/s (a slow renderer). Run in release: debug throughput hides the problem.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn live_rf5_burst_through_ack_gate() {
+        if !live() {
+            return;
+        }
+        if cfg!(debug_assertions) {
+            eprintln!("skipping: run with --release (debug core throughput hides the problem)");
+            return;
+        }
+        for (name, rate) in [("A instant", None), ("B 20 MiB/s", Some(20.0 * 1048576.0))] {
+            let r = burst(rate).await;
+            eprintln!(
+                "RF5 run {name}: {} bytes, done={}, overflow={}, {:.1}s, peak unacked {:.1} MiB",
+                r.0,
+                r.1,
+                r.2,
+                r.3,
+                r.4 as f64 / 1048576.0
+            );
+            assert!(r.1 && !r.2, "run {name} failed: {r:?}");
+        }
+    }
+
+    /// (bytes, done marker seen, overflow close, seconds, peak unacked bytes)
+    async fn burst(rate: Option<f64>) -> (usize, bool, bool, f64, usize) {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let vid = s.with(|u| Ok(u.vault.id().to_string())).unwrap();
+        let key = s
+            .import_key("fixture".into(), None, Some(fixture_key()), None, vid)
+            .unwrap();
+        let ident = s
+            .save_identity(crate::commands::hosts::IdentityForm {
+                id: None,
+                label: "Test".into(),
+                username: "test".into(),
+                auth_type: crate::commands::hosts::AuthType::Key,
+                password: None,
+                key_id: Some(key.id),
+            })
+            .unwrap();
+        let host = s
+            .save_host(crate::commands::hosts::HostForm {
+                id: None,
+                label: "direct".into(),
+                hostname: "127.0.0.1".into(),
+                port: Some(2201),
+                folder: vec![],
+                identity: Some(ident),
+                jump: None,
+                env: Default::default(),
+                startup_snippet: None,
+                tags: vec![],
+                terminal: None,
+            })
+            .unwrap();
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let (sent, acked, peak) = (
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+            Arc::new(AtomicUsize::new(0)),
+        );
+        let done = Arc::new(AtomicBool::new(false));
+        let tail = Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+        let (tx, mut rx) = mpsc::unbounded_channel::<usize>();
+        let on_data: Sink<Vec<u8>> = {
+            let (sent, acked, peak, done, tail) = (
+                sent.clone(),
+                acked.clone(),
+                peak.clone(),
+                done.clone(),
+                tail.clone(),
+            );
+            Arc::new(move |b: Vec<u8>| {
+                let n = sent.fetch_add(b.len(), SeqCst) + b.len();
+                peak.fetch_max(n - acked.load(SeqCst), SeqCst);
+                let mut t = tail.lock().unwrap();
+                t.extend_from_slice(&b);
+                if t.windows(8).any(|w| w == b"__DONE__") {
+                    done.store(true, SeqCst);
+                }
+                let keep = t.len().saturating_sub(16);
+                t.drain(..keep);
+                let _ = tx.send(b.len());
+            })
+        };
+        let events = Arc::new(std::sync::Mutex::new(vec![]));
+        let on_event: Sink<SessionEvent> = {
+            let e = events.clone();
+            Arc::new(move |ev| e.lock().unwrap().push(ev))
+        };
+        let id = s
+            .connect(auto, Some(host), None, 200, 50, on_data, on_event)
+            .await
+            .unwrap();
+        // The UI's ack loop: one ack per written chunk, optionally at a renderer's pace.
+        let acker = {
+            let (s, id, acked) = (s.clone(), id.clone(), acked.clone());
+            tokio::spawn(async move {
+                // Paced against the wall clock: per-chunk sleeps round up and undershoot.
+                let start = tokio::time::Instant::now();
+                let mut total = 0usize;
+                while let Some(n) = rx.recv().await {
+                    total += n;
+                    if let Some(r) = rate {
+                        let at = start + std::time::Duration::from_secs_f64(total as f64 / r);
+                        tokio::time::sleep_until(at).await;
+                    }
+                    acked.fetch_add(n, SeqCst);
+                    let _ = s.session_ack(&id, n as u32);
+                }
+            })
+        };
+        let t = std::time::Instant::now();
+        s.session_write(
+            id.clone(),
+            b"head -c 104857600 /dev/urandom | base64; echo __DO\"\"NE__\n".to_vec(),
+        )
+        .await
+        .unwrap();
+        let closed = || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, SessionEvent::Closed(_)))
+        };
+        while !done.load(SeqCst) && !closed() && t.elapsed().as_secs() < 300 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+        let secs = t.elapsed().as_secs_f64();
+        let overflow = events.lock().unwrap().iter().any(
+            |e| matches!(e, SessionEvent::Closed(Some(r)) if r.contains("output buffer overflow")),
+        );
+        let _ = s.session_close(id).await;
+        acker.abort();
+        (
+            sent.load(SeqCst),
+            done.load(SeqCst),
+            overflow,
+            secs,
+            peak.load(SeqCst),
+        )
+    }
+
     /// I1: quick connect with no agent fails auth, retries keyboard-interactive, and the
     /// host key accepted on the first try is saved and not asked again.
     #[tokio::test]
