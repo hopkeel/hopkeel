@@ -126,8 +126,7 @@ impl AppState {
         #[cfg(not(test))]
         let created = KeyStore::create(&self.paths.keys, &passphrase, &device_name);
         let (keys, recovery) = created?;
-        let known = self.known_hosts(&vault)?;
-        *guard(&self.inner) = Some(Unlocked { keys, vault, known });
+        *guard(&self.inner) = Some(Unlocked { keys, vault });
         guard(&self.prompts).open = true;
         let text = recovery.display();
         Ok(RecoveryText(Zeroizing::new(
@@ -139,8 +138,7 @@ impl AppState {
         let passphrase = SecretString::from(passphrase);
         let keys = KeyStore::unlock(&self.paths.keys, &passphrase)?;
         let vault = open_or_create(&self.paths.vault)?;
-        let known = self.known_hosts(&vault)?;
-        *guard(&self.inner) = Some(Unlocked { keys, vault, known });
+        *guard(&self.inner) = Some(Unlocked { keys, vault });
         guard(&self.prompts).open = true;
         Ok(())
     }
@@ -188,11 +186,7 @@ impl AppState {
 
     pub fn import_ssh_config(&self, path: Option<String>) -> Result<ImportReportDto> {
         let path = path.map_or_else(|| self.paths.ssh_dir.join("config"), PathBuf::from);
-        self.with(|u| {
-            let r = ssh_config::import_ssh_config(&path, &mut u.vault, &u.keys)?;
-            u.known = self.known_hosts(&u.vault)?;
-            Ok(r.into())
-        })
+        self.with(|u| Ok(ssh_config::import_ssh_config(&path, &mut u.vault, &u.keys)?.into()))
     }
 
     pub fn list_views(&self) -> Result<Vec<ViewForm>> {
@@ -424,6 +418,39 @@ mod tests {
             s.unlock("correct horse battery".into()).unwrap_err().kind,
             "KeyFileDamaged"
         );
+    }
+
+    /// I4: an unreadable user known_hosts must not break setup or unlock; connect fails.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn unreadable_user_known_hosts_fails_connect_not_setup() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_d, s) = state();
+        let p = s.paths.known_hosts.clone().unwrap();
+        std::fs::write(&p, "").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o0)).unwrap();
+        if std::fs::read(&p).is_ok() {
+            return; // running as root
+        }
+        s.setup("correct horse battery".into(), "dev".into())
+            .unwrap();
+        s.lock().await.unwrap();
+        s.unlock("correct horse battery".into()).unwrap();
+        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        let e = s
+            .connect(
+                rec,
+                None,
+                Some("test@127.0.0.1:1".into()),
+                80,
+                24,
+                Arc::new(|_| {}),
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "Io");
+        assert!(e.message.contains("known_hosts"), "{}", e.message);
     }
 
     #[tokio::test]

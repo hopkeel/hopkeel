@@ -174,11 +174,17 @@ impl KnownHosts {
     pub fn new(vault_entries: Vec<KnownHostEntry>, user_file: Option<PathBuf>) -> Result<Self> {
         let path =
             user_file.or_else(|| dirs::home_dir().map(|h| h.join(".ssh").join("known_hosts")));
-        let user_text = match path.map(std::fs::read) {
+        let user_text = match path.as_ref().map(std::fs::read) {
             None => String::new(),
             Some(Ok(bytes)) => String::from_utf8_lossy(&bytes).into_owned(),
             Some(Err(e)) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-            Some(Err(e)) => return Err(e.into()),
+            Some(Err(e)) => {
+                let p = path
+                    .as_deref()
+                    .unwrap_or(std::path::Path::new(""))
+                    .display();
+                return Err(std::io::Error::new(e.kind(), format!("cannot read {p}: {e}")).into());
+            }
         };
         Ok(Self {
             vault_entries,

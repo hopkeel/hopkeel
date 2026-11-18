@@ -33,7 +33,6 @@ pub struct Paths {
 pub struct Unlocked {
     pub keys: KeyStore,
     pub vault: Vault,
-    pub known: KnownHosts,
 }
 
 pub struct Session {
@@ -132,11 +131,11 @@ impl AppState {
         }
     }
 
-    pub fn known_hosts(&self, vault: &Vault) -> Result<KnownHosts> {
-        Ok(KnownHosts::new(
-            vault.known_hosts().cloned().collect(),
-            self.paths.known_hosts.clone(),
-        )?)
+    /// The vault's pins plus a fresh read of the user's known_hosts file, built per connect
+    /// so setup and unlock never depend on that file and edits to it apply at once.
+    pub fn known_hosts(&self) -> Result<KnownHosts> {
+        let entries = self.with(|u| Ok(u.vault.known_hosts().cloned().collect()))?;
+        Ok(KnownHosts::new(entries, self.paths.known_hosts.clone())?)
     }
 }
 

@@ -135,7 +135,7 @@ enum Target {
 
 impl AppState {
     /// Saves host keys accepted with "accept and save", one per (host, port) and none
-    /// already in the vault, in one commit; then reloads the known-hosts view.
+    /// already in the vault, in one commit.
     pub fn persist_host_keys(&self, entries: Vec<KnownHostEntry>) -> Result<()> {
         if entries.is_empty() {
             return Ok(());
@@ -171,7 +171,6 @@ impl AppState {
                         .try_for_each(|e| v.put_known_host(e).map(drop))
                 },
             )?;
-            u.known = self.known_hosts(&u.vault)?;
             Ok(())
         })
     }
@@ -242,28 +241,28 @@ impl AppState {
             }
             _ => return Err(AppError::invalid("give either host_id or quick")),
         };
-        let (hops, known, term, env) = self.with(|u| match &target {
+        let (hops, term, env) = self.with(|u| match &target {
             Target::Host(id) => {
                 let r = u.vault.resolve_host(*id)?;
                 let hops = build_hops(&u.vault, &u.keys, *id)?;
                 let term = r.terminal.and_then(|t| t.term);
-                Ok((hops, u.known.clone(), term, r.env))
+                Ok((hops, term, r.env))
             }
             Target::Quick(user, host, port) => Ok((
                 vec![quick_hop(user, host, *port, ResolvedAuth::Agent)],
-                u.known.clone(),
                 None,
                 BTreeMap::new(),
             )),
         })?;
+        let known = self.known_hosts()?;
         let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter));
         let mut res = self.dial(hops, &known, prompter.clone(), &on_event).await;
         if let (Target::Quick(user, host, port), Err(CoreError::AuthFailed { .. })) =
             (&target, &res)
         {
-            // `dial` saved a key accepted on the first try (even though auth failed) and
-            // rebuilt `known`, so re-reading it here means the retry is not asked again.
-            let known = self.with(|u| Ok(u.known.clone()))?;
+            // `dial` saved a key accepted on the first try (even though auth failed), so
+            // re-reading the pins here means the retry is not asked again.
+            let known = self.known_hosts()?;
             let hop = quick_hop(user, host, *port, ResolvedAuth::KeyboardInteractive);
             res = self.dial(vec![hop], &known, prompter, &on_event).await;
         }
