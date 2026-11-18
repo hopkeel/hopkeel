@@ -176,15 +176,27 @@ impl client::Handler for Client {
     }
 }
 
-fn config() -> client::Config {
+/// A pinned `ssh-rsa` key is negotiated as rsa-sha2-512/256.
+fn key_type(a: &Algorithm) -> &str {
+    match a {
+        Algorithm::Rsa { .. } => "ssh-rsa",
+        a => a.as_str(),
+    }
+}
+
+/// `pinned` holds key types already pinned for this hop (`KnownHosts::algorithms_for`); they
+/// are offered first, keeping russh's order otherwise.
+fn config(pinned: &[String]) -> client::Config {
     let mut preferred = russh::Preferred::default();
     // No ssh-rsa (SHA-1) host-key signatures; rsa-sha2-256/512 stay.
-    preferred.key = preferred
+    let (mut first, rest): (Vec<_>, Vec<_>) = preferred
         .key
         .iter()
         .filter(|a| **a != Algorithm::Rsa { hash: None })
         .cloned()
-        .collect();
+        .partition(|a| pinned.iter().any(|p| p == key_type(a)));
+    first.extend(rest);
+    preferred.key = first.into();
     client::Config {
         keepalive_interval: Some(KEEPALIVE),
         keepalive_max: KEEPALIVE_MISSES,
@@ -303,7 +315,7 @@ impl Connection {
         save: Saved,
         on_auth: impl FnOnce() + Send,
     ) -> Result<Connection> {
-        let config = Arc::new(config());
+        let config = Arc::new(config(&known.algorithms_for(&hop.host, hop.port)));
         // Dropped when this attempt ends, which cancels a host-key prompt still pending.
         let (_cancel, cancel) = oneshot::channel();
         let (alive_tx, alive) = watch::channel(());
@@ -343,9 +355,32 @@ mod tests {
     use russh::keys::Algorithm;
     use std::sync::atomic::AtomicU32;
 
+    fn names(c: &client::Config) -> Vec<&str> {
+        c.preferred.key.iter().map(|a| a.as_str()).collect()
+    }
+
+    #[test]
+    fn config_puts_pinned_host_key_types_first() {
+        let default = config(&[]);
+        assert_eq!(names(&default)[0], "ssh-ed25519");
+        let ec = config(&["ecdsa-sha2-nistp256".into()]);
+        assert_eq!(names(&ec)[0], "ecdsa-sha2-nistp256");
+        assert_eq!(ec.preferred.key.len(), default.preferred.key.len());
+        let rsa = config(&["ssh-rsa".into(), "ssh-ed25519".into()]);
+        let n = names(&rsa);
+        assert_eq!(&n[..3], ["ssh-ed25519", "rsa-sha2-512", "rsa-sha2-256"]);
+        assert!(!rsa.preferred.key.contains(&Algorithm::Rsa { hash: None }));
+        // Every default algorithm is kept, nothing is added.
+        let mut a = n.clone();
+        let mut b = names(&default);
+        a.sort();
+        b.sort();
+        assert_eq!(a, b);
+    }
+
     #[test]
     fn config_never_offers_sha1_host_keys() {
-        let c = config();
+        let c = config(&[]);
         assert!(!c.preferred.key.contains(&Algorithm::Rsa { hash: None }));
         assert!(c.preferred.key.contains(&Algorithm::Rsa {
             hash: Some(russh::keys::HashAlg::Sha256)

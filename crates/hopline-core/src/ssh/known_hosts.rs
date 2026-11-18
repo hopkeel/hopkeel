@@ -205,9 +205,37 @@ impl KnownHosts {
         })
     }
 
+    /// Key types (`ssh-ed25519`, `ecdsa-sha2-nistp256`, `ssh-rsa`, ...) pinned for host:port,
+    /// vault first, without duplicates. Connections offer these first, as OpenSSH does, so a
+    /// host pinned only by its ECDSA or RSA key is not met with an Ed25519 key it never pinned.
+    pub fn algorithms_for(&self, host: &str, port: u16) -> Vec<String> {
+        let name = lookup_name(host, port);
+        let vault = self
+            .vault_entries
+            .iter()
+            .filter(|e| e.port == port && e.host.eq_ignore_ascii_case(host))
+            .filter_map(|e| PublicKey::from_openssh(&e.public_key).ok());
+        let user = self
+            .user_text
+            .lines()
+            .filter_map(|l| match parse_line(l, &name) {
+                Some(Line::Entry(Some(k))) => Some(k),
+                _ => None,
+            });
+        let mut out: Vec<String> = vec![];
+        for k in vault.chain(user) {
+            let a = k.algorithm().as_str().to_owned();
+            if !out.contains(&a) {
+                out.push(a);
+            }
+        }
+        out
+    }
+
     /// Any matching key is Trusted. Entries for host:port with no match are a Mismatch,
     /// including entries of a different key type or with an unparseable key: strict is
-    /// the safer default. A presented key equal to any `@revoked` key is always a Mismatch.
+    /// the safer default, and safe because connections offer the pinned types first
+    /// (`algorithms_for`), so a server shows another type only once it lost the pinned key. A presented key equal to any `@revoked` key is always a Mismatch.
     pub fn check(&self, host: &str, port: u16, key: &PublicKey) -> HostKeyStatus {
         let name = lookup_name(host, port);
         let mut entries: Vec<Option<PublicKey>> = self
@@ -469,6 +497,23 @@ mod tests {
             revoked.check("h.com", 22, &key()),
             HostKeyStatus::Mismatch { sources, .. } if sources == vec![Revoked]
         ));
+    }
+
+    #[test]
+    fn algorithms_for_lists_pinned_types_vault_first() {
+        let (_d, p) = file(&format!(
+            "h.com {ECKEY}\nh.com {KEY}\n[h.com]:2222 {RSAKEY}\n@revoked h.com {RSAKEY}\nh.com ssh-fancy AAAA\n"
+        ));
+        let kh = mk(vec![entry("h.com", 22, &key())], Some(p));
+        assert_eq!(
+            kh.algorithms_for("H.com", 22),
+            vec!["ssh-ed25519".to_string(), "ecdsa-sha2-nistp256".into()]
+        );
+        assert_eq!(
+            kh.algorithms_for("h.com", 2222),
+            vec!["ssh-rsa".to_string()]
+        );
+        assert!(kh.algorithms_for("other.com", 22).is_empty());
     }
 
     #[test]

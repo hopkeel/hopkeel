@@ -305,6 +305,28 @@ async fn password_auth_shell_echo() {
     assert!(p.calls().is_empty(), "{:?}", p.calls());
 }
 
+/// I2: direct also has an ECDSA host key. Pinned only by that key, the connection offers
+/// ECDSA first, so it is trusted without a prompt instead of a false "changed" block.
+#[tokio::test]
+async fn host_pinned_only_by_ecdsa_is_trusted() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let ec = std::fs::read_to_string(fixtures().join("hostkeys/direct_ecdsa.pub")).unwrap();
+    let p = Scripted::new();
+    let (c, save) = within(Connection::connect(
+        hop(ResolvedAuth::Password(secret("test"))),
+        &known(Some(PublicKey::from_openssh(&ec).unwrap())),
+        p.clone(),
+        Transport::Tcp,
+    ))
+    .await
+    .unwrap();
+    assert!(save.is_none());
+    assert_echo(&c).await;
+    assert!(p.calls().is_empty(), "{:?}", p.calls());
+}
+
 #[tokio::test]
 async fn wrong_password_is_auth_failed() {
     let Some(_slot) = gate().await else {
