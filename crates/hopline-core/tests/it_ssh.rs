@@ -162,6 +162,8 @@ struct Scripted {
     passphrase: Option<&'static str>,
     ki_answer: Option<&'static str>,
     calls: Mutex<Vec<String>>,
+    /// Prompts of the last keyboard-interactive call.
+    last_prompts: Mutex<Vec<(String, bool)>>,
     /// Host-key prompt: wait this long before answering.
     delay: Duration,
     /// Host-key prompt: never answer; `dropped` is set when the prompt future is dropped.
@@ -190,10 +192,14 @@ impl Scripted {
             passphrase,
             ki_answer,
             calls: Mutex::new(vec![]),
+            last_prompts: Mutex::new(vec![]),
             delay: Duration::ZERO,
             hang: false,
             dropped: Arc::new(AtomicBool::new(false)),
         })
+    }
+    fn prompts(&self) -> Vec<(String, bool)> {
+        self.last_prompts.lock().unwrap().clone()
     }
     fn calls(&self) -> Vec<String> {
         self.calls.lock().unwrap().clone()
@@ -233,6 +239,7 @@ impl Prompter for Scripted {
             .lock()
             .unwrap()
             .push(format!("keyboard_interactive {hop} {}", prompts.len()));
+        *self.last_prompts.lock().unwrap() = prompts.clone();
         let a = self.ki_answer?;
         Some(prompts.iter().map(|_| secret(a)).collect())
     }
@@ -490,6 +497,30 @@ async fn default_auth_cancel_is_final() {
     };
     let p = Scripted::new();
     let e = connect_default("test", p.clone()).await.err().unwrap();
+    assert!(matches!(e, CoreError::AuthFailed { .. }), "{e:?}");
+    assert_eq!(p.calls().len(), 1, "{:?}", p.calls());
+}
+
+/// `pwonly` offers only `password`, so the synthesized prompt is the one that runs.
+#[tokio::test]
+async fn default_auth_password_prompt() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let p = Scripted::with(HostKeyDecision::Reject, None, Some("pwonly"));
+    let c = connect_default("pwonly", p.clone()).await.unwrap();
+    assert_echo(&c).await;
+    assert_eq!(p.calls(), vec!["keyboard_interactive direct 1"]);
+    assert_eq!(p.prompts(), vec![("Password: ".to_string(), false)]);
+}
+
+#[tokio::test]
+async fn default_auth_password_cancel_is_final() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let p = Scripted::new();
+    let e = connect_default("pwonly", p.clone()).await.err().unwrap();
     assert!(matches!(e, CoreError::AuthFailed { .. }), "{e:?}");
     assert_eq!(p.calls().len(), 1, "{:?}", p.calls());
 }
@@ -1250,6 +1281,7 @@ fn build_hops_from_vault_inheritance() {
     assert_eq!((b.username.as_str(), b.identity), ("pat", Some(agent.id)));
     assert!(matches!(b.auth, ResolvedAuth::Agent));
     assert!(matches!(c.auth, ResolvedAuth::None));
+    assert_eq!(c.username, "pat");
 }
 
 /// A shell nobody reads must not stall its connection. (The 64 MiB overflow close is not

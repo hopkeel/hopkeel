@@ -1,6 +1,6 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it, vi } from "vitest";
+import { expect, it, onTestFinished, vi } from "vitest";
 
 const empty = { identity: null, jump: null, env: null, startup_snippet: null, terminal: null };
 vi.mock("../../bindings", () => ({
@@ -30,7 +30,9 @@ it("HostEditor shows inherited source and Override toggles", async () => {
 
 it("HostEditor saves a trimmed username and hints when nothing resolves", async () => {
   useHosts.setState({ identities: [], hosts: [], vault: { id: "v", name: "personal" } });
+  const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
   vi.mocked(commands.getFolderSettings).mockResolvedValue(empty);
+  onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
   render(<HostEditor hostId="h1" folder={[]} onClose={() => {}} />);
   const user = await screen.findByLabelText("Username");
   expect(user).toHaveAttribute("placeholder", "e.g. admin");

@@ -117,14 +117,14 @@ pub fn parse_quick(s: &str) -> Result<(String, String, u16)> {
 }
 
 /// Quick connect has no vault identity: signs in like `ssh user@host`.
-fn quick_hop(user: &str, host: &str, port: u16, auth: ResolvedAuth) -> Hop {
+fn quick_hop(user: &str, host: &str, port: u16) -> Hop {
     Hop {
         label: format!("{user}@{host}"),
         host: host.into(),
         port,
         username: user.into(),
         identity: None,
-        auth,
+        auth: ResolvedAuth::Default,
     }
 }
 
@@ -297,11 +297,9 @@ impl AppState {
                 let term = r.terminal.and_then(|t| t.term);
                 Ok((hops, term, r.env))
             }
-            Target::Quick(user, host, port) => Ok((
-                vec![quick_hop(user, host, *port, ResolvedAuth::Default)],
-                None,
-                BTreeMap::new(),
-            )),
+            Target::Quick(user, host, port) => {
+                Ok((vec![quick_hop(user, host, *port)], None, BTreeMap::new()))
+            }
         })?;
         let known = self.known_hosts()?;
         let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter));
@@ -862,11 +860,11 @@ mod tests {
     /// I1: quick connect with no agent falls through to the prompts on one session, and the
     /// host key is prompted once and saved.
     #[tokio::test]
-    async fn live_quick_connect_retry_prompts_host_key_once() {
+    async fn live_quick_connect_prompts_host_key_once() {
         if !live() {
             return;
         }
-        // No agent, so the first attempt fails authentication after the host-key prompt.
+        // No agent, so sign-in falls through to the prompts.
         std::env::remove_var("SSH_AUTH_SOCK");
         let (_d, s) = unlocked().await;
         let auto = Arc::new(AutoAnswer {
