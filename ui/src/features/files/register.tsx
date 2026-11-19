@@ -3,9 +3,7 @@ import { activateTab } from "../../state/tabs";
 import { addView, setMax, sideCtxFor } from "../sidepane/useSidePane";
 import { registerSideView } from "../sidepane/views";
 import { FilesView } from "./FilesView";
-import { useTabFiles } from "./useSftp";
-
-export const FILES_VIEW = "core.files";
+import { FILES_VIEW, useTabFiles } from "./useSftp";
 
 /** The region header's subtitle: the folder shown, following the view's own navigation. */
 function FilesPath({ tabId }: { tabId: string }) {

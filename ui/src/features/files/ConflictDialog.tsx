@@ -11,10 +11,16 @@ const CHOICES: [ConflictChoice, string][] = [
   ["Skip", "Skip"],
   ["KeepBoth", "Keep both"],
 ];
+/** The full path that exists: on the server for an upload, on this device for a download. */
+const target = (r: Row, name: string) => {
+  if (!r.target) return name;
+  const sep = r.dir === "Down" && r.target.includes("\\") ? "\\" : "/";
+  return r.target.endsWith(sep) ? r.target + name : `${r.target}${sep}${name}`;
+};
 const OPEN = new Set<Row["state"]["type"]>(["Queued", "Running", "Paused", "Conflict"]);
 
 /** A transfer whose target exists: Replace, Skip or Keep both; optionally for the rest of its batch. */
-export function ConflictDialog({ row, rows }: { row: Row; rows: readonly Row[] }) {
+export function ConflictDialog({ row, rows, who }: { row: Row; rows: readonly Row[]; who: string }) {
   const [all, setAll] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   if (row.state.type !== "Conflict") return null;
@@ -30,7 +36,7 @@ export function ConflictDialog({ row, rows }: { row: Row; rows: readonly Row[] }
   };
   return (
     // Esc does not answer for the user: the transfer waits until a choice is made.
-    <Modal title={`${c.name} already exists`} onClose={() => {}}>
+    <Modal title={`${who}: ${target(row, c.name)} already exists`} onClose={() => {}}>
       <p>
         The one there is {bytes(c.existing_size)}, modified {modified(c.existing_mtime)}.
       </p>

@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
 import { useSessions } from "../state/sessions";
 import { toggleRail, useUi } from "../state/ui";
+import { AttentionPill } from "../features/files/Attention";
 import { togglePane, usePaneOpen, useSideCtx } from "../features/sidepane/useSidePane";
 import { IS_MAC } from "./platform";
 import { WindowButtons } from "./WindowButtons";
@@ -54,6 +55,7 @@ export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
         Search or connect
         <kbd>{IS_MAC ? "⌘K" : "Ctrl+K"}</kbd>
       </button>
+      {isSession && <AttentionPill ctx={ctx} />}
       <button
         className="bar-btn"
         aria-label="Views"

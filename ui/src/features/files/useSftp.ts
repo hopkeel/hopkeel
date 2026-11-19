@@ -4,15 +4,33 @@ import { create } from "zustand";
 import { commands, type RemoteEntryDto, type RouteTarget, type SftpOpened, type TransferEvent } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import { errText } from "../../state/hosts";
+import { useSessions } from "../../state/sessions";
 
-/** Per tab, so closing and reopening the pane (P16) or a reconnect keeps where the view was. */
-export type TabFiles = { path: string | null; filter: string; hidden: boolean; rev: number; note: string | null };
-/** A transfer as last reported; `batch` is the upload or download call it came from (apply-to-all scope). */
-export type Row = TransferEvent & { tabId: string; batch: string; last: { done: number; total: number } | null };
-type Store = { tabs: Record<string, TabFiles>; rows: Record<string, Row> };
+export const FILES_VIEW = "core.files";
 
-export const useFiles = create<Store>(() => ({ tabs: {}, rows: {} }));
-const FRESH: TabFiles = { path: null, filter: "", hidden: false, rev: 0, note: null };
+/** Per tab, so closing and reopening the pane (P16) or a reconnect keeps where the view was. `host` is the saved
+ * host the path belongs to: another host on the same tab starts at its own home. */
+export type TabFiles = {
+  path: string | null;
+  host: string | null;
+  filter: string;
+  hidden: boolean;
+  rev: number;
+  note: string | null;
+};
+/** A transfer as last reported; `batch` is the upload or download call it came from (apply-to-all scope) and
+ * `target` the folder it writes into. */
+export type Row = TransferEvent & {
+  tabId: string;
+  batch: string;
+  target: string;
+  last: { done: number; total: number } | null;
+};
+/** `closing`: a tab whose close waits on "stop its transfers?" (P24). */
+type Store = { tabs: Record<string, TabFiles>; rows: Record<string, Row>; closing: string | null };
+
+export const useFiles = create<Store>(() => ({ tabs: {}, rows: {}, closing: null }));
+const FRESH: TabFiles = { path: null, host: null, filter: "", hidden: false, rev: 0, note: null };
 export const useTabFiles = <K extends keyof TabFiles>(tabId: string, k: K): TabFiles[K] =>
   useFiles((s) => (s.tabs[tabId] ?? FRESH)[k]);
 export const setFiles = (tabId: string, patch: Partial<TabFiles>) =>
@@ -22,6 +40,14 @@ export const refresh = (tabId: string) => setFiles(tabId, { rev: (useFiles.getSt
 
 export const parentOf = (p: string) => (p === "/" ? "/" : p.slice(0, p.lastIndexOf("/")) || "/");
 export const joinPath = (dir: string, name: string) => (dir.endsWith("/") ? dir + name : `${dir}/${name}`);
+
+/** Transfers that closing their tab would stop: not yet finished, or failed and still resumable. */
+const LIVE = new Set<Row["state"]["type"]>(["Queued", "Running", "Paused", "Failed", "Conflict"]);
+export const liveTransfers = (rows: Store["rows"], tabId: string) =>
+  Object.values(rows).filter((r) => r.tabId === tabId && LIVE.has(r.state.type));
+/** How many of the tab's transfers wait on a conflict answer (P23). */
+export const conflictCount = (rows: Store["rows"], tabId: string) =>
+  Object.values(rows).filter((r) => r.tabId === tabId && r.state.type === "Conflict").length;
 
 const STATES = {
   Queued: true,
@@ -60,15 +86,30 @@ const drop = (id: string) =>
     return { rows };
   });
 
+/** Tabs that closed: their transfers' late events are dropped, not shown again. */
+const closed = new Set<string>();
+// A closed tab takes its Files state with it.
+useSessions.subscribe((st, prev) => {
+  const gone = Object.keys(prev.sessions).filter((id) => !(id in st.sessions));
+  if (!gone.length) return;
+  gone.forEach((id) => closed.add(id));
+  useFiles.setState((s) => ({
+    tabs: Object.fromEntries(Object.entries(s.tabs).filter(([id]) => !gone.includes(id))),
+    rows: Object.fromEntries(Object.entries(s.rows).filter(([, r]) => !gone.includes(r.tabId))),
+  }));
+});
+
 /** Folds a channel event in. Cancelled, Skipped and a clean Done leave the strip; a Done with skips stays to be read. */
-export function applyTransfer(tabId: string, batch: string, ev: TransferEvent) {
+export function applyTransfer(tabId: string, batch: string, ev: TransferEvent, target = "") {
+  if (closed.has(tabId)) return;
   const t = ev.state.type;
-  if (t === "Done") refresh(tabId);
+  // Only an upload changes the folder shown.
+  if (t === "Done" && ev.dir === "Up") refresh(tabId);
   if (t === "Cancelled" || t === "Skipped" || (t === "Done" && ev.state.data.skipped.length === 0)) return drop(ev.id);
   // Paused and Failed carry no progress: the bar keeps the last Running numbers.
   useFiles.setState((s) => {
     const last = ev.state.type === "Running" ? ev.state.data : (s.rows[ev.id]?.last ?? null);
-    return { rows: { ...s.rows, [ev.id]: { ...ev, tabId, batch, last } } };
+    return { rows: { ...s.rows, [ev.id]: { ...ev, tabId, batch, target, last } } };
   });
 }
 
@@ -83,7 +124,7 @@ export async function startTransfer(
   const batch = crypto.randomUUID();
   const ch = new Channel<TransferEvent>();
   // Checked all the same: the payload crossed IPC.
-  ch.onmessage = (m: unknown) => void (isTransferEvent(m) && applyTransfer(tabId, batch, m));
+  ch.onmessage = (m: unknown) => void (isTransferEvent(m) && applyTransfer(tabId, batch, m, target));
   setFiles(tabId, { note: null });
   try {
     await (dir === "Up"
@@ -109,7 +150,7 @@ export async function transferAction(r: Row, a: keyof typeof ACTIONS | "Dismiss"
 
 type Session = { key: string; opened: SftpOpened | null; error: string | null };
 /** The view's SFTP session: opened per route, closed on unmount or when the route changes (a reconnect reopens). */
-export function useSftpSession(tabId: string, route: RouteTarget | null) {
+export function useSftpSession(tabId: string, hostId: string | null, route: RouteTarget | null) {
   const s = route?.Session ?? null;
   const h = route?.Host ?? null;
   const key = `${s ?? ""}|${h ?? ""}`;
@@ -125,7 +166,8 @@ export function useSftpSession(tabId: string, route: RouteTarget | null) {
         // Unmounted (or StrictMode's rehearsal) before it opened: close what arrived late.
         if (!live) return close(o.id);
         id = o.id;
-        if (!useFiles.getState().tabs[tabId]?.path) setFiles(tabId, { path: o.home });
+        const was = useFiles.getState().tabs[tabId];
+        if (!was?.path || was.host !== hostId) setFiles(tabId, { path: o.home, host: hostId, filter: "" });
         setSt({ key: `${s ?? ""}|${h ?? ""}`, opened: o, error: null });
       },
       (e: unknown) => live && setSt({ key: `${s ?? ""}|${h ?? ""}`, opened: null, error: errText(e) }),
@@ -134,7 +176,7 @@ export function useSftpSession(tabId: string, route: RouteTarget | null) {
       live = false;
       if (id) close(id);
     };
-  }, [tabId, s, h]);
+  }, [tabId, hostId, s, h]);
   return st.key === key ? st : { key, opened: null, error: null };
 }
 

@@ -10,7 +10,7 @@ import { registerSideView, unregisterSideView, type SideViewCtx } from "./views"
 
 const ctx: SideViewCtx = { tabId: "t1", hostId: "h1", backendId: "b1", route: { Session: "b1" } };
 const pane = (id = "t1"): PaneState | undefined => useSidePane.getState().tabs[id];
-const IDS = ["test.one", "test.two", "test.menu", "test.boom"];
+const IDS = ["test.one", "test.two", "test.menu", "test.boom", "test.badsub"];
 let oneAvailable = true;
 
 beforeEach(() => {
@@ -374,4 +374,31 @@ it("re-measures room when the canvas width changes (rail toggled)", () => {
   // Room 100 + 640 = 740, so the pane yields to the 240px canvas minimum (+6 separator): 740 - 246.
   expect(screen.getByRole("separator", { name: "Resize views" }).getAttribute("aria-valuenow")).toBe("494");
   vi.unstubAllGlobals();
+});
+
+it("a subtitle component that throws leaves an empty subtitle; the view, pane and tab keep working", () => {
+  vi.spyOn(console, "error").mockImplementation(() => {}); // React logs the caught error
+  const Bad = () => {
+    throw new Error("subtitle broke");
+  };
+  registerSideView({
+    id: "test.badsub",
+    title: "Bad",
+    order: 5,
+    subtitle: () => <Bad />,
+    render: () => <p>bad body</p>,
+  });
+  const crashed = vi.fn();
+  act(() => togglePane(ctx));
+  act(() => useSidePane.setState({ tabs: { t1: { ...pane()!, regions: [{ viewId: "test.badsub", size: 100 }] } } }));
+  render(
+    <PanelBoundary onCrash={crashed}>
+      <SidePane ctx={ctx} tabTitle="prod-db" />
+    </PanelBoundary>,
+  );
+  expect(screen.getByText("bad body")).toBeInTheDocument();
+  expect(document.querySelector(".sp-rsub")).toBeEmptyDOMElement();
+  expect(screen.queryByText("This panel hit an error.")).toBeNull();
+  expect(crashed).not.toHaveBeenCalled();
+  vi.restoreAllMocks();
 });

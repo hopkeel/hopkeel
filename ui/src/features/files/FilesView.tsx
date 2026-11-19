@@ -1,21 +1,36 @@
 import { useRef, useState, type DragEvent } from "react";
 import { OS_DROP_ATTR, OS_FILE_DROP } from "../../app/platform";
 import type { RemoteEntryDto } from "../../bindings";
+import { useHosts } from "../../state/hosts";
+import { useSessions } from "../../state/sessions";
+import { useUi } from "../../state/ui";
 import type { SideViewCtx } from "../sidepane/views";
 import { Breadcrumbs } from "./Breadcrumbs";
 import { FileList, shown } from "./FileList";
 import { FileDialogs, useFileOps, type Dialog } from "./FileDialogs";
+import { useFilesShowing } from "./Attention";
 import { Transfers } from "./Transfers";
 import { useOsDrop } from "./useOsDrop";
 import { parentOf, setFiles, useListing, useSftpSession, useTabFiles } from "./useSftp";
 import "./files.css";
 
 export const NO_DROP_HINT = "Drop isn't available on this platform yet — use Upload";
+/** "deploy@prod-db" for a saved host; a quick connect's tab title already reads that way. */
+function useWho(tabId: string, hostId: string | null) {
+  const host = useHosts((s) => (hostId ? s.hosts.find((h) => h.id === hostId) : undefined));
+  const title = useSessions((s) => s.sessions[tabId]?.title ?? "");
+  return host ? `${host.username ? `${host.username}@` : ""}${host.label}` : title;
+}
 const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types && [...e.dataTransfer.types].includes("Files");
 
 /** The SFTP browser for the tab's route (`core.files`): one session while mounted, the folder listed on demand. */
-export function FilesView({ tabId, route }: SideViewCtx & { maximized: boolean }) {
-  const session = useSftpSession(tabId, route);
+export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
+  const { tabId, hostId, route } = ctx;
+  const session = useSftpSession(tabId, hostId, route);
+  // P23: a conflict asks only on the active tab, with its Files region on screen.
+  const active = useUi((s) => s.active === tabId);
+  const showing = useFilesShowing(ctx);
+  const who = useWho(tabId, hostId);
   const id = session.opened?.id ?? null;
   const path = useTabFiles(tabId, "path");
   const hidden = useTabFiles(tabId, "hidden");
@@ -30,8 +45,12 @@ export function FilesView({ tabId, route }: SideViewCtx & { maximized: boolean }
   const ops = useFileOps(tabId, id, path);
   useOsDrop(zone, ops.upload);
   const go = (p: string) => setFiles(tabId, { path: p, filter: "" });
-  const open = (e: RemoteEntryDto) =>
-    e.kind.type === "Dir" || (e.kind.type === "Symlink" && e.kind.data.to_dir) ? go(e.path) : ops.download([e]);
+  const open = (e: RemoteEntryDto) => {
+    // A socket or device: nothing to open or download (as in the ⋯ menu).
+    if (e.kind.type === "Other") return;
+    if (e.kind.type === "Dir" || (e.kind.type === "Symlink" && e.kind.data.to_dir)) go(e.path);
+    else ops.download([e]);
+  };
   const warning = session.opened?.warning;
   const onDrag = (e: DragEvent) => {
     if (OS_FILE_DROP || !hasFiles(e)) return;
@@ -96,7 +115,7 @@ export function FilesView({ tabId, route }: SideViewCtx & { maximized: boolean }
           !session.error && !listing?.error && <p className="sp-empty">Loading…</p>
         )}
       </div>
-      <Transfers tabId={tabId} />
+      <Transfers tabId={tabId} ask={active && showing} who={who} />
       <FileDialogs dialog={dialog} ops={ops} onClose={() => setDialog(null)} />
     </div>
   );

@@ -3,6 +3,7 @@ import { useShallow } from "zustand/shallow";
 import { commands, type AppStatus } from "../bindings";
 import { HostsTab } from "../features/hosts/HostsTab";
 import { Keychain } from "../features/hosts/Keychain";
+import { askBeforeClose, CloseConfirm } from "../features/files/CloseConfirm";
 import { FillHost } from "../features/snippets/FillDialog";
 import { SnippetsTab } from "../features/snippets/SnippetsTab";
 import { TunnelHost } from "../features/tunnels/TunnelHost";
@@ -66,10 +67,8 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   );
 
   const close = useSessions((s) => s.close);
-  const closeTab = useCallback(
+  const closeNow = useCallback(
     (id: string) => {
-      // Hosts and pinned tabs never close (×, middle-click, Ctrl+W, the palette and the tab menu all come here).
-      if (id === HOSTS || useSessions.getState().sessions[id]?.pinned) return;
       const wasActive = useUi.getState().active === id;
       if (wasActive) setActive(HOSTS);
       if (isToolId(id)) setTools((t) => t.filter((x) => x !== id));
@@ -77,6 +76,16 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       if (wasActive) setTimeout(() => document.getElementById("tab-hosts")?.focus(), 0);
     },
     [close],
+  );
+  const closeTab = useCallback(
+    (id: string) => {
+      // Hosts and pinned tabs never close (×, middle-click, Ctrl+W, the palette and the tab menu all come here).
+      if (id === HOSTS || useSessions.getState().sessions[id]?.pinned) return;
+      // Live Files transfers ask first (P24); the confirm closes through closeNow.
+      if (!isToolId(id) && askBeforeClose(id)) return;
+      closeNow(id);
+    },
+    [closeNow],
   );
 
   // The palette's Close tab command uses the same path as Ctrl+W; its Settings command opens the tool tab.
@@ -171,6 +180,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       </div>
       <FillHost />
       <TunnelHost />
+      <CloseConfirm onClose={closeNow} />
     </div>
   );
 }

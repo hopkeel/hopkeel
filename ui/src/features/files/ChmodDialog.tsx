@@ -9,6 +9,8 @@ const WHAT = [
 ] as const;
 const bit = (w: number, v: number) => v << (3 * (2 - w));
 
+/** 0o44 → "044": three digits at least, so a mode below 0o100 is still valid in the field. */
+const octalOf = (m: number) => m.toString(8).padStart(3, "0");
 /** 0o755 → "rwxr-xr-x" (the permission bits only). */
 export const modeText = (mode: number) =>
   WHO.map((_, w) => WHAT.map(([, v, c]) => (mode & bit(w, v) ? c : "-")).join("")).join("");
@@ -26,11 +28,11 @@ export function ChmodDialog({
   onClose: () => void;
 }) {
   const [mode, setMode] = useState(start & 0o7777);
-  const [octal, setOctal] = useState(mode.toString(8));
+  const [octal, setOctal] = useState(octalOf(mode));
   const [err, setErr] = useState<string | null>(null);
   const set = (m: number) => {
     setMode(m);
-    setOctal(m.toString(8));
+    setOctal(octalOf(m));
   };
   const valid = /^[0-7]{3,4}$/.test(octal);
   return (

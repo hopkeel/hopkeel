@@ -36,7 +36,7 @@ type Props = {
   onAction: (a: RowAction, targets: RemoteEntryDto[]) => void;
 };
 
-/** The folder's rows (an APG grid): ↑/↓, Enter, Backspace, F2, Delete and Ctrl+A act on the focused row or selection. */
+/** The folder's rows (an APG grid): ↑/↓, Home/End, Enter, Backspace, F2, Delete and Ctrl+A act on the focused row or selection. */
 export function FileList({ entries, focusRef, onOpen, onUp, onAction }: Props) {
   const [sel, setSel] = useState<ReadonlySet<string>>(new Set());
   const [focus, setFocus] = useState(0);
@@ -63,7 +63,8 @@ export function FileList({ entries, focusRef, onOpen, onUp, onAction }: Props) {
     if (i < 0) return;
     const cur = entries[i];
     const k = ev.key;
-    if (k === "ArrowDown" || k === "ArrowUp")
+    if (k === "Home" || k === "End") move(k === "Home" ? 0 : entries.length - 1);
+    else if (k === "ArrowDown" || k === "ArrowUp")
       move(Math.max(0, Math.min(entries.length - 1, i + (k === "ArrowDown" ? 1 : -1))));
     else if (k === "Backspace") onUp();
     else if ((ev.ctrlKey || ev.metaKey) && k.toLowerCase() === "a") setSel(new Set(entries.map((e) => e.path)));

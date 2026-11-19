@@ -8,6 +8,8 @@ type Props = Readonly<{
   onCrash?: () => void;
   /** Called on Reload panel before the subtree remounts, e.g. to reconnect that session. */
   onReload?: () => void;
+  /** Shown instead of the Reload panel card (a small part such as a region subtitle; `null` shows nothing). */
+  fallback?: ReactNode;
 }>;
 type State = { failed: boolean; generation: number };
 
@@ -46,6 +48,7 @@ export class PanelBoundary extends Component<Props, State> {
   override render() {
     const { failed, generation } = this.state;
     if (!failed) return <Fragment key={generation}>{this.props.children}</Fragment>;
+    if (this.props.fallback !== undefined) return this.props.fallback;
     return (
       <div ref={this.fallback} role="alert" className="panel-error">
         <p>This panel hit an error.</p>

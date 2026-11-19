@@ -12,6 +12,7 @@ export type Dialog =
   | { kind: "chmod"; e: RemoteEntryDto }
   | { kind: "delete"; list: RemoteEntryDto[] };
 
+export const CLOSED = "The connection closed; reopen Files";
 /** Runs a change on the server, then lists the folder again; returns the error to show, or null. */
 const run = async (tabId: string, f: () => Promise<unknown>) => {
   try {
@@ -33,6 +34,9 @@ async function pick(directory: boolean): Promise<string[]> {
 /** The view's file operations, for one SFTP session and the current folder. */
 export function useFileOps(tabId: string, id: string | null, path: string | null) {
   const upload = (paths: string[]) => void (id && path && startTransfer(tabId, id, "Up", paths, path));
+  // The session went away under an open dialog: say so rather than close as if it worked.
+  const need = (f: (id: string) => Promise<unknown>) =>
+    id && path ? run(tabId, () => f(id)) : Promise.resolve(CLOSED);
   // A dialog that fails to open says so in the strip, like a refused transfer.
   const failed = (e: unknown) => setFiles(tabId, { note: errText(e) });
   const download = (list: RemoteEntryDto[]) =>
@@ -53,16 +57,14 @@ export function useFileOps(tabId: string, id: string | null, path: string | null
       void pick(false).then((paths) => {
         if (paths.length) upload(paths);
       }, failed),
-    mkdir: (name: string) =>
-      run(tabId, () => (id && path ? commands.sftpMkdir(id, joinPath(path, name)) : Promise.resolve())),
+    mkdir: (name: string) => need((x) => commands.sftpMkdir(x, joinPath(path ?? "/", name))),
     rename: (e: RemoteEntryDto, name: string) =>
-      run(tabId, () => (id ? commands.sftpRename(id, e.path, joinPath(parentOf(e.path), name)) : Promise.resolve())),
-    chmod: (e: RemoteEntryDto, mode: number) =>
-      run(tabId, () => (id ? commands.sftpChmod(id, e.path, mode) : Promise.resolve())),
+      need((x) => commands.sftpRename(x, e.path, joinPath(parentOf(e.path), name))),
+    chmod: (e: RemoteEntryDto, mode: number) => need((x) => commands.sftpChmod(x, e.path, mode)),
     // One after another, so the first failure stops the rest and is the one shown.
     remove: (list: RemoteEntryDto[]) =>
-      run(tabId, async () => {
-        for (const e of list) if (id) await commands.sftpRemove(id, e.path, e.kind.type === "Dir");
+      need(async (x) => {
+        for (const e of list) await commands.sftpRemove(x, e.path, e.kind.type === "Dir");
       }),
     act: (a: RowAction, list: RemoteEntryDto[], show: (d: Dialog) => void) => {
       const [e] = list;

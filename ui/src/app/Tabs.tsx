@@ -4,6 +4,7 @@ import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
 import { osGlyph, osName } from "../features/os/osGlyph";
 import { OsMark } from "../features/os/OsGlyph";
+import { conflictCount, useFiles } from "../features/files/useSftp";
 import { THEMES, termFrame, type ThemeId } from "../features/terminal/themes";
 import { useTermTheme } from "../features/terminal/useTermTheme";
 import { useHosts } from "../state/hosts";
@@ -182,6 +183,8 @@ type TabProps = {
   /** A session tab's terminal theme: while active, the tab takes its frame and merges into the terminal. */
   termTheme?: ThemeId;
   describedBy?: string;
+  /** A background tab waits on the user (P23: a transfer conflict): an amber dot and a description. */
+  attention?: boolean;
   onSelect: (id: string) => void;
   onClose?: () => void;
   onPeek?: (el: Element | null) => void;
@@ -196,8 +199,9 @@ type TabProps = {
 function SessionTab({
   onClose,
   ...p
-}: Readonly<Omit<TabProps, "label" | "program" | "lead" | "env" | "name" | "termTheme">>) {
+}: Readonly<Omit<TabProps, "label" | "program" | "lead" | "env" | "name" | "termTheme" | "attention">>) {
   const s = useSessions((x) => x.sessions[p.id]);
+  const waiting = useFiles((x) => conflictCount(x.rows, p.id) > 0);
   const program = useProgramTitle(p.id);
   const termTheme = useTermTheme(p.id, null);
   const hostId = s?.hostId;
@@ -218,6 +222,7 @@ function SessionTab({
       {...p}
       onClose={s.pinned ? undefined : onClose}
       termTheme={termTheme}
+      attention={waiting && !p.active}
       label={s.title}
       // A pinned tab stays compact: its program shows on hover (the route card) and in its name only.
       program={s.pinned ? null : program}
@@ -251,6 +256,7 @@ function Tab({
   name,
   termTheme,
   describedBy,
+  attention,
   onSelect,
   onClose,
   onPeek,
@@ -273,6 +279,8 @@ function Tab({
         aria-controls={`panel-${id}`}
         aria-label={name}
         aria-describedby={describedBy}
+        // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- ARIA 1.3 aria-description (ruling P23); the rule's table predates it
+        aria-description={attention ? "Waiting for your answer" : undefined}
         tabIndex={active ? 0 : -1}
         className="tab"
         onClick={() => onSelect(id)}
@@ -297,6 +305,7 @@ function Tab({
             {env}
           </span>
         )}
+        {attention && <span className="tab-attn" aria-hidden="true" />}
       </button>
       {onClose && (
         <button className="tab-x" aria-label={`Close ${label}`} title={`Close tab (${CLOSE_KEY})`} onClick={onClose}>

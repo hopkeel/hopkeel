@@ -336,6 +336,29 @@
 .new-tab {
   margin: 0 0 2px 4px;
 }
+/* P23: a transfer waits on a conflict answer. Amber as the PROD chip (board palette). */
+.attn-pill {
+  flex-shrink: 0;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--warning-line);
+  border-radius: 13px;
+  background: transparent;
+  color: var(--warning);
+  font: 500 12px var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.attn-pill:hover {
+  border-color: var(--warning);
+}
+.tab-attn {
+  flex-shrink: 0;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--warning);
+}
 .bar-fill {
   flex-grow: 1;
   align-self: stretch;
@@ -397,6 +420,7 @@
   color: #ffffff;
 }
 .cmd-pill:focus-visible,
+.attn-pill:focus-visible,
 .bar-btn:focus-visible,
 .wc:focus-visible {
   outline-offset: -2px;

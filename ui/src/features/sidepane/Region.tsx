@@ -86,7 +86,10 @@ export function Region({ view, ctx, size, pairPct, hiddenByMax, maximized, ...on
         <div className="sp-rhead">
           <span className="sp-rtitle">{view.title}</span>
           <span className="sp-rsub">
-            <Subtitle view={view} ctx={ctx} />
+            {/* A subtitle may be a component (Files' path): its own boundary keeps a throw out of the tab (R-16). */}
+            <PanelBoundary fallback={null}>
+              <Subtitle view={view} ctx={ctx} />
+            </PanelBoundary>
           </span>
           <button className="sp-ib" aria-label={maxLabel} title={maxLabel} onClick={on.onMax}>
             {MAX}

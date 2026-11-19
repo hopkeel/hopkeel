@@ -1,0 +1,139 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { HostSummary, TransferEvent } from "../../bindings";
+
+const commands = vi.hoisted(() => ({
+  appStatus: vi.fn(),
+  localInfo: vi.fn(),
+  sftpOpen: vi.fn(),
+  sftpClose: vi.fn(),
+  sftpList: vi.fn(),
+  transferCancel: vi.fn(),
+  transferResolve: vi.fn(),
+  transferPause: vi.fn(),
+  transferResume: vi.fn(),
+}));
+vi.mock("../../bindings", () => ({ commands }));
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class {
+    onmessage: (m: unknown) => void = () => {};
+  },
+}));
+vi.mock("@tauri-apps/api/webview", () => ({
+  getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
+}));
+vi.mock("../hosts/HostsTab", () => ({ HostsTab: () => null }));
+vi.mock("../hosts/Keychain", () => ({ Keychain: () => null }));
+vi.mock("../prompts/PromptHost", () => ({ PromptHost: () => null }));
+vi.mock("../tunnels/TunnelHost", () => ({ TunnelHost: () => null }));
+// The terminal itself is out of scope: each session panel is just its side pane.
+vi.mock("../terminal/TerminalView", async () => {
+  const { SidePane } = await import("../sidepane/SidePane");
+  const { useSideCtx } = await import("../sidepane/useSidePane");
+  return {
+    TerminalView: ({ sessionId }: { sessionId: string }) => <SidePane ctx={useSideCtx(sessionId)} tabTitle="t" />,
+  };
+});
+import { Shell } from "../../app/App";
+import { useHosts } from "../../state/hosts";
+import { useSessions } from "../../state/sessions";
+import { useUi } from "../../state/ui";
+import { addView, sideCtxFor, useSidePane } from "../sidepane/useSidePane";
+import { applyTransfer, useFiles } from "./useSftp";
+
+const HOST = {
+  id: "h1",
+  label: "prod-db",
+  folder: [],
+  hostname: "10.0.4.12",
+  port: 22,
+  tags: [],
+  chain_labels: [],
+  totp: false,
+  startup_snippet: null,
+  username: "deploy",
+  identity: null,
+  auth: null,
+  terminal: null,
+} as const satisfies HostSummary;
+const conflict: TransferEvent["state"] = {
+  type: "Conflict",
+  data: { name: "current", existing_size: 10, existing_mtime: null },
+};
+let prod = "",
+  other = "";
+
+beforeEach(() => {
+  Object.values(commands).forEach((f) => f.mockReset().mockResolvedValue(null));
+  commands.sftpOpen.mockResolvedValue({ id: "s1", home: "/srv/app/releases", warning: null });
+  commands.sftpList.mockResolvedValue([]);
+  useHosts.setState({ hosts: [HOST] });
+  useSessions.setState({ sessions: {} });
+  useSidePane.setState({ tabs: {} });
+  useFiles.setState({ tabs: {}, rows: {}, closing: null });
+  const s = useSessions.getState();
+  other = s.open({ quick: "ops@edge" }, "ops@edge");
+  prod = s.open({ hostId: "h1" }, "prod-db");
+  s.markUp(other, "b-other");
+  s.markUp(prod, "b-prod");
+  useUi.setState({ active: prod });
+});
+
+const event = (tab: string, id: string, state: TransferEvent["state"]) =>
+  act(() => applyTransfer(tab, "batch", { id, label: "current", dir: "Up", state }, "/srv/app/releases"));
+
+it("a background tab's conflict never asks over the active tab; its tab shows the dot", async () => {
+  event(other, "x1", conflict);
+  // Its Files view is mounted (hidden with its tab), so only the active-tab rule keeps the dialog away.
+  act(() => addView(sideCtxFor(other, useSessions.getState().sessions[other]), "core.files"));
+  render(<Shell />);
+  await waitFor(() => expect(commands.sftpOpen).toHaveBeenCalledWith({ Session: "b-other" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.getByRole("tab", { name: /ops@edge/ })).toHaveAttribute("aria-description", "Waiting for your answer");
+  expect(screen.getByRole("tab", { name: /prod-db/ })).not.toHaveAttribute("aria-description");
+  // The pill is for the active tab only.
+  expect(screen.queryByRole("button", { name: /needs? an answer/ })).toBeNull();
+});
+
+it("the active tab's conflict with the pane closed shows the pill; clicking it opens Files and the dialog", async () => {
+  event(prod, "x1", conflict);
+  event(prod, "x2", conflict);
+  render(<Shell />);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "2 transfers need an answer" }));
+  expect(useSidePane.getState().tabs[prod]?.open).toBe(true);
+  const dlg = await screen.findByRole("dialog");
+  expect(within(dlg).getByRole("heading")).toHaveTextContent(
+    "deploy@prod-db: /srv/app/releases/current already exists",
+  );
+  expect(screen.queryByRole("button", { name: /need an answer/ })).toBeNull();
+});
+
+it("closing a tab with live transfers asks, then cancels them and closes", async () => {
+  event(prod, "x1", { type: "Running", data: { done: 1, total: 2 } });
+  event(prod, "x2", { type: "Failed", data: "lost" });
+  render(<Shell />);
+  act(() => useUi.getState().closeTab(prod));
+  const dlg = await screen.findByRole("dialog");
+  expect(dlg).toHaveTextContent("Close prod-db and stop 2 transfers?");
+  expect(dlg).toHaveTextContent("Partial files are kept.");
+  expect(useSessions.getState().sessions[prod]).toBeDefined();
+  await userEvent.click(within(dlg).getByRole("button", { name: "Close and stop" }));
+  await waitFor(() => expect(useSessions.getState().sessions[prod]).toBeUndefined());
+  expect(commands.transferCancel).toHaveBeenCalledWith("x1");
+  expect(commands.transferCancel).toHaveBeenCalledWith("x2");
+  expect(useFiles.getState().rows).toEqual({});
+  // A late event for the closed tab does not bring its row back.
+  event(prod, "x1", { type: "Running", data: { done: 2, total: 2 } });
+  expect(useFiles.getState().rows).toEqual({});
+});
+
+it("closing a tab without live transfers closes at once", () => {
+  event(other, "x9", { type: "Done", data: { skipped: ["a: special file"] } });
+  render(<Shell />);
+  act(() => useUi.getState().closeTab(other));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(useSessions.getState().sessions[other]).toBeUndefined();
+  expect(commands.transferCancel).not.toHaveBeenCalled();
+});

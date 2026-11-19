@@ -1,6 +1,6 @@
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { RemoteEntryDto } from "../../bindings";
 
 const h = vi.hoisted(() => ({
@@ -51,9 +51,12 @@ import { addView, togglePane, useSidePane } from "../sidepane/useSidePane";
 import type { SideViewCtx } from "../sidepane/views";
 import { FilesView } from "./FilesView";
 import { browseFiles } from "./register";
+import { CLOSED, useFileOps } from "./FileDialogs";
 import { useFiles } from "./useSftp";
 
 const HOME = "/srv/app/releases";
+const elementFromPoint = document.elementFromPoint;
+afterEach(() => void (document.elementFromPoint = elementFromPoint));
 const e = (name: string, kind: RemoteEntryDto["kind"], size = 0): RemoteEntryDto => ({
   name,
   path: `${HOME}/${name}`,
@@ -78,7 +81,7 @@ beforeEach(() => {
   commands.sftpList.mockResolvedValue(ENTRIES);
   commands.sftpUpload.mockResolvedValue(["x1"]);
   commands.sftpRemove.mockResolvedValue(null);
-  useFiles.setState({ tabs: {}, rows: {} });
+  useFiles.setState({ tabs: {}, rows: {}, closing: null });
   useSidePane.setState({ tabs: {} });
   useSessions.setState({ sessions: {} });
   h.osDrop = true;
@@ -232,4 +235,36 @@ it("Upload sends the picked files to the current folder; Enter on a file downloa
     ),
   );
   expect(h.open).toHaveBeenLastCalledWith(expect.objectContaining({ directory: true }));
+});
+
+it("Home and End move to the first and last row; Enter on a special file does nothing", async () => {
+  commands.sftpList.mockResolvedValue([...ENTRIES, e("sock", { type: "Other" })]);
+  await view();
+  screen.getByRole("row", { name: "deploy.log" }).focus();
+  await userEvent.keyboard("{Home}");
+  expect(screen.getByRole("row", { name: "2026-11-12" })).toHaveFocus();
+  await userEvent.keyboard("{End}");
+  expect(screen.getByRole("row", { name: "sock" })).toHaveFocus();
+  h.open.mockClear();
+  await userEvent.keyboard("{Enter}");
+  expect(h.open).not.toHaveBeenCalled();
+  expect(commands.sftpList).toHaveBeenCalledTimes(1);
+});
+
+it("a tab that moves to another host starts at that host's home", async () => {
+  useFiles.setState({ tabs: { t1: { path: "/var/log", host: "h0", filter: "", hidden: false, rev: 0, note: null } } });
+  await view();
+  expect(commands.sftpList).toHaveBeenLastCalledWith("s1", HOME);
+  // The same host keeps where it was.
+  useFiles.setState({ tabs: { t1: { path: "/var/log", host: "h1", filter: "", hidden: false, rev: 0, note: null } } });
+  commands.sftpList.mockClear();
+  render(<FilesView {...ctx} tabId="t1" maximized={false} />);
+  await waitFor(() => expect(commands.sftpList).toHaveBeenCalledWith("s1", "/var/log"));
+});
+
+it("a change with the session gone says so instead of closing as done", async () => {
+  const { result } = renderHook(() => useFileOps("t1", null, HOME));
+  expect(await result.current.mkdir("x")).toBe(CLOSED);
+  expect(await result.current.chmod(ENTRIES[0] as RemoteEntryDto, 0o600)).toBe(CLOSED);
+  expect(commands.sftpMkdir).not.toHaveBeenCalled();
 });

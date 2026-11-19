@@ -56,3 +56,25 @@ it("chmod keeps the special bits it does not show", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Apply" }));
   expect(apply).toHaveBeenCalledWith(0o1775);
 });
+
+it.each([
+  ["000", 0o000],
+  ["044", 0o044],
+  ["070", 0o070],
+])("chmod %s from the grid can be applied", async (octal, mode) => {
+  const apply = vi.fn().mockResolvedValue(null);
+  render(<ChmodDialog name="f" mode={0o777} onApply={apply} onClose={() => {}} />);
+  for (const who of ["Owner", "Group", "Other"])
+    for (const [what, bit] of [
+      ["read", 4],
+      ["write", 2],
+      ["execute", 1],
+    ] as const) {
+      const shift = who === "Owner" ? 6 : who === "Group" ? 3 : 0;
+      if (!(mode & (bit << shift))) await userEvent.click(screen.getByRole("checkbox", { name: `${who} ${what}` }));
+    }
+  expect(screen.getByRole("textbox", { name: "Octal" })).toHaveValue(octal);
+  expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled();
+  await userEvent.click(screen.getByRole("button", { name: "Apply" }));
+  expect(apply).toHaveBeenCalledWith(mode);
+});
