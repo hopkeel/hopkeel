@@ -308,8 +308,8 @@ fn read_loop(mut r: Box<dyn Read + Send>, tx: mpsc::Sender<ShellEvent>, st: Read
 /// Sends the foreground program's name on change (`None`: the shell itself). Idle until woken by
 /// output or input; then looks at once (at most every `every`) and keeps looking while activity
 /// continues, plus one look after it stops, since a program may start silently after its echoed
-/// command line. Never blocks on a paused consumer: a change that cannot be sent is retried at the
-/// next look. Ends once every waker is gone or the stream is closed.
+/// command line. Never blocks on a paused consumer: a change that cannot be sent is retried a
+/// poll interval later. Ends once every waker is gone or the stream is closed.
 #[cfg(target_os = "linux")]
 fn fg_loop(
     wake: std::sync::mpsc::Receiver<()>,
@@ -338,7 +338,8 @@ fn fg_loop(
             if now != last {
                 match tx.try_send(ShellEvent::Foreground(now.clone())) {
                     Ok(()) => last = now,
-                    Err(mpsc::error::TrySendError::Full(_)) => {}
+                    // Looks again, even if this was the last owed look.
+                    Err(mpsc::error::TrySendError::Full(_)) => owed = owed.max(1),
                     Err(mpsc::error::TrySendError::Closed(_)) => return,
                 }
             }
@@ -346,12 +347,16 @@ fn fg_loop(
     }
 }
 
-/// The pty's foreground process group, by its leader's name; `None` when it is the shell itself.
+/// The pty's foreground process group, by its leader's name; `None` when it is the shell itself,
+/// or a forked copy of it (a subshell leading a job, which keeps the shell's name; a nested shell
+/// of the same name is hidden too).
 #[cfg(target_os = "linux")]
 fn foreground(master: &Master, shell: u32) -> Option<String> {
     let group = lock(master).as_ref()?.process_group_leader()?;
     let group = u32::try_from(group).ok().filter(|g| *g != shell)?;
-    fg_name(&std::fs::read_to_string(format!("/proc/{group}/comm")).ok()?)
+    let comm = |pid: u32| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok();
+    let name = fg_name(&comm(group)?)?;
+    (comm(shell).and_then(|c| fg_name(&c)).as_ref() != Some(&name)).then_some(name)
 }
 
 /// A process name is untrusted text (any program can rename itself): sanitised and capped.
@@ -711,9 +716,14 @@ mod tests {
         (poke, rx, calls)
     }
 
+    /// Polls `f` until it holds, failing after five seconds.
     #[cfg(target_os = "linux")]
-    fn drain_fg(rx: &mut mpsc::Receiver<ShellEvent>) -> Vec<ShellEvent> {
-        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !f() {
+            assert!(std::time::Instant::now() < deadline, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     /// Nothing is looked at until activity, and looking stops soon after it does.
@@ -721,12 +731,14 @@ mod tests {
     #[test]
     fn foreground_poller_is_idle_without_activity() {
         let (poke, _rx, calls) = fg_harness(vec![None]);
+        // Proving an absence takes waiting: ten poll intervals with no look.
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(calls.load(SeqCst), 0, "polled while idle");
         poke.try_send(()).unwrap();
+        wait_for("the looks after one wake", || calls.load(SeqCst) >= 2);
         std::thread::sleep(Duration::from_millis(200));
         let after = calls.load(SeqCst);
-        assert!((1..=3).contains(&after), "{after} looks after one poke");
+        assert_eq!(after, 2, "one look now and one after the activity stops");
         std::thread::sleep(Duration::from_millis(200));
         assert_eq!(calls.load(SeqCst), after, "kept polling once idle");
     }
@@ -737,18 +749,41 @@ mod tests {
     fn foreground_poller_emits_only_on_change() {
         let script = vec![None, Some("vim"), Some("vim"), Some("vim"), None, None];
         let (poke, mut rx, calls) = fg_harness(script);
-        while calls.load(SeqCst) < 6 {
+        wait_for("six looks", || {
             let _ = poke.try_send(());
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        std::thread::sleep(Duration::from_millis(100));
+            calls.load(SeqCst) >= 6
+        });
+        let got: Vec<ShellEvent> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
         assert_eq!(
-            drain_fg(&mut rx),
+            got,
             vec![
                 ShellEvent::Foreground(Some("vim".into())),
                 ShellEvent::Foreground(None)
             ]
         );
+    }
+
+    /// A change that meets a full queue (a paused consumer) is retried until it is sent, without
+    /// blocking and without new activity.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn foreground_poller_retries_a_change_the_queue_had_no_room_for() {
+        let (poke, wake) = std::sync::mpsc::sync_channel(1);
+        let (tx, mut rx) = mpsc::channel(1);
+        tx.try_send(ShellEvent::Exit(None)).unwrap();
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = calls.clone();
+        let probe = move || {
+            c.fetch_add(1, SeqCst);
+            Some("vim".to_owned())
+        };
+        std::thread::spawn(move || fg_loop(wake, probe, tx, Duration::from_millis(10)));
+        poke.try_send(()).unwrap();
+        wait_for("looks past the two owed", || calls.load(SeqCst) > 3);
+        assert_eq!(rx.try_recv().ok(), Some(ShellEvent::Exit(None)));
+        wait_for("the retried change", || {
+            rx.try_recv().ok() == Some(ShellEvent::Foreground(Some("vim".into())))
+        });
     }
 
     /// The poller ends once every waker is gone (the shell and its reader).
@@ -775,11 +810,12 @@ mod tests {
     }
 
     /// A real job: `sleep` in an interactive shell shows as the foreground, then the shell again.
+    /// A subshell (a forked copy of the shell leading the job) counts as the shell.
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn reports_the_foreground_program_then_the_shell() {
         let mut s = sh(&["-i"], home());
-        s.write(b"sleep 1\n").await.unwrap();
+        s.write(b"(sleep 1; sleep 1)\nsleep 1\n").await.unwrap();
         let mut seen = vec![];
         let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         while seen.last() != Some(&None) || seen.is_empty() {
