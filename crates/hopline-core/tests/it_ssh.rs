@@ -2580,3 +2580,43 @@ async fn dropped_start_leaves_no_listener() {
         .await
         .is_err());
 }
+
+#[tokio::test]
+async fn dropped_remote_start_cancels_the_forward() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = direct_conn().await;
+    // Learn a port the server can bind.
+    let (tx, mut rx) = mpsc::channel(16);
+    let probe = within(tunnel::start(
+        c.clone(),
+        spec(TunnelKind::Remote, 0, Some(("127.0.0.1", 9))),
+        tx,
+    ))
+    .await
+    .unwrap();
+    let port = up(&mut rx).await;
+    probe.stop().await;
+    // Drop `start` right after it sent the request, before the reply can be awaited.
+    let (tx, _rx) = mpsc::channel(16);
+    tokio::select! {
+        biased;
+        _ = tunnel::start(c.clone(), spec(TunnelKind::Remote, port, Some(("127.0.0.1", 9))), tx) => {
+            panic!("start cannot have finished");
+        }
+        _ = std::future::ready(()) => {}
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The server forward is gone, so the port can be forwarded again.
+    let (tx, mut rx) = mpsc::channel(16);
+    let again = within(tunnel::start(
+        c,
+        spec(TunnelKind::Remote, port, Some(("127.0.0.1", 9))),
+        tx,
+    ))
+    .await
+    .unwrap();
+    assert_eq!(up(&mut rx).await, port);
+    again.stop().await;
+}

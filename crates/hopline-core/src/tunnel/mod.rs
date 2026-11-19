@@ -43,16 +43,22 @@ pub struct TunnelSpec {
     pub target_port: Option<u16>,
 }
 
+/// What a running tunnel reports.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TunnelEvent {
+    /// Listening (or the server accepted the forward).
     Up {
+        /// The port actually listening, also when 0 was asked for.
         bound_port: u16,
     },
     /// Bytes since the last event: `up` local to SSH, `down` SSH to local. At most one a second.
     Traffic {
+        /// Bytes from the local side towards SSH.
         up: u64,
+        /// Bytes from SSH towards the local side.
         down: u64,
     },
+    /// A pair failed to reach its target, or accepting failed; at most one a second.
     Error(String),
     /// `None` after `stop`; the reason otherwise.
     Closed(Option<String>),
@@ -217,8 +223,9 @@ fn io_err(what: String, e: io::Error) -> CoreError {
 /// it reports `Closed(Some("connection lost"))`.
 ///
 /// Cancel-safe: the `RunningTunnel` guard exists before the first await that follows a
-/// listener or server forward, so dropping this future tears them down. (Dropped mid
-/// `tcpip_forward`, a forward the server already accepted is not cancelled: unknowable.)
+/// listener or server forward, so dropping this future tears them down. A remote forward on a
+/// fixed port is cancelled even when dropped mid `tcpip_forward`; with port 0 the port is only
+/// known from the reply, so a drop in that window leaks the server's forward.
 pub async fn start(
     conn: Arc<Connection>,
     spec: TunnelSpec,
@@ -270,13 +277,41 @@ pub async fn start(
         TunnelKind::Remote => {
             let target = target()?;
             let asked = u32::from(spec.bind_port);
-            let got = conn
+            let taken =
+                || CoreError::Conflict(format!("{addr} already forwarded on this connection"));
+            // Before asking the server: a duplicate must not reach it, or a later cancel
+            // could take down the live forward.
+            if asked != 0
+                && conn
+                    .forwards
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .contains_key(&asked)
+            {
+                return Err(taken());
+            }
+            // Port known up front: arm the cancel before the await, so a dropped future still
+            // cancels (the cancel queues behind the request on the same session sender).
+            if asked != 0 {
+                rt.remote = Some((conn.clone(), spec.bind_addr.clone(), asked));
+            }
+            let got = match conn
                 .handle
                 .tcpip_forward(spec.bind_addr.clone(), asked)
                 .await
-                .map_err(|e| CoreError::Ssh(format!("server refused to listen on {addr}: {e}")))?;
+            {
+                Ok(p) => p,
+                Err(e) => {
+                    // Refused: nothing of ours to cancel.
+                    rt.remote = None;
+                    return Err(CoreError::Ssh(format!(
+                        "server refused to listen on {addr}: {e}"
+                    )));
+                }
+            };
             let port = if asked == 0 { got } else { asked };
-            // From here a drop (error return or cancelled future) cancels the server forward.
+            // Port 0 only learns its port here; a future dropped mid-request leaks that forward
+            // (unknowable until the reply).
             rt.remote = Some((conn.clone(), spec.bind_addr.clone(), port));
             let bound = u16::try_from(port)
                 .map_err(|_| CoreError::Ssh(format!("server reported port {port} for {addr}")))?;
@@ -284,10 +319,7 @@ pub async fn start(
             {
                 let mut reg = conn.forwards.lock().unwrap_or_else(|e| e.into_inner());
                 if reg.contains_key(&port) {
-                    return Err(CoreError::Conflict(format!(
-                        "{}:{bound} already forwarded on this connection",
-                        spec.bind_addr
-                    )));
+                    return Err(taken());
                 }
                 reg.insert(port, tx.clone());
             }
@@ -394,7 +426,9 @@ async fn open_pair(
     };
     let ch = match target {
         Some((h, p)) => open(h, p).await.ok(),
-        None => match timeout(SETUP, socks::serve(&mut tcp, open)).await {
+        // Handshake plus the inner open, each bounded by SETUP: the open's own timeout must
+        // fire first so its "timed out" is reported.
+        None => match timeout(SETUP * 2, socks::serve(&mut tcp, open)).await {
             Ok(Ok(Some(ch))) => Some(ch),
             _ => None,
         },
