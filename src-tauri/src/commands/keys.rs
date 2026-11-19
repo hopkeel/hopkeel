@@ -1,17 +1,57 @@
 //! The Keychain: SSH keys stored sealed in the vault. Private key material is never returned.
+//!
+//! **Install** (`install_key`) appends a key's public line to `~/.ssh/authorized_keys` on chosen
+//! hosts, each reached the usual way (`route`: its own identity, strict host-key checking).
+//!
+//! **Rotate** (`rotate_key`) replaces a key everywhere it is used. The hosts are those whose
+//! resolved identity uses the old key; the old key keeps working on all of them until every one
+//! has proven the new key. Per run:
+//!
+//! ```text
+//! Generate ──fail──▶ every host Failed                       (vault untouched)
+//!    │ new key in memory only, never sent to the UI or logged
+//!    ▼
+//! Install+Verify, ≤4 hosts at once, per host:
+//!    Queued → Connecting → Installing → Verifying → Verified | Failed
+//!    (Verifying = a fresh dial of the host's last hop with the new key alone:
+//!     `dial_fresh` → `ConnectionPool::connect_fresh`, never a pooled connection or the agent)
+//!    │ any host not Verified, or cancelled (cancel_run / lock) ──▶ Verified hosts → NotSwitched
+//!    │                                                            (vault untouched; the new line
+//!    │                                                             stays on those hosts, unusable:
+//!    │                                                             its private key is dropped)
+//!    ▼
+//! Commit: `keys::rotate_commit`, ONE vault commit: seal the new key and switch every identity
+//!    using the old key, refused if a host now using the old key was not verified
+//!    │ refused or locked ──▶ Verified hosts → NotSwitched        (vault untouched)
+//!    ▼
+//! Remove, ≤4 hosts at once, per host (now signing in with the new key):
+//!    Connecting → Removing → Rotated { old_removed } | RemoveFailed
+//!    A removal failure or cancel is reported per host and never rolls back the commit; the old
+//!    line then stays and the old key still signs in there.
+//! ```
+use std::collections::HashMap;
+use std::future::Future;
+
 use hopline_core::import::ssh_config;
-use hopline_core::keys::{self, KeyKind};
+use hopline_core::keys::{self, KeyKind, NewKey};
+use hopline_core::keys_install::{self, InstallOutcome};
 use hopline_core::model::{AuthMethod, EntityId, SshKey};
 use hopline_core::ssh::known_hosts::fingerprint;
+use hopline_core::CoreError;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use std::sync::Arc;
-use tauri::State;
+use tauri::ipc::Channel;
+use tauri::{AppHandle, State};
+use tokio::sync::{watch, Semaphore};
+use tokio::task::JoinSet;
 
+use super::run::{check_hosts, PARALLEL};
+use super::session::{AppEmitter, Sink};
 use super::vault::ImportReportDto;
 use crate::error::{AppError, Result};
-use crate::state::{blocking, parse_id, AppState, Unlocked};
+use crate::state::{blocking, guard, parse_id, AppState, Emitter, RouteTarget, Unlocked};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
@@ -98,11 +138,7 @@ impl AppState {
         vault_id: String,
     ) -> Result<KeySummary> {
         let passphrase = secret(passphrase);
-        let kind = match key_type.unwrap_or_default() {
-            KeyType::Ed25519 => KeyKind::Ed25519,
-            KeyType::Rsa4096 => KeyKind::Rsa4096,
-            KeyType::Ecdsa256 => KeyKind::Ecdsa256,
-        };
+        let kind = kind(key_type);
         self.with(|u| check_vault(u, &vault_id))?;
         // Outside the state lock: RSA-4096 generation takes seconds.
         let new = keys::generate(kind, &label, passphrase)?;
@@ -199,6 +235,392 @@ impl AppState {
             Ok(())
         })
     }
+}
+
+/// One host's place in an install or a rotation (module doc). Ends in `Added`, `AlreadyPresent`,
+/// `Rotated`, `NotSwitched`, `RemoveFailed` or `Failed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "type", content = "data")]
+pub enum KeyStep {
+    Queued,
+    Connecting,
+    /// Adding the public line to `authorized_keys`.
+    Installing,
+    /// Signing in with the new key alone on a fresh connection.
+    Verifying,
+    /// The new key works here; waiting for the other hosts before switching.
+    Verified,
+    /// Identities switched; removing the old key's line.
+    Removing,
+    /// Install: the line was added.
+    Added,
+    /// Install: the exact line was already there.
+    AlreadyPresent,
+    /// Rotation done here. `old_removed` false: no line for the old key was found.
+    Rotated {
+        old_removed: bool,
+    },
+    /// Verified, but the rotation stopped (reason) before switching: the old key still works here.
+    NotSwitched(String),
+    /// Identities switched, but the old line could not be removed (reason); it still signs in here.
+    RemoveFailed(String),
+    /// Could not connect, install or verify (reason). In a rotation nothing was switched.
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct HostStep {
+    pub host_id: String,
+    pub step: KeyStep,
+}
+
+/// The key a rotation generates.
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct NewKeyForm {
+    /// 1–128 characters.
+    pub label: String,
+    /// Defaults to ed25519.
+    pub key_type: Option<KeyType>,
+    /// Encrypts the stored key; sealed beside it.
+    pub passphrase: Option<String>,
+}
+
+const LABEL_MAX: usize = 128;
+
+fn kind(t: Option<KeyType>) -> KeyKind {
+    match t.unwrap_or_default() {
+        KeyType::Ed25519 => KeyKind::Ed25519,
+        KeyType::Rsa4096 => KeyKind::Rsa4096,
+        KeyType::Ecdsa256 => KeyKind::Ecdsa256,
+    }
+}
+
+fn step(host: &str, step: KeyStep) -> HostStep {
+    HostStep {
+        host_id: host.to_owned(),
+        step,
+    }
+}
+
+/// The reason alone, as a host row shows it.
+fn reason(e: CoreError) -> String {
+    match e {
+        CoreError::Ssh(m) => m,
+        CoreError::Timeout => "No answer in time".into(),
+        e => AppError::from(e).message,
+    }
+}
+
+/// Task 13's run shape: at most `PARALLEL` hosts at once, each reporting `Connecting` once it has a
+/// slot; `stop` changing or closing ends every unfinished host with `cancelled`, a panic ends only
+/// its host. Every host's last step is sent and returned.
+async fn each_host<F, Fut>(
+    hosts: &[String],
+    stop: &watch::Receiver<()>,
+    sink: &Sink<HostStep>,
+    cancelled: KeyStep,
+    one: F,
+) -> Vec<(String, KeyStep)>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = KeyStep> + Send + 'static,
+{
+    let gate = Arc::new(Semaphore::new(PARALLEL));
+    let mut tasks = JoinSet::new();
+    let mut ids = HashMap::new();
+    for h in hosts {
+        let (gate, sink, mut stop) = (gate.clone(), sink.clone(), stop.clone());
+        let (host, work, cancelled) = (h.clone(), one(h.clone()), cancelled.clone());
+        let task = tasks.spawn(async move {
+            let run = async {
+                // Never closed, so the permit always comes.
+                let _slot = gate.acquire().await;
+                sink(step(&host, KeyStep::Connecting));
+                work.await
+            };
+            let end = tokio::select! {
+                s = run => s,
+                _ = stop.changed() => cancelled,
+            };
+            (host, end)
+        });
+        ids.insert(task.id(), h.clone());
+    }
+    let mut out = Vec::with_capacity(hosts.len());
+    while let Some(done) = tasks.join_next_with_id().await {
+        let (h, end) = match done {
+            Ok((_, r)) => r,
+            Err(e) => match ids.get(&e.id()) {
+                Some(h) => (h.clone(), KeyStep::Failed("internal error".into())),
+                None => continue,
+            },
+        };
+        sink(step(&h, end.clone()));
+        out.push((h, end));
+    }
+    out
+}
+
+impl AppState {
+    /// Installs key `key_id`'s public line on `host_ids` (1–200 distinct); returns the run id at
+    /// once (`cancel_run` stops it); every host's steps go to `sink`.
+    pub fn install_key(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        key_id: String,
+        host_ids: Vec<String>,
+        sink: Sink<HostStep>,
+    ) -> Result<String> {
+        let id = parse_id(&key_id)?;
+        let hosts = check_hosts(host_ids)?;
+        let line = self.with(|u| Ok(key(u, id)?.public_key))?;
+        let line: Arc<str> = keys_install::canonical(&line)?.into();
+        let (run_id, stop) = self.start_run()?;
+        let (state, rid) = (self.clone(), run_id.clone());
+        tokio::spawn(async move {
+            for h in &hosts {
+                sink(step(h, KeyStep::Queued));
+            }
+            let cancelled = KeyStep::Failed("Cancelled".into());
+            each_host(&hosts, &stop, &sink, cancelled, |h| {
+                let (state, emitter, line, sink) =
+                    (state.clone(), emitter.clone(), line.clone(), sink.clone());
+                async move {
+                    let routed = match state.route(emitter, RouteTarget::Host(h.clone())).await {
+                        Ok(r) => r,
+                        Err(e) => return KeyStep::Failed(e.message),
+                    };
+                    sink(step(&h, KeyStep::Installing));
+                    match keys_install::install(&routed.conn, &line).await {
+                        Ok(InstallOutcome::Added) => KeyStep::Added,
+                        Ok(InstallOutcome::AlreadyPresent) => KeyStep::AlreadyPresent,
+                        Err(e) => KeyStep::Failed(reason(e)),
+                    }
+                }
+            })
+            .await;
+            guard(&state.runs).remove(&rid);
+        });
+        Ok(run_id)
+    }
+
+    /// Rotates key `key_id` to a new key made from `form` on every host using it (module doc);
+    /// returns the run id at once.
+    pub fn rotate_key(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        key_id: String,
+        form: NewKeyForm,
+        sink: Sink<HostStep>,
+    ) -> Result<String> {
+        let old = parse_id(&key_id)?;
+        let label = form.label.trim().to_owned();
+        if label.is_empty() || label.chars().count() > LABEL_MAX {
+            return Err(AppError::invalid(format!(
+                "the key name must be 1 to {LABEL_MAX} characters"
+            )));
+        }
+        let (old_line, hosts) = self.with(|u| {
+            let k = key(u, old)?;
+            Ok((k.public_key, keys::hosts_using_key(&u.vault, old)))
+        })?;
+        let old_line: Arc<str> = keys_install::canonical(&old_line)?.into();
+        let (run_id, stop) = self.start_run()?;
+        let (state, rid) = (self.clone(), run_id.clone());
+        let new = (label, kind(form.key_type), secret(form.passphrase));
+        tokio::spawn(async move {
+            state
+                .rotate(emitter, old, new, old_line, hosts, stop, sink)
+                .await;
+            guard(&state.runs).remove(&rid);
+        });
+        Ok(run_id)
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the spawned body of rotate_key; each argument is one input it validated"
+    )]
+    async fn rotate(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        old: EntityId,
+        (label, kind, passphrase): (String, KeyKind, Option<SecretString>),
+        old_line: Arc<str>,
+        hosts: Vec<EntityId>,
+        stop: watch::Receiver<()>,
+        sink: Sink<HostStep>,
+    ) {
+        let ids: Vec<String> = hosts.iter().map(ToString::to_string).collect();
+        for h in &ids {
+            sink(step(h, KeyStep::Queued));
+        }
+        let fail_all = |why: String| {
+            for h in &ids {
+                sink(step(h, KeyStep::Failed(why.clone())));
+            }
+        };
+        // Off the async runtime: RSA-4096 generation takes seconds (RS-11).
+        let l = label.clone();
+        let new = match blocking(self, move |_| Ok(keys::generate(kind, &l, passphrase)?)).await {
+            Ok(n) => Arc::new(n),
+            Err(e) => return fail_all(e.message),
+        };
+        let new_line: Arc<str> = match keys_install::canonical(new.public()) {
+            Ok(l) => l.into(),
+            Err(e) => return fail_all(reason(e)),
+        };
+
+        // Steps 1–2: install the new line and verify the new key, host by host.
+        let phase1 = each_host(
+            &ids,
+            &stop,
+            &sink,
+            KeyStep::Failed("Cancelled".into()),
+            |h| {
+                let (state, emitter, line, new, sink) = (
+                    self.clone(),
+                    emitter.clone(),
+                    new_line.clone(),
+                    new.clone(),
+                    sink.clone(),
+                );
+                async move { state.install_verify(emitter, h, &line, &new, &sink).await }
+            },
+        )
+        .await;
+        let verified: Vec<EntityId> = phase1
+            .iter()
+            .filter(|(_, s)| *s == KeyStep::Verified)
+            .filter_map(|(h, _)| parse_id(h).ok())
+            .collect();
+
+        // Step 3: one commit, only when every host verified and nothing cancelled.
+        let commit = if verified.len() != hosts.len() {
+            Err("Another host failed; nothing was switched".to_owned())
+        } else if !matches!(stop.has_changed(), Ok(false)) {
+            Err("Cancelled".to_owned())
+        } else {
+            let new = NewKey::clone(&new);
+            blocking(self, move |s| {
+                s.with(|u| {
+                    Ok(keys::rotate_commit(
+                        &mut u.vault,
+                        &u.keys,
+                        old,
+                        &label,
+                        new,
+                        &verified,
+                    )?)
+                })
+            })
+            .await
+            .map_err(|e| e.message)
+        };
+        drop(new);
+        if let Err(why) = commit {
+            for (h, s) in &phase1 {
+                if *s == KeyStep::Verified {
+                    sink(step(h, KeyStep::NotSwitched(why.clone())));
+                }
+            }
+            return;
+        }
+
+        // Steps 4–5: remove the old line; a failure here never undoes the switch.
+        let cancelled = KeyStep::RemoveFailed("Cancelled".into());
+        each_host(&ids, &stop, &sink, cancelled, |h| {
+            let (state, emitter, line, sink) = (
+                self.clone(),
+                emitter.clone(),
+                old_line.clone(),
+                sink.clone(),
+            );
+            async move {
+                let routed = match state.route(emitter, RouteTarget::Host(h.clone())).await {
+                    Ok(r) => r,
+                    Err(e) => return KeyStep::RemoveFailed(e.message),
+                };
+                sink(step(&h, KeyStep::Removing));
+                match keys_install::remove(&routed.conn, &line).await {
+                    Ok(old_removed) => KeyStep::Rotated { old_removed },
+                    Err(e) => KeyStep::RemoveFailed(reason(e)),
+                }
+            }
+        })
+        .await;
+    }
+
+    /// Steps 1–2 of a rotation on one host.
+    async fn install_verify(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        host: String,
+        line: &str,
+        new: &NewKey,
+        sink: &Sink<HostStep>,
+    ) -> KeyStep {
+        {
+            let routed = match self
+                .route(emitter.clone(), RouteTarget::Host(host.clone()))
+                .await
+            {
+                Ok(r) => r,
+                Err(e) => return KeyStep::Failed(e.message),
+            };
+            sink(step(&host, KeyStep::Installing));
+            if let Err(e) = keys_install::install(&routed.conn, line).await {
+                return KeyStep::Failed(reason(e));
+            }
+        }
+        sink(step(&host, KeyStep::Verifying));
+        match self.dial_fresh(emitter, &host, new.auth()).await {
+            Ok(_) => KeyStep::Verified,
+            Err(e) => KeyStep::Failed(format!("The new key was not accepted: {}", e.message)),
+        }
+    }
+}
+
+/// Installs a key's public line on hosts; returns the run id (`cancel_run` stops it). Steps arrive
+/// on `on_event`.
+#[tauri::command]
+#[specta::specta]
+pub async fn install_key(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    key_id: String,
+    host_ids: Vec<String>,
+    on_event: Channel<HostStep>,
+) -> Result<String> {
+    state.inner().install_key(
+        Arc::new(AppEmitter(app)),
+        key_id,
+        host_ids,
+        Arc::new(move |e| {
+            let _ = on_event.send(e);
+        }),
+    )
+}
+
+/// Rotates a key on every host using it; returns the run id (`cancel_run` stops it). `new` is
+/// reserved in TypeScript, hence `new_key`.
+#[tauri::command]
+#[specta::specta]
+pub async fn rotate_key(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    key_id: String,
+    new_key: NewKeyForm,
+    on_event: Channel<HostStep>,
+) -> Result<String> {
+    state.inner().rotate_key(
+        Arc::new(AppEmitter(app)),
+        key_id,
+        new_key,
+        Arc::new(move |e| {
+            let _ = on_event.send(e);
+        }),
+    )
 }
 
 #[tauri::command]
@@ -476,5 +898,405 @@ mod tests {
             .import_key("dup".into(), Some(text.to_string()), None, None, vid)
             .unwrap_err();
         assert_eq!(e.kind, "Conflict");
+    }
+
+    // ---- Install and rotate (Task 18) ----
+
+    use crate::commands::run::tests::form;
+    use crate::commands::session::tests::{direct_host, live, AutoAnswer};
+    use crate::state::Emitter;
+    use std::collections::HashMap;
+    use std::time::Duration;
+
+    type Seen = Arc<std::sync::Mutex<Vec<HostStep>>>;
+
+    fn recorder() -> (Seen, Sink<HostStep>) {
+        let seen: Seen = Arc::default();
+        let s = seen.clone();
+        (seen, Arc::new(move |e| guard(&s).push(e)))
+    }
+
+    /// Each host's last step.
+    fn finals(seen: &Seen) -> HashMap<String, KeyStep> {
+        guard(seen)
+            .iter()
+            .map(|e| (e.host_id.clone(), e.step.clone()))
+            .collect()
+    }
+
+    /// Waits (live dials take seconds) until the run is gone from `runs`: every step was sent.
+    async fn finished(s: &AppState, run: &str, seen: &Seen) {
+        let t = std::time::Instant::now();
+        while guard(&s.runs).contains_key(run) {
+            assert!(t.elapsed() < Duration::from_secs(90), "{:#?}", guard(seen));
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn key_identity(s: &AppState, label: &str, user: &str, key: &str) -> String {
+        s.save_identity(IdentityForm {
+            id: None,
+            label: label.into(),
+            username: user.into(),
+            auth_type: AuthType::Key,
+            password: None,
+            key_id: Some(key.into()),
+        })
+        .unwrap()
+    }
+
+    fn key_of(s: &AppState, identity: &str) -> String {
+        s.get_identity(identity.into()).unwrap().key_id.unwrap()
+    }
+
+    fn rotation(label: &str) -> NewKeyForm {
+        NewKeyForm {
+            label: label.into(),
+            key_type: None,
+            passphrase: None,
+        }
+    }
+
+    fn quiet() -> Arc<dyn Emitter> {
+        Arc::new(Recorder(Default::default()))
+    }
+
+    #[tokio::test]
+    async fn install_and_rotate_check_arguments() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let k = s
+            .generate_key("k".into(), None, None, vault_id(&s))
+            .unwrap();
+        let host = EntityId::new().to_string();
+        let install = |key: &str, hosts: Vec<String>| {
+            let (_, sink) = recorder();
+            s.install_key(quiet(), key.into(), hosts, sink)
+                .unwrap_err()
+                .kind
+        };
+        assert_eq!(install("nope", vec![host.clone()]), "InvalidInput");
+        assert_eq!(
+            install(&EntityId::new().to_string(), vec![host.clone()]),
+            "NotFound"
+        );
+        assert_eq!(install(&k.id, vec![]), "InvalidInput");
+        assert_eq!(
+            install(&k.id, vec![host.clone(), host.clone()]),
+            "InvalidInput"
+        );
+        let rotate = |key: &str, label: &str| {
+            let (_, sink) = recorder();
+            s.rotate_key(quiet(), key.into(), rotation(label), sink)
+                .unwrap_err()
+                .kind
+        };
+        assert_eq!(rotate(&k.id, "  "), "InvalidInput");
+        assert_eq!(rotate(&k.id, &"x".repeat(LABEL_MAX + 1)), "InvalidInput");
+        assert_eq!(rotate(&EntityId::new().to_string(), "new"), "NotFound");
+        s.lock().await.unwrap();
+        assert_eq!(install(&k.id, vec![host]), "Locked");
+        assert_eq!(rotate(&k.id, "new"), "Locked");
+    }
+
+    /// No host uses the key: nothing to verify, so the identities switch at once, in one commit.
+    #[tokio::test]
+    async fn rotate_without_hosts_switches_identities() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let old = s
+            .generate_key("old".into(), None, None, vault_id(&s))
+            .unwrap();
+        let ident = key_identity(&s, "ops", "ops", &old.id);
+        let (seen, sink) = recorder();
+        let run = s
+            .rotate_key(quiet(), old.id.clone(), rotation("new"), sink)
+            .unwrap();
+        finished(&s, &run, &seen).await;
+        assert!(guard(&seen).is_empty());
+        let new = key_of(&s, &ident);
+        assert_ne!(new, old.id);
+        let keys = s.list_keys().unwrap();
+        assert_eq!(keys.len(), 2, "the old key stays");
+        assert!(keys.iter().any(|k| k.id == new && k.label == "new"));
+    }
+
+    /// A host that accepts TCP and never speaks: its dial waits until cancelled.
+    async fn silent_host(s: &AppState, ident: &str) -> (String, tokio::task::JoinHandle<()>) {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let hold = tokio::spawn(async move {
+            let mut kept = vec![];
+            while let Ok((c, _)) = l.accept().await {
+                kept.push(c);
+            }
+        });
+        let h = s
+            .save_host(form("silent", "127.0.0.1", port, ident, None))
+            .unwrap();
+        (h, hold)
+    }
+
+    #[tokio::test]
+    async fn cancel_before_commit_changes_nothing() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let old = s
+            .generate_key("old".into(), None, None, vault_id(&s))
+            .unwrap();
+        let ident = key_identity(&s, "ops", "ops", &old.id);
+        let (h, hold) = silent_host(&s, &ident).await;
+        let (seen, sink) = recorder();
+        let run = s
+            .rotate_key(quiet(), old.id.clone(), rotation("new"), sink)
+            .unwrap();
+        crate::commands::session::tests::until("connecting", || {
+            finals(&seen).get(&h) == Some(&KeyStep::Connecting)
+        })
+        .await;
+        s.cancel_run(&run).unwrap();
+        crate::commands::session::tests::until("cancelled", || {
+            finals(&seen).get(&h) == Some(&KeyStep::Failed("Cancelled".into()))
+        })
+        .await;
+        hold.abort();
+        assert_eq!(key_of(&s, &ident), old.id);
+        assert_eq!(
+            s.list_keys().unwrap().len(),
+            1,
+            "the new key was never sealed"
+        );
+    }
+
+    // Live: the fixture user `keys` (no other test signs in as it). Each test first installs a
+    // throwaway key there over the fixture key, rotates that, and restores the file it found.
+
+    /// These tests rewrite `keys`'s authorized_keys; remove's read-then-move would drop a
+    /// concurrent append, so they take turns.
+    static KEYS_FILE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+    struct Live {
+        s: Arc<AppState>,
+        auto: Arc<AutoAnswer>,
+        /// `keys` with the fixture key, on direct and on target (via bastion1, bastion2).
+        admin: Vec<String>,
+        /// Each admin host's authorized_keys as found.
+        before: Vec<String>,
+        /// The throwaway key: vault id and private text.
+        key: String,
+        text: String,
+        b2: String,
+    }
+
+    async fn exec(l: &Live, host: &str, cmd: &str) -> String {
+        let r =
+            l.s.route(l.auto.clone(), RouteTarget::Host(host.into()))
+                .await
+                .unwrap();
+        let o = r
+            .conn
+            .exec_run(cmd, 1 << 20, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(o.exit, Some(0), "{}", String::from_utf8_lossy(&o.output));
+        String::from_utf8(o.output).unwrap()
+    }
+
+    async fn setup(s: AppState) -> Live {
+        let s = Arc::new(s);
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let direct = direct_host(&s).await;
+        let test = s.get_host(direct).unwrap().identity.unwrap();
+        let fixture = key_of(&s, &test);
+        let b1 = s
+            .save_host(form("bastion1", "127.0.0.1", 2202, &test, None))
+            .unwrap();
+        let b2 = s
+            .save_host(form(
+                "bastion2",
+                "bastion2",
+                22,
+                &test,
+                Some(vec![b1.clone()]),
+            ))
+            .unwrap();
+        let kf = key_identity(&s, "keys/fixture", "keys", &fixture);
+        let admin = vec![
+            s.save_host(form("keys@direct", "127.0.0.1", 2201, &kf, None))
+                .unwrap(),
+            s.save_host(form(
+                "keys@target",
+                "target",
+                22,
+                &kf,
+                Some(vec![b1, b2.clone()]),
+            ))
+            .unwrap(),
+        ];
+        let text = ed25519(None);
+        let key = s
+            .import_key(
+                "throwaway".into(),
+                Some(text.clone()),
+                None,
+                None,
+                vault_id(&s),
+            )
+            .unwrap()
+            .id;
+        let mut l = Live {
+            s,
+            auto,
+            admin,
+            before: vec![],
+            key,
+            text,
+            b2,
+        };
+        for h in l.admin.clone() {
+            let f = exec(&l, &h, "cat .ssh/authorized_keys").await;
+            l.before.push(f);
+        }
+        // Install exercised for real: the throwaway key goes on both through `install_key`.
+        let (seen, sink) = recorder();
+        let run =
+            l.s.install_key(l.auto.clone(), l.key.clone(), l.admin.clone(), sink)
+                .unwrap();
+        finished(&l.s, &run, &seen).await;
+        assert!(
+            finals(&seen).values().all(|s| *s == KeyStep::Added),
+            "{:#?}",
+            guard(&seen)
+        );
+        l
+    }
+
+    /// Puts each admin host's authorized_keys back as `setup` found it.
+    async fn restore(l: &Live) {
+        for (h, f) in l.admin.iter().zip(&l.before) {
+            let cmd = format!(
+                "printf '%s' {} > .ssh/authorized_keys",
+                hopline_core::shell::quote(f)
+            );
+            exec(l, h, &cmd).await;
+            assert_eq!(exec(l, h, "cat .ssh/authorized_keys").await, *f);
+        }
+    }
+
+    fn throwaway_auth(l: &Live) -> hopline_core::ssh::ResolvedAuth {
+        hopline_core::ssh::ResolvedAuth::Key {
+            private_key: SecretString::from(l.text.clone()),
+            passphrase: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn rotate_switches_identities_after_all_verify() {
+        if !live() {
+            return;
+        }
+        let _file = KEYS_FILE.lock().await;
+        let (_d, s) = unlocked().await;
+        let l = setup(s).await;
+        let s = &l.s;
+        let ident = key_identity(s, "keys/throwaway", "keys", &l.key);
+        let on_direct = s
+            .save_host(form("t@direct", "127.0.0.1", 2201, &ident, None))
+            .unwrap();
+        let b1 = s.get_host(l.b2.clone()).unwrap().jump.unwrap()[0].clone();
+        let on_target = s
+            .save_host(form(
+                "t@target",
+                "target",
+                22,
+                &ident,
+                Some(vec![b1, l.b2.clone()]),
+            ))
+            .unwrap();
+        let old_pub = keys_install::canonical(&s.public_key(l.key.clone()).unwrap()).unwrap();
+        let (seen, sink) = recorder();
+        let run = s
+            .rotate_key(l.auto.clone(), l.key.clone(), rotation("rotated"), sink)
+            .unwrap();
+        finished(s, &run, &seen).await;
+        let f = finals(&seen);
+        assert_eq!(f.len(), 2, "{f:#?}");
+        for h in [&on_direct, &on_target] {
+            assert_eq!(
+                f[h],
+                KeyStep::Rotated { old_removed: true },
+                "{:#?}",
+                guard(&seen)
+            );
+        }
+        // Every host verified before any removal began.
+        let ev = guard(&seen).clone();
+        let last_verified = ev
+            .iter()
+            .rposition(|e| e.step == KeyStep::Verified)
+            .unwrap();
+        let first_removing = ev.iter().position(|e| e.step == KeyStep::Removing).unwrap();
+        assert!(last_verified < first_removing, "{ev:#?}");
+
+        let new = key_of(s, &ident);
+        assert_ne!(new, l.key);
+        let new_pub = keys_install::canonical(&s.public_key(new).unwrap()).unwrap();
+        for h in &l.admin {
+            let file = exec(&l, h, "cat .ssh/authorized_keys").await;
+            assert!(!file.lines().any(|x| x == old_pub), "{file}");
+            assert_eq!(file.lines().filter(|x| *x == new_pub).count(), 1, "{file}");
+        }
+        // The old key no longer signs in; the switched identity (the new key) does.
+        let e = s
+            .dial_fresh(l.auto.clone(), &on_target, throwaway_auth(&l))
+            .await;
+        assert!(e.is_err());
+        assert_eq!(exec(&l, &on_target, "whoami").await, "keys\n");
+        assert_eq!(exec(&l, &on_direct, "hostname").await, "direct\n");
+        restore(&l).await;
+    }
+
+    #[tokio::test]
+    async fn rotate_failure_keeps_old_key() {
+        if !live() {
+            return;
+        }
+        let _file = KEYS_FILE.lock().await;
+        let (_d, s) = unlocked().await;
+        let l = setup(s).await;
+        let s = &l.s;
+        let ident = key_identity(s, "keys/throwaway", "keys", &l.key);
+        let on_direct = s
+            .save_host(form("t@direct", "127.0.0.1", 2201, &ident, None))
+            .unwrap();
+        let closed = s
+            .save_host(form("closed", "127.0.0.1", 1, &ident, None))
+            .unwrap();
+        let keys_before = s.list_keys().unwrap().len();
+        let (seen, sink) = recorder();
+        let run = s
+            .rotate_key(l.auto.clone(), l.key.clone(), rotation("rotated"), sink)
+            .unwrap();
+        finished(s, &run, &seen).await;
+        let f = finals(&seen);
+        assert!(matches!(&f[&closed], KeyStep::Failed(_)), "{f:#?}");
+        assert!(matches!(&f[&on_direct], KeyStep::NotSwitched(_)), "{f:#?}");
+        assert!(!guard(&seen).iter().any(|e| e.step == KeyStep::Removing));
+        assert_eq!(key_of(s, &ident), l.key, "identities unchanged");
+        assert_eq!(s.list_keys().unwrap().len(), keys_before, "nothing sealed");
+        // The old key still signs in on its own.
+        let c = s
+            .dial_fresh(l.auto.clone(), &on_direct, throwaway_auth(&l))
+            .await
+            .unwrap();
+        let o = c
+            .exec_run("whoami", 1024, Duration::from_secs(10))
+            .await
+            .unwrap();
+        assert_eq!(o.output, b"keys\n");
+        restore(&l).await;
     }
 }

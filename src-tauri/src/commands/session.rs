@@ -554,6 +554,38 @@ impl AppState {
         }
     }
 
+    /// Dials vault host `host` signing in on its last hop with `auth` alone (no agent, no stored
+    /// identity), over a connection made for this call and never pooled, so success proves `auth`
+    /// itself (a key rotation's verify). Jump hosts come from the pool as usual; strict host-key
+    /// checking and host-key saving as in `route`.
+    pub(crate) async fn dial_fresh(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        host: &str,
+        auth: ResolvedAuth,
+    ) -> Result<Arc<Connection>> {
+        let target = Target::Host(parse_id(host)?);
+        let log = ConnLog::off();
+        let Prepared {
+            mut hops, known, ..
+        } = {
+            let l = log.clone();
+            blocking(self, move |s| s.prepare(&target, &l)).await?
+        };
+        if let Some(last) = hops.last_mut() {
+            last.auth = auth;
+            last.identity = None;
+            last.agent_forward = false;
+        }
+        let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter));
+        let pool = guard(&self.pool).clone();
+        let res = pool.connect_fresh(hops, &known, prompter, &log).await;
+        let quiet: Sink<SessionEvent> = Arc::new(|_| {});
+        self.persist_or_warn(pool.take_new_host_keys(), &quiet)
+            .await;
+        Ok(res?)
+    }
+
     /// Starts pumping a shell's events and registers its session; returns the session id. Nothing
     /// is awaited, so a dropped caller never leaves a registered session behind.
     pub(crate) fn register(

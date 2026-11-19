@@ -130,6 +130,16 @@ export const commands = {
 	/**  The run's tauri command: returns the run id; states arrive on `on_event`. */
 	runOnHosts: (hostIds: string[], command: string, onEvent: Channel<RunEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("run_on_hosts", { hostIds, command, onEvent }, options),
 	cancelRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_run", { runId }, options),
+	/**
+	 *  Installs a key's public line on hosts; returns the run id (`cancel_run` stops it). Steps arrive
+	 *  on `on_event`.
+	 */
+	installKey: (keyId: string, hostIds: string[], onEvent: Channel<HostStep>, options?: InvokeOptions) => __TAURI_INVOKE<string>("install_key", { keyId, hostIds, onEvent }, options),
+	/**
+	 *  Rotates a key on every host using it; returns the run id (`cancel_run` stops it). `new` is
+	 *  reserved in TypeScript, hence `new_key`.
+	 */
+	rotateKey: (keyId: string, newKey: NewKeyForm, onEvent: Channel<HostStep>, options?: InvokeOptions) => __TAURI_INVOKE<string>("rotate_key", { keyId, newKey, onEvent }, options),
 	extExec: (route: RouteTarget, ext: string, command: string, args: string[], options?: InvokeOptions) => __TAURI_INVOKE<ExecOutput>("ext_exec", { route, ext, command, args }, options),
 };
 
@@ -254,6 +264,11 @@ export type HostForm = {
 
 export type HostKeyChoice = "AcceptAndSave" | "AcceptOnce" | "Reject";
 
+export type HostStep = {
+	host_id: string,
+	step: KeyStep,
+};
+
 export type HostSummary = {
 	id: string,
 	label: string,
@@ -320,6 +335,34 @@ export type ImportReportDto = {
 	/**  (subject, note) */
 	notes: ([string, string])[],
 };
+
+/**
+ *  One host's place in an install or a rotation (module doc). Ends in `Added`, `AlreadyPresent`,
+ *  `Rotated`, `NotSwitched`, `RemoveFailed` or `Failed`.
+ */
+export type KeyStep = { type: "Queued" } | { type: "Connecting" } | 
+/**  Adding the public line to `authorized_keys`. */
+{ type: "Installing" } | 
+/**  Signing in with the new key alone on a fresh connection. */
+{ type: "Verifying" } | 
+/**  The new key works here; waiting for the other hosts before switching. */
+{ type: "Verified" } | 
+/**  Identities switched; removing the old key's line. */
+{ type: "Removing" } | 
+/**  Install: the line was added. */
+{ type: "Added" } | 
+/**  Install: the exact line was already there. */
+{ type: "AlreadyPresent" } | 
+/**  Rotation done here. `old_removed` false: no line for the old key was found. */
+{ type: "Rotated"; data: {
+	old_removed: boolean,
+} } | 
+/**  Verified, but the rotation stopped (reason) before switching: the old key still works here. */
+{ type: "NotSwitched"; data: string } | 
+/**  Identities switched, but the old line could not be removed (reason); it still signs in here. */
+{ type: "RemoveFailed"; data: string } | 
+/**  Could not connect, install or verify (reason). In a rotation nothing was switched. */
+{ type: "Failed"; data: string };
 
 export type KeySummary = {
 	id: string,
@@ -393,6 +436,16 @@ export type MismatchDetails = {
 	expected: string[],
 	/**  Where the blocking pins live, so the UI can say how to clear them. */
 	sources: PinSource[],
+};
+
+/**  The key a rotation generates. */
+export type NewKeyForm = {
+	/**  1–128 characters. */
+	label: string,
+	/**  Defaults to ed25519. */
+	key_type: KeyType | null,
+	/**  Encrypts the stored key; sealed beside it. */
+	passphrase: string | null,
 };
 
 /**  Probed from the remote host: untrusted text, already filtered and capped by the core. */

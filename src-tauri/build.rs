@@ -81,6 +81,8 @@ const COMMANDS: &[&str] = &[
     "prompt_code",
     "run_on_hosts",
     "cancel_run",
+    "install_key",
+    "rotate_key",
     "ext_exec",
 ];
 

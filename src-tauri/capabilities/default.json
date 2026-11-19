@@ -94,6 +94,8 @@
     "allow-prompt-code",
     "allow-run-on-hosts",
     "allow-cancel-run",
+    "allow-install-key",
+    "allow-rotate-key",
     "allow-ext-exec"
   ]
 }

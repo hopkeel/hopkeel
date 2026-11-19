@@ -70,16 +70,7 @@ impl AppState {
     ) -> Result<String> {
         let hosts = check_hosts(host_ids)?;
         check_command(&command)?;
-        let run_id = EntityId::new().to_string();
-        let (stop_tx, stop) = watch::channel(());
-        {
-            let mut runs = guard(&self.runs);
-            // Under the runs lock: a lock either sees this run or this start sees the lock.
-            if guard(&self.inner).is_none() {
-                return Err(AppError::locked());
-            }
-            runs.insert(run_id.clone(), stop_tx);
-        }
+        let (run_id, stop) = self.start_run()?;
         let (state, id) = (self.clone(), run_id.clone());
         let command: Arc<str> = command.into();
         let one = move |h: String, sink: Sink<RunEvent>| {
@@ -94,6 +85,20 @@ impl AppState {
         Ok(run_id)
     }
 
+    /// Registers a run (`cancel_run` and a lock stop it): its id and the stop signal, which changes
+    /// or closes on either.
+    pub(crate) fn start_run(&self) -> Result<(String, watch::Receiver<()>)> {
+        let run_id = EntityId::new().to_string();
+        let (stop_tx, stop) = watch::channel(());
+        let mut runs = guard(&self.runs);
+        // Under the runs lock: a lock either sees this run or this start sees the lock.
+        if guard(&self.inner).is_none() {
+            return Err(AppError::locked());
+        }
+        runs.insert(run_id.clone(), stop_tx);
+        Ok((run_id, stop))
+    }
+
     /// Cancels every host of `run_id` not yet finished; each reports `Failed("Cancelled")`.
     pub fn cancel_run(&self, run_id: &str) -> Result<()> {
         guard(&self.runs)
@@ -103,7 +108,7 @@ impl AppState {
     }
 }
 
-fn check_hosts(ids: Vec<String>) -> Result<Vec<String>> {
+pub(crate) fn check_hosts(ids: Vec<String>) -> Result<Vec<String>> {
     if ids.is_empty() || ids.len() > HOSTS_MAX {
         return Err(AppError::invalid(format!("choose 1 to {HOSTS_MAX} hosts")));
     }
@@ -246,7 +251,7 @@ pub async fn cancel_run(state: State<'_, Arc<AppState>>, run_id: String) -> Resu
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::commands::hosts::{AuthType, HostForm, IdentityForm};
     use crate::commands::session::tests::{direct_host, live, until, AutoAnswer};
@@ -406,7 +411,7 @@ mod tests {
         }
     }
 
-    fn form(
+    pub(crate) fn form(
         label: &str,
         hostname: &str,
         port: u16,
