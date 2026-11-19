@@ -39,12 +39,15 @@ pub struct OpenSftp {
     /// The saved host behind the route, if any: a transfer resumes over it once a tab is gone.
     pub(crate) host: Option<String>,
     /// Cancelled by lock: file operations in flight stop.
-    stop: CancellationToken,
+    pub(crate) stop: CancellationToken,
 }
 
 impl OpenSftp {
     /// Runs one file operation, unless a lock stops it first.
-    async fn guarded<T>(&self, f: impl Future<Output = hopline_core::Result<T>>) -> Result<T> {
+    pub(crate) async fn guarded<T>(
+        &self,
+        f: impl Future<Output = hopline_core::Result<T>>,
+    ) -> Result<T> {
         tokio::select! {
             r = f => Ok(r?),
             _ = self.stop.cancelled() => Err(AppError::locked()),
@@ -110,7 +113,7 @@ impl From<RemoteEntry> for RemoteEntryDto {
     }
 }
 
-fn check_remote(p: &str) -> Result<()> {
+pub(crate) fn check_remote(p: &str) -> Result<()> {
     if p.is_empty() || p.len() > PATH_MAX || p.contains('\0') {
         return Err(AppError::invalid(
             "a remote path is 1 to 4096 bytes with no NUL",
@@ -146,7 +149,7 @@ pub(crate) fn resolve(p: &Path) -> PathBuf {
 }
 
 /// Hopline's data directory and its key store (which may live elsewhere), resolved.
-fn protected(p: &Paths) -> Arc<[PathBuf]> {
+pub(crate) fn protected(p: &Paths) -> Arc<[PathBuf]> {
     [&p.root, &p.keys].into_iter().map(|d| resolve(d)).collect()
 }
 
@@ -262,7 +265,7 @@ fn reroute(route: &RouteTarget, host: Option<&str>, tab_alive: bool) -> Result<R
 
 impl AppState {
     /// Lock drains the sessions, so a found one is never from before a lock.
-    fn open_sftp(&self, id: &str) -> Result<OpenSftp> {
+    pub(crate) fn open_sftp(&self, id: &str) -> Result<OpenSftp> {
         parse_id(id)?;
         guard(&self.sftp)
             .get(id)
@@ -333,6 +336,7 @@ impl AppState {
         for (_, o) in guard(&self.sftp).drain() {
             o.stop.cancel();
         }
+        self.stop_edits(None);
     }
 
     /// Forgets the session; transfers it started keep it until they end.
@@ -515,7 +519,13 @@ pub async fn sftp_open(
 #[tauri::command]
 #[specta::specta]
 pub async fn sftp_close(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
-    state.sftp_close(&id)
+    state.sftp_close(&id)?;
+    // The view is gone: its edits end with it (their copies are deleted off the runtime).
+    blocking(state.inner(), move |s| {
+        s.stop_edits(Some(&id));
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]

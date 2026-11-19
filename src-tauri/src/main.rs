@@ -7,7 +7,7 @@ mod state;
 mod transfers;
 
 use commands::{
-    hosts, keys, local, prompt, session, sftp, snippets, totp, tunnels, two_step, vault,
+    edit, hosts, keys, local, prompt, session, sftp, snippets, totp, tunnels, two_step, vault,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -86,6 +86,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sftp::transfer_resume,
             sftp::transfer_cancel,
             sftp::transfer_resolve,
+            edit::sftp_edit,
+            edit::sftp_edit_stop,
             local::local_info,
             local::open_local_session,
             prompt::respond_prompt,
@@ -113,6 +115,9 @@ fn main() {
     if let Some(d) = hopline_core::crypto::KeyStore::default_dir() {
         app_state.paths.keys = d;
     }
+    if let Some(c) = dirs::cache_dir() {
+        app_state.paths.edit = c.join("hopline").join("edit");
+    }
     let state = std::sync::Arc::new(app_state);
     let builder = specta_builder();
     let app = tauri::Builder::default();
@@ -124,6 +129,7 @@ fn main() {
     )]
     let app = app
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(state.clone())
         .invoke_handler(builder.invoke_handler())
         .build(tauri::generate_context!())
@@ -132,6 +138,7 @@ fn main() {
     app.run(move |_, ev| {
         if let tauri::RunEvent::Exit = ev {
             state.end_local_shells();
+            state.stop_edits(None);
         }
     });
 }

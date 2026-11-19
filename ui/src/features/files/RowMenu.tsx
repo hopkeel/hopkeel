@@ -1,8 +1,8 @@
 import { Menu } from "@base-ui/react/menu";
 import type { RemoteEntryDto } from "../../bindings";
 
-export type RowAction = "download" | "rename" | "chmod" | "copy" | "delete";
-const ITEMS: [RowAction | "edit", string][] = [
+export type RowAction = "download" | "rename" | "chmod" | "edit" | "copy" | "delete";
+const ITEMS: [RowAction, string][] = [
   ["download", "Download"],
   ["rename", "Rename"],
   ["chmod", "Permissions…"],
@@ -10,7 +10,9 @@ const ITEMS: [RowAction | "edit", string][] = [
   ["copy", "Copy path"],
 ];
 
-/** A row's ⋯ menu. Edit (open in an editor) arrives with Task 11. */
+/** A row's ⋯ menu. Edit opens the file in the OS default app; only a file (or a link to one) can be edited. */
+const editable = (e: RemoteEntryDto) => e.kind.type === "File" || (e.kind.type === "Symlink" && !e.kind.data.to_dir);
+
 export function RowMenu({ entry, onAction }: { entry: RemoteEntryDto; onAction: (a: RowAction) => void }) {
   return (
     <Menu.Root>
@@ -32,8 +34,8 @@ export function RowMenu({ entry, onAction }: { entry: RemoteEntryDto; onAction: 
               <Menu.Item
                 key={a}
                 className="rcard-mi"
-                disabled={a === "edit" || (a === "download" && entry.kind.type === "Other")}
-                onClick={() => a !== "edit" && onAction(a)}
+                disabled={(a === "edit" && !editable(entry)) || (a === "download" && entry.kind.type === "Other")}
+                onClick={() => onAction(a)}
               >
                 {label}
               </Menu.Item>

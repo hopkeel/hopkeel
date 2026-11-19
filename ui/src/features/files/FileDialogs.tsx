@@ -4,6 +4,7 @@ import { Confirm } from "../hosts/common";
 import { ChmodDialog } from "./ChmodDialog";
 import { NameDialog } from "./NameDialog";
 import type { RowAction } from "./RowMenu";
+import { startEdit } from "./useEdits";
 import { joinPath, parentOf, refresh, setFiles, startTransfer } from "./useSftp";
 
 export type Dialog =
@@ -70,6 +71,7 @@ export function useFileOps(tabId: string, id: string | null, path: string | null
       const [e] = list;
       if (!e) return;
       if (a === "download") download(list);
+      else if (a === "edit") void (id && startEdit(tabId, id, e));
       else if (a === "copy") void navigator.clipboard?.writeText(e.path).catch(() => {});
       else if (a === "delete") show({ kind: "delete", list });
       else show({ kind: a, e });

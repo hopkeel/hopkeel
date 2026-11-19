@@ -110,6 +110,10 @@ export const commands = {
 	transferResume: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("transfer_resume", { id }, options),
 	transferCancel: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("transfer_cancel", { id }, options),
 	transferResolve: (id: string, choice: ConflictChoice, applyToAll: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("transfer_resolve", { id, choice, applyToAll }, options),
+	/**  Opens `path` of an SFTP session in the OS default app; returns the edit id. */
+	sftpEdit: (id: string, path: string, onEvent: Channel<EditEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("sftp_edit", { id, path, onEvent }, options),
+	/**  Stops the edit and deletes its temp copy. */
+	sftpEditStop: (editId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("sftp_edit_stop", { editId }, options),
 	localInfo: (options?: InvokeOptions) => __TAURI_INVOKE<LocalInfo>("local_info", undefined, options),
 	openLocalSession: (cols: number, rows: number, shell: string | null, args: string[], cwd: string | null, onData: Channel<ArrayBuffer>, onEvent: Channel<SessionEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("open_local_session", { cols, rows, shell, args, cwd, onData, onEvent }, options),
 	/**  Answers a `prompt` event. Unknown or expired ids give `NotFound`. */
@@ -159,6 +163,14 @@ export type CodeOutcome = { type: "Unlocked" } | { type: "Wrong" } |
 export type ConflictChoice = "Replace" | "Skip" | 
 /**  `name (1).ext`. */
 "KeepBoth";
+
+export type EditEvent = 
+/**  A change reached the server; `at` is seconds since the Unix epoch. */
+{ type: "Uploaded"; data: {
+	at: number,
+} } | 
+/**  Not retried until the file changes again. */
+{ type: "UploadFailed"; data: string } | { type: "Stopped" };
 
 export type EntryKindDto = { type: "File" } | { type: "Dir" } | 
 /**  `target` is None when unreadable; `to_dir` is false when dangling. */

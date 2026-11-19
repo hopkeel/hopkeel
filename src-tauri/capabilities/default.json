@@ -85,6 +85,8 @@
     "allow-transfer-resume",
     "allow-transfer-cancel",
     "allow-transfer-resolve",
+    "allow-sftp-edit",
+    "allow-sftp-edit-stop",
     "allow-local-info",
     "allow-open-local-session",
     "allow-respond-prompt",

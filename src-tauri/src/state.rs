@@ -31,6 +31,8 @@ pub struct Paths {
     pub known_hosts: Option<PathBuf>,
     /// Where `import_ssh_dir` and the default `import_ssh_config` look.
     pub ssh_dir: PathBuf,
+    /// Private temp copies of files being edited in a local app; never inside `root`.
+    pub edit: PathBuf,
 }
 
 pub struct Unlocked {
@@ -146,6 +148,8 @@ pub struct AppState {
     pub tunnels: Arc<crate::commands::tunnels::TunnelManager>,
     /// Open SFTP sessions by id; lock drops them.
     pub sftp: crate::commands::sftp::SftpSessions,
+    /// Running edits by id; lock, closing their session and app exit stop them.
+    pub edits: crate::commands::edit::Edits,
     pub transfers: Arc<crate::transfers::TransferManager>,
     /// Transfer slots per SSH connection (ruling 10, P18): every SFTP session on one connection
     /// shares them. Dead connections are pruned on the next lookup.
@@ -200,12 +204,14 @@ impl AppState {
                 recent: root.join("recent.json"),
                 known_hosts: None,
                 ssh_dir,
+                edit: root.with_extension("edit"),
             },
             inner: Mutex::new(None),
             pool: Mutex::new(Arc::new(ConnectionPool::new())),
             sessions: Arc::default(),
             tunnels: Arc::default(),
             sftp: Default::default(),
+            edits: Default::default(),
             transfers: Arc::default(),
             slots: Mutex::default(),
             prompts: Arc::default(),

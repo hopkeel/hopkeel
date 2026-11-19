@@ -10,6 +10,8 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+# Opens the edit temp copy with the OS default app; called from Rust only, so no webview permission.
+tauri-plugin-opener = "=2.5.4"
 hopline-core = { path = "../crates/hopline-core" }
 # tauri-specta has no stable 2.x yet; these three rc/0.0 versions are pinned to resolve together.
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }

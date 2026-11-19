@@ -203,6 +203,9 @@
   align-items: center;
   gap: 12px;
 }
+.fv-erow {
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
+}
 .fv-tlabel {
   overflow: hidden;
   text-overflow: ellipsis;

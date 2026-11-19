@@ -72,6 +72,8 @@ const COMMANDS: &[&str] = &[
     "transfer_resume",
     "transfer_cancel",
     "transfer_resolve",
+    "sftp_edit",
+    "sftp_edit_stop",
     "local_info",
     "open_local_session",
     "respond_prompt",

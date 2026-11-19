@@ -9,6 +9,7 @@ import { Breadcrumbs } from "./Breadcrumbs";
 import { FileList, shown } from "./FileList";
 import { FileDialogs, useFileOps, type Dialog } from "./FileDialogs";
 import { useFilesShowing } from "./Attention";
+import { Edits } from "./Edits";
 import { Transfers } from "./Transfers";
 import { useOsDrop } from "./useOsDrop";
 import { parentOf, setFiles, useListing, useSftpSession, useTabFiles } from "./useSftp";
@@ -115,6 +116,7 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
           !session.error && !listing?.error && <p className="sp-empty">Loading…</p>
         )}
       </div>
+      <Edits tabId={tabId} />
       <Transfers tabId={tabId} ask={active && showing} who={who} />
       <FileDialogs dialog={dialog} ops={ops} onClose={() => setDialog(null)} />
     </div>
