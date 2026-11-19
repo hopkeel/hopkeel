@@ -445,15 +445,55 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 
   **Why:** colour-blind users and users sensitive to motion. `review`
 
-- **A-08** Text or icon on a button (owner rule, 2026-11-19). **Text label:** primary or committing
-  actions (Upload, Save, Connect), every button in a dialog, destructive actions, and any verb with
-  no widely recognised glyph. **Icon only:** repeated per-row actions in dense lists (transfer
-  pause/resume, cancel, retry, reveal) and toolbar actions with standard glyphs (refresh, new
-  folder, view toggle); each gets an `aria-label` and a tooltip (A-02) and the same hit target as a
-  text button. **Icon + text:** only the single main action of a toolbar. A failed row keeps its
-  retry visible, not hover-only. Button labels never wrap (`white-space: nowrap`).
+- **A-08** Buttons: text, icon, or icon + text (owner rule, 2026-11-19). Decide by walking this
+  list top to bottom; **the first match wins**. Never decide per screen; if an action is missing
+  from the table below, add a row here in the same change.
 
-  **Why:** dense lists stay scannable; decisions and destructive actions stay unambiguous. `review`
+  1. **Inside a dialog, a confirm prompt or a form footer** → **text**. Choices must read
+     unambiguously (Replace / Keep both / Skip, Cancel / Sign in).
+  2. **Destructive or irreversible** (delete, discard, remove, disconnect, stop N transfers) →
+     **text**, in the danger style when it commits.
+  3. **The one primary action of a surface** (a tab, a panel header, a run, an editor) → **icon +
+     text**. At most one per surface; everything else in that bar follows rules 4–6.
+  4. **No icon in the table below** → **text**. Never invent a glyph for a verb people would
+     have to guess (Re-run failed, Install on hosts…, Rotate…).
+  5. **Repeated on every row of a list or table** → **icon only**, but a row in a failed or
+     attention state shows its recovery action (Retry, Answer) permanently, not on hover.
+  6. **Toolbar or header action whose icon is in the table** → **icon only**.
+
+  **Every icon-only button** has an `aria-label` that is the verb (A-02), a tooltip with the same
+  words plus its shortcut, and a 28 × 28 px hit target (30 in the title bar). **Icons:** inline
+  stroke SVG, `currentColor`, 14 px in buttons (16 in the title bar), stroke 1.3–1.5,
+  `aria-hidden="true"` (the button carries the name). **Labels:** sentence case, a verb first, an
+  ellipsis when the action opens a dialog (`Run again…`), never wrapped (`white-space: nowrap`).
+  **Status is not a button:** a status cell shows an icon *plus* its text (check + `Exit 0`, cross +
+  the error, spinner + `Running…`); colour is never the only signal (A-07). Counts and summaries
+  stay text.
+
+  | Action | Icon (shape) | Default form |
+  |---|---|---|
+  | Close / dismiss | × | icon |
+  | New / add | + | icon (icon + text if primary: `+ New host`) |
+  | Refresh / reload | circular arrow | icon |
+  | Run / run again / connect | play triangle or circular arrow | icon + text when primary |
+  | Stop / cancel a running task | filled square | icon (text inside dialogs) |
+  | Pause / resume | two bars / play triangle | icon |
+  | Retry | circular arrow | icon; stays visible on a failed row |
+  | Copy / copy all | two overlapping squares | icon |
+  | Edit | pencil | icon |
+  | Reveal / open in folder | folder with arrow | icon |
+  | Upload / download | arrow up / down into a tray | icon (icon + text if primary) |
+  | Search | magnifier | icon (title-bar search is the pill) |
+  | Filter | funnel | icon |
+  | More actions | ⋯ | icon, opens a menu (menu items are text) |
+  | Maximize / restore a region | ⤢ / ⤡ | icon |
+  | View toggle (list / grid) | rows / grid | icon, `aria-pressed` |
+  | Settings | gear | icon |
+  | Delete / remove / discard | — | text (rule 2) |
+  | Anything not listed | — | text (rule 4) |
+
+  **Why:** one rule set for every screen; dense lists stay scannable while decisions and
+  destructive actions stay unambiguous. Owner, 2026-11-19. `review`
 
 ## Security and secrets
 
