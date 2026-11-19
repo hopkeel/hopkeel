@@ -731,6 +731,10 @@ textarea {
 .key-steps td {
   overflow-wrap: anywhere;
 }
+/* Buttons size to their label and the row never wraps. */
+.key-acts {
+  flex-wrap: nowrap;
+}
 .key-rotate {
   width: 100%;
 }

@@ -492,6 +492,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | Show / hide hidden items | eye / eye with slash | icon, aria-pressed |
   | Show / hide a panel (Views, Rail) | panel-split glyph | icon, aria-pressed (30 px in the title bar) |
   | Settings | gear | icon |
+  | Rename in place | pencil + dashed underline on the name | the name itself is the control |
   | Delete / remove / discard | — | text (rule 2) |
   | Anything not listed | — | text (rule 4) |
 

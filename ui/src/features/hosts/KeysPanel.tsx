@@ -7,6 +7,7 @@ import { ReportView } from "./ImportDialog";
 import { InstallKeyDialog } from "./InstallKeyDialog";
 import { RotateKeyDialog } from "./RotateKeyDialog";
 import { IconButton } from "../../app/icons";
+import { InlineRename } from "../../app/InlineRename";
 
 const DAY = 86_400_000;
 function age(created: string, now = Date.now()) {
@@ -132,8 +133,7 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
   const [pub, setPub] = useState("");
   const [note, setNote] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  const [rename, setRename] = useState<string | null>(null);
-  const [pass, setPass] = useState<{ old: string; next: string } | null>(null);
+  const [pass, setPass] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [hostsDialog, setHostsDialog] = useState<"install" | "rotate" | null>(null);
   const a = age(k.created);
@@ -154,15 +154,11 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
     el.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000); // revoking at once can cancel the download
   };
-  const run = async (f: () => Promise<unknown>) => {
-    const e = await mutate(f);
-    setErr(e);
-    return e;
-  };
-
   return (
     <section className="detail" aria-label={`Key ${k.label}`}>
-      <h3>{k.label}</h3>
+      <h3>
+        <InlineRename name={k.label} kind="key" onSave={(next) => mutate(() => commands.renameKey(k.id, next))} />
+      </h3>
       <p className="dim">
         {k.key_type} · created {k.created}
       </p>
@@ -200,74 +196,19 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
           No host signs in with this key, so there is nothing to rotate.
         </p>
       )}
-      {rename !== null ? (
-        <form
-          className="row"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (!(await run(() => commands.renameKey(k.id, rename)))) setRename(null);
-          }}
+      <div className="row key-acts">
+        <button className="btn btn-sm" onClick={() => setPass(true)}>
+          Change passphrase…
+        </button>
+        <button
+          className="btn btn-sm btn-danger"
+          disabled={usedBy.length > 0}
+          aria-describedby={usedBy.length ? `inuse-${k.id}` : undefined}
+          onClick={() => setConfirm(true)}
         >
-          <input aria-label="New key name" value={rename} required onChange={(e) => setRename(e.target.value)} />
-          <button className="btn btn-sm btn-primary">Rename</button>
-          <button type="button" className="btn btn-sm" onClick={() => setRename(null)}>
-            Cancel
-          </button>
-        </form>
-      ) : pass !== null ? (
-        <form
-          className="col"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            const r = await run(() => commands.changeKeyPassphrase(k.id, pass.old || null, pass.next || null));
-            setPass(r ? { old: "", next: "" } : null);
-          }}
-        >
-          {k.has_passphrase && (
-            <label>
-              Current passphrase
-              <input
-                type="password"
-                autoComplete="current-password"
-                value={pass.old}
-                onChange={(e) => setPass({ ...pass, old: e.target.value })}
-              />
-            </label>
-          )}
-          <label>
-            New passphrase (blank removes it)
-            <input
-              type="password"
-              autoComplete="new-password"
-              value={pass.next}
-              onChange={(e) => setPass({ ...pass, next: e.target.value })}
-            />
-          </label>
-          <div className="row">
-            <button className="btn btn-sm btn-primary">Change passphrase</button>
-            <button type="button" className="btn btn-sm" onClick={() => setPass(null)}>
-              Cancel
-            </button>
-          </div>
-        </form>
-      ) : (
-        <div className="row">
-          <button className="btn btn-sm" onClick={() => setRename(k.label)}>
-            Rename
-          </button>
-          <button className="btn btn-sm" onClick={() => setPass({ old: "", next: "" })}>
-            Change passphrase
-          </button>
-          <button
-            className="btn btn-sm btn-danger"
-            disabled={usedBy.length > 0}
-            aria-describedby={usedBy.length ? `inuse-${k.id}` : undefined}
-            onClick={() => setConfirm(true)}
-          >
-            Delete
-          </button>
-        </div>
-      )}
+          Delete
+        </button>
+      </div>
       {usedBy.length > 0 && (
         <p id={`inuse-${k.id}`} className="dim small">
           Can't delete while an identity uses it.
@@ -278,6 +219,7 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
           {err}
         </p>
       )}
+      {pass && <PassphraseDialog k={k} onClose={() => setPass(false)} />}
       {hostsDialog === "install" && <InstallKeyDialog k={k} onClose={() => setHostsDialog(null)} />}
       {hostsDialog === "rotate" && <RotateKeyDialog k={k} onClose={() => setHostsDialog(null)} />}
       {confirm && (
@@ -294,6 +236,59 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
         />
       )}
     </section>
+  );
+}
+
+function PassphraseDialog({ k, onClose }: { k: KeySummary; onClose: () => void }) {
+  const [pass, setPass] = useState({ old: "", next: "" });
+  const [err, setErr] = useState<string | null>(null);
+  return (
+    <Modal title={`Change passphrase of ${k.label}`} onClose={onClose}>
+      <form
+        className="col"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          const r = await mutate(() => commands.changeKeyPassphrase(k.id, pass.old || null, pass.next || null));
+          setPass({ old: "", next: "" });
+          if (r) setErr(r);
+          else onClose();
+        }}
+      >
+        {k.has_passphrase && (
+          <label>
+            Current passphrase
+            <input
+              type="password"
+              autoComplete="current-password"
+              value={pass.old}
+              onChange={(e) => setPass({ ...pass, old: e.target.value })}
+            />
+          </label>
+        )}
+        <label>
+          New passphrase (blank removes it)
+          <input
+            type="password"
+            autoComplete="new-password"
+            value={pass.next}
+            onChange={(e) => setPass({ ...pass, next: e.target.value })}
+          />
+        </label>
+        {err && (
+          <p role="alert" className="err">
+            {err}
+          </p>
+        )}
+        <div className="dlg-actions key-acts">
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary">
+            Change passphrase
+          </button>
+        </div>
+      </form>
+    </Modal>
   );
 }
 

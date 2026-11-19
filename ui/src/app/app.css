@@ -508,3 +508,53 @@ body:has([role="dialog"][data-open]) :is(.tablist, .new-tab, .bar-actions) {
 .status-cell[data-state="failed"] {
   color: var(--warning);
 }
+
+/* Rename in place (A-08, P71): the name is the control, with a dashed underline and a pencil. */
+.rn {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 2px 4px;
+  margin: -2px -4px;
+  border-radius: 6px;
+  cursor: text;
+}
+.rn-t {
+  overflow: hidden;
+  padding-bottom: 1px;
+  border-bottom: 1px dashed var(--border);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.rn-i {
+  flex: none;
+  color: var(--text-dim);
+}
+.rn:hover {
+  background: var(--line);
+}
+.rn:hover .rn-t {
+  border-bottom-color: var(--text-dim);
+}
+.rn:hover .rn-i {
+  color: var(--text);
+}
+.rn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.rn-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.rn-in {
+  font: inherit;
+}
+.rn-err {
+  font-size: 12px;
+  font-weight: 400;
+}
