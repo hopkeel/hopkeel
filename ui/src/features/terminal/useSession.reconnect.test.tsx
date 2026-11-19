@@ -1,4 +1,5 @@
 import { act, renderHook } from "@testing-library/react";
+import { StrictMode } from "react";
 import { expect, it, vi } from "vitest";
 
 const { connect, sessionClose, cancelConnect, pending } = vi.hoisted(() => {
@@ -125,4 +126,24 @@ it("closing the tab mid-dial cancels the dial; closing a live one does not", asy
   await act(async () => pending.pop()?.("b9"));
   live.unmount();
   expect(cancelConnect).toHaveBeenCalledTimes(1);
+});
+
+it("a StrictMode double mount leaves exactly one live dial (task R fix 2)", async () => {
+  connect.mockClear();
+  cancelConnect.mockClear();
+  const id = useSessions.getState().open({ quick: "a@b" }, "h");
+  renderHook(
+    () =>
+      useSession(
+        id,
+        term(() => {}),
+      ),
+    { wrapper: StrictMode },
+  );
+  await tick();
+  const attempts = connect.mock.calls.map((c) => (c as unknown as unknown[])[7]);
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0]).not.toBe(attempts[1]);
+  // The first mount's dial is cancelled (the backend refuses it even if this arrives first); the second stays.
+  expect(cancelConnect.mock.calls).toEqual([[attempts[0]]]);
 });

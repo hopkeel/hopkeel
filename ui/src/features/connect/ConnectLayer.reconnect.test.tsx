@@ -255,6 +255,8 @@ it("a retry that comes up keeps the reconnecting look and title through the fade
   expect(container.querySelector(".co")?.hasAttribute("data-leaving")).toBe(true);
   expect(container.querySelector(".co")?.getAttribute("data-mode")).toBe("reconnecting");
   expect(screen.getByRole("heading", { name: "Reconnecting to prod-db" })).toBeInTheDocument();
+  // Nothing left to cancel: the try is up.
+  expect(screen.queryByRole("button", { name: "Cancel reconnect" })).toBeNull();
   act(() => vi.advanceTimersByTime(800));
   expect(container.querySelector(".co")).toBeNull();
 });

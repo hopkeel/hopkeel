@@ -312,7 +312,22 @@ pub struct Dial {
     stop: tokio::sync::Notify,
 }
 
-pub type Dials = Mutex<HashMap<String, Arc<Dial>>>;
+/// Cancels kept for attempts not yet registered, oldest dropped first.
+const EARLY_CANCELS: usize = 1024;
+
+/// Tab connects by attempt id: those dialing, and cancels that arrived before their connect (the
+/// two IPC calls race: StrictMode's double mount, a pane closed right after opening).
+#[derive(Default)]
+pub struct DialTable {
+    live: HashMap<String, Arc<Dial>>,
+    early: std::collections::VecDeque<String>,
+}
+
+pub type Dials = Mutex<DialTable>;
+
+fn cancelled() -> AppError {
+    AppError::new("Cancelled", "connect cancelled")
+}
 
 /// An attempt id is the UI's (`crypto.randomUUID()`): short, ASCII letters, digits and dashes.
 fn check_attempt(id: &str) -> Result<()> {
@@ -354,7 +369,7 @@ struct Unregister<'a>(&'a Dials, String);
 
 impl Drop for Unregister<'_> {
     fn drop(&mut self) {
-        guard(self.0).remove(&self.1);
+        guard(self.0).live.remove(&self.1);
     }
 }
 
@@ -383,10 +398,14 @@ impl AppState {
         let dial = Arc::new(Dial::default());
         {
             let mut d = guard(&self.dials);
-            if d.contains_key(&attempt) {
+            if let Some(i) = d.early.iter().position(|e| *e == attempt) {
+                d.early.remove(i);
+                return Err(cancelled());
+            }
+            if d.live.contains_key(&attempt) {
                 return Err(AppError::invalid("attempt already dialing"));
             }
-            d.insert(attempt.clone(), dial.clone());
+            d.live.insert(attempt.clone(), dial.clone());
         }
         let _unregister = Unregister(&self.dials, attempt.clone());
         let emitter = Arc::new(AttemptEmitter {
@@ -396,18 +415,26 @@ impl AppState {
         });
         tokio::select! {
             biased;
-            () = dial.stop.notified() => Err(AppError::new("Cancelled", "connect cancelled")),
+            () = dial.stop.notified() => Err(cancelled()),
             r = self.connect(emitter, host_id, quick, cols, rows, detect_os, on_data, on_event) => r,
         }
     }
 
-    /// Stops a dialing attempt. An unknown attempt (already finished) is not an error.
+    /// Stops a dialing attempt. An attempt not registered yet is remembered, so its connect is
+    /// refused when it arrives; one that already finished leaves a record that ages out.
     pub fn cancel_connect(&self, attempt: &str) -> Result<()> {
         check_attempt(attempt)?;
-        if let Some(d) = guard(&self.dials).get(attempt) {
-            d.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+        let mut d = guard(&self.dials);
+        if let Some(dial) = d.live.get(attempt) {
+            dial.cancelled
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             // Stores a permit when the select has not polled yet.
-            d.stop.notify_one();
+            dial.stop.notify_one();
+        } else {
+            if d.early.len() == EARLY_CANCELS {
+                d.early.pop_front();
+            }
+            d.early.push_back(attempt.to_owned());
         }
         Ok(())
     }
@@ -1837,7 +1864,7 @@ pub(crate) mod tests {
                 .await
             })
         };
-        until("registered", || guard(&s.dials).contains_key("a-1")).await;
+        until("registered", || guard(&s.dials).live.contains_key("a-1")).await;
         // A second connect under the same attempt id is refused.
         let nop: Sink<Vec<u8>> = Arc::new(|_| {});
         let nop_e: Sink<SessionEvent> = Arc::new(|_| {});
@@ -1864,7 +1891,52 @@ pub(crate) mod tests {
             t.elapsed() < std::time::Duration::from_secs(1),
             "stopped at once"
         );
-        assert!(guard(&s.dials).is_empty(), "the attempt is forgotten");
+        assert!(guard(&s.dials).live.is_empty(), "the attempt is forgotten");
+    }
+
+    /// Task R fix 2: a cancel that reaches the backend before its connect (StrictMode, a pane
+    /// closed right after opening) still wins: that connect returns `Cancelled` and never dials.
+    #[tokio::test]
+    async fn cancel_before_connect_never_dials() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = silent.local_addr().unwrap().port();
+        s.cancel_connect("early-1").unwrap();
+        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        let nop: Sink<Vec<u8>> = Arc::new(|_| {});
+        let nop_e: Sink<SessionEvent> = Arc::new(|_| {});
+        let quick = Some(format!("u@127.0.0.1:{port}"));
+        let got = tokio::time::timeout(
+            std::time::Duration::from_secs(1),
+            s.connect_attempt(
+                "early-1".into(),
+                rec,
+                None,
+                quick,
+                80,
+                24,
+                false,
+                nop,
+                nop_e,
+            ),
+        )
+        .await
+        .expect("refused at once");
+        assert_eq!(got.err().unwrap().kind, "Cancelled");
+        let dialled =
+            tokio::time::timeout(std::time::Duration::from_millis(200), silent.accept()).await;
+        assert!(dialled.is_err(), "nothing connected to the server");
+        assert!(guard(&s.dials).live.is_empty());
+        // The early cancel is used up, and the record is bounded.
+        for i in 0..2000 {
+            s.cancel_connect(&format!("x-{i}")).unwrap();
+        }
+        assert_eq!(guard(&s.dials).early.len(), EARLY_CANCELS);
+        assert!(!guard(&s.dials)
+            .early
+            .iter()
+            .any(|e| e == "early-1" || e == "x-0"));
     }
 
     /// Answers host keys AcceptOnce and holds every other prompt, recording all of them.
@@ -1935,6 +2007,62 @@ pub(crate) mod tests {
         assert!(pool.take_new_host_keys().is_empty());
         assert_eq!(s.with(|u| Ok(u.vault.known_hosts().count())).unwrap(), 0);
         assert_eq!(pool.live_count(), base);
+    }
+
+    /// Task R fix 2: a cancel that beat its connect leaves the route free: the refused connect
+    /// holds no pool slot, and the next attempt on the same route connects at once.
+    #[tokio::test]
+    async fn live_cancel_before_connect_leaves_the_route_free() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let pool = guard(&s.pool).clone();
+        let base = pool.live_count();
+        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        s.cancel_connect("pre-1").unwrap();
+        let (_data, _events, on_data, on_event) = capture();
+        let quick = Some("test@127.0.0.1:2201".to_string());
+        let got = s
+            .connect_attempt(
+                "pre-1".into(),
+                rec.clone(),
+                None,
+                quick.clone(),
+                80,
+                24,
+                false,
+                on_data,
+                on_event,
+            )
+            .await;
+        assert_eq!(got.err().unwrap().kind, "Cancelled");
+        assert!(guard(&rec.0).is_empty(), "never dialled, so never asked");
+        assert_eq!(pool.live_count(), base);
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let (_data, _events, on_data, on_event) = capture();
+        let id = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            s.connect_attempt(
+                "pre-2".into(),
+                auto,
+                None,
+                quick,
+                80,
+                24,
+                false,
+                on_data,
+                on_event,
+            ),
+        )
+        .await
+        .expect("the next attempt dialled at once")
+        .unwrap();
+        s.session_close(id).await.unwrap();
     }
 
     /// Task R fix 1: Cancel during sign-in ends the dial with no prompt after it and no pooled

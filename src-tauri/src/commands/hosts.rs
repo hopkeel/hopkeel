@@ -1129,6 +1129,46 @@ mod tests {
         assert_eq!(s.save_host(f).unwrap_err().kind, "InvalidInput");
     }
 
+    /// Task R: the listed route (`chain_labels` + the host) is the dialled one, hop for hop, also
+    /// with nested and repeated jumps, so a lost hop's index marks the right node.
+    #[tokio::test]
+    async fn chain_labels_match_the_dialled_route_with_nested_jumps() {
+        let (_d, s) = unlocked().await;
+        let host_form = |l: &str| HostForm {
+            username: Some("u".into()),
+            ..host_form(l)
+        };
+        let a = s.save_host(host_form("a")).unwrap();
+        let mut f = host_form("b");
+        f.jump = Some(vec![a.clone()]);
+        let b = s.save_host(f).unwrap();
+        let mut f = host_form("c");
+        f.jump = Some(vec![b.clone(), a.clone()]);
+        let c = s.save_host(f).unwrap();
+        let mut f = host_form("db");
+        f.jump = Some(vec![c, b]);
+        let db = s.save_host(f).unwrap();
+        let row = s
+            .list_hosts()
+            .unwrap()
+            .into_iter()
+            .find(|h| h.id == db)
+            .unwrap();
+        let dialled: Vec<String> = s
+            .with(|u| {
+                let log = hopline_core::ssh::ConnLog::new(|_| {});
+                Ok(
+                    hopline_core::ssh::chain::build_hops(&u.vault, &u.keys, parse_id(&db)?, &log)?
+                        .into_iter()
+                        .map(|h| h.label)
+                        .collect(),
+                )
+            })
+            .unwrap();
+        assert_eq!(dialled, ["a", "b", "c", "db"]);
+        assert_eq!([row.chain_labels, vec![row.label]].concat(), dialled);
+    }
+
     #[tokio::test]
     async fn hosts_list_with_chain() {
         let (_d, s) = unlocked().await;

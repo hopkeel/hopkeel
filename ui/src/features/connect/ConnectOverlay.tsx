@@ -113,7 +113,8 @@ export function Overlay({
 }) {
   const failed = nodes.find((x) => x.state === "failed");
   const panel = `connlog-${id}`;
-  const actions = mode === "reconnecting" || (s.state === "closed" && (failed || mode));
+  // Reconnecting's Cancel is gone once the try is up (the overlay is only fading out).
+  const actions = mode === "reconnecting" ? s.state === "connecting" : s.state === "closed" && (failed || mode);
   return (
     <div
       className="co"
