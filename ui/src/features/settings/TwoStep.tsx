@@ -13,18 +13,20 @@ export function TwoStep({ onToast }: { readonly onToast: (text: string) => void 
   const [setup, setSetup] = useState<TwoStepSetup | null>(null);
   // Whether the backend holds a setup key, for the unmount cleanup below.
   const pending = useRef(false);
+  const mounted = useRef(false);
   const show = (s: TwoStepSetup | null) => {
     pending.current = s !== null;
     setSetup(s);
   };
   // Leaving Security (or Settings) with the panel open drops the key in the backend. Here rather than in the panel:
   // a StrictMode remount runs this cleanup before any setup exists, so it never cancels a live one.
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
       if (pending.current) void commands.cancelTwoStepSetup().catch(() => {});
-    },
-    [],
-  );
+    };
+  }, []);
   const [turningOff, setTurningOff] = useState(false);
   const [starting, setStarting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -52,7 +54,10 @@ export function TwoStep({ onToast }: { readonly onToast: (text: string) => void 
     if (starting) return;
     setStarting(true);
     try {
-      show(await commands.beginTwoStepSetup());
+      const started = await commands.beginTwoStepSetup();
+      // The page went away while the key was being made: drop it now rather than leave it in the backend.
+      if (!mounted.current) return void commands.cancelTwoStepSetup().catch(() => {});
+      show(started);
     } catch (x) {
       setErr(isAppError(x) ? x.message : "Two-step setup could not start.");
     }

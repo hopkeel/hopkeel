@@ -101,6 +101,18 @@ it("leaving the page with the panel open drops the key in the backend; StrictMod
   expect(cancel).toHaveBeenCalledTimes(1);
 });
 
+it("a setup that starts after the page has gone is cancelled at once", async () => {
+  let resolve: (v: typeof SETUP) => void = () => {};
+  begin.mockReturnValueOnce(new Promise((r) => (resolve = r)));
+  const { unmount } = render(<TwoStep onToast={() => {}} />);
+  await screen.findByText("Off");
+  await userEvent.click(sw());
+  unmount();
+  expect(cancel).not.toHaveBeenCalled();
+  resolve(SETUP);
+  await vi.waitFor(() => expect(cancel).toHaveBeenCalledTimes(1));
+});
+
 it("unmounting with no setup open cancels nothing", async () => {
   const { unmount } = render(<TwoStep onToast={() => {}} />);
   await screen.findByText("Off");
