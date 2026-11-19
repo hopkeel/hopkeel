@@ -5,7 +5,7 @@ mod error;
 mod menu;
 mod state;
 
-use commands::{hosts, keys, prompt, session, vault};
+use commands::{hosts, keys, local, prompt, session, vault};
 use tauri_specta::{collect_commands, Builder};
 
 /// Every command the webview may call; `build.rs` lists the same names for the ACL.
@@ -49,6 +49,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             session::session_resize,
             session::session_ack,
             session::session_close,
+            local::local_info,
+            local::open_local_session,
             prompt::respond_prompt,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.
@@ -70,19 +72,27 @@ fn main() {
     if let Some(d) = hopline_core::crypto::KeyStore::default_dir() {
         app_state.paths.keys = d;
     }
+    let state = std::sync::Arc::new(app_state);
     let builder = specta_builder();
     let app = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let app = app.menu(menu::app_menu);
     #[expect(
         clippy::expect_used,
-        reason = "startup: if the Tauri runtime cannot run there is no app, and the panic says why"
+        reason = "startup: if the Tauri runtime cannot start there is no app, and the panic says why"
     )]
-    app.plugin(tauri_plugin_dialog::init())
-        .manage(std::sync::Arc::new(app_state))
+    let app = app
+        .plugin(tauri_plugin_dialog::init())
+        .manage(state.clone())
         .invoke_handler(builder.invoke_handler())
-        .run(tauri::generate_context!())
-        .expect("error while running Hopline");
+        .build(tauri::generate_context!())
+        .expect("error while building Hopline");
+    // Nothing is dropped at process exit, so local shells are ended here rather than left orphaned.
+    app.run(move |_, ev| {
+        if let tauri::RunEvent::Exit = ev {
+            state.end_local_shells();
+        }
+    });
 }
 
 #[cfg(test)]

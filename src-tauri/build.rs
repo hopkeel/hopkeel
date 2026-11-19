@@ -38,6 +38,8 @@ const COMMANDS: &[&str] = &[
     "session_resize",
     "session_ack",
     "session_close",
+    "local_info",
+    "open_local_session",
     "respond_prompt",
 ];
 

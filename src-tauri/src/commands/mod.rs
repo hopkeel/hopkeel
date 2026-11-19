@@ -2,6 +2,7 @@
 //! `AppState` method so tests can call the logic without an `AppHandle`.
 pub mod hosts;
 pub mod keys;
+pub mod local;
 pub mod prompt;
 pub mod session;
 pub mod vault;

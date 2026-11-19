@@ -51,6 +51,8 @@
     "allow-session-resize",
     "allow-session-ack",
     "allow-session-close",
+    "allow-local-info",
+    "allow-open-local-session",
     "allow-respond-prompt"
   ]
 }

@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use hopline_core::crypto::KeyStore;
+use hopline_core::local::LocalShell;
 use hopline_core::model::EntityId;
 use hopline_core::ssh::known_hosts::KnownHosts;
 use hopline_core::ssh::{Connection, ConnectionPool, ShellChannel};
@@ -35,10 +36,36 @@ pub struct Unlocked {
     pub vault: Vault,
 }
 
+/// What a session's shell runs over.
+#[derive(Clone)]
+pub enum Shell {
+    Ssh {
+        /// The pool holds connections weakly; this keeps the route up while the tab is open.
+        _conn: Arc<Connection>,
+        shell: Arc<ShellChannel>,
+    },
+    /// The built-in "This device" host: a local pty.
+    Local(Arc<LocalShell>),
+}
+
+impl Shell {
+    pub async fn write(&self, data: &[u8]) -> Result<()> {
+        match self {
+            Shell::Ssh { shell, .. } => Ok(shell.write(data).await?),
+            Shell::Local(l) => Ok(l.write(data).await?),
+        }
+    }
+
+    pub async fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        match self {
+            Shell::Ssh { shell, .. } => Ok(shell.resize(cols, rows).await?),
+            Shell::Local(l) => Ok(l.resize(cols, rows)?),
+        }
+    }
+}
+
 pub struct Session {
-    /// The pool holds connections weakly; this keeps the route up while the tab is open.
-    pub _conn: Arc<Connection>,
-    pub shell: Arc<ShellChannel>,
+    pub shell: Shell,
     pub pump: tokio::task::JoinHandle<()>,
     pub on_event: crate::commands::session::Sink<crate::commands::session::SessionEvent>,
     /// Output flow control shared with the pump.
@@ -46,11 +73,16 @@ pub struct Session {
 }
 
 impl Session {
-    /// Ends the session from our side: stop the pump, close the channel, tell the UI.
-    /// sshd does not answer a client close while the shell runs, so nothing is awaited.
+    /// Ends the session from our side: stop the pump, close the channel (hang up a local shell),
+    /// tell the UI. sshd does not answer a client close while the shell runs, so nothing is awaited.
     pub async fn end(self) {
         self.pump.abort();
-        let _ = self.shell.close().await;
+        match &self.shell {
+            Shell::Ssh { shell, .. } => {
+                let _ = shell.close().await;
+            }
+            Shell::Local(l) => l.terminate(),
+        }
         (self.on_event)(crate::commands::session::SessionEvent::Closed(None));
     }
 }

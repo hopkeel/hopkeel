@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 
 use super::prompt::{PromptRequest, PROMPT_EVENT};
 use crate::error::{AppError, Result};
-use crate::state::{blocking, guard, parse_id, AppState, Emitter, Session};
+use crate::state::{blocking, guard, parse_id, AppState, Emitter, Session, Shell};
 
 const DEFAULT_TERM: &str = "xterm-256color";
 
@@ -457,41 +457,55 @@ impl AppState {
             let _ = blocking(self, move |s| s.record_recent(&h.to_string())).await;
         }
         let events = std::mem::replace(&mut shell.events, mpsc::channel(1).1);
+        let probe = {
+            let conn = conn.clone();
+            async move { conn.detect_os().await }
+        };
+        let shell = Shell::Ssh {
+            _conn: conn,
+            shell: Arc::new(shell),
+        };
+        self.register(shell, events, on_data, on_event, probe)
+    }
+
+    /// Starts pumping a shell's events and registers its session; returns the session id. Nothing
+    /// is awaited, so a dropped caller never leaves a registered session behind.
+    pub(crate) fn register(
+        self: &Arc<Self>,
+        shell: Shell,
+        events: mpsc::Receiver<ShellEvent>,
+        on_data: Sink<Vec<u8>>,
+        on_event: Sink<SessionEvent>,
+        probe: impl Future<Output = Option<OsInfo>> + Send + 'static,
+    ) -> Result<String> {
         let id = hopline_core::model::EntityId::new().to_string();
-        {
-            let mut sessions = guard(&self.sessions);
-            if guard(&self.inner).is_none() {
-                return Err(AppError::locked());
-            }
-            let (all, sid) = (self.sessions.clone(), id.clone());
-            let events_sink = on_event.clone();
-            let credit = Arc::new(Credit::new());
-            let c = credit.clone();
-            let probe = {
-                let conn = conn.clone();
-                async move { conn.detect_os().await }
-            };
-            let pump = tokio::spawn(async move {
-                forward(events, c, on_data, on_event, probe).await;
-                // Drops the session's Arc<Connection>, letting the pool evict it.
-                guard(&all).remove(&sid);
-            });
-            // Still under the sessions lock, so the pump cannot remove before this insert.
-            sessions.insert(
-                id.clone(),
-                Session {
-                    _conn: conn,
-                    shell: Arc::new(shell),
-                    pump,
-                    on_event: events_sink,
-                    credit,
-                },
-            );
+        let mut sessions = guard(&self.sessions);
+        if guard(&self.inner).is_none() {
+            return Err(AppError::locked());
         }
+        let (all, sid) = (self.sessions.clone(), id.clone());
+        let events_sink = on_event.clone();
+        let credit = Arc::new(Credit::new());
+        let c = credit.clone();
+        let pump = tokio::spawn(async move {
+            forward(events, c, on_data, on_event, probe).await;
+            // Drops the session's shell (an SSH session's Arc<Connection>, letting the pool evict it).
+            guard(&all).remove(&sid);
+        });
+        // Still under the sessions lock, so the pump cannot remove before this insert.
+        sessions.insert(
+            id.clone(),
+            Session {
+                shell,
+                pump,
+                on_event: events_sink,
+                credit,
+            },
+        );
         Ok(id)
     }
 
-    fn session_shell(&self, id: &str) -> Result<Arc<hopline_core::ssh::ShellChannel>> {
+    fn session_shell(&self, id: &str) -> Result<Shell> {
         guard(&self.sessions)
             .get(id)
             .map(|s| s.shell.clone())
@@ -499,7 +513,7 @@ impl AppState {
     }
 
     pub async fn session_write(&self, id: String, data: Vec<u8>) -> Result<()> {
-        Ok(self.session_shell(&id)?.write(&data).await?)
+        self.session_shell(&id)?.write(&data).await
     }
 
     /// The UI has written `bytes` more of this session's output.
@@ -513,7 +527,7 @@ impl AppState {
     }
 
     pub async fn session_resize(&self, id: String, cols: u16, rows: u16) -> Result<()> {
-        Ok(self.session_shell(&id)?.resize(cols, rows).await?)
+        self.session_shell(&id)?.resize(cols, rows).await
     }
 
     /// Ends the session at once and delivers `Closed(None)`; its connection is released.

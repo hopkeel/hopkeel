@@ -59,6 +59,8 @@ export const commands = {
 	/**  Acknowledges output the terminal has written, so the backend keeps sending. */
 	sessionAck: (id: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_ack", { id, bytes }, options),
 	sessionClose: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_close", { id }, options),
+	localInfo: (options?: InvokeOptions) => __TAURI_INVOKE<LocalInfo>("local_info", undefined, options),
+	openLocalSession: (cols: number, rows: number, shell: string | null, args: string[], cwd: string | null, onData: Channel<ArrayBuffer>, onEvent: Channel<SessionEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("open_local_session", { cols, rows, shell, args, cwd, onData, onEvent }, options),
 	/**  Answers a `prompt` event. Unknown or expired ids give `NotFound`. */
 	respondPrompt: (promptId: string, response: PromptResponse, options?: InvokeOptions) => __TAURI_INVOKE<null>("respond_prompt", { promptId, response }, options),
 };
@@ -215,6 +217,16 @@ export type KnownHostSummary = {
 export type LoadErrorDto = {
 	path: string,
 	reason: string,
+};
+
+/**  What the "This device" row and the Settings placeholders show. */
+export type LocalInfo = {
+	/**  This device's OS, detected once; null when nothing usable was found. */
+	os: OsInfoDto | null,
+	/**  The shell started when Settings names none. */
+	shell: string,
+	/**  The folder a shell starts in when Settings names none. */
+	home: string,
 };
 
 export type LogLevelDto = "Info" | "Warn" | "Error";

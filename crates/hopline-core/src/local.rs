@@ -1,0 +1,477 @@
+//! The local terminal: the user's own shell on a local pseudo-terminal, a second transport beside
+//! SSH. It yields the same `ShellEvent` stream as an SSH shell, so the app pumps both alike.
+//!
+//! Flow control: the reader thread blocks on a bounded queue, so a consumer that stops reading
+//! stops the reader, the pty's kernel buffer fills and the child blocks on write. Unread output
+//! is therefore never more than `QUEUE` chunks of `READ_CHUNK` bytes (4 MiB), far under the
+//! 64 MiB the SSH queue allows, and nothing is ever dropped or closed for overflow.
+use std::io::{Read, Write};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+
+use bytes::Bytes;
+use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
+use tokio::sync::mpsc;
+
+use crate::error::{CoreError, Result};
+use crate::ssh::os_detect::{parse_probe, OsInfo};
+use crate::ssh::ShellEvent;
+
+/// What to start. The app validates every field before it gets here.
+#[derive(Debug, Clone)]
+pub struct LocalSpec {
+    pub program: PathBuf,
+    pub args: Vec<String>,
+    pub cwd: PathBuf,
+    pub cols: u16,
+    pub rows: u16,
+}
+
+const READ_CHUNK: usize = 64 * 1024;
+const QUEUE: usize = 64;
+/// How long a hung-up shell gets before its process group is killed.
+const GRACE: Duration = Duration::from_secs(1);
+/// How long output still in flight may delay `Exit` after the shell exits.
+const DRAIN: Duration = Duration::from_millis(500);
+
+type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn pty_err(e: impl std::fmt::Display) -> CoreError {
+    CoreError::Internal(format!("local terminal: {e}"))
+}
+
+/// Hopline's own variables never reach the user's shell.
+pub fn is_internal_var(key: &str) -> bool {
+    key.starts_with("HOPLINE_")
+}
+
+/// A running local shell. Dropping it ends the shell like `terminate`.
+pub struct LocalShell {
+    pub events: mpsc::Receiver<ShellEvent>,
+    master: Master,
+    writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    pid: Option<u32>,
+    /// Set by the wait thread once the shell has exited and been reaped.
+    exited: Arc<AtomicBool>,
+    ending: AtomicBool,
+    #[cfg(windows)]
+    killer: Mutex<Box<dyn portable_pty::ChildKiller + Send + Sync>>,
+}
+
+impl LocalShell {
+    /// Opens the pty and starts the shell. Blocking (fork and exec): run it off the async runtime.
+    pub fn spawn(spec: LocalSpec) -> Result<Self> {
+        let pair = native_pty_system()
+            .openpty(PtySize {
+                rows: spec.rows.max(1),
+                cols: spec.cols.max(1),
+                pixel_width: 0,
+                pixel_height: 0,
+            })
+            .map_err(pty_err)?;
+        // Both ends before the child exists, so no failure below can leave it running unowned.
+        let reader = pair.master.try_clone_reader().map_err(pty_err)?;
+        let writer = pair.master.take_writer().map_err(pty_err)?;
+        let mut cmd = CommandBuilder::new(&spec.program);
+        cmd.args(&spec.args);
+        cmd.cwd(&spec.cwd);
+        for (k, _) in std::env::vars_os() {
+            if k.to_str().is_some_and(is_internal_var) {
+                cmd.env_remove(k);
+            }
+        }
+        cmd.env("TERM", "xterm-256color");
+        cmd.env("COLORTERM", "truecolor");
+        let child = pair.slave.spawn_command(cmd).map_err(pty_err)?;
+        // The child has its own slave; ours would keep the pty open after the child is gone.
+        drop(pair.slave);
+        let (tx, events) = mpsc::channel(QUEUE);
+        let shell = Self {
+            events,
+            pid: child.process_id(),
+            #[cfg(windows)]
+            killer: Mutex::new(child.clone_killer()),
+            master: Arc::new(Mutex::new(Some(pair.master))),
+            writer: Arc::new(Mutex::new(writer)),
+            exited: Arc::default(),
+            ending: AtomicBool::new(false),
+        };
+        // From here an early return drops `shell`, which ends the child.
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+        let reader_state = Reader {
+            sending: Arc::default(),
+            _done: done_tx,
+        };
+        let sending = reader_state.sending.clone();
+        let read_tx = tx.clone();
+        std::thread::Builder::new()
+            .name("hopline-pty-read".into())
+            .spawn(move || read_loop(reader, read_tx, reader_state))?;
+        let end = End {
+            pid: shell.pid,
+            master: shell.master.clone(),
+            exited: shell.exited.clone(),
+            done: done_rx,
+            sending,
+        };
+        std::thread::Builder::new()
+            .name("hopline-pty-wait".into())
+            .spawn(move || wait_loop(child, end, tx))?;
+        Ok(shell)
+    }
+
+    pub fn pid(&self) -> Option<u32> {
+        self.pid
+    }
+
+    /// Writes run on the blocking pool: a shell that stops reading input blocks the write.
+    pub async fn write(&self, data: &[u8]) -> Result<()> {
+        let (w, data) = (self.writer.clone(), data.to_vec());
+        tokio::task::spawn_blocking(move || {
+            let mut w = lock(&w);
+            w.write_all(&data)?;
+            w.flush()
+        })
+        .await
+        .map_err(pty_err)??;
+        Ok(())
+    }
+
+    /// A no-op once the shell has exited.
+    pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
+        match lock(&self.master).as_ref() {
+            Some(m) => m
+                .resize(PtySize {
+                    rows: rows.max(1),
+                    cols: cols.max(1),
+                    pixel_width: 0,
+                    pixel_height: 0,
+                })
+                .map_err(pty_err),
+            None => Ok(()),
+        }
+    }
+
+    /// Ends the shell without waiting: hang up its process group (a shell passes that on to its
+    /// jobs), then kill the group if the shell is still there after `GRACE`. Once only.
+    pub fn terminate(&self) {
+        if self.ending.swap(true, SeqCst) || self.exited.load(SeqCst) {
+            return;
+        }
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            let exited = self.exited.clone();
+            let spawned = std::thread::Builder::new()
+                .name("hopline-pty-end".into())
+                .spawn(move || {
+                    signal_group(pid, "HUP");
+                    std::thread::sleep(GRACE);
+                    if !exited.load(SeqCst) {
+                        signal_group(pid, "KILL");
+                    }
+                });
+            if spawned.is_err() {
+                signal_group(pid, "KILL");
+            }
+        }
+        #[cfg(windows)]
+        self.kill();
+    }
+
+    /// Hangs up the process group now (Unix; nothing on Windows). For app quit, before `kill`.
+    pub fn hangup(&self) {
+        #[cfg(unix)]
+        if let (Some(pid), false) = (self.pid, self.exited.load(SeqCst)) {
+            signal_group(pid, "HUP");
+        }
+    }
+
+    /// Kills the process group now (the process on Windows).
+    pub fn kill(&self) {
+        if self.exited.load(SeqCst) {
+            return;
+        }
+        #[cfg(unix)]
+        if let Some(pid) = self.pid {
+            signal_group(pid, "KILL");
+        }
+        #[cfg(windows)]
+        {
+            // shortcut: TerminateProcess on the shell and ClosePseudoConsole (the wait thread) end its
+            // console clients; a job object would also catch detached children, but needs unsafe Win32 calls.
+            let _ = lock(&self.killer).kill();
+        }
+    }
+}
+
+impl Drop for LocalShell {
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+/// The reader thread's side: dropping `_done` tells the wait thread the output has ended.
+struct Reader {
+    /// True while a chunk waits for room in the queue (the consumer is paused).
+    sending: Arc<AtomicBool>,
+    _done: std::sync::mpsc::Sender<()>,
+}
+
+fn read_loop(mut r: Box<dyn Read + Send>, tx: mpsc::Sender<ShellEvent>, st: Reader) {
+    let mut buf = vec![0u8; READ_CHUNK];
+    loop {
+        match r.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => {
+                let chunk = Bytes::copy_from_slice(buf.get(..n).unwrap_or_default());
+                // Blocks while the consumer is paused: that is the backpressure.
+                st.sending.store(true, SeqCst);
+                let sent = tx.blocking_send(ShellEvent::Data(chunk));
+                st.sending.store(false, SeqCst);
+                if sent.is_err() {
+                    return;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+            // EIO on Linux once the last slave closes.
+            Err(_) => return,
+        }
+    }
+}
+
+/// What the wait thread needs to end the stream.
+struct End {
+    pid: Option<u32>,
+    master: Master,
+    exited: Arc<AtomicBool>,
+    done: std::sync::mpsc::Receiver<()>,
+    sending: Arc<AtomicBool>,
+}
+
+/// Ends the stream once the shell exits: `Exit` then `Closed`, after the output still in flight.
+fn wait_loop(mut child: Box<dyn Child + Send + Sync>, end: End, tx: mpsc::Sender<ShellEvent>) {
+    let status = child.wait();
+    end.exited.store(true, SeqCst);
+    // What the shell left in its group would outlive the tab and hold the pty open.
+    #[cfg(unix)]
+    if let Some(pid) = end.pid {
+        signal_group(pid, "KILL");
+    }
+    #[cfg(not(unix))]
+    let _ = end.pid;
+    // ConPTY's output only ends once the pseudoconsole is closed.
+    drop(lock(&end.master).take());
+    // Output waiting on a paused consumer comes first; a process outside the group that keeps
+    // the pty open (the reader idle in read) does not hold back the end.
+    loop {
+        match end.done.recv_timeout(DRAIN) {
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if end.sending.load(SeqCst) => {}
+            _ => break,
+        }
+    }
+    let code = match status {
+        Ok(s) if s.signal().is_none() => Some(s.exit_code()),
+        _ => None,
+    };
+    let _ = tx.blocking_send(ShellEvent::Exit(code));
+    let _ = tx.blocking_send(ShellEvent::Closed(None));
+}
+
+/// Signals the process group led by `pid` (the shell is a session leader, so its pid is the group id).
+#[cfg(unix)]
+fn signal_group(pid: u32, sig: &str) {
+    // 0 and 1 would mean our own group and every process.
+    if pid <= 1 {
+        return;
+    }
+    // shortcut: kill(1) as no unsafe is allowed (no killpg) and only one new dependency; use a safe
+    // killpg (rustix) if a second dependency is ever allowed.
+    let kill = ["/bin/kill", "/usr/bin/kill"]
+        .into_iter()
+        .find(|p| std::path::Path::new(p).exists())
+        .unwrap_or("kill");
+    let _ = std::process::Command::new(kill)
+        .args(["-s", sig, "--", &format!("-{pid}")])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+/// This device's OS, for the built-in "This device" host. Blocking (Linux reads os-release).
+pub fn detect_local_os() -> Option<OsInfo> {
+    let arch = std::env::consts::ARCH;
+    match std::env::consts::OS {
+        "linux" => {
+            let mut probe = std::fs::read("/etc/os-release")
+                .or_else(|_| std::fs::read("/usr/lib/os-release"))
+                .unwrap_or_default();
+            let release = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+            // The same shape as the remote probe: os-release, `---`, then `uname -srm`.
+            probe.extend_from_slice(format!("\n---\nLinux {} {arch}\n", release.trim()).as_bytes());
+            parse_probe(&probe)
+        }
+        // The kernel's first word picks the glyph, as `uname -s` does for a remote host.
+        "macos" => Some(fixed("macos", "macOS", "Darwin", arch)),
+        "windows" => Some(fixed("windows", "Windows", "Windows_NT", arch)),
+        other => Some(fixed(other, other, other, arch)),
+    }
+}
+
+fn fixed(id: &str, pretty: &str, kernel: &str, arch: &str) -> OsInfo {
+    OsInfo {
+        id: id.into(),
+        id_like: vec![],
+        pretty: pretty.into(),
+        kernel: Some(kernel.into()),
+        arch: Some(arch.into()),
+    }
+}
+
+#[cfg(test)]
+#[cfg(unix)]
+mod tests {
+    use super::*;
+
+    fn sh(args: &[&str], cwd: PathBuf) -> LocalShell {
+        LocalShell::spawn(LocalSpec {
+            program: "/bin/sh".into(),
+            args: args.iter().map(|a| (*a).to_owned()).collect(),
+            cwd,
+            cols: 80,
+            rows: 24,
+        })
+        .unwrap()
+    }
+
+    /// Reads events until `stop` holds for the output so far or the stream ends; returns the
+    /// output and the non-data events.
+    async fn read_until(
+        shell: &mut LocalShell,
+        stop: impl Fn(&str) -> bool,
+    ) -> (String, Vec<ShellEvent>) {
+        let (mut out, mut evs) = (String::new(), vec![]);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while !stop(&out) {
+            match tokio::time::timeout_at(deadline, shell.events.recv()).await {
+                Ok(Some(ShellEvent::Data(b))) => out.push_str(&String::from_utf8_lossy(&b)),
+                Ok(Some(e)) => evs.push(e),
+                Ok(None) => break,
+                Err(_) => panic!("timed out; output so far: {out:?}"),
+            }
+        }
+        (out, evs)
+    }
+
+    fn home() -> PathBuf {
+        std::env::temp_dir()
+    }
+
+    /// Whether `pid` still exists (zombies count until reaped).
+    fn alive(pid: u32) -> bool {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+
+    async fn gone(pid: u32) -> bool {
+        for _ in 0..250 {
+            if !alive(pid) {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        false
+    }
+
+    #[tokio::test]
+    async fn echo_round_trip_then_exit_code_then_closed() {
+        let mut s = sh(&[], home());
+        // Computed output: the tty's echo of the typed line alone would not contain it.
+        s.write(b"echo $((6*7))\n").await.unwrap();
+        let (out, _) = read_until(&mut s, |o| o.contains("42\r\n")).await;
+        assert!(out.contains("42\r\n"), "{out:?}");
+        s.write(b"exit 3\n").await.unwrap();
+        let (_, evs) = read_until(&mut s, |_| false).await;
+        assert_eq!(
+            evs,
+            vec![ShellEvent::Exit(Some(3)), ShellEvent::Closed(None)]
+        );
+        assert!(gone(s.pid().unwrap()).await);
+    }
+
+    #[tokio::test]
+    async fn sets_term_colorterm_and_the_start_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut s = sh(
+            &["-c", "echo \"[$TERM $COLORTERM]\"; pwd"],
+            dir.path().into(),
+        );
+        let (out, evs) = read_until(&mut s, |_| false).await;
+        assert!(out.contains("[xterm-256color truecolor]"), "{out:?}");
+        let real = dir.path().canonicalize().unwrap();
+        assert!(out.contains(real.to_str().unwrap()), "{out:?}");
+        assert_eq!(
+            evs,
+            vec![ShellEvent::Exit(Some(0)), ShellEvent::Closed(None)]
+        );
+        assert!(is_internal_var("HOPLINE_IT") && !is_internal_var("HOME"));
+    }
+
+    /// Close leaves no orphan: the shell and a child in its group are both gone, even when they
+    /// ignore the hang-up (the group kill after the grace period).
+    #[tokio::test]
+    async fn terminate_kills_the_process_group() {
+        for script in [
+            "sleep 300 & echo \"child=$!\"; wait",
+            "trap '' HUP; sleep 300 & echo \"child=$!\"; wait",
+        ] {
+            let mut s = sh(&["-c", script], home());
+            let (out, _) = read_until(&mut s, |o| o.contains('\n') && o.contains("child=")).await;
+            let child: u32 = out
+                .split("child=")
+                .nth(1)
+                .and_then(|r| r.split_whitespace().next())
+                .and_then(|p| p.parse().ok())
+                .unwrap_or_else(|| panic!("{out:?}"));
+            let pid = s.pid().unwrap();
+            assert!(alive(pid) && alive(child));
+            s.terminate();
+            let (_, evs) = read_until(&mut s, |_| false).await;
+            assert_eq!(evs.last(), Some(&ShellEvent::Closed(None)), "{script}");
+            assert!(gone(pid).await, "shell left running: {script}");
+            assert!(gone(child).await, "child orphaned: {script}");
+        }
+    }
+
+    #[tokio::test]
+    async fn dropping_the_shell_ends_it() {
+        let s = sh(&["-c", "sleep 300"], home());
+        let pid = s.pid().unwrap();
+        drop(s);
+        assert!(gone(pid).await);
+    }
+
+    #[test]
+    fn detects_this_machine() {
+        let os = detect_local_os().unwrap();
+        let kernel = os.kernel.clone().unwrap_or_default();
+        let want = match std::env::consts::OS {
+            "linux" => "Linux ",
+            "macos" => "Darwin",
+            _ => "",
+        };
+        assert!(kernel.starts_with(want), "{os:?}");
+        assert!(!os.pretty.is_empty());
+        assert_eq!(os.arch.as_deref(), Some(std::env::consts::ARCH));
+    }
+}
