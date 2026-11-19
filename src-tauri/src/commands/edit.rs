@@ -75,7 +75,6 @@ const EDITABLE: &[&str] = &[
     "tfvars",
     "hcl",
     "nix",
-    "lua",
     "go",
     "rs",
     "c",
@@ -106,22 +105,49 @@ const EDITABLE: &[&str] = &[
 ];
 /// Also editable on Unix, where the default handler shows these as text; on Windows an
 /// interpreter or git-bash association would run them.
-const EDITABLE_UNIX: &[&str] = &["sh", "bash", "zsh", "fish", "ksh", "py", "rb", "pl", "php"];
+const EDITABLE_UNIX: &[&str] = &[
+    "sh", "bash", "zsh", "fish", "ksh", "py", "rb", "pl", "php", "lua",
+];
+/// Dotfiles (`.bashrc`) whose text after the dot is not in the lists above (P53).
+const DOTFILES: &[&str] = &[
+    "bashrc",
+    "bash_profile",
+    "profile",
+    "zshrc",
+    "zprofile",
+    "gitconfig",
+    "gitignore",
+    "vimrc",
+    "inputrc",
+    "editorconfig",
+];
 
-/// Whether `name` may be opened for editing: a listed extension, or none (`Makefile`, `.bashrc`).
-/// Trailing dots and spaces are dropped first, as Windows ignores them.
+/// Whether `name` may be opened for editing: a listed extension, a listed dotfile, or no dot at
+/// all (`Makefile`). The extension is the text after the LAST dot, as OS launchers read it, so
+/// `.bat` is a batch file, not an extensionless name (P53). Trailing dots and spaces are dropped
+/// first, as Windows ignores them.
 fn editable(name: &str, unix: bool) -> bool {
     // `:` names an alternate data stream on Windows (`evil.exe::$DATA`): refused everywhere.
     if name.contains(':') {
         return false;
     }
     let name = name.trim_end_matches(['.', ' ']);
-    let Some(ext) = Path::new(name).extension().and_then(|e| e.to_str()) else {
-        // No dot, or only a leading one: nothing for a handler to key on.
+    let Some((stem, ext)) = name.rsplit_once('.') else {
         return !name.is_empty();
     };
     let is = |l: &[&str]| l.iter().any(|x| x.eq_ignore_ascii_case(ext));
-    is(EDITABLE) || (unix && is(EDITABLE_UNIX))
+    is(EDITABLE) || (unix && is(EDITABLE_UNIX)) || (stem.is_empty() && is(DOTFILES))
+}
+
+/// The local copy's name. On Windows a name with no extension a launcher would honour (none, or
+/// only a leading dot) gets `.txt`, so the default handler is a text editor (P53).
+fn local_name(name: &str, windows: bool) -> String {
+    let dotless = name.rfind('.').is_none_or(|i| i == 0);
+    if windows && dotless {
+        format!("{name}.txt")
+    } else {
+        name.to_owned()
+    }
 }
 
 const NOT_EDITABLE: &str = "This file type can't be opened for editing; download it instead";
@@ -225,8 +251,14 @@ fn owner_dead(owner: &Path) -> bool {
         std::fs::metadata(owner)
             .and_then(|m| m.modified())
             .ok()
-            .and_then(|t| t.elapsed().ok()),
+            .map(record_age),
     );
+}
+
+/// A record dated in the future (clock moved back) is fresh, not dead.
+#[cfg(any(not(unix), test))]
+fn record_age(t: SystemTime) -> Duration {
+    t.elapsed().unwrap_or_default()
 }
 
 fn owner_file(dir: &Path) -> PathBuf {
@@ -318,7 +350,7 @@ impl AppState {
         }
         let (root, prot) = (self.paths.edit.clone(), protected(&self.paths));
         let dir = blocking(self, move |_| make_dir(&root, &prot)).await?;
-        let file = dir.join(&name);
+        let file = dir.join(local_name(&name, cfg!(windows)));
         let cancel = o.stop.child_token();
         let (flush, requests) = mpsc::channel(1);
         let run = async {
@@ -955,6 +987,11 @@ mod tests {
         assert!(stale_record(h(25)));
         assert!(!stale_record(h(23)));
         assert!(!stale_record(Some(Duration::ZERO)));
+        let ahead = SystemTime::now() + Duration::from_secs(3600);
+        assert!(
+            !stale_record(Some(record_age(ahead))),
+            "future mtime is live"
+        );
     }
 
     #[cfg(unix)]
@@ -1141,6 +1178,16 @@ mod tests {
         }
         assert!(editable("deploy.sh", true) && editable("run.py", true));
         assert!(!editable("run.py", false) && !editable("deploy.sh", false));
+        assert!(editable("init.lua", true) && !editable("init.lua", false));
+        for n in [
+            ".gitignore",
+            ".zshrc",
+            ".tmux.conf",
+            ".editorconfig",
+            ".bash_profile",
+        ] {
+            assert!(editable(n, true) && editable(n, false), "{n}");
+        }
         for n in [
             "evil.exe::$DATA",
             "x.xml",
@@ -1158,9 +1205,28 @@ mod tests {
             "x.tar.desktop",
             "x.exe . .",
             "",
+            // Dot-only names: launchers take the text after the dot as the extension (C1).
+            ".bat",
+            ".cmd",
+            ".js",
+            ".vbs",
+            ".hta",
+            ".url",
+            ".desktop",
+            ".exe",
+            ".bat.",
+            ".js ",
         ] {
             assert!(!editable(n, true) && !editable(n, false), "{n:?}");
         }
+    }
+
+    #[test]
+    fn windows_copies_of_dotless_names_get_txt() {
+        assert_eq!(local_name("Makefile", true), "Makefile.txt");
+        assert_eq!(local_name(".bashrc", true), ".bashrc.txt");
+        assert_eq!(local_name("a.conf", true), "a.conf");
+        assert_eq!(local_name("Makefile", false), "Makefile");
     }
 
     #[tokio::test]
