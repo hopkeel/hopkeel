@@ -464,7 +464,8 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   **Every icon-only button** has an `aria-label` that is the verb (A-02), a tooltip with the same
   words plus its shortcut, and a 28 × 28 px hit target (30 in the title bar). **Icons:** inline
   stroke SVG, `currentColor`, 14 px in buttons (16 in the title bar), stroke 1.3–1.5,
-  `aria-hidden="true"` (the button carries the name). **Labels:** sentence case, a verb first, an
+  `aria-hidden="true"` (the button carries the name). On one surface, a glyph means one verb; a second verb that would
+  share it is text. **Labels:** sentence case, a verb first, an
   ellipsis when the action opens a dialog (`Run again…`), never wrapped (`white-space: nowrap`).
   **Status is not a button:** a status cell shows an icon *plus* its text (check + `Exit 0`, cross +
   the error, spinner + `Running…`); colour is never the only signal (A-07). Counts and summaries
@@ -489,9 +490,12 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | Maximize / restore a region | ⤢ / ⤡ | icon |
   | View toggle (list / grid) | rows / grid | icon, `aria-pressed` |
   | Show / hide hidden items | eye / eye with slash | icon, aria-pressed |
+  | Show / hide a panel (Views, Rail) | panel-split glyph | icon, aria-pressed (30 px in the title bar) |
   | Settings | gear | icon |
   | Delete / remove / discard | — | text (rule 2) |
   | Anything not listed | — | text (rule 4) |
+
+  Window caption buttons (minimize / maximize / close) are OS chrome and exempt from A-08.
 
   **Why:** one rule set for every screen; dense lists stay scannable while decisions and
   destructive actions stay unambiguous. Owner, 2026-11-19. `review`

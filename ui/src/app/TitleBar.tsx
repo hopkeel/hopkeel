@@ -5,7 +5,7 @@ import { AttentionPill } from "../features/files/Attention";
 import { togglePane, usePaneOpen, useSideCtx } from "../features/sidepane/useSidePane";
 import { IS_MAC } from "./platform";
 import { WindowButtons } from "./WindowButtons";
-import { Icon } from "./icons";
+import { Icon, IconButton } from "./icons";
 
 /**
  * The window's own frame: mark, `children` (the tabs), `right` (pill, rail), then the window buttons.
@@ -54,19 +54,25 @@ export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
         <kbd>{IS_MAC ? "⌘K" : "Ctrl+K"}</kbd>
       </button>
       {isSession && <AttentionPill ctx={ctx} />}
-      {/* A-08 rule 4: the side pane and rail toggles have no icon in the table, so they are text. */}
-      <button
-        className="bar-btn bar-text"
+      <IconButton
+        icon="panelSplit"
+        label="Views"
+        shortcut="side pane"
+        bar
+        className="bar-btn"
         aria-pressed={viewsOpen}
-        title="Views (side pane)"
         disabled={!isSession}
         onClick={() => togglePane(ctx)}
-      >
-        Views
-      </button>
-      <button className="bar-btn bar-text" aria-pressed={railOpen} title="Rail (⌘I / Ctrl+Alt+I)" onClick={toggleRail}>
-        Rail
-      </button>
+      />
+      <IconButton
+        icon="panelRight"
+        label="Rail"
+        shortcut="⌘I / Ctrl+Alt+I"
+        bar
+        className="bar-btn"
+        aria-pressed={railOpen}
+        onClick={toggleRail}
+      />
     </>
   );
 }

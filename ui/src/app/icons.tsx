@@ -46,6 +46,19 @@ const GLYPHS = {
       <rect x="9" y="9" width="4.5" height="4.5" rx="1" />
     </>
   ),
+  // Show / hide a panel: the side pane (centre split) and the rail (right split).
+  panelSplit: (
+    <>
+      <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+      <path d="M8 2.5v11" />
+    </>
+  ),
+  panelRight: (
+    <>
+      <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+      <path d="M10.5 2.5v11" />
+    </>
+  ),
   settings: (
     <>
       <circle cx="8" cy="8" r="2.5" />

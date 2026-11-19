@@ -150,3 +150,18 @@ it("the rail toggle reflects and changes railOpen", async () => {
   expect(useUi.getState().railOpen).toBe(false);
   expect(btn).toHaveAttribute("aria-pressed", "false");
 });
+
+it("P66: Views and Rail are 30 px icon-only toggles with their tooltips", () => {
+  render(<Shell />);
+  for (const [name, title] of [
+    ["Views", "Views (side pane)"],
+    ["Rail", "Rail (⌘I / Ctrl+Alt+I)"],
+  ]) {
+    const b = screen.getByRole("button", { name });
+    expect(b).toHaveTextContent("");
+    expect(b).toHaveAttribute("title", title);
+    expect(b).toHaveAttribute("aria-pressed");
+    expect(b).toHaveClass("ibtn-bar");
+    expect(b.querySelector("svg")).toHaveAttribute("width", "16");
+  }
+});

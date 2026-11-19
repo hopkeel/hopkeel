@@ -286,7 +286,10 @@ export function HostTable(p: Props) {
                 <Icon name="play" />
                 Connect all
               </button>
-              <IconButton icon="play" label="Run snippet…" onClick={() => openRunDialog(selected)} />
+              {/* P67: play already means Connect on this bar, so Run snippet… is text. */}
+              <button className="btn btn-sm" onClick={() => openRunDialog(selected)}>
+                Run snippet…
+              </button>
               <button className="btn btn-sm" onClick={() => p.onMove(selected)}>
                 Move to…
               </button>
