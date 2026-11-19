@@ -547,11 +547,12 @@ impl AppState {
         }
         check_proxy(&form.proxy, form.no_proxy)?;
         self.with(|u| {
-            check_refs(&u.vault, identity, &jump, startup_snippet)?;
-            // An edit of a host deleted meanwhile (a stale editor) must not re-create it.
+            // An edit of a host deleted meanwhile (a stale editor) must not re-create it; checked
+            // first, so that is the error even when its refs went with it.
             if id.is_some_and(|id| u.vault.host(id).is_none()) {
                 return Err(AppError::not_found("this host was deleted"));
             }
+            check_refs(&u.vault, identity, &jump, startup_snippet)?;
             let id = id.unwrap_or_else(EntityId::new);
             // The form never carries the one-time-code config; it has its own commands.
             let totp = u.vault.host(id).and_then(|h| h.totp.clone());
@@ -757,9 +758,25 @@ impl AppState {
         })
     }
 
-    /// One commit: the sealed password (if any), the identity, and removal of a password
-    /// secret it no longer uses.
+    /// `save_identity_expecting` with no key expectation (tests that did not load the identity).
+    #[cfg(test)]
     pub fn save_identity(&self, form: IdentityForm) -> Result<String> {
+        self.save_identity_expecting(form, None)
+    }
+
+    /// One commit: the sealed password (if any), the identity, and removal of a password
+    /// secret it no longer uses. An edit of an identity deleted meanwhile is `NotFound`.
+    ///
+    /// `expected_key` is the key id the editor loaded. A key-identity save that would write that
+    /// key back over a different stored one (a rotation switched it while the editor was open)
+    /// is refused with `Conflict`, so a stale editor never reverts every host on the identity to
+    /// the retired key. Submitting another key than the loaded one is a deliberate choice and
+    /// goes through.
+    pub fn save_identity_expecting(
+        &self,
+        form: IdentityForm,
+        expected_key: Option<String>,
+    ) -> Result<String> {
         let IdentityForm {
             id,
             label,
@@ -772,11 +789,29 @@ impl AppState {
         let password = password.filter(|p| !p.is_empty()).map(SecretString::from);
         let id = opt_id(id)?;
         let key_id = opt_id(key_id)?;
+        let expected_key = opt_id(expected_key)?;
         if label.trim().is_empty() || username.trim().is_empty() {
             return Err(AppError::invalid("label and username are required"));
         }
         self.with(|u| {
+            if id.is_some_and(|i| u.vault.identity(i).is_none()) {
+                return Err(AppError::not_found("this identity was deleted"));
+            }
             let old = id.and_then(|i| u.vault.identity(i)).map(|i| i.auth.clone());
+            let stored_key = match &old {
+                Some(AuthMethod::Key { key }) => Some(*key),
+                _ => None,
+            };
+            if auth_type == AuthType::Key
+                && expected_key.is_some()
+                && key_id == expected_key
+                && stored_key != expected_key
+            {
+                return Err(AppError::new(
+                    "Conflict",
+                    "This identity's key was rotated; reopen it",
+                ));
+            }
             let totp = id.and_then(|i| u.vault.identity(i)?.totp.clone());
             let old_secret = match old {
                 Some(AuthMethod::Password { secret }) => Some(secret),
@@ -926,10 +961,18 @@ pub async fn get_identity(state: State<'_, Arc<AppState>>, id: String) -> Result
 }
 
 /// Returns the identity id. A given password is sealed at once and never returned.
+/// `expected_key`: the key id the editor loaded (see `AppState::save_identity_expecting`).
 #[tauri::command]
 #[specta::specta]
-pub async fn save_identity(state: State<'_, Arc<AppState>>, form: IdentityForm) -> Result<String> {
-    blocking(state.inner(), move |s| s.save_identity(form)).await
+pub async fn save_identity(
+    state: State<'_, Arc<AppState>>,
+    form: IdentityForm,
+    expected_key: Option<String>,
+) -> Result<String> {
+    blocking(state.inner(), move |s| {
+        s.save_identity_expecting(form, expected_key)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -1069,6 +1112,46 @@ mod tests {
         assert!(s.list_hosts().unwrap().is_empty());
         // A new host (no id) still saves.
         s.save_host(host_form("db-2")).unwrap();
+    }
+
+    /// Second pass A-M4: a stale edit of a deleted host whose identity is also gone says the host
+    /// was deleted, not that the identity is unknown.
+    #[tokio::test]
+    async fn saving_a_deleted_host_reports_the_host_before_its_refs() {
+        let (_d, s) = unlocked().await;
+        let id = s.save_host(host_form("db-1")).unwrap();
+        s.delete_host(id.clone()).unwrap();
+        let mut f = host_form("db-1");
+        f.id = Some(id);
+        f.identity = Some(EntityId::new().to_string());
+        assert_eq!(s.save_host(f).unwrap_err().kind, "NotFound");
+    }
+
+    fn pw_identity(id: Option<String>) -> IdentityForm {
+        IdentityForm {
+            id,
+            label: "Deploy".into(),
+            username: "deploy".into(),
+            auth_type: AuthType::Agent,
+            password: None,
+            key_id: None,
+        }
+    }
+
+    /// Second pass A-M1: an edit of an identity deleted meanwhile (a vault reload under a stale
+    /// editor) is NotFound and never re-creates it.
+    #[tokio::test]
+    async fn saving_a_deleted_identity_is_not_found_and_never_recreates_it() {
+        let (_d, s) = unlocked().await;
+        let id = s.save_identity(pw_identity(None)).unwrap();
+        let eid = parse_id(&id).unwrap();
+        s.with(|u| Ok(u.vault.delete_identity(eid)?)).unwrap();
+        assert_eq!(
+            s.save_identity(pw_identity(Some(id))).unwrap_err().kind,
+            "NotFound"
+        );
+        assert!(s.list_identities().unwrap().is_empty());
+        s.save_identity(pw_identity(None)).unwrap();
     }
 
     #[tokio::test]

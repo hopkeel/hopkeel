@@ -50,8 +50,11 @@ export const commands = {
 	saveFolderSettings: (folder: string[], form: FolderSettingsForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_folder_settings", { folder, form }, options),
 	listIdentities: (options?: InvokeOptions) => __TAURI_INVOKE<IdentitySummary[]>("list_identities", undefined, options),
 	getIdentity: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<IdentityView>("get_identity", { id }, options),
-	/**  Returns the identity id. A given password is sealed at once and never returned. */
-	saveIdentity: (form: IdentityForm, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_identity", { form }, options),
+	/**
+	 *  Returns the identity id. A given password is sealed at once and never returned.
+	 *  `expected_key`: the key id the editor loaded (see `AppState::save_identity_expecting`).
+	 */
+	saveIdentity: (form: IdentityForm, expectedKey: string | null, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_identity", { form, expectedKey }, options),
 	listSnippets: (options?: InvokeOptions) => __TAURI_INVOKE<SnippetDto[]>("list_snippets", undefined, options),
 	/**  Returns the snippet id. */
 	saveSnippet: (form: SnippetForm, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_snippet", { form }, options),

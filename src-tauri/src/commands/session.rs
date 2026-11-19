@@ -362,6 +362,9 @@ impl Emitter for AttemptEmitter {
     fn tunnel(&self, s: &super::tunnels::TunnelStatus) {
         self.inner.tunnel(s);
     }
+    fn untagged(&self) -> Option<Arc<dyn Emitter>> {
+        Some(self.inner.clone())
+    }
 }
 
 /// Forgets an attempt once its connect ends, however it ends.
@@ -415,7 +418,14 @@ impl AppState {
         });
         tokio::select! {
             biased;
-            () = dial.stop.notified() => Err(cancelled()),
+            () = dial.stop.notified() => {
+                // A host key accepted with "accept and save" before Cancel was explicit consent:
+                // saved now, not by some later dial of another tab (its warning would land there).
+                let pool = guard(&self.pool).clone();
+                let quiet: Sink<SessionEvent> = Arc::new(|_| {});
+                self.persist_or_warn(pool.take_new_host_keys(), &quiet).await;
+                Err(cancelled())
+            }
             r = self.connect(emitter, host_id, quick, cols, rows, detect_os, on_data, on_event) => r,
         }
     }
@@ -660,7 +670,8 @@ impl AppState {
         };
         let id = self.register(shell, events, on_data, on_event, probe, host)?;
         if let Some(h) = host {
-            self.auto_start(emitter, h);
+            // Tunnel prompts belong to no tab's attempt (they outlive it).
+            self.auto_start(emitter.untagged().unwrap_or(emitter), h);
         }
         Ok(id)
     }
@@ -1939,24 +1950,102 @@ pub(crate) mod tests {
             .any(|e| e == "early-1" || e == "x-0"));
     }
 
-    /// Answers host keys AcceptOnce and holds every other prompt, recording all of them.
+    /// Answers host keys AcceptOnce (AcceptAndSave with `save`) and holds every other prompt,
+    /// recording all of them.
     struct HoldAuth {
         pending: crate::state::Pending,
         seen: std::sync::Mutex<Vec<PromptRequest>>,
+        save: bool,
     }
 
     impl Emitter for HoldAuth {
         fn prompt(&self, req: &PromptRequest) {
             use super::super::prompt::{Answer, PromptKind};
+            use hopline_core::ssh::HostKeyDecision;
             guard(&self.seen).push(req.clone());
             if matches!(req.kind, PromptKind::HostKey { .. }) {
                 if let Some(tx) = guard(&self.pending).waiting.remove(&req.prompt_id) {
-                    let _ = tx.send(Answer::HostKey(
-                        hopline_core::ssh::HostKeyDecision::AcceptOnce,
-                    ));
+                    let _ = tx.send(Answer::HostKey(if self.save {
+                        HostKeyDecision::AcceptAndSave
+                    } else {
+                        HostKeyDecision::AcceptOnce
+                    }));
                 }
             }
         }
+    }
+
+    /// Second pass A-M2: an attempt's prompts carry its id; its untagged emitter (auto-started
+    /// tunnels, which outlive the attempt) asks without one.
+    #[test]
+    fn attempt_emitter_tags_its_prompts_and_its_untagged_emitter_does_not() {
+        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        let e = AttemptEmitter {
+            inner: rec.clone(),
+            attempt: "a-1".into(),
+            dial: Arc::new(Dial::default()),
+        };
+        let req = PromptRequest {
+            prompt_id: "p".into(),
+            kind: super::super::prompt::PromptKind::Passphrase { hop: "h".into() },
+            attempt: None,
+        };
+        e.prompt(&req);
+        e.untagged()
+            .expect("an attempt wraps an emitter")
+            .prompt(&req);
+        let seen: Vec<_> = guard(&rec.0).iter().map(|r| r.attempt.clone()).collect();
+        assert_eq!(seen, vec![Some("a-1".to_string()), None]);
+    }
+
+    /// Second pass A-M3: a host key saved with "accept and save" before Cancel is persisted by
+    /// the cancel itself, not left in the pool for an unrelated later dial.
+    #[tokio::test]
+    async fn live_cancel_after_accept_and_save_persists_the_key() {
+        if !live() {
+            return;
+        }
+        std::env::remove_var("SSH_AUTH_SOCK");
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let pool = guard(&s.pool).clone();
+        let hold = Arc::new(HoldAuth {
+            pending: s.prompts.clone(),
+            seen: Default::default(),
+            save: true,
+        });
+        let (_data, _events, on_data, on_event) = capture();
+        let dial = {
+            let (s, hold) = (s.clone(), hold.clone());
+            tokio::spawn(async move {
+                s.connect_attempt(
+                    "save-1".into(),
+                    hold,
+                    None,
+                    Some("test@127.0.0.1:2201".into()),
+                    80,
+                    24,
+                    false,
+                    on_data,
+                    on_event,
+                )
+                .await
+            })
+        };
+        let auth = |h: &HoldAuth| {
+            guard(&h.seen)
+                .iter()
+                .filter(|r| !matches!(r.kind, super::super::prompt::PromptKind::HostKey { .. }))
+                .count()
+        };
+        until("sign-in prompt", || auth(&hold) > 0).await;
+        s.cancel_connect("save-1").unwrap();
+        assert_eq!(dial.await.unwrap().err().unwrap().kind, "Cancelled");
+        assert!(
+            pool.take_new_host_keys().is_empty(),
+            "nothing left for a later dial"
+        );
+        assert_eq!(s.with(|u| Ok(u.vault.known_hosts().count())).unwrap(), 1);
     }
 
     /// Task R fix 1: Cancel while the host-key prompt is open closes it for good: no later
@@ -2081,6 +2170,7 @@ pub(crate) mod tests {
         let hold = Arc::new(HoldAuth {
             pending: s.prompts.clone(),
             seen: Default::default(),
+            save: false,
         });
         let (_data, _events, on_data, on_event) = capture();
         let dial = {

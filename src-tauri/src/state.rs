@@ -137,6 +137,11 @@ pub trait Emitter: Send + Sync {
     fn prompt(&self, req: &PromptRequest);
     /// A tunnel run changed state.
     fn tunnel(&self, _s: &crate::commands::tunnels::TunnelStatus) {}
+    /// The emitter beneath a per-attempt wrapper, for work that outlives the attempt (a host's
+    /// auto-started tunnels): its prompts must not carry the tab's attempt id. `None`: use this one.
+    fn untagged(&self) -> Option<Arc<dyn Emitter>> {
+        None
+    }
 }
 
 pub struct AppState {

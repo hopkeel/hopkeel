@@ -391,6 +391,9 @@ impl ConnectionPool {
             }
         };
         let save = super::connection::Saved::default();
+        // Kept even when authentication failed, or the dial was cancelled (this future dropped):
+        // the user did accept this key.
+        let keep = KeepAccepted(&self.new_host_keys, save.clone());
         let res = Connection::connect_reporting(
             hop,
             known,
@@ -403,15 +406,21 @@ impl ConnectionPool {
             on_auth,
         )
         .await;
-        // Kept even when authentication failed: the user did accept this key.
-        if let Some(e) = save.lock().unwrap_or_else(|e| e.into_inner()).take() {
-            self.new_host_keys
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .push(e);
-        }
+        drop(keep);
         let mut conn = res?;
         conn.parent = parent;
         Ok(Arc::new(conn))
+    }
+}
+
+/// Moves a host key accepted on one hop into the pool's list for `take_new_host_keys` when the
+/// hop's dial ends, however it ends: done, failed, or dropped by a cancel.
+struct KeepAccepted<'a>(&'a Mutex<Vec<KnownHostEntry>>, super::connection::Saved);
+
+impl Drop for KeepAccepted<'_> {
+    fn drop(&mut self) {
+        if let Some(e) = self.1.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            self.0.lock().unwrap_or_else(|e| e.into_inner()).push(e);
+        }
     }
 }

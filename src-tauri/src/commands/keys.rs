@@ -1179,6 +1179,50 @@ mod tests {
         assert!(keys.iter().any(|k| k.id == new && k.label == "new"));
     }
 
+    /// Second pass A-I3: an identity editor loaded before a rotation saves the retired key back;
+    /// the backend refuses (Conflict) and the identity keeps the new key. A deliberate pick of
+    /// another key, or a save from an editor loaded after the rotation, still goes through.
+    #[tokio::test]
+    async fn stale_identity_editor_cannot_revert_a_rotated_key() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let old = s
+            .generate_key("old".into(), None, None, vault_id(&s))
+            .unwrap();
+        let other = s
+            .generate_key("other".into(), None, None, vault_id(&s))
+            .unwrap();
+        let ident = key_identity(&s, "ops", "ops", &old.id);
+        let (seen, sink) = recorder();
+        let run = s
+            .rotate_key(quiet(), old.id.clone(), rotation("new"), sink)
+            .unwrap();
+        finished(&s, &run, &seen).await;
+        let new = key_of(&s, &ident);
+        assert_ne!(new, old.id);
+        let edit = |key: &str| IdentityForm {
+            id: Some(ident.clone()),
+            label: "ops".into(),
+            username: "ops".into(),
+            auth_type: AuthType::Key,
+            password: None,
+            key_id: Some(key.into()),
+        };
+        let stale = s
+            .save_identity_expecting(edit(&old.id), Some(old.id.clone()))
+            .unwrap_err();
+        assert_eq!(stale.kind, "Conflict");
+        assert!(stale.message.contains("rotated"), "{}", stale.message);
+        assert_eq!(key_of(&s, &ident), new, "the identity keeps the new key");
+        // Loaded after the rotation: saves.
+        s.save_identity_expecting(edit(&new), Some(new.clone()))
+            .unwrap();
+        // A stale editor whose user picked another key on purpose: that choice stands.
+        s.save_identity_expecting(edit(&other.id), Some(old.id.clone()))
+            .unwrap();
+        assert_eq!(key_of(&s, &ident), other.id);
+    }
+
     /// A host that accepts TCP and never speaks: its dial waits until cancelled.
     async fn silent_host(s: &AppState, ident: &str) -> (String, tokio::task::JoinHandle<()>) {
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
