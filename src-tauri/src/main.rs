@@ -7,7 +7,8 @@ mod state;
 mod transfers;
 
 use commands::{
-    edit, hosts, keys, local, prompt, run, session, sftp, snippets, totp, tunnels, two_step, vault,
+    edit, ext, hosts, keys, local, prompt, run, session, sftp, snippets, totp, tunnels, two_step,
+    vault,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -94,6 +95,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             prompt::prompt_code,
             run::run_on_hosts,
             run::cancel_run,
+            ext::ext_exec,
+            ext::report_problem,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.
         .disable_serde_phases()

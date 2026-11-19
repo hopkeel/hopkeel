@@ -129,6 +129,9 @@ export const commands = {
 	/**  The run's tauri command: returns the run id; states arrive on `on_event`. */
 	runOnHosts: (hostIds: string[], command: string, onEvent: Channel<RunEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("run_on_hosts", { hostIds, command, onEvent }, options),
 	cancelRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_run", { runId }, options),
+	extExec: (route: RouteTarget, ext: string, command: string, args: string[], options?: InvokeOptions) => __TAURI_INVOKE<ExecOutput>("ext_exec", { route, ext, command, args }, options),
+	/**  Opens the issue page in the default browser. */
+	reportProblem: (options?: InvokeOptions) => __TAURI_INVOKE<null>("report_problem", undefined, options),
 };
 
 /* Constants */
@@ -193,6 +196,18 @@ export type EntryKindDto = { type: "File" } | { type: "Dir" } |
 	target: string | null,
 	to_dir: boolean,
 } } | { type: "Other" };
+
+/**
+ *  How an extension command ended. `stdout` is lossy UTF-8 of stdout and stderr together, at most
+ *  4 MiB (untrusted remote text); `exit` is `None` when it was killed or its output cut.
+ */
+export type ExecOutput = {
+	stdout: string,
+	exit: number | null,
+	truncated: boolean,
+	/**  "the accepted host key was not saved: …" when dialling the host gave one. */
+	warning: string | null,
+};
 
 export type FolderSettingsForm = {
 	identity: string | null,

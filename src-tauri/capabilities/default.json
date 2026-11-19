@@ -92,6 +92,8 @@
     "allow-respond-prompt",
     "allow-prompt-code",
     "allow-run-on-hosts",
-    "allow-cancel-run"
+    "allow-cancel-run",
+    "allow-ext-exec",
+    "allow-report-problem"
   ]
 }
