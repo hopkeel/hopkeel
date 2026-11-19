@@ -105,6 +105,27 @@ impl Connection {
         max_bytes: usize,
         limit: Duration,
     ) -> Result<Vec<u8>> {
+        let r = self.exec(cmd, max_bytes, limit, Mode::Capture).await?;
+        match r.exit {
+            Some(0) => Ok(r.output),
+            Some(n) => Err(CoreError::Ssh(format!("exit status {n}"))),
+            None => Err(CoreError::Ssh("no exit status".into())),
+        }
+    }
+
+    /// Runs a user's command on its own exec channel for a multi-host run: stdout and stderr
+    /// together, any exit status kept, and output past `max_bytes` cut there (`truncated`, the
+    /// channel closed) rather than an error. Errors on a refused channel or exec, or `limit` passing.
+    pub async fn exec_run(
+        &self,
+        cmd: &str,
+        max_bytes: usize,
+        limit: Duration,
+    ) -> Result<ExecOutput> {
+        self.exec(cmd, max_bytes, limit, Mode::Run).await
+    }
+
+    async fn exec(&self, cmd: &str, max: usize, limit: Duration, mode: Mode) -> Result<ExecOutput> {
         let deadline = tokio::time::Instant::now() + limit;
         let ch = tokio::time::timeout_at(deadline, self.handle.channel_open_session())
             .await
@@ -116,18 +137,37 @@ impl Connection {
         };
         let r = match (&mut ch.read, &ch.writer) {
             (Some(read), Some(writer)) => {
-                tokio::time::timeout_at(deadline, capture(read, writer, cmd, max_bytes))
+                tokio::time::timeout_at(deadline, capture(read, writer, cmd, max, mode))
                     .await
                     .unwrap_or(Err(CoreError::Timeout))
             }
             _ => Err(CoreError::Internal("exec channel halves missing".into())),
         };
-        if r.is_ok() {
+        if r.as_ref().is_ok_and(|o| !o.truncated) {
             // The server already closed the channel.
             ch.writer = None;
         }
         r
     }
+}
+
+/// What `exec_run` brings back: the command's output and how it ended.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExecOutput {
+    /// Stdout and stderr in arrival order, at most `max_bytes`.
+    pub output: Vec<u8>,
+    /// `None` when the process died from a signal or the output was cut.
+    pub exit: Option<u32>,
+    /// More output came than `max_bytes`; the channel was closed there.
+    pub truncated: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Stdout only; more than the cap is an error.
+    Capture,
+    /// Stdout and stderr; more than the cap cuts the output.
+    Run,
 }
 
 /// Closes an exec channel however `exec_capture` ends: an error, or its future dropped mid-flight
@@ -154,30 +194,43 @@ async fn capture(
     writer: &ChannelWriteHalf<Msg>,
     cmd: &str,
     max: usize,
-) -> Result<Vec<u8>> {
+    mode: Mode,
+) -> Result<ExecOutput> {
     writer.exec(true, cmd).await?;
-    let mut out = vec![];
-    let mut status = None;
+    let mut output = vec![];
+    let mut exit = None;
     // Exit status may follow EOF: read until the channel closes.
     while let Some(msg) = read.wait().await {
-        match msg {
+        let data = match msg {
             ChannelMsg::Failure => return Err(CoreError::Ssh("server refused exec".into())),
-            ChannelMsg::Data { data } => {
-                if out.len() + data.len() > max {
-                    return Err(CoreError::Ssh(format!("output over {max} bytes")));
-                }
-                out.extend_from_slice(&data);
+            ChannelMsg::Data { data } => data,
+            ChannelMsg::ExtendedData { data, ext: 1 } if mode == Mode::Run => data,
+            ChannelMsg::ExitStatus { exit_status } => {
+                exit = Some(exit_status);
+                continue;
             }
-            ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
             ChannelMsg::Close => break,
-            _ => {}
+            _ => continue,
+        };
+        if output.len() + data.len() > max {
+            if mode == Mode::Capture {
+                return Err(CoreError::Ssh(format!("output over {max} bytes")));
+            }
+            let room = max - output.len();
+            output.extend_from_slice(&data[..room]);
+            return Ok(ExecOutput {
+                output,
+                exit: None,
+                truncated: true,
+            });
         }
+        output.extend_from_slice(&data);
     }
-    match status {
-        Some(0) => Ok(out),
-        Some(n) => Err(CoreError::Ssh(format!("exit status {n}"))),
-        None => Err(CoreError::Ssh("no exit status".into())),
-    }
+    Ok(ExecOutput {
+        output,
+        exit,
+        truncated: false,
+    })
 }
 
 /// Output a consumer may leave unread before its shell is closed.

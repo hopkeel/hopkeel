@@ -78,6 +78,8 @@ const COMMANDS: &[&str] = &[
     "open_local_session",
     "respond_prompt",
     "prompt_code",
+    "run_on_hosts",
+    "cancel_run",
 ];
 
 fn main() {

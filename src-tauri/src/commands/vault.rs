@@ -334,6 +334,8 @@ impl AppState {
         // After `inner`: a session or transfer added under its map lock checks `inner` first.
         self.drop_sftp_sessions();
         let transfers = self.transfers.take_all();
+        // Dropping a run's stop sender cancels its hosts; after `inner`, as `run_on_hosts` checks it.
+        guard(&self.runs).clear();
         (
             guard(&self.sessions).drain().map(|(_, s)| s).collect(),
             runs,

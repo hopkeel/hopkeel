@@ -151,6 +151,8 @@ pub struct AppState {
     /// Running edits by id; lock, closing their session and app exit stop them.
     pub edits: crate::commands::edit::Edits,
     pub transfers: Arc<crate::transfers::TransferManager>,
+    /// Live multi-host runs; lock drops them, which cancels them.
+    pub runs: crate::commands::run::Runs,
     /// Transfer slots per SSH connection (ruling 10, P18): every SFTP session on one connection
     /// shares them. Dead connections are pruned on the next lookup.
     pub slots: Mutex<Vec<(std::sync::Weak<Connection>, Arc<tokio::sync::Semaphore>)>>,
@@ -213,6 +215,7 @@ impl AppState {
             sftp: Default::default(),
             edits: Default::default(),
             transfers: Arc::default(),
+            runs: Default::default(),
             slots: Mutex::default(),
             prompts: Arc::default(),
             prompt_timeout: PROMPT_TIMEOUT,

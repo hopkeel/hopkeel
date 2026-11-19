@@ -90,6 +90,8 @@
     "allow-local-info",
     "allow-open-local-session",
     "allow-respond-prompt",
-    "allow-prompt-code"
+    "allow-prompt-code",
+    "allow-run-on-hosts",
+    "allow-cancel-run"
   ]
 }

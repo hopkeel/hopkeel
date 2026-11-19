@@ -1619,6 +1619,38 @@ async fn exec_capture_cap_timeout_and_failure() {
     );
 }
 
+/// A multi-host run's exec: a non-zero exit keeps its output and code, stderr is kept with stdout,
+/// and output past the cap is cut (flagged) instead of failing.
+#[tokio::test]
+async fn exec_run_keeps_exit_output_and_truncates() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = connect(ResolvedAuth::Password(secret("test")), Scripted::new())
+        .await
+        .unwrap();
+    let s = Duration::from_secs(5);
+    let r = within(c.exec_run("echo out; echo err >&2; exit 3", 1024, s))
+        .await
+        .unwrap();
+    assert_eq!(r.exit, Some(3));
+    assert!(!r.truncated);
+    let text = String::from_utf8_lossy(&r.output);
+    assert!(text.contains("out\n") && text.contains("err\n"), "{text:?}");
+    let big = within(c.exec_run("head -c 100000 /dev/zero; exit 0", 16 * 1024, s))
+        .await
+        .unwrap();
+    assert!(big.truncated);
+    assert_eq!(big.output.len(), 16 * 1024);
+    let slow = within(c.exec_run("sleep 30", 16, Duration::from_millis(300))).await;
+    assert!(matches!(slow, Err(CoreError::Timeout)), "{slow:?}");
+    // The connection still takes channels.
+    assert_eq!(
+        within(c.exec_capture("echo again", 16, s)).await.unwrap(),
+        b"again\n"
+    );
+}
+
 /// A probe dropped mid-flight still closes its channel. sshd allows 10 sessions per
 /// connection (MaxSessions): 12 abandoned `cat` probes beside a live shell would use them all
 /// up if their channels stayed open.

@@ -126,6 +126,9 @@ export const commands = {
 	 *  expired ids give `NotFound`.
 	 */
 	promptCode: (promptId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("prompt_code", { promptId }, options),
+	/**  The run's tauri command: returns the run id; states arrive on `on_event`. */
+	runOnHosts: (hostIds: string[], command: string, onEvent: Channel<RunEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("run_on_hosts", { hostIds, command, onEvent }, options),
+	cancelRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_run", { runId }, options),
 };
 
 /* Constants */
@@ -458,6 +461,29 @@ export type RouteTarget =
 ({ Session: string }) & { Host?: never } | 
 /**  A vault host id. */
 ({ Host: string }) & { Session?: never };
+
+export type RunEvent = {
+	host_id: string,
+	state: RunState,
+};
+
+/**  One host's place in a run. Ends in `Done` or `Failed`. */
+export type RunState = { type: "Queued" } | { type: "Connecting" } | 
+/**  Connected; the command is running. `warning`: an accepted host key that was not saved. */
+{ type: "Running"; data: {
+	warning: string | null,
+} } | 
+/**
+ *  The command ended. `exit` is None when it died from a signal or its output was cut.
+ *  `output` is lossy UTF-8 of at most 1 MiB, untrusted remote text.
+ */
+{ type: "Done"; data: {
+	exit: number | null,
+	output: string,
+	truncated: boolean,
+} } | 
+/**  Could not connect or run (unreachable, auth refused, host key mismatch, timed out, cancelled). */
+{ type: "Failed"; data: string };
 
 export type SessionEvent = { type: "Progress"; data: ChainProgressDto } | 
 /**  Exit status; None when the remote process died from a signal. */
