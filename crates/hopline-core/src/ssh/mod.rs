@@ -2,6 +2,7 @@ mod auth;
 pub mod chain;
 mod connection;
 pub mod known_hosts;
+pub mod os_detect;
 mod shell;
 
 pub use auth::{Hop, HostKeyDecision, Prompter, ResolvedAuth};

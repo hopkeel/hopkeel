@@ -1394,3 +1394,67 @@ async fn accepted_key_kept_when_auth_fails() {
     .unwrap();
     assert_eq!(p.calls().len(), 1, "one host-key prompt in total");
 }
+
+/// Task 27: the probe runs on its own exec channel and finds the fixture's distro.
+#[tokio::test]
+async fn os_detected_end_to_end() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = connect(ResolvedAuth::Password(secret("test")), Scripted::new())
+        .await
+        .unwrap();
+    let mut sh = shell(&c).await;
+    let os = within(c.detect_os()).await.expect("detected");
+    assert_eq!(os.id, "alpine");
+    assert!(os.pretty.starts_with("Alpine Linux"), "{os:?}");
+    assert!(
+        os.kernel
+            .as_deref()
+            .is_some_and(|k| k.starts_with("Linux ")),
+        "{os:?}"
+    );
+    assert!(os.arch.is_some(), "{os:?}");
+    // Nothing was typed into the shell: it still answers, and only to what we write.
+    within(sh.write(b"echo hi\n")).await.unwrap();
+    expect_line(&mut sh, "hi").await;
+}
+
+/// Overflow, timeout and failure each return an error, close their channel and never stall the
+/// connection: the shell opened first still echoes afterwards.
+#[tokio::test]
+async fn exec_capture_cap_timeout_and_failure() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = connect(ResolvedAuth::Password(secret("test")), Scripted::new())
+        .await
+        .unwrap();
+    let mut sh = shell(&c).await;
+    let s = Duration::from_secs(5);
+    assert_eq!(
+        within(c.exec_capture("echo ok", 16, s)).await.unwrap(),
+        b"ok\n"
+    );
+    let over = within(c.exec_capture("head -c 1000000 /dev/zero", 16 * 1024, s)).await;
+    assert!(
+        matches!(&over, Err(CoreError::Ssh(m)) if m.contains("over")),
+        "{over:?}"
+    );
+    let t = std::time::Instant::now();
+    let slow = within(c.exec_capture("sleep 30", 16, Duration::from_millis(300))).await;
+    assert!(matches!(slow, Err(CoreError::Timeout)), "{slow:?}");
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
+    let failed = within(c.exec_capture("exit 3", 16, s)).await;
+    assert!(
+        matches!(&failed, Err(CoreError::Ssh(m)) if m.contains("exit status 3")),
+        "{failed:?}"
+    );
+    within(sh.write(b"echo still\n")).await.unwrap();
+    expect_line(&mut sh, "still").await;
+    // The connection takes new channels too.
+    assert_eq!(
+        within(c.exec_capture("echo again", 16, s)).await.unwrap(),
+        b"again\n"
+    );
+}

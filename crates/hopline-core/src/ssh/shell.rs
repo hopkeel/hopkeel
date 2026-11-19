@@ -86,6 +86,64 @@ impl Connection {
     }
 }
 
+impl Connection {
+    /// Runs `cmd` on its own exec channel (never the user's shell) and returns its stdout.
+    /// Errors on a refused channel or exec, a missing or non-zero exit status, more than
+    /// `max_bytes` of stdout, or `limit` passing; the channel is closed on every path.
+    pub async fn exec_capture(
+        &self,
+        cmd: &str,
+        max_bytes: usize,
+        limit: Duration,
+    ) -> Result<Vec<u8>> {
+        let deadline = tokio::time::Instant::now() + limit;
+        let ch = tokio::time::timeout_at(deadline, self.handle.channel_open_session())
+            .await
+            .map_err(|_| CoreError::Timeout)??;
+        let (mut read, writer) = ch.split();
+        let r = tokio::time::timeout_at(deadline, capture(&mut read, &writer, cmd, max_bytes))
+            .await
+            .unwrap_or(Err(CoreError::Timeout));
+        if r.is_err() {
+            // Read half first: russh must never wait on an undrained channel while `close` waits on russh.
+            drop(read);
+            let _ = tokio::time::timeout(PROBE, writer.close()).await;
+        }
+        r
+    }
+}
+
+async fn capture(
+    read: &mut ChannelReadHalf,
+    writer: &ChannelWriteHalf<Msg>,
+    cmd: &str,
+    max: usize,
+) -> Result<Vec<u8>> {
+    writer.exec(true, cmd).await?;
+    let mut out = vec![];
+    let mut status = None;
+    // Exit status may follow EOF: read until the channel closes.
+    while let Some(msg) = read.wait().await {
+        match msg {
+            ChannelMsg::Failure => return Err(CoreError::Ssh("server refused exec".into())),
+            ChannelMsg::Data { data } => {
+                if out.len() + data.len() > max {
+                    return Err(CoreError::Ssh(format!("output over {max} bytes")));
+                }
+                out.extend_from_slice(&data);
+            }
+            ChannelMsg::ExitStatus { exit_status } => status = Some(exit_status),
+            ChannelMsg::Close => break,
+            _ => {}
+        }
+    }
+    match status {
+        Some(0) => Ok(out),
+        Some(n) => Err(CoreError::Ssh(format!("exit status {n}"))),
+        None => Err(CoreError::Ssh("no exit status".into())),
+    }
+}
+
 /// Output a consumer may leave unread before its shell is closed.
 const OUTPUT_CAP: usize = 64 * 1024 * 1024;
 /// How long a lost session waits for its parent hop to report closed too.
