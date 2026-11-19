@@ -350,9 +350,9 @@ async fn rsa_hash<H: Handler>(h: &Handle<H>, is_rsa: bool) -> Result<Option<Hash
 
 /// Whether a keyboard-interactive prompt asks for a one-time code. A prompt that mentions a
 /// password is never one (it may want password and code together), unless the password is
-/// itself the one-time kind. When unsure, the answer is no.
+/// itself the one-time kind; nor is a menu ("Passcode or option (1-3):"). When unsure, no.
 pub(crate) fn is_code_prompt(text: &str) -> bool {
-    const WORDS: [&str; 11] = [
+    const WORDS: [&str; 12] = [
         "verification code",
         "one-time",
         "one time",
@@ -364,6 +364,7 @@ pub(crate) fn is_code_prompt(text: &str) -> bool {
         "token code",
         "passcode",
         "security code",
+        "second factor",
     ];
     let t = text.trim().to_lowercase();
     let word = |w: &str| {
@@ -376,7 +377,8 @@ pub(crate) fn is_code_prompt(text: &str) -> bool {
     let rest = t
         .replace("one-time password", "")
         .replace("one time password", "");
-    !rest.contains("password") && WORDS.iter().any(|w| word(w))
+    let menu = word("option") || t.contains("(1-");
+    !rest.contains("password") && !menu && WORDS.iter().any(|w| word(w))
 }
 
 /// Auto-fill bookkeeping for one keyboard-interactive attempt: a code from the vault goes out
@@ -817,12 +819,14 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         let cases = [
             // pam_google_authenticator
             ("Verification code: ", true),
-            // Duo
-            ("Passcode or option (1-3): ", true),
+            // Duo: a menu, not a pure code prompt.
+            ("Passcode or option (1-3): ", false),
+            ("Enter a passcode (1-2): ", false),
             ("Duo two-factor login for alice", true),
-            // FreeIPA: no listed word, so not filled.
+            // FreeIPA
             ("First Factor: ", false),
-            ("Second factor: ", false),
+            ("Second factor: ", true),
+            ("Second Factor (optional): ", true),
             ("Password: ", false),
             ("alice@db's password: ", false),
             ("Password + OTP: ", false),
@@ -962,7 +966,7 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
             ))
         };
         assert_eq!(none(&["Password + OTP: "], Some(&f)), ["ask"]);
-        assert_eq!(none(&["Second factor: "], Some(&f)), ["ask"]);
+        assert_eq!(none(&["Passcode or option (1-3): "], Some(&f)), ["ask"]);
         assert_eq!(
             none(&["OTP: ", "Verification code: "], Some(&f)),
             ["ask", "ask"],
