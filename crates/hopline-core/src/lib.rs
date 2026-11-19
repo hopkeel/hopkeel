@@ -5,6 +5,7 @@ pub mod keys;
 pub mod local;
 pub mod model;
 pub mod net;
+pub mod sftp;
 pub mod shell;
 pub mod ssh;
 pub mod totp;

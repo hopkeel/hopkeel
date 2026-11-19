@@ -2620,3 +2620,443 @@ async fn dropped_remote_start_cancels_the_forward() {
     assert_eq!(up(&mut rx).await, port);
     again.stop().await;
 }
+
+// ---- SFTP (Task 9) ----
+
+use hopline_core::sftp::{transfer, EntryKind, Sftp};
+use sha2::{Digest, Sha256};
+use tokio_util::sync::CancellationToken;
+
+const MIB8: usize = 8 * 1024 * 1024;
+
+/// A fresh, empty remote directory under the test user's home; removed by `done`.
+async fn scratch() -> (Arc<Connection>, Sftp, String) {
+    let c = direct_conn().await;
+    let s = within(c.open_sftp()).await.unwrap();
+    let home = s.home().await.unwrap();
+    let dir = format!("{home}/it-{}", EntityId::new());
+    s.mkdir(&dir).await.unwrap();
+    (c, s, dir)
+}
+
+async fn done(s: &Sftp, dir: &str) {
+    s.remove(dir, true).await.unwrap();
+}
+
+/// Random bytes from a xorshift seeded by the clock: no extra dependency.
+fn random(n: usize) -> Vec<u8> {
+    let mut x = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos() as u64
+        | 1;
+    (0..n)
+        .map(|_| {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x as u8
+        })
+        .collect()
+}
+
+fn sha(b: &[u8]) -> Vec<u8> {
+    Sha256::digest(b).to_vec()
+}
+
+fn sha_file(p: &std::path::Path) -> Vec<u8> {
+    sha(&std::fs::read(p).unwrap())
+}
+
+/// Uploads `bytes` as `remote` through a temp file.
+async fn put(s: &Sftp, remote: &str, bytes: &[u8]) {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("f");
+    std::fs::write(&p, bytes).unwrap();
+    within(transfer::upload(
+        s,
+        &p,
+        remote,
+        CancellationToken::new(),
+        |_, _| {},
+    ))
+    .await
+    .unwrap();
+}
+
+/// Downloads `remote` and returns its bytes.
+async fn get(s: &Sftp, remote: &str) -> Vec<u8> {
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("f");
+    within(transfer::download(
+        s,
+        remote,
+        &p,
+        CancellationToken::new(),
+        |_, _| {},
+    ))
+    .await
+    .unwrap();
+    std::fs::read(&p).unwrap()
+}
+
+fn names(list: &[hopline_core::sftp::RemoteEntry]) -> Vec<&str> {
+    list.iter().map(|e| e.name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn list_home_dirs_first() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (_c, s, dir) = scratch().await;
+    assert!(s.home().await.unwrap().starts_with('/'));
+    put(&s, &format!("{dir}/a-file"), b"x").await;
+    put(&s, &format!("{dir}/B-file"), b"xy").await;
+    s.mkdir(&format!("{dir}/z-dir")).await.unwrap();
+    s.mkdir(&format!("{dir}/c-dir")).await.unwrap();
+    let list = s.list(&dir).await.unwrap();
+    assert_eq!(names(&list), ["c-dir", "z-dir", "a-file", "B-file"]);
+    assert_eq!(list[0].kind, EntryKind::Dir);
+    assert_eq!(list[0].path, format!("{dir}/c-dir"));
+    assert_eq!((list[3].kind.clone(), list[3].size), (EntryKind::File, 2));
+    assert!(list[3].mtime.is_some());
+    // The real home lists, dirs first.
+    let home = s.list(&s.home().await.unwrap()).await.unwrap();
+    let first_file = home.iter().position(|e| !e.is_dir()).unwrap_or(home.len());
+    assert!(home[first_file..].iter().all(|e| !e.is_dir()));
+    done(&s, &dir).await;
+}
+
+#[tokio::test]
+async fn mkdir_rename_remove_recursive() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (_c, s, dir) = scratch().await;
+    let a = format!("{dir}/a");
+    s.mkdir(&a).await.unwrap();
+    s.mkdir(&format!("{a}/b")).await.unwrap();
+    put(&s, &format!("{a}/b/f"), b"hello").await;
+    let c = format!("{dir}/c");
+    s.rename(&a, &c).await.unwrap();
+    assert!(s.stat(&a).await.unwrap().is_none());
+    assert_eq!(s.stat(&c).await.unwrap().unwrap().kind, EntryKind::Dir);
+    assert_eq!(get(&s, &format!("{c}/b/f")).await, b"hello");
+    // A plain rename never replaces an existing file.
+    put(&s, &format!("{dir}/x"), b"1").await;
+    put(&s, &format!("{dir}/y"), b"2").await;
+    assert!(s
+        .rename(&format!("{dir}/x"), &format!("{dir}/y"))
+        .await
+        .is_err());
+    assert_eq!(get(&s, &format!("{dir}/y")).await, b"2");
+    assert!(s.remove(&c, false).await.is_err(), "not empty");
+    s.remove(&c, true).await.unwrap();
+    assert!(s.stat(&c).await.unwrap().is_none());
+    done(&s, &dir).await;
+}
+
+#[tokio::test]
+async fn chmod_sets_mode() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (_c, s, dir) = scratch().await;
+    let f = format!("{dir}/f");
+    put(&s, &f, b"keep me").await;
+    s.chmod(&f, 0o640).await.unwrap();
+    let e = s.stat(&f).await.unwrap().unwrap();
+    assert_eq!((e.mode, e.size), (0o640, 7));
+    s.chmod(&f, 0o600).await.unwrap();
+    assert_eq!(s.stat(&f).await.unwrap().unwrap().mode, 0o600);
+    assert_eq!(get(&s, &f).await, b"keep me", "content unchanged");
+    done(&s, &dir).await;
+}
+
+#[tokio::test]
+async fn symlink_listed_with_target() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (c, s, dir) = scratch().await;
+    s.mkdir(&format!("{dir}/d")).await.unwrap();
+    put(&s, &format!("{dir}/f"), b"abc").await;
+    // Constant names under a scratch dir we made; no user data reaches this command.
+    let cmd = format!(
+        "cd {} && ln -s d to-dir && ln -s f to-file && ln -s nowhere dangling",
+        hopline_core::shell::quote(&dir)
+    );
+    within(c.exec_capture(&cmd, 1024, T)).await.unwrap();
+    let list = s.list(&dir).await.unwrap();
+    let kind = |n: &str| list.iter().find(|e| e.name == n).unwrap().kind.clone();
+    assert_eq!(
+        kind("to-dir"),
+        EntryKind::Symlink {
+            target: Some("d".into()),
+            to_dir: true
+        }
+    );
+    assert_eq!(
+        kind("to-file"),
+        EntryKind::Symlink {
+            target: Some("f".into()),
+            to_dir: false
+        }
+    );
+    assert_eq!(
+        kind("dangling"),
+        EntryKind::Symlink {
+            target: Some("nowhere".into()),
+            to_dir: false
+        }
+    );
+    assert_eq!(s.read_link(&format!("{dir}/to-file")).await.unwrap(), "f");
+    // A symlink downloads as the file it points to.
+    assert_eq!(get(&s, &format!("{dir}/to-file")).await, b"abc");
+    // Recursive remove deletes the link, never what it points to.
+    s.remove(&format!("{dir}/to-dir"), true).await.unwrap();
+    assert!(s.stat(&format!("{dir}/d")).await.unwrap().is_some());
+    done(&s, &dir).await;
+}
+
+#[tokio::test]
+async fn upload_download_roundtrip_sha256() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (_c, s, dir) = scratch().await;
+    let data = random(MIB8);
+    let local = tempfile::tempdir().unwrap();
+    let src = local.path().join("big.bin");
+    std::fs::write(&src, &data).unwrap();
+    let remote = format!("{dir}/big.bin");
+    let last = Arc::new(Mutex::new((0, 0)));
+    let l = last.clone();
+    within(transfer::upload(
+        &s,
+        &src,
+        &remote,
+        CancellationToken::new(),
+        move |d, t| *l.lock().unwrap() = (d, t),
+    ))
+    .await
+    .unwrap();
+    assert_eq!(*last.lock().unwrap(), (MIB8 as u64, MIB8 as u64));
+    assert!(s.stat(&format!("{remote}.part")).await.unwrap().is_none());
+    let back = local.path().join("back.bin");
+    within(transfer::download(
+        &s,
+        &remote,
+        &back,
+        CancellationToken::new(),
+        |_, _| {},
+    ))
+    .await
+    .unwrap();
+    assert_eq!(sha_file(&back), sha(&data));
+    assert!(!local.path().join("back.bin.part").exists());
+    // Replacing an existing remote file (the server refuses rename-over).
+    let other = random(1000);
+    std::fs::write(&src, &other).unwrap();
+    within(transfer::upload(
+        &s,
+        &src,
+        &remote,
+        CancellationToken::new(),
+        |_, _| {},
+    ))
+    .await
+    .unwrap();
+    assert_eq!(sha(&get(&s, &remote).await), sha(&other));
+    // Directories go recursively; a local symlink is skipped.
+    let tree = local.path().join("tree");
+    std::fs::create_dir_all(tree.join("sub")).unwrap();
+    std::fs::write(tree.join("sub/n.txt"), b"nested").unwrap();
+    std::fs::write(tree.join("top.txt"), b"top").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&src, tree.join("link")).unwrap();
+    let rtree = format!("{dir}/tree");
+    let skipped = within(transfer::upload(
+        &s,
+        &tree,
+        &rtree,
+        CancellationToken::new(),
+        |_, _| {},
+    ))
+    .await
+    .unwrap();
+    #[cfg(unix)]
+    assert_eq!(skipped.len(), 1, "{skipped:?}");
+    assert!(s.stat(&format!("{rtree}/link")).await.unwrap().is_none());
+    assert_eq!(get(&s, &format!("{rtree}/sub/n.txt")).await, b"nested");
+    let down = local.path().join("down");
+    within(transfer::download(
+        &s,
+        &rtree,
+        &down,
+        CancellationToken::new(),
+        |_, _| {},
+    ))
+    .await
+    .unwrap();
+    assert_eq!(std::fs::read(down.join("sub/n.txt")).unwrap(), b"nested");
+    assert_eq!(std::fs::read(down.join("top.txt")).unwrap(), b"top");
+    done(&s, &dir).await;
+}
+
+/// Cancels from the progress callback once half is done; returns every `done` seen.
+fn half_then_cancel(cancel: &CancellationToken) -> (Arc<Mutex<Vec<u64>>>, impl Fn(u64, u64)) {
+    let seen = Arc::new(Mutex::new(vec![]));
+    let (s, c) = (seen.clone(), cancel.clone());
+    (seen, move |d: u64, t: u64| {
+        s.lock().unwrap().push(d);
+        if d >= t / 2 {
+            c.cancel();
+        }
+    })
+}
+
+#[tokio::test]
+async fn upload_resumes_after_drop() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (_c, s, dir) = scratch().await;
+    let data = random(MIB8);
+    let local = tempfile::tempdir().unwrap();
+    let src = local.path().join("up.bin");
+    std::fs::write(&src, &data).unwrap();
+    let remote = format!("{dir}/up.bin");
+    let cancel = CancellationToken::new();
+    let (_, progress) = half_then_cancel(&cancel);
+    assert!(
+        within(transfer::upload(&s, &src, &remote, cancel, progress))
+            .await
+            .is_err()
+    );
+    let part = s.stat(&format!("{remote}.part")).await.unwrap().unwrap();
+    assert!(
+        part.size >= MIB8 as u64 / 2 && part.size < MIB8 as u64,
+        "{}",
+        part.size
+    );
+    assert!(s.stat(&remote).await.unwrap().is_none());
+    let seen = Arc::new(Mutex::new(vec![]));
+    let sn = seen.clone();
+    within(transfer::upload(
+        &s,
+        &src,
+        &remote,
+        CancellationToken::new(),
+        move |d, _| sn.lock().unwrap().push(d),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        seen.lock().unwrap()[0] >= part.size,
+        "resumed, not restarted"
+    );
+    assert_eq!(sha(&get(&s, &remote).await), sha(&data));
+    assert!(s.stat(&format!("{remote}.part")).await.unwrap().is_none());
+    done(&s, &dir).await;
+}
+
+#[tokio::test]
+async fn download_resumes_after_drop() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (_c, s, dir) = scratch().await;
+    let data = random(MIB8);
+    let remote = format!("{dir}/down.bin");
+    put(&s, &remote, &data).await;
+    let local = tempfile::tempdir().unwrap();
+    let dst = local.path().join("down.bin");
+    let part = local.path().join("down.bin.part");
+    let cancel = CancellationToken::new();
+    let (_, progress) = half_then_cancel(&cancel);
+    assert!(
+        within(transfer::download(&s, &remote, &dst, cancel, progress))
+            .await
+            .is_err()
+    );
+    let kept = std::fs::metadata(&part).unwrap().len();
+    assert!(kept >= MIB8 as u64 / 2 && kept < MIB8 as u64, "{kept}");
+    assert!(!dst.exists());
+    let seen = Arc::new(Mutex::new(vec![]));
+    let sn = seen.clone();
+    within(transfer::download(
+        &s,
+        &remote,
+        &dst,
+        CancellationToken::new(),
+        move |d, _| sn.lock().unwrap().push(d),
+    ))
+    .await
+    .unwrap();
+    assert!(seen.lock().unwrap()[0] >= kept, "resumed, not restarted");
+    assert_eq!(sha_file(&dst), sha(&data));
+    assert!(!part.exists());
+    done(&s, &dir).await;
+}
+
+/// Keep both picks `name (1).ext`, then `(2)`, for remote and local targets.
+#[tokio::test]
+async fn keep_both_picks_a_free_name() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (_c, s, dir) = scratch().await;
+    assert_eq!(
+        transfer::free_remote_name(&s, &dir, "r.txt").await.unwrap(),
+        "r.txt"
+    );
+    put(&s, &format!("{dir}/r.txt"), b"1").await;
+    assert_eq!(
+        transfer::free_remote_name(&s, &dir, "r.txt").await.unwrap(),
+        "r (1).txt"
+    );
+    put(&s, &format!("{dir}/r (1).txt"), b"1").await;
+    assert_eq!(
+        transfer::free_remote_name(&s, &dir, "r.txt").await.unwrap(),
+        "r (2).txt"
+    );
+    done(&s, &dir).await;
+}
+
+#[tokio::test]
+async fn filenames_with_spaces_unicode_newline() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (_c, s, dir) = scratch().await;
+    for n in ["a b", "ü", "x\ny"] {
+        put(&s, &format!("{dir}/{n}"), n.as_bytes()).await;
+    }
+    let mut got: Vec<String> = s
+        .list(&dir)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    got.sort();
+    assert_eq!(got, ["a b", "x\ny", "ü"]);
+    for n in ["a b", "ü", "x\ny"] {
+        s.rename(&format!("{dir}/{n}"), &format!("{dir}/{n} 2"))
+            .await
+            .unwrap();
+        assert_eq!(get(&s, &format!("{dir}/{n} 2")).await, n.as_bytes());
+    }
+    let mut got: Vec<String> = s
+        .list(&dir)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|e| e.name)
+        .collect();
+    got.sort();
+    assert_eq!(got, ["a b 2", "x\ny 2", "ü 2"]);
+    done(&s, &dir).await;
+}

@@ -1,0 +1,409 @@
+//! Resumable transfers (ruling 10): each file goes to `<name>.part`, then is renamed over the
+//! target; a later run appends from the `.part`'s size. Cancelling keeps the `.part`.
+//!
+//! `progress(done, total)` covers the whole file or tree and is called on every chunk (callers
+//! throttle). The first call of each file reports where it starts, so a resume shows its offset.
+use std::io::SeekFrom;
+use std::path::{Component, Path, PathBuf};
+
+use russh_sftp::protocol::OpenFlags;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
+use tokio_util::sync::CancellationToken;
+
+use super::{join, kind_of, EntryKind, Sftp};
+use crate::error::{CoreError, Result};
+
+const CHUNK: usize = 256 * 1024;
+/// `name (1).ext` … `name (9999).ext`, then give up.
+const MAX_NUMBERED: u32 = 9999;
+
+/// Where a file's bytes go until it is complete.
+pub fn part_name(path: &str) -> String {
+    format!("{path}.part")
+}
+
+pub fn local_part(p: &Path) -> PathBuf {
+    let mut s = p.as_os_str().to_owned();
+    s.push(".part");
+    s.into()
+}
+
+fn cancelled(what: &str) -> CoreError {
+    CoreError::Cancelled {
+        hop: what.to_owned(),
+        what: "transfer",
+    }
+}
+
+fn invalid(msg: String) -> CoreError {
+    CoreError::Io(std::io::Error::new(std::io::ErrorKind::InvalidInput, msg))
+}
+
+/// Running total over the files of one transfer.
+struct Tally<'a, F: Fn(u64, u64)> {
+    done: u64,
+    total: u64,
+    f: &'a F,
+}
+
+/// Copies until EOF, checking `cancel` before every chunk; returns the bytes copied.
+async fn copy<R, W, F>(
+    src: &mut R,
+    dst: &mut W,
+    start: u64,
+    tally: &Tally<'_, F>,
+    cancel: &CancellationToken,
+    what: &str,
+) -> Result<u64>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+    F: Fn(u64, u64),
+{
+    let mut buf = vec![0u8; CHUNK];
+    let mut pos = start;
+    (tally.f)(tally.done + pos, tally.total);
+    loop {
+        if cancel.is_cancelled() {
+            return Err(cancelled(what));
+        }
+        let n = src.read(&mut buf).await?;
+        if n == 0 {
+            return Ok(pos);
+        }
+        dst.write_all(&buf[..n]).await?;
+        pos += n as u64;
+        (tally.f)(tally.done + pos, tally.total);
+    }
+}
+
+/// Uploads a file or a directory tree to `remote` (the target path itself). Local symlinks are
+/// never followed: one at the top is refused, one inside a tree is skipped and listed in the
+/// result with why.
+pub async fn upload(
+    sftp: &Sftp,
+    local: &Path,
+    remote: &str,
+    cancel: CancellationToken,
+    progress: impl Fn(u64, u64),
+) -> Result<Vec<String>> {
+    let mut dirs = vec![];
+    let mut files = vec![];
+    let mut skipped = vec![];
+    let mut stack = vec![(local.to_path_buf(), remote.to_owned())];
+    while let Some((l, r)) = stack.pop() {
+        let m = tokio::fs::symlink_metadata(&l).await?;
+        if m.is_symlink() {
+            let why = format!("{}: a symlink, not uploaded", l.display());
+            if l == local {
+                return Err(invalid(why));
+            }
+            skipped.push(why);
+        } else if m.is_dir() {
+            let mut rd = tokio::fs::read_dir(&l).await?;
+            while let Some(e) = rd.next_entry().await? {
+                let name = e.file_name();
+                match name.to_str() {
+                    Some(n) => stack.push((e.path(), join(&r, n))),
+                    None => skipped.push(format!("{}: name is not UTF-8", e.path().display())),
+                }
+            }
+            dirs.push(r);
+        } else if m.is_file() {
+            files.push((l, r, m.len()));
+        } else {
+            skipped.push(format!("{}: not a regular file", l.display()));
+        }
+    }
+    // A folder is listed when popped, before any of its children: parents come first.
+    for d in &dirs {
+        remote_dir(sftp, d).await?;
+    }
+    let mut tally = Tally {
+        done: 0,
+        total: files.iter().map(|f| f.2).sum(),
+        f: &progress,
+    };
+    for (l, r, _) in &files {
+        tally.done += put_file(sftp, l, r, &tally, &cancel).await?;
+    }
+    (tally.f)(tally.done, tally.total);
+    Ok(skipped)
+}
+
+async fn remote_dir(sftp: &Sftp, path: &str) -> Result<()> {
+    match sftp.s.create_dir(path).await {
+        Ok(()) => Ok(()),
+        Err(e) => match sftp.s.metadata(path).await {
+            Ok(a) if kind_of(&a) == EntryKind::Dir => Ok(()),
+            _ => Err(e.into()),
+        },
+    }
+}
+
+async fn put_file<F: Fn(u64, u64)>(
+    sftp: &Sftp,
+    local: &Path,
+    remote: &str,
+    tally: &Tally<'_, F>,
+    cancel: &CancellationToken,
+) -> Result<u64> {
+    let part = part_name(remote);
+    let size = tokio::fs::metadata(local).await?.len();
+    let mut start = sftp
+        .s
+        .symlink_metadata(part.as_str())
+        .await
+        .map_or(0, |a| a.size.unwrap_or(0));
+    // A `.part` longer than the source belongs to another version of it.
+    if start > size {
+        start = 0;
+    }
+    let mut flags = OpenFlags::CREATE | OpenFlags::WRITE;
+    if start == 0 {
+        flags |= OpenFlags::TRUNCATE;
+    }
+    let mut dst = sftp.s.open_with_flags(part.as_str(), flags).await?;
+    dst.seek(SeekFrom::Start(start)).await?;
+    let mut src = tokio::fs::File::open(local).await?;
+    src.seek(SeekFrom::Start(start)).await?;
+    let copied = copy(&mut src, &mut dst, start, tally, cancel, remote).await;
+    // Waits for every write to be acknowledged, also when cancelled, so the `.part` size is true.
+    let closed = dst.shutdown().await;
+    let n = copied?;
+    closed?;
+    replace(sftp, &part, remote).await?;
+    Ok(n)
+}
+
+/// Renames the finished `.part` over `target`. SFTPv3 rename never replaces, so when `target`
+/// exists it is removed first: between the two calls `target` is briefly missing, but the
+/// complete `.part` stays until the rename succeeds.
+async fn replace(sftp: &Sftp, part: &str, target: &str) -> Result<()> {
+    match sftp.s.rename(part, target).await {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            if sftp.s.symlink_metadata(target).await.is_err() {
+                return Err(e.into());
+            }
+            sftp.s.remove_file(target).await?;
+            Ok(sftp.s.rename(part, target).await?)
+        }
+    }
+}
+
+/// A name from the server must be one plain path segment, so it cannot climb out of the
+/// download directory.
+fn safe_name(name: &str) -> Result<&str> {
+    let mut c = Path::new(name).components();
+    match (c.next(), c.next()) {
+        (Some(Component::Normal(_)), None)
+            if !name.contains(['/', '\\', '\0']) && !name.is_empty() =>
+        {
+            Ok(name)
+        }
+        _ => Err(CoreError::Ssh(format!(
+            "sftp: the server sent an unusable name {name:?}"
+        ))),
+    }
+}
+
+/// Downloads a file or directory tree to `local` (the target path itself). A symlink is copied
+/// as the file it points to; a symlink to a directory inside a tree is not descended (cycles).
+/// Never writes through an existing local symlink.
+pub async fn download(
+    sftp: &Sftp,
+    remote: &str,
+    local: &Path,
+    cancel: CancellationToken,
+    progress: impl Fn(u64, u64),
+) -> Result<()> {
+    let mut dirs = vec![];
+    let mut files = vec![];
+    let top = sftp.s.metadata(remote).await?;
+    let mut stack = vec![(remote.to_owned(), local.to_path_buf(), top)];
+    while let Some((r, l, a)) = stack.pop() {
+        match kind_of(&a) {
+            EntryKind::Dir => {
+                for e in sftp.s.read_dir(r.as_str()).await? {
+                    let name = e.file_name();
+                    let child = join(&r, safe_name(&name)?);
+                    let lchild = l.join(&name);
+                    let mut a = e.metadata();
+                    if matches!(kind_of(&a), EntryKind::Symlink { .. }) {
+                        match sftp.s.metadata(child.as_str()).await {
+                            Ok(t) if kind_of(&t) == EntryKind::File => a = t,
+                            // Dangling, or a directory: not followed.
+                            _ => continue,
+                        }
+                    }
+                    if matches!(kind_of(&a), EntryKind::Dir | EntryKind::File) {
+                        stack.push((child, lchild, a));
+                    }
+                }
+                dirs.push(l);
+            }
+            EntryKind::File => files.push((r, l, a.size.unwrap_or(0))),
+            _ => {
+                return Err(invalid(format!("{r}: not a file or directory")));
+            }
+        }
+    }
+    for d in &dirs {
+        local_dir(d).await?;
+    }
+    let mut tally = Tally {
+        done: 0,
+        total: files.iter().map(|f| f.2).sum(),
+        f: &progress,
+    };
+    for (r, l, size) in &files {
+        tally.done += get_file(sftp, r, l, *size, &tally, &cancel).await?;
+    }
+    (tally.f)(tally.done, tally.total);
+    Ok(())
+}
+
+fn no_link(p: &Path, m: &std::fs::Metadata) -> Result<()> {
+    if m.is_symlink() {
+        return Err(invalid(format!(
+            "{}: a symlink, not written through",
+            p.display()
+        )));
+    }
+    Ok(())
+}
+
+async fn local_dir(d: &Path) -> Result<()> {
+    match tokio::fs::symlink_metadata(d).await {
+        Ok(m) => {
+            no_link(d, &m)?;
+            if m.is_dir() {
+                Ok(())
+            } else {
+                Err(invalid(format!(
+                    "{}: exists and is not a folder",
+                    d.display()
+                )))
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(tokio::fs::create_dir(d).await?),
+        Err(e) => Err(e.into()),
+    }
+}
+
+async fn get_file<F: Fn(u64, u64)>(
+    sftp: &Sftp,
+    remote: &str,
+    local: &Path,
+    size: u64,
+    tally: &Tally<'_, F>,
+    cancel: &CancellationToken,
+) -> Result<u64> {
+    let part = local_part(local);
+    // shortcut: checked, then opened (a race could swap in a link); upgrade to O_NOFOLLOW if
+    // other local processes become part of the threat model.
+    let mut start = match tokio::fs::symlink_metadata(&part).await {
+        Ok(m) => {
+            no_link(&part, &m)?;
+            m.len()
+        }
+        Err(_) => 0,
+    };
+    if start > size {
+        start = 0;
+    }
+    let mut dst = tokio::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(start == 0)
+        .open(&part)
+        .await?;
+    dst.seek(SeekFrom::Start(start)).await?;
+    let mut src = sftp.s.open(remote).await?;
+    src.seek(SeekFrom::Start(start)).await?;
+    let copied = copy(&mut src, &mut dst, start, tally, cancel, remote).await;
+    // tokio's file finishes its last write only on flush, also when cancelled.
+    let flushed = dst.flush().await;
+    drop(dst);
+    let n = copied?;
+    flushed?;
+    tokio::fs::rename(&part, local).await?;
+    Ok(n)
+}
+
+/// `name (n).ext`; a leading dot is part of the name, not an extension.
+pub fn numbered(name: &str, n: u32) -> String {
+    match name.rfind('.') {
+        Some(i) if i > 0 => format!("{} ({n}){}", &name[..i], &name[i..]),
+        _ => format!("{name} ({n})"),
+    }
+}
+
+/// `name` if nothing in `dir` has it, else the first free `name (n).ext` (Keep both).
+pub async fn free_remote_name(sftp: &Sftp, dir: &str, name: &str) -> Result<String> {
+    if sftp.stat(&join(dir, name)).await?.is_none() {
+        return Ok(name.to_owned());
+    }
+    for n in 1..=MAX_NUMBERED {
+        let c = numbered(name, n);
+        if sftp.stat(&join(dir, &c)).await?.is_none() {
+            return Ok(c);
+        }
+    }
+    Err(CoreError::Conflict(format!("no free name for {name}")))
+}
+
+/// `free_remote_name` for a local folder.
+pub async fn free_local_name(dir: &Path, name: &str) -> Result<String> {
+    let free = |c: String| async move {
+        tokio::fs::symlink_metadata(dir.join(&c))
+            .await
+            .is_err()
+            .then_some(c)
+    };
+    if let Some(c) = free(name.to_owned()).await {
+        return Ok(c);
+    }
+    for n in 1..=MAX_NUMBERED {
+        if let Some(c) = free(numbered(name, n)).await {
+            return Ok(c);
+        }
+    }
+    Err(CoreError::Conflict(format!("no free name for {name}")))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbered_keeps_the_extension() {
+        assert_eq!(numbered("r.txt", 1), "r (1).txt");
+        assert_eq!(numbered("a.tar.gz", 2), "a.tar (2).gz");
+        assert_eq!(numbered(".bashrc", 1), ".bashrc (1)");
+        assert_eq!(numbered("dir", 3), "dir (3)");
+    }
+
+    #[test]
+    fn server_names_are_one_plain_segment() {
+        for ok in ["a b", "ü", "x\ny", "..x", "a.b"] {
+            assert!(safe_name(ok).is_ok(), "{ok:?}");
+        }
+        for bad in ["", ".", "..", "a/b", "/abs", "a\\b", "a\0b"] {
+            assert!(safe_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn free_local_name_counts_up() {
+        let d = tempfile::tempdir().unwrap();
+        assert_eq!(free_local_name(d.path(), "f.txt").await.unwrap(), "f.txt");
+        std::fs::write(d.path().join("f.txt"), b"").unwrap();
+        std::fs::write(d.path().join("f (1).txt"), b"").unwrap();
+        assert_eq!(
+            free_local_name(d.path(), "f.txt").await.unwrap(),
+            "f (2).txt"
+        );
+    }
+}

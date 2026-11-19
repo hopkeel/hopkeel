@@ -21,6 +21,8 @@ dirs = "6"
 hmac = "0.12"
 # The local terminal (Task 29): MIT, one pty API over openpty and ConPTY.
 portable-pty = "=0.9.0"
+# SFTP (Task 9): a client over any AsyncRead+AsyncWrite stream (a russh channel stream); no russh dependency of its own.
+russh-sftp = "=3.0.1"
 # ring instead of the default aws-lc-rs: no cmake/nasm needed on the Windows CI runner.
 russh = { version = "0.65.2", default-features = false, features = ["ring", "rsa", "flate2"] }
 # Two-step unlock setup (Task 32): the module matrix only; the UI draws it. No image or svg features.
@@ -34,7 +36,9 @@ sha1 = "0.10"
 # TOTP SHA-256/512 (Task 31): the 0.10 line already in the lock, paired with hmac 0.12.
 sha2 = "0.10.9"
 thiserror = "2"
-tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros", "io-util"] }
+tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros", "io-util", "fs"] }
+# CancellationToken for transfers (Task 9); already in the lock through russh-sftp.
+tokio-util = "=0.7.20"
 toml = "1.2.1"
 ulid = { version = "3.0.0", features = ["serde"] }
 
