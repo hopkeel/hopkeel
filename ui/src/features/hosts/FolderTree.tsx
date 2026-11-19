@@ -229,6 +229,7 @@ export function FolderTree({
         ) : (
           <span className="caret" aria-hidden="true" />
         )}
+        {n && <Icon name="folder" className="ti-folder" />}
         <span className="ti-label">{label}</span>
         {opts.count !== undefined && <span className="count">{opts.count}</span>}
       </div>

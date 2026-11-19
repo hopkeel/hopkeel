@@ -121,6 +121,11 @@ textarea {
   color: var(--text);
   font-weight: 500;
 }
+.ti-folder {
+  flex: none;
+  margin-right: 4px;
+  color: var(--text-dim);
+}
 .ti-label {
   overflow: hidden;
   text-overflow: ellipsis;

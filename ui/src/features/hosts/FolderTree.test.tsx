@@ -172,3 +172,15 @@ it("only the Files drop zone lets an OS drag through, and only while over it", (
   zone.remove();
   stop();
 });
+
+it("folder rows show the folder glyph (P69); saved views and All hosts do not", () => {
+  useHosts.setState({ views: [{ id: "v1", label: "Prod boxes", query: "tag:prod" }] });
+  render(<FolderTree {...props} sel={{ kind: "folder", path: [] }} />);
+  for (const name of [/^prod/, /^db/, /^staging/]) {
+    const svg = screen.getByRole("treeitem", { name }).querySelector("svg.ti-folder");
+    expect(svg).toHaveAttribute("aria-hidden", "true");
+    expect(svg).toHaveAttribute("width", "14");
+  }
+  for (const name of [/^Recent/, /^Connected/, /^All hosts/, /^Prod boxes/])
+    expect(screen.getByRole("treeitem", { name }).querySelector("svg")).toBeNull();
+});
