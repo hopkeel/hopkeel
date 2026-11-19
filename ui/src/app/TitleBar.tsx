@@ -5,6 +5,7 @@ import { AttentionPill } from "../features/files/Attention";
 import { togglePane, usePaneOpen, useSideCtx } from "../features/sidepane/useSidePane";
 import { IS_MAC } from "./platform";
 import { WindowButtons } from "./WindowButtons";
+import { Icon } from "./icons";
 
 /**
  * The window's own frame: mark, `children` (the tabs), `right` (pill, rail), then the window buttons.
@@ -48,38 +49,23 @@ export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
         aria-keyshortcuts={IS_MAC ? "Meta+K" : "Control+K"}
         onClick={onOpenPalette}
       >
-        <svg width="13" height="13" viewBox="0 0 13 13" aria-hidden="true">
-          <circle cx="5.5" cy="5.5" r="4" fill="none" stroke="currentColor" strokeWidth="1.4" />
-          <path d="M8.6 8.6 12 12" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-        </svg>
+        <Icon name="search" />
         Search or connect
         <kbd>{IS_MAC ? "⌘K" : "Ctrl+K"}</kbd>
       </button>
       {isSession && <AttentionPill ctx={ctx} />}
+      {/* A-08 rule 4: the side pane and rail toggles have no icon in the table, so they are text. */}
       <button
-        className="bar-btn"
-        aria-label="Views"
+        className="bar-btn bar-text"
         aria-pressed={viewsOpen}
         title="Views (side pane)"
         disabled={!isSession}
         onClick={() => togglePane(ctx)}
       >
-        <svg width="16" height="14" viewBox="0 0 16 14" fill="none" stroke="currentColor" aria-hidden="true">
-          <rect x="1" y="1.5" width="14" height="11" rx="1.5" strokeWidth="1.3" />
-          <path d="M8 1.5v11" strokeWidth="1.3" />
-        </svg>
+        Views
       </button>
-      <button
-        className="bar-btn"
-        aria-label="Rail"
-        aria-pressed={railOpen}
-        title="Rail (⌘I / Ctrl+Alt+I)"
-        onClick={toggleRail}
-      >
-        <svg width="16" height="14" viewBox="0 0 16 14" fill="none" stroke="currentColor" aria-hidden="true">
-          <rect x="1" y="1.5" width="14" height="11" rx="1.5" strokeWidth="1.3" />
-          <path d="M11 1.5v11" strokeWidth="1.3" />
-        </svg>
+      <button className="bar-btn bar-text" aria-pressed={railOpen} title="Rail (⌘I / Ctrl+Alt+I)" onClick={toggleRail}>
+        Rail
       </button>
     </>
   );

@@ -17,6 +17,7 @@ import { RouteCard } from "./RouteCard";
 import { TabMenu, type TabMenuTarget } from "./TabMenu";
 import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle } from "./tabInfo";
 import "./app.css";
+import { IconButton } from "./icons";
 
 export const HOSTS = "hosts";
 export const TOOLS = {
@@ -153,11 +154,7 @@ export function Tabs({
         ))}
         {rest.map(session)}
       </div>
-      <button className="bar-btn new-tab" aria-label="New tab" title="New tab" onClick={onNew}>
-        <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M6 2v8M2 6h8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-        </svg>
-      </button>
+      <IconButton icon="add" label="New tab" bar className="new-tab" onClick={onNew} />
       <TabMenu
         menu={menu}
         open={menuOpen}
@@ -322,11 +319,7 @@ function Tab({
         {attention && <span className="tab-attn" aria-hidden="true" />}
       </button>
       {onClose && (
-        <button className="tab-x" aria-label={`Close ${label}`} title={`Close tab (${CLOSE_KEY})`} onClick={onClose}>
-          <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-            <path d="M2 2l6 6M8 2 2 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-          </svg>
-        </button>
+        <IconButton icon="close" label={`Close ${label}`} shortcut={CLOSE_KEY} className="tab-x" onClick={onClose} />
       )}
     </span>
   );

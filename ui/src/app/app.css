@@ -337,6 +337,12 @@
   border-color: var(--border);
   color: var(--text);
 }
+.bar-text {
+  width: auto;
+  padding: 0 9px;
+  font: 500 12px var(--font-ui);
+  white-space: nowrap;
+}
 .bar-btn[aria-pressed="true"] {
   border-color: var(--border);
   color: var(--text);
