@@ -53,6 +53,7 @@ import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { editorFolderMoved, requestEditor, showEditor, toggleRail, useRailShown, useUi } from "../../state/ui";
 import { EditorFlyover } from "./EditorFlyover";
+import { recheckEditorKey } from "./IdentityEditor";
 
 beforeEach(() => {
   act(() => showEditor(null));
@@ -166,7 +167,7 @@ it("a dirty folder editor whose folder moves says so", async () => {
   render(<EditorFlyover />);
   act(() => requestEditor({ kind: "folder", folder: ["prod", "db"] }));
   await userEvent.click(await screen.findByRole("checkbox", { name: "Forward my SSH agent" }));
-  act(() => editorFolderMoved(["prod"]));
+  act(() => editorFolderMoved(["prod"], ["archive", "prod"]));
   expect(screen.getByRole("alert")).toHaveTextContent("This folder was moved");
   expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
 });
@@ -212,4 +213,92 @@ it("the rail toggle does nothing while the flyover is open", () => {
   act(() => requestEditor({ kind: "identity", id: null }));
   toggleRail();
   expect(useUi.getState().railOpen).toBe(true);
+});
+
+// Second pass A-I2: an editor whose entity changed under it (one rule with deleted): clean reloads, dirty is gone.
+const prodHost = { id: "h1", folder: ["prod"] } as never;
+
+it("a clean host editor left open across a folder move saves into the new folder, not the old one", async () => {
+  useHosts.setState({ hosts: [prodHost], loaded: true });
+  render(<EditorFlyover />);
+  act(() => requestEditor({ kind: "host", id: "h1", folder: ["prod"] }));
+  await screen.findByLabelText("Name");
+  // The move is committed, then the list refreshes; the editor hears of it in between.
+  const h = await commands.getHost("h1");
+  vi.mocked(commands.getHost).mockResolvedValueOnce({ ...h, folder: ["archive", "prod"] });
+  act(() => editorFolderMoved(["prod"], ["archive", "prod"]));
+  await waitFor(() => expect(screen.getByLabelText("Folder")).toHaveValue("archive/prod"));
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(commands.saveHost).toHaveBeenLastCalledWith(expect.objectContaining({ folder: ["archive", "prod"] })),
+  );
+});
+
+it("a dirty host editor left open across a folder move says so and cannot save", async () => {
+  useHosts.setState({ hosts: [prodHost], loaded: true });
+  render(<EditorFlyover />);
+  editHost();
+  await userEvent.type(await screen.findByLabelText("Name"), "x");
+  act(() => editorFolderMoved(["prod"], ["archive", "prod"]));
+  expect(screen.getByRole("alert")).toHaveTextContent("This host's folder was moved");
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+});
+
+it("a new host's editor follows its folder when it moves", async () => {
+  render(<EditorFlyover />);
+  act(() => requestEditor({ kind: "host", id: null, folder: ["prod", "db"] }));
+  await screen.findByLabelText("Name");
+  act(() => editorFolderMoved(["prod"], ["archive", "prod"]));
+  await waitFor(() => expect(screen.getByLabelText("Folder")).toHaveValue("archive/prod/db"));
+});
+
+// Second pass A-I3 (UI): an identity editor left open across a key rotation.
+const keyed = (key_id: string) => ({
+  id: "i1",
+  label: "ops",
+  username: "root",
+  auth_type: "key",
+  key_id,
+  has_password: false,
+});
+
+it("a clean identity editor left open across a rotation reloads, and saving keeps the new key", async () => {
+  useHosts.setState({ keys: [{ id: "k-old", label: "old" } as never, { id: "k-new", label: "new" } as never] });
+  vi.mocked(commands.getIdentity)
+    .mockResolvedValueOnce(keyed("k-old") as never)
+    .mockResolvedValueOnce(keyed("k-new") as never)
+    .mockResolvedValueOnce(keyed("k-new") as never);
+  render(<EditorFlyover />);
+  act(() => requestEditor({ kind: "identity", id: "i1" }));
+  await screen.findByRole("dialog", { name: "Edit ops" });
+  await act(() => recheckEditorKey());
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(commands.saveIdentity).toHaveBeenLastCalledWith(expect.objectContaining({ key_id: "k-new" }), "k-new"),
+  );
+});
+
+it("a dirty identity editor left open across a rotation says so and cannot save", async () => {
+  useHosts.setState({ keys: [{ id: "k-old", label: "old" } as never, { id: "k-new", label: "new" } as never] });
+  vi.mocked(commands.getIdentity)
+    .mockResolvedValueOnce(keyed("k-old") as never)
+    .mockResolvedValueOnce(keyed("k-new") as never);
+  render(<EditorFlyover />);
+  act(() => requestEditor({ kind: "identity", id: "i1" }));
+  await userEvent.type(await screen.findByLabelText("Name"), "x");
+  await act(() => recheckEditorKey());
+  expect(screen.getByRole("alert")).toHaveTextContent("This identity's key was rotated");
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+});
+
+it("a rotation that switched nothing leaves the identity editor alone", async () => {
+  vi.mocked(commands.getIdentity)
+    .mockResolvedValueOnce(keyed("k-old") as never)
+    .mockResolvedValueOnce(keyed("k-old") as never);
+  render(<EditorFlyover />);
+  act(() => requestEditor({ kind: "identity", id: "i1" }));
+  await userEvent.type(await screen.findByLabelText("Name"), "x");
+  await act(() => recheckEditorKey());
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
 });

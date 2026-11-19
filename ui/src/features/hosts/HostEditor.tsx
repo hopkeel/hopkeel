@@ -87,7 +87,8 @@ export function HostEditor({
   const identities = useHosts((s) => s.identities);
   const totpTarget = useMemo<TotpTarget | null>(() => (hostId ? { type: "Host", value: hostId } : null), [hostId]);
 
-  // `folder` must be referentially stable (the caller passes state or a constant), or this reloads the form.
+  // `folder` must be referentially stable (the caller passes state or a constant), or this reloads the form; a new
+  // `folder` array is how a clean editor reloads when its host changed under it (`markEditorGone`).
   useEffect(() => {
     (hostId ? commands.getHost(hostId) : Promise.resolve(blank(folder))).then(
       (h) => {

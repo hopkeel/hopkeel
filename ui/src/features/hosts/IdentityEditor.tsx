@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type AuthType, type KeyType, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useHosts } from "../../state/hosts";
+import { markEditorGone, useUi } from "../../state/ui";
 import { Flyover, isKeyType, pickFile, same, useEditorDirty } from "./common";
 
 const METHODS: [AuthType, string, string][] = [
@@ -14,19 +15,38 @@ const METHODS: [AuthType, string, string][] = [
 type KeyMode = "generate" | "saved" | "import";
 
 /**
+ * After a key rotation ends: an open identity editor whose stored key is no longer the one it loaded would write the
+ * retired key back on Save, so it reloads, or with unsaved changes is gone (the editor-changed rule). A rotation that
+ * switched nothing leaves it alone.
+ */
+export async function recheckEditorKey() {
+  const { editor, editorKey } = useUi.getState();
+  if (editor?.kind !== "identity" || !editor.id || editorKey === null) return;
+  const now = await commands.getIdentity(editor.id).then(
+    (v) => v.key_id,
+    () => editorKey,
+  );
+  // Another editor (or a reload) since: the answer is not this editor's.
+  if (useUi.getState().editor !== editor || useUi.getState().editorKey !== editorKey) return;
+  if (now !== editorKey) markEditorGone("This identity's key was rotated", editor);
+}
+
+/**
  * Create or edit an identity. Secrets only flow out to the backend: an existing password is shown
  * as a flag (`has_password`), never a value, and typed secrets are cleared after save.
  */
 export function IdentityEditor({
-  identityId,
+  target,
   onClose,
   onSaved,
 }: {
-  identityId: string | null;
+  /** A new object (same id) loads the identity again: a clean editor whose key was rotated under it. */
+  target: { readonly id: string | null };
   /** Cancel, ×, Esc: the host asks first when there are unsaved changes. */
   onClose: () => void;
   onSaved: () => void;
 }) {
+  const identityId = target.id;
   const formId = useId();
   const keys = useHosts((s) => s.keys);
   const vault = useHosts((s) => s.vault);
@@ -47,6 +67,12 @@ export function IdentityEditor({
   const [password, setPassword] = useState("");
   const [passphrase, setPassphrase] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  // The key as loaded: sent with Save so the backend refuses a stale editor's write over a rotation (A-I3).
+  const [loadedKey, setLoadedKey] = useState<string | null>(null);
+  useEffect(() => {
+    useUi.setState({ editorKey: loadedKey });
+    return () => useUi.setState({ editorKey: null });
+  }, [loadedKey]);
   // The flyover remounts this per identity, so the initial state is the reset state. Unsaved: any typed secret,
   // or a field that differs from what was loaded (a new identity: from the defaults).
   const fields = { label, username, auth, keyMode, keyId, keyType };
@@ -54,13 +80,14 @@ export function IdentityEditor({
   const dirty = !!(password || passphrase || pem || path) || (initial !== null && !same(fields, initial));
   useEditorDirty(dirty ? label.trim() || "the new identity" : null);
   useEffect(() => {
-    if (!identityId) return;
-    commands.getIdentity(identityId).then(
+    if (!target.id) return;
+    commands.getIdentity(target.id).then(
       (v) => {
         setLabel(v.label);
         setUsername(v.username);
         setAuth(v.auth_type);
         setKeyId(v.key_id);
+        setLoadedKey(v.key_id);
         setHasPassword(v.has_password);
         setKeyMode(v.key_id ? "saved" : "generate");
         setInitial({
@@ -74,7 +101,7 @@ export function IdentityEditor({
       },
       (e) => setErr(errText(e)),
     );
-  }, [identityId]);
+  }, [target]);
 
   async function save() {
     setErr(null);
@@ -97,14 +124,17 @@ export function IdentityEditor({
         setKeyId(k.id);
         setKeyMode("saved");
       }
-      await commands.saveIdentity({
-        id: identityId,
-        label,
-        username,
-        auth_type: auth,
-        password: auth === "password" ? password || null : null,
-        key_id: auth === "key" ? key_id : null,
-      });
+      await commands.saveIdentity(
+        {
+          id: identityId,
+          label,
+          username,
+          auth_type: auth,
+          password: auth === "password" ? password || null : null,
+          key_id: auth === "key" ? key_id : null,
+        },
+        loadedKey,
+      );
     });
     setPassword("");
     setPassphrase("");

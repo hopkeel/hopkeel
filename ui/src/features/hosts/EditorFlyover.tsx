@@ -47,7 +47,7 @@ export function EditorFlyover() {
       {t?.kind === "folder" && (
         <FolderSettingsEditor key={seq} folder={t.folder} onClose={close} onSaved={closeSaved} />
       )}
-      {t?.kind === "identity" && <IdentityEditor key={seq} identityId={t.id} onClose={close} onSaved={closeSaved} />}
+      {t?.kind === "identity" && <IdentityEditor key={seq} target={t} onClose={close} onSaved={closeSaved} />}
       {ask && (
         <Confirm
           title={`Discard your changes to ${dirty ?? "this editor"}?`}

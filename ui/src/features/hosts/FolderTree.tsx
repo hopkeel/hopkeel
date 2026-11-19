@@ -51,7 +51,7 @@ export async function moveFolderTo(from: string[], toParent: string[]): Promise<
   } catch (e) {
     // NotFound: nothing is stored in the folder yet (it only exists in the tab), so the move is a rename here.
     if (isAppError(e) && e.kind === "NotFound") {
-      editorFolderMoved(from);
+      editorFolderMoved(from, to);
       return { msg: null, to };
     }
     // A failed commit leaves the move on disk: show what is there.
@@ -59,7 +59,7 @@ export async function moveFolderTo(from: string[], toParent: string[]): Promise<
     return { msg: errText(e) };
   }
   moveFolderPrefs(from, to);
-  editorFolderMoved(from);
+  editorFolderMoved(from, to);
   await useHosts.getState().refresh();
   const msg = named.length
     ? `Moved. ${named.map((v) => v.label).join(", ")} still filters on ${from.join("/")}.`

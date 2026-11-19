@@ -3,6 +3,7 @@ import { commands, type KeySummary, type KeyType } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { Confirm, Modal, isKeyType } from "./common";
 import { StepTable, useKeySteps } from "./keySteps";
+import { recheckEditorKey } from "./IdentityEditor";
 
 const hostCount = (n: number) => `${n} host${n === 1 ? "" : "s"}`;
 
@@ -13,8 +14,12 @@ export function RotateKeyDialog({ k, onClose }: { k: KeySummary; onClose: () => 
   const [type, setType] = useState<KeyType>("ed25519");
   const [passphrase, setPassphrase] = useState("");
   const [confirm, setConfirm] = useState(false);
-  // Keys and identities change when the rotation switches; reload them once every host has ended.
-  const { rows, err, running, closable, start, cancel } = useKeySteps(() => void useHosts.getState().refresh());
+  // Keys and identities change when the rotation switches; reload them once every host has ended, and an identity
+  // editor left open over the switch with them (A-I3).
+  const { rows, err, running, closable, start, cancel } = useKeySteps(() => {
+    void useHosts.getState().refresh();
+    void recheckEditorKey();
+  });
 
   return (
     <Modal title={`Rotate ${k.label}`} onClose={() => closable && onClose()}>

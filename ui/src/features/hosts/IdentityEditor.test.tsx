@@ -27,7 +27,7 @@ import { commands } from "../../bindings";
 import { IdentityEditor } from "./IdentityEditor";
 
 it("IdentityEditor never renders password value", async () => {
-  render(<IdentityEditor identityId="i1" onClose={() => {}} onSaved={() => {}} />);
+  render(<IdentityEditor target={{ id: "i1" }} onClose={() => {}} onSaved={() => {}} />);
   const pw = await screen.findByLabelText(/new password/i);
   expect(pw).toHaveAttribute("type", "password");
   expect(pw).toHaveValue("");
@@ -35,26 +35,29 @@ it("IdentityEditor never renders password value", async () => {
   await userEvent.type(pw, "hunter2");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
-    expect(commands.saveIdentity).toHaveBeenCalledWith(expect.objectContaining({ password: "hunter2" })),
+    expect(commands.saveIdentity).toHaveBeenCalledWith(expect.objectContaining({ password: "hunter2" }), null),
   );
   await waitFor(() => expect(pw).toHaveValue(""));
 });
 
 it("IdentityEditor saves the none type with no secret fields", async () => {
-  render(<IdentityEditor identityId={null} onClose={() => {}} onSaved={() => {}} />);
+  render(<IdentityEditor target={{ id: null }} onClose={() => {}} onSaved={() => {}} />);
   await userEvent.type(await screen.findByLabelText("Name"), "Lab");
   await userEvent.type(screen.getByLabelText("Username"), "open");
   await userEvent.click(screen.getByRole("radio", { name: /None \(username only\)/ }));
   expect(document.querySelector("input[type=password], textarea")).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
-    expect(commands.saveIdentity).toHaveBeenLastCalledWith({
-      id: null,
-      label: "Lab",
-      username: "open",
-      auth_type: "none",
-      password: null,
-      key_id: null,
-    }),
+    expect(commands.saveIdentity).toHaveBeenLastCalledWith(
+      {
+        id: null,
+        label: "Lab",
+        username: "open",
+        auth_type: "none",
+        password: null,
+        key_id: null,
+      },
+      null,
+    ),
   );
 });

@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useHosts } from "./hosts";
 
 /** "tunnels": a host's settings at its Tunnels section. */
 export type EditorKind = "host" | "identity" | "import" | "tunnels" | "export";
@@ -29,8 +30,11 @@ type Store = {
   editorDirty: string | null;
   /** The discard prompt is up; `next` is what opens after Discard (null: just close). */
   discardAsk: { next: EditorTarget | null } | null;
-  /** Why the open editor's entity is gone (deleted, moved) while it had unsaved changes; it can then only close. */
+  /** Why the open editor's entity changed under it (deleted, its folder moved, its key rotated) while it had unsaved
+   * changes; it can then only close. */
   editorGone: string | null;
+  /** The open identity editor's key as it loaded (null: none), to spot a rotation under it. */
+  editorKey: string | null;
   /** The control that asked for the open editor; focus goes back to it on close. */
   editorInvoker: HTMLElement | null;
   /** Flyover width in px; per session, never persisted. */
@@ -75,6 +79,7 @@ export const useUi = create<Store>(() => ({
   editorDirty: null,
   discardAsk: null,
   editorGone: null,
+  editorKey: null,
   editorInvoker: null,
   flyoverWidth: 480,
 }));
@@ -106,15 +111,32 @@ export const showEditor = (next: EditorTarget | null) =>
     discardAsk: null,
     editorGone: null,
   }));
-/** The open editor's entity went away: a clean editor just closes, a dirty one says why and can only close. */
-export const markEditorGone = (why: string) => {
-  if (useUi.getState().editorDirty === null) showEditor(null);
-  else useUi.setState({ editorGone: why, discardAsk: null });
+/**
+ * The one rule for an editor whose entity changed under it (deleted, its folder moved, its identity's key rotated):
+ * Save would write the old state back. A dirty editor says why and can only close; a clean one closes, or with
+ * `reload` loads the entity again in place (a new target object, which the editor's load effect follows; no remount,
+ * so focus stays where it is).
+ */
+export const markEditorGone = (why: string, reload?: EditorTarget) => {
+  if (useUi.getState().editorDirty !== null) useUi.setState({ editorGone: why, discardAsk: null });
+  else if (reload) useUi.setState({ editor: { ...reload } });
+  else showEditor(null);
 };
-/** A folder moved (or was renamed): an editor on it or inside it now points at a path that is gone. */
-export const editorFolderMoved = (from: readonly string[]) => {
+const under = (p: readonly string[], base: readonly string[]) => base.every((x, i) => p[i] === x);
+/**
+ * Folder `from` moved (or was renamed) to `to`. Call it after the move commits and before the host list refreshes:
+ * a saved host's folder is read from the list. A folder editor on or inside it is gone (P73); a host editor whose host
+ * was loaded inside it reloads (a new host follows the move), or, with unsaved changes, is gone.
+ */
+export const editorFolderMoved = (from: readonly string[], to: readonly string[]) => {
   const t = useUi.getState().editor;
-  if (t?.kind === "folder" && from.every((x, i) => t.folder[i] === x)) markEditorGone("This folder was moved");
+  if (t?.kind === "folder" && under(t.folder, from)) markEditorGone("This folder was moved");
+  if (t?.kind !== "host") return;
+  const loaded = t.id ? useHosts.getState().hosts.find((h) => h.id === t.id)?.folder : t.folder;
+  if (!loaded || !under(loaded, from)) return;
+  // A new array either way: the host editor loads again when its `folder` changes.
+  const folder = t.id ? [...t.folder] : [...to, ...t.folder.slice(from.length)];
+  markEditorGone("This host's folder was moved", { ...t, folder });
 };
 export const setFlyoverWidth = (flyoverWidth: number) => useUi.setState({ flyoverWidth });
 export const toggleRail = () => {
@@ -143,6 +165,8 @@ export const resetOnLock = () =>
     editor: null,
     editorDirty: null,
     discardAsk: null,
+    editorGone: null,
+    editorKey: null,
   }));
 export const setActive = (active: string) => useUi.setState({ active });
 
