@@ -7,6 +7,7 @@ import { useSessions, type Session } from "../../state/sessions";
 import { setSetting } from "../../state/tabs";
 import { useUi } from "../../state/ui";
 import { ConnectLayer } from "./ConnectLayer";
+import { usePanes } from "../panes/panes";
 
 // Task R (owner, 2026-11-19): connection lost, reconnecting and gave up reuse the connecting route.
 const HOST = {
@@ -185,6 +186,33 @@ it("gave up: the last error under the failing hop, and Reconnect, Show log and C
   expect(st().sessions.t?.logOpen).toBe(true);
   fireEvent.click(screen.getByRole("button", { name: "Reconnect" }));
   expect(st().sessions.t).toMatchObject({ state: "connecting", attempt: 7, retry: null });
+});
+
+// Second pass A-I1 (P75): in a split tab, the gave-up pane offers Close pane, which leaves its sibling's shell alive.
+it("gave up in a split tab: Close pane closes only this pane, the sibling stays", () => {
+  const closeTab = vi.fn();
+  useUi.setState({ closeTab });
+  const sibling = { ...gaveUp(false), state: "up", progress: [], error: null, lost: null, retry: null };
+  useSessions.setState({ sessions: { t: gaveUp(false), b: sibling as Session } });
+  usePanes.setState({
+    trees: {
+      t: {
+        kind: "split",
+        dir: "row",
+        ratio: 0.5,
+        a: { kind: "leaf", sessionId: "t" },
+        b: { kind: "leaf", sessionId: "b" },
+      },
+    },
+    focused: { t: "b" },
+  });
+  render(<Layer id="t" />);
+  expect(screen.queryByRole("button", { name: "Close tab" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Close pane" }));
+  expect(closeTab).not.toHaveBeenCalled();
+  expect(st().sessions.t).toBeUndefined();
+  expect(st().sessions.b?.state).toBe("up");
+  expect(usePanes.getState().trees.t).toEqual({ kind: "leaf", sessionId: "b" });
 });
 
 it("gave up on a pinned tab has no Close tab", () => {

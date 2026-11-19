@@ -5,6 +5,7 @@ import { stopReconnect } from "../../state/reconnect";
 import { useSessions, type Session } from "../../state/sessions";
 import { openEditor, useUi } from "../../state/ui";
 import type { Glyph } from "../os/osGlyph";
+import { closePane, usePanes } from "../panes/panes";
 import { ConnectRoute } from "./ConnectRoute";
 import type { RouteNode, RunMode } from "./route";
 
@@ -49,6 +50,26 @@ function ReconnectButton({ id }: { id: string }) {
   );
 }
 
+/**
+ * Text (A-08 rule 2: it ends a session). In a split tab it closes this pane only, so a sibling's live shell is never
+ * killed without asking (P75); in a single-pane tab it closes the tab (P70, P78), which a pinned tab never offers.
+ */
+export function ClosePaneOrTab({ id, s }: { id: string; s: Session }) {
+  const split = usePanes((p) => p.trees[s.tab]?.kind === "split");
+  if (split)
+    return (
+      <button type="button" className="btn" onClick={() => closePane(s.tab, id)}>
+        Close pane
+      </button>
+    );
+  if (s.pinned) return null;
+  return (
+    <button type="button" className="btn" onClick={() => useUi.getState().closeTab(s.tab)}>
+      Close tab
+    </button>
+  );
+}
+
 /** The actions under the route: a first connect's failure (Retry, Edit route), or a dropped session's (task R). */
 function Actions({ id, s, mode, panel }: { id: string; s: Session; mode: RunMode | null; panel: string }) {
   switch (mode) {
@@ -66,11 +87,7 @@ function Actions({ id, s, mode, panel }: { id: string; s: Session; mode: RunMode
         <>
           <ReconnectButton id={id} />
           <LogToggle id={id} s={s} panel={panel} className="btn" />
-          {!s.pinned && (
-            <button type="button" className="btn" onClick={() => useUi.getState().closeTab(s.tab)}>
-              Close tab
-            </button>
-          )}
+          <ClosePaneOrTab id={id} s={s} />
         </>
       );
     case null:

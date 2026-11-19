@@ -1,8 +1,13 @@
+import { useUi } from "../../state/ui";
+
 /**
  * Connect attempts the user cancelled (task R): their open prompts close and later ones are dropped, since the backend
- * has already forgotten them. shortcut: one id per cancel is kept for the app's life; prune if cancels ever run in bulk.
+ * has already forgotten them. shortcut: one id per cancel is kept until the vault locks; prune if cancels ever run in
+ * bulk.
  */
 const cancelled = new Set<string>();
+// A lock ends every attempt, so none of these ids can come back.
+useUi.subscribe((s, p) => s.locks !== p.locks && cancelled.clear());
 const listeners = new Set<(attempt: string) => void>();
 
 export function dismissAttempt(attempt: string) {

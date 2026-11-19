@@ -2,8 +2,8 @@ import { useEffect, useRef } from "react";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
-import { Icon, IconButton } from "../../app/icons";
-import { remoteText } from "../../app/remoteText";
+import { Icon } from "../../app/icons";
+import { ClosePaneOrTab } from "../connect/ConnectOverlay";
 
 /** A restored tab that is shown but not connecting: Connect (or Enter, which lands on it) starts it. */
 export function IdleCard({ sessionId }: { sessionId: string }) {
@@ -39,13 +39,7 @@ export function IdleCard({ sessionId }: { sessionId: string }) {
             <Icon name="play" />
             {local ? "Start shell" : "Connect"} <kbd>Enter</kbd>
           </button>
-          {!s.pinned && (
-            <IconButton
-              icon="close"
-              label={`Close tab ${remoteText(s.title)}`}
-              onClick={() => useUi.getState().closeTab(sessionId)}
-            />
-          )}
+          <ClosePaneOrTab id={sessionId} s={s} />
         </div>
       </div>
     </div>
