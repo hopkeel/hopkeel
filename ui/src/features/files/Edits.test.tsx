@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { EditEvent, RemoteEntryDto } from "../../bindings";
@@ -48,7 +48,7 @@ beforeEach(() => {
   commands.sftpOpen.mockResolvedValue({ id: "s1", home: HOME, warning: null });
   commands.sftpClose.mockResolvedValue(null);
   commands.sftpList.mockResolvedValue([ent("app.conf", { type: "File" }), ent("logs", { type: "Dir" })]);
-  commands.sftpEdit.mockResolvedValue("e1");
+  commands.sftpEdit.mockResolvedValue({ id: "e1", target: "/real/app.conf" });
   commands.sftpEditStop.mockResolvedValue(null);
   useFiles.setState({ tabs: {}, rows: {}, closing: null });
   useEdits.setState({ rows: {} });
@@ -72,7 +72,7 @@ it("Edit opens the file, shows when each change is saved or fails, and Stop ends
   send({ type: "UploadFailed", data: "no space left" });
   await waitFor(() => expect(row.parentElement).toHaveTextContent("no space left"));
   await userEvent.click(screen.getByRole("button", { name: "Stop editing app.conf" }));
-  expect(commands.sftpEditStop).toHaveBeenCalledWith("e1");
+  expect(commands.sftpEditStop).toHaveBeenCalledWith("e1", false);
   await waitFor(() => expect(screen.queryByText("Editing app.conf")).toBeNull());
 });
 
@@ -98,6 +98,47 @@ it("closing the view stops its edits", async () => {
   await userEvent.click(await edit("app.conf"));
   await screen.findByText("Editing app.conf");
   r.unmount();
-  expect(commands.sftpEditStop).toHaveBeenCalledWith("e1");
-  expect(Object.keys(useEdits.getState().rows)).toHaveLength(0);
+  expect(commands.sftpEditStop).toHaveBeenCalledWith("e1", false);
+  await waitFor(() => expect(Object.keys(useEdits.getState().rows)).toHaveLength(0));
+});
+
+it("shows the resolved target in the status", async () => {
+  render(<FilesView {...ctx} maximized={false} />);
+  await userEvent.click(await edit("app.conf"));
+  expect(await screen.findByText("editing /real/app.conf")).toBeInTheDocument();
+});
+
+it("Stop with unsaved changes asks before discarding; Keep editing leaves it running", async () => {
+  commands.sftpEditStop.mockImplementation((_id: string, discard: boolean) =>
+    discard
+      ? Promise.resolve(null)
+      : Promise.reject({ kind: "Unsaved", message: "Your changes were not saved: disk full", details: null }),
+  );
+  render(<FilesView {...ctx} maximized={false} />);
+  await userEvent.click(await edit("app.conf"));
+  await screen.findByText("Editing app.conf");
+  await userEvent.click(screen.getByRole("button", { name: "Stop editing app.conf" }));
+  const dlg = await screen.findByRole("dialog");
+  expect(dlg).toHaveTextContent("Discard your unsaved changes to app.conf?");
+  expect(commands.sftpEditStop).toHaveBeenCalledTimes(1);
+  await userEvent.click(within(dlg).getByRole("button", { name: "Keep editing" }));
+  expect(screen.getByText("Editing app.conf")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Stop editing app.conf" }));
+  await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Discard" }));
+  expect(commands.sftpEditStop).toHaveBeenLastCalledWith("e1", true);
+  await waitFor(() => expect(screen.queryByText("Editing app.conf")).toBeNull());
+});
+
+it("closing the view with unsaved changes keeps the row for later", async () => {
+  commands.sftpEditStop.mockRejectedValue({
+    kind: "Unsaved",
+    message: "Your changes were not saved: x",
+    details: null,
+  });
+  const r = render(<FilesView {...ctx} maximized={false} />);
+  await userEvent.click(await edit("app.conf"));
+  await screen.findByText("Editing app.conf");
+  r.unmount();
+  await waitFor(() => expect(commands.sftpEditStop).toHaveBeenCalledWith("e1", false));
+  expect(Object.keys(useEdits.getState().rows)).toHaveLength(1);
 });

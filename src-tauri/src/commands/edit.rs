@@ -1,10 +1,17 @@
 //! Edit a remote file in the default local app: the file is downloaded to a private temp copy,
 //! opened, uploaded again whenever it changes, and deleted when the edit stops (ruling 11).
 //! The copy is plaintext: its contents are never logged.
+//!
+//! An explicit stop (or the view closing) first does one final compare-and-upload and says if
+//! changes remain unsaved (P27). Lock and app exit do NOT upload: they must be fast, and they
+//! delete the copy as ruling 11 says. An upload never overwrites a change made on the server
+//! (P28): the remote file's (mtime, size) must still be what we last saw.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
+
+use tokio::sync::{mpsc, oneshot};
 
 use hopline_core::model::EntityId;
 use hopline_core::sftp::transfer::{self, CancellationToken};
@@ -100,6 +107,10 @@ const EDITABLE_UNIX: &[&str] = &["sh", "bash", "zsh", "fish", "ksh", "py", "rb",
 /// Whether `name` may be opened for editing: a listed extension, or none (`Makefile`, `.bashrc`).
 /// Trailing dots and spaces are dropped first, as Windows ignores them.
 fn editable(name: &str, unix: bool) -> bool {
+    // `:` names an alternate data stream on Windows (`evil.exe::$DATA`): refused everywhere.
+    if name.contains(':') {
+        return false;
+    }
     let name = name.trim_end_matches(['.', ' ']);
     let Some(ext) = Path::new(name).extension().and_then(|e| e.to_str()) else {
         // No dot, or only a leading one: nothing for a handler to key on.
@@ -125,16 +136,55 @@ pub enum EditEvent {
     Stopped,
 }
 
+/// A final-sync request: the reply is None when nothing is left unsaved, else why.
+type Flush = oneshot::Sender<Option<String>>;
+
 /// One running edit.
 pub struct EditRun {
-    /// The SFTP session it uploads over.
-    pub(crate) sftp_id: String,
     /// The private folder holding the temp copy.
     pub(crate) dir: PathBuf,
     pub(crate) cancel: CancellationToken,
+    flush: mpsc::Sender<Flush>,
 }
 
 pub type Edits = Mutex<HashMap<String, EditRun>>;
+
+/// Returned by `sftp_edit`.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct EditStarted {
+    pub id: String,
+    /// The file the edit saves to: the remote path with symlinks resolved.
+    pub target: String,
+}
+
+const CHANGED: &str = "Changed on the server since you opened it; download it again";
+/// How long a stop waits for its final upload.
+const FLUSH_WAIT: Duration = Duration::from_secs(30);
+
+/// What the server's copy looked like: a change made there shows in either.
+type RSig = Option<(Option<i64>, u64)>;
+
+async fn rsig(o: &super::sftp::OpenSftp, path: &str) -> hopline_core::Result<RSig> {
+    Ok(o.sftp.stat_followed(path).await?.map(|e| (e.mtime, e.size)))
+}
+
+/// Removes edit folders older than `before` (this process's start): copies left by a run that
+/// crashed or was killed. There is no single-instance guard, so another running instance's
+/// older edits would go too; the app is expected to run once.
+pub fn sweep(root: &Path, before: SystemTime) {
+    let Ok(rd) = std::fs::read_dir(root) else {
+        return;
+    };
+    for e in rd.flatten() {
+        let old = e
+            .metadata()
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t < before);
+        if old {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
+}
 
 /// What a poll compares: a change shows in either.
 type Sig = (Option<SystemTime>, u64);
@@ -164,8 +214,8 @@ fn make_dir(root: &Path, prot: &[PathBuf]) -> Result<PathBuf> {
 }
 
 impl AppState {
-    /// Downloads `path` to a private copy, opens it with `open`, and uploads each change
-    /// (checked every `poll`) until stopped. Returns the edit id.
+    /// Downloads `path` (links resolved) to a private copy, opens it with `open`, and uploads
+    /// each change (checked every `poll`) until stopped.
     pub async fn sftp_edit(
         self: &Arc<Self>,
         id: String,
@@ -173,7 +223,7 @@ impl AppState {
         sink: Sink<EditEvent>,
         open: impl FnOnce(&Path) -> Result<()>,
         poll: Duration,
-    ) -> Result<String> {
+    ) -> Result<EditStarted> {
         check_remote(&path)?;
         let o = self.open_sftp(&id)?;
         let name = transfer::safe_name(base_name(&path))
@@ -184,8 +234,10 @@ impl AppState {
                 "This file type can't be opened for editing; download it instead",
             ));
         }
+        // A link is saved through: replacing it would leave the real file as it was.
+        let target = o.guarded(o.sftp.real_path(&path)).await?;
         let a = o
-            .guarded(o.sftp.stat_followed(&path))
+            .guarded(o.sftp.stat_followed(&target))
             .await?
             .ok_or_else(|| AppError::not_found("file"))?;
         if a.kind != EntryKind::File {
@@ -201,8 +253,9 @@ impl AppState {
         let dir = blocking(self, move |_| make_dir(&root, &prot)).await?;
         let file = dir.join(&name);
         let cancel = o.stop.child_token();
+        let (flush, requests) = mpsc::channel(1);
         let run = async {
-            transfer::download(&o.sftp, &path, &file, cancel.clone(), |_, _| {}).await?;
+            transfer::download(&o.sftp, &target, &file, cancel.clone(), |_, _| {}).await?;
             let f = file.clone();
             blocking(self, move |_| {
                 #[cfg(unix)]
@@ -231,55 +284,84 @@ impl AppState {
                 m.insert(
                     edit_id.clone(),
                     EditRun {
-                        sftp_id: id,
                         dir: dir.clone(),
                         cancel: cancel.clone(),
+                        flush,
                     },
                 );
             }
             open(&file)?;
-            tokio::spawn(watch(
+            let w = Watch {
                 o,
-                path,
-                a.mode,
-                file.clone(),
-                cancel,
+                remote: target.clone(),
+                mode: a.mode,
+                file,
                 sink,
-                poll,
-                first,
-            ));
-            Ok(edit_id)
+                cancel,
+                saved: first,
+                sent: first,
+                rsig: Some((a.mtime, a.size)),
+            };
+            tokio::spawn(w.run(poll, requests));
+            Ok(EditStarted {
+                id: edit_id,
+                target,
+            })
         };
-        let r: Result<String> = run.await;
+        let r: Result<EditStarted> = run.await;
         if r.is_err() {
             // Nothing owns the folder yet, or the open failed: it goes now.
-            let _ = std::fs::remove_dir_all(&dir);
             guard(&self.edits).retain(|_, e| e.dir != dir);
+            let _ = blocking(self, move |_| {
+                let _ = std::fs::remove_dir_all(&dir);
+                Ok(())
+            })
+            .await;
         }
         r
     }
 
-    /// Stops one edit and deletes its copy.
-    pub fn sftp_edit_stop(&self, edit_id: &str) -> Result<()> {
+    /// Stops one edit and deletes its copy. Unless `discard`, first uploads what changed since the
+    /// last save (waiting up to 30 s); if that fails the edit keeps running and the error kind
+    /// is `Unsaved`, so the caller can ask before discarding.
+    pub async fn sftp_edit_stop(self: &Arc<Self>, edit_id: &str, discard: bool) -> Result<()> {
         parse_id(edit_id)?;
-        let run = guard(&self.edits)
-            .remove(edit_id)
+        let flush = guard(&self.edits)
+            .get(edit_id)
+            .map(|r| r.flush.clone())
             .ok_or_else(|| AppError::not_found("edit"))?;
-        end(run);
+        if !discard {
+            let (tx, rx) = oneshot::channel();
+            let unsaved = if flush.send(tx).await.is_ok() {
+                match tokio::time::timeout(FLUSH_WAIT, rx).await {
+                    Ok(r) => r.unwrap_or(None),
+                    Err(_) => Some("the upload took too long".to_owned()),
+                }
+            } else {
+                None
+            };
+            if let Some(why) = unsaved {
+                return Err(AppError::new(
+                    "Unsaved",
+                    format!("Your changes were not saved: {why}"),
+                ));
+            }
+        }
+        // Gone already if a lock took it meanwhile.
+        let run = guard(&self.edits).remove(edit_id);
+        if let Some(run) = run {
+            blocking(self, move |_| {
+                end(run);
+                Ok(())
+            })
+            .await?;
+        }
         Ok(())
     }
 
-    /// Stops every edit over SFTP session `sftp_id`, or all of them (lock, app exit).
-    pub(crate) fn stop_edits(&self, sftp_id: Option<&str>) {
-        let runs: Vec<EditRun> = {
-            let mut m = guard(&self.edits);
-            let keys: Vec<String> = m
-                .iter()
-                .filter(|(_, r)| sftp_id.is_none_or(|s| r.sftp_id == s))
-                .map(|(k, _)| k.clone())
-                .collect();
-            keys.iter().filter_map(|k| m.remove(k)).collect()
-        };
+    /// Lock and app exit: every edit stops and its copy is deleted, with no final upload.
+    pub(crate) fn stop_edits(&self) {
+        let runs: Vec<EditRun> = guard(&self.edits).drain().map(|(_, r)| r).collect();
         runs.into_iter().for_each(end);
     }
 }
@@ -289,61 +371,112 @@ fn end(run: EditRun) {
     let _ = std::fs::remove_dir_all(&run.dir);
 }
 
-/// Polls the copy; a change that holds still for one poll (an editor's save in two writes counts
-/// once) is uploaded, through the core's `.part` + rename, so a half-written file never replaces
-/// the remote one.
-#[allow(clippy::too_many_arguments)]
-async fn watch(
+/// The poll task's state.
+struct Watch {
     o: super::sftp::OpenSftp,
     remote: String,
     mode: u32,
     file: PathBuf,
-    cancel: CancellationToken,
     sink: Sink<EditEvent>,
-    poll: Duration,
-    first: Sig,
-) {
-    let (mut sent, mut seen) = (first, first);
-    let mut tick = tokio::time::interval(poll);
-    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-    loop {
-        tokio::select! {
-            _ = tick.tick() => {}
-            _ = cancel.cancelled() => break,
+    cancel: CancellationToken,
+    /// The copy as last saved to the server (or downloaded), and as last tried.
+    saved: Sig,
+    sent: Sig,
+    /// The server's copy as we last saw it.
+    rsig: RSig,
+}
+
+impl Watch {
+    /// Polls the copy; a change that holds still for one poll (an editor's save in two writes
+    /// counts once) is uploaded.
+    async fn run(mut self, poll: Duration, mut requests: mpsc::Receiver<Flush>) {
+        let mut tick = tokio::time::interval(poll);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut seen = self.saved;
+        loop {
+            tokio::select! {
+                _ = tick.tick() => {}
+                _ = self.cancel.cancelled() => break,
+                Some(reply) = requests.recv() => {
+                    let r = match sig(&self.file).await {
+                        Ok(cur) if cur != self.saved => self.push(cur).await,
+                        Ok(_) => None,
+                        Err(e) => Some(e.to_string()),
+                    };
+                    let _ = reply.send(r);
+                    continue;
+                }
+            }
+            // An editor may swap the file for a moment: gone is not a change.
+            let Ok(cur) = sig(&self.file).await else {
+                continue;
+            };
+            let still = cur == seen;
+            seen = cur;
+            // A failure is not retried until the file changes again.
+            if still && cur != self.sent {
+                self.push(cur).await;
+            }
         }
-        // An editor may swap the file for a moment: gone is not a change.
-        let Ok(cur) = sig(&file).await else { continue };
-        let still = cur == seen;
-        seen = cur;
-        if !still || cur == sent {
-            continue;
+        (self.sink)(EditEvent::Stopped);
+    }
+
+    fn fail(&self, why: String) -> Option<String> {
+        (self.sink)(EditEvent::UploadFailed(why.clone()));
+        Some(why)
+    }
+
+    /// One upload through the core's `.part` + rename, so a half-written file never replaces the
+    /// remote one; None when saved, else why not (also sent as `UploadFailed`).
+    async fn push(&mut self, cur: Sig) -> Option<String> {
+        self.sent = cur;
+        match rsig(&self.o, &self.remote).await {
+            Ok(r) if r == self.rsig => {}
+            Ok(_) => return self.fail(CHANGED.to_owned()),
+            Err(e) => return self.fail(e.to_string()),
         }
-        // A failure is not retried until the file changes again.
-        sent = cur;
-        match transfer::upload(&o.sftp, &file, &remote, cancel.clone(), |_, _| {}).await {
-            Ok(_) => {
-                // The upload makes a new file: put back the mode the server's copy had.
-                let _ = o.sftp.chmod(&remote, mode & 0o7777).await;
+        let up = transfer::upload(
+            &self.o.sftp,
+            &self.file,
+            &self.remote,
+            self.cancel.clone(),
+            |_, _| {},
+        );
+        if let Err(e) = up.await {
+            // A stale `.part` of other content must not be adopted by the next upload.
+            let _ = self
+                .o
+                .sftp
+                .remove(&transfer::part_name(&self.remote), false)
+                .await;
+            return if self.cancel.is_cancelled() {
+                Some("stopped".to_owned())
+            } else {
+                self.fail(e.to_string())
+            };
+        }
+        self.saved = cur;
+        // The upload makes a new file: put back the mode the server's copy had.
+        let restored = self.o.sftp.chmod(&self.remote, self.mode & 0o7777).await;
+        self.rsig = rsig(&self.o, &self.remote).await.unwrap_or(None);
+        match restored {
+            Ok(()) => {
                 let at = SystemTime::now()
                     .duration_since(SystemTime::UNIX_EPOCH)
                     .map_or(0, |d| d.as_secs() as i64);
-                sink(EditEvent::Uploaded { at });
-            }
-            Err(_) if cancel.is_cancelled() => {
-                let _ = o.sftp.remove(&transfer::part_name(&remote), false).await;
-                break;
+                (self.sink)(EditEvent::Uploaded { at });
             }
             Err(e) => {
-                // A stale `.part` of other content must not be adopted by the next upload.
-                let _ = o.sftp.remove(&transfer::part_name(&remote), false).await;
-                sink(EditEvent::UploadFailed(e.to_string()));
+                let _ = self.fail(format!(
+                    "Saved, but the file mode could not be restored: {e}"
+                ));
             }
         }
+        None
     }
-    sink(EditEvent::Stopped);
 }
 
-/// Opens `path` of an SFTP session in the OS default app; returns the edit id.
+/// Opens `path` of an SFTP session in the OS default app.
 #[tauri::command]
 #[specta::specta]
 pub async fn sftp_edit(
@@ -352,7 +485,7 @@ pub async fn sftp_edit(
     id: String,
     path: String,
     on_event: Channel<EditEvent>,
-) -> Result<String> {
+) -> Result<EditStarted> {
     state
         .inner()
         .sftp_edit(
@@ -371,11 +504,16 @@ pub async fn sftp_edit(
         .await
 }
 
-/// Stops the edit and deletes its temp copy.
+/// Uploads what changed, then deletes the temp copy and stops the edit. If the upload fails the
+/// edit keeps running and this answers `Unsaved`; `discard` skips the upload and drops the changes.
 #[tauri::command]
 #[specta::specta]
-pub async fn sftp_edit_stop(state: State<'_, Arc<AppState>>, edit_id: String) -> Result<()> {
-    blocking(state.inner(), move |s| s.sftp_edit_stop(&edit_id)).await
+pub async fn sftp_edit_stop(
+    state: State<'_, Arc<AppState>>,
+    edit_id: String,
+    discard: bool,
+) -> Result<()> {
+    state.inner().sftp_edit_stop(&edit_id, discard).await
 }
 
 #[cfg(test)]
@@ -398,6 +536,10 @@ mod tests {
 
     async fn session(s: &Arc<AppState>) -> String {
         let h = direct_host(s).await;
+        session_on(s, h).await
+    }
+
+    async fn session_on(s: &Arc<AppState>, h: String) -> String {
         let a = Arc::new(AutoAnswer {
             pending: s.prompts.clone(),
             host_key_prompts: Default::default(),
@@ -424,7 +566,16 @@ mod tests {
         (dir, r)
     }
 
-    async fn start(s: &Arc<AppState>, id: &str, path: &str) -> (Result<String>, Seen, Opened) {
+    async fn start(s: &Arc<AppState>, id: &str, path: &str) -> (Result<EditStarted>, Seen, Opened) {
+        start_at(s, id, path, FAST).await
+    }
+
+    async fn start_at(
+        s: &Arc<AppState>,
+        id: &str,
+        path: &str,
+        poll: Duration,
+    ) -> (Result<EditStarted>, Seen, Opened) {
         let (seen, opened): (Seen, Opened) = Default::default();
         let (sk, op) = (seen.clone(), opened.clone());
         let r = s
@@ -436,7 +587,7 @@ mod tests {
                     guard(&op).push(p.to_path_buf());
                     Ok(())
                 },
-                FAST,
+                poll,
             )
             .await;
         (r, seen, opened)
@@ -491,7 +642,7 @@ mod tests {
             assert_eq!(mode(p[0].parent().unwrap()), 0o700);
             assert_eq!(mode(&s.paths.edit), 0o700);
         }
-        s.stop_edits(None);
+        s.stop_edits();
     }
 
     #[tokio::test]
@@ -503,7 +654,8 @@ mod tests {
         let s = Arc::new(s);
         let id = session(&s).await;
         let (_dir, f) = remote_file(&s, &id, b"one").await;
-        let (r, seen, opened) = start(&s, &id, &f).await;
+        // A poll far longer than the two writes: both land inside one interval.
+        let (r, seen, opened) = start_at(&s, &id, &f, Duration::from_millis(400)).await;
         r.unwrap();
         let p = guard(&opened)[0].clone();
         // An editor's save in two writes is one change.
@@ -521,7 +673,7 @@ mod tests {
         std::fs::write(&p, b"third").unwrap();
         until("second upload", || count(&seen, uploaded) == 2).await;
         assert_eq!(remote_text(&s, &id, &f).await, b"third");
-        s.stop_edits(None);
+        s.stop_edits();
     }
 
     #[tokio::test]
@@ -542,7 +694,7 @@ mod tests {
         until("failure", || count(&seen, failed) == 1).await;
         tokio::time::sleep(FAST * 8).await;
         assert_eq!(count(&seen, failed), 1, "no retry without a change");
-        s.stop_edits(None);
+        s.stop_edits();
     }
 
     #[tokio::test]
@@ -555,18 +707,142 @@ mod tests {
         let id = session(&s).await;
         let (_dir, f) = remote_file(&s, &id, b"x").await;
         let (r, seen, opened) = start(&s, &id, &f).await;
-        let edit = r.unwrap();
+        let edit = r.unwrap().id;
         let p = guard(&opened)[0].clone();
-        s.sftp_edit_stop(&edit).unwrap();
+        s.sftp_edit_stop(&edit, false).await.unwrap();
         assert!(!p.parent().unwrap().exists(), "folder and copy are gone");
         until("Stopped", || guard(&seen).contains(&EditEvent::Stopped)).await;
-        assert_eq!(s.sftp_edit_stop(&edit).unwrap_err().kind, "NotFound");
-        // Closing the view's session ends its edits too.
-        let (r, _, opened) = start(&s, &id, &f).await;
-        r.unwrap();
-        s.stop_edits(Some(&id));
-        assert!(!guard(&opened)[0].exists());
+        assert_eq!(
+            s.sftp_edit_stop(&edit, false).await.unwrap_err().kind,
+            "NotFound"
+        );
         assert!(guard(&s.edits).is_empty());
+    }
+
+    /// P27: a save just before Stop is uploaded before the copy goes.
+    #[tokio::test]
+    async fn stop_uploads_a_last_save() {
+        if !live() {
+            return;
+        }
+        let (_d, _e, s) = ready().await;
+        let s = Arc::new(s);
+        let id = session(&s).await;
+        let (_dir, f) = remote_file(&s, &id, b"one").await;
+        // The poll will not fire in this test: only the final sync can upload.
+        let (r, _, opened) = start_at(&s, &id, &f, Duration::from_secs(3600)).await;
+        let edit = r.unwrap().id;
+        let p = guard(&opened)[0].clone();
+        std::fs::write(&p, b"saved just before stop").unwrap();
+        s.sftp_edit_stop(&edit, false).await.unwrap();
+        assert!(!p.exists());
+        assert_eq!(remote_text(&s, &id, &f).await, b"saved just before stop");
+    }
+
+    /// P27: a failed upload keeps the copy; stopping asks, and only a discard deletes it.
+    #[tokio::test]
+    async fn stop_after_a_failed_upload_asks_before_deleting() {
+        if !live() {
+            return;
+        }
+        let (_d, _e, s) = ready().await;
+        let s = Arc::new(s);
+        let id = session(&s).await;
+        let (dir, f) = remote_file(&s, &id, b"one").await;
+        let (r, seen, opened) = start(&s, &id, &f).await;
+        let edit = r.unwrap().id;
+        let p = guard(&opened)[0].clone();
+        s.sftp_remove(&id, dir, true).await.unwrap();
+        std::fs::write(&p, b"unsaved").unwrap();
+        let failed = |e: &EditEvent| matches!(e, EditEvent::UploadFailed(_));
+        until("failure", || count(&seen, failed) >= 1).await;
+        let e = s.sftp_edit_stop(&edit, false).await.unwrap_err();
+        assert_eq!(e.kind, "Unsaved");
+        assert_eq!(std::fs::read(&p).unwrap(), b"unsaved", "the copy is kept");
+        s.sftp_edit_stop(&edit, true).await.unwrap();
+        assert!(!p.exists());
+    }
+
+    /// P28: a change made on the server is never overwritten.
+    #[tokio::test]
+    async fn a_server_side_change_is_not_overwritten() {
+        if !live() {
+            return;
+        }
+        let (_d, _e, s) = ready().await;
+        let s = Arc::new(s);
+        let id = session(&s).await;
+        let (_dir, f) = remote_file(&s, &id, b"one").await;
+        let (r, seen, opened) = start(&s, &id, &f).await;
+        r.unwrap();
+        let p = guard(&opened)[0].clone();
+        // Behind the edit's back: another size, so it differs whatever the clock says.
+        let o = s.open_sftp(&id).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let l = tmp.path().join("f.txt");
+        std::fs::write(&l, b"changed by someone else").unwrap();
+        transfer::upload(&o.sftp, &l, &f, CancellationToken::new(), |_, _| {})
+            .await
+            .unwrap();
+        std::fs::write(&p, b"my local save").unwrap();
+        let changed = |e: &EditEvent| matches!(e, EditEvent::UploadFailed(m) if m.contains("Changed on the server"));
+        until("refused", || count(&seen, changed) == 1).await;
+        assert_eq!(remote_text(&s, &id, &f).await, b"changed by someone else");
+        assert_eq!(
+            std::fs::read(&p).unwrap(),
+            b"my local save",
+            "local copy kept"
+        );
+        s.stop_edits();
+    }
+
+    /// Editing through a link saves into the target and leaves the link a link.
+    #[tokio::test]
+    async fn editing_a_link_saves_into_its_target() {
+        if !live() {
+            return;
+        }
+        let (_d, _e, s) = ready().await;
+        let s = Arc::new(s);
+        let id = session(&s).await;
+        let (dir, f) = remote_file(&s, &id, b"one").await;
+        let o = s.open_sftp(&id).unwrap();
+        let link = format!("{dir}/link.txt");
+        // Constant names under our scratch folder.
+        let cmd = format!("ln -s f.txt {}", hopline_core::shell::quote(&link));
+        o.conn
+            .exec_capture(&cmd, 1024, Duration::from_secs(30))
+            .await
+            .unwrap();
+        let (r, seen, opened) = start(&s, &id, &link).await;
+        let started = r.unwrap();
+        assert!(started.target.ends_with("/f.txt"), "{}", started.target);
+        let p = guard(&opened)[0].clone();
+        std::fs::write(&p, b"through the link").unwrap();
+        until("upload", || count(&seen, uploaded) == 1).await;
+        let l = s.sftp_stat(&id, link).await.unwrap().unwrap();
+        assert!(matches!(
+            l.kind,
+            super::super::sftp::EntryKindDto::Symlink { .. }
+        ));
+        assert_eq!(remote_text(&s, &id, &f).await, b"through the link");
+        s.stop_edits();
+    }
+
+    #[test]
+    fn startup_sweep_removes_old_copies_only() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("old");
+        std::fs::create_dir(&old).unwrap();
+        std::fs::write(old.join("f"), b"x").unwrap();
+        let before = SystemTime::now() + Duration::from_secs(5);
+        let newer = root.path().join("newer");
+        std::fs::create_dir(&newer).unwrap();
+        sweep(root.path(), SystemTime::UNIX_EPOCH);
+        assert!(old.exists() && newer.exists(), "nothing predates the epoch");
+        sweep(root.path(), before);
+        assert!(!old.exists() && !newer.exists());
+        sweep(&root.path().join("absent"), before);
     }
 
     /// Lock ends every edit and deletes its copy, with or without a server.
@@ -579,15 +855,42 @@ mod tests {
         guard(&s.edits).insert(
             EntityId::new().to_string(),
             EditRun {
-                sftp_id: "s".into(),
                 dir: dir.clone(),
                 cancel: cancel.clone(),
+                flush: mpsc::channel(1).0,
             },
         );
         s.lock().await.unwrap();
         assert!(!dir.exists());
         assert!(cancel.is_cancelled());
         assert!(guard(&s.edits).is_empty());
+    }
+
+    /// Lock stops a running poll: a change made afterwards is never uploaded.
+    #[tokio::test]
+    async fn lock_stops_a_running_edit() {
+        if !live() {
+            return;
+        }
+        let (_d, _e, s) = ready().await;
+        let s = Arc::new(s);
+        let h = direct_host(&s).await;
+        let id = session_on(&s, h.clone()).await;
+        let (_dir, f) = remote_file(&s, &id, b"one").await;
+        let (r, seen, opened) = start(&s, &id, &f).await;
+        r.unwrap();
+        let p = guard(&opened)[0].clone();
+        s.lock().await.unwrap();
+        until("Stopped", || guard(&seen).contains(&EditEvent::Stopped)).await;
+        assert!(!p.parent().unwrap().exists());
+        // The copy is gone; recreate it where the poll looked, as an editor still holding it would.
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, b"after lock").unwrap();
+        tokio::time::sleep(FAST * 10).await;
+        assert_eq!(count(&seen, uploaded), 0, "no upload after lock");
+        s.unlock("correct horse battery".into()).unwrap();
+        let id = session_on(&s, h).await;
+        assert_eq!(remote_text(&s, &id, &f).await, b"one");
     }
 
     #[tokio::test]
@@ -634,6 +937,7 @@ mod tests {
         assert!(editable("deploy.sh", true) && editable("run.py", true));
         assert!(!editable("run.py", false) && !editable("deploy.sh", false));
         for n in [
+            "evil.exe::$DATA",
             "x.js",
             "x.html",
             "x.svg",
@@ -684,7 +988,7 @@ mod tests {
                 .mode();
             assert_eq!(m & 0o777, 0o600);
         }
-        s.stop_edits(None);
+        s.stop_edits();
         s.sftp_remove(&id, dir, true).await.unwrap();
     }
 
@@ -703,6 +1007,9 @@ mod tests {
             start(&s, &unknown, "/f").await.0.unwrap_err().kind,
             "NotFound"
         );
-        assert_eq!(s.sftp_edit_stop("nope").unwrap_err().kind, "InvalidInput");
+        assert_eq!(
+            s.sftp_edit_stop("nope", false).await.unwrap_err().kind,
+            "InvalidInput"
+        );
     }
 }

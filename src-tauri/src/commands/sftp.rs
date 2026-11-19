@@ -336,7 +336,7 @@ impl AppState {
         for (_, o) in guard(&self.sftp).drain() {
             o.stop.cancel();
         }
-        self.stop_edits(None);
+        self.stop_edits();
     }
 
     /// Forgets the session; transfers it started keep it until they end.
@@ -519,13 +519,8 @@ pub async fn sftp_open(
 #[tauri::command]
 #[specta::specta]
 pub async fn sftp_close(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
-    state.sftp_close(&id)?;
-    // The view is gone: its edits end with it (their copies are deleted off the runtime).
-    blocking(state.inner(), move |s| {
-        s.stop_edits(Some(&id));
-        Ok(())
-    })
-    .await
+    // An edit keeps its own handle on the connection: closing the view first saves it (P27).
+    state.sftp_close(&id)
 }
 
 #[tauri::command]

@@ -38,12 +38,14 @@ export function Confirm({
   title,
   body,
   action,
+  cancel = "Cancel",
   onConfirm,
   onClose,
 }: {
   title: string;
   body?: string;
   action: string;
+  cancel?: string;
   onConfirm: () => Promise<string | null>;
   onClose: () => void;
 }) {
@@ -58,7 +60,7 @@ export function Confirm({
       )}
       <div className="dlg-actions">
         <button className="btn" onClick={onClose}>
-          Cancel
+          {cancel}
         </button>
         <button
           className="btn btn-danger"

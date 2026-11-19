@@ -1,6 +1,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { create } from "zustand";
 import { commands, type EditEvent, type RemoteEntryDto } from "../../bindings";
+import { isAppError } from "../../app/guards";
 import { errText } from "../../state/hosts";
 import { setFiles } from "./useSftp";
 
@@ -41,18 +42,35 @@ export async function startEdit(tabId: string, sftpId: string, e: RemoteEntryDto
     else patch(key, { note: m.type === "Uploaded" ? `saved ${clock(m.data.at)}` : `upload failed: ${m.data}` });
   };
   try {
-    const editId = await commands.sftpEdit(sftpId, e.path, ch);
+    const { id, target } = await commands.sftpEdit(sftpId, e.path, ch);
     // Stopped while it opened: the stop could not name it yet.
-    if (useEdits.getState().rows[key]) patch(key, { editId, note: "editing" });
-    else void commands.sftpEditStop(editId).catch(() => {});
+    if (useEdits.getState().rows[key]) patch(key, { editId: id, note: `editing ${target}` });
+    else void commands.sftpEditStop(id, true).catch(() => {});
   } catch (err) {
     drop(key);
     setFiles(tabId, { note: errText(err) });
   }
 }
 
-export function stopEdit(key: string) {
+/** Saves what changed, then ends the edit and deletes its copy. "unsaved": the final upload failed and the edit keeps
+ * running (P27); stop again with `discard` to drop the changes. */
+export async function stopEdit(key: string, discard = false): Promise<"ok" | "unsaved" | string> {
   const id = useEdits.getState().rows[key]?.editId;
+  if (!id) return "ok";
+  try {
+    await commands.sftpEditStop(id, discard);
+  } catch (err) {
+    // Gone already (a lock took it): nothing left to keep.
+    if (isAppError(err) && err.kind === "NotFound") {
+      drop(key);
+      return "ok";
+    }
+    if (isAppError(err) && err.kind === "Unsaved") {
+      patch(key, { note: err.message });
+      return "unsaved";
+    }
+    return errText(err);
+  }
   drop(key);
-  if (id) void commands.sftpEditStop(id).catch(() => {});
+  return "ok";
 }

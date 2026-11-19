@@ -104,6 +104,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
 }
 
 fn main() {
+    let started = std::time::SystemTime::now();
     #[expect(
         clippy::expect_used,
         reason = "startup: with no data directory there is nowhere to keep the vault, and the panic says why"
@@ -118,6 +119,8 @@ fn main() {
     if let Some(c) = dirs::cache_dir() {
         app_state.paths.edit = c.join("hopline").join("edit");
     }
+    // Before anything can start an edit: copies a crashed run left behind.
+    commands::edit::sweep(&app_state.paths.edit, started);
     let state = std::sync::Arc::new(app_state);
     let builder = specta_builder();
     let app = tauri::Builder::default();
@@ -138,7 +141,7 @@ fn main() {
     app.run(move |_, ev| {
         if let tauri::RunEvent::Exit = ev {
             state.end_local_shells();
-            state.stop_edits(None);
+            state.stop_edits();
         }
     });
 }
