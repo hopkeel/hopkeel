@@ -21,13 +21,6 @@ const ID_MAX: usize = 128;
 
 /// What an argument may be. Every kind is checked before it reaches a template.
 #[derive(Debug, Clone, Copy)]
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Tasks 15 and 16 add the first production rows that use these"
-    )
-)]
 pub enum ArgKind {
     /// A container name or id: `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`, then quoted.
     ContainerId,
@@ -56,7 +49,88 @@ pub static ALLOWED: &[Row] = &[
         "sh -c 'echo @@mem; cat /proc/meminfo; echo @@df; df -kP; echo @@load; cat /proc/loadavg; \
          echo @@ps; top -b -n 2 -d 1 -c -w 512 2>/dev/null || top -b -n 2 -d 1' 2>/dev/null",
     ),
+    // Docker (ruling 6): `{0}` is the Docker command option. A plain `ps` exiting 127 means no Docker.
+    (
+        "docker",
+        "ps",
+        DOCKER,
+        "{0} ps --all --format '{{json .}}' 2>/dev/null",
+    ),
+    (
+        "docker",
+        "stats",
+        DOCKER,
+        "{0} stats --no-stream --format '{{json .}}' 2>/dev/null",
+    ),
+    // The engine version (a JSON string line), then one JSON line per kind of disk use.
+    (
+        "docker",
+        "system_df",
+        DOCKER,
+        "{0} version --format '{{json .Server.Version}}' 2>/dev/null; \
+         {0} system df --format '{{json .}}' 2>/dev/null",
+    ),
+    // The clean-up preview: every image, container, volume and build cache entry with its use.
+    (
+        "docker",
+        "df_verbose",
+        DOCKER,
+        "{0} system df -v --format '{{json .}}' 2>/dev/null",
+    ),
+    (
+        "docker",
+        "inspect",
+        DOCKER_ID,
+        "{0} inspect {1} 2>/dev/null",
+    ),
+    // Logs and actions keep stderr: the container's own stderr is log text, an action's is its error.
+    ("docker", "logs", DOCKER_ID, "{0} logs --tail 500 {1}"),
+    (
+        "docker",
+        "container_action",
+        &[
+            ArgKind::Choice(DOCKER_CMDS),
+            ArgKind::Choice(&["start", "stop", "restart", "pause", "unpause", "rm"]),
+            ArgKind::ContainerId,
+        ],
+        "{0} {1} {2}",
+    ),
+    // `-p` with the project's label name, so a project started with `-p` is not taken for a new one.
+    (
+        "docker",
+        "compose_action",
+        &[
+            ArgKind::Choice(DOCKER_CMDS),
+            ArgKind::ContainerId,
+            ArgKind::AbsPath,
+            ArgKind::Choice(&["up -d", "restart", "pull", "down"]),
+        ],
+        "{0} compose -p {1} -f {2} {3}",
+    ),
+    // Each prune removes exactly what the `df_verbose` preview lists as unused: images with no
+    // container, stopped containers, unused volumes (named too), unused build cache; `system` is
+    // the first three without volumes.
+    (
+        "docker",
+        "prune",
+        &[
+            ArgKind::Choice(DOCKER_CMDS),
+            ArgKind::Choice(&[
+                "image prune -a -f",
+                "container prune -f",
+                "builder prune -a -f",
+                "volume prune -a -f",
+                "system prune -a -f",
+            ]),
+        ],
+        "{0} {1}",
+    ),
 ];
+
+/// The Docker command option's values (ruling 6).
+const DOCKER_CMDS: &[&str] = &["docker", "sudo -n docker", "podman"];
+const DOCKER: &[ArgKind] = &[ArgKind::Choice(DOCKER_CMDS)];
+const DOCKER_ID: &[ArgKind] = &[ArgKind::Choice(DOCKER_CMDS), ArgKind::ContainerId];
 
 /// Rows for this module's tests only (the `direct` fixture runs them).
 #[cfg(test)]
@@ -75,6 +149,8 @@ static TEST_ROWS: &[Row] = &[
         &[ArgKind::ContainerId],
         "printf '%s' '{{json .}}' {0} '${HOME}' '{x}'",
     ),
+    // The fixture's fake docker logs each mutating call here.
+    ("test", "docker_calls", &[], "cat /tmp/docker-calls"),
 ];
 #[cfg(not(test))]
 static TEST_ROWS: &[Row] = &[];
@@ -342,6 +418,55 @@ mod tests {
         }
     }
 
+    /// The Docker rows build exactly these command lines; the prefix and every action are table values.
+    #[test]
+    fn docker_rows_build() {
+        let b = |c: &str, a: &[&str]| {
+            build(
+                "docker",
+                c,
+                &a.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(),
+            )
+        };
+        assert_eq!(
+            b("ps", &["sudo -n docker"]).unwrap(),
+            "sudo -n docker ps --all --format '{{json .}}' 2>/dev/null"
+        );
+        assert_eq!(
+            b(
+                "compose_action",
+                &["podman", "app", "/srv/my app/compose.yaml", "up -d"]
+            )
+            .unwrap(),
+            "podman compose -p 'app' -f '/srv/my app/compose.yaml' up -d"
+        );
+        assert_eq!(
+            b("container_action", &["docker", "rm", "web_1"]).unwrap(),
+            "docker rm 'web_1'"
+        );
+        assert_eq!(
+            b("logs", &["docker", "web"]).unwrap(),
+            "docker logs --tail 500 'web'"
+        );
+        assert_eq!(
+            b("prune", &["docker", "system prune -a -f"]).unwrap(),
+            "docker system prune -a -f"
+        );
+        for bad in [
+            b("ps", &["sh -c id"]),
+            b("container_action", &["docker", "kill", "web"]),
+            b("container_action", &["docker", "rm", "-f"]),
+            b(
+                "compose_action",
+                &["docker", "app", "compose.yaml", "up -d"],
+            ),
+            b("compose_action", &["docker", "a b", "/c.yaml", "down"]),
+            b("prune", &["docker", "image"]),
+        ] {
+            assert_eq!(kind(bad), "InvalidInput");
+        }
+    }
+
     /// Review Focus 5: a table row whose Choice holds shell syntax fails the check.
     #[test]
     fn bad_choice_values_fail_the_check() {
@@ -463,5 +588,130 @@ mod tests {
             .stdout
             .lines()
             .any(|l| l.starts_with("ps:") || l.starts_with("top:")));
+    }
+
+    /// Live: the `direct` fixture, whose `docker` is the fake one.
+    struct Fixture {
+        _dir: tempfile::TempDir,
+        s: Arc<AppState>,
+        auto: Arc<AutoAnswer>,
+        host: String,
+    }
+
+    impl Fixture {
+        async fn new() -> Self {
+            let (_dir, s) = unlocked().await;
+            let s = Arc::new(s);
+            let host = direct_host(&s).await;
+            let auto = Arc::new(AutoAnswer {
+                pending: s.prompts.clone(),
+                host_key_prompts: Default::default(),
+            });
+            Self {
+                _dir,
+                s,
+                auto,
+                host,
+            }
+        }
+
+        async fn run(&self, ext: &str, command: &str, args: &[&str]) -> ExecOutput {
+            let args = args.iter().map(|a| (*a).to_owned()).collect();
+            let route = RouteTarget::Host(self.host.clone());
+            self.s
+                .ext_exec(self.auto.clone(), route, ext.into(), command.into(), args)
+                .await
+                .unwrap()
+        }
+
+        /// The fake docker's call log, one `[arg]…` line per mutating call.
+        async fn calls(&self) -> String {
+            self.run("test", "docker_calls", &[]).await.stdout
+        }
+    }
+
+    /// Live: a container action reaches the fake binary as `restart <id>`; its log is the proof.
+    #[tokio::test]
+    async fn docker_restart_records_call() {
+        if !live() {
+            return;
+        }
+        let f = Fixture::new().await;
+        let id = format!("c{}", std::process::id());
+        let o = f
+            .run("docker", "container_action", &["docker", "restart", &id])
+            .await;
+        assert_eq!(o.exit, Some(0), "{}", o.stdout);
+        let calls = f.calls().await;
+        assert!(calls.contains(&format!("[restart][{id}]\n")), "{calls}");
+    }
+
+    /// Live: a compose file path with a space and a quote stays one argument.
+    #[tokio::test]
+    async fn compose_up_quotes_path_with_space() {
+        if !live() {
+            return;
+        }
+        let path = format!("/srv/my app's {}/compose.yaml", std::process::id());
+        let f = Fixture::new().await;
+        let o = f
+            .run(
+                "docker",
+                "compose_action",
+                &["docker", "app", &path, "up -d"],
+            )
+            .await;
+        assert_eq!(o.exit, Some(0), "{}", o.stdout);
+        let calls = f.calls().await;
+        assert!(
+            calls.contains(&format!("[compose][-p][app][-f][{path}][up][-d]\n")),
+            "{calls}"
+        );
+    }
+
+    /// Live: the read rows answer on the fixture, with stderr kept out of the parsed ones.
+    #[tokio::test]
+    async fn docker_read_rows_run_on_fixture() {
+        if !live() {
+            return;
+        }
+        let f = Fixture::new().await;
+        let docker = |c: &'static str, a: &'static [&'static str]| f.run("docker", c, a);
+        let o = docker("ps", &["docker"]).await;
+        assert_eq!(o.exit, Some(0), "{}", o.stdout);
+        assert!(
+            o.stdout.starts_with('{') && o.stdout.contains("app-api-1"),
+            "{}",
+            o.stdout
+        );
+        let o = docker("system_df", &["docker"]).await;
+        assert!(o.stdout.starts_with("\"27.3.1\"\n{"), "{}", o.stdout);
+        assert!(docker("stats", &["docker"])
+            .await
+            .stdout
+            .contains("CPUPerc"));
+        assert!(docker("df_verbose", &["docker"])
+            .await
+            .stdout
+            .contains("BuildCache"));
+        assert!(docker("inspect", &["docker", "a71e09c4d2f8"])
+            .await
+            .stdout
+            .contains("\"Env\""));
+        // Logs keep the container's stderr.
+        let o = docker("logs", &["docker", "a71e09c4d2f8"]).await;
+        assert!(
+            o.stdout.contains("INFO") && o.stdout.contains("WARN"),
+            "{}",
+            o.stdout
+        );
+        assert_eq!(
+            docker("prune", &["docker", "volume prune -a -f"])
+                .await
+                .exit,
+            Some(0)
+        );
+        let calls = f.calls().await;
+        assert!(calls.contains("[volume][prune][-a][-f]\n"), "{calls}");
     }
 }

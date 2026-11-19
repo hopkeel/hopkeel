@@ -10,5 +10,7 @@ COPY pam_sshd /etc/pam.d/sshd
 # The TOTP key is the RFC 6238 SHA-1 test seed (public, test-only). No reuse or rate limit: tests run in parallel.
 COPY --chown=otp:otp --chmod=400 otp_google_authenticator /home/otp/.google_authenticator
 COPY --chown=otpkey:otpkey --chmod=400 otp_google_authenticator /home/otpkey/.google_authenticator
+# Test-only stand-in for the Docker extension's IT rows (never a real docker).
+COPY --chmod=755 fake-docker /usr/local/bin/docker
 COPY entrypoint.sh /entrypoint.sh
 ENTRYPOINT ["/entrypoint.sh"]

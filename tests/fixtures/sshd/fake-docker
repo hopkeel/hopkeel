@@ -1,0 +1,71 @@
+#!/bin/sh
+# Test fixture only: installed as /usr/local/bin/docker in the hopline-sshd image, never on a real host.
+# It answers exactly the commands of the Docker extension's ext_exec rows with canned JSON (the boards' sample
+# data in real `docker --format '{{json .}}'` shapes), and appends each mutating call to /tmp/docker-calls as
+# one line of [arg] words, so a test can see where each argument began and ended.
+log() {
+  for a in "$@"; do printf '[%s]' "$a"; done >>/tmp/docker-calls
+  echo >>/tmp/docker-calls
+}
+L_APP='com.docker.compose.project=app,com.docker.compose.project.working_dir=/srv/app,com.docker.compose.project.config_files=/srv/app/compose.yaml'
+L_MON='com.docker.compose.project=monitoring,com.docker.compose.project.working_dir=/opt/monitoring,com.docker.compose.project.config_files=/opt/monitoring/docker-compose.yml,/opt/monitoring/docker-compose.override.yml'
+case "$*" in
+"version --format {{json .Server.Version}}")
+  echo '"27.3.1"'
+  ;;
+"ps --all --format {{json .}}")
+  cat <<EOF
+{"Command":"\"node server.js\"","CreatedAt":"2026-11-16 06:12:00 +0000 UTC","ID":"3f9c1a2b7e04","Image":"ghcr.io/acme/api:1.42.0","Labels":"$L_APP,com.docker.compose.service=api","LocalVolumes":"0","Mounts":"/srv/app/config","Names":"app-api-1","Networks":"app_default","Ports":"0.0.0.0:8080->8080/tcp","RunningFor":"3 days ago","Size":"0B","State":"running","Status":"Up 3 days (healthy)"}
+{"Command":"\"node worker.js\"","CreatedAt":"2026-11-16 06:12:00 +0000 UTC","ID":"a71e09c4d2f8","Image":"ghcr.io/acme/worker:1.42.0","Labels":"$L_APP,com.docker.compose.service=worker","LocalVolumes":"1","Mounts":"app_uploads","Names":"app-worker-1","Networks":"app_default","Ports":"","RunningFor":"3 days ago","Size":"0B","State":"running","Status":"Up 3 days"}
+{"Command":"\"bin/migrate up\"","CreatedAt":"2026-11-16 06:12:00 +0000 UTC","ID":"e2d4f6a8b0c1","Image":"ghcr.io/acme/api:1.42.0","Labels":"$L_APP,com.docker.compose.service=migrate","LocalVolumes":"0","Mounts":"","Names":"app-migrate-1","Networks":"app_default","Ports":"","RunningFor":"3 days ago","Size":"0B","State":"exited","Status":"Exited (0) 3 days ago"}
+{"Command":"\"/run.sh\"","CreatedAt":"2026-10-30 08:00:00 +0000 UTC","ID":"4d3c2b1a0f9e","Image":"grafana/grafana:11.3.0","Labels":"$L_MON,com.docker.compose.service=grafana","LocalVolumes":"1","Mounts":"monitoring_grafana","Names":"monitoring-grafana-1","Networks":"monitoring_default","Ports":"127.0.0.1:3000->3000/tcp","RunningFor":"20 days ago","Size":"0B","State":"running","Status":"Up 20 days (unhealthy)"}
+{"Command":"\"/watchtower\"","CreatedAt":"2026-10-09 08:00:00 +0000 UTC","ID":"7f6e5d4c3b2a","Image":"containrrr/watchtower:1.7.1","Labels":"","LocalVolumes":"0","Mounts":"/var/run/docker.sock","Names":"watchtower","Networks":"bridge","Ports":"","RunningFor":"6 weeks ago","Size":"0B","State":"running","Status":"Up 6 weeks"}
+EOF
+  ;;
+"stats --no-stream --format {{json .}}")
+  cat <<'EOF'
+{"BlockIO":"0B / 0B","CPUPerc":"6.10%","Container":"3f9c1a2b7e04","ID":"3f9c1a2b7e04","MemPerc":"5.20%","MemUsage":"412MiB / 7.6GiB","Name":"app-api-1","NetIO":"1.2GB / 800MB","PIDs":"11"}
+{"BlockIO":"0B / 0B","CPUPerc":"18.40%","Container":"a71e09c4d2f8","ID":"a71e09c4d2f8","MemPerc":"14.10%","MemUsage":"1.1GiB / 7.6GiB","Name":"app-worker-1","NetIO":"310MB / 95MB","PIDs":"9"}
+{"BlockIO":"0B / 0B","CPUPerc":"0.90%","Container":"4d3c2b1a0f9e","ID":"4d3c2b1a0f9e","MemPerc":"2.70%","MemUsage":"210MiB / 7.6GiB","Name":"monitoring-grafana-1","NetIO":"12MB / 40MB","PIDs":"14"}
+{"BlockIO":"0B / 0B","CPUPerc":"0.00%","Container":"7f6e5d4c3b2a","ID":"7f6e5d4c3b2a","MemPerc":"0.20%","MemUsage":"18MiB / 7.6GiB","Name":"watchtower","NetIO":"2MB / 1MB","PIDs":"6"}
+EOF
+  ;;
+"system df --format {{json .}}")
+  cat <<'EOF'
+{"Active":"19","Reclaimable":"1.9GB (22%)","Size":"8.4GB","TotalCount":"23","Type":"Images"}
+{"Active":"4","Reclaimable":"100MB (33%)","Size":"300MB","TotalCount":"5","Type":"Containers"}
+{"Active":"6","Reclaimable":"1.1GB (5%)","Size":"21GB","TotalCount":"9","Type":"Local Volumes"}
+{"Active":"0","Reclaimable":"3.1GB","Size":"3.1GB","TotalCount":"40","Type":"Build Cache"}
+EOF
+  ;;
+"system df -v --format {{json .}}")
+  echo '{"Images":[{"Containers":"0","ID":"sha256:9e1f","Repository":"ghcr.io/acme/api","Tag":"1.41.0","Size":"1.2GB"},{"Containers":"2","ID":"sha256:77aa","Repository":"ghcr.io/acme/api","Tag":"1.42.0","Size":"1.2GB"},{"Containers":"0","ID":"sha256:0b0b","Repository":"<none>","Tag":"<none>","Size":"700MB"}],"Containers":[{"ID":"e2d4f6a8b0c1","Names":"app-migrate-1","State":"exited","Size":"100MB"},{"ID":"3f9c1a2b7e04","Names":"app-api-1","State":"running","Size":"20MB"}],"Volumes":[{"Name":"old_cache","Links":"0","Size":"1.1GB"},{"Name":"app_uploads","Links":"1","Size":"19GB"}],"BuildCache":[{"ID":"k2x9","Description":"mount / from exec /bin/sh -c npm ci","InUse":"false","Size":"3.1GB"}]}'
+  ;;
+inspect\ *)
+  [ $# -eq 2 ] || exit 1
+  cat <<EOF
+[{"Id":"$2","Created":"2026-11-16T06:12:00.000000000Z","Path":"node","Args":["worker.js"],"State":{"Status":"running","Running":true,"ExitCode":0},"RestartCount":0,"Mounts":[{"Type":"volume","Name":"app_uploads","Source":"/var/lib/docker/volumes/app_uploads/_data","Destination":"/data","RW":true}],"Config":{"Image":"ghcr.io/acme/worker:1.42.0","Env":["NODE_ENV=production","DATABASE_URL=postgres://app:s3cret@db/app","QUEUE_CONCURRENCY=8"],"Labels":{"com.docker.compose.project":"app"}},"HostConfig":{"RestartPolicy":{"Name":"unless-stopped"}},"NetworkSettings":{"Networks":{"app_default":{"IPAddress":"172.20.0.4"}}}}]
+EOF
+  ;;
+"logs --tail 500 "*)
+  [ $# -eq 4 ] || exit 1
+  echo "10:01:58  INFO  job queue=emails picked=24 ok=24 failed=0"
+  echo "10:02:03  WARN  thumbs: source image too large, skipped id=88213" >&2
+  ;;
+"start "* | "stop "* | "restart "* | "pause "* | "unpause "* | "rm "*)
+  [ $# -eq 2 ] || exit 1
+  log "$@"
+  echo "$2"
+  ;;
+"compose -p "*)
+  log "$@"
+  ;;
+"image prune -a -f" | "container prune -f" | "builder prune -a -f" | "volume prune -a -f" | "system prune -a -f")
+  log "$@"
+  echo "Total reclaimed space: 0B"
+  ;;
+*)
+  echo "fake docker: unknown command: $*" >&2
+  exit 1
+  ;;
+esac
