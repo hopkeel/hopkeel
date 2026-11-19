@@ -3,6 +3,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("../../bindings", () => ({
   commands: {
+    localInfo: async () => ({ os: null, shell: "/bin/sh", home: "/home/me" }),
     listHosts: vi.fn(async () => [
       {
         id: "h1",

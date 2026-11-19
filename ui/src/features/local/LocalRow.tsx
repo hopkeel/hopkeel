@@ -1,10 +1,10 @@
 import { Menu } from "@base-ui/react/menu";
-import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { STATUS_LABEL } from "../../app/tabInfo";
 import { LOCAL_TITLE, useSessions } from "../../state/sessions";
 import { osGlyph, osName } from "../os/osGlyph";
 import { OsMark } from "../os/OsGlyph";
-import { openLocal, openLocalSettings, useLocalInfo } from "./local";
+import { loadLocalInfo, openLocal, openLocalSettings, useLocalInfo } from "./local";
 
 /** What the Route column says for this device. */
 export const LOCAL_ROUTE = "local";
@@ -37,6 +37,8 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
   const state = useLocalState();
   const [menu, setMenu] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
+  // A failed fetch at startup is retried when the row comes back on screen.
+  useEffect(loadLocalInfo, []);
   const name = os ? osName(os) : "Not detected yet";
   const mark = (
     <OsMark glyph={osGlyph(os)} label={state ? `${name}, ${STATUS_LABEL[state].toLowerCase()}` : name} state={state} />
@@ -74,6 +76,8 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
     ref: rowRef,
     tabIndex,
     "aria-label": `${LOCAL_TITLE}, ${LOCAL_ROUTE}`,
+    // A grid row in a multi-select grid, but never part of a selection.
+    "aria-selected": false,
     onClick: (e: MouseEvent<HTMLElement>) => {
       // React bubbles clicks from the portalled menu through here; only the row's own DOM counts.
       const t = e.target;

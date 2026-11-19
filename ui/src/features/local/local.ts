@@ -8,9 +8,10 @@ import { setActive, useUi } from "../../state/ui";
 export const useLocalInfo = create<{ info: LocalInfo | null }>(() => ({ info: null }));
 
 let asked = false;
-/** Fetches this device's details once per app run (the backend detects them once). */
+/** Fetches this device's details once per app run (the backend detects them once); after a failure, the next call
+ * (the next mount of the Shell or of the This device row) asks again. */
 export function loadLocalInfo() {
-  if (asked) return;
+  if (asked || useLocalInfo.getState().info) return;
   asked = true;
   commands.localInfo().then(
     (info) => useLocalInfo.setState({ info }),

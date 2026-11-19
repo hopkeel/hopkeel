@@ -120,7 +120,8 @@ export function HostTable(p: Props) {
     }[e.key];
     if (to !== undefined) {
       e.preventDefault();
-      const target = hosts[Math.max(0, Math.min(hosts.length - 1, to))];
+      // This device (above the first host) never joins a selection.
+      const target = to >= 0 ? hosts[Math.min(hosts.length - 1, to)] : undefined;
       moveFocus(to, e.shiftKey && target ? new Set(sel).add(target.id) : sel);
       return;
     }
@@ -330,6 +331,8 @@ export function HostTable(p: Props) {
           ))}
         </div>
       )}
+      {/* Under This device, an empty listing still says so. */}
+      {hosts.length === 0 && p.local && <p className="empty">No hosts here.</p>}
     </div>
   );
 }

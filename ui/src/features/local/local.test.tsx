@@ -125,10 +125,50 @@ it("the palette's Open local terminal opens it", async () => {
   expect(sessions().map(([, s]) => s.target.local)).toEqual([true]);
 });
 
-it("local info is fetched once", async () => {
-  loadLocalInfo();
-  loadLocalInfo();
+it("local info is fetched once, and again on the next visit after a failure", async () => {
+  useLocalInfo.setState({ info: null });
+  localInfo.mockClear();
+  localInfo.mockRejectedValueOnce(new Error("boom"));
+  const first = render(table());
   await waitFor(() => expect(localInfo).toHaveBeenCalledTimes(1));
+  await act(async () => {});
+  expect(useLocalInfo.getState().info).toBeNull();
+  first.unmount();
+  render(table());
+  await waitFor(() => expect(useLocalInfo.getState().info).toEqual(INFO));
+  loadLocalInfo();
+  loadLocalInfo();
+  expect(localInfo).toHaveBeenCalledTimes(2);
+});
+
+it("This device is never selected, and Shift+Up onto it selects no host", async () => {
+  render(table());
+  expect(localRow()).toHaveAttribute("aria-selected", "false");
+  const a = screen.getByRole("row", { name: /^a,/ });
+  a.focus();
+  await userEvent.keyboard("{Shift>}{ArrowUp}{/Shift}");
+  expect(localRow()).toHaveFocus();
+  expect(a).toHaveAttribute("aria-selected", "false");
+  expect(screen.queryByRole("toolbar", { name: /selection/i })).toBeNull();
+});
+
+it("an empty listing still says so under This device", () => {
+  render(
+    <HostTable
+      hosts={[]}
+      view="list"
+      local
+      connected={new Set()}
+      onOpen={noop}
+      onEdit={noop}
+      onDuplicate={noop}
+      onMove={noop}
+      onDelete={noop}
+      onAddTag={noop}
+    />,
+  );
+  expect(localRow()).toBeInTheDocument();
+  expect(screen.getByText("No hosts here.")).toBeInTheDocument();
 });
 
 const openLocal = (patch: Partial<Session> = {}) => {
