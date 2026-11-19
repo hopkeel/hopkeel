@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { useSnippets } from "../../state/snippets";
 import "../hosts/hosts.css";
 import { SnippetEditor } from "./SnippetEditor";
+import { Icon } from "../../app/icons";
 
 /** Snippets tool tab: list on the left, editor on the right (same layout as the Keychain). */
 export function SnippetsTab() {
@@ -18,6 +19,7 @@ export function SnippetsTab() {
       <div className="kc-ids">
         <div className="kc-list">
           <button className="btn btn-sm btn-primary" onClick={() => setSelId(null)}>
+            <Icon name="add" />
             New snippet
           </button>
           {snippets.length === 0 && (
