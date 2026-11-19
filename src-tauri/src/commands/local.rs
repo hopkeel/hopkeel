@@ -26,10 +26,19 @@ const MAX_PATH_CHARS: usize = 4096;
 /// At app quit: how long hung-up local shells get before their groups are killed.
 const QUIT_GRACE: Duration = Duration::from_millis(250);
 
+/// The last resort when no default shell validates.
 #[cfg(unix)]
-const LAST_SHELL: &str = "/bin/sh";
+fn last_shell() -> String {
+    "/bin/sh".into()
+}
+
+/// `%SystemRoot%\System32\cmd.exe`; empty (so invalid) when SystemRoot is unset.
 #[cfg(windows)]
-const LAST_SHELL: &str = r"C:\Windows\System32\cmd.exe";
+fn last_shell() -> String {
+    std::env::var("SystemRoot")
+        .map(|r| format!(r"{r}\System32\cmd.exe"))
+        .unwrap_or_default()
+}
 
 /// What the "This device" row and the Settings placeholders show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -89,7 +98,8 @@ pub fn validate_args(args: Vec<String>) -> Result<Vec<String>> {
     Ok(args)
 }
 
-/// The Settings value, which must be valid; else the first valid default; else `last`.
+/// The Settings value, which must be valid; else the first valid default; else `last`, which
+/// must be valid too.
 fn pick_shell(
     setting: Option<&str>,
     defaults: impl IntoIterator<Item = Option<String>>,
@@ -98,11 +108,14 @@ fn pick_shell(
     if let Some(s) = setting.filter(|s| !s.is_empty()) {
         return validate_shell(s);
     }
-    Ok(defaults
+    match defaults
         .into_iter()
         .flatten()
         .find_map(|d| validate_shell(&d).ok())
-        .unwrap_or_else(|| last.into()))
+    {
+        Some(p) => Ok(p),
+        None => validate_shell(last),
+    }
 }
 
 /// The login shell of `user` in passwd-format text.
@@ -139,7 +152,7 @@ fn default_shells() -> Vec<Option<String>> {
 }
 
 fn resolve_shell(setting: Option<&str>) -> Result<PathBuf> {
-    pick_shell(setting, default_shells(), LAST_SHELL)
+    pick_shell(setting, default_shells(), &last_shell())
 }
 
 /// No arguments set: a login shell on Unix. Set arguments replace that.
@@ -240,8 +253,14 @@ impl AppState {
         )
     }
 
-    /// App quit: hang up every local shell, give them a moment, then kill their process groups.
+    /// App quit: hang up every local shell, give them a moment, then kill their sessions; and kill
+    /// at once the shells closed or locked moments ago that are still in their grace period.
     pub fn end_local_shells(&self) {
+        self.end_open_local_shells();
+        hopline_core::local::kill_ending();
+    }
+
+    fn end_open_local_shells(&self) {
         let locals: Vec<Arc<LocalShell>> = guard(&self.sessions)
             .values()
             .filter_map(|s| match &s.shell {
@@ -336,8 +355,11 @@ mod tests {
         assert_eq!(got, PathBuf::from(&b));
         let got = pick_shell(None, [some(&noexec), some("zsh"), some(&b)], "/bin/sh").unwrap();
         assert_eq!(got, PathBuf::from(&b));
-        let got = pick_shell(None, [None, Some(noexec)], "/bin/sh").unwrap();
+        let got = pick_shell(None, [None, Some(noexec.clone())], "/bin/sh").unwrap();
         assert_eq!(got, PathBuf::from("/bin/sh"));
+        // Even the last resort is checked.
+        let e = pick_shell(None, [None], &noexec).unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
         // The default the UI shows is a real executable on this machine.
         assert!(validate_shell(&info().shell).is_ok(), "{:?}", info());
     }
@@ -544,6 +566,25 @@ mod tests {
         let pid = local_pid(&s, &id);
         s.end_local_shells();
         assert!(gone(pid).await, "the shell outlived the app");
+    }
+
+    /// A shell closed just before quit is still in its grace period, outside `sessions`: quit
+    /// kills it at once rather than leaving it to a thread that dies with the app.
+    #[tokio::test]
+    async fn app_quit_kills_shells_still_ending() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let (id, _) = open(&s, &["-c", "trap '' HUP; sleep 300"], None).await;
+        let pid = local_pid(&s, &id);
+        s.session_close(id).await.unwrap();
+        let t = std::time::Instant::now();
+        s.end_local_shells();
+        assert!(gone(pid).await, "the closing shell outlived the app");
+        assert!(
+            t.elapsed() < Duration::from_millis(700),
+            "{:?}",
+            t.elapsed()
+        );
     }
 
     #[tokio::test]

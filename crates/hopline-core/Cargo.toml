@@ -32,6 +32,11 @@ tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros"] }
 toml = "1.2.1"
 ulid = { version = "3.0.0", features = ["serde"] }
 
+[target.'cfg(unix)'.dependencies]
+# Safe killpg/kill for ending local shells. Already in the tree through portable-pty, so it adds no
+# crate (accepted under Task 29's one-new-dependency rule).
+nix = { version = "=0.28.0", default-features = false, features = ["signal", "process"] }
+
 [dev-dependencies]
 hopline-core = { path = ".", features = ["test-kdf"] }
 tempfile = "3"

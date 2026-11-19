@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
 use bytes::Bytes;
+#[cfg(unix)]
+use nix::{sys::signal::Signal, unistd::Pid};
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use tokio::sync::mpsc;
 
@@ -45,6 +47,22 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 
 fn pty_err(e: impl std::fmt::Display) -> CoreError {
     CoreError::Internal(format!("local terminal: {e}"))
+}
+
+/// Shells `terminate` has hung up and not yet killed. They are in no session list any more, so
+/// app quit finds them here instead of leaving them to a thread that dies with the app.
+#[cfg(unix)]
+static ENDING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+
+/// App quit: kills every shell still in its grace period, now.
+pub fn kill_ending() {
+    #[cfg(unix)]
+    {
+        let pids = std::mem::take(&mut *lock(&ENDING));
+        for pid in pids {
+            signal_session(pid, Signal::SIGKILL);
+        }
+    }
 }
 
 /// Hopline's own variables never reach the user's shell.
@@ -115,7 +133,6 @@ impl LocalShell {
             .name("hopline-pty-read".into())
             .spawn(move || read_loop(reader, read_tx, reader_state))?;
         let end = End {
-            pid: shell.pid,
             master: shell.master.clone(),
             exited: shell.exited.clone(),
             done: done_rx,
@@ -159,26 +176,29 @@ impl LocalShell {
         }
     }
 
-    /// Ends the shell without waiting: hang up its session (the shell and every job), then kill the
-    /// session if the shell is still there after `GRACE`. Once only.
+    /// Ends the shell without waiting (close, lock): hang up its session (the shell and every job),
+    /// then after `GRACE` kill whatever is left of it. Once only, and not once the shell has exited
+    /// by itself: the jobs it left running are the user's (see `wait_loop`).
     pub fn terminate(&self) {
         if self.ending.swap(true, SeqCst) || self.exited.load(SeqCst) {
             return;
         }
         #[cfg(unix)]
         if let Some(pid) = self.pid {
-            let exited = self.exited.clone();
+            lock(&ENDING).push(pid);
+            let done = move || lock(&ENDING).retain(|p| *p != pid);
             let spawned = std::thread::Builder::new()
                 .name("hopline-pty-end".into())
                 .spawn(move || {
-                    signal_session(pid, "HUP");
+                    signal_session(pid, Signal::SIGHUP);
                     std::thread::sleep(GRACE);
-                    if !exited.load(SeqCst) {
-                        signal_session(pid, "KILL");
-                    }
+                    // The shell, or a job that ignores the hang-up.
+                    signal_session(pid, Signal::SIGKILL);
+                    done();
                 });
             if spawned.is_err() {
-                signal_session(pid, "KILL");
+                signal_session(pid, Signal::SIGKILL);
+                done();
             }
         }
         #[cfg(windows)]
@@ -189,7 +209,7 @@ impl LocalShell {
     pub fn hangup(&self) {
         #[cfg(unix)]
         if let (Some(pid), false) = (self.pid, self.exited.load(SeqCst)) {
-            signal_session(pid, "HUP");
+            signal_session(pid, Signal::SIGHUP);
         }
     }
 
@@ -200,12 +220,14 @@ impl LocalShell {
         }
         #[cfg(unix)]
         if let Some(pid) = self.pid {
-            signal_session(pid, "KILL");
+            signal_session(pid, Signal::SIGKILL);
         }
         #[cfg(windows)]
         {
             // shortcut: TerminateProcess on the shell and ClosePseudoConsole (the wait thread) end its
-            // console clients; a job object would also catch detached children, but needs unsafe Win32 calls.
+            // console clients; a job object would also catch detached children, but needs unsafe Win32
+            // calls. Add one when unsafe is allowed in a Win32 shim crate, or when a surviving process
+            // is reported.
             let _ = lock(&self.killer).kill();
         }
     }
@@ -248,7 +270,6 @@ fn read_loop(mut r: Box<dyn Read + Send>, tx: mpsc::Sender<ShellEvent>, st: Read
 
 /// What the wait thread needs to end the stream.
 struct End {
-    pid: Option<u32>,
     master: Master,
     exited: Arc<AtomicBool>,
     done: std::sync::mpsc::Receiver<()>,
@@ -258,18 +279,14 @@ struct End {
 /// Ends the stream once the shell exits: `Exit` then `Closed`, after the output still in flight.
 fn wait_loop(mut child: Box<dyn Child + Send + Sync>, end: End, tx: mpsc::Sender<ShellEvent>) {
     let status = child.wait();
+    // A shell that exits by itself leaves its jobs alone, as a terminal does (`nohup`, `disown`):
+    // only close, lock and quit kill.
     end.exited.store(true, SeqCst);
-    // What the shell left behind would outlive the tab and hold the pty open.
-    #[cfg(unix)]
-    if let Some(pid) = end.pid {
-        signal_session(pid, "KILL");
-    }
-    #[cfg(not(unix))]
-    let _ = end.pid;
     // ConPTY's output only ends once the pseudoconsole is closed.
     drop(lock(&end.master).take());
-    // Output waiting on a paused consumer comes first; a process outside the group that keeps
-    // the pty open (the reader idle in read) does not hold back the end.
+    // Output waiting on a paused consumer comes first. A job left running, or a process detached
+    // with setsid, can keep the pty open with the reader idle in read: that does not hold back
+    // the end (the reader thread then lasts until that process exits or writes).
     loop {
         match end.done.recv_timeout(DRAIN) {
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) if end.sending.load(SeqCst) => {}
@@ -284,40 +301,79 @@ fn wait_loop(mut child: Box<dyn Child + Send + Sync>, end: End, tx: mpsc::Sender
     let _ = tx.blocking_send(ShellEvent::Closed(None));
 }
 
-/// Signals the shell's process group and every other process in its session: an interactive shell
+/// Signals the shell's process group and every other group in its session: an interactive shell
 /// gives each job its own group, and not every shell passes a hang-up on to them. The shell is a
-/// session leader, so its pid is both ids, and the kernel never reuses it while either is in use.
+/// session leader, so its pid is both its group and session id. The kernel does not reuse an id
+/// while it still names a live group or session; once both are empty it may, so a signal sent
+/// after the grace period could in principle reach a new owner of the id.
 #[cfg(unix)]
-fn signal_session(pid: u32, sig: &str) {
-    // 0 and 1 would mean our own group or session, and every process.
-    if pid <= 1 {
+fn signal_session(pid: u32, sig: Signal) {
+    // 0 and 1 would mean our own group and every process.
+    let Some(sid) = i32::try_from(pid).ok().filter(|p| *p > 1) else {
         return;
+    };
+    let sid = Pid::from_raw(sid);
+    let _ = nix::sys::signal::killpg(sid, sig);
+    #[cfg(target_os = "linux")]
+    for g in session_groups(sid) {
+        if g != sid {
+            let _ = nix::sys::signal::killpg(g, sig);
+        }
     }
-    // shortcut: kill(1) and pkill(1), as no unsafe is allowed (no killpg) and only one new dependency;
-    // use a safe killpg plus a session walk (rustix) if a second dependency is ever allowed.
-    let tool = |names: [&'static str; 2], fallback: &'static str| {
-        names
-            .into_iter()
-            .find(|p| std::path::Path::new(p).exists())
-            .unwrap_or(fallback)
+    #[cfg(not(target_os = "linux"))]
+    pkill_session(sid, sig);
+}
+
+/// The process groups with a member in session `sid`, from procfs.
+#[cfg(target_os = "linux")]
+fn session_groups(sid: Pid) -> Vec<Pid> {
+    let Ok(dir) = std::fs::read_dir("/proc") else {
+        return vec![];
     };
-    let run = |prog: &str, args: &[&str]| {
-        let _ = std::process::Command::new(prog)
-            .args(args)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-    };
-    let (group, session, flag) = (format!("-{pid}"), pid.to_string(), format!("-{sig}"));
-    run(
-        tool(["/bin/kill", "/usr/bin/kill"], "kill"),
-        &["-s", sig, "--", &group],
-    );
-    run(
-        tool(["/usr/bin/pkill", "/bin/pkill"], "pkill"),
-        &[&flag, "-s", &session],
-    );
+    let mut out: Vec<Pid> = vec![];
+    for e in dir.flatten() {
+        let Ok(stat) = std::fs::read_to_string(e.path().join("stat")) else {
+            continue;
+        };
+        // `pid (comm) state ppid pgrp session …`; comm may itself hold spaces and parentheses.
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            continue;
+        };
+        let f: Vec<&str> = rest.split_whitespace().collect();
+        if let [_, _, pgrp, session, ..] = f.as_slice() {
+            if session.parse::<i32>().ok() == Some(sid.as_raw()) {
+                if let Some(g) = pgrp.parse::<i32>().ok().filter(|g| *g > 1) {
+                    let g = Pid::from_raw(g);
+                    if !out.contains(&g) {
+                        out.push(g);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Without procfs there is no safe way to list a session's groups: best effort with pkill(1).
+#[cfg(all(unix, not(target_os = "linux")))]
+#[expect(
+    clippy::print_stderr,
+    reason = "core has no logger; a failed best-effort session kill is reported where it can be seen"
+)]
+fn pkill_session(sid: Pid, sig: Signal) {
+    let name = sig.as_str().trim_start_matches("SIG");
+    let status = std::process::Command::new("pkill")
+        .args([format!("-{name}"), "-s".into(), sid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    match status {
+        // 1: nothing else in the session.
+        Ok(s) if matches!(s.code(), Some(0 | 1)) => {}
+        Ok(s) => eprintln!("hopline: pkill -s {sid} failed: {s}"),
+        Err(e) => eprintln!("hopline: pkill -s {sid} failed: {e}"),
+    }
 }
 
 /// This device's OS, for the built-in "This device" host. Blocking (Linux reads os-release).
@@ -477,7 +533,8 @@ mod tests {
         }
     }
 
-    /// An interactive shell puts each job in its own group: the hang-up it passes on ends them.
+    /// An interactive shell puts each job in its own process group, and dash does not pass a
+    /// hang-up on to its jobs: only the session-wide signal reaches this one.
     #[tokio::test]
     async fn terminate_ends_an_interactive_shells_background_job() {
         let mut s = sh(&["-i"], home());
@@ -496,6 +553,35 @@ mod tests {
         assert_eq!(evs.last(), Some(&ShellEvent::Closed(None)));
         assert!(gone(pid).await, "shell left running");
         assert!(gone(child).await, "background job orphaned");
+    }
+
+    /// A shell that exits by itself leaves its `nohup` jobs running, as a terminal does; only
+    /// close, lock and quit kill.
+    #[tokio::test]
+    async fn natural_exit_leaves_nohup_jobs_running() {
+        let mut s = sh(
+            // The pause lets nohup set its hang-up handling before the shell exits.
+            &[
+                "-c",
+                "nohup sleep 300 >/dev/null 2>&1 & echo \"child=$!\"; sleep 0.5",
+            ],
+            home(),
+        );
+        let (out, evs) = read_until(&mut s, |_| false).await;
+        assert_eq!(evs.last(), Some(&ShellEvent::Closed(None)), "{out:?}");
+        let child: u32 = out
+            .split("child=")
+            .nth(1)
+            .and_then(|r| r.split_whitespace().next())
+            .and_then(|p| p.parse().ok())
+            .unwrap_or_else(|| panic!("{out:?}"));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let survived = alive(child);
+        drop(s);
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &child.to_string()])
+            .status();
+        assert!(survived, "a nohup job was killed when its shell exited");
     }
 
     #[tokio::test]

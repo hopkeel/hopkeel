@@ -2219,6 +2219,7 @@ dependencies = [
  "git2",
  "hmac 0.12.1",
  "hopline-core",
+ "nix 0.28.0",
  "portable-pty",
  "russh",
  "secrecy",
