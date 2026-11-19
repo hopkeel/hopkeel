@@ -38,6 +38,7 @@ export function Edits({ tabId }: { tabId: string }) {
       )}
       {ask && asked && (
         <Confirm
+          actionsClass="fv-dlg-actions"
           title={`Discard your unsaved changes to ${remoteText(asked.name)}?`}
           body={asked.note}
           action="Discard"

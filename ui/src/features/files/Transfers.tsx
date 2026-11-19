@@ -21,7 +21,7 @@ const ICONS: Record<Action, string> = {
   Pause: "M6 4v8M10 4v8",
   Resume: "M5 3.5v9l7-4.5z",
   Cancel: "M4 4l8 8M12 4l-8 8",
-  Dismiss: "M3.5 8.5l3 3 6-7",
+  Dismiss: "M4 4l8 8M12 4l-8 8",
 };
 
 const pct = (r: Row) =>

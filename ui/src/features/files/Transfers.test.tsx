@@ -22,6 +22,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 import { Transfers } from "./Transfers";
+import { NameDialog } from "./NameDialog";
 import { applyTransfer, isTransferEvent, startTransfer, useFiles } from "./useSftp";
 
 const ev = (id: string, state: TransferEvent["state"], label = `${id}.bin`): TransferEvent => ({
@@ -173,11 +174,12 @@ const btns = () => screen.getAllByRole("button").map((b) => b.getAttribute("aria
 it.each([
   [{ type: "Queued" }, ["Cancel x.bin"]],
   [{ type: "Running", data: { done: 1, total: 2 } }, ["Pause x.bin", "Cancel x.bin"]],
+  [{ type: "Conflict", data: { name: "x.bin", existing_size: 1, existing_mtime: null } }, ["Cancel x.bin"]],
   [{ type: "Paused" }, ["Resume x.bin", "Cancel x.bin"]],
   [{ type: "Failed", data: "boom" }, ["Retry x.bin", "Cancel x.bin"]],
   [{ type: "Done", data: { skipped: ["s"] } }, ["Dismiss x.bin"]],
 ] as [TransferEvent["state"], string[]][])("%j row: icon-only buttons with matching titles", (state, names) => {
-  render(<Transfers tabId="t1" ask />);
+  render(<Transfers tabId="t1" ask={false} />);
   put(ev("x", state));
   expect(btns()).toEqual(names);
   for (const b of screen.getAllByRole("button")) {
@@ -201,4 +203,10 @@ it("the note alert's Dismiss keeps its text", () => {
     useFiles.setState({ tabs: { t1: { path: "/", host: null, filter: "", hidden: false, rev: 0, note: "n" } } }),
   );
   expect(screen.getByRole("button", { name: "Dismiss" })).toHaveTextContent("Dismiss");
+});
+
+it("dialog button rows carry fv-dlg-actions (nowrap)", async () => {
+  render(<NameDialog title="New folder" action="Create" onSubmit={async () => null} onClose={() => {}} />);
+  const dlg = await screen.findByRole("dialog");
+  expect(within(dlg).getByRole("button", { name: "Create" }).parentElement).toHaveClass("fv-dlg-actions");
 });

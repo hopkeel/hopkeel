@@ -39,6 +39,7 @@ export function Confirm({
   body,
   action,
   cancel = "Cancel",
+  actionsClass,
   onConfirm,
   onClose,
 }: {
@@ -46,6 +47,8 @@ export function Confirm({
   body?: string;
   action: string;
   cancel?: string;
+  /** Extra class for the button row (the dialog is portaled, so a caller's CSS cannot reach it by ancestor). */
+  actionsClass?: string;
   onConfirm: () => Promise<string | null>;
   onClose: () => void;
 }) {
@@ -60,7 +63,7 @@ export function Confirm({
           {err}
         </p>
       )}
-      <div className="dlg-actions">
+      <div className={actionsClass ? `dlg-actions ${actionsClass}` : "dlg-actions"}>
         <button className="btn" onClick={onClose}>
           {cancel}
         </button>

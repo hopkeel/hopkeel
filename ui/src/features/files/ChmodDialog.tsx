@@ -96,7 +96,7 @@ export function ChmodDialog({
             {err}
           </p>
         )}
-        <div className="dlg-actions">
+        <div className="dlg-actions fv-dlg-actions">
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>

@@ -37,6 +37,7 @@ export function CloseConfirm({ onClose }: { onClose: (tabId: string) => void }) 
     const names = unsaved.keys.map((k) => remoteText(rows[k]?.name ?? "")).filter(Boolean);
     return (
       <Confirm
+        actionsClass="fv-dlg-actions"
         title={`Discard your unsaved changes to ${names.join(", ")}?`}
         action="Discard"
         cancel="Keep editing"
@@ -52,6 +53,7 @@ export function CloseConfirm({ onClose }: { onClose: (tabId: string) => void }) 
   }
   return (
     <Confirm
+      actionsClass="fv-dlg-actions"
       title={`Close ${title} and stop ${what(n, m)}?`}
       action="Close and stop"
       onConfirm={async () => {

@@ -121,6 +121,14 @@ export function FileDialogs({ dialog: d, ops, onClose }: { dialog: Dialog | null
         <ChmodDialog name={remoteText(d.e.name)} mode={d.e.mode} onApply={(m) => ops.chmod(d.e, m)} onClose={onClose} />
       );
     case "delete":
-      return <Confirm {...deleteText(d.list)} action="Delete" onConfirm={() => ops.remove(d.list)} onClose={onClose} />;
+      return (
+        <Confirm
+          actionsClass="fv-dlg-actions"
+          {...deleteText(d.list)}
+          action="Delete"
+          onConfirm={() => ops.remove(d.list)}
+          onClose={onClose}
+        />
+      );
   }
 }
