@@ -55,9 +55,6 @@
   color: var(--text-dim);
   white-space: nowrap;
 }
-.sp-esc {
-  font: 11px var(--font-mono);
-}
 .sp-grow {
   flex-grow: 1;
 }
@@ -151,9 +148,4 @@
 }
 .sp-maxhead .sp-maxnote {
   margin: 0;
-}
-.sp-restore {
-  display: flex;
-  align-items: center;
-  gap: 6px;
 }

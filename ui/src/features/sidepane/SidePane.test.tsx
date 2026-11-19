@@ -59,14 +59,14 @@ const open = () => {
   return render(<SidePane ctx={ctx} tabTitle="prod-db" />);
 };
 const addView = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
-  await user.click(screen.getByRole("button", { name: "+ Add view" }));
+  await user.click(screen.getByRole("button", { name: "Add view" }));
   await user.click(await screen.findByRole("menuitem", { name }));
 };
 
 it("opens with Add view and lists available views", async () => {
   const user = userEvent.setup();
   open();
-  await user.click(screen.getByRole("button", { name: "+ Add view" }));
+  await user.click(screen.getByRole("button", { name: "Add view" }));
   expect(await screen.findByRole("menuitem", { name: "One" })).toBeTruthy();
   expect(screen.getByRole("menuitem", { name: "Two" })).toBeTruthy();
 });
@@ -75,7 +75,7 @@ it("shows a disabled item when no view is available", async () => {
   IDS.forEach(unregisterSideView);
   const user = userEvent.setup();
   open();
-  await user.click(screen.getByRole("button", { name: "+ Add view" }));
+  await user.click(screen.getByRole("button", { name: "Add view" }));
   const item = await screen.findByRole("menuitem", { name: "No views available yet" });
   expect(item.getAttribute("aria-disabled")).toBe("true");
 });
@@ -99,9 +99,9 @@ it("maximize hides canvas and Esc restores", async () => {
   await addView(user, "Two");
   await user.click(screen.getByRole("button", { name: "Maximize One" }));
   expect(pane()?.max).toBe("test.one");
-  // The board's single header: tab › view, and a visible Restore with the Esc hint; no Add view.
-  expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
-  expect(screen.queryByRole("button", { name: "+ Add view" })).toBeNull();
+  // The board's single header: tab › view, and Restore as the ⤡ icon (A-08) with Esc in its tooltip; no Add view.
+  expect(screen.getByRole("button", { name: "Restore" })).toHaveAttribute("title", "Restore (Esc)");
+  expect(screen.queryByRole("button", { name: "Add view" })).toBeNull();
   // Hidden by maximize, still mounted (R-19).
   expect(screen.getByText("two").closest("[data-region]")?.hasAttribute("hidden")).toBe(true);
   // Maximize hands focus to Restore on the next animation frame; Esc only reaches the pane once it is there.
@@ -140,7 +140,7 @@ it("a maximized view that stops being available no longer maximizes the pane", a
   oneAvailable = false;
   rerender(<SidePane ctx={{ ...ctx, route: null }} tabTitle="prod-db" />);
   expect(screen.queryByText(/Restore/)).toBeNull();
-  expect(screen.getByRole("button", { name: "+ Add view" })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Add view" })).toBeTruthy();
   expect(screen.getByText("two").closest("[data-region]")?.hasAttribute("hidden")).toBe(false);
 });
 

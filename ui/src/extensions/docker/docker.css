@@ -161,21 +161,7 @@
   width: 64px;
 }
 
-/* Icon buttons (30px, as the boards) */
-.dk-ib {
-  display: inline-flex;
-  flex-shrink: 0;
-  align-items: center;
-  justify-content: center;
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--text-dim);
-  cursor: pointer;
-}
+/* Icon buttons: .ibtn (A-08, 28px) plus the boards' raised hover and card border. */
 .dk-ib:hover:not(:disabled),
 .dk-ib[aria-expanded="true"] {
   border-color: var(--border);

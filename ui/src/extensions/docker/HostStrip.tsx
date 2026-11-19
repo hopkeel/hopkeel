@@ -75,7 +75,6 @@ export function HostStrip({
       {df && <Cleanup df={df} d={d} />}
       <MoreMenu
         label="More Docker actions"
-        title="More"
         items={[{ id: "refresh", label: "Refresh now", onClick: onRefresh }]}
       />
     </section>

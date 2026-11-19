@@ -3,6 +3,7 @@ import { remoteText } from "../../app/remoteText";
 import { MASK, type Container, type Details, type Group, type Usage } from "./parse";
 import { readDocker } from "./useDocker";
 import type { DockerCtx } from "./ui";
+import { IconButton } from "../../app/icons";
 
 const dash = (s: string | null | undefined) => s || "—";
 
@@ -95,9 +96,7 @@ export function Logs({ d, id }: { d: DockerCtx; id: string }) {
     <>
       <div className="dk-ltools">
         <span className="dk-k">Last 500 lines</span>
-        <button className="sp-btn" onClick={load}>
-          Refresh
-        </button>
+        <IconButton icon="refresh" label="Refresh" onClick={load} />
       </div>
       <pre className="dk-pre">{text ?? "Reading…"}</pre>
     </>

@@ -1,7 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { OPEN_DIALOG } from "../prompts/dialog";
-import { RESTORE, Region } from "./Region";
+import { Region } from "./Region";
 import { Separator } from "./Separator";
 import {
   WIDTH_MAX,
@@ -23,6 +23,7 @@ import {
 } from "./useSidePane";
 import { availableViews, listSideViews, type SideViewCtx } from "./views";
 import "./sidepane.css";
+import { Icon, IconButton } from "../../app/icons";
 
 const STEP = 16;
 const ROW_STEP = 5;
@@ -33,7 +34,10 @@ function AddView({ ctx, open }: { ctx: SideViewCtx; open: string[] }) {
   const views = availableViews(ctx);
   return (
     <Menu.Root>
-      <Menu.Trigger className="sp-btn">+ Add view</Menu.Trigger>
+      <Menu.Trigger className="sp-btn">
+        <Icon name="add" />
+        Add view
+      </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="rcard-menu-pos" align="start" sideOffset={3} collisionPadding={0}>
           <Menu.Popup className="rcard-menu">
@@ -100,7 +104,7 @@ function OpenPane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string }) {
     const inHeader = !!section.current?.querySelector(".sp-maxhead")?.contains(document.activeElement);
     setMax(tabId, null);
     if (inHeader)
-      afterFrame(() => section.current?.querySelector<HTMLElement>(`[data-region="${was}"] .sp-ib`)?.focus());
+      afterFrame(() => section.current?.querySelector<HTMLElement>(`[data-region="${was}"] .sp-max`)?.focus());
   };
   const maximize = (viewId: string) => {
     setMax(tabId, viewId);
@@ -148,30 +152,13 @@ function OpenPane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string }) {
             <span className="sp-maxnote">›</span>
             <span className="sp-rtitle">{maxTitle}</span>
             <span className="sp-grow" />
-            <button
-              ref={restoreBtn}
-              className="sp-btn sp-restore"
-              aria-label="Restore"
-              aria-keyshortcuts="Escape"
-              onClick={restore}
-            >
-              {RESTORE}Restore <span className="sp-esc">Esc</span>
-            </button>
+            <IconButton ref={restoreBtn} icon="restore" label="Restore" shortcut="Esc" aria-keyshortcuts="Escape" onClick={restore} />
           </div>
         ) : (
           <div className="sp-head">
             <AddView ctx={ctx} open={regions.map((r) => r.viewId)} />
             <span className="sp-grow" />
-            <button
-              className="sp-ib"
-              aria-label="Close all views"
-              title="Close all views"
-              onClick={() => closeLast(() => closeAll(ctx))}
-            >
-              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-                <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-              </svg>
-            </button>
+            <IconButton icon="close" label="Close all views" onClick={() => closeLast(() => closeAll(ctx))} />
           </div>
         )}
         <div ref={rows} className="sp-regions">

@@ -4,6 +4,7 @@ import { Confirm } from "../../features/hosts/common";
 import type { Container, Group, Usage } from "./parse";
 import { ICON, MoreMenu, type DockerCtx } from "./ui";
 import { remoteText } from "../../app/remoteText";
+import { Icon } from "../../app/icons";
 
 /** A container's dot: up, unhealthy (amber) or not running (ring). */
 export const dotOf = (c: Container) => (c.health === "unhealthy" ? "warn" : c.running ? "up" : "off");
@@ -24,23 +25,24 @@ function ProjectActions({ g, d }: { g: Group; d: DockerCtx }) {
   const act = (a: string) => project && file && d.act("compose_action", [project, file, a]);
   return (
     <>
+      {/* A-08 rule 5 with the table's Run (play) and run again (circular arrow); a disabled one says why. */}
       <button
-        className="dk-ib"
+        className="ibtn dk-ib"
         aria-label={`Compose up ${g.name}`}
-        title={why ?? "Up"}
+        title={why ?? `Compose up ${g.name}`}
         disabled={!!why}
         onClick={() => setAsk("up -d")}
       >
-        {ICON.up}
+        <Icon name="play" />
       </button>
       <button
-        className="dk-ib"
+        className="ibtn dk-ib"
         aria-label={`Restart project ${g.name}`}
-        title={why ?? "Restart"}
+        title={why ?? `Restart project ${g.name}`}
         disabled={!!why}
         onClick={() => act("restart")}
       >
-        {ICON.restart}
+        <Icon name="refresh" />
       </button>
       <MoreMenu
         label={`More actions for ${g.name}`}

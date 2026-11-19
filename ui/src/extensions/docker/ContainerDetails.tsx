@@ -8,7 +8,8 @@ import { DetailTabs, type Tab } from "./DetailTabs";
 import { dotOf } from "./Groups";
 import { parseInspect, shellInput, type Container, type Details, type Group, type Usage } from "./parse";
 import { readDocker } from "./useDocker";
-import { ICON, MoreMenu, type DockerCtx } from "./ui";
+import { MoreMenu, type DockerCtx } from "./ui";
+import { IconButton } from "../../app/icons";
 
 export const VIEW_ID = "docker.containers";
 
@@ -23,18 +24,17 @@ function Actions({ c, d }: { c: Container; d: DockerCtx }) {
   const act = (a: string) => d.act("container_action", [a, c.id]);
   return (
     <>
+      {/* A-08 rule 4: Open shell has no table icon, so it is text; Restart is run again (circular arrow). */}
       <button
-        className="dk-ib"
+        className="sp-btn"
         aria-label={`Open shell in ${c.name}`}
-        title="Open shell (new tab)"
+        title="Opens in a new tab"
         disabled={!c.running || !d.hostId}
         onClick={() => openShell(d, c)}
       >
-        {ICON.shell}
+        Open shell
       </button>
-      <button className="dk-ib" aria-label={`Restart ${c.name}`} title="Restart" onClick={() => act("restart")}>
-        {ICON.restart}
-      </button>
+      <IconButton icon="refresh" label={`Restart ${c.name}`} className="dk-ib" onClick={() => act("restart")} />
       <MoreMenu
         label={`More actions for ${c.name}`}
         items={[
@@ -118,8 +118,8 @@ export function ContainerDetails({
           <h2 className="dk-h2">{c.name}</h2>
           <span className="dk-dim">{g.compose ? `service of ${g.name}` : "standalone container"}</span>
           <span className="dk-grow" />
-          <button className="dk-ib" aria-label={`Logs for ${c.name}`} title="Logs" onClick={() => setTab("logs")}>
-            {ICON.logs}
+          <button className="sp-btn" aria-label={`Logs for ${c.name}`} onClick={() => setTab("logs")}>
+            Logs
           </button>
           <Actions c={c} d={d} />
         </div>
@@ -132,19 +132,17 @@ export function ContainerDetails({
       {tabs}
       {body}
       <div className="dk-cardbar">
-        <button className="dk-ib dk-ob" aria-label={`Logs for ${c.name}`} title="Logs" onClick={() => setTab("logs")}>
-          {ICON.logs}
+        <button className="sp-btn" aria-label={`Logs for ${c.name}`} onClick={() => setTab("logs")}>
+          Logs
         </button>
         <Actions c={c} d={d} />
         <span className="dk-grow" />
-        <button
+        <IconButton
+          icon="maximize"
+          label={`Open ${c.name} in full view`}
           className="dk-ib dk-ob"
-          aria-label={`Open ${c.name} in full view`}
-          title="Full view"
           onClick={() => setMax(d.tabId, VIEW_ID)}
-        >
-          {ICON.full}
-        </button>
+        />
       </div>
     </div>
   );
