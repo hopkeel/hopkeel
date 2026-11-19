@@ -96,6 +96,8 @@ pub struct Session {
     pub on_event: crate::commands::session::Sink<crate::commands::session::SessionEvent>,
     /// Output flow control shared with the pump.
     pub credit: Arc<crate::commands::session::Credit>,
+    /// The vault host it is connected to; its auto-started tunnels stop with its last session.
+    pub host: Option<EntityId>,
 }
 
 impl Session {
@@ -129,6 +131,8 @@ pub type Pending = Arc<Mutex<Prompts>>;
 /// Where prompts go: the webview in the app, a recorder in tests.
 pub trait Emitter: Send + Sync {
     fn prompt(&self, req: &PromptRequest);
+    /// A tunnel run changed state.
+    fn tunnel(&self, _s: &crate::commands::tunnels::TunnelStatus) {}
 }
 
 pub struct AppState {
@@ -137,6 +141,7 @@ pub struct AppState {
     pub inner: Mutex<Option<Unlocked>>,
     pub pool: Mutex<Arc<ConnectionPool>>,
     pub sessions: Arc<Mutex<HashMap<String, Session>>>,
+    pub tunnels: Arc<crate::commands::tunnels::TunnelManager>,
     pub prompts: Pending,
     pub prompt_timeout: Duration,
     /// Serialises the read-modify-write of `recent.json`.
@@ -190,6 +195,7 @@ impl AppState {
             inner: Mutex::new(None),
             pool: Mutex::new(Arc::new(ConnectionPool::new())),
             sessions: Arc::default(),
+            tunnels: Arc::default(),
             prompts: Arc::default(),
             prompt_timeout: PROMPT_TIMEOUT,
             recent_lock: Mutex::new(()),

@@ -5,7 +5,7 @@ mod error;
 mod menu;
 mod state;
 
-use commands::{hosts, keys, local, prompt, session, snippets, totp, two_step, vault};
+use commands::{hosts, keys, local, prompt, session, snippets, totp, tunnels, two_step, vault};
 use tauri_specta::{collect_commands, Builder};
 
 /// Every command the webview may call; `build.rs` lists the same names for the ACL.
@@ -47,6 +47,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             snippets::list_snippets,
             snippets::save_snippet,
             snippets::delete_snippet,
+            tunnels::list_tunnels,
+            tunnels::save_tunnel,
+            tunnels::delete_tunnel,
+            tunnels::start_tunnel,
+            tunnels::stop_tunnel,
             totp::totp_code,
             totp::set_totp,
             totp::set_totp_options,
@@ -74,7 +79,9 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<error::AppError>()
         .typ::<prompt::PromptRequest>()
         .typ::<state::RouteTarget>()
+        .typ::<tunnels::TunnelStatus>()
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
+        .constant("TUNNEL_EVENT", tunnels::TUNNEL_EVENT)
 }
 
 fn main() {

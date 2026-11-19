@@ -7,5 +7,6 @@ pub mod prompt;
 pub mod session;
 pub mod snippets;
 pub mod totp;
+pub mod tunnels;
 pub mod two_step;
 pub mod vault;

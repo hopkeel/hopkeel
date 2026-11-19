@@ -250,6 +250,7 @@ impl AppState {
             on_data,
             on_event,
             async { None },
+            None,
         )
     }
 

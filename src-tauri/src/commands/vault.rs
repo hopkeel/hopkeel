@@ -305,7 +305,7 @@ impl AppState {
 
     /// Drops the key store and vault, and rejects pending prompts (dropping a prompt's sender answers it Reject/None).
     /// Returns the sessions to end. Blocking: it waits for a code submit that holds `needs_code`.
-    fn lock_now(&self) -> Vec<crate::state::Session> {
+    fn lock_now(&self) -> (Vec<crate::state::Session>, crate::commands::tunnels::Taken) {
         // `needs_code` before `inner`: a code submit holds `needs_code` until it has set `inner`, so this either stops
         // it or waits for it and then locks what it unlocked.
         guard(&self.needs_code).take();
@@ -324,13 +324,18 @@ impl AppState {
             p.waiting.clear();
             p.codes.clear();
         }
-        guard(&self.sessions).drain().map(|(_, s)| s).collect()
+        let runs = self.tunnels.take_all();
+        (
+            guard(&self.sessions).drain().map(|(_, s)| s).collect(),
+            runs,
+        )
     }
 
-    /// Locks (see `lock_now`, run on the blocking pool so a wait never stalls a runtime worker), then closes every
-    /// session.
+    /// Locks (see `lock_now`, run on the blocking pool so a wait never stalls a runtime worker), then stops every
+    /// tunnel run and closes every session.
     pub async fn lock_app(self: &Arc<Self>) -> Result<()> {
-        let sessions = blocking(self, |s| Ok(s.lock_now())).await?;
+        let (sessions, runs) = blocking(self, |s| Ok(s.lock_now())).await?;
+        runs.finish().await;
         for s in sessions {
             s.end().await;
         }
@@ -340,7 +345,9 @@ impl AppState {
     /// `lock_app` inline, for tests that hold a bare `AppState`.
     #[cfg(test)]
     pub async fn lock(&self) -> Result<()> {
-        for s in self.lock_now() {
+        let (sessions, runs) = self.lock_now();
+        runs.finish().await;
+        for s in sessions {
             s.end().await;
         }
         Ok(())

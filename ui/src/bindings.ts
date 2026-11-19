@@ -55,6 +55,16 @@ export const commands = {
 	saveSnippet: (form: SnippetForm, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_snippet", { form }, options),
 	/**  Refused with `Conflict` while a host or folder uses the snippet as its startup snippet. */
 	deleteSnippet: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_snippet", { id }, options),
+	listTunnels: (options?: InvokeOptions) => __TAURI_INVOKE<TunnelDto[]>("list_tunnels", undefined, options),
+	/**  Returns the tunnel id. Ports are 1–65535 (a listen port of 0 lets the system pick). */
+	saveTunnel: (form: TunnelForm, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_tunnel", { form }, options),
+	deleteTunnel: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_tunnel", { id }, options),
+	/**
+	 *  Returns the run id. `allow_public_bind` must be true to listen on anything but loopback;
+	 *  the UI sends it only after the user confirmed.
+	 */
+	startTunnel: (id: string, hostId: string | null, allowPublicBind: boolean, onEvent: Channel<TunnelStatus>, options?: InvokeOptions) => __TAURI_INVOKE<string>("start_tunnel", { id, hostId, allowPublicBind, onEvent }, options),
+	stopTunnel: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_tunnel", { runId }, options),
 	totpCode: (target: TotpTarget, options?: InvokeOptions) => __TAURI_INVOKE<TotpCode | null>("totp_code", { target }, options),
 	/**  `input` is a base32 key or an `otpauth://totp/` link; it is sealed and never returned. */
 	setTotp: (target: TotpTarget, input: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_totp", { target, input }, options),
@@ -94,6 +104,8 @@ export const commands = {
 
 /* Constants */
 export const PROMPT_EVENT = "prompt" as const;
+
+export const TUNNEL_EVENT = "tunnel" as const;
 
 /* Types */
 export type AppError = {
@@ -453,6 +465,66 @@ export type TotpFrom =
 
 /**  Where a code is set or asked for. */
 export type TotpTarget = { type: "Host"; value: string } | { type: "Folder"; value: string[] } | { type: "Identity"; value: string };
+
+/**  One row per (tunnel, host it applies to); a folder tunnel with no host below has `host_id` None. */
+export type TunnelDto = {
+	id: string,
+	label: string,
+	kind: TunnelKindDto,
+	bind_addr: string,
+	bind_port: number,
+	target_host: string | null,
+	target_port: number | null,
+	auto_start: boolean,
+	host_id: string | null,
+	/**  Set for a folder's tunnel (inherited by `host_id`). */
+	folder: string[] | null,
+	/**  The host's label. */
+	through_host: string | null,
+	/**  The current run, if any (`stop_tunnel` takes it). */
+	run_id: string | null,
+	state: TunnelState,
+	bound_port: number | null,
+	error: string | null,
+	up: number | null,
+	down: number | null,
+};
+
+/**  Exactly one of `host_id` and `folder`. */
+export type TunnelForm = {
+	id: string | null,
+	label: string,
+	kind: TunnelKindDto,
+	bind_addr: string,
+	bind_port: number,
+	target_host: string | null,
+	target_port: number | null,
+	auto_start: boolean,
+	host_id: string | null,
+	folder: string[] | null,
+};
+
+export type TunnelKindDto = "local" | "remote" | "dynamic";
+
+export type TunnelState = "starting" | "up" | "error" | "stopped";
+
+/**  A run's state; the `start_tunnel` channel and the `tunnel` event carry it. */
+export type TunnelStatus = {
+	run_id: string,
+	tunnel_id: string,
+	host_id: string,
+	state: TunnelState,
+	bound_port: number | null,
+	/**
+	 *  Why it failed (state `error`); while up, the last warning (a forward that could not
+	 *  reach its target, or an accepted host key that was not saved).
+	 */
+	error: string | null,
+	/**  Bytes since the run started: local side towards SSH. */
+	up: number | null,
+	/**  Bytes since the run started: SSH towards the local side. */
+	down: number | null,
+};
 
 /**  How turning two-step off is proven. */
 export type TwoStepProof = { type: "Code"; value: string } | { type: "Passphrase"; value: string };

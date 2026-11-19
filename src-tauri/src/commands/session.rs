@@ -457,7 +457,7 @@ impl AppState {
             blocking(self, move |s| s.prepare(&t, &l)).await?
         };
         let term = terminal.as_ref().and_then(|t| t.term.clone());
-        let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter));
+        let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter.clone()));
         let last = log.for_hop(hops.len().saturating_sub(1));
         let conn = self.dial(hops, &known, prompter, &on_event, &log).await?;
         let term = term.unwrap_or_else(|| DEFAULT_TERM.into());
@@ -502,27 +502,31 @@ impl AppState {
             conn,
             shell: Arc::new(shell),
         };
-        self.register(shell, events, on_data, on_event, probe)
+        let host = match target {
+            Target::Host(h) => Some(h),
+            Target::Quick(..) => None,
+        };
+        let id = self.register(shell, events, on_data, on_event, probe, host)?;
+        if let Some(h) = host {
+            self.auto_start(emitter, h);
+        }
+        Ok(id)
     }
 
     /// The SSH connection a feature should use: an open tab's, or a host dialled through the pool the way
     /// `connect` does (same prompter, strict host-key checking, new keys saved). The caller keeps the
-    /// `Arc` for as long as it needs the route up.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "no command calls it yet; M2's tunnels, files and extension tasks do"
-        )
-    )]
+    /// `Arc` for as long as it needs the route up, and shows the warning, if any, in its own view.
     pub async fn route(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
         t: RouteTarget,
-    ) -> Result<Arc<Connection>> {
+    ) -> Result<Routed> {
         match t {
             RouteTarget::Session(id) => match self.session_shell(&id)? {
-                Shell::Ssh { conn, .. } => Ok(conn),
+                Shell::Ssh { conn, .. } => Ok(Routed {
+                    conn,
+                    warning: None,
+                }),
                 Shell::Local(_) => Err(AppError::invalid("This device has no SSH route")),
             },
             RouteTarget::Host(h) => {
@@ -533,9 +537,19 @@ impl AppState {
                     blocking(self, move |s| s.prepare(&t, &l)).await?
                 };
                 let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter));
-                // No tab shows progress here; a failed key save is not reported to anyone.
-                let quiet: Sink<SessionEvent> = Arc::new(|_| {});
-                Ok(self.dial(hops, &known, prompter, &quiet, &log).await?)
+                // No tab shows progress here; a failed key save comes back as the warning.
+                let warned = Arc::new(std::sync::Mutex::new(None));
+                let sink: Sink<SessionEvent> = {
+                    let w = warned.clone();
+                    Arc::new(move |e| {
+                        if let SessionEvent::Warning(m) = e {
+                            *guard(&w) = Some(m);
+                        }
+                    })
+                };
+                let conn = self.dial(hops, &known, prompter, &sink, &log).await?;
+                let warning = guard(&warned).take();
+                Ok(Routed { conn, warning })
             }
         }
     }
@@ -549,13 +563,14 @@ impl AppState {
         on_data: Sink<Vec<u8>>,
         on_event: Sink<SessionEvent>,
         probe: impl Future<Output = Option<OsInfo>> + Send + 'static,
+        host: Option<hopline_core::model::EntityId>,
     ) -> Result<String> {
         let id = hopline_core::model::EntityId::new().to_string();
         let mut sessions = guard(&self.sessions);
         if guard(&self.inner).is_none() {
             return Err(AppError::locked());
         }
-        let (all, sid) = (self.sessions.clone(), id.clone());
+        let (all, sid, tunnels) = (self.sessions.clone(), id.clone(), self.tunnels.clone());
         let events_sink = on_event.clone();
         let credit = Arc::new(Credit::new());
         let c = credit.clone();
@@ -563,6 +578,7 @@ impl AppState {
             forward(events, c, on_data, on_event, probe).await;
             // Drops the session's shell (an SSH session's Arc<Connection>, letting the pool evict it).
             guard(&all).remove(&sid);
+            release_host(&all, &tunnels, host);
         });
         // Still under the sessions lock, so the pump cannot remove before this insert.
         sessions.insert(
@@ -572,6 +588,7 @@ impl AppState {
                 pump,
                 on_event: events_sink,
                 credit,
+                host,
             },
         );
         Ok(id)
@@ -607,16 +624,43 @@ impl AppState {
         let s = guard(&self.sessions)
             .remove(&id)
             .ok_or_else(|| AppError::not_found("session"))?;
+        let host = s.host;
         s.end().await;
+        release_host(&self.sessions, &self.tunnels, host);
         Ok(())
     }
 }
 
-struct AppEmitter(AppHandle);
+/// What `route` hands a feature: the connection, and a warning to show beside it.
+pub struct Routed {
+    pub conn: Arc<Connection>,
+    /// "the accepted host key was not saved: …"
+    pub warning: Option<String>,
+}
+
+/// After a session of `host` went: with no other session of it left, its auto-started tunnels stop
+/// (in the background; each reports `stopped`).
+fn release_host(
+    sessions: &std::sync::Mutex<std::collections::HashMap<String, Session>>,
+    tunnels: &Arc<super::tunnels::TunnelManager>,
+    host: Option<hopline_core::model::EntityId>,
+) {
+    let Some(h) = host else { return };
+    if guard(sessions).values().any(|s| s.host == Some(h)) {
+        return;
+    }
+    let taken = tunnels.take_auto(h);
+    tokio::spawn(taken.finish());
+}
+
+pub(crate) struct AppEmitter(pub AppHandle);
 
 impl Emitter for AppEmitter {
     fn prompt(&self, req: &PromptRequest) {
         let _ = self.0.emit(PROMPT_EVENT, req);
+    }
+    fn tunnel(&self, s: &super::tunnels::TunnelStatus) {
+        let _ = self.0.emit(super::tunnels::TUNNEL_EVENT, s);
     }
 }
 
@@ -691,7 +735,7 @@ pub async fn session_close(state: State<'_, Arc<AppState>>, id: String) -> Resul
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::commands::hosts::{HostForm, TerminalForm};
     use crate::state::test_support::*;
@@ -777,9 +821,9 @@ mod tests {
     }
 
     /// Answers every prompt at once: host keys AcceptAndSave, keyboard-interactive "test".
-    struct AutoAnswer {
-        pending: crate::state::Pending,
-        host_key_prompts: std::sync::atomic::AtomicU32,
+    pub(crate) struct AutoAnswer {
+        pub(crate) pending: crate::state::Pending,
+        pub(crate) host_key_prompts: std::sync::atomic::AtomicU32,
     }
 
     impl Emitter for AutoAnswer {
@@ -810,7 +854,7 @@ mod tests {
         clippy::print_stderr,
         reason = "tells the developer why a live test was skipped"
     )]
-    fn live() -> bool {
+    pub(crate) fn live() -> bool {
         let on = std::env::var("HOPLINE_IT").as_deref() == Ok("1");
         if !on {
             eprintln!("skipping: set HOPLINE_IT=1 and run scripts/it-up.sh");
@@ -842,7 +886,7 @@ mod tests {
         (data, events, on_data, on_event)
     }
 
-    async fn until(what: &str, f: impl Fn() -> bool) {
+    pub(crate) async fn until(what: &str, f: impl Fn() -> bool) {
         let t = std::time::Instant::now();
         while !f() {
             assert!(
@@ -1563,7 +1607,7 @@ mod tests {
     }
 
     /// A vault with the fixture key and a host for the `direct` fixture (127.0.0.1:2201).
-    async fn direct_host(s: &Arc<AppState>) -> String {
+    pub(crate) async fn direct_host(s: &Arc<AppState>) -> String {
         let vid = s.with(|u| Ok(u.vault.id().to_string())).unwrap();
         let key = s
             .import_key("fixture".into(), None, Some(fixture_key()), None, vid)
@@ -1634,14 +1678,14 @@ mod tests {
             .route(auto.clone(), RouteTarget::Session(id.clone()))
             .await
             .unwrap();
-        assert!(Arc::ptr_eq(&tab, &got));
+        assert!(Arc::ptr_eq(&tab, &got.conn));
         // A Host route dials through the pool with the same strict checking: the key is saved
         // from the tab's connect, so no new prompt, and the pool shares the live connection.
         let again = s
             .route(auto.clone(), RouteTarget::Host(host))
             .await
             .unwrap();
-        assert!(Arc::ptr_eq(&tab, &again));
+        assert!(Arc::ptr_eq(&tab, &again.conn));
         assert_eq!(
             auto.host_key_prompts
                 .load(std::sync::atomic::Ordering::SeqCst),
