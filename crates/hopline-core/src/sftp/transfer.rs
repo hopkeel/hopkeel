@@ -284,7 +284,15 @@ pub async fn download(
             EntryKind::Dir => {
                 for e in sftp.s.read_dir(r.as_str()).await? {
                     let name = e.file_name();
-                    let child = join(&r, safe_name(&name)?);
+                    // One child this OS cannot name (`a:b`) is skipped, not the whole tree.
+                    if safe_name(&name).is_err() {
+                        skipped.push(format!(
+                            "{}: a name this computer cannot use",
+                            join(&r, &name)
+                        ));
+                        continue;
+                    }
+                    let child = join(&r, &name);
                     let lchild = l.join(&name);
                     let mut a = e.metadata();
                     if matches!(kind_of(&a), EntryKind::Symlink { .. }) {

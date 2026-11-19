@@ -251,7 +251,9 @@ fn block(v: &Vault, id: EntityId) -> std::result::Result<Block, ExportNote> {
         fields.extend(t.target_host.as_deref());
     }
     if fields.iter().any(|f| bad(f)) {
-        return Err(skip("a value has a control character or a double quote"));
+        return Err(skip(
+            "a value has a control character, a quote or a backslash",
+        ));
     }
     let proxy = r.proxy.as_ref().map(|p| {
         let kind = match p.kind {

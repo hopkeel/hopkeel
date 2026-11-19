@@ -3074,6 +3074,30 @@ async fn upload_replaces_a_planted_part_symlink() {
     done(&s, &dir).await;
 }
 
+/// Core I2: a child named `a:b` is skipped with why; the rest of the tree still downloads.
+#[tokio::test]
+async fn download_skips_a_colon_name() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (_c, s, dir) = scratch().await;
+    put(&s, &format!("{dir}/a:b"), b"x").await;
+    put(&s, &format!("{dir}/ok"), b"y").await;
+    let local = tempfile::tempdir().unwrap();
+    let skipped = bulk(transfer::download(
+        &s,
+        &dir,
+        &local.path().join("t"),
+        CancellationToken::new(),
+        |_, _| {},
+    ))
+    .await
+    .unwrap();
+    assert!(skipped.iter().any(|x| x.contains("a:b")), "{skipped:?}");
+    assert_eq!(std::fs::read(local.path().join("t/ok")).unwrap(), b"y");
+    done(&s, &dir).await;
+}
+
 /// Core M4: a FIFO chosen as the upload itself is refused, not reported as done.
 #[cfg(unix)]
 #[tokio::test]
