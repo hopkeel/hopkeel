@@ -98,6 +98,15 @@ const RECENT_MAX: usize = 20;
 /// Same rule as the setup screen.
 const MIN_PASSPHRASE: usize = 12;
 
+fn check_new_passphrase(p: &SecretString) -> Result<()> {
+    if p.expose_secret().chars().count() < MIN_PASSPHRASE {
+        return Err(AppError::invalid(format!(
+            "the passphrase needs at least {MIN_PASSPHRASE} characters"
+        )));
+    }
+    Ok(())
+}
+
 fn open_or_create(root: &std::path::Path) -> Result<Vault> {
     if root.join(".hopline").join("vault.toml").exists() {
         Ok(Vault::open(root)?)
@@ -122,11 +131,7 @@ impl AppState {
         if self.app_status() != AppStatus::Setup {
             return Err(AppError::new("Conflict", "Hopline is already set up"));
         }
-        if passphrase.expose_secret().chars().count() < MIN_PASSPHRASE {
-            return Err(AppError::invalid(format!(
-                "the passphrase needs at least {MIN_PASSPHRASE} characters"
-            )));
-        }
+        check_new_passphrase(&passphrase)?;
         if device_name.trim().is_empty() {
             return Err(AppError::invalid("device name is required"));
         }
@@ -173,11 +178,7 @@ impl AppState {
                 "recovery is only available while locked",
             ));
         }
-        if passphrase.expose_secret().chars().count() < MIN_PASSPHRASE {
-            return Err(AppError::invalid(format!(
-                "the passphrase needs at least {MIN_PASSPHRASE} characters"
-            )));
-        }
+        check_new_passphrase(&passphrase)?;
         let rk = RecoveryKey::from_secret(&recovery_key)
             .map_err(|_| AppError::from(CoreError::WrongRecoveryKey))?;
         let mut vault = open_or_create(&self.paths.vault)?;
@@ -203,6 +204,29 @@ impl AppState {
         *guard(&self.inner) = Some(Unlocked { keys, vault });
         guard(&self.prompts).open = true;
         Ok(())
+    }
+
+    /// Re-seals the device key under `new` after proving `current`. Only while unlocked; the vault stays unlocked
+    /// and sessions stay open (the in-memory key store is unchanged). Like unlock, wrong attempts are not rate-limited.
+    pub fn change_passphrase(&self, current: String, new: String) -> Result<()> {
+        let (current, new) = (SecretString::from(current), SecretString::from(new));
+        self.with(|_| Ok(()))?;
+        check_new_passphrase(&new)?;
+        if current.expose_secret() == new.expose_secret() {
+            return Err(AppError::invalid(
+                "the new passphrase must differ from the current one",
+            ));
+        }
+        #[cfg(test)]
+        let res = KeyStore::change_passphrase_with_work_factor(&self.paths.keys, &current, &new, 1);
+        #[cfg(not(test))]
+        let res = KeyStore::change_passphrase(&self.paths.keys, &current, &new);
+        res.map_err(|e| match e {
+            CoreError::WrongPassphrase => {
+                AppError::new("WrongPassphrase", "Current passphrase is incorrect")
+            }
+            e => e.into(),
+        })
     }
 
     /// Drops the key store and vault, closes every session, and rejects pending prompts
@@ -393,6 +417,20 @@ pub async fn recover(
 ) -> Result<()> {
     blocking(state.inner(), move |s| {
         s.recover(recovery_key, new_passphrase, device_name)
+    })
+    .await
+}
+
+/// Changes the vault passphrase (re-seals this device's key). Does not lock or close sessions.
+#[tauri::command]
+#[specta::specta]
+pub async fn change_passphrase(
+    state: State<'_, Arc<AppState>>,
+    current_passphrase: String,
+    new_passphrase: String,
+) -> Result<()> {
+    blocking(state.inner(), move |s| {
+        s.change_passphrase(current_passphrase, new_passphrase)
     })
     .await
 }
@@ -665,6 +703,49 @@ mod tests {
             .with(|u| Ok(u.vault.get_secret(sid, &u.keys)?.expose_secret().to_owned()))
             .unwrap();
         assert_eq!(got, "s3cret");
+    }
+
+    #[tokio::test]
+    async fn change_passphrase_keeps_the_vault_unlocked() {
+        let (_d, s) = state();
+        s.setup("correct horse battery".into(), "dev".into())
+            .unwrap();
+        let sid = s
+            .with(|u| {
+                let to = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+                Ok(u.vault.put_secret("s3cret".to_owned().into(), &to)?.0)
+            })
+            .unwrap();
+        let new = "a brand new passphrase";
+        let e = s
+            .change_passphrase("wrong one".into(), new.into())
+            .unwrap_err();
+        assert_eq!(e.kind, "WrongPassphrase");
+        assert_eq!(e.message, "Current passphrase is incorrect");
+        for bad in ["short", "correct horse battery"] {
+            let e = s
+                .change_passphrase("correct horse battery".into(), bad.into())
+                .unwrap_err();
+            assert_eq!(e.kind, "InvalidInput", "{bad}");
+        }
+        s.change_passphrase("correct horse battery".into(), new.into())
+            .unwrap();
+        assert_eq!(s.app_status(), AppStatus::Unlocked, "not locked");
+        s.lock().await.unwrap();
+        assert_eq!(
+            s.unlock("correct horse battery".into()).unwrap_err().kind,
+            "WrongPassphrase"
+        );
+        s.unlock(new.into()).unwrap();
+        let got = s
+            .with(|u| Ok(u.vault.get_secret(sid, &u.keys)?.expose_secret().to_owned()))
+            .unwrap();
+        assert_eq!(got, "s3cret", "same device key");
+        s.lock().await.unwrap();
+        let e = s
+            .change_passphrase(new.into(), "another long passphrase".into())
+            .unwrap_err();
+        assert_eq!(e.kind, "Locked");
     }
 
     #[tokio::test]

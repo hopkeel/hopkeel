@@ -16,6 +16,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vault::setup,
             vault::unlock,
             vault::recover,
+            vault::change_passphrase,
             vault::lock,
             vault::vault_info,
             vault::vault_load_errors,

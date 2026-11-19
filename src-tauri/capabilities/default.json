@@ -18,6 +18,7 @@
     "allow-setup",
     "allow-unlock",
     "allow-recover",
+    "allow-change-passphrase",
     "allow-lock",
     "allow-vault-info",
     "allow-vault-load-errors",
