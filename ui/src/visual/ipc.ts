@@ -54,6 +54,23 @@ const SCREEN = [
   "deploy@prod-db:~$ ",
 ].join("\r\n");
 
+// LightTerminal board: the same session with coloured output (SGR 31/32/34), so the ANSI palette shows.
+const G = (t: string) => `\x1b[32m${t}\x1b[0m`,
+  B = (t: string) => `\x1b[34m${t}\x1b[0m`,
+  R = (t: string) => `\x1b[31m${t}\x1b[0m`;
+const PROMPT = `${G("deploy@prod-db")}:${B("~")}$ `;
+const COLOUR_SCREEN = [
+  `${PROMPT}ls -l /srv/app`,
+  `drwxr-xr-x 4 deploy deploy 4096 Nov 18 09:41 ${B("releases")}`,
+  `-rwxr-xr-x 1 deploy deploy  812 Nov 12 11:20 ${G("deploy.sh")}`,
+  "-rw------- 1 deploy deploy 1204 Oct 30 08:02 .env.production",
+  `-rw-r--r-- 1 deploy deploy    0 Nov 18 10:01 ${R("core.err")}`,
+  `${PROMPT}git -C /srv/app status -sb`,
+  `## ${G("main")}...${R("origin/main")} [behind 2]`,
+  ` ${R("M")} config/app.toml`,
+  PROMPT,
+].join("\r\n");
+
 let next = 0;
 const enc = new TextEncoder();
 const RESULTS: Record<string, unknown> = {
@@ -77,7 +94,7 @@ mockIPC(
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       if (a.hostId === "h-staging" && location.search.includes("s=states")) return new Promise(() => {});
       const data = a.onData;
-      const bytes = enc.encode(SCREEN);
+      const bytes = enc.encode(location.search.includes("s=colour") ? COLOUR_SCREEN : SCREEN);
       if (data instanceof Channel) setTimeout(() => data.onmessage(bytes.buffer), 50);
       return `backend-${next++}`;
     }

@@ -1,4 +1,4 @@
-// Dev-only visual harness (`/visual.html?s=terminal|direct|hosts|states|identity|restore|settings`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -72,7 +72,7 @@ if (scenario === "states") {
   const stg = s.open({ hostId: "h-staging" }, "staging-web");
   up(prod, ["bastion-eu", "db-jump", "prod-db"]);
   up(stg, ["jump-stg", "staging-web"]);
-  focus = scenario === "terminal" ? prod : null;
+  focus = scenario === "terminal" || scenario === "colour" ? prod : null;
 }
 
 // Selects the scenario's tab once the shell has rendered, then flags readiness for the capture script.
