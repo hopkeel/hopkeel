@@ -20,3 +20,7 @@ Match User pwonly
 Match User otp
     PasswordAuthentication no
     PubkeyAuthentication no
+
+# `otpkey` needs the test key and then a one-time code: the common two-step setup.
+Match User otpkey
+    AuthenticationMethods publickey,keyboard-interactive

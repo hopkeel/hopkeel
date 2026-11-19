@@ -195,18 +195,87 @@ pub(crate) async fn authenticate<H: Handler>(
     agent_sock: Option<PathBuf>,
     log: &ConnLog,
 ) -> Result<()> {
+    let first = match &hop.auth {
+        ResolvedAuth::Password(_) => MethodKind::Password,
+        ResolvedAuth::Key { .. } | ResolvedAuth::Agent => MethodKind::PublicKey,
+        ResolvedAuth::KeyboardInteractive => MethodKind::KeyboardInteractive,
+        ResolvedAuth::None => MethodKind::None,
+        ResolvedAuth::Default => {
+            // The default chain already follows each partial success through every method it has.
+            let res = default_auth(h, hop, prompter, agent_sock, log).await?;
+            return finish(hop, res);
+        }
+    };
+    let mut tried = vec![first];
+    let mut res = step(h, hop, first, prompter, agent_sock.clone(), log).await?;
+    // A partial success (say, key then code) goes on with the methods the server still wants,
+    // in our usual order, each at most once per attempt.
+    while let AuthResult::Failure {
+        remaining_methods,
+        partial_success: true,
+    } = &res
+    {
+        let can = |m: &MethodKind| match m {
+            MethodKind::PublicKey => {
+                matches!(hop.auth, ResolvedAuth::Key { .. } | ResolvedAuth::Agent)
+            }
+            _ => true,
+        };
+        let Some(next) = [
+            MethodKind::PublicKey,
+            MethodKind::KeyboardInteractive,
+            MethodKind::Password,
+        ]
+        .into_iter()
+        .find(|m| remaining_methods.contains(m) && !tried.contains(m) && can(m)) else {
+            break;
+        };
+        let last = tried.last().copied().unwrap_or(first);
+        log.info(format!(
+            "auth {} · partial success, continuing with {}",
+            <&str>::from(&last),
+            <&str>::from(&next)
+        ));
+        tried.push(next);
+        res = step(h, hop, next, prompter, agent_sock.clone(), log).await?;
+    }
+    finish(hop, res)
+}
+
+fn finish(hop: &Hop, res: AuthResult) -> Result<()> {
+    match res {
+        AuthResult::Success => Ok(()),
+        AuthResult::Failure {
+            remaining_methods, ..
+        } => Err(failed(hop, offered(&remaining_methods))),
+    }
+}
+
+/// One method with the hop's credentials: its stored key, agent or password, else a prompt.
+async fn step<H: Handler>(
+    h: &mut Handle<H>,
+    hop: &Hop,
+    method: MethodKind,
+    prompter: &dyn Prompter,
+    agent_sock: Option<PathBuf>,
+    log: &ConnLog,
+) -> Result<AuthResult> {
     let user = hop.username.clone();
-    let res = match &hop.auth {
+    Ok(match (method, &hop.auth) {
         // russh copies the password into a String it owns; that copy is not zeroized.
-        ResolvedAuth::Password(p) => logged(
+        (MethodKind::Password, ResolvedAuth::Password(p)) => logged(
             log,
             "password",
             h.authenticate_password(user, p.expose_secret()).await?,
         ),
-        ResolvedAuth::Key {
-            private_key,
-            passphrase,
-        } => {
+        (MethodKind::Password, _) => prompted_password(h, hop, prompter, log).await?,
+        (
+            MethodKind::PublicKey,
+            ResolvedAuth::Key {
+                private_key,
+                passphrase,
+            },
+        ) => {
             let key = load_key(hop, private_key, passphrase.as_ref(), prompter, log).await?;
             let what = format!("publickey ({})", key.algorithm().as_str());
             let hash = rsa_hash(h, key.algorithm().is_rsa()).await?;
@@ -215,17 +284,36 @@ pub(crate) async fn authenticate<H: Handler>(
                 .await?;
             logged(log, &what, r)
         }
-        ResolvedAuth::KeyboardInteractive => keyboard_interactive(h, hop, prompter, log).await?,
-        ResolvedAuth::Agent => agent(h, hop, agent_sock, log).await?,
-        ResolvedAuth::None => logged(log, "none", h.authenticate_none(user).await?),
-        ResolvedAuth::Default => default_auth(h, hop, prompter, agent_sock, log).await?,
-    };
-    match res {
-        AuthResult::Success => Ok(()),
-        AuthResult::Failure {
-            remaining_methods, ..
-        } => Err(failed(hop, offered(&remaining_methods))),
-    }
+        (MethodKind::PublicKey, _) => agent(h, hop, agent_sock, log).await?,
+        (MethodKind::KeyboardInteractive, _) => keyboard_interactive(h, hop, prompter, log).await?,
+        _ => logged(log, "none", h.authenticate_none(user).await?),
+    })
+}
+
+/// Asks for a password and tries it.
+async fn prompted_password<H: Handler>(
+    h: &mut Handle<H>,
+    hop: &Hop,
+    prompter: &dyn Prompter,
+    log: &ConnLog,
+) -> Result<AuthResult> {
+    log.info("auth password · asking");
+    let answer = prompter
+        .keyboard_interactive(
+            &hop.label,
+            "",
+            "",
+            vec![KiQuestion::plain("Password: ", false)],
+        )
+        .await
+        .and_then(|a| a.into_iter().next())
+        .ok_or_else(|| cancelled(hop, "password prompt"))?;
+    Ok(logged(
+        log,
+        "password",
+        h.authenticate_password(hop.username.clone(), answer.expose_secret())
+            .await?,
+    ))
 }
 
 /// Each step uses the methods the server listed after the previous failure.
@@ -267,23 +355,7 @@ async fn default_auth<H: Handler>(
         }
     }
     if offers(&res).contains(&MethodKind::Password) {
-        log.info("auth password · asking");
-        let answer = prompter
-            .keyboard_interactive(
-                &hop.label,
-                "",
-                "",
-                vec![KiQuestion::plain("Password: ", false)],
-            )
-            .await
-            .and_then(|a| a.into_iter().next())
-            .ok_or_else(|| cancelled(hop, "password prompt"))?;
-        res = logged(
-            log,
-            "password",
-            h.authenticate_password(hop.username.clone(), answer.expose_secret())
-                .await?,
-        );
+        res = prompted_password(h, hop, prompter, log).await?;
     }
     Ok(res)
 }

@@ -1938,6 +1938,45 @@ async fn otp_scenarios() -> Vec<Vec<LogLine>> {
     );
     assert_eq!(p.calls().len(), 1);
     logs.push(log);
+
+    // Key, then code (`otpkey`: AuthenticationMethods publickey,keyboard-interactive): the key's
+    // partial success continues into keyboard-interactive, auto-sent and then prefilled.
+    for auto_send in [true, false] {
+        let mut h = otp_hop(
+            ResolvedAuth::Key {
+                private_key: client_key("id_ed25519"),
+                passphrase: None,
+            },
+            OTP_KEY,
+            auto_send,
+        );
+        h.username = "otpkey".into();
+        let p = Scripted::new();
+        let (r, _, log) = logged_route(&ConnectionPool::new(), vec![h], &known, p.clone()).await;
+        assert!(r.is_ok(), "auto_send {auto_send}: {:?} {log:#?}", r.err());
+        let text: Vec<&str> = log.iter().map(|l| l.text.as_str()).collect();
+        assert!(
+            text.contains(
+                &"auth publickey · partial success, continuing with keyboard-interactive"
+            ),
+            "{text:#?}"
+        );
+        assert!(
+            text.contains(&"auth keyboard-interactive · accepted"),
+            "{text:#?}"
+        );
+        let fills = p.fills.lock().unwrap().clone();
+        if auto_send {
+            assert!(p.calls().is_empty(), "{:?}", p.calls());
+        } else {
+            assert_eq!(fills.len(), 1, "{fills:?}");
+            assert!(
+                fills[0].starts_with("Verification code: |vault:"),
+                "{fills:?}"
+            );
+        }
+        logs.push(log);
+    }
     logs
 }
 

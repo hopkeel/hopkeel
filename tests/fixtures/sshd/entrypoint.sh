@@ -11,5 +11,7 @@ fi
 install -d -m 700 -o test -g test /home/test/.ssh
 cat /keys/id_ed25519.pub /keys/id_ed25519_enc.pub > /home/test/.ssh/authorized_keys
 chown test:test /home/test/.ssh/authorized_keys && chmod 600 /home/test/.ssh/authorized_keys
+install -d -m 700 -o otpkey -g otpkey /home/otpkey/.ssh
+install -m 600 -o otpkey -g otpkey /keys/id_ed25519.pub /home/otpkey/.ssh/authorized_keys
 # shellcheck disable=SC2086
 exec /usr/sbin/sshd.pam -D -e $extra
