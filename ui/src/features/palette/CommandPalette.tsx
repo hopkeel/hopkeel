@@ -24,14 +24,18 @@ type Item = {
 const isBareHost = (q: string) => q === "localhost" || (/^[A-Za-z0-9.-]+$/.test(q) && /[.-]/.test(q));
 const CAP = 50;
 
+/** Matching items with their scores, best first. */
 const rank = <T,>(xs: T[], score: (x: T) => number | null) =>
   xs
     .flatMap((x) => {
       const s = score(x);
       return s === null ? [] : [{ x, s }];
     })
-    .sort((a, b) => b.s - a.s)
-    .map((r) => r.x);
+    .sort((a, b) => b.s - a.s);
+type Scored = { s: number; it: Item };
+const SECTIONS = ["Quick connect", "Hosts", "Actions"] as const;
+/** An empty query lists at most this many hosts, so actions and snippets stay in the capped list. */
+const EMPTY_HOSTS = 30;
 
 export function buildItems(
   q: string,
@@ -43,30 +47,45 @@ export function buildItems(
       .map((t) => fuzzy(q, t))
       .filter((s): s is number => s !== null);
     return scores.length ? Math.max(...scores) : null;
-  }).map((h): Item => ({
-    id: `host:${h.id}`,
-    section: "Hosts",
-    label: `Connect: ${[...h.folder, h.label].join("/")}`,
-    run: () => void useSessions.getState().open({ hostId: h.id }, h.label),
+  }).map(({ x: h, s }): Scored => ({
+    s,
+    it: {
+      id: `host:${h.id}`,
+      section: "Hosts",
+      label: `Connect: ${[...h.folder, h.label].join("/")}`,
+      run: () => void useSessions.getState().open({ hostId: h.id }, h.label),
+    },
   }));
-  const actions = rank(listCommands(), (c) => fuzzy(q, `${c.title} ${c.keywords.join(" ")}`)).map((c): Item => ({
-    id: `cmd:${c.id}`,
-    section: "Actions",
-    label: c.title,
-    shortcut: c.shortcut,
-    disabled: c.disabled?.(),
-    run: c.run,
-  }));
+  const actions = rank(listCommands(), (c) => fuzzy(q, `${c.title} ${c.keywords.join(" ")}`)).map(
+    ({ x: c, s }): Scored => ({
+      s,
+      it: {
+        id: `cmd:${c.id}`,
+        section: "Actions",
+        label: c.title,
+        shortcut: c.shortcut,
+        disabled: c.disabled?.(),
+        run: c.run,
+      },
+    }),
+  );
   const noTerminal = activeBackendId() === null;
-  const snippetItems = rank(snippets, (s) => fuzzy(q, `Run snippet: ${s.label}`)).map((s): Item => ({
-    id: `snippet:${s.id}`,
-    section: "Actions",
-    label: `Run snippet: ${s.label}`,
-    disabled: noTerminal,
-    note: noTerminal ? "Open a connected terminal first" : undefined,
-    run: () => runInActive(s),
+  const snippetItems = rank(snippets, (s) => fuzzy(q, `Run snippet: ${s.label}`)).map(({ x: s, s: score }): Scored => ({
+    s: score,
+    it: {
+      id: `snippet:${s.id}`,
+      section: "Actions",
+      label: `Run snippet: ${s.label}`,
+      disabled: noTerminal,
+      note: noTerminal ? "Open a connected terminal first" : undefined,
+      run: () => runInActive(s),
+    },
   }));
-  const items = [...hostItems.slice(0, 40), ...actions, ...snippetItems];
+  // With a query every result competes by score; with none, hosts are limited and snippets keep their room.
+  const picked = q
+    ? [...hostItems, ...actions, ...snippetItems].sort((a, b) => b.s - a.s).slice(0, CAP)
+    : [...hostItems.slice(0, EMPTY_HOSTS), ...actions].slice(0, CAP - snippetItems.length).concat(snippetItems);
+  const items: Item[] = picked.map((r) => r.it);
   if (
     q &&
     ((q.includes("@") && isQuick(q)) || (!hostItems.length && (isBareHost(q) || (/^\w+$/.test(q) && !actions.length))))
@@ -78,7 +97,7 @@ export function buildItems(
       run: () => void useSessions.getState().open({ quick: q }),
     });
   }
-  return items.slice(0, CAP);
+  return items.sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section));
 }
 
 export function CommandPalette({ onClose }: { onClose: () => void }) {

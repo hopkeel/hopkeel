@@ -142,7 +142,7 @@ it("the Session card shows the program title when one is set and the setting is 
   set({});
   const st = useSessions.getState();
   const id = st.open({ hostId: "h1" }, "db");
-  st.markUp(id);
+  st.markUp(id, "b");
   const view = () => render(<Rail tabId="hosts" hostId="h1" session={useSessions.getState().sessions[id]} />);
   const { unmount } = view();
   expect(within(bodyOf("Session")).queryByText("Title")).toBeNull();

@@ -4,9 +4,9 @@ import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
 import { fillTemplate, parseTemplate } from "./template";
 
-/** A snippet waiting for the user to fill its variables before it is written to `backendId`. */
-export const useFill = create<{ pending: { snippet: SnippetDto; backendId: string } | null }>(() => ({
-  pending: null,
+/** Snippets waiting for the user to fill their variables before each is written to its `backendId`; the first is shown. */
+export const useFill = create<{ pending: { snippet: SnippetDto; backendId: string }[] }>(() => ({
+  pending: [],
 }));
 
 /** The active tab's backend session id, when that tab is a connected terminal. */
@@ -22,7 +22,7 @@ export const writeText = (backendId: string, text: string) =>
 export function runSnippet(snippet: SnippetDto, backendId: string, onlyDefaults = false) {
   const { vars } = parseTemplate(snippet.body);
   if (vars.length && !(onlyDefaults && vars.every((v) => v.def !== null)))
-    return void useFill.setState({ pending: { snippet, backendId } });
+    return void useFill.setState((f) => ({ pending: [...f.pending, { snippet, backendId }] }));
   void writeText(backendId, fillTemplate(snippet.body, {}));
 }
 
@@ -32,8 +32,11 @@ export const runInActive = (snippet: SnippetDto) => {
   if (id) runSnippet(snippet, id);
 };
 
-/** A host's startup snippet, filled with defaults; a variable without a default asks. A missing snippet is skipped. */
-export async function runStartup(snippetId: string, backendId: string) {
+/**
+ * A host's startup snippet, filled with defaults; a variable without a default asks. A missing snippet is skipped,
+ * and so is the result when `live` says the attempt ended while the list was loading.
+ */
+export async function runStartup(snippetId: string, backendId: string, live: () => boolean = () => true) {
   const s = (await commands.listSnippets().catch(() => [])).find((x) => x.id === snippetId);
-  if (s) runSnippet(s, backendId, true);
+  if (s && live()) runSnippet(s, backendId, true);
 }

@@ -11,7 +11,10 @@ vi.mock("@tauri-apps/api/core", () => ({
     }
   },
 }));
-const { sessionWrite, next } = vi.hoisted(() => ({ sessionWrite: vi.fn(async () => {}), next: { n: 0 } }));
+const { sessionWrite, next, slow } = vi.hoisted(() => {
+  const gate = { on: false, release: () => {} };
+  return { sessionWrite: vi.fn(async (..._a: unknown[]) => {}), next: { n: 0 }, slow: gate };
+});
 vi.mock("../../bindings", () => ({
   commands: {
     connect: async () => `b${++next.n}`,
@@ -19,7 +22,12 @@ vi.mock("../../bindings", () => ({
     sessionAck: async () => {},
     sessionClose: async () => {},
     sessionResize: async () => {},
-    listSnippets: async () => [{ id: "s1", label: "S", body: "echo {{x:1}}" }],
+    listSnippets: async () => {
+      if (slow.on) {
+        await new Promise<void>((r) => (slow.release = r));
+      }
+      return [{ id: "s1", label: "S", body: "echo {{x:1}}" }];
+    },
   },
 }));
 import { useHosts } from "../../state/hosts";
@@ -46,14 +54,33 @@ it("startup snippet written once per connect", async () => {
   await tick();
   // Each attempt creates its data channel, then its event channel; the live StrictMode attempt is the last.
   const live = chans[chans.length - 2];
+  expect(sessionWrite).not.toHaveBeenCalled();
   live?.onmessage(new ArrayBuffer(2).slice(0));
   live?.onmessage(new ArrayBuffer(2));
   await tick();
   expect(sessionWrite).toHaveBeenCalledTimes(1);
+  const [target, bytes] = sessionWrite.mock.calls[0] as unknown as [string, number[]];
+  expect(target).toBe(useSessions.getState().sessions[id]?.backendId);
+  expect(new TextDecoder().decode(new Uint8Array(bytes))).toBe("echo 1");
   // Reconnect is a new attempt: runs again.
   useSessions.getState().reconnect(id);
   await tick();
   chans[chans.length - 2]?.onmessage(new ArrayBuffer(2));
   await tick();
   expect(sessionWrite).toHaveBeenCalledTimes(2);
+});
+
+it("a reconnect during the snippet fetch writes nothing for the stale attempt", async () => {
+  sessionWrite.mockClear();
+  slow.on = true;
+  useHosts.setState({ hosts: [{ id: "h1", startup_snippet: "s1" } as never] });
+  const id = useSessions.getState().open({ hostId: "h1" }, "h");
+  renderHook(() => useSession(id, term()));
+  await tick();
+  chans[chans.length - 2]?.onmessage(new ArrayBuffer(2));
+  await tick();
+  useSessions.getState().reconnect(id);
+  slow.release();
+  await tick();
+  expect(sessionWrite).not.toHaveBeenCalled();
 });

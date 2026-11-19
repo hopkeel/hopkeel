@@ -7,7 +7,7 @@ import { fillTemplate, parseTemplate } from "./template";
 
 /** Mounted once in the shell: asks for a pending snippet's variables, then writes it. */
 export function FillHost() {
-  const pending = useFill((s) => s.pending);
+  const pending = useFill((s) => s.pending[0]);
   return pending ? <FillDialog key={pending.snippet.id + pending.backendId} {...pending} /> : null;
 }
 
@@ -16,7 +16,7 @@ function FillDialog({ snippet, backendId }: { snippet: { label: string; body: st
   const [values, setValues] = useState<Record<string, string>>(() =>
     Object.fromEntries(vars.map((v) => [v.name, v.def ?? ""])),
   );
-  const close = () => useFill.setState({ pending: null });
+  const close = () => useFill.setState((f) => ({ pending: f.pending.slice(1) }));
   return (
     <Dialog.Root open modal={DIALOG_MODAL} disablePointerDismissal onOpenChange={(o) => !o && close()}>
       <Dialog.Portal>

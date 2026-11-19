@@ -69,8 +69,8 @@ it("a crashed terminal panel is contained, says its session ended, and Reload re
   const s = useSessions.getState();
   const a = s.open({ quick: "a@a" }, "alpha");
   const b = s.open({ quick: "b@b" }, "bravo");
-  s.markUp(a);
-  s.markUp(b);
+  s.markUp(a, "b");
+  s.markUp(b, "b");
   crashFor = a;
   render(<Shell />);
   // Only alpha's panel failed; its view unmounted (ending the backend session), so the store says closed.

@@ -207,7 +207,7 @@ it("has no via bar or status footer", () => {
   const id = s.open({ quick: "db" });
   s.applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
   s.applyEvent(id, { type: "Progress", data: { hop_index: 1, label: "db", state: { type: "Up" } } });
-  s.markUp(id);
+  s.markUp(id, "b");
   const { container } = render(<TerminalView sessionId={id} />);
   expect(screen.queryByLabelText("Connection chain")).toBeNull();
   expect(container.querySelector(".tv footer")).toBeNull(); // the rail keeps its own footer
@@ -216,7 +216,7 @@ it("has no via bar or status footer", () => {
 it("session warnings: announced, dismissible, shown again for a new one, and never in the way of clicks", async () => {
   const s = useSessions.getState();
   const id = s.open({ quick: "db" });
-  s.markUp(id);
+  s.markUp(id, "b");
   render(<TerminalView sessionId={id} />);
   const live = screen.getAllByRole("status").find((el) => el.classList.contains("tv-warn-live"));
   if (!live) throw new Error("no warnings live region");
@@ -327,7 +327,7 @@ describe("terminal theme", () => {
 it("program titles from the terminal reach the session, and the listener is disposed on unmount", async () => {
   titleDisposed.mockReset();
   const id = useSessions.getState().open({ quick: "a@b" });
-  useSessions.getState().markUp(id);
+  useSessions.getState().markUp(id, "b");
   const { unmount } = render(<TerminalView sessionId={id} />);
   await act(async () => {}); // xterm is created once the font-load promise settles
   act(() => setTitle("vim \u202Eapp.toml"));

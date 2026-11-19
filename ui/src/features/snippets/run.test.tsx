@@ -10,12 +10,13 @@ vi.mock("../../bindings", () => ({ commands: { sessionWrite, listSnippets } }));
 import { useSessions, type Session } from "../../state/sessions";
 import { useUi } from "../../state/ui";
 import { FillHost } from "./FillDialog";
-import { runInActive, runSnippet, runStartup } from "./run";
+import { runInActive, runSnippet, runStartup, useFill } from "./run";
 
 const text = (call: [string, number[]] | undefined) => new TextDecoder().decode(new Uint8Array(call?.[1] ?? []));
 
 beforeEach(() => {
   sessionWrite.mockClear();
+  useFill.setState({ pending: [] });
   useSessions.setState({ sessions: { t1: { state: "up", backendId: "b1" } as Session } });
   useUi.setState({ active: "t1" });
 });
@@ -48,5 +49,31 @@ it("startup writes defaults without asking, and asks when a var has no default",
   await runStartup("s", "b1");
   expect(await screen.findByRole("dialog")).toBeInTheDocument();
   expect(sessionWrite).toHaveBeenCalledTimes(1);
-  runSnippet({ id: "z", label: "z", body: "x" }, "b1");
+});
+
+it("startup is dropped when the attempt is no longer live", async () => {
+  render(<FillHost />);
+  listSnippets.mockResolvedValueOnce([{ id: "s", label: "A", body: "cd /srv" }]);
+  await runStartup("s", "b1", () => false);
+  listSnippets.mockResolvedValueOnce([{ id: "s", label: "A", body: "cd {{d}}" }]);
+  await runStartup("s", "b1", () => false);
+  expect(sessionWrite).not.toHaveBeenCalled();
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("two fill requests are shown one at a time, in order", async () => {
+  render(<FillHost />);
+  act(() => {
+    runSnippet({ id: "a", label: "First", body: "a {{x}}" }, "b1");
+    runSnippet({ id: "b", label: "Second", body: "b {{y}}" }, "b2");
+  });
+  expect(await screen.findByRole("dialog", { name: "First" })).toBeInTheDocument();
+  expect(screen.queryByRole("dialog", { name: "Second" })).toBeNull();
+  await userEvent.type(screen.getByLabelText("x"), "1");
+  await userEvent.click(screen.getByRole("button", { name: "Run" }));
+  expect(await screen.findByRole("dialog", { name: "Second" })).toBeInTheDocument();
+  expect(text(sessionWrite.mock.calls[0])).toBe("a 1");
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(sessionWrite).toHaveBeenCalledTimes(1);
 });

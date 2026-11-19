@@ -128,7 +128,7 @@ it("reduced motion renders the static view: states without pulse, orbit, ring, b
   expect(screen.getByText("hop 2 of 3 · authenticating")).toBeInTheDocument();
   // Up hides the overlay at once: no burst-and-fade exit.
   prog(id, 2, "prod-db", { type: "Up" });
-  act(() => useSessions.getState().markUp(id));
+  act(() => useSessions.getState().markUp(id, "b"));
   expect(container.querySelector(".co")).toBeNull();
 });
 
@@ -149,7 +149,7 @@ it("after the destination is up, the overlay stays for its burst and fade, then 
   vi.useFakeTimers();
   const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
   const { container } = render(<Layer id={id} />);
-  act(() => useSessions.getState().markUp(id));
+  act(() => useSessions.getState().markUp(id, "b"));
   expect(container.querySelector(".co")).toHaveAttribute("data-leaving", "true");
   act(() => vi.advanceTimersByTime(800));
   expect(container.querySelector(".co")).toBeNull();
@@ -169,7 +169,7 @@ it("the polite live region announces each hop's state, then Connected", () => {
   prog(id, 2, "prod-db", { type: "Up" });
   expect(live).toHaveTextContent("Connected");
   // The overlay goes once the shell is up; the region (and its last word) stays.
-  act(() => useSessions.getState().markUp(id));
+  act(() => useSessions.getState().markUp(id, "b"));
   act(() => vi.advanceTimersByTime(800));
   expect(document.querySelector(".co")).toBeNull();
   expect(live).toBeInTheDocument();
@@ -263,7 +263,7 @@ it("closing the log returns focus to the toggle that opened it", async () => {
 it("closing the log over a live shell returns focus to the terminal", async () => {
   const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
   act(() => {
-    useSessions.getState().markUp(id);
+    useSessions.getState().markUp(id, "b");
     useSessions.getState().setLogOpen(id, true);
   });
   vi.useFakeTimers({ shouldAdvanceTime: true });

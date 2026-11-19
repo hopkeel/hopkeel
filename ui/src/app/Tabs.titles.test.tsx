@@ -34,7 +34,7 @@ beforeEach(() => {
 
 const openUp = (title?: string) => {
   const id = useSessions.getState().open({ hostId: "p" }, "prod-db");
-  useSessions.getState().markUp(id);
+  useSessions.getState().markUp(id, "b");
   if (title) useSessions.getState().setOscTitle(id, title);
   return id;
 };
@@ -76,7 +76,7 @@ it("keeps the accessible name unchanged without a title, and follows the title a
 
 it("shows the local foreground fallback, and an OSC title wins over it", () => {
   const id = useSessions.getState().open({ local: true });
-  useSessions.getState().markUp(id);
+  useSessions.getState().markUp(id, "b");
   useSessions.getState().applyEvent(id, { type: "Foreground", data: { name: "sleep" } });
   strip(id);
   const tab = screen.getByRole("tab", { name: /This device, sleep, / });

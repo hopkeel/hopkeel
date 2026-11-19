@@ -41,7 +41,7 @@ export function useSession(tabId: string, term: Terminal | null) {
     const maybeStartup = () => {
       if (!startup || started || !sawOutput || !backendId || disposed) return;
       started = true;
-      void runStartup(startup, backendId);
+      void runStartup(startup, backendId, () => !disposed);
     };
     const onData = new Channel<ArrayBuffer>();
     onData.onmessage = (buf) => {

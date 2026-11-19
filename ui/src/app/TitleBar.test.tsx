@@ -24,7 +24,7 @@ it("shows a status dot per session state", () => {
     closed = open("old@h");
   open("wait@h");
   const s = useSessions.getState();
-  s.markUp(up);
+  s.markUp(up, "b");
   s.fail(failed, { kind: "Ssh", message: "refused" });
   s.applyEvent(closed, { type: "Closed", data: "Session ended" });
   render(<Shell />);
@@ -99,7 +99,7 @@ it("route card shows the hops from progress on focus and hides on Escape", async
 
 it("route card opens on hover, closes on unhover, and Esc dismisses it with focus elsewhere", async () => {
   const id = open("db");
-  useSessions.getState().markUp(id);
+  useSessions.getState().markUp(id, "b");
   render(<Shell />);
   const tab = screen.getByRole("tab", { name: /db/ });
   await userEvent.hover(tab);
@@ -117,12 +117,12 @@ it("the route card of a direct connection has only its status line; a multi-hop 
   useSessions
     .getState()
     .applyEvent(direct, { type: "Progress", data: { hop_index: 0, label: "edge", state: { type: "Up" } } });
-  useSessions.getState().markUp(direct);
+  useSessions.getState().markUp(direct, "b");
   const multi = open("db");
   const s = useSessions.getState();
   s.applyEvent(multi, { type: "Progress", data: { hop_index: 0, label: "bastion", state: { type: "Up" } } });
   s.applyEvent(multi, { type: "Progress", data: { hop_index: 1, label: "db-host", state: { type: "Up" } } });
-  s.markUp(multi);
+  s.markUp(multi, "b");
   render(<Shell />);
   await userEvent.hover(screen.getByRole("tab", { name: /edge/ }));
   expect(screen.getByRole("tooltip").textContent).toBe("Connected · direct");

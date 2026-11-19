@@ -96,6 +96,6 @@ it("a session going up still re-renders the Hosts list (its connected set change
   render(<Shell />);
   await act(async () => {});
   for (const k of Object.keys(renders)) delete renders[k];
-  act(() => s.markUp(a));
+  act(() => s.markUp(a, "b"));
   expect(renders.hostTable).toBeGreaterThan(0);
 });

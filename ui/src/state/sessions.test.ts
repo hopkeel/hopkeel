@@ -47,10 +47,10 @@ test("up only after markUp, not from Progress", () => {
   applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "a", state: { type: "Up" } } });
   applyEvent(id, { type: "Progress", data: { hop_index: 1, label: "b", state: { type: "Connecting" } } });
   expect(useSessions.getState().sessions[id]?.state).toBe("connecting");
-  useSessions.getState().markUp(id);
+  useSessions.getState().markUp(id, "b");
   expect(useSessions.getState().sessions[id]?.state).toBe("up");
   applyEvent(id, { type: "Closed", data: null });
-  useSessions.getState().markUp(id);
+  useSessions.getState().markUp(id, "b");
   expect(useSessions.getState().sessions[id]?.state).toBe("closed");
 });
 
@@ -111,7 +111,7 @@ const upHost = () => {
     hosts: [{ ...HOST_ROW, id: "t33", label: "prod-db", hostname: "prod-db.example.net" }],
   });
   const id = useSessions.getState().open({ hostId: "t33" }, "prod-db");
-  useSessions.getState().markUp(id);
+  useSessions.getState().markUp(id, "b");
   return id;
 };
 
@@ -165,11 +165,11 @@ test("titles and the foreground clear on close, exit, failure and reconnect, and
   applyEvent(id, { type: "Foreground", data: { name: "late" } });
   cleared();
   reconnect(id);
-  markUp(id);
+  markUp(id, "b");
   set();
   reconnect(id);
   cleared();
-  markUp(id);
+  markUp(id, "b");
   set();
   applyEvent(id, { type: "Exit", data: 0 });
   cleared();
@@ -190,7 +190,7 @@ test("a foreground name is sanitised and capped at 32", () => {
 test("on a local session a foreground change clears a title set by a program that has since exited", () => {
   const { open, markUp, setOscTitle, applyEvent } = useSessions.getState();
   const id = open({ local: true });
-  markUp(id);
+  markUp(id, "b");
   applyEvent(id, { type: "Foreground", data: { name: "vim" } });
   setOscTitle(id, "vim notes.md");
   expect(sess(id)?.oscTitle).toBe("vim notes.md");

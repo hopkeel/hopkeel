@@ -68,7 +68,7 @@ it("tabs: a detected OS replaces the dot, the state rides on it as an A-07 badge
   expect(mark.querySelector("text")).toBeNull();
   const badge = () => tab.querySelector(".osg > .dot");
   expect(badge()).toHaveAttribute("data-state", "connecting");
-  act(() => s().markUp(id));
+  act(() => s().markUp(id, "b"));
   expect(badge()).toHaveAttribute("data-state", "up");
   expect(tab).toHaveAccessibleName("prod-db, Ubuntu 24.04 LTS, connected");
   act(() => s().applyEvent(id, { type: "Closed", data: "bye" }));

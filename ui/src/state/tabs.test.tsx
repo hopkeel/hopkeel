@@ -141,7 +141,7 @@ it("saved tabs never contain program titles or foreground names", () => {
   const st = useSessions.getState();
   for (const id of Object.keys(st.sessions)) {
     st.reconnect(id);
-    st.markUp(id);
+    st.markUp(id, "b");
     st.setOscTitle(id, "vim /home/me/secret-plan.txt");
     st.applyEvent(id, { type: "Foreground", data: { name: "vim-secret" } });
   }
@@ -184,6 +184,7 @@ it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
     local: LOCAL_DEFAULTS,
     programTitles: true,
     detectOs: true,
+    autoReconnect: false,
   };
   expect(readSettings()).toEqual(defaults);
   localStorage.setItem(
