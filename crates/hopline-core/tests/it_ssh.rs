@@ -2629,6 +2629,13 @@ use tokio_util::sync::CancellationToken;
 
 const MIB8: usize = 8 * 1024 * 1024;
 
+/// Bulk transfers get their own bound: a timeout here means a hang, not a loaded machine.
+async fn bulk<F: Future>(f: F) -> F::Output {
+    timeout(Duration::from_secs(60), f)
+        .await
+        .expect("transfer timed out after 60 s")
+}
+
 /// A fresh, empty remote directory under the test user's home; removed by `done`.
 async fn scratch() -> (Arc<Connection>, Sftp, String) {
     let c = direct_conn().await;
@@ -2673,7 +2680,7 @@ async fn put(s: &Sftp, remote: &str, bytes: &[u8]) {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("f");
     std::fs::write(&p, bytes).unwrap();
-    within(transfer::upload(
+    bulk(transfer::upload(
         s,
         &p,
         remote,
@@ -2688,7 +2695,7 @@ async fn put(s: &Sftp, remote: &str, bytes: &[u8]) {
 async fn get(s: &Sftp, remote: &str) -> Vec<u8> {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("f");
-    within(transfer::download(
+    bulk(transfer::download(
         s,
         remote,
         &p,
@@ -2816,7 +2823,7 @@ async fn symlink_listed_with_target() {
     assert_eq!(get(&s, &format!("{dir}/to-file")).await, b"abc");
     // A tree download copies the file link as a file and skips, with why, the others.
     let local = tempfile::tempdir().unwrap();
-    let skipped = within(transfer::download(
+    let skipped = bulk(transfer::download(
         &s,
         &dir,
         &local.path().join("t"),
@@ -2854,7 +2861,7 @@ async fn upload_download_roundtrip_sha256() {
     let remote = format!("{dir}/big.bin");
     let last = Arc::new(Mutex::new((0, 0)));
     let l = last.clone();
-    within(transfer::upload(
+    bulk(transfer::upload(
         &s,
         &src,
         &remote,
@@ -2866,7 +2873,7 @@ async fn upload_download_roundtrip_sha256() {
     assert_eq!(*last.lock().unwrap(), (MIB8 as u64, MIB8 as u64));
     assert!(s.stat(&format!("{remote}.part")).await.unwrap().is_none());
     let back = local.path().join("back.bin");
-    within(transfer::download(
+    bulk(transfer::download(
         &s,
         &remote,
         &back,
@@ -2880,7 +2887,7 @@ async fn upload_download_roundtrip_sha256() {
     // Replacing an existing remote file (the server refuses rename-over).
     let other = random(1000);
     std::fs::write(&src, &other).unwrap();
-    within(transfer::upload(
+    bulk(transfer::upload(
         &s,
         &src,
         &remote,
@@ -2898,7 +2905,7 @@ async fn upload_download_roundtrip_sha256() {
     #[cfg(unix)]
     std::os::unix::fs::symlink(&src, tree.join("link")).unwrap();
     let rtree = format!("{dir}/tree");
-    let skipped = within(transfer::upload(
+    let skipped = bulk(transfer::upload(
         &s,
         &tree,
         &rtree,
@@ -2912,7 +2919,7 @@ async fn upload_download_roundtrip_sha256() {
     assert!(s.stat(&format!("{rtree}/link")).await.unwrap().is_none());
     assert_eq!(get(&s, &format!("{rtree}/sub/n.txt")).await, b"nested");
     let down = local.path().join("down");
-    within(transfer::download(
+    bulk(transfer::download(
         &s,
         &rtree,
         &down,
@@ -2951,11 +2958,9 @@ async fn upload_resumes_after_drop() {
     let remote = format!("{dir}/up.bin");
     let cancel = CancellationToken::new();
     let (_, progress) = half_then_cancel(&cancel);
-    assert!(
-        within(transfer::upload(&s, &src, &remote, cancel, progress))
-            .await
-            .is_err()
-    );
+    assert!(bulk(transfer::upload(&s, &src, &remote, cancel, progress))
+        .await
+        .is_err());
     let part = s.stat(&format!("{remote}.part")).await.unwrap().unwrap();
     assert!(
         part.size >= MIB8 as u64 / 2 && part.size < MIB8 as u64,
@@ -2965,7 +2970,7 @@ async fn upload_resumes_after_drop() {
     assert!(s.stat(&remote).await.unwrap().is_none());
     let seen = Arc::new(Mutex::new(vec![]));
     let sn = seen.clone();
-    within(transfer::upload(
+    bulk(transfer::upload(
         &s,
         &src,
         &remote,
@@ -2998,7 +3003,7 @@ async fn download_resumes_after_drop() {
     let cancel = CancellationToken::new();
     let (_, progress) = half_then_cancel(&cancel);
     assert!(
-        within(transfer::download(&s, &remote, &dst, cancel, progress))
+        bulk(transfer::download(&s, &remote, &dst, cancel, progress))
             .await
             .is_err()
     );
@@ -3007,7 +3012,7 @@ async fn download_resumes_after_drop() {
     assert!(!dst.exists());
     let seen = Arc::new(Mutex::new(vec![]));
     let sn = seen.clone();
-    within(transfer::download(
+    bulk(transfer::download(
         &s,
         &remote,
         &dst,
@@ -3193,7 +3198,7 @@ async fn upload_resumes_after_connection_drop() {
     let src = local.path().join("up.bin");
     std::fs::write(&src, &data).unwrap();
     let remote = format!("{dir}/up.bin");
-    let r = within(transfer::upload(
+    let r = bulk(transfer::upload(
         &s,
         &src,
         &remote,
@@ -3209,7 +3214,7 @@ async fn upload_resumes_after_connection_drop() {
     assert!(s.stat(&remote).await.unwrap().is_none());
     let seen = Arc::new(Mutex::new(vec![]));
     let sn = seen.clone();
-    within(transfer::upload(
+    bulk(transfer::upload(
         &s,
         &src,
         &remote,
@@ -3242,7 +3247,7 @@ async fn download_resumes_after_connection_drop() {
     let local = tempfile::tempdir().unwrap();
     let dst = local.path().join("down.bin");
     let part = local.path().join("down.bin.part");
-    let r = within(transfer::download(
+    let r = bulk(transfer::download(
         &s,
         &remote,
         &dst,
@@ -3258,7 +3263,7 @@ async fn download_resumes_after_connection_drop() {
     let (_c, s) = relay.sftp().await;
     let seen = Arc::new(Mutex::new(vec![]));
     let sn = seen.clone();
-    within(transfer::download(
+    bulk(transfer::download(
         &s,
         &remote,
         &dst,

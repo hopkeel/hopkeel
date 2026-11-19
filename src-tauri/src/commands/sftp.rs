@@ -491,6 +491,8 @@ impl AppState {
             };
             let route = reroute(&old.route, old.host.as_deref(), tab_alive)?;
             let (o, _) = self.open_route(emitter, route).await?;
+            // Before anything runs there: the saved host may now name another server.
+            job.same_server(&o)?;
             job.reopen(o);
         }
         self.transfers.resume(id).await
@@ -666,10 +668,22 @@ pub async fn transfer_resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::session::tests::{direct_host, direct_host_at, live, until, AutoAnswer};
+    use crate::commands::session::tests::{direct_host, direct_host_at, live, AutoAnswer};
     use crate::state::test_support::*;
     use crate::transfers::TransferState;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// Waits on a transfer: 60 s, so a timeout means a hang, not a loaded machine.
+    async fn wait(what: &str, f: impl Fn() -> bool) {
+        let t = std::time::Instant::now();
+        while !f() {
+            assert!(
+                t.elapsed() < std::time::Duration::from_secs(60),
+                "timed out after 60 s: {what}"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
 
     type Seen = Arc<std::sync::Mutex<Vec<TransferEvent>>>;
 
@@ -1028,14 +1042,14 @@ mod tests {
     }
 
     async fn ends(seen: &Seen, id: &str, want: TransferState) {
-        until(&format!("{want:?}"), || {
+        wait(&format!("{want:?}"), || {
             last(seen, id).as_ref() == Some(&want)
         })
         .await;
     }
 
     async fn fails(seen: &Seen, id: &str) -> String {
-        until("failed", || {
+        wait("failed", || {
             matches!(last(seen, id), Some(TransferState::Failed(_)))
         })
         .await;
@@ -1077,7 +1091,7 @@ mod tests {
             .unwrap();
         std::fs::write(&f, b"two!").unwrap();
         let t = up(&s, &id, &[&f], &dir, &sink).await;
-        until("conflict", || {
+        wait("conflict", || {
             matches!(last(&seen, &t[0]), Some(TransferState::Conflict { .. }))
         })
         .await;
@@ -1108,7 +1122,7 @@ mod tests {
         );
         // Skip transfers nothing and says so.
         let t = up(&s, &id, &[&f], &dir, &sink).await;
-        until("conflict", || {
+        wait("conflict", || {
             matches!(last(&seen, &t[0]), Some(TransferState::Conflict { .. }))
         })
         .await;
@@ -1121,7 +1135,7 @@ mod tests {
         std::fs::write(&g, b"three").unwrap();
         std::fs::write(&f, b"three").unwrap();
         let t = up(&s, &id, &[&f, &g], &dir, &sink).await;
-        until("a conflict", || {
+        wait("a conflict", || {
             t.iter()
                 .any(|t| matches!(last(&seen, t), Some(TransferState::Conflict { .. })))
         })
@@ -1160,7 +1174,7 @@ mod tests {
         std::os::unix::fs::symlink(tree.join("a"), tree.join("link")).unwrap();
         let (seen, sink) = recorder();
         let t = up(&s, &id, &[&tree], &dir, &sink).await;
-        until("done", || {
+        wait("done", || {
             matches!(last(&seen, &t[0]), Some(TransferState::Done { .. }))
         })
         .await;
@@ -1204,6 +1218,7 @@ mod tests {
     }
 
     const BIG: usize = 32 * 1024 * 1024;
+    const MIB8: usize = 8 * 1024 * 1024;
 
     #[tokio::test]
     async fn live_pause_keeps_part_resume_completes_cancel_deletes_it() {
@@ -1593,6 +1608,16 @@ mod tests {
             .await
             .unwrap()
             .is_some());
+        // A transfer into the paused folder transfer's target overlaps it and is refused.
+        let (nseen, nsink) = recorder();
+        let other = tempfile::tempdir().unwrap();
+        let single = other.path().join("big.bin");
+        std::fs::write(&single, b"x").unwrap();
+        let n = up(&s, &id, &[&single], &format!("{dir}/tree"), &nsink).await;
+        assert!(fails(&nseen, &n[0])
+            .await
+            .contains("already being transferred"));
+        s.transfers.cancel(&n[0]).await.unwrap();
         // Same size, new bytes: the folder's own size and mtime do not change.
         let edited = random(BIG, 9);
         std::fs::write(&inner, &edited).unwrap();
@@ -1621,8 +1646,9 @@ mod tests {
         let (id, dir) = (o.id.clone(), scratch(&s, &o).await);
         let local = tempfile::tempdir().unwrap();
         let (a, b) = (local.path().join("a.bin"), local.path().join("b.bin"));
-        std::fs::write(&a, random(BIG, 10)).unwrap();
-        let b_data = random(BIG + 4096, 11);
+        // 8 MiB is plenty to pause mid-file (the stopper pauses after the first chunk).
+        std::fs::write(&a, random(MIB8, 10)).unwrap();
+        let b_data = random(MIB8 + 4096, 11);
         std::fs::write(&b, &b_data).unwrap();
         let (useen, usink) = recorder();
         for t in up(&s, &id, &[&a, &b], &dir, &usink).await {
@@ -1642,7 +1668,14 @@ mod tests {
         .await;
         ends(&seen, &d[0], TransferState::Paused).await;
         assert!(back.path().join("l.part").exists());
-        exec(&s, &h, &format!("cd {q} && ln -sfn b.bin l")).await;
+        // The new link gets the old one's mtime (and the same length): only following it
+        // tells the two apart.
+        exec(
+            &s,
+            &h,
+            &format!("cd {q} && ln -s b.bin l2 && touch -h -r l l2 && mv -f l2 l"),
+        )
+        .await;
         s.transfer_resume(auto(&s), &d[0]).await.unwrap();
         ends(&seen, &d[0], done()).await;
         assert_eq!(restart_point(&seen), Some(0));
@@ -1673,7 +1706,7 @@ mod tests {
         let p = up(&s, &id, &[&big], &dir, &stopper(&s, &pseen, Act::Pause)).await;
         ends(&pseen, &p[0], TransferState::Paused).await;
         let t = up(&s, &id, &[&small], &dir, &sink).await;
-        until("conflict", || {
+        wait("conflict", || {
             matches!(last(&seen, &t[0]), Some(TransferState::Conflict { .. }))
         })
         .await;
@@ -1692,6 +1725,55 @@ mod tests {
         assert!(!names.contains(&"f (1).bin".to_owned()), "{names:?}");
         s.transfers.cancel(&p[0]).await.unwrap();
         s.sftp_remove(&id, dir, true).await.unwrap();
+    }
+
+    /// A resume never moves to another server: the saved host was edited to another fixture
+    /// server between the drop and the resume. Refused, and nothing is written there.
+    #[tokio::test]
+    async fn live_resume_refused_on_a_changed_server() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let relay = Relay::start().await;
+        let h = direct_host_at(&s, relay.port).await;
+        let o = session(&s, &h).await;
+        let dir = scratch(&s, &o).await;
+        let local = tempfile::tempdir().unwrap();
+        let f = local.path().join("big.bin");
+        std::fs::write(&f, random(BIG, 13)).unwrap();
+        let (seen, sink) = recorder();
+        relay.arm(BIG / 2);
+        let t = up(&s, &o.id, &[&f], &dir, &sink).await;
+        fails(&seen, &t[0]).await;
+        relay.disarm();
+        let edit = |port: u16| {
+            let mut form = s.get_host(h.clone()).unwrap();
+            form.port = Some(port);
+            s.save_host(form).unwrap();
+        };
+        // bastion1: another server with the same user and the same home.
+        edit(2202);
+        let other = session(&s, &h).await;
+        s.sftp_mkdir(&other.id, dir.clone()).await.unwrap();
+        let e = s.transfer_resume(auto(&s), &t[0]).await.unwrap_err();
+        assert!(
+            e.message.contains("The server for this transfer changed"),
+            "{e:?}"
+        );
+        assert!(s
+            .sftp_list(&other.id, dir.clone())
+            .await
+            .unwrap()
+            .is_empty());
+        // Still listed, and cancellable.
+        s.transfers.cancel(&t[0]).await.unwrap();
+        assert!(crate::transfers::is_empty(&s.transfers));
+        s.sftp_remove(&other.id, dir.clone(), true).await.unwrap();
+        edit(relay.port);
+        let o = session(&s, &h).await;
+        s.sftp_remove(&o.id, dir, true).await.unwrap();
     }
 
     #[tokio::test]
@@ -1758,6 +1840,7 @@ mod tests {
         // Locks once the remove has demonstrably started (a first folder is gone) and while
         // it demonstrably has not finished (others remain).
         let watch = session(&s, &h).await;
+        let t0 = std::time::Instant::now();
         loop {
             let n = s.sftp_list(&watch.id, dir.clone()).await.unwrap().len();
             assert!(
@@ -1767,6 +1850,11 @@ mod tests {
             if n < 40 {
                 break;
             }
+            assert!(
+                t0.elapsed() < std::time::Duration::from_secs(30),
+                "the remove never started"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         s.lock().await.unwrap();
         let r = tokio::time::timeout(std::time::Duration::from_secs(1), rm)

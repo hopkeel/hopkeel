@@ -120,6 +120,8 @@ pub struct Job {
     source: Mutex<Option<Ident>>,
     /// The target this transfer has claimed.
     key: Mutex<Option<Key>>,
+    /// The server (`user@host:port`) it first ran against; it never moves to another one.
+    server: Mutex<Option<String>>,
 }
 
 /// A transfer target across connections: the server (or "local") and the path there.
@@ -154,11 +156,24 @@ impl Job {
             target: Mutex::new(None),
             source: Mutex::new(None),
             key: Mutex::new(None),
+            server: Mutex::new(None),
         }
     }
 
     pub fn session(&self) -> OpenSftp {
         guard(&self.open).clone()
+    }
+
+    /// Refuses a session on another server than the one this transfer first ran against
+    /// (its saved host was edited): starting over there could overwrite unrelated files.
+    pub fn same_server(&self, o: &OpenSftp) -> Result<()> {
+        match guard(&self.server).as_deref() {
+            Some(s) if s != o.conn.endpoint() => Err(AppError::new(
+                "Conflict",
+                "The server for this transfer changed; start the transfer again",
+            )),
+            _ => Ok(()),
+        }
     }
 
     pub fn reopen(&self, o: OpenSftp) {
@@ -548,13 +563,23 @@ fn claimed(mgr: &TransferManager, id: &str) -> std::collections::HashSet<Key> {
         .collect()
 }
 
+/// Whether two claims overlap: the same server, and one path is the other or inside it (a
+/// folder transfer and a transfer into that folder would write the same files).
+fn overlaps(a: &Key, b: &Key) -> bool {
+    let (pa, pb) = (std::path::Path::new(&a.1), std::path::Path::new(&b.1));
+    a.0 == b.0 && (pa.starts_with(pb) || pb.starts_with(pa))
+}
+
 /// Claims `name` for this transfer, under the manager's lock, unless another transfer (live,
-/// paused or failed) has it.
+/// paused or failed) has it or a path overlapping it.
 fn claim(mgr: &TransferManager, id: &str, job: &Job, name: &str, key: Key) -> Result<()> {
     let runs = guard(&mgr.runs);
-    let taken = runs
-        .iter()
-        .any(|(other, e)| other != id && guard(&e.job.key).as_ref() == Some(&key));
+    let taken = runs.iter().any(|(other, e)| {
+        other != id
+            && guard(&e.job.key)
+                .as_ref()
+                .is_some_and(|k| overlaps(k, &key))
+    });
     if taken {
         return Err(AppError::new(
             "Conflict",
@@ -575,6 +600,8 @@ async fn target(
     ctl: &Ctl,
     o: &OpenSftp,
 ) -> Result<Option<String>> {
+    job.same_server(o)?;
+    guard(&job.server).get_or_insert_with(|| o.conn.endpoint().to_owned());
     let base = base(job, o).await?;
     let known = guard(&job.target).clone();
     if let Some(t) = known {
@@ -703,4 +730,21 @@ async fn run(mgr: &TransferManager, id: &str, job: &Job, ctl: &Ctl) -> Result<Op
 #[cfg(test)]
 pub fn is_empty(m: &TransferManager) -> bool {
     guard(&m.runs).is_empty()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claims_overlap_on_the_same_server_when_nested() {
+        let k = |s: &str, p: &str| (s.to_owned(), p.to_owned());
+        let tree = k("u@h:22", "/d/tree");
+        assert!(overlaps(&tree, &k("u@h:22", "/d/tree")));
+        assert!(overlaps(&tree, &k("u@h:22", "/d/tree/big.bin")));
+        assert!(overlaps(&k("u@h:22", "/d/tree/big.bin"), &tree));
+        assert!(!overlaps(&tree, &k("u@h:22", "/d/tree2")));
+        assert!(!overlaps(&tree, &k("u@h:22", "/d/other")));
+        assert!(!overlaps(&tree, &k("u@other:22", "/d/tree/big.bin")));
+    }
 }
