@@ -40,6 +40,14 @@ export const HOSTS: HostSummary[] = [
   host({ id: "h-edge", label: "edge-switch", hostname: "192.168.1.2", folder: ["lab"], username: "admin" }),
 ];
 
+// The Restore board's hosts (no env tags, its own routes).
+const RESTORE_HOSTS: HostSummary[] = [
+  host({ id: "r-prod", label: "prod-db", hostname: "10.0.4.12", chain_labels: ["bastion-eu", "db-jump"] }),
+  host({ id: "r-bastion", label: "bastion-eu", hostname: "10.0.0.2" }),
+  host({ id: "r-stg", label: "staging-web", hostname: "10.2.0.8", chain_labels: ["jump-stg"] }),
+  host({ id: "r-api", label: "api-1", hostname: "10.2.0.9" }),
+];
+
 const SCREEN = [
   "deploy@prod-db:~$ uptime",
   " 10:02:41 up 41 days,  3:12,  2 users,  load average: 0.31, 0.27, 0.22",
@@ -50,7 +58,7 @@ let next = 0;
 const enc = new TextEncoder();
 const RESULTS: Record<string, unknown> = {
   app_status: "Unlocked",
-  list_hosts: HOSTS,
+  list_hosts: location.search.includes("s=restore") ? RESTORE_HOSTS : HOSTS,
   list_views: [],
   recent_hosts: [],
   list_identities: [],
