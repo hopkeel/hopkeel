@@ -52,6 +52,8 @@ export type Session = {
   dropped: boolean;
   /** Auto-reconnect: try `n` (1-based) fires at `at` (ms); `at` 0 means it gave up after `n` tries. Owned by reconnect.ts. */
   retry: { n: number; at: number } | null;
+  /** Written once after the first output, then dropped (ruling P2: Docker's Open shell). Never saved. */
+  initialInput?: string;
 };
 export type Restored = { target: Target; title: string; pinned: boolean };
 
@@ -62,7 +64,10 @@ type Store = {
     target: { hostId?: string | null; quick?: string | null; local?: boolean },
     title?: string,
     tab?: string,
+    opts?: { initialInput?: string },
   ) => string;
+  /** Drops the session's initial input once it has been written. */
+  clearInitialInput: (id: string) => void;
   close: (id: string) => void;
   /** Closes every pane (session) of a tab. */
   closeTab: (tab: string) => void;
@@ -99,7 +104,7 @@ const isCancel = (e: SessionError) => e.kind === "Cancelled" || e.kind === "Host
 
 export const useSessions = create<Store>((set) => ({
   sessions: {},
-  open: (t, title, tab) => {
+  open: (t, title, tab, opts) => {
     const id = crypto.randomUUID();
     const target: Target = t.local
       ? { hostId: null, quick: null, local: true }
@@ -126,6 +131,7 @@ export const useSessions = create<Store>((set) => ({
           logStart: 0,
           logOpen: false,
           ...NO_TITLE,
+          ...(opts?.initialInput ? { initialInput: opts.initialInput } : {}),
         },
       },
     }));
@@ -133,6 +139,7 @@ export const useSessions = create<Store>((set) => ({
     if (tab === undefined) setActive(id);
     return id;
   },
+  clearInitialInput: (id) => set((s) => patch(s, id, () => ({ initialInput: undefined }))),
   // The backend session itself is closed by useSession's cleanup when the view unmounts.
   close: (id) =>
     set((s) => {

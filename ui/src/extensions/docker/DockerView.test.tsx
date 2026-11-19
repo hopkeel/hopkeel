@@ -1,0 +1,194 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { act } from "react";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { defineExtension, forgetExtensions } from "../registry";
+import { readExtPrefs, setOption, useExtStore } from "../prefs";
+import { useHosts } from "../../state/hosts";
+import { useSessions } from "../../state/sessions";
+import { useUi } from "../../state/ui";
+import { listSideViews, registerSideView, unregisterSideView } from "../../features/sidepane/views";
+import { addView, setMax, togglePane } from "../../features/sidepane/useSidePane";
+import { Rail } from "../../features/rail/Rail";
+import { setHidden, useRailPrefs } from "../../features/rail/prefs";
+import { host } from "../testManifest";
+import df from "./fixtures/df.txt?raw";
+import dfv from "./fixtures/dfv.txt?raw";
+import inspect from "./fixtures/inspect.txt?raw";
+import ps from "./fixtures/ps.txt?raw";
+import stats from "./fixtures/stats.txt?raw";
+import { resetDocker } from "./useDocker";
+import { DOCKER } from "./index";
+
+const exec = vi.hoisted(() => vi.fn());
+vi.mock("../../bindings", async (orig: () => Promise<Record<string, unknown>>) => ({
+  ...(await orig()),
+  commands: { extExec: exec },
+}));
+
+const out = (stdout: string, exit: number | null = 0) => ({ stdout, exit, truncated: false, warning: null });
+const READS: Record<string, string> = { ps, stats, system_df: df, df_verbose: dfv, inspect, logs: "line one\n" };
+const answer = (_r: unknown, _e: string, command: string) => Promise.resolve(out(READS[command] ?? ""));
+/** The calls of one row, as [command, args]. */
+const calls = (command: string) => exec.mock.calls.filter((c) => c[2] === command).map((c) => c[3] as string[]);
+
+beforeEach(() => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  resetDocker();
+  exec.mockReset().mockImplementation(answer);
+  localStorage.clear();
+  useExtStore.setState(readExtPrefs(), true);
+  useSessions.setState({ sessions: {} });
+  useHosts.setState({ hosts: [host()] });
+  useUi.setState({ active: "s1" });
+  const id = useSessions.getState().open({ hostId: "h1" }, undefined, "s1");
+  useSessions.setState((s) => ({
+    sessions: { ...s.sessions, [id]: { ...s.sessions[id]!, tab: "s1", state: "up", backendId: "b1" } },
+  }));
+  useUi.setState({ active: "s1" });
+  defineExtension(DOCKER);
+});
+afterEach(() => {
+  forgetExtensions();
+  vi.useRealTimers();
+});
+
+const view = (maximized = false) => {
+  const v = listSideViews().find((x) => x.id === "docker.containers");
+  const ctx = { tabId: "s1", hostId: "h1", backendId: "b1", route: { Session: "b1" }, maximized };
+  return render(<>{v?.render(ctx)}</>);
+};
+const group = (name: string) => screen.getByRole("button", { name: new RegExp(`^${name}`), expanded: true });
+
+it("groups by compose project and Standalone", async () => {
+  view();
+  await screen.findByText("app-api-1");
+  const names = screen.getAllByRole("button", { expanded: true }).map((b) => b.textContent);
+  expect(names[0]).toMatch(/^app.*2\/3 running$/);
+  expect(names[1]).toMatch(/^monitoring.*1\/1 running$/);
+  expect(names[2]).toMatch(/^Standalone.*1\/1 running$/);
+  expect(exec).toHaveBeenCalledWith({ Session: "b1" }, "docker", "ps", ["docker"]);
+});
+
+it("unhealthy makes count amber", async () => {
+  view();
+  await screen.findByText("app-api-1");
+  expect(within(group("monitoring")).getByText("1/1 running")).toHaveClass("warn-text");
+  expect(within(group("app")).getByText("2/3 running")).not.toHaveClass("warn-text");
+});
+
+it("env values masked until revealed", async () => {
+  view(true);
+  await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
+  await userEvent.click(await screen.findByRole("tab", { name: "Environment" }));
+  await screen.findByText("DATABASE_URL");
+  expect(screen.queryByText(/s3cret/)).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Reveal DATABASE_URL" }));
+  expect(screen.getByText("postgres://app:s3cret@db/app")).toBeInTheDocument();
+  // One at a time: revealing another hides the first.
+  await userEvent.click(screen.getByRole("button", { name: "Reveal NODE_ENV" }));
+  expect(screen.getByText("production")).toBeInTheDocument();
+  expect(screen.queryByText(/s3cret/)).toBeNull();
+  await userEvent.click(screen.getByRole("tab", { name: "Inspect" }));
+  expect(screen.getByText(/"Env"/)).toBeInTheDocument();
+  expect(screen.queryByText(/s3cret|production/)).toBeNull();
+});
+
+it("prune preview lists items before run", async () => {
+  view(true);
+  await userEvent.click(await screen.findByRole("button", { name: "Clean up" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: /Remove unused images/ }));
+  const dlg = await screen.findByRole("dialog");
+  expect(await within(dlg).findByText("ghcr.io/acme/api:1.41.0")).toBeInTheDocument();
+  expect(within(dlg).getByText("sha256:0b0b")).toBeInTheDocument();
+  expect(calls("prune")).toEqual([]);
+  await userEvent.click(within(dlg).getByRole("button", { name: "Remove 2 images" }));
+  await waitFor(() => expect(calls("prune")).toEqual([["docker", "image prune -a -f"]]));
+});
+
+it("Down asks for confirmation", async () => {
+  view(true);
+  await screen.findByText("app-api-1");
+  await userEvent.click(screen.getByRole("button", { name: "More actions for app" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: /Down/ }));
+  const dlg = await screen.findByRole("dialog");
+  expect(dlg).toHaveTextContent("app");
+  expect(calls("compose_action")).toEqual([]);
+  await userEvent.click(within(dlg).getByRole("button", { name: "Down" }));
+  await waitFor(() => expect(calls("compose_action")).toEqual([["docker", "app", "/srv/app/compose.yaml", "down"]]));
+});
+
+it("exit 127 shows No Docker", async () => {
+  exec.mockResolvedValue(out("", 127));
+  view();
+  expect(await screen.findByText("No Docker on this host")).toBeInTheDocument();
+  expect(calls("stats")).toEqual([]);
+});
+
+it("a project with several compose files has no project actions", async () => {
+  view(true);
+  await screen.findByText("app-api-1");
+  expect(screen.getByRole("button", { name: "Compose up monitoring" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Compose up app" })).toBeEnabled();
+});
+
+it("restart runs on the container id; open shell opens a tab with the exec as its first input", async () => {
+  act(() => setOption("docker", "cmd", "sudo -n docker"));
+  view();
+  await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
+  await userEvent.click(await screen.findByRole("button", { name: "Restart app-worker-1" }));
+  await waitFor(() => expect(calls("container_action")).toEqual([["sudo -n docker", "restart", "a71e09c4d2f8"]]));
+  await userEvent.click(screen.getByRole("button", { name: "Open shell in app-worker-1" }));
+  const opened = Object.values(useSessions.getState().sessions).find((s) => s.title === "app-worker-1");
+  expect(opened?.initialInput).toBe("sudo -n docker exec -it 'a71e09c4d2f8' sh\n");
+  expect(opened?.target.hostId).toBe("h1");
+});
+
+it("stopped containers hidden when the option is off", async () => {
+  act(() => setOption("docker", "stopped", false));
+  view();
+  await screen.findByText("app-api-1");
+  expect(screen.queryByText("app-migrate-1")).toBeNull();
+});
+
+it("no poll while the tab is hidden; a stale poll never overwrites a newer one", async () => {
+  useUi.setState({ active: "other" });
+  view();
+  await act(() => vi.advanceTimersByTimeAsync(65_000));
+  expect(calls("ps")).toEqual([]);
+  let first: (v: unknown) => void = () => {};
+  exec.mockImplementationOnce(() => new Promise((r) => (first = r)));
+  act(() => useUi.setState({ active: "s1" }));
+  await waitFor(() => expect(calls("ps")).toHaveLength(1));
+  await act(() => vi.advanceTimersByTimeAsync(31_000));
+  expect(await screen.findByText("app-api-1")).toBeInTheDocument();
+  first(out(ps.replace(/app-api-1/g, "stale-api-1")));
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  expect(screen.getByText("app-api-1")).toBeInTheDocument();
+  expect(screen.queryByText("stale-api-1")).toBeNull();
+});
+
+it("rail card: hidden by default, summary counts running containers", async () => {
+  const s = useSessions.getState().sessions[Object.keys(useSessions.getState().sessions)[0] ?? ""];
+  useUi.setState({ railOpen: true, cardsOpen: null });
+  useRailPrefs.setState({ collapsed: {}, order: [], hidden: {} });
+  render(<Rail tabId="s1" hostId="h1" session={s} />);
+  expect(screen.queryByText("Containers")).toBeNull();
+  act(() => setHidden(["docker.containers"], false));
+  expect(await screen.findByText("4 running", { selector: ".rcard-sum" })).toBeInTheDocument();
+});
+
+it("no poll while another region is maximized", async () => {
+  registerSideView({ id: "core.files", title: "Files", order: 10, render: () => null });
+  const ctx = { tabId: "s1", hostId: "h1", backendId: "b1", route: { Session: "b1" } };
+  togglePane(ctx);
+  addView(ctx, "core.files");
+  addView(ctx, "docker.containers");
+  setMax("s1", "core.files");
+  view();
+  await act(() => vi.advanceTimersByTimeAsync(65_000));
+  expect(calls("ps")).toEqual([]);
+  act(() => setMax("s1", null));
+  await waitFor(() => expect(calls("ps")).toHaveLength(1));
+  unregisterSideView("core.files");
+});

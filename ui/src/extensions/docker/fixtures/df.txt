@@ -1,0 +1,5 @@
+"27.3.1"
+{"Active":"19","Reclaimable":"1.9GB (22%)","Size":"8.4GB","TotalCount":"23","Type":"Images"}
+{"Active":"4","Reclaimable":"100MB (33%)","Size":"300MB","TotalCount":"5","Type":"Containers"}
+{"Active":"6","Reclaimable":"1.1GB (5%)","Size":"21GB","TotalCount":"9","Type":"Local Volumes"}
+{"Active":"0","Reclaimable":"3.1GB","Size":"3.1GB","TotalCount":"40","Type":"Build Cache"}

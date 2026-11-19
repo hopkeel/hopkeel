@@ -1,0 +1,137 @@
+import { expect, it } from "vitest";
+import df from "./fixtures/df.txt?raw";
+import dfv from "./fixtures/dfv.txt?raw";
+import inspect from "./fixtures/inspect.txt?raw";
+import ps from "./fixtures/ps.txt?raw";
+import stats from "./fixtures/stats.txt?raw";
+import {
+  fmtSize,
+  groupContainers,
+  parseDf,
+  parseInspect,
+  parseLabels,
+  parsePs,
+  parseStats,
+  previewItems,
+  shellInput,
+  sizeOf,
+} from "./parse";
+
+it("labels: a value holding commas (several config files, free text) stays whole", () => {
+  expect(
+    parseLabels(
+      "a.b=1,com.docker.compose.project.config_files=/x/compose.yml,/x/override.yml,desc=fast, small, x=y,z=",
+    ),
+  ).toEqual({
+    "a.b": "1",
+    "com.docker.compose.project.config_files": "/x/compose.yml,/x/override.yml",
+    desc: "fast, small, x=y",
+    z: "",
+  });
+  expect(parseLabels("")).toEqual({});
+});
+
+it("ps: every container, health from the status, compose labels read", () => {
+  const cs = parsePs(ps);
+  expect(cs.map((c) => c.name)).toEqual([
+    "app-api-1",
+    "app-worker-1",
+    "app-migrate-1",
+    "monitoring-grafana-1",
+    "watchtower",
+  ]);
+  const [api, , migrate, grafana, wt] = cs;
+  expect(api).toMatchObject({ id: "3f9c1a2b7e04", status: "Up 3 days · healthy", health: "healthy", running: true });
+  expect(api).toMatchObject({ project: "app", service: "api", files: ["/srv/app/compose.yaml"] });
+  expect(migrate).toMatchObject({ running: false, status: "Exited (0) 3 days ago" });
+  expect(grafana).toMatchObject({ health: "unhealthy", status: "Up 20 days · unhealthy" });
+  expect(grafana?.files).toHaveLength(2);
+  expect(wt).toMatchObject({ project: null, files: [] });
+});
+
+it("ps: fail-safe on junk, bad ids and the other runtime's shape", () => {
+  const out = [
+    "WARNING: something on stderr",
+    '{"ID":"$(id)","Names":"x","State":"running"}',
+    "[1,2]",
+    '{"Id":"abc123","Names":["web"],"State":"running","Status":"Up 2 minutes","Labels":{"com.docker.compose.project":"p","com.docker.compose.project.config_files":"rel/compose.yml"}}',
+  ].join("\n");
+  const cs = parsePs(out);
+  expect(cs).toHaveLength(1);
+  // A relative config file is never used in a command.
+  expect(cs[0]).toMatchObject({ id: "abc123", name: "web", project: "p", files: [] });
+});
+
+it("groups by compose project, Standalone last; only one valid file allows project actions", () => {
+  const gs = groupContainers(parsePs(ps));
+  expect(gs.map((g) => [g.name, g.running, g.containers.length, g.unhealthy])).toEqual([
+    ["app", 2, 3, false],
+    ["monitoring", 1, 1, true],
+    ["Standalone", 1, 1, false],
+  ]);
+  expect(gs[0]).toMatchObject({ compose: true, path: "/srv/app/compose.yaml", file: "/srv/app/compose.yaml" });
+  expect(gs[1]?.file).toBeNull();
+  expect(gs[2]).toMatchObject({ compose: false, file: null, path: "not part of a compose project" });
+});
+
+it("stats: CPU, memory and net I/O by id", () => {
+  const s = parseStats(stats);
+  expect(s.get("a71e09c4d2f8")).toEqual({ cpu: "18.4%", mem: "1.1GiB", net: "310MB / 95MB" });
+  expect(parseStats("not json\n")).toEqual(new Map());
+});
+
+it("system df: engine, counts and sizes", () => {
+  const d = parseDf(df);
+  expect(d?.engine).toBe("27.3.1");
+  expect(d?.images).toEqual({ total: 23, active: 19, size: 8.4e9, reclaim: 1.9e9 });
+  expect(d?.cache.reclaim).toBe(3.1e9);
+  expect(parseDf("")).toBeNull();
+});
+
+it("sizes: decimal and binary units", () => {
+  expect([sizeOf("1.9GB (22%)"), sizeOf("2.5kB"), sizeOf("1KiB"), sizeOf("0B"), sizeOf("?")]).toEqual([
+    1.9e9, 2500, 1024, 0, 0,
+  ]);
+  expect([fmtSize(8.4e9), fmtSize(21e9), fmtSize(3e8), fmtSize(4.2e7)]).toEqual(["8.4 GB", "21 GB", "0.3 GB", "42 MB"]);
+});
+
+it("prune preview lists exactly what each prune removes", () => {
+  expect(previewItems(dfv, "image")).toEqual([
+    { name: "ghcr.io/acme/api:1.41.0", size: "1.2GB" },
+    { name: "sha256:0b0b", size: "700MB" },
+  ]);
+  expect(previewItems(dfv, "container")).toEqual([{ name: "app-migrate-1", size: "100MB" }]);
+  expect(previewItems(dfv, "volume")).toEqual([{ name: "old_cache", size: "1.1GB" }]);
+  expect(previewItems(dfv, "builder")).toEqual([{ name: "mount / from exec /bin/sh -c npm ci", size: "3.1GB" }]);
+  // System prune here leaves volumes alone.
+  expect(previewItems(dfv, "system").map((i) => i.name)).toEqual([
+    "app-migrate-1",
+    "ghcr.io/acme/api:1.41.0",
+    "sha256:0b0b",
+    "mount / from exec /bin/sh -c npm ci",
+  ]);
+  expect(previewItems("junk", "image")).toEqual([]);
+});
+
+it("inspect: env split at the first =, and the raw text has every env value masked", () => {
+  const d = parseInspect(inspect);
+  expect(d?.env).toEqual([
+    ["NODE_ENV", "production"],
+    ["DATABASE_URL", "postgres://app:s3cret@db/app"],
+    ["QUEUE_CONCURRENCY", "8"],
+  ]);
+  expect(d?.text).toContain('"NODE_ENV=••••••••"');
+  expect(d?.text).not.toContain("s3cret");
+  expect(d?.text).not.toContain("production");
+  expect(d).toMatchObject({ restarts: 0, restart: "unless-stopped", command: "node worker.js" });
+  expect(d?.networks).toBe("app_default (172.20.0.4)");
+  expect(d?.mounts).toBe("app_uploads → /data");
+  expect(parseInspect("Error: No such object")).toBeNull();
+});
+
+it("open shell input: only a listed prefix and a valid id, quoted", () => {
+  expect(shellInput("sudo -n docker", "a71e09c4d2f8")).toBe("sudo -n docker exec -it 'a71e09c4d2f8' sh\n");
+  expect(shellInput("docker; id", "a71e")).toBeNull();
+  expect(shellInput("docker", "x'; id #")).toBeNull();
+  expect(shellInput("docker", "-it")).toBeNull();
+});

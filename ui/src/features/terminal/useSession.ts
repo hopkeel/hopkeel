@@ -8,7 +8,7 @@ import { useSettings } from "../../state/tabs";
 import { useHosts } from "../../state/hosts";
 import { rememberOs } from "../os/osCache";
 import { isUserInput, registerWriter, sendInput } from "../panes/panes";
-import { runStartup } from "../snippets/run";
+import { runStartup, writeText } from "../snippets/run";
 import { createFrameBatcher } from "./frameBatcher";
 
 /** Connects `tabId` once `term` exists (unless it is idle), and again on each reconnect (attempt change). */
@@ -33,16 +33,26 @@ export function useSession(tabId: string, term: Terminal | null) {
       unacked = 0;
     };
     const batcher = createFrameBatcher((c, done) => term.write(c, done), undefined, ack);
+    // Open shell's command (ruling P2) is written once, then dropped from the session. It replaces the startup snippet
+    // for that attempt: a snippet without a newline (or one waiting on its fill dialog) would land in the same line or
+    // inside the container's shell.
+    const initial = session.initialInput;
     // The host's startup snippet runs once per attempt, after the shell's first output (quick and local have none).
-    const startup = target.hostId
-      ? useHosts.getState().hosts.find((h) => h.id === target.hostId)?.startup_snippet
-      : null;
+    const startup =
+      target.hostId && !initial ? useHosts.getState().hosts.find((h) => h.id === target.hostId)?.startup_snippet : null;
     let sawOutput = false;
     let started = false;
     const maybeStartup = () => {
-      if (!startup || started || !sawOutput || !backendId || disposed) return;
+      if ((!startup && !initial) || started || !sawOutput || !backendId || disposed) return;
       started = true;
-      void runStartup(startup, backendId, () => !disposed);
+      const id = backendId;
+      const live = () => !disposed;
+      void (async () => {
+        if (startup) await runStartup(startup, id, live);
+        if (!initial || !live()) return;
+        useSessions.getState().clearInitialInput(tabId);
+        await writeText(id, initial);
+      })();
     };
     const onData = new Channel<ArrayBuffer>();
     onData.onmessage = (buf) => {

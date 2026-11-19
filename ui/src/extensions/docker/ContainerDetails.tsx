@@ -1,0 +1,151 @@
+import { useEffect, useState } from "react";
+import { copyText } from "../../app/clipboard";
+import { Confirm } from "../../features/hosts/common";
+import { setMax } from "../../features/sidepane/useSidePane";
+import { useSessions } from "../../state/sessions";
+import { Env, Logs, Overview } from "./DetailPanes";
+import { dotOf } from "./Groups";
+import { parseInspect, shellInput, type Container, type Details, type Group, type Usage } from "./parse";
+import { readDocker } from "./useDocker";
+import { ICON, MoreMenu, type DockerCtx } from "./ui";
+
+export const VIEW_ID = "docker.containers";
+const TABS = [
+  ["overview", "Overview"],
+  ["logs", "Logs"],
+  ["env", "Environment"],
+  ["inspect", "Inspect"],
+] as const;
+type Tab = (typeof TABS)[number][0];
+
+/** Open shell (ruling P2): a new tab to the same host whose first input is `<prefix> exec -it '<id>' sh`. */
+const openShell = (d: DockerCtx, c: Container) => {
+  const input = shellInput(d.prefix, c.id);
+  if (input && d.hostId) useSessions.getState().open({ hostId: d.hostId }, c.name, undefined, { initialInput: input });
+};
+
+function Actions({ c, d }: { c: Container; d: DockerCtx }) {
+  const [ask, setAsk] = useState<"stop" | "rm" | null>(null);
+  const act = (a: string) => d.run("container_action", [a, c.id]);
+  return (
+    <>
+      <button
+        className="dk-ib"
+        aria-label={`Open shell in ${c.name}`}
+        title="Open shell (new tab)"
+        disabled={!c.running || !d.hostId}
+        onClick={() => openShell(d, c)}
+      >
+        {ICON.shell}
+      </button>
+      <button className="dk-ib" aria-label={`Restart ${c.name}`} title="Restart" onClick={() => void act("restart")}>
+        {ICON.restart}
+      </button>
+      <MoreMenu
+        label={`More actions for ${c.name}`}
+        items={[
+          c.running
+            ? { id: "stop", label: "Stop…", onClick: () => setAsk("stop") }
+            : { id: "start", label: "Start", onClick: () => void act("start") },
+          c.state === "paused"
+            ? { id: "unpause", label: "Unpause", onClick: () => void act("unpause") }
+            : { id: "pause", label: "Pause", disabled: !c.running, onClick: () => void act("pause") },
+          { id: "copy", label: "Copy container ID", onClick: () => void copyText(c.id).catch(() => {}) },
+          { id: "rm", label: "Remove container…", danger: true, sep: true, onClick: () => setAsk("rm") },
+        ]}
+      />
+      {ask && (
+        <Confirm
+          title={`${ask === "rm" ? "Remove" : "Stop"} ${c.name}?`}
+          body={
+            ask === "rm"
+              ? "Removes the container and its writable layer. Its volumes stay."
+              : "The container stops. Start it again from this menu."
+          }
+          action={ask === "rm" ? "Remove" : "Stop"}
+          onConfirm={() => act(ask)}
+          onClose={() => setAsk(null)}
+        />
+      )}
+    </>
+  );
+}
+
+/** One container: inline under its row, or the right panel when maximized. The parent keys it by container id. */
+export function ContainerDetails({
+  c,
+  g,
+  u,
+  d,
+  max,
+}: {
+  c: Container;
+  g: Group;
+  u?: Usage;
+  d: DockerCtx;
+  max: boolean;
+}) {
+  const [tab, setTab] = useState<Tab>("overview");
+  const [info, setInfo] = useState<Details | null | undefined>(undefined);
+  const { key, prefix } = d;
+  useEffect(() => {
+    let live = true;
+    void readDocker(key, prefix, "inspect", [c.id]).then((o) => live && setInfo(o === null ? null : parseInspect(o)));
+    return () => {
+      live = false;
+    };
+  }, [key, prefix, c.id]);
+  const tabs = (
+    <div role="tablist" aria-label="Container detail" className="dk-tabs">
+      {TABS.map(([id, label]) => (
+        <button key={id} className="dk-tab" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
+          {label}
+        </button>
+      ))}
+    </div>
+  );
+  const missing = <p className="dk-note">{info === undefined ? "Reading…" : "Could not inspect this container."}</p>;
+  const body = (
+    <div role="tabpanel" className="dk-tbody">
+      {tab === "overview" && <Overview c={c} g={g} u={u} info={info} max={max} />}
+      {tab === "logs" && <Logs d={d} id={c.id} />}
+      {tab === "env" && (info ? <Env info={info} /> : missing)}
+      {tab === "inspect" && (info ? <pre className="dk-pre">{info.text}</pre> : missing)}
+    </div>
+  );
+  if (max)
+    return (
+      <section aria-label="Container details" className="dk-detail">
+        <div className="dk-dhead">
+          <span className={`dk-dot ${dotOf(c)}`} />
+          <h2 className="dk-h2">{c.name}</h2>
+          <span className="dk-dim">{g.compose ? `service of ${g.name}` : "standalone container"}</span>
+          <span className="dk-grow" />
+          <Actions c={c} d={d} />
+        </div>
+        {tabs}
+        {body}
+      </section>
+    );
+  return (
+    <div className="dk-card">
+      {tabs}
+      {body}
+      <div className="dk-cardbar">
+        <button className="dk-ib dk-ob" aria-label={`Logs for ${c.name}`} title="Logs" onClick={() => setTab("logs")}>
+          {ICON.logs}
+        </button>
+        <Actions c={c} d={d} />
+        <span className="dk-grow" />
+        <button
+          className="dk-ib dk-ob"
+          aria-label={`Open ${c.name} in full view`}
+          title="Full view"
+          onClick={() => setMax(d.tabId, VIEW_ID)}
+        >
+          {ICON.full}
+        </button>
+      </div>
+    </div>
+  );
+}

@@ -1,7 +1,8 @@
 import { setWhere } from "../extensions/prefs";
+import { DOCKER } from "../extensions/docker";
 import { defineExtension } from "../extensions/registry";
 
-/** Stand-in extensions for the Extensions and Cards boards (harness only; Tasks 15–16 add the real ones). */
+/** The Extensions and Cards boards: the real Docker manifest (board "where") and a stand-in Host Stats (board version). */
 export function defineBoardExtensions() {
   const every = (choices: [string, string][], d: string) => ({
     key: "every",
@@ -10,31 +11,7 @@ export function defineBoardExtensions() {
     choices: choices.map(([value, label]) => ({ value, label })),
     default: d,
   });
-  defineExtension({
-    id: "docker",
-    name: "Docker",
-    version: "1.2.0",
-    publisher: "Hopline",
-    blurb: "Compose projects, containers, logs, clean up",
-    permissions: [
-      "Runs docker commands on the host over your SSH session",
-      "Reads container logs and environment (values hidden until revealed)",
-    ],
-    options: [
-      every(
-        [
-          ["10", "10 seconds"],
-          ["30", "30 seconds"],
-          ["60", "1 minute"],
-        ],
-        "30",
-      ),
-      { key: "stopped", label: "Stopped containers", kind: "boolean", default: true },
-      { key: "preview", label: "Always preview before pruning", kind: "boolean", default: true },
-    ],
-    sideViews: [{ id: "containers", title: "Docker", order: 20, render: () => "containers" }],
-    railCards: [{ id: "containers", title: "Containers", order: 70, render: () => "3 running" }],
-  });
+  defineExtension(DOCKER);
   setWhere("docker", { mode: "match", tags: ["docker"], folders: ["prod/"] });
   defineExtension({
     id: "hoststats",

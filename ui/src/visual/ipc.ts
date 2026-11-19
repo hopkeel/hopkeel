@@ -2,6 +2,20 @@
 import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { HostSummary, LocalInfo, RemoteEntryDto, TunnelDto } from "../bindings";
+import df from "../extensions/docker/fixtures/df.txt?raw";
+import dfv from "../extensions/docker/fixtures/dfv.txt?raw";
+import inspect from "../extensions/docker/fixtures/inspect.txt?raw";
+import ps from "../extensions/docker/fixtures/ps.txt?raw";
+import stats from "../extensions/docker/fixtures/stats.txt?raw";
+
+const DOCKER_OUT: Record<string, string> = {
+  ps,
+  stats,
+  system_df: df,
+  df_verbose: dfv,
+  inspect,
+  logs: "10:01:58  INFO  job queue=emails picked=24 ok=24 failed=0\n10:02:03  WARN  thumbs: source image too large\n",
+};
 
 const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "hostname">): HostSummary => ({
   folder: [],
@@ -284,6 +298,12 @@ mockIPC(
       return `backend-${next++}`;
     }
     if (cmd === "passphrase_age_days") return 12;
+    if (cmd === "ext_exec") {
+      // Task 16: the Docker rows answer with the fixture's fake docker output.
+      const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
+      const stdout = typeof a.command === "string" ? (DOCKER_OUT[a.command] ?? "") : "";
+      return { stdout, exit: 0, truncated: false, warning: null };
+    }
     if (cmd in TWO_STEP_RESULTS) return TWO_STEP_RESULTS[cmd];
     if (cmd === "submit_unlock_code") {
       // Task 32: 000000 is wrong, 111111 locks out for 30 s, anything else unlocks.

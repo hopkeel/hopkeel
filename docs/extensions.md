@@ -48,3 +48,13 @@ An extension runs nothing on a host except through
   timeout. It returns `{ stdout, exit, truncated, warning }`, and a non-zero exit is a result,
   not an error.
 - `stdout` holds stderr too. A row whose output gets parsed should end in `2>/dev/null`.
+
+## Docker (`ui/src/extensions/docker/`)
+
+- Rows `docker.*` in `ext.rs`; the first argument is always the Docker command option (`docker`,
+  `sudo -n docker`, `podman`). `ps` exiting 127 shows "No Docker on this host".
+- Compose project actions run `compose -p <project> -f <file>` and only when the project has exactly
+  one compose file that passes the AbsPath rule (several files would drop the override).
+- Each prune removes what the `df_verbose` preview lists: images with no container, stopped
+  containers, unused volumes, unused build cache; `system` is the first three (no volumes).
+- Environment values and logs live only in component state; the Inspect text has every env value masked.

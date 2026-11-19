@@ -84,3 +84,27 @@ it("a reconnect during the snippet fetch writes nothing for the stale attempt", 
   await tick();
   expect(sessionWrite).not.toHaveBeenCalled();
 });
+
+it("initial input written once instead of the startup snippet, and not again on reconnect", async () => {
+  sessionWrite.mockClear();
+  slow.on = false;
+  useHosts.setState({ hosts: [{ id: "h1", startup_snippet: "s1" } as never] });
+  const id = useSessions
+    .getState()
+    .open({ hostId: "h1" }, "web", undefined, { initialInput: "docker exec -it 'a1' sh\n" });
+  renderHook(() => useSession(id, term()), { wrapper: StrictMode });
+  await tick();
+  expect(sessionWrite).not.toHaveBeenCalled();
+  chans[chans.length - 2]?.onmessage(new ArrayBuffer(2));
+  await tick();
+  const sent = sessionWrite.mock.calls.map((c) => new TextDecoder().decode(new Uint8Array(c[1] as number[])));
+  expect(sent).toEqual(["docker exec -it 'a1' sh\n"]);
+  expect(useSessions.getState().sessions[id]?.initialInput).toBeUndefined();
+  useSessions.getState().reconnect(id);
+  await tick();
+  chans[chans.length - 2]?.onmessage(new ArrayBuffer(2));
+  await tick();
+  // The reconnect is a plain attempt again: the startup snippet runs, the exec does not.
+  expect(sessionWrite).toHaveBeenCalledTimes(2);
+  expect(new TextDecoder().decode(new Uint8Array(sessionWrite.mock.calls[1]?.[1] as number[]))).toBe("echo 1");
+});

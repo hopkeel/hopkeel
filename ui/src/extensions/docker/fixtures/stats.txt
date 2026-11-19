@@ -1,0 +1,4 @@
+{"BlockIO":"0B / 0B","CPUPerc":"6.10%","Container":"3f9c1a2b7e04","ID":"3f9c1a2b7e04","MemPerc":"5.20%","MemUsage":"412MiB / 7.6GiB","Name":"app-api-1","NetIO":"1.2GB / 800MB","PIDs":"11"}
+{"BlockIO":"0B / 0B","CPUPerc":"18.40%","Container":"a71e09c4d2f8","ID":"a71e09c4d2f8","MemPerc":"14.10%","MemUsage":"1.1GiB / 7.6GiB","Name":"app-worker-1","NetIO":"310MB / 95MB","PIDs":"9"}
+{"BlockIO":"0B / 0B","CPUPerc":"0.90%","Container":"4d3c2b1a0f9e","ID":"4d3c2b1a0f9e","MemPerc":"2.70%","MemUsage":"210MiB / 7.6GiB","Name":"monitoring-grafana-1","NetIO":"12MB / 40MB","PIDs":"14"}
+{"BlockIO":"0B / 0B","CPUPerc":"0.00%","Container":"7f6e5d4c3b2a","ID":"7f6e5d4c3b2a","MemPerc":"0.20%","MemUsage":"18MiB / 7.6GiB","Name":"watchtower","NetIO":"2MB / 1MB","PIDs":"6"}

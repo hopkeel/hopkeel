@@ -22,6 +22,7 @@ import { useSessions } from "../state/sessions";
 import { TABS_KEY } from "../state/tabs";
 import { openEditor, setActive, useUi } from "../state/ui";
 import { defineBoardExtensions } from "./extensions";
+import { setWhere } from "../extensions/prefs";
 
 // A stand-in extension card so the card menu shows its provider line and "Extension settings…" (M2 content).
 registerRailCard({
@@ -241,6 +242,18 @@ if (scenario === "states") {
     t("x2", "assets/ (38 files)", { type: "Running", data: { done: 1_240_000, total: 6_200_000 } });
     t("x3", "logs/access.log.gz", { type: "Queued" });
   }
+} else if (scenario.startsWith("docker")) {
+  // Task 16: the real Docker view (ext_exec mocked with the fixture's fake docker output) below the real Files view,
+  // in the Sidepane board's frame; docker-max maximizes it (SidepaneMax board). app-worker-1 is selected, as on both.
+  setWhere("docker", { mode: "all" });
+  useUi.setState({ railOpen: false });
+  focus = s.open({ hostId: "h-prod-db" }, "prod-db");
+  up(focus, ["bastion-eu", "db-jump", "prod-db"]);
+  const ctx = { tabId: focus, hostId: "h-prod-db", backendId: null, route: null };
+  togglePane(ctx);
+  addView(ctx, "core.files");
+  addView(ctx, "docker.containers");
+  if (scenario === "docker-max") setMax(focus, "docker.containers");
 } else if (scenario.startsWith("sidepane")) {
   // Sidepane board frame: stand-in Files and Docker views (their bodies arrive with Tasks 10+); the rail is closed as on the board.
   registerSideView({
@@ -329,6 +342,16 @@ const openHostEditor = () => {
   openEditor("host", "h-prod-db");
   requestAnimationFrame(openHostEditor);
 };
+// Docker scenes: select app-worker-1 once the polled list is there.
+const pickWorker = () => {
+  const row = [...document.querySelectorAll<HTMLButtonElement>(".dk-crow")].find((b) =>
+    b.textContent?.includes("app-worker-1"),
+  );
+  if (!row) return void requestAnimationFrame(pickWorker);
+  row.click();
+  row.blur();
+  ready();
+};
 const settle = () => {
   if (scenario === "unlock-code") {
     if (!document.querySelector(".code-input")) return void requestAnimationFrame(settle);
@@ -360,7 +383,8 @@ const settle = () => {
   } else if (scenario === "extensions-cards") {
     if (focus) useUi.setState({ cardsOpen: focus });
     ready();
-  } else if (scenario === "local-settings") {
+  } else if (scenario.startsWith("docker")) pickWorker();
+  else if (scenario === "local-settings") {
     useUi.setState({ settingsFocus: "local" });
     openSettings();
   } else ready();
