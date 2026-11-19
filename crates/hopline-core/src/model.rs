@@ -134,6 +134,9 @@ pub struct Host {
     /// Run the read-only OS probe after the shell opens. `None` inherits (nearest folder, then the app setting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detect_os: Option<bool>,
+    /// Forward the local SSH agent to the host's shell. `None` inherits (nearest folder, then off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_forward: Option<bool>,
     /// Dial the route's first hop through this proxy. `None` inherits (nearest folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Proxy>,
@@ -165,6 +168,9 @@ pub struct FolderSettings {
     /// Run the read-only OS probe after the shell opens. `None` inherits (nearest folder, then the app setting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detect_os: Option<bool>,
+    /// Forward the local SSH agent to the host's shell. `None` inherits (nearest folder, then off).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_forward: Option<bool>,
     /// Dial the route's first hop through this proxy. `None` inherits (nearest folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Proxy>,
@@ -398,6 +404,7 @@ mod tests {
     fn host() -> Host {
         Host {
             detect_os: None,
+            agent_forward: None,
             totp: None,
             id: EntityId::new(),
             slug: "web".into(),

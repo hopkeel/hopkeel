@@ -17,6 +17,8 @@ pub struct PtyRequest {
     pub rows: u16,
     pub term: String,
     pub env: BTreeMap<String, String>,
+    /// Ask the server to open agent channels back to us (the resolved host's `agent_forward`).
+    pub agent_forward: bool,
 }
 
 /// In channel order; `Exit` (if any) always precedes the final `Closed`.
@@ -59,6 +61,11 @@ impl Connection {
         let mut ch = self.handle.channel_open_session().await?;
         ch.request_pty(true, &pty.term, pty.cols.into(), pty.rows.into(), 0, 0, &[])
             .await?;
+        if pty.agent_forward {
+            // Only now may this connection's handler accept agent channels.
+            self.agent.allow();
+            ch.agent_forward(false).await?;
+        }
         // No reply wanted: servers commonly refuse env vars, which is fine.
         for (k, v) in &pty.env {
             ch.set_env(false, k, v).await?;

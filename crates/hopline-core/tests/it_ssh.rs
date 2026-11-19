@@ -303,6 +303,7 @@ async fn shell(c: &Connection) -> ShellChannel {
         rows: 24,
         term: "xterm-256color".into(),
         env: [("LANG".to_string(), "C.UTF-8".to_string())].into(),
+        agent_forward: false,
     }))
     .await
     .unwrap()
@@ -1351,6 +1352,7 @@ fn build_hops_from_vault_inheritance() {
     }
     let host = |label: &str, port, identity: Option<&Identity>| Host {
         detect_os: None,
+        agent_forward: None,
         totp: None,
         id: EntityId::new(),
         slug: String::new(),
@@ -2079,4 +2081,64 @@ async fn totp_autofill_auto_send_prefill_and_rejected() {
             assert!(!l.text.contains(c.as_str()), "code in {l:?}");
         }
     }
+}
+
+/// Connects with the test agent as the forwarding target, opens a shell with `forward`, runs
+/// `ssh-add -l` on the host and returns what it printed.
+async fn ssh_add_l(forward: bool) -> String {
+    let agent = spawn_agent();
+    let (c, _) = within(Connection::connect_with(
+        hop(ResolvedAuth::Agent),
+        &known(Some(host_pub("direct"))),
+        Scripted::new(),
+        Transport::Tcp,
+        Some(agent.sock.clone()),
+        CONNECT_TIMEOUT,
+    ))
+    .await
+    .unwrap();
+    let mut sh = within(c.open_shell(PtyRequest {
+        cols: 200,
+        rows: 24,
+        term: "xterm-256color".into(),
+        env: Default::default(),
+        agent_forward: forward,
+    }))
+    .await
+    .unwrap();
+    sh.write(b"ssh-add -l 2>&1; echo done-$((1+1))\n")
+        .await
+        .unwrap();
+    let mut out = String::new();
+    timeout(T, async {
+        while let Some(ev) = sh.events.recv().await {
+            if let ShellEvent::Data(b) = ev {
+                out.push_str(&String::from_utf8_lossy(&b));
+                if out.lines().any(|l| l.trim_end_matches('\r') == "done-2") {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap();
+    out
+}
+
+#[tokio::test]
+async fn agent_forward_lists_keys_on_target() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let out = ssh_add_l(true).await;
+    assert!(out.contains("ED25519"), "{out}");
+}
+
+#[tokio::test]
+async fn agent_forward_off_by_default() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let out = ssh_add_l(false).await;
+    assert!(out.contains("Could not open a connection"), "{out}");
 }

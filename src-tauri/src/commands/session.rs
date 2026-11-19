@@ -284,6 +284,7 @@ struct Prepared {
     known: KnownHosts,
     /// The host's or a folder's OS-probe override; `None` leaves it to the app setting.
     detect_os: Option<bool>,
+    agent_forward: bool,
 }
 
 impl AppState {
@@ -387,17 +388,18 @@ impl AppState {
     /// reads the known-hosts file. Run it through `blocking`.
     /// `log` gets a warning for a hop whose one-time-code key cannot be read.
     fn prepare(&self, target: &Target, log: &ConnLog) -> Result<Prepared> {
-        let (hops, terminal, env, detect_os) = self.with(|u| match target {
+        let (hops, terminal, env, detect_os, agent_forward) = self.with(|u| match target {
             Target::Host(id) => {
                 let r = u.vault.resolve_host(*id)?;
                 let hops = build_hops(&u.vault, &u.keys, *id, log)?;
-                Ok((hops, r.terminal, r.env, r.detect_os))
+                Ok((hops, r.terminal, r.env, r.detect_os, r.agent_forward))
             }
             Target::Quick(user, host, port) => Ok((
                 vec![quick_hop(user, host, *port)],
                 None,
                 BTreeMap::new(),
                 None,
+                false,
             )),
         })?;
         let known = self.known_hosts()?;
@@ -407,6 +409,7 @@ impl AppState {
             env,
             known,
             detect_os,
+            agent_forward,
         })
     }
 
@@ -447,6 +450,7 @@ impl AppState {
             env,
             known,
             detect_os: os_override,
+            agent_forward,
         } = {
             let (t, l) = (target.clone(), log.clone());
             blocking(self, move |s| s.prepare(&t, &l)).await?
@@ -463,6 +467,7 @@ impl AppState {
                 rows,
                 term,
                 env,
+                agent_forward,
             })
             .await
         {
@@ -886,6 +891,7 @@ mod tests {
                 tags: vec![],
                 terminal: None,
                 detect_os: None,
+                agent_forward: None,
             })
             .unwrap();
         let auto = Arc::new(AutoAnswer {
@@ -1003,6 +1009,7 @@ mod tests {
             vec!["audited".into()],
             crate::commands::hosts::FolderSettingsForm {
                 detect_os: Some(false),
+                agent_forward: None,
                 ..Default::default()
             },
         )
@@ -1024,6 +1031,7 @@ mod tests {
             tags: vec![],
             terminal: None,
             detect_os: None,
+            agent_forward: None,
         };
         let host = s.save_host(form.clone()).unwrap();
         let auto = Arc::new(AutoAnswer {
@@ -1143,6 +1151,7 @@ mod tests {
                 tags: vec![],
                 terminal: None,
                 detect_os: None,
+                agent_forward: None,
             })
             .unwrap();
         let auto = Arc::new(AutoAnswer {
@@ -1407,6 +1416,7 @@ mod tests {
             tags: vec![],
             terminal,
             detect_os: None,
+            agent_forward: None,
         }
     }
 
@@ -1423,6 +1433,7 @@ mod tests {
                 startup_snippet: None,
                 terminal: Some(terminal),
                 detect_os: None,
+                agent_forward: None,
             },
         )
         .unwrap();
@@ -1583,6 +1594,7 @@ mod tests {
             tags: vec![],
             terminal: None,
             detect_os: None,
+            agent_forward: None,
         })
         .unwrap()
     }

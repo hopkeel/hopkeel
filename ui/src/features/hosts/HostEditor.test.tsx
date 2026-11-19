@@ -12,6 +12,7 @@ const empty = {
   startup_snippet: null,
   terminal: null,
   detect_os: null,
+  agent_forward: null,
 };
 vi.mock("../../bindings", () => ({
   commands: {
@@ -32,6 +33,7 @@ vi.mock("../../bindings", () => ({
       tags: [],
       terminal: null,
       detect_os: null,
+      agent_forward: null,
     })),
     getFolderSettings: vi.fn(async (f: string[]) => (f.join("/") === "prod" ? { ...empty, identity: "i1" } : empty)),
     saveHost: vi.fn(async () => "h1"),
@@ -187,6 +189,19 @@ it("the OS probe inherits the nearest folder, then Settings, and saves Inherit/O
   expect(screen.getByRole("group", { name: "Detect the remote OS" })).toHaveTextContent("overrides prod: Off");
   await save();
   expect(saved()).toMatchObject({ detect_os: true });
+});
+
+it("editor shows warning when enabled", async () => {
+  await open();
+  const box = screen.getByRole("checkbox", { name: "Forward my SSH agent" });
+  expect(box).not.toBeChecked();
+  expect(screen.queryByText(/Anyone with root on this host/)).toBeNull();
+  await userEvent.click(box);
+  expect(
+    screen.getByText("Anyone with root on this host can use your agent while you are connected."),
+  ).toBeInTheDocument();
+  await save();
+  expect(saved()).toMatchObject({ agent_forward: true });
 });
 
 it("with no folder setting the OS probe inherits the Settings default", async () => {

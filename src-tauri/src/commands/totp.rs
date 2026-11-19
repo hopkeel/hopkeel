@@ -314,6 +314,7 @@ mod tests {
             tags: vec![],
             terminal: None,
             detect_os: None,
+            agent_forward: None,
         }
     }
 

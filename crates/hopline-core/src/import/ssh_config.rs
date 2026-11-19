@@ -179,6 +179,7 @@ struct St {
 fn new_host(label: &str, hostname: &str, port: Option<u16>, identity: Option<EntityId>) -> Host {
     Host {
         detect_os: None,
+        agent_forward: None,
         totp: None,
         id: EntityId::new(),
         slug: String::new(),

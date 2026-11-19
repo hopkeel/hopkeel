@@ -159,6 +159,7 @@ mod tests {
                 tags: vec![],
                 terminal: None,
                 detect_os: None,
+                agent_forward: None,
             })
             .unwrap();
         let e = s.delete_snippet(id.clone()).unwrap_err();

@@ -11,6 +11,7 @@ const empty = {
   startup_snippet: null,
   terminal: null,
   detect_os: null,
+  agent_forward: null,
 };
 it("inherited jump list containing the host is cut to the hops before it", () => {
   const chain: Level[] = [

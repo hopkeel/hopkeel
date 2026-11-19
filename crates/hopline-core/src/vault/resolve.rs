@@ -19,6 +19,8 @@ pub struct ResolvedHost {
     /// Whether to probe the remote OS: host, then the nearest folder that sets it (on its own, not with `terminal`).
     /// `None`: the app setting decides.
     pub detect_os: Option<bool>,
+    /// Host, then the nearest folder that sets it; off by default.
+    pub agent_forward: bool,
     /// Host, then the resolved identity's own (a code key belongs to an account), then the folders nearest first;
     /// the secret is still sealed.
     pub totp: Option<(TotpSource, TotpConfig)>,
@@ -159,6 +161,10 @@ impl Vault {
             detect_os: host
                 .detect_os
                 .or_else(|| chain.iter().rev().find_map(|s| s.detect_os)),
+            agent_forward: host
+                .agent_forward
+                .or_else(|| chain.iter().rev().find_map(|s| s.agent_forward))
+                .unwrap_or(false),
             jump: self.jump_of(id)?,
             proxy,
             terminal: host

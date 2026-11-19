@@ -90,7 +90,7 @@ export const loadChain = (folder: string[]): Promise<Level[]> =>
 export const levelName = (path: string[]) => path[path.length - 1] ?? useHosts.getState().vault?.name ?? "vault root";
 
 /** Nearest folder that sets `key`, as core resolves identity, jump, startup snippet, terminal and the OS probe. */
-export function nearest<K extends "identity" | "jump" | "terminal" | "startup_snippet" | "detect_os">(
+export function nearest<K extends "identity" | "jump" | "terminal" | "startup_snippet" | "detect_os" | "agent_forward">(
   chain: Level[],
   key: K,
 ): Inherited<NonNullable<FolderSettingsForm[K]>> {
@@ -393,6 +393,37 @@ export function DetectOsRow({
         <option value="on">On</option>
         <option value="off">Off</option>
       </select>
+    </InheritRow>
+  );
+}
+
+export const AGENT_WARNING = "Anyone with root on this host can use your agent while you are connected.";
+
+/** Agent forwarding: a checkbox showing the effective value; ticking sets it here, the reset arrow inherits again. */
+export function AgentForwardRow({
+  value,
+  chain,
+  onChange,
+}: Readonly<{ value: boolean | null; chain: Level[]; onChange: (v: boolean | null) => void }>) {
+  const inh = nearest(chain, "agent_forward");
+  const inherited = inh ? { value: onOff(inh.value), from: inh.from } : { value: "Off", from: "default" };
+  const on = value ?? inh?.value ?? false;
+  return (
+    <InheritRow label="Agent forwarding" own={value !== null} inherited={inherited} reset={() => onChange(null)}>
+      <label className="check">
+        <input
+          type="checkbox"
+          checked={on}
+          aria-describedby="agent-warning"
+          onChange={(e) => onChange(e.target.checked)}
+        />{" "}
+        Forward my SSH agent
+      </label>
+      {on && (
+        <p id="agent-warning" role="note" className="warn">
+          {AGENT_WARNING}
+        </p>
+      )}
     </InheritRow>
   );
 }

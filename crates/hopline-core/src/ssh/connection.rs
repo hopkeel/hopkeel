@@ -13,6 +13,7 @@ use tokio::net::TcpStream;
 use tokio::sync::{oneshot, watch};
 use tokio::time::Instant;
 
+use super::agent_fwd::{pipe, AgentFwd};
 use super::auth::{authenticate, Hop, HostKeyDecision, Prompter};
 use super::known_hosts::{fingerprint, randomart, HostKeyStatus, KnownHosts};
 use super::log::ConnLog;
@@ -48,6 +49,7 @@ pub struct Connection {
     pub(crate) parent: Option<Arc<Connection>>,
     /// Its sender lives in the session's handler, so it is dropped when the session ends.
     alive: watch::Receiver<()>,
+    pub(crate) agent: Arc<AgentFwd>,
 }
 
 /// Where a host key accepted with `AcceptAndSave` lands, owned by the caller.
@@ -67,6 +69,7 @@ pub(crate) struct Client {
     /// outlives the attempt and must not write into its log on a later rekey.
     log: Option<ConnLog>,
     _alive: watch::Sender<()>,
+    agent: Arc<AgentFwd>,
 }
 
 impl Client {
@@ -214,6 +217,23 @@ impl client::Handler for Client {
                 names.kex.as_ref(),
                 names.cipher.as_ref()
             ));
+        }
+        Ok(())
+    }
+
+    async fn server_channel_open_agent_forward(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> std::result::Result<(), CoreError> {
+        match self.agent.open().await {
+            Some(agent) => {
+                reply.accept().await;
+                pipe(channel, agent);
+            }
+            // Dropping the handle rejects the channel.
+            None => drop(reply),
         }
         Ok(())
     }
@@ -374,6 +394,11 @@ impl Connection {
         // Dropped when this attempt ends, which cancels a host-key prompt still pending.
         let (_cancel, cancel) = oneshot::channel();
         let (alive_tx, alive) = watch::channel(());
+        let agent = Arc::new(AgentFwd {
+            allowed: Default::default(),
+            sock: agent_sock.clone(),
+            log: log.clone(),
+        });
         let handler = Client {
             hop: hop.label.clone(),
             host: hop.host.clone(),
@@ -384,6 +409,7 @@ impl Connection {
             cancel,
             log: Some(log.clone()),
             _alive: alive_tx,
+            agent: agent.clone(),
         };
         let mut handle = match transport {
             Transport::Tcp => {
@@ -406,6 +432,7 @@ impl Connection {
             label: hop.label,
             parent: None,
             alive,
+            agent,
         })
     }
 }

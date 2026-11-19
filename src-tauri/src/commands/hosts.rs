@@ -186,6 +186,8 @@ pub struct HostForm {
     pub terminal: Option<TerminalForm>,
     /// Run the read-only OS probe on connect: `None` inherits (nearest folder, then Settings).
     pub detect_os: Option<bool>,
+    /// Forward the local SSH agent to the host: `None` inherits (nearest folder, then off).
+    pub agent_forward: Option<bool>,
     /// Dial the first hop through this proxy; `None` inherits.
     pub proxy: Option<ProxyForm>,
     /// Connect directly; stops proxy inheritance. Excludes `proxy`.
@@ -203,6 +205,8 @@ pub struct FolderSettingsForm {
     pub terminal: Option<TerminalForm>,
     /// Run the read-only OS probe on connect: `None` inherits (nearest folder, then Settings).
     pub detect_os: Option<bool>,
+    /// Forward the local SSH agent to the host: `None` inherits (nearest folder, then off).
+    pub agent_forward: Option<bool>,
     pub proxy: Option<ProxyForm>,
     pub no_proxy: bool,
 }
@@ -399,6 +403,7 @@ impl AppState {
                 tags: h.tags.clone(),
                 terminal: h.terminal.clone().map(Into::into),
                 detect_os: h.detect_os,
+                agent_forward: h.agent_forward,
                 proxy: h.proxy.as_ref().map(ProxyForm::load),
                 no_proxy: h.no_proxy,
             })
@@ -459,6 +464,7 @@ impl AppState {
                             tags: form.tags,
                             terminal: form.terminal.map(Into::into),
                             detect_os: form.detect_os,
+                            agent_forward: form.agent_forward,
                         },
                     )?;
                     if let Some(s) = stale {
@@ -521,6 +527,7 @@ impl AppState {
                 startup_snippet: s.startup_snippet.map(|i| i.to_string()),
                 terminal: s.terminal.map(Into::into),
                 detect_os: s.detect_os,
+                agent_forward: s.agent_forward,
                 proxy: s.proxy.as_ref().map(ProxyForm::load),
                 no_proxy: s.no_proxy,
             })
@@ -557,6 +564,7 @@ impl AppState {
                             startup_snippet,
                             terminal: form.terminal.map(Into::into),
                             detect_os: form.detect_os,
+                            agent_forward: form.agent_forward,
                         },
                     )?;
                     if let Some(s) = stale {
@@ -780,6 +788,7 @@ mod tests {
             tags: vec!["web".into()],
             terminal: None,
             detect_os: None,
+            agent_forward: None,
             proxy: None,
             no_proxy: false,
         }

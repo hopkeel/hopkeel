@@ -1,3 +1,4 @@
+mod agent_fwd;
 mod auth;
 pub mod chain;
 mod connection;

@@ -135,6 +135,8 @@ export type FolderSettingsForm = {
 	terminal: TerminalForm | null,
 	/**  Run the read-only OS probe on connect: `None` inherits (nearest folder, then Settings). */
 	detect_os: boolean | null,
+	/**  Forward the local SSH agent to the host: `None` inherits (nearest folder, then off). */
+	agent_forward: boolean | null,
 	proxy: ProxyForm | null,
 	no_proxy: boolean,
 };
@@ -159,6 +161,8 @@ export type HostForm = {
 	terminal: TerminalForm | null,
 	/**  Run the read-only OS probe on connect: `None` inherits (nearest folder, then Settings). */
 	detect_os: boolean | null,
+	/**  Forward the local SSH agent to the host: `None` inherits (nearest folder, then off). */
+	agent_forward: boolean | null,
 	/**  Dial the first hop through this proxy; `None` inherits. */
 	proxy: ProxyForm | null,
 	/**  Connect directly; stops proxy inheritance. Excludes `proxy`. */

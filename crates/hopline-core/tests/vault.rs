@@ -13,6 +13,7 @@ use tempfile::TempDir;
 fn host(label: &str) -> Host {
     Host {
         detect_os: None,
+        agent_forward: None,
         totp: None,
         id: EntityId::new(),
         slug: String::new(),
@@ -763,4 +764,25 @@ fn detect_os_resolves_host_then_nearest_folder() {
     h.detect_os = Some(true);
     v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
     assert_eq!(got(&v), Some(true));
+}
+
+#[test]
+fn agent_forward_resolves_host_then_nearest_folder_default_off() {
+    let (_d, mut v) = new_vault();
+    let mut h = host("H");
+    v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
+    let got = |v: &Vault| v.resolve_host(h.id).unwrap().agent_forward;
+    assert!(!got(&v), "off by default");
+    set_folder(
+        &mut v,
+        &["a"],
+        FolderSettings {
+            agent_forward: Some(true),
+            ..Default::default()
+        },
+    );
+    assert!(got(&v));
+    h.agent_forward = Some(false);
+    v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
+    assert!(!got(&v), "the host's own setting wins");
 }

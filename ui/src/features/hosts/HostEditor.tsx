@@ -3,6 +3,7 @@ import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useHosts } from "../../state/hosts";
 import {
+  AgentForwardRow,
   DetectOsRow,
   EMPTY_TERM,
   EnvRow,
@@ -42,6 +43,7 @@ const blank = (folder: string[]): HostForm => ({
   tags: [],
   terminal: null,
   detect_os: null,
+  agent_forward: null,
   proxy: null,
   no_proxy: false,
 });
@@ -234,6 +236,7 @@ export function HostEditor({
           />
         </InheritRow>
         <DetectOsRow value={f.detect_os} chain={chain} onChange={(detect_os) => set({ detect_os })} />
+        <AgentForwardRow value={f.agent_forward} chain={chain} onChange={(agent_forward) => set({ agent_forward })} />
 
         {!f.username?.trim() && !resolvedId && <p className="dim">Connecting will need a username or an identity.</p>}
         {err && (
