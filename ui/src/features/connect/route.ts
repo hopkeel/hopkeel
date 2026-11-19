@@ -23,14 +23,20 @@ const WORD: Record<NodeState, string> = {
  * the backend's progress, whose hop list is the real, flattened one.
  */
 export function routeNodes(expected: readonly string[], progress: readonly ChainProgressDto[]): RouteNode[] {
+  const byHop = new Map(progress.map((p) => [p.hop_index, p]));
   const n = Math.max(expected.length, ...progress.map((p) => p.hop_index + 1));
-  return Array.from({ length: n }, (_, i) => {
-    const p = progress.find((x) => x.hop_index === i);
+  const nodes = Array.from({ length: n }, (_, i): RouteNode => {
+    const p = byHop.get(i);
     if (!p) return { label: expected[i] ?? "", state: "idle" };
     return p.state.type === "Failed"
       ? { label: p.label, state: "failed", failure: p.state.data }
       : { label: p.label, state: STATE[p.state.type] };
   });
+  // Nested jumps put more hops before the destination than expected: until the backend reaches it, the
+  // destination stays last (idle), so a jump host is never drawn, burst or announced as the destination.
+  const dest = expected[expected.length - 1];
+  if (dest !== undefined && !nodes.some((x) => x.label === dest)) nodes.push({ label: dest, state: "idle" });
+  return nodes;
 }
 
 /** The node furthest along that has started, if any. */

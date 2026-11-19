@@ -1642,7 +1642,7 @@ async fn chain_log_resolves_names_and_reports_failures() {
     assert!(hop_lines(&log, 2).is_empty(), "{log:#?}");
 }
 
-/// No password, keyboard-interactive answer or key material reaches any log line, on success
+/// No password, passphrase, keyboard-interactive answer or key material reaches any log line, on success
 /// or failure. The fixture's real secrets equal the user name ("test"), which is never logged,
 /// so "test" must not appear at all; the failing attempts use distinctive wrong secrets.
 #[tokio::test]
@@ -1653,9 +1653,10 @@ async fn connection_log_never_holds_secrets() {
     const WRONG_PW: &str = "Pw-Secret-9f2c";
     const WRONG_KI: &str = "Ki-Secret-41ab";
     let key_text = client_key("id_ed25519");
-    let key_body: Vec<String> = key_text
-        .expose_secret()
-        .lines()
+    let enc_text = client_key("id_ed25519_enc");
+    let key_body: Vec<String> = [key_text.expose_secret(), enc_text.expose_secret()]
+        .into_iter()
+        .flat_map(str::lines)
         .filter(|l| !l.starts_with("-----"))
         .map(str::to_owned)
         .collect();
@@ -1676,6 +1677,23 @@ async fn connection_log_never_holds_secrets() {
                 passphrase: None,
             },
             Scripted::new(),
+            true,
+        ),
+        // An encrypted key: its passphrase supplied, then asked for.
+        (
+            ResolvedAuth::Key {
+                private_key: client_key("id_ed25519_enc"),
+                passphrase: Some(secret("hunter2")),
+            },
+            Scripted::new(),
+            true,
+        ),
+        (
+            ResolvedAuth::Key {
+                private_key: client_key("id_ed25519_enc"),
+                passphrase: None,
+            },
+            Scripted::with(HostKeyDecision::Reject, Some("hunter2"), None),
             true,
         ),
         (
@@ -1713,8 +1731,13 @@ async fn connection_log_never_holds_secrets() {
     assert!(all
         .iter()
         .any(|l| l.text.starts_with("auth password · rejected")));
+    assert!(
+        all.iter()
+            .any(|l| l.text == "private key is encrypted · asking for its passphrase"),
+        "{all:#?}"
+    );
     for l in &all {
-        for s in ["test", WRONG_PW, WRONG_KI] {
+        for s in ["test", "hunter2", WRONG_PW, WRONG_KI] {
             assert!(!l.text.contains(s), "{s:?} in {l:?}");
         }
         for b in &key_body {

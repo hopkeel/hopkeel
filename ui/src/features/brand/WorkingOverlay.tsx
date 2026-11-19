@@ -1,11 +1,16 @@
 import { useDelayedBusy } from "../../app/useDelayedBusy";
 import { useBusy } from "../../state/busy";
+import { useSessions } from "../../state/sessions";
+import { useUi } from "../../state/ui";
 import { LogoMotion } from "./LogoMotion";
 
-/** The logo's working loop over the app while a tracked operation has run for more than 400 ms. */
+/** The logo's working loop over the app while a tracked operation has run for more than 400 ms (never over a terminal). */
 export function WorkingOverlay() {
   const busy = useBusy((s) => s.pending > 0);
-  const show = useDelayedBusy(busy, 400);
+  // Never over a terminal: if a session tab is showing, the operation's own view is not in sight anyway.
+  const active = useUi((x) => x.active);
+  const onTerminal = useSessions((x) => x.sessions[active] !== undefined);
+  const show = useDelayedBusy(busy, 400) && !onTerminal;
   return (
     <div className="working" role="status" hidden={!show}>
       {show && (

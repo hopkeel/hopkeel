@@ -32,6 +32,15 @@ it("the backend's flattened hop list wins over the guess (nested jumps)", () => 
   expect(states(n)).toEqual(["inner-jump:up", "outer-jump:up", "prod-db:connecting"]);
 });
 
+it("mid-route through nested jumps, a jump host is never taken for the destination", () => {
+  const n = routeNodes(
+    ["outer-jump", "prod-db"],
+    [p(0, "inner-jump", { type: "Up" }), p(1, "outer-jump", { type: "Up" })],
+  );
+  expect(states(n)).toEqual(["inner-jump:up", "outer-jump:up", "prod-db:idle"]);
+  expect(announce(n)).toBe("outer-jump: connected");
+});
+
 it("a failure marks its node failed with the reason; the rest stays not reached", () => {
   const n = routeNodes(ROUTE, [
     p(0, "bastion-eu", { type: "Up" }),

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ChainProgressDto, HostSummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
+import { onOpenEditor } from "../../state/ui";
 import { ConnectLayer } from "./ConnectLayer";
 import { logText, stamp } from "./ConnLogPanel";
 
@@ -141,6 +142,7 @@ it("after the destination is up, the overlay stays for its burst and fade, then 
 });
 
 it("the polite live region announces each hop's state, then Connected", () => {
+  vi.useFakeTimers();
   const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
   render(<Layer id={id} />);
   const live = screen.getAllByRole("status").find((e) => e.getAttribute("aria-live") === "polite");
@@ -152,6 +154,33 @@ it("the polite live region announces each hop's state, then Connected", () => {
   prog(id, 1, "db-jump", { type: "Up" });
   prog(id, 2, "prod-db", { type: "Up" });
   expect(live).toHaveTextContent("Connected");
+  // The overlay goes once the shell is up; the region (and its last word) stays.
+  act(() => useSessions.getState().markUp(id));
+  act(() => vi.advanceTimersByTime(800));
+  expect(document.querySelector(".co")).toBeNull();
+  expect(live).toBeInTheDocument();
+  expect(live).toHaveTextContent("Connected");
+});
+
+it("Edit route opens the host editor on this host", async () => {
+  const opened = vi.fn();
+  const off = onOpenEditor(opened);
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  render(<Layer id={id} />);
+  prog(id, 0, "bastion-eu", { type: "Failed", data: "timed out" });
+  act(() => useSessions.getState().fail(id, { kind: "Timeout", message: "timed out" }));
+  await userEvent.click(screen.getByRole("button", { name: "Edit route" }));
+  expect(opened).toHaveBeenCalledWith("host", HOST.id);
+  off();
+});
+
+it("a quick connect has no Edit route and takes its hop's name from the backend", () => {
+  const id = useSessions.getState().open({ quick: "edge" }, "edge");
+  const { container } = render(<Layer id={id} />);
+  prog(id, 0, "me@edge", { type: "Failed", data: "refused" });
+  act(() => useSessions.getState().fail(id, { kind: "Io", message: "refused" }));
+  expect(nodeStates(container)).toEqual(["failed"]);
+  expect(screen.queryByRole("button", { name: "Edit route" })).toBeNull();
 });
 
 it("Show log opens the panel; Copy copies plain text; Close and Esc close it; reconnect starts a new list", async () => {

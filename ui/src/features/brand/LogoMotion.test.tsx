@@ -1,6 +1,8 @@
 import { act, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { tracked } from "../../state/busy";
+import { tracked, useBusy } from "../../state/busy";
+import { useSessions } from "../../state/sessions";
+import { setActive } from "../../state/ui";
 import { LogoMotion } from "./LogoMotion";
 import { WorkingOverlay } from "./WorkingOverlay";
 
@@ -11,6 +13,7 @@ const reduce = (on: boolean) =>
     removeEventListener: () => {},
   }));
 afterEach(() => {
+  useBusy.setState({ pending: 0 });
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
@@ -81,4 +84,16 @@ it("the working overlay appears only for operations slower than 400 ms", async (
     await slow;
   });
   expect(status).not.toBeVisible();
+});
+
+it("the working overlay never shows over a terminal tab", () => {
+  vi.useFakeTimers();
+  const id = useSessions.getState().open({ quick: "a@b" }, "a");
+  render(<WorkingOverlay />);
+  act(() => void tracked(() => new Promise(() => {})));
+  act(() => vi.advanceTimersByTime(1000));
+  expect(screen.getByRole("status", { hidden: true })).not.toBeVisible();
+  act(() => setActive("hosts"));
+  expect(screen.getByRole("status", { hidden: true })).toBeVisible();
+  act(() => useSessions.getState().close(id));
 });

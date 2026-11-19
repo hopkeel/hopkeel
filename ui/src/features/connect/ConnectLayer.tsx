@@ -4,11 +4,11 @@ import { useSessions, type Session } from "../../state/sessions";
 import { openEditor } from "../../state/ui";
 import { useReducedMotion } from "../../theme/reducedMotion";
 import { useHostOs } from "../os/osCache";
-import { osGlyph } from "../os/osGlyph";
+import { osGlyph, type Glyph } from "../os/osGlyph";
 import { MismatchPanel } from "../prompts/HostKeyDialog";
 import { ConnectRoute } from "./ConnectRoute";
 import { ConnLogPanel } from "./ConnLogPanel";
-import { announce, routeNodes, routeText } from "./route";
+import { announce, routeNodes, routeText, type RouteNode } from "./route";
 import "./connect.css";
 
 const SYMBOL = { idle: "·", connecting: "…", auth: "…", up: "✓", failed: "✗" } as const;
@@ -44,13 +44,24 @@ function LogToggle({ id, s, panel }: { id: string; s: Session; panel: string }) 
   );
 }
 
-/** The connecting overlay: the drawn route, its text, a polite live region and, on failure, Retry and Edit route. */
-function Overlay({ id, s, leaving, reduced }: { id: string; s: Session; leaving: boolean; reduced: boolean }) {
-  const host = useHosts((x) => (s.hostId ? x.hosts.find((h) => h.id === s.hostId) : undefined));
-  const cached = useHostOs(s.hostId);
-  const os = s.os ?? cached ?? null;
-  const dest = host?.label ?? s.title;
-  const nodes = routeNodes(host ? [...host.chain_labels, host.label] : [s.title], s.progress);
+/** The connecting overlay: the drawn route, its text and, on failure, Retry and Edit route. */
+function Overlay({
+  id,
+  s,
+  nodes,
+  dest,
+  glyph,
+  leaving,
+  reduced,
+}: {
+  id: string;
+  s: Session;
+  nodes: readonly RouteNode[];
+  dest: string;
+  glyph: Glyph | null;
+  leaving: boolean;
+  reduced: boolean;
+}) {
   const failed = nodes.some((x) => x.state === "failed");
   const { title, sub } = routeText(nodes, dest, reduced);
   return (
@@ -62,7 +73,7 @@ function Overlay({ id, s, leaving, reduced }: { id: string; s: Session; leaving:
       </div>
       <LogToggle id={id} s={s} panel={`connlog-${id}`} />
       <div className="co-center">
-        <ConnectRoute nodes={nodes} reduced={reduced} glyph={os ? osGlyph(os) : null} />
+        <ConnectRoute nodes={nodes} reduced={reduced} glyph={glyph} />
         <div className="co-text">
           <h2 className="co-title">{title}</h2>
           <p className="co-sub">{sub}</p>
@@ -90,9 +101,6 @@ function Overlay({ id, s, leaving, reduced }: { id: string; s: Session; leaving:
           ),
         )}
       </ol>
-      <div className="sr" role="status" aria-live="polite">
-        {announce(nodes)}
-      </div>
     </div>
   );
 }
@@ -107,10 +115,28 @@ export function ConnectLayer({ id, s }: { id: string; s: Session }) {
   const mismatch = s.error?.kind === "HostKeyMismatch";
   const routeFailed = s.state === "closed" && !mismatch && s.progress.some((p) => p.state.type === "Failed");
   const panel = `connlog-${id}`;
+  const host = useHosts((x) => (s.hostId ? x.hosts.find((h) => h.id === s.hostId) : undefined));
+  const cached = useHostOs(s.hostId);
+  const os = s.os ?? cached ?? null;
+  // A saved host's route is known before connecting; a quick connect's single hop is named by the backend.
+  const expected = host ? [...host.chain_labels, host.label] : s.progress.length ? [] : [s.title];
+  const nodes = routeNodes(expected, s.progress);
   return (
     <>
+      {/* Always mounted, so "Connected" is still announced as the overlay leaves. */}
+      <div className="sr" role="status" aria-live="polite">
+        {s.state === "connecting" || s.state === "up" || routeFailed ? announce(nodes) : ""}
+      </div>
       {(s.state === "connecting" || leaving || routeFailed) && (
-        <Overlay id={id} s={s} leaving={leaving} reduced={reduced} />
+        <Overlay
+          id={id}
+          s={s}
+          nodes={nodes}
+          dest={host?.label ?? s.title}
+          glyph={os ? osGlyph(os) : null}
+          leaving={leaving}
+          reduced={reduced}
+        />
       )}
       {s.state === "closed" && !routeFailed && (
         <div className="tv-closed" role="status">
