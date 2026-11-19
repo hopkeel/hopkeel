@@ -16,7 +16,7 @@ use tauri::State;
 
 use crate::error::{AppError, Result};
 use crate::state::{blocking, parse_id, AppState};
-use hopline_core::export::ssh_config::export_ssh_config as export_core;
+use hopline_core::export::ssh_config::{export_ssh_config as export_core, ExportNote};
 
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct HostSummary {
@@ -46,10 +46,30 @@ pub struct HostSummary {
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct ExportReportDto {
     pub written: u32,
-    /// (host, reason)
-    pub skipped: Vec<(String, String)>,
-    /// (host, note), for example a proxy that ssh_config cannot express.
-    pub warnings: Vec<(String, String)>,
+    pub skipped: Vec<ExportNoteDto>,
+    /// For example a proxy that ssh_config cannot express.
+    pub warnings: Vec<ExportNoteDto>,
+}
+
+/// A skipped host or a warning; `folder` and `label` tell same-named hosts apart.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct ExportNoteDto {
+    /// The `Host` block name.
+    pub name: String,
+    pub label: String,
+    pub folder: Vec<String>,
+    pub message: String,
+}
+
+impl From<ExportNote> for ExportNoteDto {
+    fn from(n: ExportNote) -> Self {
+        Self {
+            name: n.name,
+            label: n.label,
+            folder: n.folder,
+            message: n.message,
+        }
+    }
 }
 
 const EXPORT_MAX_HOSTS: usize = 1000;
@@ -385,12 +405,24 @@ impl AppState {
             &crate::commands::sftp::resolve(&target),
         )?;
         let rep = self.with(|u| Ok(export_core(&u.vault, &ids)?))?;
+        if rep.written == 0 {
+            let why: Vec<String> = rep
+                .skipped
+                .iter()
+                .map(|n| format!("{} ({})", n.name, n.message))
+                .collect();
+            return Err(AppError::invalid(format!(
+                "no host could be exported: {}",
+                why.join("; ")
+            )));
+        }
         let tmp = dir.join(format!(".{name}.{}.tmp", EntityId::new()));
         let res = (|| -> std::io::Result<()> {
-            let mut f = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&tmp)?;
+            let mut o = std::fs::OpenOptions::new();
+            o.write(true).create_new(true);
+            #[cfg(unix)]
+            std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+            let mut f = o.open(&tmp)?;
             f.write_all(rep.text.as_bytes())?;
             f.sync_all()?;
             std::fs::rename(&tmp, &target)
@@ -402,8 +434,8 @@ impl AppState {
         res?;
         Ok(ExportReportDto {
             written: u32::try_from(rep.written).unwrap_or(u32::MAX),
-            skipped: rep.skipped,
-            warnings: rep.warnings,
+            skipped: rep.skipped.into_iter().map(Into::into).collect(),
+            warnings: rep.warnings.into_iter().map(Into::into).collect(),
         })
     }
 
@@ -970,10 +1002,31 @@ mod tests {
         assert!(!inside.exists());
         #[cfg(unix)]
         {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&f).unwrap().permissions().mode();
+            assert_eq!(mode & 0o077, 0, "file is private: {mode:o}");
             let link = out.path().join("link");
             std::os::unix::fs::symlink(&f, &link).unwrap();
             assert_eq!(bad(vec![id], link.display().to_string()), "InvalidInput");
         }
+    }
+
+    #[tokio::test]
+    async fn export_with_every_host_skipped_errors_and_leaves_the_target() {
+        let (_d, s) = unlocked().await;
+        let mut f = host_form("bad");
+        f.hostname = "x.example.com\nProxyCommand evil".into();
+        let id = s.save_host(f).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let target = out.path().join("config");
+        std::fs::write(&target, "keep me").unwrap();
+        let e = s
+            .export_ssh_config(vec![id], target.display().to_string())
+            .unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
+        assert!(e.message.contains("control character"), "{}", e.message);
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep me");
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
     }
 
     #[tokio::test]

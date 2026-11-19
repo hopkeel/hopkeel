@@ -49,8 +49,10 @@ vi.mock("../../bindings", () => ({
     moveFolder: vi.fn(async () => null),
     exportSshConfig: vi.fn(async () => ({
       written: 2,
-      skipped: [["bad", "a value has a control character or a double quote"]],
-      warnings: [["db-1", "Proxy not exported: socks5 px:1080"]],
+      skipped: [
+        { name: "bad", label: "bad", folder: ["prod"], message: "a value has a control character or a double quote" },
+      ],
+      warnings: [{ name: "prod-db-1", label: "db-1", folder: ["prod"], message: "Proxy not exported: socks5 px:1080" }],
     })),
   },
 }));
@@ -158,6 +160,7 @@ it("Export to ssh_config… (selection bar and palette) saves the checked hosts 
   expect(status).toHaveTextContent("Wrote 2 hosts.");
   expect(status).toHaveTextContent("a value has a control character or a double quote");
   expect(status).toHaveTextContent("Proxy not exported: socks5 px:1080");
+  expect(status).toHaveTextContent("prod-db-1 (prod / db-1)");
   fireEvent.click(screen.getByRole("button", { name: "Close" }));
   // Selection bar path; cancelling the save dialog writes nothing.
   vi.mocked(commands.exportSshConfig).mockClear();

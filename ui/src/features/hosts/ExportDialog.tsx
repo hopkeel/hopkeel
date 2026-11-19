@@ -1,18 +1,18 @@
 import { useState } from "react";
-import { commands, type ExportReportDto } from "../../bindings";
+import { commands, type ExportNoteDto, type ExportReportDto } from "../../bindings";
 import { tracked } from "../../state/busy";
 import { errText } from "../../state/hosts";
 import { Modal, saveFile } from "./common";
 
-function Pairs({ title, rows }: { title: string; rows: readonly (readonly [string, string])[] }) {
+function Notes({ title, rows }: { title: string; rows: readonly ExportNoteDto[] }) {
   if (rows.length === 0) return null;
   return (
     <>
       <h4>{title}</h4>
       <ul>
-        {rows.map(([s, why], i) => (
+        {rows.map((n, i) => (
           <li key={i}>
-            <span className="mono">{s}</span> — {why}
+            <span className="mono">{n.name}</span> ({[...n.folder, n.label].join(" / ") || "root"}) — {n.message}
           </li>
         ))}
       </ul>
@@ -45,8 +45,8 @@ export function ExportDialog({ ids, onClose }: { ids: readonly string[]; onClose
           <p>
             Wrote {report.written} {report.written === 1 ? "host" : "hosts"}.
           </p>
-          <Pairs title="Skipped" rows={report.skipped} />
-          <Pairs title="Warnings" rows={report.warnings} />
+          <Notes title="Skipped" rows={report.skipped} />
+          <Notes title="Warnings" rows={report.warnings} />
         </div>
       ) : (
         <p>

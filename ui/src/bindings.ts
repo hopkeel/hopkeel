@@ -219,13 +219,21 @@ export type ExecOutput = {
 	warning: string | null,
 };
 
+/**  A skipped host or a warning; `folder` and `label` tell same-named hosts apart. */
+export type ExportNoteDto = {
+	/**  The `Host` block name. */
+	name: string,
+	label: string,
+	folder: string[],
+	message: string,
+};
+
 /**  What an ssh_config export wrote; counts are `u32` (TypeScript `number`). */
 export type ExportReportDto = {
 	written: number,
-	/**  (host, reason) */
-	skipped: ([string, string])[],
-	/**  (host, note), for example a proxy that ssh_config cannot express. */
-	warnings: ([string, string])[],
+	skipped: ExportNoteDto[],
+	/**  For example a proxy that ssh_config cannot express. */
+	warnings: ExportNoteDto[],
 };
 
 export type FolderSettingsForm = {
