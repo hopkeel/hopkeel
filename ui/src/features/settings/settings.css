@@ -283,7 +283,7 @@
 .cp-err {
   color: var(--danger);
 }
-.cp-dlg input[aria-invalid="true"] {
+.dlg.cp-dlg input[aria-invalid="true"] {
   border-color: var(--danger);
 }
 /* Always in the DOM (a live region must exist before its text); boxed only while it has text. */
