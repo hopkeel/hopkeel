@@ -33,6 +33,12 @@ export function Separator({
   const start = useRef<number | null>(null);
   const vertical = orientation === "vertical";
   const coord = (e: PointerEvent) => (vertical ? e.clientX : e.clientY);
+  // Up, cancel and lost capture all end a drag; only the first one persists it.
+  const end = () => {
+    if (start.current === null) return;
+    start.current = null;
+    onDragEnd?.();
+  };
   const keys = vertical ? ["ArrowLeft", "ArrowRight"] : ["ArrowUp", "ArrowDown"];
   const onKeyDown = (e: KeyboardEvent) => {
     const i = keys.indexOf(e.key);
@@ -61,11 +67,9 @@ export function Separator({
       onPointerMove={(e) => {
         if (start.current !== null) onDrag(coord(e) - start.current);
       }}
-      onPointerUp={() => {
-        if (start.current !== null) onDragEnd?.();
-        start.current = null;
-      }}
-      onPointerCancel={() => (start.current = null)}
+      onPointerUp={end}
+      onPointerCancel={end}
+      onLostPointerCapture={end}
     />
   );
 }

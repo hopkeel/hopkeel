@@ -100,7 +100,7 @@ it("maximize hides canvas and Esc restores", async () => {
   await user.click(screen.getByRole("button", { name: "Maximize One" }));
   expect(pane()?.max).toBe("test.one");
   // The board's single header: tab › view, and a visible Restore with the Esc hint; no Add view.
-  expect(screen.getByRole("button", { name: /Restore\s*Esc/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
   expect(screen.queryByRole("button", { name: "+ Add view" })).toBeNull();
   // Hidden by maximize, still mounted (R-19).
   expect(screen.getByText("two").closest("[data-region]")?.hasAttribute("hidden")).toBe(true);
@@ -124,7 +124,7 @@ it("Restore button restores", async () => {
   open();
   await addView(user, "One");
   await user.click(screen.getByRole("button", { name: "Maximize One" }));
-  await user.click(screen.getByRole("button", { name: /Restore/ }));
+  await user.click(screen.getByRole("button", { name: "Restore" }));
   expect(pane()?.max).toBeNull();
 });
 
@@ -290,4 +290,88 @@ it("drops a tab's pane state when its session closes", () => {
   expect(pane(id)).toBeDefined();
   act(() => useSessions.getState().close(id));
   expect(pane(id)).toBeUndefined();
+});
+
+const frame = () => act(() => new Promise<void>((r) => requestAnimationFrame(() => r())));
+const termPanel = () => {
+  const panel = document.createElement("div");
+  panel.id = "panel-t1";
+  panel.innerHTML = '<textarea class="xterm-helper-textarea"></textarea>';
+  document.body.append(panel);
+  return panel;
+};
+
+it("a max that reappears after unavailability does not move focus", async () => {
+  const panel = termPanel();
+  const user = userEvent.setup();
+  const { rerender } = open();
+  await addView(user, "One");
+  await user.click(screen.getByRole("button", { name: "Maximize One" }));
+  await frame();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Restore" }));
+  oneAvailable = false;
+  rerender(<SidePane ctx={{ ...ctx }} tabTitle="prod-db" />);
+  panel.querySelector("textarea")?.focus();
+  oneAvailable = true;
+  rerender(<SidePane ctx={{ ...ctx }} tabTitle="prod-db" />);
+  await frame();
+  expect(screen.getByRole("button", { name: "Restore" })).toBeTruthy();
+  expect(document.activeElement).toBe(panel.querySelector("textarea"));
+  panel.remove();
+});
+
+it("Esc on Restore hands focus back to the region's Maximize button", async () => {
+  const user = userEvent.setup();
+  open();
+  await addView(user, "One");
+  await user.click(screen.getByRole("button", { name: "Maximize One" }));
+  await frame();
+  await user.keyboard("{Escape}");
+  await frame();
+  expect(pane()?.max).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Maximize One" }));
+});
+
+it("a cancelled drag still persists the width", () => {
+  open();
+  const sep = screen.getByRole("separator", { name: "Resize views" });
+  fireEvent.pointerDown(sep, { clientX: 500, pointerId: 1 });
+  fireEvent.pointerMove(sep, { clientX: 400, pointerId: 1 });
+  fireEvent.pointerCancel(sep, { pointerId: 1 });
+  expect(localStorage.getItem("hopline.sidepane")).toContain("740");
+});
+
+it("re-measures room when the canvas width changes (rail toggled)", () => {
+  let notify: () => void = () => {};
+  const watched: Element[] = [];
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      constructor(cb: () => void) {
+        notify = cb;
+      }
+      observe(el: Element) {
+        watched.push(el);
+      }
+      disconnect() {}
+    },
+  );
+  act(() => togglePane(ctx));
+  const { container } = render(
+    <div className="tv-wrap">
+      <div className="tv" />
+      <SidePane ctx={ctx} tabTitle="prod-db" />
+    </div>,
+  );
+  const canvas = container.querySelector<HTMLElement>(".tv");
+  const sec = container.querySelector<HTMLElement>("section.sp");
+  if (!canvas || !sec) throw new Error("no layout");
+  expect(watched).toContain(canvas);
+  expect(watched).toContain(sec);
+  Object.defineProperty(canvas, "offsetWidth", { value: 100, configurable: true });
+  Object.defineProperty(sec, "offsetWidth", { value: 640, configurable: true });
+  act(() => notify());
+  // Room 100 + 640 = 740, so the pane yields to the 240px canvas minimum (+6 separator): 740 - 246.
+  expect(screen.getByRole("separator", { name: "Resize views" }).getAttribute("aria-valuenow")).toBe("494");
+  vi.unstubAllGlobals();
 });

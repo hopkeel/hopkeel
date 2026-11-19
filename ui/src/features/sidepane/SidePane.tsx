@@ -73,39 +73,45 @@ function OpenPane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string }) {
   const section = useRef<HTMLElement>(null);
   const rows = useRef<HTMLDivElement>(null);
   const restoreBtn = useRef<HTMLButtonElement>(null);
-  // The Maximize button that had focus is gone: Esc only reaches the pane if focus lands inside it.
-  useEffect(() => {
-    if (max) restoreBtn.current?.focus();
-  }, [max]);
-  // Room for the pane and canvas: the tab's row minus the rail, so the pane gives way before the canvas passes its minimum.
+  // Room for the pane and canvas: what the two share (the rail and window size change it), plus the separator.
   const [room, setRoom] = useState<number | null>(null);
   useEffect(() => {
-    const row = section.current?.parentElement;
-    if (!row || typeof ResizeObserver === "undefined") return;
-    const measure = () =>
-      setRoom(row.clientWidth - (row.querySelector<HTMLElement>(":scope > .rail")?.offsetWidth ?? 0));
+    const el = section.current;
+    const row = el?.parentElement;
+    if (!el || !row || typeof ResizeObserver === "undefined") return;
+    const canvas = row.querySelector<HTMLElement>(":scope > .tv");
+    const sep = () => row.querySelector<HTMLElement>(":scope > .sp-vdiv")?.offsetWidth ?? 0;
+    const measure = () => setRoom((canvas?.offsetWidth ?? 0) + el.offsetWidth + sep());
     measure();
     const ro = new ResizeObserver(measure);
     ro.observe(row);
+    ro.observe(el);
+    if (canvas) ro.observe(canvas);
     return () => ro.disconnect();
   }, []);
   const width = fitWidth(stored, room);
   const shown = shownRegions(regions, ctx);
   const maxTitle = max ? listSideViews().find((v) => v.id === max)?.title : null;
-  const restore = (viaButton: boolean) => {
+  const afterFrame = (f: () => void) => requestAnimationFrame(f);
+  // Focus handoff: the focused Maximize or Restore button is replaced, so move focus to its counterpart.
+  const restore = () => {
     const was = max;
+    const inHeader = !!section.current?.querySelector(".sp-maxhead")?.contains(document.activeElement);
     setMax(tabId, null);
-    if (viaButton)
-      requestAnimationFrame(() =>
-        section.current?.querySelector<HTMLElement>(`[data-region="${was}"] .sp-ib`)?.focus(),
-      );
+    if (inHeader)
+      afterFrame(() => section.current?.querySelector<HTMLElement>(`[data-region="${was}"] .sp-ib`)?.focus());
+  };
+  const maximize = (viewId: string) => {
+    setMax(tabId, viewId);
+    // Esc only reaches the pane if focus is inside it, and the Maximize button just went away.
+    afterFrame(() => restoreBtn.current?.focus());
   };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || !max || e.defaultPrevented) return;
     if (e.target instanceof Element && e.target.closest('[role="menu"]')) return;
     if (document.querySelector(OPEN_OVERLAY)) return;
     e.preventDefault();
-    restore(false);
+    restore();
   };
   // The focused close button is about to unmount: move focus to the terminal first.
   const closeLast = (close: () => void) => {
@@ -141,7 +147,13 @@ function OpenPane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string }) {
             <span className="sp-maxnote">›</span>
             <span className="sp-rtitle">{maxTitle}</span>
             <span className="sp-grow" />
-            <button ref={restoreBtn} className="sp-btn sp-restore" onClick={() => restore(true)}>
+            <button
+              ref={restoreBtn}
+              className="sp-btn sp-restore"
+              aria-label="Restore"
+              aria-keyshortcuts="Escape"
+              onClick={restore}
+            >
               {RESTORE}Restore <span className="sp-esc">Esc</span>
             </button>
           </div>
@@ -175,7 +187,7 @@ function OpenPane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string }) {
                 pairPct={above ? pairShare(above.size, r.size) : null}
                 hiddenByMax={!!max && max !== r.viewId}
                 maximized={max === r.viewId}
-                onMax={() => setMax(tabId, r.viewId)}
+                onMax={() => maximize(r.viewId)}
                 onClose={() =>
                   (shown.length === 1 ? closeLast : (f: () => void) => f())(() => closeView(ctx, r.viewId))
                 }

@@ -151,16 +151,20 @@ export const resizeRegions = (tabId: string, aId: string, bId: string, delta: nu
   });
 
 /** The tab's side pane context: its route is `{ Session }` only for an SSH session that is up. */
-export const sideCtxFor = (tabId: string, s: Session | undefined): SideViewCtx => {
+type RouteInfo = Pick<Session, "hostId" | "backendId" | "state" | "target">;
+export const sideCtxFor = (tabId: string, s: RouteInfo | undefined): SideViewCtx => {
   const backendId = s?.backendId ?? null;
   const route = s && !s.target.local && s.state === "up" && backendId ? { Session: backendId } : null;
   return { tabId, hostId: s?.hostId ?? null, backendId, route };
 };
-export const useSideCtx = (tabId: string): SideViewCtx =>
-  sideCtxFor(
-    tabId,
-    useSessions((s) => s.sessions[tabId]),
-  );
+/** Primitive selectors, so a tab's bar and pane re-render only when the context's own inputs change (R-11). */
+export const useSideCtx = (tabId: string): SideViewCtx => {
+  const target = useSessions((s) => s.sessions[tabId]?.target);
+  const hostId = useSessions((s) => s.sessions[tabId]?.hostId ?? null);
+  const backendId = useSessions((s) => s.sessions[tabId]?.backendId ?? null);
+  const state = useSessions((s) => s.sessions[tabId]?.state);
+  return sideCtxFor(tabId, target && state ? { target, hostId, backendId, state } : undefined);
+};
 
 /** Moves focus into the tab's terminal, e.g. before the focused pane control unmounts. */
 export const focusTerminal = (tabId: string) =>
