@@ -55,6 +55,16 @@ it("reads valid entries and drops malformed ones one by one", () => {
   });
 });
 
+it("re-sanitises stored text on read, as the core cleaned it", () => {
+  localStorage.setItem(
+    OS_KEY,
+    JSON.stringify({
+      h1: { ...good, pretty: "Ubuntu\u202e 24.04\u0007\nLTS ", kernel: "\u200b", arch: " x86_64\u2066" },
+    }),
+  );
+  expect(readOs().h1).toMatchObject({ pretty: "Ubuntu 24.04 LTS", kernel: null, arch: "x86_64" });
+});
+
 it("an unreadable or wrong-shaped store reads as empty", () => {
   localStorage.setItem(OS_KEY, "{not json");
   expect(readOs()).toEqual({});

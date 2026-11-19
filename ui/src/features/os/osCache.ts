@@ -1,6 +1,7 @@
 // Device-local cache of each saved host's detected OS (never the vault, no secrets). Quick-connect targets are not cached.
 import { create } from "zustand";
 import { useHosts } from "../../state/hosts";
+import { cleanTitle } from "../terminal/programTitle";
 import type { OsInfo } from "./osGlyph";
 
 export const OS_KEY = "hopline.os.v1";
@@ -20,14 +21,27 @@ const isId = (v: unknown): v is string => typeof v === "string" && v.length <= 3
 const isText = (v: unknown, max: number): v is string => typeof v === "string" && [...v].length <= max;
 const isOptText = (v: unknown, max: number): v is string | null => v === null || isText(v, max);
 
+const PRETTY_MAX = 80;
+const KERNEL_MAX = 64;
+const ARCH_MAX = 32;
+// Anyone who can write the profile can write this store: clean the text again, as the core did (empty means unknown).
+const optClean = (v: string | null, max: number) => (v === null ? null : cleanTitle(v, max) || null);
+
 /** One stored entry, or null when anything about it is off (the same caps the core applies). */
 function toEntry(v: unknown): CachedOs | null {
   if (!isRecord(v)) return null;
   const { id, idLike, pretty, kernel, arch, detectedAt } = v;
   if (!isId(id) || !Array.isArray(idLike) || idLike.length > 8 || !idLike.every(isId)) return null;
-  if (!isText(pretty, 80) || !isOptText(kernel, 64) || !isOptText(arch, 32)) return null;
+  if (!isText(pretty, PRETTY_MAX) || !isOptText(kernel, KERNEL_MAX) || !isOptText(arch, ARCH_MAX)) return null;
   if (typeof detectedAt !== "number" || !Number.isFinite(detectedAt)) return null;
-  return { id, id_like: idLike, pretty, kernel, arch, detectedAt };
+  return {
+    id,
+    id_like: idLike,
+    pretty: cleanTitle(pretty, PRETTY_MAX),
+    kernel: optClean(kernel, KERNEL_MAX),
+    arch: optClean(arch, ARCH_MAX),
+    detectedAt,
+  };
 }
 
 /** The saved map; malformed entries are dropped one by one, and an unreadable store reads as empty. */
