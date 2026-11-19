@@ -22,6 +22,8 @@ use crate::error::{AppError, Result};
 pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(110);
 
 pub struct Paths {
+    /// Hopline's data directory; never transferred to or from (ruling 10).
+    pub root: PathBuf,
     pub vault: PathBuf,
     pub keys: PathBuf,
     pub recent: PathBuf,
@@ -54,7 +56,7 @@ pub struct CodeLimit {
 }
 
 /// Where a feature's SSH route comes from: an open tab's connection, or a host dialled without a tab.
-#[derive(Deserialize, specta::Type)]
+#[derive(Debug, Clone, Deserialize, specta::Type)]
 pub enum RouteTarget {
     /// A backend session id.
     Session(String),
@@ -145,6 +147,9 @@ pub struct AppState {
     /// Open SFTP sessions by id; lock drops them.
     pub sftp: crate::commands::sftp::SftpSessions,
     pub transfers: Arc<crate::transfers::TransferManager>,
+    /// Transfer slots per SSH connection (ruling 10, P18): every SFTP session on one connection
+    /// shares them. Dead connections are pruned on the next lookup.
+    pub slots: Mutex<Vec<(std::sync::Weak<Connection>, Arc<tokio::sync::Semaphore>)>>,
     pub prompts: Pending,
     pub prompt_timeout: Duration,
     /// Serialises the read-modify-write of `recent.json`.
@@ -189,6 +194,7 @@ impl AppState {
         let ssh_dir = dirs::home_dir().unwrap_or_default().join(".ssh");
         Self {
             paths: Paths {
+                root: root.clone(),
                 vault: root.join("vaults").join("personal"),
                 keys: root.join("device"),
                 recent: root.join("recent.json"),
@@ -201,6 +207,7 @@ impl AppState {
             tunnels: Arc::default(),
             sftp: Default::default(),
             transfers: Arc::default(),
+            slots: Mutex::default(),
             prompts: Arc::default(),
             prompt_timeout: PROMPT_TIMEOUT,
             recent_lock: Mutex::new(()),

@@ -18,10 +18,13 @@ const CHUNK: usize = 256 * 1024;
 const MAX_NUMBERED: u32 = 9999;
 
 /// Where a file's bytes go until it is complete.
+#[must_use]
 pub fn part_name(path: &str) -> String {
     format!("{path}.part")
 }
 
+/// `part_name` for a local path: `<path>.part` beside it.
+#[must_use]
 pub fn local_part(p: &Path) -> PathBuf {
     let mut s = p.as_os_str().to_owned();
     s.push(".part");
@@ -92,6 +95,9 @@ pub async fn upload(
     let mut skipped = vec![];
     let mut stack = vec![(local.to_path_buf(), remote.to_owned())];
     while let Some((l, r)) = stack.pop() {
+        if cancel.is_cancelled() {
+            return Err(cancelled(remote));
+        }
         let m = tokio::fs::symlink_metadata(&l).await?;
         if m.is_symlink() {
             let why = format!("{}: a symlink, not uploaded", l.display());
@@ -117,6 +123,9 @@ pub async fn upload(
     }
     // A folder is listed when popped, before any of its children: parents come first.
     for d in &dirs {
+        if cancel.is_cancelled() {
+            return Err(cancelled(remote));
+        }
         remote_dir(sftp, d).await?;
     }
     let mut tally = Tally {
@@ -165,6 +174,8 @@ async fn put_file<F: Fn(u64, u64)>(
     }
     let mut dst = sftp.s.open_with_flags(part.as_str(), flags).await?;
     dst.seek(SeekFrom::Start(start)).await?;
+    // shortcut: the walk saw a regular file, then it is opened (a race could swap in a link);
+    // upgrade to O_NOFOLLOW if other local processes become part of the threat model.
     let mut src = tokio::fs::File::open(local).await?;
     src.seek(SeekFrom::Start(start)).await?;
     let copied = copy(&mut src, &mut dst, start, tally, cancel, remote).await;
@@ -213,7 +224,8 @@ pub fn safe_name(name: &str) -> Result<&str> {
 }
 
 /// Downloads a file or directory tree to `local` (the target path itself). A symlink is copied
-/// as the file it points to; a symlink to a directory inside a tree is not descended (cycles).
+/// as the file it points to; inside a tree, a dangling symlink, a symlink to a directory (not
+/// descended: cycles) and anything not a file or directory are skipped and returned with why.
 /// Never writes through an existing local symlink.
 pub async fn download(
     sftp: &Sftp,
@@ -221,12 +233,16 @@ pub async fn download(
     local: &Path,
     cancel: CancellationToken,
     progress: impl Fn(u64, u64),
-) -> Result<()> {
+) -> Result<Vec<String>> {
     let mut dirs = vec![];
     let mut files = vec![];
+    let mut skipped = vec![];
     let top = sftp.s.metadata(remote).await?;
     let mut stack = vec![(remote.to_owned(), local.to_path_buf(), top)];
     while let Some((r, l, a)) = stack.pop() {
+        if cancel.is_cancelled() {
+            return Err(cancelled(remote));
+        }
         match kind_of(&a) {
             EntryKind::Dir => {
                 for e in sftp.s.read_dir(r.as_str()).await? {
@@ -237,12 +253,21 @@ pub async fn download(
                     if matches!(kind_of(&a), EntryKind::Symlink { .. }) {
                         match sftp.s.metadata(child.as_str()).await {
                             Ok(t) if kind_of(&t) == EntryKind::File => a = t,
-                            // Dangling, or a directory: not followed.
-                            _ => continue,
+                            Ok(t) if kind_of(&t) == EntryKind::Dir => {
+                                skipped
+                                    .push(format!("{child}: a symlink to a folder, not followed"));
+                                continue;
+                            }
+                            _ => {
+                                skipped.push(format!("{child}: a symlink to nothing readable"));
+                                continue;
+                            }
                         }
                     }
                     if matches!(kind_of(&a), EntryKind::Dir | EntryKind::File) {
                         stack.push((child, lchild, a));
+                    } else {
+                        skipped.push(format!("{child}: not a regular file"));
                     }
                 }
                 dirs.push(l);
@@ -254,6 +279,9 @@ pub async fn download(
         }
     }
     for d in &dirs {
+        if cancel.is_cancelled() {
+            return Err(cancelled(remote));
+        }
         local_dir(d).await?;
     }
     let mut tally = Tally {
@@ -265,7 +293,7 @@ pub async fn download(
         tally.done += get_file(sftp, r, l, *size, &tally, &cancel).await?;
     }
     (tally.f)(tally.done, tally.total);
-    Ok(())
+    Ok(skipped)
 }
 
 fn no_link(p: &Path, m: &std::fs::Metadata) -> Result<()> {
@@ -337,6 +365,7 @@ async fn get_file<F: Fn(u64, u64)>(
 }
 
 /// `name (n).ext`; a leading dot is part of the name, not an extension.
+#[must_use]
 pub fn numbered(name: &str, n: u32) -> String {
     match name.rfind('.') {
         Some(i) if i > 0 => format!("{} ({n}){}", &name[..i], &name[i..]),

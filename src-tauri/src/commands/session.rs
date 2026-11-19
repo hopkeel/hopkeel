@@ -1608,6 +1608,12 @@ pub(crate) mod tests {
 
     /// A vault with the fixture key and a host for the `direct` fixture (127.0.0.1:2201).
     pub(crate) async fn direct_host(s: &Arc<AppState>) -> String {
+        direct_host_at(s, 2201).await
+    }
+
+    /// `direct_host` reached at `port` (a relay to the fixture). Adds the fixture key, so call
+    /// it once per state.
+    pub(crate) async fn direct_host_at(s: &Arc<AppState>, port: u16) -> String {
         let vid = s.with(|u| Ok(u.vault.id().to_string())).unwrap();
         let key = s
             .import_key("fixture".into(), None, Some(fixture_key()), None, vid)
@@ -1626,7 +1632,7 @@ pub(crate) mod tests {
             id: None,
             label: "direct".into(),
             hostname: "127.0.0.1".into(),
-            port: Some(2201),
+            port: Some(port),
             username: None,
             folder: vec![],
             identity: Some(ident),

@@ -2,11 +2,14 @@
 //! and the transfers they start (`crate::transfers`). Remote paths go to the SFTP protocol as
 //! they are, never through a shell.
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hopline_core::model::EntityId;
-use hopline_core::sftp::{transfer, EntryKind, RemoteEntry, Sftp};
+use hopline_core::sftp::transfer::{self, CancellationToken};
+use hopline_core::sftp::{EntryKind, RemoteEntry, Sftp};
+use hopline_core::ssh::Connection;
 use serde::Serialize;
 use specta::Type;
 use tauri::ipc::Channel;
@@ -15,18 +18,41 @@ use tokio::sync::Semaphore;
 
 use super::session::{AppEmitter, Sink};
 use crate::error::{AppError, Result};
-use crate::state::{blocking, guard, AppState, Emitter, Paths, RouteTarget};
+use crate::state::{blocking, guard, parse_id, AppState, Emitter, Paths, RouteTarget};
 use crate::transfers::{Batch, ConflictChoice, Job, TransferDir, TransferEvent};
 
 const PATH_MAX: usize = 4096;
-/// Transfers at once per SFTP session (ruling 10).
+/// Items in one upload or download call.
+const ITEMS_MAX: usize = 1000;
+/// Transfers at once per SSH connection (ruling 10, P18).
 const SLOTS: usize = 2;
+/// Case-insensitive file systems by default: containment compares case-folded there.
+const FOLD_CASE: bool = cfg!(any(target_os = "macos", windows));
 
-/// An open SFTP session and its transfer slots.
+/// An open SFTP session, its connection's transfer slots, and the route to reopen it by.
 #[derive(Clone)]
 pub struct OpenSftp {
-    sftp: Arc<Sftp>,
-    slots: Arc<Semaphore>,
+    pub(crate) sftp: Arc<Sftp>,
+    pub(crate) slots: Arc<Semaphore>,
+    pub(crate) conn: Arc<Connection>,
+    pub(crate) route: RouteTarget,
+    /// Cancelled by lock: file operations in flight stop.
+    stop: CancellationToken,
+}
+
+impl OpenSftp {
+    /// Identifies the connection (while it lives).
+    pub(crate) fn conn_key(&self) -> usize {
+        Arc::as_ptr(&self.conn) as usize
+    }
+
+    /// Runs one file operation, unless a lock stops it first.
+    async fn guarded<T>(&self, f: impl Future<Output = hopline_core::Result<T>>) -> Result<T> {
+        tokio::select! {
+            r = f => Ok(r?),
+            _ = self.stop.cancelled() => Err(AppError::locked()),
+        }
+    }
 }
 
 pub type SftpSessions = std::sync::Mutex<HashMap<String, OpenSftp>>;
@@ -103,20 +129,54 @@ fn check_mode(mode: u32) -> Result<()> {
     Ok(())
 }
 
-/// Hopline's own data (vault, key store, recent list), symlinks resolved where they exist.
-fn protected(p: &Paths) -> Arc<[PathBuf]> {
-    [&p.vault, &p.keys, &p.recent]
-        .into_iter()
-        .map(|d| std::fs::canonicalize(d).unwrap_or_else(|_| d.clone()))
-        .collect()
+fn check_items(n: usize) -> Result<()> {
+    if n == 0 || n > ITEMS_MAX {
+        return Err(AppError::invalid("give 1 to 1000 items"));
+    }
+    Ok(())
 }
 
-/// Trust boundary (ruling 10): `p` (canonical) is neither inside Hopline's data nor a folder
+/// `p` with symlinks resolved; for a path that does not exist yet, its parent resolved and
+/// the name joined, so both sides of a comparison are spelled the same (`\\?\` on Windows).
+pub(crate) fn resolve(p: &Path) -> PathBuf {
+    if let Ok(c) = std::fs::canonicalize(p) {
+        return c;
+    }
+    match (p.parent().map(std::fs::canonicalize), p.file_name()) {
+        (Some(Ok(parent)), Some(name)) => parent.join(name),
+        _ => p.to_path_buf(),
+    }
+}
+
+/// Hopline's data directory and its key store (which may live elsewhere), resolved.
+fn protected(p: &Paths) -> Arc<[PathBuf]> {
+    [&p.root, &p.keys].into_iter().map(|d| resolve(d)).collect()
+}
+
+/// Whether `a` is `b` or inside it, component by component; `fold` ignores case.
+fn within(a: &Path, b: &Path, fold: bool) -> bool {
+    let parts = |p: &Path| -> Vec<String> {
+        p.components()
+            .map(|c| {
+                let s = c.as_os_str().to_string_lossy();
+                if fold {
+                    s.to_lowercase()
+                } else {
+                    s.into_owned()
+                }
+            })
+            .collect()
+    };
+    let (a, b) = (parts(a), parts(b));
+    a.len() >= b.len() && a[..b.len()] == b[..]
+}
+
+/// Trust boundary (ruling 10): `p` (resolved) is neither inside Hopline's data nor a folder
 /// holding it, so a compromised webview cannot move the key store or vault.
 pub(crate) fn outside(protected: &[PathBuf], p: &Path) -> Result<()> {
     if protected
         .iter()
-        .any(|d| p.starts_with(d) || d.starts_with(p))
+        .any(|d| within(p, d, FOLD_CASE) || within(d, p, FOLD_CASE))
     {
         return Err(AppError::invalid(format!(
             "{} holds Hopline's own data and is never transferred",
@@ -127,6 +187,9 @@ pub(crate) fn outside(protected: &[PathBuf], p: &Path) -> Result<()> {
 }
 
 fn absolute(s: &str) -> Result<PathBuf> {
+    if s.len() > PATH_MAX {
+        return Err(AppError::invalid("a local path is at most 4096 bytes"));
+    }
     let p = PathBuf::from(s);
     if !p.is_absolute() {
         return Err(AppError::invalid(format!("{s:?} is not an absolute path")));
@@ -136,6 +199,8 @@ fn absolute(s: &str) -> Result<PathBuf> {
 
 /// An upload source: absolute, existing, not a symlink, outside Hopline's data. Returns it
 /// canonical, which is what gets opened.
+// shortcut: checked here, opened later by the transfer (a race could swap in a link); upgrade
+// to O_NOFOLLOW if other local processes become part of the threat model.
 fn upload_source(protected: &[PathBuf], s: &str) -> Result<PathBuf> {
     let p = absolute(s)?;
     let m = std::fs::symlink_metadata(&p)
@@ -164,7 +229,7 @@ fn download_dir(protected: &[PathBuf], s: &str, remote: &[String]) -> Result<Pat
     for r in remote {
         let name = transfer::safe_name(hopline_core::sftp::base_name(r))
             .map_err(|_| AppError::invalid(format!("{r:?} does not name a file or folder")))?;
-        outside(protected, &c.join(name))?;
+        outside(protected, &resolve(&c.join(name)))?;
     }
     distinct(remote.iter().map(|r| hopline_core::sftp::base_name(r)))?;
     Ok(c)
@@ -186,14 +251,44 @@ fn distinct<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
 impl AppState {
     /// Lock drains the sessions, so a found one is never from before a lock.
     fn open_sftp(&self, id: &str) -> Result<OpenSftp> {
+        parse_id(id)?;
         guard(&self.sftp)
             .get(id)
             .cloned()
             .ok_or_else(|| AppError::not_found("SFTP session"))
     }
 
-    fn sftp(&self, id: &str) -> Result<Arc<Sftp>> {
-        Ok(self.open_sftp(id)?.sftp)
+    /// The transfer slots of `conn`, shared by every SFTP session on it.
+    fn slots_for(&self, conn: &Arc<Connection>) -> Arc<Semaphore> {
+        let mut all = guard(&self.slots);
+        all.retain(|(w, _)| w.strong_count() > 0);
+        if let Some((_, s)) = all
+            .iter()
+            .find(|(w, _)| w.upgrade().is_some_and(|c| Arc::ptr_eq(&c, conn)))
+        {
+            return s.clone();
+        }
+        let s = Arc::new(Semaphore::new(SLOTS));
+        all.push((Arc::downgrade(conn), s.clone()));
+        s
+    }
+
+    /// Dials `route` (or reuses its connection) and opens an SFTP session on it.
+    pub(crate) async fn open_route(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        route: RouteTarget,
+    ) -> Result<(OpenSftp, Option<String>)> {
+        let routed = self.route(emitter, route.clone()).await?;
+        let sftp = routed.conn.open_sftp().await?;
+        let o = OpenSftp {
+            sftp: Arc::new(sftp),
+            slots: self.slots_for(&routed.conn),
+            conn: routed.conn,
+            route,
+            stop: CancellationToken::new(),
+        };
+        Ok((o, routed.warning))
     }
 
     pub async fn sftp_open(
@@ -201,31 +296,28 @@ impl AppState {
         emitter: Arc<dyn Emitter>,
         route: RouteTarget,
     ) -> Result<SftpOpened> {
-        let routed = self.route(emitter, route).await?;
-        let sftp = routed.conn.open_sftp().await?;
-        let home = sftp.home().await?;
+        let (o, warning) = self.open_route(emitter, route).await?;
+        let home = o.guarded(o.sftp.home()).await?;
         let id = EntityId::new().to_string();
         let mut m = guard(&self.sftp);
         // Under the sessions lock: a lock racing this dial either sees this session or this sees the lock.
         if guard(&self.inner).is_none() {
             return Err(AppError::locked());
         }
-        m.insert(
-            id.clone(),
-            OpenSftp {
-                sftp: Arc::new(sftp),
-                slots: Arc::new(Semaphore::new(SLOTS)),
-            },
-        );
-        Ok(SftpOpened {
-            id,
-            home,
-            warning: routed.warning,
-        })
+        m.insert(id.clone(), o);
+        Ok(SftpOpened { id, home, warning })
+    }
+
+    /// Lock: every open session's operations stop and the sessions are forgotten.
+    pub(crate) fn drop_sftp_sessions(&self) {
+        for (_, o) in guard(&self.sftp).drain() {
+            o.stop.cancel();
+        }
     }
 
     /// Forgets the session; transfers it started keep it until they end.
     pub fn sftp_close(&self, id: &str) -> Result<()> {
+        parse_id(id)?;
         guard(&self.sftp)
             .remove(id)
             .map(|_| ())
@@ -234,35 +326,41 @@ impl AppState {
 
     pub async fn sftp_list(&self, id: &str, path: String) -> Result<Vec<RemoteEntryDto>> {
         check_remote(&path)?;
-        let s = self.sftp(id)?;
-        Ok(s.list(&path).await?.into_iter().map(Into::into).collect())
+        let o = self.open_sftp(id)?;
+        let list = o.guarded(o.sftp.list(&path)).await?;
+        Ok(list.into_iter().map(Into::into).collect())
     }
 
     pub async fn sftp_stat(&self, id: &str, path: String) -> Result<Option<RemoteEntryDto>> {
         check_remote(&path)?;
-        Ok(self.sftp(id)?.stat(&path).await?.map(Into::into))
+        let o = self.open_sftp(id)?;
+        Ok(o.guarded(o.sftp.stat(&path)).await?.map(Into::into))
     }
 
     pub async fn sftp_mkdir(&self, id: &str, path: String) -> Result<()> {
         check_remote(&path)?;
-        Ok(self.sftp(id)?.mkdir(&path).await?)
+        let o = self.open_sftp(id)?;
+        o.guarded(o.sftp.mkdir(&path)).await
     }
 
     pub async fn sftp_rename(&self, id: &str, from: String, to: String) -> Result<()> {
         check_remote(&from)?;
         check_remote(&to)?;
-        Ok(self.sftp(id)?.rename(&from, &to).await?)
+        let o = self.open_sftp(id)?;
+        o.guarded(o.sftp.rename(&from, &to)).await
     }
 
     pub async fn sftp_remove(&self, id: &str, path: String, recursive: bool) -> Result<()> {
         check_remote(&path)?;
-        Ok(self.sftp(id)?.remove(&path, recursive).await?)
+        let o = self.open_sftp(id)?;
+        o.guarded(o.sftp.remove(&path, recursive)).await
     }
 
     pub async fn sftp_chmod(&self, id: &str, path: String, mode: u32) -> Result<()> {
         check_remote(&path)?;
         check_mode(mode)?;
-        Ok(self.sftp(id)?.chmod(&path, mode).await?)
+        let o = self.open_sftp(id)?;
+        o.guarded(o.sftp.chmod(&path, mode)).await
     }
 
     /// Validates every source, then starts one transfer per source; returns their ids.
@@ -274,6 +372,7 @@ impl AppState {
         sink: Sink<TransferEvent>,
     ) -> Result<Vec<String>> {
         check_remote(&remote_dir)?;
+        check_items(local_paths.len())?;
         let (prot, sources) = blocking(self, move |s| {
             let prot = protected(&s.paths);
             let sources = local_paths
@@ -294,8 +393,7 @@ impl AppState {
             .into_iter()
             .map(|local| {
                 let job = Job::new(
-                    open.sftp.clone(),
-                    open.slots.clone(),
+                    open.clone(),
                     TransferDir::Up,
                     local,
                     remote_dir.clone(),
@@ -316,6 +414,7 @@ impl AppState {
         local_dir: String,
         sink: Sink<TransferEvent>,
     ) -> Result<Vec<String>> {
+        check_items(remote_paths.len())?;
         for r in &remote_paths {
             check_remote(r)?;
         }
@@ -332,8 +431,7 @@ impl AppState {
             .into_iter()
             .map(|remote| {
                 let job = Job::new(
-                    open.sftp.clone(),
-                    open.slots.clone(),
+                    open.clone(),
                     TransferDir::Down,
                     dir.clone(),
                     remote,
@@ -352,6 +450,22 @@ impl AppState {
                 Some(_) => Ok(()),
                 None => Err(AppError::locked()),
             })
+    }
+
+    /// Resumes a paused or failed transfer. If its connection is gone (or it failed), the
+    /// route is dialled again and a new SFTP session takes over; the `.part` carries on.
+    pub async fn transfer_resume(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        id: &str,
+    ) -> Result<()> {
+        parse_id(id)?;
+        let (job, dead) = self.transfers.resumable(id)?;
+        if dead {
+            let (o, _) = self.open_route(emitter, job.session().route).await?;
+            job.reopen(o);
+        }
+        self.transfers.resume(id).await
     }
 }
 
@@ -485,18 +599,27 @@ pub async fn sftp_download(
 #[tauri::command]
 #[specta::specta]
 pub async fn transfer_pause(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
+    parse_id(&id)?;
     state.transfers.pause(&id)
 }
 
 #[tauri::command]
 #[specta::specta]
-pub async fn transfer_resume(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
-    state.transfers.resume(&id).await
+pub async fn transfer_resume(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<()> {
+    state
+        .inner()
+        .transfer_resume(Arc::new(AppEmitter(app)), &id)
+        .await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn transfer_cancel(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
+    parse_id(&id)?;
     state.transfers.cancel(&id).await
 }
 
@@ -508,13 +631,14 @@ pub async fn transfer_resolve(
     choice: ConflictChoice,
     apply_to_all: bool,
 ) -> Result<()> {
+    parse_id(&id)?;
     state.transfers.resolve(&id, choice, apply_to_all)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::session::tests::{direct_host, live, until, AutoAnswer};
+    use crate::commands::session::tests::{direct_host, direct_host_at, live, until, AutoAnswer};
     use crate::state::test_support::*;
     use crate::transfers::TransferState;
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -535,16 +659,58 @@ mod tests {
             .map(|e| e.state.clone())
     }
 
+    /// A well-formed id no session has.
+    fn unknown() -> String {
+        EntityId::new().to_string()
+    }
+
+    fn done() -> TransferState {
+        TransferState::Done { skipped: vec![] }
+    }
+
     async fn upload_err(s: &Arc<AppState>, p: &Path) -> AppError {
         let (_, sink) = recorder();
         s.sftp_upload(
-            "nope".into(),
+            unknown(),
             vec![p.display().to_string()],
             "/tmp".into(),
             sink,
         )
         .await
         .unwrap_err()
+    }
+
+    async fn download_err(s: &Arc<AppState>, dir: &Path, remote: &[&str]) -> AppError {
+        let (_, sink) = recorder();
+        s.sftp_download(
+            unknown(),
+            remote.iter().map(|r| r.to_string()).collect(),
+            dir.display().to_string(),
+            sink,
+        )
+        .await
+        .unwrap_err()
+    }
+
+    #[test]
+    fn containment_compares_components_with_or_without_case() {
+        let p = Path::new;
+        assert!(within(p("/d/hopline/device"), p("/d/hopline"), false));
+        assert!(within(p("/d/hopline"), p("/d/hopline"), false));
+        assert!(!within(p("/d/hopline-x"), p("/d/hopline"), false));
+        assert!(!within(p("/d"), p("/d/hopline"), false));
+        // Case-sensitive file systems: another spelling is another folder.
+        assert!(!within(p("/D/HopLine/device"), p("/d/hopline"), false));
+        // Case-insensitive ones (macOS, Windows): the same folder.
+        assert!(within(p("/D/HopLine/device"), p("/d/hopline"), true));
+        assert!(!within(p("/D/HopLine-x"), p("/d/hopline"), true));
+        let prot: Vec<PathBuf> = vec!["/d/hopline".into()];
+        assert!(outside(&prot, p("/d/other")).is_ok());
+        assert!(outside(&prot, p("/d/hopline/x")).is_err());
+        assert!(
+            outside(&prot, p("/d")).is_err(),
+            "a folder holding the data"
+        );
     }
 
     #[tokio::test]
@@ -562,8 +728,9 @@ mod tests {
             key_file.clone(),
             s.paths.keys.clone(),
             s.paths.vault.clone(),
+            s.paths.root.clone(),
             // A folder holding Hopline's data.
-            d.path().to_path_buf(),
+            d.path().parent().unwrap().to_path_buf(),
         ];
         #[cfg(unix)]
         {
@@ -591,28 +758,44 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn paths_and_modes_are_validated() {
+    async fn paths_ids_counts_and_modes_are_validated() {
         let (d, s) = unlocked().await;
         let s = Arc::new(s);
         for bad in [String::new(), "a\0b".into(), "x".repeat(4097)] {
             assert_eq!(
-                s.sftp_list("nope", bad).await.unwrap_err().kind,
+                s.sftp_list(&unknown(), bad).await.unwrap_err().kind,
                 "InvalidInput"
             );
         }
         assert_eq!(
-            s.sftp_list("nope", "/ok".into()).await.unwrap_err().kind,
+            s.sftp_list(&unknown(), "/ok".into())
+                .await
+                .unwrap_err()
+                .kind,
             "NotFound"
         );
         assert_eq!(
-            s.sftp_chmod("nope", "/f".into(), 0o10000)
+            s.sftp_list("nope", "/ok".into()).await.unwrap_err().kind,
+            "InvalidInput",
+            "ids are parsed"
+        );
+        assert_eq!(s.sftp_close("nope").unwrap_err().kind, "InvalidInput");
+        assert_eq!(
+            s.transfer_resume(Arc::new(Recorder(Default::default())), "nope")
                 .await
                 .unwrap_err()
                 .kind,
             "InvalidInput"
         );
         assert_eq!(
-            s.sftp_chmod("nope", "/f".into(), 0o7777)
+            s.sftp_chmod(&unknown(), "/f".into(), 0o10000)
+                .await
+                .unwrap_err()
+                .kind,
+            "InvalidInput"
+        );
+        assert_eq!(
+            s.sftp_chmod(&unknown(), "/f".into(), 0o7777)
                 .await
                 .unwrap_err()
                 .kind,
@@ -626,60 +809,89 @@ mod tests {
             upload_err(&s, &d.path().join("missing")).await.kind,
             "InvalidInput"
         );
-        let down = |dir: PathBuf, remote: String| {
-            let s = s.clone();
-            async move {
-                let (_, sink) = recorder();
-                s.sftp_download("nope".into(), vec![remote], dir.display().to_string(), sink)
-                    .await
-                    .unwrap_err()
-                    .kind
-            }
-        };
-        // Into the key store, or a remote folder named like Hopline's data dir next to it.
-        assert_eq!(
-            down(s.paths.keys.clone(), "/etc/hosts".into()).await,
-            "InvalidInput"
-        );
-        let root = d.path().file_name().unwrap().to_str().unwrap().to_owned();
-        assert_eq!(
-            down(d.path().parent().unwrap().into(), format!("/srv/{root}")).await,
-            "InvalidInput"
-        );
-        // `..` would make the vault folder's parent (Hopline's data dir) the target.
-        assert_eq!(
-            down(s.paths.vault.parent().unwrap().into(), "/x/..".into()).await,
-            "InvalidInput"
-        );
         let elsewhere = tempfile::tempdir().unwrap();
+        let (_, sink) = recorder();
+        // Counts are bounded: none, or more than 1000.
+        for n in [0, 1001] {
+            let e = s
+                .sftp_download(
+                    unknown(),
+                    vec!["/etc/hosts".into(); n],
+                    elsewhere.path().display().to_string(),
+                    sink.clone(),
+                )
+                .await
+                .unwrap_err();
+            assert_eq!(e.kind, "InvalidInput", "{n}");
+        }
+        let long = format!("/{}", "x".repeat(4096));
+        let e = s
+            .sftp_download(unknown(), vec!["/etc/hosts".into()], long, sink.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
+        // Into the key store, the data dir or anything below it, or a remote folder named
+        // like the data dir next to it.
+        assert_eq!(
+            download_err(&s, &s.paths.keys, &["/etc/hosts"]).await.kind,
+            "InvalidInput"
+        );
+        let below = s.paths.root.join("anything");
+        std::fs::create_dir_all(&below).unwrap();
+        assert_eq!(
+            download_err(&s, &below, &["/etc/hosts"]).await.kind,
+            "InvalidInput"
+        );
+        let root = s
+            .paths
+            .root
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_owned();
+        assert_eq!(
+            download_err(
+                &s,
+                s.paths.root.parent().unwrap(),
+                &[&format!("/srv/{root}")]
+            )
+            .await
+            .kind,
+            "InvalidInput"
+        );
+        // `..` would make the vault folder's parent the target.
+        assert_eq!(
+            download_err(&s, s.paths.vault.parent().unwrap(), &["/x/.."])
+                .await
+                .kind,
+            "InvalidInput"
+        );
         for bad in ["/", "/x/.", "/x/.."] {
             assert_eq!(
-                down(elsewhere.path().into(), bad.into()).await,
+                download_err(&s, elsewhere.path(), &[bad]).await.kind,
                 "InvalidInput",
                 "{bad}"
             );
         }
         assert_eq!(
-            down(elsewhere.path().into(), "/etc/hosts".into()).await,
+            download_err(&s, elsewhere.path(), &["/etc/hosts"])
+                .await
+                .kind,
             "NotFound"
         );
         // One name twice in one call would race for one target.
-        let (_, sink) = recorder();
-        let e = s
-            .sftp_download(
-                "nope".into(),
-                vec!["/a/f".into(), "/b/f".into()],
-                elsewhere.path().display().to_string(),
-                sink.clone(),
-            )
-            .await
-            .unwrap_err();
-        assert_eq!(e.kind, "InvalidInput");
+        assert_eq!(
+            download_err(&s, elsewhere.path(), &["/a/f", "/b/f"])
+                .await
+                .kind,
+            "InvalidInput"
+        );
         let f = elsewhere.path().join("f");
         std::fs::write(&f, b"x").unwrap();
         let e = s
             .sftp_upload(
-                "nope".into(),
+                unknown(),
                 vec![f.display().to_string(), f.display().to_string()],
                 "/tmp".into(),
                 sink,
@@ -691,28 +903,37 @@ mod tests {
 
     // ---- live, against the `direct` fixture ----
 
-    /// An SFTP session on `direct` (host `h`) and its login directory.
-    async fn session(s: &Arc<AppState>, h: &str) -> SftpOpened {
-        let auto = Arc::new(AutoAnswer {
+    fn auto(s: &Arc<AppState>) -> Arc<AutoAnswer> {
+        Arc::new(AutoAnswer {
             pending: s.prompts.clone(),
             host_key_prompts: Default::default(),
-        });
-        s.sftp_open(auto, RouteTarget::Host(h.into()))
+        })
+    }
+
+    /// An SFTP session on host `h` (`direct`, or a relay to it).
+    async fn session(s: &Arc<AppState>, h: &str) -> SftpOpened {
+        s.sftp_open(auto(s), RouteTarget::Host(h.into()))
             .await
             .unwrap()
     }
 
-    /// Adds the `direct` host; returns a session on it and a fresh scratch folder in its home.
+    /// A fresh scratch folder in the session's home.
+    async fn scratch(s: &Arc<AppState>, o: &SftpOpened) -> String {
+        let dir = format!("{}/app-it-{}", o.home, EntityId::new());
+        s.sftp_mkdir(&o.id, dir.clone()).await.unwrap();
+        dir
+    }
+
+    /// Adds the `direct` host; returns a session on it and a scratch folder.
     async fn open(s: &Arc<AppState>) -> (String, String) {
         let h = direct_host(s).await;
         let o = session(s, &h).await;
-        let dir = format!("{}/app-it-{}", o.home, EntityId::new());
-        s.sftp_mkdir(&o.id, dir.clone()).await.unwrap();
+        let dir = scratch(s, &o).await;
         (o.id, dir)
     }
 
-    fn random(n: usize) -> Vec<u8> {
-        let mut x: u64 = 0x9E37_79B9_7F4A_7C15;
+    fn random(n: usize, seed: u64) -> Vec<u8> {
+        let mut x: u64 = 0x9E37_79B9_7F4A_7C15 ^ seed;
         (0..n)
             .map(|_| {
                 x ^= x << 13;
@@ -740,11 +961,50 @@ mod tests {
         .unwrap()
     }
 
+    async fn down(
+        s: &Arc<AppState>,
+        id: &str,
+        remote: &str,
+        dir: &Path,
+        sink: &Sink<TransferEvent>,
+    ) -> Vec<String> {
+        s.sftp_download(
+            id.into(),
+            vec![remote.into()],
+            dir.display().to_string(),
+            sink.clone(),
+        )
+        .await
+        .unwrap()
+    }
+
     async fn ends(seen: &Seen, id: &str, want: TransferState) {
         until(&format!("{want:?}"), || {
             last(seen, id).as_ref() == Some(&want)
         })
         .await;
+    }
+
+    async fn fails(seen: &Seen, id: &str) -> String {
+        until("failed", || {
+            matches!(last(seen, id), Some(TransferState::Failed(_)))
+        })
+        .await;
+        match last(seen, id) {
+            Some(TransferState::Failed(m)) => m,
+            _ => unreachable!(),
+        }
+    }
+
+    /// The `done` of every `Running` event, in order.
+    fn progress(seen: &Seen) -> Vec<u64> {
+        guard(seen)
+            .iter()
+            .filter_map(|e| match e.state {
+                TransferState::Running { done, .. } => Some(done),
+                _ => None,
+            })
+            .collect()
     }
 
     #[tokio::test]
@@ -760,7 +1020,12 @@ mod tests {
         std::fs::write(&f, b"one").unwrap();
         let (seen, sink) = recorder();
         let t = up(&s, &id, &[&f], &dir, &sink).await;
-        ends(&seen, &t[0], TransferState::Done).await;
+        ends(&seen, &t[0], done()).await;
+        let before = s
+            .sftp_stat(&id, format!("{dir}/f.txt"))
+            .await
+            .unwrap()
+            .unwrap();
         std::fs::write(&f, b"two!").unwrap();
         let t = up(&s, &id, &[&f], &dir, &sink).await;
         until("conflict", || {
@@ -772,24 +1037,36 @@ mod tests {
             Some(TransferState::Conflict {
                 name: "f.txt".into(),
                 existing_size: 3,
-                existing_mtime: last(&seen, &t[0]).and_then(|s| match s {
-                    TransferState::Conflict { existing_mtime, .. } => existing_mtime,
-                    _ => None,
-                }),
+                existing_mtime: before.mtime,
             })
         );
+        assert!(before.mtime.is_some());
         s.transfers
             .resolve(&t[0], ConflictChoice::KeepBoth, false)
             .unwrap();
-        ends(&seen, &t[0], TransferState::Done).await;
-        let sizes: Vec<(String, u64)> = s
-            .sftp_list(&id, dir.clone())
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|e| (e.name, e.size))
-            .collect();
-        assert_eq!(sizes, [("f (1).txt".into(), 4), ("f.txt".into(), 3)]);
+        ends(&seen, &t[0], done()).await;
+        let sizes = |s: Arc<AppState>, id: String, dir: String| async move {
+            s.sftp_list(&id, dir)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|e| (e.name, e.size))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            sizes(s.clone(), id.clone(), dir.clone()).await,
+            [("f (1).txt".into(), 4), ("f.txt".into(), 3)]
+        );
+        // Skip transfers nothing and says so.
+        let t = up(&s, &id, &[&f], &dir, &sink).await;
+        until("conflict", || {
+            matches!(last(&seen, &t[0]), Some(TransferState::Conflict { .. }))
+        })
+        .await;
+        s.transfers
+            .resolve(&t[0], ConflictChoice::Skip, false)
+            .unwrap();
+        ends(&seen, &t[0], TransferState::Skipped).await;
         // Replace, applied to all: both conflicts of one batch are answered by one choice.
         let g = local.path().join("f (1).txt");
         std::fs::write(&g, b"three").unwrap();
@@ -808,28 +1085,53 @@ mod tests {
             .resolve(first, ConflictChoice::Replace, true)
             .unwrap();
         for t in &t {
-            ends(&seen, t, TransferState::Done).await;
+            ends(&seen, t, done()).await;
         }
-        let sizes: Vec<u64> = s
-            .sftp_list(&id, dir.clone())
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|e| e.size)
-            .collect();
-        assert_eq!(sizes, [5, 5]);
+        assert_eq!(
+            sizes(s.clone(), id.clone(), dir.clone()).await,
+            [("f (1).txt".into(), 5), ("f.txt".into(), 5)]
+        );
         s.sftp_remove(&id, dir, true).await.unwrap();
     }
 
-    /// A sink that pauses (or locks) its transfer once it has moved some bytes. It holds the
-    /// first progress event 150 ms so the next one is past the 100 ms throttle and carries bytes.
-    #[derive(Clone, Copy)]
+    /// A folder upload with a symlink in it ends `Done` listing the skip, with why.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn live_skipped_entries_are_reported() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let (id, dir) = open(&s).await;
+        let local = tempfile::tempdir().unwrap();
+        let tree = local.path().join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        std::fs::write(tree.join("a"), b"a").unwrap();
+        std::os::unix::fs::symlink(tree.join("a"), tree.join("link")).unwrap();
+        let (seen, sink) = recorder();
+        let t = up(&s, &id, &[&tree], &dir, &sink).await;
+        until("done", || {
+            matches!(last(&seen, &t[0]), Some(TransferState::Done { .. }))
+        })
+        .await;
+        let Some(TransferState::Done { skipped }) = last(&seen, &t[0]) else {
+            unreachable!()
+        };
+        assert_eq!(skipped.len(), 1, "{skipped:?}");
+        assert!(skipped[0].contains("link") && skipped[0].contains("symlink"));
+        s.sftp_remove(&id, dir, true).await.unwrap();
+    }
+
+    #[derive(Clone)]
     enum Act {
         Pause,
         Cancel,
         Lock,
     }
 
+    /// A sink that acts on its transfer once it has moved some bytes. It holds the first
+    /// progress event 150 ms so the next one is past the 100 ms throttle and carries bytes.
     fn stopper(s: &Arc<AppState>, seen: &Seen, act: Act) -> Sink<TransferEvent> {
         let (s, seen, once) = (s.clone(), seen.clone(), Arc::new(AtomicBool::new(false)));
         Arc::new(move |e: TransferEvent| {
@@ -838,7 +1140,7 @@ mod tests {
                     std::thread::sleep(std::time::Duration::from_millis(150));
                 } else if done > 0 && !once.swap(true, Ordering::SeqCst) {
                     let s = s.clone();
-                    match act {
+                    match &act {
                         Act::Pause => s.transfers.pause(&e.id).unwrap(),
                         Act::Cancel => {
                             let id = e.id.clone();
@@ -864,7 +1166,8 @@ mod tests {
         let (id, dir) = open(&s).await;
         let local = tempfile::tempdir().unwrap();
         let f = local.path().join("big.bin");
-        std::fs::write(&f, random(BIG)).unwrap();
+        let data = random(BIG, 1);
+        std::fs::write(&f, &data).unwrap();
         let target = format!("{dir}/big.bin");
         let part = format!("{target}.part");
         let seen: Seen = Arc::default();
@@ -873,20 +1176,34 @@ mod tests {
         let kept = s.sftp_stat(&id, part.clone()).await.unwrap().unwrap().size;
         assert!(kept > 0 && kept < BIG as u64, "{kept}");
         assert!(s.sftp_stat(&id, target.clone()).await.unwrap().is_none());
-        s.transfers.resume(&t[0]).await.unwrap();
-        ends(&seen, &t[0], TransferState::Done).await;
-        let runs: Vec<u64> = guard(&seen)
-            .iter()
-            .filter_map(|e| match e.state {
-                TransferState::Running { done, .. } => Some(done),
-                _ => None,
-            })
-            .collect();
-        assert!(runs.contains(&kept), "resumed from the .part: {runs:?}");
+        // A second transfer of the same target is refused while this one holds its `.part`.
+        let (seen2, sink2) = recorder();
+        let t2 = up(&s, &id, &[&f], &dir, &sink2).await;
+        assert!(fails(&seen2, &t2[0])
+            .await
+            .contains("already being transferred"));
+        s.transfers.cancel(&t2[0]).await.unwrap();
         assert_eq!(
-            s.sftp_stat(&id, target).await.unwrap().unwrap().size,
-            BIG as u64
+            s.sftp_stat(&id, part.clone()).await.unwrap().unwrap().size,
+            kept,
+            "the other transfer left this .part alone"
         );
+        s.transfer_resume(auto(&s), &t[0]).await.unwrap();
+        ends(&seen, &t[0], done()).await;
+        // `Queued` comes before any event of the resumed run.
+        let after: Vec<TransferState> = guard(&seen)
+            .iter()
+            .skip_while(|e| e.state != TransferState::Paused)
+            .skip(1)
+            .map(|e| e.state.clone())
+            .collect();
+        assert_eq!(after.first(), Some(&TransferState::Queued), "{after:?}");
+        assert!(progress(&seen).contains(&kept), "resumed from the .part");
+        let back = tempfile::tempdir().unwrap();
+        let (bseen, bsink) = recorder();
+        let b = down(&s, &id, &target, back.path(), &bsink).await;
+        ends(&bseen, &b[0], done()).await;
+        assert!(std::fs::read(back.path().join("big.bin")).unwrap() == data);
         assert!(s.sftp_stat(&id, part).await.unwrap().is_none());
         assert!(crate::transfers::is_empty(&s.transfers));
         // Cancel after a pause deletes the `.part`.
@@ -903,6 +1220,43 @@ mod tests {
         s.sftp_remove(&id, dir, true).await.unwrap();
     }
 
+    /// A `.part` is not adopted once its source has changed: the resume starts from zero.
+    #[tokio::test]
+    async fn live_changed_source_restarts_from_zero() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let (id, dir) = open(&s).await;
+        let local = tempfile::tempdir().unwrap();
+        let f = local.path().join("big.bin");
+        std::fs::write(&f, random(BIG, 2)).unwrap();
+        let seen: Seen = Arc::default();
+        let t = up(&s, &id, &[&f], &dir, &stopper(&s, &seen, Act::Pause)).await;
+        ends(&seen, &t[0], TransferState::Paused).await;
+        // Larger than before, so the size alone would let the old `.part` be resumed.
+        let changed = random(BIG + 4096, 3);
+        std::fs::write(&f, &changed).unwrap();
+        let mark = guard(&seen).len();
+        s.transfer_resume(auto(&s), &t[0]).await.unwrap();
+        ends(&seen, &t[0], done()).await;
+        let resumed: Vec<u64> = guard(&seen)[mark..]
+            .iter()
+            .filter_map(|e| match e.state {
+                TransferState::Running { done, .. } => Some(done),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(resumed.first(), Some(&0), "restarted: {resumed:?}");
+        let back = tempfile::tempdir().unwrap();
+        let (bseen, bsink) = recorder();
+        let b = down(&s, &id, &format!("{dir}/big.bin"), back.path(), &bsink).await;
+        ends(&bseen, &b[0], done()).await;
+        assert!(std::fs::read(back.path().join("big.bin")).unwrap() == changed);
+        s.sftp_remove(&id, dir, true).await.unwrap();
+    }
+
     /// An upload that fails stays listed (resumable) until cancelled; one cancelled while
     /// running deletes its `.part`.
     #[tokio::test]
@@ -915,13 +1269,10 @@ mod tests {
         let (id, dir) = open(&s).await;
         let local = tempfile::tempdir().unwrap();
         let f = local.path().join("big.bin");
-        std::fs::write(&f, random(BIG)).unwrap();
+        std::fs::write(&f, random(BIG, 4)).unwrap();
         let (seen, sink) = recorder();
         let t = up(&s, &id, &[&f], &format!("{dir}/missing"), &sink).await;
-        until("failed", || {
-            matches!(last(&seen, &t[0]), Some(TransferState::Failed(_)))
-        })
-        .await;
+        fails(&seen, &t[0]).await;
         assert!(!crate::transfers::is_empty(&s.transfers));
         s.transfers.cancel(&t[0]).await.unwrap();
         ends(&seen, &t[0], TransferState::Cancelled).await;
@@ -929,17 +1280,153 @@ mod tests {
         let seen: Seen = Arc::default();
         let t = up(&s, &id, &[&f], &dir, &stopper(&s, &seen, Act::Cancel)).await;
         ends(&seen, &t[0], TransferState::Cancelled).await;
-        assert!(s
-            .sftp_stat(&id, format!("{dir}/big.bin.part"))
-            .await
-            .unwrap()
-            .is_none());
-        assert!(s
-            .sftp_stat(&id, format!("{dir}/big.bin"))
-            .await
-            .unwrap()
-            .is_none());
+        for p in ["big.bin.part", "big.bin"] {
+            assert!(s
+                .sftp_stat(&id, format!("{dir}/{p}"))
+                .await
+                .unwrap()
+                .is_none());
+        }
         s.sftp_remove(&id, dir, true).await.unwrap();
+    }
+
+    /// A TCP relay to `direct` that drops its connections (both sockets) once an armed byte
+    /// budget is spent: a real connection drop at a known point, not a cancel.
+    struct Relay {
+        port: u16,
+        budget: Arc<std::sync::atomic::AtomicI64>,
+        accept: tokio::task::JoinHandle<()>,
+    }
+
+    impl Relay {
+        async fn start() -> Relay {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = l.local_addr().unwrap().port();
+            let budget = Arc::new(std::sync::atomic::AtomicI64::new(i64::MAX));
+            let b = budget.clone();
+            let accept = tokio::spawn(async move {
+                while let Ok((a, _)) = l.accept().await {
+                    let b = b.clone();
+                    tokio::spawn(async move {
+                        let c = tokio::net::TcpStream::connect(("127.0.0.1", 2201))
+                            .await
+                            .unwrap();
+                        let pump =
+                            |mut r: tokio::net::tcp::OwnedReadHalf,
+                             mut w: tokio::net::tcp::OwnedWriteHalf,
+                             b: Arc<std::sync::atomic::AtomicI64>| async move {
+                                let mut buf = vec![0u8; 64 * 1024];
+                                while let Ok(n) = r.read(&mut buf).await {
+                                    let n64 = n as i64;
+                                    if n == 0 || b.fetch_sub(n64, Ordering::SeqCst) <= n64 {
+                                        return;
+                                    }
+                                    if w.write_all(&buf[..n]).await.is_err() {
+                                        return;
+                                    }
+                                }
+                            };
+                        let ((ar, aw), (cr, cw)) = (a.into_split(), c.into_split());
+                        // Either side ending (or the budget running out) drops all four halves.
+                        tokio::select! {
+                            _ = pump(ar, cw, b.clone()) => {}
+                            _ = pump(cr, aw, b) => {}
+                        }
+                    });
+                }
+            });
+            Relay {
+                port,
+                budget,
+                accept,
+            }
+        }
+
+        /// Drops the connection after `bytes` more bytes, either way.
+        fn arm(&self, bytes: usize) {
+            self.budget.store(bytes as i64, Ordering::SeqCst);
+        }
+
+        fn disarm(&self) {
+            self.budget.store(i64::MAX, Ordering::SeqCst);
+        }
+    }
+
+    impl Drop for Relay {
+        fn drop(&mut self) {
+            self.accept.abort();
+        }
+    }
+
+    /// Review Focus 2: the connection drops mid-upload and mid-download. The transfer fails
+    /// with its `.part` kept, and `transfer_resume` dials again and finishes it, byte-identical.
+    #[tokio::test]
+    async fn live_resume_after_connection_drop() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let relay = Relay::start().await;
+        let h = direct_host_at(&s, relay.port).await;
+        let o = session(&s, &h).await;
+        let dir = scratch(&s, &o).await;
+        let local = tempfile::tempdir().unwrap();
+        let f = local.path().join("big.bin");
+        let data = random(BIG, 5);
+        std::fs::write(&f, &data).unwrap();
+        let (seen, sink) = recorder();
+        relay.arm(BIG / 2);
+        let t = up(&s, &o.id, &[&f], &dir, &sink).await;
+        fails(&seen, &t[0]).await;
+        relay.disarm();
+        let o = session(&s, &h).await;
+        let part = format!("{dir}/big.bin.part");
+        let kept = s
+            .sftp_stat(&o.id, part.clone())
+            .await
+            .unwrap()
+            .unwrap()
+            .size;
+        assert!(kept > 0 && kept < BIG as u64, "{kept}");
+        s.transfer_resume(auto(&s), &t[0]).await.unwrap();
+        ends(&seen, &t[0], done()).await;
+        let mark = guard(&seen)
+            .iter()
+            .rposition(|e| e.state == TransferState::Queued)
+            .unwrap();
+        let first = guard(&seen)[mark..].iter().find_map(|e| match e.state {
+            TransferState::Running { done, .. } => Some(done),
+            _ => None,
+        });
+        assert_eq!(first, Some(kept), "resumed from the .part");
+        assert!(s.sftp_stat(&o.id, part).await.unwrap().is_none());
+        // Down: dropped mid-download, resumed, compared.
+        let back = tempfile::tempdir().unwrap();
+        let (seen, sink) = recorder();
+        relay.arm(BIG / 2);
+        let d = down(&s, &o.id, &format!("{dir}/big.bin"), back.path(), &sink).await;
+        fails(&seen, &d[0]).await;
+        relay.disarm();
+        let lpart = back.path().join("big.bin.part");
+        let kept = std::fs::metadata(&lpart).unwrap().len();
+        assert!(kept > 0 && kept < BIG as u64, "{kept}");
+        s.transfer_resume(auto(&s), &d[0]).await.unwrap();
+        ends(&seen, &d[0], done()).await;
+        let mark = guard(&seen)
+            .iter()
+            .rposition(|e| e.state == TransferState::Queued)
+            .unwrap();
+        let first = guard(&seen)[mark..].iter().find_map(|e| match e.state {
+            TransferState::Running { done, .. } => Some(done),
+            _ => None,
+        });
+        assert_eq!(first, Some(kept), "resumed from the .part");
+        assert!(std::fs::read(back.path().join("big.bin")).unwrap() == data);
+        assert!(!lpart.exists());
+        let o = session(&s, &h).await;
+        s.sftp_remove(&o.id, dir, true).await.unwrap();
     }
 
     #[tokio::test]
@@ -951,11 +1438,10 @@ mod tests {
         let s = Arc::new(s);
         let h = direct_host(&s).await;
         let o = session(&s, &h).await;
-        let (id, dir) = (o.id, format!("{}/app-it-{}", o.home, EntityId::new()));
-        s.sftp_mkdir(&id, dir.clone()).await.unwrap();
+        let (id, dir) = (o.id.clone(), scratch(&s, &o).await);
         let local = tempfile::tempdir().unwrap();
         let f = local.path().join("big.bin");
-        std::fs::write(&f, random(BIG)).unwrap();
+        std::fs::write(&f, random(BIG, 6)).unwrap();
         let seen: Seen = Arc::default();
         let t = up(&s, &id, &[&f], &dir, &stopper(&s, &seen, Act::Lock)).await;
         ends(&seen, &t[0], TransferState::Cancelled).await;
@@ -974,5 +1460,50 @@ mod tests {
             .unwrap();
         assert!(part.size > 0 && part.size < BIG as u64, "{}", part.size);
         s.sftp_remove(&id, dir, true).await.unwrap();
+    }
+
+    /// A recursive remove in flight when the app locks stops there.
+    #[tokio::test]
+    async fn live_lock_stops_a_remove_in_flight() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let h = direct_host(&s).await;
+        let o = session(&s, &h).await;
+        let dir = scratch(&s, &o).await;
+        // Constant names under our scratch folder; nothing from the user reaches this command.
+        let conn = s
+            .route(auto(&s), RouteTarget::Host(h.clone()))
+            .await
+            .unwrap()
+            .conn;
+        let cmd = format!(
+            "cd {} && for d in $(seq 1 40); do mkdir $d && (cd $d && touch $(seq 1 100)); done",
+            hopline_core::shell::quote(&dir)
+        );
+        conn.exec_capture(&cmd, 1024, std::time::Duration::from_secs(30))
+            .await
+            .unwrap();
+        let rm = {
+            let (s, id, dir) = (s.clone(), o.id.clone(), dir.clone());
+            tokio::spawn(async move { s.sftp_remove(&id, dir, true).await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(!rm.is_finished(), "the remove was still running at lock");
+        s.lock().await.unwrap();
+        let r = tokio::time::timeout(std::time::Duration::from_secs(1), rm)
+            .await
+            .expect("the remove stopped")
+            .unwrap();
+        assert_eq!(r.unwrap_err().kind, "Locked");
+        s.unlock("correct horse battery".into()).unwrap();
+        let o = session(&s, &h).await;
+        assert!(
+            !s.sftp_list(&o.id, dir.clone()).await.unwrap().is_empty(),
+            "stopped part-way"
+        );
+        s.sftp_remove(&o.id, dir, true).await.unwrap();
     }
 }

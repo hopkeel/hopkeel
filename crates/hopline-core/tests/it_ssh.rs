@@ -2814,6 +2814,27 @@ async fn symlink_listed_with_target() {
     assert_eq!(s.read_link(&format!("{dir}/to-file")).await.unwrap(), "f");
     // A symlink downloads as the file it points to.
     assert_eq!(get(&s, &format!("{dir}/to-file")).await, b"abc");
+    // A tree download copies the file link as a file and skips, with why, the others.
+    let local = tempfile::tempdir().unwrap();
+    let skipped = within(transfer::download(
+        &s,
+        &dir,
+        &local.path().join("t"),
+        CancellationToken::new(),
+        |_, _| {},
+    ))
+    .await
+    .unwrap();
+    assert_eq!(skipped.len(), 2, "{skipped:?}");
+    assert!(skipped.iter().any(|x| x.contains("to-dir")), "{skipped:?}");
+    assert!(
+        skipped.iter().any(|x| x.contains("dangling")),
+        "{skipped:?}"
+    );
+    assert_eq!(
+        std::fs::read(local.path().join("t/to-file")).unwrap(),
+        b"abc"
+    );
     // Recursive remove deletes the link, never what it points to.
     s.remove(&format!("{dir}/to-dir"), true).await.unwrap();
     assert!(s.stat(&format!("{dir}/d")).await.unwrap().is_some());
@@ -3078,4 +3099,170 @@ async fn dropped_sftp_sessions_free_their_channels() {
         // The close is sent from russh-sftp's own task.
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+}
+
+/// A TCP relay to `direct` that a test can cut: a real connection drop, not a cancel.
+struct Relay {
+    port: u16,
+    conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>>,
+    accept: tokio::task::JoinHandle<()>,
+}
+
+impl Relay {
+    async fn start() -> Relay {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let conns: Arc<Mutex<Vec<tokio::task::AbortHandle>>> = Arc::default();
+        let c = conns.clone();
+        let accept = tokio::spawn(async move {
+            while let Ok((mut a, _)) = l.accept().await {
+                let t = tokio::spawn(async move {
+                    let mut b = tokio::net::TcpStream::connect(("127.0.0.1", 2201))
+                        .await
+                        .unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut a, &mut b).await;
+                });
+                c.lock().unwrap().push(t.abort_handle());
+            }
+        });
+        Relay {
+            port,
+            conns,
+            accept,
+        }
+    }
+
+    /// Drops every relayed connection, both sockets.
+    fn cutter(&self) -> impl Fn() + Send + Sync + 'static {
+        let c = self.conns.clone();
+        move || c.lock().unwrap().drain(..).for_each(|h| h.abort())
+    }
+
+    async fn sftp(&self) -> (Arc<Connection>, Sftp) {
+        let tcp = tokio::net::TcpStream::connect(("127.0.0.1", self.port))
+            .await
+            .unwrap();
+        let (c, _) = within(Connection::connect(
+            hop(ResolvedAuth::Password(secret("test"))),
+            &known(Some(host_pub("direct"))),
+            Scripted::new(),
+            Transport::Stream(Box::new(tcp)),
+        ))
+        .await
+        .unwrap();
+        let c = Arc::new(c);
+        let s = within(c.open_sftp()).await.unwrap();
+        (c, s)
+    }
+}
+
+impl Drop for Relay {
+    fn drop(&mut self) {
+        self.accept.abort();
+        (self.cutter())();
+    }
+}
+
+/// Cuts the relay from the progress callback once half is done.
+fn half_then_cut(relay: &Relay) -> impl Fn(u64, u64) {
+    let (cut, once) = (relay.cutter(), AtomicBool::new(false));
+    move |d, t| {
+        if d >= t / 2 && !once.swap(true, Ordering::SeqCst) {
+            cut();
+        }
+    }
+}
+
+#[tokio::test]
+async fn upload_resumes_after_connection_drop() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let relay = Relay::start().await;
+    let (_c, s) = relay.sftp().await;
+    let dir = format!("{}/it-{}", s.home().await.unwrap(), EntityId::new());
+    s.mkdir(&dir).await.unwrap();
+    let data = random(MIB8);
+    let local = tempfile::tempdir().unwrap();
+    let src = local.path().join("up.bin");
+    std::fs::write(&src, &data).unwrap();
+    let remote = format!("{dir}/up.bin");
+    let r = within(transfer::upload(
+        &s,
+        &src,
+        &remote,
+        CancellationToken::new(),
+        half_then_cut(&relay),
+    ))
+    .await;
+    assert!(r.is_err(), "the connection was cut");
+    drop(s);
+    let (_c, s) = relay.sftp().await;
+    let part = s.stat(&format!("{remote}.part")).await.unwrap().unwrap();
+    assert!(part.size > 0 && part.size < MIB8 as u64, "{}", part.size);
+    assert!(s.stat(&remote).await.unwrap().is_none());
+    let seen = Arc::new(Mutex::new(vec![]));
+    let sn = seen.clone();
+    within(transfer::upload(
+        &s,
+        &src,
+        &remote,
+        CancellationToken::new(),
+        move |d, _| sn.lock().unwrap().push(d),
+    ))
+    .await
+    .unwrap();
+    assert!(
+        seen.lock().unwrap()[0] >= part.size,
+        "resumed, not restarted"
+    );
+    assert_eq!(sha(&get(&s, &remote).await), sha(&data));
+    assert!(s.stat(&format!("{remote}.part")).await.unwrap().is_none());
+    done(&s, &dir).await;
+}
+
+#[tokio::test]
+async fn download_resumes_after_connection_drop() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let relay = Relay::start().await;
+    let (_c, s) = relay.sftp().await;
+    let dir = format!("{}/it-{}", s.home().await.unwrap(), EntityId::new());
+    s.mkdir(&dir).await.unwrap();
+    let data = random(MIB8);
+    let remote = format!("{dir}/down.bin");
+    put(&s, &remote, &data).await;
+    let local = tempfile::tempdir().unwrap();
+    let dst = local.path().join("down.bin");
+    let part = local.path().join("down.bin.part");
+    let r = within(transfer::download(
+        &s,
+        &remote,
+        &dst,
+        CancellationToken::new(),
+        half_then_cut(&relay),
+    ))
+    .await;
+    assert!(r.is_err(), "the connection was cut");
+    drop(s);
+    let kept = std::fs::metadata(&part).unwrap().len();
+    assert!(kept > 0 && kept < MIB8 as u64, "{kept}");
+    assert!(!dst.exists());
+    let (_c, s) = relay.sftp().await;
+    let seen = Arc::new(Mutex::new(vec![]));
+    let sn = seen.clone();
+    within(transfer::download(
+        &s,
+        &remote,
+        &dst,
+        CancellationToken::new(),
+        move |d, _| sn.lock().unwrap().push(d),
+    ))
+    .await
+    .unwrap();
+    assert!(seen.lock().unwrap()[0] >= kept, "resumed, not restarted");
+    assert_eq!(sha_file(&dst), sha(&data));
+    assert!(!part.exists());
+    done(&s, &dir).await;
 }

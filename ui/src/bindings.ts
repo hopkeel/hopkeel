@@ -535,8 +535,17 @@ export type TransferState = { type: "Queued" } | { type: "Running"; data: {
 	existing_size: number,
 	/**  Seconds since the Unix epoch. */
 	existing_mtime: number | null,
-} } | { type: "Done" } | { type: "Failed"; data: string } | 
-/**  Cancelled by the user, skipped at a conflict, or stopped by a lock. */
+} } | 
+/**
+ *  Finished. `skipped` lists what inside a folder was left out, each with why
+ *  (symlinks on upload; dangling links, links to folders and special files on download).
+ */
+{ type: "Done"; data: {
+	skipped: string[],
+} } | 
+/**  Skip was chosen at a conflict: nothing was transferred. */
+{ type: "Skipped" } | { type: "Failed"; data: string } | 
+/**  Cancelled by the user, or stopped by a lock. */
 { type: "Cancelled" };
 
 /**  One row per (tunnel, host it applies to); a folder tunnel with no host below has `host_id` None. */

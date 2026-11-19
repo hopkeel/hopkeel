@@ -332,7 +332,7 @@ impl AppState {
         }
         let runs = self.tunnels.take_all();
         // After `inner`: a session or transfer added under its map lock checks `inner` first.
-        guard(&self.sftp).clear();
+        self.drop_sftp_sessions();
         let transfers = self.transfers.take_all();
         (
             guard(&self.sessions).drain().map(|(_, s)| s).collect(),

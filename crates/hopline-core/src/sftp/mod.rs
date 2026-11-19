@@ -29,9 +29,12 @@ pub enum EntryKind {
     Other,
 }
 
+/// One remote file system entry, as a listing or `stat` returns it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteEntry {
+    /// The last path segment; untrusted server text.
     pub name: String,
+    /// The full remote path (the listed directory joined with `name`).
     pub path: String,
     pub kind: EntryKind,
     pub size: u64,
@@ -70,6 +73,7 @@ impl From<SftpError> for CoreError {
 }
 
 /// `dir/name`, with exactly one `/` between.
+#[must_use]
 pub fn join(dir: &str, name: &str) -> String {
     if dir.ends_with('/') {
         format!("{dir}{name}")
@@ -79,6 +83,7 @@ pub fn join(dir: &str, name: &str) -> String {
 }
 
 /// The last path segment (the whole path when it has no `/`).
+#[must_use]
 pub fn base_name(path: &str) -> &str {
     let p = path.trim_end_matches('/');
     p.rsplit('/').next().unwrap_or(p)
@@ -176,6 +181,7 @@ impl Sftp {
         }
     }
 
+    /// Creates one directory; fails if it exists or its parent does not.
     pub async fn mkdir(&self, path: &str) -> Result<()> {
         Ok(self.s.create_dir(path).await?)
     }
@@ -209,6 +215,7 @@ impl Sftp {
         Ok(self.s.set_metadata(path, a).await?)
     }
 
+    /// A symlink's target, as stored (possibly relative).
     pub async fn read_link(&self, path: &str) -> Result<String> {
         Ok(self.s.read_link(path).await?)
     }

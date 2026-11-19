@@ -1,9 +1,13 @@
-//! Transfer runs (ruling 10): queued per SFTP session (two at a time), checked for a conflict
-//! before they start, paused, resumed and cancelled. Each reports on its own channel.
+//! Transfer runs (ruling 10): two at a time per SSH connection, checked for a conflict before
+//! they start, paused, resumed (on a new session if the old connection died) and cancelled.
+//! Each reports on its own channel.
 //!
 //! How a run ends follows from why it was stopped, never from its error:
 //! pause → `Paused` (`.part` kept), cancel → `Cancelled` (`.part` deleted),
 //! lock → `Cancelled` (`.part` kept), an error or a dropped connection → `Failed` (`.part` kept).
+//!
+//! A `.part` is adopted only by the transfer that wrote it, and only while its source is
+//! unchanged (size and mtime); otherwise the transfer starts from zero.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -11,13 +15,15 @@ use std::time::{Duration, Instant};
 
 use hopline_core::model::EntityId;
 use hopline_core::sftp::transfer::{self, CancellationToken};
-use hopline_core::sftp::{base_name, join, Sftp};
+use hopline_core::sftp::{base_name, join};
+use hopline_core::CoreError;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tokio::sync::{oneshot, watch, Semaphore};
+use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 
 use crate::commands::session::Sink;
+use crate::commands::sftp::OpenSftp;
 use crate::error::{AppError, Result};
 use crate::state::guard;
 
@@ -51,9 +57,15 @@ pub enum TransferState {
         #[specta(type = Option<u32>)]
         existing_mtime: Option<i64>,
     },
-    Done,
+    /// Finished. `skipped` lists what inside a folder was left out, each with why
+    /// (symlinks on upload; dangling links, links to folders and special files on download).
+    Done {
+        skipped: Vec<String>,
+    },
+    /// Skip was chosen at a conflict: nothing was transferred.
+    Skipped,
     Failed(String),
-    /// Cancelled by the user, skipped at a conflict, or stopped by a lock.
+    /// Cancelled by the user, or stopped by a lock.
     Cancelled,
 }
 
@@ -77,11 +89,13 @@ pub enum ConflictChoice {
 #[derive(Default)]
 pub struct Batch(Mutex<Option<ConflictChoice>>);
 
+/// A source's size and mtime: a `.part` belongs to this version of it only.
+type Ident = (u64, Option<i64>);
+
 /// What one transfer moves.
 pub struct Job {
-    pub sftp: Arc<Sftp>,
-    /// The session's two transfer slots.
-    pub slots: Arc<Semaphore>,
+    /// The SFTP session it runs on; replaced when a resume reopens the route.
+    open: Mutex<OpenSftp>,
     pub dir: TransferDir,
     /// Up: the local file or folder. Down: the local folder it lands in.
     pub local: PathBuf,
@@ -94,13 +108,13 @@ pub struct Job {
     pub protected: Arc<[PathBuf]>,
     /// The target's name once checked for a conflict; a resume keeps it.
     target: Mutex<Option<String>>,
+    /// The source as first seen.
+    source: Mutex<Option<Ident>>,
 }
 
 impl Job {
-    #[expect(clippy::too_many_arguments, reason = "one plain record, filled once")]
     pub fn new(
-        sftp: Arc<Sftp>,
-        slots: Arc<Semaphore>,
+        open: OpenSftp,
         dir: TransferDir,
         local: PathBuf,
         remote: String,
@@ -116,8 +130,7 @@ impl Job {
             TransferDir::Down => base_name(&remote).to_owned(),
         };
         Self {
-            sftp,
-            slots,
+            open: Mutex::new(open),
             dir,
             local,
             remote,
@@ -126,7 +139,16 @@ impl Job {
             batch,
             protected,
             target: Mutex::new(None),
+            source: Mutex::new(None),
         }
+    }
+
+    pub fn session(&self) -> OpenSftp {
+        guard(&self.open).clone()
+    }
+
+    pub fn reopen(&self, o: OpenSftp) {
+        *guard(&self.open) = o;
     }
 
     fn emit(&self, id: &str, state: TransferState) {
@@ -138,21 +160,47 @@ impl Job {
         });
     }
 
-    /// The `.part` of a single-file target. A folder's in-flight `.part` is left in the folder.
-    async fn discard_part(&self) {
-        let Some(name) = guard(&self.target).clone() else {
-            return;
-        };
+    /// Identifies the target across transfers: the connection and the path.
+    fn key(&self, name: &str) -> (usize, String) {
         match self.dir {
+            TransferDir::Up => (self.session().conn_key(), join(&self.remote, name)),
+            TransferDir::Down => (0, self.local.join(name).display().to_string()),
+        }
+    }
+
+    /// Deletes the `.part` of a single-file target (a folder's in-flight `.part` stays in the
+    /// folder). A missing `.part` is fine.
+    async fn discard_part(&self) -> Result<()> {
+        let Some(name) = guard(&self.target).clone() else {
+            return Ok(());
+        };
+        let r = match self.dir {
             TransferDir::Up => {
-                let _ = self
-                    .sftp
-                    .remove(&transfer::part_name(&join(&self.remote, &name)), false)
-                    .await;
+                let part = transfer::part_name(&join(&self.remote, &name));
+                self.session().sftp.remove(&part, false).await
             }
             TransferDir::Down => {
-                let _ = tokio::fs::remove_file(transfer::local_part(&self.local.join(name))).await;
+                tokio::fs::remove_file(transfer::local_part(&self.local.join(name)))
+                    .await
+                    .map_err(CoreError::from)
             }
+        };
+        match r {
+            Ok(()) => Ok(()),
+            Err(CoreError::NotFound(_)) => Ok(()),
+            Err(CoreError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The final state of a cancel: says so if the `.part` could not be deleted.
+    async fn cancelled(&self) -> TransferState {
+        match self.discard_part().await {
+            Ok(()) => TransferState::Cancelled,
+            Err(e) => TransferState::Failed(format!(
+                "cancelled, but its .part was not deleted: {}",
+                e.message
+            )),
         }
     }
 }
@@ -197,11 +245,13 @@ struct Entry {
     job: Arc<Job>,
     /// None while paused or failed.
     run: Option<Run>,
+    /// The last run failed: a resume reopens the route.
+    failed: bool,
     /// Waiting for `transfer_resolve`.
     conflict: Option<oneshot::Sender<ConflictChoice>>,
 }
 
-/// Live, paused and failed transfers by id. Done and cancelled ones are dropped.
+/// Live, paused and failed transfers by id. Finished, skipped and cancelled ones are dropped.
 #[derive(Default)]
 pub struct TransferManager {
     runs: Mutex<HashMap<String, Entry>>,
@@ -241,27 +291,23 @@ impl TransferManager {
     /// refuses when the app is locked, so a lock either takes this transfer or this sees the lock.
     pub fn add(self: &Arc<Self>, job: Job, open: impl FnOnce() -> Result<()>) -> Result<String> {
         let id = EntityId::new().to_string();
-        let job = Arc::new(job);
-        {
-            let mut runs = guard(&self.runs);
-            open()?;
-            runs.insert(
-                id.clone(),
-                Entry {
-                    job: job.clone(),
-                    run: None,
-                    conflict: None,
-                },
-            );
-            job.emit(&id, TransferState::Queued);
-        }
-        self.start(&id)?;
+        let mut runs = guard(&self.runs);
+        open()?;
+        runs.insert(
+            id.clone(),
+            Entry {
+                job: Arc::new(job),
+                run: None,
+                failed: false,
+                conflict: None,
+            },
+        );
+        self.start_locked(&mut runs, &id)?;
         Ok(id)
     }
 
-    /// Spawns a run for a transfer that has none.
-    fn start(self: &Arc<Self>, id: &str) -> Result<()> {
-        let mut runs = guard(&self.runs);
+    /// Reports `Queued` and spawns a run, under the lock: no event of the run can come first.
+    fn start_locked(self: &Arc<Self>, runs: &mut HashMap<String, Entry>, id: &str) -> Result<()> {
         let e = runs
             .get_mut(id)
             .ok_or_else(|| AppError::not_found("transfer"))?;
@@ -273,12 +319,14 @@ impl TransferManager {
             why: Mutex::new(None),
             ended: watch::Sender::new(false),
         });
+        e.job.emit(id, TransferState::Queued);
         let task = tokio::spawn(drive(
             self.clone(),
             id.to_owned(),
             e.job.clone(),
             ctl.clone(),
         ));
+        e.failed = false;
         e.run = Some(Run {
             ctl,
             task: Some(task),
@@ -287,18 +335,25 @@ impl TransferManager {
     }
 
     pub fn pause(&self, id: &str) -> Result<()> {
-        self.stop(id, Stop::Pause)
-    }
-
-    fn stop(&self, id: &str, why: Stop) -> Result<()> {
         match guard(&self.runs).get(id).map(|e| e.run.as_ref()) {
             None => Err(AppError::not_found("transfer")),
             Some(None) => Err(AppError::new("Conflict", "the transfer is not running")),
             Some(Some(r)) => {
-                r.ctl.stop(why);
+                r.ctl.stop(Stop::Pause);
                 Ok(())
             }
         }
+    }
+
+    /// The job of a transfer about to resume, and whether its session must be reopened: the
+    /// last run failed, or its connection has closed since.
+    pub fn resumable(&self, id: &str) -> Result<(Arc<Job>, bool)> {
+        let runs = guard(&self.runs);
+        let e = runs
+            .get(id)
+            .ok_or_else(|| AppError::not_found("transfer"))?;
+        let dead = e.failed || e.job.session().conn.is_closed();
+        Ok((e.job.clone(), dead))
     }
 
     /// Starts a paused or failed transfer again from its `.part`; one still stopping is waited for.
@@ -317,11 +372,7 @@ impl TransferManager {
         if let Some(rx) = &mut ended {
             let _ = rx.wait_for(|d| *d).await;
         }
-        self.start(id)?;
-        if let Some(e) = guard(&self.runs).get(id) {
-            e.job.emit(id, TransferState::Queued);
-        }
-        Ok(())
+        self.start_locked(&mut guard(&self.runs), id)
     }
 
     /// Stops and forgets a transfer, deleting its `.part`.
@@ -338,8 +389,8 @@ impl TransferManager {
             }
         };
         if let Some(e) = idle {
-            e.job.discard_part().await;
-            e.job.emit(id, TransferState::Cancelled);
+            let state = e.job.cancelled().await;
+            e.job.emit(id, state);
         }
         Ok(())
     }
@@ -378,9 +429,12 @@ impl TransferManager {
             .and_then(|e| e.run.as_ref())
             .is_some_and(|r| Arc::ptr_eq(&r.ctl, ctl));
         if mine {
-            if matches!(state, TransferState::Paused | TransferState::Failed(_)) {
+            let keep = matches!(state, TransferState::Paused | TransferState::Failed(_))
+                && ctl.why() != Some(Stop::Cancel);
+            if keep {
                 if let Some(e) = runs.get_mut(id) {
                     e.run = None;
+                    e.failed = matches!(state, TransferState::Failed(_));
                 }
             } else {
                 runs.remove(id);
@@ -397,46 +451,60 @@ fn stopped() -> AppError {
     AppError::new("Cancelled", "stopped")
 }
 
-enum Outcome {
-    Done,
-    Skipped,
-}
-
 async fn drive(mgr: Arc<TransferManager>, id: String, job: Arc<Job>, ctl: Arc<Ctl>) {
     let r = run(&mgr, &id, &job, &ctl).await;
     let state = match (r, ctl.why()) {
-        (Ok(Outcome::Done), _) => TransferState::Done,
-        (Ok(Outcome::Skipped), _) => TransferState::Cancelled,
+        (Ok(Some(skipped)), _) => TransferState::Done { skipped },
+        (Ok(None), _) => TransferState::Skipped,
         (Err(_), Some(Stop::Pause)) => TransferState::Paused,
         (Err(_), Some(Stop::Lock)) => TransferState::Cancelled,
-        (Err(_), Some(Stop::Cancel)) => {
-            job.discard_part().await;
-            TransferState::Cancelled
-        }
+        (Err(_), Some(Stop::Cancel)) => job.cancelled().await,
         (Err(e), None) => TransferState::Failed(e.message),
     };
     mgr.end(&id, &job, &ctl, state);
 }
 
+fn secs(t: std::io::Result<std::time::SystemTime>) -> Option<i64> {
+    t.ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|d| i64::try_from(d.as_secs()).ok())
+}
+
 /// Size and mtime of what is already at the target, if anything.
-async fn existing(job: &Job, name: &str) -> Result<Option<(u64, Option<i64>)>> {
+async fn existing(job: &Job, name: &str) -> Result<Option<Ident>> {
     Ok(match job.dir {
         TransferDir::Up => job
+            .session()
             .sftp
             .stat(&join(&job.remote, name))
             .await?
             .map(|e| (e.size, e.mtime)),
-        TransferDir::Down => tokio::fs::symlink_metadata(job.local.join(name))
-            .await
-            .ok()
-            .map(|m| {
-                let mtime = m
-                    .modified()
-                    .ok()
-                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                    .and_then(|d| i64::try_from(d.as_secs()).ok());
-                (m.len(), mtime)
-            }),
+        TransferDir::Down => match tokio::fs::symlink_metadata(job.local.join(name)).await {
+            Ok(m) => Some((m.len(), secs(m.modified()))),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(CoreError::from(e).into()),
+        },
+    })
+}
+
+/// The source's size and mtime now.
+async fn ident(job: &Job) -> Result<Ident> {
+    Ok(match job.dir {
+        TransferDir::Up => {
+            let m = tokio::fs::metadata(&job.local)
+                .await
+                .map_err(CoreError::from)?;
+            (m.len(), secs(m.modified()))
+        }
+        TransferDir::Down => {
+            let e = job
+                .session()
+                .sftp
+                .stat(&job.remote)
+                .await?
+                .ok_or_else(|| AppError::not_found(format!("{} on the server", job.remote)))?;
+            (e.size, e.mtime)
+        }
     })
 }
 
@@ -486,22 +554,47 @@ async fn target(mgr: &TransferManager, id: &str, job: &Job, ctl: &Ctl) -> Result
         None | Some(ConflictChoice::Replace) => name,
         Some(ConflictChoice::Skip) => return Ok(None),
         Some(ConflictChoice::KeepBoth) => match job.dir {
-            TransferDir::Up => transfer::free_remote_name(&job.sftp, &job.remote, &name).await?,
+            TransferDir::Up => {
+                transfer::free_remote_name(&job.session().sftp, &job.remote, &name).await?
+            }
             TransferDir::Down => transfer::free_local_name(&job.local, &name).await?,
         },
     };
+    // Under the manager's lock: two transfers never claim one target (and its `.part`).
+    let runs = guard(&mgr.runs);
+    let key = job.key(&name);
+    let taken = runs.iter().any(|(other, e)| {
+        other != id
+            && guard(&e.job.target)
+                .as_deref()
+                .is_some_and(|t| e.job.dir == job.dir && e.job.key(t) == key)
+    });
+    if taken {
+        return Err(AppError::new(
+            "Conflict",
+            format!("{} is already being transferred", key.1),
+        ));
+    }
     *guard(&job.target) = Some(name.clone());
     Ok(Some(name))
 }
 
-async fn run(mgr: &TransferManager, id: &str, job: &Job, ctl: &Ctl) -> Result<Outcome> {
+/// Runs the transfer; `Some(skipped)` when done, `None` when skipped at a conflict.
+async fn run(mgr: &TransferManager, id: &str, job: &Job, ctl: &Ctl) -> Result<Option<Vec<String>>> {
     let Some(name) = target(mgr, id, job, ctl).await? else {
-        return Ok(Outcome::Skipped);
+        return Ok(None);
     };
+    let o = job.session();
     let _slot = tokio::select! {
-        p = job.slots.clone().acquire_owned() => p.map_err(|e| AppError::new("Internal", e.to_string()))?,
+        p = o.slots.clone().acquire_owned() => p.map_err(|e| AppError::new("Internal", e.to_string()))?,
         _ = ctl.token.cancelled() => return Err(stopped()),
     };
+    // A `.part` from before this transfer, or from another version of the source, is not ours.
+    let now = ident(job).await?;
+    let first = guard(&job.source).replace(now);
+    if first != Some(now) {
+        job.discard_part().await?;
+    }
     let last: Mutex<Option<Instant>> = Mutex::new(None);
     let progress = |done: u64, total: u64| {
         let mut l = guard(&last);
@@ -512,26 +605,28 @@ async fn run(mgr: &TransferManager, id: &str, job: &Job, ctl: &Ctl) -> Result<Ou
         }
     };
     let token = ctl.token.clone();
-    match job.dir {
+    Ok(Some(match job.dir {
         TransferDir::Up => {
-            // shortcut: symlinks skipped inside a folder are not reported (the event has no
-            // field for them); add one if the Files view needs to list them.
             transfer::upload(
-                &job.sftp,
+                &o.sftp,
                 &job.local,
                 &join(&job.remote, &name),
                 token,
                 progress,
             )
-            .await?;
+            .await?
         }
         TransferDir::Down => {
             let to = job.local.join(&name);
-            crate::commands::sftp::outside(&job.protected, &to)?;
-            transfer::download(&job.sftp, &job.remote, &to, token, progress).await?;
+            let (prot, t) = (job.protected.clone(), to.clone());
+            tokio::task::spawn_blocking(move || {
+                crate::commands::sftp::outside(&prot, &crate::commands::sftp::resolve(&t))
+            })
+            .await
+            .map_err(|e| AppError::new("Internal", e.to_string()))??;
+            transfer::download(&o.sftp, &job.remote, &to, token, progress).await?
         }
-    }
-    Ok(Outcome::Done)
+    }))
 }
 
 #[cfg(test)]
