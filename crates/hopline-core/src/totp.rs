@@ -5,7 +5,7 @@ use data_encoding::{Encoding, Specification};
 use hmac::{Hmac, Mac};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::ssh::os_detect::clean;
 
@@ -106,17 +106,16 @@ impl TotpSecret {
 
     /// A bare base32 key: any case, spaces, dashes and `=` padding allowed, at least 80 bits.
     pub fn from_base32(text: &str) -> Result<Self, TotpError> {
-        let norm: Zeroizing<String> = Zeroizing::new(
+        // Filtering and ASCII uppercasing never grow the text, so this never reallocates.
+        let mut norm = Zeroizing::new(String::with_capacity(text.len()));
+        norm.extend(
             text.chars()
                 .filter(|c| !matches!(c, ' ' | '-' | '\t'))
-                .map(|c| c.to_ascii_uppercase())
-                .collect::<String>()
-                .trim_end_matches('=')
-                .to_string(),
+                .map(|c| c.to_ascii_uppercase()),
         );
         let bytes = Zeroizing::new(
-            base32()?
-                .decode(norm.as_bytes())
+            base32()
+                .decode(norm.trim_end_matches('=').as_bytes())
                 .map_err(|_| TotpError::BadBase32)?,
         );
         if bytes.len() * 8 < MIN_KEY_BITS {
@@ -128,18 +127,20 @@ impl TotpSecret {
     /// Canonical form for sealing in the vault: uppercase base32 without padding.
     pub fn to_base32(&self) -> SecretString {
         // The encoder's String moves straight into the SecretString, which zeroizes it on drop.
-        base32()
-            .map(|e| SecretString::from(e.encode(&self.0)))
-            .unwrap_or_else(|_| SecretString::from(String::new()))
+        SecretString::from(base32().encode(&self.0))
     }
 }
 
 /// RFC 4648 base32 without padding, ignoring nonzero trailing bits (some issuers set them).
-fn base32() -> Result<Encoding, TotpError> {
+fn base32() -> Encoding {
     let mut spec = Specification::new();
     spec.symbols.push_str("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567");
     spec.check_trailing_bits = false;
-    spec.encoding().map_err(|_| TotpError::BadBase32)
+    #[expect(
+        clippy::expect_used,
+        reason = "a fixed, valid specification; the unit tests build it on every run"
+    )]
+    spec.encoding().expect("valid base32 specification")
 }
 
 /// RFC 4226 HOTP value for `counter`, `digits` long, zero-padded.
@@ -283,7 +284,8 @@ pub fn parse(input: &str) -> Result<Parsed, TotpError> {
 /// `%XX` and `+` decoding; invalid escapes are kept as typed, invalid UTF-8 is replaced.
 fn percent_decode(s: &str) -> String {
     let b = s.as_bytes();
-    let mut out = Vec::with_capacity(b.len());
+    // Decoding never grows the text, so this never reallocates; it may hold the key.
+    let mut out = Zeroizing::new(Vec::with_capacity(b.len()));
     let mut i = 0;
     while i < b.len() {
         let hex = |c: u8| (c as char).to_digit(16);
@@ -301,7 +303,15 @@ fn percent_decode(s: &str) -> String {
         }
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    match String::from_utf8(std::mem::take(&mut *out)) {
+        Ok(s) => s,
+        Err(e) => {
+            let mut v = e.into_bytes();
+            let s = String::from_utf8_lossy(&v).into_owned();
+            v.zeroize();
+            s
+        }
+    }
 }
 
 #[cfg(test)]
@@ -533,5 +543,6 @@ mod tests {
         assert_eq!(percent_decode("a%20b+c%3d"), "a b c=");
         assert_eq!(percent_decode("100%"), "100%");
         assert_eq!(percent_decode("%zz%4"), "%zz%4");
+        assert_eq!(percent_decode("a%FFb"), "a\u{FFFD}b");
     }
 }
