@@ -123,6 +123,7 @@ mockIPC(
       if (data instanceof Channel) setTimeout(() => data.onmessage(enc.encode(LOCAL_SCREEN).buffer), 50);
       return `backend-${next++}`;
     }
+    if (cmd === "passphrase_age_days") return 12;
     if (cmd === "change_passphrase") {
       // Task 30: "wrong" as the current passphrase shows the wrong-current state.
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};

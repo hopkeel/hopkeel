@@ -6,6 +6,7 @@ const COMMANDS: &[&str] = &[
     "unlock",
     "recover",
     "change_passphrase",
+    "passphrase_age_days",
     "lock",
     "vault_info",
     "vault_load_errors",

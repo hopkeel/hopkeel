@@ -178,8 +178,8 @@ fn seal(payload: &[u8], passphrase: &SecretString, log_n: Option<u8>) -> Result<
 }
 
 /// Atomically replace `dir/name` with `bytes`. The original is hard-linked to a unique backup first, so `name` exists
-/// at every moment; the fsynced temp is renamed over it and the directory synced. On failure the backup is put back
-/// (and kept if that fails too). `rename` is `fs::rename` outside tests.
+/// at every moment; the fsynced temp is renamed over it and the directory synced. If that sync fails the backup is put
+/// back (and kept if that fails too). `rename` is `fs::rename` outside tests.
 fn replace(
     dir: &Path,
     name: &str,
@@ -193,7 +193,9 @@ fn replace(
         write_tmp(&tmp, bytes)?;
         // shortcut: needs a filesystem with hard links (not FAT/exFAT), as `create` does.
         fs::hard_link(&dst, &backup)?;
-        if let Err(e) = rename(&tmp, &dst).and_then(|()| sync_dir(dir)) {
+        // A failed rename-over leaves the old file in place; only a failed sync after it needs the rollback.
+        rename(&tmp, &dst)?;
+        if let Err(e) = sync_dir(dir) {
             keep_backup = fs::rename(&backup, &dst).is_err();
             return Err(e);
         }
@@ -394,6 +396,11 @@ impl KeyStore {
     /// changes. The file is replaced atomically: a crash leaves the old file or the new one.
     pub fn change_passphrase(dir: &Path, current: &SecretString, new: &SecretString) -> Result<()> {
         Self::change_inner(dir, current, new, None)
+    }
+
+    /// When `dir/device.age` was last written: the passphrase was set (create, recover) or changed.
+    pub fn passphrase_set_at(dir: &Path) -> Result<std::time::SystemTime> {
+        Ok(fs::metadata(dir.join(DEVICE_FILE))?.modified()?)
     }
 
     /// Test-only (feature `test-kdf`), see `create_with_work_factor`.

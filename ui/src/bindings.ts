@@ -16,6 +16,8 @@ export const commands = {
 	recover: (recoveryKey: string, newPassphrase: string, deviceName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("recover", { recoveryKey, newPassphrase, deviceName }, options),
 	/**  Changes the vault passphrase (re-seals this device's key). Does not lock or close sessions. */
 	changePassphrase: (currentPassphrase: string, newPassphrase: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("change_passphrase", { currentPassphrase, newPassphrase }, options),
+	/**  Whole days since the vault passphrase was set or last changed. */
+	passphraseAgeDays: (options?: InvokeOptions) => __TAURI_INVOKE<number>("passphrase_age_days", undefined, options),
 	lock: (options?: InvokeOptions) => __TAURI_INVOKE<null>("lock", undefined, options),
 	vaultInfo: (options?: InvokeOptions) => __TAURI_INVOKE<VaultInfo>("vault_info", undefined, options),
 	vaultLoadErrors: (options?: InvokeOptions) => __TAURI_INVOKE<LoadErrorDto[]>("vault_load_errors", undefined, options),

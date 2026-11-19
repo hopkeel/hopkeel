@@ -229,6 +229,14 @@ impl AppState {
         })
     }
 
+    /// Whole days since the passphrase was set or last changed (the key file's mtime). Only while unlocked.
+    pub fn passphrase_age_days(&self) -> Result<u32> {
+        self.with(|_| Ok(()))?;
+        let at = KeyStore::passphrase_set_at(&self.paths.keys)?;
+        let secs = at.elapsed().map_or(0, |d| d.as_secs());
+        Ok(u32::try_from(secs / 86_400).unwrap_or(u32::MAX))
+    }
+
     /// Drops the key store and vault, closes every session, and rejects pending prompts
     /// (dropping a prompt's sender answers it Reject/None).
     pub async fn lock(&self) -> Result<()> {
@@ -433,6 +441,13 @@ pub async fn change_passphrase(
         s.change_passphrase(current_passphrase, new_passphrase)
     })
     .await
+}
+
+/// Whole days since the vault passphrase was set or last changed.
+#[tauri::command]
+#[specta::specta]
+pub async fn passphrase_age_days(state: State<'_, Arc<AppState>>) -> Result<u32> {
+    blocking(state.inner(), move |s| s.passphrase_age_days()).await
 }
 
 #[tauri::command]
@@ -731,6 +746,7 @@ mod tests {
         s.change_passphrase("correct horse battery".into(), new.into())
             .unwrap();
         assert_eq!(s.app_status(), AppStatus::Unlocked, "not locked");
+        assert_eq!(s.passphrase_age_days().unwrap(), 0);
         s.lock().await.unwrap();
         assert_eq!(
             s.unlock("correct horse battery".into()).unwrap_err().kind,
@@ -746,6 +762,7 @@ mod tests {
             .change_passphrase(new.into(), "another long passphrase".into())
             .unwrap_err();
         assert_eq!(e.kind, "Locked");
+        assert_eq!(s.passphrase_age_days().unwrap_err().kind, "Locked");
     }
 
     #[tokio::test]

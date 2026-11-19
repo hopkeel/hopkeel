@@ -19,6 +19,7 @@
     "allow-unlock",
     "allow-recover",
     "allow-change-passphrase",
+    "allow-passphrase-age-days",
     "allow-lock",
     "allow-vault-info",
     "allow-vault-load-errors",

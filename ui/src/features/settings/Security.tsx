@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { commands } from "../../bindings";
 import { useUi } from "../../state/ui";
 import { ChangePassphraseDialog } from "./ChangePassphraseDialog";
 
@@ -6,6 +7,17 @@ import { ChangePassphraseDialog } from "./ChangePassphraseDialog";
 export function Security() {
   const [open, setOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [days, setDays] = useState<number | null>(null);
+  useEffect(() => {
+    let live = true;
+    void commands.passphraseAgeDays().then(
+      (d) => live && setDays(d),
+      () => live && setDays(null), // shown only when known
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
   // The palette's "Change passphrase…" asks for the dialog: open it (adjusted during render), then clear the request.
   const wanted = useUi((s) => s.settingsFocus === "passphrase");
   if (wanted && !open) setOpen(true);
@@ -27,7 +39,7 @@ export function Security() {
             <span className="set-label">Vault passphrase</span>
             <span className="set-note">
               Unlocks this device&apos;s key. Changing it re-seals the key on this device only; your vault and other
-              devices are not touched.
+              devices are not touched.{days === null ? "" : ` Last changed ${ago(days)}.`}
             </span>
           </div>
           <button className="btn" onClick={() => setOpen(true)}>
@@ -41,6 +53,7 @@ export function Security() {
           onChanged={() => {
             setOpen(false);
             setToast("Passphrase changed");
+            setDays(0);
           }}
         />
       )}
@@ -50,3 +63,5 @@ export function Security() {
     </section>
   );
 }
+
+const ago = (d: number) => (d === 0 ? "today" : d === 1 ? "1 day ago" : `${d} days ago`);

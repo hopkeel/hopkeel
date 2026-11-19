@@ -406,6 +406,8 @@ fn change_passphrase_reseals_the_same_keys() {
     assert_eq!(digest(&d.path().join("device.pub.toml")), pub_toml);
     assert_eq!(digest(&d.path().join("recovery.pub")), rec);
     assert_eq!(listing(d.path()), names, "no temp or backup left behind");
+    let set = KeyStore::passphrase_set_at(d.path()).unwrap();
+    assert!(set.elapsed().unwrap_or_default() < std::time::Duration::from_secs(60));
 }
 
 #[test]

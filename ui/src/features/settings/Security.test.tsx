@@ -3,8 +3,9 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const change = vi.fn<(c: string, n: string) => Promise<null>>();
+const age = vi.fn<() => Promise<number>>();
 vi.mock("../../bindings", () => ({
-  commands: { changePassphrase: (c: string, n: string) => change(c, n) },
+  commands: { changePassphrase: (c: string, n: string) => change(c, n), passphraseAgeDays: () => age() },
 }));
 import { useUi } from "../../state/ui";
 import { Settings } from "./Settings";
@@ -12,6 +13,8 @@ import { Settings } from "./Settings";
 const NEW = "a brand new passphrase";
 beforeEach(() => {
   change.mockReset();
+  age.mockReset();
+  age.mockResolvedValue(12);
   useUi.setState({ settingsFocus: null });
 });
 
@@ -35,7 +38,9 @@ it("Security sits between General and About and shows the passphrase row", async
   expect([...nav.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["General", "Security", "About"]);
   await userEvent.click(screen.getByRole("button", { name: "Security" }));
   expect(screen.getByText("Vault passphrase")).toBeInTheDocument();
-  expect(screen.getByText(/re-seals the key on this device only/)).toBeInTheDocument();
+  expect(
+    await screen.findByText(/re-seals the key on this device only.*Last changed 12 days ago\./),
+  ).toBeInTheDocument();
 });
 
 it("submit waits for a long enough, matching, different new passphrase", async () => {
@@ -95,11 +100,13 @@ it("closing clears every field (Cancel and Esc)", async () => {
 it("success closes the dialog and says so", async () => {
   change.mockResolvedValue(null);
   await openDialog();
+  age.mockResolvedValue(0);
   await fill("old passphrase!", NEW, NEW);
   await userEvent.click(submit());
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(screen.getByRole("status")).toHaveTextContent("Passphrase changed");
   expect(change).toHaveBeenCalledWith("old passphrase!", NEW);
+  expect(await screen.findByText(/Last changed today\./)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Change passphrase…" }));
   expect(field("Current passphrase")).toHaveValue("");
 });
