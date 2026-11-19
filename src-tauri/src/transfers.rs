@@ -6,8 +6,16 @@
 //! pause → `Paused` (`.part` kept), cancel → `Cancelled` (`.part` deleted),
 //! lock → `Cancelled` (`.part` kept), an error or a dropped connection → `Failed` (`.part` kept).
 //!
-//! A `.part` is adopted only by the transfer that wrote it, and only while its source is
-//! unchanged (size and mtime); otherwise the transfer starts from zero.
+//! A `.part` is adopted only by the single-file transfer that wrote it, and only while its
+//! source is unchanged (size and mtime); otherwise that transfer starts from zero. A folder
+//! transfer never adopts an inner `.part`: on resume every unfinished file restarts from zero.
+//!
+//! A lock keeps every `.part` (a remote one cannot be deleted once the connection is gone).
+//! Such an orphaned `.part` is never resumed: a later transfer to the same target discards it
+//! on its first run.
+//!
+//! One target is claimed by one transfer at a time (live, paused or failed): the claim is keyed
+//! by the server (`user@host:port`) and the canonical remote path, or the resolved local path.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -110,7 +118,12 @@ pub struct Job {
     target: Mutex<Option<String>>,
     /// The source as first seen.
     source: Mutex<Option<Ident>>,
+    /// The target this transfer has claimed.
+    key: Mutex<Option<Key>>,
 }
+
+/// A transfer target across connections: the server (or "local") and the path there.
+type Key = (String, String);
 
 impl Job {
     pub fn new(
@@ -140,6 +153,7 @@ impl Job {
             protected,
             target: Mutex::new(None),
             source: Mutex::new(None),
+            key: Mutex::new(None),
         }
     }
 
@@ -158,14 +172,6 @@ impl Job {
             dir: self.dir,
             state,
         });
-    }
-
-    /// Identifies the target across transfers: the connection and the path.
-    fn key(&self, name: &str) -> (usize, String) {
-        match self.dir {
-            TransferDir::Up => (self.session().conn_key(), join(&self.remote, name)),
-            TransferDir::Down => (0, self.local.join(name).display().to_string()),
-        }
     }
 
     /// Deletes the `.part` of a single-file target (a folder's in-flight `.part` stays in the
@@ -487,8 +493,8 @@ async fn existing(job: &Job, name: &str) -> Result<Option<Ident>> {
     })
 }
 
-/// The source's size and mtime now.
-async fn ident(job: &Job) -> Result<Ident> {
+/// The source's size and mtime now (a symlink followed to what it points at).
+async fn ident(job: &Job, o: &OpenSftp) -> Result<Ident> {
     Ok(match job.dir {
         TransferDir::Up => {
             let m = tokio::fs::metadata(&job.local)
@@ -497,10 +503,9 @@ async fn ident(job: &Job) -> Result<Ident> {
             (m.len(), secs(m.modified()))
         }
         TransferDir::Down => {
-            let e = job
-                .session()
+            let e = o
                 .sftp
-                .stat(&job.remote)
+                .stat_followed(&job.remote)
                 .await?
                 .ok_or_else(|| AppError::not_found(format!("{} on the server", job.remote)))?;
             (e.size, e.mtime)
@@ -508,9 +513,72 @@ async fn ident(job: &Job) -> Result<Ident> {
     })
 }
 
-/// The target's name: as is, or as the user resolved a conflict on it. None = skip.
-async fn target(mgr: &TransferManager, id: &str, job: &Job, ctl: &Ctl) -> Result<Option<String>> {
-    if let Some(t) = guard(&job.target).clone() {
+/// Where targets land, as claims spell it: the server and canonical remote folder, or
+/// "local" and the resolved local folder.
+async fn base(job: &Job, o: &OpenSftp) -> Result<(String, String)> {
+    Ok(match job.dir {
+        TransferDir::Up => (
+            o.conn.endpoint().to_owned(),
+            o.sftp.real_path(&job.remote).await?,
+        ),
+        TransferDir::Down => {
+            let l = job.local.clone();
+            let dir = tokio::task::spawn_blocking(move || crate::commands::sftp::resolve(&l))
+                .await
+                .map_err(|e| AppError::new("Internal", e.to_string()))?;
+            ("local".into(), dir.display().to_string())
+        }
+    })
+}
+
+fn key_of(dir: TransferDir, base: &(String, String), name: &str) -> Key {
+    let path = match dir {
+        TransferDir::Up => join(&base.1, name),
+        TransferDir::Down => PathBuf::from(&base.1).join(name).display().to_string(),
+    };
+    (base.0.clone(), path)
+}
+
+/// Other transfers' claims.
+fn claimed(mgr: &TransferManager, id: &str) -> std::collections::HashSet<Key> {
+    guard(&mgr.runs)
+        .iter()
+        .filter(|(other, _)| *other != id)
+        .filter_map(|(_, e)| guard(&e.job.key).clone())
+        .collect()
+}
+
+/// Claims `name` for this transfer, under the manager's lock, unless another transfer (live,
+/// paused or failed) has it.
+fn claim(mgr: &TransferManager, id: &str, job: &Job, name: &str, key: Key) -> Result<()> {
+    let runs = guard(&mgr.runs);
+    let taken = runs
+        .iter()
+        .any(|(other, e)| other != id && guard(&e.job.key).as_ref() == Some(&key));
+    if taken {
+        return Err(AppError::new(
+            "Conflict",
+            format!("{} is already being transferred", key.1),
+        ));
+    }
+    *guard(&job.key) = Some(key);
+    *guard(&job.target) = Some(name.to_owned());
+    Ok(())
+}
+
+/// The target's name, claimed: the one decided before (claimed again: a resume re-checks),
+/// or as is, or as the user resolved a conflict on it. None = skip.
+async fn target(
+    mgr: &TransferManager,
+    id: &str,
+    job: &Job,
+    ctl: &Ctl,
+    o: &OpenSftp,
+) -> Result<Option<String>> {
+    let base = base(job, o).await?;
+    let known = guard(&job.target).clone();
+    if let Some(t) = known {
+        claim(mgr, id, job, &t, key_of(job.dir, &base, &t))?;
         return Ok(Some(t));
     }
     let name = job.label.clone();
@@ -550,47 +618,50 @@ async fn target(mgr: &TransferManager, id: &str, job: &Job, ctl: &Ctl) -> Result
             })
         }
     };
-    let name = match choice {
-        None | Some(ConflictChoice::Replace) => name,
-        Some(ConflictChoice::Skip) => return Ok(None),
-        Some(ConflictChoice::KeepBoth) => match job.dir {
-            TransferDir::Up => {
-                transfer::free_remote_name(&job.session().sftp, &job.remote, &name).await?
+    match choice {
+        None | Some(ConflictChoice::Replace) => {
+            claim(mgr, id, job, &name, key_of(job.dir, &base, &name))?;
+            Ok(Some(name))
+        }
+        Some(ConflictChoice::Skip) => Ok(None),
+        Some(ConflictChoice::KeepBoth) => {
+            // Names other transfers have claimed are passed over; a claim that lost a race
+            // since the search tries the next free name.
+            for _ in 0..16 {
+                let others = claimed(mgr, id);
+                let taken = |c: &str| others.contains(&key_of(job.dir, &base, c));
+                let free = match job.dir {
+                    TransferDir::Up => {
+                        transfer::free_remote_name(&o.sftp, &job.remote, &name, taken).await?
+                    }
+                    TransferDir::Down => {
+                        transfer::free_local_name(&job.local, &name, taken).await?
+                    }
+                };
+                if claim(mgr, id, job, &free, key_of(job.dir, &base, &free)).is_ok() {
+                    return Ok(Some(free));
+                }
             }
-            TransferDir::Down => transfer::free_local_name(&job.local, &name).await?,
-        },
-    };
-    // Under the manager's lock: two transfers never claim one target (and its `.part`).
-    let runs = guard(&mgr.runs);
-    let key = job.key(&name);
-    let taken = runs.iter().any(|(other, e)| {
-        other != id
-            && guard(&e.job.target)
-                .as_deref()
-                .is_some_and(|t| e.job.dir == job.dir && e.job.key(t) == key)
-    });
-    if taken {
-        return Err(AppError::new(
-            "Conflict",
-            format!("{} is already being transferred", key.1),
-        ));
+            Err(AppError::new(
+                "Conflict",
+                format!("no free name for {name}"),
+            ))
+        }
     }
-    *guard(&job.target) = Some(name.clone());
-    Ok(Some(name))
 }
 
 /// Runs the transfer; `Some(skipped)` when done, `None` when skipped at a conflict.
 async fn run(mgr: &TransferManager, id: &str, job: &Job, ctl: &Ctl) -> Result<Option<Vec<String>>> {
-    let Some(name) = target(mgr, id, job, ctl).await? else {
+    let o = job.session();
+    let Some(name) = target(mgr, id, job, ctl, &o).await? else {
         return Ok(None);
     };
-    let o = job.session();
     let _slot = tokio::select! {
         p = o.slots.clone().acquire_owned() => p.map_err(|e| AppError::new("Internal", e.to_string()))?,
         _ = ctl.token.cancelled() => return Err(stopped()),
     };
     // A `.part` from before this transfer, or from another version of the source, is not ours.
-    let now = ident(job).await?;
+    let now = ident(job, &o).await?;
     let first = guard(&job.source).replace(now);
     if first != Some(now) {
         job.discard_part().await?;

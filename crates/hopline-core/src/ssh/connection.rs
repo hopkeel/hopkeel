@@ -46,6 +46,8 @@ pub enum Transport {
 pub struct Connection {
     pub(crate) handle: Handle<Client>,
     pub(crate) label: String,
+    /// `user@host:port` of the server this session reached (the hop's own spelling).
+    endpoint: String,
     /// The hop this one is tunnelled through; kept alive as long as this connection is.
     pub(crate) parent: Option<Arc<Connection>>,
     /// Its sender lives in the session's handler, so it is dropped when the session ends.
@@ -310,6 +312,11 @@ impl Connection {
         &self.label
     }
 
+    /// `user@host:port` of the server: identifies it across connections.
+    pub fn endpoint(&self) -> &str {
+        &self.endpoint
+    }
+
     /// True once the session has ended (set before its channels are torn down).
     pub fn is_closed(&self) -> bool {
         self.handle.is_closed()
@@ -467,6 +474,7 @@ impl Connection {
         authenticate(&mut handle, &hop, &*prompter, agent_sock, log).await?;
         Ok(Connection {
             handle,
+            endpoint: format!("{}@{}:{}", hop.username, hop.host, hop.port),
             label: hop.label,
             parent: None,
             alive,

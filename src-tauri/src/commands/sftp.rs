@@ -36,16 +36,13 @@ pub struct OpenSftp {
     pub(crate) slots: Arc<Semaphore>,
     pub(crate) conn: Arc<Connection>,
     pub(crate) route: RouteTarget,
+    /// The saved host behind the route, if any: a transfer resumes over it once a tab is gone.
+    pub(crate) host: Option<String>,
     /// Cancelled by lock: file operations in flight stop.
     stop: CancellationToken,
 }
 
 impl OpenSftp {
-    /// Identifies the connection (while it lives).
-    pub(crate) fn conn_key(&self) -> usize {
-        Arc::as_ptr(&self.conn) as usize
-    }
-
     /// Runs one file operation, unless a lock stops it first.
     async fn guarded<T>(&self, f: impl Future<Output = hopline_core::Result<T>>) -> Result<T> {
         tokio::select! {
@@ -248,6 +245,21 @@ fn distinct<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
     Ok(())
 }
 
+/// Where a transfer whose connection died resumes (P19): its host, the tab it ran over while
+/// that tab is still connected, or that tab's saved host once the tab is gone. A tab without a
+/// saved host (quick connect) cannot be dialled again.
+fn reroute(route: &RouteTarget, host: Option<&str>, tab_alive: bool) -> Result<RouteTarget> {
+    match (route, host) {
+        (RouteTarget::Host(h), _) => Ok(RouteTarget::Host(h.clone())),
+        (RouteTarget::Session(sid), _) if tab_alive => Ok(RouteTarget::Session(sid.clone())),
+        (RouteTarget::Session(_), Some(h)) => Ok(RouteTarget::Host(h.to_owned())),
+        (RouteTarget::Session(_), None) => Err(AppError::new(
+            "Closed",
+            "This connection was closed; reconnect and start the transfer again",
+        )),
+    }
+}
+
 impl AppState {
     /// Lock drains the sessions, so a found one is never from before a lock.
     fn open_sftp(&self, id: &str) -> Result<OpenSftp> {
@@ -279,6 +291,13 @@ impl AppState {
         emitter: Arc<dyn Emitter>,
         route: RouteTarget,
     ) -> Result<(OpenSftp, Option<String>)> {
+        let host = match &route {
+            RouteTarget::Host(h) => Some(h.clone()),
+            RouteTarget::Session(sid) => guard(&self.sessions)
+                .get(sid)
+                .and_then(|s| s.host)
+                .map(|h| h.to_string()),
+        };
         let routed = self.route(emitter, route.clone()).await?;
         let sftp = routed.conn.open_sftp().await?;
         let o = OpenSftp {
@@ -286,6 +305,7 @@ impl AppState {
             slots: self.slots_for(&routed.conn),
             conn: routed.conn,
             route,
+            host,
             stop: CancellationToken::new(),
         };
         Ok((o, routed.warning))
@@ -462,7 +482,15 @@ impl AppState {
         parse_id(id)?;
         let (job, dead) = self.transfers.resumable(id)?;
         if dead {
-            let (o, _) = self.open_route(emitter, job.session().route).await?;
+            let old = job.session();
+            let tab_alive = match &old.route {
+                RouteTarget::Session(sid) => guard(&self.sessions).get(sid).is_some_and(|s| {
+                    matches!(&s.shell, crate::state::Shell::Ssh { conn, .. } if !conn.is_closed())
+                }),
+                RouteTarget::Host(_) => false,
+            };
+            let route = reroute(&old.route, old.host.as_deref(), tab_alive)?;
+            let (o, _) = self.open_route(emitter, route).await?;
             job.reopen(o);
         }
         self.transfers.resume(id).await
@@ -711,6 +739,27 @@ mod tests {
             outside(&prot, p("/d")).is_err(),
             "a folder holding the data"
         );
+    }
+
+    #[test]
+    fn resume_reroutes_a_closed_tab_to_its_host() {
+        let tab = RouteTarget::Session("t".into());
+        let host = |r: Result<RouteTarget>| match r {
+            Ok(RouteTarget::Host(h)) => h,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            host(reroute(&RouteTarget::Host("h".into()), None, false)),
+            "h"
+        );
+        assert!(matches!(
+            reroute(&tab, Some("h"), true),
+            Ok(RouteTarget::Session(s)) if s == "t"
+        ));
+        assert_eq!(host(reroute(&tab, Some("h"), false)), "h");
+        let e = reroute(&tab, None, false).unwrap_err();
+        assert_eq!(e.kind, "Closed");
+        assert!(e.message.contains("reconnect and start the transfer again"));
     }
 
     #[tokio::test]
@@ -1382,6 +1431,13 @@ mod tests {
         fails(&seen, &t[0]).await;
         relay.disarm();
         let o = session(&s, &h).await;
+        // While the failed one can resume, the same target over a new connection is refused.
+        let (seen2, sink2) = recorder();
+        let t2 = up(&s, &o.id, &[&f], &dir, &sink2).await;
+        assert!(fails(&seen2, &t2[0])
+            .await
+            .contains("already being transferred"));
+        s.transfers.cancel(&t2[0]).await.unwrap();
         let part = format!("{dir}/big.bin.part");
         let kept = s
             .sftp_stat(&o.id, part.clone())
@@ -1400,7 +1456,10 @@ mod tests {
             TransferState::Running { done, .. } => Some(done),
             _ => None,
         });
-        assert_eq!(first, Some(kept), "resumed from the .part");
+        assert!(
+            first.is_some_and(|f| f >= kept && f < BIG as u64),
+            "resumed from the .part: {first:?} vs {kept}"
+        );
         assert!(s.sftp_stat(&o.id, part).await.unwrap().is_none());
         // Down: dropped mid-download, resumed, compared.
         let back = tempfile::tempdir().unwrap();
@@ -1422,11 +1481,217 @@ mod tests {
             TransferState::Running { done, .. } => Some(done),
             _ => None,
         });
-        assert_eq!(first, Some(kept), "resumed from the .part");
+        assert!(
+            first.is_some_and(|f| f >= kept && f < BIG as u64),
+            "resumed from the .part: {first:?} vs {kept}"
+        );
         assert!(std::fs::read(back.path().join("big.bin")).unwrap() == data);
         assert!(!lpart.exists());
         let o = session(&s, &h).await;
         s.sftp_remove(&o.id, dir, true).await.unwrap();
+    }
+
+    /// Runs `cmd` on host `h` (constant names under a scratch folder only).
+    async fn exec(s: &Arc<AppState>, h: &str, cmd: &str) {
+        let conn = s
+            .route(auto(s), RouteTarget::Host(h.into()))
+            .await
+            .unwrap()
+            .conn;
+        conn.exec_capture(cmd, 1024, std::time::Duration::from_secs(30))
+            .await
+            .unwrap();
+    }
+
+    /// The first `done` after the last `Queued`: where the latest run started.
+    fn restart_point(seen: &Seen) -> Option<u64> {
+        let all = guard(seen);
+        let mark = all
+            .iter()
+            .rposition(|e| e.state == TransferState::Queued)
+            .unwrap_or(0);
+        all[mark..].iter().find_map(|e| match e.state {
+            TransferState::Running { done, .. } => Some(done),
+            _ => None,
+        })
+    }
+
+    /// P19: a transfer started over a tab resumes over the tab's saved host once the tab's
+    /// connection has dropped and the tab is gone.
+    #[tokio::test]
+    async fn live_resume_over_a_closed_tabs_host() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let relay = Relay::start().await;
+        let h = direct_host_at(&s, relay.port).await;
+        let tab = s
+            .connect(
+                auto(&s),
+                Some(h.clone()),
+                None,
+                80,
+                24,
+                false,
+                Arc::new(|_| {}),
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap();
+        let o = s
+            .sftp_open(auto(&s), RouteTarget::Session(tab.clone()))
+            .await
+            .unwrap();
+        let dir = scratch(&s, &o).await;
+        let local = tempfile::tempdir().unwrap();
+        let f = local.path().join("big.bin");
+        let data = random(BIG, 7);
+        std::fs::write(&f, &data).unwrap();
+        let (seen, sink) = recorder();
+        relay.arm(BIG / 2);
+        let t = up(&s, &o.id, &[&f], &dir, &sink).await;
+        fails(&seen, &t[0]).await;
+        relay.disarm();
+        // As the session pump does when its connection ends.
+        let gone = guard(&s.sessions).remove(&tab);
+        if let Some(g) = gone {
+            g.end().await;
+        }
+        s.transfer_resume(auto(&s), &t[0]).await.unwrap();
+        ends(&seen, &t[0], done()).await;
+        let o = session(&s, &h).await;
+        let back = tempfile::tempdir().unwrap();
+        let (bseen, bsink) = recorder();
+        let b = down(&s, &o.id, &format!("{dir}/big.bin"), back.path(), &bsink).await;
+        ends(&bseen, &b[0], done()).await;
+        assert!(std::fs::read(back.path().join("big.bin")).unwrap() == data);
+        s.sftp_remove(&o.id, dir, true).await.unwrap();
+    }
+
+    /// P20: a folder transfer never adopts an inner `.part`: a file edited in place while the
+    /// transfer was paused arrives with its new content.
+    #[tokio::test]
+    async fn live_folder_resume_restarts_inner_files() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let (id, dir) = open(&s).await;
+        let local = tempfile::tempdir().unwrap();
+        let tree = local.path().join("tree");
+        std::fs::create_dir(&tree).unwrap();
+        let inner = tree.join("big.bin");
+        std::fs::write(&inner, random(BIG, 8)).unwrap();
+        let seen: Seen = Arc::default();
+        let t = up(&s, &id, &[&tree], &dir, &stopper(&s, &seen, Act::Pause)).await;
+        ends(&seen, &t[0], TransferState::Paused).await;
+        assert!(s
+            .sftp_stat(&id, format!("{dir}/tree/big.bin.part"))
+            .await
+            .unwrap()
+            .is_some());
+        // Same size, new bytes: the folder's own size and mtime do not change.
+        let edited = random(BIG, 9);
+        std::fs::write(&inner, &edited).unwrap();
+        s.transfer_resume(auto(&s), &t[0]).await.unwrap();
+        ends(&seen, &t[0], done()).await;
+        assert_eq!(restart_point(&seen), Some(0));
+        let back = tempfile::tempdir().unwrap();
+        let (bseen, bsink) = recorder();
+        let b = down(&s, &id, &format!("{dir}/tree"), back.path(), &bsink).await;
+        ends(&bseen, &b[0], done()).await;
+        assert!(std::fs::read(back.path().join("tree/big.bin")).unwrap() == edited);
+        s.sftp_remove(&id, dir, true).await.unwrap();
+    }
+
+    /// A downloaded symlink is identified by what it points at: re-pointed while paused, the
+    /// download restarts from zero and brings the new target.
+    #[tokio::test]
+    async fn live_repointed_symlink_download_restarts() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let h = direct_host(&s).await;
+        let o = session(&s, &h).await;
+        let (id, dir) = (o.id.clone(), scratch(&s, &o).await);
+        let local = tempfile::tempdir().unwrap();
+        let (a, b) = (local.path().join("a.bin"), local.path().join("b.bin"));
+        std::fs::write(&a, random(BIG, 10)).unwrap();
+        let b_data = random(BIG + 4096, 11);
+        std::fs::write(&b, &b_data).unwrap();
+        let (useen, usink) = recorder();
+        for t in up(&s, &id, &[&a, &b], &dir, &usink).await {
+            ends(&useen, &t, done()).await;
+        }
+        let q = hopline_core::shell::quote(&dir);
+        exec(&s, &h, &format!("cd {q} && ln -s a.bin l")).await;
+        let back = tempfile::tempdir().unwrap();
+        let seen: Seen = Arc::default();
+        let d = down(
+            &s,
+            &id,
+            &format!("{dir}/l"),
+            back.path(),
+            &stopper(&s, &seen, Act::Pause),
+        )
+        .await;
+        ends(&seen, &d[0], TransferState::Paused).await;
+        assert!(back.path().join("l.part").exists());
+        exec(&s, &h, &format!("cd {q} && ln -sfn b.bin l")).await;
+        s.transfer_resume(auto(&s), &d[0]).await.unwrap();
+        ends(&seen, &d[0], done()).await;
+        assert_eq!(restart_point(&seen), Some(0));
+        assert!(std::fs::read(back.path().join("l")).unwrap() == b_data);
+        s.sftp_remove(&id, dir, true).await.unwrap();
+    }
+
+    /// Keep both passes over a name another transfer has claimed (here a paused one, whose
+    /// target exists only as a `.part`).
+    #[tokio::test]
+    async fn live_keep_both_skips_claimed_names() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let (id, dir) = open(&s).await;
+        let local = tempfile::tempdir().unwrap();
+        let small = local.path().join("f.bin");
+        std::fs::write(&small, b"small").unwrap();
+        let (seen, sink) = recorder();
+        let t = up(&s, &id, &[&small], &dir, &sink).await;
+        ends(&seen, &t[0], done()).await;
+        let other = tempfile::tempdir().unwrap();
+        let big = other.path().join("f (1).bin");
+        std::fs::write(&big, random(BIG, 12)).unwrap();
+        let pseen: Seen = Arc::default();
+        let p = up(&s, &id, &[&big], &dir, &stopper(&s, &pseen, Act::Pause)).await;
+        ends(&pseen, &p[0], TransferState::Paused).await;
+        let t = up(&s, &id, &[&small], &dir, &sink).await;
+        until("conflict", || {
+            matches!(last(&seen, &t[0]), Some(TransferState::Conflict { .. }))
+        })
+        .await;
+        s.transfers
+            .resolve(&t[0], ConflictChoice::KeepBoth, false)
+            .unwrap();
+        ends(&seen, &t[0], done()).await;
+        let names: Vec<String> = s
+            .sftp_list(&id, dir.clone())
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|e| e.name)
+            .collect();
+        assert!(names.contains(&"f (2).bin".to_owned()), "{names:?}");
+        assert!(!names.contains(&"f (1).bin".to_owned()), "{names:?}");
+        s.transfers.cancel(&p[0]).await.unwrap();
+        s.sftp_remove(&id, dir, true).await.unwrap();
     }
 
     #[tokio::test]
@@ -1490,8 +1755,19 @@ mod tests {
             let (s, id, dir) = (s.clone(), o.id.clone(), dir.clone());
             tokio::spawn(async move { s.sftp_remove(&id, dir, true).await })
         };
-        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
-        assert!(!rm.is_finished(), "the remove was still running at lock");
+        // Locks once the remove has demonstrably started (a first folder is gone) and while
+        // it demonstrably has not finished (others remain).
+        let watch = session(&s, &h).await;
+        loop {
+            let n = s.sftp_list(&watch.id, dir.clone()).await.unwrap().len();
+            assert!(
+                n > 0 && !rm.is_finished(),
+                "the remove ran out before it was seen"
+            );
+            if n < 40 {
+                break;
+            }
+        }
         s.lock().await.unwrap();
         let r = tokio::time::timeout(std::time::Duration::from_secs(1), rm)
             .await

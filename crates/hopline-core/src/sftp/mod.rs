@@ -181,6 +181,22 @@ impl Sftp {
         }
     }
 
+    /// The entry `path` leads to, symlinks followed; None if nothing is there.
+    pub async fn stat_followed(&self, path: &str) -> Result<Option<RemoteEntry>> {
+        match self.s.metadata(path).await {
+            Ok(a) => Ok(Some(entry(base_name(path).to_owned(), path.to_owned(), &a))),
+            Err(e) => match CoreError::from(e) {
+                CoreError::NotFound(_) => Ok(None),
+                e => Err(e),
+            },
+        }
+    }
+
+    /// `path` made absolute with symlinks resolved, as the server spells it.
+    pub async fn real_path(&self, path: &str) -> Result<String> {
+        Ok(self.s.canonicalize(path).await?)
+    }
+
     /// Creates one directory; fails if it exists or its parent does not.
     pub async fn mkdir(&self, path: &str) -> Result<()> {
         Ok(self.s.create_dir(path).await?)

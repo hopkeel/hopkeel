@@ -3030,17 +3030,23 @@ async fn keep_both_picks_a_free_name() {
     };
     let (_c, s, dir) = scratch().await;
     assert_eq!(
-        transfer::free_remote_name(&s, &dir, "r.txt").await.unwrap(),
+        transfer::free_remote_name(&s, &dir, "r.txt", |_| false)
+            .await
+            .unwrap(),
         "r.txt"
     );
     put(&s, &format!("{dir}/r.txt"), b"1").await;
     assert_eq!(
-        transfer::free_remote_name(&s, &dir, "r.txt").await.unwrap(),
+        transfer::free_remote_name(&s, &dir, "r.txt", |_| false)
+            .await
+            .unwrap(),
         "r (1).txt"
     );
     put(&s, &format!("{dir}/r (1).txt"), b"1").await;
     assert_eq!(
-        transfer::free_remote_name(&s, &dir, "r.txt").await.unwrap(),
+        transfer::free_remote_name(&s, &dir, "r.txt", |_| false)
+            .await
+            .unwrap(),
         "r (2).txt"
     );
     done(&s, &dir).await;

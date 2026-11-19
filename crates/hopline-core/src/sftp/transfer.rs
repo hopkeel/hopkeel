@@ -128,13 +128,16 @@ pub async fn upload(
         }
         remote_dir(sftp, d).await?;
     }
+    // Only a single-file transfer adopts its `.part`: inside a folder an old `.part` may be of
+    // a file since edited in place, so every unfinished file starts from zero.
+    let adopt = dirs.is_empty();
     let mut tally = Tally {
         done: 0,
         total: files.iter().map(|f| f.2).sum(),
         f: &progress,
     };
     for (l, r, _) in &files {
-        tally.done += put_file(sftp, l, r, &tally, &cancel).await?;
+        tally.done += put_file(sftp, l, r, adopt, &tally, &cancel).await?;
     }
     (tally.f)(tally.done, tally.total);
     Ok(skipped)
@@ -154,6 +157,7 @@ async fn put_file<F: Fn(u64, u64)>(
     sftp: &Sftp,
     local: &Path,
     remote: &str,
+    adopt: bool,
     tally: &Tally<'_, F>,
     cancel: &CancellationToken,
 ) -> Result<u64> {
@@ -165,7 +169,7 @@ async fn put_file<F: Fn(u64, u64)>(
         .await
         .map_or(0, |a| a.size.unwrap_or(0));
     // A `.part` longer than the source belongs to another version of it.
-    if start > size {
+    if start > size || !adopt {
         start = 0;
     }
     let mut flags = OpenFlags::CREATE | OpenFlags::WRITE;
@@ -284,13 +288,15 @@ pub async fn download(
         }
         local_dir(d).await?;
     }
+    // As for uploads: only a single-file transfer adopts its `.part`.
+    let adopt = dirs.is_empty();
     let mut tally = Tally {
         done: 0,
         total: files.iter().map(|f| f.2).sum(),
         f: &progress,
     };
     for (r, l, size) in &files {
-        tally.done += get_file(sftp, r, l, *size, &tally, &cancel).await?;
+        tally.done += get_file(sftp, r, l, *size, adopt, &tally, &cancel).await?;
     }
     (tally.f)(tally.done, tally.total);
     Ok(skipped)
@@ -329,6 +335,7 @@ async fn get_file<F: Fn(u64, u64)>(
     remote: &str,
     local: &Path,
     size: u64,
+    adopt: bool,
     tally: &Tally<'_, F>,
     cancel: &CancellationToken,
 ) -> Result<u64> {
@@ -342,7 +349,7 @@ async fn get_file<F: Fn(u64, u64)>(
         }
         Err(_) => 0,
     };
-    if start > size {
+    if start > size || !adopt {
         start = 0;
     }
     let mut dst = tokio::fs::OpenOptions::new()
@@ -373,14 +380,16 @@ pub fn numbered(name: &str, n: u32) -> String {
     }
 }
 
-/// `name` if nothing in `dir` has it, else the first free `name (n).ext` (Keep both).
-pub async fn free_remote_name(sftp: &Sftp, dir: &str, name: &str) -> Result<String> {
-    if sftp.stat(&join(dir, name)).await?.is_none() {
-        return Ok(name.to_owned());
-    }
-    for n in 1..=MAX_NUMBERED {
-        let c = numbered(name, n);
-        if sftp.stat(&join(dir, &c)).await?.is_none() {
+/// `name` if nothing in `dir` has it and `taken` does not claim it, else the first such
+/// `name (n).ext` (Keep both). `taken` holds names other transfers are about to write.
+pub async fn free_remote_name(
+    sftp: &Sftp,
+    dir: &str,
+    name: &str,
+    taken: impl Fn(&str) -> bool,
+) -> Result<String> {
+    for c in candidates(name) {
+        if !taken(&c) && sftp.stat(&join(dir, &c)).await?.is_none() {
             return Ok(c);
         }
     }
@@ -388,22 +397,22 @@ pub async fn free_remote_name(sftp: &Sftp, dir: &str, name: &str) -> Result<Stri
 }
 
 /// `free_remote_name` for a local folder.
-pub async fn free_local_name(dir: &Path, name: &str) -> Result<String> {
-    let free = |c: String| async move {
-        tokio::fs::symlink_metadata(dir.join(&c))
-            .await
-            .is_err()
-            .then_some(c)
-    };
-    if let Some(c) = free(name.to_owned()).await {
-        return Ok(c);
-    }
-    for n in 1..=MAX_NUMBERED {
-        if let Some(c) = free(numbered(name, n)).await {
+pub async fn free_local_name(
+    dir: &Path,
+    name: &str,
+    taken: impl Fn(&str) -> bool,
+) -> Result<String> {
+    for c in candidates(name) {
+        if !taken(&c) && tokio::fs::symlink_metadata(dir.join(&c)).await.is_err() {
             return Ok(c);
         }
     }
     Err(CoreError::Conflict(format!("no free name for {name}")))
+}
+
+/// `name`, then `name (1).ext` … `name (9999).ext`.
+fn candidates(name: &str) -> impl Iterator<Item = String> + '_ {
+    std::iter::once(name.to_owned()).chain((1..=MAX_NUMBERED).map(move |n| numbered(name, n)))
 }
 
 #[cfg(test)]
@@ -431,11 +440,14 @@ mod tests {
     #[tokio::test]
     async fn free_local_name_counts_up() {
         let d = tempfile::tempdir().unwrap();
-        assert_eq!(free_local_name(d.path(), "f.txt").await.unwrap(), "f.txt");
+        assert_eq!(
+            free_local_name(d.path(), "f.txt", |_| false).await.unwrap(),
+            "f.txt"
+        );
         std::fs::write(d.path().join("f.txt"), b"").unwrap();
         std::fs::write(d.path().join("f (1).txt"), b"").unwrap();
         assert_eq!(
-            free_local_name(d.path(), "f.txt").await.unwrap(),
+            free_local_name(d.path(), "f.txt", |_| false).await.unwrap(),
             "f (2).txt"
         );
     }
