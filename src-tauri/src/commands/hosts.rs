@@ -108,17 +108,33 @@ fn check_proxy(proxy: &Option<ProxyForm>, no_proxy: bool) -> Result<()> {
             "a proxy needs a host without spaces and a port",
         ));
     }
+    let user = p
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| !u.is_empty());
+    if let Some(u) = user {
+        if u.contains(':') {
+            return Err(AppError::invalid(
+                "a proxy username must not contain a colon",
+            ));
+        }
+        if p.password.as_deref().is_none_or(str::is_empty) && !p.has_password {
+            return Err(AppError::invalid("a proxy username needs a password"));
+        }
+    }
     Ok(())
 }
 
-/// Stores `form` as a `Proxy` inside `v`'s open batch. A given password is sealed; otherwise
-/// the old one is kept when `has_password`. The old secret is deleted when no longer used.
+/// Builds the `Proxy` for `form` inside `v`'s open batch. A given password is sealed; otherwise
+/// the old one is kept when `has_password`. Also returns the old secret that is no longer used:
+/// the caller deletes it only after the host or folder is saved, so a failed save loses nothing.
 fn store_proxy(
     v: &mut Vault,
     keys: &KeyStore,
     form: Option<ProxyForm>,
     old: Option<&Proxy>,
-) -> hopline_core::Result<Option<Proxy>> {
+) -> hopline_core::Result<(Option<Proxy>, Option<EntityId>)> {
     let recipients = [keys.device_recipient(), keys.recovery_recipient()];
     let old_secret = old.and_then(|p| p.password);
     let new = match form {
@@ -148,10 +164,7 @@ fn store_proxy(
         }
     };
     let kept = new.as_ref().and_then(|p| p.password);
-    if let Some(s) = old_secret.filter(|s| Some(*s) != kept) {
-        v.delete_secret(s)?;
-    }
-    Ok(new)
+    Ok((new, old_secret.filter(|s| Some(*s) != kept)))
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -425,7 +438,7 @@ impl AppState {
             u.vault.batch(
                 |_| format!("host: save {label}"),
                 |v| {
-                    let proxy = store_proxy(v, &u.keys, form.proxy, old_proxy.as_ref())?;
+                    let (proxy, stale) = store_proxy(v, &u.keys, form.proxy, old_proxy.as_ref())?;
                     v.put_host(
                         &folder,
                         Host {
@@ -448,6 +461,9 @@ impl AppState {
                             detect_os: form.detect_os,
                         },
                     )?;
+                    if let Some(s) = stale {
+                        v.delete_secret(s)?;
+                    }
                     Ok(())
                 },
             )?;
@@ -527,7 +543,7 @@ impl AppState {
             u.vault.batch(
                 |_| "folder: settings".to_string(),
                 |v| {
-                    let proxy = store_proxy(v, &u.keys, form.proxy, old_proxy.as_ref())?;
+                    let (proxy, stale) = store_proxy(v, &u.keys, form.proxy, old_proxy.as_ref())?;
                     v.put_folder_settings(
                         &path,
                         FolderSettings {
@@ -543,6 +559,9 @@ impl AppState {
                             detect_os: form.detect_os,
                         },
                     )?;
+                    if let Some(s) = stale {
+                        v.delete_secret(s)?;
+                    }
                     Ok(())
                 },
             )?;
@@ -1054,5 +1073,72 @@ mod tests {
             ..proxy_form(None, false)
         });
         assert_eq!(s.save_host(bad).unwrap_err().kind, "InvalidInput");
+    }
+
+    /// A save that fails at the put step must leave the stored proxy password readable.
+    #[tokio::test]
+    async fn failed_save_keeps_the_old_proxy_secret() {
+        use secrecy::ExposeSecret;
+        let (d, s) = unlocked().await;
+        let mut f = host_form("keep");
+        f.proxy = Some(proxy_form(Some("hunter2"), false));
+        let id = s.save_host(f.clone()).unwrap();
+        let sec = s
+            .with(|u| {
+                Ok(u.vault
+                    .host(parse_id(&id)?)
+                    .unwrap()
+                    .proxy
+                    .clone()
+                    .unwrap()
+                    .password)
+            })
+            .unwrap()
+            .unwrap();
+        // A file where the new folder's directory must go makes the put fail.
+        let hosts = walkdir_find(d.path(), "hosts").expect("hosts dir");
+        std::fs::write(hosts.join("blocked"), b"x").unwrap();
+        f.id = Some(id.clone());
+        f.folder = vec!["blocked".into()];
+        f.proxy = Some(proxy_form(Some("replacement"), true));
+        assert!(s.save_host(f).is_err());
+        let still = s
+            .with(|u| {
+                Ok(u.vault
+                    .get_secret(sec, &u.keys)
+                    .unwrap()
+                    .expose_secret()
+                    .to_string())
+            })
+            .unwrap();
+        assert_eq!(still, "hunter2");
+    }
+
+    fn walkdir_find(dir: &std::path::Path, name: &str) -> Option<std::path::PathBuf> {
+        for e in std::fs::read_dir(dir).ok()?.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                if p.file_name().is_some_and(|n| n == name) {
+                    return Some(p);
+                }
+                if let Some(f) = walkdir_find(&p, name) {
+                    return Some(f);
+                }
+            }
+        }
+        None
+    }
+
+    #[tokio::test]
+    async fn proxy_username_needs_password_and_no_colon() {
+        let (_d, s) = unlocked().await;
+        let mut f = host_form("u");
+        f.proxy = Some(proxy_form(None, false));
+        assert_eq!(s.save_host(f.clone()).unwrap_err().kind, "InvalidInput");
+        f.proxy = Some(ProxyForm {
+            username: Some("a:b".into()),
+            ..proxy_form(Some("pw"), false)
+        });
+        assert_eq!(s.save_host(f).unwrap_err().kind, "InvalidInput");
     }
 }

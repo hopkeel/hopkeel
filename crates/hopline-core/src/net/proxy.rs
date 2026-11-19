@@ -97,6 +97,9 @@ async fn socks5<S: AsyncRead + AsyncWrite + Unpin>(
             let (Ok(ul), Ok(pl)) = (ul, pl) else {
                 return Err(err("proxy username or password is longer than 255 bytes"));
             };
+            if ul == 0 || pl == 0 {
+                return Err(err("proxy username and password must not be empty"));
+            }
             let mut m = Zeroizing::new(Vec::with_capacity(3 + u.len() + pw.len()));
             m.push(1);
             m.push(ul);
@@ -105,7 +108,7 @@ async fn socks5<S: AsyncRead + AsyncWrite + Unpin>(
             m.extend_from_slice(pw.as_bytes());
             s.write_all(&m).await.map_err(io("authenticating"))?;
             s.read_exact(&mut r).await.map_err(io("authenticating"))?;
-            if r[1] != 0 {
+            if r[0] != 1 || r[1] != 0 {
                 return Err(err("proxy authentication failed"));
             }
         }
@@ -180,16 +183,35 @@ async fn http_connect<S: AsyncRead + AsyncWrite + Unpin>(
     } else {
         format!("{host}:{port}")
     };
-    let mut req = Zeroizing::new(format!(
-        "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n"
+    // The credential only ever sits in `Zeroizing` buffers sized up front: a reallocation or a
+    // `format!` temporary would leave a copy in freed memory.
+    let b64 = match &p.username {
+        None => None,
+        Some(u) if u.contains(':') => return Err(err("proxy username must not contain a colon")),
+        Some(u) => {
+            let pw = p.password.as_ref().map_or("", |x| x.expose_secret());
+            let mut raw = Zeroizing::new(Vec::with_capacity(u.len() + 1 + pw.len()));
+            raw.extend_from_slice(u.as_bytes());
+            raw.push(b':');
+            raw.extend_from_slice(pw.as_bytes());
+            let mut enc = Zeroizing::new(vec![0u8; 4 * raw.len().div_ceil(3)]);
+            Base64::encode(&raw, &mut enc).map_err(|_| err("proxy credentials too long"))?;
+            Some(enc)
+        }
+    };
+    let mut req = Zeroizing::new(String::with_capacity(
+        2 * authority.len() + 64 + b64.as_ref().map_or(0, |e| e.len() + 32),
     ));
-    if let Some(u) = &p.username {
-        let pw = p.password.as_ref().map_or("", |x| x.expose_secret());
-        let raw = Zeroizing::new(format!("{u}:{pw}"));
-        req.push_str(&format!(
-            "Proxy-Authorization: Basic {}\r\n",
-            Base64::encode_string(raw.as_bytes())
-        ));
+    req.push_str("CONNECT ");
+    req.push_str(&authority);
+    req.push_str(" HTTP/1.1\r\nHost: ");
+    req.push_str(&authority);
+    req.push_str("\r\n");
+    if let Some(enc) = &b64 {
+        req.push_str("Proxy-Authorization: Basic ");
+        // Base64 output is ASCII.
+        req.push_str(std::str::from_utf8(enc).map_err(|_| err("proxy credentials not encodable"))?);
+        req.push_str("\r\n");
     }
     req.push_str("\r\n");
     s.write_all(req.as_bytes())
@@ -471,6 +493,19 @@ mod tests {
         .await
         .unwrap_err();
         assert!(matches!(e, CoreError::Timeout), "{e}");
+    }
+
+    #[tokio::test]
+    async fn colon_in_basic_username_is_refused() {
+        let e = connect(
+            &proxy(ProxyKind::Http, 1, Some(("a:b", "pw"))),
+            "target.internal",
+            22,
+            T,
+        )
+        .await
+        .unwrap_err();
+        assert!(matches!(e, CoreError::Proxy(_)), "{e}");
     }
 
     #[tokio::test]
