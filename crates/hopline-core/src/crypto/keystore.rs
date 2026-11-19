@@ -197,16 +197,15 @@ fn replace(
     Ok(())
 }
 
-/// Removes key-file leftovers in `dir`: `.device.age.*.tmp` from an interrupted write and `device.age.*.bak` (a key
-/// sealed under an earlier passphrase, e.g. kept by `recover`). A failure is returned, naming the file only.
+/// Removes `.device.age.*.tmp` left in `dir` by an interrupted write. `device.age.*.bak` (kept by `recover` so a
+/// regretted recovery loses nothing) is left alone. A failure is returned, naming the file only.
 fn remove_leftovers(dir: &Path) -> Result<()> {
     for e in fs::read_dir(dir)? {
         let e = e?;
         let n = e.file_name();
         let n = n.to_string_lossy();
         let tmp = n.starts_with(&format!(".{DEVICE_FILE}.")) && n.ends_with(".tmp");
-        let bak = n.starts_with(&format!("{DEVICE_FILE}.")) && n.ends_with(".bak");
-        if (tmp || bak) && e.file_type()?.is_file() {
+        if tmp && e.file_type()?.is_file() {
             fs::remove_file(e.path()).map_err(|err| {
                 CoreError::Conflict(format!("could not remove {}: {err}", e.path().display()))
             })?;
@@ -400,8 +399,8 @@ impl KeyStore {
 
     /// Re-seal `dir/device.age` (the same age identity and SSH key) under `new`, after proving `current` exactly as
     /// `unlock` does (same errors). Device id, `device.pub.toml` and `recovery.pub` are untouched; nothing in any vault
-    /// changes. The file is replaced atomically: a crash leaves the old file or the new one. Leftover temp and `.bak`
-    /// key files (including the one `recover` keeps) are removed first, since a backup is sealed under an old passphrase.
+    /// changes. The file is replaced atomically: a crash leaves the old file or the new one. Key-file temps left by
+    /// an interrupted write are removed first; `recover`'s `device.age.*.bak` backups are kept.
     pub fn change_passphrase(dir: &Path, current: &SecretString, new: &SecretString) -> Result<()> {
         Self::change_inner(dir, current, new, None)
     }
@@ -596,6 +595,7 @@ mod tests {
             [
                 ".device.pub.toml.01J.tmp",
                 "device.age",
+                "device.age.01J.bak",
                 "device.pub.toml",
                 "recovery.pub"
             ]

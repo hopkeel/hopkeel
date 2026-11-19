@@ -460,16 +460,21 @@ fn change_passphrase_refuses_a_symlinked_key_file() {
 }
 
 #[test]
-fn change_passphrase_removes_stale_backups_and_temps() {
+fn change_passphrase_keeps_recover_backup_and_removes_stale_temps() {
     let kd = TempDir::new().unwrap();
     let (_, rk) = KeyStore::create_with_work_factor(kd.path(), &pass("old"), "n", WF).unwrap();
     KeyStore::recover_with_work_factor(kd.path(), rk.display(), &pass("mid"), None, WF).unwrap();
-    assert_eq!(baks(kd.path()).len(), 1, "recover keeps the old key file");
+    let bak = baks(kd.path());
+    assert_eq!(bak.len(), 1, "recover keeps the old key file");
+    let bak_bytes = digest(&bak[0]);
     fs::write(kd.path().join(".device.age.01JUNK.tmp"), b"half").unwrap();
     change(kd.path(), "mid", "correct horse battery").unwrap();
-    assert!(baks(kd.path()).is_empty());
+    assert_eq!(baks(kd.path()), bak, "recover's backup is kept");
+    assert_eq!(digest(&bak[0]), bak_bytes);
+    assert!(!kd.path().join(".device.age.01JUNK.tmp").exists());
     assert_eq!(
-        listing(kd.path()),
-        ["device.age", "device.pub.toml", "recovery.pub"]
+        listing(kd.path()).len(),
+        4,
+        "the three key files and the backup"
     );
 }
