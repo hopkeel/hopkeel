@@ -8,6 +8,10 @@ PermitRootLogin no
 UsePAM yes
 LogLevel VERBOSE
 
+# Parallel tests open many connections at once; the default 10:30:100 randomly drops pre-auth
+# connections past 10 ("drop connection #N ... past MaxStartups"), which showed as early eof.
+MaxStartups 100:30:200
+
 # M2 features: SFTP, remote forwards bound beyond loopback, and agent forwarding.
 Subsystem sftp internal-sftp
 GatewayPorts clientspecified

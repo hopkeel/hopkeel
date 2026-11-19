@@ -638,13 +638,6 @@ mod tests {
             pending: s.prompts.clone(),
             host_key_prompts: Default::default(),
         });
-        // The fixture's sshd drops some of many simultaneous new connections: try again.
-        for _ in 0..4 {
-            match s.sftp_open(a.clone(), RouteTarget::Host(h.clone())).await {
-                Ok(o) => return o.id,
-                Err(_) => tokio::time::sleep(Duration::from_millis(300)).await,
-            }
-        }
         s.sftp_open(a, RouteTarget::Host(h)).await.unwrap().id
     }
 

@@ -39,7 +39,7 @@ async fn within<F: Future>(f: F) -> F::Output {
     timeout(T, f).await.expect("timed out after 10 s")
 }
 
-/// sshd drops pre-auth connections past `MaxStartups` (10); keep parallel tests below it.
+/// sshd drops pre-auth connections past `MaxStartups` (default 10, raised in the fixture); the gate still bounds load.
 static GATE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
 
 /// Routed tests share bastion1..target; tests that restart a container or count log lines
