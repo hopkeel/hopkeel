@@ -189,8 +189,13 @@ export const useSessions = create<Store>((set) => ({
           case "Log":
             if (x.log.length >= LOG_MAX) return {};
             return { log: [...x.log, ev.data], logStart: x.logStart || Date.now() - ev.data.at_ms };
+          // Only the local terminal sends it. There, a new foreground program means the one that set the title may be gone.
           case "Foreground":
-            return running(x) ? { foreground: (ev.data.name && cleanTitle(ev.data.name, FOREGROUND_MAX)) || null } : {};
+            if (!running(x)) return {};
+            return {
+              foreground: (ev.data.name && cleanTitle(ev.data.name, FOREGROUND_MAX)) || null,
+              ...(x.target.local ? { oscTitle: null } : {}),
+            };
           case "Exit":
             return x.state === "closed" || x.state === "idle"
               ? {}

@@ -185,3 +185,15 @@ test("a foreground name is sanitised and capped at 32", () => {
   useSessions.getState().applyEvent(id, { type: "Foreground", data: { name: null } });
   expect(sess(id)?.foreground).toBeNull();
 });
+
+test("on a local session a foreground change clears a title set by a program that has since exited", () => {
+  const { open, markUp, setOscTitle, applyEvent } = useSessions.getState();
+  const id = open({ local: true });
+  markUp(id);
+  applyEvent(id, { type: "Foreground", data: { name: "vim" } });
+  setOscTitle(id, "vim notes.md");
+  expect(sess(id)?.oscTitle).toBe("vim notes.md");
+  applyEvent(id, { type: "Foreground", data: { name: null } });
+  expect(sess(id)?.oscTitle).toBeNull();
+  expect(sess(id)?.foreground).toBeNull();
+});

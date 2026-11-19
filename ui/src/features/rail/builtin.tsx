@@ -96,10 +96,8 @@ function LocalRows() {
 
 /** The Session card's Title row: what is running, when the "Show program titles in tabs" setting is on. */
 function TitleRow({ s }: { s: Session }) {
-  const title = programTitleOf(
-    s,
-    useSettings((x) => x.programTitles),
-  );
+  const show = useSettings((x) => x.programTitles);
+  const title = programTitleOf(s, show);
   return title ? <Row k="Title">{title}</Row> : null;
 }
 
