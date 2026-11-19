@@ -1,6 +1,6 @@
 import { create } from "zustand";
 import { tabIds, useSessions, type Session } from "../../state/sessions";
-import { focusedOf, useFocused } from "../panes/panes";
+import { focusedOf, useRoutePane } from "../panes/panes";
 import { availableViews, listSideViews, type SideViewCtx } from "./views";
 
 export const WIDTH_MIN = 320;
@@ -161,11 +161,12 @@ export const sideCtxFor = (tabId: string, s: RouteInfo | undefined): SideViewCtx
   return { tabId, hostId: s?.hostId ?? null, backendId, route };
 };
 /**
- * The tab's context, from its focused pane's session (P1). Primitive selectors, so a tab's bar and pane re-render only
+ * The tab's context, from its focused pane's session (P1), or from another pane on the same host that is still up and
+ * was the route before, so Files keeps its SFTP session while focus moves between such panes. Primitive selectors, so a tab's bar and pane re-render only
  * when the context's own inputs change (R-11).
  */
 export const useSideCtx = (tabId: string): SideViewCtx => {
-  const id = useFocused(tabId) ?? "";
+  const id = useRoutePane(tabId) ?? "";
   const target = useSessions((s) => s.sessions[id]?.target);
   const hostId = useSessions((s) => s.sessions[id]?.hostId ?? null);
   const backendId = useSessions((s) => s.sessions[id]?.backendId ?? null);

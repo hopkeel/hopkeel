@@ -66,6 +66,8 @@ it("move to edge rebuilds tree", () => {
   });
   // Onto itself: unchanged.
   expect(move(t, "a", "a", "top")).toBe(t);
+  // A pane that is not in the tree: unchanged (no duplicate leaf).
+  expect(move(t, "zz", "a", "left")).toBe(t);
 });
 
 it("ratio clamps", () => {

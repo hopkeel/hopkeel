@@ -84,7 +84,7 @@ import { registerSideView, unregisterSideView } from "../sidepane/views";
 import { setTheme } from "../../theme/theme";
 import { EMPTY_TERM } from "../hosts/common";
 import { PaneTree } from "../panes/PaneTree";
-import { splitPane, usePanes } from "../panes/panes";
+import { isUserInput, splitPane, usePanes } from "../panes/panes";
 import { TerminalView } from "./TerminalView";
 import { THEMES } from "./themes";
 
@@ -173,9 +173,10 @@ it("does not fit on rail toggle while the host is hidden (0x0)", async () => {
 
 it("hides the canvas (kept mounted) while a side view is maximized", async () => {
   const id = useSessions.getState().open({ quick: "a@b" });
-  let avail = true;
-  registerSideView({ id: "t.v", title: "V", order: 1, available: () => avail, render: () => null });
-  const ctx = { tabId: id, hostId: null, backendId: null, route: null };
+  act(() => useSessions.getState().markUp(id, "b1"));
+  // Like Files: available only while the tab has an SSH route.
+  registerSideView({ id: "t.v", title: "V", order: 1, available: (c) => c.route !== null, render: () => null });
+  const ctx = { tabId: id, hostId: null, backendId: "b1", route: { Session: "b1" } };
   // The tab (PaneTree) owns the side pane now: it hides its panes, each pane's canvas inside them.
   const { container } = render(<PaneTree tabId={id} />);
   const canvas = container.querySelector(".panes");
@@ -187,9 +188,8 @@ it("hides the canvas (kept mounted) while a side view is maximized", async () =>
   act(() => setMax(id, "t.v"));
   expect(canvas?.hasAttribute("hidden")).toBe(true);
   expect(container.querySelector(".tv-term")).not.toBeNull();
-  // The maximized view stops being available (e.g. the session dropped): the canvas comes back.
-  avail = false;
-  act(() => useSessions.getState().setPinned(id, true));
+  // The maximized view stops being available (the session dropped): the canvas comes back.
+  act(() => useSessions.getState().applyEvent(id, { type: "Closed", data: "lost" }));
   expect(canvas?.hasAttribute("hidden")).toBe(false);
 });
 
@@ -397,4 +397,30 @@ it("Alt+arrow moves to the next pane of a split tab, but not in the alternate sc
   buffer.active.type = "alternate";
   expect(keyHandlers[0]?.(alt("ArrowRight"))).toBe(true);
   expect(usePanes.getState().focused[a]).toBe(a);
+});
+
+it("marks keys, paste, text input and IME commits as the user's input (what broadcast may fan out), nothing else", async () => {
+  const id = useSessions.getState().open({ quick: "a@b" });
+  render(<TerminalView sessionId={id} />);
+  const region = await screen.findByRole("region", { name: "Terminal" });
+  const settle = () => new Promise<void>((r) => queueMicrotask(r));
+  expect(isUserInput(id, "x")).toBe(false);
+  // A key that goes to the terminal: marked until the event's microtasks run.
+  expect(keyHandlers[0]?.(new KeyboardEvent("keydown", { key: "a" }))).toBe(true);
+  expect(isUserInput(id, "a")).toBe(true);
+  await settle();
+  expect(isUserInput(id, "a")).toBe(false);
+  // An app shortcut does not reach the terminal and is not marked.
+  keyHandlers[0]?.(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, shiftKey: true }));
+  expect(isUserInput(id, "k")).toBe(false);
+  for (const type of ["paste", "input"]) {
+    region.dispatchEvent(new Event(type, { bubbles: true }));
+    expect(isUserInput(id, "text")).toBe(true);
+    await settle();
+  }
+  region.dispatchEvent(new CompositionEvent("compositionend", { data: "日本", bubbles: true }));
+  await settle();
+  expect(isUserInput(id, "\x1b[I")).toBe(false);
+  expect(isUserInput(id, "日本")).toBe(true);
+  expect(isUserInput(id, "日本")).toBe(false);
 });

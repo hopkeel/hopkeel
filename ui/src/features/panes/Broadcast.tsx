@@ -16,7 +16,7 @@ export function BroadcastBar({ tabId }: { tabId: string }) {
     <div role="status" className="bc-live">
       {n > 0 && (
         <div className="bc-bar">
-          Typing goes to {n} panes ·{" "}
+          Typing goes to {n} {n === 1 ? "pane" : "panes"} ·{" "}
           <button
             className="bc-stop"
             onClick={() => {
@@ -49,6 +49,7 @@ function Checklist({ tab }: { tab: string }) {
   return (
     <Modal title="Broadcast typing to" onClose={close}>
       <p>Keystrokes in any checked pane go to every checked pane that is connected.</p>
+      <p className="bc-warn">Everything you type goes to every selected pane, including passwords.</p>
       <ul className="bc-list">
         {ids.map((id, i) => (
           <li key={id}>

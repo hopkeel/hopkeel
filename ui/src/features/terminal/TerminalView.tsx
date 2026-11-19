@@ -12,7 +12,7 @@ import { IS_MAC } from "../../app/platform";
 import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
 import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
-import { focusNeighbor, type Edge } from "../panes/panes";
+import { focusNeighbor, markComposed, markUserInput, type Edge } from "../panes/panes";
 import { IdleCard } from "./IdleCard";
 import "./terminal.css";
 import { termOptions } from "./termOptions";
@@ -101,8 +101,17 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           setSearching(true);
           return false;
         }
+        // The key goes to the terminal: what xterm emits for it now is the user's (broadcast may fan it out).
+        markUserInput(sessionId);
         return true;
       });
+      // Paste and text input (emoji picker, dictation) reach xterm as DOM events on its textarea; marked in the
+      // capture phase, before xterm handles them. An IME commits on compositionend, emitted by xterm later.
+      const onUserEvent = () => markUserInput(sessionId);
+      const onComposed = (e: CompositionEvent) => markComposed(sessionId, e.data);
+      el.addEventListener("paste", onUserEvent, true);
+      el.addEventListener("input", onUserEvent, true);
+      el.addEventListener("compositionend", onComposed, true);
       // A hidden tab (display:none) measures 0x0; fitting then would shrink the remote PTY to 2x1.
       // A WebGL canvas can lose its pixels while hidden and fit() repaints nothing at an unchanged size,
       // so the first fit after being hidden repaints every row.
@@ -123,6 +132,9 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       ro.observe(el);
       setTerm(t);
       return () => {
+        el.removeEventListener("paste", onUserEvent, true);
+        el.removeEventListener("input", onUserEvent, true);
+        el.removeEventListener("compositionend", onComposed, true);
         clearTimeout(toastTimer);
         ro.disconnect();
         t.dispose();

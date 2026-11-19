@@ -4,6 +4,7 @@ import { tabSessions, useSessions } from "../../state/sessions";
 import { Rail } from "../rail/Rail";
 import { SidePane } from "../sidepane/SidePane";
 import { useMaxView, useSideCtx } from "../sidepane/useSidePane";
+import type { SideViewCtx } from "../sidepane/views";
 import { BroadcastBar, useBroadcast } from "./Broadcast";
 import { Pane } from "./Pane";
 import { layout, useFocused, usePanes, type PaneBox } from "./panes";
@@ -36,7 +37,6 @@ export function PaneTree({ tabId }: { tabId: string }) {
   const tree = usePanes((s) => s.trees[tabId]);
   const focused = useFocused(tabId);
   const targets = useBroadcast(tabId);
-  const s = useSessions((x) => (focused ? x.sessions[focused] : undefined));
   const sideCtx = useSideCtx(tabId);
   // A maximized view hides the panes (kept mounted: the terminals and their sessions live in them).
   const hidden = useMaxView(sideCtx) !== null;
@@ -70,8 +70,18 @@ export function PaneTree({ tabId }: { tabId: string }) {
           ))}
         </div>
       </div>
-      {s && <SidePane ctx={sideCtx} tabTitle={s.title} />}
-      {s && <Rail tabId={tabId} hostId={s.hostId} session={s} />}
+      {focused && <TabSide sessionId={focused} ctx={sideCtx} />}
+      {focused && <TabRail tabId={tabId} sessionId={focused} />}
     </div>
   );
+}
+
+// The side pane and rail select the focused pane's session themselves, so its events re-render them, not every pane (R-11).
+function TabSide({ sessionId, ctx }: { sessionId: string; ctx: SideViewCtx }) {
+  const title = useSessions((x) => x.sessions[sessionId]?.title);
+  return title === undefined ? null : <SidePane ctx={ctx} tabTitle={title} />;
+}
+function TabRail({ tabId, sessionId }: { tabId: string; sessionId: string }) {
+  const s = useSessions((x) => x.sessions[sessionId]);
+  return s ? <Rail tabId={tabId} hostId={s.hostId} session={s} /> : null;
 }

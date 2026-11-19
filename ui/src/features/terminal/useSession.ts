@@ -7,7 +7,7 @@ import { useSessions } from "../../state/sessions";
 import { useSettings } from "../../state/tabs";
 import { useHosts } from "../../state/hosts";
 import { rememberOs } from "../os/osCache";
-import { registerWriter, sendInput } from "../panes/panes";
+import { isUserInput, registerWriter, sendInput } from "../panes/panes";
 import { runStartup } from "../snippets/run";
 import { createFrameBatcher } from "./frameBatcher";
 
@@ -65,10 +65,11 @@ export function useSession(tabId: string, term: Terminal | null) {
     const send = (bytes: number[]) => {
       chain = chain.then(() => (backendId ? commands.sessionWrite(backendId, bytes) : undefined)).catch(() => {});
     };
-    // Typed input goes through sendInput, which also fans it out to the tab's broadcast targets (each on its own chain).
+    // Input goes through sendInput, which fans what the user typed out to the tab's broadcast targets (each on its own
+    // chain); the terminal's own replies (reports) stay with this session.
     const unregister = registerWriter(tabId, send);
     const subs = [
-      term.onData((d) => sendInput(tabId, Array.from(enc.encode(d)))),
+      term.onData((d) => sendInput(tabId, Array.from(enc.encode(d)), isUserInput(tabId, d))),
       term.onBinary((d) => send(Array.from(d, (c) => c.charCodeAt(0)))),
     ];
     let timer: ReturnType<typeof setTimeout> | undefined;

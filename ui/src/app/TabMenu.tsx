@@ -31,6 +31,8 @@ export function TabMenu({
   const popup = useRef<HTMLDivElement>(null);
   // Set by "Connection log": focus then goes into that tab's log panel instead of back to the tab.
   const toLog = useRef<string | null>(null);
+  // Set by "Close pane": focus then goes into the pane that takes over, as the pane header's × does.
+  const toPane = useRef<string | null>(null);
   const id = menu?.id;
   const isPinned = id !== undefined && pinned.includes(id);
   const closeAll = (xs: readonly string[]) => xs.filter((x) => !pinned.includes(x)).forEach(onClose);
@@ -60,6 +62,11 @@ export function TabMenu({
             finalFocus={() => {
               const log = toLog.current;
               toLog.current = null;
+              const heir = toPane.current;
+              toPane.current = null;
+              const input =
+                heir && document.querySelector<HTMLElement>(`[data-pane="${CSS.escape(heir)}"] .xterm-helper-textarea`);
+              if (input) return input;
               const panel = log && document.querySelector<HTMLElement>(`#connlog-${CSS.escape(log)} [role="log"]`);
               if (panel) return panel;
               return id ? (document.getElementById(`tab-${id}`) ?? true) : true;
@@ -108,7 +115,9 @@ export function TabMenu({
                   disabled={!split}
                   onClick={() => {
                     const pane = focusedOf(id);
-                    if (pane) closePane(id, pane);
+                    if (!pane) return;
+                    closePane(id, pane);
+                    toPane.current = focusedOf(id);
                   }}
                 >
                   Close pane

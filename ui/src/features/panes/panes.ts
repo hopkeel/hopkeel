@@ -34,7 +34,7 @@ export function remove(tree: PaneNode, sessionId: string): PaneNode | null {
 
 /** Moves pane `from` onto an edge of pane `to`: the two share `to`'s old place, `from` on that edge. */
 export function move(tree: PaneNode, from: string, to: string, edge: Edge): PaneNode {
-  const rest = from === to ? null : remove(tree, from);
+  const rest = from === to || !leaves(tree).includes(from) ? null : remove(tree, from);
   if (!rest || !leaves(rest).includes(to)) return tree;
   const dir = edge === "left" || edge === "right" ? "row" : "column";
   const first = edge === "left" || edge === "top";
@@ -121,6 +121,8 @@ type Store = {
   broadcast: Record<string, readonly string[]>;
   /** The tab whose Broadcast… checklist is open. */
   picking: string | null;
+  /** The pane whose session the side pane's route uses; it outlasts focus moves between panes on the same host. */
+  route: Record<string, string>;
   setBroadcast: (tab: string, ids: readonly string[]) => void;
 };
 export const usePanes = create<Store>((set) => ({
@@ -128,7 +130,13 @@ export const usePanes = create<Store>((set) => ({
   focused: {},
   broadcast: {},
   picking: null,
-  setBroadcast: (tab, ids) => set((s) => ({ broadcast: { ...s.broadcast, [tab]: ids } })),
+  route: {},
+  // Broadcast needs two panes: fewer turns it off.
+  setBroadcast: (tab, ids) =>
+    set((s) => {
+      const { [tab]: _, ...rest } = s.broadcast;
+      return { broadcast: ids.length >= 2 ? { ...rest, [tab]: ids } : rest };
+    }),
 }));
 
 /** The tab's tree: its split layout, else its one session as a leaf; null for a tab that is gone. */
@@ -192,9 +200,38 @@ export function closePane(tab: string, id: string) {
   useSessions.getState().close(id);
 }
 
+/** `keep` can stand in for `pane` as the side pane's route: it is up and on the same saved host. */
+function sameHostUp(keep: string, pane: string) {
+  const { sessions } = useSessions.getState();
+  const k = sessions[keep];
+  const p = sessions[pane];
+  return keep === pane || (!!k && !!p && k.tab === p.tab && k.state === "up" && !!k.hostId && k.hostId === p.hostId);
+}
+/**
+ * The pane whose session the side pane uses: the focused pane, unless the last route's pane is on the same host and
+ * still up. Moving focus between panes on one host then keeps Files' SFTP session; a host change or a drop switches it.
+ */
+export function routePaneOf(tab: string): string | null {
+  const f = focusedOf(tab);
+  const keep = usePanes.getState().route[tab];
+  return f && keep && sameHostUp(keep, f) ? keep : f;
+}
+/** Hook form of routePaneOf. */
+export function useRoutePane(tab: string): string | null {
+  useFocused(tab);
+  const keep = usePanes((s) => s.route[tab]);
+  // The kept pane's state decides whether it still stands in.
+  useSessions((s) => (keep ? `${s.sessions[keep]?.state}|${s.sessions[keep]?.hostId}` : ""));
+  return routePaneOf(tab);
+}
+
 /** Focuses a pane: the store, and its terminal's input when `dom`. */
 export function focusPane(tab: string, id: string, dom = false) {
-  if (usePanes.getState().focused[tab] !== id) usePanes.setState((s) => ({ focused: { ...s.focused, [tab]: id } }));
+  if (usePanes.getState().focused[tab] !== id) {
+    const was = routePaneOf(tab);
+    const route = was && sameHostUp(was, id) ? was : id;
+    usePanes.setState((s) => ({ focused: { ...s.focused, [tab]: id }, route: { ...s.route, [tab]: route } }));
+  }
   if (dom) document.querySelector<HTMLElement>(`[data-pane="${CSS.escape(id)}"] .xterm-helper-textarea`)?.focus();
 }
 
@@ -215,11 +252,36 @@ export function registerWriter(id: string, write: (bytes: number[]) => void) {
   return () => void (writers.get(id) === write && writers.delete(id));
 }
 /**
- * Keystrokes typed into `from`: written to it and, while broadcast is on and it is a target, to every other target
- * whose session is up. Closed or reconnecting targets are skipped silently and stay in the list.
+ * What the user typed, pasted or composed, as opposed to what the terminal answers by itself (cursor-position and
+ * device reports, focus and mouse reports), which arrive through the same xterm onData. Only the user's input is
+ * broadcast. The view marks it just before xterm handles the event, and xterm emits its data synchronously, so a
+ * mark lasts until the current task's microtasks run.
  */
-export function sendInput(from: string, bytes: number[]) {
+const typing = new Set<string>();
+export function markUserInput(id: string) {
+  if (typing.has(id)) return;
+  typing.add(id);
+  queueMicrotask(() => typing.delete(id));
+}
+/** An IME's committed text: xterm emits it after compositionend, on a timer, so it is matched by its text. */
+const composed = new Map<string, string>();
+export const markComposed = (id: string, text: string) => void (text && composed.set(id, text));
+/** Whether `data`, just emitted by `id`'s terminal, came from the user (consumes a matching composition). */
+export function isUserInput(id: string, data: string): boolean {
+  if (typing.has(id)) return true;
+  if (composed.get(id) !== data) return false;
+  composed.delete(id);
+  return true;
+}
+
+/**
+ * Input from `from`'s terminal: written to it and, when it is the user's (typed, pasted or composed) while broadcast
+ * is on and `from` is a target, to every other target whose session is up. Closed or reconnecting targets are skipped
+ * silently and stay in the list. The terminal's own replies stay with their pane.
+ */
+export function sendInput(from: string, bytes: number[], user = true) {
   writers.get(from)?.(bytes);
+  if (!user) return;
   const { sessions } = useSessions.getState();
   const tab = sessions[from]?.tab;
   const targets = (tab && usePanes.getState().broadcast[tab]) || [];
@@ -245,8 +307,9 @@ useSessions.subscribe((st, prev) => {
       focused: keep(s.focused, (_, f) => (gone.includes(f) ? null : f)),
       broadcast: keep(s.broadcast, (_, b) => {
         const left = b.filter((id) => !gone.includes(id));
-        return left.length ? left : null;
+        return left.length >= 2 ? left : null;
       }),
+      route: keep(s.route, (_, r) => (gone.includes(r) ? null : r)),
       picking: s.picking && Object.values(st.sessions).some((x) => x.tab === s.picking) ? s.picking : null,
     };
   });

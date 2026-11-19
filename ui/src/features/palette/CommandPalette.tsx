@@ -50,7 +50,7 @@ export function buildItems(
   snippets: ReturnType<typeof useSnippets.getState>["snippets"] = [],
 ): Item[] {
   const { active } = useUi.getState();
-  const splitTab = hasTab(useSessions.getState().sessions, active) ? active : null;
+  const terminalTab = hasTab(useSessions.getState().sessions, active) ? active : null;
   const hostItems = rank(hosts, (h) => {
     const scores = [h.label, h.folder.join("/"), h.hostname]
       .map((t) => fuzzy(q, t))
@@ -83,7 +83,7 @@ export function buildItems(
   // so "split" finds it; like Browse files, only for a query's best few hosts.
   const splitLabel = (h: (typeof hosts)[number]) => `Split with host: ${[...h.folder, h.label].join("/")}`;
   const splitItems: Scored[] =
-    splitTab && q
+    terminalTab && q
       ? rank(hosts, (h) => fuzzy(q, splitLabel(h)))
           .slice(0, BROWSE_HOSTS)
           .map(({ x: h, s }) => ({
@@ -92,7 +92,7 @@ export function buildItems(
               id: `split:${h.id}`,
               section: "Hosts",
               label: splitLabel(h),
-              run: () => void splitPane(splitTab, "row", { hostId: h.id }, h.label),
+              run: () => void splitPane(terminalTab, "row", { hostId: h.id }, h.label),
             },
           }))
       : [];

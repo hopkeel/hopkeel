@@ -4,7 +4,7 @@ import { useHosts } from "../../state/hosts";
 import { copyCode } from "../totp/useTotpCode";
 import { openLocal } from "../local/local";
 import { hasTab, isTabPinned, useSessions } from "../../state/sessions";
-import { focusPane, focusedOf, leaves, splitPane, usePanes } from "../panes/panes";
+import { focusPane, focusedOf, leaves, routePaneOf, splitPane, usePanes } from "../panes/panes";
 import { useSnippets } from "../../state/snippets";
 import { useTunnels } from "../tunnels/store";
 import { suspendTabs } from "../../state/tabs";
@@ -184,7 +184,7 @@ registerCommand({
 /** The active session tab's side pane context, or null on Hosts and tool tabs. */
 const sideCtx = (): SideViewCtx | null => {
   const { active } = useUi.getState();
-  const s = useSessions.getState().sessions[focusedOf(active) ?? ""];
+  const s = useSessions.getState().sessions[routePaneOf(active) ?? ""];
   return s ? sideCtxFor(active, s) : null;
 };
 registerCommand({
