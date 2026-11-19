@@ -12,13 +12,18 @@ export function WorkingOverlay() {
   const onTerminal = useSessions((x) => x.sessions[active] !== undefined);
   const show = useDelayedBusy(busy, 400) && !onTerminal;
   return (
-    <div className="working" role="status" hidden={!show}>
-      {show && (
-        <div className="working-card">
-          <LogoMotion mode="working" size={56} />
-          <span>Working…</span>
-        </div>
-      )}
-    </div>
+    <>
+      <div className="sr" role="status">
+        {show ? "Working…" : ""}
+      </div>
+      <div className="working" hidden={!show} aria-hidden="true">
+        {show && (
+          <div className="working-card">
+            <LogoMotion mode="working" size={56} />
+            <span>Working…</span>
+          </div>
+        )}
+      </div>
+    </>
   );
 }

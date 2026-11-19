@@ -27,6 +27,8 @@ export function TabMenu({
   onClose: (id: string) => void;
 }) {
   const popup = useRef<HTMLDivElement>(null);
+  // Set by "Connection log": focus then goes into that tab's log panel instead of back to the tab.
+  const toLog = useRef<string | null>(null);
   const id = menu?.id;
   const isPinned = id !== undefined && pinned.includes(id);
   const closeAll = (xs: readonly string[]) => xs.filter((x) => !pinned.includes(x)).forEach(onClose);
@@ -52,7 +54,13 @@ export function TabMenu({
             ref={popup}
             className="tab-menu"
             aria-label="Tab actions"
-            finalFocus={() => (id ? (document.getElementById(`tab-${id}`) ?? true) : true)}
+            finalFocus={() => {
+              const log = toLog.current;
+              toLog.current = null;
+              const panel = log && document.querySelector<HTMLElement>(`#connlog-${CSS.escape(log)} [role="log"]`);
+              if (panel) return panel;
+              return id ? (document.getElementById(`tab-${id}`) ?? true) : true;
+            }}
           >
             {id !== undefined && (
               <>
@@ -62,6 +70,7 @@ export function TabMenu({
                 <Menu.Item
                   className="tab-mi"
                   onClick={() => {
+                    toLog.current = id;
                     useSessions.getState().setLogOpen(id, true);
                     setActive(id);
                   }}

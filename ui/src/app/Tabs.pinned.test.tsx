@@ -5,11 +5,26 @@ import { beforeEach, expect, it, vi } from "vitest";
 // The real idle card, so focus behaviour across the tab strip is what the app does.
 vi.mock("../features/terminal/TerminalView", async () => {
   const { IdleCard } = await import("../features/terminal/IdleCard");
+  const { ConnLogPanel } = await import("../features/connect/ConnLogPanel");
   const { useSessions: sessions } = await import("../state/sessions");
   return {
     TerminalView: ({ sessionId }: { sessionId: string }) => {
       const idle = sessions((x) => x.sessions[sessionId]?.state === "idle");
-      return <div data-testid={`term-${sessionId}`}>{idle && <IdleCard sessionId={sessionId} />}</div>;
+      const logOpen = sessions((x) => x.sessions[sessionId]?.logOpen);
+      return (
+        <div data-testid={`term-${sessionId}`}>
+          {idle && <IdleCard sessionId={sessionId} />}
+          {logOpen && (
+            <ConnLogPanel
+              id={`connlog-${sessionId}`}
+              title="t"
+              log={[]}
+              start={0}
+              onClose={() => sessions.getState().setLogOpen(sessionId, false)}
+            />
+          )}
+        </div>
+      );
     },
   };
 });
@@ -211,4 +226,8 @@ it("Connection log in the tab menu opens that tab's log panel and shows the tab"
   expect(useSessions.getState().sessions[b]?.logOpen).toBe(true);
   expect(useSessions.getState().sessions[a]?.logOpen).toBe(false);
   expect(useUi.getState().active).toBe(b);
+  // Focus lands in the panel once the menu has closed (not back on the tab), so Esc closes it at once.
+  await vi.waitFor(() => expect(screen.getByRole("log")).toHaveFocus());
+  await userEvent.keyboard("{Escape}");
+  expect(useSessions.getState().sessions[b]?.logOpen).toBe(false);
 });

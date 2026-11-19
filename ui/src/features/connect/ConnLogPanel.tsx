@@ -1,4 +1,4 @@
-import { useEffect, useRef, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { LogEntry } from "../../state/sessions";
 
 const pad = (n: number, w = 2) => String(n).padStart(w, "0");
@@ -27,12 +27,28 @@ export function ConnLogPanel({
   onClose: () => void;
 }) {
   const body = useRef<HTMLDivElement>(null);
+  const [note, setNote] = useState<string | null>(null);
   // Opening moves focus into the log, so Esc (handled here, never on the window) closes it.
   useEffect(() => body.current?.focus(), []);
+  // Focus goes back to the toggle that opened the panel, else to the terminal under it, never to <body>.
+  const close = () => {
+    const toggle = document.querySelector<HTMLElement>(`[aria-controls="${id}"]`);
+    const term = body.current?.closest(".tv-body")?.querySelector<HTMLElement>(".xterm-helper-textarea");
+    onClose();
+    (toggle ?? term)?.focus();
+  };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "Escape") return;
     e.stopPropagation();
-    onClose();
+    close();
+  };
+  const copy = () => {
+    const done = (n: string) => setNote(n);
+    if (!navigator.clipboard) return done("Copy failed.");
+    navigator.clipboard.writeText(logText(log, start)).then(
+      () => done("Copied."),
+      () => done("Copy failed."),
+    );
   };
   return (
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Esc closes the panel from any control inside it (bubbled), not from the window
@@ -41,13 +57,10 @@ export function ConnLogPanel({
         <span className="clog-title">Connection log</span>
         <span className="clog-sub">{title} · this attempt</span>
         <span className="clog-grow" />
-        <button
-          type="button"
-          className="clog-btn"
-          aria-label="Copy log"
-          title="Copy log"
-          onClick={() => void navigator.clipboard?.writeText(logText(log, start)).catch(() => {})}
-        >
+        <span className="clog-note" role="status">
+          {note}
+        </span>
+        <button type="button" className="clog-btn" aria-label="Copy log" title="Copy log" onClick={copy}>
           <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
             <rect x="4.5" y="4.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
             <path
@@ -58,7 +71,7 @@ export function ConnLogPanel({
             />
           </svg>
         </button>
-        <button type="button" className="clog-btn" aria-label="Close log" title="Close log" onClick={onClose}>
+        <button type="button" className="clog-btn" aria-label="Close log" title="Close log" onClick={close}>
           ×
         </button>
       </div>

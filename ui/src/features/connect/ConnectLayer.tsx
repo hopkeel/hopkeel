@@ -139,17 +139,19 @@ export function ConnectLayer({ id, s }: { id: string; s: Session }) {
         />
       )}
       {s.state === "closed" && !routeFailed && (
-        <div className="tv-closed" role="status">
-          {mismatch && s.error ? (
-            <MismatchPanel error={s.error} />
-          ) : (
-            <>
-              <p>{s.error?.message ?? s.reason ?? "Session closed"}</p>
-              <button type="button" className="btn btn-primary" onClick={() => useSessions.getState().reconnect(id)}>
-                Reconnect
-              </button>
-            </>
-          )}
+        <div className="tv-closed">
+          <div className="tv-closed-status" role="status">
+            {mismatch && s.error ? (
+              <MismatchPanel error={s.error} />
+            ) : (
+              <>
+                <p>{s.error?.message ?? s.reason ?? "Session closed"}</p>
+                <button type="button" className="btn btn-primary" onClick={() => useSessions.getState().reconnect(id)}>
+                  Reconnect
+                </button>
+              </>
+            )}
+          </div>
           <LogToggle id={id} s={s} panel={panel} />
         </div>
       )}

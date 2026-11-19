@@ -54,9 +54,13 @@ export function ConnectRoute({
           // The hop index is the node's identity on a route.
           <g key={`link-${i}`} className="co-link" data-state={node.state}>
             <line className="co-base" {...line} strokeDasharray={failedAt >= 0 && i > failedAt ? "4 6" : undefined} />
-            <line className="co-draw" {...line} pathLength={1} filter={filter} />
+            {/* SVG filters re-run on the CPU every frame of an animation (WebKitGTK): only the finished link glows. */}
+            {filter && (node.state === "auth" || node.state === "up" || node.state === "failed") && (
+              <line className="co-draw co-glowline" {...line} pathLength={1} filter={filter} />
+            )}
+            <line className="co-draw" {...line} pathLength={1} />
             {!reduced && node.state === "connecting" && (
-              <circle className="co-pulse" r="4" filter={filter}>
+              <circle className="co-pulse" r="4">
                 <animateMotion path={`M${x1} ${y1} L${x2} ${y2}`} dur="1.2s" repeatCount="indefinite" />
               </circle>
             )}

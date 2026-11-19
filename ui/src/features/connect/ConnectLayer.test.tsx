@@ -74,6 +74,18 @@ it("draws this device, each hop and the destination, driven by ChainProgress", (
   ).toEqual(["✓ bastion-eu connected", "✓ db-jump connected", "✓ prod-db connected"]);
 });
 
+it("only finished links glow: nothing that moves carries an SVG filter", () => {
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  const { container } = render(<Layer id={id} />);
+  prog(id, 0, "bastion-eu", { type: "Up" });
+  prog(id, 1, "db-jump", { type: "Connecting" });
+  const moving = container.querySelectorAll(".co-pulse, .co-link[data-state=connecting] .co-draw, .co-ring");
+  expect(moving.length).toBeGreaterThan(0);
+  moving.forEach((e) => expect(e).not.toHaveAttribute("filter"));
+  expect(container.querySelector(".co-link[data-state=up] .co-glowline")).toHaveAttribute("filter");
+  expect(container.querySelector(".co-link[data-state=connecting] .co-glowline")).toBeNull();
+});
+
 it("a direct connection is a single link", () => {
   const id = useSessions.getState().open({ quick: "admin@edge" }, "edge-switch");
   const { container } = render(<Layer id={id} />);
@@ -227,8 +239,53 @@ it("the closed panel has the same log toggle", async () => {
   render(<Layer id={id} />);
   act(() => useSessions.getState().applyEvent(id, { type: "Closed", data: "connection lost" }));
   expect(screen.getByText("connection lost")).toBeInTheDocument();
+  // The toggle is a control, not part of the announced status.
+  const status = screen.getByText("connection lost").closest("[role=status]");
+  expect(status).not.toBeNull();
+  expect(within(status as HTMLElement).queryByRole("button", { name: "Show log" })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Show log" }));
   expect(screen.getByRole("region", { name: "Connection log" })).toBeInTheDocument();
+});
+
+it("closing the log returns focus to the toggle that opened it", async () => {
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  render(<Layer id={id} />);
+  await userEvent.click(screen.getByRole("button", { name: "Show log" }));
+  await userEvent.click(screen.getByRole("button", { name: "Close log" }));
+  expect(screen.getByRole("button", { name: "Show log" })).toHaveFocus();
+  await userEvent.click(screen.getByRole("button", { name: "Show log" }));
+  fireEvent.keyDown(screen.getByRole("log"), { key: "Escape" });
+  expect(screen.getByRole("button", { name: "Show log" })).toHaveFocus();
+});
+
+it("closing the log over a live shell returns focus to the terminal", async () => {
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  act(() => {
+    useSessions.getState().markUp(id);
+    useSessions.getState().setLogOpen(id, true);
+  });
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  render(
+    <div className="tv-body">
+      <textarea className="xterm-helper-textarea" aria-label="Terminal input" />
+      <Layer id={id} />
+    </div>,
+  );
+  act(() => vi.advanceTimersByTime(1000));
+  fireEvent.keyDown(screen.getByRole("log"), { key: "Escape" });
+  expect(screen.getByLabelText("Terminal input")).toHaveFocus();
+});
+
+it("Copy says when the clipboard refuses", async () => {
+  vi.stubGlobal("navigator", {
+    ...navigator,
+    clipboard: { writeText: vi.fn(async () => Promise.reject(new Error("denied"))) },
+  });
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  act(() => useSessions.getState().setLogOpen(id, true));
+  render(<Layer id={id} />);
+  await userEvent.click(screen.getByRole("button", { name: "Copy log" }));
+  expect(await screen.findByText("Copy failed.")).toBeInTheDocument();
 });
 
 it("stamps are local wall-clock time with milliseconds, and the copied text has one line per step", () => {

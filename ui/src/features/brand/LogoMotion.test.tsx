@@ -61,7 +61,11 @@ it("back from working, launch holds the finished mark instead of replaying", () 
 it("the working overlay appears only for operations slower than 400 ms", async () => {
   vi.useFakeTimers();
   render(<WorkingOverlay />);
-  const status = screen.getByRole("status", { hidden: true });
+  // The status region is always mounted (so the change is announced); only the card shows and hides.
+  const status = screen.getByRole("status");
+  const card = () => document.querySelector(".working");
+  expect(status).toHaveClass("sr");
+  expect(status).toHaveTextContent("");
   let finish = () => {};
   let fast = () => {};
   let slow = Promise.resolve();
@@ -75,15 +79,16 @@ it("the working overlay appears only for operations slower than 400 ms", async (
     fast();
     await quick;
   });
-  expect(status).not.toBeVisible();
+  expect(card()).not.toBeVisible();
   act(() => vi.advanceTimersByTime(300));
-  expect(status).toBeVisible();
+  expect(card()).toBeVisible();
   expect(status).toHaveTextContent("Working…");
   await act(async () => {
     finish();
     await slow;
   });
-  expect(status).not.toBeVisible();
+  expect(card()).not.toBeVisible();
+  expect(status).toHaveTextContent("");
 });
 
 it("the working overlay never shows over a terminal tab", () => {
@@ -92,8 +97,8 @@ it("the working overlay never shows over a terminal tab", () => {
   render(<WorkingOverlay />);
   act(() => void tracked(() => new Promise(() => {})));
   act(() => vi.advanceTimersByTime(1000));
-  expect(screen.getByRole("status", { hidden: true })).not.toBeVisible();
+  expect(document.querySelector(".working")).not.toBeVisible();
   act(() => setActive("hosts"));
-  expect(screen.getByRole("status", { hidden: true })).toBeVisible();
+  expect(document.querySelector(".working")).toBeVisible();
   act(() => useSessions.getState().close(id));
 });
