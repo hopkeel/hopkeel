@@ -1634,6 +1634,7 @@ async fn exec_run_keeps_exit_output_and_truncates() {
         .await
         .unwrap();
     assert_eq!(r.exit, Some(3));
+    assert_eq!(r.signal, None);
     assert!(!r.truncated);
     let text = String::from_utf8_lossy(&r.output);
     assert!(text.contains("out\n") && text.contains("err\n"), "{text:?}");
@@ -1644,6 +1645,22 @@ async fn exec_run_keeps_exit_output_and_truncates() {
     assert_eq!(big.output.len(), 16 * 1024);
     let slow = within(c.exec_run("sleep 30", 16, Duration::from_millis(300))).await;
     assert!(matches!(slow, Err(CoreError::Timeout)), "{slow:?}");
+    let killed = within(c.exec_run("echo bye; kill -TERM $$", 1024, s))
+        .await
+        .unwrap();
+    assert_eq!(
+        (killed.exit, killed.signal.as_deref()),
+        (None, Some("TERM"))
+    );
+    assert_eq!(killed.output, b"bye\n");
+    // Stdin is closed: a command that reads it ends at once.
+    let t = std::time::Instant::now();
+    let read = within(c.exec_run("cat; echo done", 1024, s)).await.unwrap();
+    assert_eq!(
+        (read.exit, read.output.as_slice()),
+        (Some(0), &b"done\n"[..])
+    );
+    assert!(t.elapsed() < Duration::from_secs(3), "{:?}", t.elapsed());
     // The connection still takes channels.
     assert_eq!(
         within(c.exec_capture("echo again", 16, s)).await.unwrap(),

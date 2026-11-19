@@ -3,8 +3,11 @@ import { copyText } from "../../app/clipboard";
 import {
   allText,
   cancelRun,
+  clearFinished,
+  endedBadly,
   isEnded,
   isFailed,
+  openRunDialog,
   rerunFailed,
   statusText,
   useRuns,
@@ -17,9 +20,15 @@ import "./run.css";
 /** The Run tool tab: each multi-host run, newest first, with every host's status, exit code and output. */
 export function RunTab() {
   const runs = useRuns((s) => s.runs);
+  const finished = runs.some((r) => r.hosts.every((h) => isEnded(h.state)));
   return (
     <main className="run-tab">
-      <h1>Run</h1>
+      <div className="run-title">
+        <h1>Run</h1>
+        <button className="btn btn-sm" disabled={!finished} onClick={clearFinished}>
+          Clear finished
+        </button>
+      </div>
       {runs.length === 0 ? (
         <p className="dim">Nothing has run yet. Select hosts in the Hosts tab, then choose Run snippet….</p>
       ) : (
@@ -62,6 +71,17 @@ function RunCard({ r }: { r: Run }) {
         <button className="btn btn-sm" disabled={live || failed === 0} onClick={() => rerunFailed(r)}>
           Re-run failed
         </button>
+        <button
+          className="btn btn-sm"
+          onClick={() =>
+            openRunDialog(
+              r.hosts.map((h) => h.hostId),
+              r.command,
+            )
+          }
+        >
+          Run again…
+        </button>
       </div>
       {r.error && (
         <p role="alert" className="err">
@@ -91,11 +111,16 @@ function RunCard({ r }: { r: Run }) {
 function HostRow({ h }: { h: HostRun }) {
   const s = h.state;
   const out = s.type === "Done" ? s.data.output : null;
+  // The output's <pre> exists only while its row is open (up to 1 MiB per host).
+  const [open, setOpen] = useState(false);
   return (
     <tr>
-      <td className="run-host">{h.label}</td>
+      <td className="run-host">{visible(h.label)}</td>
       <td>
-        <span className="run-state" data-state={isFailed(s) ? "failed" : s.type === "Done" ? "ok" : "live"}>
+        <span
+          className="run-state"
+          data-state={isFailed(s) || endedBadly(s) ? "failed" : s.type === "Done" ? "ok" : "live"}
+        >
           {visible(statusText(s))}
         </span>
         {h.warning && <div className="warn-text run-note">{visible(h.warning)}</div>}
@@ -106,11 +131,11 @@ function HostRow({ h }: { h: HostRun }) {
         ) : out === "" ? (
           <span className="dim">No output</span>
         ) : (
-          <details>
+          <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
             <summary>
               {out.length.toLocaleString()} characters{s.type === "Done" && s.data.truncated ? " (cut at 1 MiB)" : ""}
             </summary>
-            <pre className="run-out mono">{out}</pre>
+            {open && <pre className="run-out mono">{out}</pre>}
           </details>
         )}
       </td>

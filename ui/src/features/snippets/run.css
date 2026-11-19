@@ -8,8 +8,14 @@
   height: 100%;
   overflow: auto;
 }
+.run-title {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
 .run-tab h1 {
   margin: 0;
+  flex-grow: 1;
   font: 600 20px var(--font-head);
 }
 .run-card {

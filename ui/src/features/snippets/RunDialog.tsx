@@ -1,32 +1,38 @@
 import { useEffect, useState } from "react";
+import { useHosts } from "../../state/hosts";
 import { useSnippets } from "../../state/snippets";
 import { Modal } from "../hosts/common";
-import { startRun, useRuns, visible } from "./runs";
+import { startRun, useRuns, visible, type RunDialogArgs } from "./runs";
 import { fillTemplate, parseTemplate } from "./template";
 import "./run.css";
 
 /** Matches the backend's limit on a run's command. */
 const COMMAND_MAX = 64 * 1024;
 const TYPED = "";
+/** Target hosts named in the confirm before "and N more". */
+const NAMED = 10;
 
 /** Mounted once in the shell: the run dialog for the hosts it was opened for. */
 export function RunDialogHost() {
-  const hostIds = useRuns((s) => s.dialog);
-  return hostIds ? <RunDialog key={hostIds.join()} hostIds={hostIds} /> : null;
+  const args = useRuns((s) => s.dialog);
+  return args ? <RunDialog key={args.hostIds.join()} {...args} /> : null;
 }
 
-/** Pick a snippet or type a command, fill its variables once for every host, see exactly what runs, then confirm. */
-function RunDialog({ hostIds }: { hostIds: readonly string[] }) {
+/**
+ * Pick a snippet (its variables filled once for every host) or type a command (run exactly as typed, P36), see the
+ * command and the hosts, then confirm with the button. Not a form: Enter never runs anything.
+ */
+function RunDialog({ hostIds, command: again = "" }: RunDialogArgs) {
   const snippets = useSnippets((s) => s.snippets);
   const refresh = useSnippets((s) => s.refresh);
   useEffect(() => void refresh(), [refresh]);
+  const hosts = useHosts((s) => s.hosts);
   const [snippetId, setSnippetId] = useState(TYPED);
-  const [typed, setTyped] = useState("");
+  const [typed, setTyped] = useState(again);
   const [values, setValues] = useState<Record<string, string>>({});
   const snippet = snippets.find((s) => s.id === snippetId);
-  const body = snippet ? snippet.body : typed;
-  const { vars } = parseTemplate(body);
-  const command = fillTemplate(body, values);
+  const vars = snippet ? parseTemplate(snippet.body).vars : [];
+  const command = snippet ? fillTemplate(snippet.body, values) : typed;
   const size = new TextEncoder().encode(command).length;
   const problem =
     command.trim() === ""
@@ -37,18 +43,11 @@ function RunDialog({ hostIds }: { hostIds: readonly string[] }) {
           ? "The command contains a NUL character"
           : null;
   const n = hostIds.length;
+  const labels = hostIds.slice(0, NAMED).map((id) => hosts.find((h) => h.id === id)?.label ?? id);
   const close = () => useRuns.setState({ dialog: null });
   return (
     <Modal title={`Run on ${n} ${n === 1 ? "host" : "hosts"}`} onClose={close} wide>
-      <form
-        className="editor"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (problem) return;
-          close();
-          void startRun(hostIds, command);
-        }}
-      >
+      <div className="editor">
         <label>
           Snippet
           <select value={snippetId} onChange={(e) => setSnippetId(e.target.value)}>
@@ -81,6 +80,10 @@ function RunDialog({ hostIds }: { hostIds: readonly string[] }) {
             {command ? visible(command) : " "}
           </pre>
         </div>
+        <div className="small" aria-label="Target hosts">
+          On: {labels.map(visible).join(", ")}
+          {n > NAMED ? ` and ${n - NAMED} more` : ""}
+        </div>
         <p className="dim small">
           At most 4 hosts at once; each has 60 s and keeps up to 1 MiB of output. Results open in the Run tab.
         </p>
@@ -89,11 +92,19 @@ function RunDialog({ hostIds }: { hostIds: readonly string[] }) {
           <button type="button" className="btn" onClick={close}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={problem !== null}>
+          <button
+            type="button"
+            className="btn btn-primary"
+            disabled={problem !== null}
+            onClick={() => {
+              close();
+              void startRun(hostIds, command);
+            }}
+          >
             Run on {n} {n === 1 ? "host" : "hosts"}
           </button>
         </div>
-      </form>
+      </div>
     </Modal>
   );
 }

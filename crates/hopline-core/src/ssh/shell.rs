@@ -113,9 +113,10 @@ impl Connection {
         }
     }
 
-    /// Runs a user's command on its own exec channel for a multi-host run: stdout and stderr
-    /// together, any exit status kept, and output past `max_bytes` cut there (`truncated`, the
-    /// channel closed) rather than an error. Errors on a refused channel or exec, or `limit` passing.
+    /// Runs a user's command on its own exec channel for a multi-host run: stdin closed at once,
+    /// stdout and stderr together, any exit status or signal kept, and output past `max_bytes` cut
+    /// there (`truncated`, the channel closed) rather than an error. Errors on a refused channel or
+    /// exec, `limit` passing, or the channel ending with neither status nor signal ("connection lost").
     pub async fn exec_run(
         &self,
         cmd: &str,
@@ -156,8 +157,10 @@ impl Connection {
 pub struct ExecOutput {
     /// Stdout and stderr in arrival order, at most `max_bytes`.
     pub output: Vec<u8>,
-    /// `None` when the process died from a signal or the output was cut.
+    /// The exit status; `None` when it died from a signal or the output was cut.
     pub exit: Option<u32>,
+    /// The signal that ended it ("TERM"), if one did.
+    pub signal: Option<String>,
     /// More output came than `max_bytes`; the channel was closed there.
     pub truncated: bool,
 }
@@ -197,8 +200,12 @@ async fn capture(
     mode: Mode,
 ) -> Result<ExecOutput> {
     writer.exec(true, cmd).await?;
+    if mode == Mode::Run {
+        // Nothing is typed into a run: a command reading stdin ends at once instead of holding its slot.
+        writer.eof().await?;
+    }
     let mut output = vec![];
-    let mut exit = None;
+    let (mut exit, mut signal) = (None, None);
     // Exit status may follow EOF: read until the channel closes.
     while let Some(msg) = read.wait().await {
         let data = match msg {
@@ -207,6 +214,14 @@ async fn capture(
             ChannelMsg::ExtendedData { data, ext: 1 } if mode == Mode::Run => data,
             ChannelMsg::ExitStatus { exit_status } => {
                 exit = Some(exit_status);
+                continue;
+            }
+            ChannelMsg::ExitSignal { signal_name, .. } => {
+                signal = Some(match signal_name {
+                    russh::Sig::Custom(c) => c,
+                    // The variant's name is the signal's ("TERM").
+                    other => format!("{other:?}"),
+                });
                 continue;
             }
             ChannelMsg::Close => break,
@@ -221,14 +236,20 @@ async fn capture(
             return Ok(ExecOutput {
                 output,
                 exit: None,
+                signal: None,
                 truncated: true,
             });
         }
         output.extend_from_slice(&data);
     }
+    // The channel ended (closed, or the connection went) before the command reported how it ended.
+    if mode == Mode::Run && exit.is_none() && signal.is_none() {
+        return Err(CoreError::Ssh("connection lost".into()));
+    }
     Ok(ExecOutput {
         output,
         exit,
+        signal,
         truncated: false,
     })
 }

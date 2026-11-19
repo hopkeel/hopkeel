@@ -120,7 +120,7 @@ it("Run on selected hosts acts on what is still checked: a filter or folder chan
   fireEvent.click(screen.getByRole("checkbox", { name: "Select web" }));
   expect(useRuns.getState().selected).toEqual(["h1", "h2"]);
   fireEvent.click(screen.getByRole("button", { name: "Run snippet…" }));
-  expect(useRuns.getState().dialog).toEqual(["h1", "h2"]);
+  expect(useRuns.getState().dialog?.hostIds).toEqual(["h1", "h2"]);
   act(() => useRuns.setState({ dialog: null }));
   fireEvent.change(screen.getByRole("searchbox", { name: "Filter hosts" }), { target: { value: "web" } });
   expect(useRuns.getState().selected).toEqual(["h2"]);

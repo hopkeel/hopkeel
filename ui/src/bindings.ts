@@ -474,11 +474,12 @@ export type RunState = { type: "Queued" } | { type: "Connecting" } |
 	warning: string | null,
 } } | 
 /**
- *  The command ended. `exit` is None when it died from a signal or its output was cut.
- *  `output` is lossy UTF-8 of at most 1 MiB, untrusted remote text.
+ *  The command ended: with `exit`, or killed by `signal` ("TERM"), or with neither when its
+ *  output was cut. `output` is lossy UTF-8 of at most 1 MiB of bytes, untrusted remote text.
  */
 { type: "Done"; data: {
 	exit: number | null,
+	signal: string | null,
 	output: string,
 	truncated: boolean,
 } } | 

@@ -671,7 +671,7 @@ pub async fn transfer_resolve(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::commands::session::tests::{direct_host, direct_host_at, live, AutoAnswer};
     use crate::state::test_support::*;
@@ -1361,14 +1361,14 @@ mod tests {
 
     /// A TCP relay to `direct` that drops its connections (both sockets) once an armed byte
     /// budget is spent: a real connection drop at a known point, not a cancel.
-    struct Relay {
-        port: u16,
+    pub(crate) struct Relay {
+        pub(crate) port: u16,
         budget: Arc<std::sync::atomic::AtomicI64>,
         accept: tokio::task::JoinHandle<()>,
     }
 
     impl Relay {
-        async fn start() -> Relay {
+        pub(crate) async fn start() -> Relay {
             use tokio::io::{AsyncReadExt, AsyncWriteExt};
             let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = l.local_addr().unwrap().port();
@@ -1413,7 +1413,7 @@ mod tests {
         }
 
         /// Drops the connection after `bytes` more bytes, either way.
-        fn arm(&self, bytes: usize) {
+        pub(crate) fn arm(&self, bytes: usize) {
             self.budget.store(bytes as i64, Ordering::SeqCst);
         }
 

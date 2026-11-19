@@ -37,10 +37,11 @@ pub enum RunState {
     Running {
         warning: Option<String>,
     },
-    /// The command ended. `exit` is None when it died from a signal or its output was cut.
-    /// `output` is lossy UTF-8 of at most 1 MiB, untrusted remote text.
+    /// The command ended: with `exit`, or killed by `signal` ("TERM"), or with neither when its
+    /// output was cut. `output` is lossy UTF-8 of at most 1 MiB of bytes, untrusted remote text.
     Done {
         exit: Option<u32>,
+        signal: Option<String>,
         output: String,
         truncated: bool,
     },
@@ -148,12 +149,15 @@ async fn run_one(
     match routed.conn.exec_run(command, OUTPUT_MAX, TIMEOUT).await {
         Ok(o) => RunState::Done {
             exit: o.exit,
+            signal: o.signal,
             output: String::from_utf8_lossy(&o.output).into_owned(),
             truncated: o.truncated,
         },
         Err(hopline_core::CoreError::Timeout) => {
             RunState::Failed(format!("No result within {} s", TIMEOUT.as_secs()))
         }
+        // "connection lost", "server refused exec": the reason alone reads best on the row.
+        Err(hopline_core::CoreError::Ssh(m)) => RunState::Failed(m),
         Err(e) => RunState::Failed(AppError::from(e).message),
     }
 }
@@ -182,9 +186,11 @@ async fn run_all<F, Fut>(
     }
     let (gate, one) = (Arc::new(Semaphore::new(PARALLEL)), Arc::new(one));
     let mut tasks = JoinSet::new();
+    let mut ids = HashMap::new();
     for h in hosts {
         let (gate, one, sink, mut stop) = (gate.clone(), one.clone(), sink.clone(), stop.clone());
-        tasks.spawn(async move {
+        let host = h.clone();
+        let task = tasks.spawn(async move {
             let work = async {
                 // Never closed, so the permit always comes.
                 let _slot = gate.acquire().await;
@@ -196,10 +202,21 @@ async fn run_all<F, Fut>(
                 // A send or the sender dropped (cancel, lock): either way, stop.
                 _ = stop.changed() => RunState::Failed("Cancelled".into()),
             };
-            sink(event(&h, end));
+            (h, end)
         });
+        ids.insert(task.id(), host);
     }
-    while tasks.join_next().await.is_some() {}
+    while let Some(done) = tasks.join_next_with_id().await {
+        match done {
+            Ok((_, (h, end))) => sink(event(&h, end)),
+            // A panic in one host's work ends that host only.
+            Err(e) => {
+                if let Some(h) = ids.get(&e.id()) {
+                    sink(event(h, RunState::Failed("internal error".into())));
+                }
+            }
+        }
+    }
 }
 
 /// The run's tauri command: returns the run id; states arrive on `on_event`.
@@ -331,6 +348,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_panicking_host_fails_alone() {
+        let one = |h: String, _s: Sink<RunEvent>| async move {
+            assert!(h != "boom", "a bug in one host's work");
+            RunState::Failed("fine".into())
+        };
+        let (seen, sink) = recorder();
+        let (_tx, stop) = watch::channel(());
+        run_all(vec!["boom".into(), "ok".into()], stop, sink, one).await;
+        let f = finals(&seen);
+        assert_eq!(f["boom"], RunState::Failed("internal error".into()));
+        assert_eq!(f["ok"], RunState::Failed("fine".into()));
+    }
+
+    #[tokio::test]
     async fn arguments_are_checked() {
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
@@ -453,6 +484,7 @@ mod tests {
                 f[&h],
                 RunState::Done {
                     exit: Some(0),
+                    signal: None,
                     output: format!("{name}\n"),
                     truncated: false
                 }
@@ -500,6 +532,7 @@ mod tests {
             f[&direct],
             RunState::Done {
                 exit: Some(7),
+                signal: None,
                 output: "ok\n".into(),
                 truncated: false
             }
@@ -541,6 +574,7 @@ mod tests {
             exit,
             output,
             truncated,
+            ..
         } = finals(&seen).remove(&direct).unwrap()
         else {
             panic!("{:#?}", guard(&seen))
@@ -548,6 +582,43 @@ mod tests {
         assert!(truncated);
         assert_eq!(exit, None);
         assert_eq!(output.len(), OUTPUT_MAX);
+    }
+
+    /// Review Focus 4: the connection drops mid-command. The host fails; it is never shown as finished.
+    #[tokio::test]
+    async fn lost_connection_fails_the_host() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let relay = crate::commands::sftp::tests::Relay::start().await;
+        let h = crate::commands::session::tests::direct_host_at(&s, relay.port).await;
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let (seen, sink) = recorder();
+        s.run_on_hosts(
+            auto,
+            vec![h.clone()],
+            "sleep 2; echo more; sleep 30".into(),
+            sink,
+        )
+        .unwrap();
+        until("running", || {
+            matches!(finals(&seen).get(&h), Some(RunState::Running { .. }))
+        })
+        .await;
+        // Past the exec request, inside the first sleep; "more" is then the next traffic, and the
+        // relay drops both sockets on it.
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        relay.arm(0);
+        all_ended(&seen, 1).await;
+        assert_eq!(
+            finals(&seen)[&h],
+            RunState::Failed("connection lost".into())
+        );
     }
 
     #[tokio::test]
