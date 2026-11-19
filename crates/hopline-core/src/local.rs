@@ -339,6 +339,8 @@ fn fg_loop(
                 match tx.try_send(ShellEvent::Foreground(now.clone())) {
                     Ok(()) => last = now,
                     // Looks again, even if this was the last owed look.
+                    // shortcut: while the consumer stays paused this keeps looking at 2 Hz (one tcgetpgrp
+                    // and a /proc read each); park on the queue's free space instead if that ever shows up.
                     Err(mpsc::error::TrySendError::Full(_)) => owed = owed.max(1),
                     Err(mpsc::error::TrySendError::Closed(_)) => return,
                 }
@@ -349,7 +351,9 @@ fn fg_loop(
 
 /// The pty's foreground process group, by its leader's name; `None` when it is the shell itself,
 /// or a forked copy of it (a subshell leading a job, which keeps the shell's name; a nested shell
-/// of the same name is hidden too).
+/// of the same name is hidden too). A process that has already vanished, or
+/// `process_group_leader()` returning `None`, also reads as the shell, so a brief
+/// `Foreground(None)` flicker between two programs is possible.
 #[cfg(target_os = "linux")]
 fn foreground(master: &Master, shell: u32) -> Option<String> {
     let group = lock(master).as_ref()?.process_group_leader()?;
