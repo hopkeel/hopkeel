@@ -193,9 +193,12 @@ impl AppState {
 
     /// Forgotten passphrase: replaces the device key using the recovery key, protects it with
     /// `new_passphrase`, re-seals every secret to the new device key (one commit), and unlocks.
-    /// Everything that can fail is checked before the device key is replaced. If re-sealing
-    /// then fails, the new passphrase already unlocks and running recover again repairs it.
-    /// Works without a one-time code (from `Locked` or `NeedsCode`) and turns two-step unlock off.
+    /// Everything that can fail is checked before the device key is replaced. Works without a
+    /// one-time code (from `Locked` or `NeedsCode`) and turns two-step unlock off: right after the
+    /// device key is replaced, and before re-sealing, `unlock-totp.age` (sealed to the old key) is
+    /// removed and any key store waiting for a code is dropped. So if re-sealing then fails, the
+    /// app is `Locked`, the new passphrase unlocks without a code, and running recover again
+    /// repairs the vault.
     pub fn recover(
         &self,
         recovery_key: String,
@@ -231,16 +234,25 @@ impl AppState {
         #[cfg(not(test))]
         let keys = KeyStore::recover(&self.paths.keys, recovery_key, &passphrase, name);
         let keys = keys?;
-        vault.reseal_all(
-            rk.identity(),
-            &[keys.device_recipient(), keys.recovery_recipient()],
-        )?;
-        // The two-step file was sealed to the old device key, so recovery turns two-step off. The new key is already
-        // committed: a failed removal is reported, not an error (the leftover fails closed as damaged at unlock).
+        // The two-step file was sealed to the old device key, so recovery turns two-step off, before anything else can
+        // fail. The new key is already committed: a failed removal is reported, not an error (the leftover fails
+        // closed as damaged at unlock). A key store waiting for a code holds the old device key: drop it too.
         let two_step_cleanup_failed =
             two_step_was_on && UnlockCode::remove(&self.paths.keys).is_err();
         guard(&self.needs_code).take();
         *guard(&self.code_limit) = crate::state::CodeLimit::default();
+        #[cfg(test)]
+        if self
+            .hooks
+            .fail_reseal
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(AppError::new("Io", "re-seal failed (test hook)"));
+        }
+        vault.reseal_all(
+            rk.identity(),
+            &[keys.device_recipient(), keys.recovery_recipient()],
+        )?;
         *guard(&self.inner) = Some(Unlocked { keys, vault });
         guard(&self.prompts).open = true;
         Ok(Recovered {

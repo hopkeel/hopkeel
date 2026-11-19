@@ -558,6 +558,46 @@ mod tests {
         );
     }
 
+    /// I1: a recovery whose re-seal fails, started from `NeedsCode`, must not leave the two-step file (sealed to the
+    /// replaced device key) or the old key store behind: the new passphrase unlocks and recovering again repairs it.
+    #[tokio::test]
+    async fn recovery_with_a_failed_reseal_does_not_lock_out() {
+        use std::sync::atomic::Ordering::SeqCst;
+        let (_d, s) = crate::state::test_support::state();
+        let rk = s.setup(PASS.into(), "test".into()).unwrap();
+        let rk = serde_json::to_value(&rk)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let sid = s
+            .with(|u| {
+                let to = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+                Ok(u.vault.put_secret("s3cret".to_owned().into(), &to)?.0)
+            })
+            .unwrap();
+        let _code = enable(&s);
+        s.lock().await.unwrap();
+        assert_eq!(s.unlock(PASS.into()).unwrap(), AppStatus::NeedsCode);
+        s.hooks.fail_reseal.store(true, SeqCst);
+        assert!(s
+            .recover(rk.clone(), "new passphrase!".into(), String::new())
+            .is_err());
+        assert_eq!(s.app_status(), AppStatus::Locked, "old key store dropped");
+        assert_eq!(
+            s.unlock("new passphrase!".into()).unwrap(),
+            AppStatus::Unlocked,
+            "no UnlockCodeDamaged"
+        );
+        s.lock().await.unwrap();
+        s.hooks.fail_reseal.store(false, SeqCst);
+        s.recover(rk, "another passphrase".into(), String::new())
+            .unwrap();
+        assert_eq!(s.app_status(), AppStatus::Unlocked);
+        let plain = s.with(|u| Ok(u.vault.get_secret(sid, &u.keys)?)).unwrap();
+        assert_eq!(plain.expose_secret(), "s3cret");
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn a_symlinked_file_is_refused_at_unlock() {

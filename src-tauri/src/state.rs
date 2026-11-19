@@ -221,6 +221,8 @@ pub mod test_support {
             Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
         /// Counts `lock` getting past its first step.
         pub lock_steps: std::sync::atomic::AtomicU32,
+        /// When set, `recover` fails as if re-sealing the vault failed, after the device key was replaced.
+        pub fail_reseal: std::sync::atomic::AtomicBool,
     }
 
     impl Emitter for Recorder {
