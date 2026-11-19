@@ -22,59 +22,91 @@ use crate::state::{blocking, guard, parse_id, AppState};
 
 /// Larger files are refused: the whole copy lives in the cache folder.
 const EDIT_MAX: u64 = 50 * 1024 * 1024;
-/// File types the OS default handler would run or install rather than show (P25). The remote
-/// file is untrusted: opening a server-chosen one of these on this machine could execute it.
-/// Scripts and config text (`.sh`, `.py`, `.conf`) stay editable: the temp copy is never executable.
-const LAUNCHING: &[&str] = &[
-    "exe",
-    "bat",
-    "cmd",
-    "com",
-    "scr",
-    "pif",
-    "msi",
-    "msp",
-    "js",
-    "jse",
-    "vbs",
-    "vbe",
-    "wsf",
-    "wsh",
-    "hta",
-    "lnk",
-    "url",
-    "ps1",
-    "psm1",
-    "reg",
-    "cpl",
-    "jar",
-    "appref-ms",
-    "application",
-    "command",
-    "terminal",
-    "tool",
-    "app",
-    "pkg",
-    "dmg",
-    "webloc",
-    "inetloc",
-    "fileloc",
-    "desktop",
-    "appimage",
-    "run",
-    "bin",
-    "elf",
-    "so",
-    "dylib",
-    "dll",
-    "scf",
+/// Extensions opened for editing (P26). The remote file is untrusted and is handed to the OS
+/// default handler, which can run it. A denylist cannot be complete (Windows alone runs `.py`,
+/// `.rb`, `.pl` through installed interpreters and mounts or launches `.iso`, `.chm`, `.msc`,
+/// `.appx`, `.xll` and more), so only plain-text types pass. `js` (Windows Script Host) and
+/// `html`/`htm`/`svg`/`xhtml` (a browser runs their script) are deliberately absent.
+const EDITABLE: &[&str] = &[
+    "txt",
+    "text",
+    "md",
+    "markdown",
+    "rst",
+    "adoc",
+    "log",
+    "conf",
+    "cfg",
+    "cnf",
+    "ini",
+    "toml",
+    "yaml",
+    "yml",
+    "json",
+    "jsonc",
+    "json5",
+    "xml",
+    "csv",
+    "tsv",
+    "env",
+    "properties",
+    "sql",
+    "service",
+    "timer",
+    "socket",
+    "mount",
+    "target",
+    "path",
+    "rules",
+    "list",
+    "repo",
+    "tf",
+    "tfvars",
+    "hcl",
+    "nix",
+    "lua",
+    "go",
+    "rs",
+    "c",
+    "h",
+    "cc",
+    "cpp",
+    "hpp",
+    "java",
+    "kt",
+    "kts",
+    "swift",
+    "ts",
+    "tsx",
+    "jsx",
+    "mjs",
+    "cjs",
+    "css",
+    "scss",
+    "sass",
+    "less",
+    "vue",
+    "svelte",
+    "gradle",
+    "cmake",
+    "mk",
+    "patch",
+    "diff",
 ];
+/// Also editable on Unix, where the default handler shows these as text; on Windows an
+/// interpreter or git-bash association would run them.
+const EDITABLE_UNIX: &[&str] = &["sh", "bash", "zsh", "fish", "ksh", "py", "rb", "pl", "php"];
 
-fn launches(name: &str) -> bool {
-    Path::new(name)
-        .extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| LAUNCHING.iter().any(|l| l.eq_ignore_ascii_case(e)))
+/// Whether `name` may be opened for editing: a listed extension, or none (`Makefile`, `.bashrc`).
+/// Trailing dots and spaces are dropped first, as Windows ignores them.
+fn editable(name: &str, unix: bool) -> bool {
+    let name = name.trim_end_matches(['.', ' ']);
+    let Some(ext) = Path::new(name).extension().and_then(|e| e.to_str()) else {
+        // No dot, or only a leading one: nothing for a handler to key on.
+        return !name.is_empty();
+    };
+    let is = |l: &[&str]| l.iter().any(|x| x.eq_ignore_ascii_case(ext));
+    is(EDITABLE) || (unix && is(EDITABLE_UNIX))
 }
 
 /// How often the temp copy is checked for a change (ruling 11).
@@ -147,7 +179,7 @@ impl AppState {
         let name = transfer::safe_name(base_name(&path))
             .map_err(|_| AppError::invalid(format!("{path:?} does not name a file")))?
             .to_owned();
-        if launches(&name) {
+        if !editable(&name, cfg!(unix)) {
             return Err(AppError::invalid(
                 "This file type can't be opened for editing; download it instead",
             ));
@@ -587,25 +619,37 @@ mod tests {
     }
 
     #[test]
-    fn launching_types_are_refused_and_text_is_not() {
-        for ext in LAUNCHING {
-            for n in [
-                format!("x.{ext}"),
-                format!("X.{}", ext.to_uppercase()),
-                format!("x.tar.{ext}"),
-            ] {
-                assert!(launches(&n), "{n}");
-            }
-        }
+    fn only_plain_text_types_are_editable() {
         for n in [
-            "deploy.sh",
             "nginx.conf",
-            "a.py",
-            "Makefile",
+            "Dockerfile",
+            ".bashrc",
             ".env",
-            "x.desktop.txt",
+            "Makefile",
+            "app.yaml",
+            "A.JSON",
         ] {
-            assert!(!launches(n), "{n}");
+            assert!(editable(n, true) && editable(n, false), "{n}");
+        }
+        assert!(editable("deploy.sh", true) && editable("run.py", true));
+        assert!(!editable("run.py", false) && !editable("deploy.sh", false));
+        for n in [
+            "x.js",
+            "x.html",
+            "x.svg",
+            "x.chm",
+            "x.iso",
+            "x.settingcontent-ms",
+            "x.desktop",
+            "x.exe",
+            "x.conf.exe",
+            "x.exe.",
+            "x.EXE ",
+            "x.tar.desktop",
+            "x.exe . .",
+            "",
+        ] {
+            assert!(!editable(n, true) && !editable(n, false), "{n:?}");
         }
     }
 
