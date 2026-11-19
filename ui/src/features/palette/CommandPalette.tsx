@@ -4,6 +4,7 @@ import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useSnippets } from "../../state/snippets";
 import { activeBackendId, runInActive } from "../snippets/run";
+import { browseFiles } from "../files/register";
 import { listCommands } from "./commands";
 import { fuzzy } from "./fuzzy";
 import { isQuick } from "./quick";
@@ -38,6 +39,8 @@ const SECTIONS = ["Quick connect", "Hosts", "Actions"] as const;
 const EMPTY_HOSTS = 30;
 /** ...and at most this many snippets, reserved room in the list. */
 const EMPTY_SNIPPETS = 10;
+/** A query offers "Browse files" for this many of its best host matches. */
+const BROWSE_HOSTS = 5;
 
 export function buildItems(
   q: string,
@@ -49,15 +52,29 @@ export function buildItems(
       .map((t) => fuzzy(q, t))
       .filter((s): s is number => s !== null);
     return scores.length ? Math.max(...scores) : null;
-  }).map(({ x: h, s }): Scored => ({
-    s,
-    it: {
-      id: `host:${h.id}`,
-      section: "Hosts",
-      label: `Connect: ${[...h.folder, h.label].join("/")}`,
-      run: () => void useSessions.getState().open({ hostId: h.id }, h.label),
-    },
-  }));
+  }).flatMap(({ x: h, s }, i): Scored[] => {
+    const name = [...h.folder, h.label].join("/");
+    const connect: Scored = {
+      s,
+      it: {
+        id: `host:${h.id}`,
+        section: "Hosts",
+        label: `Connect: ${name}`,
+        run: () => void useSessions.getState().open({ hostId: h.id }, h.label),
+      },
+    };
+    // Only for a query's best few hosts: the list keeps room for the other hosts and actions.
+    const files: Scored = {
+      s,
+      it: {
+        id: `files:${h.id}`,
+        section: "Hosts",
+        label: `Browse files: ${name}`,
+        run: () => browseFiles(h.id, h.label),
+      },
+    };
+    return q && i < BROWSE_HOSTS ? [connect, files] : [connect];
+  });
   const actions = rank(listCommands(), (c) => fuzzy(q, `${c.title} ${c.keywords.join(" ")}`)).map(
     ({ x: c, s }): Scored => ({
       s,

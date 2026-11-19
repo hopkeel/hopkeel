@@ -41,3 +41,11 @@ it("the list never exceeds the cap, however many snippets or the quick row", () 
   expect(q).toHaveLength(50);
   expect(q.some((i) => i.id === "quick")).toBe(true);
 });
+
+it("a host query offers Browse files under Connect, for its best matches only", () => {
+  const items = buildItems("host1", hosts);
+  const i = items.findIndex((x) => x.id === "host:h1");
+  expect(items[i + 1]?.label).toBe("Browse files: host1");
+  expect(items.filter((x) => x.id.startsWith("files:")).length).toBe(5);
+  expect(buildItems("", hosts).some((x) => x.id.startsWith("files:"))).toBe(false);
+});

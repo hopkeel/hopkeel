@@ -1,4 +1,4 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local|tunnels|tunnels-editor|sidepane|sidepane-max`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local|tunnels|tunnels-editor|sidepane|sidepane-max|files|files-transfers`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -6,7 +6,8 @@ import "./ipc";
 import "../main";
 import { emit } from "@tauri-apps/api/event";
 import { createRoot } from "react-dom/client";
-import { PROMPT_EVENT, type ChainProgressDto } from "../bindings";
+import { PROMPT_EVENT, type ChainProgressDto, type TransferEvent } from "../bindings";
+import { applyTransfer, setFiles } from "../features/files/useSftp";
 import { LogoMotion } from "../features/brand/LogoMotion";
 import type { MarkKey } from "../features/os/marks";
 import { MARKS } from "../features/os/marks";
@@ -189,6 +190,32 @@ if (scenario === "states") {
 } else if (scenario === "settings" || scenario === "identity" || scenario.startsWith("security")) {
   // identity: New identity in the Keychain (auth = key, Key source = Generate new). settings: Settings › General.
   // security: Settings › Security (Task 30); the capture script opens the dialog.
+} else if (scenario.startsWith("files")) {
+  // Task 10: the real Files view (mocked SFTP) in the Sidepane board's frame, above a stand-in Docker region.
+  // files-transfers adds board 4's transfers block (two running, one queued).
+  registerSideView({
+    id: "core.docker",
+    title: "Docker",
+    order: 20,
+    subtitle: () => "2 compose projects · 7 containers",
+    render: () => <p style={{ padding: 12 }}>Docker body</p>,
+  });
+  useUi.setState({ railOpen: false });
+  focus = s.open({ hostId: "h-prod-db" }, "prod-db");
+  up(focus, ["bastion-eu", "db-jump", "prod-db"]);
+  const ctx = { tabId: focus, hostId: "h-prod-db", backendId: null, route: null };
+  togglePane(ctx);
+  addView(ctx, "core.files");
+  addView(ctx, "core.docker");
+  // The board lists .env.production, so hidden files are shown.
+  setFiles(focus, { hidden: true });
+  if (scenario === "files-transfers") {
+    const t = (id: string, label: string, state: TransferEvent["state"]) =>
+      applyTransfer(focus ?? "", "b1", { id, label, dir: id === "x3" ? "Down" : "Up", state });
+    t("x1", "app.4f1c.js", { type: "Running", data: { done: 503_000, total: 812_000 } });
+    t("x2", "assets/ (38 files)", { type: "Running", data: { done: 1_240_000, total: 6_200_000 } });
+    t("x3", "logs/access.log.gz", { type: "Queued" });
+  }
 } else if (scenario.startsWith("sidepane")) {
   // Sidepane board frame: stand-in Files and Docker views (their bodies arrive with Tasks 10+); the rail is closed as on the board.
   registerSideView({

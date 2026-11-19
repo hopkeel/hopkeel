@@ -1,8 +1,10 @@
 import { Menu } from "@base-ui/react/menu";
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { HostSummary } from "../../bindings";
+import { OS_DROP_ATTR } from "../../app/platform";
 import { STATUS_LABEL } from "../../app/tabInfo";
 import { useHosts } from "../../state/hosts";
+import { browseFiles } from "../files/register";
 import { LocalRow } from "../local/LocalRow";
 import { useOsCache } from "../os/osCache";
 import { osGlyph, osName } from "../os/osGlyph";
@@ -31,12 +33,14 @@ type Props = {
 
 /** Marks drags that carry host rows; anything else (a file from the OS) is external. */
 export const HOST_MIME = "application/x-hopline-hosts";
-/** Blocks external drops at the document so a dropped file never navigates the webview. */
+/** Blocks external drops at the document so a dropped file never navigates the webview. Only the Files drop zone,
+ * and only while the pointer is over it, lets the drag through (the native handler then delivers the paths). */
 export function guardExternalDrops(doc: Document) {
   const block = (e: DragEvent) => {
     if (!e.dataTransfer?.types.includes(HOST_MIME)) {
       e.preventDefault();
-      if (e.dataTransfer) e.dataTransfer.dropEffect = "none";
+      const zone = e.target instanceof Element && e.target.closest(`[${OS_DROP_ATTR}]`);
+      if (e.dataTransfer) e.dataTransfer.dropEffect = zone ? "copy" : "none";
     }
   };
   doc.addEventListener("dragover", block);
@@ -249,6 +253,9 @@ export function HostTable(p: Props) {
             </Menu.Item>
             <Menu.Item className="menu-item" onClick={() => p.onMove(sel.has(h.id) ? selected : [h.id])}>
               Move to…
+            </Menu.Item>
+            <Menu.Item className="menu-item" onClick={() => browseFiles(h.id, h.label)}>
+              Browse files
             </Menu.Item>
             <Menu.Separator className="menu-sep" />
             <Menu.Item className="menu-item danger" onClick={() => p.onDelete(h.id)}>

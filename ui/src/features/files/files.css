@@ -1,0 +1,262 @@
+/* Boards: Sidepane.dc.html (Files region: toolbar, NAME/SIZE/MODIFIED grid, marks) and Sftp.dc.html board 4 (transfers block). */
+.fv {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+.fv-tools {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--line);
+}
+.fv-tools .sp-btn:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.fv-tools .sp-btn[aria-pressed="true"] {
+  background: var(--selected-bg);
+  border-color: var(--selected-line);
+}
+.fv-filter {
+  width: 120px;
+  min-width: 0;
+  padding: 4px 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: var(--input-bg);
+  color: var(--text);
+  font: 12px var(--font-ui);
+}
+.fv-filter:focus-visible,
+.fv-row:focus-visible,
+.fv-crumb:focus-visible,
+.fv-tbtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.fv-crumbs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  flex: none;
+  padding: 4px 8px 0;
+  color: var(--text-dim);
+  font: 12px var(--font-mono);
+}
+.fv-crumbpart {
+  display: inline-flex;
+  align-items: center;
+}
+.fv-crumb {
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+.fv-crumb:hover,
+.fv-crumb[aria-current] {
+  color: var(--text);
+}
+.fv-note {
+  flex: none;
+  margin: 6px 12px 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.fv-warn {
+  color: var(--notice-text);
+}
+.fv-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.fv-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 1fr 90px 130px;
+  align-items: center;
+  padding: 6px 12px;
+  cursor: default;
+}
+.fv-row:not(.fv-headrow):hover {
+  background: var(--surface);
+}
+.fv-row[aria-selected="true"] {
+  background: var(--selected-bg);
+}
+.fv-headrow {
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+}
+.fv-name {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.fv-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fv-mark {
+  flex-shrink: 0;
+  box-sizing: border-box;
+  width: 10px;
+  height: 10px;
+  border: 1.5px solid var(--text-dim);
+  border-radius: 2px;
+}
+.fv-mark[data-dir] {
+  border: 0;
+  background: var(--accent);
+}
+.fv-size {
+  min-width: 0;
+  padding-right: 8px;
+  overflow: hidden;
+  color: var(--text-dim);
+  font: 12px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fv-mod {
+  color: var(--text-dim);
+}
+/* The ⋯ sits over the row's end, so the columns stay as on the board; it shows on hover, focus or while open. */
+.fv-more.sp-ib {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  width: 24px;
+  height: 24px;
+  transform: translateY(-50%);
+  background: var(--surface);
+  opacity: 0;
+}
+.fv-row:hover .fv-more,
+.fv-row:focus-within .fv-more,
+.fv-more[data-popup-open] {
+  opacity: 1;
+}
+.fv-danger {
+  color: var(--danger);
+}
+.fv-chmod {
+  border-collapse: collapse;
+}
+.fv-chmod th,
+.fv-chmod td {
+  padding: 4px 10px;
+  text-align: center;
+  font-weight: 500;
+}
+.fv-chmod th[scope="row"] {
+  text-align: left;
+}
+.fv-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fv-transfers {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  gap: 10px;
+  max-height: 40%;
+  overflow: auto;
+  padding: 12px;
+  background: var(--bar);
+  border-top: 1px solid var(--line);
+}
+.fv-thead {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.fv-thead h2 {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+}
+.fv-thead .dim {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.fv-transfers .fv-note {
+  margin: 0;
+}
+.fv-trow {
+  display: grid;
+  /* Board 4's columns; the last holds up to two 72px buttons (Pause or Resume, and Cancel). */
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 120px 150px;
+  align-items: center;
+  gap: 12px;
+}
+.fv-tlabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fv-bar {
+  height: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--line);
+}
+.fv-bar > div {
+  height: 100%;
+  background: var(--accent);
+  transition: width var(--t) var(--ease);
+}
+.fv-bar > [data-state="Failed"] {
+  background: var(--danger);
+}
+.fv-bar > [data-state="Paused"] {
+  background: var(--text-dim);
+}
+.fv-tdetail {
+  color: var(--text-dim);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.fv-tacts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 6px;
+}
+.fv-tbtn {
+  min-width: 72px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: 13px var(--font-ui);
+  cursor: pointer;
+}
+.fv-tmsg {
+  grid-column: 1 / -1;
+  margin: 0;
+  font-size: 12px;
+}
+.fv-tmsg summary {
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.fv-tmsg ul {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  color: var(--text-dim);
+}

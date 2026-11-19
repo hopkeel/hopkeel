@@ -23,6 +23,8 @@ import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the auto-reconnect store subscription (tabs.ts cannot import it: cycle)
 import "../state/reconnect";
+// oxlint-disable-next-line import/no-unassigned-import -- registers the built-in side views (core.files)
+import "../features/files/register";
 import { activateTab, restoreTabs, selectTab } from "../state/tabs";
 import { onOpenEditor, setActive, toggleRail, useUi } from "../state/ui";
 import {

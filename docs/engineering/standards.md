@@ -344,7 +344,9 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   start-dragging, is-maximized). Edge resizing is native (tauri-runtime-wry), so
   `start-resize-dragging` is not granted. `src-tauri/tauri.macos.conf.json` replaces the whole
   `app.windows` array (JSON Merge Patch), so it repeats title, width, height, minWidth and
-  `dragDropEnabled`: keep it in sync with `tauri.conf.json`. A new plugin permission needs a stated reason in
+  `dragDropEnabled`: keep it in sync with `tauri.conf.json`. `src-tauri/tauri.windows.conf.json` does the same on
+  Windows. `dragDropEnabled` is on only on Linux (ruling P22, OS file drop on the Files view); macOS and Windows keep it
+  off because their native handler swallows HTML5 drags (host drag-to-move). A new plugin permission needs a stated reason in
   the change.
   **Why:** the webview is the attack surface. `review`
 - **TB-04** The CSP stays strict: no remote origins, no `unsafe-eval`, no new relaxations. The one

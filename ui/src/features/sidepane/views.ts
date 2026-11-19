@@ -18,8 +18,8 @@ export type SideView = {
   provider?: string;
   /** Unavailable views are left out of the Add view menu and are not rendered. */
   available?: (ctx: SideViewCtx) => boolean;
-  /** Mono text in the region header. */
-  subtitle?: (ctx: SideViewCtx) => string | null;
+  /** Mono text in the region header; a component when it follows the view's own state (Files: its path). */
+  subtitle?: (ctx: SideViewCtx) => ReactNode;
   render: (ctx: SideViewCtx & { maximized: boolean }) => ReactNode;
 };
 

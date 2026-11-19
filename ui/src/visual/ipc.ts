@@ -1,7 +1,7 @@
 // Dev-only visual harness: fake backend for the mockup comparison. Loaded before the app so its first IPC call is mocked.
 import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { HostSummary, LocalInfo, TunnelDto } from "../bindings";
+import type { HostSummary, LocalInfo, RemoteEntryDto, TunnelDto } from "../bindings";
 
 const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "hostname">): HostSummary => ({
   folder: [],
@@ -229,7 +229,33 @@ const TUNNELS: TunnelDto[] = [
   tunnel({ id: "t3", label: "Browse", kind: "dynamic", bind_port: 1080, target_host: null, target_port: null }),
 ];
 
+// Sidepane board's Files region (Task 10): /srv/app/releases, times relative to today as on the board.
+const at = (daysAgo: number, h: number, m: number) => {
+  const d = new Date();
+  d.setDate(d.getDate() - daysAgo);
+  d.setHours(h, m, 0, 0);
+  return Math.floor(d.getTime() / 1000);
+};
+const entry = (name: string, kind: RemoteEntryDto["kind"], size: number, mtime: number): RemoteEntryDto => ({
+  name,
+  path: `/srv/app/releases/${name}`,
+  kind,
+  size,
+  mtime,
+  mode: kind.type === "Dir" ? 0o755 : 0o644,
+});
+const FILES: RemoteEntryDto[] = [
+  entry("2026-11-18", { type: "Dir" }, 4096, at(0, 9, 41)),
+  entry("2026-11-15", { type: "Dir" }, 4096, at(4, 16, 2)),
+  entry("2026-11-12", { type: "Dir" }, 4096, at(6, 11, 20)),
+  entry("current", { type: "Symlink", data: { target: "2026-11-18", to_dir: true } }, 10, at(0, 9, 41)),
+  entry("deploy.log", { type: "File" }, 84_000, at(0, 9, 42)),
+  entry(".env.production", { type: "File" }, 1200, at(20, 8, 2)),
+];
+
 const RESULTS: Record<string, unknown> = {
+  sftp_open: { id: "sftp-1", home: "/srv/app/releases", warning: null },
+  sftp_list: FILES,
   list_tunnels: TUNNELS,
   app_status: location.search.includes("s=unlock-code") ? "NeedsCode" : "Unlocked",
   list_hosts: location.search.includes("s=restore")

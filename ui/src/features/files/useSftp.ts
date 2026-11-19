@@ -1,0 +1,153 @@
+import { Channel } from "@tauri-apps/api/core";
+import { useEffect, useState } from "react";
+import { create } from "zustand";
+import { commands, type RemoteEntryDto, type RouteTarget, type SftpOpened, type TransferEvent } from "../../bindings";
+import { errText } from "../../state/hosts";
+
+/** Per tab, so closing and reopening the pane (P16) or a reconnect keeps where the view was. */
+export type TabFiles = { path: string | null; filter: string; hidden: boolean; rev: number; note: string | null };
+/** A transfer as last reported; `batch` is the upload or download call it came from (apply-to-all scope). */
+export type Row = TransferEvent & { tabId: string; batch: string; last: { done: number; total: number } | null };
+type Store = { tabs: Record<string, TabFiles>; rows: Record<string, Row> };
+
+export const useFiles = create<Store>(() => ({ tabs: {}, rows: {} }));
+const FRESH: TabFiles = { path: null, filter: "", hidden: false, rev: 0, note: null };
+export const useTabFiles = <K extends keyof TabFiles>(tabId: string, k: K): TabFiles[K] =>
+  useFiles((s) => (s.tabs[tabId] ?? FRESH)[k]);
+export const setFiles = (tabId: string, patch: Partial<TabFiles>) =>
+  useFiles.setState((s) => ({ tabs: { ...s.tabs, [tabId]: { ...(s.tabs[tabId] ?? FRESH), ...patch } } }));
+/** Lists the current folder again: after the view's own operations, never on a timer. */
+export const refresh = (tabId: string) => setFiles(tabId, { rev: (useFiles.getState().tabs[tabId]?.rev ?? 0) + 1 });
+
+export const parentOf = (p: string) => (p === "/" ? "/" : p.slice(0, p.lastIndexOf("/")) || "/");
+export const joinPath = (dir: string, name: string) => (dir.endsWith("/") ? dir + name : `${dir}/${name}`);
+
+const STATES = {
+  Queued: true,
+  Running: true,
+  Paused: true,
+  Conflict: true,
+  Done: true,
+  Skipped: true,
+  Failed: true,
+  Cancelled: true,
+} as const satisfies Record<TransferEvent["state"]["type"], true>;
+type Obj = Record<string, unknown>;
+const isObj = (x: unknown): x is Obj => typeof x === "object" && x !== null && !Array.isArray(x);
+const isNum = (x: unknown) => typeof x === "number" && Number.isFinite(x);
+const isStr = (x: unknown): x is string => typeof x === "string";
+
+/** A transfer channel payload (TS-10). */
+export function isTransferEvent(x: unknown): x is TransferEvent {
+  if (!isObj(x) || !isStr(x.id) || !isStr(x.label) || (x.dir !== "Up" && x.dir !== "Down")) return false;
+  const st = x.state;
+  if (!isObj(st) || !isStr(st.type) || !Object.prototype.hasOwnProperty.call(STATES, st.type)) return false;
+  const d = st.data;
+  if (st.type === "Running") return isObj(d) && isNum(d.done) && isNum(d.total);
+  if (st.type === "Conflict")
+    return (
+      isObj(d) && isStr(d.name) && isNum(d.existing_size) && (d.existing_mtime === null || isNum(d.existing_mtime))
+    );
+  if (st.type === "Done") return isObj(d) && Array.isArray(d.skipped) && d.skipped.every(isStr);
+  if (st.type === "Failed") return isStr(d);
+  return true;
+}
+
+const drop = (id: string) =>
+  useFiles.setState((s) => {
+    const { [id]: _, ...rows } = s.rows;
+    return { rows };
+  });
+
+/** Folds a channel event in. Cancelled, Skipped and a clean Done leave the strip; a Done with skips stays to be read. */
+export function applyTransfer(tabId: string, batch: string, ev: TransferEvent) {
+  const t = ev.state.type;
+  if (t === "Done") refresh(tabId);
+  if (t === "Cancelled" || t === "Skipped" || (t === "Done" && ev.state.data.skipped.length === 0)) return drop(ev.id);
+  // Paused and Failed carry no progress: the bar keeps the last Running numbers.
+  useFiles.setState((s) => {
+    const last = ev.state.type === "Running" ? ev.state.data : (s.rows[ev.id]?.last ?? null);
+    return { rows: { ...s.rows, [ev.id]: { ...ev, tabId, batch, last } } };
+  });
+}
+
+/** Starts an upload (local paths into `target`) or a download (remote paths into local folder `target`). */
+export async function startTransfer(
+  tabId: string,
+  sftpId: string,
+  dir: "Up" | "Down",
+  paths: string[],
+  target: string,
+) {
+  const batch = crypto.randomUUID();
+  const ch = new Channel<TransferEvent>();
+  // Checked all the same: the payload crossed IPC.
+  ch.onmessage = (m: unknown) => void (isTransferEvent(m) && applyTransfer(tabId, batch, m));
+  setFiles(tabId, { note: null });
+  try {
+    await (dir === "Up"
+      ? commands.sftpUpload(sftpId, paths, target, ch)
+      : commands.sftpDownload(sftpId, paths, target, ch));
+  } catch (e) {
+    // A refused second transfer to the same target lands here: shown in the strip, not a dialog.
+    setFiles(tabId, { note: errText(e) });
+  }
+}
+
+const ACTIONS = { Pause: commands.transferPause, Resume: commands.transferResume, Cancel: commands.transferCancel };
+export async function transferAction(r: Row, a: keyof typeof ACTIONS | "Dismiss") {
+  if (a === "Dismiss") return drop(r.id);
+  try {
+    await ACTIONS[a](r.id);
+  } catch (e) {
+    setFiles(r.tabId, { note: errText(e) });
+  }
+}
+
+type Session = { key: string; opened: SftpOpened | null; error: string | null };
+/** The view's SFTP session: opened per route, closed on unmount or when the route changes (a reconnect reopens). */
+export function useSftpSession(tabId: string, route: RouteTarget | null) {
+  const s = route?.Session ?? null;
+  const h = route?.Host ?? null;
+  const key = `${s ?? ""}|${h ?? ""}`;
+  const [st, setSt] = useState<Session>({ key: "", opened: null, error: null });
+  useEffect(() => {
+    const r: RouteTarget | null = s ? { Session: s } : h ? { Host: h } : null;
+    if (!r) return;
+    let live = true;
+    let id: string | null = null;
+    const close = (x: string) => void commands.sftpClose(x).catch(() => {});
+    commands.sftpOpen(r).then(
+      (o) => {
+        // Unmounted (or StrictMode's rehearsal) before it opened: close what arrived late.
+        if (!live) return close(o.id);
+        id = o.id;
+        if (!useFiles.getState().tabs[tabId]?.path) setFiles(tabId, { path: o.home });
+        setSt({ key: `${s ?? ""}|${h ?? ""}`, opened: o, error: null });
+      },
+      (e: unknown) => live && setSt({ key: `${s ?? ""}|${h ?? ""}`, opened: null, error: errText(e) }),
+    );
+    return () => {
+      live = false;
+      if (id) close(id);
+    };
+  }, [tabId, s, h]);
+  return st.key === key ? st : { key, opened: null, error: null };
+}
+
+type Listing = { id: string; path: string; rev: number; entries: RemoteEntryDto[] | null; error: string | null };
+/** The folder's entries; a result for an older path, session or revision is dropped (R-07). A refresh keeps the
+ * last entries of the same folder on screen until the new ones arrive; another folder starts empty. */
+export function useListing(id: string | null, path: string | null, rev: number) {
+  const [st, setSt] = useState<Listing | null>(null);
+  useEffect(() => {
+    if (!id || !path) return;
+    let live = true;
+    commands.sftpList(id, path).then(
+      (entries) => live && setSt({ id, path, rev, entries, error: null }),
+      (e: unknown) => live && setSt({ id, path, rev, entries: null, error: errText(e) }),
+    );
+    return () => void (live = false);
+  }, [id, path, rev]);
+  return st && st.id === id && st.path === path ? st : null;
+}

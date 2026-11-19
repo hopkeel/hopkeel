@@ -65,3 +65,21 @@ it("external drops are blocked at the document so files never navigate the webvi
   }
   stop();
 });
+
+it("only the Files drop zone lets an OS drag through, and only while over it", () => {
+  const stop = guardExternalDrops(document);
+  const zone = document.createElement("div");
+  zone.setAttribute("data-os-drop", "");
+  const inner = zone.appendChild(document.createElement("span"));
+  document.body.append(zone);
+  const over = (el: Element) => {
+    const dt = { types: ["Files"], dropEffect: "move" };
+    const e = Object.assign(new Event("dragover", { cancelable: true, bubbles: true }), { dataTransfer: dt });
+    el.dispatchEvent(e);
+    return [e.defaultPrevented, dt.dropEffect];
+  };
+  expect(over(inner)).toEqual([true, "copy"]);
+  expect(over(document.body)).toEqual([true, "none"]);
+  zone.remove();
+  stop();
+});
