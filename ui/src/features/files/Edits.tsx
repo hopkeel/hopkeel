@@ -28,8 +28,13 @@ export function Edits({ tabId }: { tabId: string }) {
               <span className="fv-tlabel">Editing {r.name}</span>
               <span className="fv-tdetail">{r.note}</span>
               <span className="fv-tacts">
-                <button className="fv-tbtn" aria-label={`Stop editing ${r.name}`} onClick={() => void stop(k)}>
-                  Stop
+                <button
+                  className="fv-tbtn"
+                  aria-label={`Stop editing ${r.name}`}
+                  disabled={r.stopping}
+                  onClick={() => void stop(k)}
+                >
+                  {r.stopping ? "saving…" : "Stop"}
                 </button>
               </span>
             </div>

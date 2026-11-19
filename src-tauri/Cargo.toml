@@ -26,6 +26,10 @@ zeroize = "1"
 dirs = "6"
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 
+# Probes whether an edit folder's owner process is alive; the version hopline-core already pins.
+[target.'cfg(unix)'.dependencies]
+nix = { version = "=0.28.0", default-features = false, features = ["signal"] }
+
 [dev-dependencies]
 hopline-core = { path = "../crates/hopline-core", features = ["test-kdf"] }
 tempfile = "3"

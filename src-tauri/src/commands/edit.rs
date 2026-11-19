@@ -5,7 +5,12 @@
 //! An explicit stop (or the view closing) first does one final compare-and-upload and says if
 //! changes remain unsaved (P27). Lock and app exit do NOT upload: they must be fast, and they
 //! delete the copy as ruling 11 says. An upload never overwrites a change made on the server
-//! (P28): the remote file's (mtime, size) must still be what we last saw.
+//! (P28): the remote file's (mtime, size) must still be what we last saw. Residual races of
+//! that check: a change landing between our stat and our rename is overwritten (SFTP has no
+//! conditional rename); a change that lands after our rename is adopted as ours by the next
+//! stat; and a 1 s mtime resolution hides a same-size change made within the same second.
+//! Each edit folder has a sibling `<id>.owner` file holding this process's pid: the startup
+//! sweep (P29) spares folders whose owner is still running, so several instances can coexist.
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -52,7 +57,6 @@ const EDITABLE: &[&str] = &[
     "json",
     "jsonc",
     "json5",
-    "xml",
     "csv",
     "tsv",
     "env",
@@ -120,6 +124,26 @@ fn editable(name: &str, unix: bool) -> bool {
     is(EDITABLE) || (unix && is(EDITABLE_UNIX))
 }
 
+const NOT_EDITABLE: &str = "This file type can't be opened for editing; download it instead";
+
+/// A name with no extension has nothing for the OS to key on, so it sniffs the content: a
+/// browser-type document (leading `<`) or a binary (NUL) is refused (P30).
+fn sniff_ok(file: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 512];
+    let n = std::fs::File::open(file)
+        .and_then(|mut f| f.read(&mut head))
+        .unwrap_or(0);
+    let head = &head[..n];
+    !head.contains(&0) && head.trim_ascii_start().first() != Some(&b'<')
+}
+
+fn has_extension(name: &str) -> bool {
+    Path::new(name.trim_end_matches(['.', ' ']))
+        .extension()
+        .is_some()
+}
+
 /// How often the temp copy is checked for a change (ruling 11).
 const POLL: Duration = Duration::from_secs(1);
 
@@ -133,6 +157,8 @@ pub enum EditEvent {
     },
     /// Not retried until the file changes again.
     UploadFailed(String),
+    /// Saved, with a caveat (the server's file mode could not be put back).
+    Warning(String),
     Stopped,
 }
 
@@ -168,20 +194,51 @@ async fn rsig(o: &super::sftp::OpenSftp, path: &str) -> hopline_core::Result<RSi
     Ok(o.sftp.stat_followed(path).await?.map(|e| (e.mtime, e.size)))
 }
 
-/// Removes edit folders older than `before` (this process's start): copies left by a run that
-/// crashed or was killed. There is no single-instance guard, so another running instance's
-/// older edits would go too; the app is expected to run once.
-pub fn sweep(root: &Path, before: SystemTime) {
+/// Whether process `pid` is gone. EPERM means it exists (another user's); a reused pid reads as
+/// alive, which only ever keeps a folder.
+#[cfg(unix)]
+fn pid_dead(pid: i32) -> bool {
+    use nix::{errno::Errno, sys::signal::kill, unistd::Pid};
+    matches!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH))
+}
+
+/// Whether the folder whose owner file is `owner` belongs to nobody running. A missing or
+/// unreadable owner file counts as dead. Windows has no cheap pid probe: an owner file older
+/// than 24 h is taken as dead (best effort).
+fn owner_dead(owner: &Path) -> bool {
+    #[cfg(unix)]
+    return std::fs::read_to_string(owner)
+        .ok()
+        .and_then(|t| t.trim().parse::<i32>().ok())
+        .is_none_or(pid_dead);
+    #[cfg(not(unix))]
+    return std::fs::metadata(owner)
+        .and_then(|m| m.modified())
+        .map_or(true, |t| {
+            t.elapsed()
+                .is_ok_and(|a| a > Duration::from_secs(24 * 3600))
+        });
+}
+
+fn owner_file(dir: &Path) -> PathBuf {
+    dir.with_extension("owner")
+}
+
+/// Removes edit folders no running process owns: copies a crashed or killed run left behind.
+pub fn sweep(root: &Path) {
     let Ok(rd) = std::fs::read_dir(root) else {
         return;
     };
     for e in rd.flatten() {
-        let old = e
-            .metadata()
-            .and_then(|m| m.modified())
-            .is_ok_and(|t| t < before);
-        if old {
-            let _ = std::fs::remove_dir_all(e.path());
+        let p = e.path();
+        // A stray owner file of a folder already gone is swept with the folder's turn below.
+        if p.extension().is_some_and(|x| x == "owner") {
+            if !p.with_extension("").exists() {
+                let _ = std::fs::remove_file(&p);
+            }
+        } else if owner_dead(&owner_file(&p)) {
+            let _ = std::fs::remove_dir_all(&p);
+            let _ = std::fs::remove_file(owner_file(&p));
         }
     }
 }
@@ -210,6 +267,9 @@ fn make_dir(root: &Path, prot: &[PathBuf]) -> Result<PathBuf> {
         .map_err(|e| AppError::new("Io", e.to_string()))?;
     let dir = root.join(EntityId::new().to_string());
     mk(&dir).map_err(|e| AppError::new("Io", e.to_string()))?;
+    // Beside the folder, not in it: the remote file's name can be anything.
+    std::fs::write(owner_file(&dir), std::process::id().to_string())
+        .map_err(|e| AppError::new("Io", e.to_string()))?;
     Ok(dir)
 }
 
@@ -230,9 +290,7 @@ impl AppState {
             .map_err(|_| AppError::invalid(format!("{path:?} does not name a file")))?
             .to_owned();
         if !editable(&name, cfg!(unix)) {
-            return Err(AppError::invalid(
-                "This file type can't be opened for editing; download it instead",
-            ));
+            return Err(AppError::invalid(NOT_EDITABLE));
         }
         // A link is saved through: replacing it would leave the real file as it was.
         let target = o.guarded(o.sftp.real_path(&path)).await?;
@@ -256,11 +314,14 @@ impl AppState {
         let (flush, requests) = mpsc::channel(1);
         let run = async {
             transfer::download(&o.sftp, &target, &file, cancel.clone(), |_, _| {}).await?;
-            let f = file.clone();
+            let (f, name2) = (file.clone(), name.clone());
             blocking(self, move |_| {
                 #[cfg(unix)]
                 std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o600))
                     .map_err(|e| AppError::new("Io", e.to_string()))?;
+                if !has_extension(&name2) && !sniff_ok(&f) {
+                    return Err(AppError::invalid(NOT_EDITABLE));
+                }
                 // Best effort: mark it as downloaded from the internet. macOS quarantine needs a
                 // new dependency (xattr), so it is skipped.
                 #[cfg(windows)]
@@ -314,6 +375,7 @@ impl AppState {
             guard(&self.edits).retain(|_, e| e.dir != dir);
             let _ = blocking(self, move |_| {
                 let _ = std::fs::remove_dir_all(&dir);
+                let _ = std::fs::remove_file(owner_file(&dir));
                 Ok(())
             })
             .await;
@@ -369,6 +431,7 @@ impl AppState {
 fn end(run: EditRun) {
     run.cancel.cancel();
     let _ = std::fs::remove_dir_all(&run.dir);
+    let _ = std::fs::remove_file(owner_file(&run.dir));
 }
 
 /// The poll task's state.
@@ -398,11 +461,7 @@ impl Watch {
                 _ = tick.tick() => {}
                 _ = self.cancel.cancelled() => break,
                 Some(reply) = requests.recv() => {
-                    let r = match sig(&self.file).await {
-                        Ok(cur) if cur != self.saved => self.push(cur).await,
-                        Ok(_) => None,
-                        Err(e) => Some(e.to_string()),
-                    };
+                    let r = self.flush(poll).await;
                     let _ = reply.send(r);
                     continue;
                 }
@@ -419,6 +478,29 @@ impl Watch {
             }
         }
         (self.sink)(EditEvent::Stopped);
+    }
+
+    /// The final sync of a stop: uploads only a copy that held still for one tick, so a save in
+    /// the middle of two writes is never sent half-written.
+    async fn flush(&mut self, poll: Duration) -> Option<String> {
+        let gap = poll.min(Duration::from_secs(1));
+        let end = tokio::time::Instant::now() + FLUSH_WAIT - Duration::from_secs(5);
+        loop {
+            let before = match sig(&self.file).await {
+                Ok(c) if c == self.saved => return None,
+                Ok(c) => c,
+                Err(e) => return Some(e.to_string()),
+            };
+            tokio::time::sleep(gap).await;
+            match sig(&self.file).await {
+                Ok(c) if c == before => return self.push(c).await,
+                Ok(_) => {}
+                Err(e) => return Some(e.to_string()),
+            }
+            if tokio::time::Instant::now() >= end {
+                return Some("the file kept changing".to_owned());
+            }
+        }
     }
 
     fn fail(&self, why: String) -> Option<String> {
@@ -458,7 +540,10 @@ impl Watch {
         self.saved = cur;
         // The upload makes a new file: put back the mode the server's copy had.
         let restored = self.o.sftp.chmod(&self.remote, self.mode & 0o7777).await;
-        self.rsig = rsig(&self.o, &self.remote).await.unwrap_or(None);
+        // A failed stat keeps the old signature: the next upload then stops rather than guesses.
+        if let Ok(r) = rsig(&self.o, &self.remote).await {
+            self.rsig = r;
+        }
         match restored {
             Ok(()) => {
                 let at = SystemTime::now()
@@ -467,9 +552,9 @@ impl Watch {
                 (self.sink)(EditEvent::Uploaded { at });
             }
             Err(e) => {
-                let _ = self.fail(format!(
+                (self.sink)(EditEvent::Warning(format!(
                     "Saved, but the file mode could not be restored: {e}"
-                ));
+                )));
             }
         }
         None
@@ -544,6 +629,13 @@ mod tests {
             pending: s.prompts.clone(),
             host_key_prompts: Default::default(),
         });
+        // The fixture's sshd drops some of many simultaneous new connections: try again.
+        for _ in 0..4 {
+            match s.sftp_open(a.clone(), RouteTarget::Host(h.clone())).await {
+                Ok(o) => return o.id,
+                Err(_) => tokio::time::sleep(Duration::from_millis(300)).await,
+            }
+        }
         s.sftp_open(a, RouteTarget::Host(h)).await.unwrap().id
     }
 
@@ -691,9 +783,12 @@ mod tests {
         let p = guard(&opened)[0].clone();
         std::fs::write(&p, b"two").unwrap();
         let failed = |e: &EditEvent| matches!(e, EditEvent::UploadFailed(_));
-        until("failure", || count(&seen, failed) == 1).await;
+        until("failure", || count(&seen, failed) >= 1).await;
+        // A truncating write can show as two changes; once it settles there is no retry.
+        tokio::time::sleep(FAST * 6).await;
+        let n = count(&seen, failed);
         tokio::time::sleep(FAST * 8).await;
-        assert_eq!(count(&seen, failed), 1, "no retry without a change");
+        assert_eq!(count(&seen, failed), n, "no retry without a change");
         s.stop_edits();
     }
 
@@ -830,19 +925,98 @@ mod tests {
     }
 
     #[test]
-    fn startup_sweep_removes_old_copies_only() {
+    fn startup_sweep_spares_live_owners() {
         let root = tempfile::tempdir().unwrap();
-        let old = root.path().join("old");
-        std::fs::create_dir(&old).unwrap();
-        std::fs::write(old.join("f"), b"x").unwrap();
-        let before = SystemTime::now() + Duration::from_secs(5);
-        let newer = root.path().join("newer");
-        std::fs::create_dir(&newer).unwrap();
-        sweep(root.path(), SystemTime::UNIX_EPOCH);
-        assert!(old.exists() && newer.exists(), "nothing predates the epoch");
-        sweep(root.path(), before);
-        assert!(!old.exists() && !newer.exists());
-        sweep(&root.path().join("absent"), before);
+        let mk = |name: &str, owner: Option<String>| {
+            let d = root.path().join(name);
+            std::fs::create_dir(&d).unwrap();
+            std::fs::write(d.join("f"), b"x").unwrap();
+            if let Some(o) = owner {
+                std::fs::write(owner_file(&d), o).unwrap();
+            }
+            d
+        };
+        // A pid that is certainly gone: a child that has exited and been reaped.
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead = child.id();
+        child.wait().unwrap();
+        let live = mk("live", Some(std::process::id().to_string()));
+        let gone = mk("gone", Some(dead.to_string()));
+        let none = mk("none", None);
+        let junk = mk("junk", Some("not a pid".into()));
+        std::fs::write(root.path().join("stray.owner"), b"1").unwrap();
+        sweep(root.path());
+        assert!(
+            live.exists() && owner_file(&live).exists(),
+            "our own copy is kept"
+        );
+        assert!(!gone.exists() && !owner_file(&gone).exists());
+        assert!(!none.exists() && !junk.exists());
+        assert!(!root.path().join("stray.owner").exists());
+        sweep(&root.path().join("absent"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pid_probe_tells_live_from_dead() {
+        assert!(!pid_dead(std::process::id() as i32));
+        let mut child = std::process::Command::new("true").spawn().unwrap();
+        let dead = child.id() as i32;
+        child.wait().unwrap();
+        assert!(pid_dead(dead));
+    }
+
+    #[test]
+    fn extensionless_names_are_sniffed() {
+        let d = tempfile::tempdir().unwrap();
+        let t = |body: &[u8]| {
+            let f = d.path().join("x");
+            std::fs::write(&f, body).unwrap();
+            sniff_ok(&f)
+        };
+        assert!(t(b"FROM alpine\nRUN true\n"));
+        assert!(t(b""));
+        assert!(!t(b"<html><script>1</script>"));
+        assert!(!t(b" \n\t<svg onload=x>"));
+        assert!(!t(b"abc\0def"));
+        assert!(has_extension("a.b") && !has_extension("Makefile") && !has_extension(".bashrc"));
+    }
+
+    /// P30: an extensionless file that looks like a browser document never reaches the opener.
+    #[tokio::test]
+    async fn extensionless_html_is_refused_and_plain_text_is_not() {
+        if !live() {
+            return;
+        }
+        let (_d, _e, s) = ready().await;
+        let s = Arc::new(s);
+        let id = session(&s).await;
+        let (dir, f) = remote_file(&s, &id, b"<html><script>alert(1)</script>").await;
+        let bad = format!("{dir}/page");
+        s.sftp_rename(&id, f, bad.clone()).await.unwrap();
+        let (r, _, opened) = start(&s, &id, &bad).await;
+        let e = r.unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
+        assert!(e.message.contains("download it instead"), "{e:?}");
+        assert!(guard(&opened).is_empty(), "never opened");
+        assert!(
+            std::fs::read_dir(&s.paths.edit).unwrap().next().is_none(),
+            "no copy or owner file left"
+        );
+        let ok = format!("{dir}/Dockerfile");
+        s.sftp_rename(&id, bad, ok.clone()).await.unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let l = tmp.path().join("Dockerfile");
+        std::fs::write(&l, b"FROM alpine\n").unwrap();
+        let o = s.open_sftp(&id).unwrap();
+        transfer::upload(&o.sftp, &l, &ok, CancellationToken::new(), |_, _| {})
+            .await
+            .unwrap();
+        let (r, _, opened) = start(&s, &id, &ok).await;
+        r.unwrap();
+        assert_eq!(guard(&opened).len(), 1);
+        s.stop_edits();
+        s.sftp_remove(&id, dir, true).await.unwrap();
     }
 
     /// Lock ends every edit and deletes its copy, with or without a server.
@@ -938,6 +1112,7 @@ mod tests {
         assert!(!editable("run.py", false) && !editable("deploy.sh", false));
         for n in [
             "evil.exe::$DATA",
+            "x.xml",
             "x.js",
             "x.html",
             "x.svg",

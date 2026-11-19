@@ -173,7 +173,9 @@ export type EditEvent =
 	at: number,
 } } | 
 /**  Not retried until the file changes again. */
-{ type: "UploadFailed"; data: string } | { type: "Stopped" };
+{ type: "UploadFailed"; data: string } | 
+/**  Saved, with a caveat (the server's file mode could not be put back). */
+{ type: "Warning"; data: string } | { type: "Stopped" };
 
 /**  Returned by `sftp_edit`. */
 export type EditStarted = {

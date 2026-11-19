@@ -6,7 +6,7 @@ import { errText } from "../../state/hosts";
 import { setFiles } from "./useSftp";
 
 /** One file being edited in a local app. `editId` is known once the backend has opened it. */
-export type EditRow = { tabId: string; name: string; editId: string | null; note: string };
+export type EditRow = { tabId: string; name: string; editId: string | null; note: string; stopping: boolean };
 export const useEdits = create<{ rows: Record<string, EditRow> }>(() => ({ rows: {} }));
 
 const patch = (key: string, p: Partial<EditRow>) =>
@@ -22,7 +22,7 @@ export function isEditEvent(x: unknown): x is EditEvent {
   if (typeof x !== "object" || x === null) return false;
   const o = x as { type?: unknown; data?: unknown };
   if (o.type === "Stopped") return true;
-  if (o.type === "UploadFailed") return typeof o.data === "string";
+  if (o.type === "UploadFailed" || o.type === "Warning") return typeof o.data === "string";
   if (o.type !== "Uploaded" || typeof o.data !== "object" || o.data === null) return false;
   return typeof (o.data as { at?: unknown }).at === "number";
 }
@@ -33,12 +33,15 @@ const clock = (at: number) =>
 /** Downloads the file, opens it in the OS default app, and keeps the server's copy in step with it. */
 export async function startEdit(tabId: string, sftpId: string, e: RemoteEntryDto) {
   const key = crypto.randomUUID();
-  useEdits.setState((s) => ({ rows: { ...s.rows, [key]: { tabId, name: e.name, editId: null, note: "opening…" } } }));
+  useEdits.setState((s) => ({
+    rows: { ...s.rows, [key]: { tabId, name: e.name, editId: null, note: "opening…", stopping: false } },
+  }));
   const ch = new Channel<EditEvent>();
   // Checked all the same: the payload crossed IPC.
   ch.onmessage = (m: unknown) => {
     if (!isEditEvent(m)) return;
     if (m.type === "Stopped") drop(key);
+    else if (m.type === "Warning") patch(key, { note: m.data });
     else patch(key, { note: m.type === "Uploaded" ? `saved ${clock(m.data.at)}` : `upload failed: ${m.data}` });
   };
   try {
@@ -52,11 +55,24 @@ export async function startEdit(tabId: string, sftpId: string, e: RemoteEntryDto
   }
 }
 
+/** The tab's edits, as [row key, row]. */
+export const tabEdits = (tabId: string) =>
+  Object.entries(useEdits.getState().rows).filter(([, r]) => r.tabId === tabId);
+
+/** Forgets a closed tab's rows. */
+export const pruneEdits = (tabId: string) =>
+  useEdits.setState((s) => ({ rows: Object.fromEntries(Object.entries(s.rows).filter(([, r]) => r.tabId !== tabId)) }));
+
 /** Saves what changed, then ends the edit and deletes its copy. "unsaved": the final upload failed and the edit keeps
- * running (P27); stop again with `discard` to drop the changes. */
+ * running (P27); stop again with `discard` to drop the changes. Any other string is an error, also shown on the row. */
 export async function stopEdit(key: string, discard = false): Promise<"ok" | "unsaved" | string> {
   const id = useEdits.getState().rows[key]?.editId;
-  if (!id) return "ok";
+  // Still opening: dropping the row makes `startEdit` stop it as soon as the backend answers.
+  if (!id) {
+    drop(key);
+    return "ok";
+  }
+  patch(key, { stopping: true });
   try {
     await commands.sftpEditStop(id, discard);
   } catch (err) {
@@ -66,10 +82,12 @@ export async function stopEdit(key: string, discard = false): Promise<"ok" | "un
       return "ok";
     }
     if (isAppError(err) && err.kind === "Unsaved") {
-      patch(key, { note: err.message });
+      patch(key, { note: err.message, stopping: false });
       return "unsaved";
     }
-    return errText(err);
+    const msg = errText(err);
+    patch(key, { note: msg, stopping: false });
+    return msg;
   }
   drop(key);
   return "ok";

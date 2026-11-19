@@ -142,3 +142,37 @@ it("closing the view with unsaved changes keeps the row for later", async () => 
   await waitFor(() => expect(commands.sftpEditStop).toHaveBeenCalledWith("e1", false));
   expect(Object.keys(useEdits.getState().rows)).toHaveLength(1);
 });
+
+it("Stop while the file is still opening ends it as soon as the backend answers", async () => {
+  let done: (v: { id: string; target: string }) => void = () => {};
+  commands.sftpEdit.mockReturnValue(new Promise((r) => (done = r)));
+  render(<FilesView {...ctx} maximized={false} />);
+  await userEvent.click(await edit("app.conf"));
+  await userEvent.click(await screen.findByRole("button", { name: "Stop editing app.conf" }));
+  await waitFor(() => expect(screen.queryByText("Editing app.conf")).toBeNull());
+  await act(async () => done({ id: "e9", target: "/real/app.conf" }));
+  expect(commands.sftpEditStop).toHaveBeenCalledWith("e9", true);
+});
+
+it("Stop shows saving… and is disabled while the final upload runs; other errors show inline", async () => {
+  let fail: (e: unknown) => void = () => {};
+  commands.sftpEditStop.mockReturnValue(new Promise((_, rej) => (fail = rej)));
+  render(<FilesView {...ctx} maximized={false} />);
+  await userEvent.click(await edit("app.conf"));
+  await screen.findByText("editing /real/app.conf");
+  await userEvent.click(screen.getByRole("button", { name: "Stop editing app.conf" }));
+  const b = await screen.findByRole("button", { name: "Stop editing app.conf" });
+  expect(b).toBeDisabled();
+  expect(b).toHaveTextContent("saving…");
+  await act(async () => fail({ kind: "Io", message: "disk exploded", details: null }));
+  expect(await screen.findByText("disk exploded")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Stop editing app.conf" })).toBeEnabled();
+});
+
+it("a mode warning is shown as a note, not as a failed upload", async () => {
+  render(<FilesView {...ctx} maximized={false} />);
+  await userEvent.click(await edit("app.conf"));
+  await screen.findByText("Editing app.conf");
+  send({ type: "Warning", data: "Saved, but the file mode could not be restored: denied" });
+  expect(await screen.findByText("Saved, but the file mode could not be restored: denied")).toBeInTheDocument();
+});

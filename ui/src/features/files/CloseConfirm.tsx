@@ -1,34 +1,85 @@
+import { useRef, useState } from "react";
 import { commands } from "../../bindings";
 import { useSessions } from "../../state/sessions";
 import { Confirm } from "../hosts/common";
+import { pruneEdits, stopEdit, tabEdits, useEdits } from "./useEdits";
 import { liveTransfers, useFiles } from "./useSftp";
 
-/** P24: a tab is about to close with Files transfers still live. Mounted once in the shell. */
+const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+/** "stop 2 transfers", "stop 1 edit" or "stop 2 transfers and 1 edit". */
+const what = (t: number, e: number) =>
+  [t && plural(t, "transfer"), e && plural(e, "edit")].filter(Boolean).join(" and ");
+
+/** P24: a tab is about to close with Files transfers or edits still live. Mounted once in the shell. */
 export function CloseConfirm({ onClose }: { onClose: (tabId: string) => void }) {
   const tabId = useFiles((s) => s.closing);
   const n = useFiles((s) => (s.closing ? liveTransfers(s.rows, s.closing).length : 0));
+  const rows = useEdits((s) => s.rows);
+  const m = tabId ? Object.values(rows).filter((r) => r.tabId === tabId).length : 0;
   const title = useSessions((s) => (tabId ? (s.sessions[tabId]?.title ?? "") : ""));
+  // Edits whose changes could not be saved: asked about before the tab closes (P27).
+  const [unsaved, setUnsaved] = useState<string[]>([]);
+  const handOver = useRef(false);
   if (!tabId) return null;
-  const dismiss = () => useFiles.setState({ closing: null });
+  const dismiss = () => {
+    setUnsaved([]);
+    useFiles.setState({ closing: null });
+  };
+  const close = () => {
+    pruneEdits(tabId);
+    onClose(tabId);
+  };
+  if (unsaved.length) {
+    const names = unsaved.map((k) => rows[k]?.name ?? "").filter(Boolean);
+    return (
+      <Confirm
+        title={`Discard your unsaved changes to ${names.join(", ")}?`}
+        action="Discard"
+        cancel="Keep editing"
+        onConfirm={async () => {
+          const errs = (await Promise.all(unsaved.map((k) => stopEdit(k, true)))).filter((r) => r !== "ok");
+          if (errs.length) return errs[0] ?? null;
+          close();
+          return null;
+        }}
+        onClose={dismiss}
+      />
+    );
+  }
   return (
     <Confirm
-      title={`Close ${title} and stop ${n} ${n === 1 ? "transfer" : "transfers"}?`}
+      title={`Close ${title} and stop ${what(n, m)}?`}
       action="Close and stop"
       onConfirm={async () => {
         const ids = liveTransfers(useFiles.getState().rows, tabId).map((r) => r.id);
         // Each is stopped through the transfer commands; one already gone is not a reason to keep the tab open.
         await Promise.all(ids.map((id) => commands.transferCancel(id).catch(() => null)));
-        onClose(tabId);
+        const left: string[] = [];
+        for (const [k] of tabEdits(tabId)) {
+          const r = await stopEdit(k);
+          if (r === "unsaved") left.push(k);
+          else if (r !== "ok") return r;
+        }
+        if (left.length) {
+          handOver.current = true;
+          setUnsaved(left);
+          return null;
+        }
+        close();
         return null;
       }}
-      onClose={dismiss}
+      onClose={() => {
+        // The unsaved question takes over this dialog's place; anything else ends the ask.
+        if (handOver.current) handOver.current = false;
+        else dismiss();
+      }}
     />
   );
 }
 
-/** True when closing the tab must ask first (its Files transfers are still live): the ask is then raised. */
+/** True when closing the tab must ask first (transfers or edits still live): the ask is then raised. */
 export function askBeforeClose(tabId: string) {
-  if (!liveTransfers(useFiles.getState().rows, tabId).length) return false;
+  if (!liveTransfers(useFiles.getState().rows, tabId).length && !tabEdits(tabId).length) return false;
   useFiles.setState({ closing: tabId });
   return true;
 }

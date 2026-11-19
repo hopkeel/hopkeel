@@ -13,6 +13,7 @@ const commands = vi.hoisted(() => ({
   transferResolve: vi.fn(),
   transferPause: vi.fn(),
   transferResume: vi.fn(),
+  sftpEditStop: vi.fn(),
 }));
 vi.mock("../../bindings", () => ({ commands }));
 vi.mock("@tauri-apps/api/core", () => ({
@@ -40,6 +41,7 @@ import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
 import { addView, sideCtxFor, useSidePane } from "../sidepane/useSidePane";
+import { useEdits } from "./useEdits";
 import { applyTransfer, useFiles } from "./useSftp";
 
 const HOST = {
@@ -72,6 +74,7 @@ beforeEach(() => {
   useSessions.setState({ sessions: {} });
   useSidePane.setState({ tabs: {} });
   useFiles.setState({ tabs: {}, rows: {}, closing: null });
+  useEdits.setState({ rows: {} });
   const s = useSessions.getState();
   other = s.open({ quick: "ops@edge" }, "ops@edge");
   prod = s.open({ hostId: "h1" }, "prod-db");
@@ -136,4 +139,51 @@ it("closing a tab without live transfers closes at once", () => {
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(useSessions.getState().sessions[other]).toBeUndefined();
   expect(commands.transferCancel).not.toHaveBeenCalled();
+});
+
+const editing = (tab: string, name = "app.conf", editId = "e1") =>
+  useEdits.setState({ rows: { [editId]: { tabId: tab, name, editId, note: "editing", stopping: false } } });
+const closeTab = async () => {
+  render(<Shell />);
+  act(() => useUi.getState().closeTab(prod));
+  return screen.findByRole("dialog");
+};
+
+it("closing a tab with running edits says so, saves them, and closes", async () => {
+  editing(prod);
+  const dlg = await closeTab();
+  expect(within(dlg).getByRole("heading")).toHaveTextContent(/^Close prod-db and stop 1 edit\?$/);
+  await userEvent.click(within(dlg).getByRole("button", { name: "Close and stop" }));
+  await waitFor(() => expect(useSessions.getState().sessions[prod]).toBeUndefined());
+  expect(commands.sftpEditStop).toHaveBeenCalledWith("e1", false);
+  expect(useEdits.getState().rows).toEqual({});
+});
+
+it("transfers and edits are counted together", async () => {
+  event(prod, "x1", { type: "Running", data: { done: 1, total: 2 } });
+  editing(prod);
+  const dlg = await closeTab();
+  expect(within(dlg).getByRole("heading")).toHaveTextContent(/^Close prod-db and stop 1 transfer and 1 edit\?$/);
+});
+
+it("unsaved edit changes are asked about; Keep editing leaves the tab open, Discard closes it", async () => {
+  editing(prod);
+  commands.sftpEditStop.mockImplementation((_id: string, discard: boolean) =>
+    discard ? Promise.resolve(null) : Promise.reject({ kind: "Unsaved", message: "not saved", details: null }),
+  );
+  const dlg = await closeTab();
+  await userEvent.click(within(dlg).getByRole("button", { name: "Close and stop" }));
+  const ask = await screen.findByRole("heading", { name: "Discard your unsaved changes to app.conf?" });
+  expect(useSessions.getState().sessions[prod]).toBeDefined();
+  await userEvent.click(
+    within(ask.closest("[role=dialog]") as HTMLElement).getByRole("button", { name: "Keep editing" }),
+  );
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(useSessions.getState().sessions[prod]).toBeDefined();
+  expect(useEdits.getState().rows).not.toEqual({});
+  act(() => useUi.getState().closeTab(prod));
+  await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Close and stop" }));
+  await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Discard" }));
+  await waitFor(() => expect(useSessions.getState().sessions[prod]).toBeUndefined());
+  expect(commands.sftpEditStop).toHaveBeenLastCalledWith("e1", true);
 });

@@ -2432,6 +2432,7 @@ dependencies = [
  "dirs 6.0.0",
  "git2",
  "hopline-core",
+ "nix 0.28.0",
  "secrecy",
  "serde",
  "serde_json",
