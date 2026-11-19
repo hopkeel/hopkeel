@@ -1458,3 +1458,31 @@ async fn exec_capture_cap_timeout_and_failure() {
         b"again\n"
     );
 }
+
+/// A probe dropped mid-flight still closes its channel. sshd allows 10 sessions per
+/// connection (MaxSessions): 12 abandoned `cat` probes beside a live shell would use them all
+/// up if their channels stayed open.
+#[tokio::test]
+async fn cancelled_exec_capture_closes_its_channel() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = connect(ResolvedAuth::Password(secret("test")), Scripted::new())
+        .await
+        .unwrap();
+    let mut sh = shell(&c).await;
+    for i in 0..12 {
+        let probe = c.exec_capture("cat", 16, Duration::from_secs(30));
+        // Still running when dropped; a refused channel (sessions used up) would finish early.
+        let r = timeout(Duration::from_millis(200), probe).await;
+        assert!(r.is_err(), "probe {i} finished: {r:?}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let s = Duration::from_secs(5);
+    assert_eq!(
+        within(c.exec_capture("echo ok", 16, s)).await.unwrap(),
+        b"ok\n"
+    );
+    within(sh.write(b"echo still\n")).await.unwrap();
+    expect_line(&mut sh, "still").await;
+}

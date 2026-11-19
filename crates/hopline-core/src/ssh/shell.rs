@@ -100,16 +100,43 @@ impl Connection {
         let ch = tokio::time::timeout_at(deadline, self.handle.channel_open_session())
             .await
             .map_err(|_| CoreError::Timeout)??;
-        let (mut read, writer) = ch.split();
-        let r = tokio::time::timeout_at(deadline, capture(&mut read, &writer, cmd, max_bytes))
-            .await
-            .unwrap_or(Err(CoreError::Timeout));
-        if r.is_err() {
-            // Read half first: russh must never wait on an undrained channel while `close` waits on russh.
-            drop(read);
-            let _ = tokio::time::timeout(PROBE, writer.close()).await;
+        let (read, writer) = ch.split();
+        let mut ch = CloseOnDrop {
+            read: Some(read),
+            writer: Some(writer),
+        };
+        let r = match (&mut ch.read, &ch.writer) {
+            (Some(read), Some(writer)) => {
+                tokio::time::timeout_at(deadline, capture(read, writer, cmd, max_bytes))
+                    .await
+                    .unwrap_or(Err(CoreError::Timeout))
+            }
+            _ => Err(CoreError::Internal("exec channel halves missing".into())),
+        };
+        if r.is_ok() {
+            // The server already closed the channel.
+            ch.writer = None;
         }
         r
+    }
+}
+
+/// Closes an exec channel however `exec_capture` ends: an error, or its future dropped mid-flight
+/// (a cancelled probe). The close is spawned, so dropping never blocks.
+struct CloseOnDrop {
+    read: Option<ChannelReadHalf>,
+    writer: Option<ChannelWriteHalf<Msg>>,
+}
+
+impl Drop for CloseOnDrop {
+    fn drop(&mut self) {
+        // Read half first: russh must never wait on an undrained channel while `close` waits on russh.
+        drop(self.read.take());
+        if let (Some(w), Ok(rt)) = (self.writer.take(), tokio::runtime::Handle::try_current()) {
+            rt.spawn(async move {
+                let _ = tokio::time::timeout(PROBE, w.close()).await;
+            });
+        }
     }
 }
 
