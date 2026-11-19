@@ -31,6 +31,34 @@ An open-source SSH client built with Tauri 2, a Rust core crate and a React/Type
 - **Command palette.** ⌘K (Ctrl+K, or Ctrl+Shift+K from a terminal) for hosts, actions and quick
   connect to `user@host:port`.
 
+## What works (M2)
+
+> Status: M2 code is complete and tested headless on Linux. The items in
+> `docs/programmes/hopline/m2-closeout.md` still need a person at a desktop.
+
+- **Files.** A Files view in the side pane browses the session's host over SFTP. Uploads and
+  downloads run in a transfer strip, land atomically through a part file, and resume. A name
+  clash asks you before anything is overwritten. Drop files from the OS file manager on Linux.
+- **Edit in your editor.** Open a remote text file in your local editor and save to sync it back.
+  If the server's copy changed meanwhile, Hopline asks instead of overwriting it. Only plain-text
+  types open this way; anything else is downloaded.
+- **Tunnels.** Local, remote and dynamic (SOCKS) forwards, saved per host and started from the
+  host editor or the Tunnels tab, with live status and uptime.
+- **Proxies.** The first connection of a route (the host, or its first jump) can go through an
+  HTTP CONNECT or SOCKS5 proxy, with credentials sealed in the vault.
+- **Reconnect and agent forwarding.** A dropped session retries with a visible countdown.
+  Agent forwarding is off unless a host or folder turns it on.
+- **Snippets and multi-host run.** Saved commands with fill-in fields; run one command on several
+  hosts at once after a confirm that shows the command and every host.
+- **Split panes and broadcast.** Split a tab into panes and type into several at once; broadcast
+  sends what you type and paste to every selected pane, with a warning that this includes
+  passwords. Snippets run in the focused pane only.
+- **Extensions.** Built-in Docker (containers, logs, inspect with values masked, scoped clean-up)
+  and Host Stats (CPU, memory, disk, top processes) as rail cards and side-pane views, chosen per
+  host in Settings › Extensions.
+- **Keys and folders.** Install a public key on hosts, rotate a key across the hosts that use it,
+  move folders, and export hosts to an `ssh_config` file.
+
 ## Build
 
 Prerequisites: Rust (stable, see `rust-toolchain.toml`), Bun 1.4.4 (the package manager), Node 20+
