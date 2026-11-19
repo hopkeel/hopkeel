@@ -6,6 +6,7 @@ import { IdentityEditor } from "./IdentityEditor";
 import { KeysPanel } from "./KeysPanel";
 import { KnownHostsPanel } from "./KnownHostsPanel";
 import "./hosts.css";
+import { Icon } from "../../app/icons";
 
 const SUBS = ["Identities", "Keys", "Known hosts"] as const;
 const slug = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
@@ -75,6 +76,7 @@ export function Keychain() {
       >
         <div className="kc-list">
           <button className="btn btn-sm btn-primary" onClick={() => setSelId(null)}>
+            <Icon name="add" />
             New identity
           </button>
           <ul aria-label="Identities">

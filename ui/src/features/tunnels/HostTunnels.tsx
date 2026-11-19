@@ -87,11 +87,11 @@ export function HostTunnels(owner: Owner) {
                   {!inherited && (
                     <button
                       type="button"
-                      className="icon-btn"
+                      className="btn btn-sm"
                       aria-label={`Delete tunnel ${r.label}`}
                       onClick={() => setAsking(r)}
                     >
-                      ×
+                      Delete
                     </button>
                   )}
                 </span>

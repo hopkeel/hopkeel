@@ -6,6 +6,7 @@ import { Confirm, Modal, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
 import { InstallKeyDialog } from "./InstallKeyDialog";
 import { RotateKeyDialog } from "./RotateKeyDialog";
+import { IconButton } from "../../app/icons";
 
 const DAY = 86_400_000;
 function age(created: string, now = Date.now()) {
@@ -171,9 +172,7 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
         {pub}
       </pre>
       <div className="row">
-        <button className="btn btn-sm" onClick={copy} disabled={!pub}>
-          Copy
-        </button>
+        <IconButton icon="copy" label="Copy" onClick={copy} disabled={!pub} />
         <button className="btn btn-sm" onClick={savePub} disabled={!pub}>
           Save .pub file
         </button>

@@ -5,6 +5,7 @@ import { moveFolderPrefs } from "../../extensions/prefs";
 import { bulk, errText, useHosts } from "../../state/hosts";
 import { FOLDER_MIME } from "./HostTable";
 import { parseViewQuery } from "./viewQuery";
+import { Icon } from "../../app/icons";
 
 export type Sel =
   { kind: "recent" } | { kind: "connected" } | { kind: "view"; id: string } | { kind: "folder"; path: string[] };
@@ -264,7 +265,8 @@ export function FolderTree({
         )}
         <li role="none">
           <button className="link-btn tree-new" onClick={onNewView}>
-            + New view
+            <Icon name="add" />
+            New view
           </button>
         </li>
         <li role="none" className="tree-head">

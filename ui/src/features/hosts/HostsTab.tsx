@@ -17,6 +17,7 @@ import { ViewEditor } from "./ViewEditor";
 import { matchesView, parseViewQuery } from "./viewQuery";
 import "./hosts.css";
 import { useRuns } from "../snippets/runs";
+import { Icon, IconButton } from "../../app/icons";
 
 type Dlg =
   | { k: "host"; id: string | null; section?: "tunnels" }
@@ -264,35 +265,26 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           </nav>
           <div className="toolbar" role="toolbar" aria-label="Hosts actions">
             <div className="seg" role="group" aria-label="Layout">
-              <button aria-pressed={view === "list"} onClick={() => setView("list")}>
-                List
-              </button>
-              <button aria-pressed={view === "grid"} onClick={() => setView("grid")}>
-                Grid
-              </button>
+              <IconButton icon="list" label="List" aria-pressed={view === "list"} onClick={() => setView("list")} />
+              <IconButton icon="grid" label="Grid" aria-pressed={view === "grid"} onClick={() => setView("grid")} />
             </div>
             {sel.kind === "folder" && path.length > 0 && (
               <>
-                <button className="btn btn-sm" onClick={() => setDlg({ k: "folder" })}>
-                  Folder settings
-                </button>
+                <IconButton icon="settings" label="Folder settings" onClick={() => setDlg({ k: "folder" })} />
                 <button className="btn btn-sm" onClick={() => setDlg({ k: "movefolder" })}>
                   Move folder…
                 </button>
               </>
             )}
             {sel.kind === "view" && viewForm && (
-              <button className="btn btn-sm" onClick={() => setDlg({ k: "view", view: viewForm })}>
-                Edit view
-              </button>
+              <IconButton icon="edit" label="Edit view" onClick={() => setDlg({ k: "view", view: viewForm })} />
             )}
             <button className="btn btn-sm" onClick={() => setDlg({ k: "import" })}>
               Import
             </button>
-            <button className="btn btn-sm" onClick={() => setDlg({ k: "newfolder" })}>
-              New folder
-            </button>
+            <IconButton icon="add" label="New folder" onClick={() => setDlg({ k: "newfolder" })} />
             <button className="btn btn-sm btn-primary" onClick={() => setDlg({ k: "host", id: null })}>
+              <Icon name="add" />
               New host
             </button>
           </div>
@@ -313,9 +305,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         {notice && (
           <p role="status" className="banner">
             {notice}{" "}
-            <button className="link-btn" onClick={() => setNotice(null)}>
-              Dismiss
-            </button>
+            <IconButton icon="close" label="Dismiss" onClick={() => setNotice(null)} />
           </p>
         )}
         <HostTable

@@ -12,6 +12,7 @@ import { OsMark } from "../os/OsGlyph";
 import { useShallow } from "zustand/shallow";
 import { runningByHost, useTunnels } from "../tunnels/store";
 import { openRunDialog } from "../snippets/runs";
+import { Icon, IconButton } from "../../app/icons";
 
 type Props = {
   hosts: HostSummary[];
@@ -236,11 +237,12 @@ export function HostTable(p: Props) {
         ref={(el: HTMLButtonElement | null) => {
           triggers.current[h.id] = el;
         }}
-        className="icon-btn"
+        className="ibtn"
         aria-label={`Actions for ${h.label}`}
+        title={`Actions for ${h.label}`}
         onClick={(e) => e.stopPropagation()}
       >
-        ⋯
+        <Icon name="more" />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="menu-pos" align="end" sideOffset={4} collisionPadding={0}>
@@ -281,17 +283,14 @@ export function HostTable(p: Props) {
                 {sel.size} {sel.size === 1 ? "host" : "hosts"} selected
               </span>
               <button className="btn btn-sm btn-primary" onClick={() => selected.forEach(p.onOpen)}>
+                <Icon name="play" />
                 Connect all
               </button>
-              <button className="btn btn-sm" onClick={() => openRunDialog(selected)}>
-                Run snippet…
-              </button>
+              <IconButton icon="play" label="Run snippet…" onClick={() => openRunDialog(selected)} />
               <button className="btn btn-sm" onClick={() => p.onMove(selected)}>
                 Move to…
               </button>
-              <button className="btn btn-sm" onClick={() => p.onAddTag(selected)}>
-                Add tag
-              </button>
+              <IconButton icon="add" label="Add tag" onClick={() => p.onAddTag(selected)} />
               <button className="btn btn-sm" onClick={() => p.onExport(selected)}>
                 Export to ssh_config…
               </button>

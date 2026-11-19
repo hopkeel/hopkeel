@@ -200,7 +200,7 @@ export function InheritRow({
           title="Reset to inherited"
           onClick={reset}
         >
-          ↺
+          Reset
         </button>
       )}
     </div>
@@ -275,7 +275,7 @@ export function JumpPicker({
             aria-label={`Remove ${hostName(id)} from route`}
             onClick={() => onChange(value.filter((_, j) => j !== i))}
           >
-            ×
+            Remove
           </button>
         </span>
       ))}

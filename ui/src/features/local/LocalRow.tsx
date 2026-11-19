@@ -5,6 +5,7 @@ import { LOCAL_TITLE, useSessions } from "../../state/sessions";
 import { osGlyph, osName } from "../os/osGlyph";
 import { OsMark } from "../os/OsGlyph";
 import { loadLocalInfo, openLocal, openLocalSettings, useLocalInfo } from "./local";
+import { Icon } from "../../app/icons";
 
 /** What the Route column says for this device. */
 export const LOCAL_ROUTE = "local";
@@ -47,11 +48,12 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
     <Menu.Root open={menu} onOpenChange={setMenu}>
       <Menu.Trigger
         ref={trigger}
-        className="icon-btn"
+        className="ibtn"
         aria-label={`Actions for ${LOCAL_TITLE}`}
+        title={`Actions for ${LOCAL_TITLE}`}
         onClick={(e) => e.stopPropagation()}
       >
-        ⋯
+        <Icon name="more" />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="menu-pos" align="end" sideOffset={4} collisionPadding={0}>
