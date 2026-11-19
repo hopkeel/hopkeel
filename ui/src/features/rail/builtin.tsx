@@ -5,7 +5,7 @@ import { AUTH } from "../hosts/common";
 import { registerRailCard } from "./cards";
 import type { RailCardCtx } from "./cards";
 
-const STATE = { connecting: "Connecting", up: "Connected", closed: "Closed" } as const;
+const STATE = { idle: "Not connected", connecting: "Connecting", up: "Connected", closed: "Closed" } as const;
 
 /** One key/value line of a card body: a 72px dim key, then the value. */
 const Row = ({ k, mono, children }: { k: ReactNode; mono?: boolean; children: ReactNode }) => (

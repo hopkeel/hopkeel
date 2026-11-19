@@ -2,6 +2,7 @@ import { IS_MAC } from "../../app/platform";
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
+import { suspendTabs } from "../../state/tabs";
 import { openEditor, resetOnLock, setCardsOpen, toggleRail, useUi } from "../../state/ui";
 import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
 
@@ -11,6 +12,8 @@ export type Command = {
   keywords: string[];
   shortcut?: string;
   run: () => void | Promise<unknown>;
+  /** Shown but not runnable while this returns true. */
+  disabled?: () => boolean;
 };
 
 const registry = new Map<string, Command>();
@@ -52,6 +55,8 @@ registerCommand({
   keywords: ["lock", "secure", "passphrase"],
   run: async () => {
     await commands.lock();
+    // Save the open tabs and stop saving first: the cleared session list must not overwrite them (they restore after unlock).
+    suspendTabs();
     // Locking ends every backend session; drop host data so nothing shows behind the unlock screen.
     useSessions.setState({ sessions: {} });
     useHosts.setState({
@@ -63,6 +68,7 @@ registerCommand({
       vault: null,
       loadErrors: [],
       error: null,
+      loaded: false,
     });
     resetOnLock();
     useUi.getState().onLocked();
@@ -83,6 +89,13 @@ registerCommand({
     const { active, closeTab } = useUi.getState();
     closeTab(active);
   },
+  disabled: () => useSessions.getState().sessions[useUi.getState().active]?.pinned === true,
+});
+registerCommand({
+  id: "settings.open",
+  title: "Settings",
+  keywords: ["preferences", "options", "general", "restore", "tabs", "about"],
+  run: () => useUi.getState().openTool("tool:settings"),
 });
 registerCommand({
   id: "rail.toggle",

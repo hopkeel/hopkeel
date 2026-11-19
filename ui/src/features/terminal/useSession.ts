@@ -6,13 +6,14 @@ import { commands, type SessionEvent } from "../../bindings";
 import { useSessions } from "../../state/sessions";
 import { createFrameBatcher } from "./frameBatcher";
 
-/** Connects `tabId` once `term` exists, and again on each reconnect (attempt change). */
+/** Connects `tabId` once `term` exists (unless it is idle), and again on each reconnect (attempt change). */
 export function useSession(tabId: string, term: Terminal | null) {
   const attempt = useSessions((s) => s.sessions[tabId]?.attempt);
   useEffect(() => {
     if (!term) return;
     const session = useSessions.getState().sessions[tabId];
-    if (!session) return;
+    // A restored tab waits for reconnect() (select, Connect, or the after-unlock pass), which bumps `attempt`.
+    if (!session || session.state === "idle") return;
     const { target } = session;
     term.reset();
     let backendId: string | null = null;

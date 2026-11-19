@@ -428,7 +428,16 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   palette's `shortcut` field.
   **Why:** the terminal is the primary input surface. `review`
 - **A-07** Colour is never the only signal; the tab state dots differ by shape and carry a state label. Motion
-  respects `prefers-reduced-motion`, as in `theme/motion.css`.
+  respects `prefers-reduced-motion`, as in `theme/motion.css`. The dot shapes (`.dot` / `.node` in `app/app.css`):
+
+  | State | Shape | Label |
+  |---|---|---|
+  | up | filled accent circle | Connected |
+  | connecting | hollow accent circle | Connecting |
+  | idle (restored, not connected) | hollow grey circle | Not connected (restored) |
+  | failed | filled red diamond | Failed |
+  | closed | hollow grey square | Closed |
+
   **Why:** colour-blind users and users sensitive to motion. `review`
 
 ## Security and secrets

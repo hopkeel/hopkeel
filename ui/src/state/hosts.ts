@@ -20,6 +20,8 @@ type Store = {
   error: string | null;
   /** Host ids being dragged; jsdom and some webviews lack a usable DataTransfer. */
   dragging: string[];
+  /** The host list has loaded at least once since unlock (tab restore waits for it; lock resets it). */
+  loaded: boolean;
   refresh: () => Promise<void>;
 };
 
@@ -46,6 +48,7 @@ export const useHosts = create<Store>((set) => ({
   loadErrors: [],
   error: null,
   dragging: [],
+  loaded: false,
   // Call after every mutation.
   // A refresh started later always wins; a failed field keeps its last good value.
   refresh: async () => {
@@ -61,6 +64,7 @@ export const useHosts = create<Store>((set) => ({
       if (r.status === "rejected") errors.add(errText(r.reason));
       else if (name !== undefined) patch[name] = r.value;
     });
+    if (results[names.indexOf("hosts")]?.status === "fulfilled") patch.loaded = true;
     // why: each patch[name] is LOADERS[name]'s result, which has the type of Store[name].
     set({ ...(patch as Partial<Store>), error: errors.size ? [...errors].join("; ") : null });
   },

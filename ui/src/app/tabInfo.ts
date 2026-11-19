@@ -3,8 +3,9 @@ import { useHosts } from "../state/hosts";
 import { HOP_LABEL, type Session } from "../state/sessions";
 
 /** What a tab's dot and a route-card node show. Failed is a closed session with an error or a failed hop. */
-export type Status = "up" | "connecting" | "failed" | "closed";
+export type Status = "idle" | "up" | "connecting" | "failed" | "closed";
 export const STATUS_LABEL = {
+  idle: "Not connected (restored)",
   up: "Connected",
   connecting: "Connecting",
   failed: "Failed",
@@ -41,6 +42,8 @@ export const isDirect = (s: Pick<Session, "progress">, hops: number) => Math.max
 export function routeLine(s: Session, hops: number): string {
   const n = Math.max(hops, s.progress.length);
   switch (sessionStatus(s)) {
+    case "idle":
+      return STATUS_LABEL.idle;
     case "up": {
       const j = n - 1;
       return j > 0 ? `Connected through ${j} jump${j === 1 ? "" : "s"}` : "Connected · direct";

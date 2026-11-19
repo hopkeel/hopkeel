@@ -8,19 +8,28 @@ export type Session = {
   title: string;
   hostId: string | null;
   target: Target;
-  state: "connecting" | "up" | "closed";
+  /** idle: restored from the last run, not connected and not connecting (reconnect() starts it). */
+  state: "idle" | "connecting" | "up" | "closed";
   progress: ChainProgressDto[];
   reason: string | null;
   error: SessionError | null;
   /** Bumped by reconnect(); useSession re-runs connect when it changes. */
   attempt: number;
   warnings: string[];
+  /** Pinned tabs sit first, have no close, and always reopen on launch. */
+  pinned: boolean;
+  /** Restored and never up yet: a prompt cancelled on its connect returns it to idle rather than closed. */
+  restored: boolean;
 };
+export type Restored = { target: Target; title: string; pinned: boolean };
 
 type Store = {
   sessions: Record<string, Session>;
   open: (target: { hostId?: string | null; quick?: string | null }, title?: string) => string;
   close: (id: string) => void;
+  /** Adds restored tabs as idle sessions, in order, without connecting or taking focus; returns their ids. */
+  restore: (tabs: readonly Restored[]) => string[];
+  setPinned: (id: string, pinned: boolean) => void;
   reconnect: (id: string) => void;
   /** `attempt`, when given, must match the session's current attempt or the event is dropped (stale channel). */
   applyEvent: (id: string, ev: SessionEvent, attempt?: number) => void;
@@ -30,6 +39,10 @@ type Store = {
 
 const patch = (s: Store, id: string, f: (x: Session) => Partial<Session>) =>
   s.sessions[id] ? { sessions: { ...s.sessions, [id]: { ...s.sessions[id], ...f(s.sessions[id]) } } } : s;
+
+/** The user cancelled a prompt: an unknown host key rejected, or a password / keyboard-interactive prompt dismissed. */
+const isCancel = (e: SessionError) =>
+  e.kind === "HostKeyRejected" || (e.kind === "AuthFailed" && /cancelled$/.test(e.message));
 
 export const useSessions = create<Store>((set) => ({
   sessions: {},
@@ -49,6 +62,8 @@ export const useSessions = create<Store>((set) => ({
           error: null,
           attempt: 0,
           warnings: [],
+          pinned: false,
+          restored: false,
         },
       },
     }));
@@ -62,6 +77,27 @@ export const useSessions = create<Store>((set) => ({
       const { [id]: _, ...rest } = s.sessions;
       return { sessions: rest };
     }),
+  restore: (tabs) => {
+    const added = tabs.map((t) => ({
+      id: crypto.randomUUID(),
+      s: {
+        title: t.title,
+        hostId: t.target.hostId,
+        target: t.target,
+        state: "idle",
+        progress: [],
+        reason: null,
+        error: null,
+        attempt: 0,
+        warnings: [],
+        pinned: t.pinned,
+        restored: true,
+      } satisfies Session,
+    }));
+    set((s) => ({ sessions: { ...s.sessions, ...Object.fromEntries(added.map((a) => [a.id, a.s])) } }));
+    return added.map((a) => a.id);
+  },
+  setPinned: (id, pinned) => set((s) => patch(s, id, () => ({ pinned }))),
   reconnect: (id) =>
     set((s) =>
       patch(s, id, (x) => ({
@@ -73,8 +109,13 @@ export const useSessions = create<Store>((set) => ({
         attempt: x.attempt + 1,
       })),
     ),
-  fail: (id, error) => set((s) => patch(s, id, () => ({ state: "closed", error }))),
-  markUp: (id) => set((s) => patch(s, id, (x) => (x.state === "connecting" ? { state: "up" } : {}))),
+  fail: (id, error) =>
+    set((s) =>
+      patch(s, id, (x) =>
+        x.restored && isCancel(error) ? { state: "idle", progress: [], error: null } : { state: "closed", error },
+      ),
+    ),
+  markUp: (id) => set((s) => patch(s, id, (x) => (x.state === "connecting" ? { state: "up", restored: false } : {}))),
   applyEvent: (id, ev, attempt) =>
     set((s) =>
       patch(s, id, (x) => {
@@ -89,12 +130,12 @@ export const useSessions = create<Store>((set) => ({
           case "Warning":
             return { warnings: [...x.warnings, ev.data] };
           case "Exit":
-            return x.state === "closed"
+            return x.state === "closed" || x.state === "idle"
               ? {}
               : { state: "closed", reason: ev.data == null ? "Session ended" : `Exited with status ${ev.data}` };
           // Closed can arrive twice (close racing a server close): first one wins.
           case "Closed":
-            return x.state === "closed" ? {} : { state: "closed", reason: ev.data ?? null };
+            return x.state === "closed" || x.state === "idle" ? {} : { state: "closed", reason: ev.data ?? null };
         }
       }),
     ),

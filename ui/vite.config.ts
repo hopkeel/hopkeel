@@ -1,5 +1,7 @@
 import { defineConfig, type Plugin } from "vitest/config";
 import react from "@vitejs/plugin-react";
+// Settings › About shows the app version from the Tauri config (the one source of truth for releases).
+import tauriConf from "../src-tauri/tauri.conf.json";
 
 /** Fails the build if the dev-only visual harness (visual.html, src/visual/) reaches the bundle. */
 const noVisualHarness = (): Plugin => ({
@@ -16,6 +18,7 @@ const noVisualHarness = (): Plugin => ({
 
 export default defineConfig({
   plugins: [react(), noVisualHarness()],
+  define: { APP_VERSION: JSON.stringify(tauriConf.version) },
   clearScreen: false,
   build: {
     assetsInlineLimit: 0, // CSP default-src 'self' blocks data: fonts

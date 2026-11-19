@@ -72,6 +72,7 @@
   --focus: #8ab4f8;
   --warning-line: #6b4a12;
   --focus-line: #2c4a7a;
+  --idle: #6b7480;
   background: var(--terminal-bg);
   color: var(--text);
 }
@@ -146,8 +147,8 @@
 .tab-x:focus-visible {
   outline-offset: 0;
 }
-/* Status dot, shape as well as colour (A-07): filled circle = up, hollow circle = connecting,
-   filled diamond = failed, hollow square = closed. */
+/* Status dot, shape as well as colour (A-07): filled circle = up, hollow accent circle = connecting,
+   hollow grey circle = idle (restored, not connected), filled diamond = failed, hollow square = closed. */
 .dot,
 .node {
   flex-shrink: 0;
@@ -162,6 +163,11 @@
   background: transparent;
   border: 1.6px solid var(--accent);
 }
+.dot[data-state="idle"],
+.node[data-state="idle"] {
+  background: transparent;
+  border: 1.4px solid var(--idle);
+}
 .dot[data-state="failed"],
 .node[data-state="failed"] {
   background: var(--danger);
@@ -173,6 +179,60 @@
   background: transparent;
   border: 1.4px solid var(--text-dim);
   border-radius: 1px;
+}
+/* Pinned tabs: a pin before the dot, and a divider between them and the other tabs. */
+.tab-pin {
+  flex-shrink: 0;
+  color: var(--text-dim);
+}
+.tab-divider {
+  flex-shrink: 0;
+  width: 1px;
+  height: 18px;
+  margin: 0 6px 8px;
+  background: var(--border-soft);
+}
+/* The tab context menu (Pin / Close …). */
+.tab-menu-pos {
+  z-index: 30;
+}
+.tab-menu {
+  width: 230px;
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  box-shadow: var(--shadow-menu);
+  font: 13px var(--font-ui);
+}
+.tab-mi {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 8px;
+  border-radius: 5px;
+  color: var(--text);
+  cursor: pointer;
+  outline: none;
+}
+.tab-mi[data-highlighted] {
+  background: var(--line);
+}
+.tab-mi[data-disabled] {
+  color: var(--text-dim);
+  cursor: default;
+}
+.tab-mi kbd {
+  font: 11px var(--font-mono);
+  color: var(--text-dim);
+}
+.tab-menu-sep {
+  height: 1px;
+  margin: 4px 2px;
+  background: var(--line);
 }
 .route-card {
   position: fixed;

@@ -19,6 +19,7 @@
   /* Row and window-button hover; menu, popover and pill borders; text inputs inside popovers. */
   --hover: #1b2028;
   --border-soft: #2c323c;
+  --idle: #6b7480;
   --input-bg: #0b0d10;
   /* Env chip outlines (PROD, STG). */
   --warning-line: #6b4a12;
@@ -54,6 +55,7 @@
   --hover: #e2e6ec;
   /* Light keeps --border's value here: the board's soft border is a dark-theme value and would fall under 3:1. */
   --border-soft: #7b8494;
+  --idle: #6b7480;
   --input-bg: #ffffff;
   --warning-line: #8f5200;
   --focus-line: #1a56db;

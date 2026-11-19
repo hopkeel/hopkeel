@@ -1,0 +1,129 @@
+import { useState, useSyncExternalStore } from "react";
+import { setSetting, useSettings } from "../../state/tabs";
+import { getTheme, onTheme, setTheme, type ThemeChoice } from "../../theme/theme";
+import "./settings.css";
+
+const SECTIONS = ["General", "About"] as const;
+type Section = (typeof SECTIONS)[number];
+const THEMES: readonly [ThemeChoice, string][] = [
+  ["system", "System"],
+  ["light", "Light"],
+  ["dark", "Dark"],
+];
+
+/** Settings tool tab: General (startup, restored tabs, theme) and About. M2 adds more sections. */
+export function Settings() {
+  const [section, setSection] = useState<Section>("General");
+  return (
+    <div className="settings">
+      <nav aria-label="Settings sections" className="set-nav">
+        {SECTIONS.map((s) => (
+          <button
+            key={s}
+            className="set-nav-item"
+            aria-current={section === s ? "page" : undefined}
+            onClick={() => setSection(s)}
+          >
+            {s}
+          </button>
+        ))}
+      </nav>
+      {section === "General" ? <General /> : <About />}
+    </div>
+  );
+}
+
+function General() {
+  const restore = useSettings((s) => s.restoreTabs);
+  const mode = useSettings((s) => s.connectRestored);
+  const theme = useSyncExternalStore(onTheme, getTheme);
+  return (
+    <section aria-label="General settings" className="set-page">
+      <h2>General</h2>
+      <div>
+        <h3>Startup</h3>
+        <div className="set-row">
+          <div className="set-text">
+            <span className="set-label">Restore open tabs on launch</span>
+            <span className="set-note">
+              Reopens the tabs you had open when Hopline closed. Pinned tabs always reopen, even when this is off.
+            </span>
+          </div>
+          <button
+            className="set-switch"
+            role="switch"
+            aria-checked={restore}
+            aria-label="Restore open tabs on launch"
+            onClick={() => setSetting({ restoreTabs: !restore })}
+          />
+        </div>
+        <div className="set-row set-row-top">
+          <div className="set-text set-text-wide">
+            <span className="set-label" id="set-connect">
+              Connect restored tabs
+            </span>
+            <div role="radiogroup" aria-labelledby="set-connect" className="set-radios">
+              <Radio
+                checked={mode === "lazy"}
+                onChange={() => setSetting({ connectRestored: "lazy" })}
+                label="When I open the tab"
+                note="Recommended. Nothing connects until you select it."
+              />
+              <Radio
+                checked={mode === "eager"}
+                onChange={() => setSetting({ connectRestored: "eager" })}
+                label="All at once after unlock"
+                note="Every restored tab connects right after you unlock."
+              />
+            </div>
+          </div>
+          <span />
+        </div>
+      </div>
+      <div>
+        <h3>Appearance</h3>
+        <div className="set-row">
+          <span className="set-label">Theme</span>
+          <div className="set-seg" role="group" aria-label="Theme">
+            {THEMES.map(([id, label]) => (
+              <button key={id} aria-pressed={theme === id} onClick={() => setTheme(id)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+      </div>
+      <p className="set-foot">
+        These settings are kept on this device only. Your open tabs are never written to the vault, and no passwords are
+        stored with them.
+      </p>
+    </section>
+  );
+}
+
+function Radio(p: { checked: boolean; onChange: () => void; label: string; note: string }) {
+  return (
+    <label className="set-radio">
+      <input type="radio" name="connect-restored" checked={p.checked} onChange={p.onChange} />
+      <span>
+        {p.label}
+        <br />
+        <span className="set-note">{p.note}</span>
+      </span>
+    </label>
+  );
+}
+
+function About() {
+  return (
+    <section aria-label="About Hopline" className="set-page">
+      <h2>About</h2>
+      <dl className="set-about">
+        <dt>Version</dt>
+        <dd>{APP_VERSION}</dd>
+        <dt>Licence</dt>
+        <dd>Apache-2.0</dd>
+      </dl>
+    </section>
+  );
+}

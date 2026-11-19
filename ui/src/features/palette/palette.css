@@ -59,3 +59,7 @@
   padding: 12px;
   color: var(--text-dim);
 }
+.pal-item[aria-disabled="true"] {
+  color: var(--text-dim);
+  cursor: default;
+}

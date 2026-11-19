@@ -141,3 +141,62 @@
 .tv-hops .bad {
   color: var(--danger);
 }
+
+/* A restored tab that is not connected (Restore board). */
+.tv-idle {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--terminal-bg);
+}
+.tv-idle-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  width: 380px;
+  padding: 24px 26px;
+  background: var(--bar);
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  color: var(--text);
+}
+.tv-idle-card > .dim {
+  line-height: 1.5;
+}
+.tv-idle-title {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font: 600 18px var(--font-head);
+}
+.tv-idle-title .dot {
+  width: 9px;
+  height: 9px;
+  border-width: 1.5px;
+}
+.tv-idle-route {
+  font: 12px var(--font-mono);
+  color: var(--text-dim);
+}
+.tv-idle-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 4px;
+}
+.tv-idle-actions .btn {
+  height: auto;
+  padding: 7px 14px;
+  border-radius: 7px;
+  font: 500 13px var(--font-ui);
+}
+.tv-idle-actions .btn-primary {
+  border: 1px solid var(--accent);
+}
+.tv-idle-actions kbd {
+  margin-left: 4px;
+  font: 11px var(--font-ui);
+  opacity: 0.7;
+}

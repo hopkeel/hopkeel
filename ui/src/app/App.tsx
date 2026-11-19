@@ -12,7 +12,10 @@ import { RecoveryKeyScreen } from "../features/unlock/RecoveryKeyScreen";
 import { SetupScreen } from "../features/unlock/SetupScreen";
 import { UnlockScreen } from "../features/unlock/UnlockScreen";
 import { CommandPalette } from "../features/palette/CommandPalette";
+import { Settings } from "../features/settings/Settings";
+import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
+import { restoreTabs, selectTab } from "../state/tabs";
 import { onOpenEditor, setActive, toggleRail, useUi } from "../state/ui";
 import {
   HOSTS,
@@ -35,7 +38,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const ids = useSessions(useShallow((s) => Object.keys(s.sessions)));
   // The store holds the active id (set by tab clicks, shortcuts, closing, and sessions.open); a stale id shows Hosts.
   const active = useUi((s) => s.active);
-  // Closable tool tabs (M1: only the Keychain); they stay mounted while hidden.
+  // Closable tool tabs (Keychain, Settings); they stay mounted while hidden.
   const [tools, setTools] = useState<ToolId[]>([]);
   const current =
     active === HOSTS || ids.includes(active) || (isToolId(active) && tools.includes(active)) ? active : HOSTS;
@@ -54,7 +57,8 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const close = useSessions((s) => s.close);
   const closeTab = useCallback(
     (id: string) => {
-      if (id === HOSTS) return;
+      // Hosts and pinned tabs never close (×, middle-click, Ctrl+W, the palette and the tab menu all come here).
+      if (id === HOSTS || useSessions.getState().sessions[id]?.pinned) return;
       const wasActive = useUi.getState().active === id;
       if (wasActive) setActive(HOSTS);
       if (isToolId(id)) setTools((t) => t.filter((x) => x !== id));
@@ -64,11 +68,18 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
     [close],
   );
 
-  // The palette's Close tab command uses the same path as Ctrl+W.
+  // The palette's Close tab command uses the same path as Ctrl+W; its Settings command opens the tool tab.
   useEffect(() => {
-    useUi.setState({ closeTab });
-    return () => useUi.setState({ closeTab: () => {} });
-  }, [closeTab]);
+    useUi.setState({ closeTab, openTool });
+    return () => useUi.setState({ closeTab: () => {}, openTool: () => {} });
+  }, [closeTab, openTool]);
+
+  // Restored tabs come back once the host list has loaded after unlock (restoreTabs runs once per unlock).
+  useEffect(() => {
+    const run = () => void (useHosts.getState().loaded && restoreTabs());
+    run();
+    return useHosts.subscribe(run);
+  }, []);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -93,7 +104,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   return (
     <div className="shell">
       <TitleBar right={<BarActions onOpenPalette={onOpenPalette} />}>
-        <Tabs active={current} onSelect={setActive} onClose={closeTab} onNew={onOpenPalette} tools={tools} />
+        <Tabs active={current} onSelect={selectTab} onClose={closeTab} onNew={onOpenPalette} tools={tools} />
       </TitleBar>
       <div className="panels">
         <div role="tabpanel" id="panel-hosts" aria-labelledby="tab-hosts" className="panel" hidden={current !== HOSTS}>
@@ -110,7 +121,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
             className="panel"
             hidden={current !== id}
           >
-            <PanelBoundary focusId={`tab-${id}`}>{id === "tool:keychain" && <Keychain />}</PanelBoundary>
+            <PanelBoundary focusId={`tab-${id}`}>{id === "tool:keychain" ? <Keychain /> : <Settings />}</PanelBoundary>
           </div>
         ))}
         {ids.map((id) => (

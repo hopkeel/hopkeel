@@ -10,11 +10,18 @@ function apply() {
 dark?.addEventListener?.("change", apply);
 
 export const getTheme = () => choice;
+const listeners = new Set<() => void>();
+/** Subscribes to theme changes (for useSyncExternalStore); returns the unsubscribe. */
+export const onTheme = (f: () => void) => {
+  listeners.add(f);
+  return () => void listeners.delete(f);
+};
 
 /** Applies the choice (system = follow the OS) and remembers it. */
 export function setTheme(t: ThemeChoice) {
   choice = t;
   apply();
+  listeners.forEach((f) => f());
   try {
     localStorage.setItem(KEY, t);
   } catch {

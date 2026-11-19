@@ -13,6 +13,7 @@ import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut 
 import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { Rail } from "../rail/Rail";
+import { IdleCard } from "./IdleCard";
 import "./terminal.css";
 import { termOptions } from "./termOptions";
 import { useSession } from "./useSession";
@@ -124,7 +125,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
 
   useEffect(() => {
     // oxlint-disable-next-line react/immutability -- xterm options are its imperative API, not React data
-    if (term) term.options.disableStdin = s?.state === "closed";
+    if (term) term.options.disableStdin = s?.state === "closed" || s?.state === "idle";
   }, [term, s?.state]);
 
   useSession(sessionId, term);
@@ -196,6 +197,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
               ))}
             </ol>
           )}
+          {s.state === "idle" && <IdleCard sessionId={sessionId} />}
           {s.state === "closed" && (
             <div className="tv-closed" role="status">
               {mismatch && s.error ? (

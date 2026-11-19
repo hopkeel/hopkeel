@@ -1,0 +1,44 @@
+import { useEffect, useRef } from "react";
+import { useHosts } from "../../state/hosts";
+import { useSessions } from "../../state/sessions";
+import { useUi } from "../../state/ui";
+
+/** A restored tab that is shown but not connecting: Connect (or Enter, which lands on it) starts it. */
+export function IdleCard({ sessionId }: { sessionId: string }) {
+  const s = useSessions((x) => x.sessions[sessionId]);
+  const route = useHosts((h) => {
+    const host = s?.hostId ? h.hosts.find((x) => x.id === s.hostId) : undefined;
+    return host?.chain_labels.length ? `via ${host.chain_labels.join(" → ")}` : "direct";
+  });
+  const shown = useUi((u) => u.active === sessionId);
+  const connect = useRef<HTMLButtonElement>(null);
+  // Focus lands on Connect whenever the card is on screen, so Enter connects (autoFocus cannot: the panel may be hidden).
+  useEffect(() => {
+    if (shown) connect.current?.focus();
+  }, [shown]);
+  if (!s) return null;
+  return (
+    <div className="tv-idle" role="status">
+      <div className="tv-idle-card">
+        <div className="tv-idle-title">
+          <span className="dot" data-state="idle" aria-hidden="true" />
+          <span>{s.title}</span>
+        </div>
+        <span className="dim">
+          Not connected. This tab was restored from your last session; it connects when you ask.
+        </span>
+        <span className="tv-idle-route">{route}</span>
+        <div className="tv-idle-actions">
+          <button ref={connect} className="btn btn-primary" onClick={() => useSessions.getState().reconnect(sessionId)}>
+            Connect <kbd>Enter</kbd>
+          </button>
+          {!s.pinned && (
+            <button className="btn" onClick={() => useUi.getState().closeTab(sessionId)}>
+              Close tab
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

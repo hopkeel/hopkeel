@@ -4,6 +4,7 @@ import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { listCommands } from "./commands";
 import { fuzzy } from "./fuzzy";
+import { isQuick } from "./quick";
 import { DIALOG_MODAL } from "../prompts/dialog";
 import "./palette.css";
 
@@ -12,27 +13,10 @@ type Item = {
   section: "Quick connect" | "Hosts" | "Actions";
   label: string;
   shortcut?: string;
+  disabled?: boolean;
   run: () => void | Promise<unknown>;
 };
 
-/** Mirrors `parse_quick` in src-tauri/src/commands/session.rs: `[user@]host[:port]`, `[v6]` brackets, port 1-65535, one `@`. */
-export function isQuick(s: string): boolean {
-  if (!s || /\s/.test(s)) return false;
-  const at = s.split("@");
-  if (at.length > 2 || (at.length === 2 && !at[0])) return false;
-  const rest = at[at.length - 1] ?? "";
-  let host: string | undefined, port: string | undefined;
-  if (rest.startsWith("[")) {
-    const m = /^\[([^\]]*)\](?::(.*))?$/.exec(rest);
-    if (!m) return false;
-    [, host, port] = m;
-  } else {
-    const c = rest.indexOf(":");
-    [host, port] = c < 0 ? [rest, undefined] : [rest.slice(0, c), rest.slice(c + 1)];
-  }
-  if (!host) return false;
-  return port === undefined || (/^\d+$/.test(port) && +port >= 1 && +port <= 65535);
-}
 const isBareHost = (q: string) => q === "localhost" || (/^[A-Za-z0-9.-]+$/.test(q) && /[.-]/.test(q));
 const CAP = 50;
 
@@ -62,6 +46,7 @@ export function buildItems(q: string, hosts: ReturnType<typeof useHosts.getState
     section: "Actions",
     label: c.title,
     shortcut: c.shortcut,
+    disabled: c.disabled?.(),
     run: c.run,
   }));
   const items = [...hostItems.slice(0, 40), ...actions];
@@ -95,7 +80,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   }, [cur, items]);
 
   function run(i: Item | undefined) {
-    if (!i) return;
+    if (!i || i.disabled) return;
     onClose();
     void i.run();
   }
@@ -158,6 +143,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
                         role="option"
                         id={`pal-${it.id}`}
                         aria-selected={i === cur}
+                        aria-disabled={it.disabled || undefined}
                         className="pal-item"
                         onMouseMove={() => setAt(i)}
                         onClick={() => run(it)}

@@ -1,0 +1,159 @@
+// Device-local tab restore and the General settings. Never the vault: only host ids and quick targets are stored.
+import { create } from "zustand";
+import { isStorableQuick } from "../features/palette/quick";
+import { useHosts } from "./hosts";
+import { useSessions, type Restored, type Session } from "./sessions";
+import { setActive, useUi } from "./ui";
+
+export type ConnectMode = "lazy" | "eager";
+export type Settings = { restoreTabs: boolean; connectRestored: ConnectMode };
+export type SavedTab = ({ kind: "host"; hostId: string } | { kind: "quick"; target: string }) & { pinned: boolean };
+export type SavedTabs = { tabs: SavedTab[]; active: number | null };
+
+export const SETTINGS_KEY = "hopline.settings.v1";
+export const TABS_KEY = "hopline.tabs.v1";
+const DEFAULTS: Settings = { restoreTabs: true, connectRestored: "lazy" };
+const EMPTY: SavedTabs = { tabs: [], active: null };
+
+const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
+const readJson = (key: string): unknown => {
+  const raw = localStorage.getItem(key);
+  return raw ? JSON.parse(raw) : null;
+};
+
+export function readSettings(): Settings {
+  try {
+    const p = readJson(SETTINGS_KEY);
+    if (!isRecord(p)) return DEFAULTS;
+    return {
+      restoreTabs: typeof p.restoreTabs === "boolean" ? p.restoreTabs : DEFAULTS.restoreTabs,
+      connectRestored: p.connectRestored === "eager" ? "eager" : "lazy",
+    };
+  } catch {
+    return DEFAULTS;
+  }
+}
+export const useSettings = create<Settings>(() => readSettings());
+export function setSetting(patch: Partial<Settings>) {
+  useSettings.setState(patch);
+  const s = useSettings.getState();
+  try {
+    localStorage.setItem(
+      SETTINGS_KEY,
+      JSON.stringify({ restoreTabs: s.restoreTabs, connectRestored: s.connectRestored }),
+    );
+  } catch {
+    /* not persisted */
+  }
+}
+
+function toTab(v: unknown): SavedTab | null {
+  if (!isRecord(v) || typeof v.pinned !== "boolean") return null;
+  if (v.kind === "host" && typeof v.hostId === "string" && v.hostId)
+    return { kind: "host", hostId: v.hostId, pinned: v.pinned };
+  if (v.kind === "quick" && typeof v.target === "string" && isStorableQuick(v.target))
+    return { kind: "quick", target: v.target, pinned: v.pinned };
+  return null;
+}
+
+/** The saved list; anything malformed is dropped entry by entry, and an unreadable store reads as empty. */
+export function readTabs(): SavedTabs {
+  try {
+    const p = readJson(TABS_KEY);
+    if (!isRecord(p) || !Array.isArray(p.tabs)) return EMPTY;
+    const all = p.tabs.map(toTab);
+    const tabs = all.filter((t): t is SavedTab => t !== null);
+    const at = typeof p.active === "number" && all[p.active] ? all[p.active] : null;
+    return { tabs, active: at ? tabs.indexOf(at) : null };
+  } catch {
+    return EMPTY;
+  }
+}
+
+/** The strip's session order: pinned first, then the rest, each in opening order. */
+export const tabOrder = (sessions: Readonly<Record<string, Pick<Session, "pinned">>>) => {
+  const ids = Object.keys(sessions);
+  return [...ids.filter((id) => sessions[id]?.pinned), ...ids.filter((id) => !sessions[id]?.pinned)];
+};
+
+function snapshot(): SavedTabs {
+  const { sessions } = useSessions.getState();
+  const all = useSettings.getState().restoreTabs;
+  const kept = tabOrder(sessions).flatMap((id) => {
+    const s = sessions[id];
+    if (!s || (!all && !s.pinned)) return [];
+    const { hostId, quick } = s.target;
+    const t: SavedTab | null = hostId
+      ? { kind: "host", hostId, pinned: s.pinned }
+      : quick && isStorableQuick(quick)
+        ? { kind: "quick", target: quick, pinned: s.pinned }
+        : null;
+    return t ? [{ id, t }] : [];
+  });
+  const i = kept.findIndex((k) => k.id === useUi.getState().active);
+  return { tabs: kept.map((k) => k.t), active: i < 0 ? null : i };
+}
+
+// Saving is live from restore (after unlock) until lock, so a lock's emptied session list never overwrites the save.
+let live = false;
+let timer: ReturnType<typeof setTimeout> | undefined;
+/** Writes the current tabs now (no-op while locked or before restore). */
+export function flushTabs() {
+  clearTimeout(timer);
+  timer = undefined;
+  if (!live) return;
+  try {
+    localStorage.setItem(TABS_KEY, JSON.stringify(snapshot()));
+  } catch {
+    /* not persisted */
+  }
+}
+const schedule = () => {
+  if (!live) return;
+  clearTimeout(timer);
+  timer = setTimeout(flushTabs, 300);
+};
+useSessions.subscribe(schedule);
+useSettings.subscribe(schedule);
+useUi.subscribe((s, prev) => s.active !== prev.active && schedule());
+if (typeof window !== "undefined") window.addEventListener("beforeunload", flushTabs);
+
+/** Before a lock clears the sessions: save them, then stop saving until the next restore. */
+export function suspendTabs() {
+  flushTabs();
+  live = false;
+}
+
+/**
+ * Once per unlock, after the host list has loaded: reopens the saved tabs as idle sessions (deleted hosts dropped;
+ * with restore off, only pinned ones), selects the saved active tab, and connects per the setting.
+ */
+export function restoreTabs() {
+  if (live) return;
+  live = true;
+  const { restoreTabs: all, connectRestored } = useSettings.getState();
+  const hosts = new Map(useHosts.getState().hosts.map((h) => [h.id, h]));
+  const saved = readTabs();
+  const keep = saved.tabs.flatMap((t, i): { i: number; r: Restored }[] => {
+    if (!all && !t.pinned) return [];
+    if (t.kind === "quick")
+      return [{ i, r: { target: { hostId: null, quick: t.target }, title: t.target, pinned: t.pinned } }];
+    const h = hosts.get(t.hostId);
+    return h ? [{ i, r: { target: { hostId: h.id, quick: null }, title: h.label, pinned: t.pinned } }] : [];
+  });
+  const ids = useSessions.getState().restore(keep.map((k) => k.r));
+  const active = ids[keep.findIndex((k) => k.i === saved.active)];
+  if (active) setActive(active);
+  const { reconnect } = useSessions.getState();
+  for (const id of connectRestored === "eager" ? ids : active ? [active] : []) reconnect(id);
+  schedule();
+}
+
+/** Selects a tab. In "when I open the tab" mode, newly selecting an idle (restored) tab starts its connect. */
+export function selectTab(id: string) {
+  const was = useUi.getState().active;
+  setActive(id);
+  const s = useSessions.getState().sessions[id];
+  if (was !== id && s?.state === "idle" && useSettings.getState().connectRestored === "lazy")
+    useSessions.getState().reconnect(id);
+}
