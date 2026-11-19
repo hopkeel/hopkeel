@@ -119,8 +119,8 @@ test("AuthPromptDialog masks non-echo prompts", () => {
         name: "",
         instructions: "",
         prompts: [
-          { text: "Password", echo: false },
-          { text: "Code", echo: true },
+          { text: "Password", echo: false, vault_code: null, code_rejected: false },
+          { text: "Code", echo: true, vault_code: null, code_rejected: false },
         ],
       }}
       onSubmit={() => {}}

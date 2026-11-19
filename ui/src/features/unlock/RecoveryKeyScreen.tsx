@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { copyText } from "../../app/clipboard";
 import "./unlock.css";
 
 export function RecoveryKeyScreen({ recoveryKey, onDone }: { recoveryKey: string; onDone: () => void }) {
@@ -7,7 +8,7 @@ export function RecoveryKeyScreen({ recoveryKey, onDone }: { recoveryKey: string
 
   // M4 adds clipboard auto-clear; until then the key stays on the clipboard.
   const copy = () =>
-    navigator.clipboard.writeText(recoveryKey).then(
+    copyText(recoveryKey).then(
       () => setNote("Copied."),
       () => setNote("Copy failed."),
     );

@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { commands, type HostForm } from "../../bindings";
+import { useEffect, useMemo, useState } from "react";
+import { commands, type HostForm, type TotpTarget } from "../../bindings";
+import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useHosts } from "../../state/hosts";
 import {
   EMPTY_TERM,
@@ -65,6 +66,7 @@ export function HostEditor({
   const [folderText, setFolderText] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const identities = useHosts((s) => s.identities);
+  const totpTarget = useMemo<TotpTarget | null>(() => (hostId ? { type: "Host", value: hostId } : null), [hostId]);
 
   // `folder` must be referentially stable (the caller passes state or a constant), or this reloads the form.
   useEffect(() => {
@@ -193,6 +195,7 @@ export function HostEditor({
             onChange={(v) => set(fromIdentityChoice(v))}
           />
         </InheritRow>
+        <TotpField target={totpTarget} />
 
         <h3>Route</h3>
         <InheritRow

@@ -22,6 +22,7 @@ vi.mock("../../bindings", () => ({
     })),
     getFolderSettings: vi.fn(async (f: string[]) => (f.join("/") === "prod" ? { ...empty, identity: "i1" } : empty)),
     saveHost: vi.fn(async () => "h1"),
+    totpCode: vi.fn(async () => null),
     listHosts: vi.fn(async () => []),
     listViews: vi.fn(async () => []),
     recentHosts: vi.fn(async () => []),

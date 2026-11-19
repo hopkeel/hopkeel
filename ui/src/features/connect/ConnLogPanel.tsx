@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { copyText } from "../../app/clipboard";
 import type { LogEntry } from "../../state/sessions";
 
 const pad = (n: number, w = 2) => String(n).padStart(w, "0");
@@ -44,8 +45,7 @@ export function ConnLogPanel({
   };
   const copy = () => {
     const done = (n: string) => setNote(n);
-    if (!navigator.clipboard) return done("Copy failed.");
-    navigator.clipboard.writeText(logText(log, start)).then(
+    copyText(logText(log, start)).then(
       () => done("Copied."),
       () => done("Copy failed."),
     );

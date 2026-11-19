@@ -8,6 +8,7 @@ const h = (id: string) => ({
   port: 22,
   tags: [],
   chain_labels: [],
+  totp: false,
   username: null,
   identity: null,
   auth: null,

@@ -8,6 +8,7 @@ import { LOCAL_ROUTE } from "../local/LocalRow";
 import { useHostOs } from "../os/osCache";
 import { osGlyph, osName } from "../os/osGlyph";
 import { OsGlyph } from "../os/OsGlyph";
+import { TotpCard } from "../totp/TotpCard";
 import { registerRailCard } from "./cards";
 import type { RailCardCtx } from "./cards";
 
@@ -140,6 +141,14 @@ registerRailCard({
         </Row>
       </dl>
     ),
+});
+
+registerRailCard({
+  id: "core.totp",
+  title: "One-time code",
+  order: 25,
+  // Only for a saved host that resolves a code (its own, a folder's or its identity's).
+  render: ({ host: h, session }) => (h?.totp && !session?.target.local ? <TotpCard hostId={h.id} /> : null),
 });
 
 registerRailCard({

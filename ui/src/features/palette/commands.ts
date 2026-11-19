@@ -1,6 +1,7 @@
 import { IS_MAC } from "../../app/platform";
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
+import { copyCode } from "../totp/TotpCard";
 import { openLocal } from "../local/local";
 import { useSessions } from "../../state/sessions";
 import { suspendTabs } from "../../state/tabs";
@@ -125,4 +126,22 @@ registerCommand({
   title: "Show hidden cards",
   keywords: ["rail", "cards", "sidebar", "restore"],
   run: showCards,
+});
+
+/** The active tab's saved host id, when that host resolves a one-time code. */
+const activeTotpHost = () => {
+  const hostId = useSessions.getState().sessions[useUi.getState().active]?.target.hostId;
+  return useHosts.getState().hosts.find((h) => h.id === hostId && h.totp)?.id ?? null;
+};
+registerCommand({
+  id: "totp.copy",
+  title: "Copy one-time code",
+  keywords: ["totp", "otp", "2fa", "verification", "code", "clipboard"],
+  run: async () => {
+    const hostId = activeTotpHost();
+    if (!hostId) return;
+    const c = await commands.totpCode({ type: "Host", value: hostId });
+    if (c) await copyCode(c.code);
+  },
+  disabled: () => activeTotpHost() === null,
 });

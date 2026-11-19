@@ -13,6 +13,7 @@ vi.mock("../../bindings", () => ({
       has_password: true,
     })),
     saveIdentity: vi.fn(async () => "i1"),
+    totpCode: vi.fn(async () => null),
     listHosts: vi.fn(async () => []),
     listViews: vi.fn(async () => []),
     recentHosts: vi.fn(async () => []),
@@ -32,7 +33,7 @@ it("IdentityEditor never renders password value", async () => {
   expect(pw).toHaveValue("");
   expect(screen.getByText(/password saved/i)).toBeInTheDocument();
   await userEvent.type(pw, "hunter2");
-  await userEvent.click(screen.getByRole("button", { name: /save/i }));
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(commands.saveIdentity).toHaveBeenCalledWith(expect.objectContaining({ password: "hunter2" })),
   );

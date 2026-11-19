@@ -1,0 +1,108 @@
+.totp-ring {
+  flex-shrink: 0;
+}
+.totp-ring circle {
+  fill: none;
+  stroke-width: 2.4;
+}
+.totp-ring-track {
+  stroke: var(--line);
+}
+.totp-ring-arc {
+  stroke: var(--accent);
+  stroke-linecap: round;
+  stroke-dasharray: 56.5;
+  transform: rotate(-90deg);
+  transform-origin: 50% 50%;
+  animation: totp-tick var(--ring-period) linear infinite;
+  animation-delay: var(--ring-delay);
+}
+@keyframes totp-tick {
+  from {
+    stroke-dashoffset: 0;
+  }
+  to {
+    stroke-dashoffset: 56.5;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .totp-ring-arc {
+    animation: none;
+    stroke-dashoffset: var(--ring-static);
+  }
+}
+.totp-code {
+  font: 600 20px var(--font-mono);
+  letter-spacing: 0.18em;
+}
+.totp-box {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--input-bg);
+}
+.totp-box .grow {
+  flex-grow: 1;
+}
+.totp-field {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.totp-paste {
+  display: flex;
+  gap: 8px;
+}
+.totp-paste input {
+  flex-grow: 1;
+  min-width: 0;
+}
+.totp-opt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+}
+.totp-opt-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.totp-note {
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.55;
+}
+.totp-send {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-left: 0;
+}
+.totp-card {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.totp-card .totp-code {
+  font-size: 22px;
+}
+.totp-card .grow {
+  flex-grow: 1;
+}
+.totp-filled {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent-text);
+  font-size: 12.5px;
+}
+.totp-filled-input {
+  font-family: var(--font-mono);
+  letter-spacing: 0.12em;
+  border-color: var(--selected-line);
+}

@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { commands, type FolderSettingsForm } from "../../bindings";
+import { useEffect, useMemo, useState } from "react";
+import { commands, type FolderSettingsForm, type TotpTarget } from "../../bindings";
+import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useHosts } from "../../state/hosts";
 import {
   EMPTY_TERM,
@@ -35,6 +36,7 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
   const [env, setEnv] = useState("");
   const [overriding, setOverriding] = useState<string[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const totpTarget = useMemo<TotpTarget>(() => ({ type: "Folder", value: folder }), [folder]);
   const inside = hosts.filter((h) => under(folder, h.folder));
   const subfolders = new Set(inside.filter((h) => h.folder.length > folder.length).map((h) => h.folder[folder.length]))
     .size;
@@ -128,6 +130,7 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
               onChange={(v) => set(fromIdentityChoice(v))}
             />
           </InheritRow>
+          <TotpField target={totpTarget} />
           <h3>Route</h3>
           <InheritRow
             label="Jump through"

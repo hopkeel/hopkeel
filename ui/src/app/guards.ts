@@ -34,7 +34,12 @@ export function isAppError(x: unknown): x is AppError {
 export const toAppError = (x: unknown): AppError =>
   isAppError(x) ? x : { kind: "Error", message: isObj(x) && isStr(x.message) ? x.message : String(x), details: null };
 
-const isKiPrompt = (x: unknown): x is KiPrompt => isObj(x) && isStr(x.text) && typeof x.echo === "boolean";
+const isKiPrompt = (x: unknown): x is KiPrompt =>
+  isObj(x) &&
+  isStr(x.text) &&
+  typeof x.echo === "boolean" &&
+  (x.vault_code === null || isStr(x.vault_code)) &&
+  typeof x.code_rejected === "boolean";
 
 const KIND_CHECKS: Record<PromptRequest["kind"]["type"], (k: Obj) => boolean> = {
   HostKey: (k) => isStr(k.hop) && isStr(k.host) && isPort(k.port) && isStr(k.fingerprint) && isStr(k.randomart),

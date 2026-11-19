@@ -1,19 +1,58 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { useState } from "react";
-import type { PromptKind } from "../../bindings";
+import { useEffect, useRef, useState } from "react";
+import type { KiPrompt, PromptKind } from "../../bindings";
+import { CodeRing } from "../totp/CodeRing";
 import { DIALOG_MODAL } from "./dialog";
+import "../totp/totp.css";
 import "./prompts.css";
 
 type Auth = Extract<PromptKind, { type: "KeyboardInteractive" | "Passphrase" }>;
 
+/** A code filled from the vault is sent after this many seconds unless the user edits it. */
+export const SEND_IN = 2;
+
+const PASSPHRASE: readonly KiPrompt[] = [
+  { text: "Key passphrase", echo: false, vault_code: null, code_rejected: false },
+];
+
 /** onSubmit gets answers (KI) or one passphrase; null cancels. Values live only in local state and are cleared on send. */
 export function AuthPromptDialog({ kind, onSubmit }: { kind: Auth; onSubmit: (answers: string[] | null) => void }) {
-  const prompts = kind.type === "Passphrase" ? [{ text: "Key passphrase", echo: false }] : kind.prompts;
-  const [vals, setVals] = useState<string[]>(() => prompts.map(() => ""));
+  const prompts = kind.type === "Passphrase" ? PASSPHRASE : kind.prompts;
+  const [vals, setVals] = useState<string[]>(() => prompts.map((p) => p.vault_code ?? ""));
+  const filled = prompts.findIndex((p) => p.vault_code !== null);
+  const [counting, setCounting] = useState(filled >= 0);
+  const [left, setLeft] = useState(SEND_IN);
+  const [announce, setAnnounce] = useState("");
+  const inputs = useRef<(HTMLInputElement | null)[]>([]);
   const send = (a: string[] | null) => {
+    setCounting(false);
     setVals(prompts.map(() => ""));
     onSubmit(a);
   };
+  // The timer below sends whatever the latest render would send.
+  const sendLatest = useRef(() => {});
+  useEffect(() => {
+    sendLatest.current = () => send(vals);
+  });
+  useEffect(() => {
+    if (!counting) return;
+    // Filled in just after mount, so the live region announces it (text present at mount is often not read).
+    const say = setTimeout(() => setAnnounce("Code filled from vault"), 100);
+    const tick = setInterval(() => setLeft((l) => Math.max(1, l - 1)), 1000);
+    const go = setTimeout(() => sendLatest.current(), SEND_IN * 1000);
+    return () => {
+      clearTimeout(say);
+      clearInterval(tick);
+      clearTimeout(go);
+    };
+  }, [counting]);
+  const edit = () => {
+    setCounting(false);
+    const el = inputs.current[filled];
+    el?.focus();
+    el?.select();
+  };
+
   return (
     <Dialog.Root open modal={DIALOG_MODAL} disablePointerDismissal onOpenChange={(o) => !o && send(null)}>
       <Dialog.Portal>
@@ -33,24 +72,60 @@ export function AuthPromptDialog({ kind, onSubmit }: { kind: Auth; onSubmit: (an
             style={{ display: "contents" }}
           >
             {prompts.map((p, i) => (
+              // Prompts are a fixed list for the dialog's lifetime: the index is their identity.
               <label key={i}>
                 {p.text}
                 <input
-                  type={p.echo ? "text" : "password"}
+                  ref={(el) => {
+                    inputs.current[i] = el;
+                  }}
+                  type={p.echo || i === filled ? "text" : "password"}
+                  className={i === filled ? "totp-filled-input" : undefined}
                   autoFocus={i === 0}
                   autoComplete="off"
+                  spellCheck={false}
                   value={vals[i]}
-                  onChange={(e) => setVals(vals.map((v, j) => (j === i ? e.target.value : v)))}
+                  onChange={(e) => {
+                    setCounting(false);
+                    setVals(vals.map((v, j) => (j === i ? e.target.value : v)));
+                  }}
                 />
+                {p.code_rejected && (
+                  <span role="alert" className="err">
+                    The code from the vault was rejected
+                  </span>
+                )}
               </label>
             ))}
+            {counting && (
+              <span className="totp-filled">
+                <CodeRing period={SEND_IN} remaining={SEND_IN} />
+                Filled from the vault · sends in {left} s
+              </span>
+            )}
+            <span role="status" className="sr">
+              {announce}
+            </span>
             <div className="dlg-actions">
-              <button type="button" className="btn" onClick={() => send(null)}>
-                Cancel
-              </button>
-              <button type="submit" className="btn btn-primary">
-                Continue
-              </button>
+              {counting ? (
+                <>
+                  <button type="button" className="btn" onClick={edit}>
+                    Edit code
+                  </button>
+                  <button type="submit" className="btn btn-primary">
+                    Send now
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button type="button" className="btn" onClick={() => send(null)}>
+                    Cancel
+                  </button>
+                  <button type="submit" className="btn btn-primary">
+                    Continue
+                  </button>
+                </>
+              )}
             </div>
           </form>
         </Dialog.Popup>

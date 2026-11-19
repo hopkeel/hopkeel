@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { copyText } from "../../app/clipboard";
 import { commands, type ImportReportDto, type KeySummary, type KeyType } from "../../bindings";
 import { errText, mutate, useHosts } from "../../state/hosts";
 import { Confirm, Modal, isKeyType, pickFile } from "./common";
@@ -137,7 +138,7 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
   }, [k.id]);
 
   const copy = () =>
-    navigator.clipboard.writeText(pub).then(
+    copyText(pub).then(
       () => setNote("Copied."),
       () => setNote("Copy failed."),
     );

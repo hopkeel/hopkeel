@@ -18,6 +18,7 @@ const base: HostSummary = {
   port: 22,
   tags: ["web"],
   chain_labels: [],
+  totp: false,
   username: null,
   identity: null,
   auth: null,
@@ -261,17 +262,17 @@ it("checklist groups by provider; the group checkbox toggles all and is partiall
     .map((g) => g.getAttribute("aria-label"))
     .filter((n) => n !== "Show");
   expect(groups).toEqual(["Built into Hopline", "Host Stats"]);
-  expect(dlg).toHaveTextContent("6 of 6 shown");
+  expect(dlg).toHaveTextContent("7 of 7 shown");
   const core = within(dlg).getByRole("checkbox", { name: "Built into Hopline" });
   fireEvent.click(within(dlg).getByRole("checkbox", { name: "Tunnels" }));
   expect(core).toBePartiallyChecked();
-  expect(dlg).toHaveTextContent("4 of 5");
+  expect(dlg).toHaveTextContent("5 of 6");
   fireEvent.click(core); // mixed -> show all
   expect(core).toBeChecked();
   fireEvent.click(core); // all -> hide all
   expect(core).not.toBeChecked();
   expect(core).not.toBePartiallyChecked();
-  expect(screen.getByText("5 hidden cards")).toBeInTheDocument();
+  expect(screen.getByText("6 hidden cards")).toBeInTheDocument();
 });
 
 it("checklist filter, segmented control and reset", () => {

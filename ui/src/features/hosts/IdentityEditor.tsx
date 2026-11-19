@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
-import { commands, type AuthType, type KeyType } from "../../bindings";
+import { useEffect, useMemo, useState } from "react";
+import { commands, type AuthType, type KeyType, type TotpTarget } from "../../bindings";
+import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useHosts } from "../../state/hosts";
 import { isKeyType, pickFile } from "./common";
 
@@ -19,6 +20,10 @@ type KeyMode = "generate" | "saved" | "import";
 export function IdentityEditor({ identityId, onDone }: { identityId: string | null; onDone: (id: string) => void }) {
   const keys = useHosts((s) => s.keys);
   const vault = useHosts((s) => s.vault);
+  const totpTarget = useMemo<TotpTarget | null>(
+    () => (identityId ? { type: "Identity", value: identityId } : null),
+    [identityId],
+  );
   const [label, setLabel] = useState("");
   const [username, setUsername] = useState("");
   const [auth, setAuth] = useState<AuthType>("key");
@@ -238,6 +243,7 @@ export function IdentityEditor({ identityId, onDone }: { identityId: string | nu
           </label>
         </>
       )}
+      <TotpField target={totpTarget} />
       {err && (
         <p role="alert" className="err">
           {err}
