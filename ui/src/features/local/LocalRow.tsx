@@ -118,6 +118,8 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
   ) : (
     <div className="tile" {...row}>
       <div role="gridcell" className="tile-top">
+        {/* Where a host tile has its checkbox, so the glyphs line up. */}
+        <span className="tile-nocheck" aria-hidden="true" />
         {mark}
         <span className="ht-name">{LOCAL_TITLE}</span>
         {actions}

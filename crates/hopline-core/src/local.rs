@@ -31,7 +31,8 @@ pub struct LocalSpec {
 
 const READ_CHUNK: usize = 64 * 1024;
 const QUEUE: usize = 64;
-/// How long a hung-up shell gets before its process group is killed.
+/// How long a hung-up shell gets before its session is killed.
+#[cfg(unix)]
 const GRACE: Duration = Duration::from_secs(1);
 /// How long output still in flight may delay `Exit` after the shell exits.
 const DRAIN: Duration = Duration::from_millis(500);
@@ -158,8 +159,8 @@ impl LocalShell {
         }
     }
 
-    /// Ends the shell without waiting: hang up its process group (a shell passes that on to its
-    /// jobs), then kill the group if the shell is still there after `GRACE`. Once only.
+    /// Ends the shell without waiting: hang up its session (the shell and every job), then kill the
+    /// session if the shell is still there after `GRACE`. Once only.
     pub fn terminate(&self) {
         if self.ending.swap(true, SeqCst) || self.exited.load(SeqCst) {
             return;
@@ -170,36 +171,36 @@ impl LocalShell {
             let spawned = std::thread::Builder::new()
                 .name("hopline-pty-end".into())
                 .spawn(move || {
-                    signal_group(pid, "HUP");
+                    signal_session(pid, "HUP");
                     std::thread::sleep(GRACE);
                     if !exited.load(SeqCst) {
-                        signal_group(pid, "KILL");
+                        signal_session(pid, "KILL");
                     }
                 });
             if spawned.is_err() {
-                signal_group(pid, "KILL");
+                signal_session(pid, "KILL");
             }
         }
         #[cfg(windows)]
         self.kill();
     }
 
-    /// Hangs up the process group now (Unix; nothing on Windows). For app quit, before `kill`.
+    /// Hangs up the session now (Unix; nothing on Windows). For app quit, before `kill`.
     pub fn hangup(&self) {
         #[cfg(unix)]
         if let (Some(pid), false) = (self.pid, self.exited.load(SeqCst)) {
-            signal_group(pid, "HUP");
+            signal_session(pid, "HUP");
         }
     }
 
-    /// Kills the process group now (the process on Windows).
+    /// Kills the session now (the process on Windows).
     pub fn kill(&self) {
         if self.exited.load(SeqCst) {
             return;
         }
         #[cfg(unix)]
         if let Some(pid) = self.pid {
-            signal_group(pid, "KILL");
+            signal_session(pid, "KILL");
         }
         #[cfg(windows)]
         {
@@ -258,10 +259,10 @@ struct End {
 fn wait_loop(mut child: Box<dyn Child + Send + Sync>, end: End, tx: mpsc::Sender<ShellEvent>) {
     let status = child.wait();
     end.exited.store(true, SeqCst);
-    // What the shell left in its group would outlive the tab and hold the pty open.
+    // What the shell left behind would outlive the tab and hold the pty open.
     #[cfg(unix)]
     if let Some(pid) = end.pid {
-        signal_group(pid, "KILL");
+        signal_session(pid, "KILL");
     }
     #[cfg(not(unix))]
     let _ = end.pid;
@@ -283,25 +284,40 @@ fn wait_loop(mut child: Box<dyn Child + Send + Sync>, end: End, tx: mpsc::Sender
     let _ = tx.blocking_send(ShellEvent::Closed(None));
 }
 
-/// Signals the process group led by `pid` (the shell is a session leader, so its pid is the group id).
+/// Signals the shell's process group and every other process in its session: an interactive shell
+/// gives each job its own group, and not every shell passes a hang-up on to them. The shell is a
+/// session leader, so its pid is both ids, and the kernel never reuses it while either is in use.
 #[cfg(unix)]
-fn signal_group(pid: u32, sig: &str) {
-    // 0 and 1 would mean our own group and every process.
+fn signal_session(pid: u32, sig: &str) {
+    // 0 and 1 would mean our own group or session, and every process.
     if pid <= 1 {
         return;
     }
-    // shortcut: kill(1) as no unsafe is allowed (no killpg) and only one new dependency; use a safe
-    // killpg (rustix) if a second dependency is ever allowed.
-    let kill = ["/bin/kill", "/usr/bin/kill"]
-        .into_iter()
-        .find(|p| std::path::Path::new(p).exists())
-        .unwrap_or("kill");
-    let _ = std::process::Command::new(kill)
-        .args(["-s", sig, "--", &format!("-{pid}")])
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    // shortcut: kill(1) and pkill(1), as no unsafe is allowed (no killpg) and only one new dependency;
+    // use a safe killpg plus a session walk (rustix) if a second dependency is ever allowed.
+    let tool = |names: [&'static str; 2], fallback: &'static str| {
+        names
+            .into_iter()
+            .find(|p| std::path::Path::new(p).exists())
+            .unwrap_or(fallback)
+    };
+    let run = |prog: &str, args: &[&str]| {
+        let _ = std::process::Command::new(prog)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    };
+    let (group, session, flag) = (format!("-{pid}"), pid.to_string(), format!("-{sig}"));
+    run(
+        tool(["/bin/kill", "/usr/bin/kill"], "kill"),
+        &["-s", sig, "--", &group],
+    );
+    run(
+        tool(["/usr/bin/pkill", "/bin/pkill"], "pkill"),
+        &[&flag, "-s", &session],
+    );
 }
 
 /// This device's OS, for the built-in "This device" host. Blocking (Linux reads os-release).
@@ -361,7 +377,15 @@ mod tests {
         while !stop(&out) {
             match tokio::time::timeout_at(deadline, shell.events.recv()).await {
                 Ok(Some(ShellEvent::Data(b))) => out.push_str(&String::from_utf8_lossy(&b)),
-                Ok(Some(e)) => evs.push(e),
+                // The app stops at Closed too: a process outside the shell's group may keep the
+                // reader (and so the channel) open.
+                Ok(Some(e)) => {
+                    let last = matches!(e, ShellEvent::Closed(_));
+                    evs.push(e);
+                    if last {
+                        break;
+                    }
+                }
                 Ok(None) => break,
                 Err(_) => panic!("timed out; output so far: {out:?}"),
             }
@@ -451,6 +475,27 @@ mod tests {
             assert!(gone(pid).await, "shell left running: {script}");
             assert!(gone(child).await, "child orphaned: {script}");
         }
+    }
+
+    /// An interactive shell puts each job in its own group: the hang-up it passes on ends them.
+    #[tokio::test]
+    async fn terminate_ends_an_interactive_shells_background_job() {
+        let mut s = sh(&["-i"], home());
+        s.write(b"sleep 300 &\necho child=$!\n").await.unwrap();
+        let num = |o: &str| {
+            o.split("child=")
+                .filter_map(|r| r.split(|c: char| !c.is_ascii_digit()).next())
+                .find_map(|d| d.parse::<u32>().ok())
+        };
+        let (out, _) = read_until(&mut s, |o| num(o).is_some()).await;
+        let child = num(&out).unwrap();
+        let pid = s.pid().unwrap();
+        assert!(alive(child));
+        s.terminate();
+        let (_, evs) = read_until(&mut s, |_| false).await;
+        assert_eq!(evs.last(), Some(&ShellEvent::Closed(None)));
+        assert!(gone(pid).await, "shell left running");
+        assert!(gone(child).await, "background job orphaned");
     }
 
     #[tokio::test]

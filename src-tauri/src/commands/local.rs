@@ -106,6 +106,7 @@ fn pick_shell(
 }
 
 /// The login shell of `user` in passwd-format text.
+#[cfg(unix)]
 pub fn passwd_shell(passwd: &str, user: &str) -> Option<String> {
     passwd
         .lines()

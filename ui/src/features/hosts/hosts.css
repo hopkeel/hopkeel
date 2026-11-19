@@ -351,6 +351,12 @@ textarea {
   align-items: center;
   gap: 8px;
 }
+/* A checkbox's box and margins (This device has none). */
+.tile-nocheck {
+  flex-shrink: 0;
+  width: 13px;
+  margin: 3px 3px 3px 4px;
+}
 .tile-top .ht-name {
   flex: 1;
 }

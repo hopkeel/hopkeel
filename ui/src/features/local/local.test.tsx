@@ -133,6 +133,7 @@ it("local info is fetched once", async () => {
 
 const openLocal = (patch: Partial<Session> = {}) => {
   const id = useSessions.getState().open({ local: true });
+  // why: `open` just created this id, so the spread is a whole Session.
   useSessions.setState((st) => ({ sessions: { ...st.sessions, [id]: { ...st.sessions[id], ...patch } as Session } }));
   return useSessions.getState().sessions[id] as Session;
 };
