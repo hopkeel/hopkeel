@@ -53,6 +53,7 @@ const isKindType = (t: unknown): t is keyof typeof KIND_CHECKS => isStr(t) && ha
 /** A `prompt` event payload: a non-empty `prompt_id` and a known `kind` with its fields. */
 export function isPromptRequest(x: unknown): x is PromptRequest {
   if (!isObj(x) || !isStr(x.prompt_id) || x.prompt_id === "" || !isObj(x.kind)) return false;
+  if (x.attempt != null && !isStr(x.attempt)) return false;
   const t = x.kind.type;
   return isKindType(t) && KIND_CHECKS[t](x.kind);
 }

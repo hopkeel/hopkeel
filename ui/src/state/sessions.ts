@@ -53,10 +53,10 @@ export type Session = {
   /** Auto-reconnect: try `n` (1-based) fires at `at` (ms); `at` 0 means it gave up after `n` tries. Owned by reconnect.ts. */
   retry: { n: number; at: number } | null;
   /**
-   * The live session dropped: the hop it lost (label from its route while up; null: no hop to blame, e.g. the server
-   * closed the channel). Kept through the retries that follow, so their views can mark it; cleared once up again.
+   * The live session dropped: the index of the hop it lost (first hop 0; null: no hop to blame, e.g. the server closed
+   * the channel). Kept through the retries that follow, so their views can mark it; cleared once up again.
    */
-  lost: { label: string | null } | null;
+  lost: { hop: number | null } | null;
   /** Written once after the first output, then dropped (ruling P2: Docker's Open shell). Never saved. */
   initialInput?: string;
 };
@@ -275,14 +275,12 @@ export const useSessions = create<Store>((set) => ({
           // Closed can arrive twice (close racing a server close): first one wins.
           case "Closed": {
             if (x.state === "closed" || x.state === "idle") return {};
-            const hop = ev.data?.hop;
-            const label = hop == null ? null : (x.progress.find((p) => p.hop_index === hop)?.label ?? null);
             return {
               state: "closed",
               reason: ev.data?.reason ?? null,
               ...NO_TITLE,
               dropped: x.state === "up",
-              ...(x.state === "up" ? { lost: { label } } : {}),
+              ...(x.state === "up" ? { lost: { hop: ev.data?.hop ?? null } } : {}),
             };
           }
         }

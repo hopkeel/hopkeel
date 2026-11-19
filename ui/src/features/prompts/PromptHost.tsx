@@ -4,6 +4,7 @@ import { commands, PROMPT_EVENT, type PromptRequest, type PromptResponse } from 
 import { isPromptRequest } from "../../app/guards";
 import { useUi } from "../../state/ui";
 import { AuthPromptDialog } from "./AuthPromptDialog";
+import { isDismissed, onDismiss } from "./dismiss";
 import { HostKeyDialog } from "./HostKeyDialog";
 
 /** `waited`: it arrived while another prompt was showing, so a code filled into it may have expired. */
@@ -15,9 +16,13 @@ export function PromptHost() {
   useEffect(() => {
     // The payload is checked before it is queued (TS-10); a malformed one is dropped.
     const un = listen<unknown>(PROMPT_EVENT, ({ payload }) => {
-      if (isPromptRequest(payload)) setQueue((q) => [...q, { req: payload, waited: q.length > 0 }]);
+      if (isPromptRequest(payload) && !isDismissed(payload.attempt))
+        setQueue((q) => [...q, { req: payload, waited: q.length > 0 }]);
     });
+    // A cancelled connect's prompts are gone in the backend: close them without answering.
+    const off = onDismiss((a) => setQueue((q) => q.filter((x) => x.req.attempt !== a)));
     return () => {
+      off();
       un.then((f) => f());
     };
   }, []);

@@ -16,6 +16,7 @@ vi.mock("../../bindings", () => ({
     // why: the mocked Channel is the object useSession hands to connect as onEvent.
     connect: (...a: unknown[]) => (detectArgs.push(a[4]), channels.push(a[6] as Ch), new Promise<string>(() => {})),
     sessionClose: async () => {},
+    cancelConnect: async () => null,
     sessionAck: async () => {},
   },
 }));

@@ -87,12 +87,17 @@ export const commands = {
 	changeKeyPassphrase: (id: string, oldPassphrase: string | null, newPassphrase: string | null, options?: InvokeOptions) => __TAURI_INVOKE<KeySummary>("change_key_passphrase", { id, oldPassphrase, newPassphrase }, options),
 	/**  Refused with `KeyInUse` while an identity uses the key. */
 	deleteKey: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_key", { id }, options),
-	connect: (hostId: string | null, quick: string | null, cols: number, rows: number, detectOs: boolean, onData: Channel<ArrayBuffer>, onEvent: Channel<SessionEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("connect", { hostId, quick, cols, rows, detectOs, onData, onEvent }, options),
+	connect: (hostId: string | null, quick: string | null, cols: number, rows: number, detectOs: boolean, onData: Channel<ArrayBuffer>, onEvent: Channel<SessionEvent>, attemptId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("connect", { hostId, quick, cols, rows, detectOs, onData, onEvent, attemptId }, options),
 	sessionWrite: (id: string, data: number[], options?: InvokeOptions) => __TAURI_INVOKE<null>("session_write", { id, data }, options),
 	sessionResize: (id: string, cols: number, rows: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_resize", { id, cols, rows }, options),
 	/**  Acknowledges output the terminal has written, so the backend keeps sending. */
 	sessionAck: (id: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_ack", { id, bytes }, options),
 	sessionClose: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_close", { id }, options),
+	/**
+	 *  Stops the tab connect `attempt_id` (as passed to `connect`): its dial ends and it returns
+	 *  `Cancelled`. A finished or unknown attempt is ignored.
+	 */
+	cancelConnect: (attemptId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_connect", { attemptId }, options),
 	sftpOpen: (route: RouteTarget, options?: InvokeOptions) => __TAURI_INVOKE<SftpOpened>("sftp_open", { route }, options),
 	sftpClose: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("sftp_close", { id }, options),
 	sftpList: (id: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<RemoteEntryDto[]>("sftp_list", { id, path }, options),
@@ -501,6 +506,11 @@ export type PromptKind = { type: "HostKey"; hop: string; host: string; port: num
 export type PromptRequest = {
 	prompt_id: string,
 	kind: PromptKind,
+	/**
+	 *  The `connect` attempt that asked (the UI's attempt id), so cancelling it can close the
+	 *  dialog; none for prompts outside a tab's connect (tunnels, Files, runs).
+	 */
+	attempt: string | null,
 };
 
 /**  What the UI sends back. No Debug: it can hold answers and passphrases. */

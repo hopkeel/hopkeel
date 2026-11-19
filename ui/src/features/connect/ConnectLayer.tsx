@@ -29,6 +29,23 @@ function useLeaving(state: Session["state"] | undefined, reduced: boolean) {
 }
 
 /**
+ * A dropped session's view (task R): lost (counting down, or stopped), a try dialing, or gave up after the last try.
+ * A try that comes up keeps its view through the overlay's fade, though the run (and `retry`) has already ended.
+ */
+function useRunMode(s: Session, off: boolean, leaving: boolean): RunMode | null {
+  let live: RunMode | null = null;
+  if (!off) {
+    if (s.state === "connecting" && s.retry) live = "reconnecting";
+    else if (s.state === "closed" && s.retry && !s.retry.at) live = "gaveup";
+    else if (s.state === "closed" && (s.retry || s.lost)) live = "lost";
+  }
+  const [held, setHeld] = useState(live);
+  const next = live ?? (s.state === "up" ? held : null);
+  if (next !== held) setHeld(next);
+  return live ?? (leaving ? next : null);
+}
+
+/**
  * Everything over the terminal while it is not a live shell: the connecting overlay (and its failure view), the
  * closed panel, and the connection-log panel, which can stay open over a live shell too.
  */
@@ -47,17 +64,11 @@ export function ConnectLayer({ id, s }: { id: string; s: Session }) {
   const expected = host ? [...host.chain_labels, host.label] : s.progress.length ? [] : [s.title];
   const drawn = routeNodes(expected, s.progress);
   const dest = host?.label ?? s.title;
-  // A dropped session (task R): lost (counting down, or stopped), a try dialing, or gave up after the last try.
-  let mode: RunMode | null = null;
-  if (!local && !mismatch) {
-    if (s.state === "connecting" && s.retry) mode = "reconnecting";
-    else if (s.state === "closed" && s.retry && !s.retry.at) mode = "gaveup";
-    else if (s.state === "closed" && (s.retry || s.lost)) mode = "lost";
-  }
+  const mode = useRunMode(s, local || mismatch, leaving);
   // What broke when no hop of the last try failed: that try's error, else the close reason when no hop is to blame
   // (a hop's reason only repeats its name).
-  const why = s.error?.message ?? (s.lost?.label == null ? s.reason : null) ?? "connection lost";
-  const broken = mode === "lost" || mode === "gaveup" ? lostRoute(drawn, s.lost?.label ?? null, why) : null;
+  const why = s.error?.message ?? (s.lost?.hop == null ? s.reason : null) ?? "connection lost";
+  const broken = mode === "lost" || mode === "gaveup" ? lostRoute(drawn, s.lost?.hop ?? null, why) : null;
   const nodes = broken?.nodes ?? drawn;
   const text = mode
     ? runText(mode, nodes, broken?.at ?? -1, dest, reduced, s.retry, DELAYS.length)

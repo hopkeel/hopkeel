@@ -14,6 +14,7 @@ vi.mock("../../bindings", () => ({
 }));
 import { commands } from "../../bindings";
 import { useUi } from "../../state/ui";
+import { dismissAttempt } from "./dismiss";
 import { PromptHost } from "./PromptHost";
 
 it("a pending prompt disappears on lock", async () => {
@@ -26,6 +27,26 @@ it("a pending prompt disappears on lock", async () => {
     useUi.setState((s) => ({ locks: s.locks + 1 }));
   });
   expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("cancelling a connect attempt closes its open prompt and drops its later ones (task R fix 1)", async () => {
+  render(<PromptHost />);
+  await act(async () => {
+    emit({ prompt_id: "a1", kind: { type: "Passphrase", hop: "h" }, attempt: "att-1" });
+  });
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  act(() => dismissAttempt("att-1"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  await act(async () => {
+    emit({ prompt_id: "a2", kind: { type: "Passphrase", hop: "h" }, attempt: "att-1" });
+  });
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // Another attempt's prompt (and one outside any connect) still shows.
+  await act(async () => {
+    emit({ prompt_id: "a3", kind: { type: "Passphrase", hop: "h" }, attempt: null });
+  });
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  expect(commands.respondPrompt).not.toHaveBeenCalledWith("a1", expect.anything());
 });
 
 it("drops a malformed prompt payload instead of queueing it", async () => {

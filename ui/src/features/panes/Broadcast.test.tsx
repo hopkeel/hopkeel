@@ -17,6 +17,7 @@ vi.mock("../../bindings", () => ({
     sessionWrite,
     sessionAck: async () => {},
     sessionClose: async () => {},
+    cancelConnect: async () => null,
     sessionResize: async () => {},
   },
 }));

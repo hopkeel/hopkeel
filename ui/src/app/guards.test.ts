@@ -46,6 +46,7 @@ it("isPromptRequest checks the id and every field of the kind", () => {
   expect(isPromptRequest({ prompt_id: "p1", kind: hk })).toBe(true);
   expect(isPromptRequest({ prompt_id: "p2", kind: ki })).toBe(true);
   expect(isPromptRequest({ prompt_id: "p3", kind: { type: "Passphrase", hop: "h" } })).toBe(true);
+  expect(isPromptRequest({ prompt_id: "p4", kind: { type: "Passphrase", hop: "h" }, attempt: "a" })).toBe(true);
   for (const bad of [
     null,
     { kind: hk },
@@ -62,6 +63,7 @@ it("isPromptRequest checks the id and every field of the kind", () => {
       kind: { ...ki, prompts: [{ text: "OTP", echo: false, vault_code: null, rejected_note: true }] },
     },
     { prompt_id: "p", kind: { type: "Passphrase" } },
+    { prompt_id: "p", kind: { type: "Passphrase", hop: "h" }, attempt: 7 },
     { prompt_id: "p", kind: { type: "toString", hop: "h" } },
     { prompt_id: "p", kind: { type: "Shell", hop: "h" } },
   ])

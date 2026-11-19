@@ -75,6 +75,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             session::session_resize,
             session::session_ack,
             session::session_close,
+            session::cancel_connect,
             sftp::sftp_open,
             sftp::sftp_close,
             sftp::sftp_list,

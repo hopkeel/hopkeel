@@ -26,6 +26,9 @@ pub const PROMPT_EVENT: &str = "prompt";
 pub struct PromptRequest {
     pub prompt_id: String,
     pub kind: PromptKind,
+    /// The `connect` attempt that asked (the UI's attempt id), so cancelling it can close the
+    /// dialog; none for prompts outside a tab's connect (tunnels, Files, runs).
+    pub attempt: Option<String>,
 }
 
 /// `Debug` is written by hand: it never prints the code.
@@ -142,17 +145,32 @@ impl UiPrompter {
                 p.codes.insert(prompt_id.clone(), c);
             }
         }
+        // Also on drop (a cancelled connect): a late answer then finds nothing to act on.
+        let _forget = Forget {
+            pending: &self.pending,
+            id: prompt_id.clone(),
+        };
         self.emitter.prompt(&PromptRequest {
-            prompt_id: prompt_id.clone(),
+            prompt_id,
             kind,
+            attempt: None,
         });
         let got = tokio::time::timeout(self.timeout, rx).await;
-        {
-            let mut p = guard(&self.pending);
-            p.waiting.remove(&prompt_id);
-            p.codes.remove(&prompt_id);
-        }
         got.ok()?.ok()
+    }
+}
+
+/// Removes a prompt from the waiting list when its asker finishes or is dropped.
+struct Forget<'a> {
+    pending: &'a Pending,
+    id: String,
+}
+
+impl Drop for Forget<'_> {
+    fn drop(&mut self) {
+        let mut p = guard(self.pending);
+        p.waiting.remove(&self.id);
+        p.codes.remove(&self.id);
     }
 }
 
@@ -328,6 +346,31 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.kind, "NotFound");
         assert!(p.key_passphrase("web").await.is_none());
+    }
+
+    /// Task R: an ask dropped mid-wait (its connect was cancelled) leaves nothing to answer.
+    #[tokio::test]
+    async fn dropped_ask_forgets_its_prompt() {
+        let (_d, s) = unlocked().await;
+        let rec = Arc::new(Recorder(Mutex::new(vec![])));
+        let p = Arc::new(s.prompter(rec.clone()));
+        let ask = {
+            let p = p.clone();
+            tokio::spawn(async move { p.host_key("web", "h", 22, "SHA256:x", "art").await })
+        };
+        let id = loop {
+            if let Some(r) = guard(&rec.0).first() {
+                break r.prompt_id.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        ask.abort();
+        let _ = ask.await;
+        assert!(guard(&s.prompts).waiting.is_empty());
+        let e = s
+            .respond_prompt(id, PromptResponse::HostKey(HostKeyChoice::AcceptAndSave))
+            .unwrap_err();
+        assert_eq!(e.kind, "NotFound");
     }
 
     #[tokio::test]

@@ -15,6 +15,7 @@ vi.mock("../bindings", () => ({
     openLocalSession: (...a: unknown[]) => openLocalSession(...a),
     lock: async () => {},
     sessionClose: async () => {},
+    cancelConnect: async () => null,
     sessionAck: async () => {},
     sessionWrite: async () => {},
     sessionResize: async () => {},

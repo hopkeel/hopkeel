@@ -9,6 +9,7 @@ import { useHosts } from "../../state/hosts";
 import { rememberOs } from "../os/osCache";
 import { isUserInput, registerWriter, sendInput } from "../panes/panes";
 import { runStartup, writeText } from "../snippets/run";
+import { dismissAttempt } from "../prompts/dismiss";
 import { createFrameBatcher } from "./frameBatcher";
 
 /** Connects `tabId` once `term` exists (unless it is idle), and again on each reconnect (attempt change). */
@@ -101,11 +102,15 @@ export function useSession(tabId: string, term: Terminal | null) {
     const [c0, r0] = [term.cols, term.rows];
     // The local terminal starts with this device's settings; the backend re-validates them.
     const { local, detectOs } = useSettings.getState();
+    // Names this dial so the cleanup can stop it (Cancel, tab or pane close, lock) and close its prompts.
+    const attemptId = crypto.randomUUID();
+    let settled = false;
     const start = target.local
       ? commands.openLocalSession(c0, r0, local.shell || null, [...local.args], local.cwd || null, onData, onEvent)
-      : commands.connect(target.hostId, target.quick, c0, r0, detectOs, onData, onEvent);
+      : commands.connect(target.hostId, target.quick, c0, r0, detectOs, onData, onEvent, attemptId);
     start.then(
       (id) => {
+        settled = true;
         if (disposed) return void commands.sessionClose(id).catch(() => {});
         backendId = id;
         clear();
@@ -115,7 +120,10 @@ export function useSession(tabId: string, term: Terminal | null) {
         // The size may have changed while connecting; the debounced resize was dropped then.
         if (term.cols !== c0 || term.rows !== r0) void commands.sessionResize(id, term.cols, term.rows).catch(() => {});
       },
-      (e: unknown) => !disposed && useSessions.getState().fail(tabId, toAppError(e)),
+      (e: unknown) => {
+        settled = true;
+        if (!disposed) useSessions.getState().fail(tabId, toAppError(e));
+      },
     );
 
     return () => {
@@ -125,6 +133,10 @@ export function useSession(tabId: string, term: Terminal | null) {
       subs.forEach((s) => s.dispose());
       batcher.dispose();
       if (backendId) void commands.sessionClose(backendId).catch(() => {});
+      else if (!settled && !target.local) {
+        void commands.cancelConnect(attemptId).catch(() => {});
+        dismissAttempt(attemptId);
+      }
     };
   }, [tabId, term, attempt]);
 }

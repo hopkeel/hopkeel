@@ -75,18 +75,17 @@ export function announce(nodes: readonly RouteNode[]): string {
 export type RunMode = "lost" | "reconnecting" | "gaveup";
 
 /**
- * Where a dropped session's route broke: the last try's failed hop when it has one; otherwise the lost hop (found by
- * label, the destination when no hop is to blame) marked with `failure`, the hops before it up and after it pending.
+ * Where a dropped session's route broke: the last try's failed hop when it has one; otherwise the lost hop (by its
+ * index, the destination when no hop is to blame or the index is past the drawn route) marked with `failure`, the hops before it up and after it pending.
  */
 export function lostRoute(
   nodes: readonly RouteNode[],
-  lost: string | null,
+  lost: number | null,
   failure: string,
 ): { nodes: readonly RouteNode[]; at: number } {
   const failed = nodes.findIndex((x) => x.state === "failed");
   if (failed >= 0) return { nodes, at: failed };
-  const found = lost === null ? -1 : nodes.findIndex((x) => x.label === lost);
-  const at = found >= 0 ? found : nodes.length - 1;
+  const at = lost !== null && lost < nodes.length ? lost : nodes.length - 1;
   return {
     at,
     nodes: nodes.map((x, i): RouteNode => {

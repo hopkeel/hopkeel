@@ -74,6 +74,7 @@
     "allow-session-resize",
     "allow-session-ack",
     "allow-session-close",
+    "allow-cancel-connect",
     "allow-sftp-open",
     "allow-sftp-close",
     "allow-sftp-list",

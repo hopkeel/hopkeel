@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon, IconButton } from "../../app/icons";
+import { remoteText } from "../../app/remoteText";
 import { stopReconnect } from "../../state/reconnect";
 import { useSessions, type Session } from "../../state/sessions";
 import { openEditor, useUi } from "../../state/ui";
@@ -149,7 +150,7 @@ export function Overlay({
         {nodes.map((n, i) =>
           n.state === "idle" ? null : (
             <li key={`hop-${i}`} data-state={n.state}>
-              {SYMBOL[n.state]} {n.label} {n.state === "failed" ? n.failure : STEP[n.state]}
+              {SYMBOL[n.state]} {n.label} {n.state === "failed" ? remoteText(n.failure ?? "") : STEP[n.state]}
             </li>
           ),
         )}

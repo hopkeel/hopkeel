@@ -20,6 +20,7 @@ vi.mock("../bindings", () => ({
     lock: async () => {},
     connect: (...a: unknown[]) => connect(...a),
     sessionClose: async () => {},
+    cancelConnect: async () => null,
     sessionAck: async () => {},
     sessionWrite: async () => {},
     sessionResize: async () => {},

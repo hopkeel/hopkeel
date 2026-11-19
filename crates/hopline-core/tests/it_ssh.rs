@@ -1320,6 +1320,75 @@ async fn silent_bastion_drop_names_dead_hop() {
     );
 }
 
+/// Waits for a shell's `Closed` and returns its reason and hop.
+async fn closed_reason(sh: &mut ShellChannel) -> Option<(String, Option<usize>)> {
+    timeout(LONG, async {
+        while let Some(ev) = sh.events.recv().await {
+            if let ShellEvent::Closed(reason) = ev {
+                return reason.map(|c| (c.reason, c.hop));
+            }
+        }
+        None
+    })
+    .await
+    .expect("shell not closed within 60 s")
+}
+
+/// Redials `route(n)` until it works again (the restarted container is back) and returns it.
+async fn redial(pool: &ConnectionPool, n: usize, known: &KnownHosts) -> Arc<Connection> {
+    timeout(LONG, async {
+        loop {
+            match connect_route(pool, route(n), known, Scripted::new())
+                .await
+                .0
+            {
+                Ok(c) => return c,
+                Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
+            }
+        }
+    })
+    .await
+    .expect("no reconnect within 60 s")
+}
+
+/// Task R: a dropped middle hop (bastion2, hop 1 of bastion1 → bastion2 → target) is named
+/// with its index; bastion1, which stayed up, is not blamed.
+#[tokio::test]
+async fn dropped_jump_hop_reports_index_one() {
+    let Some(_sole) = sole_route().await else {
+        return;
+    };
+    let known = known_route(host_pub("bastion2"));
+    let pool = ConnectionPool::new();
+    let (c, _) = connect_route(&pool, route(3), &known, Scripted::new()).await;
+    let mut sh = shell(&c.unwrap()).await;
+    docker(&["restart", &container("bastion2").await]).await;
+    assert_eq!(
+        closed_reason(&mut sh).await,
+        Some(("hop bastion2 disconnected".into(), Some(1)))
+    );
+    assert_hostname(&*redial(&pool, 3, &known).await, "target").await;
+}
+
+/// Task R: two tabs whose routes share bastion1 both name it (hop 0) when it drops.
+#[tokio::test]
+async fn shared_dropped_bastion_named_by_both_tabs() {
+    let Some(_sole) = sole_route().await else {
+        return;
+    };
+    let known = known_route(host_pub("bastion2"));
+    let pool = ConnectionPool::new();
+    let (a, _) = connect_route(&pool, route(3), &known, Scripted::new()).await;
+    let (b, _) = connect_route(&pool, route(2), &known, Scripted::new()).await;
+    let (a, b) = (a.unwrap(), b.unwrap());
+    let (mut sa, mut sb) = (shell(&a).await, shell(&b).await);
+    docker(&["restart", &container("bastion1").await]).await;
+    let want = Some(("hop bastion1 disconnected".to_string(), Some(0)));
+    assert_eq!(closed_reason(&mut sa).await, want);
+    assert_eq!(closed_reason(&mut sb).await, want);
+    assert_hostname(&*redial(&pool, 3, &known).await, "target").await;
+}
+
 /// No Docker: a folder sets the route, a host inherits it, jump hosts bring their own.
 #[test]
 fn build_hops_from_vault_inheritance() {

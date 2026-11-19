@@ -180,3 +180,14 @@ test("Cancel during the countdown stops the timer and keeps the session closed",
   expect(sess(id)).toMatchObject({ state: "closed", retry: null, attempt: 0 });
   expect(vi.getTimerCount()).toBe(0);
 });
+
+test("a view crash during a try, then Reload, ends the run (Pane's onReload; task R fix 7)", () => {
+  const id = drop();
+  vi.advanceTimersByTime(2000);
+  // PanelBoundary's onCrash fails the session first, so Reload is never reachable while a try dials.
+  fail(id, "Error");
+  expect(sess(id)?.state).toBe("closed");
+  st().reconnect(id);
+  expect(sess(id)).toMatchObject({ state: "connecting", retry: null });
+  expect(vi.getTimerCount()).toBe(0);
+});

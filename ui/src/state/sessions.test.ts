@@ -218,7 +218,7 @@ test("backendId is cleared when the session ends", () => {
 });
 
 // Task R: a live session that drops names the hop it lost, taken from its route while it was up.
-test("a drop records the lost hop's label and keeps it through the retries until up", () => {
+test("a drop records the lost hop's index and keeps it through the retries until up", () => {
   const { open, applyEvent, markUp, reconnect } = useSessions.getState();
   const id = open({ hostId: "h" });
   applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "bastion-eu", state: { type: "Up" } } });
@@ -227,9 +227,9 @@ test("a drop records the lost hop's label and keeps it through the retries until
   markUp(id, "b");
   expect(useSessions.getState().sessions[id]?.lost).toBeNull();
   applyEvent(id, { type: "Closed", data: { reason: "hop db-jump disconnected", hop: 1 } });
-  expect(useSessions.getState().sessions[id]?.lost).toEqual({ label: "db-jump" });
+  expect(useSessions.getState().sessions[id]?.lost).toEqual({ hop: 1 });
   reconnect(id);
-  expect(useSessions.getState().sessions[id]?.lost).toEqual({ label: "db-jump" });
+  expect(useSessions.getState().sessions[id]?.lost).toEqual({ hop: 1 });
   markUp(id, "b2");
   expect(useSessions.getState().sessions[id]?.lost).toBeNull();
 });
@@ -239,7 +239,7 @@ test("a drop with no hop to blame is lost with no hop; a close before up is not 
   const up = open({ hostId: "h" });
   markUp(up, "b");
   applyEvent(up, { type: "Closed", data: null });
-  expect(useSessions.getState().sessions[up]?.lost).toEqual({ label: null });
+  expect(useSessions.getState().sessions[up]?.lost).toEqual({ hop: null });
   const early = open({ hostId: "h" });
   applyEvent(early, { type: "Closed", data: { reason: "x", hop: 0 } });
   expect(useSessions.getState().sessions[early]?.lost).toBeNull();

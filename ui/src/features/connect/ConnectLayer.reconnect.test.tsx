@@ -157,7 +157,7 @@ const gaveUp = (pinned: boolean) =>
     logStart: 0,
     logOpen: false,
     os: null,
-    lost: { label: "db-jump" },
+    lost: { hop: 1 },
     retry: { n: 6, at: 0 },
   }) as unknown as Session;
 
@@ -213,4 +213,48 @@ it("reduced motion: reconnecting draws lit, active and pending hops without the 
   expect(nodeStates(container)).toEqual(["up", "auth", "idle"]);
   expect(container.querySelector("animateTransform, animateMotion, .co-orbit, .co-ring")).toBeNull();
   expect(screen.getByText("hop 2 of 3 · authenticating · Try 1 of 6")).toBeInTheDocument();
+});
+
+it("the lost hop is found by its index, not its name (two hops with the same name)", () => {
+  useHosts.setState({ hosts: [{ ...HOST, chain_labels: ["jump", "jump"] }] });
+  const id = st().open({ hostId: HOST.id }, "prod-db");
+  const { container } = render(<Layer id={id} />);
+  ["jump", "jump", "prod-db"].forEach((l, i) => prog(id, i, l, { type: "Up" }));
+  act(() => st().markUp(id, "b1"));
+  act(() => st().applyEvent(id, { type: "Closed", data: { reason: "hop jump disconnected", hop: 1 } }));
+  expect(nodeStates(container)).toEqual(["up", "failed", "idle"]);
+});
+
+it("remote error text in the step list is made safe to show", () => {
+  useSessions.setState({
+    sessions: {
+      t: {
+        ...gaveUp(false),
+        progress: [{ hop_index: 0, label: "b", state: { type: "Failed", data: "refused\u001b[31m\u202e" } }],
+      } as unknown as Session,
+    },
+  });
+  render(<Layer id="t" />);
+  const steps = screen.getByRole("list", { name: "Connection progress" });
+  expect(steps.textContent).not.toContain("\u001b");
+  expect(steps.textContent).not.toContain("\u202e");
+  expect(steps.textContent).toContain("\\u202e");
+});
+
+it("a dropped route replays no glow rings on the hops that were up", () => {
+  const { container } = dropAtDbJump();
+  expect(container.querySelector(".co-route")?.hasAttribute("data-dropped")).toBe(true);
+  expect(container.querySelector(".co-ring")).toBeNull();
+});
+
+it("a retry that comes up keeps the reconnecting look and title through the fade", () => {
+  const { id, container } = dropAtDbJump();
+  act(() => vi.advanceTimersByTime(2000));
+  act(() => st().markUp(id, "b2"));
+  expect(st().sessions[id]?.retry).toBeNull();
+  expect(container.querySelector(".co")?.hasAttribute("data-leaving")).toBe(true);
+  expect(container.querySelector(".co")?.getAttribute("data-mode")).toBe("reconnecting");
+  expect(screen.getByRole("heading", { name: "Reconnecting to prod-db" })).toBeInTheDocument();
+  act(() => vi.advanceTimersByTime(800));
+  expect(container.querySelector(".co")).toBeNull();
 });

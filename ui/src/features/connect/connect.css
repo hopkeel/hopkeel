@@ -109,7 +109,6 @@
   position: absolute;
   top: calc(100% + 20px);
   display: flex;
-  align-items: center;
   gap: 8px;
 }
 .co-btn {
@@ -308,6 +307,9 @@
 }
 .co:is([data-mode="lost"], [data-mode="gaveup"]) .co-scanwrap {
   display: none;
+}
+.co[data-mode] .co-actions {
+  align-items: center;
 }
 .co-retry {
   margin: 0;

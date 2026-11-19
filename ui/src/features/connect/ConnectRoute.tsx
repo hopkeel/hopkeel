@@ -115,7 +115,8 @@ export function ConnectRoute({
                 />
               </circle>
             )}
-            {!reduced && node.state === "up" && (
+            {/* A dropped route redraws hops that were already up: no glow replay. */}
+            {!reduced && node.state === "up" && !dropped && (
               <circle className={dest ? "co-burst" : "co-ring"} cx={x} cy={y} r={r} />
             )}
             {dest && glyph && node.state !== "failed" && (

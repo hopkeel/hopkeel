@@ -60,6 +60,7 @@ const COMMANDS: &[&str] = &[
     "session_resize",
     "session_ack",
     "session_close",
+    "cancel_connect",
     "sftp_open",
     "sftp_close",
     "sftp_list",

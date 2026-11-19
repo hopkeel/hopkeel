@@ -1,12 +1,13 @@
 import { act, renderHook } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 
-const { connect, sessionClose, pending } = vi.hoisted(() => {
+const { connect, sessionClose, cancelConnect, pending } = vi.hoisted(() => {
   const waiting: ((id: string) => void)[] = [];
   return {
     pending: waiting,
     connect: vi.fn(() => new Promise<string>((r) => waiting.push(r))),
     sessionClose: vi.fn(async (_id: string) => {}),
+    cancelConnect: vi.fn(async (_attempt: string) => null),
   };
 });
 vi.mock("@tauri-apps/api/core", () => ({
@@ -14,16 +15,20 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage: (v: unknown) => void = () => {};
   },
 }));
+vi.mock("../prompts/dismiss", () => ({ dismissAttempt: vi.fn() }));
 vi.mock("../../bindings", () => ({
   commands: {
     connect,
     sessionClose,
+    cancelConnect,
     sessionAck: async () => {},
     sessionWrite: async () => {},
     sessionResize: async () => {},
   },
 }));
+import { stopReconnect } from "../../state/reconnect";
 import { useSessions } from "../../state/sessions";
+import { dismissAttempt } from "../prompts/dismiss";
 import { useSession } from "./useSession";
 
 const term = (reset: () => void) =>
@@ -73,4 +78,51 @@ it("Cancel abandons the dial: no new dial, and the session it later yields is cl
   await act(async () => pending.shift()?.("late"));
   expect(sessionClose).toHaveBeenCalledWith("late");
   expect(useSessions.getState().sessions[id]?.state).toBe("closed");
+});
+
+it("Cancel (stopReconnect) cancels the backend dial of that attempt and closes its prompts (task R fix 1)", async () => {
+  connect.mockClear();
+  cancelConnect.mockClear();
+  const id = useSessions.getState().open({ quick: "a@b" }, "h");
+  const { unmount } = renderHook(() =>
+    useSession(
+      id,
+      term(() => {}),
+    ),
+  );
+  await tick();
+  const attempt = (connect.mock.calls[0] as unknown as unknown[])[7];
+  expect(typeof attempt).toBe("string");
+  act(() => stopReconnect(id));
+  expect(cancelConnect).toHaveBeenCalledWith(attempt);
+  expect(dismissAttempt).toHaveBeenCalledWith(attempt);
+  // The abandoned attempt is not cancelled a second time when the view goes.
+  unmount();
+  expect(cancelConnect).toHaveBeenCalledTimes(1);
+});
+
+it("closing the tab mid-dial cancels the dial; closing a live one does not", async () => {
+  connect.mockClear();
+  cancelConnect.mockClear();
+  const a = useSessions.getState().open({ quick: "a@b" }, "h");
+  const dialing = renderHook(() =>
+    useSession(
+      a,
+      term(() => {}),
+    ),
+  );
+  await tick();
+  dialing.unmount();
+  expect(cancelConnect).toHaveBeenCalledTimes(1);
+  const b = useSessions.getState().open({ quick: "a@b" }, "h");
+  const live = renderHook(() =>
+    useSession(
+      b,
+      term(() => {}),
+    ),
+  );
+  await tick();
+  await act(async () => pending.pop()?.("b9"));
+  live.unmount();
+  expect(cancelConnect).toHaveBeenCalledTimes(1);
 });

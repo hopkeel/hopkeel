@@ -1,7 +1,7 @@
 //! Connecting and interactive shell sessions.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use hopline_core::model::KnownHostEntry;
 use hopline_core::model::TerminalPrefs;
@@ -303,6 +303,114 @@ struct Prepared {
     /// The host's or a folder's OS-probe override; `None` leaves it to the app setting.
     detect_os: Option<bool>,
     agent_forward: bool,
+}
+
+/// A tab connect that can be cancelled: `cancelled` silences its prompts, `stop` ends its dial.
+#[derive(Default)]
+pub struct Dial {
+    cancelled: std::sync::atomic::AtomicBool,
+    stop: tokio::sync::Notify,
+}
+
+pub type Dials = Mutex<HashMap<String, Arc<Dial>>>;
+
+/// An attempt id is the UI's (`crypto.randomUUID()`): short, ASCII letters, digits and dashes.
+fn check_attempt(id: &str) -> Result<()> {
+    if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    {
+        return Err(AppError::invalid("not an attempt id"));
+    }
+    Ok(())
+}
+
+/// Tags an attempt's prompts with its id and drops any asked after it was cancelled.
+struct AttemptEmitter {
+    inner: Arc<dyn Emitter>,
+    attempt: String,
+    dial: Arc<Dial>,
+}
+
+impl Emitter for AttemptEmitter {
+    fn prompt(&self, req: &PromptRequest) {
+        if self
+            .dial
+            .cancelled
+            .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            return;
+        }
+        self.inner.prompt(&PromptRequest {
+            attempt: Some(self.attempt.clone()),
+            ..req.clone()
+        });
+    }
+    fn tunnel(&self, s: &super::tunnels::TunnelStatus) {
+        self.inner.tunnel(s);
+    }
+}
+
+/// Forgets an attempt once its connect ends, however it ends.
+struct Unregister<'a>(&'a Dials, String);
+
+impl Drop for Unregister<'_> {
+    fn drop(&mut self) {
+        guard(self.0).remove(&self.1);
+    }
+}
+
+impl AppState {
+    /// `connect` as attempt `attempt`, which `cancel_connect` can stop at any point before it
+    /// returns: the dial (and its pool slots and prompts) is dropped and the result is
+    /// `Cancelled`, which the UI never retries. A session is registered only on a connect that
+    /// was not cancelled (nothing is awaited between registering it and returning).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors the connect command's IPC arguments one to one"
+    )]
+    pub async fn connect_attempt(
+        self: &Arc<Self>,
+        attempt: String,
+        emitter: Arc<dyn Emitter>,
+        host_id: Option<String>,
+        quick: Option<String>,
+        cols: u16,
+        rows: u16,
+        detect_os: bool,
+        on_data: Sink<Vec<u8>>,
+        on_event: Sink<SessionEvent>,
+    ) -> Result<String> {
+        check_attempt(&attempt)?;
+        let dial = Arc::new(Dial::default());
+        {
+            let mut d = guard(&self.dials);
+            if d.contains_key(&attempt) {
+                return Err(AppError::invalid("attempt already dialing"));
+            }
+            d.insert(attempt.clone(), dial.clone());
+        }
+        let _unregister = Unregister(&self.dials, attempt.clone());
+        let emitter = Arc::new(AttemptEmitter {
+            inner: emitter,
+            attempt,
+            dial: dial.clone(),
+        });
+        tokio::select! {
+            biased;
+            () = dial.stop.notified() => Err(AppError::new("Cancelled", "connect cancelled")),
+            r = self.connect(emitter, host_id, quick, cols, rows, detect_os, on_data, on_event) => r,
+        }
+    }
+
+    /// Stops a dialing attempt. An unknown attempt (already finished) is not an error.
+    pub fn cancel_connect(&self, attempt: &str) -> Result<()> {
+        check_attempt(attempt)?;
+        if let Some(d) = guard(&self.dials).get(attempt) {
+            d.cancelled.store(true, std::sync::atomic::Ordering::SeqCst);
+            // Stores a permit when the select has not polled yet.
+            d.stop.notify_one();
+        }
+        Ok(())
+    }
 }
 
 impl AppState {
@@ -729,10 +837,12 @@ pub async fn connect(
     detect_os: bool,
     on_data: Channel<RawBytes>,
     on_event: Channel<SessionEvent>,
+    attempt_id: String,
 ) -> Result<String> {
     state
         .inner()
-        .connect(
+        .connect_attempt(
+            attempt_id,
             Arc::new(AppEmitter(app)),
             host_id,
             quick,
@@ -747,6 +857,14 @@ pub async fn connect(
             }),
         )
         .await
+}
+
+/// Stops the tab connect `attempt_id` (as passed to `connect`): its dial ends and it returns
+/// `Cancelled`. A finished or unknown attempt is ignored.
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_connect(state: State<'_, Arc<AppState>>, attempt_id: String) -> Result<()> {
+    state.cancel_connect(&attempt_id)
 }
 
 #[tauri::command]
@@ -1677,6 +1795,221 @@ pub(crate) mod tests {
             s.session_close("nope".into()).await.unwrap_err().kind,
             "NotFound"
         );
+    }
+
+    /// Task R: `cancel_connect` validates its id, ignores a finished attempt, and stops a dial
+    /// that is stuck (a server that never sends its banner) at once, as `Cancelled`.
+    #[tokio::test]
+    async fn cancel_connect_stops_a_stuck_dial() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        assert_eq!(
+            s.cancel_connect("bad id!").unwrap_err().kind,
+            "InvalidInput"
+        );
+        assert_eq!(s.cancel_connect("").unwrap_err().kind, "InvalidInput");
+        s.cancel_connect("gone-1").unwrap();
+        let silent = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = silent.local_addr().unwrap().port();
+        let _held = tokio::spawn(async move {
+            let mut kept = vec![];
+            while let Ok((c, _)) = silent.accept().await {
+                kept.push(c);
+            }
+        });
+        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        let nop: Sink<Vec<u8>> = Arc::new(|_| {});
+        let nop_e: Sink<SessionEvent> = Arc::new(|_| {});
+        let dial = {
+            let (s, rec) = (s.clone(), rec.clone());
+            tokio::spawn(async move {
+                s.connect_attempt(
+                    "a-1".into(),
+                    rec,
+                    None,
+                    Some(format!("u@127.0.0.1:{port}")),
+                    80,
+                    24,
+                    false,
+                    nop,
+                    nop_e,
+                )
+                .await
+            })
+        };
+        until("registered", || guard(&s.dials).contains_key("a-1")).await;
+        // A second connect under the same attempt id is refused.
+        let nop: Sink<Vec<u8>> = Arc::new(|_| {});
+        let nop_e: Sink<SessionEvent> = Arc::new(|_| {});
+        let dup = s
+            .connect_attempt(
+                "a-1".into(),
+                rec,
+                None,
+                Some("u@h:22".into()),
+                80,
+                24,
+                false,
+                nop,
+                nop_e,
+            )
+            .await;
+        assert_eq!(dup.err().unwrap().kind, "InvalidInput");
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        let t = std::time::Instant::now();
+        s.cancel_connect("a-1").unwrap();
+        let got = dial.await.unwrap();
+        assert_eq!(got.err().unwrap().kind, "Cancelled");
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(1),
+            "stopped at once"
+        );
+        assert!(guard(&s.dials).is_empty(), "the attempt is forgotten");
+    }
+
+    /// Answers host keys AcceptOnce and holds every other prompt, recording all of them.
+    struct HoldAuth {
+        pending: crate::state::Pending,
+        seen: std::sync::Mutex<Vec<PromptRequest>>,
+    }
+
+    impl Emitter for HoldAuth {
+        fn prompt(&self, req: &PromptRequest) {
+            use super::super::prompt::{Answer, PromptKind};
+            guard(&self.seen).push(req.clone());
+            if matches!(req.kind, PromptKind::HostKey { .. }) {
+                if let Some(tx) = guard(&self.pending).waiting.remove(&req.prompt_id) {
+                    let _ = tx.send(Answer::HostKey(
+                        hopline_core::ssh::HostKeyDecision::AcceptOnce,
+                    ));
+                }
+            }
+        }
+    }
+
+    /// Task R fix 1: Cancel while the host-key prompt is open closes it for good: no later
+    /// prompt, a late "accept and save" finds nothing, no key is saved, no pooled hop is left.
+    #[tokio::test]
+    async fn live_cancel_at_the_host_key_prompt_saves_nothing() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let pool = guard(&s.pool).clone();
+        let base = pool.live_count();
+        let rec = Arc::new(Recorder(std::sync::Mutex::new(vec![])));
+        let (_data, _events, on_data, on_event) = capture();
+        let dial = {
+            let (s, rec) = (s.clone(), rec.clone());
+            tokio::spawn(async move {
+                s.connect_attempt(
+                    "hk-1".into(),
+                    rec,
+                    None,
+                    Some("test@127.0.0.1:2201".into()),
+                    80,
+                    24,
+                    false,
+                    on_data,
+                    on_event,
+                )
+                .await
+            })
+        };
+        until("host key prompt", || !guard(&rec.0).is_empty()).await;
+        let req = guard(&rec.0)[0].clone();
+        assert_eq!(req.attempt.as_deref(), Some("hk-1"));
+        s.cancel_connect("hk-1").unwrap();
+        assert_eq!(dial.await.unwrap().err().unwrap().kind, "Cancelled");
+        let late = s.respond_prompt(
+            req.prompt_id,
+            super::super::prompt::PromptResponse::HostKey(
+                super::super::prompt::HostKeyChoice::AcceptAndSave,
+            ),
+        );
+        assert_eq!(late.unwrap_err().kind, "NotFound");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(guard(&rec.0).len(), 1, "no prompt after Cancel");
+        assert!(guard(&s.prompts).waiting.is_empty());
+        assert!(pool.take_new_host_keys().is_empty());
+        assert_eq!(s.with(|u| Ok(u.vault.known_hosts().count())).unwrap(), 0);
+        assert_eq!(pool.live_count(), base);
+    }
+
+    /// Task R fix 1: Cancel during sign-in ends the dial with no prompt after it and no pooled
+    /// hop left, and a Reconnect pressed right after dials at once (no slot held by the old one).
+    #[tokio::test]
+    async fn live_cancel_mid_auth_then_reconnect_dials_at_once() {
+        if !live() {
+            return;
+        }
+        // No agent, so sign-in falls through to the prompts.
+        std::env::remove_var("SSH_AUTH_SOCK");
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let pool = guard(&s.pool).clone();
+        let base = pool.live_count();
+        let hold = Arc::new(HoldAuth {
+            pending: s.prompts.clone(),
+            seen: Default::default(),
+        });
+        let (_data, _events, on_data, on_event) = capture();
+        let dial = {
+            let (s, hold) = (s.clone(), hold.clone());
+            tokio::spawn(async move {
+                s.connect_attempt(
+                    "auth-1".into(),
+                    hold,
+                    None,
+                    Some("test@127.0.0.1:2201".into()),
+                    80,
+                    24,
+                    false,
+                    on_data,
+                    on_event,
+                )
+                .await
+            })
+        };
+        let auth = |h: &HoldAuth| {
+            guard(&h.seen)
+                .iter()
+                .filter(|r| !matches!(r.kind, super::super::prompt::PromptKind::HostKey { .. }))
+                .count()
+        };
+        until("sign-in prompt", || auth(&hold) > 0).await;
+        let n = guard(&hold.seen).len();
+        s.cancel_connect("auth-1").unwrap();
+        assert_eq!(dial.await.unwrap().err().unwrap().kind, "Cancelled");
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        assert_eq!(guard(&hold.seen).len(), n, "no prompt after Cancel");
+        assert!(guard(&s.prompts).waiting.is_empty());
+        assert_eq!(pool.live_count(), base);
+
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let (_data, _events, on_data, on_event) = capture();
+        let id = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            s.connect_attempt(
+                "auth-2".into(),
+                auto,
+                None,
+                Some("test@127.0.0.1:2201".into()),
+                80,
+                24,
+                false,
+                on_data,
+                on_event,
+            ),
+        )
+        .await
+        .expect("the reconnect dialled at once")
+        .unwrap();
+        s.session_close(id).await.unwrap();
     }
 
     /// A vault with the fixture key and a host for the `direct` fixture (127.0.0.1:2201).

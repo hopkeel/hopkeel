@@ -159,6 +159,8 @@ pub struct AppState {
     pub slots: Mutex<Vec<(std::sync::Weak<Connection>, Arc<tokio::sync::Semaphore>)>>,
     pub prompts: Pending,
     pub prompt_timeout: Duration,
+    /// Tab connects still dialing, by the UI's attempt id; `cancel_connect` stops one.
+    pub dials: crate::commands::session::Dials,
     /// Serialises the read-modify-write of `recent.json`.
     pub recent_lock: Mutex<()>,
     /// Held for a whole setup, unlock, recover, passphrase change or `unlock-totp.age` write, so two writers of the
@@ -220,6 +222,7 @@ impl AppState {
             slots: Mutex::default(),
             prompts: Arc::default(),
             prompt_timeout: PROMPT_TIMEOUT,
+            dials: Default::default(),
             recent_lock: Mutex::new(()),
             key_file_lock: Mutex::new(()),
             needs_code: Mutex::new(None),
