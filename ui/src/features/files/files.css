@@ -167,9 +167,7 @@
   display: flex;
   flex-direction: column;
   flex: none;
-  gap: 10px;
-  max-height: 40%;
-  overflow: auto;
+  gap: 8px;
   padding: 12px;
   background: var(--bar);
   border-top: 1px solid var(--line);
@@ -191,12 +189,77 @@
 .fv-transfers .fv-note {
   margin: 0;
 }
+/* Two lines (P72): name, bar and the row's icon buttons; then the detail under the bar. */
 .fv-trow {
   display: grid;
-  /* Board 4's columns; the last holds two 28px icon buttons. */
-  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 120px 150px;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 62px;
+  grid-template-rows: 28px auto;
   align-items: center;
-  gap: 12px;
+  column-gap: 12px;
+}
+/* About six rows, then the list scrolls. */
+.fv-tlist {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 288px;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.fv-tlist:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.fv-tfill {
+  flex: 1;
+}
+.fv-agg {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+}
+.fv-agg .fv-bar {
+  flex: 1;
+}
+.fv-bar-thin {
+  height: 3px;
+}
+.fv-done {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+.fv-disc {
+  all: unset;
+  box-sizing: border-box;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin-right: auto;
+  padding: 0 6px 0 2px;
+  border-radius: 6px;
+  color: var(--text-dim);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.fv-disc:hover {
+  color: var(--text);
+}
+.fv-disc:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.fv-disc-i {
+  transition: transform var(--t-fast) var(--ease);
+}
+.fv-disc[aria-expanded="true"] .fv-disc-i {
+  transform: rotate(90deg);
 }
 .fv-erow {
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) auto;
@@ -224,9 +287,18 @@
   background: var(--text-dim);
 }
 .fv-tdetail {
+  grid-column: 2;
+  min-width: 0;
+  overflow: hidden;
   color: var(--text-dim);
   font-size: 12px;
+  line-height: 14px;
   font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.fv-tdetail.err {
+  color: var(--danger);
 }
 .fv-tacts {
   display: flex;

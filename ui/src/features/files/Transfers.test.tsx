@@ -34,6 +34,8 @@ const ev = (id: string, state: TransferEvent["state"], label = `${id}.bin`): Tra
 const put = (e: TransferEvent, batch = "b1") =>
   act(() => applyTransfer("t1", batch, e, "/srv/app/releases", e.dir === "Up" ? "deploy@prod-db" : "this device"));
 
+const openDone = () => userEvent.click(screen.getByRole("button", { name: /^Done \(/ }));
+
 beforeEach(() => {
   Object.values(commands).forEach((f) => f.mockReset().mockResolvedValue(null));
   useFiles.setState({ tabs: {}, rows: {} });
@@ -69,14 +71,17 @@ it("a failed transfer shows its message verbatim with Resume and Cancel", async 
   expect(screen.queryByRole("region", { name: "Transfers" })).toBeNull();
 });
 
-it("a done folder with skips stays until dismissed; a clean done leaves", async () => {
+it("finished transfers, clean or with skips, wait in the Done group until dismissed", async () => {
   render(<Transfers tabId="t1" ask />);
   put(ev("a", { type: "Done", data: { skipped: ["link: symlinks are not uploaded", "dev: special file"] } }));
+  put(ev("b", { type: "Done", data: { skipped: [] } }));
+  await openDone();
   expect(screen.getByText("2 skipped")).toBeInTheDocument();
   expect(screen.getByText("link: symlinks are not uploaded")).toBeInTheDocument();
-  put(ev("b", { type: "Done", data: { skipped: [] } }));
-  expect(screen.queryByText("b.bin")).toBeNull();
+  expect(screen.getByText("↑ b.bin")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Dismiss a.bin" }));
+  expect(screen.queryByText("↑ a.bin")).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss b.bin" }));
   expect(screen.queryByRole("region", { name: "Transfers" })).toBeNull();
 });
 
@@ -164,25 +169,29 @@ it("a download's Done does not list the folder again; an upload's does", () => {
   expect(useFiles.getState().tabs.t1?.rev).toBe(1);
 });
 
-it("identical skip reasons each get their own line", () => {
+it("identical skip reasons each get their own line", async () => {
   render(<Transfers tabId="t1" ask />);
   put(ev("a", { type: "Done", data: { skipped: ["dev: special file", "dev: special file"] } }));
+  await openDone();
   expect(screen.getAllByText("dev: special file")).toHaveLength(2);
 });
 
-const btns = () => screen.getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent);
+const list = () => screen.getByRole("group", { name: "Transfer list" });
+const btns = () =>
+  within(list())
+    .getAllByRole("button")
+    .map((b) => b.getAttribute("aria-label") ?? b.textContent);
 it.each([
   [{ type: "Queued" }, ["Cancel x.bin"]],
   [{ type: "Running", data: { done: 1, total: 2 } }, ["Pause x.bin", "Cancel x.bin"]],
   [{ type: "Conflict", data: { name: "x.bin", existing_size: 1, existing_mtime: null } }, ["Cancel x.bin"]],
   [{ type: "Paused" }, ["Resume x.bin", "Cancel x.bin"]],
   [{ type: "Failed", data: "boom" }, ["Retry x.bin", "Cancel x.bin"]],
-  [{ type: "Done", data: { skipped: ["s"] } }, ["Dismiss x.bin"]],
 ] as [TransferEvent["state"], string[]][])("%j row: icon-only buttons with matching titles", (state, names) => {
   render(<Transfers tabId="t1" ask={false} />);
   put(ev("x", state));
   expect(btns()).toEqual(names);
-  for (const b of screen.getAllByRole("button")) {
+  for (const b of within(list()).getAllByRole("button")) {
     expect(b).toHaveAttribute("title", b.getAttribute("aria-label"));
     expect(b).toHaveTextContent("");
     expect(b.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
@@ -221,4 +230,98 @@ it("dialog button rows carry fv-dlg-actions (nowrap)", async () => {
   render(<NameDialog title="New folder" action="Create" onSubmit={async () => null} onClose={() => {}} />);
   const dlg = await screen.findByRole("dialog");
   expect(within(dlg).getByRole("button", { name: "Create" }).parentElement).toHaveClass("fv-dlg-actions");
+});
+
+const run = (done: number, total: number) => ({ type: "Running", data: { done, total } }) as const;
+it("header: counts, the aggregate bar over known totals, and Resume all disabled until something is paused (P72)", async () => {
+  render(<Transfers tabId="t1" ask />);
+  put(ev("a", run(10_000_000, 20_000_000)));
+  put(ev("b", run(31_000_000, 46_000_000)));
+  put(ev("q", { type: "Queued" }));
+  put(ev("f", { type: "Failed", data: "reset" }));
+  put(ev("o", run(1, 2)), "b2");
+  act(() => applyTransfer("t2", "b9", ev("other", run(1, 2))));
+  const strip = screen.getByRole("region", { name: "Transfers" });
+  expect(strip).toHaveTextContent("3 active · 1 queued · 1 failed");
+  const agg = within(strip).getByRole("progressbar", { name: "All transfers" });
+  // Rows without a known total (queued, failed before any progress) add nothing.
+  expect(agg).toHaveAttribute("aria-valuenow", "62");
+  expect(strip).toHaveTextContent("62% · 41 MB of 66 MB");
+  const resume = within(strip).getByRole("button", { name: "Resume all transfers" });
+  expect(resume).toBeDisabled();
+  await userEvent.click(within(strip).getByRole("button", { name: "Pause all transfers" }));
+  expect(commands.transferPause.mock.calls.map((c) => c[0]).sort()).toEqual(["a", "b", "o"]);
+  put(ev("a", { type: "Paused" }));
+  expect(resume).toBeEnabled();
+  await userEvent.click(resume);
+  // Only paused rows resume; the failed row keeps its own Retry.
+  expect(commands.transferResume.mock.calls).toEqual([["a"]]);
+});
+
+it("the aggregate bar is indeterminate when no transfer has a total yet", () => {
+  render(<Transfers tabId="t1" ask />);
+  put(ev("q", { type: "Queued" }));
+  expect(screen.getByRole("progressbar", { name: "All transfers" })).not.toHaveAttribute("aria-valuenow");
+});
+
+it("Cancel all… confirms with active + queued and leaves failed rows and other tabs alone", async () => {
+  render(<Transfers tabId="t1" ask={false} />);
+  put(ev("a", run(1, 2)));
+  put(ev("p", { type: "Paused" }));
+  put(ev("q", { type: "Queued" }));
+  put(ev("f", { type: "Failed", data: "reset" }));
+  act(() => applyTransfer("t2", "b9", ev("other", run(1, 2))));
+  const cancelAll = screen.getByRole("button", { name: "Cancel all…" });
+  expect(cancelAll).toHaveTextContent("Cancel all…");
+  await userEvent.click(cancelAll);
+  const dlg = await screen.findByRole("dialog", { name: "Cancel 3 transfers?" });
+  expect(dlg).toHaveTextContent("Partial files are kept.");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Keep transferring" }));
+  expect(commands.transferCancel).not.toHaveBeenCalled();
+  await userEvent.click(cancelAll);
+  const again = await screen.findByRole("dialog", { name: "Cancel 3 transfers?" });
+  const go = within(again).getByRole("button", { name: "Cancel transfers" });
+  expect(go).toHaveClass("btn-danger");
+  expect(go.parentElement).toHaveClass("fv-dlg-actions");
+  await userEvent.click(go);
+  expect(commands.transferCancel.mock.calls.map((c) => c[0]).sort()).toEqual(["a", "p", "q"]);
+});
+
+it("rows put their detail on a second line: bytes, queued, paused, or the failed row's error with its title", () => {
+  render(<Transfers tabId="t1" ask />);
+  put(ev("a", run(503_000, 812_000)));
+  put(ev("q", { type: "Queued" }));
+  put(ev("p", run(4_100_000, 9_000_000)));
+  put(ev("p", { type: "Paused" }));
+  put(ev("f", { type: "Failed", data: "connection reset by peer" }));
+  const detail = (id: string) => list().querySelector(`[data-row="${id}"] .fv-tdetail`);
+  expect(detail("a")).toHaveTextContent("503 KB / 812 KB");
+  expect(detail("q")).toHaveTextContent("queued");
+  expect(detail("p")).toHaveTextContent("4.1 MB / 9.0 MB · paused");
+  const err = screen.getByRole("alert");
+  expect(err).toBe(detail("f"));
+  expect(err).toHaveTextContent("connection reset by peer");
+  expect(err).toHaveAttribute("title", "connection reset by peer");
+  expect(err).toHaveClass("err");
+});
+
+it("the Done group collapses and expands, and Dismiss all clears only finished rows", async () => {
+  render(<Transfers tabId="t1" ask />);
+  put(ev("a", run(1, 2)));
+  put(ev("d1", { type: "Done", data: { skipped: [] } }));
+  put(ev("d2", { type: "Done", data: { skipped: ["s"] } }));
+  const disc = screen.getByRole("button", { name: "Done (2)" });
+  expect(disc).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByText("↑ d1.bin")).toBeNull();
+  expect(within(list()).queryByText("↑ d1.bin")).toBeNull();
+  await userEvent.click(disc);
+  expect(disc).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("↑ d1.bin")).toBeInTheDocument();
+  await userEvent.click(disc);
+  expect(screen.queryByText("↑ d1.bin")).toBeNull();
+  const all = screen.getByRole("button", { name: "Dismiss finished transfers" });
+  expect(all).toHaveTextContent("");
+  await userEvent.click(all);
+  expect(screen.queryByRole("button", { name: /^Done/ })).toBeNull();
+  expect(within(list()).getByText("↑ a.bin")).toBeInTheDocument();
 });

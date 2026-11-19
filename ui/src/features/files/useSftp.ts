@@ -104,13 +104,13 @@ useSessions.subscribe((st, prev) => {
   }));
 });
 
-/** Folds a channel event in. Cancelled, Skipped and a clean Done leave the strip; a Done with skips stays to be read. */
+/** Folds a channel event in. Cancelled and Skipped leave the strip; a Done waits in its Done group (P72). */
 export function applyTransfer(tabId: string, batch: string, ev: TransferEvent, target = "", who = "") {
   if (closed.has(tabId)) return;
   const t = ev.state.type;
   // Only an upload changes the folder shown.
   if (t === "Done" && ev.dir === "Up") refresh(tabId);
-  if (t === "Cancelled" || t === "Skipped" || (t === "Done" && ev.state.data.skipped.length === 0)) return drop(ev.id);
+  if (t === "Cancelled" || t === "Skipped") return drop(ev.id);
   // Paused and Failed carry no progress: the bar keeps the last Running numbers.
   useFiles.setState((s) => {
     const last = ev.state.type === "Running" ? ev.state.data : (s.rows[ev.id]?.last ?? null);

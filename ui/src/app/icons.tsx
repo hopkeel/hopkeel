@@ -80,6 +80,8 @@ const GLYPHS = {
   ),
   // Decoration, not an A-08 action: a folder row in a host tree (P69).
   folder: <path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3a1 1 0 0 0-1 1z" />,
+  // Decoration: a disclosure's chevron (points right; CSS turns it down when open).
+  chevron: <path d="M6 3.5 10.5 8 6 12.5" />,
   // Status cells (not buttons): check, cross, spinner.
   check: <path d="M3 8.5 6.5 12 13 4.5" />,
   cross: <path d="M4 4l8 8M12 4l-8 8" />,
