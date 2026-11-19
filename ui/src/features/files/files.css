@@ -31,6 +31,7 @@
   color: var(--text);
   font: 12px var(--font-ui);
 }
+.fv-grid:focus-visible,
 .fv-filter:focus-visible,
 .fv-row:focus-visible,
 .fv-crumb:focus-visible,
@@ -122,7 +123,6 @@
 }
 .fv-size {
   min-width: 0;
-  padding-right: 8px;
   overflow: hidden;
   color: var(--text-dim);
   font: 12px var(--font-mono);

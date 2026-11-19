@@ -26,6 +26,7 @@ export function FilesView({ tabId, route }: SideViewCtx & { maximized: boolean }
   const [seen, setSeen] = useState<string | null>(null);
   const [hint, setHint] = useState(false);
   const zone = useRef<HTMLDivElement>(null);
+  const listFocus = useRef(false);
   const ops = useFileOps(tabId, id, path);
   useOsDrop(zone, ops.upload);
   const go = (p: string) => setFiles(tabId, { path: p, filter: "" });
@@ -86,6 +87,7 @@ export function FilesView({ tabId, route }: SideViewCtx & { maximized: boolean }
           <FileList
             key={path}
             entries={shown(listing.entries, hidden, filter)}
+            focusRef={listFocus}
             onOpen={open}
             onUp={() => path && go(parentOf(path))}
             onAction={(a, list) => ops.act(a, list, setDialog)}

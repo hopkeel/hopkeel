@@ -100,3 +100,11 @@ it("isTransferEvent checks the payload shape", () => {
     false,
   );
 });
+
+it("an action on a transfer the backend no longer knows drops its row", async () => {
+  commands.transferResume.mockRejectedValue({ kind: "NotFound", message: "transfer not found", details: null });
+  render(<Transfers tabId="t1" />);
+  put(ev("a", { type: "Failed", data: "cancelled, but its .part was not deleted: busy" }, "app.js"));
+  await userEvent.click(screen.getByRole("button", { name: "Resume ↑ app.js" }));
+  expect(screen.queryByRole("region", { name: "Transfers" })).toBeNull();
+});

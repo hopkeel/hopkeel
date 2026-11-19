@@ -2,6 +2,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { commands, type RemoteEntryDto, type RouteTarget, type SftpOpened, type TransferEvent } from "../../bindings";
+import { isAppError } from "../../app/guards";
 import { errText } from "../../state/hosts";
 
 /** Per tab, so closing and reopening the pane (P16) or a reconnect keeps where the view was. */
@@ -100,6 +101,8 @@ export async function transferAction(r: Row, a: keyof typeof ACTIONS | "Dismiss"
   try {
     await ACTIONS[a](r.id);
   } catch (e) {
+    // Gone from the backend (a cancel that ended Failed, say): the row can only be dismissed, so drop it.
+    if (isAppError(e) && e.kind === "NotFound") return drop(r.id);
     setFiles(r.tabId, { note: errText(e) });
   }
 }

@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type MutableRefObject } from "react";
 import type { RemoteEntryDto } from "../../bindings";
 import { bytes } from "../tunnels/store";
 import { RowMenu, type RowAction } from "./RowMenu";
@@ -29,17 +29,27 @@ const size = (e: RemoteEntryDto) =>
 
 type Props = {
   entries: RemoteEntryDto[];
+  /** Whether focus was last in the list (owned by the view: the list remounts per folder). */
+  focusRef: MutableRefObject<boolean>;
   onOpen: (e: RemoteEntryDto) => void;
   onUp: () => void;
   onAction: (a: RowAction, targets: RemoteEntryDto[]) => void;
 };
 
 /** The folder's rows (an APG grid): ↑/↓, Enter, Backspace, F2, Delete and Ctrl+A act on the focused row or selection. */
-export function FileList({ entries, onOpen, onUp, onAction }: Props) {
+export function FileList({ entries, focusRef, onOpen, onUp, onAction }: Props) {
   const [sel, setSel] = useState<ReadonlySet<string>>(new Set());
   const [focus, setFocus] = useState(0);
   const rows = useRef<(HTMLElement | null)[]>([]);
+  const grid = useRef<HTMLDivElement>(null);
   const at = Math.min(focus, Math.max(0, entries.length - 1));
+  // Navigating remounts the list and a delete removes the focused row: either drops focus to the page. If the list had
+  // it, take it back (the row at the same place, else the grid) so the keys keep working; never on a hidden tab.
+  useEffect(() => {
+    const a = document.activeElement;
+    if (!focusRef.current || (a && a !== document.body) || grid.current?.closest("[hidden]")) return;
+    ((entries.length ? rows.current[at] : null) ?? grid.current)?.focus();
+  }, [entries, at, focusRef]);
   const picked = (e: RemoteEntryDto) => (sel.has(e.path) ? entries.filter((x) => sel.has(x.path)) : [e]);
   const move = (i: number) => {
     setFocus(i);
@@ -48,6 +58,8 @@ export function FileList({ entries, onOpen, onUp, onAction }: Props) {
   function onKey(ev: KeyboardEvent) {
     // Only a row itself: not its ⋯ menu, which bubbles here through React's tree.
     const i = ev.target instanceof HTMLElement ? rows.current.indexOf(ev.target) : -1;
+    // The grid itself holds focus in an empty folder: Backspace still goes up.
+    if (i < 0 && ev.target === grid.current && ev.key === "Backspace") return onUp();
     if (i < 0) return;
     const cur = entries[i];
     const k = ev.key;
@@ -71,7 +83,18 @@ export function FileList({ entries, onOpen, onUp, onAction }: Props) {
   }
   return (
     // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- APG grid: key handling for the focused row lives on the grid
-    <div role="grid" aria-label="Files" aria-multiselectable="true" tabIndex={-1} className="fv-grid" onKeyDown={onKey}>
+    <div
+      ref={grid}
+      role="grid"
+      aria-label="Files"
+      aria-multiselectable="true"
+      tabIndex={-1}
+      className="fv-grid"
+      onKeyDown={onKey}
+      onFocus={() => void (focusRef.current = true)}
+      // Focus moving to another control ends it; to nowhere (the focused row went away) keeps it.
+      onBlur={(e) => void (e.relatedTarget && !grid.current?.contains(e.relatedTarget) && (focusRef.current = false))}
+    >
       <div role="row" className="fv-row fv-headrow">
         <span role="columnheader">NAME</span>
         <span role="columnheader">SIZE</span>

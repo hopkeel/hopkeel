@@ -6,6 +6,7 @@ import type { RemoteEntryDto } from "../../bindings";
 const h = vi.hoisted(() => ({
   drop: null as null | ((e: { payload: unknown }) => void),
   osDrop: true,
+  open: vi.fn(),
 }));
 const commands = vi.hoisted(() => ({
   sftpOpen: vi.fn(),
@@ -28,7 +29,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage: (m: unknown) => void = () => {};
   },
 }));
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: vi.fn() }));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ open: h.open }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({
     onDragDropEvent: async (f: (e: { payload: unknown }) => void) => {
@@ -81,6 +82,7 @@ beforeEach(() => {
   useSidePane.setState({ tabs: {} });
   useSessions.setState({ sessions: {} });
   h.osDrop = true;
+  h.open.mockReset();
   h.drop = null;
 });
 
@@ -189,4 +191,45 @@ it("Browse files opens host tab with Files maximized, and focuses it the next ti
   act(() => browseFiles("h1", "prod-db"));
   expect(Object.keys(useSessions.getState().sessions)).toEqual([id]);
   expect(useUi.getState().active).toBe(id);
+});
+
+it("keys keep working after navigating, also from an empty folder", async () => {
+  await view();
+  screen.getByRole("row", { name: "2026-11-12" }).focus();
+  commands.sftpList.mockResolvedValueOnce([]);
+  await userEvent.keyboard("{Enter}");
+  await screen.findByText("Nothing here.");
+  expect(document.activeElement).toBe(screen.getByRole("grid", { name: "Files" }));
+  await userEvent.keyboard("{Backspace}");
+  await waitFor(() => expect(commands.sftpList).toHaveBeenLastCalledWith("s1", HOME));
+  await screen.findByRole("row", { name: "deploy.log" });
+  expect(document.activeElement).toBe(screen.getByRole("row", { name: "2026-11-12" }));
+  await userEvent.keyboard("{Backspace}");
+  await waitFor(() => expect(commands.sftpList).toHaveBeenLastCalledWith("s1", "/srv/app"));
+});
+
+it("Upload sends the picked files to the current folder; Enter on a file downloads it to a picked folder", async () => {
+  await view();
+  h.open.mockResolvedValueOnce(["/home/me/a.txt", "/home/me/b.txt"]);
+  await userEvent.click(screen.getByRole("button", { name: "Upload" }));
+  await waitFor(() =>
+    expect(commands.sftpUpload).toHaveBeenCalledWith(
+      "s1",
+      ["/home/me/a.txt", "/home/me/b.txt"],
+      HOME,
+      expect.anything(),
+    ),
+  );
+  h.open.mockResolvedValueOnce("/home/me/Downloads");
+  commands.sftpDownload.mockResolvedValue(["d1"]);
+  fireEvent.keyDown(screen.getByRole("row", { name: "deploy.log" }), { key: "Enter" });
+  await waitFor(() =>
+    expect(commands.sftpDownload).toHaveBeenCalledWith(
+      "s1",
+      [`${HOME}/deploy.log`],
+      "/home/me/Downloads",
+      expect.anything(),
+    ),
+  );
+  expect(h.open).toHaveBeenLastCalledWith(expect.objectContaining({ directory: true }));
 });
