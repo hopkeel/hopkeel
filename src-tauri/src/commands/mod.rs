@@ -5,4 +5,5 @@ pub mod keys;
 pub mod local;
 pub mod prompt;
 pub mod session;
+pub mod totp;
 pub mod vault;

@@ -5,7 +5,7 @@ mod error;
 mod menu;
 mod state;
 
-use commands::{hosts, keys, local, prompt, session, vault};
+use commands::{hosts, keys, local, prompt, session, totp, vault};
 use tauri_specta::{collect_commands, Builder};
 
 /// Every command the webview may call; `build.rs` lists the same names for the ACL.
@@ -38,6 +38,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hosts::list_identities,
             hosts::get_identity,
             hosts::save_identity,
+            totp::totp_code,
+            totp::set_totp,
+            totp::set_totp_options,
+            totp::remove_totp,
             keys::list_keys,
             keys::generate_key,
             keys::import_key,

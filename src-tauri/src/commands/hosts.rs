@@ -33,6 +33,8 @@ pub struct HostSummary {
     /// Resolved terminal settings (folder inheritance, nearest wins as a whole); the UI builds a
     /// session's terminal from them before connecting, so the first PTY size uses that font.
     pub terminal: Option<TerminalForm>,
+    /// A one-time code resolves for this host (its own, a folder's or its identity's).
+    pub totp: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -211,6 +213,7 @@ impl AppState {
                     // An unresolvable host (dangling ref) lists without login details.
                     let r = v.resolve_host(h.id).ok();
                     let terminal = r.as_ref().and_then(|r| r.terminal.clone()).map(Into::into);
+                    let totp = r.as_ref().is_some_and(|r| r.totp.is_some());
                     let ident = r.and_then(|r| r.identity);
                     HostSummary {
                         id: h.id.to_string(),
@@ -230,6 +233,7 @@ impl AppState {
                         identity: ident.as_ref().map(|i| i.label.clone()),
                         auth: ident.as_ref().map(|i| auth_type(&i.auth)),
                         terminal,
+                        totp,
                     }
                 })
                 .collect())

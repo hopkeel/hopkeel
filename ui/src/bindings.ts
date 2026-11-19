@@ -42,6 +42,11 @@ export const commands = {
 	getIdentity: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<IdentityView>("get_identity", { id }, options),
 	/**  Returns the identity id. A given password is sealed at once and never returned. */
 	saveIdentity: (form: IdentityForm, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_identity", { form }, options),
+	totpCode: (target: TotpTarget, options?: InvokeOptions) => __TAURI_INVOKE<TotpCode | null>("totp_code", { target }, options),
+	/**  `input` is a base32 key or an `otpauth://totp/` link; it is sealed and never returned. */
+	setTotp: (target: TotpTarget, input: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_totp", { target, input }, options),
+	setTotpOptions: (target: TotpTarget, autofill: boolean, autoSend: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_totp_options", { target, autofill, autoSend }, options),
+	removeTotp: (target: TotpTarget, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_totp", { target }, options),
 	listKeys: (options?: InvokeOptions) => __TAURI_INVOKE<KeySummary[]>("list_keys", undefined, options),
 	/**
 	 *  `key_type` defaults to ed25519. A passphrase encrypts the stored key and is itself
@@ -144,6 +149,8 @@ export type HostSummary = {
 	 *  session's terminal from them before connecting, so the first PTY size uses that font.
 	 */
 	terminal: TerminalForm | null,
+	/**  A one-time code resolves for this host (its own, a folder's or its identity's). */
+	totp: boolean,
 };
 
 /**
@@ -317,6 +324,33 @@ export type TerminalForm = {
 	encoding: string | null,
 	term: string | null,
 };
+
+export type TotpAlgorithm = "Sha1" | "Sha256" | "Sha512";
+
+/**  The current code and the resolved settings. Never the key. No `Debug`: it holds a code. */
+export type TotpCode = {
+	code: string,
+	/**  Seconds until the code changes. */
+	remaining: number,
+	digits: number,
+	period: number,
+	algorithm: TotpAlgorithm,
+	from: TotpFrom,
+	autofill: boolean,
+	auto_send: boolean,
+};
+
+/**  The level the resolved config comes from. */
+export type TotpFrom = 
+/**  Set on the target itself. */
+{ type: "Own" } | 
+/**  A folder above, by its path (root is empty). */
+{ type: "Folder"; value: string[] } | 
+/**  The host's identity, by its label. */
+{ type: "Identity"; value: string };
+
+/**  Where a code is set or asked for. */
+export type TotpTarget = { type: "Host"; value: string } | { type: "Folder"; value: string[] } | { type: "Identity"; value: string };
 
 /**  The one (personal) vault in M1: the UI needs its id for key commands and its name for `vault:` queries. */
 export type VaultInfo = {
