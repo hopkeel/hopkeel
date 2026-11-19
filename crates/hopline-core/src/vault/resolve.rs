@@ -14,7 +14,8 @@ pub struct ResolvedHost {
     pub startup_snippet: Option<EntityId>,
     /// Nearest-wins as a whole; fields are not merged.
     pub terminal: Option<TerminalPrefs>,
-    /// Host, then the folders nearest first, then the identity; the secret is still sealed.
+    /// Host, then the resolved identity's own (a code key belongs to an account), then the folders nearest first;
+    /// the secret is still sealed.
     pub totp: Option<(TotpSource, TotpConfig)>,
 }
 
@@ -136,12 +137,12 @@ impl Vault {
             .clone()
             .map(|t| (TotpSource::Host, t))
             .or_else(|| {
-                self.folder_totp(&folder)
-                    .map(|(p, t)| (TotpSource::Folder(p), t))
-            })
-            .or_else(|| {
                 let i = identity.as_ref()?;
                 Some((TotpSource::Identity(i.id), i.totp.clone()?))
+            })
+            .or_else(|| {
+                self.folder_totp(&folder)
+                    .map(|(p, t)| (TotpSource::Folder(p), t))
             });
         Ok(ResolvedHost {
             totp,

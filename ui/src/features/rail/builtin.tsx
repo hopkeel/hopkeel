@@ -155,7 +155,7 @@ registerRailCard({
   id: "core.totp",
   title: "One-time code",
   order: 25,
-  // Only for a saved host that resolves a code (its own, a folder's or its identity's).
+  // Only for a saved host that resolves a code (its own, its identity's or a folder's).
   render: ({ host: h, session }) => (h?.totp && !session?.target.local ? <TotpCard hostId={h.id} /> : null),
 });
 

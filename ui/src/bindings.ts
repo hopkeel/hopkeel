@@ -166,7 +166,7 @@ export type HostSummary = {
 	 *  session's terminal from them before connecting, so the first PTY size uses that font.
 	 */
 	terminal: TerminalForm | null,
-	/**  A one-time code resolves for this host (its own, a folder's or its identity's). */
+	/**  A one-time code resolves for this host (its own, its identity's or a folder's). */
 	totp: boolean,
 };
 

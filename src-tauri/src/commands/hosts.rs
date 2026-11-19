@@ -33,7 +33,7 @@ pub struct HostSummary {
     /// Resolved terminal settings (folder inheritance, nearest wins as a whole); the UI builds a
     /// session's terminal from them before connecting, so the first PTY size uses that font.
     pub terminal: Option<TerminalForm>,
-    /// A one-time code resolves for this host (its own, a folder's or its identity's).
+    /// A one-time code resolves for this host (its own, its identity's or a folder's).
     pub totp: bool,
 }
 

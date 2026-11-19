@@ -192,7 +192,7 @@ export function TotpField({ target }: { target: TotpTarget | null }) {
             )}
             <span className="totp-note">
               Secret sealed in the vault (like passwords). Paste a key or an <code>otpauth://</code> link; 6 or 8
-              digits, 30 s, SHA-1/256/512.
+              digits, 30 s, SHA-1/256/512. A host uses its own code, else its identity's, else the nearest folder's.
             </span>
             {own && code && <FillOptions target={target} code={code} onChange={reload} />}
           </>

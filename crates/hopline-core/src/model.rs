@@ -108,7 +108,7 @@ pub struct Host {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalPrefs>,
-    /// One-time codes for keyboard-interactive sign-in; the first level that sets it wins.
+    /// One-time codes for keyboard-interactive sign-in. A host resolves its own, then its identity's, then the nearest folder's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp: Option<TotpConfig>,
 }
@@ -130,7 +130,7 @@ pub struct FolderSettings {
     pub startup_snippet: Option<EntityId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalPrefs>,
-    /// One-time codes for keyboard-interactive sign-in; the first level that sets it wins.
+    /// One-time codes for keyboard-interactive sign-in. A host resolves its own, then its identity's, then the nearest folder's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp: Option<TotpConfig>,
 }
@@ -268,7 +268,7 @@ pub struct Identity {
     pub label: String,
     pub username: String,
     pub auth: AuthMethod,
-    /// One-time codes for keyboard-interactive sign-in; the first level that sets it wins.
+    /// One-time codes for keyboard-interactive sign-in. A host resolves its own, then its identity's, then the nearest folder's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp: Option<TotpConfig>,
 }

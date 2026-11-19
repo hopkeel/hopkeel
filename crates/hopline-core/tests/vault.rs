@@ -582,8 +582,9 @@ fn totp(autofill: bool) -> TotpConfig {
     }
 }
 
+/// M5: a code key belongs to an account, so the resolved identity's own code outranks the folders'.
 #[test]
-fn totp_resolves_host_then_nearest_folder_then_identity() {
+fn totp_resolves_host_then_identity_then_nearest_folder() {
     use hopline_core::vault::TotpSource;
     let (d, mut v) = new_vault();
     let mut i = identity("Me");
@@ -594,17 +595,16 @@ fn totp_resolves_host_then_nearest_folder_then_identity() {
     h.identity = Some(i.id);
     v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
     let got = |v: &Vault| v.resolve_host(h.id).unwrap().totp;
-    assert_eq!(got(&v), Some((TotpSource::Identity(i.id), on_id)));
+    assert_eq!(got(&v), Some((TotpSource::Identity(i.id), on_id.clone())));
 
     set_folder(
         &mut v,
         &[],
         FolderSettings {
-            totp: Some(on_root.clone()),
+            totp: Some(on_root),
             ..Default::default()
         },
     );
-    assert_eq!(got(&v), Some((TotpSource::Folder(folder(&[])), on_root)));
     set_folder(
         &mut v,
         &["a"],
@@ -615,7 +615,38 @@ fn totp_resolves_host_then_nearest_folder_then_identity() {
     );
     assert_eq!(
         got(&v),
+        Some((TotpSource::Identity(i.id), on_id.clone())),
+        "the identity's code outranks the folders'"
+    );
+    // An identity inherited from a folder counts the same.
+    h.identity = None;
+    v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
+    set_folder(
+        &mut v,
+        &["a"],
+        FolderSettings {
+            identity: Some(i.id),
+            totp: Some(on_a.clone()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(got(&v), Some((TotpSource::Identity(i.id), on_id.clone())));
+    // Username only: no identity, so the nearest folder's code.
+    h.no_identity = true;
+    v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
+    assert_eq!(
+        got(&v),
         Some((TotpSource::Folder(folder(&["a"])), on_a.clone()))
+    );
+    h.no_identity = false;
+    h.identity = Some(i.id);
+    i.totp = None;
+    v.put_identity(i.clone()).unwrap();
+    v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
+    assert_eq!(
+        got(&v),
+        Some((TotpSource::Folder(folder(&["a"])), on_a.clone())),
+        "an identity without a code falls through to the folders"
     );
     assert_eq!(
         v.folder_totp(&folder(&["a", "b"])),
