@@ -65,6 +65,7 @@ export function TurnOffTwoStepDialog({ onClose, onOff }: { readonly onClose: () 
                   autoComplete="current-password"
                   value={pass}
                   aria-invalid={err !== null || undefined}
+                  aria-describedby={err ? "to-err" : undefined}
                   onChange={(e) => setPass(e.target.value)}
                 />
               </label>
@@ -75,11 +76,12 @@ export function TurnOffTwoStepDialog({ onClose, onOff }: { readonly onClose: () 
                 value={code}
                 disabled={busy}
                 invalid={err !== null}
+                describedBy={err ? "to-err" : undefined}
                 onChange={setCode}
               />
             )}
             {err && (
-              <p role="alert" className="cp-err">
+              <p id="to-err" role="alert" className="cp-err">
                 {err}
               </p>
             )}

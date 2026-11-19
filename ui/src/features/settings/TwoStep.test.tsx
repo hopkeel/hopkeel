@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import { StrictMode } from "react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { TwoStepProof, TwoStepStatus } from "../../bindings";
@@ -85,6 +86,28 @@ it("cancel drops the key in the backend and closes the panel; the switch also ca
   expect(screen.queryByText(SETUP.key)).toBeNull();
 });
 
+it("leaving the page with the panel open drops the key in the backend; StrictMode does not cancel a live setup", async () => {
+  const { unmount } = render(
+    <StrictMode>
+      <TwoStep onToast={() => {}} />
+    </StrictMode>,
+  );
+  await screen.findByText("Off");
+  expect(cancel).not.toHaveBeenCalled();
+  await userEvent.click(sw());
+  await screen.findByText(SETUP.key);
+  expect(cancel).not.toHaveBeenCalled();
+  unmount();
+  expect(cancel).toHaveBeenCalledTimes(1);
+});
+
+it("unmounting with no setup open cancels nothing", async () => {
+  const { unmount } = render(<TwoStep onToast={() => {}} />);
+  await screen.findByText("Off");
+  unmount();
+  expect(cancel).not.toHaveBeenCalled();
+});
+
 it("turning off asks for a current code, or the passphrase instead", async () => {
   status.mockResolvedValue({ on: true, set_up_at: null });
   const toast = vi.fn();
@@ -97,10 +120,18 @@ it("turning off asks for a current code, or the passphrase instead", async () =>
   off.mockRejectedValueOnce({ kind: "WrongCode", message: "x", details: null });
   await userEvent.type(screen.getByLabelText("Current code"), "000000");
   await userEvent.click(screen.getByRole("button", { name: "Turn off" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("That code is not correct. Try again.");
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("That code is not correct. Try again.");
+  expect(screen.getByLabelText("Current code")).toHaveAttribute("aria-describedby", alert.id);
   expect(off).toHaveBeenLastCalledWith({ type: "Code", value: "000000" });
 
   await userEvent.click(screen.getByRole("button", { name: /Use your passphrase/ }));
+  off.mockRejectedValueOnce({ kind: "WrongPassphrase", message: "x", details: null });
+  await userEvent.type(screen.getByLabelText("Passphrase"), "nope");
+  await userEvent.click(screen.getByRole("button", { name: "Turn off" }));
+  const wrong = await screen.findByRole("alert");
+  expect(wrong).toHaveTextContent("That passphrase is not correct.");
+  expect(screen.getByLabelText("Passphrase")).toHaveAttribute("aria-describedby", wrong.id);
   off.mockResolvedValueOnce(null);
   await userEvent.type(screen.getByLabelText("Passphrase"), "correct horse battery");
   await userEvent.click(screen.getByRole("button", { name: "Turn off" }));

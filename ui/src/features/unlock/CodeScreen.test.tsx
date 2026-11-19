@@ -66,6 +66,8 @@ it("a lockout disables entry and counts down, then entry comes back", async () =
       await vi.advanceTimersByTimeAsync(1000);
     });
   expect(screen.queryByText(/Try again in/)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(input).not.toHaveAttribute("aria-invalid");
   expect(input).toBeEnabled();
   expect(input).toHaveFocus();
 });

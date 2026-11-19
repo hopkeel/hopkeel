@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { isAppError } from "../../app/guards";
 import { commands, type TwoStepSetup, type TwoStepStatus } from "../../bindings";
 import { TurnOffTwoStepDialog } from "./TurnOffTwoStepDialog";
@@ -11,6 +11,20 @@ const date = (secs: number) =>
 export function TwoStep({ onToast }: { readonly onToast: (text: string) => void }) {
   const [status, setStatus] = useState<TwoStepStatus | null>(null);
   const [setup, setSetup] = useState<TwoStepSetup | null>(null);
+  // Whether the backend holds a setup key, for the unmount cleanup below.
+  const pending = useRef(false);
+  const show = (s: TwoStepSetup | null) => {
+    pending.current = s !== null;
+    setSetup(s);
+  };
+  // Leaving Security (or Settings) with the panel open drops the key in the backend. Here rather than in the panel:
+  // a StrictMode remount runs this cleanup before any setup exists, so it never cancels a live one.
+  useEffect(
+    () => () => {
+      if (pending.current) void commands.cancelTwoStepSetup().catch(() => {});
+    },
+    [],
+  );
   const [turningOff, setTurningOff] = useState(false);
   const [starting, setStarting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
@@ -33,12 +47,12 @@ export function TwoStep({ onToast }: { readonly onToast: (text: string) => void 
     if (on) return setTurningOff(true);
     if (setup) {
       void commands.cancelTwoStepSetup().catch(() => {});
-      return setSetup(null);
+      return show(null);
     }
     if (starting) return;
     setStarting(true);
     try {
-      setSetup(await commands.beginTwoStepSetup());
+      show(await commands.beginTwoStepSetup());
     } catch (x) {
       setErr(isAppError(x) ? x.message : "Two-step setup could not start.");
     }
@@ -79,7 +93,7 @@ export function TwoStep({ onToast }: { readonly onToast: (text: string) => void 
         <TwoStepSetupPanel
           setup={setup}
           onDone={(turnedOn) => {
-            setSetup(null);
+            show(null);
             if (turnedOn) {
               onToast("Two-step unlock is on");
               load();

@@ -11,7 +11,7 @@ const MESSAGES: Record<string, string> = {
 
 /** Forgotten passphrase: the recovery key sets a new one and unlocks. */
 export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void; onCancel: () => void }) {
-  const [twoStepOff, setTwoStepOff] = useState(false);
+  const [twoStepOff, setTwoStepOff] = useState<{ cleanupFailed: boolean } | null>(null);
   const [key, setKey] = useState("");
   const [pass, setPass] = useState("");
   const [again, setAgain] = useState("");
@@ -33,7 +33,7 @@ export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void
     try {
       const r = await commands.recover(...args, "");
       // Recovery replaced the device key, so the two-step key sealed to the old one was removed: say so first.
-      if (r.two_step_turned_off) setTwoStepOff(true);
+      if (r.two_step_turned_off) setTwoStepOff({ cleanupFailed: r.two_step_cleanup_failed });
       else onUnlocked();
     } catch (x) {
       setErr(isAppError(x) ? (MESSAGES[x.kind] ?? x.message) : "Recovery failed.");
@@ -48,6 +48,12 @@ export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void
           <GateMark busy={false} />
           <h1 id="recover-done-h">Passphrase reset</h1>
           <p role="status">Two-step unlock was turned off by recovery. Turn it on again in Settings.</p>
+          {twoStepOff.cleanupFailed && (
+            <p role="alert" className="err">
+              Hopline could not remove the old two-step data. If the next unlock reports it as damaged, use your
+              recovery key again.
+            </p>
+          )}
           <button className="btn btn-primary" autoFocus onClick={onUnlocked}>
             Continue
           </button>

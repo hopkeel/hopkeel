@@ -27,7 +27,10 @@ export function CodeScreen({
   const input = useRef<HTMLInputElement>(null);
   useEffect(() => {
     if (left <= 0) return;
-    const t = setTimeout(() => setLeft((l) => l - 1), 1000);
+    const t = setTimeout(() => {
+      setLeft(left - 1);
+      if (left === 1) setErr(null); // "Too many wrong codes." goes with the countdown
+    }, 1000);
     return () => clearTimeout(t);
   }, [left]);
   // The input was disabled during the lockout: give focus back when it ends.

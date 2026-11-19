@@ -29,7 +29,7 @@ it("a wrong recovery key shows the error and clears every field", async () => {
 });
 
 it("success unlocks and clears the fields", async () => {
-  recover.mockResolvedValueOnce({ two_step_turned_off: false });
+  recover.mockResolvedValueOnce({ two_step_turned_off: false, two_step_cleanup_failed: false });
   const onUnlocked = vi.fn();
   render(<RecoverScreen onUnlocked={onUnlocked} onCancel={() => {}} />);
   await fill();
@@ -38,16 +38,25 @@ it("success unlocks and clears the fields", async () => {
 });
 
 it("when recovery turned two-step unlock off, it says so before continuing", async () => {
-  recover.mockResolvedValueOnce({ two_step_turned_off: true });
+  recover.mockResolvedValueOnce({ two_step_turned_off: true, two_step_cleanup_failed: false });
   const onUnlocked = vi.fn();
   render(<RecoverScreen onUnlocked={onUnlocked} onCancel={() => {}} />);
   await fill();
   expect(await screen.findByRole("status")).toHaveTextContent(
     "Two-step unlock was turned off by recovery. Turn it on again in Settings.",
   );
+  expect(screen.queryByRole("alert")).toBeNull();
   expect(onUnlocked).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Continue" }));
   expect(onUnlocked).toHaveBeenCalled();
+});
+
+it("a failed removal of the old two-step data is shown with the notice", async () => {
+  recover.mockResolvedValueOnce({ two_step_turned_off: true, two_step_cleanup_failed: true });
+  render(<RecoverScreen onUnlocked={() => {}} onCancel={() => {}} />);
+  await fill();
+  expect(await screen.findByRole("status")).toHaveTextContent(/turned off by recovery/);
+  expect(screen.getByRole("alert")).toHaveTextContent("could not remove the old two-step data");
 });
 
 it("mismatched passphrases are caught before calling the backend", async () => {
