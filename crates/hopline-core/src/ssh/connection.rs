@@ -1,4 +1,5 @@
 //! One authenticated SSH session to one hop.
+use std::collections::HashMap;
 use std::future::Future;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -10,7 +11,7 @@ use russh::keys::{Algorithm, PublicKeyOrCertificate};
 use secrecy::SecretString;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::Instant;
 
 use super::agent_fwd::{pipe, AgentFwd};
@@ -50,7 +51,14 @@ pub struct Connection {
     /// Its sender lives in the session's handler, so it is dropped when the session ends.
     alive: watch::Receiver<()>,
     pub(crate) agent: Arc<AgentFwd>,
+    pub(crate) forwards: Forwards,
 }
+
+/// Remote forwards of one session, by the port the server listens on; each entry feeds the
+/// `forwarded-tcpip` channels of its tunnel. A channel for a port not in here is refused.
+// shortcut: keyed by port alone (not bind address): the server reports the address in its own
+// spelling ("localhost" vs "127.0.0.1"); upgrade if one session needs two binds on one port.
+pub(crate) type Forwards = Arc<Mutex<HashMap<u32, mpsc::Sender<russh::Channel<client::Msg>>>>>;
 
 /// Where a host key accepted with `AcceptAndSave` lands, owned by the caller.
 pub(crate) type Saved = Arc<Mutex<Option<KnownHostEntry>>>;
@@ -70,6 +78,7 @@ pub(crate) struct Client {
     log: Option<ConnLog>,
     _alive: watch::Sender<()>,
     agent: Arc<AgentFwd>,
+    forwards: Forwards,
 }
 
 impl Client {
@@ -237,6 +246,33 @@ impl client::Handler for Client {
         }
         Ok(())
     }
+
+    async fn server_channel_open_forwarded_tcpip(
+        &mut self,
+        channel: russh::Channel<client::Msg>,
+        _connected_address: &str,
+        connected_port: u32,
+        _originator_address: &str,
+        _originator_port: u32,
+        reply: russh::client::ChannelOpenHandle,
+        _session: &mut client::Session,
+    ) -> std::result::Result<(), CoreError> {
+        let tx = self
+            .forwards
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&connected_port)
+            .cloned();
+        // Dropping the handle rejects the channel: no tunnel owns this port, or it is swamped.
+        match tx.as_ref().and_then(|t| t.try_reserve().ok()) {
+            Some(slot) => {
+                reply.accept().await;
+                slot.send(channel);
+            }
+            None => drop(reply),
+        }
+        Ok(())
+    }
 }
 
 /// A pinned `ssh-rsa` key is negotiated as rsa-sha2-512/256.
@@ -399,6 +435,7 @@ impl Connection {
             sock: agent_sock.clone(),
             log: log.clone(),
         });
+        let forwards = Forwards::default();
         let handler = Client {
             hop: hop.label.clone(),
             host: hop.host.clone(),
@@ -410,6 +447,7 @@ impl Connection {
             log: Some(log.clone()),
             _alive: alive_tx,
             agent: agent.clone(),
+            forwards: forwards.clone(),
         };
         let mut handle = match transport {
             Transport::Tcp => {
@@ -433,6 +471,7 @@ impl Connection {
             parent: None,
             alive,
             agent,
+            forwards,
         })
     }
 }

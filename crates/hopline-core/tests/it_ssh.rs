@@ -11,7 +11,7 @@ use std::time::Duration;
 use hopline_core::crypto::KeyStore;
 use hopline_core::model::{
     AuthMethod, EntityId, FolderPath, FolderSettings, Host, Identity, KnownHostEntry, Proxy,
-    ProxyKind, SshKey,
+    ProxyKind, SshKey, TunnelKind,
 };
 use hopline_core::net::proxy::ResolvedProxy;
 use hopline_core::ssh::chain::build_hops;
@@ -23,6 +23,7 @@ use hopline_core::ssh::{
     Transport,
 };
 use hopline_core::totp::{code_at, TotpParams, TotpSecret};
+use hopline_core::tunnel::{self, TunnelEvent, TunnelSpec};
 use hopline_core::vault::Vault;
 use hopline_core::CoreError;
 use secrecy::{ExposeSecret, SecretString};
@@ -2192,4 +2193,310 @@ async fn forwarding_connection_is_not_reused_as_a_jump() {
     let _b = b.unwrap();
     // bastion1 (forwarding), bastion1 (jump, plain), bastion2: sharing would leave two.
     assert_eq!(pool.live_count(), 3);
+}
+
+// ---- Tunnels ----
+
+fn spec(kind: TunnelKind, port: u16, target: Option<(&str, u16)>) -> TunnelSpec {
+    TunnelSpec {
+        kind,
+        bind_addr: "127.0.0.1".into(),
+        bind_port: port,
+        target_host: target.map(|t| t.0.into()),
+        target_port: target.map(|t| t.1),
+    }
+}
+
+async fn direct_conn() -> Arc<Connection> {
+    Arc::new(
+        connect(ResolvedAuth::Password(secret("test")), Scripted::new())
+            .await
+            .unwrap(),
+    )
+}
+
+/// The first `Up`'s port; other events are skipped.
+async fn up(rx: &mut mpsc::Receiver<TunnelEvent>) -> u16 {
+    within(async {
+        loop {
+            if let Some(TunnelEvent::Up { bound_port }) = rx.recv().await {
+                return bound_port;
+            }
+        }
+    })
+    .await
+}
+
+async fn banner(s: &mut tokio::net::TcpStream) -> String {
+    use tokio::io::AsyncReadExt;
+    let mut buf = [0u8; 64];
+    let n = within(s.read(&mut buf)).await.unwrap();
+    String::from_utf8_lossy(&buf[..n]).into_owned()
+}
+
+#[tokio::test]
+async fn local_forward_reaches_sshd_banner() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = direct_conn().await;
+    let (tx, mut rx) = mpsc::channel(16);
+    let t = within(tunnel::start(
+        c,
+        spec(TunnelKind::Local, 0, Some(("127.0.0.1", 22))),
+        tx,
+    ))
+    .await
+    .unwrap();
+    let port = up(&mut rx).await;
+    assert_ne!(port, 0);
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    assert!(banner(&mut s).await.starts_with("SSH-2.0"));
+    // Traffic is reported, coalesced.
+    let ev = within(async {
+        loop {
+            if let Some(TunnelEvent::Traffic { up, down }) = rx.recv().await {
+                return (up, down);
+            }
+        }
+    })
+    .await;
+    assert!(ev.1 > 0);
+    t.stop().await;
+}
+
+#[tokio::test]
+async fn dynamic_socks_connect_reaches_bastion2() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (c, _) = within(Connection::connect(
+        key_hop("bastion1", "127.0.0.1", 2202),
+        &known_route(host_pub("bastion2")),
+        Scripted::new(),
+        Transport::Tcp,
+    ))
+    .await
+    .unwrap();
+    let (tx, mut rx) = mpsc::channel(16);
+    let t = within(tunnel::start(
+        Arc::new(c),
+        spec(TunnelKind::Dynamic, 0, None),
+        tx,
+    ))
+    .await
+    .unwrap();
+    let port = up(&mut rx).await;
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    s.write_all(&[5, 1, 0]).await.unwrap();
+    let mut r = [0u8; 2];
+    within(s.read_exact(&mut r)).await.unwrap();
+    assert_eq!(r, [5, 0]);
+    let mut req = vec![5, 1, 0, 3, 8];
+    req.extend(b"bastion2");
+    req.extend(22u16.to_be_bytes());
+    s.write_all(&req).await.unwrap();
+    let mut rep = [0u8; 10];
+    within(s.read_exact(&mut rep)).await.unwrap();
+    assert_eq!(rep[1], 0);
+    assert!(banner(&mut s).await.starts_with("SSH-2.0"));
+    // A target nobody listens on is refused with 0x05.
+    let mut s2 = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    let mut req = vec![
+        5, 1, 0, 3, 8, b'b', b'a', b's', b't', b'i', b'o', b'n', b'2',
+    ];
+    s2.write_all(&[5, 1, 0]).await.unwrap();
+    within(s2.read_exact(&mut r)).await.unwrap();
+    req.truncate(0);
+    req.extend([5, 1, 0, 1, 127, 0, 0, 1]);
+    req.extend(1u16.to_be_bytes());
+    s2.write_all(&req).await.unwrap();
+    within(s2.read_exact(&mut rep)).await.unwrap();
+    assert_eq!(rep[1], 5);
+    t.stop().await;
+}
+
+#[tokio::test]
+async fn remote_forward_serves_local_listener() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let echo = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let echo_port = echo.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((s, _)) = echo.accept().await {
+            tokio::spawn(async move {
+                let (r, mut w) = s.into_split();
+                let mut line = String::new();
+                let _ = tokio::io::BufReader::new(r).read_line(&mut line).await;
+                let _ = w.write_all(format!("echo:{line}").as_bytes()).await;
+            });
+        }
+    });
+    let c = direct_conn().await;
+    let (tx, mut rx) = mpsc::channel(16);
+    let t = within(tunnel::start(
+        c.clone(),
+        spec(TunnelKind::Remote, 0, Some(("127.0.0.1", echo_port))),
+        tx,
+    ))
+    .await
+    .unwrap();
+    let port = up(&mut rx).await;
+    assert_ne!(port, 0);
+    let out = within(c.exec_capture(
+        &format!("echo hello | nc -w 2 127.0.0.1 {port}; true"),
+        1024,
+        T,
+    ))
+    .await
+    .unwrap();
+    assert!(
+        String::from_utf8_lossy(&out).contains("echo:hello"),
+        "{out:?}"
+    );
+    // After stop the server no longer listens.
+    t.stop().await;
+    let out = within(c.exec_capture(
+        &format!("nc -w 2 127.0.0.1 {port} </dev/null 2>&1; echo rc=$?"),
+        1024,
+        T,
+    ))
+    .await
+    .unwrap();
+    assert!(!String::from_utf8_lossy(&out).contains("rc=0"), "{out:?}");
+}
+
+#[tokio::test]
+async fn bind_conflict_reports_error_without_affecting_others() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = direct_conn().await;
+    let (tx, mut rx) = mpsc::channel(16);
+    let good = within(tunnel::start(
+        c.clone(),
+        spec(TunnelKind::Local, 0, Some(("127.0.0.1", 22))),
+        tx,
+    ))
+    .await
+    .unwrap();
+    let good_port = up(&mut rx).await;
+    let shell = within(c.open_shell(PtyRequest {
+        cols: 80,
+        rows: 24,
+        term: "xterm".into(),
+        env: Default::default(),
+        agent_forward: false,
+    }))
+    .await
+    .unwrap();
+
+    // Local and dynamic: the port is taken.
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let taken_port = taken.local_addr().unwrap().port();
+    for kind in [TunnelKind::Local, TunnelKind::Dynamic] {
+        let (tx2, _rx2) = mpsc::channel(16);
+        let target = (kind == TunnelKind::Local).then_some(("127.0.0.1", 22));
+        let e = within(tunnel::start(
+            c.clone(),
+            spec(kind, taken_port, target),
+            tx2,
+        ))
+        .await
+        .err()
+        .expect("bind must fail");
+        assert!(
+            e.to_string().contains(&format!("127.0.0.1:{taken_port}")),
+            "{e}"
+        );
+    }
+    // Remote: the server refuses a port it already listens on.
+    let (tx3, mut rx3) = mpsc::channel(16);
+    let r1 = within(tunnel::start(
+        c.clone(),
+        spec(TunnelKind::Remote, 0, Some(("127.0.0.1", 9))),
+        tx3,
+    ))
+    .await
+    .unwrap();
+    let rport = up(&mut rx3).await;
+    let (tx4, _rx4) = mpsc::channel(16);
+    let e = within(tunnel::start(
+        c.clone(),
+        spec(TunnelKind::Remote, rport, Some(("127.0.0.1", 9))),
+        tx4,
+    ))
+    .await
+    .err()
+    .expect("server must refuse");
+    assert!(e.to_string().contains(&format!("127.0.0.1:{rport}")), "{e}");
+
+    // Everything else still works.
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", good_port))
+        .await
+        .unwrap();
+    assert!(banner(&mut s).await.starts_with("SSH-2.0"));
+    let ok = within(c.exec_capture("echo ok", 16, T)).await.unwrap();
+    assert_eq!(ok, b"ok\n");
+    drop(shell);
+    r1.stop().await;
+    good.stop().await;
+}
+
+#[tokio::test]
+async fn stop_closes_open_channels() {
+    use tokio::io::AsyncReadExt;
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = direct_conn().await;
+    let (tx, mut rx) = mpsc::channel(16);
+    let t = within(tunnel::start(
+        c,
+        spec(TunnelKind::Local, 0, Some(("127.0.0.1", 22))),
+        tx,
+    ))
+    .await
+    .unwrap();
+    let port = up(&mut rx).await;
+    let mut s = tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .unwrap();
+    assert!(banner(&mut s).await.starts_with("SSH-2.0"));
+    within(t.stop()).await;
+    // The open pair is gone: EOF or reset, never a hang.
+    let mut buf = [0u8; 16];
+    within(async {
+        loop {
+            match s.read(&mut buf).await {
+                Ok(0) | Err(_) => break,
+                Ok(_) => continue,
+            }
+        }
+    })
+    .await;
+    // The listener is gone too.
+    assert!(tokio::net::TcpStream::connect(("127.0.0.1", port))
+        .await
+        .is_err());
+    let closed = within(async {
+        loop {
+            match rx.recv().await {
+                Some(TunnelEvent::Closed(r)) => return r,
+                Some(_) => {}
+                None => return Some("channel ended".into()),
+            }
+        }
+    })
+    .await;
+    assert_eq!(closed, None);
 }

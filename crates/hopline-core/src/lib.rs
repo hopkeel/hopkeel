@@ -8,6 +8,7 @@ pub mod net;
 pub mod shell;
 pub mod ssh;
 pub mod totp;
+pub mod tunnel;
 pub mod vault;
 
 pub use error::{CoreError, Mismatch, Result};

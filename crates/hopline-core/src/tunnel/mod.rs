@@ -1,0 +1,378 @@
+//! Port forwards over one SSH connection: local, remote and dynamic (SOCKS5).
+//!
+//! Each tunnel is one task owning the listener (or the remote-forward feed) and a `JoinSet` of
+//! its in-flight pairs. Aborting that task drops the listener and aborts every pair, which closes
+//! their channels: that is all `stop` (and `Drop`) has to do locally.
+use std::io;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use russh::client::Msg;
+use russh::Channel;
+use tokio::io::{copy_bidirectional, AsyncRead, AsyncWrite, ReadBuf};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::{interval, timeout, MissedTickBehavior};
+
+use crate::error::{CoreError, Result};
+use crate::model::TunnelKind;
+use crate::net::socks;
+use crate::ssh::Connection;
+
+/// How long a new pair may take to reach its target (SSH channel open, SOCKS handshake, dial).
+const SETUP: Duration = Duration::from_secs(15);
+/// Queue of forwarded channels waiting for the tunnel task; more are refused.
+const BACKLOG: usize = 64;
+
+#[derive(Debug, Clone)]
+pub struct TunnelSpec {
+    pub kind: TunnelKind,
+    pub bind_addr: String,
+    pub bind_port: u16,
+    pub target_host: Option<String>,
+    pub target_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TunnelEvent {
+    Up {
+        bound_port: u16,
+    },
+    /// Bytes since the last event: `up` local to SSH, `down` SSH to local. At most one a second.
+    Traffic {
+        up: u64,
+        down: u64,
+    },
+    Error(String),
+    /// `None` after `stop`; the reason otherwise.
+    Closed(Option<String>),
+}
+
+/// A started tunnel. `stop` ends it; dropping it without `stop` also aborts the listener and
+/// every open pair (and cancels a remote forward in the background), but sends no `Closed`.
+pub struct RunningTunnel {
+    task: Option<JoinHandle<()>>,
+    /// Remote only: what to cancel on the server.
+    remote: Option<(Arc<Connection>, String, u32)>,
+    events: mpsc::Sender<TunnelEvent>,
+}
+
+impl RunningTunnel {
+    /// Closes the listener (or cancels the remote forward) and every open pair, then reports
+    /// `Closed(None)` unless the tunnel had already ended on its own.
+    pub async fn stop(mut self) {
+        let mut ended = true;
+        if let Some(t) = self.task.take() {
+            ended = t.is_finished();
+            t.abort();
+            let _ = t.await;
+        }
+        if let Some((c, addr, port)) = self.remote.take() {
+            if !c.is_closed() {
+                let _ = timeout(SETUP, c.handle.cancel_tcpip_forward(addr, port)).await;
+            }
+        }
+        if !ended {
+            let _ = self.events.send(TunnelEvent::Closed(None)).await;
+        }
+    }
+}
+
+impl Drop for RunningTunnel {
+    fn drop(&mut self) {
+        if let Some(t) = self.task.take() {
+            t.abort();
+        }
+        if let Some((c, addr, port)) = self.remote.take() {
+            if let Ok(rt) = tokio::runtime::Handle::try_current() {
+                rt.spawn(async move {
+                    let _ = c.handle.cancel_tcpip_forward(addr, port).await;
+                });
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct Counters {
+    up: AtomicU64,
+    down: AtomicU64,
+}
+
+/// Counts the bytes crossing a local socket: reads are `up`, writes are `down`.
+struct Counted {
+    inner: TcpStream,
+    c: Arc<Counters>,
+}
+
+impl AsyncRead for Counted {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
+        let r = Pin::new(&mut self.inner).poll_read(cx, buf);
+        let n = buf.filled().len() - before;
+        self.c.up.fetch_add(n as u64, Ordering::Relaxed);
+        r
+    }
+}
+
+impl AsyncWrite for Counted {
+    fn poll_write(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        data: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        let r = Pin::new(&mut self.inner).poll_write(cx, data);
+        if let Poll::Ready(Ok(n)) = r {
+            self.c.down.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        r
+    }
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+/// Copies both ways until either side closes; the end of a pair is usually a reset.
+async fn pump(tcp: TcpStream, ch: Channel<Msg>, c: Arc<Counters>) {
+    let mut local = Counted { inner: tcp, c };
+    let mut remote = ch.into_stream();
+    let _ = copy_bidirectional(&mut local, &mut remote).await;
+}
+
+/// Sends at most one `Traffic` per tick, and only when something moved.
+struct Meter {
+    c: Arc<Counters>,
+    sent: (u64, u64),
+    events: mpsc::Sender<TunnelEvent>,
+}
+
+impl Meter {
+    fn flush(&mut self) {
+        let now = (
+            self.c.up.load(Ordering::Relaxed),
+            self.c.down.load(Ordering::Relaxed),
+        );
+        if now == self.sent {
+            return;
+        }
+        let ev = TunnelEvent::Traffic {
+            up: now.0 - self.sent.0,
+            down: now.1 - self.sent.1,
+        };
+        // A full queue keeps the delta for the next tick.
+        if self.events.try_send(ev).is_ok() {
+            self.sent = now;
+        }
+    }
+}
+
+fn ticker() -> tokio::time::Interval {
+    let mut t = interval(Duration::from_secs(1));
+    t.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    t
+}
+
+fn io_err(what: String, e: io::Error) -> CoreError {
+    CoreError::Io(io::Error::new(e.kind(), format!("{what}: {e}")))
+}
+
+/// Starts `spec` on `conn`. Returns once the listener is bound (local, dynamic) or the server
+/// has accepted the forward (remote). The tunnel keeps `conn` alive; if the session ends first
+/// it reports `Closed(Some("connection lost"))`.
+pub async fn start(
+    conn: Arc<Connection>,
+    spec: TunnelSpec,
+    events: mpsc::Sender<TunnelEvent>,
+) -> Result<RunningTunnel> {
+    let target = || match (&spec.target_host, spec.target_port) {
+        (Some(h), Some(p)) => Ok((h.clone(), p)),
+        _ => Err(CoreError::Parse(
+            "this tunnel needs a target host and port".into(),
+        )),
+    };
+    let counters = Arc::new(Counters::default());
+    let meter = Meter {
+        c: counters.clone(),
+        sent: (0, 0),
+        events: events.clone(),
+    };
+    let addr = format!("{}:{}", spec.bind_addr, spec.bind_port);
+    let (task, bound, remote) = match spec.kind {
+        TunnelKind::Local | TunnelKind::Dynamic => {
+            let dynamic = spec.kind == TunnelKind::Dynamic;
+            let target = if dynamic { None } else { Some(target()?) };
+            let listener = TcpListener::bind((spec.bind_addr.as_str(), spec.bind_port))
+                .await
+                .map_err(|e| io_err(format!("cannot listen on {addr}"), e))?;
+            let bound = listener.local_addr()?.port();
+            let task = tokio::spawn(listen(
+                conn,
+                listener,
+                target,
+                counters,
+                meter,
+                events.clone(),
+            ));
+            (task, bound, None)
+        }
+        TunnelKind::Remote => {
+            let target = target()?;
+            let asked = u32::from(spec.bind_port);
+            let got = conn
+                .handle
+                .tcpip_forward(spec.bind_addr.clone(), asked)
+                .await
+                .map_err(|e| CoreError::Ssh(format!("server refused to listen on {addr}: {e}")))?;
+            let port = if asked == 0 { got } else { asked };
+            let bound = u16::try_from(port)
+                .map_err(|_| CoreError::Ssh(format!("server reported port {port}")))?;
+            let (tx, rx) = mpsc::channel(BACKLOG);
+            conn.forwards
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(port, tx);
+            let task = tokio::spawn(accept_remote(
+                conn.clone(),
+                port,
+                rx,
+                target,
+                counters,
+                meter,
+                events.clone(),
+            ));
+            (task, bound, Some((conn, spec.bind_addr.clone(), port)))
+        }
+    };
+    let _ = events.send(TunnelEvent::Up { bound_port: bound }).await;
+    Ok(RunningTunnel {
+        task: Some(task),
+        remote,
+        events,
+    })
+}
+
+async fn lost(events: &mpsc::Sender<TunnelEvent>) {
+    let _ = events
+        .send(TunnelEvent::Closed(Some("connection lost".into())))
+        .await;
+}
+
+/// Local and dynamic: accept sockets, one pair task each.
+async fn listen(
+    conn: Arc<Connection>,
+    listener: TcpListener,
+    target: Option<(String, u16)>,
+    counters: Arc<Counters>,
+    mut meter: Meter,
+    events: mpsc::Sender<TunnelEvent>,
+) {
+    let mut pairs = JoinSet::new();
+    let mut tick = ticker();
+    loop {
+        tokio::select! {
+            a = listener.accept() => match a {
+                Ok((tcp, peer)) => {
+                    let _ = tcp.set_nodelay(true);
+                    let (conn, target, c) = (conn.clone(), target.clone(), counters.clone());
+                    pairs.spawn(async move {
+                        let _ = open_pair(conn, tcp, peer, target, c).await;
+                    });
+                }
+                Err(e) => {
+                    let _ = events.send(TunnelEvent::Error(format!("accept failed: {e}"))).await;
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+            },
+            _ = tick.tick() => meter.flush(),
+            _ = conn.closed() => return lost(&events).await,
+            Some(_) = pairs.join_next(), if !pairs.is_empty() => {}
+        }
+    }
+}
+
+/// One accepted socket: SOCKS-negotiate (dynamic) or take the fixed target (local), open the
+/// `direct-tcpip` channel, then pump.
+async fn open_pair(
+    conn: Arc<Connection>,
+    mut tcp: TcpStream,
+    peer: std::net::SocketAddr,
+    target: Option<(String, u16)>,
+    c: Arc<Counters>,
+) -> Option<()> {
+    let (ip, port) = (peer.ip().to_string(), u32::from(peer.port()));
+    let open = |h: String, p: u16| {
+        let (conn, ip) = (conn.clone(), ip.clone());
+        async move {
+            timeout(
+                SETUP,
+                conn.handle
+                    .channel_open_direct_tcpip(h, u32::from(p), ip, port),
+            )
+            .await
+            .map_err(|_| ())?
+            .map_err(|_| ())
+        }
+    };
+    let ch = match target {
+        Some((h, p)) => open(h, p).await.ok()?,
+        None => timeout(SETUP, socks::serve(&mut tcp, open))
+            .await
+            .ok()?
+            .ok()??,
+    };
+    pump(tcp, ch, c).await;
+    Some(())
+}
+
+/// Remote: each forwarded channel is dialled to the local target.
+async fn accept_remote(
+    conn: Arc<Connection>,
+    port: u32,
+    mut rx: mpsc::Receiver<Channel<Msg>>,
+    target: (String, u16),
+    counters: Arc<Counters>,
+    mut meter: Meter,
+    events: mpsc::Sender<TunnelEvent>,
+) {
+    /// Removes the registry entry however the task ends, abort included.
+    struct Unregister(Arc<Connection>, u32);
+    impl Drop for Unregister {
+        fn drop(&mut self) {
+            self.0
+                .forwards
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&self.1);
+        }
+    }
+    let _guard = Unregister(conn.clone(), port);
+    let mut pairs = JoinSet::new();
+    let mut tick = ticker();
+    loop {
+        tokio::select! {
+            Some(ch) = rx.recv() => {
+                let (target, c) = (target.clone(), counters.clone());
+                pairs.spawn(async move {
+                    if let Ok(Ok(tcp)) = timeout(SETUP, TcpStream::connect((target.0.as_str(), target.1))).await {
+                        let _ = tcp.set_nodelay(true);
+                        pump(tcp, ch, c).await;
+                    }
+                });
+            }
+            _ = tick.tick() => meter.flush(),
+            _ = conn.closed() => return lost(&events).await,
+            Some(_) = pairs.join_next(), if !pairs.is_empty() => {}
+        }
+    }
+}
