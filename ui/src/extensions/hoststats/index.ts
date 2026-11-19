@@ -8,7 +8,7 @@ export const HOST_STATS: ExtensionManifest = {
   publisher: "Hopline",
   blurb: "Disk, memory and top processes of the host, in the rail.",
   permissions: [
-    "Runs one read-only command on the host over your SSH session: it reads /proc/meminfo and /proc/loadavg, runs df and ps (or top), and prints the result.",
+    "Runs one read-only command on the host over your SSH session: it reads /proc/meminfo and /proc/loadavg, runs df -kP and top (two samples a second apart), and prints the result. Process command lines are shown with argument values masked.",
     "Runs only while a Host Stats card is showing and its tab is the active one.",
   ],
   options: [

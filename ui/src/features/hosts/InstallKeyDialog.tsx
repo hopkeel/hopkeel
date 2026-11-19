@@ -9,7 +9,7 @@ import { StepTable, useKeySteps } from "./keySteps";
 export function InstallKeyDialog({ k, onClose }: { k: KeySummary; onClose: () => void }) {
   const hosts = useHosts((s) => s.hosts);
   const [chosen, setChosen] = useState<ReadonlySet<string>>(new Set());
-  const { rows, err, running, start, cancel } = useKeySteps();
+  const { rows, err, running, closable, start, cancel } = useKeySteps();
   const toggle = (id: string) =>
     setChosen((c) => {
       const n = new Set(c);
@@ -18,7 +18,7 @@ export function InstallKeyDialog({ k, onClose }: { k: KeySummary; onClose: () =>
     });
 
   return (
-    <Modal title={`Install ${k.label} on hosts`} onClose={() => !running && onClose()}>
+    <Modal title={`Install ${k.label} on hosts`} onClose={() => closable && onClose()}>
       {rows === null ? (
         <>
           <p className="dim">Adds the public key to ~/.ssh/authorized_keys on each host you choose.</p>
@@ -42,11 +42,12 @@ export function InstallKeyDialog({ k, onClose }: { k: KeySummary; onClose: () =>
         </p>
       )}
       <div className="dlg-actions">
-        {running ? (
+        {running && (
           <button className="btn" onClick={cancel}>
             Cancel
           </button>
-        ) : (
+        )}
+        {closable && (
           <button className="btn" onClick={onClose}>
             {rows === null ? "Cancel" : "Close"}
           </button>
@@ -55,7 +56,7 @@ export function InstallKeyDialog({ k, onClose }: { k: KeySummary; onClose: () =>
           <button
             className="btn btn-primary"
             disabled={chosen.size === 0}
-            onClick={() => start((ch) => commands.installKey(k.id, [...chosen], ch))}
+            onClick={() => void start((ch) => commands.installKey(k.id, [...chosen], ch))}
           >
             Install
           </button>

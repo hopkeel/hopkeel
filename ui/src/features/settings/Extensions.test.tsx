@@ -96,13 +96,17 @@ it("Report a problem copies a plain-text report and says so", async () => {
 });
 
 it("Forget N host answers clears them, and switching away from Ask keeps them until then", async () => {
+  useHosts.setState({ hosts: [host(), host({ id: "h2" })] });
   setWhere("tx", { mode: "ask" });
   answerAsk("tx", "h1", false);
   answerAsk("tx", "h2", true);
+  // A deleted host's answer is not counted (ui-b M7).
+  answerAsk("tx", "gone", true);
   render(<Extensions />);
   await userEvent.click(within(page()).getByRole("radio", { name: "All hosts" }));
+  expect(within(page()).queryByRole("button", { name: /Forget/ })).toBeNull();
   await userEvent.click(within(page()).getByRole("radio", { name: "Ask the first time on each host" }));
-  expect(readExtPrefs().tx?.answers).toEqual({ h1: false, h2: true });
+  expect(readExtPrefs().tx?.answers).toEqual({ h1: false, h2: true, gone: true });
   await userEvent.click(within(page()).getByRole("button", { name: "Forget 2 host answers" }));
   expect(readExtPrefs().tx?.answers).toEqual({});
   expect(within(page()).queryByRole("button", { name: /Forget/ })).toBeNull();

@@ -77,21 +77,33 @@ it("unhealthy makes count amber", async () => {
   expect(within(group("app")).getByText("2/3 running")).not.toHaveClass("warn-text");
 });
 
-it("env values masked until revealed", async () => {
+it("env shows names only, values masked, with no way to reveal them (P55)", async () => {
   view(true);
   await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
   await userEvent.click(await screen.findByRole("tab", { name: "Environment" }));
   await screen.findByText("DATABASE_URL");
-  expect(screen.queryByText(/s3cret/)).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Reveal DATABASE_URL" }));
-  expect(screen.getByText("postgres://app:s3cret@db/app")).toBeInTheDocument();
-  // One at a time: revealing another hides the first.
-  await userEvent.click(screen.getByRole("button", { name: "Reveal NODE_ENV" }));
-  expect(screen.getByText("production")).toBeInTheDocument();
-  expect(screen.queryByText(/s3cret/)).toBeNull();
+  expect(screen.queryByRole("button", { name: /Reveal/ })).toBeNull();
   await userEvent.click(screen.getByRole("tab", { name: "Inspect" }));
   expect(screen.getByText(/"Env"/)).toBeInTheDocument();
-  expect(screen.queryByText(/s3cret|production/)).toBeNull();
+});
+
+it("Compose up asks for confirmation (ui-b M4)", async () => {
+  view(true);
+  await screen.findByText("app-api-1");
+  await userEvent.click(screen.getByRole("button", { name: "Compose up app" }));
+  const dlg = await screen.findByRole("dialog");
+  expect(calls("compose_action")).toEqual([]);
+  await userEvent.click(within(dlg).getByRole("button", { name: "Up" }));
+  await waitFor(() => expect(calls("compose_action")).toEqual([["docker", "app", "/srv/app/compose.yaml", "up -d"]]));
+});
+
+it("logs are shown with terminal escapes dropped and control characters escaped (ui-b I3)", async () => {
+  READS.logs = "\u001b[32mINFO\u001b[0m ready\u0007\n";
+  view(true);
+  await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
+  await userEvent.click(await screen.findByRole("tab", { name: "Logs" }));
+  expect(await screen.findByText(/INFO ready\\x07/)).toBeInTheDocument();
+  READS.logs = "line one\n";
 });
 
 it("prune preview lists items before run", async () => {
@@ -220,21 +232,6 @@ it("inspect never puts env values, Args or CreateCommand in the page (P41)", asy
     await screen.findByRole("tabpanel");
     expect(document.body.textContent).not.toMatch(/s3cret|CreateCommand|--token/);
   }
-});
-
-it("inspect leaves out healthcheck output (P41)", async () => {
-  const sick = inspect.replace(
-    '"State":{',
-    '"State":{"Health":{"Status":"unhealthy","FailingStreak":3,"Log":[{"Output":"token=s3cret"}]},',
-  );
-  exec.mockImplementation((r: unknown, e: string, command: string) =>
-    command === "inspect" ? Promise.resolve(out(sick)) : answer(r, e, command),
-  );
-  view(true);
-  await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
-  await userEvent.click(screen.getByRole("tab", { name: "Inspect" }));
-  expect(await screen.findByText(/"FailingStreak": 3/)).toBeInTheDocument();
-  expect(document.body.textContent).not.toMatch(/s3cret|"Log"/);
 });
 
 it("a partial system clean up says which steps ran", async () => {

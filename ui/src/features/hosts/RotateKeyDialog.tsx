@@ -14,10 +14,10 @@ export function RotateKeyDialog({ k, onClose }: { k: KeySummary; onClose: () => 
   const [passphrase, setPassphrase] = useState("");
   const [confirm, setConfirm] = useState(false);
   // Keys and identities change when the rotation switches; reload them once every host has ended.
-  const { rows, err, running, start, cancel } = useKeySteps(() => void useHosts.getState().refresh());
+  const { rows, err, running, closable, start, cancel } = useKeySteps(() => void useHosts.getState().refresh());
 
   return (
-    <Modal title={`Rotate ${k.label}`} onClose={() => !running && onClose()}>
+    <Modal title={`Rotate ${k.label}`} onClose={() => closable && onClose()}>
       {rows === null ? (
         <form
           className="editor"
@@ -67,13 +67,14 @@ export function RotateKeyDialog({ k, onClose }: { k: KeySummary; onClose: () => 
         </form>
       ) : (
         <>
-          <StepTable rows={rows} />
+          <StepTable rows={rows} rotation />
           <div className="dlg-actions">
-            {running ? (
+            {running && (
               <button className="btn" onClick={cancel}>
                 Cancel
               </button>
-            ) : (
+            )}
+            {closable && (
               <button className="btn" onClick={onClose}>
                 Close
               </button>
@@ -89,8 +90,11 @@ export function RotateKeyDialog({ k, onClose }: { k: KeySummary; onClose: () => 
           onClose={() => setConfirm(false)}
           onConfirm={async () => {
             const p = passphrase || null;
-            setPassphrase("");
-            void start((ch) => commands.rotateKey(k.id, { label: label.trim(), key_type: type, passphrase: p }, ch));
+            // Cleared only once the run is accepted: a refused start returns to the form with it intact, so a
+            // retry never makes an unencrypted key by accident (ui-b I1).
+            void start((ch) =>
+              commands.rotateKey(k.id, { label: label.trim(), key_type: type, passphrase: p }, ch),
+            ).then((ok) => ok && setPassphrase(""));
             return null;
           }}
         />

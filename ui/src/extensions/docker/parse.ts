@@ -1,4 +1,6 @@
-/** Pure, fail-safe parsers for the Docker rows' output (untrusted remote text): junk lines are skipped, never thrown. */
+/** Pure, fail-safe parsers for the Docker rows' output (untrusted remote text): junk lines are skipped, never thrown.
+ * Text that is only shown goes through `remoteText`; ids, project names and compose files stay raw for commands. */
+import { remoteText } from "../../app/remoteText";
 
 /** The same rule `ext_exec` applies to a ContainerId argument (compose project names fit it too). */
 export const CID = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
@@ -76,16 +78,16 @@ export function parsePs(out: string): Container[] {
     return [
       {
         id,
-        name: (Array.isArray(v.Names) ? str(v.Names[0]) : str(v.Names).split(",")[0]) || id,
-        image: str(v.Image),
-        state: str(v.State),
+        name: remoteText((Array.isArray(v.Names) ? str(v.Names[0]) : str(v.Names).split(",")[0]) || id),
+        image: remoteText(str(v.Image)),
+        state: remoteText(str(v.State)),
         running: str(v.State) === "running",
-        status: raw.replace(/\s*\((?:health: )?(healthy|unhealthy|starting)\)/, " · $1"),
+        status: remoteText(raw.replace(/\s*\((?:health: )?(healthy|unhealthy|starting)\)/, " · $1")),
         health,
-        ports: str(v.Ports),
-        networks: str(v.Networks),
+        ports: remoteText(str(v.Ports)),
+        networks: remoteText(str(v.Networks)),
         project: labels[P] || null,
-        service: labels["com.docker.compose.service"] || null,
+        service: remoteText(labels["com.docker.compose.service"] ?? "") || null,
         files: files.filter(absPath),
         fileCount: files.length,
       },
@@ -122,7 +124,7 @@ const group = (name: string, cs: Container[], compose: boolean): Group => {
   const c = cs[0];
   const file = c && c.fileCount === 1 ? (c.files[0] ?? null) : null;
   return {
-    name,
+    name: remoteText(name),
     compose,
     path: compose ? (c?.files.join(", ") ?? "") : "not part of a compose project",
     project: compose && CID.test(name) ? name : null,
@@ -176,7 +178,7 @@ export function parseDf(out: string): Df | null {
   const d: Df = { engine: null, images: zero, containers: zero, volumes: zero, cache: zero };
   let seen = false;
   for (const v of jsonLines(out)) {
-    if (typeof v === "string") d.engine = v.slice(0, 40);
+    if (typeof v === "string") d.engine = remoteText(v.slice(0, 40));
     if (!isObj(v)) continue;
     const k = TYPES.get(str(v.Type));
     if (!k) continue;
@@ -258,8 +260,9 @@ export function previewItems(out: string, kind: PruneKind): Item[] {
 }
 
 export type Details = {
-  readonly env: readonly (readonly [string, string])[];
-  /** The allow-listed inspect fields as pretty JSON (ruling P41), env names only with values masked. */
+  /** Env names; their values never leave the backend (ruling P55). */
+  readonly env: readonly string[];
+  /** The inspect fields the backend let through (rulings P41, P50, P55) as pretty JSON. */
   readonly text: string;
   readonly restarts: number | null;
   readonly restart: string;
@@ -268,11 +271,10 @@ export type Details = {
   readonly networks: string;
   readonly mounts: string;
 };
-export const MASK = "••••••••";
-const pick = (o: Obj, keys: readonly string[]): Obj =>
-  Object.fromEntries(keys.filter((k) => k in o).map((k) => [k, o[k]]));
+export { MASK } from "../../app/remoteText";
 
-/** `inspect <id>`: the first object of its array, or null. */
+/** `inspect <id>` as the backend projects it (an allow-list, values masked): the first object of its array, or
+ * null. Every shown string goes through `remoteText`. */
 export function parseInspect(out: string): Details | null {
   let all: unknown;
   try {
@@ -283,49 +285,29 @@ export function parseInspect(out: string): Details | null {
   const v = Array.isArray(all) ? all[0] : null;
   if (!isObj(v)) return null;
   const cfg = isObj(v.Config) ? v.Config : {};
-  const rawEnv = Array.isArray(cfg.Env) ? cfg.Env.map(str) : [];
-  const env = rawEnv.map((e) => {
-    const i = e.indexOf("=");
-    return i < 0 ? ([e, ""] as const) : ([e.slice(0, i), e.slice(i + 1)] as const);
-  });
+  const env = (Array.isArray(cfg.Env) ? cfg.Env.map(str) : []).map((e) => remoteText(e.split("=")[0] ?? ""));
   const ns = isObj(v.NetworkSettings) ? v.NetworkSettings : {};
   const nets = isObj(ns.Networks) ? ns.Networks : {};
   const host = isObj(v.HostConfig) && isObj(v.HostConfig.RestartPolicy) ? v.HostConfig.RestartPolicy : {};
   const mounts = Array.isArray(v.Mounts) ? v.Mounts.filter(isObj) : [];
-  // Ruling P41: only these fields reach the page. Anything else (Args, CreateCommand, Env values…) may hold secrets.
-  const state = isObj(v.State) ? v.State : {};
-  const shown = {
-    ...pick(v, ["Id", "Name", "Created", "Image"]),
-    // Not State.Health.Log: healthcheck output may print secrets.
-    State: {
-      ...pick(state, ["Status", "Running", "Paused", "Restarting", "ExitCode", "StartedAt", "FinishedAt"]),
-      ...(isObj(state.Health) ? { Health: pick(state.Health, ["Status", "FailingStreak"]) } : {}),
-    },
-    Config: {
-      ...pick(cfg, ["Image", "Cmd", "Entrypoint", "WorkingDir", "Labels"]),
-      Env: env.map(([k]) => `${k}=${MASK}`),
-    },
-    HostConfig: { RestartPolicy: host },
-    Mounts: mounts.map((m) => pick(m, ["Source", "Destination", "Mode"])),
-    NetworkSettings: {
-      Ports: ns.Ports ?? null,
-      Networks: Object.fromEntries(Object.entries(nets).map(([n, x]) => [n, isObj(x) ? pick(x, ["IPAddress"]) : {}])),
-    },
-  };
   const words = (x: unknown) => (Array.isArray(x) ? x.map(str) : typeof x === "string" ? [x] : []);
   return {
     env,
-    text: JSON.stringify(shown, null, 2),
+    text: remoteText(JSON.stringify(v, null, 2)),
     restarts: typeof v.RestartCount === "number" ? v.RestartCount : null,
-    restart: str(host.Name),
-    created: str(v.Created).replace(/\.\d+Z$/, "Z"),
-    command: [...words(cfg.Entrypoint), ...words(cfg.Cmd)].join(" "),
-    networks: Object.entries(nets)
-      .map(([n, x]) => (isObj(x) && str(x.IPAddress) ? `${n} (${str(x.IPAddress)})` : n))
-      .join(", "),
-    mounts: mounts
-      .map((m) => `${str(m.Name) || str(m.Source)} → ${str(m.Destination)}${m.RW === false ? " (ro)" : ""}`)
-      .join(", "),
+    restart: remoteText(str(host.Name)),
+    created: remoteText(str(v.Created).replace(/\.\d+Z$/, "Z")),
+    command: remoteText([...words(cfg.Entrypoint), ...words(cfg.Cmd)].join(" ")),
+    networks: remoteText(
+      Object.entries(nets)
+        .map(([n, x]) => (isObj(x) && str(x.IPAddress) ? `${n} (${str(x.IPAddress)})` : n))
+        .join(", "),
+    ),
+    mounts: remoteText(
+      mounts
+        .map((m) => `${str(m.Name) || str(m.Source)} → ${str(m.Destination)}${m.RW === false ? " (ro)" : ""}`)
+        .join(", "),
+    ),
   };
 }
 

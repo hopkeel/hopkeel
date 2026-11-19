@@ -130,15 +130,22 @@ it("the dialog fills a snippet once, names the hosts, and runs only on the expli
   ).toEqual(["web-0", "web-1"]);
 });
 
-it("Clear finished drops ended runs; at most the last 10 runs are kept", async () => {
-  for (let i = 0; i < 12; i++) await startRun(["a"], `echo ${i}`);
+it("Clear finished drops ended runs; past 10 runs only finished ones drop off (T13)", async () => {
+  const chans: ReturnType<typeof last>[] = [];
+  for (let i = 0; i < 12; i++) {
+    await startRun(["a"], `echo ${i}`);
+    chans.push(last());
+  }
   expect(useRuns.getState().runs.map((r) => r.command)[0]).toBe("echo 11");
+  // All twelve are still running: none is dropped.
+  expect(useRuns.getState().runs).toHaveLength(12);
+  act(() => chans.forEach((c) => c?.onmessage({ host_id: "a", state: done(0) })));
+  await startRun(["a"], "echo 12");
   expect(useRuns.getState().runs).toHaveLength(10);
   act(() => last()?.onmessage({ host_id: "a", state: done(0) }));
   render(<RunTab />);
   await userEvent.click(screen.getByRole("button", { name: "Clear finished" }));
-  expect(useRuns.getState().runs).toHaveLength(9);
-  expect(useRuns.getState().runs.some((r) => r.command === "echo 11")).toBe(false);
+  expect(useRuns.getState().runs).toHaveLength(0);
 });
 
 it("channel payloads are checked in full before they reach the store", () => {

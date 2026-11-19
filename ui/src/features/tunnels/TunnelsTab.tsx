@@ -7,6 +7,7 @@ import "./tunnels.css";
 import { StartStop, stateText } from "./StartStop";
 import { bytes, isLive, KIND_LABEL, rowKey, specText, useTunnels } from "./store";
 import type { TunnelDto } from "../../bindings";
+import { remoteText } from "../../app/remoteText";
 
 type Filter = "all" | "running" | "errors";
 const KEEP: Record<Filter, (r: TunnelDto) => boolean> = {
@@ -79,7 +80,8 @@ export function TunnelsTab() {
 function TunnelRow({ r, failed }: { r: TunnelDto; failed?: string }) {
   const chain = useHosts((s) => s.hosts.find((h) => h.id === r.host_id)?.chain_labels.join(" › "));
   // While up, `error` is a warning (a forward that failed, a host key not saved): shown all the same.
-  const err = failed ?? r.error;
+  const raw = failed ?? r.error;
+  const err = raw ? remoteText(raw) : null;
   const note = err ?? `${r.label} · ${r.auto_start ? `auto with ${r.through_host ?? ""}` : "manual"}`;
   const moving = r.state === "up" || r.up + r.down > 0;
   return (

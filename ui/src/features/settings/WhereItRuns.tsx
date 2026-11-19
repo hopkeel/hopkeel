@@ -32,7 +32,8 @@ function ListInput({ label, value, onChange }: { label: string; value: string[];
   );
 }
 
-/** All hosts, hosts matching tags or folders, or ask once per host (answers kept until forgotten). */
+/** All hosts, hosts matching tags or folders, or ask once per host (answers kept until forgotten). `answers` counts
+ * hosts that still exist; Forget shows only in Ask mode (ui-b M7). */
 export function WhereItRuns({ id, where, answers }: { id: string; where: Where; answers: number }) {
   const match = where.mode === "match" ? where : { mode: "match" as const, tags: [], folders: [] };
   const chip = (xs: string[]) => <span className="ext-chip">{xs.length ? xs.join(", ") : "…"}</span>;
@@ -64,7 +65,7 @@ export function WhereItRuns({ id, where, answers }: { id: string; where: Where; 
           </div>
         )}
         {radio({ mode: "ask" }, "Ask the first time on each host")}
-        {answers > 0 && (
+        {where.mode === "ask" && answers > 0 && (
           <button className="ext-link ext-forget" onClick={() => forgetAnswers(id)}>
             Forget {answers} host {answers === 1 ? "answer" : "answers"}
           </button>

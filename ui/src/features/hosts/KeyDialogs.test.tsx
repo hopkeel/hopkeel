@@ -139,7 +139,7 @@ it("RotateKeyDialog confirms with the key and host count, then shows each step",
   send({ host_id: "h2", step: { type: "Failed", data: "The new key was not accepted" } });
   send({ host_id: "h1", step: { type: "NotSwitched", data: "Another host failed; nothing was switched" } });
   expect(within(table).getByText("Not switched: Another host failed; nothing was switched")).toBeInTheDocument();
-  expect(screen.getByRole("status")).toHaveTextContent("2 of 2 finished · 1 failed");
+  expect(screen.getByRole("status")).toHaveTextContent("2 of 2 finished · 1 failed · No identity switched");
   expect(commands.listKeys).not.toHaveBeenCalled();
   await finish();
   // A finished rotation reloads keys and identities.
@@ -155,6 +155,56 @@ it("RotateKeyDialog reports a switch whose old line stayed", async () => {
   const table = screen.getByRole("table", { name: "Hosts" });
   expect(within(table).getByText("Rotated")).toBeInTheDocument();
   expect(within(table).getByText("Switched; old key not removed: connection lost")).toBeInTheDocument();
+  expect(screen.getByRole("status")).not.toHaveTextContent("No identity switched");
+});
+
+it("a refused rotation keeps the passphrase, so a retry is still encrypted (ui-b I1)", async () => {
+  commands.rotateKey.mockRejectedValueOnce({ kind: "Conflict", message: "busy", details: null });
+  render(<RotateKeyDialog k={key} onClose={() => {}} />);
+  await userEvent.type(screen.getByLabelText("Passphrase (optional)"), "pw");
+  await userEvent.click(screen.getByRole("button", { name: "Rotate…" }));
+  await userEvent.click(screen.getByRole("button", { name: "Rotate key" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("busy");
+  expect(screen.getByLabelText("Passphrase (optional)")).toHaveValue("pw");
+  await userEvent.click(screen.getByRole("button", { name: "Rotate…" }));
+  await userEvent.click(screen.getByRole("button", { name: "Rotate key" }));
+  expect(commands.rotateKey).toHaveBeenLastCalledWith(
+    "k1",
+    expect.objectContaining({ passphrase: "pw" }),
+    expect.anything(),
+  );
+});
+
+it("Close comes back after Cancel when the run never ends (T18)", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    commands.cancelRun.mockRejectedValueOnce({ kind: "NotFound", message: "run", details: null });
+    const onClose = vi.fn();
+    render(<InstallKeyDialog k={key} onClose={onClose} />);
+    await userEvent.click(screen.getByRole("checkbox", { name: /web-1/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Install" }));
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Close" }));
+    expect(onClose).toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("Close also comes back 10 s after a Cancel that was accepted but never finished (T18)", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  try {
+    render(<InstallKeyDialog k={key} onClose={() => {}} />);
+    await userEvent.click(screen.getByRole("checkbox", { name: /web-1/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Install" }));
+    await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("button", { name: "Close" })).toBeNull();
+    await act(async () => vi.advanceTimersByTime(10_000));
+    expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it("a run with no hosts ends when the backend says so", async () => {

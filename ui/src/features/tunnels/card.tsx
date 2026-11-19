@@ -2,6 +2,7 @@ import { useShallow } from "zustand/shallow";
 import type { RailCard } from "../rail/cards";
 import "./tunnels.css";
 import { isLive, runningByHost, startTunnel, stopTunnel, useTunnels } from "./store";
+import { remoteText } from "../../app/remoteText";
 
 const LETTER = { local: "L", remote: "R", dynamic: "D" } as const;
 
@@ -31,7 +32,7 @@ function TunnelsCard({ hostId }: { hostId: string }) {
               >
                 {live ? "Stop" : "Start"}
               </button>
-              {r.error && <span className="warn-text tun-note rail-tun-err">{r.error}</span>}
+              {r.error && <span className="warn-text tun-note rail-tun-err">{remoteText(r.error)}</span>}
             </dd>
           </div>
         );

@@ -6,6 +6,7 @@ import { useUi } from "../../state/ui";
 import { useExtVersion } from "../prefs";
 import { extensionSignal, useExtensionPrefs } from "../registry";
 import { DOCKER_CMDS, parseDf, parsePs, parseStats, type Container, type Df, type Usage } from "./parse";
+import { remoteText } from "../../app/remoteText";
 
 export const ID = "docker";
 /** One host's last poll: no Docker (ps exited 127), an error, or its containers, usage and disk use. */
@@ -126,7 +127,7 @@ const causeOf = (o: ExecOutput) => {
     .split("\n")
     .map((l) => l.trim())
     .find((l) => l && !/^[[{"]/.test(l));
-  return o.exit === null ? "timed out" : (line?.slice(0, 200) ?? `exit ${o.exit}`);
+  return o.exit === null ? "timed out" : remoteText(line?.slice(0, 200) ?? `exit ${o.exit}`);
 };
 
 export type Read = { ok: true; out: string } | { ok: false; cause: string };

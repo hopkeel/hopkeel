@@ -3,6 +3,7 @@ import { copyText } from "../../app/clipboard";
 import { Confirm } from "../../features/hosts/common";
 import type { Container, Group, Usage } from "./parse";
 import { ICON, MoreMenu, type DockerCtx } from "./ui";
+import { remoteText } from "../../app/remoteText";
 
 /** A container's dot: up, unhealthy (amber) or not running (ring). */
 export const dotOf = (c: Container) => (c.health === "unhealthy" ? "warn" : c.running ? "up" : "off");
@@ -15,7 +16,7 @@ const Count = ({ g }: { g: Group }) => (
 
 /** Up, Restart and ⋯ (Pull, Copy path, Down…) for a compose project; off without exactly one valid compose file. */
 function ProjectActions({ g, d }: { g: Group; d: DockerCtx }) {
-  const [down, setDown] = useState(false);
+  const [ask, setAsk] = useState<"up -d" | "down" | null>(null);
   const { project, file } = g;
   const why = project && file ? undefined : "Needs exactly one compose file (this project has several, or none valid)";
   const run = (a: string) =>
@@ -28,7 +29,7 @@ function ProjectActions({ g, d }: { g: Group; d: DockerCtx }) {
         aria-label={`Compose up ${g.name}`}
         title={why ?? "Up"}
         disabled={!!why}
-        onClick={() => act("up -d")}
+        onClick={() => setAsk("up -d")}
       >
         {ICON.up}
       </button>
@@ -56,17 +57,26 @@ function ProjectActions({ g, d }: { g: Group; d: DockerCtx }) {
             danger: true,
             sep: true,
             disabled: !!why,
-            onClick: () => setDown(true),
+            onClick: () => setAsk("down"),
           },
         ]}
       />
-      {down && (
+      {ask === "down" && (
         <Confirm
           title={`Down ${g.name}?`}
-          body={`Stops and removes the containers and networks of ${g.name} (${file ?? ""}). Volumes stay.`}
+          body={`Stops and removes the containers and networks of ${g.name} (${remoteText(file ?? "")}). Volumes stay.`}
           action="Down"
           onConfirm={() => run("down")}
-          onClose={() => setDown(false)}
+          onClose={() => setAsk(null)}
+        />
+      )}
+      {ask === "up -d" && (
+        <Confirm
+          title={`Compose up ${g.name}?`}
+          body={`Creates or recreates the containers of ${g.name} from ${remoteText(file ?? "")}; a changed service restarts.`}
+          action="Up"
+          onConfirm={() => run("up -d")}
+          onClose={() => setAsk(null)}
         />
       )}
     </>
@@ -111,13 +121,13 @@ export function Groups({ groups, usage, d, max, sel, onPick, details }: Props) {
                 <span>
                   <span className="dk-gname">{g.name}</span> <Count g={g} />
                 </span>
-                <span className="dk-path">{g.path}</span>
+                <span className="dk-path">{remoteText(g.path)}</span>
               </span>
             ) : (
               <>
                 <span className="dk-gname">{g.name}</span>
                 <span className="dk-kind">{g.compose ? "compose" : ""}</span>
-                <span className="dk-path dk-path-end">{g.path}</span>
+                <span className="dk-path dk-path-end">{remoteText(g.path)}</span>
                 <Count g={g} />
               </>
             )}

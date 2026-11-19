@@ -4,6 +4,7 @@ import { useExtensionPrefs } from "../registry";
 import { fmtSize, previewItems, type Df, type Item, type PruneKind } from "./parse";
 import { ID, readDocker } from "./useDocker";
 import { ICON, MoreMenu, type DockerCtx } from "./ui";
+import { remoteText } from "../../app/remoteText";
 
 /** Each prune row value, its menu label, what its items are called, and its size from `system df`. */
 const KINDS: readonly {
@@ -97,12 +98,12 @@ function Preview({ k, d, onClose }: { k: Kind; d: DockerCtx; onClose: () => void
       {Array.isArray(items) && !items.length && <p>Nothing to remove.</p>}
       {Array.isArray(items) && !!items.length && (
         <>
-          <p>These {k.noun} will be removed:</p>
+          <p>These {k.noun} are currently unused and will be removed (anything else unused by then goes too):</p>
           <ul className="dk-preview">
             {items.slice(0, SHOWN).map((it, i) => (
               // oxlint-disable-next-line react/no-array-index-key -- names may repeat (untagged images); the list is fixed
               <li key={i}>
-                <span className="dk-mono">{it.name}</span>
+                <span className="dk-mono">{remoteText(it.name)}</span>
                 <span className="dk-dim">{it.size}</span>
               </li>
             ))}
@@ -163,7 +164,7 @@ export function Cleanup({ df, d }: { df: Df; d: DockerCtx }) {
         footer={
           <span className="dk-mfoot">
             {preview
-              ? "Each action shows exactly what it will remove and asks before running."
+              ? "Each action shows what is currently unused and asks before running."
               : "Each action asks before running."}
           </span>
         }

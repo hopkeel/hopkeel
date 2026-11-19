@@ -2,6 +2,8 @@ import { useEffect, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { commands, type TunnelDto } from "../../bindings";
 import { errText } from "../../state/hosts";
+import { remoteText } from "../../app/remoteText";
+import { Confirm } from "../hosts/common";
 import "./tunnels.css";
 import { StartStop } from "./StartStop";
 import { bytes, KIND_LABEL, rowKey, specText, uptime, useTunnels } from "./store";
@@ -26,15 +28,19 @@ export function HostTunnels(owner: Owner) {
   const now = useNowSecs();
   const [adding, setAdding] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [asking, setAsking] = useState<TunnelDto | null>(null);
   useEffect(() => void useTunnels.getState().refresh(), []);
-  const del = async (r: TunnelDto) => {
+  /** Null when deleted, else why not (the Confirm shows it). */
+  const del = async (r: TunnelDto): Promise<string | null> => {
+    let why: string | null = null;
     try {
       await commands.deleteTunnel(r.id);
       setErr(null);
     } catch (e) {
-      setErr(errText(e));
+      why = errText(e);
     }
     await useTunnels.getState().refresh();
+    return why;
   };
   return (
     <section className="host-tunnels" aria-label="Tunnels">
@@ -56,7 +62,8 @@ export function HostTunnels(owner: Owner) {
           {rows.map((r) => {
             const inherited = host && !!r.folder;
             // While up, `error` is a warning; it shows on the row either way.
-            const e = failed[rowKey(r)] ?? r.error;
+            const raw = failed[rowKey(r)] ?? r.error;
+            const e = raw ? remoteText(raw) : null;
             const note = inherited
               ? `Inherited from folder ${r.folder?.join("/")}/ · ${r.label}${e ? ` · ${e}` : ""}`
               : (e ??
@@ -82,7 +89,7 @@ export function HostTunnels(owner: Owner) {
                       type="button"
                       className="icon-btn"
                       aria-label={`Delete tunnel ${r.label}`}
-                      onClick={() => void del(r)}
+                      onClick={() => setAsking(r)}
                     >
                       ×
                     </button>
@@ -99,6 +106,24 @@ export function HostTunnels(owner: Owner) {
         </p>
       )}
       {adding && <TunnelForm {...owner} onDone={() => setAdding(false)} />}
+      {asking && (
+        <Confirm
+          title={`Delete tunnel ${asking.label}?`}
+          body={
+            [
+              asking.folder ? "Every host in this folder loses it." : null,
+              rows.some((x) => x.id === asking.id && (x.state === "up" || x.state === "starting"))
+                ? "It is running and stops first."
+                : null,
+            ]
+              .filter(Boolean)
+              .join(" ") || undefined
+          }
+          action="Delete"
+          onConfirm={() => del(asking)}
+          onClose={() => setAsking(null)}
+        />
+      )}
     </section>
   );
 }

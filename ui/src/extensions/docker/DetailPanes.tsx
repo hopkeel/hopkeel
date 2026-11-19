@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { remoteText } from "../../app/remoteText";
 import { MASK, type Container, type Details, type Group, type Usage } from "./parse";
 import { readDocker } from "./useDocker";
-import { ICON, type DockerCtx } from "./ui";
+import type { DockerCtx } from "./ui";
 
 const dash = (s: string | null | undefined) => s || "—";
 
@@ -25,7 +26,7 @@ export function Overview({
         ["Status", c.status],
         ["Image", c.image],
         ["Container ID", c.id],
-        ["Compose", g.compose ? `${g.name} / ${dash(c.service)} · ${g.path}` : "—"],
+        ["Compose", g.compose ? `${g.name} / ${dash(c.service)} · ${remoteText(g.path)}` : "—"],
         ["Ports", ports],
         ["Networks", dash(info?.networks ?? c.networks)],
         ["Mounts", dash(info?.mounts)],
@@ -80,7 +81,9 @@ export function Logs({ d, id }: { d: DockerCtx; id: string }) {
   const load = useCallback(() => {
     const mine = ++req.current;
     void readDocker(key, prefix, "logs", [id]).then(
-      (r) => req.current === mine && setText(r.ok ? r.out || "No output." : `Could not read the logs: ${r.cause}`),
+      (r) =>
+        req.current === mine &&
+        setText(r.ok ? remoteText(r.out) || "No output." : `Could not read the logs: ${r.cause}`),
     );
   }, [key, prefix, id]);
   useEffect(() => {
@@ -101,28 +104,18 @@ export function Logs({ d, id }: { d: DockerCtx; id: string }) {
   );
 }
 
-/** Values masked; Reveal shows one at a time, held only here (ruling 6). */
+/** Names only: values never leave the backend (ruling P55). */
 export function Env({ info }: { info: Details }) {
-  const [shown, setShown] = useState<number | null>(null);
   return (
     <>
-      <p className="dk-note">Values are hidden until you reveal them, one at a time.</p>
+      <p className="dk-note">Values are not shown here; read them with docker inspect in a terminal.</p>
       <div className="dk-env">
-        {info.env.map(([k, v], i) => (
+        {info.env.map((k, i) => (
           // The list is fixed for this container (inspect is read once), so its order is its identity.
           // oxlint-disable-next-line react/no-array-index-key -- names may repeat; the list never changes
           <div className="dk-envrow" key={i}>
             <span className="dk-mono">{k}</span>
-            <span className={shown === i ? "dk-mono" : "dk-mono dk-dim"}>{shown === i ? v : MASK}</span>
-            <button
-              className="dk-ib"
-              aria-label={`${shown === i ? "Hide" : "Reveal"} ${k}`}
-              aria-pressed={shown === i}
-              title={shown === i ? "Hide value" : "Reveal value"}
-              onClick={() => setShown(shown === i ? null : i)}
-            >
-              {ICON.eye}
-            </button>
+            <span className="dk-mono dk-dim">{MASK}</span>
           </div>
         ))}
       </div>

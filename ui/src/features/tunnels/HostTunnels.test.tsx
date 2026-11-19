@@ -94,3 +94,15 @@ it("the form refuses a bad port with a sentence, not a parse error", async () =>
   await userEvent.click(screen.getByRole("button", { name: "Save and start" }));
   expect(commands.saveTunnel).not.toHaveBeenCalled();
 });
+
+it("delete asks first, says a running tunnel stops, and shows a remote error escaped (ui-b M2, I3)", async () => {
+  rows.current = [row({ id: "own", label: "Postgres", state: "up", run_id: "r1", error: "bad\u001b[31m‮x" })];
+  render(<HostTunnels hostId="h1" hostLabel="db-1" />);
+  expect(await screen.findByText("bad\\u202ex")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Delete tunnel Postgres" }));
+  const dlg = await screen.findByRole("dialog");
+  expect(dlg).toHaveTextContent("It is running and stops first.");
+  expect(commands.deleteTunnel).not.toHaveBeenCalled();
+  await userEvent.click(within(dlg).getByRole("button", { name: "Delete" }));
+  expect(commands.deleteTunnel).toHaveBeenCalledWith("own");
+});

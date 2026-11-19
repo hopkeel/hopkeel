@@ -1,4 +1,5 @@
 import { setOption } from "../../extensions/prefs";
+import { useHosts } from "../../state/hosts";
 import { setExtensionOn, setViewVisible, useExtensionPrefs } from "../../extensions/registry";
 import type { ExtensionManifest, OptionSpec, OptionValue } from "../../extensions/types";
 import { isHidden, setHidden, useRailPrefs } from "../rail/prefs";
@@ -53,6 +54,7 @@ function OptionField({ id, s, v }: { id: string; s: OptionSpec; v: OptionValue |
 export function ExtensionPage({ m, onReport }: { m: ExtensionManifest; onReport: (note: string) => void }) {
   const p = useExtensionPrefs(m.id);
   const railHidden = useRailPrefs((r) => r.hidden);
+  const hosts = useHosts((s) => s.hosts);
   const adds = [
     ...(m.railCards ?? []).map((c) => {
       const id = `${m.id}.${c.id}`;
@@ -97,7 +99,11 @@ export function ExtensionPage({ m, onReport }: { m: ExtensionManifest; onReport:
           </div>
         ))}
       </div>
-      <WhereItRuns id={m.id} where={p.where} answers={Object.keys(p.answers).length} />
+      <WhereItRuns
+        id={m.id}
+        where={p.where}
+        answers={Object.keys(p.answers).filter((h) => hosts.some((x) => x.id === h)).length}
+      />
       <div>
         <h3>Options</h3>
         {!p.on ? (

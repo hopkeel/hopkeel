@@ -129,18 +129,17 @@ it("prune preview lists exactly what each prune removes", () => {
   expect(previewItems(tags, "image")).toEqual([]);
 });
 
-it("inspect: env split at the first =; the text is an allow-list with env values masked (P41)", () => {
+it("inspect: the backend's projection (P55) is shown as is, env as names, remote text escaped", () => {
   const d = parseInspect(inspect);
-  expect(d?.env).toEqual([
-    ["NODE_ENV", "production"],
-    ["DATABASE_URL", "postgres://app:s3cret@db/app"],
-    ["QUEUE_CONCURRENCY", "8"],
-  ]);
+  expect(d?.env).toEqual(["NODE_ENV", "DATABASE_URL", "QUEUE_CONCURRENCY"]);
   expect(d?.text).toContain('"NODE_ENV=••••••••"');
-  expect(d?.text).not.toContain("s3cret");
-  expect(d?.text).not.toContain("production");
-  // The podman-shaped fixture carries the secret in CreateCommand and Args: neither is shown.
-  expect(d?.text).not.toMatch(/CreateCommand|Args|Gateway/);
+  const odd = inspect
+    .replace('"/app-worker-1"', '"/w\\u001b[31m\\u202eevil"')
+    .replace('"node","worker.js"', '"node","\\u001b]0;t\\u0007x.js"');
+  const e = parseInspect(odd);
+  expect(e?.text).toContain("\\u202eevil");
+  expect(e?.text).not.toContain("\u202e");
+  expect(e?.command).toBe("node x.js");
   expect(JSON.parse(d?.text ?? "{}")).toMatchObject({
     Name: "/app-worker-1",
     Config: { Cmd: ["node", "worker.js"], WorkingDir: "/app" },

@@ -3,6 +3,10 @@ import { create } from "zustand";
 import { commands, type RunEvent, type RunState } from "../../bindings";
 import { errText, useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
+import { visible } from "../../app/remoteText";
+
+// Kept here too: callers import it with the run helpers.
+export { visible };
 
 export type HostRun = { readonly hostId: string; readonly label: string; state: RunState; warning: string | null };
 /** One multi-host run as the Run tab shows it; `key` is local, `runId` arrives once the backend accepted it. */
@@ -25,7 +29,7 @@ type Store = {
 };
 
 export type RunDialogArgs = { readonly hostIds: readonly string[]; readonly command?: string };
-/** Runs kept in the Run tab; older ones drop off. */
+/** Runs kept in the Run tab; older finished ones drop off. */
 const KEEP_RUNS = 10;
 
 export const useRuns = create<Store>(() => ({ runs: [], selected: [], dialog: null }));
@@ -97,7 +101,10 @@ export async function startRun(hostIds: readonly string[], command: string) {
     warning: null,
   }));
   useRuns.setState((s) => ({
-    runs: [{ key, runId: null, command, hosts, error: null }, ...s.runs].slice(0, KEEP_RUNS),
+    // Only finished runs drop off: a live one stays until it ends (T13).
+    runs: [{ key, runId: null, command, hosts, error: null }, ...s.runs].filter(
+      (r, i) => i < KEEP_RUNS || r.hosts.some((h) => !isEnded(h.state)),
+    ),
   }));
   useUi.getState().openTool("tool:run");
   const ch = new Channel<RunEvent>();
@@ -125,23 +132,6 @@ export const rerunFailed = (r: Run) => {
   const ids = r.hosts.filter((h) => isFailed(h.state)).map((h) => h.hostId);
   if (ids.length) void startRun(ids, r.command);
 };
-
-/** Bidi overrides and isolates, and zero-width characters: they reorder or hide text. */
-const hidden = (c: number) =>
-  (c >= 0x200b && c <= 0x200f) || (c >= 0x202a && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069);
-
-/** Remote text made safe to show and copy: CRLF becomes LF; every other control character (escape sequences
- * included) shows as a visible `\xNN`, and bidi and zero-width characters as `\uNNNN`, instead of acting on
- * a terminal it is pasted into or reordering what is shown. */
-export function visible(text: string): string {
-  let out = "";
-  for (const ch of text.replace(/\r\n/g, "\n")) {
-    const c = ch.charCodeAt(0);
-    const control = (c < 0x20 && c !== 0x09 && c !== 0x0a) || (c >= 0x7f && c <= 0x9f);
-    out += control ? `\\x${c.toString(16).padStart(2, "0")}` : hidden(c) ? `\\u${c.toString(16).padStart(4, "0")}` : ch;
-  }
-  return out;
-}
 
 export function statusText(s: RunState): string {
   switch (s.type) {

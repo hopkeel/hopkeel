@@ -96,25 +96,33 @@ export function useKeySteps(onDone?: () => void) {
   const [rows, setRows] = useState<readonly Row[] | null>(null);
   const [finished, setFinished] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  // Set when a cancel was refused or 10 s passed without `Finished`: the dialog may close anyway (T18).
+  const [stuck, setStuck] = useState(false);
   const runId = useRef<string | null>(null);
   const cancelWanted = useRef(false);
   const alive = useRef(true);
+  const stuckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
+      if (stuckTimer.current) clearTimeout(stuckTimer.current);
     };
   }, []);
 
   const sendCancel = (id: string) => {
-    // why: a run that already ended has nothing to cancel; its steps still arrive and say how it ended.
-    void commands.cancelRun(id).catch(() => {});
+    // A run that already ended has nothing to cancel; one that never sends `Finished` must not trap the dialog.
+    void commands.cancelRun(id).catch(() => alive.current && setStuck(true));
   };
 
-  async function start(run: (ch: Channel<KeyEvent>) => Promise<string>) {
+  /** Resolves true once the backend accepted the run (its id arrived), false when it refused it. */
+  async function start(run: (ch: Channel<KeyEvent>) => Promise<string>): Promise<boolean> {
     const steps = new Map<string, KeyStep>();
     runId.current = null;
     cancelWanted.current = false;
+    if (stuckTimer.current) clearTimeout(stuckTimer.current);
+    stuckTimer.current = null;
+    setStuck(false);
     setErr(null);
     setFinished(false);
     setRows([]);
@@ -133,26 +141,32 @@ export function useKeySteps(onDone?: () => void) {
       const id = await run(ch);
       runId.current = id;
       if (cancelWanted.current) sendCancel(id);
+      return true;
     } catch (e) {
       if (alive.current) {
         setErr(errText(e));
         setRows(null);
       }
+      return false;
     }
   }
   const running = rows !== null && !finished;
   const cancel = () => {
     if (runId.current) sendCancel(runId.current);
     else cancelWanted.current = true;
+    stuckTimer.current ??= setTimeout(() => alive.current && setStuck(true), 10_000);
   };
-  return { rows, err, running, start, cancel };
+  return { rows, err, running, closable: !running || stuck, start, cancel };
 }
 
-export function StepTable({ rows }: { rows: readonly Row[] }) {
+/** `rotation`: once every host has ended, say plainly when no identity switched (ui-b M3). */
+export function StepTable({ rows, rotation = false }: { rows: readonly Row[]; rotation?: boolean }) {
   const hosts = useHosts((s) => s.hosts);
   const label = new Map(hosts.map((h) => [h.id, h.label]));
   const ended = rows.filter((r) => isEnded(r.step)).length;
   const failed = rows.filter((r) => isFailed(r.step)).length;
+  const switched = rows.some((r) => r.step.type === "Rotated" || r.step.type === "RemoveFailed");
+  const verdict = rotation && rows.length > 0 && ended === rows.length && !switched ? " · No identity switched" : "";
   return (
     <>
       <table className="ht-list key-steps" aria-label="Hosts">
@@ -175,6 +189,7 @@ export function StepTable({ rows }: { rows: readonly Row[] }) {
       </table>
       <p role="status" className="dim small">
         {ended} of {rows.length} finished{failed ? ` · ${failed} failed` : ""}
+        {verdict}
       </p>
     </>
   );

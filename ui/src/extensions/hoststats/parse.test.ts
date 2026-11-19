@@ -88,3 +88,10 @@ it("two distinct devices with the same size and use are both shown", () => {
   const s = parseProbe(["@@mem", "MemTotal: 10 kB", "@@df", ...df, "@@load", "@@ps"].join("\n"));
   expect(s?.disks.map((d) => d.mount).sort()).toEqual(["/", "/a", "/b", "/c", "/d"]);
 });
+
+it("masks argument values in command lines and escapes remote text (P51, ui-b I3)", () => {
+  const odd = busy.replace("node server.js --port 80", "node server.js --password s3cret DB=pg://u:s3cret@h");
+  const s = parseProbe(odd);
+  expect(s?.procs[0]?.cmd).toBe("node server.js --password •••••••• DB=••••••••");
+  expect(JSON.stringify(s)).not.toContain("s3cret");
+});

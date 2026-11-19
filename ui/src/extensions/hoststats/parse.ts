@@ -1,3 +1,5 @@
+import { maskArgs, remoteText } from "../../app/remoteText";
+
 export type Disk = { mount: string; pct: number; totalKb: number; usedKb: number };
 export type Proc = { pid: number; cpu: number; cmd: string };
 export type HostStats = {
@@ -64,7 +66,7 @@ const disks = (lines: string[]): Disk[] => {
         d.dev === "overlay" ||
         !roots.some((r) => r.totalKb === d.totalKb && Math.abs(r.usedKb - d.usedKb) <= r.totalKb / 100),
     )
-    .map(({ dev: _dev, ...d }) => d)
+    .map(({ dev: _dev, ...d }) => ({ ...d, mount: remoteText(d.mount) }))
     .sort((a, b) => b.pct - a.pct);
 };
 
@@ -89,7 +91,8 @@ const processes = (lines: string[]): Proc[] => {
     const cpu = parseFloat(f[ci] ?? "");
     const cmd = f.slice(cols.length - 1).join(" ");
     if (!Number.isInteger(pid) || Number.isNaN(cpu) || OWN.test(cmd)) continue;
-    out.push({ pid, cpu, cmd });
+    // Ruling P51: arguments masked like Docker's; the probe filter above saw the raw line.
+    out.push({ pid, cpu, cmd: remoteText(maskArgs(cmd.split(" ")).join(" ")) });
   }
   return out.some((p) => p.cpu > 0) ? out.sort((a, b) => b.cpu - a.cpu).slice(0, 5) : [];
 };
