@@ -141,8 +141,8 @@ if (scenario === "states") {
   // Task 33: program titles. prod-db runs vim (an SSH title), staging-web a long command that truncates, and the local
   // tab shows its foreground fallback (sleep). "titles" selects prod-db, "titles-local" the local tab (its rail).
   const prod = s.open({ hostId: "h-prod-db" }, "prod-db");
+  // Its title comes from the mocked shell's output (visual/ipc.ts): OSC 1 then OSC 2, parsed by xterm.
   up(prod, ["bastion-eu", "db-jump", "prod-db"]);
-  s.setOscTitle(prod, "vim app.toml");
   const stg = s.open({ hostId: "h-staging" }, "staging-web");
   up(stg, ["jump-stg", "staging-web"]);
   s.setOscTitle(stg, "tail -f /var/log/nginx/access.log /var/log/nginx/error.log --retry");

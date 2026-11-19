@@ -247,7 +247,12 @@ mockIPC(
       // Task 28: the Connecting board's states stay connecting (or failed).
       if (location.search.includes("s=connect")) return new Promise(() => {});
       const data = a.onData;
-      const bytes = enc.encode(location.search.includes("s=colour") ? COLOUR_SCREEN : SCREEN);
+      // Task 33: prod-db's title arrives as real escape sequences through xterm. OSC 1 (the icon name) must not show.
+      const osc =
+        location.search.includes("s=titles") && a.hostId === "h-prod-db"
+          ? "\x1b]1;icon-name\x07\x1b]2;vim app.toml\x07"
+          : "";
+      const bytes = enc.encode(osc + (location.search.includes("s=colour") ? COLOUR_SCREEN : SCREEN));
       if (data instanceof Channel) setTimeout(() => data.onmessage(bytes.buffer), 50);
       return `backend-${next++}`;
     }
