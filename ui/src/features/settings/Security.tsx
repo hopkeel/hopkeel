@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { commands } from "../../bindings";
 import { useUi } from "../../state/ui";
 import { ChangePassphraseDialog } from "./ChangePassphraseDialog";
+import { TwoStep } from "./TwoStep";
 
-/** Settings › Security: the vault passphrase. Task 31 adds Two-step unlock below it. */
+/** Settings › Security: the vault passphrase and two-step unlock. */
 export function Security() {
   const [open, setOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -48,6 +49,7 @@ export function Security() {
           </button>
         </div>
       </div>
+      <TwoStep onToast={setToast} />
       {open && (
         <ChangePassphraseDialog
           onClose={() => setOpen(false)}

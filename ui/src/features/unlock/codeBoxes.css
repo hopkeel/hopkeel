@@ -1,0 +1,44 @@
+.code-boxes {
+  position: relative;
+  display: inline-flex;
+  gap: 6px;
+}
+/* The real input covers the boxes, invisible: clicks, paste and the caret land in it. */
+.code-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  opacity: 0;
+  border: 0;
+  padding: 0;
+  font-size: 16px;
+  cursor: text;
+}
+.code-box {
+  width: 38px;
+  height: 46px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--input-bg);
+  color: var(--text);
+  font: 600 20px var(--font-mono);
+}
+.code-box.on {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+.code-boxes[data-invalid] .code-box {
+  border-color: var(--danger);
+}
+.code-boxes:has(.code-input:focus-visible) .code-box.on {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.code-boxes:has(.code-input:disabled) .code-box {
+  opacity: 0.6;
+}

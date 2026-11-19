@@ -28,6 +28,10 @@
   /* Env chip outlines (PROD, STG). */
   --warning-line: #6b4a12;
   --focus-line: #2c4a7a;
+  /* Caution boxes (the two-step honest limit). */
+  --notice-bg: #1f1a0e;
+  --notice-line: #5a4a1f;
+  --notice-text: #e8d9a8;
   /* Selected host row. */
   --selected-bg: #13312d;
   --selected-line: #1f5a52;
@@ -66,6 +70,9 @@
   --input-bg: #ffffff;
   --warning-line: #8f5200;
   --focus-line: #1a56db;
+  --notice-bg: #fdf6e3;
+  --notice-line: #c9a24a;
+  --notice-text: #5c3a00;
   --selected-bg: #d9f0ec;
   --selected-line: #2f8f82;
   --shadow-menu: 0 12px 28px rgba(16, 24, 40, 0.16);

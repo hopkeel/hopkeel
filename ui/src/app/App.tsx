@@ -10,6 +10,7 @@ import { TerminalView } from "../features/terminal/TerminalView";
 import { RecoverScreen } from "../features/unlock/RecoverScreen";
 import { RecoveryKeyScreen } from "../features/unlock/RecoveryKeyScreen";
 import { SetupScreen } from "../features/unlock/SetupScreen";
+import { CodeScreen } from "../features/unlock/CodeScreen";
 import { UnlockScreen } from "../features/unlock/UnlockScreen";
 import { loadLocalInfo } from "../features/local/local";
 import { CommandPalette } from "../features/palette/CommandPalette";
@@ -183,6 +184,8 @@ export function App() {
   const [recovery, setRecovery] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   const [recovering, setRecovering] = useState(false);
+  // Shown on the passphrase screen after two-step unlock sent the user back to it.
+  const [notice, setNotice] = useState<string | null>(null);
   const load = useCallback(() => {
     commands.appStatus().then(setStatus, () => setFailed(true));
   }, []);
@@ -243,7 +246,7 @@ export function App() {
       />
     );
   else if (status === "Setup") body = <SetupScreen onDone={setRecovery} />;
-  else if (status === "Locked" && recovering)
+  else if ((status === "Locked" || status === "NeedsCode") && recovering)
     body = (
       <RecoverScreen
         onUnlocked={() => {
@@ -254,7 +257,29 @@ export function App() {
       />
     );
   else if (status === "Locked")
-    body = <UnlockScreen onUnlocked={() => setStatus("Unlocked")} onRecover={() => setRecovering(true)} />;
+    body = (
+      <UnlockScreen
+        key={notice ?? ""}
+        notice={notice}
+        onUnlocked={(s) => {
+          setNotice(null);
+          setStatus(s);
+        }}
+        onRecover={() => setRecovering(true)}
+      />
+    );
+  // Nothing behind the passphrase (Shell, restored tabs, connects) mounts until the code is accepted.
+  else if (status === "NeedsCode")
+    body = (
+      <CodeScreen
+        onUnlocked={() => setStatus("Unlocked")}
+        onStartOver={(n) => {
+          setNotice(n);
+          setStatus("Locked");
+        }}
+        onRecover={() => setRecovering(true)}
+      />
+    );
   else if (status === "Unlocked") {
     bar = null;
     body = (

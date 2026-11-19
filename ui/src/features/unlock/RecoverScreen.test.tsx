@@ -29,12 +29,25 @@ it("a wrong recovery key shows the error and clears every field", async () => {
 });
 
 it("success unlocks and clears the fields", async () => {
-  recover.mockResolvedValueOnce(null);
+  recover.mockResolvedValueOnce({ two_step_turned_off: false });
   const onUnlocked = vi.fn();
   render(<RecoverScreen onUnlocked={onUnlocked} onCancel={() => {}} />);
   await fill();
   expect(onUnlocked).toHaveBeenCalled();
   expect(screen.getByLabelText("Recovery key")).toHaveValue("");
+});
+
+it("when recovery turned two-step unlock off, it says so before continuing", async () => {
+  recover.mockResolvedValueOnce({ two_step_turned_off: true });
+  const onUnlocked = vi.fn();
+  render(<RecoverScreen onUnlocked={onUnlocked} onCancel={() => {}} />);
+  await fill();
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Two-step unlock was turned off by recovery. Turn it on again in Settings.",
+  );
+  expect(onUnlocked).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(onUnlocked).toHaveBeenCalled();
 });
 
 it("mismatched passphrases are caught before calling the backend", async () => {

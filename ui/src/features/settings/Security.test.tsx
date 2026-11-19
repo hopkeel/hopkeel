@@ -5,7 +5,11 @@ import { beforeEach, expect, it, vi } from "vitest";
 const change = vi.fn<(c: string, n: string) => Promise<null>>();
 const age = vi.fn<() => Promise<number>>();
 vi.mock("../../bindings", () => ({
-  commands: { changePassphrase: (c: string, n: string) => change(c, n), passphraseAgeDays: () => age() },
+  commands: {
+    changePassphrase: (c: string, n: string) => change(c, n),
+    passphraseAgeDays: () => age(),
+    twoStepStatus: async () => ({ on: false, set_up_at: null }),
+  },
 }));
 import { useUi } from "../../state/ui";
 import { Settings } from "./Settings";

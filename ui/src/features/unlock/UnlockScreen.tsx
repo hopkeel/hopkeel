@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { isAppError } from "../../app/guards";
-import { commands } from "../../bindings";
+import { commands, type AppStatus } from "../../bindings";
 import { GateMark } from "./GateMark";
 import "./unlock.css";
 
@@ -8,20 +8,31 @@ const MESSAGES: Record<string, string> = {
   WrongPassphrase: "That passphrase is not correct. Try again.",
   KeyFileDamaged:
     "The device key file is damaged and cannot be read. Use your recovery key below to set a new passphrase, or restore the file from a backup.",
+  UnlockCodeDamaged:
+    "Two-step unlock data is damaged and cannot be read. Use your recovery key below; it turns two-step unlock off.",
 };
 
-export function UnlockScreen({ onUnlocked, onRecover }: { onUnlocked: () => void; onRecover?: () => void }) {
+/** `onUnlocked` gets `Unlocked`, or `NeedsCode` when two-step unlock asks for a code next. `notice` is shown first. */
+export function UnlockScreen({
+  onUnlocked,
+  onRecover,
+  notice,
+}: {
+  onUnlocked: (status: AppStatus) => void;
+  onRecover?: () => void;
+  notice?: string | null;
+}) {
   const [pass, setPass] = useState("");
-  const [err, setErr] = useState<string | null>(null);
+  const [err, setErr] = useState<string | null>(notice ?? null);
   const [busy, setBusy] = useState(false);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setBusy(true);
     try {
-      await commands.unlock(pass);
+      const status = await commands.unlock(pass);
       setPass("");
-      onUnlocked();
+      onUnlocked(status);
     } catch (x) {
       setErr(isAppError(x) ? (MESSAGES[x.kind] ?? x.message) : "Could not unlock.");
       setBusy(false);

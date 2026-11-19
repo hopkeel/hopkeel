@@ -71,3 +71,34 @@
   align-self: center;
   --lm-hole: var(--surface);
 }
+/* Two-step unlock: the board centres the code step. */
+.code-card {
+  align-items: center;
+  text-align: center;
+}
+.code-card > .btn-primary {
+  align-self: stretch;
+  justify-content: center;
+}
+.card .code-wait {
+  color: var(--text-dim);
+  font-variant-numeric: tabular-nums;
+}
+.card .code-lost {
+  font-size: 12.5px;
+}
+.card .link {
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+.card .link:hover {
+  text-decoration: underline;
+}
+.card .link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}

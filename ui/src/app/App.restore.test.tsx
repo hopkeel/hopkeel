@@ -4,6 +4,8 @@ import { useEffect, useState } from "react";
 import { expect, it, vi } from "vitest";
 
 const connect = vi.fn((..._a: unknown[]) => new Promise<string>(() => {}));
+// What the next unlock answers: "NeedsCode" when two-step unlock is on.
+const unlockAs = { status: "Unlocked" };
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
     onmessage = () => {};
@@ -13,7 +15,8 @@ vi.mock("../bindings", () => ({
   commands: {
     localInfo: async () => ({ os: null, shell: "/bin/sh", home: "/home/me" }),
     appStatus: async () => "Locked",
-    unlock: async () => {},
+    unlock: async () => unlockAs.status,
+    submitUnlockCode: async () => ({ type: "Unlocked" }),
     lock: async () => {},
     connect: (...a: unknown[]) => connect(...a),
     sessionClose: async () => {},
@@ -127,8 +130,16 @@ it("nothing restores or connects while locked, even with hosts loaded; unlock re
   expect(connect).toHaveBeenCalledTimes(1);
   act(() => useHosts.setState({ hosts: [], loaded: false }));
 
-  // Unlock again: the same tabs, the same rule.
+  // Unlock again with two-step on: while the code is pending (NeedsCode) nothing restores or connects, even with the
+  // host list loaded; the accepted code then restores as before.
+  unlockAs.status = "NeedsCode";
   await unlock();
+  const code = await screen.findByLabelText("One-time code");
+  act(() => useHosts.setState({ hosts: [host("h1", "prod-db"), host("h3", "staging-web")], loaded: true }));
+  expect(useSessions.getState().sessions).toEqual({});
+  expect(connect).toHaveBeenCalledTimes(1);
+  act(() => useHosts.setState({ hosts: [], loaded: false }));
+  await userEvent.type(code, "123456");
   await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
   expect(Object.values(useSessions.getState().sessions).map((s) => s.title)).toEqual(["prod-db", "staging-web"]);
 });

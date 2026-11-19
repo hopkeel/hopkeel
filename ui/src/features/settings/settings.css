@@ -315,3 +315,89 @@
 .cp-dlg p {
   font-size: 12px;
 }
+/* Two-step unlock (Task 32). */
+.ts-state {
+  color: var(--text);
+}
+.ts-panel {
+  display: grid;
+  grid-template-columns: 170px 1fr;
+  gap: 22px;
+  padding: 16px;
+  margin-top: 4px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+.ts-qr-col {
+  display: flex;
+  justify-content: center;
+}
+/* Dark on light in both themes: scanners need it. */
+.ts-qr {
+  background: #f6f7f9;
+  border-radius: 8px;
+}
+.ts-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ts-title {
+  font-weight: 600;
+}
+.ts-fld {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ts-fld > span:first-child {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.ts-key-row {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.ts-key {
+  font: 500 13px var(--font-mono);
+  letter-spacing: 0.08em;
+  padding: 6px 10px;
+  border: 1px solid var(--border-soft);
+  border-radius: 7px;
+  background: var(--input-bg);
+  user-select: all;
+}
+.ts-warn {
+  display: flex;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--notice-line);
+  border-radius: 8px;
+  background: var(--notice-bg);
+  color: var(--notice-text);
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+.ts-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+}
+.ts-switch-proof {
+  align-self: flex-start;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--accent-text);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+.ts-switch-proof:hover {
+  text-decoration: underline;
+}
+.ts-switch-proof:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
