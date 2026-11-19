@@ -29,6 +29,7 @@ pub fn build_hops(
 ) -> Result<Vec<Hop>> {
     let mut route = vec![];
     flatten(vault, host_id, &mut vec![], &mut route)?;
+    let forward = vault.resolve_host(host_id)?.agent_forward;
     // The host being opened decides the proxy, whatever its jump hosts say; it dials hop 0.
     let mut proxy = vault
         .resolve_host(host_id)?
@@ -43,7 +44,7 @@ pub fn build_hops(
             })
         })
         .transpose()?;
-    route
+    let mut hops = route
         .into_iter()
         .enumerate()
         .map(|(i, r)| {
@@ -51,7 +52,12 @@ pub fn build_hops(
             hop.proxy = proxy.take();
             Ok(hop)
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    // Only the host being opened may ask; its jump hosts never forward.
+    if let Some(last) = hops.last_mut() {
+        last.agent_forward = forward;
+    }
+    Ok(hops)
 }
 
 fn flatten(
@@ -120,6 +126,7 @@ fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost, log: &ConnLog) -> Res
             identity: None,
             auth: ResolvedAuth::Default,
             proxy: None,
+            agent_forward: false,
         });
     };
     let auth = match identity.auth {
@@ -149,6 +156,7 @@ fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost, log: &ConnLog) -> Res
         identity: Some(identity.id),
         auth,
         proxy: None,
+        agent_forward: false,
     })
 }
 
@@ -261,13 +269,18 @@ impl ConnectionPool {
         };
         let mut key = Key::new();
         let mut parent: Option<Arc<Connection>> = None;
-        for (i, hop) in hops.into_iter().enumerate() {
+        let last = hops.len().saturating_sub(1);
+        for (i, mut hop) in hops.into_iter().enumerate() {
             let log = log.for_hop(i);
+            // A forwarding connection is never shared with a non-forwarding route, and a jump hop
+            // never forwards, so the permission cannot outlive the route that asked for it.
+            hop.agent_forward &= i == last;
+            let fwd = if hop.agent_forward { " +agent" } else { "" };
             key.push((
                 hop.username.clone(),
                 hop.host.clone(),
                 hop.port,
-                credentials(&hop),
+                format!("{}{fwd}", credentials(&hop)),
             ));
             let label = hop.label.clone();
             let slot = self.slot(&key);

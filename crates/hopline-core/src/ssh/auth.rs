@@ -31,6 +31,9 @@ pub struct Hop {
     pub totp: Option<Arc<TotpFill>>,
     /// Dial this hop through a proxy. Set on the route's first hop only.
     pub proxy: Option<crate::net::proxy::ResolvedProxy>,
+    /// Let this hop's server open agent channels back to us. Honoured on a route's final hop only;
+    /// the pool forces it off for jump hops and keys connections by it.
+    pub agent_forward: bool,
 }
 
 /// A one-time-code generator for sign-in, its key already decrypted. No derived `Debug`.
@@ -801,6 +804,7 @@ pub(crate) mod tests {
         let hop = |auth| Hop {
             totp: None,
             proxy: None,
+            agent_forward: false,
             label: "db".into(),
             host: "10.0.0.5".into(),
             port: 22,
@@ -854,6 +858,7 @@ pub(crate) mod tests {
         Hop {
             totp: None,
             proxy: None,
+            agent_forward: false,
             label: "h".into(),
             host: "x".into(),
             port: 22,
@@ -908,6 +913,7 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         let hop = Hop {
             totp: None,
             proxy: None,
+            agent_forward: false,
             label: "h".into(),
             host: "x".into(),
             port: 22,

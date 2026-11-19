@@ -405,6 +405,7 @@ export function AgentForwardRow({
   chain,
   onChange,
 }: Readonly<{ value: boolean | null; chain: Level[]; onChange: (v: boolean | null) => void }>) {
+  const warnId = useId();
   const inh = nearest(chain, "agent_forward");
   const inherited = inh ? { value: onOff(inh.value), from: inh.from } : { value: "Off", from: "default" };
   const on = value ?? inh?.value ?? false;
@@ -414,13 +415,13 @@ export function AgentForwardRow({
         <input
           type="checkbox"
           checked={on}
-          aria-describedby="agent-warning"
+          aria-describedby={on ? warnId : undefined}
           onChange={(e) => onChange(e.target.checked)}
         />{" "}
         Forward my SSH agent
       </label>
       {on && (
-        <p id="agent-warning" role="note" className="warn">
+        <p id={warnId} role="note" className="warn">
           {AGENT_WARNING}
         </p>
       )}

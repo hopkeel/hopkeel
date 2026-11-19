@@ -395,7 +395,7 @@ impl Connection {
         let (_cancel, cancel) = oneshot::channel();
         let (alive_tx, alive) = watch::channel(());
         let agent = Arc::new(AgentFwd {
-            allowed: Default::default(),
+            allowed: hop.agent_forward.into(),
             sock: agent_sock.clone(),
             log: log.clone(),
         });

@@ -61,9 +61,8 @@ impl Connection {
         let mut ch = self.handle.channel_open_session().await?;
         ch.request_pty(true, &pty.term, pty.cols.into(), pty.rows.into(), 0, 0, &[])
             .await?;
-        if pty.agent_forward {
-            // Only now may this connection's handler accept agent channels.
-            self.agent.allow();
+        // Asked for only on a connection that was dialled for forwarding (see `Hop::agent_forward`).
+        if pty.agent_forward && self.agent.is_allowed() {
             ch.agent_forward(false).await?;
         }
         // No reply wanted: servers commonly refuse env vars, which is fine.

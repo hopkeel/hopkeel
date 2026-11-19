@@ -136,6 +136,7 @@ fn key_hop(label: &str, host: &str, port: u16) -> Hop {
     Hop {
         totp: None,
         proxy: None,
+        agent_forward: false,
         label: label.into(),
         host: host.into(),
         port,
@@ -163,6 +164,7 @@ fn hop(auth: ResolvedAuth) -> Hop {
     Hop {
         totp: None,
         proxy: None,
+        agent_forward: false,
         label: "direct".into(),
         host: "127.0.0.1".into(),
         port: 2201,
@@ -2083,20 +2085,8 @@ async fn totp_autofill_auto_send_prefill_and_rejected() {
     }
 }
 
-/// Connects with the test agent as the forwarding target, opens a shell with `forward`, runs
-/// `ssh-add -l` on the host and returns what it printed.
-async fn ssh_add_l(forward: bool) -> String {
-    let agent = spawn_agent();
-    let (c, _) = within(Connection::connect_with(
-        hop(ResolvedAuth::Agent),
-        &known(Some(host_pub("direct"))),
-        Scripted::new(),
-        Transport::Tcp,
-        Some(agent.sock.clone()),
-        CONNECT_TIMEOUT,
-    ))
-    .await
-    .unwrap();
+/// Runs `ssh-add -l` in a new shell on `c` and returns what it printed.
+async fn ssh_add_l_on(c: &Connection, forward: bool) -> String {
     let mut sh = within(c.open_shell(PtyRequest {
         cols: 200,
         rows: 24,
@@ -2125,13 +2115,35 @@ async fn ssh_add_l(forward: bool) -> String {
     out
 }
 
+/// A direct connection that asks for forwarding (or not), the agent being the test one.
+async fn ssh_add_l(forward: bool) -> String {
+    let agent = spawn_agent();
+    let mut h = hop(ResolvedAuth::Agent);
+    h.agent_forward = forward;
+    let (c, _) = within(Connection::connect_with(
+        h,
+        &known(Some(host_pub("direct"))),
+        Scripted::new(),
+        Transport::Tcp,
+        Some(agent.sock.clone()),
+        CONNECT_TIMEOUT,
+    ))
+    .await
+    .unwrap();
+    ssh_add_l_on(&c, forward).await
+}
+
 #[tokio::test]
 async fn agent_forward_lists_keys_on_target() {
     let Some(_slot) = gate().await else {
         return;
     };
     let out = ssh_add_l(true).await;
-    assert!(out.contains("ED25519"), "{out}");
+    let pubkey = PublicKey::from_openssh(
+        &std::fs::read_to_string(fixtures().join("keys/id_ed25519.pub")).unwrap(),
+    )
+    .unwrap();
+    assert!(out.contains(&fingerprint(&pubkey)), "{out}");
 }
 
 #[tokio::test]
@@ -2141,4 +2153,43 @@ async fn agent_forward_off_by_default() {
     };
     let out = ssh_add_l(false).await;
     assert!(out.contains("Could not open a connection"), "{out}");
+}
+
+/// The permission belongs to the route that asked: a later route to the same server without
+/// forwarding gets its own connection, and cannot reach the agent.
+#[tokio::test]
+async fn forwarding_connection_is_not_shared_with_a_plain_route() {
+    let Some(_slot) = shared_route().await else {
+        return;
+    };
+    let pool = ConnectionPool::new();
+    let known = known_route(host_pub("bastion2"));
+    let mut fwd = route(1);
+    fwd[0].agent_forward = true;
+    let (a, _) = connect_route(&pool, fwd, &known, Scripted::new()).await;
+    let a = a.unwrap();
+    let (b, _) = connect_route(&pool, route(1), &known, Scripted::new()).await;
+    let b = b.unwrap();
+    assert!(!Arc::ptr_eq(&a, &b));
+    // Even asking for it on the plain connection gets nothing.
+    let out = ssh_add_l_on(&b, true).await;
+    assert!(out.contains("Could not open a connection"), "{out}");
+}
+
+/// A forwarding connection is never reused as a jump hop for another route.
+#[tokio::test]
+async fn forwarding_connection_is_not_reused_as_a_jump() {
+    let Some(_slot) = shared_route().await else {
+        return;
+    };
+    let pool = ConnectionPool::new();
+    let known = known_route(host_pub("bastion2"));
+    let mut fwd = route(1);
+    fwd[0].agent_forward = true;
+    let (a, _) = connect_route(&pool, fwd, &known, Scripted::new()).await;
+    let _a = a.unwrap();
+    let (b, _) = connect_route(&pool, route(2), &known, Scripted::new()).await;
+    let _b = b.unwrap();
+    // bastion1 (forwarding), bastion1 (jump, plain), bastion2: sharing would leave two.
+    assert_eq!(pool.live_count(), 3);
 }

@@ -185,6 +185,7 @@ fn quick_hop(user: &str, host: &str, port: u16) -> Hop {
     Hop {
         totp: None,
         proxy: None,
+        agent_forward: false,
         label: format!("{user}@{host}"),
         host: host.into(),
         port,

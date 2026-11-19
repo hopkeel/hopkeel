@@ -20,14 +20,14 @@ pub(crate) struct AgentFwd {
 }
 
 impl AgentFwd {
-    pub(crate) fn allow(&self) {
-        self.allowed.store(true, Ordering::Relaxed);
+    pub(crate) fn is_allowed(&self) -> bool {
+        self.allowed.load(Ordering::Relaxed)
     }
 
     /// Whether to open the channel; `None` (and a warning) when forwarding was not asked for
     /// or no agent is reachable.
     pub(crate) async fn open(&self) -> Option<impl AsyncRead + AsyncWrite + Unpin + Send> {
-        if !self.allowed.load(Ordering::Relaxed) {
+        if !self.is_allowed() {
             self.log
                 .warn("agent channel refused: forwarding is not enabled for this hop");
             return None;
@@ -70,6 +70,28 @@ pub(crate) fn pipe(
 ) {
     tokio::spawn(async move {
         let mut ch = channel.into_stream();
+        // Either side closing ends the pipe, often with a reset; nothing to report.
         let _ = tokio::io::copy_bidirectional(&mut ch, &mut agent).await;
     });
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+
+    /// The handler's decision: a reachable agent is still refused unless the connection was dialled
+    /// for forwarding.
+    #[tokio::test]
+    async fn an_unallowed_connection_refuses_even_with_a_reachable_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("a.sock");
+        let _listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let fwd = |allowed: bool| AgentFwd {
+            allowed: allowed.into(),
+            sock: Some(sock.clone()),
+            log: ConnLog::off(),
+        };
+        assert!(fwd(false).open().await.is_none());
+        assert!(fwd(true).open().await.is_some());
+    }
 }

@@ -34,7 +34,7 @@ sha1 = "0.10"
 # TOTP SHA-256/512 (Task 31): the 0.10 line already in the lock, paired with hmac 0.12.
 sha2 = "0.10.9"
 thiserror = "2"
-tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros"] }
+tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros", "io-util"] }
 toml = "1.2.1"
 ulid = { version = "3.0.0", features = ["serde"] }
 
