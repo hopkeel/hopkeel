@@ -43,7 +43,8 @@
 .pane-head {
   display: flex;
   align-items: center;
-  gap: 2px;
+  /* At least twice the .pane-btn::after overhang, so ⋯ and Close pane hit areas never overlap. */
+  gap: 8px;
   height: 26px;
   flex: none;
   padding: 0 4px 0 10px;

@@ -71,14 +71,17 @@
   vertical-align: top;
   overflow-wrap: anywhere;
 }
+/* A status cell may wrap (a long error stays in its column); the icon keeps its size at the first line. */
 .run-state {
   display: inline-flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 6px;
-  white-space: nowrap;
+  max-width: 100%;
+  min-width: 0;
 }
 .run-state > .icon {
   flex: none;
+  margin-top: 2px;
 }
 @media (prefers-reduced-motion: no-preference) {
   .run-spin {

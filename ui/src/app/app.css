@@ -162,7 +162,8 @@
 .tab-x::after {
   content: "";
   position: absolute;
-  inset: -5px;
+  /* No overhang on the left: that side is the tab's own select area. */
+  inset: -5px -4px -5px 0;
 }
 .tab-x:hover {
   background: var(--line);
