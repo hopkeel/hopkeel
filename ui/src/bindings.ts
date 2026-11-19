@@ -43,6 +43,7 @@ export const commands = {
 	/**  Returns the host id (new or existing). */
 	saveHost: (form: HostForm, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_host", { form }, options),
 	deleteHost: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_host", { id }, options),
+	exportSshConfig: (hostIds: string[], path: string, options?: InvokeOptions) => __TAURI_INVOKE<ExportReportDto>("export_ssh_config", { hostIds, path }, options),
 	moveHost: (id: string, folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_host", { id, folder }, options),
 	moveFolder: (from: string[], toParent: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_folder", { from, toParent }, options),
 	getFolderSettings: (folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<FolderSettingsForm>("get_folder_settings", { folder }, options),
@@ -216,6 +217,15 @@ export type ExecOutput = {
 	truncated: boolean,
 	/**  "the accepted host key was not saved: …" when dialling the host gave one. */
 	warning: string | null,
+};
+
+/**  What an ssh_config export wrote; counts are `u32` (TypeScript `number`). */
+export type ExportReportDto = {
+	written: number,
+	/**  (host, reason) */
+	skipped: ([string, string])[],
+	/**  (host, note), for example a proxy that ssh_config cannot express. */
+	warnings: ([string, string])[],
 };
 
 export type FolderSettingsForm = {

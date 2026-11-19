@@ -10,6 +10,7 @@ import { FolderSettingsEditor } from "./FolderSettingsEditor";
 import { FolderTree, moveFolderTo, selKey, within, type Sel } from "./FolderTree";
 import { HostEditor, splitPath } from "./HostEditor";
 import { HostTable } from "./HostTable";
+import { ExportDialog } from "./ExportDialog";
 import { ImportDialog } from "./ImportDialog";
 import { LoadErrorsBanner } from "./LoadErrorsBanner";
 import { ViewEditor } from "./ViewEditor";
@@ -22,6 +23,7 @@ type Dlg =
   | { k: "folder" }
   | { k: "view"; view: ViewForm | null }
   | { k: "import" }
+  | { k: "export"; ids: string[] }
   | { k: "move"; ids: string[] }
   | { k: "tag"; ids: string[] }
   | { k: "delete"; id: string }
@@ -122,6 +124,11 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         if (kind === "host") setDlg({ k: "host", id: id ?? null });
         else if (kind === "tunnels" && id) setDlg({ k: "host", id, section: "tunnels" });
         else if (kind === "import") setDlg({ k: "import" });
+        else if (kind === "export") {
+          // The checked hosts, which the Hosts tab mirrors into `useRuns` (as for "Run on selected hosts…").
+          const ids = useRuns.getState().selected;
+          if (ids.length) setDlg({ k: "export", ids: [...ids] });
+        }
       }),
     [],
   );
@@ -324,6 +331,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           onDuplicate={duplicate}
           onMove={(ids) => setDlg({ k: "move", ids })}
           onAddTag={(ids) => setDlg({ k: "tag", ids })}
+          onExport={(ids) => setDlg({ k: "export", ids })}
           onDelete={(id) => setDlg({ k: "delete", id })}
         />
         <p className="hint dim small">
@@ -345,6 +353,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         />
       )}
       {dlg?.k === "import" && <ImportDialog onClose={() => setDlg(null)} />}
+      {dlg?.k === "export" && <ExportDialog ids={dlg.ids} onClose={() => setDlg(null)} />}
       {dlg?.k === "move" && (
         <Ask
           title={`Move ${dlg.ids.length} ${dlg.ids.length === 1 ? "host" : "hosts"}`}

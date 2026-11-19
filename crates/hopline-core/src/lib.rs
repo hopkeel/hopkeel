@@ -1,5 +1,6 @@
 pub mod crypto;
 mod error;
+pub mod export;
 pub mod import;
 pub mod keys;
 pub mod keys_install;

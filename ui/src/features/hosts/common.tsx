@@ -501,6 +501,12 @@ export async function pickFile(title: string): Promise<string | null> {
   return typeof r === "string" ? r : null;
 }
 
+/** Native save-file dialog (granted by `dialog:allow-save`); null when cancelled. */
+export async function saveFile(title: string, defaultPath: string): Promise<string | null> {
+  const { save } = await import("@tauri-apps/plugin-dialog");
+  return (await save({ title, defaultPath })) ?? null;
+}
+
 /** Auth type in words; shared by the keychain list and the rail. */
 export const AUTH = {
   key: "SSH key",

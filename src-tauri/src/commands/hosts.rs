@@ -16,6 +16,7 @@ use tauri::State;
 
 use crate::error::{AppError, Result};
 use crate::state::{blocking, parse_id, AppState};
+use hopline_core::export::ssh_config::export_ssh_config as export_core;
 
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct HostSummary {
@@ -40,6 +41,18 @@ pub struct HostSummary {
     /// Resolved startup snippet (the host's, else the nearest folder's); run after the shell's first output.
     pub startup_snippet: Option<String>,
 }
+
+/// What an ssh_config export wrote; counts are `u32` (TypeScript `number`).
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct ExportReportDto {
+    pub written: u32,
+    /// (host, reason)
+    pub skipped: Vec<(String, String)>,
+    /// (host, note), for example a proxy that ssh_config cannot express.
+    pub warnings: Vec<(String, String)>,
+}
+
+const EXPORT_MAX_HOSTS: usize = 1000;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct TerminalForm {
@@ -338,6 +351,62 @@ fn chain(v: &Vault, id: EntityId, out: &mut Vec<EntityId>) {
 }
 
 impl AppState {
+    /// Writes the hosts as `ssh_config` to `path`: absolute, outside Hopline's data, not through a
+    /// symlink, replaced atomically (temp file beside it, then rename).
+    pub fn export_ssh_config(
+        &self,
+        host_ids: Vec<String>,
+        path: String,
+    ) -> Result<ExportReportDto> {
+        use std::io::Write;
+        if host_ids.is_empty() || host_ids.len() > EXPORT_MAX_HOSTS {
+            return Err(AppError::invalid(format!(
+                "export 1 to {EXPORT_MAX_HOSTS} hosts at a time"
+            )));
+        }
+        let ids = ids(Some(host_ids))?.unwrap_or_default();
+        let target = crate::commands::sftp::absolute(&path)?;
+        let name = target
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| AppError::invalid(format!("{path:?} is not a file path")))?
+            .to_owned();
+        if target
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_symlink() || m.is_dir())
+        {
+            return Err(AppError::invalid(format!(
+                "{path:?} is a symlink or folder; choose a file"
+            )));
+        }
+        let dir = target.parent().unwrap_or(std::path::Path::new("."));
+        crate::commands::sftp::outside(
+            &crate::commands::sftp::protected(&self.paths),
+            &crate::commands::sftp::resolve(&target),
+        )?;
+        let rep = self.with(|u| Ok(export_core(&u.vault, &ids)?))?;
+        let tmp = dir.join(format!(".{name}.{}.tmp", EntityId::new()));
+        let res = (|| -> std::io::Result<()> {
+            let mut f = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)?;
+            f.write_all(rep.text.as_bytes())?;
+            f.sync_all()?;
+            std::fs::rename(&tmp, &target)
+        })();
+        if res.is_err() {
+            // Best effort: the write error is the one to report.
+            let _ = std::fs::remove_file(&tmp);
+        }
+        res?;
+        Ok(ExportReportDto {
+            written: u32::try_from(rep.written).unwrap_or(u32::MAX),
+            skipped: rep.skipped,
+            warnings: rep.warnings,
+        })
+    }
+
     pub fn list_hosts(&self) -> Result<Vec<HostSummary>> {
         self.with(|u| {
             let v = &u.vault;
@@ -743,6 +812,16 @@ pub async fn save_host(state: State<'_, Arc<AppState>>, form: HostForm) -> Resul
 
 #[tauri::command]
 #[specta::specta]
+pub async fn export_ssh_config(
+    state: State<'_, Arc<AppState>>,
+    host_ids: Vec<String>,
+    path: String,
+) -> Result<ExportReportDto> {
+    blocking(state.inner(), move |s| s.export_ssh_config(host_ids, path)).await
+}
+
+#[tauri::command]
+#[specta::specta]
 pub async fn delete_host(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
     blocking(state.inner(), move |s| s.delete_host(id)).await
 }
@@ -852,6 +931,49 @@ mod tests {
             s.get_folder_settings(vec!["x".into()]).unwrap().detect_os,
             Some(true)
         );
+    }
+
+    #[tokio::test]
+    async fn export_ssh_config_writes_file_and_validates() {
+        let (d, s) = unlocked().await;
+        let id = s.save_host(host_form("web")).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let f = out.path().join("config");
+        let r = s
+            .export_ssh_config(vec![id.clone()], f.display().to_string())
+            .unwrap();
+        assert_eq!(r.written, 1);
+        let text = std::fs::read_to_string(&f).unwrap();
+        assert!(text.contains("HostName web.example.com"));
+        // Nothing but the file is left beside it.
+        assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 1);
+
+        let bad = |ids: Vec<String>, p: String| s.export_ssh_config(ids, p).unwrap_err().kind;
+        assert_eq!(bad(vec![], f.display().to_string()), "InvalidInput");
+        assert_eq!(
+            bad(vec![id.clone(); 1001], f.display().to_string()),
+            "InvalidInput"
+        );
+        assert_eq!(
+            bad(vec!["nope".into()], f.display().to_string()),
+            "InvalidInput"
+        );
+        assert_eq!(
+            bad(vec![id.clone()], "relative/config".into()),
+            "InvalidInput"
+        );
+        let inside = d.path().join("config");
+        assert_eq!(
+            bad(vec![id.clone()], inside.display().to_string()),
+            "InvalidInput"
+        );
+        assert!(!inside.exists());
+        #[cfg(unix)]
+        {
+            let link = out.path().join("link");
+            std::os::unix::fs::symlink(&f, &link).unwrap();
+            assert_eq!(bad(vec![id], link.display().to_string()), "InvalidInput");
+        }
     }
 
     #[tokio::test]

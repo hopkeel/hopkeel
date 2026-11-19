@@ -47,8 +47,15 @@ vi.mock("../../bindings", () => ({
     })),
     moveHost: vi.fn(async () => null),
     moveFolder: vi.fn(async () => null),
+    exportSshConfig: vi.fn(async () => ({
+      written: 2,
+      skipped: [["bad", "a value has a control character or a double quote"]],
+      warnings: [["db-1", "Proxy not exported: socks5 px:1080"]],
+    })),
   },
 }));
+const save = vi.hoisted(() => vi.fn(async (): Promise<string | null> => "/home/me/config"));
+vi.mock("@tauri-apps/plugin-dialog", () => ({ save }));
 import { commands } from "../../bindings";
 import { openEditor } from "../../state/ui";
 import { HostsTab } from "./HostsTab";
@@ -137,4 +144,26 @@ it("Move folder… offers neither the folder, its subfolders nor its parent, and
   expect(offered).toEqual(["prod"]);
   fireEvent.click(screen.getByRole("button", { name: "Move" }));
   await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["staging"], []));
+});
+
+it("Export to ssh_config… (selection bar and palette) saves the checked hosts and shows the result inline", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Select db-1" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select web" }));
+  // Palette path: the same dialog, from the checked hosts.
+  act(() => openEditor("export"));
+  fireEvent.click(await screen.findByRole("button", { name: "Choose file…" }));
+  await waitFor(() => expect(commands.exportSshConfig).toHaveBeenCalledWith(["h1", "h2"], "/home/me/config"));
+  const status = await screen.findByRole("status");
+  expect(status).toHaveTextContent("Wrote 2 hosts.");
+  expect(status).toHaveTextContent("a value has a control character or a double quote");
+  expect(status).toHaveTextContent("Proxy not exported: socks5 px:1080");
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  // Selection bar path; cancelling the save dialog writes nothing.
+  vi.mocked(commands.exportSshConfig).mockClear();
+  save.mockResolvedValueOnce(null);
+  fireEvent.click(screen.getByRole("button", { name: "Export to ssh_config…" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Choose file…" }));
+  await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+  expect(commands.exportSshConfig).not.toHaveBeenCalled();
 });

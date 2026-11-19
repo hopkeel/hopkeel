@@ -27,6 +27,7 @@ const COMMANDS: &[&str] = &[
     "get_host",
     "save_host",
     "delete_host",
+    "export_ssh_config",
     "move_host",
     "move_folder",
     "get_folder_settings",

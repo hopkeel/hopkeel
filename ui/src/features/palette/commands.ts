@@ -98,6 +98,13 @@ registerCommand({
   run: () => openEditor("import"),
 });
 registerCommand({
+  id: "export.ssh",
+  title: "Export to ssh_config…",
+  keywords: ["ssh", "config", "openssh", "hosts", "save"],
+  disabled: () => useRuns.getState().selected.length === 0,
+  run: () => openEditor("export"),
+});
+registerCommand({
   id: "vault.lock",
   title: "Lock vault",
   keywords: ["lock", "secure", "passphrase"],

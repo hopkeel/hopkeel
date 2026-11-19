@@ -1,7 +1,7 @@
 import { create } from "zustand";
 
 /** "tunnels": a host's settings at its Tunnels section. */
-export type EditorKind = "host" | "identity" | "import" | "tunnels";
+export type EditorKind = "host" | "identity" | "import" | "tunnels" | "export";
 type Store = {
   /** The active tab id: Shell renders it (falling back to Hosts), commands act on it. */
   active: string;

@@ -186,7 +186,7 @@ pub(crate) fn outside(protected: &[PathBuf], p: &Path) -> Result<()> {
     Ok(())
 }
 
-fn absolute(s: &str) -> Result<PathBuf> {
+pub(crate) fn absolute(s: &str) -> Result<PathBuf> {
     if s.len() > PATH_MAX {
         return Err(AppError::invalid("a local path is at most 4096 bytes"));
     }

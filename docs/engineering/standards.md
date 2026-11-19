@@ -339,7 +339,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   **Why:** the ACL rejects any command that is not declared and allowed.
   `gate: bindings` + `review`
 - **TB-03** Capabilities are minimal. Today they are the app's own `allow-*` permissions plus
-  `core:event:default`, `dialog:allow-open` and the custom window frame's `core:window:*` set
+  `core:event:default`, `dialog:allow-open`, `dialog:allow-save` (the ssh_config export's save dialog; the path is validated in Rust) and the custom window frame's `core:window:*` set
   (minimize, toggle-maximize, internal-toggle-maximize for the drag region's double-click, close,
   start-dragging, is-maximized). Edge resizing is native (tauri-runtime-wry), so
   `start-resize-dragging` is not granted. `src-tauri/tauri.macos.conf.json` replaces the whole

@@ -102,6 +102,7 @@ const table = (p: { connected?: string[]; connecting?: string[] } = {}) =>
       onMove={noop}
       onDelete={noop}
       onAddTag={noop}
+      onExport={noop}
     />,
   );
 

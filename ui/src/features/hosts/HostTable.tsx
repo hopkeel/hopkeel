@@ -25,6 +25,7 @@ type Props = {
   onMove: (ids: string[]) => void;
   onDelete: (id: string) => void;
   onAddTag: (ids: string[]) => void;
+  onExport: (ids: string[]) => void;
   /** Show the built-in "This device" row above the hosts (focus index -1). */
   local?: boolean;
   /** Called from the handlers that change the selection: the checked ids and the last row clicked or arrowed to.
@@ -290,6 +291,9 @@ export function HostTable(p: Props) {
               </button>
               <button className="btn btn-sm" onClick={() => p.onAddTag(selected)}>
                 Add tag
+              </button>
+              <button className="btn btn-sm" onClick={() => p.onExport(selected)}>
+                Export to ssh_config…
               </button>
               <button className="btn btn-sm" onClick={() => select(new Set(), current)}>
                 Clear

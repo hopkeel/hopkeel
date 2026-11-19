@@ -34,6 +34,7 @@ const props = {
   onMove: noop,
   onDelete: noop,
   onAddTag: noop,
+  onExport: noop,
 };
 
 it("HostTable Enter on focused row calls open(hostId)", async () => {

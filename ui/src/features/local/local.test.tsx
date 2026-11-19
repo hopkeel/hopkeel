@@ -49,6 +49,7 @@ const table = (view: "list" | "grid" = "list") => (
     onMove={noop}
     onDelete={noop}
     onAddTag={noop}
+    onExport={noop}
   />
 );
 const sessions = () => Object.entries(useSessions.getState().sessions);
@@ -167,6 +168,7 @@ it("an empty listing still says so under This device", () => {
       onMove={noop}
       onDelete={noop}
       onAddTag={noop}
+      onExport={noop}
     />,
   );
   expect(localRow()).toBeInTheDocument();
