@@ -2,7 +2,9 @@
 // something else since. What it cannot know: a copy made outside Hopline (another app, or the
 // terminal's own selection copy) within the delay is cleared too, and nothing is cleared if
 // Hopline quits first. The webview cannot read the clipboard without a permission prompt, so it
-// does not check what is there before clearing.
+// does not check what is there before clearing. The clear runs from a timer, outside a user
+// gesture: a webview that refuses clipboard writes without one (WebKit on macOS and Linux may)
+// leaves the code there, and the failure is swallowed. Not yet checked in a packaged build.
 let copies = 0;
 
 /** Copies `text`; with `clearAfterMs`, empties the clipboard after that long unless Hopline copied again. */

@@ -466,8 +466,10 @@ async fn keyboard_interactive<H: Handler>(
                 return Ok(logged(log, "keyboard-interactive", AuthResult::Success))
             }
             // Servers that end the attempt on a wrong code get one more, asked normally.
+            // A partial success means the code was accepted and another method is next.
             KeyboardInteractiveAuthResponse::Failure {
-                remaining_methods, ..
+                remaining_methods,
+                partial_success: false,
             } if fill.used
                 && !fill.rejected
                 && remaining_methods.contains(&MethodKind::KeyboardInteractive) =>

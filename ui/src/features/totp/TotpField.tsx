@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { commands, type TotpCode, type TotpTarget } from "../../bindings";
-import { errText } from "../../state/hosts";
+import { mutate } from "../../state/hosts";
 import { InheritRow } from "../hosts/common";
 import { CodeRing } from "./CodeRing";
 import { formatCode, fromText, useTotpCode } from "./useTotpCode";
@@ -45,15 +45,14 @@ function CodeBox({ code, children }: { code: TotpCode; children?: ReactNode }) {
 function PasteKey({ target, onSaved, onCancel }: { target: TotpTarget; onSaved: () => void; onCancel?: () => void }) {
   const [input, setInput] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  const save = () =>
-    commands.setTotp(target, input).then(
-      () => {
-        setInput("");
-        setErr(null);
-        onSaved();
-      },
-      (e) => setErr(errText(e)),
-    );
+  // Through mutate: the host list refreshes, so the rail card and palette see the new code at once.
+  const save = async () => {
+    const e = await mutate(() => commands.setTotp(target, input));
+    setErr(e);
+    if (e) return;
+    setInput("");
+    onSaved();
+  };
   return (
     <>
       <div className="totp-paste">
@@ -101,14 +100,11 @@ function PasteKey({ target, onSaved, onCancel }: { target: TotpTarget; onSaved: 
 /** "Fill in the code when the server asks" and "Send automatically". */
 function FillOptions({ target, code, onChange }: { target: TotpTarget; code: TotpCode; onChange: () => void }) {
   const [err, setErr] = useState<string | null>(null);
-  const set = (autofill: boolean, autoSend: boolean) =>
-    commands.setTotpOptions(target, autofill, autoSend).then(
-      () => {
-        setErr(null);
-        onChange();
-      },
-      (e) => setErr(errText(e)),
-    );
+  const set = async (autofill: boolean, autoSend: boolean) => {
+    const e = await mutate(() => commands.setTotpOptions(target, autofill, autoSend));
+    setErr(e);
+    if (!e) onChange();
+  };
   return (
     <>
       <div className="totp-opt">
@@ -153,15 +149,11 @@ export function TotpField({ target }: { target: TotpTarget | null }) {
   const [removeErr, setRemoveErr] = useState<string | null>(null);
   const own = code?.from.type === "Own";
   const inherited = code && !own ? { value: formatCode(code.code), from: fromText(code.from) } : null;
-  const remove = () => {
+  const remove = async () => {
     if (!target) return;
-    commands.removeTotp(target).then(
-      () => {
-        setRemoveErr(null);
-        reload();
-      },
-      (e) => setRemoveErr(errText(e)),
-    );
+    const e = await mutate(() => commands.removeTotp(target));
+    setRemoveErr(e);
+    if (!e) reload();
   };
 
   return (
@@ -179,7 +171,12 @@ export function TotpField({ target }: { target: TotpTarget | null }) {
                 <button type="button" className="btn btn-sm" onClick={() => setReplacing(true)}>
                   Replace…
                 </button>
-                <button type="button" className="btn btn-sm" aria-label="Remove one-time code" onClick={remove}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  aria-label="Remove one-time code"
+                  onClick={() => void remove()}
+                >
                   Remove
                 </button>
               </CodeBox>

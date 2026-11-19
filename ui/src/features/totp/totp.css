@@ -104,7 +104,8 @@
   color: var(--accent-text);
   font-size: 12.5px;
 }
-.totp-filled-input {
+/* Outranks hosts.css's `:is(…, .dlg) :is(input:not([type="checkbox"]):not([type="radio"]), …)`. */
+.dlg input.totp-filled-input:not([type="checkbox"]):not([type="radio"]) {
   font-family: var(--font-mono);
   letter-spacing: 0.12em;
   border-color: var(--selected-line);

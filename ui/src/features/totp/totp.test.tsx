@@ -9,6 +9,13 @@ vi.mock("../../bindings", () => ({
     setTotp: vi.fn(async () => null),
     setTotpOptions: vi.fn(async () => null),
     removeTotp: vi.fn(async () => null),
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    vaultInfo: vi.fn(async () => null),
+    vaultLoadErrors: vi.fn(async () => []),
   },
 }));
 import { commands } from "../../bindings";
@@ -50,6 +57,8 @@ it("empty field: a password-type paste input, saved and cleared, and the key nev
   await userEvent.type(input, KEY);
   await userEvent.click(screen.getByRole("button", { name: "Save one-time code key" }));
   expect(commands.setTotp).toHaveBeenCalledWith(HOST, KEY);
+  // The host list refreshes, so the rail card and palette learn the host now has a code.
+  await waitFor(() => expect(commands.listHosts).toHaveBeenCalled());
   // Set: the live code, Replace… and Remove; the paste input is gone with its value.
   expect(await screen.findByText("482 913")).toBeInTheDocument();
   expect(screen.getByText("18 s")).toBeInTheDocument();
@@ -83,6 +92,7 @@ it("own code: the fill switch and Send automatically save options; Remove remove
   expect(commands.setTotpOptions).toHaveBeenCalledWith(HOST, false, false);
   await userEvent.click(screen.getByRole("button", { name: "Remove one-time code" }));
   expect(commands.removeTotp).toHaveBeenCalledWith(HOST);
+  await waitFor(() => expect(commands.listHosts).toHaveBeenCalledTimes(3));
 });
 
 it("an inherited code is shown dimmed with its source, and can be overridden", async () => {

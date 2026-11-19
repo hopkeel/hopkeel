@@ -38,7 +38,22 @@ it("a code from the vault is filled in, announced, and sent after the countdown"
   expect(onSubmit).toHaveBeenCalledTimes(1);
 });
 
-it("Edit code stops the countdown and focuses the code; other prompts are asked as usual", async () => {
+it("Edit code stops the countdown and focuses the code", async () => {
+  vi.useFakeTimers();
+  const onSubmit = vi.fn();
+  render(<AuthPromptDialog kind={ki([p("Verification code: ", { vault_code: "482913" })])} onSubmit={onSubmit} />);
+  fireEvent.click(screen.getByRole("button", { name: "Edit code" }));
+  const input = screen.getByLabelText("Verification code:");
+  expect(input).toHaveFocus();
+  expect(screen.queryByText(/sends in/)).toBeNull();
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(onSubmit).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { value: "000111" } });
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(onSubmit).toHaveBeenCalledWith(["000111"]);
+});
+
+it("with other prompts in the round the code is filled but never sent by itself", async () => {
   vi.useFakeTimers();
   const onSubmit = vi.fn();
   render(
@@ -47,17 +62,15 @@ it("Edit code stops the countdown and focuses the code; other prompts are asked 
       onSubmit={onSubmit}
     />,
   );
-  expect(screen.getByLabelText("Password:")).toHaveValue("");
-  fireEvent.click(screen.getByRole("button", { name: "Edit code" }));
-  const input = screen.getByLabelText("Verification code:");
-  expect(input).toHaveFocus();
+  expect(screen.getByLabelText("Verification code:")).toHaveValue("482913");
+  expect(screen.getByText("Filled from the vault")).toBeInTheDocument();
   expect(screen.queryByText(/sends in/)).toBeNull();
   await act(async () => vi.advanceTimersByTimeAsync(5000));
   expect(onSubmit).not.toHaveBeenCalled();
+  expect(screen.getByRole("status")).toHaveTextContent("Code filled from vault");
   fireEvent.change(screen.getByLabelText("Password:"), { target: { value: "pw" } });
-  fireEvent.change(input, { target: { value: "000111" } });
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
-  expect(onSubmit).toHaveBeenCalledWith(["pw", "000111"]);
+  expect(onSubmit).toHaveBeenCalledWith(["pw", "482913"]);
 });
 
 it("Send now sends at once; typing also stops the countdown", async () => {

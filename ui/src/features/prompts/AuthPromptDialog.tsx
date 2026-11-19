@@ -20,7 +20,8 @@ export function AuthPromptDialog({ kind, onSubmit }: { kind: Auth; onSubmit: (an
   const prompts = kind.type === "Passphrase" ? PASSPHRASE : kind.prompts;
   const [vals, setVals] = useState<string[]>(() => prompts.map((p) => p.vault_code ?? ""));
   const filled = prompts.findIndex((p) => p.vault_code !== null);
-  const [counting, setCounting] = useState(filled >= 0);
+  // Sent by itself only when the code is the whole answer; with other prompts it is filled and waits.
+  const [counting, setCounting] = useState(filled >= 0 && prompts.length === 1);
   const [left, setLeft] = useState(SEND_IN);
   const [announce, setAnnounce] = useState("");
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
@@ -35,9 +36,10 @@ export function AuthPromptDialog({ kind, onSubmit }: { kind: Auth; onSubmit: (an
     sendLatest.current = () => send(vals);
   });
   useEffect(() => {
-    if (!counting) return;
+    if (filled < 0) return;
     // Filled in just after mount, so the live region announces it (text present at mount is often not read).
     const say = setTimeout(() => setAnnounce("Code filled from vault"), 100);
+    if (!counting) return () => clearTimeout(say);
     const tick = setInterval(() => setLeft((l) => Math.max(1, l - 1)), 1000);
     const go = setTimeout(() => sendLatest.current(), SEND_IN * 1000);
     return () => {
@@ -45,7 +47,7 @@ export function AuthPromptDialog({ kind, onSubmit }: { kind: Auth; onSubmit: (an
       clearInterval(tick);
       clearTimeout(go);
     };
-  }, [counting]);
+  }, [counting, filled]);
   const edit = () => {
     setCounting(false);
     const el = inputs.current[filled];
@@ -97,11 +99,13 @@ export function AuthPromptDialog({ kind, onSubmit }: { kind: Auth; onSubmit: (an
                 )}
               </label>
             ))}
-            {counting && (
+            {counting ? (
               <span className="totp-filled">
                 <CodeRing period={SEND_IN} remaining={SEND_IN} />
                 Filled from the vault · sends in {left} s
               </span>
+            ) : (
+              filled >= 0 && <span className="totp-filled">Filled from the vault</span>
             )}
             <span role="status" className="sr">
               {announce}
