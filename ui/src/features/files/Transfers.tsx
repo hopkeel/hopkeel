@@ -16,6 +16,14 @@ const ACTIONS: Record<Row["state"]["type"], Action[]> = {
   Cancelled: [],
 };
 
+// Inline stroke glyphs, 14px, currentColor (A-08).
+const ICONS: Record<Action, string> = {
+  Pause: "M6 4v8M10 4v8",
+  Resume: "M5 3.5v9l7-4.5z",
+  Cancel: "M4 4l8 8M12 4l-8 8",
+  Dismiss: "M3.5 8.5l3 3 6-7",
+};
+
 const pct = (r: Row) =>
   r.state.type === "Done" ? 100 : r.last?.total ? Math.round((r.last.done / r.last.total) * 100) : 0;
 function detail(r: Row) {
@@ -39,6 +47,7 @@ function detail(r: Row) {
 
 function TransferRow({ r }: { r: Row }) {
   const label = `${r.dir === "Up" ? "↑" : "↓"} ${remoteText(r.label)}`;
+  const name = remoteText(r.label);
   const p = pct(r);
   // Not started, or waiting on an answer: no amount to report (an indeterminate bar).
   const known = r.state.type !== "Queued" && r.state.type !== "Conflict";
@@ -57,11 +66,35 @@ function TransferRow({ r }: { r: Row }) {
       </div>
       <span className="fv-tdetail">{detail(r)}</span>
       <span className="fv-tacts">
-        {ACTIONS[r.state.type].map((a) => (
-          <button key={a} className="fv-tbtn" aria-label={`${a} ${label}`} onClick={() => void transferAction(r, a)}>
-            {a}
-          </button>
-        ))}
+        {ACTIONS[r.state.type].map((a) => {
+          // A failed row's Resume is shown as Retry (same action); always visible.
+          const text = `${a === "Resume" && r.state.type === "Failed" ? "Retry" : a} ${name}`;
+          return (
+            <button
+              key={a}
+              className="fv-ibtn"
+              aria-label={text}
+              title={text}
+              onClick={() => void transferAction(r, a)}
+            >
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 16 16"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.5"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path
+                  d={a === "Resume" && r.state.type === "Failed" ? "M3 8a5 5 0 1 1 1.5 3.5M3 12V8.5h3.5" : ICONS[a]}
+                />
+              </svg>
+            </button>
+          );
+        })}
       </span>
       {r.state.type === "Failed" && (
         <p role="alert" className="fv-tmsg err">

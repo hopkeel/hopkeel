@@ -51,7 +51,7 @@ it("transfer row shows progress and Pause", async () => {
   expect(strip).toHaveTextContent("queued");
   // Not started: an indeterminate bar.
   expect(within(strip).getByRole("progressbar", { name: "↑ b.bin" })).not.toHaveAttribute("aria-valuenow");
-  await userEvent.click(within(strip).getByRole("button", { name: "Pause ↑ app.js" }));
+  await userEvent.click(within(strip).getByRole("button", { name: "Pause app.js" }));
   expect(commands.transferPause).toHaveBeenCalledWith("a");
 });
 
@@ -60,9 +60,9 @@ it("a failed transfer shows its message verbatim with Resume and Cancel", async 
   const msg = "The server for this transfer changed; start the transfer again";
   put(ev("a", { type: "Failed", data: msg }, "app.js"));
   expect(screen.getByText(msg)).toBeInTheDocument();
-  await userEvent.click(screen.getByRole("button", { name: "Resume ↑ app.js" }));
+  await userEvent.click(screen.getByRole("button", { name: "Retry app.js" }));
   expect(commands.transferResume).toHaveBeenCalledWith("a");
-  await userEvent.click(screen.getByRole("button", { name: "Cancel ↑ app.js" }));
+  await userEvent.click(screen.getByRole("button", { name: "Cancel app.js" }));
   expect(commands.transferCancel).toHaveBeenCalledWith("a");
   put(ev("a", { type: "Cancelled" }));
   expect(screen.queryByRole("region", { name: "Transfers" })).toBeNull();
@@ -75,7 +75,7 @@ it("a done folder with skips stays until dismissed; a clean done leaves", async 
   expect(screen.getByText("link: symlinks are not uploaded")).toBeInTheDocument();
   put(ev("b", { type: "Done", data: { skipped: [] } }));
   expect(screen.queryByText("b.bin")).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Dismiss ↑ a.bin" }));
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss a.bin" }));
   expect(screen.queryByRole("region", { name: "Transfers" })).toBeNull();
 });
 
@@ -141,7 +141,7 @@ it("an action on a transfer the backend no longer knows drops its row", async ()
   commands.transferResume.mockRejectedValue({ kind: "NotFound", message: "transfer not found", details: null });
   render(<Transfers tabId="t1" ask />);
   put(ev("a", { type: "Failed", data: "cancelled, but its .part was not deleted: busy" }, "app.js"));
-  await userEvent.click(screen.getByRole("button", { name: "Resume ↑ app.js" }));
+  await userEvent.click(screen.getByRole("button", { name: "Retry app.js" }));
   expect(screen.queryByRole("region", { name: "Transfers" })).toBeNull();
 });
 
@@ -167,4 +167,38 @@ it("identical skip reasons each get their own line", () => {
   render(<Transfers tabId="t1" ask />);
   put(ev("a", { type: "Done", data: { skipped: ["dev: special file", "dev: special file"] } }));
   expect(screen.getAllByText("dev: special file")).toHaveLength(2);
+});
+
+const btns = () => screen.getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent);
+it.each([
+  [{ type: "Queued" }, ["Cancel x.bin"]],
+  [{ type: "Running", data: { done: 1, total: 2 } }, ["Pause x.bin", "Cancel x.bin"]],
+  [{ type: "Paused" }, ["Resume x.bin", "Cancel x.bin"]],
+  [{ type: "Failed", data: "boom" }, ["Retry x.bin", "Cancel x.bin"]],
+  [{ type: "Done", data: { skipped: ["s"] } }, ["Dismiss x.bin"]],
+] as [TransferEvent["state"], string[]][])("%j row: icon-only buttons with matching titles", (state, names) => {
+  render(<Transfers tabId="t1" ask />);
+  put(ev("x", state));
+  expect(btns()).toEqual(names);
+  for (const b of screen.getAllByRole("button")) {
+    expect(b).toHaveAttribute("title", b.getAttribute("aria-label"));
+    expect(b).toHaveTextContent("");
+    expect(b.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+  }
+});
+
+it("the conflict dialog keeps text buttons", async () => {
+  render(<Transfers tabId="t1" ask />);
+  put(ev("a", { type: "Conflict", data: { name: "a.bin", existing_size: 1, existing_mtime: null } }));
+  const dlg = await screen.findByRole("dialog");
+  for (const n of ["Replace", "Keep both", "Skip"])
+    expect(within(dlg).getByRole("button", { name: n })).toHaveTextContent(n);
+});
+
+it("the note alert's Dismiss keeps its text", () => {
+  render(<Transfers tabId="t1" ask />);
+  act(() =>
+    useFiles.setState({ tabs: { t1: { path: "/", host: null, filter: "", hidden: false, rev: 0, note: "n" } } }),
+  );
+  expect(screen.getByRole("button", { name: "Dismiss" })).toHaveTextContent("Dismiss");
 });

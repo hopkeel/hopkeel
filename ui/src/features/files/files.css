@@ -35,7 +35,8 @@
 .fv-filter:focus-visible,
 .fv-row:focus-visible,
 .fv-crumb:focus-visible,
-.fv-tbtn:focus-visible {
+.fv-tbtn:focus-visible,
+.fv-ibtn:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
@@ -198,7 +199,7 @@
 }
 .fv-trow {
   display: grid;
-  /* Board 4's columns; the last holds up to two 72px buttons (Pause or Resume, and Cancel). */
+  /* Board 4's columns; the last holds two 28px icon buttons. */
   grid-template-columns: minmax(0, 2fr) minmax(0, 3fr) 120px 150px;
   align-items: center;
   gap: 12px;
@@ -238,7 +239,28 @@
   justify-content: flex-end;
   gap: 6px;
 }
+.fv-ibtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.fv-ibtn:hover {
+  border-color: var(--border-soft);
+  color: var(--text);
+}
+.fv-dlg-actions .btn {
+  white-space: nowrap;
+}
 .fv-tbtn {
+  white-space: nowrap;
   min-width: 72px;
   height: 28px;
   padding: 0 10px;

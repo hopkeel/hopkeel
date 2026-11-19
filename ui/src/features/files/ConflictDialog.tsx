@@ -52,7 +52,7 @@ export function ConflictDialog({ row, rows }: { row: Row; rows: readonly Row[] }
           {err}
         </p>
       )}
-      <div className="dlg-actions">
+      <div className="dlg-actions fv-dlg-actions">
         <button className="btn" onClick={() => void transferAction(row, "Cancel")}>
           Cancel transfer
         </button>
