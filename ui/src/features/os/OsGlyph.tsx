@@ -61,7 +61,8 @@ export function OsGlyph({ glyph }: { glyph: Glyph }) {
           y={glyph.shape === "triangle" ? 15.6 : 15.4}
           textAnchor="middle"
           fontFamily="Inter, sans-serif"
-          fontWeight="700"
+          // The board says 700, but Inter is only loaded up to 600, which is what renders (on the board too).
+          fontWeight="600"
           fontSize={glyph.mono.length > 1 ? 7 : 8.6}
           fill="currentColor"
           stroke="none"

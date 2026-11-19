@@ -113,6 +113,13 @@ it("host rows: the glyph sits before the name, badged only while connected or co
       .getByRole("img", { name: "Ubuntu 24.04 LTS" })
       .querySelector(".dot"),
   ).toBeNull();
+  // The board's OS column: after Route, the OS name in dim text, or "Not detected yet".
+  const heads = screen.getAllByRole("columnheader").map((h) => h.textContent);
+  expect(heads.indexOf("OS")).toBe(heads.indexOf("Route") + 1);
+  const osCell = (name: RegExp) => within(row(name)).getAllByRole("cell")[heads.indexOf("OS")];
+  expect(osCell(/^prod-db/)).toHaveTextContent("Ubuntu 24.04 LTS");
+  expect(osCell(/^prod-db/)).toHaveClass("dim");
+  expect(osCell(/^new-box/)).toHaveTextContent("Not detected yet");
   const unknown = within(row(/^new-box/)).getByRole("img", { name: "OS not detected yet" });
   expect(unknown.querySelector("circle")).toHaveAttribute("stroke-dasharray", "3 2.6");
   unmount();

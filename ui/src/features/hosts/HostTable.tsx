@@ -186,6 +186,10 @@ export function HostTable(p: Props) {
       />
     );
   };
+  const osText = (h: HostSummary) => {
+    const os = osCache[h.id];
+    return os ? osName(os) : "Not detected yet";
+  };
   const tags = (h: HostSummary) =>
     h.tags.map((t) => (
       <span key={t} className="tag">
@@ -267,6 +271,7 @@ export function HostTable(p: Props) {
               </th>
               <th>Name</th>
               <th>Route</th>
+              <th>OS</th>
               <th>Tags</th>
               <th>
                 <span className="sr">Actions</span>
@@ -284,6 +289,7 @@ export function HostTable(p: Props) {
                   </span>
                 </td>
                 <td className="mono">{route(h)}</td>
+                <td className="dim">{osText(h)}</td>
                 <td>{tags(h)}</td>
                 <td className="ht-act">{actions(h)}</td>
               </tr>
