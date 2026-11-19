@@ -44,6 +44,8 @@ export type Session = {
   oscTitle: string | null;
   /** Local terminal only: the foreground program's name when it is not the shell. Never saved. */
   foreground: string | null;
+  /** The backend session id while connected (the tab id is not it); features that reuse the tab's SSH route pass it. */
+  backendId: string | null;
 };
 export type Restored = { target: Target; title: string; pinned: boolean };
 
@@ -60,7 +62,8 @@ type Store = {
   applyEvent: (id: string, ev: SessionEvent, attempt?: number) => void;
   /** A title the terminal's program set (untrusted); dropped while the session is not running. */
   setOscTitle: (id: string, raw: string) => void;
-  markUp: (id: string) => void;
+  /** The connect resolved: the session is up; `backendId` is its backend session id (tests may omit it). */
+  markUp: (id: string, backendId?: string) => void;
   fail: (id: string, err: SessionError) => void;
 };
 
@@ -70,8 +73,8 @@ const patch = (s: Store, id: string, f: (x: Session) => Partial<Session>) =>
 const hostTheme = (hostId: string | null) =>
   (hostId && useHosts.getState().hosts.find((h) => h.id === hostId)?.terminal?.theme) || null;
 
-/** No program title or foreground name: a fresh, ended or reconnecting session. */
-const NO_TITLE = { oscTitle: null, foreground: null } as const;
+/** No program title, foreground name or backend id: a fresh, ended or reconnecting session. */
+const NO_TITLE = { oscTitle: null, foreground: null, backendId: null } as const;
 /** A foreground name is at most this long (the core caps it too). */
 const FOREGROUND_MAX = 32;
 const running = (x: Session) => x.state === "up" || x.state === "connecting";
@@ -170,7 +173,12 @@ export const useSessions = create<Store>((set) => ({
           : { state: "closed", error, ...NO_TITLE },
       ),
     ),
-  markUp: (id) => set((s) => patch(s, id, (x) => (x.state === "connecting" ? { state: "up", restored: false } : {}))),
+  markUp: (id, backendId) =>
+    set((s) =>
+      patch(s, id, (x) =>
+        x.state === "connecting" ? { state: "up", restored: false, backendId: backendId ?? null } : {},
+      ),
+    ),
   applyEvent: (id, ev, attempt) =>
     set((s) =>
       patch(s, id, (x) => {

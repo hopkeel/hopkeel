@@ -8,6 +8,11 @@ PermitRootLogin no
 UsePAM yes
 LogLevel VERBOSE
 
+# M2 features: SFTP, remote forwards bound beyond loopback, and agent forwarding.
+Subsystem sftp internal-sftp
+GatewayPorts clientspecified
+AllowAgentForwarding yes
+
 # `open` has an empty password and signs in with SSH none authentication.
 Match User open
     PermitEmptyPasswords yes

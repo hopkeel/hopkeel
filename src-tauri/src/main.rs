@@ -70,6 +70,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .disable_serde_phases()
         .typ::<error::AppError>()
         .typ::<prompt::PromptRequest>()
+        .typ::<state::RouteTarget>()
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
 }
 

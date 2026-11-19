@@ -42,6 +42,20 @@ services:
     hostname: target
     networks: [b2t]
 
+  # SOCKS5 (1080) and HTTP CONNECT (8888, port 22 only) proxies in front of the b12 hop (M2 proxy support).
+  proxy:
+    build: ../proxy
+    hostname: proxy
+    ports: ["127.0.0.1:2280:1080", "127.0.0.1:2288:8888"]
+    networks: [front, b12]
+    healthcheck:
+      test: ["CMD-SHELL", "nc -z 127.0.0.1 1080 && nc -z 127.0.0.1 8888"]
+      start_period: 30s
+      start_interval: 1s
+      interval: 10m
+      timeout: 2s
+      retries: 3
+
 networks:
   front:
   b12:

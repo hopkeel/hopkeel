@@ -4,6 +4,7 @@ pub mod import;
 pub mod keys;
 pub mod local;
 pub mod model;
+pub mod shell;
 pub mod ssh;
 pub mod totp;
 pub mod vault;

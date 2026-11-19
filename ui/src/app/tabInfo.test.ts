@@ -27,6 +27,7 @@ const s = (p: Partial<Session>): Session => ({
   logOpen: false,
   oscTitle: null,
   foreground: null,
+  backendId: null,
   ...p,
 });
 

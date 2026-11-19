@@ -53,12 +53,21 @@ pub struct CodeLimit {
     pub until: Option<std::time::Instant>,
 }
 
+/// Where a feature's SSH route comes from: an open tab's connection, or a host dialled without a tab.
+#[derive(Deserialize, specta::Type)]
+pub enum RouteTarget {
+    /// A backend session id.
+    Session(String),
+    /// A vault host id.
+    Host(String),
+}
+
 /// What a session's shell runs over.
 #[derive(Clone)]
 pub enum Shell {
     Ssh {
         /// The pool holds connections weakly; this keeps the route up while the tab is open.
-        _conn: Arc<Connection>,
+        conn: Arc<Connection>,
         shell: Arc<ShellChannel>,
     },
     /// The built-in "This device" host: a local pty.

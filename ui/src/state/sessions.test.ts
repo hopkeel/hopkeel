@@ -197,3 +197,21 @@ test("on a local session a foreground change clears a title set by a program tha
   expect(sess(id)?.oscTitle).toBeNull();
   expect(sess(id)?.foreground).toBeNull();
 });
+
+test("backendId set on connect, cleared on reconnect", () => {
+  const { open, markUp, reconnect } = useSessions.getState();
+  const id = open({ hostId: "h1" });
+  expect(useSessions.getState().sessions[id]?.backendId).toBeNull();
+  markUp(id, "b1");
+  expect(useSessions.getState().sessions[id]?.backendId).toBe("b1");
+  reconnect(id);
+  expect(useSessions.getState().sessions[id]?.backendId).toBeNull();
+});
+
+test("backendId is cleared when the session ends", () => {
+  const { open, markUp, applyEvent } = useSessions.getState();
+  const id = open({ hostId: "h1" });
+  markUp(id, "b1");
+  applyEvent(id, { type: "Closed", data: null });
+  expect(useSessions.getState().sessions[id]?.backendId).toBeNull();
+});

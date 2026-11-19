@@ -341,6 +341,13 @@ export type Recovered = {
  */
 export type RecoveryText = string;
 
+/**  Where a feature's SSH route comes from: an open tab's connection, or a host dialled without a tab. */
+export type RouteTarget = 
+/**  A backend session id. */
+({ Session: string }) & { Host?: never } | 
+/**  A vault host id. */
+({ Host: string }) & { Session?: never };
+
 export type SessionEvent = { type: "Progress"; data: ChainProgressDto } | 
 /**  Exit status; None when the remote process died from a signal. */
 { type: "Exit"; data?: number | null } | 

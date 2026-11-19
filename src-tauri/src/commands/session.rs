@@ -21,7 +21,7 @@ use tokio::sync::mpsc;
 
 use super::prompt::{PromptRequest, PROMPT_EVENT};
 use crate::error::{AppError, Result};
-use crate::state::{blocking, guard, parse_id, AppState, Emitter, Session, Shell};
+use crate::state::{blocking, guard, parse_id, AppState, Emitter, RouteTarget, Session, Shell};
 
 const DEFAULT_TERM: &str = "xterm-256color";
 
@@ -492,10 +492,45 @@ impl AppState {
             }
         };
         let shell = Shell::Ssh {
-            _conn: conn,
+            conn,
             shell: Arc::new(shell),
         };
         self.register(shell, events, on_data, on_event, probe)
+    }
+
+    /// The SSH connection a feature should use: an open tab's, or a host dialled through the pool the way
+    /// `connect` does (same prompter, strict host-key checking, new keys saved). The caller keeps the
+    /// `Arc` for as long as it needs the route up.
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "no command calls it yet; M2's tunnels, files and extension tasks do"
+        )
+    )]
+    pub async fn route(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        t: RouteTarget,
+    ) -> Result<Arc<Connection>> {
+        match t {
+            RouteTarget::Session(id) => match self.session_shell(&id)? {
+                Shell::Ssh { conn, .. } => Ok(conn),
+                Shell::Local(_) => Err(AppError::invalid("This device has no SSH route")),
+            },
+            RouteTarget::Host(h) => {
+                let target = Target::Host(parse_id(&h)?);
+                let log = ConnLog::off();
+                let Prepared { hops, known, .. } = {
+                    let (t, l) = (target, log.clone());
+                    blocking(self, move |s| s.prepare(&t, &l)).await?
+                };
+                let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter));
+                // No tab shows progress here; a failed key save is not reported to anyone.
+                let quiet: Sink<SessionEvent> = Arc::new(|_| {});
+                Ok(self.dial(hops, &known, prompter, &quiet, &log).await?)
+            }
+        }
     }
 
     /// Starts pumping a shell's events and registers its session; returns the session id. Nothing
@@ -1482,12 +1517,14 @@ mod tests {
                 nop_e.clone(),
             )
             .await
-            .unwrap_err();
+            .err()
+            .unwrap();
         assert_eq!(e.kind, "InvalidInput");
         let e = s
             .connect(rec, None, Some("bad host".into()), 80, 24, true, nop, nop_e)
             .await
-            .unwrap_err();
+            .err()
+            .unwrap();
         assert_eq!(e.kind, "InvalidInput");
         assert_eq!(
             s.session_write("nope".into(), vec![1])
@@ -1500,5 +1537,124 @@ mod tests {
             s.session_close("nope".into()).await.unwrap_err().kind,
             "NotFound"
         );
+    }
+
+    /// A vault with the fixture key and a host for the `direct` fixture (127.0.0.1:2201).
+    async fn direct_host(s: &Arc<AppState>) -> String {
+        let vid = s.with(|u| Ok(u.vault.id().to_string())).unwrap();
+        let key = s
+            .import_key("fixture".into(), None, Some(fixture_key()), None, vid)
+            .unwrap();
+        let ident = s
+            .save_identity(crate::commands::hosts::IdentityForm {
+                id: None,
+                label: "Test".into(),
+                username: "test".into(),
+                auth_type: crate::commands::hosts::AuthType::Key,
+                password: None,
+                key_id: Some(key.id),
+            })
+            .unwrap();
+        s.save_host(HostForm {
+            id: None,
+            label: "direct".into(),
+            hostname: "127.0.0.1".into(),
+            port: Some(2201),
+            username: None,
+            folder: vec![],
+            identity: Some(ident),
+            no_identity: false,
+            jump: None,
+            env: Default::default(),
+            startup_snippet: None,
+            tags: vec![],
+            terminal: None,
+            detect_os: None,
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn route_session_returns_tab_connection() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let host = direct_host(&s).await;
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let (_data, _events, on_data, on_event) = capture();
+        let id = s
+            .connect(
+                auto.clone(),
+                Some(host.clone()),
+                None,
+                80,
+                24,
+                false,
+                on_data,
+                on_event,
+            )
+            .await
+            .unwrap();
+        let tab = match &guard(&s.sessions).get(&id).unwrap().shell {
+            Shell::Ssh { conn, .. } => conn.clone(),
+            Shell::Local(_) => panic!("not ssh"),
+        };
+        let got = s
+            .route(auto.clone(), RouteTarget::Session(id.clone()))
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&tab, &got));
+        // A Host route dials through the pool with the same strict checking: the key is saved
+        // from the tab's connect, so no new prompt, and the pool shares the live connection.
+        let again = s
+            .route(auto.clone(), RouteTarget::Host(host))
+            .await
+            .unwrap();
+        assert!(Arc::ptr_eq(&tab, &again));
+        assert_eq!(
+            auto.host_key_prompts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        s.session_close(id).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn route_local_session_is_invalid() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let (_data, _events, on_data, on_event) = capture();
+        let id = s
+            .open_local(
+                80,
+                24,
+                Some("/bin/sh".into()),
+                vec![],
+                None,
+                on_data,
+                on_event,
+            )
+            .await
+            .unwrap();
+        let rec: Arc<dyn Emitter> = Arc::new(Recorder(Default::default()));
+        let e = s
+            .route(rec.clone(), RouteTarget::Session(id.clone()))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(e.kind, "InvalidInput");
+        assert_eq!(e.message, "This device has no SSH route");
+        let e = s
+            .route(rec, RouteTarget::Session("nope".into()))
+            .await
+            .err()
+            .unwrap();
+        assert_eq!(e.kind, "NotFound");
+        s.session_close(id).await.unwrap();
     }
 }
