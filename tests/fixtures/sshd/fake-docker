@@ -39,12 +39,13 @@ EOF
 EOF
   ;;
 "system df -v --format {{json .}}")
-  echo '{"Images":[{"Containers":"0","ID":"sha256:9e1f","Repository":"ghcr.io/acme/api","Tag":"1.41.0","Size":"1.2GB"},{"Containers":"2","ID":"sha256:77aa","Repository":"ghcr.io/acme/api","Tag":"1.42.0","Size":"1.2GB"},{"Containers":"0","ID":"sha256:0b0b","Repository":"<none>","Tag":"<none>","Size":"700MB"}],"Containers":[{"ID":"e2d4f6a8b0c1","Names":"app-migrate-1","State":"exited","Size":"100MB"},{"ID":"3f9c1a2b7e04","Names":"app-api-1","State":"running","Size":"20MB"}],"Volumes":[{"Name":"old_cache","Links":"0","Size":"1.1GB"},{"Name":"app_uploads","Links":"1","Size":"19GB"}],"BuildCache":[{"ID":"k2x9","Description":"mount / from exec /bin/sh -c npm ci","InUse":"false","Size":"3.1GB"}]}'
+  # old-job-1 (exited) is the only user of acme/job:0.9: plain image prune keeps that image, system clean up removes both.
+  echo '{"Images":[{"Containers":"0","ID":"sha256:9e1f","Repository":"ghcr.io/acme/api","Tag":"1.41.0","Size":"1.2GB"},{"Containers":"2","ID":"sha256:77aa","Repository":"ghcr.io/acme/api","Tag":"1.42.0","Size":"1.2GB"},{"Containers":"0","ID":"sha256:0b0b","Repository":"<none>","Tag":"<none>","Size":"700MB"},{"Containers":"1","ID":"sha256:5e5e","Repository":"ghcr.io/acme/job","Tag":"0.9","Size":"300MB"}],"Containers":[{"ID":"e2d4f6a8b0c1","Names":"app-migrate-1","Image":"ghcr.io/acme/api:1.42.0","State":"exited","Size":"100MB"},{"ID":"3f9c1a2b7e04","Names":"app-api-1","Image":"ghcr.io/acme/api:1.42.0","State":"running","Size":"20MB"},{"ID":"b1c2d3e4f5a6","Names":"old-job-1","Image":"ghcr.io/acme/job:0.9","State":"exited","Size":"5MB"}],"Volumes":[{"Name":"old_cache","Links":"0","Size":"1.1GB"},{"Name":"app_uploads","Links":"1","Size":"19GB"}],"BuildCache":[{"ID":"k2x9","Description":"mount / from exec /bin/sh -c npm ci","InUse":"false","Size":"3.1GB"}]}'
   ;;
 inspect\ *)
   [ $# -eq 2 ] || exit 1
   cat <<EOF
-[{"Id":"$2","Created":"2026-11-16T06:12:00.000000000Z","Path":"node","Args":["worker.js"],"State":{"Status":"running","Running":true,"ExitCode":0},"RestartCount":0,"Mounts":[{"Type":"volume","Name":"app_uploads","Source":"/var/lib/docker/volumes/app_uploads/_data","Destination":"/data","RW":true}],"Config":{"Image":"ghcr.io/acme/worker:1.42.0","Env":["NODE_ENV=production","DATABASE_URL=postgres://app:s3cret@db/app","QUEUE_CONCURRENCY=8"],"Labels":{"com.docker.compose.project":"app"}},"HostConfig":{"RestartPolicy":{"Name":"unless-stopped"}},"NetworkSettings":{"Networks":{"app_default":{"IPAddress":"172.20.0.4"}}}}]
+[{"Id":"$2","Name":"/app-worker-1","Created":"2026-11-16T06:12:00.000000000Z","Path":"node","Args":["worker.js","--token=s3cret"],"CreateCommand":["podman","run","-e","TOKEN=s3cret","ghcr.io/acme/worker:1.42.0"],"Image":"sha256:77aa","State":{"Status":"running","Running":true,"ExitCode":0},"RestartCount":0,"Mounts":[{"Type":"volume","Name":"app_uploads","Source":"/var/lib/docker/volumes/app_uploads/_data","Destination":"/data","Mode":"z","RW":true}],"Config":{"Image":"ghcr.io/acme/worker:1.42.0","Cmd":["node","worker.js"],"Entrypoint":null,"WorkingDir":"/app","Env":["NODE_ENV=production","DATABASE_URL=postgres://app:s3cret@db/app","QUEUE_CONCURRENCY=8"],"Labels":{"com.docker.compose.project":"app"}},"HostConfig":{"RestartPolicy":{"Name":"unless-stopped"}},"NetworkSettings":{"Ports":{},"Networks":{"app_default":{"IPAddress":"172.20.0.4","Gateway":"172.20.0.1"}}}}]
 EOF
   ;;
 "logs --tail 500 "*)
@@ -60,7 +61,7 @@ EOF
 "compose -p "*)
   log "$@"
   ;;
-"image prune -a -f" | "container prune -f" | "builder prune -a -f" | "volume prune -a -f" | "system prune -a -f")
+"image prune -a -f" | "container prune -f" | "builder prune -a -f" | "volume prune -a -f")
   log "$@"
   echo "Total reclaimed space: 0B"
   ;;

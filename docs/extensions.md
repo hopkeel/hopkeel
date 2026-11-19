@@ -52,9 +52,15 @@ An extension runs nothing on a host except through
 ## Docker (`ui/src/extensions/docker/`)
 
 - Rows `docker.*` in `ext.rs`; the first argument is always the Docker command option (`docker`,
-  `sudo -n docker`, `podman`). `ps` exiting 127 shows "No Docker on this host".
+  `sudo -n docker`, `podman`). `ps` keeps stderr (its parser skips non-JSON lines): exit 127, or
+  "command not found" (sudo exits 1), shows "No Docker on this host"; any other failure shows its cause.
 - Compose project actions run `compose -p <project> -f <file>` and only when the project has exactly
-  one compose file that passes the AbsPath rule (several files would drop the override).
+  one compose file that passes the AbsPath rule (several files would drop the override). The project
+  name is passed as a `ContainerId` argument: compose project names follow the same rule
+  (`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`, quoted); a label that fails it disables the actions.
 - Each prune removes what the `df_verbose` preview lists: images with no container, stopped
-  containers, unused volumes, unused build cache; `system` is the first three (no volumes).
-- Environment values and logs live only in component state; the Inspect text has every env value masked.
+  containers, unused volumes, unused build cache. There is no `system prune` row (ruling P40):
+  System clean up runs the container, image and builder prunes in that order, and its preview is
+  their union, counting an image whose containers are all stopped (the first step removes them).
+- Environment values and logs live only in component state. Inspect shows an allow-list of fields
+  (ruling P41) with env names only; `Args`, `CreateCommand` and env values never reach the page.

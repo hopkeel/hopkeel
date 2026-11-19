@@ -6,39 +6,47 @@ import { ID, readDocker } from "./useDocker";
 import { ICON, MoreMenu, type DockerCtx } from "./ui";
 
 /** Each prune row value, its menu label, what its items are called, and its size from `system df`. */
-const KINDS: readonly { kind: PruneKind; value: string; label: string; noun: string; size: (d: Df) => number }[] = [
+const KINDS: readonly {
+  kind: PruneKind;
+  /** The prune rows to run, in order. */
+  values: readonly string[];
+  label: string;
+  noun: string;
+  size: (d: Df) => number;
+}[] = [
   {
     kind: "image",
-    value: "image prune -a -f",
+    values: ["image prune -a -f"],
     label: "Remove unused images",
     noun: "images",
     size: (d) => d.images.reclaim,
   },
   {
     kind: "container",
-    value: "container prune -f",
+    values: ["container prune -f"],
     label: "Remove stopped containers",
     noun: "containers",
     size: (d) => d.containers.reclaim,
   },
   {
     kind: "builder",
-    value: "builder prune -a -f",
+    values: ["builder prune -a -f"],
     label: "Clear build cache",
     noun: "cache entries",
     size: (d) => d.cache.reclaim,
   },
   {
     kind: "volume",
-    value: "volume prune -a -f",
+    values: ["volume prune -a -f"],
     label: "Remove unused volumes…",
     noun: "volumes",
     size: (d) => d.volumes.reclaim,
   },
   {
     kind: "system",
-    value: "system prune -a -f",
-    label: "System prune…",
+    // Ruling P40: never `system prune`; the three scoped prunes its preview lists, in this order. No networks or volumes.
+    values: ["container prune -f", "image prune -a -f", "builder prune -a -f"],
+    label: "System clean up…",
     noun: "items",
     size: (d) => d.images.reclaim + d.containers.reclaim + d.cache.reclaim,
   },
@@ -46,15 +54,26 @@ const KINDS: readonly { kind: PruneKind; value: string; label: string; noun: str
 type Kind = (typeof KINDS)[number];
 const SHOWN = 100;
 
+/** Runs `k`'s prunes in order, stopping at the first failure; null when all succeeded. */
+async function prune(d: DockerCtx, k: Kind): Promise<string | null> {
+  for (const v of k.values) {
+    const e = await d.run("prune", [v]);
+    if (e) return e;
+  }
+  return null;
+}
+
 /** The preview (ruling: always preview before pruning, default on): what will go, with sizes, then Remove. */
 function Preview({ k, d, onClose }: { k: Kind; d: DockerCtx; onClose: () => void }) {
-  const [items, setItems] = useState<Item[] | null | undefined>(undefined);
+  // undefined: reading; a string: why the preview could not be read.
+  const [items, setItems] = useState<Item[] | string | undefined>(undefined);
   const [err, setErr] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const { key, prefix } = d;
   useEffect(() => {
     let live = true;
     void readDocker(key, prefix, "df_verbose").then(
-      (o) => live && setItems(o === null ? null : previewItems(o, k.kind)),
+      (r) => live && setItems(r.ok ? previewItems(r.out, k.kind) : r.cause),
     );
     return () => {
       live = false;
@@ -64,9 +83,9 @@ function Preview({ k, d, onClose }: { k: Kind; d: DockerCtx; onClose: () => void
   return (
     <Modal title={`${title}?`} onClose={onClose}>
       {items === undefined && <p>Reading what would be removed…</p>}
-      {items === null && <p className="err">Could not list what would be removed.</p>}
-      {items?.length === 0 && <p>Nothing to remove.</p>}
-      {!!items?.length && (
+      {typeof items === "string" && <p className="err">Could not list what would be removed: {items}</p>}
+      {Array.isArray(items) && !items.length && <p>Nothing to remove.</p>}
+      {Array.isArray(items) && !!items.length && (
         <>
           <p>These {k.noun} will be removed:</p>
           <ul className="dk-preview">
@@ -92,14 +111,16 @@ function Preview({ k, d, onClose }: { k: Kind; d: DockerCtx; onClose: () => void
         </button>
         <button
           className="btn btn-danger"
-          disabled={!items?.length}
+          disabled={busy || !Array.isArray(items) || !items.length}
           onClick={async () => {
-            const e = await d.run("prune", [k.value]);
+            setBusy(true);
+            const e = await prune(d, k);
+            setBusy(false);
             if (e) setErr(e);
             else onClose();
           }}
         >
-          Remove {items?.length ?? ""} {k.noun}
+          Remove {Array.isArray(items) ? items.length : ""} {k.noun}
         </button>
       </div>
     </Modal>
@@ -143,7 +164,7 @@ export function Cleanup({ df, d }: { df: Df; d: DockerCtx }) {
           title={`${open.label.replace("…", "")}?`}
           body={`Removes ${open.noun} Docker reports as unused on this host (about ${fmtSize(open.size(df))}).`}
           action="Remove"
-          onConfirm={() => d.run("prune", [open.value])}
+          onConfirm={() => prune(d, open)}
           onClose={() => setOpen(null)}
         />
       )}

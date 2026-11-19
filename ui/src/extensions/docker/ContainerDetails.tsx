@@ -1,22 +1,16 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { copyText } from "../../app/clipboard";
 import { Confirm } from "../../features/hosts/common";
 import { setMax } from "../../features/sidepane/useSidePane";
 import { useSessions } from "../../state/sessions";
 import { Env, Logs, Overview } from "./DetailPanes";
+import { DetailTabs, type Tab } from "./DetailTabs";
 import { dotOf } from "./Groups";
 import { parseInspect, shellInput, type Container, type Details, type Group, type Usage } from "./parse";
 import { readDocker } from "./useDocker";
 import { ICON, MoreMenu, type DockerCtx } from "./ui";
 
 export const VIEW_ID = "docker.containers";
-const TABS = [
-  ["overview", "Overview"],
-  ["logs", "Logs"],
-  ["env", "Environment"],
-  ["inspect", "Inspect"],
-] as const;
-type Tab = (typeof TABS)[number][0];
 
 /** Open shell (ruling P2): a new tab to the same host whose first input is `<prefix> exec -it '<id>' sh`. */
 const openShell = (d: DockerCtx, c: Container) => {
@@ -26,7 +20,7 @@ const openShell = (d: DockerCtx, c: Container) => {
 
 function Actions({ c, d }: { c: Container; d: DockerCtx }) {
   const [ask, setAsk] = useState<"stop" | "rm" | null>(null);
-  const act = (a: string) => d.run("container_action", [a, c.id]);
+  const act = (a: string) => d.act("container_action", [a, c.id]);
   return (
     <>
       <button
@@ -38,7 +32,7 @@ function Actions({ c, d }: { c: Container; d: DockerCtx }) {
       >
         {ICON.shell}
       </button>
-      <button className="dk-ib" aria-label={`Restart ${c.name}`} title="Restart" onClick={() => void act("restart")}>
+      <button className="dk-ib" aria-label={`Restart ${c.name}`} title="Restart" onClick={() => act("restart")}>
         {ICON.restart}
       </button>
       <MoreMenu
@@ -46,11 +40,15 @@ function Actions({ c, d }: { c: Container; d: DockerCtx }) {
         items={[
           c.running
             ? { id: "stop", label: "Stop…", onClick: () => setAsk("stop") }
-            : { id: "start", label: "Start", onClick: () => void act("start") },
+            : { id: "start", label: "Start", onClick: () => act("start") },
           c.state === "paused"
-            ? { id: "unpause", label: "Unpause", onClick: () => void act("unpause") }
-            : { id: "pause", label: "Pause", disabled: !c.running, onClick: () => void act("pause") },
-          { id: "copy", label: "Copy container ID", onClick: () => void copyText(c.id).catch(() => {}) },
+            ? { id: "unpause", label: "Unpause", onClick: () => act("unpause") }
+            : { id: "pause", label: "Pause", disabled: !c.running, onClick: () => act("pause") },
+          {
+            id: "copy",
+            label: "Copy container ID",
+            onClick: () => void copyText(c.id).catch(() => d.say("Copy failed")),
+          },
           { id: "rm", label: "Remove container…", danger: true, sep: true, onClick: () => setAsk("rm") },
         ]}
       />
@@ -63,7 +61,7 @@ function Actions({ c, d }: { c: Container; d: DockerCtx }) {
               : "The container stops. Start it again from this menu."
           }
           action={ask === "rm" ? "Remove" : "Stop"}
-          onConfirm={() => act(ask)}
+          onConfirm={() => d.run("container_action", [ask, c.id])}
           onClose={() => setAsk(null)}
         />
       )}
@@ -86,31 +84,30 @@ export function ContainerDetails({
   max: boolean;
 }) {
   const [tab, setTab] = useState<Tab>("overview");
-  const [info, setInfo] = useState<Details | null | undefined>(undefined);
+  // undefined: reading; a string: why inspect failed.
+  const [info, setInfo] = useState<Details | string | undefined>(undefined);
+  const base = useId();
   const { key, prefix } = d;
   useEffect(() => {
     let live = true;
-    void readDocker(key, prefix, "inspect", [c.id]).then((o) => live && setInfo(o === null ? null : parseInspect(o)));
+    void readDocker(key, prefix, "inspect", [c.id]).then(
+      (r) => live && setInfo(r.ok ? (parseInspect(r.out) ?? "not an inspect result") : r.cause),
+    );
     return () => {
       live = false;
     };
   }, [key, prefix, c.id]);
-  const tabs = (
-    <div role="tablist" aria-label="Container detail" className="dk-tabs">
-      {TABS.map(([id, label]) => (
-        <button key={id} className="dk-tab" role="tab" aria-selected={tab === id} onClick={() => setTab(id)}>
-          {label}
-        </button>
-      ))}
-    </div>
+  const tabs = <DetailTabs tab={tab} onTab={setTab} base={base} />;
+  const details = typeof info === "object" ? info : null;
+  const missing = (
+    <p className="dk-note">{info === undefined ? "Reading…" : `Could not inspect this container: ${String(info)}`}</p>
   );
-  const missing = <p className="dk-note">{info === undefined ? "Reading…" : "Could not inspect this container."}</p>;
   const body = (
-    <div role="tabpanel" className="dk-tbody">
-      {tab === "overview" && <Overview c={c} g={g} u={u} info={info} max={max} />}
+    <div role="tabpanel" id={`${base}-panel`} aria-labelledby={`${base}-tab-${tab}`} className="dk-tbody">
+      {tab === "overview" && <Overview c={c} g={g} u={u} info={details} max={max} />}
       {tab === "logs" && <Logs d={d} id={c.id} />}
-      {tab === "env" && (info ? <Env info={info} /> : missing)}
-      {tab === "inspect" && (info ? <pre className="dk-pre">{info.text}</pre> : missing)}
+      {tab === "env" && (details ? <Env info={details} /> : missing)}
+      {tab === "inspect" && (details ? <pre className="dk-pre">{details.text}</pre> : missing)}
     </div>
   );
   if (max)
@@ -121,6 +118,9 @@ export function ContainerDetails({
           <h2 className="dk-h2">{c.name}</h2>
           <span className="dk-dim">{g.compose ? `service of ${g.name}` : "standalone container"}</span>
           <span className="dk-grow" />
+          <button className="dk-ib" aria-label={`Logs for ${c.name}`} title="Logs" onClick={() => setTab("logs")}>
+            {ICON.logs}
+          </button>
           <Actions c={c} d={d} />
         </div>
         {tabs}

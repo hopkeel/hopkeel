@@ -100,20 +100,26 @@ it("prune preview lists exactly what each prune removes", () => {
     { name: "ghcr.io/acme/api:1.41.0", size: "1.2GB" },
     { name: "sha256:0b0b", size: "700MB" },
   ]);
-  expect(previewItems(dfv, "container")).toEqual([{ name: "app-migrate-1", size: "100MB" }]);
+  expect(previewItems(dfv, "container")).toEqual([
+    { name: "app-migrate-1", size: "100MB" },
+    { name: "old-job-1", size: "5MB" },
+  ]);
   expect(previewItems(dfv, "volume")).toEqual([{ name: "old_cache", size: "1.1GB" }]);
   expect(previewItems(dfv, "builder")).toEqual([{ name: "mount / from exec /bin/sh -c npm ci", size: "3.1GB" }]);
-  // System prune here leaves volumes alone.
+  // System clean up (P40): stopped containers, then images, including acme/job:0.9 whose only container is stopped
+  // (removed in the first step), but not api:1.42.0 (a running container uses it), then build cache. No volumes.
   expect(previewItems(dfv, "system").map((i) => i.name)).toEqual([
     "app-migrate-1",
+    "old-job-1",
     "ghcr.io/acme/api:1.41.0",
     "sha256:0b0b",
+    "ghcr.io/acme/job:0.9",
     "mount / from exec /bin/sh -c npm ci",
   ]);
   expect(previewItems("junk", "image")).toEqual([]);
 });
 
-it("inspect: env split at the first =, and the raw text has every env value masked", () => {
+it("inspect: env split at the first =; the text is an allow-list with env values masked (P41)", () => {
   const d = parseInspect(inspect);
   expect(d?.env).toEqual([
     ["NODE_ENV", "production"],
@@ -123,6 +129,14 @@ it("inspect: env split at the first =, and the raw text has every env value mask
   expect(d?.text).toContain('"NODE_ENV=••••••••"');
   expect(d?.text).not.toContain("s3cret");
   expect(d?.text).not.toContain("production");
+  // The podman-shaped fixture carries the secret in CreateCommand and Args: neither is shown.
+  expect(d?.text).not.toMatch(/CreateCommand|Args|Gateway/);
+  expect(JSON.parse(d?.text ?? "{}")).toMatchObject({
+    Name: "/app-worker-1",
+    Config: { Cmd: ["node", "worker.js"], WorkingDir: "/app" },
+    Mounts: [{ Source: "/var/lib/docker/volumes/app_uploads/_data", Destination: "/data", Mode: "z" }],
+    NetworkSettings: { Networks: { app_default: { IPAddress: "172.20.0.4" } } },
+  });
   expect(d).toMatchObject({ restarts: 0, restart: "unless-stopped", command: "node worker.js" });
   expect(d?.networks).toBe("app_default (172.20.0.4)");
   expect(d?.mounts).toBe("app_uploads → /data");

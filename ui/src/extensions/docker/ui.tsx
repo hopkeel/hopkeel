@@ -7,8 +7,12 @@ export type DockerCtx = {
   readonly prefix: string;
   readonly hostId: string | null;
   readonly tabId: string;
-  /** Runs an action row and polls again; null on success, else the message (also shown in the view). */
+  /** Runs an action row and polls again; null on success, else the message. For dialogs, which show it themselves. */
   readonly run: (command: string, args: string[]) => Promise<string | null>;
+  /** `run` for a direct button: the message shows in the view's note. */
+  readonly act: (command: string, args: string[]) => void;
+  /** Shows a message in the view's note ("Copy failed"). */
+  readonly say: (msg: string) => void;
 };
 
 const svg = (w: number, children: ReactNode) => (

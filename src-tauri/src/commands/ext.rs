@@ -49,13 +49,10 @@ pub static ALLOWED: &[Row] = &[
         "sh -c 'echo @@mem; cat /proc/meminfo; echo @@df; df -kP; echo @@load; cat /proc/loadavg; \
          echo @@ps; top -b -n 2 -d 1 -c -w 512 2>/dev/null || top -b -n 2 -d 1' 2>/dev/null",
     ),
-    // Docker (ruling 6): `{0}` is the Docker command option. A plain `ps` exiting 127 means no Docker.
-    (
-        "docker",
-        "ps",
-        DOCKER,
-        "{0} ps --all --format '{{json .}}' 2>/dev/null",
-    ),
+    // Docker (ruling 6): `{0}` is the Docker command option. A plain `ps`: exit 127, or "command
+    // not found" (sudo exits 1), means no Docker. stderr is kept for that cause; the parser skips
+    // lines that are not JSON.
+    ("docker", "ps", DOCKER, "{0} ps --all --format '{{json .}}'"),
     (
         "docker",
         "stats",
@@ -108,8 +105,8 @@ pub static ALLOWED: &[Row] = &[
         "{0} compose -p {1} -f {2} {3}",
     ),
     // Each prune removes exactly what the `df_verbose` preview lists as unused: images with no
-    // container, stopped containers, unused volumes (named too), unused build cache; `system` is
-    // the first three without volumes.
+    // container, stopped containers, unused volumes (named too), unused build cache. There is no
+    // `system prune` (ruling P40): System clean up runs the container, image and builder rows.
     (
         "docker",
         "prune",
@@ -120,7 +117,6 @@ pub static ALLOWED: &[Row] = &[
                 "container prune -f",
                 "builder prune -a -f",
                 "volume prune -a -f",
-                "system prune -a -f",
             ]),
         ],
         "{0} {1}",
@@ -430,7 +426,7 @@ mod tests {
         };
         assert_eq!(
             b("ps", &["sudo -n docker"]).unwrap(),
-            "sudo -n docker ps --all --format '{{json .}}' 2>/dev/null"
+            "sudo -n docker ps --all --format '{{json .}}'"
         );
         assert_eq!(
             b(
@@ -449,8 +445,8 @@ mod tests {
             "docker logs --tail 500 'web'"
         );
         assert_eq!(
-            b("prune", &["docker", "system prune -a -f"]).unwrap(),
-            "docker system prune -a -f"
+            b("prune", &["docker", "builder prune -a -f"]).unwrap(),
+            "docker builder prune -a -f"
         );
         for bad in [
             b("ps", &["sh -c id"]),
@@ -462,6 +458,8 @@ mod tests {
             ),
             b("compose_action", &["docker", "a b", "/c.yaml", "down"]),
             b("prune", &["docker", "image"]),
+            // Ruling P40: no system prune.
+            b("prune", &["docker", "system prune -a -f"]),
         ] {
             assert_eq!(kind(bad), "InvalidInput");
         }
@@ -705,13 +703,30 @@ mod tests {
             "{}",
             o.stdout
         );
-        assert_eq!(
-            docker("prune", &["docker", "volume prune -a -f"])
-                .await
-                .exit,
-            Some(0)
-        );
+    }
+
+    /// Live, ruling P40: System clean up is the container, image and builder prunes in that order.
+    /// No test runs a `system`, network or volume prune, so the shared log must hold none.
+    #[tokio::test]
+    async fn system_clean_up_runs_three_scoped_prunes() {
+        if !live() {
+            return;
+        }
+        let f = Fixture::new().await;
+        for p in [
+            "container prune -f",
+            "image prune -a -f",
+            "builder prune -a -f",
+        ] {
+            let o = f.run("docker", "prune", &["docker", p]).await;
+            assert_eq!(o.exit, Some(0), "{p}");
+        }
         let calls = f.calls().await;
-        assert!(calls.contains("[volume][prune][-a][-f]\n"), "{calls}");
+        let at = |l: &str| calls.rfind(l).unwrap_or_else(|| panic!("{l}: {calls}"));
+        assert!(at("[container][prune][-f]\n") < at("[image][prune][-a][-f]\n"));
+        assert!(at("[image][prune][-a][-f]\n") < at("[builder][prune][-a][-f]\n"));
+        for never in ["[system]", "[network]", "[volume]"] {
+            assert!(!calls.contains(never), "{never}: {calls}");
+        }
     }
 }

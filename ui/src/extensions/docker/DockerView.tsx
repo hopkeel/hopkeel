@@ -38,11 +38,9 @@ function DockerView(ctx: Ctx) {
     prefix,
     hostId: ctx.hostId,
     tabId: ctx.tabId,
-    run: async (command, args) => {
-      const m = await runDocker(key, prefix, command, args);
-      setNote(m);
-      return m;
-    },
+    run: (command, args) => runDocker(key, prefix, command, args),
+    act: (command, args) => void runDocker(key, prefix, command, args).then(setNote),
+    say: setNote,
   };
   const shown = options.stopped === false ? snap.containers.filter((c) => c.running) : snap.containers;
   const groups = groupContainers(shown);

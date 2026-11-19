@@ -195,21 +195,41 @@ export type PruneKind = "image" | "container" | "builder" | "volume" | "system";
 export type Item = { name: string; size: string };
 const list = (v: Obj, k: string) => (Array.isArray(v[k]) ? v[k].filter(isObj) : []);
 
-/** From `system df -v`: what each prune row removes (see the rows in ext.rs), in the order shown. */
+const STOPPED = ["exited", "created", "dead"];
+/** An image reference as `ps` may print it, with the implied `:latest` ("redis", "host:5000/app"). */
+const withTag = (r: string) => (/:[^/]*$/.test(r) ? r : `${r}:latest`);
+const hex = (r: string) => r.replace(/^sha256:/, "");
+
+/**
+ * From `system df -v`: what each prune row removes (see the rows in ext.rs), in the order shown. `system` (ruling
+ * P40) is what the container, image and builder prunes remove when run in that order: an image whose containers are
+ * all stopped goes too, since the first step removes them.
+ */
 export function previewItems(out: string, kind: PruneKind): Item[] {
   const v = jsonLines(out).find(isObj);
   if (!v) return [];
-  const images = () =>
+  const cs = list(v, "Containers");
+  /** The containers using image `i` (by name, or by an id prefix of 12+ hex digits). */
+  const users = (i: Obj) =>
+    cs.filter((c) => {
+      const r = str(c.Image);
+      if (withTag(r) === `${str(i.Repository)}:${str(i.Tag)}`) return true;
+      return /^[0-9a-f]{12,64}$/.test(hex(r)) && hex(str(i.ID)).startsWith(hex(r));
+    });
+  const unused = (i: Obj, cascade: boolean) => {
+    if (str(i.Containers) === "0") return true;
+    const u = users(i);
+    return cascade && u.length === Number(str(i.Containers)) && u.every((c) => STOPPED.includes(str(c.State)));
+  };
+  const images = (cascade = false) =>
     list(v, "Images")
-      .filter((i) => str(i.Containers) === "0")
+      .filter((i) => unused(i, cascade))
       .map((i) => ({
         name: str(i.Repository) && str(i.Repository) !== "<none>" ? `${str(i.Repository)}:${str(i.Tag)}` : str(i.ID),
         size: str(i.Size),
       }));
   const containers = () =>
-    list(v, "Containers")
-      .filter((c) => ["exited", "created", "dead"].includes(str(c.State)))
-      .map((c) => ({ name: str(c.Names), size: str(c.Size) }));
+    cs.filter((c) => STOPPED.includes(str(c.State))).map((c) => ({ name: str(c.Names), size: str(c.Size) }));
   const cache = () =>
     list(v, "BuildCache")
       .filter((b) => String(b.InUse) === "false")
@@ -226,13 +246,13 @@ export function previewItems(out: string, kind: PruneKind): Item[] {
         .filter((x) => str(x.Links) === "0")
         .map((x) => ({ name: str(x.Name), size: str(x.Size) }));
     case "system":
-      return [...containers(), ...images(), ...cache()];
+      return [...containers(), ...images(true), ...cache()];
   }
 }
 
 export type Details = {
   readonly env: readonly (readonly [string, string])[];
-  /** The inspect JSON, pretty, with every environment value masked. */
+  /** The allow-listed inspect fields as pretty JSON (ruling P41), env names only with values masked. */
   readonly text: string;
   readonly restarts: number | null;
   readonly restart: string;
@@ -242,6 +262,8 @@ export type Details = {
   readonly mounts: string;
 };
 export const MASK = "••••••••";
+const pick = (o: Obj, keys: readonly string[]): Obj =>
+  Object.fromEntries(keys.filter((k) => k in o).map((k) => [k, o[k]]));
 
 /** `inspect <id>`: the first object of its array, or null. */
 export function parseInspect(out: string): Details | null {
@@ -259,20 +281,36 @@ export function parseInspect(out: string): Details | null {
     const i = e.indexOf("=");
     return i < 0 ? ([e, ""] as const) : ([e.slice(0, i), e.slice(i + 1)] as const);
   });
-  const masked = { ...v, Config: { ...cfg, Env: env.map(([k]) => `${k}=${MASK}`) } };
-  const nets = isObj(v.NetworkSettings) && isObj(v.NetworkSettings.Networks) ? v.NetworkSettings.Networks : {};
+  const ns = isObj(v.NetworkSettings) ? v.NetworkSettings : {};
+  const nets = isObj(ns.Networks) ? ns.Networks : {};
   const host = isObj(v.HostConfig) && isObj(v.HostConfig.RestartPolicy) ? v.HostConfig.RestartPolicy : {};
+  const mounts = Array.isArray(v.Mounts) ? v.Mounts.filter(isObj) : [];
+  // Ruling P41: only these fields reach the page. Anything else (Args, CreateCommand, Env values…) may hold secrets.
+  const shown = {
+    ...pick(v, ["Id", "Name", "Created", "State", "Image"]),
+    Config: {
+      ...pick(cfg, ["Image", "Cmd", "Entrypoint", "WorkingDir", "Labels"]),
+      Env: env.map(([k]) => `${k}=${MASK}`),
+    },
+    HostConfig: { RestartPolicy: host },
+    Mounts: mounts.map((m) => pick(m, ["Source", "Destination", "Mode"])),
+    NetworkSettings: {
+      Ports: ns.Ports ?? null,
+      Networks: Object.fromEntries(Object.entries(nets).map(([n, x]) => [n, isObj(x) ? pick(x, ["IPAddress"]) : {}])),
+    },
+  };
+  const words = (x: unknown) => (Array.isArray(x) ? x.map(str) : typeof x === "string" ? [x] : []);
   return {
     env,
-    text: JSON.stringify(masked, null, 2),
+    text: JSON.stringify(shown, null, 2),
     restarts: typeof v.RestartCount === "number" ? v.RestartCount : null,
     restart: str(host.Name),
     created: str(v.Created).replace(/\.\d+Z$/, "Z"),
-    command: [str(v.Path), ...(Array.isArray(v.Args) ? v.Args.map(str) : [])].join(" ").trim(),
+    command: [...words(cfg.Entrypoint), ...words(cfg.Cmd)].join(" "),
     networks: Object.entries(nets)
       .map(([n, x]) => (isObj(x) && str(x.IPAddress) ? `${n} (${str(x.IPAddress)})` : n))
       .join(", "),
-    mounts: (Array.isArray(v.Mounts) ? v.Mounts.filter(isObj) : [])
+    mounts: mounts
       .map((m) => `${str(m.Name) || str(m.Source)} → ${str(m.Destination)}${m.RW === false ? " (ro)" : ""}`)
       .join(", "),
   };

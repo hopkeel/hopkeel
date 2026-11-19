@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -191,4 +191,85 @@ it("no poll while another region is maximized", async () => {
   act(() => setMax("s1", null));
   await waitFor(() => expect(calls("ps")).toHaveLength(1));
   unregisterSideView("core.files");
+});
+
+it("system clean up previews the cascade and runs only the three scoped prunes, in order (P40)", async () => {
+  view(true);
+  await userEvent.click(await screen.findByRole("button", { name: "Clean up" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: /System clean up/ }));
+  const dlg = await screen.findByRole("dialog");
+  // acme/job:0.9's only container is stopped: both go.
+  expect(await within(dlg).findByText("ghcr.io/acme/job:0.9")).toBeInTheDocument();
+  expect(within(dlg).getByText("old-job-1")).toBeInTheDocument();
+  expect(within(dlg).queryByText("old_cache")).toBeNull();
+  await userEvent.click(within(dlg).getByRole("button", { name: /^Remove 6/ }));
+  await waitFor(() =>
+    expect(calls("prune")).toEqual([
+      ["docker", "container prune -f"],
+      ["docker", "image prune -a -f"],
+      ["docker", "builder prune -a -f"],
+    ]),
+  );
+});
+
+it("inspect never puts env values, Args or CreateCommand in the page (P41)", async () => {
+  view(true);
+  await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
+  for (const t of ["Overview", "Environment", "Inspect"]) {
+    await userEvent.click(screen.getByRole("tab", { name: t }));
+    await screen.findByRole("tabpanel");
+    expect(document.body.textContent).not.toMatch(/s3cret|CreateCommand|--token/);
+  }
+});
+
+it("sudo's command not found is No Docker", async () => {
+  act(() => setOption("docker", "cmd", "sudo -n docker"));
+  exec.mockResolvedValue(out("sudo: docker: command not found\n", 1));
+  view();
+  expect(await screen.findByText("No Docker on this host")).toBeInTheDocument();
+});
+
+it("detail tabs: roving tabIndex, arrows, Home and End, linked to the panel", async () => {
+  view(true);
+  await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
+  const first = screen.getByRole("tab", { name: "Overview" });
+  expect(first).toHaveAttribute("tabIndex", "0");
+  expect(screen.getByRole("tab", { name: "Logs" })).toHaveAttribute("tabIndex", "-1");
+  expect(screen.getByRole("tabpanel")).toHaveAttribute("id", first.getAttribute("aria-controls"));
+  first.focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(screen.getByRole("tab", { name: "Logs" })).toHaveFocus();
+  expect(screen.getByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{End}");
+  expect(screen.getByRole("tab", { name: "Inspect" })).toHaveFocus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(first).toHaveFocus();
+  await userEvent.keyboard("{End}{Home}");
+  expect(first).toHaveFocus();
+});
+
+it("failures keep their cause; a dialog's error shows only in the dialog; Down runs once on a double click", async () => {
+  exec.mockImplementation((_r: unknown, _e: string, command: string) =>
+    command === "inspect"
+      ? Promise.resolve(out("", 1))
+      : command === "compose_action"
+        ? new Promise((r) => setTimeout(() => r(out("Error: no such service\n", 1)), 50))
+        : answer(_r, _e, command),
+  );
+  view(true);
+  await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
+  await userEvent.click(screen.getByRole("tab", { name: "Environment" }));
+  expect(await screen.findByText("Could not inspect this container: exit 1")).toBeInTheDocument();
+  // The maximized header has its own Logs button.
+  await userEvent.click(screen.getByRole("button", { name: "Logs for app-worker-1" }));
+  expect(screen.getByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "true");
+  await userEvent.click(screen.getByRole("button", { name: "More actions for app" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: /Down/ }));
+  const dlg = await screen.findByRole("dialog");
+  const down = within(dlg).getByRole("button", { name: "Down" });
+  fireEvent.click(down);
+  fireEvent.click(down);
+  expect(await within(dlg).findByText("Error: no such service")).toBeInTheDocument();
+  expect(calls("compose_action")).toHaveLength(1);
+  expect(screen.queryAllByRole("status").filter((s) => s.textContent?.includes("no such service"))).toEqual([]);
 });

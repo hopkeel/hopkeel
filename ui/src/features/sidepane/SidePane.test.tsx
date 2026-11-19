@@ -362,11 +362,11 @@ it("re-measures room when the canvas width changes (rail toggled)", () => {
   act(() => togglePane(ctx));
   const { container } = render(
     <div className="tv-wrap">
-      <div className="tv" />
+      <div className="panes" />
       <SidePane ctx={ctx} tabTitle="prod-db" />
     </div>,
   );
-  const canvas = container.querySelector<HTMLElement>(".tv");
+  const canvas = container.querySelector<HTMLElement>(".panes");
   const sec = container.querySelector<HTMLElement>("section.sp");
   if (!canvas || !sec) throw new Error("no layout");
   expect(watched).toContain(canvas);

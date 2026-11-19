@@ -50,6 +50,8 @@ export function Confirm({
   onClose: () => void;
 }) {
   const [err, setErr] = useState<string | null>(null);
+  // Pending: a second click must not run the action again.
+  const [busy, setBusy] = useState(false);
   return (
     <Modal title={title} onClose={onClose}>
       {body && <p>{body}</p>}
@@ -64,8 +66,10 @@ export function Confirm({
         </button>
         <button
           className="btn btn-danger"
+          disabled={busy}
           onClick={async () => {
-            const e = await onConfirm();
+            setBusy(true);
+            const e = await onConfirm().finally(() => setBusy(false));
             if (e) setErr(e);
             else onClose();
           }}

@@ -1,5 +1,5 @@
 import { useEffect } from "react";
-import { commands, type RouteTarget } from "../../bindings";
+import { commands, type ExecOutput, type RouteTarget } from "../../bindings";
 import { errText } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
@@ -49,8 +49,10 @@ async function poll(key: string, prefix: string, ms: number, sig: AbortSignal, f
   let snap: Snapshot;
   try {
     const ps = await exec(key, "ps", [prefix]);
-    if (ps.exit === 127) snap = { kind: "missing" };
-    else if (ps.exit !== 0) snap = { kind: "error", message: `${prefix} ps failed (${ps.exit ?? "timed out"})` };
+    // 127 from a shell; `sudo -n docker` exits 1 with "command not found"; fish says "Unknown command".
+    if (ps.exit === 127 || (ps.exit !== 0 && /command not found|unknown command/i.test(ps.stdout)))
+      snap = { kind: "missing" };
+    else if (ps.exit !== 0) snap = { kind: "error", message: `${prefix} ps failed: ${causeOf(ps)}` };
     else {
       const [st, df] = await Promise.all([exec(key, "stats", [prefix]), exec(key, "system_df", [prefix])]);
       snap = { kind: "ok", containers: parsePs(ps.stdout), usage: parseStats(st.stdout), df: parseDf(df.stdout) };
@@ -118,12 +120,22 @@ export function refreshDocker(key: string, prefix: string) {
   if (!sig.aborted) void poll(key, prefix, 0, sig, true);
 }
 
-/** Reads one row's raw output (inspect, logs, the prune preview); null on an error or a non-zero exit. */
-export async function readDocker(key: string, prefix: string, command: string, args: string[] = []) {
+/** Why a row failed: its first output line that is not JSON (stderr, where the row keeps it), else the exit code. */
+const causeOf = (o: ExecOutput) => {
+  const line = o.stdout
+    .split("\n")
+    .map((l) => l.trim())
+    .find((l) => l && !/^[[{"]/.test(l));
+  return o.exit === null ? "timed out" : (line?.slice(0, 200) ?? `exit ${o.exit}`);
+};
+
+export type Read = { ok: true; out: string } | { ok: false; cause: string };
+/** Reads one row's raw output (inspect, logs, the prune preview), or why it could not. */
+export async function readDocker(key: string, prefix: string, command: string, args: string[] = []): Promise<Read> {
   try {
     const o = await exec(key, command, [prefix, ...args]);
-    return o.exit === 0 ? o.stdout : null;
-  } catch {
-    return null;
+    return o.exit === 0 ? { ok: true, out: o.stdout } : { ok: false, cause: causeOf(o) };
+  } catch (err) {
+    return { ok: false, cause: errText(err) };
   }
 }

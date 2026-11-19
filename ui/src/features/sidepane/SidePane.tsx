@@ -79,7 +79,8 @@ function OpenPane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string }) {
     const el = section.current;
     const row = el?.parentElement;
     if (!el || !row || typeof ResizeObserver === "undefined") return;
-    const canvas = row.querySelector<HTMLElement>(":scope > .tv");
+    // The canvas is the pane layout beside it (PaneTree's .panes, inside .tv-wrap).
+    const canvas = row.querySelector<HTMLElement>(":scope > .panes");
     const sep = () => row.querySelector<HTMLElement>(":scope > .sp-vdiv")?.offsetWidth ?? 0;
     const measure = () => setRoom((canvas?.offsetWidth ?? 0) + el.offsetWidth + sep());
     measure();

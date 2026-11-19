@@ -73,13 +73,15 @@ export function Overview({
 
 /** A `--tail 500` snapshot with Refresh (ruling 6). */
 export function Logs({ d, id }: { d: DockerCtx; id: string }) {
-  const [text, setText] = useState<string | null | undefined>(undefined);
+  const [text, setText] = useState<string | undefined>(undefined);
   // Each read bumps this; an answer is kept only while it is still the latest read (R-07).
   const req = useRef(0);
   const { key, prefix } = d;
   const load = useCallback(() => {
     const mine = ++req.current;
-    void readDocker(key, prefix, "logs", [id]).then((t) => req.current === mine && setText(t));
+    void readDocker(key, prefix, "logs", [id]).then(
+      (r) => req.current === mine && setText(r.ok ? r.out || "No output." : `Could not read the logs: ${r.cause}`),
+    );
   }, [key, prefix, id]);
   useEffect(() => {
     load();
@@ -94,9 +96,7 @@ export function Logs({ d, id }: { d: DockerCtx; id: string }) {
           Refresh
         </button>
       </div>
-      <pre className="dk-pre">
-        {text === undefined ? "Reading…" : (text ?? "Could not read the logs.") || "No output."}
-      </pre>
+      <pre className="dk-pre">{text ?? "Reading…"}</pre>
     </>
   );
 }

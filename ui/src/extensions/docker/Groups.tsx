@@ -20,6 +20,7 @@ function ProjectActions({ g, d }: { g: Group; d: DockerCtx }) {
   const why = project && file ? undefined : "Needs exactly one compose file (this project has several, or none valid)";
   const run = (a: string) =>
     project && file ? d.run("compose_action", [project, file, a]) : Promise.resolve(why ?? null);
+  const act = (a: string) => project && file && d.act("compose_action", [project, file, a]);
   return (
     <>
       <button
@@ -27,7 +28,7 @@ function ProjectActions({ g, d }: { g: Group; d: DockerCtx }) {
         aria-label={`Compose up ${g.name}`}
         title={why ?? "Up"}
         disabled={!!why}
-        onClick={() => void run("up -d")}
+        onClick={() => act("up -d")}
       >
         {ICON.up}
       </button>
@@ -36,15 +37,19 @@ function ProjectActions({ g, d }: { g: Group; d: DockerCtx }) {
         aria-label={`Restart project ${g.name}`}
         title={why ?? "Restart"}
         disabled={!!why}
-        onClick={() => void run("restart")}
+        onClick={() => act("restart")}
       >
         {ICON.restart}
       </button>
       <MoreMenu
         label={`More actions for ${g.name}`}
         items={[
-          { id: "pull", label: "Pull images", disabled: !!why, onClick: () => void run("pull") },
-          { id: "copy", label: "Copy compose file path", onClick: () => void copyText(g.path).catch(() => {}) },
+          { id: "pull", label: "Pull images", disabled: !!why, onClick: () => act("pull") },
+          {
+            id: "copy",
+            label: "Copy compose file path",
+            onClick: () => void copyText(g.path).catch(() => d.say("Copy failed")),
+          },
           {
             id: "down",
             label: "Down (stop and remove containers)…",
