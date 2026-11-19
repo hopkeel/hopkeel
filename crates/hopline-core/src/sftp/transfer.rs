@@ -118,7 +118,11 @@ pub async fn upload(
         } else if m.is_file() {
             files.push((l, r, m.len()));
         } else {
-            skipped.push(format!("{}: not a regular file", l.display()));
+            let why = format!("{}: not a regular file", l.display());
+            if l == local {
+                return Err(invalid(why));
+            }
+            skipped.push(why);
         }
     }
     // A folder is listed when popped, before any of its children: parents come first.
@@ -163,11 +167,19 @@ async fn put_file<F: Fn(u64, u64)>(
 ) -> Result<u64> {
     let part = part_name(remote);
     let size = tokio::fs::metadata(local).await?.len();
-    let mut start = sftp
-        .s
-        .symlink_metadata(part.as_str())
-        .await
-        .map_or(0, |a| a.size.unwrap_or(0));
+    // Only a regular `.part` is ours to resume: writing through a planted symlink would change
+    // its target, and the rename would then put the link in place of `remote`.
+    let mut start = match sftp.s.symlink_metadata(part.as_str()).await {
+        Err(_) => 0,
+        Ok(a) => match kind_of(&a) {
+            EntryKind::File => a.size.unwrap_or(0),
+            EntryKind::Symlink { .. } => {
+                sftp.s.remove_file(part.as_str()).await?;
+                0
+            }
+            _ => return Err(invalid(format!("{part}: exists and is not a regular file"))),
+        },
+    };
     // A `.part` longer than the source belongs to another version of it.
     if start > size || !adopt {
         start = 0;
@@ -213,11 +225,16 @@ async fn replace(sftp: &Sftp, part: &str, target: &str) -> Result<()> {
 
 /// A name from the server must be one plain path segment, so it cannot climb out of the
 /// download directory.
+/// It is also the single gate for names this OS cannot hold faithfully: `:` (a Windows
+/// alternate data stream) everywhere, and on Windows a trailing dot or space or a reserved
+/// device name (ruling P53).
 pub fn safe_name(name: &str) -> Result<&str> {
     let mut c = Path::new(name).components();
     match (c.next(), c.next()) {
         (Some(Component::Normal(_)), None)
-            if !name.contains(['/', '\\', '\0']) && !name.is_empty() =>
+            if !(name.is_empty()
+                || name.contains(['/', '\\', '\0', ':'])
+                || cfg!(windows) && windows_unsafe(name)) =>
         {
             Ok(name)
         }
@@ -225,6 +242,22 @@ pub fn safe_name(name: &str) -> Result<&str> {
             "sftp: the server sent an unusable name {name:?}"
         ))),
     }
+}
+
+/// Windows strips a trailing dot or space, and `CON`, `NUL.txt`, `com1` … name devices.
+fn windows_unsafe(name: &str) -> bool {
+    const DEVICES: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let numbered = |p: &str| {
+        stem.len() == 4
+            && stem.get(..3).is_some_and(|s| s.eq_ignore_ascii_case(p))
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0'
+    };
+    name.ends_with(['.', ' '])
+        || DEVICES.iter().any(|d| stem.eq_ignore_ascii_case(d))
+        || numbered("COM")
+        || numbered("LPT")
 }
 
 /// Downloads a file or directory tree to `local` (the target path itself). A symlink is copied
@@ -432,8 +465,27 @@ mod tests {
         for ok in ["a b", "ü", "x\ny", "..x", "a.b"] {
             assert!(safe_name(ok).is_ok(), "{ok:?}");
         }
-        for bad in ["", ".", "..", "a/b", "/abs", "a\\b", "a\0b"] {
+        for bad in ["", ".", "..", "a/b", "/abs", "a\\b", "a\0b", "f.txt:s", ":"] {
             assert!(safe_name(bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn windows_reserved_names_are_caught() {
+        for bad in [
+            "CON",
+            "nul.txt",
+            "Com1",
+            "lpt9.log",
+            "aux ",
+            "a.",
+            "a ",
+            "PRN.tar.gz",
+        ] {
+            assert!(windows_unsafe(bad), "{bad:?}");
+        }
+        for ok in ["CONSOLE", "com0", "com10", "a.b", ".bashrc", "nulx.txt"] {
+            assert!(!windows_unsafe(ok), "{ok:?}");
         }
     }
 

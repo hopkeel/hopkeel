@@ -3037,6 +3037,70 @@ async fn upload_resumes_after_drop() {
     done(&s, &dir).await;
 }
 
+/// Core I1: a symlink planted as `X.part` is replaced, never written through or renamed onto X.
+#[tokio::test]
+async fn upload_replaces_a_planted_part_symlink() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (c, s, dir) = scratch().await;
+    put(&s, &format!("{dir}/victim"), b"precious").await;
+    // Constant names under a scratch dir we made; no user data reaches this command.
+    let cmd = format!(
+        "cd {} && ln -s victim up.txt.part",
+        hopline_core::shell::quote(&dir)
+    );
+    within(c.exec_capture(&cmd, 1024, T)).await.unwrap();
+    let remote = format!("{dir}/up.txt");
+    put(&s, &remote, b"new").await;
+    assert_eq!(get(&s, &format!("{dir}/victim")).await, b"precious");
+    let up = s.stat(&remote).await.unwrap().unwrap();
+    assert_eq!(up.kind, EntryKind::File, "a regular file, not the link");
+    assert_eq!(get(&s, &remote).await, b"new");
+    // A `.part` that is a folder is refused, not adopted.
+    s.mkdir(&format!("{dir}/d.txt.part")).await.unwrap();
+    let d = tempfile::tempdir().unwrap();
+    let p = d.path().join("f");
+    std::fs::write(&p, b"x").unwrap();
+    let r = bulk(transfer::upload(
+        &s,
+        &p,
+        &format!("{dir}/d.txt"),
+        CancellationToken::new(),
+        |_, _| {},
+    ))
+    .await;
+    assert!(r.is_err(), "{r:?}");
+    done(&s, &dir).await;
+}
+
+/// Core M4: a FIFO chosen as the upload itself is refused, not reported as done.
+#[cfg(unix)]
+#[tokio::test]
+async fn upload_refuses_a_top_level_fifo() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (_c, s, dir) = scratch().await;
+    let d = tempfile::tempdir().unwrap();
+    let fifo = d.path().join("pipe");
+    let ok = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(ok.success());
+    let r = bulk(transfer::upload(
+        &s,
+        &fifo,
+        &format!("{dir}/pipe"),
+        CancellationToken::new(),
+        |_, _| {},
+    ))
+    .await;
+    assert!(r.is_err(), "{r:?}");
+    done(&s, &dir).await;
+}
+
 #[tokio::test]
 async fn download_resumes_after_drop() {
     let Some(_slot) = gate().await else {

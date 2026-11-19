@@ -176,9 +176,10 @@ fn names(blocks: &[Block]) -> HashMap<EntityId, String> {
 }
 
 /// A value is unsafe to write when a newline or other control character (or a quote) could end
-/// the line or the quoting.
+/// the line or the quoting; ssh reads `'` and `\` as quoting too.
 fn bad(s: &str) -> bool {
-    s.chars().any(|c| c.is_control() || c == '"')
+    s.chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '\'' | '\\'))
 }
 
 /// Quoted when a space or `#` would otherwise split or end the value.
@@ -299,7 +300,8 @@ fn block(v: &Vault, id: EntityId) -> std::result::Result<Block, ExportNote> {
 fn render(t: &mut String, b: &Block, names: &HashMap<EntityId, String>) {
     // `write!` to a String cannot fail.
     let _ = writeln!(t, "Host {}", q(&names[&b.id]));
-    let _ = writeln!(t, "    HostName {}", q(&b.hostname));
+    // ssh expands `%` tokens in HostName; `%%` is a literal percent.
+    let _ = writeln!(t, "    HostName {}", q(&b.hostname.replace('%', "%%")));
     if let Some(p) = b.port {
         let _ = writeln!(t, "    Port {p}");
     }
@@ -729,6 +731,22 @@ mod tests {
         assert!(!rep.text.contains("PROXYUSER-7f3a"));
         assert!(!rep.text.contains(&secret.to_string()));
         assert_eq!(rep.warnings.len(), 1);
+    }
+
+    #[test]
+    fn hostname_percent_is_escaped_and_ssh_quotes_are_refused() {
+        let mut e = env();
+        let id = e.add(&[], host("p", "fe80::1%eth0"));
+        let rep = export_ssh_config(&e.v, &[id]).unwrap();
+        assert!(
+            rep.text.contains("HostName fe80::1%%eth0\n"),
+            "{}",
+            rep.text
+        );
+        for v in ["a'b", "a\\b", "a\"b", "a\nb"] {
+            assert!(bad(v), "{v:?}");
+        }
+        assert!(!bad("a.example.com"));
     }
 
     #[test]

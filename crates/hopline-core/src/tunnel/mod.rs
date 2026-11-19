@@ -214,6 +214,15 @@ fn ticker() -> tokio::time::Interval {
     t
 }
 
+/// `localhost` may resolve to `::1` first and bind only that; the user means IPv4 loopback.
+fn bind_host(addr: &str) -> &str {
+    if addr.eq_ignore_ascii_case("localhost") {
+        "127.0.0.1"
+    } else {
+        addr
+    }
+}
+
 fn io_err(what: String, e: io::Error) -> CoreError {
     CoreError::Io(io::Error::new(e.kind(), format!("{what}: {e}")))
 }
@@ -257,7 +266,7 @@ pub async fn start(
         TunnelKind::Local | TunnelKind::Dynamic => {
             let dynamic = spec.kind == TunnelKind::Dynamic;
             let target = if dynamic { None } else { Some(target()?) };
-            let listener = TcpListener::bind((spec.bind_addr.as_str(), spec.bind_port))
+            let listener = TcpListener::bind((bind_host(&spec.bind_addr), spec.bind_port))
                 .await
                 .map_err(|e| io_err(format!("cannot listen on {addr}"), e))?;
             let bound = listener.local_addr()?.port();
@@ -470,5 +479,18 @@ async fn accept_remote(
             _ = conn.closed() => return lost(&events).await,
             Some(_) = pairs.join_next(), if !pairs.is_empty() => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::bind_host;
+
+    #[test]
+    fn localhost_binds_ipv4_loopback() {
+        assert_eq!(bind_host("localhost"), "127.0.0.1");
+        assert_eq!(bind_host("LocalHost"), "127.0.0.1");
+        assert_eq!(bind_host("::1"), "::1");
+        assert_eq!(bind_host("0.0.0.0"), "0.0.0.0");
     }
 }
