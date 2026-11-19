@@ -15,7 +15,7 @@ import { CommandPalette } from "../features/palette/CommandPalette";
 import { Settings } from "../features/settings/Settings";
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
-import { restoreTabs, selectTab } from "../state/tabs";
+import { activateTab, restoreTabs, selectTab } from "../state/tabs";
 import { onOpenEditor, setActive, toggleRail, useUi } from "../state/ui";
 import {
   HOSTS,
@@ -104,7 +104,14 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   return (
     <div className="shell">
       <TitleBar right={<BarActions onOpenPalette={onOpenPalette} />}>
-        <Tabs active={current} onSelect={selectTab} onClose={closeTab} onNew={onOpenPalette} tools={tools} />
+        <Tabs
+          active={current}
+          onSelect={selectTab}
+          onActivate={activateTab}
+          onClose={closeTab}
+          onNew={onOpenPalette}
+          tools={tools}
+        />
       </TitleBar>
       <div className="panels">
         <div role="tabpanel" id="panel-hosts" aria-labelledby="tab-hosts" className="panel" hidden={current !== HOSTS}>
@@ -121,7 +128,9 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
             className="panel"
             hidden={current !== id}
           >
-            <PanelBoundary focusId={`tab-${id}`}>{id === "tool:keychain" ? <Keychain /> : <Settings />}</PanelBoundary>
+            <PanelBoundary focusId={`tab-${id}`}>
+              <ToolView id={id} />
+            </PanelBoundary>
           </div>
         ))}
         {ids.map((id) => (
@@ -148,6 +157,19 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       </div>
     </div>
   );
+}
+
+function ToolView({ id }: { id: ToolId }) {
+  switch (id) {
+    case "tool:keychain":
+      return <Keychain />;
+    case "tool:settings":
+      return <Settings />;
+    default: {
+      const never: never = id;
+      return never;
+    }
+  }
 }
 
 export function App() {

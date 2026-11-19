@@ -28,6 +28,8 @@ import {
   readSettings,
   readTabs,
   restoreTabs,
+  activateTab,
+  DWELL_MS,
   selectTab,
   setSetting,
   suspendTabs,
@@ -172,11 +174,15 @@ it("stores only host ids and targets: no secrets, no titles, no session data", (
   const raw = localStorage.getItem(TABS_KEY) ?? "";
   expect(raw).not.toContain("hunter2");
   const saved: unknown = JSON.parse(raw);
-  expect(Object.keys(saved as object).sort()).toEqual(["active", "tabs"]);
-  for (const t of (saved as { tabs: object[] }).tabs)
-    expect(Object.keys(t).sort()).toEqual(expect.arrayContaining(["kind", "pinned"]));
-  for (const t of (saved as { tabs: object[] }).tabs)
-    expect(Object.keys(t).every((k) => ["kind", "pinned", "hostId", "target"].includes(k))).toBe(true);
+  if (typeof saved !== "object" || saved === null || !("tabs" in saved) || !Array.isArray(saved.tabs))
+    throw new Error(`unexpected shape: ${raw}`);
+  expect(Object.keys(saved).sort()).toEqual(["active", "tabs"]);
+  const tabs: unknown[] = saved.tabs;
+  expect(tabs).toHaveLength(2);
+  for (const t of tabs) {
+    expect(t).toEqual(expect.objectContaining({ kind: expect.any(String), pinned: false }));
+    expect(Object.keys(Object(t)).every((k) => ["kind", "pinned", "hostId", "target"].includes(k))).toBe(true);
+  }
 });
 
 it("with restore off only pinned tabs restore, and the next save drops the others", () => {
@@ -212,7 +218,7 @@ it("nothing connects while locked; lazy: only the active tab connects after unlo
   await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
   expect(connect.mock.calls[0]?.[0]).toBe("h3");
   expect(stateOf("bastion-eu")).toBe("idle");
-  act(() => selectTab(idOf("bastion-eu")));
+  act(() => activateTab(idOf("bastion-eu")));
   await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(2));
   expect(connect.mock.calls[1]?.[0]).toBe("h2");
 
@@ -224,6 +230,8 @@ it("nothing connects while locked; lazy: only the active tab connects after unlo
   expect(useHosts.getState().loaded).toBe(false);
   expect(readTabs().tabs).toHaveLength(4);
   expect(readTabs().active).toBe(1);
+  // The lock itself started nothing: still the two connects from before it.
+  expect(connect).toHaveBeenCalledTimes(2);
   connect.mockClear();
   // Unlock again: the same tabs restore under the same rules.
   unlock();
@@ -259,8 +267,52 @@ it("a prompt cancelled on a restored tab's connect returns it to idle; other fai
   const s = useSessions.getState();
   s.reconnect(idOf("a"));
   s.reconnect(idOf("b"));
-  s.fail(idOf("a"), { kind: "AuthFailed", message: "authentication failed for a: password prompt cancelled" });
+  s.fail(idOf("a"), { kind: "Cancelled", message: "password prompt cancelled for a" });
   s.fail(idOf("b"), { kind: "Ssh", message: "connection refused" });
   expect(stateOf("a")).toBe("idle");
   expect(stateOf("b")).toBe("closed");
+});
+
+it("only the Cancelled kind (or a rejected host key) counts as a cancel; an AuthFailed worded like one closes", () => {
+  useSessions.getState().restore([
+    { target: { hostId: "h1", quick: null }, title: "a", pinned: false },
+    { target: { hostId: "h2", quick: null }, title: "b", pinned: false },
+  ]);
+  const s = useSessions.getState();
+  s.reconnect(idOf("a"));
+  s.reconnect(idOf("b"));
+  s.fail(idOf("a"), { kind: "HostKeyRejected", message: "host key rejected" });
+  s.fail(idOf("b"), { kind: "AuthFailed", message: "authentication failed for b: password prompt cancelled" });
+  expect(stateOf("a")).toBe("idle");
+  expect(stateOf("b")).toBe("closed");
+});
+
+it("keyboard selection connects an idle tab only after resting on it for DWELL_MS; activation connects at once", () => {
+  vi.useFakeTimers();
+  useSessions
+    .getState()
+    .restore(["a", "b", "c"].map((t) => ({ target: { hostId: t, quick: null }, title: t, pinned: false })));
+  // Passing over a and b: nothing connects.
+  selectTab(idOf("a"));
+  vi.advanceTimersByTime(DWELL_MS - 50);
+  selectTab(idOf("b"));
+  vi.advanceTimersByTime(DWELL_MS - 50);
+  expect([stateOf("a"), stateOf("b")]).toEqual(["idle", "idle"]);
+  vi.advanceTimersByTime(50);
+  expect([stateOf("a"), stateOf("b")]).toEqual(["idle", "connecting"]);
+  // Moving away before the dwell ends connects nothing.
+  selectTab(idOf("c"));
+  setActive("hosts");
+  vi.advanceTimersByTime(DWELL_MS * 2);
+  expect(stateOf("c")).toBe("idle");
+  // Activation (click, Enter) connects at once, also on the tab that is already active.
+  setActive(idOf("c"));
+  activateTab(idOf("c"));
+  expect(stateOf("c")).toBe("connecting");
+  // Locking drops a pending dwell.
+  useSessions.getState().restore([{ target: { hostId: "d", quick: null }, title: "d", pinned: false }]);
+  selectTab(idOf("d"));
+  suspendTabs();
+  vi.advanceTimersByTime(DWELL_MS);
+  expect(stateOf("d")).toBe("idle");
 });

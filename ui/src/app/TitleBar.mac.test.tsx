@@ -2,7 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("./platform", () => ({ IS_MAC: true }));
+vi.mock("./platform", () => ({ IS_MAC: true, CLOSE_KEY: "⌘W" }));
 vi.mock("../features/terminal/TerminalView", () => ({ TerminalView: () => null }));
 vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => null }));
 vi.mock("../features/hosts/Keychain", () => ({ Keychain: () => null }));

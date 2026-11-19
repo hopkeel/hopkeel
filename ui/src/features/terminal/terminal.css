@@ -142,8 +142,19 @@
   color: var(--danger);
 }
 
-/* A restored tab that is not connected (Restore board). */
+/* A restored tab that is not connected (Restore board). It sits on the terminal, which stays dark in both themes,
+   so it takes the dark tokens (as the active terminal tab does). */
 .tv-idle {
+  --bar: #111418;
+  --line: #232831;
+  --border: #3a414d;
+  --text: #e6e8ec;
+  --text-dim: #a3acba;
+  --accent: #5eead4;
+  --on-accent: #062925;
+  --focus: #8ab4f8;
+  --idle: #6b7480;
+  color-scheme: dark;
   position: absolute;
   inset: 0;
   z-index: 2;

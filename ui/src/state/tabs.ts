@@ -121,6 +121,7 @@ if (typeof window !== "undefined") window.addEventListener("beforeunload", flush
 /** Before a lock clears the sessions: save them, then stop saving until the next restore. */
 export function suspendTabs() {
   flushTabs();
+  clearTimeout(dwell);
   live = false;
 }
 
@@ -149,11 +150,28 @@ export function restoreTabs() {
   schedule();
 }
 
-/** Selects a tab. In "when I open the tab" mode, newly selecting an idle (restored) tab starts its connect. */
+const isLazyIdle = (id: string) =>
+  useSessions.getState().sessions[id]?.state === "idle" && useSettings.getState().connectRestored === "lazy";
+let dwell: ReturnType<typeof setTimeout> | undefined;
+/** How long arrow-key selection must rest on an idle tab before it connects (passing over one does not). */
+export const DWELL_MS = 400;
+
+/**
+ * Keyboard selection (arrows, Home/End). In "when I open the tab" mode an idle tab connects only once selection rests
+ * on it for DWELL_MS, so arrowing across restored tabs does not connect each one.
+ */
 export function selectTab(id: string) {
-  const was = useUi.getState().active;
+  clearTimeout(dwell);
   setActive(id);
-  const s = useSessions.getState().sessions[id];
-  if (was !== id && s?.state === "idle" && useSettings.getState().connectRestored === "lazy")
-    useSessions.getState().reconnect(id);
+  if (!isLazyIdle(id)) return;
+  dwell = setTimeout(() => {
+    if (useUi.getState().active === id && isLazyIdle(id)) useSessions.getState().reconnect(id);
+  }, DWELL_MS);
+}
+
+/** Pointer click or Enter/Space on a tab: shows it and, in "when I open the tab" mode, connects an idle one at once. */
+export function activateTab(id: string) {
+  clearTimeout(dwell);
+  setActive(id);
+  if (isLazyIdle(id)) useSessions.getState().reconnect(id);
 }

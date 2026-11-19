@@ -2,9 +2,17 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("../features/terminal/TerminalView", () => ({
-  TerminalView: ({ sessionId }: { sessionId: string }) => <div data-testid={`term-${sessionId}`} />,
-}));
+// The real idle card, so focus behaviour across the tab strip is what the app does.
+vi.mock("../features/terminal/TerminalView", async () => {
+  const { IdleCard } = await import("../features/terminal/IdleCard");
+  const { useSessions: sessions } = await import("../state/sessions");
+  return {
+    TerminalView: ({ sessionId }: { sessionId: string }) => {
+      const idle = sessions((x) => x.sessions[sessionId]?.state === "idle");
+      return <div data-testid={`term-${sessionId}`}>{idle && <IdleCard sessionId={sessionId} />}</div>;
+    },
+  };
+});
 vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => null }));
 vi.mock("../features/hosts/Keychain", () => ({ Keychain: () => null }));
 import { buildItems } from "../features/palette/CommandPalette";
@@ -169,4 +177,28 @@ it("Shell restores saved tabs once the host list has loaded, idle and pinned fir
   act(() => suspendTabs());
   localStorage.clear();
   useHosts.setState({ loaded: false });
+});
+
+it("arrowing across idle tabs connects nothing and keeps focus on the tab; resting connects; Enter connects at once", async () => {
+  const { DWELL_MS } = await import("../state/tabs");
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  useSessions.setState({ sessions: {} });
+  const [p = "", q = "", r = ""] = useSessions
+    .getState()
+    .restore(["p@p", "q@q", "r@r"].map((t) => ({ target: { hostId: null, quick: t }, title: t, pinned: false })));
+  render(<Shell />);
+  const state = (id: string) => useSessions.getState().sessions[id]?.state;
+  screen.getByRole("tab", { name: /Hosts/ }).focus();
+  await user.keyboard("{ArrowRight}{ArrowRight}");
+  expect(screen.getByRole("tab", { name: /q@q/ })).toHaveFocus();
+  expect([state(p), state(q)]).toEqual(["idle", "idle"]);
+  act(() => void vi.advanceTimersByTime(DWELL_MS));
+  expect([state(p), state(q), state(r)]).toEqual(["idle", "connecting", "idle"]);
+  expect(screen.getByRole("tab", { name: /q@q/ })).toHaveFocus();
+  // Enter on an idle tab connects at once.
+  await user.keyboard("{ArrowRight}{Enter}");
+  expect(state(r)).toBe("connecting");
+  expect(state(p)).toBe("idle");
+  vi.useRealTimers();
 });

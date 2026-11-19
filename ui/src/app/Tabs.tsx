@@ -1,11 +1,11 @@
-import { Menu } from "@base-ui/react/menu";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/shallow";
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
 import { tabOrder } from "../state/tabs";
-import { IS_MAC } from "./platform";
+import { CLOSE_KEY, IS_MAC } from "./platform";
 import { RouteCard } from "./RouteCard";
+import { TabMenu, type TabMenuTarget } from "./TabMenu";
 import { STATUS_LABEL, envTag, sessionStatus } from "./tabInfo";
 import "./app.css";
 
@@ -34,17 +34,20 @@ export const isCloseTabShortcut = (e: globalThis.KeyboardEvent, inTerminal = fal
   (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey && (e.shiftKey || !inTerminal));
 
 type Peek = { id: string; top: number; left: number };
-const CLOSE_KEY = IS_MAC ? "⌘W" : "Ctrl+W";
 
 export function Tabs({
   active,
   onSelect,
+  onActivate = onSelect,
   onClose,
   onNew,
   tools = [],
 }: {
   active: string;
+  /** Keyboard selection (arrows, Home/End). */
   onSelect: (id: string) => void;
+  /** Pointer click or Enter/Space on a tab; defaults to onSelect. */
+  onActivate?: (id: string) => void;
   onClose: (id: string) => void;
   onNew?: () => void;
   tools?: readonly ToolId[];
@@ -54,10 +57,8 @@ export function Tabs({
   const pinned = useSessions(useShallow((s) => Object.keys(s.sessions).filter((id) => s.sessions[id]?.pinned)));
   const rest = ids.slice(pinned.length);
   // The tab whose context menu is (or was last) open; kept after closing so focus can return to it.
-  const [menu, setMenu] = useState<string | null>(null);
+  const [menu, setMenu] = useState<TabMenuTarget | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
-  const menuByKey = useRef(false);
-  const popup = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const [peek, setPeek] = useState<Peek | null>(null);
   // Fixed position from the tab's rect: the scrolling tablist would clip an absolute child.
@@ -98,15 +99,12 @@ export function Tabs({
   }
 
   function openMenu(id: string, byKey = false) {
-    menuByKey.current = byKey;
     hide();
-    setMenu(id);
+    setMenu({ id, byKey });
     setMenuOpen(true);
   }
-  // Visual order, for Close other tabs / Close tabs to the right; pinned tabs are never closed by either.
-  const order = [...pinned, ...tools, ...rest];
-  const closeAll = (xs: string[]) => xs.filter((x) => !pinned.includes(x)).forEach(onClose);
-  const common = (id: string) => ({ id, active: active === id, onSelect, onClose: () => onClose(id) });
+  // A tab's own click (and Enter/Space, which click it) activates; arrows select through onKey above.
+  const common = (id: string) => ({ id, active: active === id, onSelect: onActivate, onClose: () => onClose(id) });
   const session = (id: string) => (
     <SessionTab
       key={id}
@@ -145,53 +143,14 @@ export function Tabs({
           <path d="M6 2v8M2 6h8" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
         </svg>
       </button>
-      <Menu.Root
+      <TabMenu
+        menu={menu}
         open={menuOpen}
         onOpenChange={setMenuOpen}
-        // Opened from the keyboard (no trigger to press): start on the first item, as a trigger's menu does.
-        onOpenChangeComplete={(o) => {
-          if (o && menuByKey.current) popup.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-        }}
-      >
-        <Menu.Portal>
-          <Menu.Positioner
-            className="tab-menu-pos"
-            anchor={() => (menu ? (document.getElementById(`tab-${menu}`)?.parentElement ?? null) : null)}
-            side="bottom"
-            align="start"
-            sideOffset={2}
-            collisionPadding={4}
-          >
-            <Menu.Popup
-              ref={popup}
-              className="tab-menu"
-              aria-label="Tab actions"
-              finalFocus={() => (menu ? (document.getElementById(`tab-${menu}`) ?? true) : true)}
-            >
-              {menu && (
-                <>
-                  <Menu.Item
-                    className="tab-mi"
-                    onClick={() => useSessions.getState().setPinned(menu, !pinned.includes(menu))}
-                  >
-                    {pinned.includes(menu) ? "Unpin tab" : "Pin tab"}
-                  </Menu.Item>
-                  <Menu.Separator className="tab-menu-sep" />
-                  <Menu.Item className="tab-mi" disabled={pinned.includes(menu)} onClick={() => onClose(menu)}>
-                    Close tab<kbd>{CLOSE_KEY}</kbd>
-                  </Menu.Item>
-                  <Menu.Item className="tab-mi" onClick={() => closeAll(order.filter((x) => x !== menu))}>
-                    Close other tabs
-                  </Menu.Item>
-                  <Menu.Item className="tab-mi" onClick={() => closeAll(order.slice(order.indexOf(menu) + 1))}>
-                    Close tabs to the right
-                  </Menu.Item>
-                </>
-              )}
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
+        pinned={pinned}
+        order={[...pinned, ...tools, ...rest]}
+        onClose={onClose}
+      />
       {peek && !menuOpen && ids.includes(peek.id) && (
         <RouteCard id={`route-${peek.id}`} sessionId={peek.id} top={peek.top} left={peek.left} />
       )}

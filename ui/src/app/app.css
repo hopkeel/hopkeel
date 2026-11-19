@@ -148,7 +148,7 @@
   outline-offset: 0;
 }
 /* Status dot, shape as well as colour (A-07): filled circle = up, hollow accent circle = connecting,
-   hollow grey circle = idle (restored, not connected), filled diamond = failed, hollow square = closed. */
+   dashed grey ring = idle (restored, not connected), filled diamond = failed, hollow square = closed. */
 .dot,
 .node {
   flex-shrink: 0;
@@ -166,7 +166,7 @@
 .dot[data-state="idle"],
 .node[data-state="idle"] {
   background: transparent;
-  border: 1.4px solid var(--idle);
+  border: 1.4px dashed var(--idle);
 }
 .dot[data-state="failed"],
 .node[data-state="failed"] {

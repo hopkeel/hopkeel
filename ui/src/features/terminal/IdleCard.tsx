@@ -12,9 +12,10 @@ export function IdleCard({ sessionId }: { sessionId: string }) {
   });
   const shown = useUi((u) => u.active === sessionId);
   const connect = useRef<HTMLButtonElement>(null);
-  // Focus lands on Connect whenever the card is on screen, so Enter connects (autoFocus cannot: the panel may be hidden).
+  // Focus lands on Connect when the card comes on screen, so Enter connects (autoFocus cannot: the panel may be hidden),
+  // except while the user is moving through the tab strip: focus stays there, and Enter on the tab connects.
   useEffect(() => {
-    if (shown) connect.current?.focus();
+    if (shown && !document.activeElement?.closest('[role="tablist"]')) connect.current?.focus();
   }, [shown]);
   if (!s) return null;
   return (

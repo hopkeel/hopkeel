@@ -434,7 +434,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   |---|---|---|
   | up | filled accent circle | Connected |
   | connecting | hollow accent circle | Connecting |
-  | idle (restored, not connected) | hollow grey circle | Not connected (restored) |
+  | idle (restored, not connected) | dashed grey ring | Not connected (restored) |
   | failed | filled red diamond | Failed |
   | closed | hollow grey square | Closed |
 
