@@ -261,7 +261,7 @@ impl Prompter for Scripted {
             .extend(prompts.iter().map(|q| match &q.fill {
                 CodeFill::None => format!("{}|none", q.text),
                 CodeFill::Vault(c) => format!("{}|vault:{}", q.text, c.expose_secret()),
-                CodeFill::Rejected => format!("{}|rejected", q.text),
+                CodeFill::Rejected { vault_code } => format!("{}|rejected:{vault_code}", q.text),
             }));
         // A filled code is sent as is, like the dialog after its countdown.
         prompts
@@ -1912,7 +1912,7 @@ async fn otp_scenarios() -> Vec<Vec<LogLine>> {
     assert!(r.is_ok(), "{:?} {log:#?}", r.err());
     assert_eq!(
         *p.fills.lock().unwrap(),
-        ["Verification code: |rejected"],
+        ["Verification code: |rejected:true"],
         "no second fill, the rejection is said"
     );
     let text: Vec<&str> = log.iter().map(|l| l.text.as_str()).collect();

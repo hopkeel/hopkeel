@@ -205,7 +205,7 @@ const settle = () => {
       hop: "prod-db",
       name: "",
       instructions: "",
-      prompts: [{ text: "Verification code:", echo: false, vault_code: "482913", code_rejected: false }],
+      prompts: [{ text: "Verification code:", echo: false, vault_code: "482913", rejected_note: null }],
     } as const;
     void emit(PROMPT_EVENT, { prompt_id: "p-totp", kind }).then(ready);
   } else if (scenario === "local-settings") {

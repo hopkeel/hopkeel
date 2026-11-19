@@ -12,7 +12,7 @@ type Auth = Extract<PromptKind, { type: "KeyboardInteractive" | "Passphrase" }>;
 export const SEND_IN = 2;
 
 const PASSPHRASE: readonly KiPrompt[] = [
-  { text: "Key passphrase", echo: false, vault_code: null, code_rejected: false },
+  { text: "Key passphrase", echo: false, vault_code: null, rejected_note: null },
 ];
 
 /** onSubmit gets answers (KI) or one passphrase; null cancels. Values live only in local state and are cleared on send. */
@@ -92,9 +92,9 @@ export function AuthPromptDialog({ kind, onSubmit }: { kind: Auth; onSubmit: (an
                     setVals(vals.map((v, j) => (j === i ? e.target.value : v)));
                   }}
                 />
-                {p.code_rejected && (
+                {p.rejected_note && (
                   <span role="alert" className="err">
-                    The code from the vault was rejected
+                    {p.rejected_note}
                   </span>
                 )}
               </label>

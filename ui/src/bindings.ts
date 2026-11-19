@@ -220,8 +220,11 @@ export type KiPrompt = {
 	 *  unless the user edits it. Codes cross IPC; the key never does.
 	 */
 	vault_code: string | null,
-	/**  The code from the vault was just rejected: ask normally and say so. */
-	code_rejected: boolean,
+	/**
+	 *  Sign-in failed after a code from the vault went out: "The code from the vault was
+	 *  rejected" when that code was the whole answer, else "Sign-in was rejected". Ask normally.
+	 */
+	rejected_note: string | null,
 };
 
 /**  A host key saved in the vault, for the Keychain's Known hosts list. */

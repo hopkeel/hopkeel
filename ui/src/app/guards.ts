@@ -39,7 +39,7 @@ const isKiPrompt = (x: unknown): x is KiPrompt =>
   isStr(x.text) &&
   typeof x.echo === "boolean" &&
   (x.vault_code === null || isStr(x.vault_code)) &&
-  typeof x.code_rejected === "boolean";
+  (x.rejected_note === null || isStr(x.rejected_note));
 
 const KIND_CHECKS: Record<PromptRequest["kind"]["type"], (k: Obj) => boolean> = {
   HostKey: (k) => isStr(k.hop) && isStr(k.host) && isPort(k.port) && isStr(k.fingerprint) && isStr(k.randomart),

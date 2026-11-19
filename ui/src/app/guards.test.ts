@@ -41,7 +41,7 @@ it("isPromptRequest checks the id and every field of the kind", () => {
     hop: "h",
     name: "",
     instructions: "",
-    prompts: [{ text: "OTP", echo: false, vault_code: "482913", code_rejected: false }],
+    prompts: [{ text: "OTP", echo: false, vault_code: "482913", rejected_note: null }],
   };
   expect(isPromptRequest({ prompt_id: "p1", kind: hk })).toBe(true);
   expect(isPromptRequest({ prompt_id: "p2", kind: ki })).toBe(true);
@@ -54,9 +54,13 @@ it("isPromptRequest checks the id and every field of the kind", () => {
     { prompt_id: "p", kind: { ...ki, prompts: [{ text: "OTP" }] } },
     {
       prompt_id: "p",
-      kind: { ...ki, prompts: [{ text: "OTP", echo: false, vault_code: 482913, code_rejected: false }] },
+      kind: { ...ki, prompts: [{ text: "OTP", echo: false, vault_code: 482913, rejected_note: null }] },
     },
     { prompt_id: "p", kind: { ...ki, prompts: [{ text: "OTP", echo: false, vault_code: null }] } },
+    {
+      prompt_id: "p",
+      kind: { ...ki, prompts: [{ text: "OTP", echo: false, vault_code: null, rejected_note: true }] },
+    },
     { prompt_id: "p", kind: { type: "Passphrase" } },
     { prompt_id: "p", kind: { type: "toString", hop: "h" } },
     { prompt_id: "p", kind: { type: "Shell", hop: "h" } },

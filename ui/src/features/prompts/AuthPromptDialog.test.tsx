@@ -8,7 +8,7 @@ const p = (text: string, more: Partial<KiPrompt> = {}): KiPrompt => ({
   text,
   echo: false,
   vault_code: null,
-  code_rejected: false,
+  rejected_note: null,
   ...more,
 });
 const ki = (prompts: KiPrompt[]): Ki => ({
@@ -93,7 +93,12 @@ it("Send now sends at once; typing also stops the countdown", async () => {
 });
 
 it("a rejected vault code: the prompt is plain, empty, and says so", () => {
-  render(<AuthPromptDialog kind={ki([p("Verification code: ", { code_rejected: true })])} onSubmit={() => {}} />);
+  render(
+    <AuthPromptDialog
+      kind={ki([p("Verification code: ", { rejected_note: "The code from the vault was rejected" })])}
+      onSubmit={() => {}}
+    />,
+  );
   expect(screen.getByRole("alert")).toHaveTextContent("The code from the vault was rejected");
   expect(screen.getByLabelText(/Verification code:/)).toHaveValue("");
   expect(screen.getByLabelText(/Verification code:/)).toHaveAttribute("type", "password");

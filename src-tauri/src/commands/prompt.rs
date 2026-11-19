@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
+use hopline_core::ssh::os_detect::clean;
 use hopline_core::ssh::{CodeFill, HostKeyDecision, KiQuestion, Prompter};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -12,6 +13,11 @@ use tauri::State;
 
 use crate::error::{AppError, Result};
 use crate::state::{blocking, guard, AppState, Emitter, Pending};
+
+/// Server-sent prompt text and lines of instructions are cut to this many characters.
+const MAX_TEXT: usize = 300;
+/// Lines of keyboard-interactive instructions shown.
+const MAX_LINES: usize = 20;
 
 /// Event name the UI listens on.
 pub const PROMPT_EVENT: &str = "prompt";
@@ -30,8 +36,9 @@ pub struct KiPrompt {
     /// A one-time code from the vault, filled in; the dialog sends it after a short countdown
     /// unless the user edits it. Codes cross IPC; the key never does.
     pub vault_code: Option<String>,
-    /// The code from the vault was just rejected: ask normally and say so.
-    pub code_rejected: bool,
+    /// Sign-in failed after a code from the vault went out: "The code from the vault was
+    /// rejected" when that code was the whole answer, else "Sign-in was rejected". Ask normally.
+    pub rejected_note: Option<String>,
 }
 
 impl std::fmt::Debug for KiPrompt {
@@ -43,7 +50,7 @@ impl std::fmt::Debug for KiPrompt {
                 "vault_code",
                 &self.vault_code.as_ref().map(|_| "<redacted>"),
             )
-            .field("code_rejected", &self.code_rejected)
+            .field("rejected_note", &self.rejected_note)
             .finish()
     }
 }
@@ -173,21 +180,37 @@ impl Prompter for UiPrompter {
         prompts: Vec<KiQuestion>,
     ) -> Option<Vec<SecretString>> {
         let n = prompts.len();
+        // Server-sent text: no control, bidi or zero-width characters reach the dialog.
         let kind = PromptKind::KeyboardInteractive {
             hop: hop.into(),
-            name: name.into(),
-            instructions: instructions.into(),
+            name: clean(name, MAX_TEXT),
+            instructions: instructions
+                .lines()
+                .map(|l| clean(l, MAX_TEXT))
+                .take(MAX_LINES)
+                .collect::<Vec<_>>()
+                .join("\n")
+                .trim()
+                .to_string(),
             prompts: prompts
                 .into_iter()
                 .map(|q| KiPrompt {
-                    text: q.text,
+                    text: clean(&q.text, MAX_TEXT),
                     echo: q.echo,
                     // The code leaves its SecretString here, to be shown and sent by the dialog.
                     vault_code: match &q.fill {
                         CodeFill::Vault(c) => Some(c.expose_secret().to_string()),
                         _ => None,
                     },
-                    code_rejected: matches!(q.fill, CodeFill::Rejected),
+                    rejected_note: match q.fill {
+                        CodeFill::Rejected { vault_code: true } => {
+                            Some("The code from the vault was rejected".into())
+                        }
+                        CodeFill::Rejected { vault_code: false } => {
+                            Some("Sign-in was rejected".into())
+                        }
+                        _ => None,
+                    },
                 })
                 .collect(),
         };
@@ -322,5 +345,65 @@ mod tests {
         assert!(json.contains("\"type\":\"KeyboardInteractive\""), "{json}");
         assert!(json.contains("\"vault_code\":\"482913\""), "{json}");
         assert!(!format!("{:?}", guard(&rec.0)[0]).contains("482913"));
+    }
+
+    #[tokio::test]
+    async fn server_prompt_text_is_sanitised_and_rejections_worded() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let rec = Arc::new(Recorder(Mutex::new(vec![])));
+        let p = s.prompter(rec.clone());
+        let ask = {
+            let p = Arc::new(p);
+            tokio::spawn(async move {
+                p.keyboard_interactive(
+                    "web",
+                    "Login\u{202E}evil",
+                    "Line one\u{200B}\n\u{1b}[31mLine two\n",
+                    vec![
+                        KiQuestion {
+                            text: "Verification\u{202E} code:\u{7}".into(),
+                            echo: false,
+                            fill: CodeFill::Rejected { vault_code: true },
+                        },
+                        KiQuestion {
+                            text: "Second factor: ".into(),
+                            echo: false,
+                            fill: CodeFill::Rejected { vault_code: false },
+                        },
+                    ],
+                )
+                .await
+            })
+        };
+        let req = loop {
+            if let Some(r) = guard(&rec.0).first().cloned() {
+                break r;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        };
+        let PromptKind::KeyboardInteractive {
+            name,
+            instructions,
+            prompts,
+            ..
+        } = &req.kind
+        else {
+            panic!("{req:?}")
+        };
+        assert_eq!(name, "Loginevil");
+        assert_eq!(instructions, "Line one\n[31mLine two");
+        assert_eq!(prompts[0].text, "Verification code:");
+        assert_eq!(
+            prompts[0].rejected_note.as_deref(),
+            Some("The code from the vault was rejected")
+        );
+        assert_eq!(
+            prompts[1].rejected_note.as_deref(),
+            Some("Sign-in was rejected")
+        );
+        s.respond_prompt(req.prompt_id.clone(), PromptResponse::Answers(vec![]))
+            .unwrap();
+        assert!(ask.await.unwrap().is_none());
     }
 }

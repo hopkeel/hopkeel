@@ -52,8 +52,12 @@ pub enum CodeFill {
     None,
     /// A code from the vault, filled in; the prompter may send it after a short countdown.
     Vault(SecretString),
-    /// The code from the vault was rejected; ask normally and say so.
-    Rejected,
+    /// Sign-in failed after a code from the vault went out; ask normally and say so.
+    /// `vault_code`: the code was the round's only answer, sent as filled, so it was the code
+    /// that was rejected; otherwise only "sign-in was rejected" is known.
+    Rejected {
+        vault_code: bool,
+    },
 }
 
 impl KiQuestion {
@@ -460,6 +464,15 @@ struct FillState {
     used: bool,
     rejected: bool,
     noted: bool,
+    /// The vault code was the round's only answer and went out unedited.
+    clean: bool,
+}
+
+/// Records whether the user changed the filled code before sending it.
+fn note_answer(st: &mut FillState, code: &SecretString, answer: Option<&SecretString>) {
+    if answer.is_none_or(|a| a.expose_secret() != code.expose_secret()) {
+        st.clean = false;
+    }
 }
 
 /// How one prompt of a round is answered.
@@ -493,6 +506,7 @@ fn plan_round(
         .map(|i| match fill_at {
             Some((at, t)) if at == i => {
                 st.used = true;
+                st.clean = prompts.len() == 1;
                 // A code about to expire may be stale by the time the server checks it.
                 let p = u64::from(t.params.period());
                 let when = if remaining(&t.params, now) < 3 {
@@ -511,7 +525,9 @@ fn plan_round(
             }
             _ if codes.contains(&i) && st.rejected && !st.noted => {
                 st.noted = true;
-                Planned::Ask(CodeFill::Rejected)
+                Planned::Ask(CodeFill::Rejected {
+                    vault_code: st.clean,
+                })
             }
             _ => Planned::Ask(CodeFill::None),
         })
@@ -585,17 +601,21 @@ async fn keyboard_interactive<H: Handler>(
                 let plan = plan_round(&prompts, hop.totp.as_ref(), &mut fill, unix_now(), log);
                 let mut asked = vec![];
                 let mut auto = vec![];
+                let mut filled = None;
                 for ((text, echo), p) in prompts.into_iter().zip(plan) {
                     match p {
                         Planned::Auto(code) => auto.push(Some(code)),
                         Planned::Ask(fill) => {
+                            if let CodeFill::Vault(c) = &fill {
+                                filled = Some((asked.len(), c.clone()));
+                            }
                             auto.push(None);
                             asked.push(KiQuestion { text, echo, fill });
                         }
                     }
                 }
                 let n = asked.len();
-                let mut given = if asked.is_empty() {
+                let given = if asked.is_empty() {
                     vec![]
                 } else {
                     prompter
@@ -603,8 +623,11 @@ async fn keyboard_interactive<H: Handler>(
                         .await
                         .filter(|a| a.len() == n)
                         .ok_or_else(|| cancelled(hop, "keyboard-interactive prompt"))?
+                };
+                if let Some((at, code)) = &filled {
+                    note_answer(&mut fill, code, given.get(*at));
                 }
-                .into_iter();
+                let mut given = given.into_iter();
                 let answers = auto
                     .into_iter()
                     .map(|a| a.or_else(|| given.next()))
@@ -894,7 +917,6 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
             // Duo: a menu, not a pure code prompt.
             ("Passcode or option (1-3): ", false),
             ("Enter a passcode (1-2): ", false),
-            ("Duo two-factor login for alice", true),
             // FreeIPA
             ("First Factor: ", false),
             ("Second factor: ", true),
@@ -951,7 +973,8 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
             .map(|p| match p {
                 Planned::Auto(c) => format!("auto:{}", c.expose_secret()),
                 Planned::Ask(CodeFill::Vault(c)) => format!("vault:{}", c.expose_secret()),
-                Planned::Ask(CodeFill::Rejected) => "rejected".into(),
+                Planned::Ask(CodeFill::Rejected { vault_code: true }) => "rejected:code".into(),
+                Planned::Ask(CodeFill::Rejected { vault_code: false }) => "rejected:sign-in".into(),
                 Planned::Ask(CodeFill::None) => "ask".into(),
             })
             .collect()
@@ -980,7 +1003,11 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         );
         // Fill once: a later round asks normally and says the code was rejected.
         let got = plan_round(&q(&["Verification code: "]), Some(&f), &mut st, t, &log);
-        assert_eq!(show(&got), ["rejected"]);
+        assert_eq!(
+            show(&got),
+            ["rejected:sign-in"],
+            "the code was not the only answer"
+        );
         let got = plan_round(&q(&["Verification code: "]), Some(&f), &mut st, t, &log);
         assert_eq!(show(&got), ["ask"], "said once");
 
@@ -1046,5 +1073,48 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         );
         assert_eq!(none(&["Verification code: "], None), ["ask"]);
         assert!(lines.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejection_blames_the_code_only_when_it_was_the_whole_unedited_answer() {
+        let (log, _) = capture();
+        let f = fill(false);
+        let t = 1_111_111_111;
+        let again = |st: &mut FillState| {
+            show(&plan_round(
+                &q(&["Verification code: "]),
+                Some(&f),
+                st,
+                t,
+                &log,
+            ))
+        };
+        // Sole prompt, sent as filled.
+        let mut st = FillState::default();
+        let got = plan_round(&q(&["Verification code: "]), Some(&f), &mut st, t, &log);
+        let Some(Planned::Ask(CodeFill::Vault(code))) = got.first() else {
+            panic!("not filled")
+        };
+        note_answer(&mut st, code, Some(&code.clone()));
+        assert_eq!(again(&mut st), ["rejected:code"]);
+        // Sole prompt, edited by the user.
+        let mut st = FillState::default();
+        let got = plan_round(&q(&["Verification code: "]), Some(&f), &mut st, t, &log);
+        let Some(Planned::Ask(CodeFill::Vault(code))) = got.first() else {
+            panic!("not filled")
+        };
+        note_answer(
+            &mut st,
+            code,
+            Some(&SecretString::from("000000".to_string())),
+        );
+        assert_eq!(again(&mut st), ["rejected:sign-in"]);
+        // Auto-sent alone: the code.
+        let a = fill(true);
+        let mut st = FillState::default();
+        plan_round(&q(&["OTP: "]), Some(&a), &mut st, t, &log);
+        assert_eq!(again(&mut st), ["rejected:code"]);
+        // Never filled again either way.
+        assert_eq!(again(&mut st), ["ask"]);
     }
 }

@@ -130,7 +130,7 @@ fn unquote(v: &str) -> String {
 }
 
 /// No control, bidi or zero-width format characters, trimmed, at most `max` chars (counted as chars, never bytes).
-pub(crate) fn clean(v: &str, max: usize) -> String {
+pub fn clean(v: &str, max: usize) -> String {
     // Bidi overrides, isolates, zero-width and BOM could reorder or hide text next to it in the UI.
     // Also the Arabic letter mark, word joiner and invisible operators, the deprecated format
     // controls and the soft hyphen: the Cf characters that can hide or reorder text.
