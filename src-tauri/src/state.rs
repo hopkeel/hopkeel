@@ -142,6 +142,9 @@ pub struct AppState {
     pub pool: Mutex<Arc<ConnectionPool>>,
     pub sessions: Arc<Mutex<HashMap<String, Session>>>,
     pub tunnels: Arc<crate::commands::tunnels::TunnelManager>,
+    /// Open SFTP sessions by id; lock drops them.
+    pub sftp: crate::commands::sftp::SftpSessions,
+    pub transfers: Arc<crate::transfers::TransferManager>,
     pub prompts: Pending,
     pub prompt_timeout: Duration,
     /// Serialises the read-modify-write of `recent.json`.
@@ -196,6 +199,8 @@ impl AppState {
             pool: Mutex::new(Arc::new(ConnectionPool::new())),
             sessions: Arc::default(),
             tunnels: Arc::default(),
+            sftp: Default::default(),
+            transfers: Arc::default(),
             prompts: Arc::default(),
             prompt_timeout: PROMPT_TIMEOUT,
             recent_lock: Mutex::new(()),

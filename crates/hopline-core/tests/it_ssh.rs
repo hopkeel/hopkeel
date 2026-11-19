@@ -3060,3 +3060,22 @@ async fn filenames_with_spaces_unicode_newline() {
     assert_eq!(got, ["a b 2", "x\ny 2", "ü 2"]);
     done(&s, &dir).await;
 }
+
+/// Each dropped `Sftp` frees its channel: more sessions than sshd's `MaxSessions` (10) open
+/// one after another on one connection.
+#[tokio::test]
+async fn dropped_sftp_sessions_free_their_channels() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = direct_conn().await;
+    for i in 0..12 {
+        let s = within(c.open_sftp())
+            .await
+            .unwrap_or_else(|e| panic!("session {i}: {e}"));
+        s.home().await.unwrap();
+        drop(s);
+        // The close is sent from russh-sftp's own task.
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}

@@ -305,7 +305,13 @@ impl AppState {
 
     /// Drops the key store and vault, and rejects pending prompts (dropping a prompt's sender answers it Reject/None).
     /// Returns the sessions to end. Blocking: it waits for a code submit that holds `needs_code`.
-    fn lock_now(&self) -> (Vec<crate::state::Session>, crate::commands::tunnels::Taken) {
+    fn lock_now(
+        &self,
+    ) -> (
+        Vec<crate::state::Session>,
+        crate::commands::tunnels::Taken,
+        crate::transfers::Taken,
+    ) {
         // `needs_code` before `inner`: a code submit holds `needs_code` until it has set `inner`, so this either stops
         // it or waits for it and then locks what it unlocked.
         guard(&self.needs_code).take();
@@ -325,17 +331,22 @@ impl AppState {
             p.codes.clear();
         }
         let runs = self.tunnels.take_all();
+        // After `inner`: a session or transfer added under its map lock checks `inner` first.
+        guard(&self.sftp).clear();
+        let transfers = self.transfers.take_all();
         (
             guard(&self.sessions).drain().map(|(_, s)| s).collect(),
             runs,
+            transfers,
         )
     }
 
     /// Locks (see `lock_now`, run on the blocking pool so a wait never stalls a runtime worker), then stops every
     /// tunnel run and closes every session.
     pub async fn lock_app(self: &Arc<Self>) -> Result<()> {
-        let (sessions, runs) = blocking(self, |s| Ok(s.lock_now())).await?;
+        let (sessions, runs, transfers) = blocking(self, |s| Ok(s.lock_now())).await?;
         runs.finish().await;
+        transfers.finish().await;
         for s in sessions {
             s.end().await;
         }
@@ -345,8 +356,9 @@ impl AppState {
     /// `lock_app` inline, for tests that hold a bare `AppState`.
     #[cfg(test)]
     pub async fn lock(&self) -> Result<()> {
-        let (sessions, runs) = self.lock_now();
+        let (sessions, runs, transfers) = self.lock_now();
         runs.finish().await;
+        transfers.finish().await;
         for s in sessions {
             s.end().await;
         }

@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 use russh_sftp::protocol::OpenFlags;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncSeekExt, AsyncWrite, AsyncWriteExt};
-use tokio_util::sync::CancellationToken;
+pub use tokio_util::sync::CancellationToken;
 
 use super::{join, kind_of, EntryKind, Sftp};
 use crate::error::{CoreError, Result};
@@ -183,7 +183,11 @@ async fn replace(sftp: &Sftp, part: &str, target: &str) -> Result<()> {
     match sftp.s.rename(part, target).await {
         Ok(()) => Ok(()),
         Err(e) => {
-            if sftp.s.symlink_metadata(target).await.is_err() {
+            // Only with our `.part` still there: if another transfer already renamed it, the
+            // target is that finished file and must not be removed.
+            if sftp.s.symlink_metadata(target).await.is_err()
+                || sftp.s.symlink_metadata(part).await.is_err()
+            {
                 return Err(e.into());
             }
             sftp.s.remove_file(target).await?;
@@ -194,7 +198,7 @@ async fn replace(sftp: &Sftp, part: &str, target: &str) -> Result<()> {
 
 /// A name from the server must be one plain path segment, so it cannot climb out of the
 /// download directory.
-fn safe_name(name: &str) -> Result<&str> {
+pub fn safe_name(name: &str) -> Result<&str> {
     let mut c = Path::new(name).components();
     match (c.next(), c.next()) {
         (Some(Component::Normal(_)), None)

@@ -4,8 +4,11 @@ mod commands;
 mod error;
 mod menu;
 mod state;
+mod transfers;
 
-use commands::{hosts, keys, local, prompt, session, snippets, totp, tunnels, two_step, vault};
+use commands::{
+    hosts, keys, local, prompt, session, sftp, snippets, totp, tunnels, two_step, vault,
+};
 use tauri_specta::{collect_commands, Builder};
 
 /// Every command the webview may call; `build.rs` lists the same names for the ACL.
@@ -69,6 +72,20 @@ fn specta_builder() -> Builder<tauri::Wry> {
             session::session_resize,
             session::session_ack,
             session::session_close,
+            sftp::sftp_open,
+            sftp::sftp_close,
+            sftp::sftp_list,
+            sftp::sftp_stat,
+            sftp::sftp_mkdir,
+            sftp::sftp_rename,
+            sftp::sftp_remove,
+            sftp::sftp_chmod,
+            sftp::sftp_upload,
+            sftp::sftp_download,
+            sftp::transfer_pause,
+            sftp::transfer_resume,
+            sftp::transfer_cancel,
+            sftp::transfer_resolve,
             local::local_info,
             local::open_local_session,
             prompt::respond_prompt,

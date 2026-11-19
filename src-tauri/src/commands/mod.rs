@@ -5,6 +5,7 @@ pub mod keys;
 pub mod local;
 pub mod prompt;
 pub mod session;
+pub mod sftp;
 pub mod snippets;
 pub mod totp;
 pub mod tunnels;

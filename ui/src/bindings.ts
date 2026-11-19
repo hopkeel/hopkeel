@@ -91,6 +91,25 @@ export const commands = {
 	/**  Acknowledges output the terminal has written, so the backend keeps sending. */
 	sessionAck: (id: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_ack", { id, bytes }, options),
 	sessionClose: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_close", { id }, options),
+	sftpOpen: (route: RouteTarget, options?: InvokeOptions) => __TAURI_INVOKE<SftpOpened>("sftp_open", { route }, options),
+	sftpClose: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("sftp_close", { id }, options),
+	sftpList: (id: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<RemoteEntryDto[]>("sftp_list", { id, path }, options),
+	/**  The entry itself (a symlink is not followed); null if nothing is there. */
+	sftpStat: (id: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<RemoteEntryDto | null>("sftp_stat", { id, path }, options),
+	sftpMkdir: (id: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("sftp_mkdir", { id, path }, options),
+	/**  Fails if `to` exists. */
+	sftpRename: (id: string, from: string, to: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("sftp_rename", { id, from, to }, options),
+	/**  A non-empty folder only with `recursive`; a symlink is removed, never what it points to. */
+	sftpRemove: (id: string, path: string, recursive: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("sftp_remove", { id, path, recursive }, options),
+	sftpChmod: (id: string, path: string, mode: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("sftp_chmod", { id, path, mode }, options),
+	/**  Returns one transfer id per local path, in order. */
+	sftpUpload: (id: string, localPaths: string[], remoteDir: string, onEvent: Channel<TransferEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("sftp_upload", { id, localPaths, remoteDir, onEvent }, options),
+	/**  Returns one transfer id per remote path, in order. */
+	sftpDownload: (id: string, remotePaths: string[], localDir: string, onEvent: Channel<TransferEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string[]>("sftp_download", { id, remotePaths, localDir, onEvent }, options),
+	transferPause: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("transfer_pause", { id }, options),
+	transferResume: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("transfer_resume", { id }, options),
+	transferCancel: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("transfer_cancel", { id }, options),
+	transferResolve: (id: string, choice: ConflictChoice, applyToAll: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("transfer_resolve", { id, choice, applyToAll }, options),
 	localInfo: (options?: InvokeOptions) => __TAURI_INVOKE<LocalInfo>("local_info", undefined, options),
 	openLocalSession: (cols: number, rows: number, shell: string | null, args: string[], cwd: string | null, onData: Channel<ArrayBuffer>, onEvent: Channel<SessionEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("open_local_session", { cols, rows, shell, args, cwd, onData, onEvent }, options),
 	/**  Answers a `prompt` event. Unknown or expired ids give `NotFound`. */
@@ -136,6 +155,17 @@ export type CodeOutcome = { type: "Unlocked" } | { type: "Wrong" } |
 { type: "LockedOut"; data: number } | 
 /**  Too many wrong codes in all: the key store was dropped; enter the passphrase again. */
 { type: "StartOver" };
+
+export type ConflictChoice = "Replace" | "Skip" | 
+/**  `name (1).ext`. */
+"KeepBoth";
+
+export type EntryKindDto = { type: "File" } | { type: "Dir" } | 
+/**  `target` is None when unreadable; `to_dir` is false when dangling. */
+{ type: "Symlink"; data: {
+	target: string | null,
+	to_dir: boolean,
+} } | { type: "Other" };
 
 export type FolderSettingsForm = {
 	identity: string | null,
@@ -386,6 +416,18 @@ export type Recovered = {
  */
 export type RecoveryText = string;
 
+export type RemoteEntryDto = {
+	/**  Untrusted server text. */
+	name: string,
+	path: string,
+	kind: EntryKindDto,
+	size: number,
+	/**  Seconds since the Unix epoch. */
+	mtime: number | null,
+	/**  Permission bits (`0o7777` at most). */
+	mode: number,
+};
+
 /**  Where a feature's SSH route comes from: an open tab's connection, or a host dialled without a tab. */
 export type RouteTarget = 
 /**  A backend session id. */
@@ -418,6 +460,14 @@ export type SessionEvent = { type: "Progress"; data: ChainProgressDto } |
 { type: "Foreground"; data: {
 	name: string | null,
 } };
+
+export type SftpOpened = {
+	id: string,
+	/**  The login directory. */
+	home: string,
+	/**  "the accepted host key was not saved: …" */
+	warning: string | null,
+};
 
 export type SnippetDto = {
 	id: string,
@@ -465,6 +515,29 @@ export type TotpFrom =
 
 /**  Where a code is set or asked for. */
 export type TotpTarget = { type: "Host"; value: string } | { type: "Folder"; value: string[] } | { type: "Identity"; value: string };
+
+export type TransferDir = "Up" | "Down";
+
+export type TransferEvent = {
+	id: string,
+	label: string,
+	dir: TransferDir,
+	state: TransferState,
+};
+
+export type TransferState = { type: "Queued" } | { type: "Running"; data: {
+	done: number,
+	total: number,
+} } | { type: "Paused" } | 
+/**  The target exists; `transfer_resolve` answers. */
+{ type: "Conflict"; data: {
+	name: string,
+	existing_size: number,
+	/**  Seconds since the Unix epoch. */
+	existing_mtime: number | null,
+} } | { type: "Done" } | { type: "Failed"; data: string } | 
+/**  Cancelled by the user, skipped at a conflict, or stopped by a lock. */
+{ type: "Cancelled" };
 
 /**  One row per (tunnel, host it applies to); a folder tunnel with no host below has `host_id` None. */
 export type TunnelDto = {
