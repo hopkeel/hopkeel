@@ -132,8 +132,8 @@
   position: absolute;
   top: 50%;
   right: 6px;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   transform: translateY(-50%);
   background: var(--surface);
   opacity: 0;

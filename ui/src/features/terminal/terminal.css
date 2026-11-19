@@ -96,8 +96,6 @@
 }
 .tv-warn-x {
   flex: none;
-  width: 20px;
-  height: 20px;
   padding: 0;
   background: transparent;
   color: var(--text-dim);

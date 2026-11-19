@@ -55,6 +55,17 @@
   color: var(--text-dim);
   white-space: nowrap;
 }
+.sp-esc {
+  font: 11px var(--font-mono);
+}
+.sp-restore {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sp-restore > .icon {
+  margin-right: 0;
+}
 .sp-grow {
   flex-grow: 1;
 }

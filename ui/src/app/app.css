@@ -138,6 +138,7 @@
   border-color: var(--focus-line);
 }
 .tab-x {
+  position: relative;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -156,6 +157,12 @@
 .tab-wrap:hover .tab-x,
 .tab-wrap:focus-within .tab-x {
   visibility: visible;
+}
+/* A-08 30 px title-bar hit target around the compact 20 px close. */
+.tab-x::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
 }
 .tab-x:hover {
   background: var(--line);

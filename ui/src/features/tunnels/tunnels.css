@@ -195,7 +195,7 @@
 }
 .tun-item {
   display: grid;
-  grid-template-columns: 18px 84px minmax(0, 1fr) 150px auto;
+  grid-template-columns: auto 84px minmax(0, 1fr) 150px auto;
   gap: 14px;
   align-items: center;
   padding: 14px 16px;
@@ -318,7 +318,8 @@
 .rail-tun {
   flex-wrap: wrap;
 }
-.rail-tun .link-btn {
+.rail-tun .link-btn,
+.rail-tun .ibtn {
   margin-left: auto;
 }
 .rail-tun-err {

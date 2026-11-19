@@ -17,7 +17,7 @@ import { RouteCard } from "./RouteCard";
 import { TabMenu, type TabMenuTarget } from "./TabMenu";
 import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle } from "./tabInfo";
 import "./app.css";
-import { IconButton } from "./icons";
+import { Icon, IconButton } from "./icons";
 
 export const HOSTS = "hosts";
 export const TOOLS = {
@@ -150,7 +150,12 @@ export function Tabs({
         {pinned.map(session)}
         {pinned.length > 0 && <span className="tab-divider" aria-hidden="true" />}
         {tools.map((id) => (
-          <Tab key={id} {...common(id)} label={TOOLS[id]} lead={id === "tool:settings" ? <GearIcon /> : undefined} />
+          <Tab
+            key={id}
+            {...common(id)}
+            label={TOOLS[id]}
+            lead={id === "tool:settings" ? <Icon name="settings" /> : undefined}
+          />
         ))}
         {rest.map(session)}
       </div>
@@ -340,18 +345,6 @@ const PinIcon = () => (
       stroke="currentColor"
       strokeWidth="1.2"
       strokeLinejoin="round"
-      strokeLinecap="round"
-    />
-  </svg>
-);
-
-const GearIcon = () => (
-  <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-    <circle cx="7" cy="7" r="2" fill="none" stroke="currentColor" strokeWidth="1.3" />
-    <path
-      d="M7 1.5v1.6M7 10.9v1.6M1.5 7h1.6M10.9 7h1.6M3.1 3.1l1.1 1.1M9.8 9.8l1.1 1.1M3.1 10.9l1.1-1.1M9.8 4.2l1.1-1.1"
-      stroke="currentColor"
-      strokeWidth="1.3"
       strokeLinecap="round"
     />
   </svg>

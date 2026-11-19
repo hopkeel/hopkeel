@@ -5,7 +5,7 @@ import { errText } from "../../state/hosts";
 import { remoteText } from "../../app/remoteText";
 import { Confirm } from "../hosts/common";
 import "./tunnels.css";
-import { StartStop } from "./StartStop";
+import { StartStop, stateText } from "./StartStop";
 import { bytes, KIND_LABEL, rowKey, specText, uptime, useTunnels } from "./store";
 import { useNowSecs } from "./useNow";
 import { TunnelForm, type Owner } from "./TunnelForm";
@@ -73,7 +73,12 @@ export function HostTunnels(owner: Owner) {
             const dot = inherited && r.state === "stopped" ? "inherited" : r.state;
             return (
               <div role="listitem" key={rowKey(r)} className="tun-item">
-                <span className="tun-dot" data-dot={dot} aria-label={inherited ? `${r.state}, inherited` : r.state} />
+                {/* A-08 status cell: shape plus its text. */}
+                <span className="tun-state" data-state={r.state}>
+                  <span className="tun-dot" data-dot={dot} aria-hidden="true" />
+                  {stateText(r)}
+                  {inherited ? ", inherited" : ""}
+                </span>
                 <span className="tun-kind">{KIND_LABEL[r.kind]}</span>
                 <div className="tun-main">
                   <div className="mono tun-spec-text">{specText(r)}</div>

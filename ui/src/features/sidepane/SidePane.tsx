@@ -152,14 +152,17 @@ function OpenPane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string }) {
             <span className="sp-maxnote">›</span>
             <span className="sp-rtitle">{maxTitle}</span>
             <span className="sp-grow" />
-            <IconButton
+            {/* A-08 rule 3: the maximized header's one action, so icon + text (Esc shown as its hint). */}
+            <button
               ref={restoreBtn}
-              icon="restore"
-              label="Restore"
-              shortcut="Esc"
+              className="sp-btn sp-restore"
+              aria-label="Restore"
               aria-keyshortcuts="Escape"
               onClick={restore}
-            />
+            >
+              <Icon name="restore" />
+              Restore <span className="sp-esc">Esc</span>
+            </button>
           </div>
         ) : (
           <div className="sp-head">

@@ -121,7 +121,8 @@
 /* Hidden with opacity, not visibility, so it stays focusable; also shown while focus is in the header. */
 .rcard-more {
   flex: none;
-  width: 26px;
+  width: 28px;
+  height: 28px;
   margin: 5px 6px 5px 0;
   display: inline-flex;
   align-items: center;

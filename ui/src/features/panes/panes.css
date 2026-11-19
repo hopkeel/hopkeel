@@ -68,6 +68,7 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  position: relative;
   width: 20px;
   height: 20px;
   padding: 0;
@@ -77,6 +78,12 @@
   border-radius: 5px;
   font: inherit;
   cursor: pointer;
+}
+/* A-08 28 px hit target around the compact 20 px pane header button. */
+.pane-btn::after {
+  content: "";
+  position: absolute;
+  inset: -4px;
 }
 .pane-btn:hover {
   background: var(--hover);
@@ -136,6 +143,10 @@
   font-weight: 500;
 }
 .bc-stop {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  white-space: nowrap;
   padding: 0 2px;
   background: transparent;
   color: inherit;

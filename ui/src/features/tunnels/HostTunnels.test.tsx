@@ -36,7 +36,9 @@ it("HostTunnels shows inherited tunnel with dashed state", async () => {
   const [own, inh] = items as [HTMLElement, HTMLElement];
   expect(within(own).getByText("Auto with db-1")).toBeInTheDocument();
   expect(within(own).getByRole("button", { name: "Stop" })).toBeInTheDocument();
-  expect(within(inh).getByLabelText("stopped, inherited")).toHaveAttribute("data-dot", "inherited");
+  // A-08 status cell: the dot's shape plus visible text.
+  const st = within(inh).getByText("Stopped, inherited");
+  expect(st.querySelector(".tun-dot")).toHaveAttribute("data-dot", "inherited");
   expect(within(inh).getByText("Inherited from folder prod/ · metrics")).toBeInTheDocument();
   expect(within(inh).getByText("localhost:9100 → 127.0.0.1:9100")).toBeInTheDocument();
   expect(within(inh).queryByRole("button", { name: /Delete/ })).toBeNull();

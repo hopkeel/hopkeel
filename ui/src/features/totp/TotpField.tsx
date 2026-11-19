@@ -173,7 +173,7 @@ export function TotpField({ target }: { target: TotpTarget | null }) {
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn btn-sm btn-danger"
                   aria-label="Remove one-time code"
                   onClick={() => void remove()}
                 >

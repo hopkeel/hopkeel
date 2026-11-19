@@ -4,6 +4,7 @@ import "./tunnels.css";
 import { isLive, runningByHost, startTunnel, stopTunnel, useTunnels } from "./store";
 import { remoteText } from "../../app/remoteText";
 import { IconButton } from "../../app/icons";
+import { stateText } from "./StartStop";
 
 const LETTER = { local: "L", remote: "R", dynamic: "D" } as const;
 
@@ -21,7 +22,10 @@ function TunnelsCard({ hostId }: { hostId: string }) {
               {LETTER[r.kind]} {r.bound_port ?? r.bind_port}
             </dt>
             <dd className="rail-tun">
-              <span className="tun-dot" data-dot={r.state} aria-label={r.state} />
+              <span className="tun-state" data-state={r.state}>
+                <span className="tun-dot" data-dot={r.state} aria-hidden="true" />
+                {stateText(r)}
+              </span>
               <span className="mono">
                 {r.kind === "dynamic" ? "SOCKS" : `→ ${r.target_host ?? ""}:${r.target_port ?? ""}`}
               </span>

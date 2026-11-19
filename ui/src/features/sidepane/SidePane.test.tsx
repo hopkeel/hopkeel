@@ -99,8 +99,8 @@ it("maximize hides canvas and Esc restores", async () => {
   await addView(user, "Two");
   await user.click(screen.getByRole("button", { name: "Maximize One" }));
   expect(pane()?.max).toBe("test.one");
-  // The board's single header: tab › view, and Restore as the ⤡ icon (A-08) with Esc in its tooltip; no Add view.
-  expect(screen.getByRole("button", { name: "Restore" })).toHaveAttribute("title", "Restore (Esc)");
+  // The board's single header: tab › view, and a visible Restore with the Esc hint; no Add view.
+  expect(screen.getByRole("button", { name: "Restore" })).toHaveTextContent("Restore Esc");
   expect(screen.queryByRole("button", { name: "Add view" })).toBeNull();
   // Hidden by maximize, still mounted (R-19).
   expect(screen.getByText("two").closest("[data-region]")?.hasAttribute("hidden")).toBe(true);

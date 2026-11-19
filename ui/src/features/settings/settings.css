@@ -695,8 +695,10 @@
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
+/* A-08 rule 2: forgetting answers commits at once, so it carries the danger style. */
 .ext-forget {
   margin-left: 21px;
+  color: var(--danger);
 }
 .ext-note:empty {
   display: none;
