@@ -132,8 +132,8 @@ pub struct AppState {
     pub prompt_timeout: Duration,
     /// Serialises the read-modify-write of `recent.json`.
     pub recent_lock: Mutex<()>,
-    /// Held for a whole setup, recover, passphrase change or `unlock-totp.age` write, so two writers of the key files
-    /// never overlap.
+    /// Held for a whole setup, unlock, recover, passphrase change or `unlock-totp.age` write, so two writers of the
+    /// key files never overlap.
     pub key_file_lock: Mutex<()>,
     /// `Some` while the app is in `NeedsCode`. `inner` stays `None`, so every vault command answers `Locked`.
     pub needs_code: Mutex<Option<NeedsCode>>,

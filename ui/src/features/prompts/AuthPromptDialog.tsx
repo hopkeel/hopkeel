@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import type { KiPrompt, PromptKind } from "../../bindings";
 import { CodeRing } from "../totp/CodeRing";
 import { DIALOG_MODAL } from "./dialog";
+import { WaitedCode } from "./WaitedCode";
 import "../totp/totp.css";
 import "./prompts.css";
 
@@ -36,17 +37,6 @@ export function AuthPromptDialog({
   const filled = prompts.findIndex((p) => p.vault_code !== null);
   // Sent by itself only when the code is the whole answer; with other prompts it is filled and waits.
   const [counting, setCounting] = useState(filled >= 0 && prompts.length === 1 && !waited);
-  const [refreshErr, setRefreshErr] = useState<string | null>(null);
-  const refresh = async () => {
-    if (!onRefresh) return;
-    try {
-      const code = await onRefresh();
-      setVals((v) => v.map((x, j) => (j === filled ? code : x)));
-      setRefreshErr(null);
-    } catch {
-      setRefreshErr("Could not get the current code. Type it from your authenticator app.");
-    }
-  };
   const [left, setLeft] = useState(SEND_IN);
   const [announce, setAnnounce] = useState("");
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
@@ -130,21 +120,12 @@ export function AuthPromptDialog({
                 Filled from the vault · sends in {left} s
               </span>
             ) : waited && filled >= 0 ? (
-              <span className="totp-filled">
-                Filled from the vault · it may have expired while this waited
-                {onRefresh && (
-                  <button type="button" className="btn btn-sm" onClick={() => void refresh()}>
-                    Refresh code
-                  </button>
-                )}
-              </span>
+              <WaitedCode
+                onRefresh={onRefresh}
+                onCode={(code) => setVals((v) => v.map((x, j) => (j === filled ? code : x)))}
+              />
             ) : (
               filled >= 0 && <span className="totp-filled">Filled from the vault</span>
-            )}
-            {refreshErr && (
-              <span role="alert" className="err">
-                {refreshErr}
-              </span>
             )}
             <span role="status" className="sr">
               {announce}
