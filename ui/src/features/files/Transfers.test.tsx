@@ -197,12 +197,24 @@ it("the conflict dialog keeps text buttons", async () => {
     expect(within(dlg).getByRole("button", { name: n })).toHaveTextContent(n);
 });
 
-it("the note alert's Dismiss keeps its text", () => {
+it("the note alert's Dismiss is the × icon (A-08 Close / dismiss)", () => {
   render(<Transfers tabId="t1" ask />);
   act(() =>
     useFiles.setState({ tabs: { t1: { path: "/", host: null, filter: "", hidden: false, rev: 0, note: "n" } } }),
   );
-  expect(screen.getByRole("button", { name: "Dismiss" })).toHaveTextContent("Dismiss");
+  const b = screen.getByRole("button", { name: "Dismiss" });
+  expect(b).toHaveTextContent("");
+  expect(b).toHaveAttribute("title", "Dismiss");
+});
+
+it("Cancel is the filled square; a failed row's Retry is the circular arrow, shown without hover", () => {
+  render(<Transfers tabId="t1" ask={false} />);
+  put(ev("x", { type: "Failed", data: "boom" }));
+  const cancel = screen.getByRole("button", { name: "Cancel x.bin" });
+  expect(cancel.querySelector("rect")).toHaveAttribute("fill", "currentColor");
+  const retry = screen.getByRole("button", { name: "Retry x.bin" });
+  expect(retry).toBeVisible();
+  expect(retry.querySelector("path")).toHaveAttribute("d", "M3 8a5 5 0 1 1 1.5 3.5M3 12V8.5h3.5");
 });
 
 it("dialog button rows carry fv-dlg-actions (nowrap)", async () => {

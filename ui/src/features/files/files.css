@@ -17,10 +17,6 @@
   opacity: 0.5;
   cursor: default;
 }
-.fv-tools .sp-btn[aria-pressed="true"] {
-  background: var(--selected-bg);
-  border-color: var(--selected-line);
-}
 .fv-filter {
   width: 120px;
   min-width: 0;
@@ -34,9 +30,7 @@
 .fv-grid:focus-visible,
 .fv-filter:focus-visible,
 .fv-row:focus-visible,
-.fv-crumb:focus-visible,
-.fv-tbtn:focus-visible,
-.fv-ibtn:focus-visible {
+.fv-crumb:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
@@ -239,37 +233,8 @@
   justify-content: flex-end;
   gap: 6px;
 }
-.fv-ibtn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  padding: 0;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-dim);
-  cursor: pointer;
-}
-.fv-ibtn:hover {
-  border-color: var(--border-soft);
-  color: var(--text);
-}
 .fv-dlg-actions .btn {
   white-space: nowrap;
-}
-.fv-tbtn {
-  white-space: nowrap;
-  min-width: 72px;
-  height: 28px;
-  padding: 0 10px;
-  border: 1px solid var(--border-soft);
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text);
-  font: 13px var(--font-ui);
-  cursor: pointer;
 }
 .fv-tmsg {
   grid-column: 1 / -1;

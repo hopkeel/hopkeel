@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Confirm } from "../hosts/common";
+import { IconButton } from "../../app/icons";
 import { stopEdit, useEdits } from "./useEdits";
 import { remoteText } from "../../app/remoteText";
 
@@ -21,16 +22,14 @@ export function Edits({ tabId }: { tabId: string }) {
           {rows.map(([k, r]) => (
             <div key={k} className="fv-trow fv-erow">
               <span className="fv-tlabel">Editing {remoteText(r.name)}</span>
-              <span className="fv-tdetail">{remoteText(r.note)}</span>
+              <span className="fv-tdetail">{r.stopping ? "saving…" : remoteText(r.note)}</span>
               <span className="fv-tacts">
-                <button
-                  className="fv-tbtn"
-                  aria-label={`Stop editing ${remoteText(r.name)}`}
+                <IconButton
+                  icon="stop"
+                  label={`Stop editing ${remoteText(r.name)}`}
                   disabled={r.stopping}
                   onClick={() => void stop(k)}
-                >
-                  {r.stopping ? "saving…" : "Stop"}
-                </button>
+                />
               </span>
             </div>
           ))}

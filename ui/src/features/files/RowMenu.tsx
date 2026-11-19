@@ -1,6 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import type { RemoteEntryDto } from "../../bindings";
 import { remoteText } from "../../app/remoteText";
+import { Icon } from "../../app/icons";
 
 export type RowAction = "download" | "rename" | "chmod" | "edit" | "copy" | "delete";
 const ITEMS: [RowAction, string][] = [
@@ -20,13 +21,10 @@ export function RowMenu({ entry, onAction }: { entry: RemoteEntryDto; onAction: 
       <Menu.Trigger
         className="sp-ib fv-more"
         aria-label={`Actions for ${remoteText(entry.name)}`}
+        title={`Actions for ${remoteText(entry.name)}`}
         onClick={(e) => e.stopPropagation()}
       >
-        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-          <circle cx="3" cy="7" r="1.3" fill="currentColor" />
-          <circle cx="7" cy="7" r="1.3" fill="currentColor" />
-          <circle cx="11" cy="7" r="1.3" fill="currentColor" />
-        </svg>
+        <Icon name="more" />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="rcard-menu-pos" align="end" sideOffset={3} collisionPadding={0}>

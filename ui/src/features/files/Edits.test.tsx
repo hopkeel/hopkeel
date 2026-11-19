@@ -185,7 +185,8 @@ it("Stop shows saving… and is disabled while the final upload runs; other erro
   await userEvent.click(screen.getByRole("button", { name: "Stop editing app.conf" }));
   const b = await screen.findByRole("button", { name: "Stop editing app.conf" });
   expect(b).toBeDisabled();
-  expect(b).toHaveTextContent("saving…");
+  expect(b).toHaveTextContent("");
+  expect(screen.getByText("saving…")).toBeInTheDocument();
   await act(async () => fail({ kind: "Io", message: "disk exploded", details: null }));
   expect(await screen.findByText("disk exploded")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Stop editing app.conf" })).toBeEnabled();

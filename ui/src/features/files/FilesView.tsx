@@ -1,4 +1,5 @@
 import { useRef, useState, type DragEvent } from "react";
+import { Icon, IconButton } from "../../app/icons";
 import { OS_DROP_ATTR, OS_FILE_DROP } from "../../app/platform";
 import type { RemoteEntryDto } from "../../bindings";
 import { useHosts } from "../../state/hosts";
@@ -71,11 +72,15 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
     >
       <div className="fv-tools">
         <button className="sp-btn" disabled={!id || !path} onClick={ops.pickUpload}>
+          <Icon name="upload" />
           Upload
         </button>
-        <button className="sp-btn" disabled={!id || !path} onClick={() => setDialog({ kind: "mkdir" })}>
-          New folder
-        </button>
+        <IconButton
+          icon="add"
+          label="New folder"
+          disabled={!id || !path}
+          onClick={() => setDialog({ kind: "mkdir" })}
+        />
         <input
           type="search"
           className="fv-filter"
@@ -85,18 +90,18 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
           onChange={(e) => setFiles(tabId, { filter: e.target.value })}
         />
         <span className="sp-grow" />
-        <button className="sp-btn" aria-pressed={hidden} onClick={() => setFiles(tabId, { hidden: !hidden })}>
-          Show hidden
-        </button>
+        <IconButton
+          icon={hidden ? "eye" : "eyeOff"}
+          label="Show hidden files"
+          aria-pressed={hidden}
+          onClick={() => setFiles(tabId, { hidden: !hidden })}
+        />
       </div>
       {path && <Breadcrumbs path={path} onGo={go} />}
       {hint && <p className="fv-note">{NO_DROP_HINT}</p>}
       {warning && seen !== warning && (
         <p role="status" className="fv-note fv-warn">
-          {warning}{" "}
-          <button className="fv-tbtn" onClick={() => setSeen(warning)}>
-            Dismiss
-          </button>
+          {warning} <IconButton icon="close" label="Dismiss" onClick={() => setSeen(warning)} />
         </p>
       )}
       {(session.error ?? listing?.error) && (

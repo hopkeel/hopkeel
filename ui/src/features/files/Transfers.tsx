@@ -3,6 +3,7 @@ import { bytes } from "../tunnels/store";
 import { ConflictDialog } from "./ConflictDialog";
 import { setFiles, transferAction, useFiles, useTabFiles, type Row } from "./useSftp";
 import { remoteText } from "../../app/remoteText";
+import { IconButton, type IconName } from "../../app/icons";
 
 type Action = Parameters<typeof transferAction>[1];
 const ACTIONS: Record<Row["state"]["type"], Action[]> = {
@@ -16,13 +17,8 @@ const ACTIONS: Record<Row["state"]["type"], Action[]> = {
   Cancelled: [],
 };
 
-// Inline stroke glyphs, 14px, currentColor (A-08).
-const ICONS: Record<Action, string> = {
-  Pause: "M6 4v8M10 4v8",
-  Resume: "M5 3.5v9l7-4.5z",
-  Cancel: "M4 4l8 8M12 4l-8 8",
-  Dismiss: "M4 4l8 8M12 4l-8 8",
-};
+// A-08 table: Cancel is "stop a running task" (filled square).
+const ICONS: Record<Action, IconName> = { Pause: "pause", Resume: "play", Cancel: "stop", Dismiss: "close" };
 
 const pct = (r: Row) =>
   r.state.type === "Done" ? 100 : r.last?.total ? Math.round((r.last.done / r.last.total) * 100) : 0;
@@ -68,31 +64,14 @@ function TransferRow({ r }: { r: Row }) {
       <span className="fv-tacts">
         {ACTIONS[r.state.type].map((a) => {
           // A failed row's Resume is shown as Retry (same action); always visible.
-          const text = `${a === "Resume" && r.state.type === "Failed" ? "Retry" : a} ${name}`;
+          const retry = a === "Resume" && r.state.type === "Failed";
           return (
-            <button
+            <IconButton
               key={a}
-              className="fv-ibtn"
-              aria-label={text}
-              title={text}
+              icon={retry ? "refresh" : ICONS[a]}
+              label={`${retry ? "Retry" : a} ${name}`}
               onClick={() => void transferAction(r, a)}
-            >
-              <svg
-                width="14"
-                height="14"
-                viewBox="0 0 16 16"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="1.5"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-                aria-hidden="true"
-              >
-                <path
-                  d={a === "Resume" && r.state.type === "Failed" ? "M3 8a5 5 0 1 1 1.5 3.5M3 12V8.5h3.5" : ICONS[a]}
-                />
-              </svg>
-            </button>
+            />
           );
         })}
       </span>
@@ -136,10 +115,7 @@ export function Transfers({ tabId, ask }: { tabId: string; ask: boolean }) {
       </div>
       {note && (
         <p role="alert" className="err fv-note">
-          {note}{" "}
-          <button className="fv-tbtn" onClick={() => setFiles(tabId, { note: null })}>
-            Dismiss
-          </button>
+          {note} <IconButton icon="close" label="Dismiss" onClick={() => setFiles(tabId, { note: null })} />
         </p>
       )}
       {rows.map((r) => (

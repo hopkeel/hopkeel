@@ -104,9 +104,22 @@ it("lists dirs first and hides dotfiles until Show hidden", async () => {
   await view();
   expect(names()).toEqual(["2026-11-12", "2026-11-18", "current", "deploy.log"]);
   expect(screen.getByRole("row", { name: "current" })).toHaveTextContent("→ 2026-11-18");
-  await userEvent.click(screen.getByRole("button", { name: "Show hidden" }));
+  await userEvent.click(screen.getByRole("button", { name: "Show hidden files" }));
   expect(names()).toEqual(["2026-11-12", "2026-11-18", ".env.production", "current", "deploy.log"]);
-  expect(screen.getByRole("button", { name: "Show hidden" })).toHaveAttribute("aria-pressed", "true");
+  expect(screen.getByRole("button", { name: "Show hidden files" })).toHaveAttribute("aria-pressed", "true");
+});
+
+it("toolbar per A-08 / P65: Upload is icon + text, New folder and Show hidden are icon-only", async () => {
+  await view();
+  const up = screen.getByRole("button", { name: "Upload" });
+  expect(up).toHaveTextContent("Upload");
+  expect(up.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+  const mk = screen.getByRole("button", { name: "New folder" });
+  expect(mk).toHaveTextContent("");
+  expect(mk).toHaveAttribute("title", "New folder");
+  const hid = screen.getByRole("button", { name: "Show hidden files" });
+  expect(hid).toHaveTextContent("");
+  expect(hid).toHaveAttribute("aria-pressed", "false");
 });
 
 it("Backspace goes to parent", async () => {

@@ -488,6 +488,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | More actions | ⋯ | icon, opens a menu (menu items are text) |
   | Maximize / restore a region | ⤢ / ⤡ | icon |
   | View toggle (list / grid) | rows / grid | icon, `aria-pressed` |
+  | Show / hide hidden items | eye / eye with slash | icon, aria-pressed |
   | Settings | gear | icon |
   | Delete / remove / discard | — | text (rule 2) |
   | Anything not listed | — | text (rule 4) |
