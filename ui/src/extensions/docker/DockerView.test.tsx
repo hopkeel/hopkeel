@@ -222,6 +222,43 @@ it("inspect never puts env values, Args or CreateCommand in the page (P41)", asy
   }
 });
 
+it("inspect leaves out healthcheck output (P41)", async () => {
+  const sick = inspect.replace(
+    '"State":{',
+    '"State":{"Health":{"Status":"unhealthy","FailingStreak":3,"Log":[{"Output":"token=s3cret"}]},',
+  );
+  exec.mockImplementation((r: unknown, e: string, command: string) =>
+    command === "inspect" ? Promise.resolve(out(sick)) : answer(r, e, command),
+  );
+  view(true);
+  await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
+  await userEvent.click(screen.getByRole("tab", { name: "Inspect" }));
+  expect(await screen.findByText(/"FailingStreak": 3/)).toBeInTheDocument();
+  expect(document.body.textContent).not.toMatch(/s3cret|"Log"/);
+});
+
+it("a partial system clean up says which steps ran", async () => {
+  exec.mockImplementation((r: unknown, e: string, command: string, args: string[]) =>
+    command === "prune" && args[1] === "image prune -a -f"
+      ? Promise.resolve(out("Error: image is being used\n", 1))
+      : answer(r, e, command),
+  );
+  view(true);
+  await userEvent.click(await screen.findByRole("button", { name: "Clean up" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: /System clean up/ }));
+  const dlg = await screen.findByRole("dialog");
+  await userEvent.click(await within(dlg).findByRole("button", { name: /^Remove 6/ }));
+  expect(
+    await within(dlg).findByText(
+      "Removed stopped containers; removing unused images failed: Error: image is being used",
+    ),
+  ).toBeInTheDocument();
+  expect(calls("prune")).toEqual([
+    ["docker", "container prune -f"],
+    ["docker", "image prune -a -f"],
+  ]);
+});
+
 it("sudo's command not found is No Docker", async () => {
   act(() => setOption("docker", "cmd", "sudo -n docker"));
   exec.mockResolvedValue(out("sudo: docker: command not found\n", 1));

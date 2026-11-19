@@ -54,11 +54,21 @@ const KINDS: readonly {
 type Kind = (typeof KINDS)[number];
 const SHOWN = 100;
 
-/** Runs `k`'s prunes in order, stopping at the first failure; null when all succeeded. */
+/** Each prune step as done, and as doing. */
+const STEP: Record<string, [string, string]> = {
+  "container prune -f": ["Removed stopped containers", "removing stopped containers"],
+  "image prune -a -f": ["Removed unused images", "removing unused images"],
+  "builder prune -a -f": ["Cleared build cache", "clearing build cache"],
+};
+
+/** Runs `k`'s prunes in order, stopping at the first failure; null when all succeeded. A failure after a step ran
+ * says which ran ("Removed stopped containers; removing unused images failed: …"). */
 async function prune(d: DockerCtx, k: Kind): Promise<string | null> {
+  const done: string[] = [];
   for (const v of k.values) {
     const e = await d.run("prune", [v]);
-    if (e) return e;
+    if (e) return done.length ? `${done.join("; ")}; ${STEP[v]?.[1] ?? v} failed: ${e}` : e;
+    done.push(STEP[v]?.[0] ?? v);
   }
   return null;
 }

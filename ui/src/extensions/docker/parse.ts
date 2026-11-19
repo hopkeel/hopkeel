@@ -209,12 +209,19 @@ export function previewItems(out: string, kind: PruneKind): Item[] {
   const v = jsonLines(out).find(isObj);
   if (!v) return [];
   const cs = list(v, "Containers");
-  /** The containers using image `i` (by name, or by an id prefix of 12+ hex digits). */
+  const rows = list(v, "Images");
+  /** A container's image reference as an image id: a tag resolved through the image rows (a multi-tag image has one
+   * row per tag, all with its id), or an id (prefix of 12+ hex digits) as is. */
+  const idOf = (r: string) => {
+    const row = rows.find((i) => `${str(i.Repository)}:${str(i.Tag)}` === withTag(r));
+    if (row) return hex(str(row.ID));
+    return /^[0-9a-f]{12,64}$/.test(hex(r)) ? hex(r) : null;
+  };
+  /** The containers using image `i`, matched by image id whatever tag they name it by. */
   const users = (i: Obj) =>
     cs.filter((c) => {
-      const r = str(c.Image);
-      if (withTag(r) === `${str(i.Repository)}:${str(i.Tag)}`) return true;
-      return /^[0-9a-f]{12,64}$/.test(hex(r)) && hex(str(i.ID)).startsWith(hex(r));
+      const id = idOf(str(c.Image));
+      return id !== null && hex(str(i.ID)).startsWith(id);
     });
   const unused = (i: Obj, cascade: boolean) => {
     if (str(i.Containers) === "0") return true;
@@ -222,7 +229,7 @@ export function previewItems(out: string, kind: PruneKind): Item[] {
     return cascade && u.length === Number(str(i.Containers)) && u.every((c) => STOPPED.includes(str(c.State)));
   };
   const images = (cascade = false) =>
-    list(v, "Images")
+    rows
       .filter((i) => unused(i, cascade))
       .map((i) => ({
         name: str(i.Repository) && str(i.Repository) !== "<none>" ? `${str(i.Repository)}:${str(i.Tag)}` : str(i.ID),
@@ -286,8 +293,14 @@ export function parseInspect(out: string): Details | null {
   const host = isObj(v.HostConfig) && isObj(v.HostConfig.RestartPolicy) ? v.HostConfig.RestartPolicy : {};
   const mounts = Array.isArray(v.Mounts) ? v.Mounts.filter(isObj) : [];
   // Ruling P41: only these fields reach the page. Anything else (Args, CreateCommand, Env values…) may hold secrets.
+  const state = isObj(v.State) ? v.State : {};
   const shown = {
-    ...pick(v, ["Id", "Name", "Created", "State", "Image"]),
+    ...pick(v, ["Id", "Name", "Created", "Image"]),
+    // Not State.Health.Log: healthcheck output may print secrets.
+    State: {
+      ...pick(state, ["Status", "Running", "Paused", "Restarting", "ExitCode", "StartedAt", "FinishedAt"]),
+      ...(isObj(state.Health) ? { Health: pick(state.Health, ["Status", "FailingStreak"]) } : {}),
+    },
     Config: {
       ...pick(cfg, ["Image", "Cmd", "Entrypoint", "WorkingDir", "Labels"]),
       Env: env.map(([k]) => `${k}=${MASK}`),

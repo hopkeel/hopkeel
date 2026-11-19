@@ -117,6 +117,16 @@ it("prune preview lists exactly what each prune removes", () => {
     "mount / from exec /bin/sh -c npm ci",
   ]);
   expect(previewItems("junk", "image")).toEqual([]);
+  // A two-tag image used only by a stopped container under its second tag: both tags go (matched by image id).
+  const tags = JSON.stringify({
+    Images: [
+      { Containers: "1", ID: "sha256:abcd", Repository: "acme/tool", Tag: "1.0", Size: "50MB" },
+      { Containers: "1", ID: "sha256:abcd", Repository: "acme/tool", Tag: "stable", Size: "50MB" },
+    ],
+    Containers: [{ Names: "tool-run", Image: "acme/tool:stable", State: "exited", Size: "1MB" }],
+  });
+  expect(previewItems(tags, "system").map((i) => i.name)).toEqual(["tool-run", "acme/tool:1.0", "acme/tool:stable"]);
+  expect(previewItems(tags, "image")).toEqual([]);
 });
 
 it("inspect: env split at the first =; the text is an allow-list with env values masked (P41)", () => {
