@@ -73,6 +73,8 @@ pub struct KeySummary {
     pub vault: String,
     /// Identity ids that use this key.
     pub used_by: Vec<String>,
+    /// Hosts whose resolved identity uses this key: what a rotation installs on.
+    pub hosts: u32,
     /// YYYY-MM-DD.
     pub created: String,
 }
@@ -91,6 +93,7 @@ fn summary(u: &Unlocked, k: &SshKey) -> KeySummary {
         has_passphrase: k.encrypted || k.passphrase.is_some(),
         vault: u.vault.id().to_string(),
         used_by: used_by(u, k.id),
+        hosts: u32::try_from(keys::hosts_using_key(&u.vault, k.id).len()).unwrap_or(u32::MAX),
         created: k.created.clone(),
     }
 }
@@ -274,8 +277,8 @@ pub struct HostStep {
     pub step: KeyStep,
 }
 
-/// The key a rotation generates.
-#[derive(Debug, Clone, Deserialize, Type)]
+/// The key a rotation generates. No `Debug`: it carries the passphrase (RS-10).
+#[derive(Deserialize, Type)]
 pub struct NewKeyForm {
     /// 1–128 characters.
     pub label: String,
@@ -496,10 +499,10 @@ impl AppState {
             .collect();
 
         // Step 3: one commit, only when every host verified and nothing cancelled.
-        let commit = if verified.len() != hosts.len() {
-            Err("Another host failed; nothing was switched".to_owned())
-        } else if !matches!(stop.has_changed(), Ok(false)) {
+        let commit = if !matches!(stop.has_changed(), Ok(false)) {
             Err("Cancelled".to_owned())
+        } else if verified.len() != hosts.len() {
+            Err("Another host failed; nothing was switched".to_owned())
         } else {
             let new = NewKey::clone(&new);
             blocking(self, move |s| {
@@ -1060,6 +1063,38 @@ mod tests {
         })
         .await;
         hold.abort();
+        assert_eq!(key_of(&s, &ident), old.id);
+        assert_eq!(
+            s.list_keys().unwrap().len(),
+            1,
+            "the new key was never sealed"
+        );
+    }
+
+    #[tokio::test]
+    async fn lock_before_commit_changes_nothing() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let old = s
+            .generate_key("old".into(), None, None, vault_id(&s))
+            .unwrap();
+        let ident = key_identity(&s, "ops", "ops", &old.id);
+        let (h, hold) = silent_host(&s, &ident).await;
+        let (seen, sink) = recorder();
+        s.rotate_key(quiet(), old.id.clone(), rotation("new"), sink)
+            .unwrap();
+        crate::commands::session::tests::until("connecting", || {
+            finals(&seen).get(&h) == Some(&KeyStep::Connecting)
+        })
+        .await;
+        s.lock().await.unwrap();
+        crate::commands::session::tests::until("cancelled", || {
+            finals(&seen).get(&h) == Some(&KeyStep::Failed("Cancelled".into()))
+        })
+        .await;
+        hold.abort();
+        assert!(guard(&s.runs).is_empty());
+        s.unlock("correct horse battery".into()).unwrap();
         assert_eq!(key_of(&s, &ident), old.id);
         assert_eq!(
             s.list_keys().unwrap().len(),

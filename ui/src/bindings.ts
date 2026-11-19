@@ -374,6 +374,8 @@ export type KeySummary = {
 	vault: string,
 	/**  Identity ids that use this key. */
 	used_by: string[],
+	/**  Hosts whose resolved identity uses this key: what a rotation installs on. */
+	hosts: number,
 	/**  YYYY-MM-DD. */
 	created: string,
 };
@@ -438,7 +440,7 @@ export type MismatchDetails = {
 	sources: PinSource[],
 };
 
-/**  The key a rotation generates. */
+/**  The key a rotation generates. No `Debug`: it carries the passphrase (RS-10). */
 export type NewKeyForm = {
 	/**  1–128 characters. */
 	label: string,

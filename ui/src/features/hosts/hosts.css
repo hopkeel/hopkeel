@@ -652,3 +652,17 @@ textarea {
   padding-left: 38px;
   font-size: 12px;
 }
+/* Keys › Install on hosts… / Rotate…: the host picker and each host's step. */
+.key-hosts {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  max-height: 18rem;
+  overflow: auto;
+}
+.key-steps td {
+  overflow-wrap: anywhere;
+}
+.key-rotate {
+  width: 100%;
+}

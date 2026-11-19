@@ -4,6 +4,8 @@ import { commands, type ImportReportDto, type KeySummary, type KeyType } from ".
 import { errText, mutate, useHosts } from "../../state/hosts";
 import { Confirm, Modal, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
+import { InstallKeyDialog } from "./InstallKeyDialog";
+import { RotateKeyDialog } from "./RotateKeyDialog";
 
 const DAY = 86_400_000;
 function age(created: string, now = Date.now()) {
@@ -132,6 +134,7 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
   const [rename, setRename] = useState<string | null>(null);
   const [pass, setPass] = useState<{ old: string; next: string } | null>(null);
   const [confirm, setConfirm] = useState(false);
+  const [hostsDialog, setHostsDialog] = useState<"install" | "rotate" | null>(null);
   const a = age(k.created);
   useEffect(() => {
     commands.publicKey(k.id).then(setPub, (e) => setErr(errText(e)));
@@ -180,7 +183,24 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
       </div>
       <h4>Used by</h4>
       <p>{usedBy.length ? usedBy.map((u) => `Identity ${u}`).join(", ") : <span className="dim">Nothing yet</span>}</p>
-
+      <div className="row">
+        <button className="btn btn-sm" onClick={() => setHostsDialog("install")}>
+          Install on hosts…
+        </button>
+      </div>
+      <button
+        className="btn btn-primary key-rotate"
+        disabled={k.hosts === 0}
+        aria-describedby={k.hosts === 0 ? `nohosts-${k.id}` : undefined}
+        onClick={() => setHostsDialog("rotate")}
+      >
+        Rotate…
+      </button>
+      {k.hosts === 0 && (
+        <p id={`nohosts-${k.id}`} className="dim small">
+          No host signs in with this key, so there is nothing to rotate.
+        </p>
+      )}
       {rename !== null ? (
         <form
           className="row"
@@ -259,6 +279,8 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
           {err}
         </p>
       )}
+      {hostsDialog === "install" && <InstallKeyDialog k={k} onClose={() => setHostsDialog(null)} />}
+      {hostsDialog === "rotate" && <RotateKeyDialog k={k} onClose={() => setHostsDialog(null)} />}
       {confirm && (
         <Confirm
           title={`Delete ${k.label}?`}

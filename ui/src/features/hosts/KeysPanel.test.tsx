@@ -21,6 +21,7 @@ it("KeysPanel delete disabled with reason while in use", async () => {
         has_passphrase: false,
         vault: "v",
         used_by: ["i1"],
+        hosts: 2,
         created: "2020-01-01",
       },
     ],
@@ -28,5 +29,6 @@ it("KeysPanel delete disabled with reason while in use", async () => {
   render(<KeysPanel />);
   await userEvent.click(screen.getByRole("row", { name: /ops-2020/ }));
   expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Rotate…" })).toBeEnabled();
   expect(screen.getByText("Can't delete while an identity uses it.")).toBeInTheDocument();
 });
