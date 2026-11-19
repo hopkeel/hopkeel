@@ -72,7 +72,10 @@ it("a wrong current passphrase shows inline on that field and keeps the others",
   await openDialog();
   await fill("not it at all", NEW, NEW);
   await userEvent.click(submit());
-  expect(await screen.findByText("Current passphrase is incorrect")).toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Current passphrase is incorrect");
+  await waitFor(() => expect(field("Current passphrase")).toHaveFocus());
+  const cur = field("Current passphrase") as HTMLInputElement; // getByLabelText returns HTMLElement; it is the input
+  expect([cur.selectionStart, cur.selectionEnd]).toEqual([0, "not it at all".length]);
   expect(field("Current passphrase")).toHaveAttribute("aria-invalid", "true");
   expect(field("Current passphrase")).toHaveAccessibleDescription("Current passphrase is incorrect");
   expect(field("New passphrase")).toHaveValue(NEW);
@@ -118,4 +121,16 @@ it("a request from the palette shows Security and opens the dialog", async () =>
   // hidden: the modal hides the page behind it from assistive tech.
   expect(screen.getByRole("button", { name: "Security", hidden: true })).toHaveAttribute("aria-current", "page");
   expect(useUi.getState().settingsFocus).toBeNull();
+});
+
+it("a stale Last changed load does not overwrite the value after a change", async () => {
+  let resolveAge: (d: number) => void = () => {};
+  age.mockReturnValue(new Promise<number>((r) => (resolveAge = r)));
+  change.mockResolvedValue(null);
+  await openDialog();
+  await fill("old passphrase!", NEW, NEW);
+  await userEvent.click(submit());
+  expect(await screen.findByText(/Last changed today\./)).toBeInTheDocument();
+  await act(async () => resolveAge(40));
+  expect(screen.getByText(/Last changed today\./)).toBeInTheDocument();
 });

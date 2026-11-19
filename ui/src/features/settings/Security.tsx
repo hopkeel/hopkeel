@@ -11,8 +11,9 @@ export function Security() {
   useEffect(() => {
     let live = true;
     void commands.passphraseAgeDays().then(
-      (d) => live && setDays(d),
-      () => live && setDays(null), // shown only when known
+      // Keep a value set after a change ("today"): this load may resolve after it.
+      (d) => live && setDays((cur) => cur ?? d),
+      () => {}, // unknown: the sentence is left out
     );
     return () => {
       live = false;

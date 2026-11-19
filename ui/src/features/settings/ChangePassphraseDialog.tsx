@@ -1,5 +1,5 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { useState, type FormEvent } from "react";
+import { useRef, useState, type FormEvent } from "react";
 import { isAppError } from "../../app/guards";
 import { commands } from "../../bindings";
 import { DIALOG_MODAL } from "../prompts/dialog";
@@ -17,6 +17,7 @@ export function ChangePassphraseDialog({ onClose, onChanged }: { onClose: () => 
   const [wrong, setWrong] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const currentRef = useRef<HTMLInputElement>(null);
   const same = next !== "" && next === current;
   const ok = current !== "" && length(next) >= MIN && !same && next === again;
   const close = () => !busy && onClose();
@@ -31,8 +32,12 @@ export function ChangePassphraseDialog({ onClose, onChanged }: { onClose: () => 
       onChanged();
     } catch (x) {
       setBusy(false);
-      if (isAppError(x) && x.kind === "WrongPassphrase") setWrong(true);
-      else setErr(isAppError(x) ? x.message : "The passphrase could not be changed.");
+      if (isAppError(x) && x.kind === "WrongPassphrase") {
+        setWrong(true);
+        // Back to the field to retype; the submit button that had focus was disabled while busy.
+        currentRef.current?.focus();
+        currentRef.current?.select();
+      } else setErr(isAppError(x) ? x.message : "The passphrase could not be changed.");
     }
   }
 
@@ -48,6 +53,7 @@ export function ChangePassphraseDialog({ onClose, onChanged }: { onClose: () => 
                 Current passphrase
                 <input
                   type="password"
+                  ref={currentRef}
                   autoFocus
                   autoComplete="current-password"
                   value={current}
@@ -60,7 +66,7 @@ export function ChangePassphraseDialog({ onClose, onChanged }: { onClose: () => 
                 />
               </label>
               {wrong && (
-                <span id="cp-wrong" className="cp-err">
+                <span id="cp-wrong" role="alert" className="cp-err">
                   Current passphrase is incorrect
                 </span>
               )}
