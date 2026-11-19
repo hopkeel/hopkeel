@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { commands, type HostStep, type KeyEvent, type KeyStep } from "../../bindings";
 import { errText, useHosts } from "../../state/hosts";
 import { visible } from "../snippets/runs";
+import { StatusCell, type CellState } from "../../app/StatusCell";
 
 const BARE = new Set([
   "Queued",
@@ -56,6 +57,9 @@ export function isEnded(s: KeyStep): boolean {
 }
 
 const isFailed = (s: KeyStep) => s.type === "Failed" || s.type === "RemoveFailed";
+// "Not switched" carries a reason like a failure does, so it gets the cross too.
+const cellState = (s: KeyStep): CellState =>
+  !isEnded(s) ? "live" : isFailed(s) || s.type === "NotSwitched" ? "failed" : "ok";
 
 /** Reasons can carry remote text; they are shown neutralised. */
 export function stepText(s: KeyStep): string {
@@ -180,8 +184,8 @@ export function StepTable({ rows, rotation = false }: { rows: readonly Row[]; ro
           {rows.map((r) => (
             <tr key={r.hostId}>
               <td>{visible(label.get(r.hostId) ?? r.hostId)}</td>
-              <td className={isFailed(r.step) ? "err" : r.step.type === "NotSwitched" ? "warn-text" : undefined}>
-                {stepText(r.step)}
+              <td>
+                <StatusCell state={cellState(r.step)}>{stepText(r.step)}</StatusCell>
               </td>
             </tr>
           ))}

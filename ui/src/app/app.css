@@ -479,3 +479,32 @@ body:has([role="dialog"][data-open]) :is(.tablist, .new-tab, .bar-actions) {
 .panel-error p {
   margin: 0 0 8px;
 }
+
+/* A status cell may wrap (a long error stays in its column); the icon keeps its size at the first line. */
+.status-cell {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 6px;
+  max-width: 100%;
+  min-width: 0;
+}
+.status-cell > .icon {
+  flex: none;
+  margin-top: 2px;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .status-spin {
+    animation: status-spin 0.9s linear infinite;
+  }
+}
+@keyframes status-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+.status-cell[data-state="live"] {
+  color: var(--accent-text);
+}
+.status-cell[data-state="failed"] {
+  color: var(--warning);
+}

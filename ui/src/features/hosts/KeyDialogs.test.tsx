@@ -228,3 +228,25 @@ it("Cancel before the run id arrives is applied when it does", async () => {
   await act(async () => resolve("run9"));
   expect(commands.cancelRun).toHaveBeenCalledWith("run9");
 });
+
+it("step cells show an icon plus their text: spinner while working, check when done, cross with the reason (A-07)", async () => {
+  render(<InstallKeyDialog k={key} onClose={() => {}} />);
+  await userEvent.click(screen.getByRole("checkbox", { name: /web-1/ }));
+  await userEvent.click(screen.getByRole("checkbox", { name: /db-1/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Install" }));
+  send({ host_id: "h1", step: { type: "Installing" } });
+  send({ host_id: "h2", step: { type: "Queued" } });
+  const table = () => screen.getByRole("table", { name: "Hosts" });
+  const cell = (text: string) => {
+    const s = within(table()).getByText(text);
+    expect(s.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    return s;
+  };
+  expect(cell("Adding the key…").querySelector("svg")).toHaveClass("status-spin");
+  expect(cell("Waiting").querySelector("svg")).toHaveClass("status-spin");
+  send({ host_id: "h1", step: { type: "Added" } });
+  send({ host_id: "h2", step: { type: "Failed", data: "denied" } });
+  expect(cell("Added").querySelector("path")).toHaveAttribute("d", "M3 8.5 6.5 12 13 4.5");
+  expect(cell("denied").querySelector("path")).toHaveAttribute("d", "M4 4l8 8M12 4l-8 8");
+  expect(cell("denied")).toHaveAttribute("data-state", "failed");
+});

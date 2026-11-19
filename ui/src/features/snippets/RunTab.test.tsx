@@ -205,5 +205,5 @@ it("A-08 header: Cancel and Copy all icon-only, Re-run failed text, Run again…
   };
   expect(cell(1, "Exit 0").querySelector("path")).toHaveAttribute("d", "M3 8.5 6.5 12 13 4.5");
   expect(cell(2, "Connection refused").querySelector("path")).toHaveAttribute("d", "M4 4l8 8M12 4l-8 8");
-  expect(cell(3, "Running…").querySelector("svg")).toHaveClass("run-spin");
+  expect(cell(3, "Running…").querySelector("svg")).toHaveClass("status-spin");
 });

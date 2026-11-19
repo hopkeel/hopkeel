@@ -16,10 +16,8 @@ import {
   type Run,
 } from "./runs";
 import { Icon, IconButton } from "../../app/icons";
+import { StatusCell } from "../../app/StatusCell";
 import "./run.css";
-
-// A-08 status cell: icon plus text; colour is never the only signal (A-07).
-const STATE_ICON = { ok: "check", failed: "cross", live: "spinner" } as const;
 
 /** The Run tool tab: each multi-host run, newest first, with every host's status, exit code and output. */
 export function RunTab() {
@@ -124,10 +122,7 @@ function HostRow({ h }: { h: HostRun }) {
     <tr>
       <td className="run-host">{visible(h.label)}</td>
       <td>
-        <span className="run-state" data-state={state}>
-          <Icon name={STATE_ICON[state]} className={state === "live" ? "run-spin" : undefined} />
-          {visible(statusText(s))}
-        </span>
+        <StatusCell state={state}>{visible(statusText(s))}</StatusCell>
         {h.warning && <div className="warn-text run-note">{visible(h.warning)}</div>}
       </td>
       <td className="run-out-cell">
