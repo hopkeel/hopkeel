@@ -13,10 +13,23 @@ type Props = {
   onDragStart?: () => void;
   /** Pointer travel since the drag began, in px (x for vertical, y for horizontal). */
   onDrag: (delta: number) => void;
+  /** Called when a drag ends. */
+  onDragEnd?: () => void;
 };
 
 /** A focusable, draggable splitter. */
-export function Separator({ orientation, label, now, min, max, hidden, onStep, onDragStart, onDrag }: Props) {
+export function Separator({
+  orientation,
+  label,
+  now,
+  min,
+  max,
+  hidden,
+  onStep,
+  onDragStart,
+  onDrag,
+  onDragEnd,
+}: Props) {
   const start = useRef<number | null>(null);
   const vertical = orientation === "vertical";
   const coord = (e: PointerEvent) => (vertical ? e.clientX : e.clientY);
@@ -48,7 +61,10 @@ export function Separator({ orientation, label, now, min, max, hidden, onStep, o
       onPointerMove={(e) => {
         if (start.current !== null) onDrag(coord(e) - start.current);
       }}
-      onPointerUp={() => (start.current = null)}
+      onPointerUp={() => {
+        if (start.current !== null) onDragEnd?.();
+        start.current = null;
+      }}
       onPointerCancel={() => (start.current = null)}
     />
   );

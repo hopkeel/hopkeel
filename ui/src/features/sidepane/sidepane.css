@@ -2,14 +2,16 @@
 .sp {
   display: flex;
   flex-direction: column;
-  flex: none;
-  min-width: 0;
+  /* Gives way to the canvas minimum (240px), down to 320px. */
+  flex: 0 1 auto;
+  min-width: 320px;
   background: var(--ground);
   color: var(--text);
   font-size: 13px;
 }
 .sp[data-max] {
   flex: 1 1 0;
+  min-width: 0;
   width: auto;
 }
 .sp-vdiv,
@@ -141,4 +143,17 @@
   margin: 0;
   padding: 16px 12px;
   color: var(--text-dim);
+}
+.sp-maxhead {
+  gap: 8px;
+  padding: 0 8px 0 14px;
+  background: transparent;
+}
+.sp-maxhead .sp-maxnote {
+  margin: 0;
+}
+.sp-restore {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }

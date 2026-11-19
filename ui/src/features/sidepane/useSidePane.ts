@@ -1,6 +1,6 @@
 import { create } from "zustand";
-import { useSessions } from "../../state/sessions";
-import { availableViews, type SideViewCtx } from "./views";
+import { useSessions, type Session } from "../../state/sessions";
+import { availableViews, listSideViews, type SideViewCtx } from "./views";
 
 export const WIDTH_MIN = 320;
 export const WIDTH_MAX = 1040;
@@ -48,6 +48,38 @@ const rememberViews = (ctx: SideViewCtx, regions: Region[]) => {
 export const useSidePane = create<Store>(() => ({ tabs: {} }));
 export const CLOSED: PaneState = { open: false, width: WIDTH_DEFAULT, regions: [], max: null };
 export const usePane = (tabId: string) => useSidePane((s) => s.tabs[tabId] ?? CLOSED);
+export const usePaneOpen = (tabId: string) => useSidePane((s) => s.tabs[tabId]?.open ?? false);
+
+// A closed session takes its pane state with it.
+useSessions.subscribe((s, prev) => {
+  const gone = Object.keys(prev.sessions).filter((id) => !(id in s.sessions));
+  if (gone.some((id) => id in useSidePane.getState().tabs))
+    useSidePane.setState((st) => ({
+      tabs: Object.fromEntries(Object.entries(st.tabs).filter(([id]) => !gone.includes(id))),
+    }));
+});
+
+/** Regions whose view is registered and available here, in order; the others keep their place but render nothing. */
+export const shownRegions = (regions: readonly Region[], ctx: SideViewCtx): Region[] => {
+  const live = new Map(listSideViews().map((v) => [v.id, v]));
+  return regions.filter((r) => {
+    const v = live.get(r.viewId);
+    return v && (v.available?.(ctx) ?? true);
+  });
+};
+/** The maximized view, only while it is still shown: otherwise the pane and canvas behave as if nothing is maximized. */
+export const useMaxView = (ctx: SideViewCtx): string | null => {
+  const open = usePaneOpen(ctx.tabId);
+  const max = useSidePane((s) => s.tabs[ctx.tabId]?.max ?? null);
+  const regions = useSidePane((s) => s.tabs[ctx.tabId]?.regions);
+  return open && max && regions && shownRegions(regions, ctx).some((r) => r.viewId === max) ? max : null;
+};
+
+/** Pane width that leaves the canvas its minimum: shrinks to WIDTH_MIN before the canvas goes under CANVAS_MIN. */
+export const CANVAS_MIN = 240;
+const SEPARATOR = 6;
+export const fitWidth = (width: number, container: number | null): number =>
+  container === null ? width : Math.max(WIDTH_MIN, Math.min(width, container - CANVAS_MIN - SEPARATOR));
 
 const equal = (ids: string[]): Region[] => ids.map((viewId) => ({ viewId, size: 100 / ids.length }));
 const patch = (tabId: string, f: (p: PaneState) => Partial<PaneState>) =>
@@ -95,29 +127,41 @@ export const closeAll = (ctx: SideViewCtx) => {
   patch(ctx.tabId, () => ({ regions: [], open: false, max: null }));
 };
 export const setMax = (tabId: string, max: string | null) => patch(tabId, () => ({ max }));
-export const setWidth = (tabId: string, width: number) => {
+/** `persist` false while dragging: the device default is written once, when the drag ends. */
+export const setWidth = (tabId: string, width: number, persist = true) => {
   const w = clamp(Math.round(width), WIDTH_MIN, WIDTH_MAX);
   patch(tabId, () => ({ width: w }));
-  writePrefs({ width: w });
+  if (persist) writePrefs({ width: w });
 };
-/** Moves the boundary between region `i` and `i + 1` by `delta` percent; each keeps 20–80 % of the pair's share. */
-export const resizeRegions = (tabId: string, i: number, delta: number) =>
+export const persistWidth = (tabId: string) => {
+  const p = useSidePane.getState().tabs[tabId];
+  if (p) writePrefs({ width: p.width });
+};
+/** Region `a`'s share (%) of the pair it makes with its shown neighbour `b`. */
+export const pairShare = (aSize: number, bSize: number) => (aSize / (aSize + bSize)) * 100;
+/** Moves the boundary between shown neighbours `a` and `b` by `delta`; `a` keeps 20–80 % of the pair. */
+export const resizeRegions = (tabId: string, aId: string, bId: string, delta: number) =>
   patch(tabId, (p) => {
-    const a = p.regions[i];
-    const b = p.regions[i + 1];
+    const a = p.regions.find((r) => r.viewId === aId);
+    const b = p.regions.find((r) => r.viewId === bId);
     if (!a || !b) return {};
     const pair = a.size + b.size;
-    const size = clamp(a.size + delta, Math.min(SIZE_MIN, pair / 2), Math.max(pair - SIZE_MIN, pair / 2));
-    return {
-      regions: p.regions.map((r, j) => (j === i ? { ...r, size } : j === i + 1 ? { ...r, size: pair - size } : r)),
-    };
+    const size = clamp(a.size + delta, (pair * SIZE_MIN) / 100, (pair * SIZE_MAX) / 100);
+    return { regions: p.regions.map((r) => (r === a ? { ...r, size } : r === b ? { ...r, size: pair - size } : r)) };
   });
 
-/** The tab's side pane context: its session's route is `{ Session }` only for an SSH session that is up. */
-export const useSideCtx = (tabId: string): SideViewCtx => {
-  const hostId = useSessions((s) => s.sessions[tabId]?.hostId ?? null);
-  const backendId = useSessions((s) => s.sessions[tabId]?.backendId ?? null);
-  const local = useSessions((s) => !!s.sessions[tabId]?.target.local);
-  const up = useSessions((s) => s.sessions[tabId]?.state === "up");
-  return { tabId, hostId, backendId, route: !local && up && backendId ? { Session: backendId } : null };
+/** The tab's side pane context: its route is `{ Session }` only for an SSH session that is up. */
+export const sideCtxFor = (tabId: string, s: Session | undefined): SideViewCtx => {
+  const backendId = s?.backendId ?? null;
+  const route = s && !s.target.local && s.state === "up" && backendId ? { Session: backendId } : null;
+  return { tabId, hostId: s?.hostId ?? null, backendId, route };
 };
+export const useSideCtx = (tabId: string): SideViewCtx =>
+  sideCtxFor(
+    tabId,
+    useSessions((s) => s.sessions[tabId]),
+  );
+
+/** Moves focus into the tab's terminal, e.g. before the focused pane control unmounts. */
+export const focusTerminal = (tabId: string) =>
+  document.querySelector<HTMLElement>(`[id="panel-${tabId}"] .xterm-helper-textarea`)?.focus();

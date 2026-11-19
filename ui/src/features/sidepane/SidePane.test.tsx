@@ -1,13 +1,17 @@
 import { act, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { afterEach, beforeEach, expect, it } from "vitest";
+import { Menu } from "@base-ui/react/menu";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { PanelBoundary } from "../../app/PanelBoundary";
+import { useSessions } from "../../state/sessions";
 import { SidePane } from "./SidePane";
-import { closeAll, setWidth, togglePane, useSidePane, type PaneState } from "./useSidePane";
+import { CANVAS_MIN, fitWidth, setWidth, togglePane, useSidePane, type PaneState } from "./useSidePane";
 import { registerSideView, unregisterSideView, type SideViewCtx } from "./views";
 
 const ctx: SideViewCtx = { tabId: "t1", hostId: "h1", backendId: "b1", route: { Session: "b1" } };
 const pane = (id = "t1"): PaneState | undefined => useSidePane.getState().tabs[id];
-const IDS = ["test.one", "test.two"];
+const IDS = ["test.one", "test.two", "test.menu", "test.boom"];
+let oneAvailable = true;
 
 beforeEach(() => {
   localStorage.clear();
@@ -16,8 +20,35 @@ beforeEach(() => {
     id: "test.one",
     title: "One",
     order: 1,
+    available: () => oneAvailable,
     subtitle: () => "/srv",
     render: (c) => <p>one {String(c.maximized)}</p>,
+  });
+  oneAvailable = true;
+  registerSideView({
+    id: "test.menu",
+    title: "Menu",
+    order: 3,
+    render: () => (
+      <Menu.Root>
+        <Menu.Trigger>Actions</Menu.Trigger>
+        <Menu.Portal>
+          <Menu.Positioner>
+            <Menu.Popup>
+              <Menu.Item>Do it</Menu.Item>
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+    ),
+  });
+  registerSideView({
+    id: "test.boom",
+    title: "Boom",
+    order: 4,
+    render: () => {
+      throw new Error("view broke");
+    },
   });
   registerSideView({ id: "test.two", title: "Two", order: 2, render: () => <p>two</p> });
 });
@@ -66,10 +97,11 @@ it("maximize hides canvas and Esc restores", async () => {
   open();
   await addView(user, "One");
   await addView(user, "Two");
-  const btn = screen.getByRole("button", { name: "Maximize One" });
-  await user.click(btn);
+  await user.click(screen.getByRole("button", { name: "Maximize One" }));
   expect(pane()?.max).toBe("test.one");
-  expect(screen.getByText(/prod-db › One/).textContent).toContain("Esc restores");
+  // The board's single header: tab › view, and a visible Restore with the Esc hint; no Add view.
+  expect(screen.getByRole("button", { name: /Restore\s*Esc/ })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "+ Add view" })).toBeNull();
   // Hidden by maximize, still mounted (R-19).
   expect(screen.getByText("two").closest("[data-region]")?.hasAttribute("hidden")).toBe(true);
   await user.keyboard("{Escape}");
@@ -79,12 +111,131 @@ it("maximize hides canvas and Esc restores", async () => {
 it("Esc is ignored while a menu is open", async () => {
   const user = userEvent.setup();
   open();
+  await addView(user, "Menu");
+  await user.click(screen.getByRole("button", { name: "Maximize Menu" }));
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  await screen.findByRole("menuitem", { name: "Do it" });
+  await user.keyboard("{Escape}");
+  expect(pane()?.max).toBe("test.menu");
+});
+
+it("Restore button restores", async () => {
+  const user = userEvent.setup();
+  open();
   await addView(user, "One");
   await user.click(screen.getByRole("button", { name: "Maximize One" }));
-  await user.click(screen.getByRole("button", { name: "+ Add view" }));
-  await screen.findByRole("menuitem", { name: "Two" });
-  await user.keyboard("{Escape}");
-  expect(pane()?.max).toBe("test.one");
+  await user.click(screen.getByRole("button", { name: /Restore/ }));
+  expect(pane()?.max).toBeNull();
+});
+
+it("a maximized view that stops being available no longer maximizes the pane", async () => {
+  const user = userEvent.setup();
+  const { rerender } = open();
+  await addView(user, "One");
+  await addView(user, "Two");
+  await user.click(screen.getByRole("button", { name: "Maximize One" }));
+  oneAvailable = false;
+  rerender(<SidePane ctx={{ ...ctx, route: null }} tabTitle="prod-db" />);
+  expect(screen.queryByText(/Restore/)).toBeNull();
+  expect(screen.getByRole("button", { name: "+ Add view" })).toBeTruthy();
+  expect(screen.getByText("two").closest("[data-region]")?.hasAttribute("hidden")).toBe(false);
+});
+
+it("a view that throws shows the boundary fallback in its region only", async () => {
+  vi.spyOn(console, "error").mockImplementation(() => {});
+  const onCrash = vi.fn();
+  const user = userEvent.setup();
+  act(() => togglePane(ctx));
+  render(
+    <PanelBoundary onCrash={onCrash}>
+      <SidePane ctx={ctx} tabTitle="prod-db" />
+    </PanelBoundary>,
+  );
+  await addView(user, "Two");
+  await addView(user, "Boom");
+  expect(screen.getByRole("alert").textContent).toContain("This panel hit an error");
+  expect(screen.getByText("two")).toBeTruthy();
+  expect(onCrash).not.toHaveBeenCalled();
+  vi.restoreAllMocks();
+});
+
+it("a region drag is measured in its own pane, not another tab's", async () => {
+  const user = userEvent.setup();
+  const other = { ...ctx, tabId: "t0" };
+  act(() => togglePane(other));
+  act(() =>
+    useSidePane.setState((s) => ({
+      tabs: {
+        ...s.tabs,
+        t0: {
+          ...s.tabs.t0!,
+          regions: [
+            { viewId: "test.one", size: 50 },
+            { viewId: "test.two", size: 50 },
+          ],
+        },
+      },
+    })),
+  );
+  render(
+    <div hidden>
+      <SidePane ctx={other} tabTitle="other" />
+    </div>,
+  );
+  open();
+  await addView(user, "One");
+  await addView(user, "Two");
+  const rows = document.querySelectorAll<HTMLElement>(".sp-regions");
+  const mine = rows[rows.length - 1];
+  if (!mine) throw new Error("no regions");
+  Object.defineProperty(mine, "clientHeight", { value: 400 });
+  const seps = screen.getAllByRole("separator", { name: "Resize regions" });
+  const sep = seps[seps.length - 1];
+  if (!sep) throw new Error("no separator");
+  fireEvent.pointerDown(sep, { clientY: 100, pointerId: 1 });
+  fireEvent.pointerMove(sep, { clientY: 140, pointerId: 1 });
+  fireEvent.pointerUp(sep, { pointerId: 1 });
+  expect(pane()?.regions.map((r) => Math.round(r.size))).toEqual([60, 40]);
+});
+
+it("region separator reports its share of the pair and clamps to 20–80", async () => {
+  const user = userEvent.setup();
+  open();
+  await addView(user, "One");
+  await addView(user, "Two");
+  await addView(user, "Menu");
+  const sep = screen.getAllByRole("separator", { name: "Resize regions" })[0];
+  if (!sep) throw new Error("no separator");
+  expect(sep.getAttribute("aria-valuenow")).toBe("50");
+  for (let i = 0; i < 30; i++) fireEvent.keyDown(sep, { key: "ArrowDown" });
+  expect(sep.getAttribute("aria-valuenow")).toBe("80");
+  for (let i = 0; i < 30; i++) fireEvent.keyDown(sep, { key: "ArrowUp" });
+  expect(sep.getAttribute("aria-valuenow")).toBe("20");
+});
+
+it("fitWidth gives way to the canvas minimum but never below 320", () => {
+  expect(fitWidth(640, null)).toBe(640);
+  expect(fitWidth(640, 1400)).toBe(640);
+  expect(fitWidth(640, 800)).toBe(800 - CANVAS_MIN - 6);
+  expect(fitWidth(640, 500)).toBe(320);
+});
+
+it("returns focus to the terminal when the last region or all views close", async () => {
+  const panel = document.createElement("div");
+  panel.id = "panel-t1";
+  panel.innerHTML = '<textarea class="xterm-helper-textarea"></textarea>';
+  document.body.append(panel);
+  const user = userEvent.setup();
+  open();
+  await addView(user, "Two");
+  await user.click(screen.getByRole("button", { name: "Close Two" }));
+  expect(document.activeElement).toBe(panel.querySelector("textarea"));
+  (document.activeElement as HTMLElement).blur();
+  act(() => togglePane(ctx));
+  await addView(user, "Two");
+  await user.click(screen.getByRole("button", { name: "Close all views" }));
+  expect(document.activeElement).toBe(panel.querySelector("textarea"));
+  panel.remove();
 });
 
 it("region close removes it and pane closes when last region closes", async () => {
@@ -105,7 +256,6 @@ it("Close all views closes the pane", async () => {
   await addView(user, "One");
   await user.click(screen.getByRole("button", { name: "Close all views" }));
   expect(pane()?.open).toBe(false);
-  act(() => closeAll(ctx));
 });
 
 it("width remembered per device", () => {
@@ -121,4 +271,23 @@ it("reopens the views last used on a host", async () => {
   await addView(user, "Two");
   act(() => togglePane({ ...ctx, tabId: "t3" }));
   expect(pane("t3")?.regions.map((r) => r.viewId)).toEqual(["test.two"]);
+});
+
+it("persists the dragged width on pointer up, not on every move", () => {
+  open();
+  const sep = screen.getByRole("separator", { name: "Resize views" });
+  fireEvent.pointerDown(sep, { clientX: 500, pointerId: 1 });
+  fireEvent.pointerMove(sep, { clientX: 400, pointerId: 1 });
+  expect(sep.getAttribute("aria-valuenow")).toBe("740");
+  expect(localStorage.getItem("hopline.sidepane")).toBeNull();
+  fireEvent.pointerUp(sep, { pointerId: 1 });
+  expect(localStorage.getItem("hopline.sidepane")).toContain("740");
+});
+
+it("drops a tab's pane state when its session closes", () => {
+  const id = useSessions.getState().open({ quick: "a@b" });
+  act(() => togglePane({ ...ctx, tabId: id }));
+  expect(pane(id)).toBeDefined();
+  act(() => useSessions.getState().close(id));
+  expect(pane(id)).toBeUndefined();
 });

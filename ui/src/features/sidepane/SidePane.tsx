@@ -1,7 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
-import { useRef, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { OPEN_DIALOG } from "../prompts/dialog";
-import { Region } from "./Region";
+import { RESTORE, Region } from "./Region";
 import { Separator } from "./Separator";
 import {
   WIDTH_MAX,
@@ -9,10 +9,17 @@ import {
   addView,
   closeAll,
   closeView,
+  fitWidth,
+  focusTerminal,
+  pairShare,
+  persistWidth,
   resizeRegions,
   setMax,
   setWidth,
+  shownRegions,
+  useMaxView,
   usePane,
+  usePaneOpen,
 } from "./useSidePane";
 import { availableViews, listSideViews, type SideViewCtx } from "./views";
 import "./sidepane.css";
@@ -55,18 +62,55 @@ function AddView({ ctx, open }: { ctx: SideViewCtx; open: string[] }) {
 
 /** The column beside a tab's canvas: separator, header, and resizable view regions. Renders nothing while closed. */
 export function SidePane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string }) {
+  return usePaneOpen(ctx.tabId) ? <OpenPane ctx={ctx} tabTitle={tabTitle} /> : null;
+}
+
+function OpenPane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string }) {
   const { tabId } = ctx;
-  const pane = usePane(tabId);
+  const { width: stored, regions } = usePane(tabId);
+  const max = useMaxView(ctx);
   const base = useRef(0);
-  if (!pane.open) return null;
-  const { width, regions, max } = pane;
+  const section = useRef<HTMLElement>(null);
+  const rows = useRef<HTMLDivElement>(null);
+  const restoreBtn = useRef<HTMLButtonElement>(null);
+  // The Maximize button that had focus is gone: Esc only reaches the pane if focus lands inside it.
+  useEffect(() => {
+    if (max) restoreBtn.current?.focus();
+  }, [max]);
+  // Room for the pane and canvas: the tab's row minus the rail, so the pane gives way before the canvas passes its minimum.
+  const [room, setRoom] = useState<number | null>(null);
+  useEffect(() => {
+    const row = section.current?.parentElement;
+    if (!row || typeof ResizeObserver === "undefined") return;
+    const measure = () =>
+      setRoom(row.clientWidth - (row.querySelector<HTMLElement>(":scope > .rail")?.offsetWidth ?? 0));
+    measure();
+    const ro = new ResizeObserver(measure);
+    ro.observe(row);
+    return () => ro.disconnect();
+  }, []);
+  const width = fitWidth(stored, room);
+  const shown = shownRegions(regions, ctx);
   const maxTitle = max ? listSideViews().find((v) => v.id === max)?.title : null;
+  const restore = (viaButton: boolean) => {
+    const was = max;
+    setMax(tabId, null);
+    if (viaButton)
+      requestAnimationFrame(() =>
+        section.current?.querySelector<HTMLElement>(`[data-region="${was}"] .sp-ib`)?.focus(),
+      );
+  };
   const onKeyDown = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || !max || e.defaultPrevented) return;
     if (e.target instanceof Element && e.target.closest('[role="menu"]')) return;
     if (document.querySelector(OPEN_OVERLAY)) return;
     e.preventDefault();
-    setMax(tabId, null);
+    restore(false);
+  };
+  // The focused close button is about to unmount: move focus to the terminal first.
+  const closeLast = (close: () => void) => {
+    focusTerminal(tabId);
+    close();
   };
   return (
     <>
@@ -79,57 +123,74 @@ export function SidePane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string
         hidden={!!max}
         onStep={(dir) => setWidth(tabId, width - dir * STEP)}
         onDragStart={() => (base.current = width)}
-        onDrag={(dx) => setWidth(tabId, base.current - dx)}
+        onDrag={(dx) => setWidth(tabId, base.current - dx, false)}
+        onDragEnd={() => persistWidth(tabId)}
       />
       {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Esc is handled for focus inside the pane; the region itself is not a control */}
       <section
+        ref={section}
         aria-label="Views"
         className="sp"
         data-max={!!max || undefined}
         style={max ? undefined : { width }}
         onKeyDown={onKeyDown}
       >
-        <div className="sp-head">
-          {maxTitle && (
-            <span className="sp-maxnote">
-              {tabTitle} › {maxTitle} · <span className="sp-esc">Esc</span> restores
-            </span>
-          )}
-          <AddView ctx={ctx} open={regions.map((r) => r.viewId)} />
-          <span className="sp-grow" />
-          <button className="sp-ib" aria-label="Close all views" title="Close all views" onClick={() => closeAll(ctx)}>
-            <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-              <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
-            </svg>
-          </button>
-        </div>
-        <div className="sp-regions">
-          {regions.map((r, i) => {
+        {maxTitle ? (
+          <div className="sp-head sp-maxhead">
+            <span className="sp-maxnote">{tabTitle}</span>
+            <span className="sp-maxnote">›</span>
+            <span className="sp-rtitle">{maxTitle}</span>
+            <span className="sp-grow" />
+            <button ref={restoreBtn} className="sp-btn sp-restore" onClick={() => restore(true)}>
+              {RESTORE}Restore <span className="sp-esc">Esc</span>
+            </button>
+          </div>
+        ) : (
+          <div className="sp-head">
+            <AddView ctx={ctx} open={regions.map((r) => r.viewId)} />
+            <span className="sp-grow" />
+            <button
+              className="sp-ib"
+              aria-label="Close all views"
+              title="Close all views"
+              onClick={() => closeLast(() => closeAll(ctx))}
+            >
+              <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+                <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+              </svg>
+            </button>
+          </div>
+        )}
+        <div ref={rows} className="sp-regions">
+          {shown.map((r, i) => {
             const view = listSideViews().find((v) => v.id === r.viewId);
-            if (!view || (view.available && !view.available(ctx))) return null;
+            const above = shown[i - 1];
+            if (!view) return null;
             return (
               <Region
                 key={r.viewId}
                 view={view}
                 ctx={ctx}
                 size={r.size}
-                index={i}
-                aboveSize={regions[i - 1]?.size ?? 0}
+                pairPct={above ? pairShare(above.size, r.size) : null}
                 hiddenByMax={!!max && max !== r.viewId}
                 maximized={max === r.viewId}
-                onMax={() => setMax(tabId, max === r.viewId ? null : r.viewId)}
-                onClose={() => closeView(ctx, r.viewId)}
-                onStep={(dir) => resizeRegions(tabId, i - 1, dir * ROW_STEP)}
-                onDragStart={() => (base.current = regions[i - 1]?.size ?? 0)}
+                onMax={() => setMax(tabId, r.viewId)}
+                onClose={() =>
+                  (shown.length === 1 ? closeLast : (f: () => void) => f())(() => closeView(ctx, r.viewId))
+                }
+                onStep={(dir) =>
+                  above && resizeRegions(tabId, above.viewId, r.viewId, (dir * ROW_STEP * (above.size + r.size)) / 100)
+                }
+                onDragStart={() => (base.current = above?.size ?? 0)}
                 onDrag={(dy) => {
-                  const h = document.querySelector(`[data-region="${r.viewId}"]`)?.parentElement?.clientHeight || 1;
-                  const cur = regions[i - 1]?.size ?? 0;
-                  resizeRegions(tabId, i - 1, base.current + (dy / h) * 100 - cur);
+                  const h = rows.current?.clientHeight || 1;
+                  if (above) resizeRegions(tabId, above.viewId, r.viewId, base.current + (dy / h) * 100 - above.size);
                 }}
               />
             );
           })}
-          {regions.length === 0 && <p className="sp-empty">No views open. Use Add view to open one.</p>}
+          {shown.length === 0 && <p className="sp-empty">No views open. Use Add view to open one.</p>}
         </div>
       </section>
     </>

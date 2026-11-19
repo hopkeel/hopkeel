@@ -7,7 +7,8 @@ type Props = {
   view: SideView;
   ctx: SideViewCtx;
   size: number;
-  index: number;
+  /** Share (%) of this region's pair with the shown region above; null for the first. */
+  pairPct: number | null;
   /** Another region is maximized: stay mounted but hidden (R-19). */
   hiddenByMax: boolean;
   maximized: boolean;
@@ -16,13 +17,23 @@ type Props = {
   onStep: (dir: -1 | 1) => void;
   onDragStart: () => void;
   onDrag: (dy: number) => void;
-  /** Size of the region above, shown by the separator above this one. */
-  aboveSize: number;
 };
 
 const X = (
   <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
     <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" />
+  </svg>
+);
+export const RESTORE = (
+  <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
+    <path
+      d="M6 2v4H2M8 12V8h4M6 6 2 2M8 8l4 4"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.5"
+      strokeLinecap="round"
+      strokeLinejoin="round"
+    />
   </svg>
 );
 const MAX = (
@@ -37,34 +48,21 @@ const MAX = (
     />
   </svg>
 );
-const RESTORE = (
-  <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-    <path
-      d="M6 2v4H2M8 12V8h4M6 6 2 2M8 8l4 4"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.5"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    />
-  </svg>
-);
 
-export function Region({
-  view,
-  ctx,
-  size,
-  index,
-  hiddenByMax,
-  maximized,
-  onMax,
-  onClose,
-  onStep,
-  onDragStart,
-  onDrag,
-  aboveSize,
-}: Props) {
-  const maxLabel = `${maximized ? "Restore" : "Maximize"} ${view.title}`;
+/** Runs the view's own code; both calls sit inside a boundary or a catch so a throw never reaches the tab (R-16). */
+function ViewBody({ view, ctx, maximized }: { view: SideView; ctx: SideViewCtx; maximized: boolean }) {
+  return view.render({ ...ctx, maximized });
+}
+function Subtitle({ view, ctx }: { view: SideView; ctx: SideViewCtx }) {
+  try {
+    return view.subtitle?.(ctx) ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function Region({ view, ctx, size, pairPct, hiddenByMax, maximized, ...on }: Props) {
+  const maxLabel = `Maximize ${view.title}`;
   return (
     <div
       className="sp-region"
@@ -72,30 +70,36 @@ export function Region({
       hidden={hiddenByMax}
       style={{ flex: maximized ? "1 1 0" : `${size} 1 0` }}
     >
-      {index > 0 && !maximized && (
+      {pairPct !== null && !maximized && (
         <Separator
           orientation="horizontal"
           label="Resize regions"
-          now={aboveSize}
+          now={pairPct}
           min={SIZE_MIN}
           max={SIZE_MAX}
-          onStep={onStep}
-          onDragStart={onDragStart}
-          onDrag={onDrag}
+          onStep={on.onStep}
+          onDragStart={on.onDragStart}
+          onDrag={on.onDrag}
         />
       )}
-      <div className="sp-rhead">
-        <span className="sp-rtitle">{view.title}</span>
-        <span className="sp-rsub">{view.subtitle?.(ctx)}</span>
-        <button className="sp-ib" aria-label={maxLabel} title={maxLabel} onClick={onMax}>
-          {maximized ? RESTORE : MAX}
-        </button>
-        <button className="sp-ib" aria-label={`Close ${view.title}`} title="Close" onClick={onClose}>
-          {X}
-        </button>
-      </div>
+      {!maximized && (
+        <div className="sp-rhead">
+          <span className="sp-rtitle">{view.title}</span>
+          <span className="sp-rsub">
+            <Subtitle view={view} ctx={ctx} />
+          </span>
+          <button className="sp-ib" aria-label={maxLabel} title={maxLabel} onClick={on.onMax}>
+            {MAX}
+          </button>
+          <button className="sp-ib" aria-label={`Close ${view.title}`} title="Close" onClick={on.onClose}>
+            {X}
+          </button>
+        </div>
+      )}
       <div className="sp-rbody">
-        <PanelBoundary>{view.render({ ...ctx, maximized })}</PanelBoundary>
+        <PanelBoundary>
+          <ViewBody view={view} ctx={ctx} maximized={maximized} />
+        </PanelBoundary>
       </div>
     </div>
   );

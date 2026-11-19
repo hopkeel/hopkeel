@@ -14,7 +14,7 @@ import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { Rail } from "../rail/Rail";
 import { SidePane } from "../sidepane/SidePane";
-import { usePane, useSideCtx } from "../sidepane/useSidePane";
+import { useMaxView, useSideCtx } from "../sidepane/useSidePane";
 import { IdleCard } from "./IdleCard";
 import "./terminal.css";
 import { termOptions } from "./termOptions";
@@ -35,8 +35,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   const railOpen = useUi((x) => x.railOpen);
   const sideCtx = useSideCtx(sessionId);
   // A maximized view hides the canvas (kept mounted: the terminal and its session live in it).
-  const pane = usePane(sessionId);
-  const canvasHidden = pane.open && pane.max !== null;
+  const canvasHidden = useMaxView(sideCtx) !== null;
   // The panel changes the terminal's width; fit after that commit rather than wait for the observer.
   useEffect(() => {
     refit.current();

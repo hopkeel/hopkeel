@@ -9,7 +9,7 @@ import { useTunnels } from "../tunnels/store";
 import { suspendTabs } from "../../state/tabs";
 import { openEditor, resetOnLock, setCardsOpen, toggleRail, useUi } from "../../state/ui";
 import { listSideViews, type SideViewCtx } from "../sidepane/views";
-import { addView, togglePane } from "../sidepane/useSidePane";
+import { addView, sideCtxFor, togglePane } from "../sidepane/useSidePane";
 import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
 
 export type Command = {
@@ -184,9 +184,7 @@ registerCommand({
 const sideCtx = (): SideViewCtx | null => {
   const { active } = useUi.getState();
   const s = useSessions.getState().sessions[active];
-  if (!s) return null;
-  const route = !s.target.local && s.state === "up" && s.backendId ? { Session: s.backendId } : null;
-  return { tabId: active, hostId: s.hostId, backendId: s.backendId, route };
+  return s ? sideCtxFor(active, s) : null;
 };
 registerCommand({
   id: "views.toggle",

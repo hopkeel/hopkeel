@@ -1,6 +1,6 @@
-import { act, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const fit = vi.fn();
 const refresh = vi.fn();
@@ -73,7 +73,7 @@ import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { setSetting, useSettings } from "../../state/tabs";
 import { toggleRail } from "../../state/ui";
-import { addView, setMax, togglePane } from "../sidepane/useSidePane";
+import { addView, setMax, togglePane, useSidePane } from "../sidepane/useSidePane";
 import { registerSideView, unregisterSideView } from "../sidepane/views";
 import { setTheme } from "../../theme/theme";
 import { EMPTY_TERM } from "../hosts/common";
@@ -102,6 +102,11 @@ const HOST: HostSummary = {
   terminal: null,
 };
 
+afterEach(() => {
+  unregisterSideView("t.v");
+  useSidePane.setState({ tabs: {} });
+  cleanup();
+});
 beforeEach(() => {
   constructed.length = 0;
   sessionSaw.length = 0;
@@ -158,7 +163,8 @@ it("does not fit on rail toggle while the host is hidden (0x0)", async () => {
 
 it("hides the canvas (kept mounted) while a side view is maximized", async () => {
   const id = useSessions.getState().open({ quick: "a@b" });
-  registerSideView({ id: "t.v", title: "V", order: 1, render: () => null });
+  let avail = true;
+  registerSideView({ id: "t.v", title: "V", order: 1, available: () => avail, render: () => null });
   const ctx = { tabId: id, hostId: null, backendId: null, route: null };
   const { container } = render(<TerminalView sessionId={id} />);
   const canvas = container.querySelector(".tv");
@@ -170,7 +176,10 @@ it("hides the canvas (kept mounted) while a side view is maximized", async () =>
   act(() => setMax(id, "t.v"));
   expect(canvas?.hasAttribute("hidden")).toBe(true);
   expect(container.querySelector(".tv-term")).not.toBeNull();
-  unregisterSideView("t.v");
+  // The maximized view stops being available (e.g. the session dropped): the canvas comes back.
+  avail = false;
+  act(() => useSessions.getState().setPinned(id, true));
+  expect(canvas?.hasAttribute("hidden")).toBe(false);
 });
 
 const show = (host: HTMLElement, w: number, h: number) => {

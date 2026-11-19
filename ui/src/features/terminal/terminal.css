@@ -4,7 +4,7 @@
 }
 .tv-wrap > .tv {
   flex: 1;
-  min-width: 0;
+  min-width: 240px;
 }
 .tv-wrap > .tv[hidden] {
   display: none;

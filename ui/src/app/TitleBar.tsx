@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { useSessions } from "../state/sessions";
 import { toggleRail, useUi } from "../state/ui";
-import { togglePane, usePane, useSideCtx } from "../features/sidepane/useSidePane";
+import { togglePane, usePaneOpen, useSideCtx } from "../features/sidepane/useSidePane";
 import { IS_MAC } from "./platform";
 import { WindowButtons } from "./WindowButtons";
 
@@ -37,7 +37,7 @@ export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const railOpen = useUi((s) => s.railOpen);
   const active = useUi((s) => s.active);
   const isSession = useSessions((s) => active in s.sessions);
-  const viewsOpen = usePane(active).open;
+  const viewsOpen = usePaneOpen(active);
   const ctx = useSideCtx(active);
   return (
     <>
