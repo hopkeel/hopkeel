@@ -112,3 +112,18 @@ it("a host the list forgot stays forgotten: filter out and back, or leave the fo
   expect(await screen.findByRole("row", { name: /^db-1\b/ })).not.toHaveAttribute("aria-current");
   expect(within(aside).getByText("Select a host to see its details")).toBeInTheDocument();
 });
+
+it("Run on selected hosts acts on what is still checked: a filter or folder change forgets the rest", async () => {
+  const { useRuns } = await import("../snippets/runs");
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Select db-1" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select web" }));
+  expect(useRuns.getState().selected).toEqual(["h1", "h2"]);
+  fireEvent.click(screen.getByRole("button", { name: "Run snippet…" }));
+  expect(useRuns.getState().dialog).toEqual(["h1", "h2"]);
+  act(() => useRuns.setState({ dialog: null }));
+  fireEvent.change(screen.getByRole("searchbox", { name: "Filter hosts" }), { target: { value: "web" } });
+  expect(useRuns.getState().selected).toEqual(["h2"]);
+  fireEvent.click(screen.getByRole("treeitem", { name: /^staging/ }));
+  expect(useRuns.getState().selected).toEqual([]);
+});

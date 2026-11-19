@@ -11,6 +11,7 @@ import { osGlyph, osName } from "../os/osGlyph";
 import { OsMark } from "../os/OsGlyph";
 import { useShallow } from "zustand/shallow";
 import { runningByHost, useTunnels } from "../tunnels/store";
+import { openRunDialog } from "../snippets/runs";
 
 type Props = {
   hosts: HostSummary[];
@@ -278,6 +279,9 @@ export function HostTable(p: Props) {
               </span>
               <button className="btn btn-sm btn-primary" onClick={() => selected.forEach(p.onOpen)}>
                 Connect all
+              </button>
+              <button className="btn btn-sm" onClick={() => openRunDialog(selected)}>
+                Run snippet…
               </button>
               <button className="btn btn-sm" onClick={() => p.onMove(selected)}>
                 Move to…

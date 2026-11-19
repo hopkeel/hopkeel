@@ -7,6 +7,7 @@ import { hasTab, isTabPinned, useSessions } from "../../state/sessions";
 import { focusPane, focusedOf, leaves, routePaneOf, splitPane, usePanes } from "../panes/panes";
 import { useSnippets } from "../../state/snippets";
 import { useTunnels } from "../tunnels/store";
+import { openRunDialog, useRuns } from "../snippets/runs";
 import { suspendTabs } from "../../state/tabs";
 import { openEditor, resetOnLock, setCardsOpen, toggleRail, useUi } from "../../state/ui";
 import { listSideViews, type SideViewCtx } from "../sidepane/views";
@@ -82,6 +83,13 @@ registerCommand({
   title: "Tunnels",
   keywords: ["forward", "port", "socks", "proxy", "manage"],
   run: () => useUi.getState().openTool("tool:tunnels"),
+});
+registerCommand({
+  id: "run.selected",
+  title: "Run on selected hosts…",
+  keywords: ["command", "many", "multi", "batch", "exec"],
+  disabled: () => useRuns.getState().selected.length === 0,
+  run: () => openRunDialog(useRuns.getState().selected),
 });
 registerCommand({
   id: "import.ssh",

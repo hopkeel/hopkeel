@@ -6,6 +6,8 @@ import { Keychain } from "../features/hosts/Keychain";
 import { askBeforeClose, CloseConfirm } from "../features/files/CloseConfirm";
 import { FillHost } from "../features/snippets/FillDialog";
 import { SnippetsTab } from "../features/snippets/SnippetsTab";
+import { RunDialogHost } from "../features/snippets/RunDialog";
+import { RunTab } from "../features/snippets/RunTab";
 import { TunnelHost } from "../features/tunnels/TunnelHost";
 import { TunnelsTab } from "../features/tunnels/TunnelsTab";
 import { guardExternalDrops } from "../features/hosts/HostTable";
@@ -185,6 +187,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
         ))}
       </div>
       <FillHost />
+      <RunDialogHost />
       <TunnelHost />
       <CloseConfirm onClose={closeNow} />
       <BroadcastDialog />
@@ -200,6 +203,8 @@ function ToolView({ id }: { id: ToolId }) {
       return <SnippetsTab />;
     case "tool:tunnels":
       return <TunnelsTab />;
+    case "tool:run":
+      return <RunTab />;
     case "tool:settings":
       return <Settings />;
     default: {

@@ -15,6 +15,7 @@ import { LoadErrorsBanner } from "./LoadErrorsBanner";
 import { ViewEditor } from "./ViewEditor";
 import { matchesView, parseViewQuery } from "./viewQuery";
 import "./hosts.css";
+import { useRuns } from "../snippets/runs";
 
 type Dlg =
   | { k: "host"; id: string | null; section?: "tunnels" }
@@ -166,6 +167,11 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           },
     );
   }
+  // The palette's "Run on selected hosts…" acts on exactly what is checked here, pruned as above.
+  useEffect(() => {
+    useRuns.setState({ selected: picked.sel });
+    return () => useRuns.setState({ selected: [] });
+  }, [picked.sel]);
   // The rail's host: the one checked host, else the current row.
   const railIds = picked.sel.length ? picked.sel : picked.current ? [picked.current] : [];
   const open = (id: string) => useSessions.getState().open({ hostId: id }, hosts.find((h) => h.id === id)?.label);

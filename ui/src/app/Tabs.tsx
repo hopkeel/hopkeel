@@ -23,6 +23,7 @@ export const TOOLS = {
   "tool:keychain": "Keychain",
   "tool:snippets": "Snippets",
   "tool:tunnels": "Tunnels",
+  "tool:run": "Run",
   "tool:settings": "Settings",
 } as const;
 export type ToolId = keyof typeof TOOLS;
