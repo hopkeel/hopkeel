@@ -272,7 +272,8 @@ const HomeIcon = () => (
 const PinIcon = () => (
   <svg className="tab-pin" width="12" height="12" viewBox="0 0 12 12" role="img" aria-label="Pinned">
     <path
-      d="M7.5 1.5l3 3-2 1-2.2 2.2.2 2.3-1 .5L3.5 7 1.5 9.5M4.5 5.5 6 3.5l1.5-2"
+      // A vertical push-pin: flat head bar, tapered body flaring to a collar, needle; caps stay >= 1px inside the box.
+      d="M3.5 1.5h5M4.5 1.5v3l-2 2h7l-2-2v-3M6 6.5v4"
       fill="none"
       stroke="currentColor"
       strokeWidth="1.2"
