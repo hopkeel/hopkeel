@@ -10,8 +10,10 @@ use std::time::Duration;
 
 use hopline_core::crypto::KeyStore;
 use hopline_core::model::{
-    AuthMethod, EntityId, FolderPath, FolderSettings, Host, Identity, KnownHostEntry, SshKey,
+    AuthMethod, EntityId, FolderPath, FolderSettings, Host, Identity, KnownHostEntry, Proxy,
+    ProxyKind, SshKey,
 };
+use hopline_core::net::proxy::ResolvedProxy;
 use hopline_core::ssh::chain::build_hops;
 use hopline_core::ssh::known_hosts::{fingerprint, KnownHosts, PinSource};
 use hopline_core::ssh::TotpFill;
@@ -133,6 +135,7 @@ fn known_route(bastion2_key: PublicKey) -> KnownHosts {
 fn key_hop(label: &str, host: &str, port: u16) -> Hop {
     Hop {
         totp: None,
+        proxy: None,
         label: label.into(),
         host: host.into(),
         port,
@@ -159,6 +162,7 @@ fn route(n: usize) -> Vec<Hop> {
 fn hop(auth: ResolvedAuth) -> Hop {
     Hop {
         totp: None,
+        proxy: None,
         label: "direct".into(),
         host: "127.0.0.1".into(),
         port: 2201,
@@ -969,6 +973,64 @@ async fn two_hop_chain_reaches_bastion2() {
     assert_eq!(pool.live_count(), 2);
 }
 
+/// `bastion2` is not published on the host: only the proxy (on its network) can reach it.
+fn proxied_bastion2(kind: ProxyKind, port: u16) -> Hop {
+    let mut h = key_hop("bastion2", "bastion2", 22);
+    h.proxy = Some(ResolvedProxy {
+        kind,
+        host: "127.0.0.1".into(),
+        port,
+        username: None,
+        password: None,
+    });
+    h
+}
+
+async fn via_proxy(kind: ProxyKind, port: u16) {
+    let Some(_slot) = shared_route().await else {
+        return;
+    };
+    let pool = ConnectionPool::new();
+    let (c, seen) = connect_route(
+        &pool,
+        vec![proxied_bastion2(kind, port)],
+        &known_route(host_pub("bastion2")),
+        Scripted::new(),
+    )
+    .await;
+    assert_hostname(&c.unwrap(), "bastion2").await;
+    assert_eq!(states(&seen), dialled(0, "bastion2"));
+}
+
+#[tokio::test]
+async fn connect_via_socks_proxy() {
+    via_proxy(ProxyKind::Socks5, 2280).await;
+}
+
+#[tokio::test]
+async fn connect_via_http_proxy() {
+    via_proxy(ProxyKind::Http, 2288).await;
+}
+
+#[tokio::test]
+async fn proxy_refusal_is_a_proxy_error() {
+    let Some(_slot) = shared_route().await else {
+        return;
+    };
+    // tinyproxy only tunnels to port 22.
+    let mut h = proxied_bastion2(ProxyKind::Http, 2288);
+    h.port = 2222;
+    let (r, _) = connect_route(
+        &ConnectionPool::new(),
+        vec![h],
+        &known_route(host_pub("bastion2")),
+        Scripted::new(),
+    )
+    .await;
+    let e = r.err().unwrap();
+    assert!(matches!(e, hopline_core::CoreError::Proxy(_)), "{e}");
+}
+
 #[tokio::test]
 async fn three_hop_chain_reaches_target() {
     let Some(_slot) = shared_route().await else {
@@ -1259,6 +1321,7 @@ fn build_hops_from_vault_inheritance() {
     let (key_secret, _) = v.put_secret(secret("PRIVATE KEY TEXT"), &to).unwrap();
     let (key_pass, _) = v.put_secret(secret("key pass"), &to).unwrap();
     let (pw, _) = v.put_secret(secret("target pw"), &to).unwrap();
+    let (proxy_pw, _) = v.put_secret(secret("proxy pw"), &to).unwrap();
     let key = SshKey {
         id: EntityId::new(),
         slug: String::new(),
@@ -1297,6 +1360,8 @@ fn build_hops_from_vault_inheritance() {
         username: None,
         identity: identity.map(|i| i.id),
         no_identity: false,
+        proxy: None,
+        no_proxy: false,
         jump: None,
         env: Default::default(),
         startup_snippet: None,
@@ -1318,12 +1383,27 @@ fn build_hops_from_vault_inheritance() {
         FolderSettings {
             identity: Some(deploy.id),
             jump: Some(vec![edge.id, inner.id]),
+            proxy: Some(Proxy {
+                kind: ProxyKind::Http,
+                host: "px.internal".into(),
+                port: 3128,
+                username: Some("pu".into()),
+                password: Some(proxy_pw),
+            }),
             ..Default::default()
         },
     )
     .unwrap();
 
     let hops = build_hops(&v, &ks, app.id, &ConnLog::off()).unwrap();
+    // The folder's proxy dials the first hop only, with its password opened.
+    let px = hops[0].proxy.as_ref().unwrap();
+    assert_eq!(
+        (px.host.as_str(), px.port, px.kind),
+        ("px.internal", 3128, ProxyKind::Http)
+    );
+    assert_eq!(px.password.as_ref().unwrap().expose_secret(), "proxy pw");
+    assert!(hops[1..].iter().all(|h| h.proxy.is_none()));
     let summary: Vec<_> = hops
         .iter()
         .map(|h| {

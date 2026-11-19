@@ -22,6 +22,8 @@ fn host(label: &str) -> Host {
         username: None,
         identity: None,
         no_identity: false,
+        proxy: None,
+        no_proxy: false,
         jump: None,
         env: BTreeMap::new(),
         startup_snippet: None,
@@ -484,6 +486,70 @@ fn no_identity_stops_inheritance_and_nearest_level_wins() {
     };
     assert!(matches!(
         v.put_folder_settings(&folder(&["z"]), both),
+        Err(CoreError::Parse(_))
+    ));
+}
+
+#[test]
+fn folder_proxy_inherited_and_no_proxy_stops_it() {
+    let (_d, mut v) = new_vault();
+    let px = |h: &str| Proxy {
+        kind: ProxyKind::Socks5,
+        host: h.into(),
+        port: 1080,
+        username: None,
+        password: None,
+    };
+    set_folder(
+        &mut v,
+        &["a"],
+        FolderSettings {
+            proxy: Some(px("outer")),
+            ..Default::default()
+        },
+    );
+    set_folder(
+        &mut v,
+        &["a", "b"],
+        FolderSettings {
+            proxy: Some(px("inner")),
+            ..Default::default()
+        },
+    );
+    set_folder(
+        &mut v,
+        &["a", "off"],
+        FolderSettings {
+            no_proxy: true,
+            ..Default::default()
+        },
+    );
+    let of = |v: &Vault, h: &Host| v.resolve_host(h.id).unwrap().proxy.map(|p| p.host);
+    let put = |v: &mut Vault, segs: &[&str], h: &Host| {
+        v.put_host(&folder(segs), h.clone()).unwrap();
+    };
+
+    let (h1, h2, h3) = (host("H1"), host("H2"), host("H3"));
+    put(&mut v, &["a"], &h1);
+    put(&mut v, &["a", "b", "c"], &h2);
+    put(&mut v, &["a", "off", "deep"], &h3);
+    assert_eq!(of(&v, &h1).as_deref(), Some("outer"));
+    assert_eq!(of(&v, &h2).as_deref(), Some("inner"));
+    assert_eq!(of(&v, &h3), None);
+
+    let mut own = host("Own");
+    own.proxy = Some(px("mine"));
+    put(&mut v, &["a", "off"], &own);
+    assert_eq!(of(&v, &own).as_deref(), Some("mine"));
+
+    let mut direct = host("Direct");
+    direct.no_proxy = true;
+    put(&mut v, &["a"], &direct);
+    assert_eq!(of(&v, &direct), None);
+
+    direct.proxy = Some(px("x"));
+    assert!(matches!(
+        v.put_host(&folder(&["a"]), direct),
         Err(CoreError::Parse(_))
     ));
 }

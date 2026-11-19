@@ -13,6 +13,7 @@ use super::log::ConnLog;
 use crate::crypto::KeyStore;
 use crate::error::{CoreError, Result};
 use crate::model::{AuthMethod, EntityId, KnownHostEntry};
+use crate::net::proxy::{self, ResolvedProxy};
 use crate::totp::TotpSecret;
 use crate::vault::{ResolvedHost, Vault};
 
@@ -28,10 +29,28 @@ pub fn build_hops(
 ) -> Result<Vec<Hop>> {
     let mut route = vec![];
     flatten(vault, host_id, &mut vec![], &mut route)?;
+    // The host being opened decides the proxy, whatever its jump hosts say; it dials hop 0.
+    let mut proxy = vault
+        .resolve_host(host_id)?
+        .proxy
+        .map(|p| -> Result<ResolvedProxy> {
+            Ok(ResolvedProxy {
+                kind: p.kind,
+                host: p.host,
+                port: p.port,
+                username: p.username,
+                password: p.password.map(|s| vault.get_secret(s, keys)).transpose()?,
+            })
+        })
+        .transpose()?;
     route
         .into_iter()
         .enumerate()
-        .map(|(i, r)| to_hop(vault, keys, r, &log.for_hop(i)))
+        .map(|(i, r)| {
+            let mut hop = to_hop(vault, keys, r, &log.for_hop(i))?;
+            hop.proxy = proxy.take();
+            Ok(hop)
+        })
         .collect()
 }
 
@@ -100,6 +119,7 @@ fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost, log: &ConnLog) -> Res
             username,
             identity: None,
             auth: ResolvedAuth::Default,
+            proxy: None,
         });
     };
     let auth = match identity.auth {
@@ -128,6 +148,7 @@ fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost, log: &ConnLog) -> Res
         username: r.host.username.unwrap_or(identity.username),
         identity: Some(identity.id),
         auth,
+        proxy: None,
     })
 }
 
@@ -151,6 +172,19 @@ pub enum HopState {
 type Key = Vec<(String, String, u16, String)>;
 
 fn credentials(hop: &Hop) -> String {
+    let via = hop.proxy.as_ref().map_or(String::new(), |p| {
+        format!(
+            " via {:?}://{}:{}@{}",
+            p.kind,
+            p.host,
+            p.port,
+            p.username.as_deref().unwrap_or("")
+        )
+    });
+    format!("{}{via}", auth_key(hop))
+}
+
+fn auth_key(hop: &Hop) -> String {
     match (hop.identity, &hop.auth) {
         (Some(id), _) => id.to_string(),
         (None, ResolvedAuth::Password(_)) => "password".into(),
@@ -285,7 +319,19 @@ impl ConnectionPool {
         on_auth: impl FnOnce() + Send,
     ) -> Result<Arc<Connection>> {
         let transport = match &parent {
-            None => Transport::Tcp,
+            None => match &hop.proxy {
+                None => Transport::Tcp,
+                Some(px) => {
+                    log.info(format!(
+                        "proxy {:?} {}:{} → {}:{}",
+                        px.kind, px.host, px.port, hop.host, hop.port
+                    ));
+                    let s =
+                        proxy::connect(px, &hop.host, hop.port, super::connection::CONNECT_TIMEOUT)
+                            .await?;
+                    Transport::Stream(Box::new(s))
+                }
+            },
             Some(p) => {
                 log.info(format!(
                     "direct-tcpip → {}:{} via {}",

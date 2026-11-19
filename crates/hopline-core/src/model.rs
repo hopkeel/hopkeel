@@ -81,6 +81,26 @@ pub struct TerminalPrefs {
     pub term: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyKind {
+    Socks5,
+    Http,
+}
+
+/// A proxy the first hop of a route is dialled through. `password` is a sealed secret id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Proxy {
+    pub kind: ProxyKind,
+    pub host: String,
+    pub port: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password: Option<EntityId>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Host {
@@ -114,6 +134,12 @@ pub struct Host {
     /// Run the read-only OS probe after the shell opens. `None` inherits (nearest folder, then the app setting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detect_os: Option<bool>,
+    /// Dial the route's first hop through this proxy. `None` inherits (nearest folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Proxy>,
+    /// Connect directly; stops proxy inheritance from the folders above.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_proxy: bool,
 }
 
 /// Stored as `hosts/<folder>/_folder.toml`.
@@ -139,6 +165,12 @@ pub struct FolderSettings {
     /// Run the read-only OS probe after the shell opens. `None` inherits (nearest folder, then the app setting).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detect_os: Option<bool>,
+    /// Dial the route's first hop through this proxy. `None` inherits (nearest folder).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proxy: Option<Proxy>,
+    /// Connect directly; stops proxy inheritance from the folders above.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_proxy: bool,
 }
 
 /// Serialized as a table with `type = "password" | "key" | "agent" | "keyboard_interactive" | "none"`.
@@ -375,6 +407,8 @@ mod tests {
             username: None,
             identity: Some(EntityId::new()),
             no_identity: false,
+            proxy: None,
+            no_proxy: false,
             jump: Some(vec![EntityId::new(), EntityId::new(), EntityId::new()]),
             env: BTreeMap::from([("LANG".into(), "C".into())]),
             startup_snippet: None,

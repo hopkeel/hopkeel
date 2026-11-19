@@ -3,8 +3,10 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use hopline_core::crypto::KeyStore;
 use hopline_core::model::{
-    AuthMethod, EntityId, FolderPath, FolderSettings, Host, Identity, TerminalPrefs,
+    AuthMethod, EntityId, FolderPath, FolderSettings, Host, Identity, Proxy, ProxyKind,
+    TerminalPrefs,
 };
 use hopline_core::vault::Vault;
 use secrecy::SecretString;
@@ -48,6 +50,110 @@ pub struct TerminalForm {
     pub term: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum ProxyType {
+    Socks5,
+    Http,
+}
+
+/// A first-hop proxy. `password` is input only: sealed on save, never sent back (`None` on
+/// load). `has_password` says whether one is stored; on save, `true` with no `password`
+/// keeps the stored one. No derived Debug: it can hold a password.
+#[derive(Clone, Serialize, Deserialize, Type)]
+pub struct ProxyForm {
+    pub kind: ProxyType,
+    pub host: String,
+    pub port: u16,
+    pub username: Option<String>,
+    pub password: Option<String>,
+    pub has_password: bool,
+}
+
+impl std::fmt::Debug for ProxyForm {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyForm")
+            .field("kind", &self.kind)
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("username", &self.username)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ProxyForm {
+    fn load(p: &Proxy) -> Self {
+        Self {
+            kind: match p.kind {
+                ProxyKind::Socks5 => ProxyType::Socks5,
+                ProxyKind::Http => ProxyType::Http,
+            },
+            host: p.host.clone(),
+            port: p.port,
+            username: p.username.clone(),
+            password: None,
+            has_password: p.password.is_some(),
+        }
+    }
+}
+
+/// Rejects a bad form before anything is written; `no_proxy` excludes a proxy.
+fn check_proxy(proxy: &Option<ProxyForm>, no_proxy: bool) -> Result<()> {
+    let Some(p) = proxy else { return Ok(()) };
+    if no_proxy {
+        return Err(AppError::invalid("choose a proxy or none, not both"));
+    }
+    if p.host.trim().is_empty() || p.host.contains(char::is_whitespace) || p.port == 0 {
+        return Err(AppError::invalid(
+            "a proxy needs a host without spaces and a port",
+        ));
+    }
+    Ok(())
+}
+
+/// Stores `form` as a `Proxy` inside `v`'s open batch. A given password is sealed; otherwise
+/// the old one is kept when `has_password`. The old secret is deleted when no longer used.
+fn store_proxy(
+    v: &mut Vault,
+    keys: &KeyStore,
+    form: Option<ProxyForm>,
+    old: Option<&Proxy>,
+) -> hopline_core::Result<Option<Proxy>> {
+    let recipients = [keys.device_recipient(), keys.recovery_recipient()];
+    let old_secret = old.and_then(|p| p.password);
+    let new = match form {
+        None => None,
+        Some(f) => {
+            let username = f
+                .username
+                .map(|u| u.trim().to_string())
+                .filter(|u| !u.is_empty());
+            // Wrapped at once; the IPC layer's own copy of the request is outside our reach.
+            let given = f.password.filter(|p| !p.is_empty()).map(SecretString::from);
+            let password = match (&username, given) {
+                (None, _) => None,
+                (Some(_), Some(p)) => Some(v.put_secret(p, &recipients)?.0),
+                (Some(_), None) => old_secret.filter(|_| f.has_password),
+            };
+            Some(Proxy {
+                kind: match f.kind {
+                    ProxyType::Socks5 => ProxyKind::Socks5,
+                    ProxyType::Http => ProxyKind::Http,
+                },
+                host: f.host.trim().to_string(),
+                port: f.port,
+                username,
+                password,
+            })
+        }
+    };
+    let kept = new.as_ref().and_then(|p| p.password);
+    if let Some(s) = old_secret.filter(|s| Some(*s) != kept) {
+        v.delete_secret(s)?;
+    }
+    Ok(new)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct HostForm {
     pub id: Option<String>,
@@ -67,6 +173,10 @@ pub struct HostForm {
     pub terminal: Option<TerminalForm>,
     /// Run the read-only OS probe on connect: `None` inherits (nearest folder, then Settings).
     pub detect_os: Option<bool>,
+    /// Dial the first hop through this proxy; `None` inherits.
+    pub proxy: Option<ProxyForm>,
+    /// Connect directly; stops proxy inheritance. Excludes `proxy`.
+    pub no_proxy: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
@@ -80,6 +190,8 @@ pub struct FolderSettingsForm {
     pub terminal: Option<TerminalForm>,
     /// Run the read-only OS probe on connect: `None` inherits (nearest folder, then Settings).
     pub detect_os: Option<bool>,
+    pub proxy: Option<ProxyForm>,
+    pub no_proxy: bool,
 }
 
 /// "Ask each time" in the editor is `keyboard_interactive`.
@@ -274,6 +386,8 @@ impl AppState {
                 tags: h.tags.clone(),
                 terminal: h.terminal.clone().map(Into::into),
                 detect_os: h.detect_os,
+                proxy: h.proxy.as_ref().map(ProxyForm::load),
+                no_proxy: h.no_proxy,
             })
         })
     }
@@ -300,29 +414,41 @@ impl AppState {
         if form.hostname.trim().is_empty() || form.label.trim().is_empty() {
             return Err(AppError::invalid("label and hostname are required"));
         }
+        check_proxy(&form.proxy, form.no_proxy)?;
         self.with(|u| {
             check_refs(&u.vault, identity, &jump, startup_snippet)?;
             let id = id.unwrap_or_else(EntityId::new);
             // The form never carries the one-time-code config; it has its own commands.
             let totp = u.vault.host(id).and_then(|h| h.totp.clone());
-            u.vault.put_host(
-                &folder,
-                Host {
-                    totp,
-                    id,
-                    slug: String::new(),
-                    label: form.label,
-                    hostname: form.hostname,
-                    port: form.port,
-                    username,
-                    identity,
-                    no_identity: form.no_identity,
-                    jump,
-                    env: form.env,
-                    startup_snippet,
-                    tags: form.tags,
-                    terminal: form.terminal.map(Into::into),
-                    detect_os: form.detect_os,
+            let old_proxy = u.vault.host(id).and_then(|h| h.proxy.clone());
+            let label = form.label.clone();
+            u.vault.batch(
+                |_| format!("host: save {label}"),
+                |v| {
+                    let proxy = store_proxy(v, &u.keys, form.proxy, old_proxy.as_ref())?;
+                    v.put_host(
+                        &folder,
+                        Host {
+                            totp,
+                            id,
+                            slug: String::new(),
+                            label: form.label,
+                            hostname: form.hostname,
+                            port: form.port,
+                            username,
+                            identity,
+                            no_identity: form.no_identity,
+                            proxy,
+                            no_proxy: form.no_proxy,
+                            jump,
+                            env: form.env,
+                            startup_snippet,
+                            tags: form.tags,
+                            terminal: form.terminal.map(Into::into),
+                            detect_os: form.detect_os,
+                        },
+                    )?;
+                    Ok(())
                 },
             )?;
             Ok(id.to_string())
@@ -332,20 +458,25 @@ impl AppState {
     pub fn delete_host(&self, id: String) -> Result<()> {
         let id = parse_id(&id)?;
         self.with(|u| {
-            let Some((slug, secret)) = u
-                .vault
-                .host(id)
-                .and_then(|h| Some((h.slug.clone(), h.totp.as_ref()?.secret)))
-            else {
+            let Some(h) = u.vault.host(id) else {
                 u.vault.delete_host(id)?;
                 return Ok(());
             };
-            // One commit for the host and its one-time-code key.
+            let slug = h.slug.clone();
+            // One commit for the host and the secrets only it uses.
+            let secrets: Vec<EntityId> = h
+                .totp
+                .iter()
+                .map(|t| t.secret)
+                .chain(h.proxy.iter().filter_map(|p| p.password))
+                .collect();
             u.vault.batch(
                 |_| format!("host: delete {slug}"),
                 |v| {
                     v.delete_host(id)?;
-                    v.delete_secret(secret)?;
+                    for s in secrets {
+                        v.delete_secret(s)?;
+                    }
                     Ok(())
                 },
             )?;
@@ -374,6 +505,8 @@ impl AppState {
                 startup_snippet: s.startup_snippet.map(|i| i.to_string()),
                 terminal: s.terminal.map(Into::into),
                 detect_os: s.detect_os,
+                proxy: s.proxy.as_ref().map(ProxyForm::load),
+                no_proxy: s.no_proxy,
             })
         })
     }
@@ -386,20 +519,31 @@ impl AppState {
         }
         let jump = ids(form.jump)?;
         let startup_snippet = opt_id(form.startup_snippet)?;
+        check_proxy(&form.proxy, form.no_proxy)?;
         self.with(|u| {
             check_refs(&u.vault, identity, &jump, startup_snippet)?;
             let totp = u.vault.folder_settings(&path).and_then(|s| s.totp.clone());
-            u.vault.put_folder_settings(
-                &path,
-                FolderSettings {
-                    totp,
-                    identity,
-                    no_identity: form.no_identity,
-                    jump,
-                    env: form.env,
-                    startup_snippet,
-                    terminal: form.terminal.map(Into::into),
-                    detect_os: form.detect_os,
+            let old_proxy = u.vault.folder_settings(&path).and_then(|s| s.proxy.clone());
+            u.vault.batch(
+                |_| "folder: settings".to_string(),
+                |v| {
+                    let proxy = store_proxy(v, &u.keys, form.proxy, old_proxy.as_ref())?;
+                    v.put_folder_settings(
+                        &path,
+                        FolderSettings {
+                            totp,
+                            identity,
+                            no_identity: form.no_identity,
+                            proxy,
+                            no_proxy: form.no_proxy,
+                            jump,
+                            env: form.env,
+                            startup_snippet,
+                            terminal: form.terminal.map(Into::into),
+                            detect_os: form.detect_os,
+                        },
+                    )?;
+                    Ok(())
                 },
             )?;
             Ok(())
@@ -617,6 +761,8 @@ mod tests {
             tags: vec!["web".into()],
             terminal: None,
             detect_os: None,
+            proxy: None,
+            no_proxy: false,
         }
     }
 
@@ -812,5 +958,101 @@ mod tests {
                 .unwrap()
                 .no_identity
         );
+    }
+
+    fn proxy_form(password: Option<&str>, has_password: bool) -> ProxyForm {
+        ProxyForm {
+            kind: ProxyType::Socks5,
+            host: "px.example.com".into(),
+            port: 1080,
+            username: Some("me".into()),
+            password: password.map(Into::into),
+            has_password,
+        }
+    }
+
+    /// The proxy password is sealed on save, never sent back, kept on `None` and removed with the host.
+    #[tokio::test]
+    async fn proxy_password_is_sealed_kept_and_cleaned_up() {
+        use secrecy::ExposeSecret;
+        let (_d, s) = unlocked().await;
+        let secret_of = |id: &str| {
+            s.with(|u| {
+                let h = u.vault.host(parse_id(id)?).and_then(|h| h.proxy.clone());
+                Ok(h.and_then(|p| p.password))
+            })
+            .unwrap()
+        };
+        let mut f = host_form("px");
+        f.proxy = Some(proxy_form(Some("hunter2"), false));
+        let id = s.save_host(f.clone()).unwrap();
+        let back = s.get_host(id.clone()).unwrap();
+        let p = back.proxy.unwrap();
+        assert_eq!((p.password, p.has_password), (None, true));
+        let sec = secret_of(&id).unwrap();
+        let read = |sec| {
+            s.with(|u| {
+                Ok(u.vault
+                    .get_secret(sec, &u.keys)
+                    .unwrap()
+                    .expose_secret()
+                    .to_string())
+            })
+            .unwrap()
+        };
+        assert_eq!(read(sec), "hunter2");
+
+        // No new password, has_password: the stored one stays.
+        f.id = Some(id.clone());
+        f.proxy = Some(proxy_form(None, true));
+        s.save_host(f.clone()).unwrap();
+        assert_eq!(secret_of(&id), Some(sec));
+
+        // A new password replaces it and the old secret is deleted.
+        f.proxy = Some(proxy_form(Some("other"), true));
+        s.save_host(f.clone()).unwrap();
+        let sec2 = secret_of(&id).unwrap();
+        assert_ne!(sec2, sec);
+        assert_eq!(read(sec2), "other");
+        assert!(s
+            .with(|u| Ok(u.vault.get_secret(sec, &u.keys).is_err()))
+            .unwrap());
+
+        // Deleting the host takes the secret with it.
+        s.delete_host(id).unwrap();
+        assert!(s
+            .with(|u| Ok(u.vault.get_secret(sec2, &u.keys).is_err()))
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn folder_proxy_roundtrips_and_excludes_no_proxy() {
+        let (_d, s) = unlocked().await;
+        let fs = FolderSettingsForm {
+            proxy: Some(proxy_form(Some("pw"), false)),
+            ..Default::default()
+        };
+        s.save_folder_settings(vec!["prod".into()], fs).unwrap();
+        let got = s.get_folder_settings(vec!["prod".into()]).unwrap();
+        assert!(got
+            .proxy
+            .is_some_and(|p| p.has_password && p.password.is_none()));
+        let both = FolderSettingsForm {
+            proxy: Some(proxy_form(None, false)),
+            no_proxy: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            s.save_folder_settings(vec!["prod".into()], both)
+                .unwrap_err()
+                .kind,
+            "InvalidInput"
+        );
+        let mut bad = host_form("bad");
+        bad.proxy = Some(ProxyForm {
+            port: 0,
+            ..proxy_form(None, false)
+        });
+        assert_eq!(s.save_host(bad).unwrap_err().kind, "InvalidInput");
     }
 }

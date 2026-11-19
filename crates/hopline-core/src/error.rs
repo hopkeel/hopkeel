@@ -46,6 +46,9 @@ pub enum CoreError {
     Cancelled { hop: String, what: &'static str },
     #[error("ssh error: {0}")]
     Ssh(String),
+    /// Reaching or negotiating with a proxy failed; never carries the proxy's credentials.
+    #[error("proxy error: {0}")]
+    Proxy(String),
     #[error("timed out")]
     Timeout,
     /// Unparseable or undecryptable private key; the reason never holds key bytes.
@@ -78,6 +81,7 @@ impl CoreError {
             CoreError::AuthFailed { .. } => "AuthFailed",
             CoreError::Cancelled { .. } => "Cancelled",
             CoreError::Ssh(_) => "Ssh",
+            CoreError::Proxy(_) => "Proxy",
             CoreError::Timeout => "Timeout",
             CoreError::InvalidKey(_) => "InvalidKey",
             CoreError::Internal(_) => "Internal",

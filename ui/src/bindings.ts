@@ -135,6 +135,8 @@ export type FolderSettingsForm = {
 	terminal: TerminalForm | null,
 	/**  Run the read-only OS probe on connect: `None` inherits (nearest folder, then Settings). */
 	detect_os: boolean | null,
+	proxy: ProxyForm | null,
+	no_proxy: boolean,
 };
 
 export type HopStateDto = { type: "Connecting" } | { type: "Authenticating" } | { type: "Up" } | { type: "Failed"; data: string };
@@ -157,6 +159,10 @@ export type HostForm = {
 	terminal: TerminalForm | null,
 	/**  Run the read-only OS probe on connect: `None` inherits (nearest folder, then Settings). */
 	detect_os: boolean | null,
+	/**  Dial the first hop through this proxy; `None` inherits. */
+	proxy: ProxyForm | null,
+	/**  Connect directly; stops proxy inheritance. Excludes `proxy`. */
+	no_proxy: boolean,
 };
 
 export type HostKeyChoice = "AcceptAndSave" | "AcceptOnce" | "Reject";
@@ -333,6 +339,22 @@ export type PromptResponse = { type: "HostKey"; value: HostKeyChoice } |
 { type: "Answers"; value: string[] } | 
 /**  None cancels. */
 { type: "Passphrase"; value?: string | null };
+
+/**
+ *  A first-hop proxy. `password` is input only: sealed on save, never sent back (`None` on
+ *  load). `has_password` says whether one is stored; on save, `true` with no `password`
+ *  keeps the stored one. No derived Debug: it can hold a password.
+ */
+export type ProxyForm = {
+	kind: ProxyType,
+	host: string,
+	port: number,
+	username: string | null,
+	password: string | null,
+	has_password: boolean,
+};
+
+export type ProxyType = "socks5" | "http";
 
 /**  What a successful recovery changed beyond the passphrase. */
 export type Recovered = {

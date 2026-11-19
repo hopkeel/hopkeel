@@ -10,6 +10,8 @@ pub struct ResolvedHost {
     pub folder: FolderPath,
     pub identity: Option<Identity>,
     pub jump: Vec<EntityId>,
+    /// Host, then the nearest folder that sets one; `no_proxy` stops the walk. Dials the route's first hop.
+    pub proxy: Option<Proxy>,
     pub env: BTreeMap<String, String>,
     pub startup_snippet: Option<EntityId>,
     /// Nearest-wins as a whole; fields are not merged.
@@ -120,6 +122,11 @@ impl Vault {
             Some(i) => Some(self.identity(i).ok_or_else(|| dangling(i))?.clone()),
             None => None,
         };
+        // Like identity: the first level that sets either field decides.
+        let proxy = std::iter::once((&host.proxy, host.no_proxy))
+            .chain(chain.iter().rev().map(|s| (&s.proxy, s.no_proxy)))
+            .find(|(p, n)| p.is_some() || *n)
+            .and_then(|(p, _)| p.clone());
         let startup_snippet = host
             .startup_snippet
             .or_else(|| chain.iter().rev().find_map(|s| s.startup_snippet));
@@ -153,6 +160,7 @@ impl Vault {
                 .detect_os
                 .or_else(|| chain.iter().rev().find_map(|s| s.detect_os)),
             jump: self.jump_of(id)?,
+            proxy,
             terminal: host
                 .terminal
                 .clone()

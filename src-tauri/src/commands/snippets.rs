@@ -151,6 +151,8 @@ mod tests {
                 folder: vec![],
                 identity: None,
                 no_identity: false,
+                proxy: None,
+                no_proxy: false,
                 jump: None,
                 env: Default::default(),
                 startup_snippet: Some(id.clone()),

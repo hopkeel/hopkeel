@@ -29,6 +29,8 @@ pub struct Hop {
     pub auth: ResolvedAuth,
     /// Fills one-time-code prompts; set only when the resolved config has `autofill` on.
     pub totp: Option<Arc<TotpFill>>,
+    /// Dial this hop through a proxy. Set on the route's first hop only.
+    pub proxy: Option<crate::net::proxy::ResolvedProxy>,
 }
 
 /// A one-time-code generator for sign-in, its key already decrypted. No derived `Debug`.
@@ -123,6 +125,7 @@ impl std::fmt::Debug for Hop {
             .field("identity", &self.identity)
             .field("auth", &self.auth)
             .field("totp", &self.totp.as_ref().map(|_| "<redacted>"))
+            .field("proxy", &self.proxy)
             .finish()
     }
 }
@@ -797,6 +800,7 @@ pub(crate) mod tests {
     fn debug_never_prints_secrets() {
         let hop = |auth| Hop {
             totp: None,
+            proxy: None,
             label: "db".into(),
             host: "10.0.0.5".into(),
             port: 22,
@@ -849,6 +853,7 @@ pub(crate) mod tests {
     pub(crate) fn hop() -> Hop {
         Hop {
             totp: None,
+            proxy: None,
             label: "h".into(),
             host: "x".into(),
             port: 22,
@@ -902,6 +907,7 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         let text = |v: Vec<u8>| SecretString::from(String::from_utf8(v).unwrap());
         let hop = Hop {
             totp: None,
+            proxy: None,
             label: "h".into(),
             host: "x".into(),
             port: 22,

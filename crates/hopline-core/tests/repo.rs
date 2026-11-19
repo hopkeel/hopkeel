@@ -22,6 +22,8 @@ fn host(label: &str) -> Host {
         username: None,
         identity: None,
         no_identity: false,
+        proxy: None,
+        no_proxy: false,
         jump: None,
         env: BTreeMap::new(),
         startup_snippet: None,

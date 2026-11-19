@@ -306,6 +306,8 @@ mod tests {
             folder: folder.iter().map(|s| s.to_string()).collect(),
             identity: None,
             no_identity: false,
+            proxy: None,
+            no_proxy: false,
             jump: None,
             env: Default::default(),
             startup_snippet: None,

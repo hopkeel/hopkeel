@@ -568,6 +568,7 @@ impl Vault {
 
     pub fn put_host(&mut self, folder: &FolderPath, h: Host) -> Result<Vec<PathBuf>> {
         check_identity_choice(h.identity, h.no_identity)?;
+        check_proxy_choice(&h.proxy, h.no_proxy)?;
         let old = self.hosts.path_of(h.id);
         let p = self.hosts.put(&self.guard, folder, h)?;
         self.committed("host", old, p)
@@ -595,6 +596,7 @@ impl Vault {
         s: FolderSettings,
     ) -> Result<Vec<PathBuf>> {
         check_identity_choice(s.identity, s.no_identity)?;
+        check_proxy_choice(&s.proxy, s.no_proxy)?;
         self.guard.writable()?;
         let rel = folder_settings_file(f);
         if !self.folders.contains_key(f) && self.guard.occupied(&rel) {
@@ -822,6 +824,14 @@ fn check_identity_choice(identity: Option<EntityId>, no_identity: bool) -> Resul
         return Err(CoreError::Parse(
             "identity and no_identity are both set".into(),
         ));
+    }
+    Ok(())
+}
+
+/// A proxy and "no proxy" at one level contradict each other.
+fn check_proxy_choice(proxy: &Option<Proxy>, no_proxy: bool) -> Result<()> {
+    if proxy.is_some() && no_proxy {
+        return Err(CoreError::Parse("proxy and no_proxy are both set".into()));
     }
     Ok(())
 }
