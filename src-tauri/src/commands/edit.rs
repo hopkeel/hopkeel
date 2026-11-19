@@ -22,6 +22,61 @@ use crate::state::{blocking, guard, parse_id, AppState};
 
 /// Larger files are refused: the whole copy lives in the cache folder.
 const EDIT_MAX: u64 = 50 * 1024 * 1024;
+/// File types the OS default handler would run or install rather than show (P25). The remote
+/// file is untrusted: opening a server-chosen one of these on this machine could execute it.
+/// Scripts and config text (`.sh`, `.py`, `.conf`) stay editable: the temp copy is never executable.
+const LAUNCHING: &[&str] = &[
+    "exe",
+    "bat",
+    "cmd",
+    "com",
+    "scr",
+    "pif",
+    "msi",
+    "msp",
+    "js",
+    "jse",
+    "vbs",
+    "vbe",
+    "wsf",
+    "wsh",
+    "hta",
+    "lnk",
+    "url",
+    "ps1",
+    "psm1",
+    "reg",
+    "cpl",
+    "jar",
+    "appref-ms",
+    "application",
+    "command",
+    "terminal",
+    "tool",
+    "app",
+    "pkg",
+    "dmg",
+    "webloc",
+    "inetloc",
+    "fileloc",
+    "desktop",
+    "appimage",
+    "run",
+    "bin",
+    "elf",
+    "so",
+    "dylib",
+    "dll",
+    "scf",
+];
+
+fn launches(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| LAUNCHING.iter().any(|l| l.eq_ignore_ascii_case(e)))
+}
+
 /// How often the temp copy is checked for a change (ruling 11).
 const POLL: Duration = Duration::from_secs(1);
 
@@ -92,6 +147,11 @@ impl AppState {
         let name = transfer::safe_name(base_name(&path))
             .map_err(|_| AppError::invalid(format!("{path:?} does not name a file")))?
             .to_owned();
+        if launches(&name) {
+            return Err(AppError::invalid(
+                "This file type can't be opened for editing; download it instead",
+            ));
+        }
         let a = o
             .guarded(o.sftp.stat_followed(&path))
             .await?
@@ -116,6 +176,13 @@ impl AppState {
                 #[cfg(unix)]
                 std::fs::set_permissions(&f, std::os::unix::fs::PermissionsExt::from_mode(0o600))
                     .map_err(|e| AppError::new("Io", e.to_string()))?;
+                // Best effort: mark it as downloaded from the internet. macOS quarantine needs a
+                // new dependency (xattr), so it is skipped.
+                #[cfg(windows)]
+                let _ = std::fs::write(
+                    format!("{}:Zone.Identifier", f.display()),
+                    "[ZoneTransfer]\r\nZoneId=3\r\n",
+                );
                 Ok(())
             })
             .await?;
@@ -516,6 +583,64 @@ mod tests {
             !s.paths.edit.exists() || std::fs::read_dir(&s.paths.edit).unwrap().next().is_none(),
             "no copy left"
         );
+        s.sftp_remove(&id, dir, true).await.unwrap();
+    }
+
+    #[test]
+    fn launching_types_are_refused_and_text_is_not() {
+        for ext in LAUNCHING {
+            for n in [
+                format!("x.{ext}"),
+                format!("X.{}", ext.to_uppercase()),
+                format!("x.tar.{ext}"),
+            ] {
+                assert!(launches(&n), "{n}");
+            }
+        }
+        for n in [
+            "deploy.sh",
+            "nginx.conf",
+            "a.py",
+            "Makefile",
+            ".env",
+            "x.desktop.txt",
+        ] {
+            assert!(!launches(n), "{n}");
+        }
+    }
+
+    #[tokio::test]
+    async fn refused_type_never_reaches_the_opener_and_copy_has_no_exec_bit() {
+        if !live() {
+            return;
+        }
+        let (_d, _e, s) = ready().await;
+        let s = Arc::new(s);
+        let id = session(&s).await;
+        let (dir, f) = remote_file(&s, &id, b"#!/bin/sh").await;
+        let bad = format!("{dir}/evil.Desktop");
+        s.sftp_rename(&id, f.clone(), bad.clone()).await.unwrap();
+        let (r, _, opened) = start(&s, &id, &bad).await;
+        let e = r.unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
+        assert!(e.message.contains("download it instead"), "{e:?}");
+        assert!(guard(&opened).is_empty());
+        // An executable remote file's mode is not copied.
+        let ok = format!("{dir}/deploy.sh");
+        s.sftp_rename(&id, bad, ok.clone()).await.unwrap();
+        s.sftp_chmod(&id, ok.clone(), 0o755).await.unwrap();
+        let (r, _, opened) = start(&s, &id, &ok).await;
+        r.unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let m = std::fs::metadata(&guard(&opened)[0])
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(m & 0o777, 0o600);
+        }
+        s.stop_edits(None);
         s.sftp_remove(&id, dir, true).await.unwrap();
     }
 
