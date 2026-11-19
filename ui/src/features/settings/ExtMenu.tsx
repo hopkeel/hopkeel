@@ -1,6 +1,8 @@
 import { Menu } from "@base-ui/react/menu";
-import { commands } from "../../bindings";
+import { copyText } from "../../app/clipboard";
 import { prefsOf, useExtStore } from "../../extensions/prefs";
+import { useLocalInfo } from "../local/local";
+import { osName } from "../os/osGlyph";
 import { setExtensionOn } from "../../extensions/registry";
 import type { ExtensionManifest } from "../../extensions/types";
 
@@ -13,8 +15,32 @@ export const ExtIcon = ({ m, on, big }: { m: ExtensionManifest; on: boolean; big
   </span>
 );
 
+export const REPORT_COPIED = "Copied. Paste it into a new issue on Hopline's project page.";
+
+/** A plain-text problem report: no network, no opener (P37; a real issue URL waits for a published repo). */
+export const problemReport = (m: ExtensionManifest) => {
+  const os = useLocalInfo.getState().info?.os;
+  return [
+    "Hopline problem report",
+    `Extension: ${m.name} ${m.version} (built in)`,
+    `Hopline: ${APP_VERSION}`,
+    `OS: ${os ? osName(os) : "not detected"}`,
+    "",
+    "What happened:",
+    "",
+  ].join("\n");
+};
+
 /** ⋯ for an extension: Turn on/off (list rows only) and Report a problem…; built-ins have no Uninstall. */
-export function ExtMenu({ m, flip }: { m: ExtensionManifest; flip?: boolean }) {
+export function ExtMenu({
+  m,
+  flip,
+  onReport,
+}: {
+  m: ExtensionManifest;
+  flip?: boolean;
+  onReport: (note: string) => void;
+}) {
   const on = useOn(m.id);
   return (
     <Menu.Root>
@@ -33,8 +59,15 @@ export function ExtMenu({ m, flip }: { m: ExtensionManifest; flip?: boolean }) {
                 {on ? "Turn off" : "Turn on"}
               </Menu.Item>
             )}
-            {/* Opens the project's issue page in the browser; the URL is fixed in the app, not sent from here. */}
-            <Menu.Item className="rcard-mi" onClick={() => void commands.reportProblem().catch(() => {})}>
+            <Menu.Item
+              className="rcard-mi"
+              onClick={() =>
+                void copyText(problemReport(m)).then(
+                  () => onReport(REPORT_COPIED),
+                  () => onReport("Could not copy the report."),
+                )
+              }
+            >
               Report a problem…
             </Menu.Item>
           </Menu.Popup>

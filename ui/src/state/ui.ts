@@ -19,6 +19,8 @@ type Store = {
   cardsOpen: string | null;
   /** A Settings section asked for from elsewhere; Settings shows and focuses it, then clears this. */
   settingsFocus: "local" | "passphrase" | "extensions" | null;
+  /** The extension whose page Settings › Extensions should open (a card's "Extension settings…"). */
+  extensionFocus: string | null;
 };
 
 const RAIL_KEY = "hopline.rail.open";
@@ -47,6 +49,7 @@ export const useUi = create<Store>(() => ({
   railOpen: readOpen(),
   cardsOpen: null,
   settingsFocus: null,
+  extensionFocus: null,
 }));
 export const toggleRail = () => {
   const railOpen = !useUi.getState().railOpen;
@@ -59,8 +62,8 @@ export const toggleRail = () => {
 };
 export const setCardsOpen = (cardsOpen: string | null) => useUi.setState({ cardsOpen });
 /** Opens Settings at Extensions (the rail's Extensions… and Extension settings…). */
-export const openExtensionSettings = () => {
-  useUi.setState({ settingsFocus: "extensions", cardsOpen: null });
+export const openExtensionSettings = (extensionId: string | null = null) => {
+  useUi.setState({ settingsFocus: "extensions", extensionFocus: extensionId, cardsOpen: null });
   useUi.getState().openTool("tool:settings");
 };
 /** After a lock: every session tab is gone, so drop ids that pointed at them, and let views drop pending prompts. */

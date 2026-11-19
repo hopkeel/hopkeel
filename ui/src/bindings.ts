@@ -130,8 +130,6 @@ export const commands = {
 	runOnHosts: (hostIds: string[], command: string, onEvent: Channel<RunEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("run_on_hosts", { hostIds, command, onEvent }, options),
 	cancelRun: (runId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_run", { runId }, options),
 	extExec: (route: RouteTarget, ext: string, command: string, args: string[], options?: InvokeOptions) => __TAURI_INVOKE<ExecOutput>("ext_exec", { route, ext, command, args }, options),
-	/**  Opens the issue page in the default browser. */
-	reportProblem: (options?: InvokeOptions) => __TAURI_INVOKE<null>("report_problem", undefined, options),
 };
 
 /* Constants */

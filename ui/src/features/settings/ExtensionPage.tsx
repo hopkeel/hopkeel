@@ -50,7 +50,7 @@ function OptionField({ id, s, v }: { id: string; s: OptionSpec; v: OptionValue |
 }
 
 /** One extension's settings: header with its switch, then Permissions, Where it runs, Options and Adds. */
-export function ExtensionPage({ m }: { m: ExtensionManifest }) {
+export function ExtensionPage({ m, onReport }: { m: ExtensionManifest; onReport: (note: string) => void }) {
   const p = useExtensionPrefs(m.id);
   const railHidden = useRailPrefs((r) => r.hidden);
   const adds = [
@@ -86,7 +86,7 @@ export function ExtensionPage({ m }: { m: ExtensionManifest }) {
           aria-label={`Enable ${m.name}`}
           onClick={() => setExtensionOn(m.id, !p.on)}
         />
-        <ExtMenu m={m} />
+        <ExtMenu m={m} onReport={onReport} />
       </div>
       <div>
         <h3>Permissions</h3>
@@ -97,7 +97,7 @@ export function ExtensionPage({ m }: { m: ExtensionManifest }) {
           </div>
         ))}
       </div>
-      <WhereItRuns id={m.id} where={p.where} />
+      <WhereItRuns id={m.id} where={p.where} answers={Object.keys(p.answers).length} />
       <div>
         <h3>Options</h3>
         {!p.on ? (

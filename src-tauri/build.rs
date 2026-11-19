@@ -81,7 +81,6 @@ const COMMANDS: &[&str] = &[
     "run_on_hosts",
     "cancel_run",
     "ext_exec",
-    "report_problem",
 ];
 
 fn main() {

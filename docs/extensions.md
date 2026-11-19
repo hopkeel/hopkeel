@@ -15,13 +15,19 @@ update checks, no outside publishers). Each one calls `defineExtension(manifest)
 
 ## Runtime rules
 
-- Prefs (on/off, where it runs, options, hidden views, "ask" answers) are device-local in
+- Prefs (on/off, where it runs, options, view visibility, "ask" answers) are device-local in
   `localStorage` (`hopline.extensions`, ruling 5).
-- Off unregisters every card and view at once and aborts `extensionSignal(id)`. Timers and
-  requests must check that signal; turning the extension on again hands out a fresh one.
+- Off unregisters every card and view at once and aborts `extensionSignal(id)`. That signal is
+  the only stop: Hopline cannot halt extension code, so every timer, poll and request must honour
+  it. Turning the extension on again hands out a fresh one.
+- Manifest defaults: `defaultOn` (true), `defaultWhere` (all hosts) and `defaultHidden` on a rail
+  card or side view (false). Only what the user changes is stored, and stored prefs win.
 - "Where it runs" is enforced by the registry, not by the extension. A card or view is hidden
   where the extension may not run, and it shows a one-line Allow · Not here prompt while the
-  answer for that host is "ask".
+  answer for that host is "ask" (in a collapsed card, beside its title). "Forget N host answers"
+  under Ask clears them.
+- "Report a problem…" copies a plain-text report (extension, versions, OS) to the clipboard. There
+  is no network and no opener until the project's repository is published.
 
 ## Remote commands: `ext_exec` only
 
@@ -34,7 +40,8 @@ An extension runs nothing on a host except through
   - `ContainerId`: `^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`, quoted.
   - `AbsPath`: absolute, at most 4096 bytes, no control characters, quoted.
   - `Choice(&[..])`: an exact match, inserted verbatim (the value comes from the table, so it may
-    be several words).
+    be several words). Table values must be plain words (`^[A-Za-z0-9 _./=-]+$`, single spaces,
+    no leading `-`); a test and a debug assertion enforce it.
 - The template's `{0}`, `{1}` … placeholders are filled in one pass. An argument that contains
   `{1}` is copied as is, never expanded.
 - The command runs on its own exec channel with stdin closed, a 4 MiB output cap and a 20 s

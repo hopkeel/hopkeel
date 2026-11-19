@@ -405,3 +405,10 @@
   align-items: center;
   gap: 12px;
 }
+/* An extension's Allow · Not here while its card is collapsed: beside the title, before ⋯. */
+.rcard-act {
+  display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  padding: 0 4px;
+}

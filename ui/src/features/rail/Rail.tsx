@@ -2,12 +2,12 @@ import { Menu } from "@base-ui/react/menu";
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { PanelBoundary } from "../../app/PanelBoundary";
 import { useHosts } from "../../state/hosts";
-import { useExtStore } from "../../extensions/prefs";
+import { useExtVersion } from "../../extensions/prefs";
 import { openExtensionSettings, setCardsOpen, useUi } from "../../state/ui";
 import { Checklist, GripIcon } from "./Checklist";
 import type { RailCard, RailCardCtx } from "./cards";
 import { runningByHost, useTunnels } from "../tunnels/store";
-import { isCollapsed, moveBy, moveCard, orderedCards, setCollapsed, setHidden, useRailPrefs } from "./prefs";
+import { isCollapsed, isHidden, moveBy, moveCard, orderedCards, setCollapsed, setHidden, useRailPrefs } from "./prefs";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the built-in rail cards on load
 import "./builtin";
 import "./rail.css";
@@ -49,7 +49,7 @@ function CardMenu({ card, onMove }: { card: RailCard; onMove: (dir: -1 | 1) => v
               Hide card
             </Menu.Item>
             {card.provider && (
-              <Menu.Item className="rcard-mi" onClick={openExtensionSettings}>
+              <Menu.Item className="rcard-mi" onClick={() => openExtensionSettings(card.id.split(".")[0])}>
                 Extension settings…
               </Menu.Item>
             )}
@@ -83,7 +83,11 @@ function CardView({
   const uid = useId();
   // A card with only a summary to show (a direct route) is just its header.
   const empty = !hasBody(body);
-  const summary = card.summaryWhenCollapsed && !collapsed && !empty ? null : card.summary?.(ctx);
+  const sum = card.summaryWhenCollapsed && !collapsed && !empty ? null : card.summary?.(ctx);
+  // Text sits in the toggle; a node (an extension's Allow · Not here) has buttons, so it sits beside the
+  // header instead, and only while the body that would repeat it is out of sight.
+  const summary = typeof sum === "string" ? sum : null;
+  const action = summary === null && hasBody(sum) && (collapsed || empty) ? sum : null;
   useEffect(() => () => cancelAnimationFrame(raf.current), []);
   // Moving the node can drop focus, so the keyboard path refocuses; the menu path leaves focus to Base UI.
   const move = (dir: -1 | 1, refocus: boolean) => {
@@ -162,6 +166,7 @@ function CardView({
             {summary && <span className="rcard-sum">{summary}</span>}
           </button>
         </h3>
+        {action && <span className="rcard-sum rcard-act">{action}</span>}
         <CardMenu card={card} onMove={(dir) => move(dir, false)} />
       </div>
       {!empty && (
@@ -199,7 +204,7 @@ function RailCards({ tabId, hostId, session }: RailProps) {
   // Card summaries are plain functions; the Tunnels card's count lives in the tunnels store, so follow it here.
   useTunnels((s) => (hostId ? (runningByHost(s.rows)[hostId] ?? 0) : 0));
   // Extension cards come and go with on/off, and show by "where it runs": follow their prefs too.
-  useExtStore((s) => s);
+  useExtVersion((s) => s.version);
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const drag: Drag = { id: dragId, drop, setId: setDragId, setDrop };
@@ -209,12 +214,12 @@ function RailCards({ tabId, hostId, session }: RailProps) {
   const rendered =
     host || session
       ? all
-          .filter((c) => !hiddenMap[c.id])
+          .filter((c) => !isHidden(hiddenMap, c))
           .map((card) => ({ card, body: card.render(ctx) }))
           .filter((r) => hasBody(r.body) || r.card.summary?.(ctx))
       : [];
   const shown = rendered.map((r) => r.card.id);
-  const hidden = all.filter((c) => hiddenMap[c.id]).length;
+  const hidden = all.filter((c) => isHidden(hiddenMap, c)).length;
   return (
     <aside aria-label="Rail" className="rail">
       <div className="rail-cards">

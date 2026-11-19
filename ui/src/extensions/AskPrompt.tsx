@@ -5,7 +5,7 @@ import "./extensions.css";
 /** "Run Docker on prod-db? Allow · Not here", in place of a card or view body until answered for this host. */
 export function AskPrompt({ ext, name, host }: { ext: string; name: string; host: HostSummary }) {
   return (
-    <p className="ext-ask">
+    <span className="ext-ask">
       <span>{`Run ${name} on ${host.label}?`}</span>
       <button className="link-btn" onClick={() => answerAsk(ext, host.id, true)}>
         Allow
@@ -14,6 +14,6 @@ export function AskPrompt({ ext, name, host }: { ext: string; name: string; host
       <button className="link-btn" onClick={() => answerAsk(ext, host.id, false)}>
         Not here
       </button>
-    </p>
+    </span>
   );
 }

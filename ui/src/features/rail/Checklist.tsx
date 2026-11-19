@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { useExtStore } from "../../extensions/prefs";
+import { useExtVersion } from "../../extensions/prefs";
 import { openExtensionSettings, setCardsOpen } from "../../state/ui";
 import { listRailCards, type RailCard } from "./cards";
-import { orderedCards, resetCards, setHidden, useRailPrefs } from "./prefs";
+import { isHidden, orderedCards, resetCards, setHidden, useRailPrefs } from "./prefs";
 
 /** Six-dot drag handle, shared with the Cards… checklist rows. */
 export const GripIcon = () => (
@@ -47,7 +47,7 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
   const hiddenMap = useRailPrefs((p) => p.hidden);
   const order = useRailPrefs((p) => p.order);
   // Turning an extension on or off changes the card registry: follow it.
-  useExtStore((s) => s);
+  useExtVersion((s) => s.version);
   const [q, setQ] = useState("");
   const [seg, setSeg] = useState<(typeof SEGS)[number][0]>("all");
   const root = useRef<HTMLDivElement>(null);
@@ -81,7 +81,7 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
     })
     .filter((g) => g.list.length);
   const total = listRailCards().length;
-  const hiddenN = cards.filter((c) => hiddenMap[c.id]).length;
+  const hiddenN = cards.filter((c) => isHidden(hiddenMap, c)).length;
 
   return (
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- Escape closes the dialog from anywhere inside it
@@ -121,7 +121,7 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
       </div>
       <div className="pop-list">
         {rows.map((g) => {
-          const on = g.all.filter((c) => !hiddenMap[c.id]).length;
+          const on = g.all.filter((c) => !isHidden(hiddenMap, c)).length;
           return (
             <div key={g.name} role="group" aria-label={g.name} className="pop-group">
               <GroupBox
@@ -139,10 +139,10 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
                 <label key={c.id} className="ck ck-card">
                   <input
                     type="checkbox"
-                    checked={!hiddenMap[c.id]}
-                    onChange={() => setHidden([c.id], !hiddenMap[c.id])}
+                    checked={!isHidden(hiddenMap, c)}
+                    onChange={() => setHidden([c.id], !isHidden(hiddenMap, c))}
                   />
-                  <span className="ck-name" data-off={!!hiddenMap[c.id]}>
+                  <span className="ck-name" data-off={isHidden(hiddenMap, c)}>
                     {c.title}
                   </span>
                   {/* Decorative, as on the board: cards reorder in the rail itself (grip or Alt+↑/↓). */}
@@ -167,7 +167,7 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
         >
           Reset order and visibility
         </button>
-        <button className="link-btn" onClick={openExtensionSettings}>
+        <button className="link-btn" onClick={() => openExtensionSettings()}>
           Extensions…
         </button>
       </div>

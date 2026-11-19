@@ -1,37 +1,39 @@
 import { create } from "zustand";
 import type { HostSummary } from "../bindings";
-import type { ExtensionPrefs, OptionValue, Where } from "./types";
+import type { ExtensionPrefs, OptionValue, StoredPrefs, Where } from "./types";
 
-/** Device-local (ruling 5): on/off, where it runs, options, hidden views and "ask" answers, by extension id. */
+/** Device-local (ruling 5): only what the user changed, by extension id; the rest comes from the manifest. */
 const KEY = "hopline.extensions";
-export const DEFAULT_PREFS: ExtensionPrefs = { on: true, where: { mode: "all" }, options: {}, hidden: [], answers: {} };
+export const DEFAULT_PREFS: ExtensionPrefs = { on: true, where: { mode: "all" }, options: {}, views: {}, answers: {} };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 const strings = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : []);
-const pick = <T>(v: unknown, ok: (x: unknown) => x is T): Record<string, T> =>
-  isRecord(v) ? Object.fromEntries(Object.entries(v).filter((e): e is [string, T] => ok(e[1]))) : {};
+const pick = <T>(v: Record<string, unknown>, ok: (x: unknown) => x is T): Record<string, T> =>
+  Object.fromEntries(Object.entries(v).filter((e): e is [string, T] => ok(e[1])));
 const isBool = (x: unknown): x is boolean => typeof x === "boolean";
 const isOption = (x: unknown): x is OptionValue =>
   typeof x === "string" || typeof x === "boolean" || (typeof x === "number" && Number.isFinite(x));
 
-const where = (v: unknown): Where => {
-  if (!isRecord(v)) return { mode: "all" };
+const where = (v: Record<string, unknown>): Where | undefined => {
+  if (v.mode === "all") return { mode: "all" };
   if (v.mode === "ask") return { mode: "ask" };
   if (v.mode === "match") return { mode: "match", tags: strings(v.tags), folders: strings(v.folders) };
-  return { mode: "all" };
+  return undefined;
 };
-const one = (v: unknown): ExtensionPrefs => {
+/** Keeps each field only when it is present and well formed. */
+const one = (v: unknown): StoredPrefs => {
   const p = isRecord(v) ? v : {};
-  return {
-    on: p.on !== false,
-    where: where(p.where),
-    options: pick(p.options, isOption),
-    hidden: strings(p.hidden),
-    answers: pick(p.answers, isBool),
-  };
+  const out: StoredPrefs = {};
+  if (isBool(p.on)) out.on = p.on;
+  const w = isRecord(p.where) ? where(p.where) : undefined;
+  if (w) out.where = w;
+  if (isRecord(p.options)) out.options = pick(p.options, isOption);
+  if (isRecord(p.views)) out.views = pick(p.views, isBool);
+  if (isRecord(p.answers)) out.answers = pick(p.answers, isBool);
+  return out;
 };
 
-export const readExtPrefs = (): Record<string, ExtensionPrefs> => {
+export const readExtPrefs = (): Record<string, StoredPrefs> => {
   try {
     const raw = localStorage.getItem(KEY);
     const p: unknown = raw ? JSON.parse(raw) : null;
@@ -41,13 +43,24 @@ export const readExtPrefs = (): Record<string, ExtensionPrefs> => {
   }
 };
 
-/** Every extension's stored prefs; read with `prefsOf`, change through the setters below or the registry. */
-export const useExtStore = create<Record<string, ExtensionPrefs>>(() => readExtPrefs());
-export const prefsOf = (all: Record<string, ExtensionPrefs>, id: string) => all[id] ?? DEFAULT_PREFS;
+/** What the user changed, by extension id. Read resolved prefs with `prefsOf`. */
+export const useExtStore = create<Record<string, StoredPrefs>>(() => readExtPrefs());
+/** Bumped on every change: views that read the (plain Map) registries select this to re-render. */
+export const useExtVersion = create<{ version: number }>(() => ({ version: 0 }));
 
-/** Writes `id`'s prefs. Callers that change the registries do so first, so readers re-render on the new state. */
-export const savePrefs = (id: string, p: Partial<ExtensionPrefs>) => {
-  useExtStore.setState((s) => ({ [id]: { ...prefsOf(s, id), ...p } }));
+/** The manifest's `defaultOn` / `defaultWhere`, set by `defineExtension`; stored prefs win over them. */
+const defaults = new Map<string, Pick<ExtensionPrefs, "on" | "where">>();
+export const setDefaults = (id: string, d: Pick<ExtensionPrefs, "on" | "where">) => void defaults.set(id, d);
+export const prefsOf = (all: Record<string, StoredPrefs>, id: string): ExtensionPrefs => ({
+  ...DEFAULT_PREFS,
+  ...defaults.get(id),
+  ...all[id],
+});
+
+/** Writes only the fields given. Callers that change the registries do so first, so readers re-render on the new state. */
+export const savePrefs = (id: string, p: StoredPrefs) => {
+  useExtStore.setState((s) => ({ [id]: { ...s[id], ...p } }));
+  useExtVersion.setState((v) => ({ version: v.version + 1 }));
   try {
     localStorage.setItem(KEY, JSON.stringify(useExtStore.getState()));
   } catch {
@@ -55,18 +68,21 @@ export const savePrefs = (id: string, p: Partial<ExtensionPrefs>) => {
   }
 };
 
+const current = (id: string) => prefsOf(useExtStore.getState(), id);
 export const setWhere = (id: string, w: Where) => savePrefs(id, { where: w });
 export const setOption = (id: string, key: string, v: OptionValue) =>
-  savePrefs(id, { options: { ...prefsOf(useExtStore.getState(), id).options, [key]: v } });
+  savePrefs(id, { options: { ...current(id).options, [key]: v } });
 export const answerAsk = (id: string, hostId: string, allow: boolean) =>
-  savePrefs(id, { answers: { ...prefsOf(useExtStore.getState(), id).answers, [hostId]: allow } });
+  savePrefs(id, { answers: { ...current(id).answers, [hostId]: allow } });
+/** "Forget N host answers": every host asks again. */
+export const forgetAnswers = (id: string) => savePrefs(id, { answers: {} });
 
-const bare = (s: string) => s.trim().replace(/^#/, "").replace(/\/+$/, "");
+const bare = (s: string) => s.trim().replace(/^[#/]+|\/+$/g, "");
 
 /** Whether extension `id` may run on `host`: false when off or not matched, "ask" until the user answers
  * for this host. A connection without a saved host (quick connect) runs only where every host is allowed. */
 export function extensionRunsOn(id: string, host: HostSummary | null): boolean | "ask" {
-  const p = prefsOf(useExtStore.getState(), id);
+  const p = current(id);
   if (!p.on) return false;
   const w = p.where;
   if (w.mode === "all") return true;

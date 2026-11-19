@@ -664,3 +664,40 @@
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
+/* Where it runs: a fieldset (A-03) whose legend looks like the other section headings. */
+.ext-set {
+  margin: 0;
+  padding: 0;
+  border: 0;
+  min-width: 0;
+}
+.ext-set legend {
+  margin: 0 0 6px;
+  padding: 0;
+  font: 600 12px var(--font-ui);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.ext-link {
+  align-self: flex-start;
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--accent-text);
+  font: 12.5px var(--font-ui);
+  cursor: pointer;
+}
+.ext-link:hover {
+  text-decoration: underline;
+}
+.ext-link:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.ext-forget {
+  margin-left: 21px;
+}
+.ext-note:empty {
+  display: none;
+}

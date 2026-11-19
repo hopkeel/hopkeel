@@ -1,6 +1,6 @@
 /* The one-line "ask" prompt shown in an extension's card or view until answered for the host. */
 .ext-ask {
-  display: flex;
+  display: inline-flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 6px;

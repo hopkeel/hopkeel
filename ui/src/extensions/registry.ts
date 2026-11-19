@@ -4,8 +4,16 @@ import { registerRailCard, unregisterRailCard, type RailCard } from "../features
 import { registerSideView, unregisterSideView, type SideView, type SideViewCtx } from "../features/sidepane/views";
 import { useHosts } from "../state/hosts";
 import { AskPrompt } from "./AskPrompt";
-import { DEFAULT_PREFS, extensionRunsOn, prefsOf, savePrefs, useExtStore } from "./prefs";
-import type { ExtRailCard, ExtSideView, ExtensionManifest, ExtensionPrefs, OptionSpec, OptionValue } from "./types";
+import { DEFAULT_PREFS, extensionRunsOn, prefsOf, savePrefs, setDefaults, useExtStore } from "./prefs";
+import type {
+  ExtRailCard,
+  ExtSideView,
+  ExtensionManifest,
+  ExtensionPrefs,
+  OptionSpec,
+  OptionValue,
+  StoredPrefs,
+} from "./types";
 
 const ID = /^[a-z][a-z0-9-]{1,31}$/;
 const manifests = new Map<string, ExtensionManifest>();
@@ -22,16 +30,18 @@ const gate = (m: ExtensionManifest, host: HostSummary | null, body: () => Return
   return r ? body() : null;
 };
 
-const card = (m: ExtensionManifest, c: ExtRailCard): RailCard => {
-  const summary = c.summary;
-  return {
-    ...c,
-    id: `${m.id}.${c.id}`,
-    provider: m.name,
-    summary: summary && ((ctx) => (extensionRunsOn(m.id, ctx.host) === true ? summary(ctx) : null)),
-    render: (ctx) => gate(m, ctx.host, () => c.render(ctx)),
-  };
-};
+const card = (m: ExtensionManifest, c: ExtRailCard): RailCard => ({
+  ...c,
+  id: `${m.id}.${c.id}`,
+  provider: m.name,
+  // In ask mode the prompt is also the summary, so a collapsed card can be answered without opening it.
+  summary: (ctx) => {
+    const r = extensionRunsOn(m.id, ctx.host);
+    if (r === "ask") return gate(m, ctx.host, () => null);
+    return r ? (c.summary?.(ctx) ?? null) : null;
+  },
+  render: (ctx) => gate(m, ctx.host, () => c.render(ctx)),
+});
 
 const view = (m: ExtensionManifest, v: ExtSideView): SideView => {
   const subtitle = v.subtitle;
@@ -53,7 +63,7 @@ function sync(m: ExtensionManifest, p: ExtensionPrefs) {
   }
   for (const v of m.sideViews ?? []) {
     const id = `${m.id}.${v.id}`;
-    if (p.on && !p.hidden.includes(id)) registerSideView(view(m, v));
+    if (p.on && (p.views[id] ?? !v.defaultHidden)) registerSideView(view(m, v));
     else unregisterSideView(id);
   }
   if (p.on && !controllers.has(m.id)) controllers.set(m.id, new AbortController());
@@ -67,20 +77,19 @@ function sync(m: ExtensionManifest, p: ExtensionPrefs) {
 export function defineExtension(m: ExtensionManifest) {
   if (!ID.test(m.id)) throw new Error(`extension id "${m.id}" must match ${ID}`);
   manifests.set(m.id, m);
+  setDefaults(m.id, { on: m.defaultOn ?? true, where: m.defaultWhere ?? { mode: "all" } });
   sync(m, prefsOf(useExtStore.getState(), m.id));
 }
 
 /** Changes `id`'s prefs, updating the registries first so every reader re-renders on both together. */
-function change(id: string, p: Partial<ExtensionPrefs>) {
+function change(id: string, p: StoredPrefs) {
   const m = manifests.get(id);
   if (m) sync(m, { ...prefsOf(useExtStore.getState(), id), ...p });
   savePrefs(id, p);
 }
 export const setExtensionOn = (id: string, on: boolean) => change(id, { on });
-export const setViewVisible = (id: string, viewId: string, visible: boolean) => {
-  const hidden = prefsOf(useExtStore.getState(), id).hidden.filter((h) => h !== viewId);
-  change(id, { hidden: visible ? hidden : [...hidden, viewId] });
-};
+export const setViewVisible = (id: string, viewId: string, visible: boolean) =>
+  change(id, { views: { ...prefsOf(useExtStore.getState(), id).views, [viewId]: visible } });
 
 /** The extension's current signal: timers and requests check it. Aborted while the extension is off. */
 export const extensionSignal = (id: string) => controllers.get(id)?.signal ?? AbortSignal.abort();
@@ -101,10 +110,16 @@ const valid = (s: OptionSpec, v: OptionValue | undefined): v is OptionValue => {
 export const optionValues = (m: ExtensionManifest | undefined, stored: Record<string, OptionValue>) =>
   Object.fromEntries((m?.options ?? []).map((s) => [s.key, valid(s, stored[s.key]) ? stored[s.key] : s.default]));
 
-/** `id`'s prefs with option defaults filled in; re-renders when they change. */
+/** `id`'s prefs with manifest defaults filled in; re-renders when they change. `hidden`: side views not shown. */
 export function useExtensionPrefs(id: string) {
-  const p = useExtStore((s) => s[id]) ?? DEFAULT_PREFS;
-  return { on: p.on, where: p.where, options: optionValues(manifests.get(id), p.options), hidden: p.hidden };
+  const stored = useExtStore((s) => s[id]);
+  const p = prefsOf({ [id]: stored ?? {} }, id);
+  const m = manifests.get(id);
+  const hidden = (m?.sideViews ?? [])
+    .map((v) => ({ id: `${id}.${v.id}`, v }))
+    .filter(({ id: vid, v }) => !(p.views[vid] ?? !v.defaultHidden))
+    .map(({ id: vid }) => vid);
+  return { on: p.on, where: p.where, options: optionValues(m, p.options), hidden, answers: p.answers };
 }
 
 /** Test seam: removes every extension, its contributions and its signal. */

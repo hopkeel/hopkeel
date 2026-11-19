@@ -96,7 +96,6 @@ fn specta_builder() -> Builder<tauri::Wry> {
             run::run_on_hosts,
             run::cancel_run,
             ext::ext_exec,
-            ext::report_problem,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.
         .disable_serde_phases()

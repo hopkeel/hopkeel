@@ -1,7 +1,7 @@
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { readExtPrefs, setWhere, useExtStore } from "../../extensions/prefs";
+import { answerAsk, readExtPrefs, setWhere, useExtStore } from "../../extensions/prefs";
 import { defineExtension, forgetExtensions, setExtensionOn } from "../../extensions/registry";
 import { TEST_EXT, host } from "../../extensions/testManifest";
 import { useHosts } from "../../state/hosts";
@@ -13,18 +13,15 @@ import { addView, togglePane, useSidePane } from "../sidepane/useSidePane";
 import { Extensions } from "./Extensions";
 import { Settings } from "./Settings";
 
-const reportProblem = vi.fn(async () => ({ status: "ok" as const, data: null }));
-vi.mock("../../bindings", async (orig) => ({
-  ...(await orig<Record<string, unknown>>()),
-  commands: { reportProblem: () => reportProblem() },
-}));
+const copied = vi.fn(async (_text: string) => {});
+vi.mock("../../app/clipboard", () => ({ copyText: (t: string) => copied(t) }));
 
 beforeEach(() => {
   localStorage.clear();
   useExtStore.setState(readExtPrefs(), true);
   useRailPrefs.setState({ collapsed: {}, order: [], hidden: {} });
   useHosts.setState({ hosts: [host()] });
-  useUi.setState({ railOpen: true, cardsOpen: null, settingsFocus: null });
+  useUi.setState({ railOpen: true, cardsOpen: null, settingsFocus: null, extensionFocus: null });
   defineExtension(TEST_EXT);
 });
 afterEach(() => forgetExtensions());
@@ -49,7 +46,7 @@ it("Extensions page renders declared options and Adds visibility", async () => {
   expect(within(p).getByRole("checkbox", { name: "Disk usage · rail card visible" })).toBeChecked();
   const pods = within(p).getByRole("checkbox", { name: "Pods · side-pane view visible" });
   await userEvent.click(pods);
-  expect(readExtPrefs().tx?.hidden).toEqual(["tx.pods"]);
+  expect(readExtPrefs().tx?.views).toEqual({ "tx.pods": false });
   // No uninstall for a built-in.
   expect(screen.queryByText(/Uninstall/)).toBeNull();
 });
@@ -84,11 +81,59 @@ it("turning it off removes its card from an open rail at once and tags the row O
   expect(screen.getByText("82%")).toBeInTheDocument();
 });
 
-it("Report a problem opens the issue page", async () => {
+it("Report a problem copies a plain-text report and says so", async () => {
   render(<Extensions />);
   await userEvent.click(within(page()).getByRole("button", { name: "More for Test Ext" }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Report a problem…" }));
-  expect(reportProblem).toHaveBeenCalledOnce();
+  expect(copied).toHaveBeenCalledOnce();
+  const text = copied.mock.calls[0]?.[0] ?? "";
+  expect(text).toContain("Extension: Test Ext 1.0.0 (built in)");
+  expect(text).toContain(`Hopline: ${APP_VERSION}`);
+  expect(text).toMatch(/^OS: /m);
+  expect(await screen.findByRole("status")).toHaveTextContent(
+    "Copied. Paste it into a new issue on Hopline's project page.",
+  );
+});
+
+it("Forget N host answers clears them, and switching away from Ask keeps them until then", async () => {
+  setWhere("tx", { mode: "ask" });
+  answerAsk("tx", "h1", false);
+  answerAsk("tx", "h2", true);
+  render(<Extensions />);
+  await userEvent.click(within(page()).getByRole("radio", { name: "All hosts" }));
+  await userEvent.click(within(page()).getByRole("radio", { name: "Ask the first time on each host" }));
+  expect(readExtPrefs().tx?.answers).toEqual({ h1: false, h2: true });
+  await userEvent.click(within(page()).getByRole("button", { name: "Forget 2 host answers" }));
+  expect(readExtPrefs().tx?.answers).toEqual({});
+  expect(within(page()).queryByRole("button", { name: /Forget/ })).toBeNull();
+  expect(within(page()).getByRole("group", { name: "Where it runs" })).toBeInTheDocument();
+});
+
+it("a collapsed card in ask mode shows the prompt beside its title", async () => {
+  forgetExtensions();
+  defineExtension({
+    ...TEST_EXT,
+    railCards: [{ id: "disk", title: "Disk usage", order: 45, defaultCollapsed: true, render: () => "82%" }],
+  });
+  setWhere("tx", { mode: "ask" });
+  render(<Rail tabId="t1" hostId="h1" />);
+  await userEvent.click(screen.getByRole("button", { name: "Allow" }));
+  expect(screen.queryByText("Run Test Ext on prod-db?")).toBeNull();
+  expect(screen.getByText("82%")).not.toBeVisible();
+});
+
+it("a card's Extension settings… opens that extension's page", async () => {
+  defineExtension({ ...TEST_EXT, id: "ax", name: "Alpha Ext", railCards: [], sideViews: [] });
+  const openTool = vi.fn();
+  useUi.setState({ openTool });
+  render(<Rail tabId="t1" hostId="h1" />);
+  await userEvent.click(screen.getByRole("button", { name: "Actions for Disk usage card" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Extension settings…" }));
+  expect(openTool).toHaveBeenCalledWith("tool:settings");
+  render(<Settings />);
+  // Alpha Ext sorts first, yet Test Ext's page opens.
+  expect(screen.getByRole("region", { name: "Test Ext settings" })).toBeInTheDocument();
+  expect(useUi.getState().extensionFocus).toBeNull();
 });
 
 it("ask shows a one-line prompt in the card and remembers the answer", async () => {

@@ -8,7 +8,6 @@ use hopline_core::shell::quote;
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, State};
-use tauri_plugin_opener::OpenerExt;
 
 use super::session::AppEmitter;
 use crate::error::{AppError, Result};
@@ -78,6 +77,16 @@ fn abs_path(a: &str) -> bool {
     a.starts_with('/') && a.len() <= PATH_MAX && !a.chars().any(char::is_control)
 }
 
+/// A `Choice` value goes into the command verbatim, so the table may hold only plain words: letters,
+/// digits and ` _./=-`, single spaces between words, and no leading `-` ("sudo -n docker" is fine).
+fn choice_ok(v: &str) -> bool {
+    !v.is_empty()
+        && !v.starts_with('-')
+        && v.split(' ').all(|w| !w.is_empty())
+        && v.chars()
+            .all(|c| c.is_ascii_alphanumeric() || " _./=-".contains(c))
+}
+
 fn word(kind: ArgKind, a: &str) -> Result<String> {
     let ok = match kind {
         ArgKind::ContainerId if container_id(a) => return Ok(quote(a)),
@@ -104,6 +113,13 @@ fn build(ext: &str, command: &str, args: &[String]) -> Result<String> {
             kinds.len()
         )));
     }
+    debug_assert!(
+        kinds.iter().all(|k| match k {
+            ArgKind::Choice(l) => l.iter().all(|v| choice_ok(v)),
+            _ => true,
+        }),
+        "{ext}.{command} has a Choice value that is not plain words"
+    );
     let words = kinds
         .iter()
         .zip(args)
@@ -186,19 +202,6 @@ pub async fn ext_exec(
         .inner()
         .ext_exec(Arc::new(AppEmitter(app)), route, ext, command, args)
         .await
-}
-
-// shortcut: the repository URL is not confirmed anywhere in the repo; confirm it before release.
-/// Where "Report a problem…" sends the user. Fixed here so the webview needs no URL-opening permission.
-pub const ISSUES_URL: &str = "https://github.com/hopline/hopline/issues/new";
-
-/// Opens the issue page in the default browser.
-#[tauri::command]
-#[specta::specta]
-pub async fn report_problem(app: AppHandle) -> Result<()> {
-    app.opener()
-        .open_url(ISSUES_URL, None::<&str>)
-        .map_err(|e| AppError::new("Open", format!("could not open the browser: {e}")))
 }
 
 #[cfg(test)]
@@ -318,6 +321,31 @@ mod tests {
                 })
                 .collect();
             assert!(build(ext, cmd, &args).is_ok(), "{ext}.{cmd}");
+            for k in *kinds {
+                if let ArgKind::Choice(l) = k {
+                    assert!(l.iter().all(|v| choice_ok(v)), "{ext}.{cmd}: {l:?}");
+                }
+            }
+        }
+    }
+
+    /// Review Focus 5: a table row whose Choice holds shell syntax fails the check.
+    #[test]
+    fn bad_choice_values_fail_the_check() {
+        for bad in [
+            "ps; id", "$(id)", "-v", " docker", "docker ", "a  b", "a\nb", "a|b", "", "`id`",
+        ] {
+            assert!(!choice_ok(bad), "{bad:?}");
+        }
+        for ok in [
+            "up -d",
+            "sudo -n docker",
+            "docker",
+            "/usr/bin/docker",
+            "a=b",
+            "3",
+        ] {
+            assert!(choice_ok(ok), "{ok:?}");
         }
     }
 

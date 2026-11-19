@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { tabIds, useSessions, type Session } from "../../state/sessions";
 import { focusedOf, useRoutePane } from "../panes/panes";
-import { useExtStore } from "../../extensions/prefs";
+import { useExtVersion } from "../../extensions/prefs";
 import { availableViews, listSideViews, type SideViewCtx } from "./views";
 
 export const WIDTH_MIN = 320;
@@ -77,7 +77,7 @@ export const useMaxView = (ctx: SideViewCtx): string | null => {
   const max = useSidePane((s) => s.tabs[ctx.tabId]?.max ?? null);
   const regions = useSidePane((s) => s.tabs[ctx.tabId]?.regions);
   // Extension views come and go with on/off and "where it runs": the pane and canvas follow their prefs.
-  useExtStore((s) => s);
+  useExtVersion((s) => s.version);
   return open && max && regions && shownRegions(regions, ctx).some((r) => r.viewId === max) ? max : null;
 };
 

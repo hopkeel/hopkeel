@@ -41,11 +41,14 @@ export const isCollapsed = (collapsed: Record<string, boolean>, c: RailCard) =>
   collapsed[c.id] ?? c.defaultCollapsed ?? false;
 export const setCollapsed = (c: RailCard, v: boolean) =>
   save({ collapsed: { ...useRailPrefs.getState().collapsed, [c.id]: v } });
+export const isHidden = (hidden: Record<string, boolean>, c: RailCard) => hidden[c.id] ?? c.defaultHidden ?? false;
+/** Stores only a choice that differs from the card's default, so a default-hidden card shown stays shown. */
 export const setHidden = (ids: string[], v: boolean) => {
   const hidden = { ...useRailPrefs.getState().hidden };
+  const cards = new Map(listRailCards().map((c) => [c.id, c]));
   for (const id of ids) {
-    if (v) hidden[id] = true;
-    else delete hidden[id];
+    if (v === (cards.get(id)?.defaultHidden ?? false)) delete hidden[id];
+    else hidden[id] = v;
   }
   save({ hidden });
 };

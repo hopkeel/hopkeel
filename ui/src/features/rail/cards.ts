@@ -12,8 +12,11 @@ export type RailCard = {
   /** Display name of the extension; undefined = built in. */
   provider?: string;
   defaultCollapsed?: boolean;
-  /** Short text in the header, shown even when collapsed. */
-  summary?: (ctx: RailCardCtx) => string | null;
+  /** Hidden until the user shows it (Cards… or Settings › Extensions). */
+  defaultHidden?: boolean;
+  /** Short text in the header, shown even when collapsed. A node (an extension's ask prompt) shows beside the
+   * header only while the card is collapsed or has no body. */
+  summary?: (ctx: RailCardCtx) => ReactNode;
   /** Show the summary only while collapsed (it repeats a body row). */
   summaryWhenCollapsed?: boolean;
   /** Returning null hides the card, unless it has a summary: then it shows as its header alone. */

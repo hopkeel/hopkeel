@@ -4,6 +4,8 @@ import { availableViews, listSideViews } from "../features/sidepane/views";
 import { useHosts } from "../state/hosts";
 import { answerAsk, extensionRunsOn, readExtPrefs, setWhere, useExtStore } from "./prefs";
 import { defineExtension, extensionSignal, forgetExtensions, setExtensionOn, setViewVisible } from "./registry";
+import { listRailCards as cards } from "../features/rail/cards";
+import { isHidden, setHidden, useRailPrefs } from "../features/rail/prefs";
 import { TEST_EXT, host } from "./testManifest";
 
 const ctx = { tabId: "t", hostId: "h1", backendId: "b", route: null };
@@ -12,6 +14,7 @@ const ids = () =>
 
 beforeEach(() => {
   localStorage.clear();
+  useRailPrefs.setState({ collapsed: {}, order: [], hidden: {} });
   useExtStore.setState(readExtPrefs(), true);
   useHosts.setState({ hosts: [host()] });
 });
@@ -58,6 +61,8 @@ it("where=match by tag or folder", () => {
   expect(extensionRunsOn("tx", host({ tags: ["web"] }))).toBe(false);
   setWhere("tx", { mode: "match", tags: [], folders: ["prod/"] });
   expect(extensionRunsOn("tx", host({ tags: [] }))).toBe(true);
+  setWhere("tx", { mode: "match", tags: [], folders: ["/prod"] });
+  expect(extensionRunsOn("tx", host({ tags: [] }))).toBe(true);
   expect(extensionRunsOn("tx", host({ tags: [], folder: ["production"] }))).toBe(false);
   expect(extensionRunsOn("tx", host({ tags: [], folder: [] }))).toBe(false);
   // A connection with no saved host only runs where every host is allowed.
@@ -87,13 +92,38 @@ it("stored prefs are guarded", () => {
     "hopline.extensions",
     JSON.stringify({ tx: { on: "yes", where: { mode: "match", tags: [1, "a"] }, options: { a: {} }, hidden: [2] } }),
   );
-  expect(readExtPrefs().tx).toEqual({
-    on: true,
-    where: { mode: "match", tags: ["a"], folders: [] },
-    options: {},
-    hidden: [],
-    answers: {},
-  });
+  // Only well-formed fields are kept; the rest come from the manifest.
+  expect(readExtPrefs().tx).toEqual({ where: { mode: "match", tags: ["a"], folders: [] }, options: {} });
   localStorage.setItem("hopline.extensions", "{not json");
   expect(readExtPrefs()).toEqual({});
+});
+
+it("manifest defaults apply on first run and a user change overrides them", () => {
+  defineExtension({
+    ...TEST_EXT,
+    defaultOn: false,
+    defaultWhere: { mode: "ask" },
+    railCards: [{ id: "disk", title: "Disk usage", order: 45, defaultHidden: true, render: () => "82%" }],
+    sideViews: [{ id: "pods", title: "Pods", order: 30, defaultHidden: true, render: () => "pods body" }],
+  });
+  expect(ids()).toEqual([]);
+  expect(extensionRunsOn("tx", host())).toBe(false);
+  // Nothing is written until the user changes something.
+  expect(localStorage.getItem("hopline.extensions")).toBeNull();
+  setExtensionOn("tx", true);
+  expect(extensionRunsOn("tx", host())).toBe("ask");
+  // The default-hidden view is not offered; the default-hidden card is registered but hidden in the rail.
+  expect(ids()).toEqual(["tx.disk"]);
+  const disk = cards().find((c) => c.id === "tx.disk");
+  if (!disk) throw new Error("no card");
+  expect(isHidden(useRailPrefs.getState().hidden, disk)).toBe(true);
+  setHidden(["tx.disk"], false);
+  expect(useRailPrefs.getState().hidden).toEqual({ "tx.disk": false });
+  setViewVisible("tx", "tx.pods", true);
+  setWhere("tx", { mode: "all" });
+  expect(ids()).toEqual(["tx.disk", "tx.pods"]);
+  expect(extensionRunsOn("tx", host())).toBe(true);
+  expect(readExtPrefs().tx).toEqual({ on: true, views: { "tx.pods": true }, where: { mode: "all" } });
+  setHidden(["tx.disk"], true);
+  expect(useRailPrefs.getState().hidden).toEqual({});
 });
