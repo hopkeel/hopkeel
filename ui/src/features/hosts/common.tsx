@@ -7,7 +7,7 @@ import { setFlyoverWidth, showEditor, useUi } from "../../state/ui";
 import { IconButton } from "../../app/icons";
 import { Separator } from "../sidepane/Separator";
 import { THEMES, THEME_IDS, isThemeId } from "../terminal/themes";
-import { DIALOG_MODAL } from "../prompts/dialog";
+import { DIALOG_MODAL, OPEN_DIALOG } from "../prompts/dialog";
 import "../prompts/prompts.css";
 import "../sidepane/sidepane.css";
 import "./hosts.css";
@@ -45,9 +45,12 @@ const flyBounds = (winW: number) => {
   return { min: Math.min(FLY_MIN, max), max };
 };
 const clampTo = (b: { min: number; max: number }, w: number) => Math.min(b.max, Math.max(b.min, w));
+/** A control focus can go back to: still in the page, outside the flyover, and not in a hidden tab panel (B-M2). */
+const reachable = (x: HTMLElement | null | undefined): x is HTMLElement =>
+  !!x?.isConnected && !x.closest(".flyover") && !x.closest("[hidden]");
 /** Where focus goes when the flyover closes: who asked for it, else who had focus when it mounted, else the tab. */
 const focusBack = (mounted: HTMLElement | null) =>
-  [useUi.getState().editorInvoker, mounted].find((x) => x?.isConnected && !x.closest(".flyover")) ??
+  [useUi.getState().editorInvoker, mounted].find(reachable) ??
   document.getElementById(`tab-${useUi.getState().active}`);
 
 /**
@@ -97,9 +100,11 @@ export function Flyover({
     const onKey = (e: globalThis.KeyboardEvent) => {
       if (e.key !== "F6" || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
       if (e.target instanceof Element && e.target.closest(".xterm")) return;
+      // A modal (the discard prompt, a confirm) keeps focus until it closes (B-M1).
+      if (document.querySelector(OPEN_DIALOG)) return;
       e.preventDefault();
       if (box.current?.contains(document.activeElement)) {
-        const back = outside?.isConnected
+        const back = reachable(outside)
           ? outside
           : document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
         back?.focus();

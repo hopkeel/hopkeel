@@ -142,13 +142,17 @@ it("a project with several compose files has no project actions", async () => {
   await screen.findByText("app-api-1");
   expect(screen.getByRole("button", { name: "Compose up monitoring" })).toBeDisabled();
   expect(screen.getByRole("button", { name: "Compose up app" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Restart project app" })).toHaveTextContent("Restart");
 });
 
 it("restart runs on the container id; open shell opens a tab with the exec as its first input", async () => {
   act(() => setOption("docker", "cmd", "sudo -n docker"));
   view();
   await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
-  await userEvent.click(await screen.findByRole("button", { name: "Restart app-worker-1" }));
+  const restart = await screen.findByRole("button", { name: "Restart app-worker-1" });
+  // P77: text, not the circular arrow (that is the Logs tab's Refresh on this card).
+  expect(restart).toHaveTextContent("Restart");
+  await userEvent.click(restart);
   await waitFor(() => expect(calls("container_action")).toEqual([["sudo -n docker", "restart", "a71e09c4d2f8"]]));
   await userEvent.click(screen.getByRole("button", { name: "Open shell in app-worker-1" }));
   const opened = Object.values(useSessions.getState().sessions).find((s) => s.title === "app-worker-1");

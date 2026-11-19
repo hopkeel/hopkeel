@@ -101,7 +101,7 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
       {hint && <p className="fv-note">{NO_DROP_HINT}</p>}
       {warning && seen !== warning && (
         <p role="status" className="fv-note fv-warn">
-          {warning} <IconButton icon="close" label="Dismiss" onClick={() => setSeen(warning)} />
+          {warning} <IconButton icon="close" label="Dismiss note" onClick={() => setSeen(warning)} />
         </p>
       )}
       {(session.error ?? listing?.error) && (

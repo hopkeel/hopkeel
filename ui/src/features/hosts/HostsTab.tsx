@@ -312,7 +312,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         )}
         {notice && (
           <p role="status" className="banner">
-            {notice} <IconButton icon="close" label="Dismiss" onClick={() => setNotice(null)} />
+            {notice} <IconButton icon="close" label="Dismiss notice" onClick={() => setNotice(null)} />
           </p>
         )}
         <HostTable

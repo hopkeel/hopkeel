@@ -324,7 +324,14 @@ function Tab({
         {attention && <span className="tab-attn" aria-hidden="true" />}
       </button>
       {onClose && (
-        <IconButton icon="close" label={`Close ${label}`} shortcut={CLOSE_KEY} className="tab-x" onClick={onClose} />
+        <IconButton
+          icon="close"
+          label={`Close ${label}`}
+          shortcut={CLOSE_KEY}
+          bar
+          className="tab-x"
+          onClick={onClose}
+        />
       )}
     </span>
   );

@@ -37,7 +37,8 @@ it("TunnelsTab filters Running and Errors", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Running 1" }));
   expect(screen.getByRole("button", { name: "Running 1" })).toHaveAttribute("aria-pressed", "true");
   expect(within(table).getAllByRole("row")).toHaveLength(2);
-  expect(within(table).getByRole("button", { name: "Stop" })).toBeInTheDocument();
+  // Visible "Stop", its object in the name (B-M3).
+  expect(within(table).getByRole("button", { name: "Stop pg" })).toHaveTextContent("Stop");
   expect(within(table).getByText("↓ 31 MB ↑ 7.0 MB")).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Errors 1" }));
   expect(within(table).getAllByRole("row")).toHaveLength(2);
@@ -72,7 +73,7 @@ it("an up tunnel shows its warning (host key not saved) on its row", async () =>
   render(<TunnelsTab />);
   const note = await screen.findByText("the accepted host key was not saved: disk full");
   expect(note).toHaveClass("warn-text");
-  expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Stop pg" })).toBeInTheDocument();
 });
 
 it("a list that fails to load says so", async () => {

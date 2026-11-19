@@ -274,7 +274,8 @@ export function Transfers({ tabId, ask }: { tabId: string; ask: boolean }) {
       <Head rows={rows} />
       {note && (
         <p role="alert" className="err fv-note">
-          {note} <IconButton icon="close" label="Dismiss" onClick={() => setFiles(tabId, { note: null })} />
+          {note}{" "}
+          <IconButton icon="close" label="Dismiss transfer error" onClick={() => setFiles(tabId, { note: null })} />
         </p>
       )}
       {unfinished.length > 0 && (

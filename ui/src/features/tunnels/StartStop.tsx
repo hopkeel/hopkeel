@@ -19,6 +19,7 @@ export function StartStop({ r, row }: { r: TunnelDto; row?: boolean }) {
     <button
       type="button"
       className={`btn btn-sm ${live ? "tun-stop" : "tun-start"}`}
+      aria-label={`${label} ${r.label}`}
       onClick={() => void (live ? stopTunnel(r) : startTunnel(r))}
     >
       {label}

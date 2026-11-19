@@ -451,8 +451,10 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 
   1. **Inside a dialog, a confirm prompt or a form footer** → **text**. Choices must read
      unambiguously (Replace / Keep both / Skip, Cancel / Sign in).
-  2. **Destructive or irreversible** (delete, discard, remove, disconnect, stop N transfers) →
-     **text**, in the danger style when it commits.
+  2. **Destructive or irreversible** (delete, discard, remove, disconnect, stop several
+     tasks at once such as Cancel all…) → **text**, in the danger style when
+     it commits. Stopping one running task on its own row is not this rule: it is the table's
+     Stop / cancel icon.
   3. **The one primary action of a surface** (a tab, a panel header, a run, an editor) → **icon +
      text**. At most one per surface; everything else in that bar follows rules 4–6.
   4. **No icon in the table below** → **text**. Never invent a glyph for a verb people would
@@ -461,8 +463,12 @@ A suppression uses the directive syntax and always carries a reason after `--`:
      attention state shows its recovery action (Retry, Answer) permanently, not on hover.
   6. **Toolbar or header action whose icon is in the table** → **icon only**.
 
-  **Every icon-only button** has an `aria-label` that is the verb (A-02), a tooltip with the same
-  words plus its shortcut, and a 28 × 28 px hit target (30 in the title bar). **Icons:** inline
+  **Every icon-only button** has an `aria-label` that is the verb (A-02): on a toolbar or header
+  the bare verb (`Pause all transfers`, `Refresh`); repeated per row, the verb plus the row's object
+  (`Pause app.js`, `Restart web-1`), so names stay unique in a list (ruling P64). A text button
+  whose visible word is a bare verb on a row (`Stop`, `Restart`) gets the same object in its
+  `aria-label`. It has a tooltip with the same words plus its shortcut, and a 28 × 28 px hit
+  target (30 in the title bar). **Icons:** inline
   stroke SVG, `currentColor`, 14 px in buttons (16 in the title bar), stroke 1.3–1.5,
   `aria-hidden="true"` (the button carries the name). On one surface, a glyph means one verb; a second verb that would
   share it is text. **Labels:** sentence case, a verb first, an
@@ -477,7 +483,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | New / add | + | icon (icon + text if primary: `+ New host`) |
   | Refresh / reload | circular arrow | icon |
   | Run / run again / connect | play triangle or circular arrow | icon + text when primary |
-  | Stop / cancel a running task | filled square | icon (text inside dialogs) |
+  | Stop / cancel a running task | filled square | icon for one task on its row; text when it stops many at once or is destructive (rule 2), and inside dialogs |
   | Pause / resume | two bars / play triangle | icon |
   | Retry | circular arrow | icon; stays visible on a failed row |
   | Copy / copy all | two overlapping squares | icon |
@@ -495,6 +501,10 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | Rename in place | pencil + dashed underline on the name | the name itself is the control |
   | Delete / remove / discard | — | text (rule 2) |
   | Anything not listed | — | text (rule 4) |
+
+  The circular arrow serves Refresh, Retry and Run again: on one surface pick **one** of those
+  verbs for it, and any other verb there is text (ruling P67; e.g. Docker's Restart is text beside
+  its Logs Refresh).
 
   Window caption buttons (minimize / maximize / close) are OS chrome and exempt from A-08.
 

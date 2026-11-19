@@ -49,6 +49,9 @@ import { BarActions, TitleBar } from "./TitleBar";
 import "./app.css";
 import "../features/unlock/unlock.css";
 
+/** The key went to the editor flyover (its fields, or the region itself). */
+const inFlyover = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".flyover");
+
 /** Unlocked main layout: title bar with the tabs, plus every tab's view. Session views stay mounted (unmounting closes the SSH session). */
 export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   // Tab ids only: each pane's TerminalView selects its own session (P-02).
@@ -120,9 +123,10 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
     const onKey = (e: KeyboardEvent) => {
       const inTerminal = e.target instanceof Element && !!e.target.closest(".xterm");
       if (isCloseTabShortcut(e, inTerminal)) {
-        // Never under another modal; the shortcut is still swallowed so the webview cannot act on it.
+        // Never under another modal, nor typed in the editor flyover (non-modal, so OPEN_DIALOG never matches it);
+        // the shortcut is still swallowed so the webview cannot act on it.
         e.preventDefault();
-        if (!document.querySelector(OPEN_DIALOG)) closeTab(current);
+        if (!document.querySelector(OPEN_DIALOG) && !inFlyover(e)) closeTab(current);
       } else if (isHostsShortcut(e)) {
         e.preventDefault();
         setActive(HOSTS);
@@ -265,8 +269,8 @@ export function App() {
     if (status !== "Unlocked") return;
     const onKey = (e: KeyboardEvent) => {
       const inTerminal = e.target instanceof Element && !!e.target.closest(".xterm");
-      // Never over another modal (host-key or password prompts, editors holding secrets).
-      if (isPaletteShortcut(e, inTerminal) && !document.querySelector(OPEN_DIALOG)) {
+      // Never over another modal (host-key or password prompts), nor from inside the editor flyover (it holds secrets).
+      if (isPaletteShortcut(e, inTerminal) && !document.querySelector(OPEN_DIALOG) && !inFlyover(e)) {
         e.preventDefault();
         setPalette(true);
       }

@@ -215,9 +215,9 @@ it("the note alert's Dismiss is the × icon (A-08 Close / dismiss)", () => {
   act(() =>
     useFiles.setState({ tabs: { t1: { path: "/", host: null, filter: "", hidden: false, rev: 0, note: "n" } } }),
   );
-  const b = screen.getByRole("button", { name: "Dismiss" });
+  const b = screen.getByRole("button", { name: "Dismiss transfer error" });
   expect(b).toHaveTextContent("");
-  expect(b).toHaveAttribute("title", "Dismiss");
+  expect(b).toHaveAttribute("title", "Dismiss transfer error");
 });
 
 it("Cancel is the filled square; a failed row's Retry is the circular arrow, shown without hover", () => {

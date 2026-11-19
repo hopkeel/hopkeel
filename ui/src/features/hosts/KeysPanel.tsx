@@ -168,7 +168,7 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
         {pub}
       </pre>
       <div className="row">
-        <IconButton icon="copy" label="Copy" onClick={copy} disabled={!pub} />
+        <IconButton icon="copy" label="Copy public key" onClick={copy} disabled={!pub} />
         <button className="btn btn-sm" onClick={savePub} disabled={!pub}>
           Save .pub file
         </button>

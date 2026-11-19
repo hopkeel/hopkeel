@@ -25,7 +25,8 @@ function ProjectActions({ g, d }: { g: Group; d: DockerCtx }) {
   const act = (a: string) => project && file && d.act("compose_action", [project, file, a]);
   return (
     <>
-      {/* A-08 rule 5 with the table's Run (play) and run again (circular arrow); a disabled one says why. */}
+      {/* A-08 rule 5 with the table's Run (play); Restart is text (P77, one glyph per verb on the card); a disabled
+          one says why. */}
       <button
         className="ibtn dk-ib"
         aria-label={`Compose up ${g.name}`}
@@ -36,13 +37,13 @@ function ProjectActions({ g, d }: { g: Group; d: DockerCtx }) {
         <Icon name="play" />
       </button>
       <button
-        className="ibtn dk-ib"
+        className="sp-btn"
         aria-label={`Restart project ${g.name}`}
         title={why ?? `Restart project ${g.name}`}
         disabled={!!why}
         onClick={() => act("restart")}
       >
-        <Icon name="refresh" />
+        Restart
       </button>
       <MoreMenu
         label={`More actions for ${g.name}`}

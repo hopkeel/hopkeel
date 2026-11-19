@@ -24,7 +24,8 @@ function Actions({ c, d }: { c: Container; d: DockerCtx }) {
   const act = (a: string) => d.act("container_action", [a, c.id]);
   return (
     <>
-      {/* A-08 rule 4: Open shell has no table icon, so it is text; Restart is run again (circular arrow). */}
+      {/* A-08 rule 4: Open shell has no table icon, so it is text. Restart is text too (P77): the circular arrow is the
+          Logs tab's Refresh on this card, and restarting drops the container's connections. */}
       <button
         className="sp-btn"
         aria-label={`Open shell in ${c.name}`}
@@ -34,7 +35,9 @@ function Actions({ c, d }: { c: Container; d: DockerCtx }) {
       >
         Open shell
       </button>
-      <IconButton icon="refresh" label={`Restart ${c.name}`} className="dk-ib" onClick={() => act("restart")} />
+      <button className="sp-btn" aria-label={`Restart ${c.name}`} onClick={() => act("restart")}>
+        Restart
+      </button>
       <MoreMenu
         label={`More actions for ${c.name}`}
         items={[

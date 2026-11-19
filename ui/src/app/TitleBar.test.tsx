@@ -42,6 +42,9 @@ it("Hosts has no close button, the active tab has one, and it closes the tab", a
   expect(screen.queryByRole("button", { name: /close hosts/i })).toBeNull();
   await userEvent.click(screen.getByRole("tab", { name: /a@b/ }));
   expect(screen.getByRole("tab", { name: /a@b/ })).toHaveAttribute("aria-selected", "true");
+  // A-08 title-bar spec (B-M4): a 30 px target with a 16 px icon.
+  expect(screen.getByRole("button", { name: "Close a@b" })).toHaveClass("ibtn-bar");
+  expect(screen.getByRole("button", { name: "Close a@b" }).querySelector("svg")).toHaveAttribute("width", "16");
   await userEvent.click(screen.getByRole("button", { name: "Close a@b" }));
   expect(screen.queryByRole("tab", { name: /a@b/ })).toBeNull();
   expect(useSessions.getState().sessions).toEqual({});
@@ -74,6 +77,20 @@ it("Ctrl+W closes the active tab but not Hosts; in the terminal only Ctrl+Shift+
   expect(screen.getByRole("tab", { name: /a@b/ })).toBeInTheDocument();
   await userEvent.keyboard("{Control>}{Shift>}w{/Shift}{/Control}");
   expect(screen.queryByRole("tab", { name: /a@b/ })).toBeNull();
+});
+
+// Second pass B-I4: the flyover is non-modal, so OPEN_DIALOG never guards it; Ctrl+W typed in an editor must not
+// close the tab underneath.
+it("Ctrl+W pressed inside the editor flyover does not close the tab", async () => {
+  const id = open("c@d");
+  render(<Shell />);
+  await userEvent.click(screen.getByRole("tab", { name: /c@d/ }));
+  act(() => showEditor({ kind: "identity", id: null }));
+  (await screen.findByLabelText("Name")).focus();
+  await userEvent.keyboard("{Control>}w{/Control}");
+  expect(screen.getByRole("tab", { name: /c@d/ })).toBeInTheDocument();
+  expect(useSessions.getState().sessions[id]).toBeDefined();
+  act(() => showEditor(null));
 });
 
 it("route card shows the hops from progress on focus and hides on Escape", async () => {

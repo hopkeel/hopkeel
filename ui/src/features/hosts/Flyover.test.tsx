@@ -111,3 +111,40 @@ it("at a narrow window the separator reports the real clamped width, and follows
     window.dispatchEvent(new Event("resize"));
   });
 });
+
+// Second pass B-M1: a modal raised over the flyover keeps focus; F6 does nothing while it is open.
+it("F6 does nothing while a modal dialog is open", async () => {
+  render(<Harness />);
+  await userEvent.click(screen.getByRole("button", { name: "Edit db-1" }));
+  const name = screen.getByLabelText("Name");
+  name.focus();
+  const modal = document.createElement("div");
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("data-open", "");
+  document.body.append(modal);
+  await userEvent.keyboard("{F6}");
+  expect(name).toHaveFocus();
+  modal.remove();
+});
+
+// Second pass B-M2: the last place outside may now sit in a hidden tab panel; F6 then goes to the selected tab.
+it("F6 skips a last-outside control that is now in a hidden panel", async () => {
+  render(
+    <>
+      <div role="tab" aria-selected="true" tabIndex={0}>
+        Current
+      </div>
+      <div data-testid="panel">
+        <button>Old</button>
+      </div>
+      <Harness />
+    </>,
+  );
+  screen.getByRole("button", { name: "Old" }).focus();
+  await userEvent.click(screen.getByRole("button", { name: "Edit db-1" }));
+  screen.getByRole("button", { name: "Old" }).focus();
+  await userEvent.keyboard("{F6}");
+  screen.getByTestId("panel").hidden = true;
+  await userEvent.keyboard("{F6}");
+  expect(screen.getByRole("tab", { name: "Current" })).toHaveFocus();
+});
