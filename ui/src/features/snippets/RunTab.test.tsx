@@ -161,3 +161,44 @@ it("channel payloads are checked in full before they reach the store", () => {
   expect(ev({ type: "Failed", data: 3 })).toBe(false);
   expect(isRunEvent(null)).toBe(false);
 });
+
+it("A-08 header: Cancel and Copy all icon-only, Re-run failed text, Run again… icon + text; status cells icon + text", () => {
+  useRuns.setState({
+    runs: [
+      {
+        key: 1,
+        runId: "run1",
+        command: "uptime",
+        error: null,
+        hosts: [
+          host("a", done(0)),
+          host("b", failed("Connection refused")),
+          host("c", { type: "Running", data: { warning: null } }),
+        ],
+      },
+    ],
+  });
+  render(<RunTab />);
+  for (const n of ["Cancel", "Copy all"]) {
+    const b = screen.getByRole("button", { name: n });
+    expect(b).toHaveTextContent("");
+    expect(b).toHaveAttribute("title", n);
+    expect(b.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+  }
+  expect(screen.getByRole("button", { name: "Cancel" }).querySelector("rect")).toHaveAttribute("fill", "currentColor");
+  const rerun = screen.getByRole("button", { name: "Re-run failed" });
+  expect(rerun).toHaveTextContent("Re-run failed");
+  expect(rerun.querySelector("svg")).toBeNull();
+  const again = screen.getByRole("button", { name: "Run again…" });
+  expect(again).toHaveTextContent("Run again…");
+  expect(again.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+  const rows = within(screen.getByRole("table")).getAllByRole("row");
+  const cell = (i: number, text: string) => {
+    const s = within(rows[i]!).getByText(text);
+    expect(s.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
+    return s;
+  };
+  expect(cell(1, "Exit 0").querySelector("path")).toHaveAttribute("d", "M3 8.5 6.5 12 13 4.5");
+  expect(cell(2, "Connection refused").querySelector("path")).toHaveAttribute("d", "M4 4l8 8M12 4l-8 8");
+  expect(cell(3, "Running…").querySelector("svg")).toHaveClass("run-spin");
+});

@@ -71,6 +71,25 @@
   vertical-align: top;
   overflow-wrap: anywhere;
 }
+.run-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+.run-state > .icon {
+  flex: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .run-spin {
+    animation: run-spin 0.9s linear infinite;
+  }
+}
+@keyframes run-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .run-state[data-state="live"] {
   color: var(--accent-text);
 }

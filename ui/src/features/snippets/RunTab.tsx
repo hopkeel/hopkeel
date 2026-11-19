@@ -15,7 +15,11 @@ import {
   type HostRun,
   type Run,
 } from "./runs";
+import { Icon, IconButton } from "../../app/icons";
 import "./run.css";
+
+// A-08 status cell: icon plus text; colour is never the only signal (A-07).
+const STATE_ICON = { ok: "check", failed: "cross", live: "spinner" } as const;
 
 /** The Run tool tab: each multi-host run, newest first, with every host's status, exit code and output. */
 export function RunTab() {
@@ -52,27 +56,27 @@ function RunCard({ r }: { r: Run }) {
         <span className="dim run-count" role="status">
           {done} of {r.hosts.length} finished{failed ? ` · ${failed} failed` : ""}
         </span>
-        {live && r.runId && (
-          <button className="btn btn-sm" onClick={() => cancelRun(r)}>
-            Cancel
-          </button>
+        {copied && (
+          <span className="dim" role="status">
+            {copied === "yes" ? "Copied" : "Could not copy"}
+          </span>
         )}
-        <button
-          className="btn btn-sm"
+        {live && r.runId && <IconButton icon="stop" label="Cancel" onClick={() => cancelRun(r)} />}
+        <IconButton
+          icon="copy"
+          label="Copy all"
           onClick={() =>
             copyText(allText(r)).then(
               () => setCopied("yes"),
               () => setCopied("no"),
             )
           }
-        >
-          {copied === "yes" ? "Copied" : copied === "no" ? "Could not copy" : "Copy all"}
-        </button>
+        />
         <button className="btn btn-sm" disabled={live || failed === 0} onClick={() => rerunFailed(r)}>
           Re-run failed
         </button>
         <button
-          className="btn btn-sm"
+          className="btn btn-sm btn-primary"
           onClick={() =>
             openRunDialog(
               r.hosts.map((h) => h.hostId),
@@ -80,6 +84,7 @@ function RunCard({ r }: { r: Run }) {
             )
           }
         >
+          <Icon name="refresh" />
           Run again…
         </button>
       </div>
@@ -113,14 +118,13 @@ function HostRow({ h }: { h: HostRun }) {
   const out = s.type === "Done" ? s.data.output : null;
   // The output's <pre> exists only while its row is open (up to 1 MiB per host).
   const [open, setOpen] = useState(false);
+  const state = isFailed(s) || endedBadly(s) ? "failed" : s.type === "Done" ? "ok" : "live";
   return (
     <tr>
       <td className="run-host">{visible(h.label)}</td>
       <td>
-        <span
-          className="run-state"
-          data-state={isFailed(s) || endedBadly(s) ? "failed" : s.type === "Done" ? "ok" : "live"}
-        >
+        <span className="run-state" data-state={state}>
+          <Icon name={STATE_ICON[state]} className={state === "live" ? "run-spin" : undefined} />
           {visible(statusText(s))}
         </span>
         {h.warning && <div className="warn-text run-note">{visible(h.warning)}</div>}
