@@ -400,6 +400,7 @@ mod tests {
                 Some("me@example.invalid".into()),
                 80,
                 24,
+                true,
                 on_data.clone(),
                 on_event.clone(),
             )

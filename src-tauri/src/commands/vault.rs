@@ -704,6 +704,7 @@ mod tests {
                 Some("test@127.0.0.1:1".into()),
                 80,
                 24,
+                true,
                 Arc::new(|_| {}),
                 Arc::new(|_| {}),
             )

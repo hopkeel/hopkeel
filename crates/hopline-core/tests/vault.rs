@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 fn host(label: &str) -> Host {
     Host {
+        detect_os: None,
         totp: None,
         id: EntityId::new(),
         slug: String::new(),
@@ -660,4 +661,40 @@ fn totp_resolves_host_then_identity_then_nearest_folder() {
     let v2 = Vault::open(d.path()).unwrap();
     assert!(v2.load_errors().is_empty(), "{:?}", v2.load_errors());
     assert_eq!(got(&v2), Some((TotpSource::Host, on_host)));
+}
+
+/// I3: the OS-probe override resolves on its own, nearest first, apart from the terminal prefs (which resolve as a
+/// whole): a host with its own font under an "Off" folder still does not probe.
+#[test]
+fn detect_os_resolves_host_then_nearest_folder() {
+    let (_d, mut v) = new_vault();
+    let mut h = host("H");
+    v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
+    let got = |v: &Vault| v.resolve_host(h.id).unwrap().detect_os;
+    assert_eq!(got(&v), None, "unset: the Settings default applies");
+    set_folder(
+        &mut v,
+        &[],
+        FolderSettings {
+            detect_os: Some(true),
+            ..Default::default()
+        },
+    );
+    set_folder(
+        &mut v,
+        &["a"],
+        FolderSettings {
+            detect_os: Some(false),
+            ..Default::default()
+        },
+    );
+    h.terminal = Some(TerminalPrefs {
+        font_size: Some(14.0),
+        ..Default::default()
+    });
+    v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
+    assert_eq!(got(&v), Some(false));
+    h.detect_os = Some(true);
+    v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
+    assert_eq!(got(&v), Some(true));
 }

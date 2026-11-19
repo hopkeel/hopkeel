@@ -16,6 +16,8 @@ export type Settings = {
   local: LocalSettings;
   /** Show the running program's title in session tabs (and the route card and rail). */
   programTitles: boolean;
+  /** Run the read-only OS probe once per connection; a host or folder can override it. */
+  detectOs: boolean;
 };
 export type SavedTab = ({ kind: "host"; hostId: string } | { kind: "quick"; target: string } | { kind: "local" }) & {
   pinned: boolean;
@@ -30,6 +32,7 @@ const DEFAULTS: Settings = {
   termTheme: "follow",
   local: LOCAL_DEFAULTS,
   programTitles: true,
+  detectOs: true,
 };
 const EMPTY: SavedTabs = { tabs: [], active: null };
 
@@ -49,6 +52,7 @@ export function readSettings(): Settings {
       termTheme: isThemeSetting(p.termTheme) ? p.termTheme : DEFAULTS.termTheme,
       local: toLocalSettings(p.local),
       programTitles: typeof p.programTitles === "boolean" ? p.programTitles : DEFAULTS.programTitles,
+      detectOs: typeof p.detectOs === "boolean" ? p.detectOs : DEFAULTS.detectOs,
     };
   } catch {
     return DEFAULTS;
@@ -67,6 +71,7 @@ export function setSetting(patch: Partial<Settings>) {
         termTheme: s.termTheme,
         local: s.local,
         programTitles: s.programTitles,
+        detectOs: s.detectOs,
       }),
     );
   } catch {

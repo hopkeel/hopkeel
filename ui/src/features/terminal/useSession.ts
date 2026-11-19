@@ -62,10 +62,10 @@ export function useSession(tabId: string, term: Terminal | null) {
 
     const [c0, r0] = [term.cols, term.rows];
     // The local terminal starts with this device's settings; the backend re-validates them.
-    const { local } = useSettings.getState();
+    const { local, detectOs } = useSettings.getState();
     const start = target.local
       ? commands.openLocalSession(c0, r0, local.shell || null, [...local.args], local.cwd || null, onData, onEvent)
-      : commands.connect(target.hostId, target.quick, c0, r0, onData, onEvent);
+      : commands.connect(target.hostId, target.quick, c0, r0, detectOs, onData, onEvent);
     start.then(
       (id) => {
         if (disposed) return void commands.sessionClose(id).catch(() => {});

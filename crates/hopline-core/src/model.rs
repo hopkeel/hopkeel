@@ -111,6 +111,9 @@ pub struct Host {
     /// One-time codes for keyboard-interactive sign-in. A host resolves its own, then its identity's, then the nearest folder's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp: Option<TotpConfig>,
+    /// Run the read-only OS probe after the shell opens. `None` inherits (nearest folder, then the app setting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detect_os: Option<bool>,
 }
 
 /// Stored as `hosts/<folder>/_folder.toml`.
@@ -133,6 +136,9 @@ pub struct FolderSettings {
     /// One-time codes for keyboard-interactive sign-in. A host resolves its own, then its identity's, then the nearest folder's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp: Option<TotpConfig>,
+    /// Run the read-only OS probe after the shell opens. `None` inherits (nearest folder, then the app setting).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detect_os: Option<bool>,
 }
 
 /// Serialized as a table with `type = "password" | "key" | "agent" | "keyboard_interactive" | "none"`.
@@ -359,6 +365,7 @@ mod tests {
 
     fn host() -> Host {
         Host {
+            detect_os: None,
             totp: None,
             id: EntityId::new(),
             slug: "web".into(),
@@ -549,6 +556,30 @@ mod tests {
         assert_eq!(toml::to_string(&i).unwrap(), old);
         let f: FolderSettings = toml::from_str("").unwrap();
         assert_eq!(f, FolderSettings::default());
+    }
+
+    /// I3: the OS-probe override is optional and strict; an old file still loads and writes unchanged.
+    #[test]
+    fn detect_os_roundtrips_and_old_files_are_unchanged() {
+        let mut h = host();
+        let plain = toml::to_string(&h).unwrap();
+        assert!(!plain.contains("detect_os"), "{plain}");
+        h.detect_os = Some(false);
+        let s = toml::to_string(&h).unwrap();
+        assert!(s.contains("detect_os = false"), "{s}");
+        assert_eq!(toml::from_str::<Host>(&s).unwrap(), h);
+        let f = FolderSettings {
+            detect_os: Some(true),
+            ..Default::default()
+        };
+        let s = toml::to_string(&f).unwrap();
+        assert_eq!(s, "detect_os = true\n");
+        assert_eq!(toml::from_str::<FolderSettings>(&s).unwrap(), f);
+        assert!(toml::from_str::<FolderSettings>("detect_os = \"yes\"\n").is_err());
+        assert_eq!(
+            toml::from_str::<FolderSettings>("").unwrap().detect_os,
+            None
+        );
     }
 
     #[test]

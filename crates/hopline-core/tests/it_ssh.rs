@@ -1287,6 +1287,7 @@ fn build_hops_from_vault_inheritance() {
         v.put_identity(i.clone()).unwrap();
     }
     let host = |label: &str, port, identity: Option<&Identity>| Host {
+        detect_os: None,
         totp: None,
         id: EntityId::new(),
         slug: String::new(),

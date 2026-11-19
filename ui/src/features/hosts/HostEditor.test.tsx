@@ -2,7 +2,15 @@ import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, onTestFinished, vi } from "vitest";
 
-const empty = { identity: null, no_identity: false, jump: null, env: null, startup_snippet: null, terminal: null };
+const empty = {
+  identity: null,
+  no_identity: false,
+  jump: null,
+  env: null,
+  startup_snippet: null,
+  terminal: null,
+  detect_os: null,
+};
 vi.mock("../../bindings", () => ({
   commands: {
     getHost: vi.fn(async () => ({
@@ -19,6 +27,7 @@ vi.mock("../../bindings", () => ({
       startup_snippet: null,
       tags: [],
       terminal: null,
+      detect_os: null,
     })),
     getFolderSettings: vi.fn(async (f: string[]) => (f.join("/") === "prod" ? { ...empty, identity: "i1" } : empty)),
     saveHost: vi.fn(async () => "h1"),
@@ -81,7 +90,7 @@ it("choosing an identity, None, or Inherit sets or resets identity", async () =>
   expect(screen.getByRole("group", { name: "Identity" })).toHaveTextContent("overrides prod: ops (key)");
   await save();
   expect(saved()).toMatchObject({ identity: "i2", no_identity: false });
-  await userEvent.selectOptions(sel, screen.getByRole("option", { name: /^Inherit/ }));
+  await userEvent.selectOptions(sel, within(sel).getByRole("option", { name: /^Inherit/ }));
   await save();
   expect(saved()).toMatchObject({ identity: null, no_identity: false });
 });
@@ -157,4 +166,32 @@ it("terminal settings: encoding is read-only UTF-8, and the editor says changes 
   expect(enc).toHaveAttribute("readonly");
   expect(enc).toHaveAccessibleDescription(/Encoding is UTF-8 only/);
   expect(term).toHaveTextContent("Applies to new sessions");
+});
+
+it("the OS probe inherits the nearest folder, then Settings, and saves Inherit/On/Off", async () => {
+  const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
+  vi.mocked(commands.getFolderSettings).mockImplementation(async (f: string[]) =>
+    f.length === 1 ? { ...empty, detect_os: false } : empty,
+  );
+  onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
+  await open();
+  const sel = screen.getByRole("combobox", { name: "Detect the remote OS" });
+  expect(await screen.findByDisplayValue("Inherit: Off (from prod)")).toBe(sel);
+  await save();
+  expect(saved()).toMatchObject({ detect_os: null });
+  await userEvent.selectOptions(sel, "On");
+  expect(screen.getByRole("group", { name: "Detect the remote OS" })).toHaveTextContent("overrides prod: Off");
+  await save();
+  expect(saved()).toMatchObject({ detect_os: true });
+});
+
+it("with no folder setting the OS probe inherits the Settings default", async () => {
+  const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
+  vi.mocked(commands.getFolderSettings).mockResolvedValue(empty);
+  onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
+  await open();
+  expect(await screen.findByDisplayValue("Inherit: On (from Settings)")).toBeInTheDocument();
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Detect the remote OS" }), "Off");
+  await save();
+  expect(saved()).toMatchObject({ detect_os: false });
 });

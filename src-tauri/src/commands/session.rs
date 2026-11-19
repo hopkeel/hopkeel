@@ -281,6 +281,8 @@ struct Prepared {
     terminal: Option<TerminalPrefs>,
     env: BTreeMap<String, String>,
     known: KnownHosts,
+    /// The host's or a folder's OS-probe override; `None` leaves it to the app setting.
+    detect_os: Option<bool>,
 }
 
 impl AppState {
@@ -384,15 +386,18 @@ impl AppState {
     /// reads the known-hosts file. Run it through `blocking`.
     /// `log` gets a warning for a hop whose one-time-code key cannot be read.
     fn prepare(&self, target: &Target, log: &ConnLog) -> Result<Prepared> {
-        let (hops, terminal, env) = self.with(|u| match target {
+        let (hops, terminal, env, detect_os) = self.with(|u| match target {
             Target::Host(id) => {
                 let r = u.vault.resolve_host(*id)?;
                 let hops = build_hops(&u.vault, &u.keys, *id, log)?;
-                Ok((hops, r.terminal, r.env))
+                Ok((hops, r.terminal, r.env, r.detect_os))
             }
-            Target::Quick(user, host, port) => {
-                Ok((vec![quick_hop(user, host, *port)], None, BTreeMap::new()))
-            }
+            Target::Quick(user, host, port) => Ok((
+                vec![quick_hop(user, host, *port)],
+                None,
+                BTreeMap::new(),
+                None,
+            )),
         })?;
         let known = self.known_hosts()?;
         Ok(Prepared {
@@ -400,11 +405,13 @@ impl AppState {
             terminal,
             env,
             known,
+            detect_os,
         })
     }
 
     /// Connects (`host_id` from the vault, or `quick` = `user@host:port`), opens a shell and
-    /// starts pumping it. Returns the session id.
+    /// starts pumping it. Returns the session id. `detect_os` is the Settings default for the OS
+    /// probe; a host's or folder's override wins. When off, no exec channel is opened.
     #[expect(
         clippy::too_many_arguments,
         reason = "mirrors the connect command's IPC arguments one to one"
@@ -416,6 +423,7 @@ impl AppState {
         quick: Option<String>,
         cols: u16,
         rows: u16,
+        detect_os: bool,
         on_data: Sink<Vec<u8>>,
         on_event: Sink<SessionEvent>,
     ) -> Result<String> {
@@ -437,6 +445,7 @@ impl AppState {
             terminal,
             env,
             known,
+            detect_os: os_override,
         } = {
             let (t, l) = (target.clone(), log.clone());
             blocking(self, move |s| s.prepare(&t, &l)).await?
@@ -473,7 +482,14 @@ impl AppState {
         let events = std::mem::replace(&mut shell.events, mpsc::channel(1).1);
         let probe = {
             let conn = conn.clone();
-            async move { conn.detect_os().await }
+            let on = os_override.unwrap_or(detect_os);
+            async move {
+                if on {
+                    conn.detect_os().await
+                } else {
+                    None
+                }
+            }
         };
         let shell = Shell::Ssh {
             _conn: conn,
@@ -575,6 +591,7 @@ pub async fn connect(
     quick: Option<String>,
     cols: u16,
     rows: u16,
+    detect_os: bool,
     on_data: Channel<RawBytes>,
     on_event: Channel<SessionEvent>,
 ) -> Result<String> {
@@ -586,6 +603,7 @@ pub async fn connect(
             quick,
             cols,
             rows,
+            detect_os,
             Arc::new(move |b| {
                 let _ = on_data.send(RawBytes(b));
             }),
@@ -829,6 +847,7 @@ mod tests {
                 startup_snippet: None,
                 tags: vec![],
                 terminal: None,
+                detect_os: None,
             })
             .unwrap();
         let auto = Arc::new(AutoAnswer {
@@ -843,6 +862,7 @@ mod tests {
                 None,
                 80,
                 24,
+                true,
                 on_data,
                 on_event,
             )
@@ -917,6 +937,104 @@ mod tests {
         until("session removed", || guard(&s.sessions).is_empty()).await;
     }
 
+    /// I3: with the OS probe off (a folder's override over the Settings default), no `OsDetected`
+    /// arrives while the shell works; a host's "On" override over a Settings "off" brings it back
+    /// on the same fixture, so the absence is not just a slow probe.
+    #[tokio::test]
+    async fn live_os_probe_follows_the_override() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let vid = s.with(|u| Ok(u.vault.id().to_string())).unwrap();
+        let key = s
+            .import_key("fixture".into(), None, Some(fixture_key()), None, vid)
+            .unwrap();
+        let ident = s
+            .save_identity(crate::commands::hosts::IdentityForm {
+                id: None,
+                label: "Test".into(),
+                username: "test".into(),
+                auth_type: crate::commands::hosts::AuthType::Key,
+                password: None,
+                key_id: Some(key.id),
+            })
+            .unwrap();
+        s.save_folder_settings(
+            vec!["audited".into()],
+            crate::commands::hosts::FolderSettingsForm {
+                detect_os: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let mut form = crate::commands::hosts::HostForm {
+            id: None,
+            label: "audited".into(),
+            hostname: "127.0.0.1".into(),
+            port: Some(2201),
+            username: None,
+            folder: vec!["audited".into()],
+            identity: Some(ident),
+            no_identity: false,
+            jump: None,
+            env: Default::default(),
+            startup_snippet: None,
+            tags: vec![],
+            terminal: None,
+            detect_os: None,
+        };
+        let host = s.save_host(form.clone()).unwrap();
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let os_seen = |events: &std::sync::Mutex<Vec<SessionEvent>>| {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, SessionEvent::OsDetected(_)))
+        };
+
+        let (data, events, on_data, on_event) = capture();
+        let id = s
+            .connect(
+                auto.clone(),
+                Some(host.clone()),
+                None,
+                80,
+                24,
+                true,
+                on_data,
+                on_event,
+            )
+            .await
+            .unwrap();
+        s.session_write(id.clone(), b"echo hi\n".to_vec())
+            .await
+            .unwrap();
+        until("hi", || {
+            String::from_utf8_lossy(&data.lock().unwrap()).contains("hi\r\n")
+        })
+        .await;
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        assert!(!os_seen(&events), "folder Off: no probe");
+        s.session_close(id).await.unwrap();
+
+        form.id = Some(host.clone());
+        form.detect_os = Some(true);
+        s.save_host(form).unwrap();
+        let (_data, events, on_data, on_event) = capture();
+        let id = s
+            .connect(auto, Some(host), None, 80, 24, false, on_data, on_event)
+            .await
+            .unwrap();
+        until("OsDetected", || os_seen(&events)).await;
+        s.session_close(id).await.unwrap();
+    }
+
     /// RF5 burst through the ack gate: 100 MiB of urandom through base64 (~135 MB; BusyBox
     /// `head` has no `M` suffix) must
     /// arrive whole, with no "output buffer overflow", whether acks are instant or throttled
@@ -982,6 +1100,7 @@ mod tests {
                 startup_snippet: None,
                 tags: vec![],
                 terminal: None,
+                detect_os: None,
             })
             .unwrap();
         let auto = Arc::new(AutoAnswer {
@@ -1023,7 +1142,7 @@ mod tests {
             Arc::new(move |ev| e.lock().unwrap().push(ev))
         };
         let id = s
-            .connect(auto, Some(host), None, 200, 50, on_data, on_event)
+            .connect(auto, Some(host), None, 200, 50, true, on_data, on_event)
             .await
             .unwrap();
         // The UI's ack loop: one ack per written chunk, optionally at a renderer's pace.
@@ -1099,6 +1218,7 @@ mod tests {
                 Some("test@127.0.0.1:2201".into()),
                 80,
                 24,
+                true,
                 on_data,
                 on_event,
             )
@@ -1242,6 +1362,7 @@ mod tests {
             startup_snippet: None,
             tags: vec![],
             terminal,
+            detect_os: None,
         }
     }
 
@@ -1255,6 +1376,7 @@ mod tests {
                 env: None,
                 startup_snippet: None,
                 terminal: Some(terminal),
+                detect_os: None,
             },
         )
         .unwrap();
@@ -1349,12 +1471,21 @@ mod tests {
         let nop: Sink<Vec<u8>> = Arc::new(|_| {});
         let nop_e: Sink<SessionEvent> = Arc::new(|_| {});
         let e = s
-            .connect(rec.clone(), None, None, 80, 24, nop.clone(), nop_e.clone())
+            .connect(
+                rec.clone(),
+                None,
+                None,
+                80,
+                24,
+                true,
+                nop.clone(),
+                nop_e.clone(),
+            )
             .await
             .unwrap_err();
         assert_eq!(e.kind, "InvalidInput");
         let e = s
-            .connect(rec, None, Some("bad host".into()), 80, 24, nop, nop_e)
+            .connect(rec, None, Some("bad host".into()), 80, 24, true, nop, nop_e)
             .await
             .unwrap_err();
         assert_eq!(e.kind, "InvalidInput");

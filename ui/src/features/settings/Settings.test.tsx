@@ -17,6 +17,7 @@ beforeEach(() => {
     termTheme: "follow",
     local: LOCAL_DEFAULTS,
     programTitles: true,
+    detectOs: true,
   });
   theme.setTheme("system");
 });
@@ -34,6 +35,7 @@ it("the restore switch and the connect radio persist on this device", async () =
     termTheme: "follow",
     local: { shell: "", args: [], cwd: "" },
     programTitles: true,
+    detectOs: true,
   });
   expect(screen.getByRole("radio", { name: /When I open the tab/ })).toBeChecked();
   await userEvent.click(screen.getByRole("radio", { name: /All at once after unlock/ }));
@@ -43,6 +45,7 @@ it("the restore switch and the connect radio persist on this device", async () =
     termTheme: "follow",
     local: { shell: "", args: [], cwd: "" },
     programTitles: true,
+    detectOs: true,
   });
   expect(screen.getByText(/never written to the vault/)).toBeInTheDocument();
 });
@@ -55,6 +58,17 @@ it("the program titles switch is on by default and persists", async () => {
   expect(sw).toHaveAttribute("aria-checked", "false");
   expect(stored()).toMatchObject({ programTitles: false });
   expect(useSettings.getState().programTitles).toBe(false);
+});
+
+it("the remote OS switch is on by default, explains the command, and persists", async () => {
+  render(<Settings />);
+  const sw = screen.getByRole("switch", { name: "Detect the remote OS" });
+  expect(sw).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByText("cat /etc/os-release; uname -srm")).toBeInTheDocument();
+  expect(screen.getByText(/Turn off for hosts with forced commands or strict auditing/)).toBeInTheDocument();
+  await userEvent.click(sw);
+  expect(stored()).toMatchObject({ detectOs: false });
+  expect(useSettings.getState().detectOs).toBe(false);
 });
 
 it("the theme control calls setTheme and follows theme changes made elsewhere", async () => {

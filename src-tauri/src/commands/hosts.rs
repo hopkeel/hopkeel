@@ -63,6 +63,8 @@ pub struct HostForm {
     pub startup_snippet: Option<String>,
     pub tags: Vec<String>,
     pub terminal: Option<TerminalForm>,
+    /// Run the read-only OS probe on connect: `None` inherits (nearest folder, then Settings).
+    pub detect_os: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
@@ -74,6 +76,8 @@ pub struct FolderSettingsForm {
     pub env: Option<BTreeMap<String, String>>,
     pub startup_snippet: Option<String>,
     pub terminal: Option<TerminalForm>,
+    /// Run the read-only OS probe on connect: `None` inherits (nearest folder, then Settings).
+    pub detect_os: Option<bool>,
 }
 
 /// "Ask each time" in the editor is `keyboard_interactive`.
@@ -262,6 +266,7 @@ impl AppState {
                 startup_snippet: h.startup_snippet.map(|i| i.to_string()),
                 tags: h.tags.clone(),
                 terminal: h.terminal.clone().map(Into::into),
+                detect_os: h.detect_os,
             })
         })
     }
@@ -310,6 +315,7 @@ impl AppState {
                     startup_snippet,
                     tags: form.tags,
                     terminal: form.terminal.map(Into::into),
+                    detect_os: form.detect_os,
                 },
             )?;
             Ok(id.to_string())
@@ -360,6 +366,7 @@ impl AppState {
                 env: s.env,
                 startup_snippet: s.startup_snippet.map(|i| i.to_string()),
                 terminal: s.terminal.map(Into::into),
+                detect_os: s.detect_os,
             })
         })
     }
@@ -385,6 +392,7 @@ impl AppState {
                     env: form.env,
                     startup_snippet,
                     terminal: form.terminal.map(Into::into),
+                    detect_os: form.detect_os,
                 },
             )?;
             Ok(())
@@ -601,7 +609,30 @@ mod tests {
             startup_snippet: None,
             tags: vec!["web".into()],
             terminal: None,
+            detect_os: None,
         }
+    }
+
+    /// I3: the OS-probe override round-trips through the host and folder forms.
+    #[tokio::test]
+    async fn detect_os_override_roundtrips() {
+        let (_d, s) = unlocked().await;
+        let mut f = host_form("probe");
+        f.detect_os = Some(false);
+        let id = s.save_host(f).unwrap();
+        assert_eq!(s.get_host(id).unwrap().detect_os, Some(false));
+        s.save_folder_settings(
+            vec!["x".into()],
+            FolderSettingsForm {
+                detect_os: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            s.get_folder_settings(vec!["x".into()]).unwrap().detect_os,
+            Some(true)
+        );
     }
 
     #[tokio::test]

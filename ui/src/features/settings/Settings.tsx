@@ -45,6 +45,7 @@ function General() {
   const restore = useSettings((s) => s.restoreTabs);
   const mode = useSettings((s) => s.connectRestored);
   const titles = useSettings((s) => s.programTitles);
+  const detectOs = useSettings((s) => s.detectOs);
   const theme = useSyncExternalStore(onTheme, getTheme);
   return (
     <section aria-label="General settings" className="set-page">
@@ -128,6 +129,22 @@ function General() {
             aria-checked={titles}
             aria-label="Show program titles in tabs"
             onClick={() => setSetting({ programTitles: !titles })}
+          />
+        </div>
+        <div className="set-row">
+          <div className="set-text">
+            <span className="set-label">Detect the remote OS</span>
+            <span className="set-note">
+              Runs a read-only command (<code>cat /etc/os-release; uname -srm</code>) once per connection. Turn off for
+              hosts with forced commands or strict auditing.
+            </span>
+          </div>
+          <button
+            className="set-switch"
+            role="switch"
+            aria-checked={detectOs}
+            aria-label="Detect the remote OS"
+            onClick={() => setSetting({ detectOs: !detectOs })}
           />
         </div>
       </div>

@@ -2,6 +2,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { useId, useState, type ReactNode } from "react";
 import { commands, type FolderSettingsForm, type KeyType, type TerminalForm } from "../../bindings";
 import { useHosts } from "../../state/hosts";
+import { useSettings } from "../../state/tabs";
 import { THEMES, THEME_IDS, isThemeId } from "../terminal/themes";
 import { DIALOG_MODAL } from "../prompts/dialog";
 import "../prompts/prompts.css";
@@ -88,8 +89,8 @@ export const loadChain = (folder: string[]): Promise<Level[]> =>
 
 export const levelName = (path: string[]) => path[path.length - 1] ?? useHosts.getState().vault?.name ?? "vault root";
 
-/** Nearest folder that sets `key`, as core resolves identity, jump, startup snippet and terminal. */
-export function nearest<K extends "identity" | "jump" | "terminal" | "startup_snippet">(
+/** Nearest folder that sets `key`, as core resolves identity, jump, startup snippet, terminal and the OS probe. */
+export function nearest<K extends "identity" | "jump" | "terminal" | "startup_snippet" | "detect_os">(
   chain: Level[],
   key: K,
 ): Inherited<NonNullable<FolderSettingsForm[K]>> {
@@ -366,6 +367,33 @@ export function TerminalEditor({
         )}
       </p>
     </>
+  );
+}
+
+const onOff = (b: boolean) => (b ? "On" : "Off");
+/** The OS probe: Inherit / On / Off. Inherited on its own (not with the terminal prefs): nearest folder, then Settings. */
+export function DetectOsRow({
+  value,
+  chain,
+  onChange,
+}: Readonly<{ value: boolean | null; chain: Level[]; onChange: (v: boolean | null) => void }>) {
+  const appDefault = useSettings((s) => s.detectOs);
+  const inh = nearest(chain, "detect_os");
+  const inherited = inh ? { value: onOff(inh.value), from: inh.from } : { value: onOff(appDefault), from: "Settings" };
+  return (
+    <InheritRow label="Detect the remote OS" own={value !== null} inherited={inherited} reset={() => onChange(null)}>
+      <select
+        aria-label="Detect the remote OS"
+        value={value === null ? "" : value ? "on" : "off"}
+        onChange={(e) => onChange(e.target.value === "" ? null : e.target.value === "on")}
+      >
+        <option value="">
+          Inherit: {inherited.value} (from {inherited.from})
+        </option>
+        <option value="on">On</option>
+        <option value="off">Off</option>
+      </select>
+    </InheritRow>
   );
 }
 

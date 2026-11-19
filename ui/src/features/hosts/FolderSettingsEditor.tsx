@@ -3,6 +3,7 @@ import { commands, type FolderSettingsForm, type TotpTarget } from "../../bindin
 import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useHosts } from "../../state/hosts";
 import {
+  DetectOsRow,
   EMPTY_TERM,
   EnvRow,
   IdentitySelect,
@@ -159,6 +160,7 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
               onChange={(terminal) => set({ terminal })}
             />
           </InheritRow>
+          <DetectOsRow value={f.detect_os} chain={chain} onChange={(detect_os) => set({ detect_os })} />
           {err && (
             <p role="alert" className="err">
               {err}

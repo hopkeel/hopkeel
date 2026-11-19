@@ -311,6 +311,7 @@ mod tests {
             startup_snippet: None,
             tags: vec![],
             terminal: None,
+            detect_os: None,
         }
     }
 

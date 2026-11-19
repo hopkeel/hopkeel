@@ -182,6 +182,7 @@ it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
     termTheme: "follow",
     local: LOCAL_DEFAULTS,
     programTitles: true,
+    detectOs: true,
   };
   expect(readSettings()).toEqual(defaults);
   localStorage.setItem(
@@ -193,6 +194,10 @@ it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
   expect(readSettings().programTitles).toBe(true);
   localStorage.setItem(SETTINGS_KEY, JSON.stringify({ programTitles: false }));
   expect(readSettings().programTitles).toBe(false);
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ detectOs: "no" }));
+  expect(readSettings().detectOs).toBe(true);
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ detectOs: false }));
+  expect(readSettings().detectOs).toBe(false);
   localStorage.setItem(SETTINGS_KEY, JSON.stringify({ termTheme: "hc-light" }));
   expect(readSettings().termTheme).toBe("hc-light");
 });

@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 fn host(label: &str) -> Host {
     Host {
+        detect_os: None,
         totp: None,
         id: EntityId::new(),
         slug: String::new(),

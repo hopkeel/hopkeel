@@ -14,6 +14,9 @@ pub struct ResolvedHost {
     pub startup_snippet: Option<EntityId>,
     /// Nearest-wins as a whole; fields are not merged.
     pub terminal: Option<TerminalPrefs>,
+    /// Whether to probe the remote OS: host, then the nearest folder that sets it (on its own, not with `terminal`).
+    /// `None`: the app setting decides.
+    pub detect_os: Option<bool>,
     /// Host, then the resolved identity's own (a code key belongs to an account), then the folders nearest first;
     /// the secret is still sealed.
     pub totp: Option<(TotpSource, TotpConfig)>,
@@ -146,6 +149,9 @@ impl Vault {
             });
         Ok(ResolvedHost {
             totp,
+            detect_os: host
+                .detect_os
+                .or_else(|| chain.iter().rev().find_map(|s| s.detect_os)),
             jump: self.jump_of(id)?,
             terminal: host
                 .terminal

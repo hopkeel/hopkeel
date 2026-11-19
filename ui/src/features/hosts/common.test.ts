@@ -1,7 +1,15 @@
 import { expect, it } from "vitest";
 import { inheritedJump, type Level } from "./common";
 
-const empty = { identity: null, no_identity: false, jump: null, env: null, startup_snippet: null, terminal: null };
+const empty = {
+  identity: null,
+  no_identity: false,
+  jump: null,
+  env: null,
+  startup_snippet: null,
+  terminal: null,
+  detect_os: null,
+};
 it("inherited jump list containing the host is cut to the hops before it", () => {
   const chain: Level[] = [
     { path: [], s: empty },

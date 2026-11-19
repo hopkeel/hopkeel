@@ -3,6 +3,7 @@ import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useHosts } from "../../state/hosts";
 import {
+  DetectOsRow,
   EMPTY_TERM,
   EnvRow,
   IdentitySelect,
@@ -39,6 +40,7 @@ const blank = (folder: string[]): HostForm => ({
   startup_snippet: null,
   tags: [],
   terminal: null,
+  detect_os: null,
 });
 export const splitPath = (t: string) =>
   t
@@ -226,6 +228,7 @@ export function HostEditor({
             onChange={(terminal) => set({ terminal })}
           />
         </InheritRow>
+        <DetectOsRow value={f.detect_os} chain={chain} onChange={(detect_os) => set({ detect_os })} />
 
         {!f.username?.trim() && !resolvedId && <p className="dim">Connecting will need a username or an identity.</p>}
         {err && (
