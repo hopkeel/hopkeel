@@ -107,6 +107,8 @@ mockIPC(
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       if (a.hostId === "h-staging" && location.search.includes("s=states")) return new Promise(() => {});
       if (a.hostId === "o-stg") return new Promise(() => {});
+      // Task 28: the Connecting board's states stay connecting (or failed).
+      if (location.search.includes("s=connect")) return new Promise(() => {});
       const data = a.onData;
       const bytes = enc.encode(location.search.includes("s=colour") ? COLOUR_SCREEN : SCREEN);
       if (data instanceof Channel) setTimeout(() => data.onmessage(bytes.buffer), 50);

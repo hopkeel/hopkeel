@@ -104,7 +104,10 @@
   margin: 0;
   color: var(--text-dim);
 }
+/* Below the text, out of the centred block, so the route sits where the board draws it. */
 .co-actions {
+  position: absolute;
+  top: calc(100% + 20px);
   display: flex;
   gap: 8px;
 }
@@ -119,11 +122,6 @@
 }
 .co-btn:hover {
   color: var(--text);
-}
-.co-btn[aria-expanded="true"] {
-  background: var(--line);
-  color: var(--text);
-  font-weight: 600;
 }
 .co-logtoggle {
   position: absolute;
@@ -354,6 +352,9 @@
   white-space: pre;
   /* Themed like every scroll area (tokens.css); the gutter keeps lines from shifting when it appears. */
   scrollbar-gutter: stable;
+}
+.clog-body:focus-visible {
+  outline-offset: -2px;
 }
 .clog-line {
   display: block;

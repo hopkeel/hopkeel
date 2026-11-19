@@ -1,9 +1,12 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|connect|connect-fail|connect-log|logo`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
 // oxlint-disable-next-line import/no-unassigned-import -- the real entry point: fonts, tokens, theme and <App/>
 import "../main";
+import { createRoot } from "react-dom/client";
+import type { ChainProgressDto } from "../bindings";
+import { LogoMotion } from "../features/brand/LogoMotion";
 import { rememberOs } from "../features/os/osCache";
 import { registerRailCard } from "../features/rail/cards";
 import { useSessions } from "../state/sessions";
@@ -88,6 +91,44 @@ if (scenario === "states") {
   s.fail(edge, { kind: "Ssh", message: "connection refused" });
   s.restore([{ target: { hostId: "o-win", quick: null }, title: "build-win", pinned: false }]);
   focus = scenario === "os" ? prod : null;
+} else if (scenario.startsWith("connect")) {
+  // Connecting board (Task 28): prod-db mid-route (bastion-eu up, db-jump authenticating), or failed at db-jump;
+  // connect-log adds the board's log lines with the panel open.
+  const id = s.open({ hostId: "h-prod-db" }, "prod-db");
+  focus = id;
+  const hop = (hop_index: number, label: string, state: ChainProgressDto["state"]) =>
+    s.applyEvent(id, { type: "Progress", data: { hop_index, label, state } });
+  hop(0, "bastion-eu", { type: "Up" });
+  const fail = scenario === "connect-fail";
+  hop(1, "db-jump", fail ? { type: "Failed", data: "refused the connection" } : { type: "Authenticating" });
+  const lines: [number, string][] = [
+    [19, "resolve bastion-eu.example.net → 203.0.113.7"],
+    [38, "tcp 203.0.113.7:22 connected"],
+    [75, "host key ssh-ed25519 SHA256:q3Vx…9fPa · known, matches"],
+    [77, "kex curve25519-sha256 · cipher chacha20-poly1305@openssh.com"],
+    [111, "auth publickey (ssh-ed25519) · accepted"],
+    [118, "direct-tcpip → db-jump:22 via bastion-eu"],
+    [143, "host key ssh-ed25519 SHA256:Lk2m…a7Rq · known, matches"],
+    [147, "auth none · rejected (publickey, password)"],
+  ];
+  for (const [at_ms, text] of lines) s.applyEvent(id, { type: "Log", data: { at_ms, hop: 0, level: "Info", text } });
+  if (fail) {
+    s.applyEvent(id, {
+      type: "Log",
+      data: { at_ms: 150, hop: 1, level: "Error", text: "db-jump: failed (Ssh): channel open failed: connect refused" },
+    });
+    s.fail(id, { kind: "Ssh", message: "refused the connection" });
+  }
+  if (scenario === "connect-log") s.setLogOpen(id, true);
+} else if (scenario === "logo") {
+  // LogoMotion board, A + C card: the launch motion on the board's 200px stage (top-left), for its final frame.
+  const stage = document.createElement("div");
+  stage.id = "logo-stage";
+  stage.style.cssText =
+    "position:fixed;left:0;top:0;z-index:9999;width:200px;height:200px;border-radius:10px;--lm-hole:#0b0d10;" +
+    "background:radial-gradient(circle at 50% 50%, rgba(94,234,212,.08), transparent 70%), #0b0d10";
+  document.body.append(stage);
+  createRoot(stage).render(<LogoMotion mode="launch" size={200} />);
 } else if (scenario === "settings" || scenario === "identity") {
   // identity: New identity in the Keychain (auth = key, Key source = Generate new). settings: Settings › General.
 } else {
