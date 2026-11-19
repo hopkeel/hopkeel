@@ -82,6 +82,15 @@ registerCommand({
   },
 });
 registerCommand({
+  id: "vault.passphrase",
+  title: "Change passphrase…",
+  keywords: ["password", "passphrase", "security", "vault"],
+  run: () => {
+    useUi.setState({ settingsFocus: "passphrase" });
+    useUi.getState().openTool("tool:settings");
+  },
+});
+registerCommand({
   id: "theme.toggle",
   title: "Toggle theme",
   keywords: ["dark", "light", "appearance"],

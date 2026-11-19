@@ -14,3 +14,13 @@ it("Lock vault resets the active tab and the open checklist, so no id outlives i
   expect(useSessions.getState().sessions).toEqual({});
   expect(useUi.getState()).toMatchObject({ active: "hosts", cardsOpen: null, locks: 1 });
 });
+
+it("Change passphrase… opens Settings and asks for the passphrase dialog", async () => {
+  const openTool = vi.fn();
+  useUi.setState({ openTool, settingsFocus: null });
+  await listCommands()
+    .find((c) => c.title === "Change passphrase…")
+    ?.run();
+  expect(openTool).toHaveBeenCalledWith("tool:settings");
+  expect(useUi.getState().settingsFocus).toBe("passphrase");
+});

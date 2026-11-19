@@ -17,7 +17,7 @@ type Store = {
   /** Id of the tab whose rail has its Cards… checklist open (several rails stay mounted, only one may show it). */
   cardsOpen: string | null;
   /** A Settings section asked for from elsewhere; Settings shows and focuses it, then clears this. */
-  settingsFocus: "local" | null;
+  settingsFocus: "local" | "passphrase" | null;
 };
 
 const RAIL_KEY = "hopline.rail.open";

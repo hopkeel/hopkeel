@@ -260,3 +260,44 @@
 .set-about dd {
   margin: 0;
 }
+/* Settings › Security. */
+.cp-dlg {
+  width: min(440px, calc(100vw - 32px));
+  padding: 22px;
+  gap: 14px;
+}
+.cp-fld {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.cp-fld > span {
+  font-size: 12px;
+}
+.cp-hint {
+  color: var(--text-dim);
+}
+.cp-ok {
+  color: var(--accent-text);
+}
+.cp-err {
+  color: var(--danger);
+}
+.cp-dlg input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+/* Always in the DOM (a live region must exist before its text); boxed only while it has text. */
+.set-toast:not(:empty) {
+  position: fixed;
+  bottom: 24px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  padding: 6px 12px;
+  z-index: 3;
+}
+.cp-dlg h2 {
+  font-size: 16px;
+}
