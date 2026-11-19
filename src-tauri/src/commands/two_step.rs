@@ -125,6 +125,11 @@ impl AppState {
             let Some(p) = nc.take() else {
                 return Err(AppError::locked());
             };
+            #[cfg(test)]
+            if let Some((parked, resume)) = guard(&self.hooks.park_submit).take() {
+                let _ = parked.send(());
+                let _ = resume.recv();
+            }
             self.open_unlocked(p.keys)?;
             drop(nc);
             return Ok(CodeOutcome::Unlocked);
@@ -599,45 +604,53 @@ mod tests {
         assert_eq!(plain.expose_secret(), "s3cret");
     }
 
-    /// `lock` while a correct code is being accepted ends locked, whichever wins.
+    /// `lock` arriving while a correct code is being accepted ends locked. Forced interleaving: the submit is parked
+    /// after it took the key store and before it sets `inner`; `lock` then starts. With `needs_code` cleared first,
+    /// `lock` waits for the submit and then locks what it opened. Had `lock` cleared `inner` first, it would get past
+    /// its first step while the submit is parked (`lock_steps` = 1) and the submit would then leave it `Unlocked`.
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     async fn lock_racing_a_correct_code_ends_locked() {
+        use std::sync::atomic::Ordering::SeqCst;
+        use std::sync::mpsc::channel;
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
         let code = enable(&s);
         s.lock().await.unwrap();
         s.unlock(PASS.into()).unwrap();
-        // Stall the submit just before it sets `inner` (a thread holds that lock): it then holds `needs_code`.
-        let (release, wait) = std::sync::mpsc::channel::<()>();
-        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
-        let holder = {
-            let s = s.clone();
-            std::thread::spawn(move || {
-                let _held = guard(&s.inner);
-                held_tx.send(()).unwrap();
-                wait.recv().unwrap();
-            })
-        };
-        held_rx.recv().unwrap();
+        let (parked_tx, parked) = channel();
+        let (resume, resume_rx) = channel();
+        *guard(&s.hooks.park_submit) = Some((parked_tx, resume_rx));
+        let steps_before = s.hooks.lock_steps.load(SeqCst);
+
         let sub = {
-            let s = s.clone();
-            let c = code(NOW + 30);
+            let (s, c) = (s.clone(), code(NOW + 30));
             tokio::task::spawn_blocking(move || submit(&s, c, NOW + 30))
         };
-        while s.needs_code.try_lock().is_ok() {
-            tokio::task::yield_now().await;
-        }
+        tokio::task::spawn_blocking(move || parked.recv())
+            .await
+            .unwrap()
+            .unwrap();
         let locker = {
             let s = s.clone();
             tokio::spawn(async move { s.lock().await })
         };
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        release.send(()).unwrap();
-        holder.join().unwrap();
-        let outcome = sub.await.unwrap();
+        // An `inner`-first lock gets past its first step now (the submit does not hold `inner`): wait until it has, so
+        // that order deterministically ends `Unlocked`. This order cannot (the submit holds `needs_code`), so the wait
+        // runs out after 200 ms with `lock` blocked before its first step.
+        let deadline = Instant::now() + Duration::from_millis(200);
+        while s.hooks.lock_steps.load(SeqCst) == steps_before && Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        let lock_got_ahead = s.hooks.lock_steps.load(SeqCst) != steps_before;
+        resume.send(()).unwrap();
+        assert_eq!(sub.await.unwrap().unwrap(), CodeOutcome::Unlocked);
         locker.await.unwrap().unwrap();
-        assert!(matches!(outcome, Ok(CodeOutcome::Unlocked) | Err(_)));
-        assert_eq!(s.app_status(), AppStatus::Locked);
+        assert_eq!(
+            s.app_status(),
+            AppStatus::Locked,
+            "lock got past its first step while the submit was parked: {lock_got_ahead}"
+        );
+        assert!(!lock_got_ahead, "lock must wait for the submit");
         assert!(s.vault_info().is_err());
     }
 }

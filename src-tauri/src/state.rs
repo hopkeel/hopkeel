@@ -138,6 +138,8 @@ pub struct AppState {
     pub code_limit: Mutex<CodeLimit>,
     /// The two-step key being set up, in memory only until a correct confirm code; dropped on cancel and lock.
     pub two_step_setup: Mutex<Option<UnlockCode>>,
+    #[cfg(test)]
+    pub hooks: test_support::Hooks,
 }
 
 /// Runs `f` on the blocking pool: vault commits, scrypt and key generation must not stall
@@ -184,6 +186,8 @@ impl AppState {
             needs_code: Mutex::new(None),
             code_limit: Mutex::default(),
             two_step_setup: Mutex::new(None),
+            #[cfg(test)]
+            hooks: test_support::Hooks::default(),
         }
     }
 
@@ -207,6 +211,17 @@ pub mod test_support {
     use super::*;
 
     pub struct Recorder(pub Mutex<Vec<PromptRequest>>);
+
+    /// Points where a test can force an interleaving.
+    #[derive(Default)]
+    pub struct Hooks {
+        /// When set, a correct unlock code pauses just before the vault is opened: it sends on the first channel,
+        /// then waits on the second.
+        pub park_submit:
+            Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
+        /// Counts `lock` getting past its first step.
+        pub lock_steps: std::sync::atomic::AtomicU32,
+    }
 
     impl Emitter for Recorder {
         fn prompt(&self, req: &PromptRequest) {

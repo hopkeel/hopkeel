@@ -287,6 +287,10 @@ impl AppState {
         // `needs_code` before `inner`: a code submit holds `needs_code` until it has set `inner`, so this either stops
         // it or waits for it and then locks what it unlocked.
         guard(&self.needs_code).take();
+        #[cfg(test)]
+        self.hooks
+            .lock_steps
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         guard(&self.inner).take();
         guard(&self.two_step_setup).take();
         // Before the closes below, so a stalled close cannot delay rejecting a connect.
