@@ -3,7 +3,7 @@ import { commands, type TotpCode, type TotpTarget } from "../../bindings";
 import { mutate } from "../../state/hosts";
 import { InheritRow } from "../hosts/common";
 import { CodeRing } from "./CodeRing";
-import { formatCode, fromText, useTotpCode } from "./useTotpCode";
+import { TOTP_RISK, formatCode, fromText, useTotpCode } from "./useTotpCode";
 import "../settings/settings.css";
 import "./totp.css";
 
@@ -195,6 +195,8 @@ export function TotpField({ target }: { target: TotpTarget | null }) {
               digits, 30 s, SHA-1/256/512. A host uses its own code, else its identity's, else the nearest folder's.
             </span>
             {own && code && <FillOptions target={target} code={code} onChange={reload} />}
+            {/* Plain for now; the warning style once team vaults exist. */}
+            <p className="note">{TOTP_RISK}</p>
           </>
         )}
         {(err || removeErr) && (

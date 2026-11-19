@@ -69,3 +69,8 @@ export function useTotpCode(target: TotpTarget | null): TotpState {
   }, [target]);
   return { code: target ? code : null, err, reload: () => reloadNow.current() };
 }
+
+/** The trade-off of storing a code key in the vault (owner's note): in the editors' field, and shortened on the rail. */
+export const TOTP_RISK =
+  "Storing the code key here means anyone who can unlock this vault — or gets your passphrase and device files — can pass both sign-in checks for this server. Save it only where convenience matters more than the second check.";
+export const TOTP_RISK_SHORT = "Anyone who can unlock this vault can pass both sign-in checks for this server.";

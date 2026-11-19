@@ -179,3 +179,24 @@ it("the retry timer is cleared on unmount", async () => {
   unmount();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+it("the field says what storing the code key here trades away, under the switch", async () => {
+  totpCode.mockResolvedValue(code());
+  const { container } = render(<TotpField target={HOST} />);
+  await screen.findByRole("switch", { name: "Fill in the code when the server asks" });
+  const note = screen.getByText(/Storing the code key here means anyone who can unlock this vault/);
+  expect(note).toHaveClass("note");
+  expect(note).toHaveTextContent(
+    "Storing the code key here means anyone who can unlock this vault — or gets your passphrase and device files — can pass both sign-in checks for this server. Save it only where convenience matters more than the second check.",
+  );
+  // Under the switch: it follows the fill options in the field.
+  const sw = container.querySelector(".totp-opt");
+  expect(sw && sw.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("the rail card's Copy carries a one-line version of the trade-off", async () => {
+  totpCode.mockResolvedValue(code());
+  render(<TotpCard hostId="h1" />);
+  const copy = await screen.findByRole("button", { name: "Copy code" });
+  expect(copy).toHaveAccessibleDescription(/Anyone who can unlock this vault can pass both sign-in checks/);
+});

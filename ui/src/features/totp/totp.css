@@ -72,6 +72,15 @@
   flex-direction: column;
   gap: 2px;
 }
+/* A plain note; the warning style replaces it once team vaults exist. */
+.totp-field .note {
+  margin: 0;
+  padding: 8px 10px;
+  border-left: 2px solid var(--text-dim);
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.55;
+}
 .totp-note {
   color: var(--text-dim);
   font-size: 12px;
