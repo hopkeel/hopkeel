@@ -12,7 +12,7 @@ import { tabOrder } from "../state/tabs";
 import { CLOSE_KEY, IS_MAC } from "./platform";
 import { RouteCard } from "./RouteCard";
 import { TabMenu, type TabMenuTarget } from "./TabMenu";
-import { STATUS_LABEL, envTag, sessionStatus } from "./tabInfo";
+import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle } from "./tabInfo";
 import "./app.css";
 
 export const HOSTS = "hosts";
@@ -167,6 +167,8 @@ export function Tabs({
 type TabProps = {
   id: string;
   label: string;
+  /** What the session is running, after the label in dim text; it truncates before the label does. */
+  program?: string | null;
   active: boolean;
   lead?: ReactNode;
   env?: "PROD" | "STG" | null;
@@ -186,8 +188,12 @@ type TabProps = {
  * A session's tab: selects only its own session and its host's env tag. A pinned tab shows a pin and has no ×.
  * A known OS replaces the status dot with its glyph, the state riding on it as a badge; unknown keeps the plain dot.
  */
-function SessionTab({ onClose, ...p }: Readonly<Omit<TabProps, "label" | "lead" | "env" | "name" | "termTheme">>) {
+function SessionTab({
+  onClose,
+  ...p
+}: Readonly<Omit<TabProps, "label" | "program" | "lead" | "env" | "name" | "termTheme">>) {
   const s = useSessions((x) => x.sessions[p.id]);
+  const program = useProgramTitle(p.id);
   const termTheme = useTermTheme(p.id, null);
   const hostId = s?.hostId;
   const env = useHosts((h) => {
@@ -208,6 +214,8 @@ function SessionTab({ onClose, ...p }: Readonly<Omit<TabProps, "label" | "lead" 
       onClose={s.pinned ? undefined : onClose}
       termTheme={termTheme}
       label={s.title}
+      // A pinned tab stays compact: its program shows on hover (the route card) and in its name only.
+      program={s.pinned ? null : program}
       lead={
         <>
           {s.pinned && <PinIcon />}
@@ -220,8 +228,8 @@ function SessionTab({ onClose, ...p }: Readonly<Omit<TabProps, "label" | "lead" 
       }
       env={env}
       name={
-        osText
-          ? [s.pinned && "Pinned", s.title, osText, state.toLowerCase(), env].filter(Boolean).join(", ")
+        osText || program
+          ? [s.pinned && "Pinned", s.title, program, osText, state.toLowerCase(), env].filter(Boolean).join(", ")
           : [s.pinned && "Pinned", state, s.title, env].filter(Boolean).join(" ")
       }
     />
@@ -231,6 +239,7 @@ function SessionTab({ onClose, ...p }: Readonly<Omit<TabProps, "label" | "lead" 
 function Tab({
   id,
   label,
+  program,
   active,
   lead,
   env,
@@ -277,6 +286,7 @@ function Tab({
       >
         {lead}
         <span className="tab-name">{label}</span>
+        {program && <span className="tab-prog">· {program}</span>}
         {env && (
           <span className="env" data-env={env}>
             {env}

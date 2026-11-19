@@ -9,6 +9,8 @@ let roCb: () => void = () => {};
 let opts: Record<string, unknown> = {};
 const constructed: Record<string, unknown>[] = [];
 const sessionSaw: { fontSize: unknown; fits: number }[] = [];
+let setTitle: (t: string) => void = () => {};
+const titleDisposed = vi.fn();
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     unicode = { activeVersion: "" };
@@ -27,6 +29,10 @@ vi.mock("@xterm/xterm", () => ({
     dispose() {}
     onResize() {
       return { dispose() {} };
+    }
+    onTitleChange(cb: (t: string) => void) {
+      setTitle = cb;
+      return { dispose: titleDisposed };
     }
   },
 }));
@@ -315,4 +321,17 @@ describe("terminal theme", () => {
     expect(opts.theme).toBe(THEMES["hc-light"].xterm);
     expect(frame(container)).toHaveAttribute("data-term-scheme", "light");
   });
+});
+
+it("program titles from the terminal reach the session, and the listener is disposed on unmount", async () => {
+  titleDisposed.mockReset();
+  const id = useSessions.getState().open({ quick: "a@b" });
+  useSessions.getState().markUp(id);
+  const { unmount } = render(<TerminalView sessionId={id} />);
+  await act(async () => {}); // xterm is created once the font-load promise settles
+  act(() => setTitle("vim \u202Eapp.toml"));
+  expect(useSessions.getState().sessions[id]?.oscTitle).toBe("vim app.toml");
+  expect(titleDisposed).not.toHaveBeenCalled();
+  unmount();
+  expect(titleDisposed).toHaveBeenCalledTimes(1);
 });

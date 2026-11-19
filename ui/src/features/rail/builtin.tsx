@@ -1,6 +1,7 @@
 import type { ReactNode } from "react";
-import { chainHops, hopStatus, isDirect } from "../../app/tabInfo";
+import { chainHops, hopStatus, isDirect, programTitleOf } from "../../app/tabInfo";
 import type { ChainProgressDto } from "../../bindings";
+import type { Session } from "../../state/sessions";
 import { AUTH } from "../hosts/common";
 import { useSettings } from "../../state/tabs";
 import { useLocalInfo } from "../local/local";
@@ -91,6 +92,15 @@ function LocalRows() {
       </Row>
     </dl>
   );
+}
+
+/** The Session card's Title row: what is running, when the "Show program titles in tabs" setting is on. */
+function TitleRow({ s }: { s: Session }) {
+  const title = programTitleOf(
+    s,
+    useSettings((x) => x.programTitles),
+  );
+  return title ? <Row k="Title">{title}</Row> : null;
 }
 
 /** The rail's own lowercase wording for a hop, as on the board ("bastion-eu up"). */
@@ -189,6 +199,7 @@ registerRailCard({
     s && (
       <dl className="kvs">
         <Row k="State">{STATE[s.state]}</Row>
+        <TitleRow s={s} />
         {s.state === "closed" && (s.error?.message ?? s.reason) && <Row k="Reason">{s.error?.message ?? s.reason}</Row>}
       </dl>
     ),

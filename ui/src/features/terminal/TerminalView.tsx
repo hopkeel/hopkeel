@@ -130,6 +130,13 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
     if (term) term.options.disableStdin = s?.state === "closed" || s?.state === "idle";
   }, [term, s?.state]);
 
+  // The running program's title (OSC 0 and 2; xterm leaves OSC 1, the icon name, out). Untrusted: the store sanitises it.
+  useEffect(() => {
+    if (!term) return;
+    const sub = term.onTitleChange((t) => useSessions.getState().setOscTitle(sessionId, t));
+    return () => sub.dispose();
+  }, [term, sessionId]);
+
   useSession(sessionId, term);
   const themeId = useTermTheme(sessionId, term);
   if (!s) return null;

@@ -1,6 +1,7 @@
 import type { ChainProgressDto, HostSummary } from "../bindings";
 import { useHosts } from "../state/hosts";
-import { HOP_LABEL, type Session } from "../state/sessions";
+import { HOP_LABEL, useSessions, type Session } from "../state/sessions";
+import { useSettings } from "../state/tabs";
 
 /** What a tab's dot and a route-card node show. Failed is a closed session with an error or a failed hop. */
 export type Status = "idle" | "up" | "connecting" | "failed" | "closed";
@@ -11,6 +12,16 @@ export const STATUS_LABEL = {
   failed: "Failed",
   closed: "Closed",
 } as const satisfies Record<Status, string>;
+
+/** What a session is running: its program title, else (local) the foreground program; null when `show` is off. */
+export const programTitleOf = (s: Pick<Session, "oscTitle" | "foreground"> | undefined, show: boolean) =>
+  show && s ? (s.oscTitle ?? s.foreground) : null;
+
+/** The session's program title, following the "Show program titles in tabs" setting. */
+export function useProgramTitle(id: string): string | null {
+  const show = useSettings((s) => s.programTitles);
+  return useSessions((st) => programTitleOf(st.sessions[id], show));
+}
 
 /** PROD for a prod/production tag, STG for staging/stg, else null. */
 export function envTag(tags: readonly string[]): "PROD" | "STG" | null {

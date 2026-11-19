@@ -1,5 +1,22 @@
 import { expect, test } from "vitest";
+import type { HostSummary } from "../bindings";
+import { useHosts } from "./hosts";
 import { useSessions } from "./sessions";
+
+const HOST_ROW: HostSummary = {
+  id: "",
+  label: "",
+  folder: [],
+  hostname: "",
+  port: 22,
+  tags: [],
+  chain_labels: [],
+  totp: false,
+  username: null,
+  identity: null,
+  auth: null,
+  terminal: null,
+};
 
 test("Closed twice is idempotent", () => {
   const { open, applyEvent } = useSessions.getState();
@@ -84,4 +101,87 @@ test("the log panel opens per session and survives a reconnect", () => {
   setLogOpen(id, true);
   reconnect(id);
   expect(useSessions.getState().sessions[id]?.logOpen).toBe(true);
+});
+
+// Task 33: program titles (OSC 0/2) and the local foreground fallback.
+const sess = (id: string) => useSessions.getState().sessions[id];
+const upHost = () => {
+  useHosts.setState({
+    hosts: [{ ...HOST_ROW, id: "t33", label: "prod-db", hostname: "prod-db.example.net" }],
+  });
+  const id = useSessions.getState().open({ hostId: "t33" }, "prod-db");
+  useSessions.getState().markUp(id);
+  return id;
+};
+
+test("a program title is sanitised and capped; an empty one clears it", () => {
+  const id = upHost();
+  const { setOscTitle } = useSessions.getState();
+  setOscTitle(id, "  vim‮ app.toml\u0007 ");
+  expect(sess(id)?.oscTitle).toBe("vim app.toml");
+  setOscTitle(id, "x".repeat(300));
+  expect(sess(id)?.oscTitle).toHaveLength(120);
+  setOscTitle(id, "");
+  expect(sess(id)?.oscTitle).toBeNull();
+});
+
+test("a title that only repeats the host is dropped", () => {
+  const id = upHost();
+  const { setOscTitle } = useSessions.getState();
+  setOscTitle(id, "htop");
+  for (const echo of ["prod-db", "prod-db.example.net", "deploy@prod-db: ~/app", "prod-db:/srv"]) {
+    setOscTitle(id, echo);
+    expect(sess(id)?.oscTitle, echo).toBeNull();
+  }
+});
+
+test("an unchanged title does not touch the store", () => {
+  const id = upHost();
+  useSessions.getState().setOscTitle(id, "vim");
+  const before = useSessions.getState().sessions;
+  useSessions.getState().setOscTitle(id, " vim ");
+  expect(useSessions.getState().sessions).toBe(before);
+});
+
+test("titles and the foreground clear on close, exit, failure and reconnect, and are dropped while closed", () => {
+  const id = upHost();
+  const { setOscTitle, applyEvent, reconnect, fail, markUp } = useSessions.getState();
+  const set = () => {
+    setOscTitle(id, "vim");
+    applyEvent(id, { type: "Foreground", data: { name: "vim" } });
+    expect(sess(id)?.oscTitle).toBe("vim");
+    expect(sess(id)?.foreground).toBe("vim");
+  };
+  const cleared = () => {
+    expect(sess(id)?.oscTitle).toBeNull();
+    expect(sess(id)?.foreground).toBeNull();
+  };
+  set();
+  applyEvent(id, { type: "Closed", data: null });
+  cleared();
+  // Batched output parsed after Closed can still carry a title.
+  setOscTitle(id, "late");
+  applyEvent(id, { type: "Foreground", data: { name: "late" } });
+  cleared();
+  reconnect(id);
+  markUp(id);
+  set();
+  reconnect(id);
+  cleared();
+  markUp(id);
+  set();
+  applyEvent(id, { type: "Exit", data: 0 });
+  cleared();
+  reconnect(id);
+  set();
+  fail(id, { kind: "Ssh", message: "refused" });
+  cleared();
+});
+
+test("a foreground name is sanitised and capped at 32", () => {
+  const id = useSessions.getState().open({ local: true });
+  useSessions.getState().applyEvent(id, { type: "Foreground", data: { name: `‮${"n".repeat(40)}` } });
+  expect(sess(id)?.foreground).toBe("n".repeat(32));
+  useSessions.getState().applyEvent(id, { type: "Foreground", data: { name: null } });
+  expect(sess(id)?.foreground).toBeNull();
 });

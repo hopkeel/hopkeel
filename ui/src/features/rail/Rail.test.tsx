@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { HostSummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
+import { setSetting } from "../../state/tabs";
 import { showCards } from "../palette/commands";
 import { toggleRail, useUi } from "../../state/ui";
 import { Rail } from "./Rail";
@@ -134,6 +135,26 @@ it("route of a direct connection says Direct with no hop list; multi-hop lists e
       .map((t) => t.textContent),
   ).toEqual(["1", "2"]);
   expect(multi).toHaveTextContent("bastion");
+});
+
+it("the Session card shows the program title when one is set and the setting is on", () => {
+  set({});
+  const st = useSessions.getState();
+  const id = st.open({ hostId: "h1" }, "db");
+  st.markUp(id);
+  const view = () => render(<Rail tabId="hosts" hostId="h1" session={useSessions.getState().sessions[id]} />);
+  const { unmount } = view();
+  expect(within(bodyOf("Session")).queryByText("Title")).toBeNull();
+  unmount();
+  act(() => st.setOscTitle(id, "vim app.toml"));
+  const second = view();
+  expect(within(bodyOf("Session")).getByText("Title")).toBeInTheDocument();
+  expect(within(bodyOf("Session")).getByText("vim app.toml")).toBeInTheDocument();
+  second.unmount();
+  setSetting({ programTitles: false });
+  view();
+  expect(within(bodyOf("Session")).queryByText("Title")).toBeNull();
+  setSetting({ programTitles: true });
 });
 
 it("a quick connect shows no Route card until its first progress event", () => {

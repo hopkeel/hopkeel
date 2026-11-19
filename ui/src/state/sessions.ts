@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { useHosts } from "./hosts";
 import { setActive } from "./ui";
+import { cleanTitle, isHostEcho } from "../features/terminal/programTitle";
 import type { ChainProgressDto, MismatchDetails, OsInfoDto, SessionEvent } from "../bindings";
 
 /** One connection-log line as the core sends it (sanitised, never secret). */
@@ -39,6 +40,10 @@ export type Session = {
   logStart: number;
   /** The connection-log panel is open on this tab. */
   logOpen: boolean;
+  /** The running program's title (OSC 0/2): sanitised, never a host echo, cleared when the session ends. Never saved. */
+  oscTitle: string | null;
+  /** Local terminal only: the foreground program's name when it is not the shell. Never saved. */
+  foreground: string | null;
 };
 export type Restored = { target: Target; title: string; pinned: boolean };
 
@@ -53,6 +58,8 @@ type Store = {
   reconnect: (id: string) => void;
   /** `attempt`, when given, must match the session's current attempt or the event is dropped (stale channel). */
   applyEvent: (id: string, ev: SessionEvent, attempt?: number) => void;
+  /** A title the terminal's program set (untrusted); dropped while the session is not running. */
+  setOscTitle: (id: string, raw: string) => void;
   markUp: (id: string) => void;
   fail: (id: string, err: SessionError) => void;
 };
@@ -62,6 +69,12 @@ const patch = (s: Store, id: string, f: (x: Session) => Partial<Session>) =>
 
 const hostTheme = (hostId: string | null) =>
   (hostId && useHosts.getState().hosts.find((h) => h.id === hostId)?.terminal?.theme) || null;
+
+/** No program title or foreground name: a fresh, ended or reconnecting session. */
+const NO_TITLE = { oscTitle: null, foreground: null } as const;
+/** A foreground name is at most this long (the core caps it too). */
+const FOREGROUND_MAX = 32;
+const running = (x: Session) => x.state === "up" || x.state === "connecting";
 
 /** The user cancelled a prompt: a password, key passphrase or keyboard-interactive prompt, or an unknown host key. */
 const isCancel = (e: SessionError) => e.kind === "Cancelled" || e.kind === "HostKeyRejected";
@@ -93,6 +106,7 @@ export const useSessions = create<Store>((set) => ({
           log: [],
           logStart: 0,
           logOpen: false,
+          ...NO_TITLE,
         },
       },
     }));
@@ -126,6 +140,7 @@ export const useSessions = create<Store>((set) => ({
         log: [],
         logStart: 0,
         logOpen: false,
+        ...NO_TITLE,
       } satisfies Session,
     }));
     set((s) => ({ sessions: { ...s.sessions, ...Object.fromEntries(added.map((a) => [a.id, a.s])) } }));
@@ -144,12 +159,15 @@ export const useSessions = create<Store>((set) => ({
         log: [],
         logStart: 0,
         attempt: x.attempt + 1,
+        ...NO_TITLE,
       })),
     ),
   fail: (id, error) =>
     set((s) =>
       patch(s, id, (x) =>
-        x.restored && isCancel(error) ? { state: "idle", progress: [], error: null } : { state: "closed", error },
+        x.restored && isCancel(error)
+          ? { state: "idle", progress: [], error: null, ...NO_TITLE }
+          : { state: "closed", error, ...NO_TITLE },
       ),
     ),
   markUp: (id) => set((s) => patch(s, id, (x) => (x.state === "connecting" ? { state: "up", restored: false } : {}))),
@@ -171,16 +189,34 @@ export const useSessions = create<Store>((set) => ({
           case "Log":
             if (x.log.length >= LOG_MAX) return {};
             return { log: [...x.log, ev.data], logStart: x.logStart || Date.now() - ev.data.at_ms };
+          case "Foreground":
+            return running(x) ? { foreground: (ev.data.name && cleanTitle(ev.data.name, FOREGROUND_MAX)) || null } : {};
           case "Exit":
             return x.state === "closed" || x.state === "idle"
               ? {}
-              : { state: "closed", reason: ev.data == null ? "Session ended" : `Exited with status ${ev.data}` };
+              : {
+                  state: "closed",
+                  reason: ev.data == null ? "Session ended" : `Exited with status ${ev.data}`,
+                  ...NO_TITLE,
+                };
           // Closed can arrive twice (close racing a server close): first one wins.
           case "Closed":
-            return x.state === "closed" || x.state === "idle" ? {} : { state: "closed", reason: ev.data ?? null };
+            return x.state === "closed" || x.state === "idle"
+              ? {}
+              : { state: "closed", reason: ev.data ?? null, ...NO_TITLE };
         }
       }),
     ),
+  setOscTitle: (id, raw) =>
+    set((s) => {
+      const x = s.sessions[id];
+      if (!x || !running(x)) return s;
+      const host = x.hostId ? useHosts.getState().hosts.find((h) => h.id === x.hostId) : undefined;
+      const t = cleanTitle(raw);
+      const oscTitle = t && !isHostEcho(t, [x.title, host?.label ?? "", host?.hostname ?? ""]) ? t : null;
+      // Prompts re-send the same title on every command: no new state, no re-render.
+      return oscTitle === x.oscTitle ? s : patch(s, id, () => ({ oscTitle }));
+    }),
 }));
 
 /** Wording for a hop's state, shared by the connecting view and the rail. */

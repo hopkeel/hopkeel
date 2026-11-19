@@ -109,7 +109,13 @@ beforeEach(() => {
   localStorage.clear();
   useSessions.setState({ sessions: {} });
   useHosts.setState({ hosts: [], loaded: false });
-  useSettings.setState({ restoreTabs: true, connectRestored: "lazy", termTheme: "follow", local: LOCAL_DEFAULTS });
+  useSettings.setState({
+    restoreTabs: true,
+    connectRestored: "lazy",
+    termTheme: "follow",
+    local: LOCAL_DEFAULTS,
+    programTitles: true,
+  });
   setActive("hosts");
   connect.mockClear();
   openLocalSession.mockClear();
@@ -125,6 +131,24 @@ it("round-trips: what is saved restores with order, pins and the active tab", ()
   expect(useUi.getState().active).toBe(idOf("staging-web"));
   flushTabs();
   expect(JSON.parse(localStorage.getItem(TABS_KEY) ?? "")).toEqual(SAVED);
+});
+
+it("saved tabs never contain program titles or foreground names", () => {
+  save(SAVED);
+  useHosts.setState({ hosts: HOSTS, loaded: true });
+  restoreTabs();
+  const st = useSessions.getState();
+  for (const id of Object.keys(st.sessions)) {
+    st.reconnect(id);
+    st.markUp(id);
+    st.setOscTitle(id, "vim /home/me/secret-plan.txt");
+    st.applyEvent(id, { type: "Foreground", data: { name: "vim-secret" } });
+  }
+  expect(Object.values(useSessions.getState().sessions).every((s) => s.oscTitle)).toBe(true);
+  flushTabs();
+  const raw = localStorage.getItem(TABS_KEY) ?? "";
+  expect(raw).not.toMatch(/secret/);
+  expect(JSON.parse(raw)).toEqual(SAVED);
 });
 
 it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
@@ -152,13 +176,23 @@ it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
   expect(readTabs()).toEqual({ tabs: [{ kind: "host", hostId: "h2", pinned: false }], active: 0 });
   localStorage.setItem(SETTINGS_KEY, "{bad");
   // A broken settings blob reads as the defaults.
-  const defaults = { restoreTabs: true, connectRestored: "lazy", termTheme: "follow", local: LOCAL_DEFAULTS };
+  const defaults = {
+    restoreTabs: true,
+    connectRestored: "lazy",
+    termTheme: "follow",
+    local: LOCAL_DEFAULTS,
+    programTitles: true,
+  };
   expect(readSettings()).toEqual(defaults);
   localStorage.setItem(
     SETTINGS_KEY,
     JSON.stringify({ restoreTabs: "yes", connectRestored: "sometimes", termTheme: "default" }),
   );
   expect(readSettings()).toEqual(defaults);
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ programTitles: "off" }));
+  expect(readSettings().programTitles).toBe(true);
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ programTitles: false }));
+  expect(readSettings().programTitles).toBe(false);
   localStorage.setItem(SETTINGS_KEY, JSON.stringify({ termTheme: "hc-light" }));
   expect(readSettings().termTheme).toBe("hc-light");
 });

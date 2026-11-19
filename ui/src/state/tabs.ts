@@ -14,6 +14,8 @@ export type Settings = {
   connectRestored: ConnectMode;
   termTheme: TermThemeSetting;
   local: LocalSettings;
+  /** Show the running program's title in session tabs (and the route card and rail). */
+  programTitles: boolean;
 };
 export type SavedTab = ({ kind: "host"; hostId: string } | { kind: "quick"; target: string } | { kind: "local" }) & {
   pinned: boolean;
@@ -22,7 +24,13 @@ export type SavedTabs = { tabs: SavedTab[]; active: number | null };
 
 export const SETTINGS_KEY = "hopline.settings.v1";
 export const TABS_KEY = "hopline.tabs.v1";
-const DEFAULTS: Settings = { restoreTabs: true, connectRestored: "lazy", termTheme: "follow", local: LOCAL_DEFAULTS };
+const DEFAULTS: Settings = {
+  restoreTabs: true,
+  connectRestored: "lazy",
+  termTheme: "follow",
+  local: LOCAL_DEFAULTS,
+  programTitles: true,
+};
 const EMPTY: SavedTabs = { tabs: [], active: null };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -40,6 +48,7 @@ export function readSettings(): Settings {
       connectRestored: p.connectRestored === "eager" ? "eager" : "lazy",
       termTheme: isThemeSetting(p.termTheme) ? p.termTheme : DEFAULTS.termTheme,
       local: toLocalSettings(p.local),
+      programTitles: typeof p.programTitles === "boolean" ? p.programTitles : DEFAULTS.programTitles,
     };
   } catch {
     return DEFAULTS;
@@ -57,6 +66,7 @@ export function setSetting(patch: Partial<Settings>) {
         connectRestored: s.connectRestored,
         termTheme: s.termTheme,
         local: s.local,
+        programTitles: s.programTitles,
       }),
     );
   } catch {

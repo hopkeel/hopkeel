@@ -25,6 +25,8 @@ const s = (p: Partial<Session>): Session => ({
   log: [],
   logStart: 0,
   logOpen: false,
+  oscTitle: null,
+  foreground: null,
   ...p,
 });
 

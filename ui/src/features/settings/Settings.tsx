@@ -44,6 +44,7 @@ export function Settings() {
 function General() {
   const restore = useSettings((s) => s.restoreTabs);
   const mode = useSettings((s) => s.connectRestored);
+  const titles = useSettings((s) => s.programTitles);
   const theme = useSyncExternalStore(onTheme, getTheme);
   return (
     <section aria-label="General settings" className="set-page">
@@ -113,6 +114,21 @@ function General() {
             </span>
           </div>
           <TermThemePicker labelledBy="set-term-theme" />
+        </div>
+        <div className="set-row">
+          <div className="set-text">
+            <span className="set-label">Show program titles in tabs</span>
+            <span className="set-note">
+              Adds what is running, such as vim or htop, after the host name. Titles are never saved with your tabs.
+            </span>
+          </div>
+          <button
+            className="set-switch"
+            role="switch"
+            aria-checked={titles}
+            aria-label="Show program titles in tabs"
+            onClick={() => setSetting({ programTitles: !titles })}
+          />
         </div>
       </div>
       <LocalTerminalSettings />

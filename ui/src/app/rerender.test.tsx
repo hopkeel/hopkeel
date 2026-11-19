@@ -36,6 +36,9 @@ vi.mock("@xterm/xterm", () => ({
     open() {}
     attachCustomKeyEventHandler() {}
     dispose() {}
+    onTitleChange() {
+      return { dispose() {} };
+    }
   },
 }));
 vi.mock("@xterm/xterm/css/xterm.css", () => ({}));

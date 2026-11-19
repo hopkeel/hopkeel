@@ -11,7 +11,13 @@ import { Settings } from "./Settings";
 
 beforeEach(() => {
   localStorage.clear();
-  useSettings.setState({ restoreTabs: true, connectRestored: "lazy", termTheme: "follow", local: LOCAL_DEFAULTS });
+  useSettings.setState({
+    restoreTabs: true,
+    connectRestored: "lazy",
+    termTheme: "follow",
+    local: LOCAL_DEFAULTS,
+    programTitles: true,
+  });
   theme.setTheme("system");
 });
 const stored = () => JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null") as unknown;
@@ -27,6 +33,7 @@ it("the restore switch and the connect radio persist on this device", async () =
     connectRestored: "lazy",
     termTheme: "follow",
     local: { shell: "", args: [], cwd: "" },
+    programTitles: true,
   });
   expect(screen.getByRole("radio", { name: /When I open the tab/ })).toBeChecked();
   await userEvent.click(screen.getByRole("radio", { name: /All at once after unlock/ }));
@@ -35,8 +42,19 @@ it("the restore switch and the connect radio persist on this device", async () =
     connectRestored: "eager",
     termTheme: "follow",
     local: { shell: "", args: [], cwd: "" },
+    programTitles: true,
   });
   expect(screen.getByText(/never written to the vault/)).toBeInTheDocument();
+});
+
+it("the program titles switch is on by default and persists", async () => {
+  render(<Settings />);
+  const sw = screen.getByRole("switch", { name: "Show program titles in tabs" });
+  expect(sw).toHaveAttribute("aria-checked", "true");
+  await userEvent.click(sw);
+  expect(sw).toHaveAttribute("aria-checked", "false");
+  expect(stored()).toMatchObject({ programTitles: false });
+  expect(useSettings.getState().programTitles).toBe(false);
 });
 
 it("the theme control calls setTheme and follows theme changes made elsewhere", async () => {
