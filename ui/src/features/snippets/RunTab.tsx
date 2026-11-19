@@ -56,15 +56,16 @@ function RunCard({ r }: { r: Run }) {
         <span className="dim run-count" role="status">
           {done} of {r.hosts.length} finished{failed ? ` · ${failed} failed` : ""}
         </span>
-        {copied && (
-          <span className="dim" role="status">
-            {copied === "yes" ? "Copied" : "Could not copy"}
-          </span>
+        {/* Always mounted so the copy result is announced; only its text changes. */}
+        <span className="dim" role="status">
+          {copied === "yes" ? "Copied" : copied === "no" ? "Could not copy" : ""}
+        </span>
+        {live && r.runId && (
+          <IconButton icon="stop" label={`Cancel run ${visible(r.command)}`} onClick={() => cancelRun(r)} />
         )}
-        {live && r.runId && <IconButton icon="stop" label="Cancel" onClick={() => cancelRun(r)} />}
         <IconButton
           icon="copy"
-          label="Copy all"
+          label={`Copy all output of ${visible(r.command)}`}
           onClick={() =>
             copyText(allText(r)).then(
               () => setCopied("yes"),

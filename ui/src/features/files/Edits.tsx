@@ -22,7 +22,9 @@ export function Edits({ tabId }: { tabId: string }) {
           {rows.map(([k, r]) => (
             <div key={k} className="fv-trow fv-erow">
               <span className="fv-tlabel">Editing {remoteText(r.name)}</span>
-              <span className="fv-tdetail">{r.stopping ? "saving…" : remoteText(r.note)}</span>
+              <span className="fv-tdetail">
+                {[r.stopping ? "saving…" : "", remoteText(r.note)].filter(Boolean).join(" · ")}
+              </span>
               <span className="fv-tacts">
                 <IconButton
                   icon="stop"

@@ -1,10 +1,9 @@
 import { useShallow } from "zustand/shallow";
 import type { RailCard } from "../rail/cards";
 import "./tunnels.css";
-import { isLive, runningByHost, startTunnel, stopTunnel, useTunnels } from "./store";
+import { isLive, runningByHost, stopTunnel, useTunnels } from "./store";
 import { remoteText } from "../../app/remoteText";
-import { IconButton } from "../../app/icons";
-import { stateText } from "./StartStop";
+import { StartStop, stateText } from "./StartStop";
 
 const LETTER = { local: "L", remote: "R", dynamic: "D" } as const;
 
@@ -39,8 +38,8 @@ function TunnelsCard({ hostId }: { hostId: string }) {
                   Stop
                 </button>
               ) : (
-                // A-08: Start is a per-row icon (rule 5); Stop disconnects, so it stays text (rule 2).
-                <IconButton icon="play" label={`Start ${r.label}`} onClick={() => void startTunnel(r)} />
+                // A-08: Start / Retry are per-row icons (rule 5), as on the Tunnels tab; Stop disconnects, so text (rule 2).
+                <StartStop r={r} row />
               )}
               {r.error && <span className="warn-text tun-note rail-tun-err">{remoteText(r.error)}</span>}
             </dd>

@@ -66,7 +66,7 @@ it("RunTab Re-run failed resubmits only failed ids", async () => {
   expect(within(rows[2]!).getByText("Connection refused")).toBeInTheDocument();
   expect(within(rows[4]!).getByText("Output cut at 1 MiB")).toBeInTheDocument();
   expect(within(rows[5]!).getByText("Ended by signal TERM")).toBeInTheDocument();
-  expect(screen.getByRole("status")).toHaveTextContent("6 of 6 finished · 2 failed");
+  expect(screen.getByText("6 of 6 finished · 2 failed")).toBeInTheDocument();
   // P35: hosts that ran the command (any exit, a signal, cut output) are not re-run.
   await userEvent.click(screen.getByRole("button", { name: "Re-run failed" }));
   expect(commands.runOnHosts).toHaveBeenCalledTimes(1);
@@ -179,13 +179,18 @@ it("A-08 header: Cancel and Copy all icon-only, Re-run failed text, Run again…
     ],
   });
   render(<RunTab />);
-  for (const n of ["Cancel", "Copy all"]) {
+  for (const n of ["Cancel run uptime", "Copy all output of uptime"]) {
     const b = screen.getByRole("button", { name: n });
     expect(b).toHaveTextContent("");
     expect(b).toHaveAttribute("title", n);
     expect(b.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
   }
-  expect(screen.getByRole("button", { name: "Cancel" }).querySelector("rect")).toHaveAttribute("fill", "currentColor");
+  expect(screen.getByRole("button", { name: "Cancel run uptime" }).querySelector("rect")).toHaveAttribute(
+    "fill",
+    "currentColor",
+  );
+  // The copy result's live region is mounted before any copy, so the first result is announced.
+  expect(screen.getAllByRole("status").some((s) => s.textContent === "")).toBe(true);
   const rerun = screen.getByRole("button", { name: "Re-run failed" });
   expect(rerun).toHaveTextContent("Re-run failed");
   expect(rerun.querySelector("svg")).toBeNull();

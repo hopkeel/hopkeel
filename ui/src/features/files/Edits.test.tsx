@@ -186,7 +186,8 @@ it("Stop shows saving… and is disabled while the final upload runs; other erro
   const b = await screen.findByRole("button", { name: "Stop editing app.conf" });
   expect(b).toBeDisabled();
   expect(b).toHaveTextContent("");
-  expect(screen.getByText("saving…")).toBeInTheDocument();
+  // Fix round 1: "saving…" sits beside the pending note, not in place of it.
+  expect(screen.getByText("saving… · editing /real/app.conf")).toBeInTheDocument();
   await act(async () => fail({ kind: "Io", message: "disk exploded", details: null }));
   expect(await screen.findByText("disk exploded")).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Stop editing app.conf" })).toBeEnabled();
