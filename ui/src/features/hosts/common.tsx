@@ -373,18 +373,20 @@ export function TerminalEditor({
 function ThemeSelect(
   p: Readonly<{ value: string | null; inherited?: string | null; onChange: (t: string | null) => void }>,
 ) {
-  const unknown = p.value !== null && !isThemeId(p.value);
+  // "default" is the only value saved before terminal themes existed; it meant the same as Default.
+  const value = p.value === "default" ? null : p.value;
+  const unknown = value !== null && !isThemeId(value);
   return (
     <label>
       Theme
-      <select value={p.value ?? ""} onChange={(e) => p.onChange(e.target.value || null)}>
+      <select value={value ?? ""} onChange={(e) => p.onChange(e.target.value || null)}>
         <option value="">{isThemeId(p.inherited) ? `Inherited: ${THEMES[p.inherited].name}` : "Default"}</option>
         {THEME_IDS.map((t) => (
           <option key={t} value={t}>
             {THEMES[t].name}
           </option>
         ))}
-        {unknown && <option value={p.value ?? ""}>Unknown (uses default)</option>}
+        {unknown && <option value={value}>Unknown (uses default)</option>}
       </select>
     </label>
   );
