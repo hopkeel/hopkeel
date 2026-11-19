@@ -118,8 +118,8 @@ export function ContainerDetails({
           <h2 className="dk-h2">{c.name}</h2>
           <span className="dk-dim">{g.compose ? `service of ${g.name}` : "standalone container"}</span>
           <span className="dk-grow" />
-          <button className="sp-btn" aria-label={`Logs for ${c.name}`} onClick={() => setTab("logs")}>
-            Logs
+          <button className="sp-btn" aria-label={`Show logs for ${c.name}`} onClick={() => setTab("logs")}>
+            Show logs
           </button>
           <Actions c={c} d={d} />
         </div>
@@ -132,8 +132,8 @@ export function ContainerDetails({
       {tabs}
       {body}
       <div className="dk-cardbar">
-        <button className="sp-btn" aria-label={`Logs for ${c.name}`} onClick={() => setTab("logs")}>
-          Logs
+        <button className="sp-btn" aria-label={`Show logs for ${c.name}`} onClick={() => setTab("logs")}>
+          Show logs
         </button>
         <Actions c={c} d={d} />
         <span className="dk-grow" />

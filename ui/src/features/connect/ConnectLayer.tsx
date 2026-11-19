@@ -42,7 +42,7 @@ function RetryCountdown({ id, at }: { id: string; at: number }) {
   return (
     <p className="co-retry">
       Reconnecting in {Math.max(0, Math.ceil((at - now) / 1000))} s ·{" "}
-      <IconButton icon="stop" label="Cancel" onClick={() => cancelReconnect(id)} />
+      <IconButton icon="stop" label="Cancel reconnect" onClick={() => cancelReconnect(id)} />
     </p>
   );
 }

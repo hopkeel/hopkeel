@@ -295,7 +295,8 @@ it("failures keep their cause; a dialog's error shows only in the dialog; Down r
   await userEvent.click(screen.getByRole("tab", { name: "Environment" }));
   expect(await screen.findByText("Could not inspect this container: exit 1")).toBeInTheDocument();
   // The maximized header has its own Logs button.
-  await userEvent.click(screen.getByRole("button", { name: "Logs for app-worker-1" }));
+  expect(screen.getByRole("button", { name: "Show logs for app-worker-1" })).toHaveTextContent("Show logs");
+  await userEvent.click(screen.getByRole("button", { name: "Show logs for app-worker-1" }));
   expect(screen.getByRole("tab", { name: "Logs" })).toHaveAttribute("aria-selected", "true");
   await userEvent.click(screen.getByRole("button", { name: "More actions for app" }));
   await userEvent.click(await screen.findByRole("menuitem", { name: /Down/ }));

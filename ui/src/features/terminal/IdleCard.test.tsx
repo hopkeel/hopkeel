@@ -49,11 +49,11 @@ it("Connect starts it; Close tab closes it, and a pinned tab offers no Close", a
   const closed: string[] = [];
   useUi.setState({ closeTab: (x) => void closed.push(x) });
   const { rerender } = render(<IdleCard sessionId={id} />);
-  await userEvent.click(screen.getByRole("button", { name: "Close tab" }));
+  await userEvent.click(screen.getByRole("button", { name: "Close tab prod-db" }));
   expect(closed).toEqual([id]);
   act(() => useSessions.getState().setPinned(id, true));
   rerender(<IdleCard sessionId={id} />);
-  expect(screen.queryByRole("button", { name: "Close tab" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Close tab prod-db" })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: /Connect/ }));
   expect(state()).toBe("connecting");
 });

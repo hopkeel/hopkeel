@@ -3,6 +3,7 @@ import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
 import { Icon, IconButton } from "../../app/icons";
+import { remoteText } from "../../app/remoteText";
 
 /** A restored tab that is shown but not connecting: Connect (or Enter, which lands on it) starts it. */
 export function IdleCard({ sessionId }: { sessionId: string }) {
@@ -39,7 +40,11 @@ export function IdleCard({ sessionId }: { sessionId: string }) {
             {local ? "Start shell" : "Connect"} <kbd>Enter</kbd>
           </button>
           {!s.pinned && (
-            <IconButton icon="close" label="Close tab" onClick={() => useUi.getState().closeTab(sessionId)} />
+            <IconButton
+              icon="close"
+              label={`Close tab ${remoteText(s.title)}`}
+              onClick={() => useUi.getState().closeTab(sessionId)}
+            />
           )}
         </div>
       </div>

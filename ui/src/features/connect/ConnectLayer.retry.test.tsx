@@ -35,7 +35,7 @@ it("shows the countdown with Cancel and exactly one Reconnect", async () => {
   // The seconds are not inside the live region.
   expect(screen.getByText(/Reconnecting in/).closest('[role="status"]')).toBeNull();
   expect(screen.getAllByRole("button", { name: "Reconnect" })).toHaveLength(1);
-  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await userEvent.click(screen.getByRole("button", { name: "Cancel reconnect" }));
   expect(screen.queryByText(/Reconnecting in/)).toBeNull();
   expect(screen.getAllByRole("button", { name: "Reconnect" })).toHaveLength(1);
 });
@@ -58,7 +58,7 @@ it("an automatic try that failed on a hop shows the countdown in the failure vie
   render(<Layer />);
   expect(screen.getByText(/Reconnecting in [34] s/)).toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: /^(Retry|Reconnect)$/ })).toHaveLength(1);
-  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await userEvent.click(screen.getByRole("button", { name: "Cancel reconnect" }));
   expect(screen.queryByText(/Reconnecting in/)).toBeNull();
 });
 
