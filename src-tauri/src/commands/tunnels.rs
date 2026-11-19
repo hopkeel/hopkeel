@@ -73,6 +73,9 @@ pub struct TunnelStatus {
     // TS `number` (u32 is only how specta is told so): the JSON number stays exact up to 8 PiB.
     #[specta(type = u32)]
     pub up: u64,
+    /// When it came up, in seconds since the Unix epoch (TS `number`); the UI shows "up 2h 14m".
+    #[specta(type = Option<u32>)]
+    pub up_since: Option<u64>,
     /// Bytes since the run started: SSH towards the local side.
     // TS `number` (u32 is only how specta is told so): the JSON number stays exact up to 8 PiB.
     #[specta(type = u32)]
@@ -100,6 +103,8 @@ pub struct TunnelDto {
     pub state: TunnelState,
     pub bound_port: Option<u16>,
     pub error: Option<String>,
+    #[specta(type = Option<u32>)]
+    pub up_since: Option<u64>,
     #[specta(type = u32)]
     pub up: u64,
     #[specta(type = u32)]
@@ -130,6 +135,8 @@ struct Run {
     /// Dropping it (or sending) makes the run stop and report `stopped`.
     stop: Option<oneshot::Sender<()>>,
     task: Option<JoinHandle<()>>,
+    /// Where a run that has already ended (error) says it is now stopped.
+    emitter: Arc<dyn Emitter>,
 }
 
 /// Runs keyed by (tunnel, host). Only `starting` and `up` runs are live; an `error` run stays
@@ -151,11 +158,33 @@ impl Taken {
             .into_iter()
             .filter_map(|r| {
                 drop(r.stop);
-                r.task
+                match r.task {
+                    Some(t) if !t.is_finished() => Some(t),
+                    // Ended (error) or never ran: nothing else will report, so say stopped here.
+                    _ => {
+                        r.emitter.tunnel(&TunnelStatus {
+                            state: TunnelState::Stopped,
+                            ..r.status
+                        });
+                        None
+                    }
+                }
             })
             .collect();
         for t in tasks {
             let _ = t.await;
+        }
+    }
+
+    /// `finish` in the background, from sync code (a vault command on the blocking pool).
+    pub fn finish_later(self) {
+        if self.0.is_empty() {
+            return;
+        }
+        match tokio::runtime::Handle::try_current() {
+            Ok(rt) => drop(rt.spawn(self.finish())),
+            // No runtime: dropping the stops still ends the live runs.
+            Err(_) => drop(self),
         }
     }
 }
@@ -193,6 +222,11 @@ impl TunnelManager {
             }
         }
     }
+}
+
+/// Whether tunnel `t` still applies to host `h` (its own, or its folder's with `h` below).
+fn applies(u: &crate::state::Unlocked, t: EntityId, h: EntityId) -> bool {
+    u.vault.tunnels_for_host(h).iter().any(|(x, _)| x.id == t)
 }
 
 fn check_addr(what: &str, s: &str) -> Result<()> {
@@ -289,6 +323,7 @@ impl AppState {
                     state: run.map_or(TunnelState::Stopped, |r| r.state),
                     bound_port: run.and_then(|r| r.bound_port),
                     error: run.and_then(|r| r.error.clone()),
+                    up_since: run.and_then(|r| r.up_since),
                     up: run.map_or(0, |r| r.up),
                     down: run.map_or(0, |r| r.down),
                 }
@@ -333,14 +368,17 @@ impl AppState {
     /// Stops the tunnel's runs, then deletes it.
     pub async fn delete_tunnel(self: &Arc<Self>, id: String) -> Result<()> {
         let id = parse_id(&id)?;
-        self.tunnels.take(|k, _| k.0 == id).finish().await;
         blocking(self, move |s| {
             s.with(|u| {
                 u.vault.delete_tunnel(id)?;
                 Ok(())
             })
         })
-        .await
+        .await?;
+        // After the vault: `launch` checks the vault under the runs lock, so a start racing
+        // this delete either failed or is taken here.
+        self.tunnels.take(|k, _| k.0 == id).finish().await;
+        Ok(())
     }
 
     /// Starts tunnel `id` through `host_id` (required for a folder's tunnel) and returns the
@@ -399,6 +437,7 @@ impl AppState {
             state: TunnelState::Starting,
             bound_port: None,
             error: None,
+            up_since: None,
             up: 0,
             down: 0,
         };
@@ -406,8 +445,14 @@ impl AppState {
         {
             let mut runs = guard(&self.tunnels.runs);
             // Under the runs lock, so a lock either sees this run or this start sees the lock.
-            if guard(&self.inner).is_none() {
-                return Err(AppError::locked());
+            // Also under the vault lock: a tunnel or host deleted (or moved out of the folder)
+            // since the caller looked cannot start, and one deleted after this is pruned.
+            match guard(&self.inner).as_ref() {
+                None => return Err(AppError::locked()),
+                Some(u) if !applies(u, t.id, host) => {
+                    return Err(AppError::not_found("tunnel for this host"))
+                }
+                Some(_) => {}
             }
             if runs
                 .get(&key)
@@ -422,6 +467,7 @@ impl AppState {
                     auto,
                     stop: Some(stop_tx),
                     task: None,
+                    emitter: emitter.clone(),
                 },
             );
         }
@@ -454,23 +500,13 @@ impl AppState {
 
     /// Ends run `run_id`; an `error` run is cleared. Reports `stopped`.
     pub async fn stop_tunnel(&self, emitter: Arc<dyn Emitter>, run_id: String) -> Result<()> {
-        let mut status = None;
         let taken = self.tunnels.take(|_, r| r.status.run_id == run_id);
-        if let Some(r) = taken.0.first() {
-            // A run whose task has ended (error) reports nothing more; say stopped here.
-            if r.task.as_ref().is_none_or(|t| t.is_finished()) {
-                status = Some(TunnelStatus {
-                    state: TunnelState::Stopped,
-                    ..r.status.clone()
-                });
-            }
-        } else {
+        if taken.0.is_empty() {
             return Err(AppError::not_found("tunnel run"));
         }
+        // The run's own emitter reports; this one is the caller's, kept for the command's shape.
+        drop(emitter);
         taken.finish().await;
-        if let Some(s) = status {
-            emitter.tunnel(&s);
-        }
         Ok(())
     }
 
@@ -490,10 +526,16 @@ impl AppState {
                     state: TunnelState::Error,
                     bound_port: None,
                     error: Some(e.message),
+                    up_since: None,
                     up: 0,
                     down: 0,
                 };
-                let fresh = match guard(&self.tunnels.runs).entry((t.id, host)) {
+                let mut runs = guard(&self.tunnels.runs);
+                // As in `launch`: never a run after a lock.
+                if guard(&self.inner).is_none() {
+                    return;
+                }
+                let fresh = match runs.entry((t.id, host)) {
                     std::collections::hash_map::Entry::Occupied(_) => false,
                     std::collections::hash_map::Entry::Vacant(v) => {
                         v.insert(Run {
@@ -501,10 +543,12 @@ impl AppState {
                             auto: true,
                             stop: None,
                             task: None,
+                            emitter: emitter.clone(),
                         });
                         true
                     }
                 };
+                drop(runs);
                 if fresh {
                     emitter.tunnel(&s);
                 }
@@ -513,6 +557,25 @@ impl AppState {
             // Already running (manually or from another tab) is fine.
             let _ = self.launch(emitter.clone(), t, host, true, quiet);
         }
+        // The tab may have closed while these started (its release found nothing to stop yet).
+        if !guard(&self.sessions).values().any(|s| s.host == Some(host)) {
+            self.tunnels.take_auto(host).finish_later();
+        }
+    }
+
+    /// Stops runs whose (tunnel, host) no longer applies: the tunnel or host was deleted, or the
+    /// host moved out of the tunnel's folder. Call after such a vault change.
+    pub fn prune_tunnel_runs(&self) {
+        let keys: Vec<Key> = guard(&self.tunnels.runs).keys().copied().collect();
+        let Ok(stale) = self.with(|u| {
+            Ok(keys
+                .into_iter()
+                .filter(|(t, h)| !applies(u, *t, *h))
+                .collect::<Vec<_>>())
+        }) else {
+            return;
+        };
+        self.tunnels.take(|k, _| stale.contains(k)).finish_later();
     }
 }
 
@@ -565,6 +628,10 @@ async fn drive(
                 Some(TunnelEvent::Up { bound_port }) => {
                     st.state = TunnelState::Up;
                     st.bound_port = Some(bound_port);
+                    st.up_since = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .ok()
+                        .map(|d| d.as_secs());
                 }
                 Some(TunnelEvent::Traffic { up, down }) => {
                     st.up += up;
@@ -643,21 +710,33 @@ pub async fn stop_tunnel(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::commands::hosts::HostForm;
     use crate::commands::session::tests::{direct_host, live, until, AutoAnswer};
     use crate::state::test_support::*;
 
-    type Seen = Arc<Mutex<Vec<TunnelStatus>>>;
+    pub(crate) type Seen = Arc<Mutex<Vec<TunnelStatus>>>;
 
-    fn recorder() -> (Seen, Sink<TunnelStatus>) {
+    /// An emitter that records `tunnel` events into `seen` (prompts go nowhere).
+    pub(crate) fn rec_seen(seen: &Seen) -> Arc<dyn Emitter> {
+        struct E(Seen);
+        impl Emitter for E {
+            fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
+            fn tunnel(&self, s: &TunnelStatus) {
+                guard(&self.0).push(s.clone());
+            }
+        }
+        Arc::new(E(seen.clone()))
+    }
+
+    pub(crate) fn recorder() -> (Seen, Sink<TunnelStatus>) {
         let seen: Seen = Arc::default();
         let s = seen.clone();
         (seen, Arc::new(move |x| guard(&s).push(x)))
     }
 
-    fn host_at(s: &AppState, folder: &[&str], port: u16) -> String {
+    pub(crate) fn host_at(s: &AppState, folder: &[&str], port: u16) -> String {
         s.save_host(HostForm {
             id: None,
             label: format!("h{port}"),
@@ -680,7 +759,7 @@ mod tests {
         .unwrap()
     }
 
-    fn form(host: Option<&str>, folder: Option<&[&str]>) -> TunnelForm {
+    pub(crate) fn form(host: Option<&str>, folder: Option<&[&str]>) -> TunnelForm {
         TunnelForm {
             id: None,
             label: "pg".into(),
@@ -954,5 +1033,75 @@ mod tests {
         let r = s.route(auto, RouteTarget::Host(h)).await.unwrap();
         let w = r.warning.unwrap_or_default();
         assert!(w.contains("host key was not saved"), "{w}");
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::tests::*;
+    use super::*;
+    use crate::commands::session::tests::until;
+    use crate::state::test_support::*;
+
+    /// A host on a port that accepts and never speaks: its runs stay `starting`.
+    fn mute() -> (std::net::TcpListener, u16) {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let p = l.local_addr().unwrap().port();
+        (l, p)
+    }
+
+    fn stopped(seen: &Seen) -> bool {
+        guard(seen)
+            .last()
+            .is_some_and(|x| x.state == TunnelState::Stopped)
+    }
+
+    #[tokio::test]
+    async fn deleting_a_host_stops_its_run_and_deletes_its_tunnels() {
+        let (_m, port) = mute();
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let h = host_at(&s, &[], port);
+        let id = s.save_tunnel(form(Some(&h), None)).unwrap();
+        let (seen, sink) = recorder();
+        s.start_tunnel(rec_seen(&seen), id, None, false, sink)
+            .unwrap();
+        s.delete_host(h).unwrap();
+        assert!(guard(&s.tunnels.runs).is_empty());
+        until("stopped", || stopped(&seen)).await;
+        assert_eq!(s.with(|u| Ok(u.vault.tunnels().count())).unwrap(), 0);
+    }
+
+    #[tokio::test]
+    async fn moving_a_host_out_of_the_folder_stops_the_folder_tunnel_run() {
+        let (_m, port) = mute();
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let h = host_at(&s, &["prod"], port);
+        let id = s.save_tunnel(form(None, Some(&["prod"]))).unwrap();
+        let (seen, sink) = recorder();
+        s.start_tunnel(rec_seen(&seen), id, Some(h.clone()), false, sink)
+            .unwrap();
+        s.move_host(h, vec!["staging".into()]).unwrap();
+        assert!(guard(&s.tunnels.runs).is_empty());
+        until("stopped", || stopped(&seen)).await;
+    }
+
+    #[tokio::test]
+    async fn deleting_a_failed_tunnel_reports_stopped() {
+        // Nothing listens on port 1: the run ends in `error` at once.
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let h = host_at(&s, &[], 1);
+        let id = s.save_tunnel(form(Some(&h), None)).unwrap();
+        let (seen, sink) = recorder();
+        s.start_tunnel(rec_seen(&seen), id.clone(), None, false, sink)
+            .unwrap();
+        until("error", || {
+            guard(&seen).iter().any(|x| x.state == TunnelState::Error)
+        })
+        .await;
+        s.delete_tunnel(id).await.unwrap();
+        assert!(stopped(&seen), "{:?}", guard(&seen));
     }
 }

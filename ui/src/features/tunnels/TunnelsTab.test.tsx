@@ -74,3 +74,9 @@ it("an up tunnel shows its warning (host key not saved) on its row", async () =>
   expect(note).toHaveClass("warn-text");
   expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
 });
+
+it("a list that fails to load says so", async () => {
+  commands.listTunnels.mockRejectedValueOnce({ kind: "Locked", message: "the vault is locked", details: null });
+  render(<TunnelsTab />);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Tunnels could not be loaded: the vault is locked");
+});

@@ -17,10 +17,12 @@ type Store = {
   confirm: TunnelDto | null;
   /** Last start/stop failure, keyed by row. */
   failed: Record<string, string>;
+  /** Why the last list failed to load; the list shown is the last good one. */
+  error: string | null;
   refresh: () => Promise<void>;
 };
 
-export const useTunnels = create<Store>(() => ({ rows: [], confirm: null, failed: {}, refresh }));
+export const useTunnels = create<Store>(() => ({ rows: [], confirm: null, failed: {}, error: null, refresh }));
 
 let generation = 0;
 /** Statuses that arrived while a list was in flight: the list may predate them, so they are applied again on top. */
@@ -31,9 +33,10 @@ async function refresh() {
   try {
     const rows = await commands.listTunnels();
     if (mine !== generation) return;
-    useTunnels.setState({ rows });
-  } catch {
-    /* keeps the last list (locked, or the vault is unreadable) */
+    useTunnels.setState({ rows, error: null });
+  } catch (e) {
+    // Keeps the last list; the Tunnels tab and editor say why it may be stale.
+    if (mine === generation) useTunnels.setState({ error: errText(e) });
   }
   if (mine !== generation) return;
   const again = late ?? [];
@@ -57,16 +60,24 @@ export function isTunnelStatus(x: unknown): x is TunnelStatus {
     Object.prototype.hasOwnProperty.call(STATES, o.state) &&
     (o.bound_port === null || isNum(o.bound_port)) &&
     (o.error === null || isStr(o.error)) &&
+    (o.up_since === null || isNum(o.up_since)) &&
     isNum(o.up) &&
     isNum(o.down)
   );
 }
 
-/** Folds a run's status into its row; an unknown row means the list is stale, so reload it. */
+/** Runs whose unknown row already caused a reload: a run of a deleted tunnel or host must not reload on every event. */
+const reloadedFor = new Set<string>();
+
+/** Folds a run's status into its row; an unknown row means the list is stale, so reload it (once per run). */
 export function apply(s: TunnelStatus) {
   late?.push(s);
   const { rows } = useTunnels.getState();
-  if (!rows.some((r) => r.id === s.tunnel_id && r.host_id === s.host_id)) return void refresh();
+  if (!rows.some((r) => r.id === s.tunnel_id && r.host_id === s.host_id)) {
+    if (reloadedFor.has(s.run_id)) return;
+    reloadedFor.add(s.run_id);
+    return void refresh();
+  }
   const stopped = s.state === "stopped";
   useTunnels.setState({
     rows: rows.map((r) =>
@@ -77,6 +88,7 @@ export function apply(s: TunnelStatus) {
             state: s.state,
             bound_port: stopped ? null : s.bound_port,
             error: stopped ? null : s.error,
+            up_since: stopped ? null : s.up_since,
             up: stopped ? 0 : s.up,
             down: stopped ? 0 : s.down,
           }
@@ -142,6 +154,12 @@ export function specText(r: TunnelDto) {
 }
 
 export const KIND_LABEL = { local: "Local", remote: "Remote", dynamic: "SOCKS" } as const;
+
+/** "up 2h 14m", or "up 14m" under an hour (board 7); `since` and `now` in seconds. */
+export function uptime(since: number, now: number) {
+  const m = Math.max(0, Math.floor((now - since) / 60));
+  return m >= 60 ? `up ${Math.floor(m / 60)}h ${m % 60}m` : `up ${m}m`;
+}
 
 /** 1536 → "1.5 KB". */
 export function bytes(n: number) {

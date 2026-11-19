@@ -4,7 +4,8 @@ import { commands, type TunnelDto } from "../../bindings";
 import { errText } from "../../state/hosts";
 import "./tunnels.css";
 import { StartStop } from "./StartStop";
-import { bytes, KIND_LABEL, rowKey, specText, useTunnels } from "./store";
+import { bytes, KIND_LABEL, rowKey, specText, uptime, useTunnels } from "./store";
+import { useNowSecs } from "./useNow";
 import { TunnelForm, type Owner } from "./TunnelForm";
 
 const same = (a: readonly string[] | null, b: readonly string[]) => !!a && a.join("/") === b.join("/");
@@ -21,6 +22,8 @@ export function HostTunnels(owner: Owner) {
     ),
   );
   const failed = useTunnels((s) => s.failed);
+  const listErr = useTunnels((s) => s.error);
+  const now = useNowSecs();
   const [adding, setAdding] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => void useTunnels.getState().refresh(), []);
@@ -56,7 +59,10 @@ export function HostTunnels(owner: Owner) {
             const e = failed[rowKey(r)] ?? r.error;
             const note = inherited
               ? `Inherited from folder ${r.folder?.join("/")}/ · ${r.label}${e ? ` · ${e}` : ""}`
-              : (e ?? (r.state === "up" ? `${r.label} · up · ${bytes(r.up + r.down)}` : r.label));
+              : (e ??
+                (r.state === "up"
+                  ? `${r.label} · ${r.up_since ? uptime(r.up_since, now) : "up"} · ${bytes(r.up + r.down)}`
+                  : r.label));
             const dot = inherited && r.state === "stopped" ? "inherited" : r.state;
             return (
               <div role="listitem" key={rowKey(r)} className="tun-item">
@@ -87,9 +93,9 @@ export function HostTunnels(owner: Owner) {
           })}
         </div>
       )}
-      {err && (
+      {(err ?? listErr) && (
         <p role="alert" className="err">
-          {err}
+          {err ?? `Tunnels could not be loaded: ${listErr}`}
         </p>
       )}
       {adding && <TunnelForm {...owner} onDone={() => setAdding(false)} />}

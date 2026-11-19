@@ -20,6 +20,7 @@ export function TunnelsTab() {
   // Folder tunnels with no host below have nowhere to run, so they only show in their folder's settings.
   const rows = useTunnels(useShallow((s) => s.rows.filter((r) => r.host_id)));
   const failed = useTunnels((s) => s.failed);
+  const listErr = useTunnels((s) => s.error);
   const [filter, setFilter] = useState<Filter>("all");
   const [picking, setPicking] = useState(false);
   useEffect(() => void useTunnels.getState().refresh(), []);
@@ -41,6 +42,11 @@ export function TunnelsTab() {
           New tunnel
         </button>
       </div>
+      {listErr && (
+        <p role="alert" className="err">
+          Tunnels could not be loaded: {listErr}
+        </p>
+      )}
       <div className="tun-table-wrap">
         <table className="tun-table">
           <thead>

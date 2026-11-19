@@ -475,11 +475,12 @@ impl AppState {
             )?;
             Ok(id.to_string())
         })
+        .inspect(|_| self.prune_tunnel_runs())
     }
 
     pub fn delete_host(&self, id: String) -> Result<()> {
         let id = parse_id(&id)?;
-        self.with(|u| {
+        let res = self.with(|u| {
             let Some(h) = u.vault.host(id) else {
                 u.vault.delete_host(id)?;
                 return Ok(());
@@ -492,6 +493,13 @@ impl AppState {
                 .map(|t| t.secret)
                 .chain(h.proxy.iter().filter_map(|p| p.password))
                 .collect();
+            // Its own tunnels go with it, in the same commit.
+            let tunnels: Vec<EntityId> = u
+                .vault
+                .tunnels()
+                .filter(|t| t.host == Some(id))
+                .map(|t| t.id)
+                .collect();
             u.vault.batch(
                 |_| format!("host: delete {slug}"),
                 |v| {
@@ -499,11 +507,17 @@ impl AppState {
                     for s in secrets {
                         v.delete_secret(s)?;
                     }
+                    for t in tunnels {
+                        v.delete_tunnel(t)?;
+                    }
                     Ok(())
                 },
             )?;
             Ok(())
-        })
+        });
+        // Also after a failure: part of it may have been written.
+        self.prune_tunnel_runs();
+        res
     }
 
     pub fn move_host(&self, id: String, to: Vec<String>) -> Result<()> {
@@ -512,7 +526,10 @@ impl AppState {
         self.with(|u| {
             u.vault.move_host(id, &to)?;
             Ok(())
-        })
+        })?;
+        // Out of a folder: that folder's tunnels no longer run through it.
+        self.prune_tunnel_runs();
+        Ok(())
     }
 
     pub fn get_folder_settings(&self, path: Vec<String>) -> Result<FolderSettingsForm> {

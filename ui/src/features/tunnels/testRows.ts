@@ -16,6 +16,7 @@ export const row = (p: Partial<TunnelDto> & Pick<TunnelDto, "id">): TunnelDto =>
   state: "stopped",
   bound_port: null,
   error: null,
+  up_since: null,
   up: 0,
   down: 0,
   ...p,

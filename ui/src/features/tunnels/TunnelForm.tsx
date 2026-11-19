@@ -12,7 +12,13 @@ const KINDS: readonly { kind: TunnelKindDto; text: string }[] = [
   { kind: "dynamic", text: "SOCKS proxy" },
 ];
 
-const port = (s: string) => (s.trim() === "" ? null : Number(s));
+/** A whole number from `min` to 65535, else null. */
+export function parsePort(s: string, min: 0 | 1): number | null {
+  const t = s.trim();
+  if (!/^\d{1,5}$/.test(t)) return null;
+  const n = Number(t);
+  return n >= min && n <= 65535 ? n : null;
+}
 
 /** Board 7's "New tunnel" panel. A host's tunnel is saved and started; a folder's is only saved. */
 export function TunnelForm(p: Owner & { onDone: () => void }) {
@@ -27,7 +33,13 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
   const dynamic = kind === "dynamic";
 
   async function save() {
-    const bind_port = port(bindPort) ?? 0;
+    // Checked here so the user reads a sentence, never the backend's parse error.
+    const bind_port = parsePort(bindPort, 0);
+    const target_port = dynamic ? null : parsePort(targetPort, 1);
+    if (bind_port === null)
+      return setErr("The listen port must be a whole number from 0 to 65535 (0 picks a free one).");
+    if (!dynamic && !targetHost.trim()) return setErr("Enter the target host.");
+    if (!dynamic && target_port === null) return setErr("The target port must be a whole number from 1 to 65535.");
     try {
       const id = await commands.saveTunnel({
         id: null,
@@ -36,7 +48,7 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
         bind_addr: "127.0.0.1",
         bind_port,
         target_host: dynamic ? null : targetHost.trim(),
-        target_port: dynamic ? null : port(targetPort),
+        target_port,
         auto_start: auto,
         host_id: host?.hostId ?? null,
         folder: "folder" in p ? p.folder : null,

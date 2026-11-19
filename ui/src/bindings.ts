@@ -486,6 +486,7 @@ export type TunnelDto = {
 	state: TunnelState,
 	bound_port: number | null,
 	error: string | null,
+	up_since: number | null,
 	up: number,
 	down: number,
 };
@@ -522,6 +523,8 @@ export type TunnelStatus = {
 	error: string | null,
 	/**  Bytes since the run started: local side towards SSH. */
 	up: number,
+	/**  When it came up, in seconds since the Unix epoch (TS `number`); the UI shows "up 2h 14m". */
+	up_since: number | null,
 	/**  Bytes since the run started: SSH towards the local side. */
 	down: number,
 };

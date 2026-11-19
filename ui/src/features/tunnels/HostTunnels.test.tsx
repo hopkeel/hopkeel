@@ -70,3 +70,27 @@ it("adds a local tunnel, then starts it", async () => {
   });
   expect(commands.startTunnel).toHaveBeenCalledWith("new1", "h1", false, expect.anything());
 });
+
+it("a running tunnel's note shows its uptime", async () => {
+  const since = Math.floor(Date.now() / 1000) - (2 * 3600 + 14 * 60 + 5);
+  rows.current = [row({ id: "u", label: "Postgres", state: "up", run_id: "r", up_since: since, down: 38e6 })];
+  render(<HostTunnels hostId="h1" hostLabel="db-1" />);
+  expect(await screen.findByText("Postgres · up 2h 14m · 38 MB")).toBeInTheDocument();
+});
+
+it("the form refuses a bad port with a sentence, not a parse error", async () => {
+  commands.saveTunnel.mockClear();
+  rows.current = [];
+  render(<HostTunnels hostId="h1" hostLabel="db-1" />);
+  await userEvent.click(await screen.findByRole("button", { name: "Add tunnel" }));
+  await userEvent.type(screen.getByLabelText("Local port"), "70000");
+  await userEvent.type(screen.getByLabelText("Target host (as seen from db-1)"), "127.0.0.1");
+  await userEvent.type(screen.getByLabelText("Target port"), "6379");
+  await userEvent.click(screen.getByRole("button", { name: "Save and start" }));
+  expect(screen.getByRole("alert")).toHaveTextContent("The listen port must be a whole number from 0 to 65535");
+  expect(commands.saveTunnel).not.toHaveBeenCalled();
+  await userEvent.clear(screen.getByLabelText("Local port"));
+  await userEvent.type(screen.getByLabelText("Local port"), "1.5");
+  await userEvent.click(screen.getByRole("button", { name: "Save and start" }));
+  expect(commands.saveTunnel).not.toHaveBeenCalled();
+});

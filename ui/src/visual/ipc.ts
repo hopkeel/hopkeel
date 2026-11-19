@@ -200,12 +200,22 @@ const tunnel = (t: Partial<TunnelDto> & Pick<TunnelDto, "id" | "label">): Tunnel
   state: "stopped",
   bound_port: null,
   error: null,
+  up_since: null,
   up: 0,
   down: 0,
   ...t,
 });
 const TUNNELS: TunnelDto[] = [
-  tunnel({ id: "t1", label: "Postgres", auto_start: true, state: "up", run_id: "r1", down: 31e6, up: 7e6 }),
+  tunnel({
+    id: "t1",
+    label: "Postgres",
+    auto_start: true,
+    state: "up",
+    run_id: "r1",
+    down: 31e6,
+    up: 7e6,
+    up_since: Date.now() / 1000 - 8040,
+  }),
   tunnel({
     id: "t2",
     label: "Admin",
