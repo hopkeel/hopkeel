@@ -1,0 +1,144 @@
+/* Board: Sidepane.dc.html. Separators 6px with 1px lines; headers 40px (pane) and 34px (region). */
+.sp {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-width: 0;
+  background: var(--ground);
+  color: var(--text);
+  font-size: 13px;
+}
+.sp[data-max] {
+  flex: 1 1 0;
+  width: auto;
+}
+.sp-vdiv,
+.sp-hdiv {
+  flex: none;
+  background: var(--bar);
+  border: 0 solid var(--line);
+}
+.sp-vdiv {
+  width: 6px;
+  cursor: col-resize;
+  border-width: 0 1px;
+}
+.sp-hdiv {
+  height: 6px;
+  cursor: row-resize;
+  border-width: 1px 0;
+}
+.sp-vdiv:hover,
+.sp-hdiv:hover,
+.sp-vdiv:focus-visible,
+.sp-hdiv:focus-visible {
+  background: var(--selected-bg);
+}
+.sp-vdiv[hidden],
+.sp-region[hidden] {
+  display: none;
+}
+.sp-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 40px;
+  flex: none;
+  padding: 0 8px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+}
+.sp-maxnote {
+  margin-left: 4px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.sp-esc {
+  font: 11px var(--font-mono);
+}
+.sp-grow {
+  flex-grow: 1;
+}
+.sp-btn {
+  padding: 5px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: 500 12px var(--font-ui);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.sp-ib {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+}
+.sp-ib:hover {
+  border-color: var(--border);
+  color: var(--text);
+}
+.sp-btn:focus-visible,
+.sp-ib:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.sp-vdiv:focus-visible,
+.sp-hdiv:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.sp-regions {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.sp-region {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.sp-rhead {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 34px;
+  flex: none;
+  padding: 0 6px 0 12px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+}
+.sp-rtitle {
+  font: 600 12px var(--font-ui);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.sp-rsub {
+  flex-grow: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-dim);
+  font: 12px var(--font-mono);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sp-rbody {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.sp-empty {
+  margin: 0;
+  padding: 16px 12px;
+  color: var(--text-dim);
+}

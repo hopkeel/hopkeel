@@ -1,4 +1,4 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local|tunnels|tunnels-editor`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local|tunnels|tunnels-editor|sidepane|sidepane-max`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -14,6 +14,8 @@ import { rememberOs } from "../features/os/osCache";
 import type { Glyph } from "../features/os/osGlyph";
 import { OsGlyph, OsMark } from "../features/os/OsGlyph";
 import { registerRailCard } from "../features/rail/cards";
+import { addView, setMax, togglePane } from "../features/sidepane/useSidePane";
+import { registerSideView } from "../features/sidepane/views";
 import { useSessions } from "../state/sessions";
 import { TABS_KEY } from "../state/tabs";
 import { openEditor, setActive, useUi } from "../state/ui";
@@ -187,6 +189,30 @@ if (scenario === "states") {
 } else if (scenario === "settings" || scenario === "identity" || scenario.startsWith("security")) {
   // identity: New identity in the Keychain (auth = key, Key source = Generate new). settings: Settings › General.
   // security: Settings › Security (Task 30); the capture script opens the dialog.
+} else if (scenario.startsWith("sidepane")) {
+  // Sidepane board frame: stand-in Files and Docker views (their bodies arrive with Tasks 10+); the rail is closed as on the board.
+  registerSideView({
+    id: "core.files",
+    title: "Files",
+    order: 1,
+    subtitle: () => "/srv/app/releases",
+    render: () => <p style={{ padding: 12 }}>Files body</p>,
+  });
+  registerSideView({
+    id: "core.docker",
+    title: "Docker",
+    order: 2,
+    subtitle: () => "2 compose projects · 7 containers",
+    render: () => <p style={{ padding: 12 }}>Docker body</p>,
+  });
+  useUi.setState({ railOpen: false });
+  focus = s.open({ hostId: "h-prod-db" }, "prod-db");
+  up(focus, ["bastion-eu", "db-jump", "prod-db"]);
+  const ctx = { tabId: focus, hostId: "h-prod-db", backendId: null, route: null };
+  togglePane(ctx);
+  addView(ctx, "core.files");
+  addView(ctx, "core.docker");
+  if (scenario === "sidepane-max") setMax(focus, "core.files");
 } else {
   const prod = s.open({ hostId: "h-prod-db" }, "prod-db");
   const stg = s.open({ hostId: "h-staging" }, "staging-web");

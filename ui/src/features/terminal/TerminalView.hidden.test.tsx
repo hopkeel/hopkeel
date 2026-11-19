@@ -73,6 +73,8 @@ import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { setSetting, useSettings } from "../../state/tabs";
 import { toggleRail } from "../../state/ui";
+import { addView, setMax, togglePane } from "../sidepane/useSidePane";
+import { registerSideView, unregisterSideView } from "../sidepane/views";
 import { setTheme } from "../../theme/theme";
 import { EMPTY_TERM } from "../hosts/common";
 import { TerminalView } from "./TerminalView";
@@ -152,6 +154,23 @@ it("does not fit on rail toggle while the host is hidden (0x0)", async () => {
   fit.mockClear();
   act(() => toggleRail());
   expect(fit).not.toHaveBeenCalled();
+});
+
+it("hides the canvas (kept mounted) while a side view is maximized", async () => {
+  const id = useSessions.getState().open({ quick: "a@b" });
+  registerSideView({ id: "t.v", title: "V", order: 1, render: () => null });
+  const ctx = { tabId: id, hostId: null, backendId: null, route: null };
+  const { container } = render(<TerminalView sessionId={id} />);
+  const canvas = container.querySelector(".tv");
+  act(() => {
+    togglePane(ctx);
+    addView(ctx, "t.v");
+  });
+  expect(canvas?.hasAttribute("hidden")).toBe(false);
+  act(() => setMax(id, "t.v"));
+  expect(canvas?.hasAttribute("hidden")).toBe(true);
+  expect(container.querySelector(".tv-term")).not.toBeNull();
+  unregisterSideView("t.v");
 });
 
 const show = (host: HTMLElement, w: number, h: number) => {

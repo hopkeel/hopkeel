@@ -13,6 +13,8 @@ import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut 
 import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { Rail } from "../rail/Rail";
+import { SidePane } from "../sidepane/SidePane";
+import { usePane, useSideCtx } from "../sidepane/useSidePane";
 import { IdleCard } from "./IdleCard";
 import "./terminal.css";
 import { termOptions } from "./termOptions";
@@ -31,6 +33,10 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   const [seenWarnings, setSeenWarnings] = useState(0);
   const refit = useRef(() => {});
   const railOpen = useUi((x) => x.railOpen);
+  const sideCtx = useSideCtx(sessionId);
+  // A maximized view hides the canvas (kept mounted: the terminal and its session live in it).
+  const pane = usePane(sessionId);
+  const canvasHidden = pane.open && pane.max !== null;
   // The panel changes the terminal's width; fit after that commit rather than wait for the observer.
   useEffect(() => {
     refit.current();
@@ -146,7 +152,12 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="tv-wrap">
-      <div className="tv canvas" data-term-scheme={THEMES[themeId].scheme} style={termFrame(themeId)}>
+      <div
+        className="tv canvas"
+        hidden={canvasHidden}
+        data-term-scheme={THEMES[themeId].scheme}
+        style={termFrame(themeId)}
+      >
         <div className="tv-body">
           <div ref={host} className="tv-term" role="region" aria-label="Terminal" />
           {/* Top-right corner: search and session warnings, stacked; it lets clicks through to the terminal. */}
@@ -195,6 +206,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           <ConnectLayer id={sessionId} s={s} />
         </div>
       </div>
+      <SidePane ctx={sideCtx} tabTitle={s.title} />
       <Rail tabId={sessionId} hostId={s.hostId} session={s} />
     </div>
   );

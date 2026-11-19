@@ -8,6 +8,8 @@ import { useSnippets } from "../../state/snippets";
 import { useTunnels } from "../tunnels/store";
 import { suspendTabs } from "../../state/tabs";
 import { openEditor, resetOnLock, setCardsOpen, toggleRail, useUi } from "../../state/ui";
+import { listSideViews, type SideViewCtx } from "../sidepane/views";
+import { addView, togglePane } from "../sidepane/useSidePane";
 import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
 
 export type Command = {
@@ -23,7 +25,22 @@ export type Command = {
 const registry = new Map<string, Command>();
 /** Re-registering an id replaces the entry. */
 export const registerCommand = (c: Command) => void registry.set(c.id, c);
-export const listCommands = () => [...registry.values()];
+/** One "Add view: <title>" per registered view (views register after commands, so these are built on each listing). */
+const viewCommands = (): Command[] =>
+  listSideViews().map((v) => ({
+    id: `views.add.${v.id}`,
+    title: `Add view: ${v.title}`,
+    keywords: ["side pane", ...(v.provider ? [v.provider] : [])],
+    disabled: () => {
+      const ctx = sideCtx();
+      return !ctx || !(v.available?.(ctx) ?? true);
+    },
+    run: () => {
+      const ctx = sideCtx();
+      if (ctx) addView(ctx, v.id);
+    },
+  }));
+export const listCommands = () => [...registry.values(), ...viewCommands()];
 
 /** Opens the rail if needed, then the Cards… checklist of the active tab, if that tab has a rail (Hosts or a session). */
 export const showCards = () => {
@@ -161,4 +178,23 @@ registerCommand({
     if (c) await copyCode(c.code);
   },
   disabled: () => activeTotpHost() === null,
+});
+
+/** The active session tab's side pane context, or null on Hosts and tool tabs. */
+const sideCtx = (): SideViewCtx | null => {
+  const { active } = useUi.getState();
+  const s = useSessions.getState().sessions[active];
+  if (!s) return null;
+  const route = !s.target.local && s.state === "up" && s.backendId ? { Session: s.backendId } : null;
+  return { tabId: active, hostId: s.hostId, backendId: s.backendId, route };
+};
+registerCommand({
+  id: "views.toggle",
+  title: "Toggle views",
+  keywords: ["side pane", "files", "sidebar", "panel"],
+  disabled: () => !sideCtx(),
+  run: () => {
+    const ctx = sideCtx();
+    if (ctx) togglePane(ctx);
+  },
 });

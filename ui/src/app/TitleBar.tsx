@@ -1,5 +1,7 @@
 import type { ReactNode } from "react";
+import { useSessions } from "../state/sessions";
 import { toggleRail, useUi } from "../state/ui";
+import { togglePane, usePane, useSideCtx } from "../features/sidepane/useSidePane";
 import { IS_MAC } from "./platform";
 import { WindowButtons } from "./WindowButtons";
 
@@ -33,6 +35,10 @@ export function TitleBar({ children, right }: { children?: ReactNode; right?: Re
 /** Right side of the bar: the palette pill and the rail toggle. */
 export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const railOpen = useUi((s) => s.railOpen);
+  const active = useUi((s) => s.active);
+  const isSession = useSessions((s) => active in s.sessions);
+  const viewsOpen = usePane(active).open;
+  const ctx = useSideCtx(active);
   return (
     <>
       <button
@@ -47,6 +53,19 @@ export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
         </svg>
         Search or connect
         <kbd>{IS_MAC ? "⌘K" : "Ctrl+K"}</kbd>
+      </button>
+      <button
+        className="bar-btn"
+        aria-label="Views"
+        aria-pressed={viewsOpen}
+        title="Views (side pane)"
+        disabled={!isSession}
+        onClick={() => togglePane(ctx)}
+      >
+        <svg width="16" height="14" viewBox="0 0 16 14" fill="none" stroke="currentColor" aria-hidden="true">
+          <rect x="1" y="1.5" width="14" height="11" rx="1.5" strokeWidth="1.3" />
+          <path d="M8 1.5v11" strokeWidth="1.3" />
+        </svg>
       </button>
       <button
         className="bar-btn"
