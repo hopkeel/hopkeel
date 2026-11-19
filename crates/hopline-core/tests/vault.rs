@@ -786,3 +786,90 @@ fn agent_forward_resolves_host_then_nearest_folder_default_off() {
     v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
     assert!(!got(&v), "the host's own setting wins");
 }
+
+fn tunnel(label: &str, host: Option<EntityId>, folder: Option<FolderPath>) -> Tunnel {
+    Tunnel {
+        id: EntityId::new(),
+        slug: String::new(),
+        label: label.into(),
+        host,
+        folder,
+        kind: TunnelKind::Local,
+        bind_addr: "127.0.0.1".into(),
+        bind_port: 15432,
+        target_host: Some("127.0.0.1".into()),
+        target_port: Some(5432),
+        auto_start: false,
+    }
+}
+
+#[test]
+fn folder_tunnel_listed_for_each_host_below() {
+    let (d, mut v) = new_vault();
+    let (a, b, c) = (host("A"), host("B"), host("C"));
+    v.put_host(&folder(&["prod"]), a.clone()).unwrap();
+    v.put_host(&folder(&["prod", "db"]), b.clone()).unwrap();
+    v.put_host(&folder(&["staging"]), c.clone()).unwrap();
+    v.put_tunnel(tunnel("metrics", None, Some(folder(&["prod"]))))
+        .unwrap();
+    v.put_tunnel(tunnel("pg", Some(b.id), None)).unwrap();
+    let v = Vault::open(d.path()).unwrap();
+    let ids = |h: EntityId| {
+        let mut got: Vec<_> = v
+            .tunnels_for_host(h)
+            .into_iter()
+            .map(|(t, f)| (t.label, f))
+            .collect();
+        got.sort();
+        got
+    };
+    let inherited = ("metrics".to_string(), Some(folder(&["prod"])));
+    assert_eq!(ids(a.id), vec![inherited.clone()]);
+    assert_eq!(ids(b.id), vec![inherited, ("pg".to_string(), None)]);
+    assert!(v.tunnels_for_host(c.id).is_empty());
+}
+
+#[test]
+fn exactly_one_of_host_or_folder() {
+    let (_d, mut v) = new_vault();
+    let h = host("A");
+    v.put_host(&FolderPath::root(), h.clone()).unwrap();
+    for t in [
+        tunnel("none", None, None),
+        tunnel("both", Some(h.id), Some(folder(&["prod"]))),
+    ] {
+        assert!(matches!(v.put_tunnel(t), Err(CoreError::Parse(_))));
+    }
+    let base = format!(
+        "id = \"{}\"\nslug = \"t\"\nlabel = \"T\"\nkind = \"local\"\nbind_addr = \"127.0.0.1\"\nbind_port = 1\n",
+        EntityId::new()
+    );
+    let both = format!("{base}host = \"{}\"\nfolder = [\"prod\"]\n", h.id);
+    for s in [base.clone(), both] {
+        let e = toml::from_str::<Tunnel>(&s)
+            .map_err(CoreError::from)
+            .unwrap_err();
+        assert!(
+            matches!(&e, CoreError::Parse(m) if m.contains("exactly one of host or folder")),
+            "{e}"
+        );
+    }
+    let bad = format!("{base}folder = [\"..\"]\n");
+    assert!(toml::from_str::<Tunnel>(&bad).is_err());
+    let ok = toml::from_str::<Tunnel>(&format!("{base}folder = [\"prod\", \"db\"]\n")).unwrap();
+    assert_eq!(ok.folder, Some(folder(&["prod", "db"])));
+    assert!(toml::to_string(&ok)
+        .unwrap()
+        .contains("folder = [\"prod\", \"db\"]"));
+}
+
+#[test]
+fn delete_tunnel_removes_it() {
+    let (d, mut v) = new_vault();
+    let h = host("A");
+    v.put_host(&FolderPath::root(), h.clone()).unwrap();
+    let t = tunnel("pg", Some(h.id), None);
+    v.put_tunnel(t.clone()).unwrap();
+    v.delete_tunnel(t.id).unwrap();
+    assert_eq!(Vault::open(d.path()).unwrap().tunnels().count(), 0);
+}

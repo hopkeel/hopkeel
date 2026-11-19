@@ -449,7 +449,8 @@ fn tunnel(alias: &str, host: EntityId, kind: TunnelKind, val: &str) -> Option<Tu
         id: EntityId::new(),
         slug: String::new(),
         label: format!("{alias} {k} {bind_addr}:{bind_port}"),
-        host,
+        host: Some(host),
+        folder: None,
         kind,
         bind_addr,
         bind_port,
@@ -891,7 +892,9 @@ mod tests {
             (l.target_host.as_deref(), l.target_port),
             (Some("db.internal"), Some(5432))
         );
-        assert!(t.iter().all(|t| !t.auto_start && t.host == e.host("a").id));
+        assert!(t
+            .iter()
+            .all(|t| !t.auto_start && t.host == Some(e.host("a").id)));
         assert!(t
             .iter()
             .any(|t| t.kind == TunnelKind::Dynamic && t.bind_port == 1080));

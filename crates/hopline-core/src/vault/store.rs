@@ -389,6 +389,24 @@ impl Vault {
     pub fn tunnels(&self) -> impl Iterator<Item = &Tunnel> {
         flat(&self.tunnels)
     }
+    pub fn tunnel(&self, id: EntityId) -> Option<&Tunnel> {
+        self.tunnels.get(id)
+    }
+    /// Tunnels that apply to host `id`: its own (`None`), then those of the folders it sits in,
+    /// at any depth (`Some(folder)`). Empty for an unknown host.
+    pub fn tunnels_for_host(&self, id: EntityId) -> Vec<(Tunnel, Option<FolderPath>)> {
+        let Some(at) = self.host_folder(id) else {
+            return vec![];
+        };
+        let inside = |f: &FolderPath| at.segments().starts_with(f.segments());
+        self.tunnels()
+            .filter_map(|t| match (&t.host, &t.folder) {
+                (Some(h), _) if *h == id => Some((t.clone(), None)),
+                (None, Some(f)) if inside(f) => Some((t.clone(), Some(f.clone()))),
+                _ => None,
+            })
+            .collect()
+    }
     pub fn known_hosts(&self) -> impl Iterator<Item = &KnownHostEntry> {
         flat(&self.known_hosts)
     }
@@ -656,9 +674,14 @@ impl Vault {
         self.commit("snippet", "delete", p, None)
     }
     pub fn put_tunnel(&mut self, e: Tunnel) -> Result<Vec<PathBuf>> {
+        e.check_owner()?;
         let old = self.tunnels.path_of(e.id);
         let p = self.tunnels.put(&self.guard, &FolderPath::root(), e)?;
         self.committed("tunnel", old, p)
+    }
+    pub fn delete_tunnel(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
+        let p = self.tunnels.delete(&self.guard, id)?;
+        self.commit("tunnel", "delete", p, None)
     }
     pub fn put_known_host(&mut self, e: KnownHostEntry) -> Result<Vec<PathBuf>> {
         let old = self.known_hosts.path_of(e.id);

@@ -66,6 +66,19 @@ impl FolderPath {
     }
 }
 
+/// In TOML: an array of segments, root first (`["prod", "db"]`), validated like a directory name.
+impl Serialize for FolderPath {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
+        self.0.serialize(s)
+    }
+}
+
+impl<'de> Deserialize<'de> for FolderPath {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Self, D::Error> {
+        Self::new(Vec::deserialize(d)?).map_err(serde::de::Error::custom)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TerminalPrefs {
@@ -357,13 +370,18 @@ pub enum TunnelKind {
     Dynamic,
 }
 
+/// A port forward defined on a host, or on a folder for every host below it: exactly one of
+/// `host` and `folder` is set (a file with neither or both does not parse).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "TunnelToml")]
 pub struct Tunnel {
     pub id: EntityId,
     pub slug: String,
     pub label: String,
-    pub host: EntityId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub host: Option<EntityId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder: Option<FolderPath>,
     pub kind: TunnelKind,
     pub bind_addr: String,
     pub bind_port: u16,
@@ -373,6 +391,62 @@ pub struct Tunnel {
     pub target_port: Option<u16>,
     #[serde(default)]
     pub auto_start: bool,
+}
+
+impl Tunnel {
+    /// Exactly one owner: a host or a folder.
+    pub fn check_owner(&self) -> Result<()> {
+        if self.host.is_some() == self.folder.is_some() {
+            return Err(CoreError::Parse(format!(
+                "tunnel {}: set exactly one of host or folder",
+                self.label
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// `Tunnel` as written, before the owner check.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TunnelToml {
+    id: EntityId,
+    slug: String,
+    label: String,
+    #[serde(default)]
+    host: Option<EntityId>,
+    #[serde(default)]
+    folder: Option<FolderPath>,
+    kind: TunnelKind,
+    bind_addr: String,
+    bind_port: u16,
+    #[serde(default)]
+    target_host: Option<String>,
+    #[serde(default)]
+    target_port: Option<u16>,
+    #[serde(default)]
+    auto_start: bool,
+}
+
+impl TryFrom<TunnelToml> for Tunnel {
+    type Error = CoreError;
+    fn try_from(t: TunnelToml) -> Result<Self> {
+        let t = Tunnel {
+            id: t.id,
+            slug: t.slug,
+            label: t.label,
+            host: t.host,
+            folder: t.folder,
+            kind: t.kind,
+            bind_addr: t.bind_addr,
+            bind_port: t.bind_port,
+            target_host: t.target_host,
+            target_port: t.target_port,
+            auto_start: t.auto_start,
+        };
+        t.check_owner()?;
+        Ok(t)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
