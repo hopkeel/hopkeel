@@ -16,6 +16,8 @@ type Store = {
   railOpen: boolean;
   /** Id of the tab whose rail has its Cards… checklist open (several rails stay mounted, only one may show it). */
   cardsOpen: string | null;
+  /** A Settings section asked for from elsewhere; Settings shows and focuses it, then clears this. */
+  settingsFocus: "local" | null;
 };
 
 const RAIL_KEY = "hopline.rail.open";
@@ -43,6 +45,7 @@ export const useUi = create<Store>(() => ({
   locks: 0,
   railOpen: readOpen(),
   cardsOpen: null,
+  settingsFocus: null,
 }));
 export const toggleRail = () => {
   const railOpen = !useUi.getState().railOpen;

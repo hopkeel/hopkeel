@@ -115,6 +115,8 @@ export function ConnectLayer({ id, s }: { id: string; s: Session }) {
   const mismatch = s.error?.kind === "HostKeyMismatch";
   const routeFailed = s.state === "closed" && !mismatch && s.progress.some((p) => p.state.type === "Failed");
   const panel = `connlog-${id}`;
+  // The local terminal has no route to draw and no connection log: no overlay, just its state for screen readers.
+  const local = s.target.local === true;
   const host = useHosts((x) => (s.hostId ? x.hosts.find((h) => h.id === s.hostId) : undefined));
   const cached = useHostOs(s.hostId);
   const os = s.os ?? cached ?? null;
@@ -125,9 +127,15 @@ export function ConnectLayer({ id, s }: { id: string; s: Session }) {
     <>
       {/* Always mounted, so "Connected" is still announced as the overlay leaves. */}
       <div className="sr" role="status" aria-live="polite">
-        {s.state === "connecting" || s.state === "up" || routeFailed ? announce(nodes) : ""}
+        {local
+          ? s.state === "connecting"
+            ? "Starting shell"
+            : ""
+          : s.state === "connecting" || s.state === "up" || routeFailed
+            ? announce(nodes)
+            : ""}
       </div>
-      {(s.state === "connecting" || leaving || routeFailed) && (
+      {!local && (s.state === "connecting" || leaving || routeFailed) && (
         <Overlay
           id={id}
           s={s}
@@ -147,12 +155,12 @@ export function ConnectLayer({ id, s }: { id: string; s: Session }) {
               <>
                 <p>{s.error?.message ?? s.reason ?? "Session closed"}</p>
                 <button type="button" className="btn btn-primary" onClick={() => useSessions.getState().reconnect(id)}>
-                  Reconnect
+                  {local ? "Restart shell" : "Reconnect"}
                 </button>
               </>
             )}
           </div>
-          <LogToggle id={id} s={s} panel={panel} />
+          {!local && <LogToggle id={id} s={s} panel={panel} />}
         </div>
       )}
       {s.logOpen && (

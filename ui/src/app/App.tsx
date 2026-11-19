@@ -11,6 +11,7 @@ import { RecoverScreen } from "../features/unlock/RecoverScreen";
 import { RecoveryKeyScreen } from "../features/unlock/RecoveryKeyScreen";
 import { SetupScreen } from "../features/unlock/SetupScreen";
 import { UnlockScreen } from "../features/unlock/UnlockScreen";
+import { loadLocalInfo } from "../features/local/local";
 import { CommandPalette } from "../features/palette/CommandPalette";
 import { Settings } from "../features/settings/Settings";
 import { useHosts } from "../state/hosts";
@@ -74,6 +75,9 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
     useUi.setState({ closeTab, openTool });
     return () => useUi.setState({ closeTab: () => {}, openTool: () => {} });
   }, [closeTab, openTool]);
+
+  // This device's OS and default shell, for its row, tabs and Settings (fetched once per app run).
+  useEffect(loadLocalInfo, []);
 
   // Restored tabs come back once the host list has loaded after unlock (restoreTabs runs once per unlock).
   useEffect(() => {

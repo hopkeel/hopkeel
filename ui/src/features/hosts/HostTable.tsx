@@ -3,6 +3,7 @@ import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { HostSummary } from "../../bindings";
 import { STATUS_LABEL } from "../../app/tabInfo";
 import { useHosts } from "../../state/hosts";
+import { LocalRow } from "../local/LocalRow";
 import { useOsCache } from "../os/osCache";
 import { osGlyph, osName } from "../os/osGlyph";
 import { OsMark } from "../os/OsGlyph";
@@ -19,6 +20,8 @@ type Props = {
   onMove: (ids: string[]) => void;
   onDelete: (id: string) => void;
   onAddTag: (ids: string[]) => void;
+  /** Show the built-in "This device" row above the hosts (focus index -1). */
+  local?: boolean;
   /** Called from the handlers that change the selection: the checked ids and the last row clicked or arrowed to.
    * The parent prunes both against `hosts`, as the table does when the listing changes. */
   onSelectionChange?: (sel: readonly string[], current: string | null) => void;
@@ -57,6 +60,8 @@ export function HostTable(p: Props) {
   const anchor = useRef(0);
   const rows = useRef<(HTMLElement | null)[]>([]);
   const triggers = useRef<Record<string, HTMLButtonElement | null>>({});
+  const localRow = useRef<HTMLElement | null>(null);
+  const first = p.local ? -1 : 0;
 
   // Drop selections that left the current listing (folder switch, filter, delete); adjusted during render.
   const key = hosts.map((h) => h.id).join();
@@ -81,8 +86,9 @@ export function HostTable(p: Props) {
     return n;
   };
   const moveFocus = (i: number, s: Set<string> = sel) => {
-    const j = Math.max(0, Math.min(hosts.length - 1, i));
+    const j = Math.max(first, Math.min(hosts.length - 1, i));
     setFocus(j);
+    if (j < 0) return localRow.current?.focus();
     select(s, hosts[j]?.id ?? null);
     rows.current[j]?.focus();
   };
@@ -109,7 +115,7 @@ export function HostTable(p: Props) {
       ArrowRight: i + 1,
       ArrowUp: i - 1,
       ArrowLeft: i - 1,
-      Home: 0,
+      Home: first,
       End: hosts.length - 1,
     }[e.key];
     if (to !== undefined) {
@@ -140,6 +146,14 @@ export function HostTable(p: Props) {
   }
 
   const selected = [...sel];
+  // The row is the grid's tab stop when focused there, or when there is no host row to hold it.
+  const local = {
+    tabIndex: focus < 0 || hosts.length === 0 ? 0 : -1,
+    rowRef: (el: HTMLElement | null) => {
+      localRow.current = el;
+    },
+    onNavigate: (to: "first" | "last") => moveFocus(to === "first" ? 0 : hosts.length - 1),
+  };
   const rowProps = (h: HostSummary, i: number) => ({
     role: "row",
     ref: (el: HTMLElement | null) => {
@@ -259,7 +273,7 @@ export function HostTable(p: Props) {
           )}
         </div>
       </div>
-      {hosts.length === 0 ? (
+      {hosts.length === 0 && !p.local ? (
         <p className="empty">No hosts here.</p>
       ) : view === "list" ? (
         // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-to-interactive-role -- APG data grid: a table with role="grid" and keyboard row navigation
@@ -279,6 +293,7 @@ export function HostTable(p: Props) {
             </tr>
           </thead>
           <tbody>
+            {p.local && <LocalRow view="list" {...local} />}
             {hosts.map((h, i) => (
               <tr key={h.id} {...rowProps(h, i)}>
                 <td>{check(h)}</td>
@@ -298,6 +313,7 @@ export function HostTable(p: Props) {
         </table>
       ) : (
         <div role="grid" aria-label="Hosts" aria-multiselectable="true" className="ht-grid">
+          {p.local && <LocalRow view="grid" {...local} />}
           {hosts.map((h, i) => (
             <div key={h.id} className="tile" {...rowProps(h, i)}>
               <div role="gridcell" className="tile-top">

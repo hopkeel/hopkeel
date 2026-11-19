@@ -4,6 +4,7 @@ import type { Terminal } from "@xterm/xterm";
 import { toAppError } from "../../app/guards";
 import { commands, type SessionEvent } from "../../bindings";
 import { useSessions } from "../../state/sessions";
+import { useSettings } from "../../state/tabs";
 import { rememberOs } from "../os/osCache";
 import { createFrameBatcher } from "./frameBatcher";
 
@@ -60,7 +61,12 @@ export function useSession(tabId: string, term: Terminal | null) {
     );
 
     const [c0, r0] = [term.cols, term.rows];
-    commands.connect(target.hostId, target.quick, c0, r0, onData, onEvent).then(
+    // The local terminal starts with this device's settings; the backend re-validates them.
+    const { local } = useSettings.getState();
+    const start = target.local
+      ? commands.openLocalSession(c0, r0, local.shell || null, [...local.args], local.cwd || null, onData, onEvent)
+      : commands.connect(target.hostId, target.quick, c0, r0, onData, onEvent);
+    start.then(
       (id) => {
         if (disposed) return void commands.sessionClose(id).catch(() => {});
         backendId = id;

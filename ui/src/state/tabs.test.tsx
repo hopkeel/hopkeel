@@ -3,6 +3,7 @@ import { useState } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const connect = vi.fn((..._a: unknown[]) => new Promise<string>(() => {}));
+const openLocalSession = vi.fn((..._a: unknown[]) => new Promise<string>(() => {}));
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
     onmessage = () => {};
@@ -11,6 +12,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 vi.mock("../bindings", () => ({
   commands: {
     connect: (...a: unknown[]) => connect(...a),
+    openLocalSession: (...a: unknown[]) => openLocalSession(...a),
     lock: async () => {},
     sessionClose: async () => {},
     sessionAck: async () => {},
@@ -22,7 +24,8 @@ import type { HostSummary } from "../bindings";
 import { listCommands } from "../features/palette/commands";
 import { useSession } from "../features/terminal/useSession";
 import { useHosts } from "./hosts";
-import { useSessions } from "./sessions";
+import { LOCAL_DEFAULTS } from "../features/local/localSettings";
+import { LOCAL_TITLE, useSessions } from "./sessions";
 import {
   flushTabs,
   readSettings,
@@ -105,9 +108,10 @@ beforeEach(() => {
   localStorage.clear();
   useSessions.setState({ sessions: {} });
   useHosts.setState({ hosts: [], loaded: false });
-  useSettings.setState({ restoreTabs: true, connectRestored: "lazy", termTheme: "follow" });
+  useSettings.setState({ restoreTabs: true, connectRestored: "lazy", termTheme: "follow", local: LOCAL_DEFAULTS });
   setActive("hosts");
   connect.mockClear();
+  openLocalSession.mockClear();
 });
 afterEach(() => vi.useRealTimers());
 
@@ -147,7 +151,7 @@ it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
   expect(readTabs()).toEqual({ tabs: [{ kind: "host", hostId: "h2", pinned: false }], active: 0 });
   localStorage.setItem(SETTINGS_KEY, "{bad");
   // A broken settings blob reads as the defaults.
-  const defaults = { restoreTabs: true, connectRestored: "lazy", termTheme: "follow" };
+  const defaults = { restoreTabs: true, connectRestored: "lazy", termTheme: "follow", local: LOCAL_DEFAULTS };
   expect(readSettings()).toEqual(defaults);
   localStorage.setItem(
     SETTINGS_KEY,
@@ -156,6 +160,53 @@ it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
   expect(readSettings()).toEqual(defaults);
   localStorage.setItem(SETTINGS_KEY, JSON.stringify({ termTheme: "hc-light" }));
   expect(readSettings().termTheme).toBe("hc-light");
+});
+
+it("local tabs save as kind local, restore lazily as This device, and nothing starts before selection", () => {
+  save({
+    tabs: [
+      { kind: "local", pinned: true },
+      { kind: "local" }, // no pinned flag: dropped
+      { kind: "local", pinned: "yes" },
+      { kind: "host", hostId: "h1", pinned: false },
+    ],
+    active: 3,
+  });
+  expect(readTabs().tabs).toEqual([
+    { kind: "local", pinned: true },
+    { kind: "host", hostId: "h1", pinned: false },
+  ]);
+  useHosts.setState({ hosts: HOSTS, loaded: true });
+  restoreTabs();
+  const ids = Object.keys(useSessions.getState().sessions);
+  const local = useSessions.getState().sessions[ids[0] ?? ""];
+  expect(local?.title).toBe(LOCAL_TITLE);
+  expect(local?.target).toEqual({ hostId: null, quick: null, local: true });
+  // Lazy: the active (host) tab connects; the local tab stays idle until it is opened.
+  expect(local?.state).toBe("idle");
+  activateTab(ids[0] ?? "");
+  expect(useSessions.getState().sessions[ids[0] ?? ""]?.state).toBe("connecting");
+  flushTabs();
+  expect(JSON.parse(localStorage.getItem(TABS_KEY) ?? "").tabs[0]).toEqual({ kind: "local", pinned: true });
+});
+
+it("local terminal settings are validated on read, field by field", () => {
+  const read = (local: unknown) => {
+    localStorage.setItem(SETTINGS_KEY, JSON.stringify({ local }));
+    return readSettings().local;
+  };
+  expect(read({ shell: "/bin/zsh", args: ["-l", "-i"], cwd: "/srv" })).toEqual({
+    shell: "/bin/zsh",
+    args: ["-l", "-i"],
+    cwd: "/srv",
+  });
+  expect(read({ shell: "C:\\Program Files\\PowerShell\\7\\pwsh.exe", args: [], cwd: "D:\\work" }).shell).toContain(
+    "pwsh.exe",
+  );
+  expect(read({ shell: "zsh", args: Array(17).fill("a"), cwd: "relative" })).toEqual(LOCAL_DEFAULTS);
+  expect(read({ shell: 7, args: [1], cwd: null })).toEqual(LOCAL_DEFAULTS);
+  expect(read({ shell: "/bin/zsh", args: ["x".repeat(257)] })).toEqual({ shell: "/bin/zsh", args: [], cwd: "" });
+  expect(read("nope")).toEqual(LOCAL_DEFAULTS);
 });
 
 it("drops tabs whose host was deleted, silently, and restores quick targets", () => {
@@ -245,6 +296,31 @@ it("nothing connects while locked; lazy: only the active tab connects after unlo
   expect(titles()).toEqual(["prod-db", "bastion-eu", "deploy@10.0.0.9:2222", "staging-web"]);
   await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
   expect(connect.mock.calls[0]?.[0]).toBe("h2");
+});
+
+it("a restored local tab starts its shell only when selected, with this device's settings", async () => {
+  save({
+    tabs: [
+      { kind: "local", pinned: false },
+      { kind: "host", hostId: "h2", pinned: false },
+    ],
+    active: 1,
+  });
+  setSetting({ local: { shell: "/bin/zsh", args: ["-i"], cwd: "/srv" } });
+  render(<Views />);
+  unlock();
+  act(() => restoreTabs());
+  await vi.waitFor(() => expect(connect).toHaveBeenCalledTimes(1));
+  expect(openLocalSession).not.toHaveBeenCalled();
+  act(() => activateTab(idOf(LOCAL_TITLE)));
+  await vi.waitFor(() => expect(openLocalSession).toHaveBeenCalledTimes(1));
+  expect(openLocalSession.mock.calls[0]?.slice(2, 5)).toEqual(["/bin/zsh", ["-i"], "/srv"]);
+  expect(connect).toHaveBeenCalledTimes(1);
+  // Defaults go as null and no arguments: the backend picks the shell and folder.
+  setSetting({ local: LOCAL_DEFAULTS });
+  act(() => void useSessions.getState().open({ local: true }));
+  await vi.waitFor(() => expect(openLocalSession).toHaveBeenCalledTimes(2));
+  expect(openLocalSession.mock.calls[1]?.slice(2, 5)).toEqual([null, [], null]);
 });
 
 it("eager: every restored tab connects after unlock", async () => {

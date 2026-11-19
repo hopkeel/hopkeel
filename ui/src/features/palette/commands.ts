@@ -1,6 +1,7 @@
 import { IS_MAC } from "../../app/platform";
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
+import { openLocal } from "../local/local";
 import { useSessions } from "../../state/sessions";
 import { suspendTabs } from "../../state/tabs";
 import { openEditor, resetOnLock, setCardsOpen, toggleRail, useUi } from "../../state/ui";
@@ -36,6 +37,12 @@ registerCommand({
   title: "New host",
   keywords: ["add", "create", "server"],
   run: () => openEditor("host"),
+});
+registerCommand({
+  id: "local.open",
+  title: "Open local terminal",
+  keywords: ["this device", "shell", "terminal", "local", "console"],
+  run: () => void openLocal(),
 });
 registerCommand({
   id: "identity.new",

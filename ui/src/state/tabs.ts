@@ -1,20 +1,28 @@
 // Device-local tab restore and the General settings. Never the vault: only host ids and quick targets are stored.
 import { create } from "zustand";
+import { LOCAL_DEFAULTS, toLocalSettings, type LocalSettings } from "../features/local/localSettings";
 import { isStorableQuick } from "../features/palette/quick";
 import { isThemeSetting, type TermThemeSetting } from "../features/terminal/themes";
 import { useHosts } from "./hosts";
-import { useSessions, type Restored, type Session } from "./sessions";
+import { LOCAL_TITLE, useSessions, type Restored, type Session } from "./sessions";
 import { setActive, useUi } from "./ui";
 
 export type ConnectMode = "lazy" | "eager";
-/** termTheme: the device-wide terminal theme default; a host or folder pin overrides it. */
-export type Settings = { restoreTabs: boolean; connectRestored: ConnectMode; termTheme: TermThemeSetting };
-export type SavedTab = ({ kind: "host"; hostId: string } | { kind: "quick"; target: string }) & { pinned: boolean };
+/** termTheme: the device-wide terminal theme default; a host or folder pin overrides it. local: the local terminal. */
+export type Settings = {
+  restoreTabs: boolean;
+  connectRestored: ConnectMode;
+  termTheme: TermThemeSetting;
+  local: LocalSettings;
+};
+export type SavedTab = ({ kind: "host"; hostId: string } | { kind: "quick"; target: string } | { kind: "local" }) & {
+  pinned: boolean;
+};
 export type SavedTabs = { tabs: SavedTab[]; active: number | null };
 
 export const SETTINGS_KEY = "hopline.settings.v1";
 export const TABS_KEY = "hopline.tabs.v1";
-const DEFAULTS: Settings = { restoreTabs: true, connectRestored: "lazy", termTheme: "follow" };
+const DEFAULTS: Settings = { restoreTabs: true, connectRestored: "lazy", termTheme: "follow", local: LOCAL_DEFAULTS };
 const EMPTY: SavedTabs = { tabs: [], active: null };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -31,6 +39,7 @@ export function readSettings(): Settings {
       restoreTabs: typeof p.restoreTabs === "boolean" ? p.restoreTabs : DEFAULTS.restoreTabs,
       connectRestored: p.connectRestored === "eager" ? "eager" : "lazy",
       termTheme: isThemeSetting(p.termTheme) ? p.termTheme : DEFAULTS.termTheme,
+      local: toLocalSettings(p.local),
     };
   } catch {
     return DEFAULTS;
@@ -43,7 +52,12 @@ export function setSetting(patch: Partial<Settings>) {
   try {
     localStorage.setItem(
       SETTINGS_KEY,
-      JSON.stringify({ restoreTabs: s.restoreTabs, connectRestored: s.connectRestored, termTheme: s.termTheme }),
+      JSON.stringify({
+        restoreTabs: s.restoreTabs,
+        connectRestored: s.connectRestored,
+        termTheme: s.termTheme,
+        local: s.local,
+      }),
     );
   } catch {
     /* not persisted */
@@ -56,6 +70,7 @@ function toTab(v: unknown): SavedTab | null {
     return { kind: "host", hostId: v.hostId, pinned: v.pinned };
   if (v.kind === "quick" && typeof v.target === "string" && isStorableQuick(v.target))
     return { kind: "quick", target: v.target, pinned: v.pinned };
+  if (v.kind === "local") return { kind: "local", pinned: v.pinned };
   return null;
 }
 
@@ -86,11 +101,13 @@ function snapshot(): SavedTabs {
     const s = sessions[id];
     if (!s || (!all && !s.pinned)) return [];
     const { hostId, quick } = s.target;
-    const t: SavedTab | null = hostId
-      ? { kind: "host", hostId, pinned: s.pinned }
-      : quick && isStorableQuick(quick)
-        ? { kind: "quick", target: quick, pinned: s.pinned }
-        : null;
+    const t: SavedTab | null = s.target.local
+      ? { kind: "local", pinned: s.pinned }
+      : hostId
+        ? { kind: "host", hostId, pinned: s.pinned }
+        : quick && isStorableQuick(quick)
+          ? { kind: "quick", target: quick, pinned: s.pinned }
+          : null;
     return t ? [{ id, t }] : [];
   });
   const i = kept.findIndex((k) => k.id === useUi.getState().active);
@@ -142,6 +159,8 @@ export function restoreTabs() {
   const saved = readTabs();
   const keep = saved.tabs.flatMap((t, i): { i: number; r: Restored }[] => {
     if (!all && !t.pinned) return [];
+    if (t.kind === "local")
+      return [{ i, r: { target: { hostId: null, quick: null, local: true }, title: LOCAL_TITLE, pinned: t.pinned } }];
     if (t.kind === "quick")
       return [{ i, r: { target: { hostId: null, quick: t.target }, title: t.target, pinned: t.pinned } }];
     const h = hosts.get(t.hostId);

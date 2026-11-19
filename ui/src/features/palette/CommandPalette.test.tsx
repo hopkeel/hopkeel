@@ -4,7 +4,14 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const lock = vi.fn(async () => null),
   appStatus = vi.fn(async () => "Unlocked");
-vi.mock("../../bindings", () => ({ commands: { lock: () => lock(), appStatus: () => appStatus(), unlock: vi.fn() } }));
+vi.mock("../../bindings", () => ({
+  commands: {
+    localInfo: async () => ({ os: null, shell: "/bin/sh", home: "/home/me" }),
+    lock: () => lock(),
+    appStatus: () => appStatus(),
+    unlock: vi.fn(),
+  },
+}));
 vi.mock("../prompts/PromptHost", () => ({ PromptHost: () => null }));
 vi.mock("../hosts/HostsTab", () => ({ HostsTab: () => <div>hosts-stub</div> }));
 vi.mock("../hosts/Keychain", () => ({ Keychain: () => null }));

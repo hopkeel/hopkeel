@@ -1,4 +1,5 @@
 import { Fragment } from "react";
+import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
 import { osName } from "../features/os/osGlyph";
 import { useSessions } from "../state/sessions";
@@ -9,9 +10,10 @@ export function RouteCard({ id, sessionId, top, left }: { id: string; sessionId:
   const s = useSessions((st) => st.sessions[sessionId]);
   const hops = useChainHops(s?.hostId);
   const cached = useHostOs(s?.hostId);
+  const localOs = useLocalInfo((x) => x.info?.os ?? null);
   if (!s) return null;
   const route = isDirect(s, hops) ? [] : s.progress;
-  const os = s.os ?? cached;
+  const os = s.target.local ? localOs : (s.os ?? cached);
   return (
     <div role="tooltip" id={id} className="route-card" style={{ top, left }} data-tauri-drag-region="false">
       <span className="route-status">{routeLine(s, hops)}</span>

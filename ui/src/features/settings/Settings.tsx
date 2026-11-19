@@ -1,5 +1,7 @@
 import { useState, useSyncExternalStore } from "react";
 import { setSetting, useSettings } from "../../state/tabs";
+import { useUi } from "../../state/ui";
+import { LocalTerminalSettings } from "../local/LocalTerminalSettings";
 import { getTheme, onTheme, setTheme, type ThemeChoice } from "../../theme/theme";
 import "./settings.css";
 import { TermThemePicker } from "./TermThemePicker";
@@ -12,9 +14,12 @@ const THEMES: readonly [ThemeChoice, string][] = [
   ["dark", "Dark"],
 ];
 
-/** Settings tool tab: General (startup, restored tabs, theme, terminal theme) and About. M2 adds more sections. */
+/** Settings tool tab: General (startup, restored tabs, theme, terminal theme, local terminal) and About. M2 adds more sections. */
 export function Settings() {
   const [section, setSection] = useState<Section>("General");
+  // Another view asked for a General section (Local terminal): show General first (adjusted during render).
+  const wanted = useUi((s) => s.settingsFocus !== null);
+  if (wanted && section !== "General") setSection("General");
   return (
     <div className="settings">
       <nav aria-label="Settings sections" className="set-nav">
@@ -108,6 +113,7 @@ function General() {
           <TermThemePicker labelledBy="set-term-theme" />
         </div>
       </div>
+      <LocalTerminalSettings />
       <p className="set-foot">
         These settings are kept on this device only. Your open tabs are never written to the vault, and no passwords are
         stored with them.

@@ -288,6 +288,8 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         )}
         <HostTable
           hosts={listed}
+          // This device sits on top of the whole list (the vault root), unless a filter is narrowing it.
+          local={sel.kind === "folder" && sel.path.length === 0 && !filter.trim()}
           onSelectionChange={(ids, current) => setPicked({ sel: ids, current })}
           view={view}
           connected={connected}

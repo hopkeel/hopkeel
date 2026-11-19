@@ -11,6 +11,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("../bindings", () => ({
   commands: {
+    localInfo: async () => ({ os: null, shell: "/bin/sh", home: "/home/me" }),
     appStatus: async () => "Locked",
     unlock: async () => {},
     lock: async () => {},

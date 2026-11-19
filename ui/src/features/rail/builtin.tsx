@@ -2,6 +2,9 @@ import type { ReactNode } from "react";
 import { chainHops, hopStatus, isDirect } from "../../app/tabInfo";
 import type { ChainProgressDto } from "../../bindings";
 import { AUTH } from "../hosts/common";
+import { useSettings } from "../../state/tabs";
+import { useLocalInfo } from "../local/local";
+import { LOCAL_ROUTE } from "../local/LocalRow";
 import { useHostOs } from "../os/osCache";
 import { osGlyph, osName } from "../os/osGlyph";
 import { OsGlyph } from "../os/OsGlyph";
@@ -54,6 +57,41 @@ function OsRows({ hostId }: { hostId: string }) {
   );
 }
 
+/** The local terminal's Host card: this device's OS, and the shell and folder it starts with. */
+function LocalRows() {
+  const info = useLocalInfo((s) => s.info);
+  const shell = useSettings((s) => s.local.shell);
+  const cwd = useSettings((s) => s.local.cwd);
+  const os = info?.os;
+  return (
+    <dl className="kvs">
+      <Row k="OS">
+        {os ? (
+          <span className="rail-os">
+            <span className="osg">
+              <OsGlyph glyph={osGlyph(os)} />
+            </span>
+            {osName(os)}
+          </span>
+        ) : (
+          <span className="dim">not detected</span>
+        )}
+      </Row>
+      {os?.kernel && (
+        <Row k="Kernel" mono>
+          {[os.kernel, os.arch].filter(Boolean).join(" · ")}
+        </Row>
+      )}
+      <Row k="Shell" mono>
+        {shell || info?.shell || <span className="dim">default</span>}
+      </Row>
+      <Row k="Start folder" mono>
+        {cwd || info?.home || <span className="dim">home</span>}
+      </Row>
+    </dl>
+  );
+}
+
 /** The rail's own lowercase wording for a hop, as on the board ("bastion-eu up"). */
 const HOP = { Connecting: "connecting", Authenticating: "authenticating", Up: "up" } as const;
 const hopNote = (p: ChainProgressDto) => (p.state.type === "Failed" ? p.state.data : HOP[p.state.type]);
@@ -67,17 +105,21 @@ registerRailCard({
   title: "Host",
   order: 10,
   summaryWhenCollapsed: true,
-  summary: ({ host: h }) => h?.hostname ?? null,
-  render: ({ host: h }) =>
-    h && (
-      <dl className="kvs">
-        <Row k="Address" mono>
-          {h.hostname}:{h.port}
-        </Row>
-        <OsRows hostId={h.id} />
-        {h.folder.length > 0 && <Row k="Folder">{h.folder.join(" / ")}</Row>}
-        {h.tags.length > 0 && <Row k="Tags">{h.tags.map((t) => `#${t}`).join(" ")}</Row>}
-      </dl>
+  summary: ({ host: h, session }) => (session?.target.local ? LOCAL_ROUTE : (h?.hostname ?? null)),
+  render: ({ host: h, session }) =>
+    session?.target.local ? (
+      <LocalRows />
+    ) : (
+      h && (
+        <dl className="kvs">
+          <Row k="Address" mono>
+            {h.hostname}:{h.port}
+          </Row>
+          <OsRows hostId={h.id} />
+          {h.folder.length > 0 && <Row k="Folder">{h.folder.join(" / ")}</Row>}
+          {h.tags.length > 0 && <Row k="Tags">{h.tags.map((t) => `#${t}`).join(" ")}</Row>}
+        </dl>
+      )
     ),
 });
 
@@ -148,5 +190,6 @@ registerRailCard({
   title: "Tunnels",
   order: 50,
   defaultCollapsed: true,
-  render: () => <p className="dim">Tunnels arrive in a later version.</p>,
+  // SSH only, like Route and Login (which have nothing to show without a saved host).
+  render: ({ session }) => (session?.target.local ? null : <p className="dim">Tunnels arrive in a later version.</p>),
 });

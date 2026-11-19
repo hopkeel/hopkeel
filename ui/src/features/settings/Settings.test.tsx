@@ -2,13 +2,16 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { SETTINGS_KEY, useSettings } from "../../state/tabs";
+import { useUi } from "../../state/ui";
+import { LOCAL_DEFAULTS } from "../local/localSettings";
+import { useLocalInfo } from "../local/local";
 import * as theme from "../../theme/theme";
 import { THEMES } from "../terminal/themes";
 import { Settings } from "./Settings";
 
 beforeEach(() => {
   localStorage.clear();
-  useSettings.setState({ restoreTabs: true, connectRestored: "lazy", termTheme: "follow" });
+  useSettings.setState({ restoreTabs: true, connectRestored: "lazy", termTheme: "follow", local: LOCAL_DEFAULTS });
   theme.setTheme("system");
 });
 const stored = () => JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "null") as unknown;
@@ -19,10 +22,20 @@ it("the restore switch and the connect radio persist on this device", async () =
   expect(sw).toHaveAttribute("aria-checked", "true");
   await userEvent.click(sw);
   expect(sw).toHaveAttribute("aria-checked", "false");
-  expect(stored()).toEqual({ restoreTabs: false, connectRestored: "lazy", termTheme: "follow" });
+  expect(stored()).toEqual({
+    restoreTabs: false,
+    connectRestored: "lazy",
+    termTheme: "follow",
+    local: { shell: "", args: [], cwd: "" },
+  });
   expect(screen.getByRole("radio", { name: /When I open the tab/ })).toBeChecked();
   await userEvent.click(screen.getByRole("radio", { name: /All at once after unlock/ }));
-  expect(stored()).toEqual({ restoreTabs: false, connectRestored: "eager", termTheme: "follow" });
+  expect(stored()).toEqual({
+    restoreTabs: false,
+    connectRestored: "eager",
+    termTheme: "follow",
+    local: { shell: "", args: [], cwd: "" },
+  });
   expect(screen.getByText(/never written to the vault/)).toBeInTheDocument();
 });
 
@@ -86,3 +99,44 @@ it("the terminal theme picker persists, is keyboard operable and previews the re
 });
 
 const rgb = (hex = "") => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(", ")})`;
+
+const localStored = () => {
+  const v = stored();
+  return typeof v === "object" && v !== null && "local" in v ? v.local : undefined;
+};
+
+it("Local terminal: fields save once valid, show their error inline until then, and Use defaults clears them", async () => {
+  useLocalInfo.setState({ info: { os: null, shell: "/usr/bin/fish", home: "/home/ana" } });
+  render(<Settings />);
+  const shell = screen.getByRole("textbox", { name: "Shell" });
+  // The detected defaults show as placeholders.
+  expect(shell).toHaveAttribute("placeholder", "/usr/bin/fish");
+  expect(screen.getByRole("textbox", { name: "Start folder" })).toHaveAttribute("placeholder", "/home/ana");
+  await userEvent.type(shell, "zsh");
+  expect(shell).toHaveAttribute("aria-invalid", "true");
+  expect(screen.getByRole("alert")).toHaveTextContent("Use a full path");
+  expect(localStored()).toBeUndefined();
+  await userEvent.clear(shell);
+  await userEvent.type(shell, "/bin/zsh");
+  expect(shell).not.toHaveAttribute("aria-invalid");
+  await userEvent.type(screen.getByRole("textbox", { name: "Arguments" }), "-l  -i");
+  await userEvent.type(screen.getByRole("textbox", { name: "Start folder" }), "/srv/app");
+  expect(localStored()).toEqual({ shell: "/bin/zsh", args: ["-l", "-i"], cwd: "/srv/app" });
+  await userEvent.type(screen.getByRole("textbox", { name: "Arguments" }), " " + "a ".repeat(16));
+  expect(screen.getByRole("alert")).toHaveTextContent("At most 16 arguments");
+  // Saved as typed while valid: the store keeps the last 16-argument list, never the 18.
+  expect(localStored()).toEqual({ shell: "/bin/zsh", args: ["-l", "-i", ...Array(14).fill("a")], cwd: "/srv/app" });
+  await userEvent.click(screen.getByRole("button", { name: "Use defaults" }));
+  expect(localStored()).toEqual(LOCAL_DEFAULTS);
+  expect(shell).toHaveValue("");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("a request for the Local terminal section shows General and focuses its shell field", async () => {
+  render(<Settings />);
+  await userEvent.click(screen.getByRole("button", { name: "About" }));
+  expect(screen.queryByRole("textbox", { name: "Shell" })).toBeNull();
+  act(() => useUi.setState({ settingsFocus: "local" }));
+  expect(screen.getByRole("textbox", { name: "Shell" })).toHaveFocus();
+  expect(useUi.getState().settingsFocus).toBeNull();
+});

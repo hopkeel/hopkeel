@@ -8,7 +8,10 @@ export type LogEntry = Extract<SessionEvent, { type: "Log" }>["data"];
 /** Lines kept per attempt; the core caps at the same count. */
 export const LOG_MAX = 500;
 
-export type Target = { hostId: string | null; quick: string | null };
+/** local: the built-in "This device" host, a shell on this machine (no host id, no quick target). */
+export type Target = { hostId: string | null; quick: string | null; local?: boolean };
+/** The local terminal's tab title and row name. */
+export const LOCAL_TITLE = "This device";
 export type SessionError = { kind: string; message: string; details?: MismatchDetails | null };
 export type Session = {
   title: string;
@@ -41,7 +44,7 @@ export type Restored = { target: Target; title: string; pinned: boolean };
 
 type Store = {
   sessions: Record<string, Session>;
-  open: (target: { hostId?: string | null; quick?: string | null }, title?: string) => string;
+  open: (target: { hostId?: string | null; quick?: string | null; local?: boolean }, title?: string) => string;
   close: (id: string) => void;
   /** Adds restored tabs as idle sessions, in order, without connecting or taking focus; returns their ids. */
   restore: (tabs: readonly Restored[]) => string[];
@@ -67,12 +70,14 @@ export const useSessions = create<Store>((set) => ({
   sessions: {},
   open: (t, title) => {
     const id = crypto.randomUUID();
-    const target = { hostId: t.hostId ?? null, quick: t.quick ?? null };
+    const target: Target = t.local
+      ? { hostId: null, quick: null, local: true }
+      : { hostId: t.hostId ?? null, quick: t.quick ?? null };
     set((s) => ({
       sessions: {
         ...s.sessions,
         [id]: {
-          title: title ?? target.quick ?? target.hostId ?? "Session",
+          title: title ?? (target.local ? LOCAL_TITLE : (target.quick ?? target.hostId ?? "Session")),
           hostId: target.hostId,
           target,
           state: "connecting",

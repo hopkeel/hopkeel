@@ -41,7 +41,11 @@ export const isDirect = (s: Pick<Session, "progress">, hops: number) => Math.max
 /** The route card's status line. `hops` is the host's chain length (jumps + 1) when known, else 0. */
 export function routeLine(s: Session, hops: number): string {
   const n = Math.max(hops, s.progress.length);
-  switch (sessionStatus(s)) {
+  const status = sessionStatus(s);
+  // The local terminal has no route: it is a shell starting or running on this machine.
+  if (s.target.local && status === "up") return "Running · local shell";
+  if (s.target.local && status === "connecting") return "Starting shell";
+  switch (status) {
     case "idle":
       return STATUS_LABEL.idle;
     case "up": {

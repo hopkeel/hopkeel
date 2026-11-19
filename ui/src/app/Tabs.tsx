@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/shallow";
+import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
 import { osGlyph, osName } from "../features/os/osGlyph";
 import { OsMark } from "../features/os/OsGlyph";
@@ -194,9 +195,10 @@ function SessionTab({ onClose, ...p }: Readonly<Omit<TabProps, "label" | "lead" 
     return host ? envTag(host.tags) : null;
   });
   const cached = useHostOs(hostId);
+  const localOs = useLocalInfo((x) => x.info?.os ?? null);
   if (!s) return null;
   const st = sessionStatus(s);
-  const os = s.os ?? cached ?? null;
+  const os = s.target.local ? localOs : (s.os ?? cached ?? null);
   const glyph = osGlyph(os);
   const osText = os && glyph.shape !== "unknown" ? osName(os) : null;
   const state = STATUS_LABEL[st];
