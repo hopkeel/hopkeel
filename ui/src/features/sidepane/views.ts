@@ -9,7 +9,7 @@ export type SideViewCtx = {
   route: RouteTarget | null;
 };
 export type SideView = {
-  /** Namespaced: "core.files"; extensions later "<ext>.<view>". */
+  /** Namespaced: "core.files"; extensions "<ext>.<view>" (registered by `defineExtension`). */
   id: string;
   title: string;
   /** Default position in the Add view menu. */

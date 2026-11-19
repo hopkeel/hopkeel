@@ -1,0 +1,28 @@
+/* The one-line "ask" prompt shown in an extension's card or view until answered for the host. */
+.ext-ask {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0;
+  color: var(--text);
+  font: 12.5px var(--font-ui);
+}
+.ext-ask .link-btn {
+  padding: 0;
+  background: none;
+  border: 0;
+  color: var(--accent-text);
+  font: inherit;
+  cursor: pointer;
+}
+.ext-ask .link-btn:hover {
+  text-decoration: underline;
+}
+.ext-ask .link-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.ext-ask [aria-hidden] {
+  color: var(--text-dim);
+}

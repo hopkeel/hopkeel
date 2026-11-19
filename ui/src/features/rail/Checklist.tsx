@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
-import { setCardsOpen } from "../../state/ui";
+import { useExtStore } from "../../extensions/prefs";
+import { openExtensionSettings, setCardsOpen } from "../../state/ui";
 import { listRailCards, type RailCard } from "./cards";
 import { orderedCards, resetCards, setHidden, useRailPrefs } from "./prefs";
 
@@ -45,6 +46,8 @@ function GroupBox({ on, total, ...p }: { on: number; total: number; name: string
 export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | null> }) {
   const hiddenMap = useRailPrefs((p) => p.hidden);
   const order = useRailPrefs((p) => p.order);
+  // Turning an extension on or off changes the card registry: follow it.
+  useExtStore((s) => s);
   const [q, setQ] = useState("");
   const [seg, setSeg] = useState<(typeof SEGS)[number][0]>("all");
   const root = useRef<HTMLDivElement>(null);
@@ -163,6 +166,9 @@ export function Checklist({ anchor }: { anchor: RefObject<HTMLButtonElement | nu
           }}
         >
           Reset order and visibility
+        </button>
+        <button className="link-btn" onClick={openExtensionSettings}>
+          Extensions…
         </button>
       </div>
     </div>

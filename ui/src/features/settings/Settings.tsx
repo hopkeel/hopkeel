@@ -4,10 +4,11 @@ import { useUi } from "../../state/ui";
 import { LocalTerminalSettings } from "../local/LocalTerminalSettings";
 import { getTheme, onTheme, setTheme, type ThemeChoice } from "../../theme/theme";
 import "./settings.css";
+import { Extensions } from "./Extensions";
 import { Security } from "./Security";
 import { TermThemePicker } from "./TermThemePicker";
 
-const SECTIONS = ["General", "Security", "About"] as const;
+const SECTIONS = ["General", "Security", "Extensions", "About"] as const;
 type Section = (typeof SECTIONS)[number];
 const THEMES: readonly [ThemeChoice, string][] = [
   ["system", "System"],
@@ -15,13 +16,14 @@ const THEMES: readonly [ThemeChoice, string][] = [
   ["dark", "Dark"],
 ];
 
-/** Settings tool tab: General (startup, restored tabs, theme, terminal theme, local terminal), Security (passphrase) and About. */
+/** Settings tool tab: General (startup, restored tabs, theme, terminal theme, local terminal), Security (passphrase), Extensions and About. */
 export function Settings() {
   const [section, setSection] = useState<Section>("General");
   // Another view asked for a section (Local terminal, Change passphrase): show its page first (adjusted during render).
   const focus = useUi((s) => s.settingsFocus);
-  const wanted = focus === "local" ? "General" : focus === "passphrase" ? "Security" : null;
-  if (wanted && section !== wanted) setSection(wanted);
+  const wanted = { local: "General", passphrase: "Security", extensions: "Extensions" } as const;
+  const want = focus ? wanted[focus] : null;
+  if (want && section !== want) setSection(want);
   return (
     <div className="settings">
       <nav aria-label="Settings sections" className="set-nav">
@@ -36,7 +38,15 @@ export function Settings() {
           </button>
         ))}
       </nav>
-      {section === "General" ? <General /> : section === "Security" ? <Security /> : <About />}
+      {section === "General" ? (
+        <General />
+      ) : section === "Security" ? (
+        <Security />
+      ) : section === "Extensions" ? (
+        <Extensions />
+      ) : (
+        <About />
+      )}
     </div>
   );
 }

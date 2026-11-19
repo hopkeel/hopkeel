@@ -2,7 +2,8 @@ import { Menu } from "@base-ui/react/menu";
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { PanelBoundary } from "../../app/PanelBoundary";
 import { useHosts } from "../../state/hosts";
-import { setCardsOpen, useUi } from "../../state/ui";
+import { useExtStore } from "../../extensions/prefs";
+import { openExtensionSettings, setCardsOpen, useUi } from "../../state/ui";
 import { Checklist, GripIcon } from "./Checklist";
 import type { RailCard, RailCardCtx } from "./cards";
 import { runningByHost, useTunnels } from "../tunnels/store";
@@ -48,12 +49,7 @@ function CardMenu({ card, onMove }: { card: RailCard; onMove: (dir: -1 | 1) => v
               Hide card
             </Menu.Item>
             {card.provider && (
-              <Menu.Item
-                className="rcard-mi"
-                onClick={() => {
-                  /* extension settings arrive with extension loading (M2) */
-                }}
-              >
+              <Menu.Item className="rcard-mi" onClick={openExtensionSettings}>
                 Extension settings…
               </Menu.Item>
             )}
@@ -202,6 +198,8 @@ function RailCards({ tabId, hostId, session }: RailProps) {
   const host = useHosts((s) => s.hosts.find((h) => h.id === hostId)) ?? null;
   // Card summaries are plain functions; the Tunnels card's count lives in the tunnels store, so follow it here.
   useTunnels((s) => (hostId ? (runningByHost(s.rows)[hostId] ?? 0) : 0));
+  // Extension cards come and go with on/off, and show by "where it runs": follow their prefs too.
+  useExtStore((s) => s);
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const drag: Drag = { id: dragId, drop, setId: setDragId, setDrop };

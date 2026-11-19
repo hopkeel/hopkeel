@@ -18,7 +18,7 @@ type Store = {
   /** Id of the tab whose rail has its Cards… checklist open (several rails stay mounted, only one may show it). */
   cardsOpen: string | null;
   /** A Settings section asked for from elsewhere; Settings shows and focuses it, then clears this. */
-  settingsFocus: "local" | "passphrase" | null;
+  settingsFocus: "local" | "passphrase" | "extensions" | null;
 };
 
 const RAIL_KEY = "hopline.rail.open";
@@ -58,6 +58,11 @@ export const toggleRail = () => {
   }
 };
 export const setCardsOpen = (cardsOpen: string | null) => useUi.setState({ cardsOpen });
+/** Opens Settings at Extensions (the rail's Extensions… and Extension settings…). */
+export const openExtensionSettings = () => {
+  useUi.setState({ settingsFocus: "extensions", cardsOpen: null });
+  useUi.getState().openTool("tool:settings");
+};
 /** After a lock: every session tab is gone, so drop ids that pointed at them, and let views drop pending prompts. */
 export const resetOnLock = () => useUi.setState((s) => ({ active: "hosts", cardsOpen: null, locks: s.locks + 1 }));
 export const setActive = (active: string) => useUi.setState({ active });

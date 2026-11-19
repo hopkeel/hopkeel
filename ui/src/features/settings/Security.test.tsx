@@ -39,7 +39,12 @@ const submit = () => screen.getByRole("button", { name: "Change passphrase" });
 it("Security sits between General and About and shows the passphrase row", async () => {
   render(<Settings />);
   const nav = screen.getByRole("navigation", { name: "Settings sections" });
-  expect([...nav.querySelectorAll("button")].map((b) => b.textContent)).toEqual(["General", "Security", "About"]);
+  expect([...nav.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
+    "General",
+    "Security",
+    "Extensions",
+    "About",
+  ]);
   await userEvent.click(screen.getByRole("button", { name: "Security" }));
   expect(screen.getByText("Vault passphrase")).toBeInTheDocument();
   expect(

@@ -403,3 +403,264 @@
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
+
+/* Settings › Extensions (Extensions board): list column, then the selected extension's page. */
+.ext-wrap {
+  display: flex;
+  flex-grow: 1;
+  min-width: 0;
+}
+.ext-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 380px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  padding: 16px 12px;
+  border-right: 1px solid var(--line);
+  overflow-y: auto;
+}
+.ext-list h2 {
+  margin: 0;
+  padding: 0 6px 12px 12px;
+  font: 600 18px var(--font-head);
+  line-height: 28px;
+}
+.ext-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-right: 6px;
+  border-radius: 8px;
+}
+.ext-row[data-selected] {
+  background: var(--selected-bg);
+}
+.ext-pick {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 10px 0 10px 12px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: 8px;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ext-row:not([data-selected]) .ext-pick:hover {
+  background: var(--surface);
+}
+.ext-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  font-size: 13px;
+}
+.ext-icon[data-big] {
+  width: 44px;
+  height: 44px;
+  border-radius: 10px;
+  font-size: 18px;
+}
+.ext-icon[data-off] {
+  background: var(--border);
+}
+.ext-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex-grow: 1;
+}
+.ext-line {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.ext-name {
+  font-weight: 600;
+}
+.ext-ver,
+.ext-blurb {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.ext-blurb {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ext-off {
+  padding: 0 5px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 15px;
+}
+.ext-note {
+  margin: 12px 12px 0;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.ext-more {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid transparent;
+  border-radius: 7px;
+  cursor: pointer;
+}
+.ext-more:hover,
+.ext-more[data-popup-open] {
+  border-color: var(--border);
+  color: var(--text);
+}
+.ext-menu {
+  width: 248px;
+}
+.ext-page {
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  flex-grow: 1;
+  min-width: 0;
+  padding: 20px 28px;
+  overflow-y: auto;
+}
+.ext-page h3 {
+  margin: 0 0 6px;
+  font: 600 12px var(--font-ui);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: var(--text-dim);
+}
+.ext-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.ext-title {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  flex-grow: 1;
+}
+.ext-big {
+  font: 600 20px var(--font-head);
+}
+.ext-sub,
+.ext-state,
+.ext-dim {
+  color: var(--text-dim);
+}
+.ext-page p.ext-dim {
+  margin: 4px 0;
+}
+.ext-perm {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 4px 0;
+}
+.ext-perm > span:first-child {
+  color: var(--warning);
+}
+.ext-radios {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  padding-top: 4px;
+}
+.ext-radio {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+}
+.ext-radio input,
+.ext-field input[type="checkbox"] {
+  justify-self: start;
+  margin: 0;
+  accent-color: var(--accent-text);
+}
+.ext-chip {
+  padding: 1px 6px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font: 12px var(--font-mono);
+}
+.ext-match {
+  display: flex;
+  gap: 8px;
+  padding-left: 21px;
+}
+.ext-field {
+  display: grid;
+  grid-template-columns: 200px 1fr;
+  gap: 16px;
+  align-items: center;
+  padding: 8px 0;
+}
+.ext-field.ext-add {
+  grid-template-columns: 1fr auto;
+}
+.ext-field b {
+  font-weight: 500;
+}
+.ext-inp {
+  box-sizing: border-box;
+  height: 30px;
+  padding: 0 10px;
+  background: var(--input-bg);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: 13px var(--font-ui);
+}
+.ext-select {
+  width: 140px;
+}
+.ext-list-inp {
+  width: 200px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+.ext-pct {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.ext-pct .ext-inp {
+  width: 100px;
+}
+.ext-vis {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ext-pick:focus-visible,
+.ext-more:focus-visible,
+.ext-inp:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}

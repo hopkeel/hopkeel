@@ -21,6 +21,7 @@ import { registerSideView } from "../features/sidepane/views";
 import { useSessions } from "../state/sessions";
 import { TABS_KEY } from "../state/tabs";
 import { openEditor, setActive, useUi } from "../state/ui";
+import { defineBoardExtensions } from "./extensions";
 
 // A stand-in extension card so the card menu shows its provider line and "Extension settings…" (M2 content).
 registerRailCard({
@@ -186,6 +187,15 @@ if (scenario === "states") {
   // shows the keyboard-interactive prompt with the code filled from the vault.
   focus = s.open({ hostId: "h-prod-db" }, "prod-db");
   up(focus, ["bastion-eu", "db-jump", "prod-db"]);
+} else if (scenario.startsWith("extensions")) {
+  // Extensions board (Settings › Extensions, Docker selected) and, with extensions-cards, the Cards board's
+  // checklist with the extension groups over prod-db's rail.
+  localStorage.removeItem("hopline.extensions");
+  defineBoardExtensions();
+  if (scenario === "extensions-cards") {
+    focus = s.open({ hostId: "h-prod-db" }, "prod-db");
+    up(focus, ["bastion-eu", "db-jump", "prod-db"]);
+  }
 } else if (scenario === "unlock-code") {
   // Task 32: the one-time code step (app_status is NeedsCode); the capture script types into it.
 } else if (scenario === "settings" || scenario === "identity" || scenario.startsWith("security")) {
@@ -344,6 +354,12 @@ const settle = () => {
       prompts: [{ text: "Verification code:", echo: false, vault_code: "482913", rejected_note: null }],
     } as const;
     void emit(PROMPT_EVENT, { prompt_id: "p-totp", kind }).then(ready);
+  } else if (scenario === "extensions") {
+    useUi.setState({ settingsFocus: "extensions" });
+    openSettings();
+  } else if (scenario === "extensions-cards") {
+    if (focus) useUi.setState({ cardsOpen: focus });
+    ready();
   } else if (scenario === "local-settings") {
     useUi.setState({ settingsFocus: "local" });
     openSettings();

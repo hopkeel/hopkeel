@@ -57,6 +57,12 @@ static TEST_ROWS: &[Row] = &[
         "printf '%s|' {0} {1}",
     ),
     ("test", "exit", &[ArgKind::Choice(&["3"])], "exit {0}"),
+    (
+        "test",
+        "braces",
+        &[ArgKind::ContainerId],
+        "printf '%s' '{{json .}}' {0} '${HOME}' '{x}'",
+    ),
 ];
 #[cfg(not(test))]
 static TEST_ROWS: &[Row] = &[];
@@ -103,21 +109,30 @@ fn build(ext: &str, command: &str, args: &[String]) -> Result<String> {
         .zip(args)
         .map(|(&k, a)| word(k, a))
         .collect::<Result<Vec<_>>>()?;
-    // One pass over the template: an argument holding "{1}" is copied, never re-expanded.
+    // One pass over the template: an argument holding "{1}" is copied, never re-expanded. Only
+    // `{digits}` is a placeholder; any other brace ("{{json .}}", "${HOME}") is template text.
     let mut out = String::new();
     let mut rest = *template;
     while let Some(i) = rest.find('{') {
         out.push_str(&rest[..i]);
-        let (n, tail) = rest[i + 1..]
-            .split_once('}')
-            .and_then(|(n, t)| Some((n.parse::<usize>().ok()?, t)))
-            .ok_or_else(|| AppError::new("Internal", "bad extension command template"))?;
-        out.push_str(
-            words
-                .get(n)
-                .ok_or_else(|| AppError::new("Internal", "bad extension command template"))?,
-        );
-        rest = tail;
+        let after = &rest[i + 1..];
+        let digits = after
+            .find(|c: char| !c.is_ascii_digit())
+            .unwrap_or(after.len());
+        match after[..digits].parse::<usize>() {
+            Ok(n) if after[digits..].starts_with('}') => {
+                out.push_str(
+                    words.get(n).ok_or_else(|| {
+                        AppError::new("Internal", "bad extension command template")
+                    })?,
+                );
+                rest = &after[digits + 1..];
+            }
+            _ => {
+                out.push('{');
+                rest = after;
+            }
+        }
     }
     out.push_str(rest);
     Ok(out)
@@ -173,6 +188,7 @@ pub async fn ext_exec(
         .await
 }
 
+// shortcut: the repository URL is not confirmed anywhere in the repo; confirm it before release.
 /// Where "Report a problem…" sends the user. Fixed here so the webview needs no URL-opening permission.
 pub const ISSUES_URL: &str = "https://github.com/hopline/hopline/issues/new";
 
@@ -280,10 +296,28 @@ mod tests {
     }
 
     #[test]
+    fn other_braces_are_template_text() {
+        assert_eq!(
+            build("test", "braces", &["web".into()]).unwrap(),
+            "printf '%s' '{{json .}}' 'web' '${HOME}' '{x}'"
+        );
+    }
+
+    /// Every row uses each of its arguments and builds with a legal value for each kind.
+    #[test]
     fn production_rows_are_well_formed() {
         for (ext, cmd, kinds, template) in ALLOWED.iter().chain(TEST_ROWS) {
             let used = placeholders(template);
             assert_eq!(used, (0..kinds.len()).collect::<Vec<_>>(), "{ext}.{cmd}");
+            let args: Vec<String> = kinds
+                .iter()
+                .map(|k| match k {
+                    ArgKind::ContainerId => "a".into(),
+                    ArgKind::AbsPath => "/a".into(),
+                    ArgKind::Choice(l) => l[0].into(),
+                })
+                .collect();
+            assert!(build(ext, cmd, &args).is_ok(), "{ext}.{cmd}");
         }
     }
 

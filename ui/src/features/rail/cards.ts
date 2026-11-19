@@ -4,7 +4,7 @@ import type { Session } from "../../state/sessions";
 
 export type RailCardCtx = { host: HostSummary | null; session?: Session };
 export type RailCard = {
-  /** Namespaced: "core.host"; extensions later "<ext>.<card>". */
+  /** Namespaced: "core.host"; extensions "<ext>.<card>" (registered by `defineExtension`). */
   id: string;
   title: string;
   /** Default position. */
