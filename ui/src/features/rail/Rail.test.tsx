@@ -183,6 +183,22 @@ it("has no title row or hide button, and renders nothing when closed", () => {
   expect(container).toBeEmptyDOMElement();
 });
 
+// Second pass B-M8: the editor flyover hides the rail without unmounting it, so its cards keep their state (no
+// remount, no re-poll) when the flyover closes.
+it("the flyover hides the rail in place; its cards are the same nodes when it comes back", () => {
+  set({});
+  useUi.setState({ railOpen: true, editor: null });
+  render(<Rail tabId="hosts" hostId="h1" />);
+  const aside = screen.getByRole("complementary", { name: "Rail" });
+  const first = aside.querySelector("section");
+  act(() => useUi.setState({ editor: { kind: "identity", id: null } }));
+  expect(screen.queryByRole("complementary", { name: "Rail" })).toBeNull();
+  expect(aside).not.toBeVisible();
+  act(() => useUi.setState({ editor: null }));
+  expect(screen.getByRole("complementary", { name: "Rail" })).toBe(aside);
+  expect(aside.querySelector("section")).toBe(first);
+});
+
 it("hints when no host is selected", () => {
   render(<Rail tabId="hosts" hostId={null} />);
   expect(screen.getByText("Select a host to see its details")).toBeInTheDocument();

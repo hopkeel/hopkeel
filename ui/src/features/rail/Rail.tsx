@@ -196,6 +196,9 @@ export function Rail(props: RailProps) {
 }
 
 function RailCards({ tabId, hostId, session }: RailProps) {
+  // Closed by the user: unmounted (no card polls). Hidden by the editor flyover: kept mounted and hidden, so the cards
+  // keep their state and do not poll again when it closes (B-M8).
+  const userOpen = useUi((s) => s.railOpen);
   const open = useRailShown();
   const cardsOpen = useUi((s) => s.cardsOpen === tabId);
   const cardsBtn = useRef<HTMLButtonElement>(null);
@@ -209,7 +212,7 @@ function RailCards({ tabId, hostId, session }: RailProps) {
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const drag: Drag = { id: dragId, drop, setId: setDragId, setDrop };
-  if (!open) return null;
+  if (!userOpen) return null;
   const ctx = { host, session };
   const all = orderedCards(order);
   const rendered =
@@ -222,7 +225,7 @@ function RailCards({ tabId, hostId, session }: RailProps) {
   const shown = rendered.map((r) => r.card.id);
   const hidden = all.filter((c) => isHidden(hiddenMap, c)).length;
   return (
-    <aside aria-label="Rail" className="rail">
+    <aside aria-label="Rail" className="rail" hidden={!open}>
       <div className="rail-cards">
         {host || session ? (
           rendered.map(({ card, body }) => (

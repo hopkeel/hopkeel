@@ -130,12 +130,13 @@ it("the identity editor: a pasted key is dirty, and a fresh new identity starts 
   expect(screen.getByLabelText("Paste a private key")).toHaveValue("");
 });
 
-it("the rail is hidden while the flyover is open and comes back as it was", () => {
+it("the rail is hidden while the flyover is open, its toggle does nothing then, and it comes back as it was", () => {
   useUi.setState({ railOpen: true });
   const { result } = renderHook(() => useRailShown());
   expect(result.current).toBe(true);
   act(() => requestEditor({ kind: "identity", id: null }));
   expect(result.current).toBe(false);
+  toggleRail();
   act(() => requestEditor(null));
   expect(result.current).toBe(true);
   expect(useUi.getState().railOpen).toBe(true);
@@ -206,13 +207,6 @@ it("the title is neutral until the host loads", async () => {
   render(<EditorFlyover />);
   editHost();
   expect(screen.getByRole("dialog", { name: "Loading…" })).toBeInTheDocument();
-});
-
-it("the rail toggle does nothing while the flyover is open", () => {
-  useUi.setState({ railOpen: true });
-  act(() => requestEditor({ kind: "identity", id: null }));
-  toggleRail();
-  expect(useUi.getState().railOpen).toBe(true);
 });
 
 // Second pass A-I2: an editor whose entity changed under it (one rule with deleted): clean reloads, dirty is gone.

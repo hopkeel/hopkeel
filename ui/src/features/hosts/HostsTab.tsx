@@ -120,7 +120,8 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   useEffect(
     () =>
       onOpenEditor((kind, id) => {
-        if (kind === "host") requestEditor({ kind: "host", id: id ?? null, folder: pathNow.current });
+        // An existing host loads its own folder, so its target is ROOT, as from the list (no needless discard ask).
+        if (kind === "host") requestEditor({ kind: "host", id: id ?? null, folder: id ? ROOT : pathNow.current });
         else if (kind === "tunnels" && id) requestEditor({ kind: "host", id, folder: ROOT, section: "tunnels" });
         else if (kind === "import") setDlg({ k: "import" });
         else if (kind === "export") {

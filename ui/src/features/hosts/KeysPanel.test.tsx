@@ -80,11 +80,12 @@ it("the key name is the rename control (P71): no Rename button, pencil + name, E
   expect(within(detail).getByRole("button", { name: /^Rename key/ })).toHaveFocus();
 });
 
-it("Esc returns focus to the name; a name is trimmed, and blank after trimming is refused", async () => {
+it("Esc cancels a rename and returns focus to the name; a name is trimmed, and blank after trimming is refused", async () => {
   const detail = await openKey();
   await userEvent.click(within(detail).getByRole("button", { name: "Rename key ops-2020" }));
   await userEvent.keyboard("x{Escape}");
   expect(within(detail).getByRole("button", { name: "Rename key ops-2020" })).toHaveFocus();
+  expect(commands.renameKey).not.toHaveBeenCalled();
   await userEvent.click(within(detail).getByRole("button", { name: "Rename key ops-2020" }));
   await userEvent.keyboard("   {Enter}");
   expect(within(detail).getByRole("alert")).toHaveTextContent("Enter a name.");
@@ -93,11 +94,8 @@ it("Esc returns focus to the name; a name is trimmed, and blank after trimming i
   expect(commands.renameKey).toHaveBeenCalledWith("k1", "ops-c");
 });
 
-it("Esc cancels a rename; blur saves only a changed, valid name; an empty name shows an error", async () => {
+it("blur saves only a changed, valid name; an empty name shows an error", async () => {
   const detail = await openKey();
-  await userEvent.click(within(detail).getByRole("button", { name: "Rename key ops-2020" }));
-  await userEvent.keyboard("other{Escape}");
-  expect(within(detail).getByRole("button", { name: "Rename key ops-2020" })).toBeInTheDocument();
   await userEvent.click(within(detail).getByRole("button", { name: "Rename key ops-2020" }));
   await userEvent.tab(); // blur, unchanged
   expect(commands.renameKey).not.toHaveBeenCalled();

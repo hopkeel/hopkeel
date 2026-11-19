@@ -107,6 +107,16 @@ it("New host from the palette opens the host editor", async () => {
   act(() => showEditor(null));
 });
 
+// Second pass B-M7: editing an existing host from the palette always targets ROOT (the host's own folder is loaded),
+// so the same host opened from the list is the same target and never raises a needless discard prompt.
+it("Edit host from the palette targets the root folder whatever folder is open", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await screen.findByRole("treeitem", { name: /^staging/ }));
+  act(() => openEditor("host", "h1"));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: "h1", folder: [] });
+  act(() => showEditor(null));
+});
+
 it("a host the list forgot stays forgotten: filter out and back, or leave the folder and return", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   const aside = screen.getByRole("complementary", { name: "Rail" });
