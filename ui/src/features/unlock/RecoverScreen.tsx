@@ -2,9 +2,9 @@ import { useState, type FormEvent } from "react";
 import { isAppError } from "../../app/guards";
 import { commands } from "../../bindings";
 import { GateMark } from "./GateMark";
+import { length, MIN } from "./passphrase";
 import "./unlock.css";
 
-const MIN = 12;
 const MESSAGES: Record<string, string> = {
   WrongRecoveryKey: "That recovery key is not correct for this device. Check it and try again.",
 };
@@ -20,7 +20,7 @@ export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void
   async function submit(e: FormEvent) {
     e.preventDefault();
     // Code points, as the backend counts them (UTF-16 length would let some emoji through).
-    if ([...pass].length < MIN) return setErr(`Use at least ${MIN} characters.`);
+    if (length(pass) < MIN) return setErr(`Use at least ${MIN} characters.`);
     if (pass !== again) return setErr("The passphrases do not match.");
     setErr(null);
     setBusy(true);

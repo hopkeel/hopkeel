@@ -1,0 +1,16 @@
+.meter {
+  height: 4px;
+  border-radius: 2px;
+  background: var(--line);
+  overflow: hidden;
+}
+.meter > i {
+  display: block;
+  height: 100%;
+  width: 100%;
+  transform-origin: left;
+  background: var(--accent);
+  transition:
+    transform var(--t) var(--ease),
+    background-color var(--t) var(--ease);
+}

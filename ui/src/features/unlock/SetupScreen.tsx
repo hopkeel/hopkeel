@@ -2,17 +2,8 @@ import { useState, type FormEvent } from "react";
 import { isAppError } from "../../app/guards";
 import { commands } from "../../bindings";
 import { GateMark } from "./GateMark";
+import { LABELS, length, MIN, StrengthMeter, strength } from "./passphrase";
 import "./unlock.css";
-
-const MIN = 12;
-/** Length plus character classes; 0..4. */
-function strength(p: string) {
-  const classes = [/[a-z]/, /[A-Z]/, /\d/, /[^A-Za-z0-9]/].filter((r) => r.test(p)).length;
-  const n = [...p].length;
-  return Math.min(4, (n >= MIN ? 1 : 0) + (n >= 16 ? 1 : 0) + (classes >= 3 ? 1 : 0) + (n >= 20 ? 1 : 0));
-}
-const LABELS = ["Too short", "Weak", "Fair", "Good", "Strong"];
-const COLORS = ["var(--danger)", "var(--danger)", "var(--warning)", "var(--accent)", "var(--accent)"];
 
 export function SetupScreen({ onDone }: { onDone: (recoveryKey: string) => void }) {
   const [pass, setPass] = useState("");
@@ -25,8 +16,7 @@ export function SetupScreen({ onDone }: { onDone: (recoveryKey: string) => void 
 
   async function submit(e: FormEvent) {
     e.preventDefault();
-    // Code points, as the backend counts them (UTF-16 length would let some emoji through).
-    if ([...pass].length < MIN) return setErr(`Use at least ${MIN} characters.`);
+    if (length(pass) < MIN) return setErr(`Use at least ${MIN} characters.`);
     if (pass !== again) return setErr("The passphrases do not match.");
     setErr(null);
     setBusy(true);
@@ -50,17 +40,7 @@ export function SetupScreen({ onDone }: { onDone: (recoveryKey: string) => void 
           Passphrase
           <input type="password" autoComplete="new-password" value={pass} onChange={(e) => setPass(e.target.value)} />
         </label>
-        <div
-          role="meter"
-          aria-label="Passphrase strength"
-          aria-valuemin={0}
-          aria-valuemax={4}
-          aria-valuenow={s}
-          aria-valuetext={pass ? LABELS[s] : "Empty"}
-          className="meter"
-        >
-          <i style={{ transform: `scaleX(${pass ? Math.max(s, 0.1) / 4 : 0})`, background: COLORS[s] }} />
-        </div>
+        <StrengthMeter value={pass} />
         <p aria-hidden="true">{pass ? LABELS[s] : " "}</p>
         <label>
           Confirm passphrase
