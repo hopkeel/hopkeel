@@ -1,4 +1,4 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -137,6 +137,18 @@ if (scenario === "states") {
     const local = s.open({ local: true });
     focus = scenario === "local" ? local : null;
   }
+} else if (scenario.startsWith("titles")) {
+  // Task 33: program titles. prod-db runs vim (an SSH title), staging-web a long command that truncates, and the local
+  // tab shows its foreground fallback (sleep). "titles" selects prod-db, "titles-local" the local tab (its rail).
+  const prod = s.open({ hostId: "h-prod-db" }, "prod-db");
+  up(prod, ["bastion-eu", "db-jump", "prod-db"]);
+  s.setOscTitle(prod, "vim app.toml");
+  const stg = s.open({ hostId: "h-staging" }, "staging-web");
+  up(stg, ["jump-stg", "staging-web"]);
+  s.setOscTitle(stg, "tail -f /var/log/nginx/access.log /var/log/nginx/error.log --retry");
+  const local = s.open({ local: true });
+  s.applyEvent(local, { type: "Foreground", data: { name: "sleep" } });
+  focus = scenario === "titles" ? prod : local;
 } else if (scenario.startsWith("totp")) {
   // TotpSsh board (Task 31): prod-db up with its One-time code rail card; totp-editor opens its editor, totp-prompt
   // shows the keyboard-interactive prompt with the code filled from the vault.
