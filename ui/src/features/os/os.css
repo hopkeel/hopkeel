@@ -34,5 +34,4 @@
 .osg .dot[data-state="failed"] {
   width: 6px;
   height: 6px;
-  border: 0;
 }

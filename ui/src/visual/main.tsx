@@ -1,9 +1,10 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
 // oxlint-disable-next-line import/no-unassigned-import -- the real entry point: fonts, tokens, theme and <App/>
 import "../main";
+import { rememberOs } from "../features/os/osCache";
 import { registerRailCard } from "../features/rail/cards";
 import { useSessions } from "../state/sessions";
 import { TABS_KEY } from "../state/tabs";
@@ -65,6 +66,28 @@ if (scenario === "states") {
       active: null,
     }),
   );
+} else if (scenario === "os" || scenario === "os-hosts") {
+  // OsGlyphs board: detected OSes in the cache ("today 10:02"); new-box never detected. Tabs: prod-db up (active),
+  // staging-web connecting, edge-proxy failed, build-win restored idle. os-hosts shows the Hosts tab instead.
+  const at = new Date().setHours(10, 2, 0, 0);
+  const os = (id: string, pretty: string, kernel: string, id_like: string[] = []) => ({
+    id,
+    id_like,
+    pretty,
+    kernel,
+    arch: "x86_64",
+  });
+  rememberOs("o-prod", os("ubuntu", "Ubuntu 24.04 LTS", "Linux 6.8", ["debian"]), at);
+  rememberOs("o-stg", os("rocky", "Rocky Linux 9.4", "Linux 5.14.0", ["rhel", "centos", "fedora"]), at);
+  rememberOs("o-edge", os("alpine", "Alpine 3.20", "Linux 6.6.32"), at);
+  rememberOs("o-win", os("", "Windows Server 2022", "MINGW64_NT-10.0-20348 3.5.4"), at);
+  const prod = s.open({ hostId: "o-prod" }, "prod-db");
+  up(prod, ["prod-db"]);
+  s.open({ hostId: "o-stg" }, "staging-web");
+  const edge = s.open({ hostId: "o-edge" }, "edge-proxy");
+  s.fail(edge, { kind: "Ssh", message: "connection refused" });
+  s.restore([{ target: { hostId: "o-win", quick: null }, title: "build-win", pinned: false }]);
+  focus = scenario === "os" ? prod : null;
 } else if (scenario === "settings" || scenario === "identity") {
   // identity: New identity in the Keychain (auth = key, Key source = Generate new). settings: Settings › General.
 } else {

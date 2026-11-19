@@ -48,6 +48,15 @@ const RESTORE_HOSTS: HostSummary[] = [
   host({ id: "r-api", label: "api-1", hostname: "10.2.0.9" }),
 ];
 
+// The OsGlyphs board's hosts (Task 27).
+export const OS_HOSTS: HostSummary[] = [
+  host({ id: "o-prod", label: "prod-db", hostname: "10.0.4.12" }),
+  host({ id: "o-stg", label: "staging-web", hostname: "10.2.0.8" }),
+  host({ id: "o-edge", label: "edge-proxy", hostname: "192.168.1.2" }),
+  host({ id: "o-win", label: "build-win", hostname: "10.9.0.7" }),
+  host({ id: "o-new", label: "new-box", hostname: "10.9.0.3" }),
+];
+
 const SCREEN = [
   "deploy@prod-db:~$ uptime",
   " 10:02:41 up 41 days,  3:12,  2 users,  load average: 0.31, 0.27, 0.22",
@@ -75,7 +84,11 @@ let next = 0;
 const enc = new TextEncoder();
 const RESULTS: Record<string, unknown> = {
   app_status: "Unlocked",
-  list_hosts: location.search.includes("s=restore") ? RESTORE_HOSTS : HOSTS,
+  list_hosts: location.search.includes("s=restore")
+    ? RESTORE_HOSTS
+    : location.search.includes("s=os")
+      ? OS_HOSTS
+      : HOSTS,
   list_views: [],
   recent_hosts: [],
   list_identities: [],
@@ -93,6 +106,7 @@ mockIPC(
       // The states scenario keeps staging-web connecting.
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       if (a.hostId === "h-staging" && location.search.includes("s=states")) return new Promise(() => {});
+      if (a.hostId === "o-stg") return new Promise(() => {});
       const data = a.onData;
       const bytes = enc.encode(location.search.includes("s=colour") ? COLOUR_SCREEN : SCREEN);
       if (data instanceof Channel) setTimeout(() => data.onmessage(bytes.buffer), 50);
