@@ -78,6 +78,7 @@ export function TwoStepSetupPanel({
     <form className="ts-panel" onSubmit={submit} aria-label="Set up two-step unlock">
       <div className="ts-qr-col">
         <ScanCode width={setup.qr_width} dark={setup.qr_dark} />
+        <span className="set-note">Scan with your app</span>
       </div>
       <div className="ts-body">
         <span className="ts-title">Set up two-step unlock</span>

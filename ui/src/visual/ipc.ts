@@ -127,10 +127,49 @@ const TOTP_RESULTS: Record<string, unknown> = {
   list_identities: [{ id: "i-deploy", label: "deploy-ed25519", username: "deploy", auth_type: "key" }],
 };
 
+// Task 32: the Security board's two-step views. The scan code is the board's 25×25 illustration (the real one comes
+// from the backend's qrcode matrix); unlock-code* starts at the one-time code step.
+const BOARD_QR = [
+  "1111111011111011001111111",
+  "1000001011101101101000001",
+  "1011101000010001001011101",
+  "1011101001110110001011101",
+  "1011101010000001001011101",
+  "1000001011001111101000001",
+  "1111111000001110001111111",
+  "0000000000100011100000000",
+  "1000011010011001110010001",
+  "0110000100111101110110010",
+  "0001111011001000101100000",
+  "1000010100001000111111000",
+  "1001001010001101110101110",
+  "0100011101110011000110110",
+  "0010101100110111111101011",
+  "1110011010100100010001111",
+  "1011100011111110001011111",
+  "0000000011100000011010010",
+  "1111111000000011111000000",
+  "1000001011101000110000111",
+  "1011101001011101001100111",
+  "1011101000010011011111010",
+  "1011101000111110101101100",
+  "1000001010011011110010101",
+  "1111111011111111000110111",
+].join("");
+const TWO_STEP_ON = location.search.includes("s=security-on");
+const TWO_STEP_RESULTS: Record<string, unknown> = {
+  two_step_status: { on: TWO_STEP_ON, set_up_at: TWO_STEP_ON ? Date.UTC(2026, 10, 6, 12) / 1000 : null },
+  begin_two_step_setup: {
+    key: "JBSW Y3DP EHPK 3PXP Q4XA",
+    qr_width: 25,
+    qr_dark: [...BOARD_QR].map((c) => c === "1"),
+  },
+};
+
 let next = 0;
 const enc = new TextEncoder();
 const RESULTS: Record<string, unknown> = {
-  app_status: "Unlocked",
+  app_status: location.search.includes("s=unlock-code") ? "NeedsCode" : "Unlocked",
   list_hosts: location.search.includes("s=restore")
     ? RESTORE_HOSTS
     : location.search.includes("s=os")
@@ -157,6 +196,14 @@ mockIPC(
       return `backend-${next++}`;
     }
     if (cmd === "passphrase_age_days") return 12;
+    if (cmd in TWO_STEP_RESULTS) return TWO_STEP_RESULTS[cmd];
+    if (cmd === "submit_unlock_code") {
+      // Task 32: 000000 is wrong, 111111 locks out for 30 s, anything else unlocks.
+      const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
+      if (a.code === "000000") return { type: "Wrong" };
+      if (a.code === "111111") return { type: "LockedOut", data: 30 };
+      return { type: "Unlocked" };
+    }
     if (TOTP && cmd === "get_folder_settings") {
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       const prod = Array.isArray(a.folder) && a.folder.length === 1 && a.folder[0] === "prod";

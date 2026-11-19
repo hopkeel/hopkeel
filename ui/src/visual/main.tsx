@@ -1,4 +1,4 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|totp|totp-editor|totp-prompt`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -142,7 +142,9 @@ if (scenario === "states") {
   // shows the keyboard-interactive prompt with the code filled from the vault.
   focus = s.open({ hostId: "h-prod-db" }, "prod-db");
   up(focus, ["bastion-eu", "db-jump", "prod-db"]);
-} else if (scenario === "settings" || scenario === "identity" || scenario === "security") {
+} else if (scenario === "unlock-code") {
+  // Task 32: the one-time code step (app_status is NeedsCode); the capture script types into it.
+} else if (scenario === "settings" || scenario === "identity" || scenario.startsWith("security")) {
   // identity: New identity in the Keychain (auth = key, Key source = Generate new). settings: Settings › General.
   // security: Settings › Security (Task 30); the capture script opens the dialog.
 } else {
@@ -190,6 +192,10 @@ const openHostEditor = () => {
   requestAnimationFrame(openHostEditor);
 };
 const settle = () => {
+  if (scenario === "unlock-code") {
+    if (!document.querySelector(".code-input")) return void requestAnimationFrame(settle);
+    return ready();
+  }
   const tab = focus ? document.getElementById(`tab-${focus}`) : document.getElementById("tab-hosts");
   if (!tab) return void requestAnimationFrame(settle);
   tab.click();
@@ -197,7 +203,7 @@ const settle = () => {
   if (scenario === "identity") openIdentity();
   else if (scenario === "restore") restored();
   else if (scenario === "settings") openSettings();
-  else if (scenario === "security") openSecurity();
+  else if (scenario.startsWith("security")) openSecurity();
   else if (scenario === "totp-editor") openHostEditor();
   else if (scenario === "totp-prompt") {
     const kind = {

@@ -55,7 +55,7 @@ export function TwoStep({ onToast }: { readonly onToast: (text: string) => void 
             After your passphrase, Hopline asks for the 6-digit code from your authenticator app. Your recovery key
             still works without a code.
           </span>
-          {status && (
+          {status && !setup && (
             <span className="set-note ts-state">
               {!on ? "Off" : status.set_up_at === null ? "On" : `On · Set up on ${date(status.set_up_at)}`}
             </span>
