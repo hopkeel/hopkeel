@@ -101,22 +101,16 @@ impl UnlockCode {
         self.secret.to_base32()
     }
 
-    /// `otpauth://totp/Hopline:<device>?secret=…&issuer=Hopline&…`, for the scan code.
+    /// `otpauth://totp/Hopline:<device>?secret=…&issuer=Hopline`, for the scan code. The key always has the
+    /// defaults every app assumes (SHA1, 6 digits, 30 s), so they are left out: a shorter link is a smaller code.
     pub fn uri(&self, device_name: &str) -> SecretString {
-        let alg = match self.params.algorithm() {
-            Algorithm::Sha1 => "SHA1",
-            Algorithm::Sha256 => "SHA256",
-            Algorithm::Sha512 => "SHA512",
-        };
         let key = self.secret_base32();
-        let mut s = String::with_capacity(160 + device_name.len() * 3);
+        let mut s = String::with_capacity(80 + device_name.len() * 3);
         let _ = write!(
             s,
-            "otpauth://totp/{ISSUER}:{}?secret={}&issuer={ISSUER}&algorithm={alg}&digits={}&period={}",
+            "otpauth://totp/{ISSUER}:{}?secret={}&issuer={ISSUER}",
             percent_encode(device_name),
             key.expose_secret(),
-            self.params.digits(),
-            self.params.period()
         );
         SecretString::from(s)
     }

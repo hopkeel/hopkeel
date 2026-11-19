@@ -42,7 +42,6 @@ export function CodeBoxes({
         autoComplete="one-time-code"
         pattern="[0-9]*"
         spellCheck={false}
-        // oxlint-disable-next-line jsx-a11y/no-autofocus -- the code is the only thing to do on this step
         autoFocus={autoFocus}
         disabled={disabled}
         value={value}
@@ -51,7 +50,6 @@ export function CodeBoxes({
         onBlur={() => setFocused(false)}
       />
       {Array.from({ length: CODE_LEN }, (_, i) => (
-        // oxlint-disable-next-line react/no-array-index-key -- six fixed slots
         <span
           key={i}
           aria-hidden="true"

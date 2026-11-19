@@ -200,6 +200,7 @@ export function App() {
     useUi.setState({
       onLocked: () => {
         setPalette(false);
+        setNotice(null);
         setStatus("Locked");
       },
     });
@@ -251,6 +252,7 @@ export function App() {
       <RecoverScreen
         onUnlocked={() => {
           setRecovering(false);
+          setNotice(null);
           setStatus("Unlocked");
         }}
         onCancel={() => setRecovering(false)}

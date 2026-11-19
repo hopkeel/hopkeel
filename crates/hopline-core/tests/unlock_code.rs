@@ -162,6 +162,18 @@ fn recovery_turns_two_step_off() {
 }
 
 #[test]
+fn the_setup_link_fits_a_version_6_code() {
+    let uri = UnlockCode::generate(NOW).uri("workstation-01");
+    let m = qr_matrix(uri.expose_secret().as_bytes()).unwrap();
+    assert!(
+        m.version <= 6,
+        "version {} for {} bytes",
+        m.version,
+        uri.expose_secret().len()
+    );
+}
+
+#[test]
 fn qr_matrix_for_a_known_uri() {
     let uri =
         "otpauth://totp/Hopline:laptop?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Hopline";

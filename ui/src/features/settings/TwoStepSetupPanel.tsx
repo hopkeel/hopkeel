@@ -4,7 +4,7 @@ import { isAppError } from "../../app/guards";
 import { commands, type TwoStepSetup } from "../../bindings";
 import { CODE_LEN, CodeBoxes } from "../unlock/CodeBoxes";
 
-const QUIET = 2; // modules of light margin around the code, as on the board
+const QUIET = 4; // modules of light margin: the QR minimum (the board shows 2), so phones find the code
 
 /** The scan code, drawn from the backend's module matrix: one rect per dark module. */
 function ScanCode({ width, dark }: { readonly width: number; readonly dark: readonly boolean[] }) {
@@ -12,18 +12,15 @@ function ScanCode({ width, dark }: { readonly width: number; readonly dark: read
   return (
     <svg
       className="ts-qr"
-      width="150"
-      height="150"
+      width="160"
+      height="160"
       viewBox={`${-QUIET} ${-QUIET} ${size} ${size}`}
       role="img"
       aria-label="Setup code to scan with an authenticator app"
       shapeRendering="crispEdges"
     >
       <g fill="#0b0d10">
-        {dark.map((d, i) =>
-          // oxlint-disable-next-line react/no-array-index-key -- a fixed grid: the index is the module's position
-          d ? <rect key={i} x={i % width} y={Math.floor(i / width)} width="1" height="1" /> : null,
-        )}
+        {dark.map((d, i) => (d ? <rect key={i} x={i % width} y={Math.floor(i / width)} width="1" height="1" /> : null))}
       </g>
     </svg>
   );
