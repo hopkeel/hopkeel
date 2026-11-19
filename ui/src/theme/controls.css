@@ -19,10 +19,15 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+/* Visually hidden, still read. The -1px margin keeps it from adding a pixel of scroll height: the working
+   overlay's region is always mounted just below the full-height .shell. */
 .sr {
   position: absolute;
   width: 1px;
   height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
