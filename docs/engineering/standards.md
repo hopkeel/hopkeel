@@ -445,6 +445,16 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 
   **Why:** colour-blind users and users sensitive to motion. `review`
 
+- **A-08** Text or icon on a button (owner rule, 2026-11-19). **Text label:** primary or committing
+  actions (Upload, Save, Connect), every button in a dialog, destructive actions, and any verb with
+  no widely recognised glyph. **Icon only:** repeated per-row actions in dense lists (transfer
+  pause/resume, cancel, retry, reveal) and toolbar actions with standard glyphs (refresh, new
+  folder, view toggle); each gets an `aria-label` and a tooltip (A-02) and the same hit target as a
+  text button. **Icon + text:** only the single main action of a toolbar. A failed row keeps its
+  retry visible, not hover-only. Button labels never wrap (`white-space: nowrap`).
+
+  **Why:** dense lists stay scannable; decisions and destructive actions stay unambiguous. `review`
+
 ## Security and secrets
 
 - **SEC-01** Plaintext secrets never appear in zustand stores, `localStorage`, logs, error
