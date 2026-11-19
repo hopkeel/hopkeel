@@ -61,6 +61,15 @@ registerCommand({
   run: () => openEditor("host"),
 });
 registerCommand({
+  id: "editor.focus",
+  title: "Focus the editor",
+  keywords: ["flyover", "host", "identity", "folder", "switch"],
+  shortcut: "F6",
+  disabled: () => useUi.getState().editor === null,
+  // After the palette has closed and handed focus back.
+  run: () => void requestAnimationFrame(() => document.querySelector<HTMLElement>(".flyover")?.focus()),
+});
+registerCommand({
   id: "local.open",
   title: "Open local terminal",
   keywords: ["this device", "shell", "terminal", "local", "console"],

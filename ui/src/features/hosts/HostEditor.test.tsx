@@ -60,7 +60,7 @@ const open = async (hosts: never[] = []) => {
   vi.mocked(commands.listIdentities).mockResolvedValue(ids);
   onTestFinished(() => void vi.mocked(commands.listIdentities).mockImplementation(orig!));
   useHosts.setState({ identities: ids, hosts, vault: { id: "v", name: "personal" } });
-  render(<HostEditor hostId="h1" folder={[]} onClose={() => {}} />);
+  render(<HostEditor hostId="h1" folder={[]} onClose={() => {}} onSaved={() => {}} />);
   return screen.findByRole("group", { name: "Identity" });
 };
 const saved = () => vi.mocked(commands.saveHost).mock.lastCall![0];
@@ -113,7 +113,7 @@ it("HostEditor saves a trimmed username and hints when nothing resolves", async 
   const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
   vi.mocked(commands.getFolderSettings).mockResolvedValue(empty);
   onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
-  render(<HostEditor hostId="h1" folder={[]} onClose={() => {}} />);
+  render(<HostEditor hostId="h1" folder={[]} onClose={() => {}} onSaved={() => {}} />);
   const user = await screen.findByLabelText("Username");
   expect(user).toHaveAttribute("placeholder", "e.g. admin");
   expect(screen.getByText(/will need a username or an identity/)).toBeInTheDocument();

@@ -1,14 +1,13 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { commands, type ViewForm } from "../../bindings";
 import { bulk, mutate, useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
-import { onOpenEditor } from "../../state/ui";
+import { onOpenEditor, requestEditor } from "../../state/ui";
 import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
-import { FolderSettingsEditor } from "./FolderSettingsEditor";
 import { FolderTree, moveFolderTo, selKey, within, type Sel } from "./FolderTree";
-import { HostEditor, splitPath } from "./HostEditor";
+import { splitPath } from "./HostEditor";
 import { HostTable } from "./HostTable";
 import { ExportDialog } from "./ExportDialog";
 import { ImportDialog } from "./ImportDialog";
@@ -20,8 +19,6 @@ import { useRuns } from "../snippets/runs";
 import { Icon, IconButton } from "../../app/icons";
 
 type Dlg =
-  | { k: "host"; id: string | null; section?: "tunnels" }
-  | { k: "folder" }
   | { k: "view"; view: ViewForm | null }
   | { k: "import" }
   | { k: "export"; ids: string[] }
@@ -118,12 +115,13 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // The palette's New host and Import open their dialog here.
+  // The palette's New host and Import open here; a new host goes in the folder open in this tab.
+  const pathNow = useRef<string[]>(ROOT);
   useEffect(
     () =>
       onOpenEditor((kind, id) => {
-        if (kind === "host") setDlg({ k: "host", id: id ?? null });
-        else if (kind === "tunnels" && id) setDlg({ k: "host", id, section: "tunnels" });
+        if (kind === "host") requestEditor({ kind: "host", id: id ?? null, folder: pathNow.current });
+        else if (kind === "tunnels" && id) requestEditor({ kind: "host", id, folder: ROOT, section: "tunnels" });
         else if (kind === "import") setDlg({ k: "import" });
         else if (kind === "export") {
           // The checked hosts, which the Hosts tab mirrors into `useRuns` (as for "Run on selected hosts…").
@@ -185,6 +183,9 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const railIds = picked.sel.length ? picked.sel : picked.current ? [picked.current] : [];
   const open = (id: string) => useSessions.getState().open({ hostId: id }, hosts.find((h) => h.id === id)?.label);
   const path = sel.kind === "folder" ? sel.path : ROOT;
+  useEffect(() => {
+    pathNow.current = path;
+  }, [path]);
   const allFolders = [...new Set([...hosts.map((h) => h.folder.join("/")), ...extraFolders.map((f) => f.join("/"))])]
     .filter(Boolean)
     .sort();
@@ -270,7 +271,11 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
             </div>
             {sel.kind === "folder" && path.length > 0 && (
               <>
-                <IconButton icon="settings" label="Folder settings" onClick={() => setDlg({ k: "folder" })} />
+                <IconButton
+                  icon="settings"
+                  label="Folder settings"
+                  onClick={() => requestEditor({ kind: "folder", folder: path })}
+                />
                 <button className="btn btn-sm" onClick={() => setDlg({ k: "movefolder" })}>
                   Move folder…
                 </button>
@@ -283,7 +288,10 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
               Import
             </button>
             <IconButton icon="add" label="New folder" onClick={() => setDlg({ k: "newfolder" })} />
-            <button className="btn btn-sm btn-primary" onClick={() => setDlg({ k: "host", id: null })}>
+            <button
+              className="btn btn-sm btn-primary"
+              onClick={() => requestEditor({ kind: "host", id: null, folder: path })}
+            >
               <Icon name="add" />
               New host
             </button>
@@ -316,7 +324,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           connected={connected}
           connecting={connecting}
           onOpen={open}
-          onEdit={(id) => setDlg({ k: "host", id })}
+          onEdit={(id) => requestEditor({ kind: "host", id, folder: ROOT })}
           onDuplicate={duplicate}
           onMove={(ids) => setDlg({ k: "move", ids })}
           onAddTag={(ids) => setDlg({ k: "tag", ids })}
@@ -329,10 +337,6 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       </main>
       <Rail tabId="hosts" hostId={railIds.length === 1 ? (railIds[0] ?? null) : null} />
 
-      {dlg?.k === "host" && (
-        <HostEditor hostId={dlg.id} folder={path} section={dlg.section} onClose={() => setDlg(null)} />
-      )}
-      {dlg?.k === "folder" && <FolderSettingsEditor folder={path} onClose={() => setDlg(null)} />}
       {dlg?.k === "view" && (
         <ViewEditor
           view={dlg.view}

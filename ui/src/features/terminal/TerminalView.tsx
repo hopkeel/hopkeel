@@ -11,7 +11,7 @@ import { ConnectLayer } from "../connect/ConnectLayer";
 import { IS_MAC } from "../../app/platform";
 import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
 import { useHosts } from "../../state/hosts";
-import { useUi } from "../../state/ui";
+import { useRailShown } from "../../state/ui";
 import {
   focusNeighbor,
   holdUserInput,
@@ -48,7 +48,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   // How many of the session's warnings the user has dismissed; a later warning shows again.
   const [seenWarnings, setSeenWarnings] = useState(0);
   const refit = useRef(() => {});
-  const railOpen = useUi((x) => x.railOpen);
+  const railOpen = useRailShown();
   // The panel changes the terminal's width; fit after that commit rather than wait for the observer.
   useEffect(() => {
     refit.current();

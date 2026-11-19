@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } fr
 import { PanelBoundary } from "../../app/PanelBoundary";
 import { useHosts } from "../../state/hosts";
 import { useExtVersion } from "../../extensions/prefs";
-import { openExtensionSettings, setCardsOpen, useUi } from "../../state/ui";
+import { openExtensionSettings, setCardsOpen, useRailShown, useUi } from "../../state/ui";
 import { Checklist, GripIcon } from "./Checklist";
 import type { RailCard, RailCardCtx } from "./cards";
 import { runningByHost, useTunnels } from "../tunnels/store";
@@ -196,7 +196,7 @@ export function Rail(props: RailProps) {
 }
 
 function RailCards({ tabId, hostId, session }: RailProps) {
-  const open = useUi((s) => s.railOpen);
+  const open = useRailShown();
   const cardsOpen = useUi((s) => s.cardsOpen === tabId);
   const cardsBtn = useRef<HTMLButtonElement>(null);
   const hiddenMap = useRailPrefs((p) => p.hidden);

@@ -65,7 +65,7 @@
   color: var(--text-dim);
   font-size: 11px;
 }
-:is(.hosts-tab, .keychain, .dlg) :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
+:is(.hosts-tab, .keychain, .dlg, .flyover) :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea) {
   background: var(--ground);
   color: var(--text);
   border: 1px solid var(--border);
@@ -380,6 +380,76 @@ textarea {
   background: var(--line);
 }
 
+/* Editor flyover: docked right under the title bar, full height, no backdrop (non-modal). */
+.flyover {
+  position: relative;
+  flex: none;
+  max-width: 60vw;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface);
+  border-left: 1px solid var(--border);
+}
+.flyover:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.flyover > .sp-vdiv {
+  position: absolute;
+  inset: 0 auto 0 -4px;
+  z-index: 1;
+  border: 0;
+  background: transparent;
+}
+.flyover-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 12px 12px 20px;
+  border-bottom: 1px solid var(--line);
+}
+.flyover-head h2 {
+  flex: 1;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font: 600 16px var(--font-head);
+}
+.flyover-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.flyover-body p {
+  margin: 0;
+  color: var(--text-dim);
+  line-height: 1.5;
+}
+.flyover-foot {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  padding: 12px 20px;
+  border-top: 1px solid var(--line);
+}
+.flyover-foot .btn {
+  white-space: nowrap;
+}
+/* 380–60% wide: the folder editor's inheritance aside goes below its form. */
+.flyover .editor-split {
+  grid-template-columns: minmax(0, 1fr);
+}
+.flyover .irow {
+  grid-template-columns: 100px minmax(0, 1fr) auto;
+}
+
 /* Editors */
 .dlg-wide {
   width: min(860px, calc(100vw - 32px));
@@ -544,7 +614,7 @@ textarea {
 }
 .kc-ids {
   display: grid;
-  grid-template-columns: 280px minmax(0, 1fr);
+  grid-template-columns: minmax(0, 420px);
   gap: 20px;
   align-items: start;
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type FolderSettingsForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useHosts } from "../../state/hosts";
@@ -9,8 +9,8 @@ import {
   EnvRow,
   IdentitySelect,
   InheritRow,
+  Flyover,
   JumpPicker,
-  Modal,
   TerminalEditor,
   fromIdentityChoice,
   identityChoice,
@@ -26,6 +26,7 @@ import {
   same,
   termText,
   type Level,
+  useEditorDirty,
 } from "./common";
 import { ProxyRow, inheritedProxy } from "./ProxyRow";
 import { HostTunnels } from "../tunnels/HostTunnels";
@@ -33,13 +34,24 @@ import { HostTunnels } from "../tunnels/HostTunnels";
 const under = (f: string[], path: string[]) => path.length >= f.length && f.every((s, i) => path[i] === s);
 
 /** Settings every host in `folder` inherits; shows the chain above and how many hosts override login. */
-export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; onClose: () => void }) {
+export function FolderSettingsEditor({
+  folder,
+  onClose,
+  onSaved,
+}: {
+  folder: string[];
+  /** Cancel, ×, Esc: the host asks first when there are unsaved changes. */
+  onClose: () => void;
+  onSaved: () => void;
+}) {
+  const formId = useId();
   const hosts = useHosts((s) => s.hosts);
   const [chain, setChain] = useState<Level[]>([]);
   const [f, setF] = useState<FolderSettingsForm | null>(null);
   const [env, setEnv] = useState("");
   const [overriding, setOverriding] = useState<string[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  const [initial, setInitial] = useState<unknown>(null);
   const totpTarget = useMemo<TotpTarget>(() => ({ type: "Folder", value: folder }), [folder]);
   const inside = hosts.filter((h) => under(folder, h.folder));
   const subfolders = new Set(inside.filter((h) => h.folder.length > folder.length).map((h) => h.folder[folder.length]))
@@ -54,12 +66,12 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
         if (!last) return;
         setChain(c.slice(0, -1));
         const own = last.s;
+        const ownEnv = Object.entries(own.env ?? {})
+          .map(([k, v]) => `${k}=${v}`)
+          .join("\n");
         setF(own);
-        setEnv(
-          Object.entries(own.env ?? {})
-            .map(([k, v]) => `${k}=${v}`)
-            .join("\n"),
-        );
+        setEnv(ownEnv);
+        setInitial({ f: own, env: ownEnv });
       },
       (e) => setErr(errText(e)),
     );
@@ -72,9 +84,10 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
   }, [folder]);
 
   const name = levelName(folder);
+  useEditorDirty(f !== null && !same({ f, env }, initial) ? name : null);
   if (!f)
     return (
-      <Modal title={`Folder settings: ${name}`} onClose={onClose}>
+      <Flyover title={`Folder: ${name}`} onClose={onClose}>
         {err ? (
           <p role="alert" className="err">
             {err}
@@ -82,7 +95,7 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
         ) : (
           <p>Loading…</p>
         )}
-      </Modal>
+      </Flyover>
     );
   const set = (p: Partial<FolderSettingsForm>) => setF({ ...f, ...p });
   const inhId = inheritedIdentity(chain);
@@ -103,11 +116,24 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
     };
     const e = await mutate(() => commands.saveFolderSettings(folder, form));
     if (e) setErr(e);
-    else onClose();
+    else onSaved();
   }
 
   return (
-    <Modal title={`Folder settings: ${name}`} onClose={onClose} wide>
+    <Flyover
+      title={`Folder: ${name}`}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form={formId} className="btn btn-primary">
+            Save
+          </button>
+        </>
+      }
+    >
       <p>
         Every host in {name} gets these settings.
         {parent && (
@@ -120,6 +146,7 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
       </p>
       <div className="editor-split">
         <form
+          id={formId}
           className="editor"
           onSubmit={(e) => {
             e.preventDefault();
@@ -172,14 +199,6 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
               {err}
             </p>
           )}
-          <div className="dlg-actions">
-            <button type="button" className="btn" onClick={onClose}>
-              Cancel
-            </button>
-            <button type="submit" className="btn btn-primary">
-              Save
-            </button>
-          </div>
         </form>
         <aside className="chain" aria-label="Inheritance">
           <h3>How login reaches each host</h3>
@@ -214,6 +233,6 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
       </div>
       {/* Saved on their own, like a host's; every host below inherits them. */}
       <HostTunnels folder={folder} />
-    </Modal>
+    </Flyover>
   );
 }

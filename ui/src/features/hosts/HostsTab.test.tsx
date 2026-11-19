@@ -59,7 +59,7 @@ vi.mock("../../bindings", () => ({
 const save = vi.hoisted(() => vi.fn(async (): Promise<string | null> => "/home/me/config"));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save }));
 import { commands } from "../../bindings";
-import { openEditor } from "../../state/ui";
+import { openEditor, showEditor, useUi } from "../../state/ui";
 import { HostsTab } from "./HostsTab";
 
 beforeEach(() => vi.mocked(commands.moveHost).mockClear());
@@ -102,7 +102,9 @@ it("New host from the palette opens the host editor", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   await screen.findByRole("row", { name: /^db-1\b/ });
   act(() => openEditor("host"));
-  expect(await screen.findByRole("dialog", { name: /host/i })).toBeInTheDocument();
+  // The flyover lives in Shell; HostsTab hands it the folder open here.
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: null, folder: [] });
+  act(() => showEditor(null));
 });
 
 it("a host the list forgot stays forgotten: filter out and back, or leave the folder and return", async () => {

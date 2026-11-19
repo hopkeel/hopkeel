@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { hasTab, useSessions } from "../state/sessions";
-import { toggleRail, useUi } from "../state/ui";
+import { toggleRail, useRailShown, useUi } from "../state/ui";
 import { AttentionPill } from "../features/files/Attention";
 import { togglePane, usePaneOpen, useSideCtx } from "../features/sidepane/useSidePane";
 import { IS_MAC } from "./platform";
@@ -36,7 +36,7 @@ export function TitleBar({ children, right }: { children?: ReactNode; right?: Re
 
 /** Right side of the bar: the palette pill and the rail toggle. */
 export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
-  const railOpen = useUi((s) => s.railOpen);
+  const railOpen = useRailShown();
   const active = useUi((s) => s.active);
   const isSession = useSessions((s) => hasTab(s.sessions, active));
   const viewsOpen = usePaneOpen(active);

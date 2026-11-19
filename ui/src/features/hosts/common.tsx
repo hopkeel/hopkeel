@@ -1,11 +1,15 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { useId, useState, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { commands, type FolderSettingsForm, type KeyType, type TerminalForm } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSettings } from "../../state/tabs";
+import { setFlyoverWidth, useUi } from "../../state/ui";
+import { IconButton } from "../../app/icons";
+import { Separator } from "../sidepane/Separator";
 import { THEMES, THEME_IDS, isThemeId } from "../terminal/themes";
 import { DIALOG_MODAL } from "../prompts/dialog";
 import "../prompts/prompts.css";
+import "../sidepane/sidepane.css";
 import "./hosts.css";
 
 /** Base UI dialog shell shared by the editors. */
@@ -31,6 +35,113 @@ export function Modal({
       </Dialog.Portal>
     </Dialog.Root>
   );
+}
+
+const FLY_MIN = 380;
+const FLY_STEP = 16;
+const flyMax = () => Math.max(FLY_MIN, Math.round(window.innerWidth * 0.6));
+const clampFly = (w: number) => Math.min(flyMax(), Math.max(FLY_MIN, w));
+
+/**
+ * The editors' side flyover: docked right below the title bar, non-modal (no backdrop, no focus trap), so the list,
+ * terminals and other tabs stay usable for copying. A plain region, not Base UI's Dialog: it sits in the layout so
+ * the content narrows, and it must never match OPEN_DIALOG, which would make the page inert. Esc closes it only
+ * with focus inside; F6 moves focus between it and the main area (not from a terminal: htop and mc use F6).
+ */
+export function Flyover({
+  title,
+  onClose,
+  footer,
+  children,
+}: {
+  title: string;
+  onClose: () => void;
+  footer?: ReactNode;
+  children: ReactNode;
+}) {
+  const titleId = useId();
+  const box = useRef<HTMLElement>(null);
+  const width = clampFly(useUi((s) => s.flyoverWidth));
+  const dragFrom = useRef(width);
+  // Latest onClose for the native Esc listener, which is bound once.
+  const close = useRef(onClose);
+  useEffect(() => {
+    close.current = onClose;
+  });
+
+  // Focus moves in on open and back to the invoking control on close; F6 swaps with the last place outside.
+  useEffect(() => {
+    const invoker = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    let outside = invoker;
+    box.current?.focus();
+    const onFocus = (e: FocusEvent) => {
+      if (e.target instanceof HTMLElement && !box.current?.contains(e.target)) outside = e.target;
+    };
+    const onKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "F6" || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
+      if (e.target instanceof Element && e.target.closest(".xterm")) return;
+      e.preventDefault();
+      if (box.current?.contains(document.activeElement)) {
+        const back = outside?.isConnected
+          ? outside
+          : document.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+        back?.focus();
+      } else box.current?.focus();
+    };
+    // Native, on the region itself: dialogs raised from inside (portaled elsewhere in the DOM) keep their own Esc.
+    const onEsc = (e: globalThis.KeyboardEvent) => {
+      if (e.key !== "Escape" || e.defaultPrevented) return;
+      e.preventDefault();
+      close.current();
+    };
+    const el = box.current;
+    el?.addEventListener("keydown", onEsc);
+    window.addEventListener("focusin", onFocus);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      el?.removeEventListener("keydown", onEsc);
+      window.removeEventListener("focusin", onFocus);
+      window.removeEventListener("keydown", onKey);
+      if (invoker?.isConnected) invoker.focus();
+    };
+  }, []);
+
+  return (
+    <section
+      ref={box}
+      role="dialog"
+      aria-modal="false"
+      aria-labelledby={titleId}
+      className="flyover"
+      style={{ width }}
+      tabIndex={-1}
+    >
+      <Separator
+        orientation="vertical"
+        label="Resize editor"
+        now={width}
+        min={FLY_MIN}
+        max={flyMax()}
+        onStep={(dir) => setFlyoverWidth(clampFly(width - dir * FLY_STEP))}
+        onDragStart={() => (dragFrom.current = width)}
+        onDrag={(d) => setFlyoverWidth(clampFly(dragFrom.current - d))}
+      />
+      <header className="flyover-head">
+        <h2 id={titleId}>{title}</h2>
+        <IconButton icon="close" label="Close editor" onClick={onClose} />
+      </header>
+      <div className="flyover-body">{children}</div>
+      {footer && <footer className="flyover-foot">{footer}</footer>}
+    </section>
+  );
+}
+
+/** Reports the open editor's unsaved state to the flyover host: its name while dirty, null when clean. */
+export function useEditorDirty(name: string | null) {
+  useEffect(() => {
+    useUi.setState({ editorDirty: name });
+    return () => useUi.setState({ editorDirty: null });
+  }, [name]);
 }
 
 /** Destructive confirmation; never `window.confirm`. */

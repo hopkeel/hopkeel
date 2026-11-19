@@ -34,7 +34,7 @@ import { FolderSettingsEditor } from "./FolderSettingsEditor";
 
 it("the agent row inherits from the folder above, shows the warning, and saves an override", async () => {
   useHosts.setState({ identities: [], hosts: [], vault: { id: "v", name: "personal" } });
-  render(<FolderSettingsEditor folder={["prod", "db"]} onClose={() => {}} />);
+  render(<FolderSettingsEditor folder={["prod", "db"]} onClose={() => {}} onSaved={() => {}} />);
   const box = await screen.findByRole("checkbox", { name: "Forward my SSH agent" });
   expect(box).toBeChecked();
   expect(screen.getByRole("group", { name: "Agent forwarding" })).toHaveTextContent("from prod");

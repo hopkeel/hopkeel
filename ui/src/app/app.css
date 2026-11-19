@@ -441,9 +441,15 @@
 .wc:focus-visible {
   outline-offset: -2px;
 }
-.panels {
+/* The panels and the editor flyover side by side: an open flyover narrows the panels, it never covers them. */
+.work {
   flex: 1;
   min-height: 0;
+  display: flex;
+}
+.panels {
+  flex: 1;
+  min-width: 0;
   position: relative;
 }
 .panel {

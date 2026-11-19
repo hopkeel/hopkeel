@@ -27,7 +27,7 @@ import { commands } from "../../bindings";
 import { IdentityEditor } from "./IdentityEditor";
 
 it("IdentityEditor never renders password value", async () => {
-  render(<IdentityEditor identityId="i1" onDone={() => {}} />);
+  render(<IdentityEditor identityId="i1" onClose={() => {}} onSaved={() => {}} />);
   const pw = await screen.findByLabelText(/new password/i);
   expect(pw).toHaveAttribute("type", "password");
   expect(pw).toHaveValue("");
@@ -40,24 +40,13 @@ it("IdentityEditor never renders password value", async () => {
   await waitFor(() => expect(pw).toHaveValue(""));
 });
 
-it("IdentityEditor clears a pasted key when the selected identity changes", async () => {
-  const { rerender } = render(<IdentityEditor identityId={null} onDone={() => {}} />);
-  await userEvent.click(screen.getByLabelText("Import file or paste"));
-  await userEvent.type(screen.getByLabelText("Paste a private key"), "-----BEGIN KEY");
-  rerender(<IdentityEditor identityId="i1" onDone={() => {}} />);
-  await screen.findByDisplayValue("root");
-  rerender(<IdentityEditor identityId={null} onDone={() => {}} />);
-  await userEvent.click(screen.getByLabelText("Import file or paste"));
-  expect(screen.getByLabelText("Paste a private key")).toHaveValue("");
-});
-
 it("IdentityEditor saves the none type with no secret fields", async () => {
-  render(<IdentityEditor identityId={null} onDone={() => {}} />);
+  render(<IdentityEditor identityId={null} onClose={() => {}} onSaved={() => {}} />);
   await userEvent.type(await screen.findByLabelText("Name"), "Lab");
   await userEvent.type(screen.getByLabelText("Username"), "open");
   await userEvent.click(screen.getByRole("radio", { name: /None \(username only\)/ }));
   expect(document.querySelector("input[type=password], textarea")).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: /create identity/i }));
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() =>
     expect(commands.saveIdentity).toHaveBeenLastCalledWith({
       id: null,

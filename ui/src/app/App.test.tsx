@@ -23,7 +23,7 @@ vi.mock("../features/terminal/TerminalView", () => ({
   },
 }));
 import { useSessions } from "../state/sessions";
-import { openEditor, useUi } from "../state/ui";
+import { openEditor, showEditor, useUi } from "../state/ui";
 import { App, Shell } from "./App";
 
 beforeEach(() => {
@@ -55,13 +55,17 @@ it("shows an error with Retry when appStatus fails", async () => {
   expect(await screen.findByRole("button", { name: /unlock/i })).toBeInTheDocument();
 });
 
-it("palette editors show their owning tab: New identity opens the Keychain, New host returns to Hosts", async () => {
+it("palette editors: New identity opens the Keychain and its flyover, Import returns to Hosts", async () => {
   render(<Shell />);
   expect(screen.queryByRole("tab", { name: "Keychain" })).toBeNull();
   act(() => openEditor("identity"));
   expect(screen.getByRole("tab", { name: "Keychain" })).toHaveAttribute("aria-selected", "true");
-  act(() => openEditor("host"));
+  expect(screen.getByRole("dialog", { name: "New identity" })).toBeInTheDocument();
+  act(() => openEditor("import"));
   expect(screen.getByRole("tab", { name: "Hosts" })).toHaveAttribute("aria-selected", "true");
+  // The flyover belongs to the window, not a tab: it stays open on Hosts.
+  expect(screen.getByRole("dialog", { name: "New identity" })).toBeInTheDocument();
+  act(() => showEditor(null));
 });
 
 it("a crashed terminal panel is contained, says its session ended, and Reload reconnects it", async () => {

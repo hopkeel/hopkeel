@@ -9,8 +9,8 @@ import {
   EnvRow,
   IdentitySelect,
   InheritRow,
+  Flyover,
   JumpPicker,
-  Modal,
   TerminalEditor,
   fromIdentityChoice,
   identityChoice,
@@ -25,6 +25,7 @@ import {
   same,
   termText,
   type Level,
+  useEditorDirty,
 } from "./common";
 import { ProxyRow, inheritedProxy } from "./ProxyRow";
 import { HostTunnels } from "../tunnels/HostTunnels";
@@ -65,11 +66,14 @@ export function HostEditor({
   folder,
   section,
   onClose,
+  onSaved,
 }: {
   hostId: string | null;
   folder: string[];
   section?: "tunnels";
+  /** Cancel, ×, Esc: the host asks first when there are unsaved changes. */
   onClose: () => void;
+  onSaved: () => void;
 }) {
   const formId = useId();
   const tunnels = useRef<HTMLDivElement>(null);
@@ -78,6 +82,8 @@ export function HostEditor({
   const [env, setEnv] = useState("");
   const [folderText, setFolderText] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  // The form as loaded; unsaved changes are any difference from it (chip and reset buttons included).
+  const [initial, setInitial] = useState<unknown>(null);
   const identities = useHosts((s) => s.identities);
   const totpTarget = useMemo<TotpTarget | null>(() => (hostId ? { type: "Host", value: hostId } : null), [hostId]);
 
@@ -88,6 +94,7 @@ export function HostEditor({
         setF(h);
         setFolderText(h.folder.join("/"));
         setEnv(envLines(h.env));
+        setInitial({ f: h, env: envLines(h.env), folderText: h.folder.join("/") });
         loadChain(h.folder).then(setChain, (e) => setErr(errText(e)));
       },
       (e) => setErr(errText(e)),
@@ -97,10 +104,12 @@ export function HostEditor({
   useEffect(() => {
     if (loaded && section === "tunnels") tunnels.current?.scrollIntoView?.({ block: "start" });
   }, [loaded, section]);
+  const dirty = f !== null && !same({ f, env, folderText }, initial);
+  useEditorDirty(dirty ? f.label.trim() || "the new host" : null);
 
   if (!f)
     return (
-      <Modal title="Host settings" onClose={onClose}>
+      <Flyover title={hostId ? "Edit host" : "New host"} onClose={onClose}>
         {err ? (
           <p role="alert" className="err">
             {err}
@@ -108,7 +117,7 @@ export function HostEditor({
         ) : (
           <p>Loading…</p>
         )}
-      </Modal>
+      </Flyover>
     );
   const set = (p: Partial<HostForm>) => setF({ ...f, ...p });
 
@@ -132,11 +141,24 @@ export function HostEditor({
     };
     const e = await mutate(() => commands.saveHost(form));
     if (e) setErr(e);
-    else onClose();
+    else onSaved();
   }
 
   return (
-    <Modal title={hostId ? `Edit ${f.label}` : "New host"} onClose={onClose} wide>
+    <Flyover
+      title={hostId ? `Edit ${f.label}` : "New host"}
+      onClose={onClose}
+      footer={
+        <>
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" form={formId} className="btn btn-primary">
+            Save
+          </button>
+        </>
+      }
+    >
       <p>Values from the folders above are shown dimmed; change one to set it for this host only.</p>
       <form
         id={formId}
@@ -264,15 +286,7 @@ export function HostEditor({
             {err}
           </p>
         )}
-        <div className="dlg-actions">
-          <button type="button" className="btn" onClick={onClose}>
-            Cancel
-          </button>
-          <button type="submit" form={formId} className="btn btn-primary">
-            Save
-          </button>
-        </div>
       </div>
-    </Modal>
+    </Flyover>
   );
 }

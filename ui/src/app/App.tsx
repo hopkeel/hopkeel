@@ -3,6 +3,7 @@ import { useShallow } from "zustand/shallow";
 import { commands, type AppStatus } from "../bindings";
 import { HostsTab } from "../features/hosts/HostsTab";
 import { Keychain } from "../features/hosts/Keychain";
+import { EditorFlyover } from "../features/hosts/EditorFlyover";
 import { askBeforeClose, CloseConfirm } from "../features/files/CloseConfirm";
 import { FillHost } from "../features/snippets/FillDialog";
 import { SnippetsTab } from "../features/snippets/SnippetsTab";
@@ -31,7 +32,7 @@ import "../state/reconnect";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the built-in side views (core.files)
 import "../features/files/register";
 import { activateTab, restoreTabs, selectTab } from "../state/tabs";
-import { onOpenEditor, setActive, toggleRail, useUi } from "../state/ui";
+import { onOpenEditor, requestEditor, setActive, toggleRail, useUi } from "../state/ui";
 import {
   HOSTS,
   Tabs,
@@ -64,9 +65,16 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
     setActive(id);
   }, []);
 
-  // The palette's New host/import/identity: show the owning tab; the view itself opens the editor.
+  // The palette's New identity opens the Keychain beside its editor; import and export show Hosts, which opens
+  // them. Host editors open in the flyover over whatever tab is showing (HostsTab supplies the folder).
   useEffect(
-    () => onOpenEditor((kind) => (kind === "identity" ? openTool("tool:keychain") : setActive(HOSTS))),
+    () =>
+      onOpenEditor((kind) => {
+        if (kind === "identity") {
+          openTool("tool:keychain");
+          requestEditor({ kind: "identity", id: null });
+        } else if (kind === "import" || kind === "export") setActive(HOSTS);
+      }),
     [openTool],
   );
 
@@ -140,52 +148,61 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
           tools={tools}
         />
       </TitleBar>
-      <div className="panels">
-        <div role="tabpanel" id="panel-hosts" aria-labelledby="tab-hosts" className="panel" hidden={current !== HOSTS}>
-          <PanelBoundary focusId="tab-hosts">
-            <HostsTab onOpenTool={openTool} />
-          </PanelBoundary>
-        </div>
-        {tools.map((id) => (
+      <div className="work">
+        <div className="panels">
           <div
-            key={id}
             role="tabpanel"
-            id={`panel-${id}`}
-            aria-labelledby={`tab-${id}`}
+            id="panel-hosts"
+            aria-labelledby="tab-hosts"
             className="panel"
-            hidden={current !== id}
+            hidden={current !== HOSTS}
           >
-            <PanelBoundary focusId={`tab-${id}`}>
-              <ToolView id={id} />
+            <PanelBoundary focusId="tab-hosts">
+              <HostsTab onOpenTool={openTool} />
             </PanelBoundary>
           </div>
-        ))}
-        {ids.map((id) => (
-          <div
-            key={id}
-            role="tabpanel"
-            id={`panel-${id}`}
-            aria-labelledby={`tab-${id}`}
-            className="panel"
-            hidden={current !== id}
-          >
-            {/* Each pane has its own boundary; this one catches the tab's frame (side pane, rail), which takes every pane down. */}
-            <PanelBoundary
-              focusId={`tab-${id}`}
-              onCrash={() => {
-                const st = useSessions.getState();
-                for (const s of tabSessions(st.sessions, id))
-                  st.fail(s, { kind: "Error", message: "The terminal view hit an error" });
-              }}
-              onReload={() => {
-                const st = useSessions.getState();
-                for (const s of tabSessions(st.sessions, id)) st.reconnect(s);
-              }}
+          {tools.map((id) => (
+            <div
+              key={id}
+              role="tabpanel"
+              id={`panel-${id}`}
+              aria-labelledby={`tab-${id}`}
+              className="panel"
+              hidden={current !== id}
             >
-              <PaneTree tabId={id} />
-            </PanelBoundary>
-          </div>
-        ))}
+              <PanelBoundary focusId={`tab-${id}`}>
+                <ToolView id={id} />
+              </PanelBoundary>
+            </div>
+          ))}
+          {ids.map((id) => (
+            <div
+              key={id}
+              role="tabpanel"
+              id={`panel-${id}`}
+              aria-labelledby={`tab-${id}`}
+              className="panel"
+              hidden={current !== id}
+            >
+              {/* Each pane has its own boundary; this one catches the tab's frame (side pane, rail), which takes every pane down. */}
+              <PanelBoundary
+                focusId={`tab-${id}`}
+                onCrash={() => {
+                  const st = useSessions.getState();
+                  for (const s of tabSessions(st.sessions, id))
+                    st.fail(s, { kind: "Error", message: "The terminal view hit an error" });
+                }}
+                onReload={() => {
+                  const st = useSessions.getState();
+                  for (const s of tabSessions(st.sessions, id)) st.reconnect(s);
+                }}
+              >
+                <PaneTree tabId={id} />
+              </PanelBoundary>
+            </div>
+          ))}
+        </div>
+        <EditorFlyover />
       </div>
       <FillHost />
       <RunDialogHost />

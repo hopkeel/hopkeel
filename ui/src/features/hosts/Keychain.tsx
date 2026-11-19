@@ -1,8 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useHosts } from "../../state/hosts";
-import { onOpenEditor } from "../../state/ui";
+import { onOpenEditor, requestEditor, useUi } from "../../state/ui";
 import { AUTH } from "./common";
-import { IdentityEditor } from "./IdentityEditor";
 import { KeysPanel } from "./KeysPanel";
 import { KnownHostsPanel } from "./KnownHostsPanel";
 import "./hosts.css";
@@ -17,7 +16,8 @@ export function Keychain() {
   const keys = useHosts((s) => s.keys);
   const refresh = useHosts((s) => s.refresh);
   const [sub, setSub] = useState<(typeof SUBS)[number]>("Identities");
-  const [selId, setSelId] = useState<string | null>(null);
+  // The identity open in the flyover, if any, is the current one in the list.
+  const selId = useUi((s) => (s.editor?.kind === "identity" ? s.editor.id : undefined));
   const list = useRef<HTMLDivElement>(null);
   useEffect(() => {
     refresh();
@@ -28,7 +28,6 @@ export function Keychain() {
       onOpenEditor((kind) => {
         if (kind !== "identity") return;
         setSub("Identities");
-        setSelId(null);
       }),
     [],
   );
@@ -75,14 +74,18 @@ export function Keychain() {
         className="kc-ids"
       >
         <div className="kc-list">
-          <button className="btn btn-sm btn-primary" onClick={() => setSelId(null)}>
+          <button className="btn btn-sm btn-primary" onClick={() => requestEditor({ kind: "identity", id: null })}>
             <Icon name="add" />
             New identity
           </button>
           <ul aria-label="Identities">
             {identities.map((i) => (
               <li key={i.id}>
-                <button className="kc-item" aria-current={selId === i.id || undefined} onClick={() => setSelId(i.id)}>
+                <button
+                  className="kc-item"
+                  aria-current={selId === i.id || undefined}
+                  onClick={() => requestEditor({ kind: "identity", id: i.id })}
+                >
                   <span className="avatar" aria-hidden="true">
                     {i.label.slice(0, 1).toUpperCase()}
                   </span>
@@ -98,7 +101,6 @@ export function Keychain() {
             ))}
           </ul>
         </div>
-        <IdentityEditor identityId={selId} onDone={setSelId} />
       </div>
       <div role="tabpanel" id="kc-panel-keys" aria-labelledby="kc-keys" hidden={sub !== "Keys"}>
         <KeysPanel />
