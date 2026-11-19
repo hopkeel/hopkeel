@@ -61,20 +61,15 @@
   background: var(--ground);
   color: var(--text);
 }
-/* The terminal stays dark in both themes, so its active tab (dot, ×, env tag) takes the dark tokens. */
-.tab-wrap[data-active="true"][data-terminal] {
-  --text: #e6e8ec;
-  --text-dim: #a3acba;
-  --line: #232831;
-  --accent: #5eead4;
-  --warning: #f5a524;
-  --danger: #f87171;
-  --focus: #8ab4f8;
-  --warning-line: #6b4a12;
-  --focus-line: #2c4a7a;
-  --idle: #6b7480;
-  background: var(--terminal-bg);
-  color: var(--text);
+/* The active terminal tab merges into its terminal: the theme's frame tokens are set inline, its scheme's tokens
+   come with data-term-scheme (tokens.css). */
+.tab-wrap[data-active="true"][data-term-scheme] {
+  --text: var(--term-fg);
+  --text-dim: var(--term-dim);
+  --line: var(--term-line);
+  --accent: var(--term-accent);
+  background: var(--term-bg);
+  color: var(--term-fg);
 }
 .tab {
   display: flex;

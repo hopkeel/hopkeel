@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/shallow";
+import { THEMES, termFrame, type ThemeId } from "../features/terminal/themes";
+import { useTermTheme } from "../features/terminal/useTermTheme";
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
 import { tabOrder } from "../state/tabs";
@@ -166,7 +168,8 @@ type TabProps = {
   env?: "PROD" | "STG" | null;
   /** Accessible name when the content alone would run words together (status dot + title + env). */
   name?: string;
-  terminal?: boolean;
+  /** A session tab's terminal theme: while active, the tab takes its frame and merges into the terminal. */
+  termTheme?: ThemeId;
   describedBy?: string;
   onSelect: (id: string) => void;
   onClose?: () => void;
@@ -176,8 +179,9 @@ type TabProps = {
 };
 
 /** A session's tab: selects only its own session and its host's env tag. A pinned tab shows a pin and has no ×. */
-function SessionTab({ onClose, ...p }: Readonly<Omit<TabProps, "label" | "lead" | "env" | "name" | "terminal">>) {
+function SessionTab({ onClose, ...p }: Readonly<Omit<TabProps, "label" | "lead" | "env" | "name" | "termTheme">>) {
   const s = useSessions((x) => x.sessions[p.id]);
+  const termTheme = useTermTheme(p.id, null);
   const hostId = s?.hostId;
   const env = useHosts((h) => {
     const host = hostId ? h.hosts.find((x) => x.id === hostId) : undefined;
@@ -189,7 +193,7 @@ function SessionTab({ onClose, ...p }: Readonly<Omit<TabProps, "label" | "lead" 
     <Tab
       {...p}
       onClose={s.pinned ? undefined : onClose}
-      terminal
+      termTheme={termTheme}
       label={s.title}
       lead={
         <>
@@ -210,7 +214,7 @@ function Tab({
   lead,
   env,
   name,
-  terminal,
+  termTheme,
   describedBy,
   onSelect,
   onClose,
@@ -219,7 +223,13 @@ function Tab({
   onMenu,
 }: Readonly<TabProps>) {
   return (
-    <span className="tab-wrap" data-active={active} data-terminal={terminal || undefined}>
+    <span
+      className="tab-wrap"
+      data-active={active}
+      // Inactive terminal tabs keep the app's tab style; only the active one takes the terminal's token set.
+      data-term-scheme={active && termTheme ? THEMES[termTheme].scheme : undefined}
+      style={termTheme && termFrame(termTheme)}
+    >
       <button
         role="tab"
         id={`tab-${id}`}

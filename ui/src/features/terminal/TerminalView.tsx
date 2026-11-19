@@ -16,7 +16,9 @@ import { Rail } from "../rail/Rail";
 import { IdleCard } from "./IdleCard";
 import "./terminal.css";
 import { termOptions } from "./termOptions";
+import { THEMES, termFrame } from "./themes";
 import { useSession } from "./useSession";
+import { currentTermTheme, useTermTheme } from "./useTermTheme";
 
 export function TerminalView({ sessionId }: { sessionId: string }) {
   const s = useSessions((x) => x.sessions[sessionId]);
@@ -44,7 +46,8 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
     function init() {
       const el = host.current;
       if (!el) return () => {};
-      const t = new Terminal({ ...opts, allowProposedApi: true, cursorBlink: true });
+      const theme = THEMES[currentTermTheme(sessionId)].xterm;
+      const t = new Terminal({ ...opts, theme, allowProposedApi: true, cursorBlink: true });
       const fit = new FitAddon();
       const find = new SearchAddon();
       search.current = find;
@@ -129,6 +132,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   }, [term, s?.state]);
 
   useSession(sessionId, term);
+  const themeId = useTermTheme(sessionId, term);
   if (!s) return null;
   // Reconnect clears the session's warnings; start counting again (adjusted during render).
   if (s.warnings.length < seenWarnings) setSeenWarnings(0);
@@ -138,7 +142,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
 
   return (
     <div className="tv-wrap">
-      <div className="tv canvas">
+      <div className="tv canvas" data-term-scheme={THEMES[themeId].scheme} style={termFrame(themeId)}>
         <div className="tv-body">
           <div ref={host} className="tv-term" role="region" aria-label="Terminal" />
           {/* Top-right corner: search and session warnings, stacked; it lets clicks through to the terminal. */}

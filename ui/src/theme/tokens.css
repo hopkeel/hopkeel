@@ -1,8 +1,10 @@
-:root {
+/* A terminal frame (and its active tab) takes the token set of its terminal theme's scheme via data-term-scheme,
+   whatever the app theme; the --term-* frame tokens then override text, lines, surface and accent. */
+:root,
+[data-term-scheme="dark"] {
   color-scheme: dark;
   --ground: #0e1013;
   --bar: #111418;
-  --terminal-bg: #0b0d10;
   --surface: #161a20;
   --border: #3a414d;
   --line: #232831;
@@ -37,7 +39,8 @@
 }
 /* theme.ts always sets data-theme to the resolved value, so the light palette lives in one place.
    Text pairs are >= 4.5:1, borders and indicator fills >= 3:1 on --ground and --surface. */
-:root[data-theme="light"] {
+:root[data-theme="light"],
+[data-term-scheme="light"] {
   color-scheme: light;
   --ground: #f6f7f9;
   --bar: #eceff3;

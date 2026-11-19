@@ -2,7 +2,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { useId, useState, type ReactNode } from "react";
 import { commands, type FolderSettingsForm, type KeyType, type TerminalForm } from "../../bindings";
 import { useHosts } from "../../state/hosts";
-import { THEME_IDS } from "../terminal/termOptions";
+import { THEMES, THEME_IDS, isThemeId } from "../terminal/themes";
 import { DIALOG_MODAL } from "../prompts/dialog";
 import "../prompts/prompts.css";
 import "./hosts.css";
@@ -324,36 +324,38 @@ export function TerminalEditor({
   return (
     <>
       <div className="term-ed">
-        {TERM_FIELDS.map(([k, l]) => (
-          <label key={k}>
-            {l}
-            <input
-              type={k === "font_size" ? "number" : "text"}
-              value={value?.[k] ?? ""}
-              placeholder={k === "encoding" ? "UTF-8" : value === null ? String(inherited?.[k] ?? "") : ""}
-              list={k === "theme" ? `${id}-themes` : undefined}
-              // Sessions are UTF-8 end to end (xterm and the PTY bridge); another encoding is not supported.
-              readOnly={k === "encoding"}
-              aria-describedby={k === "encoding" || k === "theme" ? `${id}-note` : undefined}
-              onChange={(e) =>
-                onChange({
-                  ...base,
-                  [k]: e.target.value === "" ? null : k === "font_size" ? Number(e.target.value) : e.target.value,
-                })
-              }
+        {TERM_FIELDS.map(([k, l]) =>
+          k === "theme" ? (
+            <ThemeSelect
+              key={k}
+              value={value?.theme ?? null}
+              inherited={value === null ? inherited?.theme : null}
+              onChange={(theme) => onChange({ ...base, theme })}
             />
-          </label>
-        ))}
-        <datalist id={`${id}-themes`}>
-          {THEME_IDS.map((t) => (
-            // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- a datalist option is named by its value
-            <option key={t} value={t} />
-          ))}
-        </datalist>
+          ) : (
+            <label key={k}>
+              {l}
+              <input
+                type={k === "font_size" ? "number" : "text"}
+                value={value?.[k] ?? ""}
+                placeholder={k === "encoding" ? "UTF-8" : value === null ? String(inherited?.[k] ?? "") : ""}
+                // Sessions are UTF-8 end to end (xterm and the PTY bridge); another encoding is not supported.
+                readOnly={k === "encoding"}
+                aria-describedby={k === "encoding" ? `${id}-note` : undefined}
+                onChange={(e) =>
+                  onChange({
+                    ...base,
+                    [k]: e.target.value === "" ? null : k === "font_size" ? Number(e.target.value) : e.target.value,
+                  })
+                }
+              />
+            </label>
+          ),
+        )}
       </div>
       <p id={`${id}-note`} className="hint dim small">
-        Applies to new sessions; open tabs keep their settings. Size is 8–32. Themes: {THEME_IDS.join(", ")}. Encoding
-        is UTF-8 only.
+        Applies to new sessions; open tabs keep their settings. Size is 8–32. Default theme: the one set in Settings ›
+        General. Encoding is UTF-8 only.
         {oddEncoding && value && (
           <>
             {" "}
@@ -364,6 +366,27 @@ export function TerminalEditor({
         )}
       </p>
     </>
+  );
+}
+
+/** Default (empty) inherits the folder's theme or the Settings default; an unknown stored id stays visible to clear. */
+function ThemeSelect(
+  p: Readonly<{ value: string | null; inherited?: string | null; onChange: (t: string | null) => void }>,
+) {
+  const unknown = p.value !== null && !isThemeId(p.value);
+  return (
+    <label>
+      Theme
+      <select value={p.value ?? ""} onChange={(e) => p.onChange(e.target.value || null)}>
+        <option value="">{isThemeId(p.inherited) ? `Inherited: ${THEMES[p.inherited].name}` : "Default"}</option>
+        {THEME_IDS.map((t) => (
+          <option key={t} value={t}>
+            {THEMES[t].name}
+          </option>
+        ))}
+        {unknown && <option value={p.value ?? ""}>Unknown (uses default)</option>}
+      </select>
+    </label>
   );
 }
 

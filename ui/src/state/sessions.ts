@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { useHosts } from "./hosts";
 import { setActive } from "./ui";
 import type { ChainProgressDto, MismatchDetails, SessionEvent } from "../bindings";
 
@@ -20,6 +21,8 @@ export type Session = {
   pinned: boolean;
   /** Restored and never up yet: a prompt cancelled on its connect returns it to idle rather than closed. */
   restored: boolean;
+  /** The host's resolved terminal theme, taken when the tab opens like its other terminal settings (null: none). */
+  termTheme: string | null;
 };
 export type Restored = { target: Target; title: string; pinned: boolean };
 
@@ -41,6 +44,9 @@ const patch = (s: Store, id: string, f: (x: Session) => Partial<Session>) =>
   s.sessions[id] ? { sessions: { ...s.sessions, [id]: { ...s.sessions[id], ...f(s.sessions[id]) } } } : s;
 
 /** The user cancelled a prompt: a password, key passphrase or keyboard-interactive prompt, or an unknown host key. */
+const hostTheme = (hostId: string | null) =>
+  (hostId && useHosts.getState().hosts.find((h) => h.id === hostId)?.terminal?.theme) || null;
+
 const isCancel = (e: SessionError) => e.kind === "Cancelled" || e.kind === "HostKeyRejected";
 
 export const useSessions = create<Store>((set) => ({
@@ -63,6 +69,7 @@ export const useSessions = create<Store>((set) => ({
           warnings: [],
           pinned: false,
           restored: false,
+          termTheme: hostTheme(target.hostId),
         },
       },
     }));
@@ -91,6 +98,7 @@ export const useSessions = create<Store>((set) => ({
         warnings: [],
         pinned: t.pinned,
         restored: true,
+        termTheme: hostTheme(t.target.hostId),
       } satisfies Session,
     }));
     set((s) => ({ sessions: { ...s.sessions, ...Object.fromEntries(added.map((a) => [a.id, a.s])) } }));

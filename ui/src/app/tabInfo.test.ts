@@ -20,6 +20,7 @@ const s = (p: Partial<Session>): Session => ({
   warnings: [],
   pinned: false,
   restored: false,
+  termTheme: null,
   ...p,
 });
 

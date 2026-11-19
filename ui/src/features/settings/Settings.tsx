@@ -2,6 +2,7 @@ import { useState, useSyncExternalStore } from "react";
 import { setSetting, useSettings } from "../../state/tabs";
 import { getTheme, onTheme, setTheme, type ThemeChoice } from "../../theme/theme";
 import "./settings.css";
+import { TermThemePicker } from "./TermThemePicker";
 
 const SECTIONS = ["General", "About"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -11,7 +12,7 @@ const THEMES: readonly [ThemeChoice, string][] = [
   ["dark", "Dark"],
 ];
 
-/** Settings tool tab: General (startup, restored tabs, theme) and About. M2 adds more sections. */
+/** Settings tool tab: General (startup, restored tabs, theme, terminal theme) and About. M2 adds more sections. */
 export function Settings() {
   const [section, setSection] = useState<Section>("General");
   return (
@@ -91,6 +92,20 @@ function General() {
               </button>
             ))}
           </div>
+        </div>
+      </div>
+      <div>
+        <h3>Terminal</h3>
+        <div className="set-row set-row-top set-row-wide">
+          <div className="set-text">
+            <span className="set-label" id="set-term-theme">
+              Terminal theme
+            </span>
+            <span className="set-note">
+              Default for every terminal. A host or folder can still set its own in its terminal settings.
+            </span>
+          </div>
+          <TermThemePicker labelledBy="set-term-theme" />
         </div>
       </div>
       <p className="set-foot">

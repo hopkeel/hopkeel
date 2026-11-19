@@ -3,11 +3,17 @@ const KEY = "hopline.theme";
 const dark = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
 let choice: ThemeChoice = "system";
 
+/** The theme in effect: the choice, or for System the OS's current scheme. */
+export const resolvedTheme = (): "light" | "dark" =>
+  choice === "system" ? (dark && !dark.matches ? "light" : "dark") : choice;
 function apply() {
-  const resolved = choice === "system" ? (dark && !dark.matches ? "light" : "dark") : choice;
-  document.documentElement.setAttribute("data-theme", resolved);
+  document.documentElement.setAttribute("data-theme", resolvedTheme());
 }
-dark?.addEventListener?.("change", apply);
+// An OS flip under System changes the resolved theme, so subscribers (terminals following it) hear about it too.
+dark?.addEventListener?.("change", () => {
+  apply();
+  listeners.forEach((f) => f());
+});
 
 export const getTheme = () => choice;
 const listeners = new Set<() => void>();

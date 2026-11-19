@@ -1,18 +1,20 @@
 // Device-local tab restore and the General settings. Never the vault: only host ids and quick targets are stored.
 import { create } from "zustand";
 import { isStorableQuick } from "../features/palette/quick";
+import { isThemeSetting, type TermThemeSetting } from "../features/terminal/themes";
 import { useHosts } from "./hosts";
 import { useSessions, type Restored, type Session } from "./sessions";
 import { setActive, useUi } from "./ui";
 
 export type ConnectMode = "lazy" | "eager";
-export type Settings = { restoreTabs: boolean; connectRestored: ConnectMode };
+/** termTheme: the device-wide terminal theme default; a host or folder pin overrides it. */
+export type Settings = { restoreTabs: boolean; connectRestored: ConnectMode; termTheme: TermThemeSetting };
 export type SavedTab = ({ kind: "host"; hostId: string } | { kind: "quick"; target: string }) & { pinned: boolean };
 export type SavedTabs = { tabs: SavedTab[]; active: number | null };
 
 export const SETTINGS_KEY = "hopline.settings.v1";
 export const TABS_KEY = "hopline.tabs.v1";
-const DEFAULTS: Settings = { restoreTabs: true, connectRestored: "lazy" };
+const DEFAULTS: Settings = { restoreTabs: true, connectRestored: "lazy", termTheme: "follow" };
 const EMPTY: SavedTabs = { tabs: [], active: null };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -28,6 +30,7 @@ export function readSettings(): Settings {
     return {
       restoreTabs: typeof p.restoreTabs === "boolean" ? p.restoreTabs : DEFAULTS.restoreTabs,
       connectRestored: p.connectRestored === "eager" ? "eager" : "lazy",
+      termTheme: isThemeSetting(p.termTheme) ? p.termTheme : DEFAULTS.termTheme,
     };
   } catch {
     return DEFAULTS;
@@ -40,7 +43,7 @@ export function setSetting(patch: Partial<Settings>) {
   try {
     localStorage.setItem(
       SETTINGS_KEY,
-      JSON.stringify({ restoreTabs: s.restoreTabs, connectRestored: s.connectRestored }),
+      JSON.stringify({ restoreTabs: s.restoreTabs, connectRestored: s.connectRestored, termTheme: s.termTheme }),
     );
   } catch {
     /* not persisted */

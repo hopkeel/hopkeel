@@ -34,7 +34,10 @@ vi.mock("../features/hosts/Keychain", async () => {
   };
 });
 import { listCommands } from "../features/palette/commands";
+import { THEMES } from "../features/terminal/themes";
 import { useSessions } from "../state/sessions";
+import { useSettings } from "../state/tabs";
+import { setTheme } from "../theme/theme";
 import { Shell } from "./App";
 
 beforeEach(() => {
@@ -104,4 +107,21 @@ it("the palette's Close tab closes the Keychain like Ctrl+W and returns focus to
   });
   expect(screen.queryByRole("tab", { name: "Keychain" })).toBeNull();
   await vi.waitFor(() => expect(screen.getByRole("tab", { name: /Hosts/ })).toHaveFocus());
+});
+
+it("a terminal tab carries its theme's frame tokens; only while active does it take the terminal's scheme", async () => {
+  setTheme("dark");
+  useSettings.setState({ termTheme: "hc-light" });
+  const a = useSessions.getState().open({ quick: "a@b" });
+  const b = useSessions.getState().open({ quick: "c@d" }); // opened last: active
+  render(<Shell />);
+  const wrap = (id: string) => document.getElementById(`tab-${id}`)?.parentElement;
+  expect(wrap(b)).toHaveAttribute("data-term-scheme", "light");
+  expect(wrap(b)?.style.getPropertyValue("--term-bg")).toBe(THEMES["hc-light"].frame.bg);
+  expect(wrap(a)?.style.getPropertyValue("--term-bg")).toBe(THEMES["hc-light"].frame.bg);
+  expect(wrap(a)).not.toHaveAttribute("data-term-scheme"); // inactive: the app's tab style
+  act(() => useSettings.setState({ termTheme: "follow" }));
+  expect(wrap(b)).toHaveAttribute("data-term-scheme", "dark");
+  expect(wrap(b)?.style.getPropertyValue("--term-fg")).toBe(THEMES.dark.frame.fg);
+  expect(screen.getByRole("tab", { name: /Hosts/ }).parentElement).not.toHaveAttribute("style");
 });

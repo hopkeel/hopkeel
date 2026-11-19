@@ -6,11 +6,20 @@
   flex: 1;
   min-width: 0;
 }
+/* The frame follows the terminal theme: --term-* set inline, the scheme's tokens via data-term-scheme. */
 .tv {
   display: flex;
   flex-direction: column;
   height: 100%;
-  background: var(--terminal-bg);
+  background: var(--term-bg);
+  color: var(--term-fg);
+}
+.tv[data-term-scheme] {
+  --text: var(--term-fg);
+  --text-dim: var(--term-dim);
+  --line: var(--term-line);
+  --surface: var(--term-surface);
+  --accent: var(--term-accent);
 }
 .tv .dim {
   color: var(--text-dim);
@@ -51,9 +60,9 @@
   padding: 6px;
 }
 .tv-search input {
-  background: #0f1216;
+  background: var(--term-bg);
   color: var(--text);
-  border: 1px solid #3a414d;
+  border: 1px solid var(--border);
   border-radius: 6px;
   height: 28px;
   padding: 0 8px;
@@ -109,7 +118,7 @@
   position: absolute;
   inset: 0;
   z-index: 2;
-  background: var(--terminal-bg);
+  background: var(--term-bg);
   display: flex;
   flex-direction: column;
   justify-content: center;
@@ -131,7 +140,7 @@
   border-color: var(--warning);
 }
 .tv-hops li[data-state="Connecting"] {
-  border-color: #3a414d;
+  border-color: var(--border);
 }
 .tv-hops li.hops-title {
   border: 0;
@@ -142,26 +151,15 @@
   color: var(--danger);
 }
 
-/* A restored tab that is not connected (Restore board). It sits on the terminal, which stays dark in both themes,
-   so it takes the dark tokens (as the active terminal tab does). */
+/* A restored tab that is not connected (Restore board). It sits on the terminal and so takes its frame tokens. */
 .tv-idle {
-  --bar: #111418;
-  --line: #232831;
-  --border: #3a414d;
-  --text: #e6e8ec;
-  --text-dim: #a3acba;
-  --accent: #5eead4;
-  --on-accent: #062925;
-  --focus: #8ab4f8;
-  --idle: #6b7480;
-  color-scheme: dark;
   position: absolute;
   inset: 0;
   z-index: 2;
   display: flex;
   align-items: center;
   justify-content: center;
-  background: var(--terminal-bg);
+  background: var(--term-bg);
 }
 .tv-idle-card {
   display: flex;

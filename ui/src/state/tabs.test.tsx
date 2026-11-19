@@ -105,7 +105,7 @@ beforeEach(() => {
   localStorage.clear();
   useSessions.setState({ sessions: {} });
   useHosts.setState({ hosts: [], loaded: false });
-  useSettings.setState({ restoreTabs: true, connectRestored: "lazy" });
+  useSettings.setState({ restoreTabs: true, connectRestored: "lazy", termTheme: "follow" });
   setActive("hosts");
   connect.mockClear();
 });
@@ -147,9 +147,15 @@ it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
   expect(readTabs()).toEqual({ tabs: [{ kind: "host", hostId: "h2", pinned: false }], active: 0 });
   localStorage.setItem(SETTINGS_KEY, "{bad");
   // A broken settings blob reads as the defaults.
-  expect(readSettings()).toEqual({ restoreTabs: true, connectRestored: "lazy" });
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ restoreTabs: "yes", connectRestored: "sometimes" }));
-  expect(readSettings()).toEqual({ restoreTabs: true, connectRestored: "lazy" });
+  const defaults = { restoreTabs: true, connectRestored: "lazy", termTheme: "follow" };
+  expect(readSettings()).toEqual(defaults);
+  localStorage.setItem(
+    SETTINGS_KEY,
+    JSON.stringify({ restoreTabs: "yes", connectRestored: "sometimes", termTheme: "default" }),
+  );
+  expect(readSettings()).toEqual(defaults);
+  localStorage.setItem(SETTINGS_KEY, JSON.stringify({ termTheme: "hc-light" }));
+  expect(readSettings().termTheme).toBe("hc-light");
 });
 
 it("drops tabs whose host was deleted, silently, and restores quick targets", () => {

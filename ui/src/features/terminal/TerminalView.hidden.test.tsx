@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const fit = vi.fn();
 const refresh = vi.fn();
@@ -65,8 +65,12 @@ vi.mock("./useSession", () => ({
 import type { HostSummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
+import { setSetting, useSettings } from "../../state/tabs";
 import { toggleRail } from "../../state/ui";
+import { setTheme } from "../../theme/theme";
+import { EMPTY_TERM } from "../hosts/common";
 import { TerminalView } from "./TerminalView";
+import { THEMES } from "./themes";
 
 const termHost = (c: HTMLElement) => {
   const el = c.querySelector(".tv-term");
@@ -234,7 +238,7 @@ it("builds xterm from the host's resolved settings, loaded before the first fit,
     expect(constructed).toEqual([
       expect.objectContaining({ fontFamily: "Fira Code, JetBrains Mono, monospace", fontSize: 32 }),
     ]);
-    expect(constructed[0]?.theme).toMatchObject({ background: "#0B0D10" }); // unknown theme: default
+    expect(constructed[0]?.theme).toBe(THEMES.dark.xterm); // unknown host theme: the default (follow, app dark)
     // useSession (which sends cols/rows with connect) first sees the terminal after the fit at that font.
     expect(sessionSaw).toEqual([{ fontSize: 32, fits: 1 }]);
     expect(opts.fontSize).toBe(32); // and the font never changes afterwards
@@ -264,4 +268,50 @@ it("clears the link toast's timer on unmount", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+describe("terminal theme", () => {
+  const frame = (c: HTMLElement) => {
+    const el = c.querySelector(".tv");
+    if (!(el instanceof HTMLElement)) throw new Error("no .tv");
+    return el;
+  };
+  beforeEach(() => {
+    setTheme("dark");
+    useSettings.setState({ termTheme: "follow" });
+  });
+
+  it("builds xterm with the resolved theme and follows the app theme live, without a refit", async () => {
+    setTheme("light");
+    const id = useSessions.getState().open({ quick: "a@b" });
+    const { container } = render(<TerminalView sessionId={id} />);
+    await act(async () => {}); // xterm is created once the font-load promise settles
+    expect(constructed[0]?.theme).toBe(THEMES.light.xterm);
+    expect(frame(container)).toHaveAttribute("data-term-scheme", "light");
+    expect(frame(container).style.getPropertyValue("--term-bg")).toBe(THEMES.light.frame.bg);
+    show(termHost(container), 800, 600);
+    fit.mockClear();
+    act(() => setTheme("dark"));
+    expect(opts.theme).toBe(THEMES.dark.xterm);
+    expect(frame(container)).toHaveAttribute("data-term-scheme", "dark");
+    expect(frame(container).style.getPropertyValue("--term-bg")).toBe(THEMES.dark.frame.bg);
+    act(() => setSetting({ termTheme: "dim" }));
+    expect(opts.theme).toBe(THEMES.dim.xterm);
+    expect(frame(container).style.getPropertyValue("--term-surface")).toBe(THEMES.dim.frame.surface);
+    expect(fit).not.toHaveBeenCalled();
+    expect(constructed).toHaveLength(1);
+  });
+
+  it("a host's pinned theme, taken at open, wins over the app theme and the Settings default", async () => {
+    useHosts.setState({ hosts: [{ ...HOST, terminal: { ...EMPTY_TERM, theme: "hc-light" } }] });
+    const id = useSessions.getState().open({ hostId: "h1" }, "db");
+    useHosts.setState({ hosts: [{ ...HOST, terminal: { ...EMPTY_TERM, theme: "dim" } }] }); // edited after open
+    const { container } = render(<TerminalView sessionId={id} />);
+    await act(async () => {}); // xterm is created once the font-load promise settles
+    expect(constructed[0]?.theme).toBe(THEMES["hc-light"].xterm);
+    act(() => setTheme("light"));
+    act(() => setSetting({ termTheme: "dark" }));
+    expect(opts.theme).toBe(THEMES["hc-light"].xterm);
+    expect(frame(container)).toHaveAttribute("data-term-scheme", "light");
+  });
 });

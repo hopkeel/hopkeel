@@ -26,3 +26,33 @@ it("a stored non-UTF-8 encoding can be reset to UTF-8", async () => {
   rerender(<TerminalEditor value={{ ...latin, encoding: "UTF-8" }} inherited={null} onChange={onChange} />);
   expect(screen.queryByRole("button", { name: /Reset encoding/ })).toBeNull();
 });
+
+it("the theme is a select of the five themes plus Default, and round-trips", async () => {
+  const onChange = vi.fn();
+  const { rerender } = render(<TerminalEditor value={null} inherited={null} onChange={onChange} />);
+  const select = screen.getByRole("combobox", { name: "Theme" });
+  expect([...select.querySelectorAll("option")].map((o) => o.textContent)).toEqual([
+    "Default",
+    "Hopline Dark",
+    "Hopline Light",
+    "Dim",
+    "High contrast dark",
+    "High contrast light",
+  ]);
+  await userEvent.selectOptions(select, "High contrast light");
+  expect(onChange).toHaveBeenLastCalledWith({ ...EMPTY_TERM, theme: "hc-light" });
+  rerender(<TerminalEditor value={{ ...EMPTY_TERM, theme: "hc-light" }} inherited={null} onChange={onChange} />);
+  expect(screen.getByRole("combobox", { name: "Theme" })).toHaveValue("hc-light");
+  await userEvent.selectOptions(screen.getByRole("combobox", { name: "Theme" }), "Default");
+  expect(onChange).toHaveBeenLastCalledWith({ ...EMPTY_TERM, theme: null });
+});
+
+it("a stored unknown theme shows as Unknown (uses default) and can be cleared", async () => {
+  const onChange = vi.fn();
+  render(<TerminalEditor value={{ ...EMPTY_TERM, theme: "default" }} inherited={null} onChange={onChange} />);
+  const select = screen.getByRole("combobox", { name: "Theme" });
+  expect(select).toHaveValue("default");
+  expect(screen.getByRole("option", { name: "Unknown (uses default)" })).toBeInTheDocument();
+  await userEvent.selectOptions(select, "Default");
+  expect(onChange).toHaveBeenLastCalledWith({ ...EMPTY_TERM, theme: null });
+});
