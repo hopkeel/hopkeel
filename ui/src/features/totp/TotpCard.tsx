@@ -1,15 +1,8 @@
 import { useMemo, useState } from "react";
-import { copyText } from "../../app/clipboard";
 import type { TotpTarget } from "../../bindings";
 import { CodeRing } from "./CodeRing";
-import { formatCode, useTotpCode } from "./useTotpCode";
+import { copyCode, formatCode, useTotpCode } from "./useTotpCode";
 import "./totp.css";
-
-/** How long a copied code stays on the clipboard. */
-export const CLEAR_AFTER_MS = 30_000;
-
-/** Copies a code; the clipboard is emptied after 30 s unless Hopline copied something else since. */
-export const copyCode = (code: string) => copyText(code, CLEAR_AFTER_MS);
 
 /** The rail's One-time code card: the code, its ring and Copy. Refetched once per period. */
 export function TotpCard({ hostId }: { hostId: string }) {

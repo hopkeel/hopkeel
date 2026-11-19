@@ -1,7 +1,14 @@
 import { useEffect, useRef, useState } from "react";
+import { copyText } from "../../app/clipboard";
 import { commands, type TotpCode, type TotpFrom, type TotpTarget } from "../../bindings";
 import { errText } from "../../state/hosts";
 import { levelName } from "../hosts/common";
+
+/** How long a copied code stays on the clipboard. */
+export const CLEAR_AFTER_MS = 30_000;
+
+/** Copies a code; the clipboard is emptied after 30 s unless Hopline copied something else since. */
+export const copyCode = (code: string) => copyText(code, CLEAR_AFTER_MS);
 
 /** "482 913", "1234 5678": groups of three or four digits. */
 export const formatCode = (c: string) =>
@@ -32,6 +39,7 @@ export function useTotpCode(target: TotpTarget | null): TotpState {
     if (!target) return;
     let live = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let period = 30;
     const load = () =>
       commands.totpCode(target).then(
         (c) => {
@@ -39,11 +47,16 @@ export function useTotpCode(target: TotpTarget | null): TotpState {
           setCode(c);
           setErr(null);
           clearTimeout(timer);
+          if (c) period = c.period;
           // A little past the boundary, so the server side has moved to the next step.
           if (c) timer = setTimeout(load, c.remaining * 1000 + 50);
         },
         (e) => {
-          if (live) setErr(errText(e));
+          if (!live) return;
+          setErr(errText(e));
+          // One retry at the next period boundary (say, after an unlock), not a tight loop.
+          clearTimeout(timer);
+          timer = setTimeout(load, period * 1000 - (Date.now() % (period * 1000)) + 50);
         },
       );
     reloadNow.current = load;

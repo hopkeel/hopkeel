@@ -1,7 +1,7 @@
 import { IS_MAC } from "../../app/platform";
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
-import { copyCode } from "../totp/TotpCard";
+import { copyCode } from "../totp/useTotpCode";
 import { openLocal } from "../local/local";
 import { useSessions } from "../../state/sessions";
 import { suspendTabs } from "../../state/tabs";

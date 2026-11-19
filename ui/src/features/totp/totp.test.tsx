@@ -154,3 +154,28 @@ it("the rail card shows nothing when no code resolves", async () => {
   await waitFor(() => expect(totpCode).toHaveBeenCalled());
   expect(container).toBeEmptyDOMElement();
 });
+
+it("a failed fetch shows its error and retries once at the next period boundary", async () => {
+  vi.useFakeTimers();
+  vi.setSystemTime(1_111_111_100_000); // 20 s into a 30 s step: the boundary is 10 s away
+  totpCode.mockRejectedValueOnce({ kind: "Locked", message: "the vault is locked" }).mockResolvedValue(code());
+  render(<TotpCard hostId="h1" />);
+  await act(async () => {});
+  expect(screen.getByText("the vault is locked")).toBeInTheDocument();
+  expect(vi.getTimerCount()).toBe(1);
+  await act(async () => vi.advanceTimersByTimeAsync(9_900));
+  expect(totpCode).toHaveBeenCalledTimes(1);
+  await act(async () => vi.advanceTimersByTimeAsync(200));
+  expect(totpCode).toHaveBeenCalledTimes(2);
+  expect(screen.getByText("482 913")).toBeInTheDocument();
+});
+
+it("the retry timer is cleared on unmount", async () => {
+  vi.useFakeTimers();
+  totpCode.mockRejectedValue({ kind: "Locked", message: "the vault is locked" });
+  const { unmount } = render(<TotpCard hostId="h1" />);
+  await act(async () => {});
+  expect(vi.getTimerCount()).toBe(1);
+  unmount();
+  expect(vi.getTimerCount()).toBe(0);
+});
