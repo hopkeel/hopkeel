@@ -18,28 +18,29 @@ export function CloseConfirm({ onClose }: { onClose: (tabId: string) => void }) 
   const m = tabId ? Object.values(rows).filter((r) => r.tabId === tabId).length : 0;
   const title = useSessions((s) => (tabId ? (s.sessions[tabId]?.title ?? "") : ""));
   // Edits whose changes could not be saved: asked about before the tab closes (P27).
-  const [unsaved, setUnsaved] = useState<string[]>([]);
+  // Bound to the tab that asked: another tab closing meanwhile never acts on these rows.
+  const [unsaved, setUnsaved] = useState<{ tab: string; keys: string[] } | null>(null);
   const handOver = useRef(false);
   if (!tabId) return null;
   const dismiss = () => {
-    setUnsaved([]);
+    setUnsaved(null);
     useFiles.setState({ closing: null });
   };
-  const close = () => {
-    pruneEdits(tabId);
-    onClose(tabId);
+  const close = (tab: string) => {
+    pruneEdits(tab);
+    onClose(tab);
   };
-  if (unsaved.length) {
-    const names = unsaved.map((k) => rows[k]?.name ?? "").filter(Boolean);
+  if (unsaved) {
+    const names = unsaved.keys.map((k) => rows[k]?.name ?? "").filter(Boolean);
     return (
       <Confirm
         title={`Discard your unsaved changes to ${names.join(", ")}?`}
         action="Discard"
         cancel="Keep editing"
         onConfirm={async () => {
-          const errs = (await Promise.all(unsaved.map((k) => stopEdit(k, true)))).filter((r) => r !== "ok");
+          const errs = (await Promise.all(unsaved.keys.map((k) => stopEdit(k, true)))).filter((r) => r !== "ok");
           if (errs.length) return errs[0] ?? null;
-          close();
+          close(unsaved.tab);
           return null;
         }}
         onClose={dismiss}
@@ -62,10 +63,10 @@ export function CloseConfirm({ onClose }: { onClose: (tabId: string) => void }) 
         }
         if (left.length) {
           handOver.current = true;
-          setUnsaved(left);
+          setUnsaved({ tab: tabId, keys: left });
           return null;
         }
-        close();
+        close(tabId);
         return null;
       }}
       onClose={() => {
@@ -79,6 +80,8 @@ export function CloseConfirm({ onClose }: { onClose: (tabId: string) => void }) 
 
 /** True when closing the tab must ask first (transfers or edits still live): the ask is then raised. */
 export function askBeforeClose(tabId: string) {
+  // One close question at a time: while it is open, another tab's close waits for it.
+  if (useFiles.getState().closing) return true;
   if (!liveTransfers(useFiles.getState().rows, tabId).length && !tabEdits(tabId).length) return false;
   useFiles.setState({ closing: tabId });
   return true;

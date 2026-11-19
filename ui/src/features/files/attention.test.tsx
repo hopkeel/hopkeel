@@ -187,3 +187,20 @@ it("unsaved edit changes are asked about; Keep editing leaves the tab open, Disc
   await waitFor(() => expect(useSessions.getState().sessions[prod]).toBeUndefined());
   expect(commands.sftpEditStop).toHaveBeenLastCalledWith("e1", true);
 });
+
+it("while a tab's discard question is open, closing another tab waits and acts on nothing", async () => {
+  editing(prod);
+  commands.sftpEditStop.mockImplementation((_id: string, discard: boolean) =>
+    discard ? Promise.resolve(null) : Promise.reject({ kind: "Unsaved", message: "not saved", details: null }),
+  );
+  const dlg = await closeTab();
+  await userEvent.click(within(dlg).getByRole("button", { name: "Close and stop" }));
+  await screen.findByRole("heading", { name: "Discard your unsaved changes to app.conf?" });
+  act(() => useUi.getState().closeTab(other));
+  expect(useSessions.getState().sessions[other]).toBeDefined();
+  expect(useSessions.getState().sessions[prod]).toBeDefined();
+  expect(screen.getByRole("heading", { name: "Discard your unsaved changes to app.conf?" })).toBeInTheDocument();
+  await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Discard" }));
+  await waitFor(() => expect(useSessions.getState().sessions[prod]).toBeUndefined());
+  expect(useSessions.getState().sessions[other]).toBeDefined();
+});

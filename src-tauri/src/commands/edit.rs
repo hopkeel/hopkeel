@@ -131,10 +131,12 @@ const NOT_EDITABLE: &str = "This file type can't be opened for editing; download
 fn sniff_ok(file: &Path) -> bool {
     use std::io::Read;
     let mut head = [0u8; 512];
-    let n = std::fs::File::open(file)
-        .and_then(|mut f| f.read(&mut head))
-        .unwrap_or(0);
+    // A file that cannot be read is not opened.
+    let Ok(n) = std::fs::File::open(file).and_then(|mut f| f.read(&mut head)) else {
+        return false;
+    };
     let head = &head[..n];
+    let head = head.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(head);
     !head.contains(&0) && head.trim_ascii_start().first() != Some(&b'<')
 }
 
@@ -202,22 +204,29 @@ fn pid_dead(pid: i32) -> bool {
     matches!(kill(Pid::from_raw(pid), None), Err(Errno::ESRCH))
 }
 
-/// Whether the folder whose owner file is `owner` belongs to nobody running. A missing or
-/// unreadable owner file counts as dead. Windows has no cheap pid probe: an owner file older
-/// than 24 h is taken as dead (best effort).
+/// The Windows decision: it has no cheap pid probe, so a record (given as its age; `None` when
+/// missing or unreadable) older than 24 h, or absent, is taken as dead (best effort).
+#[cfg(any(not(unix), test))]
+fn stale_record(age: Option<Duration>) -> bool {
+    age.is_none_or(|a| a > Duration::from_secs(24 * 3600))
+}
+
+/// Whether the folder whose owner file is `owner` belongs to nobody running. A missing,
+/// unreadable or non-positive record counts as dead (`kill` with pid 0 or below probes process
+/// groups, not a process).
 fn owner_dead(owner: &Path) -> bool {
     #[cfg(unix)]
     return std::fs::read_to_string(owner)
         .ok()
         .and_then(|t| t.trim().parse::<i32>().ok())
-        .is_none_or(pid_dead);
+        .is_none_or(|p| p <= 0 || pid_dead(p));
     #[cfg(not(unix))]
-    return std::fs::metadata(owner)
-        .and_then(|m| m.modified())
-        .map_or(true, |t| {
-            t.elapsed()
-                .is_ok_and(|a| a > Duration::from_secs(24 * 3600))
-        });
+    return stale_record(
+        std::fs::metadata(owner)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok()),
+    );
 }
 
 fn owner_file(dir: &Path) -> PathBuf {
@@ -924,36 +933,59 @@ mod tests {
         s.stop_edits();
     }
 
+    /// Makes folder `name` under `root` with a file, and the owner record if given.
+    fn folder(root: &Path, name: &str, owner: Option<String>) -> PathBuf {
+        let d = root.join(name);
+        std::fs::create_dir(&d).unwrap();
+        std::fs::write(d.join("f"), b"x").unwrap();
+        if let Some(o) = owner {
+            std::fs::write(owner_file(&d), o).unwrap();
+        }
+        d
+    }
+
+    #[test]
+    fn startup_sweep_removes_ownerless_folders_and_strays() {
+        let root = tempfile::tempdir().unwrap();
+        let none = folder(root.path(), "none", None);
+        std::fs::write(root.path().join("stray.owner"), b"1").unwrap();
+        sweep(root.path());
+        assert!(!none.exists() && !root.path().join("stray.owner").exists());
+        sweep(&root.path().join("absent"));
+    }
+
+    /// The Windows rule, tested on every platform: no record, or one over 24 h old, is dead.
+    #[test]
+    fn a_stale_or_missing_record_is_dead() {
+        let h = |n: u64| Some(Duration::from_secs(n * 3600));
+        assert!(stale_record(None));
+        assert!(stale_record(h(25)));
+        assert!(!stale_record(h(23)));
+        assert!(!stale_record(Some(Duration::ZERO)));
+    }
+
+    #[cfg(unix)]
     #[test]
     fn startup_sweep_spares_live_owners() {
         let root = tempfile::tempdir().unwrap();
-        let mk = |name: &str, owner: Option<String>| {
-            let d = root.path().join(name);
-            std::fs::create_dir(&d).unwrap();
-            std::fs::write(d.join("f"), b"x").unwrap();
-            if let Some(o) = owner {
-                std::fs::write(owner_file(&d), o).unwrap();
-            }
-            d
-        };
         // A pid that is certainly gone: a child that has exited and been reaped.
         let mut child = std::process::Command::new("true").spawn().unwrap();
         let dead = child.id();
         child.wait().unwrap();
-        let live = mk("live", Some(std::process::id().to_string()));
-        let gone = mk("gone", Some(dead.to_string()));
-        let none = mk("none", None);
-        let junk = mk("junk", Some("not a pid".into()));
-        std::fs::write(root.path().join("stray.owner"), b"1").unwrap();
+        let live = folder(root.path(), "live", Some(std::process::id().to_string()));
+        let gone = folder(root.path(), "gone", Some(dead.to_string()));
+        let junk = folder(root.path(), "junk", Some("not a pid".into()));
+        // Pid 0 and below would probe process groups: never a live owner.
+        let zero = folder(root.path(), "zero", Some("0".into()));
+        let neg = folder(root.path(), "neg", Some("-1".into()));
         sweep(root.path());
         assert!(
             live.exists() && owner_file(&live).exists(),
             "our own copy is kept"
         );
-        assert!(!gone.exists() && !owner_file(&gone).exists());
-        assert!(!none.exists() && !junk.exists());
-        assert!(!root.path().join("stray.owner").exists());
-        sweep(&root.path().join("absent"));
+        for d in [&gone, &junk, &zero, &neg] {
+            assert!(!d.exists() && !owner_file(d).exists(), "{d:?}");
+        }
     }
 
     #[cfg(unix)]
@@ -979,6 +1011,12 @@ mod tests {
         assert!(!t(b"<html><script>1</script>"));
         assert!(!t(b" \n\t<svg onload=x>"));
         assert!(!t(b"abc\0def"));
+        assert!(!t(b"\xEF\xBB\xBF<html>"), "a BOM does not hide markup");
+        assert!(t(b"\xEF\xBB\xBFplain"));
+        assert!(
+            !sniff_ok(&d.path().join("missing")),
+            "unreadable fails closed"
+        );
         assert!(has_extension("a.b") && !has_extension("Makefile") && !has_extension(".bashrc"));
     }
 
