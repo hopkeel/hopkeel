@@ -605,14 +605,25 @@ impl Vault {
         self.commit("host", "move", p, Some(msg))
     }
     /// Moves folder `from` (its hosts, nested `_folder.toml` files and folder tunnels) under
-    /// `to_parent` as one batch and one commit. Conflict if the target exists or `to_parent`
-    /// is inside `from`; not found if `from` holds no host or settings. A failure part way
-    /// restores the files and the in-memory state, and nothing is committed.
+    /// `to_parent` as one batch and one commit. Conflict if the target exists, `to_parent` is
+    /// inside `from`, or a file under `from` did not load (it would be left behind); not found
+    /// if `from` holds no host or settings.
+    ///
+    /// Two phases: every new file is written first (nothing deleted), then the old files are
+    /// removed. A failure in either phase undoes the steps already taken (new files deleted,
+    /// removed files restored from memory, rewritten tunnels restored) and returns the error,
+    /// leaving the vault as it was. If an undo step itself fails the error says so and lists the
+    /// paths left inconsistent, and the in-memory state is reloaded from disk. If only the final
+    /// commit fails, the move is done on disk but uncommitted, as for every other mutation.
     pub fn move_folder(
         &mut self,
         from: &FolderPath,
         to_parent: &FolderPath,
     ) -> Result<Vec<PathBuf>> {
+        enum Undo {
+            Remove(PathBuf),
+            Write(PathBuf, Vec<u8>),
+        }
         self.guard.writable()?;
         let under = |f: &FolderPath, base: &FolderPath| f.segments().starts_with(base.segments());
         let name = from
@@ -630,113 +641,134 @@ impl Vault {
         let rebase = |f: &FolderPath| {
             FolderPath::new([to.segments(), &f.segments()[from.segments().len()..]].concat())
         };
-        let host_ids: Vec<_> = self
-            .hosts()
-            .filter(|(f, _)| under(f, from))
-            .map(|(_, h)| h.id)
+        let dir = folder_settings_file(from)
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default();
+        let bad: Vec<_> = self
+            .errors
+            .iter()
+            .filter(|e| e.path.starts_with(&dir))
+            .map(|e| e.path.display().to_string())
             .collect();
-        let settings: Vec<_> = self
-            .folders
-            .keys()
-            .filter(|f| under(f, from))
-            .cloned()
-            .collect();
-        if host_ids.is_empty() && settings.is_empty() {
+        if !bad.is_empty() {
+            return Err(CoreError::Conflict(format!(
+                "cannot move {}: these files did not load, fix or remove them first: {}",
+                folder_label(from),
+                bad.join(", ")
+            )));
+        }
+        // (old file, new file, bytes), sorted by old path so a failure part way is deterministic.
+        let mut moves = vec![];
+        for (f, h) in self.hosts.items.iter().filter(|(f, _)| under(f, from)) {
+            moves.push((
+                self.hosts.rel(f, &h.slug),
+                self.hosts.rel(&rebase(f)?, &h.slug),
+            ));
+        }
+        for f in self.folders.keys().filter(|f| under(f, from)) {
+            moves.push((folder_settings_file(f), folder_settings_file(&rebase(f)?)));
+        }
+        if moves.is_empty() {
             return Err(CoreError::NotFound(folder_label(from)));
         }
-        let taken = self.hosts().any(|(f, _)| under(f, &to))
-            || self.folders.keys().any(|f| under(f, &to))
-            || settings
-                .iter()
-                .any(|f| rebase(f).is_ok_and(|n| self.guard.occupied(&folder_settings_file(&n))));
-        if taken {
+        if self.hosts().any(|(f, _)| under(f, &to)) || self.folders.keys().any(|f| under(f, &to)) {
             return Err(CoreError::Conflict(format!(
                 "{} already exists",
                 folder_label(&to)
             )));
         }
-        let tunnel_ids: Vec<_> = self
+        moves.sort();
+        let mut files = vec![];
+        for (old, new) in moves {
+            if self.guard.occupied(&new) {
+                return Err(CoreError::Conflict(format!(
+                    "{} already exists",
+                    new.display()
+                )));
+            }
+            let bytes = self.guard.read(&old)?;
+            files.push((old, new, bytes));
+        }
+        // Folder tunnels are rewritten in place: (file, new bytes, old bytes).
+        let mut tunnels = vec![];
+        for t in self
             .tunnels()
             .filter(|t| t.folder.as_ref().is_some_and(|f| under(f, from)))
-            .map(|t| t.id)
-            .collect();
-        // Undo data: every file the move can touch, and the in-memory state.
-        let mut saved = std::collections::HashMap::new();
-        let old_files = host_ids
-            .iter()
-            .filter_map(|id| self.hosts.path_of(*id))
-            .chain(tunnel_ids.iter().filter_map(|id| self.tunnels.path_of(*id)))
-            .chain(settings.iter().map(folder_settings_file));
-        for rel in old_files {
-            saved.insert(rel.clone(), self.guard.read(&rel)?);
+        {
+            let mut n = t.clone();
+            n.folder = n.folder.as_ref().map(&rebase).transpose()?;
+            let rel = self
+                .tunnels
+                .path_of(t.id)
+                .ok_or_else(|| CoreError::NotFound(format!("{:?}", t.id)))?;
+            let body = toml::to_string(&n).map_err(|e| CoreError::Parse(e.to_string()))?;
+            tunnels.push((self.guard.read(&rel)?, rel, body));
         }
-        let mem = (
-            self.hosts.items.clone(),
-            self.tunnels.items.clone(),
-            self.folders.clone(),
-        );
         let msg = format!("move: {} → {}", folder_label(from), folder_label(&to));
-        let res = self.batch(
+        let paths: Vec<_> = files
+            .iter()
+            .flat_map(|(o, n, _)| [o.clone(), n.clone()])
+            .chain(tunnels.iter().map(|(_, r, _)| r.clone()))
+            .collect();
+        self.batch(
             |_| msg,
             |v| {
-                let res = (|| {
-                    for id in &host_ids {
-                        let at = v
-                            .host_folder(*id)
-                            .cloned()
-                            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
-                        v.move_host(*id, &rebase(&at)?)?;
+                let mut undo: Vec<Undo> = vec![];
+                let res = (|| -> Result<()> {
+                    for (_, new, bytes) in &files {
+                        undo.push(Undo::Remove(new.clone()));
+                        v.guard.write(new, bytes)?;
                     }
-                    for f in &settings {
-                        let s = v.folders.get(f).cloned().unwrap_or_default();
-                        let (old, new) = (folder_settings_file(f), rebase(f)?);
-                        v.guard.write(
-                            &folder_settings_file(&new),
-                            &toml::to_string(&s).map_err(|e| CoreError::Parse(e.to_string()))?,
-                        )?;
-                        v.guard.remove(&old)?;
-                        v.folders.remove(f);
-                        v.folders.insert(new.clone(), s);
-                        v.commit(
-                            "folder",
-                            "move",
-                            vec![old, folder_settings_file(&new)],
-                            None,
-                        )?;
+                    for (old, rel, body) in &tunnels {
+                        undo.push(Undo::Write(rel.clone(), old.clone()));
+                        v.guard.write(rel, body)?;
                     }
-                    for id in &tunnel_ids {
-                        let mut t = v
-                            .tunnel(*id)
-                            .cloned()
-                            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
-                        t.folder = t.folder.as_ref().map(&rebase).transpose()?;
-                        v.put_tunnel(t)?;
+                    for (old, _, bytes) in &files {
+                        v.guard.remove(old)?;
+                        undo.push(Undo::Write(old.clone(), bytes.clone()));
                     }
-                    Ok(v.batch.clone().unwrap_or_default())
+                    Ok(())
                 })();
-                if res.is_err() {
-                    for rel in v.batch.clone().unwrap_or_default() {
-                        // Best effort: put the old bytes back, drop files the move created.
-                        let _ = match saved.get(&rel) {
-                            Some(b) => v.guard.write(&rel, b),
-                            None => v.guard.remove(&rel),
-                        };
+                if let Err(e) = res {
+                    // Newest step first: restore removed files, then delete new ones.
+                    let stuck: Vec<_> = undo
+                        .iter()
+                        .rev()
+                        .filter_map(|u| match u {
+                            Undo::Remove(p) => v.guard.remove(p).err().map(|_| p),
+                            Undo::Write(p, b) => v.guard.write(p, b).err().map(|_| p),
+                        })
+                        .map(|p| p.display().to_string())
+                        .collect();
+                    if stuck.is_empty() {
+                        return Err(e);
                     }
-                    (v.hosts.items, v.tunnels.items, v.folders) = mem;
+                    let _ = v.reload();
+                    return Err(CoreError::Conflict(format!(
+                        "The move failed and could not be fully undone: {}. Close and reopen the vault.",
+                        stuck.join(", ")
+                    )));
                 }
-                res
+                v.reload()?;
+                prune_empty_dirs(&v.guard.root.join(&dir));
+                v.commit("folder", "move", paths, None)
             },
-        );
-        if res.is_ok() {
-            // Emptied directories; a later move back must not meet them. Deepest first.
-            let mut dirs: Vec<_> = saved.keys().filter_map(|p| p.parent()).collect();
-            dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
-            dirs.dedup();
-            for d in dirs.into_iter().filter(|d| d.starts_with(HOSTS_DIR)) {
-                let _ = fs::remove_dir(self.guard.root.join(d));
-            }
-        }
-        res
+        )
+    }
+    /// Re-reads every entity from disk (after a move that touched files outside the usual puts).
+    fn reload(&mut self) -> Result<()> {
+        let f = Vault::open(&self.guard.root)?;
+        self.hosts = f.hosts;
+        self.identities = f.identities;
+        self.keys = f.keys;
+        self.snippets = f.snippets;
+        self.tunnels = f.tunnels;
+        self.known_hosts = f.known_hosts;
+        self.views = f.views;
+        self.folders = f.folders;
+        self.errors = f.errors;
+        Ok(())
     }
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
         let p = self.hosts.delete(&self.guard, id)?;
@@ -835,6 +867,19 @@ impl Vault {
         let p = self.views.delete(&self.guard, id)?;
         self.commit("view", "delete", p, None)
     }
+}
+
+/// Removes `dir` and its subdirectories that hold nothing, deepest first; anything else stays.
+fn prune_empty_dirs(dir: &Path) -> bool {
+    let Ok(rd) = fs::read_dir(dir) else {
+        return false;
+    };
+    let mut empty = true;
+    for e in rd.flatten() {
+        let sub = e.file_type().is_ok_and(|t| t.is_dir()) && prune_empty_dirs(&e.path());
+        empty &= sub;
+    }
+    empty && fs::remove_dir(dir).is_ok()
 }
 
 fn folder_label(f: &FolderPath) -> String {

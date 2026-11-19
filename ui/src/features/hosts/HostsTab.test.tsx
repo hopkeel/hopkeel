@@ -46,6 +46,7 @@ vi.mock("../../bindings", () => ({
       terminal: null,
     })),
     moveHost: vi.fn(async () => null),
+    moveFolder: vi.fn(async () => null),
   },
 }));
 import { commands } from "../../bindings";
@@ -126,4 +127,14 @@ it("Run on selected hosts acts on what is still checked: a filter or folder chan
   expect(useRuns.getState().selected).toEqual(["h2"]);
   fireEvent.click(screen.getByRole("treeitem", { name: /^staging/ }));
   expect(useRuns.getState().selected).toEqual([]);
+});
+
+it("Move folder… offers neither the folder, its subfolders nor its parent, and moves to the top level", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await screen.findByRole("treeitem", { name: /^staging/ }));
+  fireEvent.click(screen.getByRole("button", { name: "Move folder…" }));
+  const offered = [...document.querySelectorAll("#ask-options option")].map((o) => o.getAttribute("value"));
+  expect(offered).toEqual(["prod"]);
+  fireEvent.click(screen.getByRole("button", { name: "Move" }));
+  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["staging"], []));
 });

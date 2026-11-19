@@ -11,7 +11,7 @@ vi.mock("../../bindings", () => ({
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { FolderTree } from "./FolderTree";
-import { guardExternalDrops } from "./HostTable";
+import { FOLDER_MIME, guardExternalDrops } from "./HostTable";
 
 const h = (id: string, folder: string[]) => ({
   id,
@@ -38,7 +38,13 @@ const props = {
 };
 beforeEach(() => {
   vi.mocked(commands.moveHost).mockClear();
-  useHosts.setState({ hosts: [h("a", ["prod", "db"]), h("b", ["staging"])], views: [], dragging: [] });
+  vi.mocked(commands.moveFolder).mockReset().mockResolvedValue(null);
+  useHosts.setState({
+    hosts: [h("a", ["prod", "db"]), h("b", ["staging"])],
+    views: [],
+    dragging: [],
+    refresh: async () => {},
+  });
 });
 
 const fakeTransfer = () => {
@@ -59,13 +65,76 @@ it("drag folder onto folder calls moveFolder", async () => {
   const prod = screen.getByRole("treeitem", { name: /^prod/ });
   expect(prod).toHaveAttribute("draggable", "true");
   const dataTransfer = fakeTransfer();
-  const { refresh } = useHosts.getState();
-  useHosts.setState({ refresh: async () => {} });
   fireEvent.dragStart(prod, { dataTransfer });
   fireEvent.drop(screen.getByRole("treeitem", { name: /^staging/ }), { dataTransfer });
   await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["prod"], ["staging"]));
   expect(commands.moveHost).not.toHaveBeenCalled();
+});
+
+const dragged = (path: string[]) => {
+  const dataTransfer = fakeTransfer();
+  fireEvent.dragStart(screen.getByRole("treeitem", { name: new RegExp(`^${path[path.length - 1]}`) }), {
+    dataTransfer,
+  });
+  return dataTransfer;
+};
+
+it("a folder dragged to the top level moves there", async () => {
+  render(<FolderTree {...props} sel={{ kind: "folder", path: [] }} />);
+  const dataTransfer = fakeTransfer();
+  fireEvent.dragStart(screen.getByRole("treeitem", { name: /^db/ }), { dataTransfer });
+  fireEvent.drop(screen.getByRole("treeitem", { name: /^All hosts/ }), { dataTransfer });
+  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["prod", "db"], []));
+});
+
+it("a folder cannot be dropped on itself or a descendant, and dropping on its parent does nothing", () => {
+  render(<FolderTree {...props} sel={{ kind: "folder", path: [] }} />);
+  const dataTransfer = dragged(["prod"]);
+  for (const name of [/^prod/, /^db/]) {
+    const t = screen.getByRole("treeitem", { name });
+    expect(fireEvent.dragOver(t, { dataTransfer })).toBe(true); // not prevented: no drop allowed
+    fireEvent.drop(t, { dataTransfer });
+  }
+  expect(fireEvent.dragOver(screen.getByRole("treeitem", { name: /^staging/ }), { dataTransfer })).toBe(false);
+  fireEvent.drop(screen.getByRole("treeitem", { name: /^All hosts/ }), { dataTransfer }); // its parent
+  expect(commands.moveFolder).not.toHaveBeenCalled();
+});
+
+it("a malformed folder payload is ignored", () => {
+  render(<FolderTree {...props} sel={{ kind: "folder", path: [] }} />);
+  const dataTransfer = fakeTransfer();
+  dataTransfer.setData(FOLDER_MIME, "{nope");
+  fireEvent.drop(screen.getByRole("treeitem", { name: /^staging/ }), { dataTransfer });
+  expect(commands.moveFolder).not.toHaveBeenCalled();
+});
+
+it("a view that filters on the old path is named in the notice", async () => {
+  useHosts.setState({ views: [{ id: "v1", label: "Prod only", query: "folder:prod #x" }] });
+  const onError = vi.fn();
+  render(<FolderTree {...props} onError={onError} sel={{ kind: "folder", path: [] }} />);
+  const dataTransfer = dragged(["prod"]);
+  fireEvent.drop(screen.getByRole("treeitem", { name: /^staging/ }), { dataTransfer });
+  await waitFor(() => expect(onError).toHaveBeenCalledWith(expect.stringContaining("Prod only")));
+});
+
+it("a folder with nothing stored in it moves as a rename in the tab", async () => {
+  vi.mocked(commands.moveFolder).mockRejectedValue({ kind: "NotFound", message: "prod", details: null });
+  const onFolderMoved = vi.fn();
+  render(<FolderTree {...props} onFolderMoved={onFolderMoved} sel={{ kind: "folder", path: [] }} />);
+  const dataTransfer = dragged(["prod"]);
+  fireEvent.drop(screen.getByRole("treeitem", { name: /^staging/ }), { dataTransfer });
+  await waitFor(() => expect(onFolderMoved).toHaveBeenCalledWith(["prod"], ["staging", "prod"]));
+});
+
+it("a rejected move shows the error and reloads", async () => {
+  vi.mocked(commands.moveFolder).mockRejectedValue({ kind: "Conflict", message: "exists", details: null });
+  const onError = vi.fn();
+  const refresh = vi.fn(async () => {});
   useHosts.setState({ refresh });
+  render(<FolderTree {...props} onError={onError} sel={{ kind: "folder", path: [] }} />);
+  fireEvent.drop(screen.getByRole("treeitem", { name: /^staging/ }), { dataTransfer: (() => dragged(["prod"]))() });
+  await waitFor(() => expect(onError).toHaveBeenCalledWith("exists"));
+  expect(refresh).toHaveBeenCalled();
 });
 
 it("tab stop falls back to the first treeitem when the selected one disappears", () => {

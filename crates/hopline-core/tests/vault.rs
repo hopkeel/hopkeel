@@ -983,3 +983,110 @@ fn inheritance_follows_folder() {
         .unwrap();
     assert_eq!(env(&v), before);
 }
+
+#[cfg(unix)]
+mod failing_moves {
+    use super::*;
+    use std::os::unix::fs::PermissionsExt;
+
+    fn chmod(p: &Path, mode: u32) {
+        fs::set_permissions(p, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// Whether a 0o555 directory really stops writes here (it does not for root).
+    fn enforced(d: &Path) -> bool {
+        let p = d.join("probe");
+        fs::create_dir(&p).unwrap();
+        chmod(&p, 0o555);
+        let blocked = fs::write(p.join("x"), b"").is_err();
+        chmod(&p, 0o755);
+        blocked
+    }
+
+    /// Two hosts: `a` in prod, `b` in prod/db. Returns them.
+    fn two(v: &mut Vault) -> (Host, Host) {
+        let (a, b) = (host("A"), host("B"));
+        v.put_host(&folder(&["prod"]), a.clone()).unwrap();
+        v.put_host(&folder(&["prod", "db"]), b.clone()).unwrap();
+        (a, b)
+    }
+
+    fn intact(d: &Path, a: &Host, b: &Host) {
+        let v = Vault::open(d).unwrap();
+        assert!(v.load_errors().is_empty(), "{:?}", v.load_errors());
+        let at: Vec<_> = v.hosts().map(|(f, h)| (h.id, f.clone())).collect();
+        assert_eq!(at.len(), 2, "{at:?}");
+        assert!(at.contains(&(a.id, folder(&["prod"]))));
+        assert!(at.contains(&(b.id, folder(&["prod", "db"]))));
+    }
+
+    #[test]
+    fn failure_while_writing_new_files_leaves_the_vault_as_it_was() {
+        let (d, mut v) = new_vault();
+        if !enforced(d.path()) {
+            return;
+        }
+        let (a, b) = two(&mut v);
+        let blocked = d.path().join("hosts/infra/prod/db");
+        fs::create_dir_all(&blocked).unwrap();
+        chmod(&blocked, 0o555);
+        let before = commits(d.path());
+        let r = v.move_folder(&folder(&["prod"]), &folder(&["infra"]));
+        chmod(&blocked, 0o755);
+        assert!(matches!(r, Err(CoreError::Io(_))), "{r:?}");
+        assert!(!d.path().join("hosts/infra/prod/a.toml").exists());
+        assert_eq!(commits(d.path()), before);
+        intact(d.path(), &a, &b);
+        // The open vault still sees both hosts where they were.
+        assert_eq!(v.hosts().count(), 2);
+    }
+
+    #[test]
+    fn failure_while_removing_old_files_restores_them() {
+        let (d, mut v) = new_vault();
+        if !enforced(d.path()) {
+            return;
+        }
+        let (a, b) = two(&mut v);
+        let locked = d.path().join("hosts/prod/db");
+        chmod(&locked, 0o555);
+        let before = commits(d.path());
+        let r = v.move_folder(&folder(&["prod"]), &folder(&["infra"]));
+        chmod(&locked, 0o755);
+        assert!(matches!(r, Err(CoreError::Io(_))), "{r:?}");
+        assert!(
+            d.path().join("hosts/prod/a.toml").exists(),
+            "a was restored"
+        );
+        assert!(!d.path().join("hosts/infra/prod/a.toml").exists());
+        assert!(!d.path().join("hosts/infra/prod/db/b.toml").exists());
+        assert_eq!(commits(d.path()), before);
+        intact(d.path(), &a, &b);
+    }
+}
+
+#[test]
+fn move_refuses_when_a_file_under_the_folder_did_not_load() {
+    let (d, mut v) = new_vault();
+    v.put_host(&folder(&["prod"]), host("A")).unwrap();
+    fs::write(d.path().join("hosts/prod/bad.toml"), "not = [valid").unwrap();
+    let mut v2 = Vault::open(d.path()).unwrap();
+    let before = commits(d.path());
+    match v2.move_folder(&folder(&["prod"]), &folder(&["infra"])) {
+        Err(CoreError::Conflict(m)) => assert!(m.contains("bad.toml"), "{m}"),
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(commits(d.path()), before);
+    assert!(d.path().join("hosts/prod/bad.toml").exists());
+    let _ = &mut v;
+}
+
+#[test]
+fn move_folder_to_the_top_level_and_prunes_empty_dirs() {
+    let (d, mut v) = new_vault();
+    v.put_host(&folder(&["a", "b", "c"]), host("X")).unwrap();
+    v.move_folder(&folder(&["a", "b"]), &FolderPath::root())
+        .unwrap();
+    assert!(d.path().join("hosts/b/c/x.toml").exists());
+    assert!(!d.path().join("hosts/a/b").exists());
+}

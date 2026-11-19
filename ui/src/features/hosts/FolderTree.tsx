@@ -1,5 +1,6 @@
 import { useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { commands } from "../../bindings";
+import { isAppError } from "../../app/guards";
 import { moveFolderPrefs } from "../../extensions/prefs";
 import { bulk, errText, useHosts } from "../../state/hosts";
 import { FOLDER_MIME } from "./HostTable";
@@ -42,18 +43,35 @@ export async function moveFolderTo(from: string[], toParent: string[]): Promise<
         (t) => t.k === "folder" && (t.v.toLowerCase() === old || t.v.toLowerCase().startsWith(`${old}/`)),
       ),
     );
+  const to = [...toParent, ...from.slice(-1)];
   try {
     await commands.moveFolder(from, toParent);
   } catch (e) {
+    // NotFound: nothing is stored in the folder yet (it only exists in the tab), so the move is a rename here.
+    if (isAppError(e) && e.kind === "NotFound") return { msg: null, to };
+    // A failed commit leaves the move on disk: show what is there.
+    await useHosts.getState().refresh();
     return { msg: errText(e) };
   }
-  const to = [...toParent, ...from.slice(-1)];
   moveFolderPrefs(from, to);
   await useHosts.getState().refresh();
   const msg = named.length
     ? `Moved. ${named.map((v) => v.label).join(", ")} still filters on ${from.join("/")}.`
     : null;
   return { msg, to };
+}
+
+/** Whether `p` is `base` or inside it. */
+export const within = (p: string[], base: string[]) => base.every((x, i) => p[i] === x);
+
+/** The folder path a drag carries, or null when the payload is not a list of names. */
+function folderPayload(raw: string): string[] | null {
+  try {
+    const p: unknown = JSON.parse(raw);
+    return Array.isArray(p) && p.length > 0 && p.every((x) => typeof x === "string") ? p : null;
+  } catch {
+    return null;
+  }
 }
 
 /** Moves the dragged host rows into `target`. */
@@ -91,6 +109,8 @@ export function FolderTree({
   const vault = useHosts((s) => s.vault);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [over, setOver] = useState<string | null>(null);
+  // Not readable during dragover (the payload is protected then), so kept here.
+  const [dragFolder, setDragFolder] = useState<string[] | null>(null);
   const tree = useRef<HTMLUListElement>(null);
   const folders = buildTree([...hosts.map((h) => h.folder), ...extraFolders]);
   const current = selKey(sel);
@@ -134,8 +154,10 @@ export function FolderTree({
     const n = opts.node;
     const open = n ? !collapsed.has(k) : undefined;
     const drop = opts.drop;
+    const refused = !!drop && !!dragFolder && within(drop, dragFolder);
     const dropProps = drop && {
       onDragOver: (e: DragEvent) => {
+        if (refused) return;
         e.preventDefault();
         setOver(k);
       },
@@ -145,8 +167,9 @@ export function FolderTree({
         setOver(null);
         const raw = e.dataTransfer?.getData(FOLDER_MIME);
         if (!raw) return onError(await dropOn(drop));
-        const from = JSON.parse(raw) as string[];
-        if (from.slice(0, -1).join("/") === drop.join("/")) return; // already there
+        const from = folderPayload(raw);
+        // Malformed, onto itself or a descendant, or already in that folder: nothing to do.
+        if (!from || within(drop, from) || from.slice(0, -1).join("/") === drop.join("/")) return;
         const r = await moveFolderTo(from, drop);
         onError(r.msg);
         if (r.to) onFolderMoved?.(from, r.to);
@@ -166,8 +189,10 @@ export function FolderTree({
           ((e: DragEvent) => {
             e.dataTransfer.setData(FOLDER_MIME, JSON.stringify(n.path));
             e.dataTransfer.effectAllowed = "move";
+            setDragFolder(n.path);
           })
         }
+        onDragEnd={n && (() => setDragFolder(null))}
         data-over={over === k}
         style={{ paddingLeft: 10 + ((opts.level ?? 1) - 1) * 14 }}
         onClick={() => onSelect(s)}

@@ -7,7 +7,7 @@ import { onOpenEditor } from "../../state/ui";
 import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
 import { FolderSettingsEditor } from "./FolderSettingsEditor";
-import { FolderTree, moveFolderTo, selKey, type Sel } from "./FolderTree";
+import { FolderTree, moveFolderTo, selKey, within, type Sel } from "./FolderTree";
 import { HostEditor, splitPath } from "./HostEditor";
 import { HostTable } from "./HostTable";
 import { ImportDialog } from "./ImportDialog";
@@ -191,6 +191,8 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
 
   // The folder open in the tab moved (or sits inside one that did): follow it to its new path.
   function follow(from: string[], to: string[]) {
+    // Folders that exist only in the tab (no host or file yet) move with it.
+    setExtraFolders((xs) => xs.map((x) => (within(x, from) ? [...to, ...x.slice(from.length)] : x)));
     setSel((s) =>
       s.kind === "folder" && from.every((x, i) => s.path[i] === x)
         ? { kind: "folder", path: [...to, ...s.path.slice(from.length)] }
@@ -360,7 +362,11 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         <Ask
           title={`Move ${path.join("/")}`}
           label="Into folder (blank for the top level)"
-          options={allFolders}
+          options={allFolders.filter((f) => {
+            const p = splitPath(f);
+            // Not the folder itself, inside it, or where it already is.
+            return !within(p, path) && p.join("/") !== path.slice(0, -1).join("/");
+          })}
           action="Move"
           onClose={() => setDlg(null)}
           onSubmit={async (v) => {
