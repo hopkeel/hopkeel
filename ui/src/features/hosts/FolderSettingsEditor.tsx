@@ -26,6 +26,7 @@ import {
   termText,
   type Level,
 } from "./common";
+import { ProxyRow, inheritedProxy } from "./ProxyRow";
 
 const under = (f: string[], path: string[]) => path.length >= f.length && f.every((s, i) => path[i] === s);
 
@@ -85,6 +86,7 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
   const inhId = inheritedIdentity(chain);
   const inhJump = nearest(chain, "jump");
   const inhTerm = nearest(chain, "terminal");
+  const inhProxy = inheritedProxy(chain);
   const inhIdRow = inheritedIdentityRow(inhId);
   const above = chain[chain.length - 1];
   const parent = above ? levelName(above.path) : null;
@@ -141,6 +143,7 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
           >
             <JumpPicker value={f.jump ?? inhJump?.value ?? []} onChange={(jump) => set({ jump })} />
           </InheritRow>
+          <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
           <h3>Environment &amp; terminal</h3>
           <EnvRow
             env={env}

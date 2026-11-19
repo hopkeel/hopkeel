@@ -5,6 +5,8 @@ import { expect, it, onTestFinished, vi } from "vitest";
 const empty = {
   identity: null,
   no_identity: false,
+  proxy: null,
+  no_proxy: false,
   jump: null,
   env: null,
   startup_snippet: null,
@@ -22,6 +24,8 @@ vi.mock("../../bindings", () => ({
       folder: ["prod", "replicas"],
       identity: null,
       no_identity: false,
+      proxy: null,
+      no_proxy: false,
       jump: null,
       env: {},
       startup_snippet: null,
@@ -41,7 +45,7 @@ vi.mock("../../bindings", () => ({
     vaultInfo: vi.fn(async () => ({ id: "v", name: "personal" })),
   },
 }));
-import { commands, type IdentitySummary } from "../../bindings";
+import { commands, type IdentitySummary, type ProxyForm } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { HostEditor } from "./HostEditor";
 
@@ -194,4 +198,43 @@ it("with no folder setting the OS probe inherits the Settings default", async ()
   await userEvent.selectOptions(screen.getByRole("combobox", { name: "Detect the remote OS" }), "Off");
   await save();
   expect(saved()).toMatchObject({ detect_os: false });
+});
+
+it("the proxy row shows the folder's proxy, sets an own one with a password, or stops it", async () => {
+  const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
+  const folderProxy: ProxyForm = {
+    kind: "socks5",
+    host: "gw",
+    port: 1080,
+    username: null,
+    password: null,
+    has_password: false,
+  };
+  vi.mocked(commands.getFolderSettings).mockImplementation(async (f: string[]) =>
+    f.join("/") === "prod" ? { ...empty, proxy: folderProxy } : empty,
+  );
+  onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
+  await open();
+  const row = screen.getByRole("group", { name: "Proxy" });
+  expect(row).toHaveTextContent("from prod");
+  expect(within(row).queryByLabelText("Proxy host")).toBeNull();
+  const sel = screen.getByRole("combobox", { name: "Proxy type" });
+  expect(sel).toHaveDisplayValue("Inherit: SOCKS5 gw:1080 (from prod)");
+
+  await userEvent.selectOptions(sel, "HTTP CONNECT");
+  await userEvent.type(screen.getByLabelText("Proxy host"), "px.example.com");
+  await userEvent.type(screen.getByLabelText("Proxy username"), "me");
+  await userEvent.type(screen.getByLabelText("Proxy password"), "hunter2");
+  await save();
+  expect(saved()).toMatchObject({
+    no_proxy: false,
+    proxy: { kind: "http", host: "px.example.com", port: 8080, username: "me", password: "hunter2" },
+  });
+
+  await userEvent.selectOptions(sel, "None — connect directly");
+  await save();
+  expect(saved()).toMatchObject({ proxy: null, no_proxy: true });
+  await userEvent.click(screen.getByRole("button", { name: "Reset Proxy to inherited" }));
+  await save();
+  expect(saved()).toMatchObject({ proxy: null, no_proxy: false });
 });

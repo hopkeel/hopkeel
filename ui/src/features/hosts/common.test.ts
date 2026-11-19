@@ -4,6 +4,8 @@ import { inheritedJump, type Level } from "./common";
 const empty = {
   identity: null,
   no_identity: false,
+  proxy: null,
+  no_proxy: false,
   jump: null,
   env: null,
   startup_snippet: null,

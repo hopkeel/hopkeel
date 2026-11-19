@@ -119,6 +119,8 @@ const TOTP_RESULTS: Record<string, unknown> = {
     folder: ["prod", "databases"],
     identity: null,
     no_identity: false,
+    proxy: null,
+    no_proxy: false,
     jump: null,
     env: {},
     startup_snippet: null,
@@ -225,6 +227,8 @@ mockIPC(
       return {
         identity: prod ? "i-deploy" : null,
         no_identity: false,
+        proxy: null,
+        no_proxy: false,
         jump: null,
         env: null,
         startup_snippet: null,

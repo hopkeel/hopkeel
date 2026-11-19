@@ -25,6 +25,7 @@ import {
   termText,
   type Level,
 } from "./common";
+import { ProxyRow, inheritedProxy } from "./ProxyRow";
 
 const blank = (folder: string[]): HostForm => ({
   id: null,
@@ -41,6 +42,8 @@ const blank = (folder: string[]): HostForm => ({
   tags: [],
   terminal: null,
   detect_os: null,
+  proxy: null,
+  no_proxy: false,
 });
 export const splitPath = (t: string) =>
   t
@@ -103,6 +106,7 @@ export function HostEditor({
   const idUser = identities.find((i) => i.id === resolvedId)?.username;
   const inhJump = inheritedJump(chain, f.id);
   const inhTerm = nearest(chain, "terminal");
+  const inhProxy = inheritedProxy(chain);
 
   async function save() {
     if (!f) return;
@@ -208,6 +212,7 @@ export function HostEditor({
         >
           <JumpPicker value={f.jump ?? inhJump?.value ?? []} exclude={f.id} onChange={(jump) => set({ jump })} />
         </InheritRow>
+        <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
 
         <h3>Environment &amp; terminal</h3>
         <EnvRow
