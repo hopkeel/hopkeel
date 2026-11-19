@@ -95,6 +95,38 @@ const LOCAL_INFO: LocalInfo = {
 };
 const LOCAL_SCREEN = ["ana@workstation ~ % uname -sr", "Linux 6.11.4", "ana@workstation ~ % "].join("\r\n");
 
+// Task 31: the TotpSsh board. prod-db has a one-time code of its own; its identity comes from the prod folder.
+const TOTP = location.search.includes("s=totp");
+if (TOTP) HOSTS[0] = { ...HOSTS[0], totp: true } as HostSummary; // HOSTS[0] is prod-db, defined above
+const TOTP_RESULTS: Record<string, unknown> = {
+  totp_code: {
+    code: "482913",
+    remaining: 18,
+    digits: 6,
+    period: 30,
+    algorithm: "Sha1",
+    from: { type: "Own" },
+    autofill: true,
+    auto_send: false,
+  },
+  get_host: {
+    id: "h-prod-db",
+    label: "prod-db",
+    hostname: "10.0.4.12",
+    port: null,
+    username: "deploy",
+    folder: ["prod", "databases"],
+    identity: null,
+    no_identity: false,
+    jump: null,
+    env: {},
+    startup_snippet: null,
+    tags: ["postgres", "eu-west", "prod"],
+    terminal: null,
+  },
+  list_identities: [{ id: "i-deploy", label: "deploy-ed25519", username: "deploy", auth_type: "key" }],
+};
+
 let next = 0;
 const enc = new TextEncoder();
 const RESULTS: Record<string, unknown> = {
@@ -125,6 +157,19 @@ mockIPC(
       return `backend-${next++}`;
     }
     if (cmd === "passphrase_age_days") return 12;
+    if (TOTP && cmd === "get_folder_settings") {
+      const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
+      const prod = Array.isArray(a.folder) && a.folder.length === 1 && a.folder[0] === "prod";
+      return {
+        identity: prod ? "i-deploy" : null,
+        no_identity: false,
+        jump: null,
+        env: null,
+        startup_snippet: null,
+        terminal: null,
+      };
+    }
+    if (TOTP && cmd in TOTP_RESULTS) return TOTP_RESULTS[cmd];
     if (cmd === "change_passphrase") {
       // Task 30: "wrong" as the current passphrase shows the wrong-current state.
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};

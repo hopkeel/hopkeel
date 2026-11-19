@@ -77,11 +77,14 @@
   font-size: 12px;
   line-height: 1.55;
 }
-.totp-send {
+/* `.editor .totp-send` outranks `.editor label` (a column): the checkbox and its text stay one row. */
+.totp-send,
+.editor .totp-send {
   display: flex;
+  flex-direction: row;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
-  padding-left: 0;
 }
 .totp-card {
   display: flex;

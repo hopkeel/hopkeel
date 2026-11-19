@@ -1,11 +1,12 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|totp|totp-editor|totp-prompt`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
 // oxlint-disable-next-line import/no-unassigned-import -- the real entry point: fonts, tokens, theme and <App/>
 import "../main";
+import { emit } from "@tauri-apps/api/event";
 import { createRoot } from "react-dom/client";
-import type { ChainProgressDto } from "../bindings";
+import { PROMPT_EVENT, type ChainProgressDto } from "../bindings";
 import { LogoMotion } from "../features/brand/LogoMotion";
 import { rememberOs } from "../features/os/osCache";
 import { registerRailCard } from "../features/rail/cards";
@@ -136,6 +137,11 @@ if (scenario === "states") {
     const local = s.open({ local: true });
     focus = scenario === "local" ? local : null;
   }
+} else if (scenario.startsWith("totp")) {
+  // TotpSsh board (Task 31): prod-db up with its One-time code rail card; totp-editor opens its editor, totp-prompt
+  // shows the keyboard-interactive prompt with the code filled from the vault.
+  focus = s.open({ hostId: "h-prod-db" }, "prod-db");
+  up(focus, ["bastion-eu", "db-jump", "prod-db"]);
 } else if (scenario === "settings" || scenario === "identity" || scenario === "security") {
   // identity: New identity in the Keychain (auth = key, Key source = Generate new). settings: Settings › General.
   // security: Settings › Security (Task 30); the capture script opens the dialog.
@@ -177,6 +183,12 @@ const openSecurity = () => {
   nav.click();
   ready();
 };
+// Like openIdentity: the editor opener registers in an effect, so retry until the dialog is there.
+const openHostEditor = () => {
+  if (document.querySelector("[role=dialog]")) return ready();
+  openEditor("host", "h-prod-db");
+  requestAnimationFrame(openHostEditor);
+};
 const settle = () => {
   const tab = focus ? document.getElementById(`tab-${focus}`) : document.getElementById("tab-hosts");
   if (!tab) return void requestAnimationFrame(settle);
@@ -186,7 +198,17 @@ const settle = () => {
   else if (scenario === "restore") restored();
   else if (scenario === "settings") openSettings();
   else if (scenario === "security") openSecurity();
-  else if (scenario === "local-settings") {
+  else if (scenario === "totp-editor") openHostEditor();
+  else if (scenario === "totp-prompt") {
+    const kind = {
+      type: "KeyboardInteractive",
+      hop: "prod-db",
+      name: "",
+      instructions: "",
+      prompts: [{ text: "Verification code:", echo: false, vault_code: "482913", code_rejected: false }],
+    } as const;
+    void emit(PROMPT_EVENT, { prompt_id: "p-totp", kind }).then(ready);
+  } else if (scenario === "local-settings") {
     useUi.setState({ settingsFocus: "local" });
     openSettings();
   } else ready();
