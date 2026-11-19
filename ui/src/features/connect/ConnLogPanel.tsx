@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { copyText } from "../../app/clipboard";
 import type { LogEntry } from "../../state/sessions";
+import { Icon } from "../../app/icons";
 
 const pad = (n: number, w = 2) => String(n).padStart(w, "0");
 /** Local wall-clock time with milliseconds, e.g. 10:02:04.112. */
@@ -61,18 +62,10 @@ export function ConnLogPanel({
           {note}
         </span>
         <button type="button" className="clog-btn" aria-label="Copy log" title="Copy log" onClick={copy}>
-          <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-            <rect x="4.5" y="4.5" width="8" height="8" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.3" />
-            <path
-              d="M9.5 4.5V2.8c0-.7-.6-1.3-1.3-1.3H2.8c-.7 0-1.3.6-1.3 1.3v5.4c0 .7.6 1.3 1.3 1.3h1.7"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.3"
-            />
-          </svg>
+          <Icon name="copy" />
         </button>
         <button type="button" className="clog-btn" aria-label="Close log" title="Close log" onClick={close}>
-          ×
+          <Icon name="close" />
         </button>
       </div>
       {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scrollable log must be reachable to scroll by keyboard */}

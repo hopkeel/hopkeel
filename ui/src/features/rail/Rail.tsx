@@ -8,6 +8,7 @@ import { Checklist, GripIcon } from "./Checklist";
 import type { RailCard, RailCardCtx } from "./cards";
 import { runningByHost, useTunnels } from "../tunnels/store";
 import { isCollapsed, isHidden, moveBy, moveCard, orderedCards, setCollapsed, setHidden, useRailPrefs } from "./prefs";
+import { Icon } from "../../app/icons";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the built-in rail cards on load
 import "./builtin";
 import "./rail.css";
@@ -24,12 +25,12 @@ type Drag = {
 function CardMenu({ card, onMove }: { card: RailCard; onMove: (dir: -1 | 1) => void }) {
   return (
     <Menu.Root>
-      <Menu.Trigger className="rcard-more" aria-label={`Actions for ${card.title} card`}>
-        <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
-          <circle cx="3" cy="7" r="1.3" fill="currentColor" />
-          <circle cx="7" cy="7" r="1.3" fill="currentColor" />
-          <circle cx="11" cy="7" r="1.3" fill="currentColor" />
-        </svg>
+      <Menu.Trigger
+        className="rcard-more"
+        aria-label={`Actions for ${card.title} card`}
+        title={`Actions for ${card.title} card`}
+      >
+        <Icon name="more" />
       </Menu.Trigger>
       <Menu.Portal>
         {/* 3px under the ⋯ button, right edge 2px inside it, as on the board. */}

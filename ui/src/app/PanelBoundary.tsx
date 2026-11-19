@@ -1,4 +1,5 @@
 import { Component, Fragment, createRef, type ReactNode } from "react";
+import { Icon } from "./icons";
 
 type Props = Readonly<{
   children: ReactNode;
@@ -53,6 +54,7 @@ export class PanelBoundary extends Component<Props, State> {
       <div ref={this.fallback} role="alert" className="panel-error">
         <p>This panel hit an error.</p>
         <button className="btn" onClick={this.reload}>
+          <Icon name="refresh" />
           Reload panel
         </button>
       </div>

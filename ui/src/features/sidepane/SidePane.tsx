@@ -152,7 +152,14 @@ function OpenPane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string }) {
             <span className="sp-maxnote">›</span>
             <span className="sp-rtitle">{maxTitle}</span>
             <span className="sp-grow" />
-            <IconButton ref={restoreBtn} icon="restore" label="Restore" shortcut="Esc" aria-keyshortcuts="Escape" onClick={restore} />
+            <IconButton
+              ref={restoreBtn}
+              icon="restore"
+              label="Restore"
+              shortcut="Esc"
+              aria-keyshortcuts="Escape"
+              onClick={restore}
+            />
           </div>
         ) : (
           <div className="sp-head">

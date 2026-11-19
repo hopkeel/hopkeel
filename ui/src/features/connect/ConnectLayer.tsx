@@ -11,6 +11,7 @@ import { ConnectRoute } from "./ConnectRoute";
 import { ConnLogPanel } from "./ConnLogPanel";
 import { announce, routeNodes, routeText, type RouteNode } from "./route";
 import "./connect.css";
+import { Icon, IconButton } from "../../app/icons";
 
 const SYMBOL = { idle: "·", connecting: "…", auth: "…", up: "✓", failed: "✗" } as const;
 const STEP = { idle: "waiting", connecting: "connecting", auth: "authenticating", up: "connected" } as const;
@@ -41,9 +42,7 @@ function RetryCountdown({ id, at }: { id: string; at: number }) {
   return (
     <p className="co-retry">
       Reconnecting in {Math.max(0, Math.ceil((at - now) / 1000))} s ·{" "}
-      <button type="button" className="btn" onClick={() => cancelReconnect(id)}>
-        Cancel
-      </button>
+      <IconButton icon="stop" label="Cancel" onClick={() => cancelReconnect(id)} />
     </p>
   );
 }
@@ -106,12 +105,11 @@ function Overlay({
             )}
             {s.retry?.at ? <RetryCountdown id={id} at={s.retry.at} /> : null}
             <button type="button" className="btn btn-primary" onClick={() => useSessions.getState().reconnect(id)}>
+              <Icon name="refresh" />
               Retry
             </button>
             {s.hostId && (
-              <button type="button" className="btn" onClick={() => s.hostId && openEditor("host", s.hostId)}>
-                Edit route
-              </button>
+              <IconButton icon="edit" label="Edit route" onClick={() => s.hostId && openEditor("host", s.hostId)} />
             )}
           </div>
         )}
@@ -185,6 +183,7 @@ export function ConnectLayer({ id, s }: { id: string; s: Session }) {
                   </p>
                 )}
                 <button type="button" className="btn btn-primary" onClick={() => useSessions.getState().reconnect(id)}>
+                  <Icon name="refresh" />
                   {local ? "Restart shell" : "Reconnect"}
                 </button>
               </>

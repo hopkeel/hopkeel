@@ -4,6 +4,7 @@ import { PanelBoundary } from "../../app/PanelBoundary";
 import { useSessions } from "../../state/sessions";
 import { TerminalView } from "../terminal/TerminalView";
 import { closePane, edgeAt, focusPane, focusedOf, movePane, neighbor, treeFor, type Edge } from "./panes";
+import { Icon } from "../../app/icons";
 
 /** Drag payload: the dragged pane's session id. */
 export const PANE_MIME = "application/x-hopline-pane";
@@ -100,8 +101,8 @@ function PaneHead({ tabId, sessionId, title }: { tabId: string; sessionId: strin
           if (o && t) setNext(Object.fromEntries(MOVES.map(([e]) => [e, neighbor(t, sessionId, e) ?? undefined])));
         }}
       >
-        <Menu.Trigger className="pane-btn" aria-label={`Pane actions for ${title}`}>
-          ⋯
+        <Menu.Trigger className="pane-btn" aria-label={`Pane actions for ${title}`} title={`Pane actions for ${title}`}>
+          <Icon name="more" />
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Positioner className="rcard-menu-pos" align="end" sideOffset={3} collisionPadding={4}>
@@ -126,6 +127,7 @@ function PaneHead({ tabId, sessionId, title }: { tabId: string; sessionId: strin
       <button
         className="pane-btn"
         aria-label={`Close pane ${title}`}
+        title={`Close pane ${title}`}
         onClick={() => {
           closePane(tabId, sessionId);
           // Focus goes into the pane that takes over (the last pane's close is a tab close, which moves it itself).
@@ -133,9 +135,7 @@ function PaneHead({ tabId, sessionId, title }: { tabId: string; sessionId: strin
           if (heir && heir !== sessionId) focusPane(tabId, heir, true);
         }}
       >
-        <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
-          <path d="M2 2l6 6M8 2 2 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
-        </svg>
+        <Icon name="close" />
       </button>
     </div>
   );

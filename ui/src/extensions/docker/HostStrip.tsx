@@ -73,10 +73,7 @@ export function HostStrip({
       )}
       <span className="dk-grow" />
       {df && <Cleanup df={df} d={d} />}
-      <MoreMenu
-        label="More Docker actions"
-        items={[{ id: "refresh", label: "Refresh now", onClick: onRefresh }]}
-      />
+      <MoreMenu label="More Docker actions" items={[{ id: "refresh", label: "Refresh now", onClick: onRefresh }]} />
     </section>
   );
 }

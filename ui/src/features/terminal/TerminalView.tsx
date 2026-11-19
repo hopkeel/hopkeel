@@ -28,6 +28,7 @@ import { termOptions } from "./termOptions";
 import { THEMES, termFrame } from "./themes";
 import { useSession } from "./useSession";
 import { currentTermTheme, useTermTheme } from "./useTermTheme";
+import { IconButton } from "../../app/icons";
 
 const ARROW_EDGE: Partial<Record<string, Edge>> = {
   ArrowLeft: "left",
@@ -229,13 +230,12 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
                 <span title={newWarnings.join("\n")}>
                   {newWarnings.length} warning(s): {newWarnings[newWarnings.length - 1]}
                 </span>
-                <button
+                <IconButton
+                  icon="close"
+                  label="Dismiss warnings"
                   className="tv-warn-x"
-                  aria-label="Dismiss warnings"
                   onClick={() => setSeenWarnings(s.warnings.length)}
-                >
-                  ×
-                </button>
+                />
               </div>
             )}
           </div>

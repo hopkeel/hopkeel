@@ -3,6 +3,7 @@ import { useShallow } from "zustand/shallow";
 import { useSessions } from "../../state/sessions";
 import { Modal } from "../hosts/common";
 import { focusPane, focusedOf, leaves, usePanes } from "./panes";
+import { Icon } from "../../app/icons";
 
 const NONE: readonly string[] = [];
 /** The tab's broadcast targets; empty while it is off. */
@@ -25,6 +26,7 @@ export function BroadcastBar({ tabId }: { tabId: string }) {
               if (f) focusPane(tabId, f, true);
             }}
           >
+            <Icon name="stop" />
             Stop
           </button>
         </div>

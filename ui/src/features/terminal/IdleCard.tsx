@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
+import { Icon, IconButton } from "../../app/icons";
 
 /** A restored tab that is shown but not connecting: Connect (or Enter, which lands on it) starts it. */
 export function IdleCard({ sessionId }: { sessionId: string }) {
@@ -34,12 +35,11 @@ export function IdleCard({ sessionId }: { sessionId: string }) {
         <span className="tv-idle-route">{local ? "local shell" : route}</span>
         <div className="tv-idle-actions">
           <button ref={connect} className="btn btn-primary" onClick={() => useSessions.getState().reconnect(sessionId)}>
+            <Icon name="play" />
             {local ? "Start shell" : "Connect"} <kbd>Enter</kbd>
           </button>
           {!s.pinned && (
-            <button className="btn" onClick={() => useUi.getState().closeTab(sessionId)}>
-              Close tab
-            </button>
+            <IconButton icon="close" label="Close tab" onClick={() => useUi.getState().closeTab(sessionId)} />
           )}
         </div>
       </div>

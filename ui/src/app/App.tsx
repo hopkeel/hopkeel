@@ -25,6 +25,7 @@ import { CommandPalette } from "../features/palette/CommandPalette";
 import { Settings } from "../features/settings/Settings";
 import { useHosts } from "../state/hosts";
 import { isTabPinned, tabIds, tabSessions, useSessions } from "../state/sessions";
+import { Icon } from "./icons";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the auto-reconnect store subscription (tabs.ts cannot import it: cycle)
 import "../state/reconnect";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the built-in side views (core.files)
@@ -267,6 +268,7 @@ export function App() {
           <h1>Could not start Hopline</h1>
           <p>The app could not read its state. Try again.</p>
           <button className="btn btn-primary" onClick={refresh}>
+            <Icon name="refresh" />
             Retry
           </button>
         </section>
