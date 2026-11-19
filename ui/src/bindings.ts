@@ -217,6 +217,8 @@ export type LoadErrorDto = {
 	reason: string,
 };
 
+export type LogLevelDto = "Info" | "Warn" | "Error";
+
 export type MismatchDetails = {
 	hop: string,
 	host: string,
@@ -273,7 +275,16 @@ export type SessionEvent = { type: "Progress"; data: ChainProgressDto } |
 /**  Something went wrong that does not end the session (never secret). */
 { type: "Warning"; data: string } | 
 /**  The remote OS, probed once after the shell opened. Never sent when detection fails. */
-{ type: "OsDetected"; data: OsInfoDto };
+{ type: "OsDetected"; data: OsInfoDto } | 
+/**  One step of this attempt's connection log: sanitised, capped and never secret. */
+{ type: "Log"; data: {
+	/**  Milliseconds since the attempt started. */
+	at_ms: number,
+	/**  The hop it is about (first hop 0), or none for the whole attempt. */
+	hop: number | null,
+	level: LogLevelDto,
+	text: string,
+} };
 
 export type TerminalForm = {
 	theme: string | null,

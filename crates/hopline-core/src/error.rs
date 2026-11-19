@@ -53,6 +53,34 @@ pub enum CoreError {
     Internal(String),
 }
 
+impl CoreError {
+    /// The variant's name, as the UI's `AppError.kind` and the connection log show it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            CoreError::Io(_) => "Io",
+            CoreError::Git(_) => "Git",
+            CoreError::Parse(_) => "Parse",
+            CoreError::ReadOnlyVault => "ReadOnlyVault",
+            CoreError::DanglingRef { .. } => "DanglingRef",
+            CoreError::JumpCycle(_) => "JumpCycle",
+            CoreError::NotFound(_) => "NotFound",
+            CoreError::Conflict(_) => "Conflict",
+            CoreError::WrongPassphrase => "WrongPassphrase",
+            CoreError::KeyFileDamaged(_) => "KeyFileDamaged",
+            CoreError::WrongRecoveryKey => "WrongRecoveryKey",
+            CoreError::Crypto(_) => "Crypto",
+            CoreError::HostKeyMismatch(_) => "HostKeyMismatch",
+            CoreError::HostKeyRejected => "HostKeyRejected",
+            CoreError::AuthFailed { .. } => "AuthFailed",
+            CoreError::Cancelled { .. } => "Cancelled",
+            CoreError::Ssh(_) => "Ssh",
+            CoreError::Timeout => "Timeout",
+            CoreError::InvalidKey(_) => "InvalidKey",
+            CoreError::Internal(_) => "Internal",
+        }
+    }
+}
+
 impl From<russh::Error> for CoreError {
     fn from(e: russh::Error) -> Self {
         CoreError::Ssh(e.to_string())

@@ -22,6 +22,9 @@ const s = (p: Partial<Session>): Session => ({
   restored: false,
   termTheme: null,
   os: null,
+  log: [],
+  logStart: 0,
+  logOpen: false,
   ...p,
 });
 

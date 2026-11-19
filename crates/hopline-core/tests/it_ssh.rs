@@ -15,8 +15,8 @@ use hopline_core::model::{
 use hopline_core::ssh::chain::build_hops;
 use hopline_core::ssh::known_hosts::{fingerprint, KnownHosts, PinSource};
 use hopline_core::ssh::{
-    ChainProgress, Connection, ConnectionPool, Hop, HopState, HostKeyDecision, Prompter,
-    PtyRequest, ResolvedAuth, ShellChannel, ShellEvent, Transport,
+    ChainProgress, ConnLog, Connection, ConnectionPool, Hop, HopState, HostKeyDecision, LogLevel,
+    LogLine, Prompter, PtyRequest, ResolvedAuth, ShellChannel, ShellEvent, Transport,
 };
 use hopline_core::vault::Vault;
 use hopline_core::CoreError;
@@ -855,15 +855,55 @@ async fn connect_route(
     known: &KnownHosts,
     p: Arc<Scripted>,
 ) -> (hopline_core::Result<Arc<Connection>>, Vec<ChainProgress>) {
+    let (r, seen, _) = logged_route(pool, hops, known, p).await;
+    (r, seen)
+}
+
+/// `connect_route` that also returns the connection log.
+async fn logged_route(
+    pool: &ConnectionPool,
+    hops: Vec<Hop>,
+    known: &KnownHosts,
+    p: Arc<Scripted>,
+) -> (
+    hopline_core::Result<Arc<Connection>>,
+    Vec<ChainProgress>,
+    Vec<LogLine>,
+) {
     let (tx, mut rx) = mpsc::channel(64);
-    let r = timeout(LONG, pool.connect_chain(hops, known, p, tx))
+    let lines = Arc::new(Mutex::new(vec![]));
+    let log = {
+        let lines = lines.clone();
+        ConnLog::new(move |l| lines.lock().unwrap().push(l))
+    };
+    let r = timeout(LONG, pool.connect_chain(hops, known, p, tx, &log))
         .await
         .expect("connect_chain timed out");
     let mut seen = vec![];
     while let Ok(ev) = rx.try_recv() {
         seen.push(ev);
     }
-    (r, seen)
+    let lines = lines.lock().unwrap().clone();
+    (r, seen, lines)
+}
+
+/// The lines of `log` for hop `i`, as text.
+fn hop_lines(log: &[LogLine], i: usize) -> Vec<&str> {
+    log.iter()
+        .filter(|l| l.hop == Some(i))
+        .map(|l| l.text.as_str())
+        .collect()
+}
+
+/// Every line of `log` contains one of `want` in order (each found after the previous one).
+fn assert_in_order(lines: &[&str], want: &[&str]) {
+    let mut at = 0;
+    for w in want {
+        match lines[at..].iter().position(|l| l.contains(w)) {
+            Some(p) => at += p + 1,
+            None => panic!("no {w:?} after line {at} in {lines:#?}"),
+        }
+    }
 }
 
 async fn assert_hostname(c: &Connection, name: &str) {
@@ -1375,6 +1415,7 @@ async fn accepted_key_kept_when_auth_fails() {
         &known(None),
         p.clone(),
         tx,
+        &ConnLog::off(),
     ))
     .await
     .err()
@@ -1389,6 +1430,7 @@ async fn accepted_key_kept_when_auth_fails() {
         &known_with(saved),
         p.clone(),
         tx,
+        &ConnLog::off(),
     ))
     .await
     .unwrap();
@@ -1485,4 +1527,198 @@ async fn cancelled_exec_capture_closes_its_channel() {
     );
     within(sh.write(b"echo still\n")).await.unwrap();
     expect_line(&mut sh, "still").await;
+}
+
+// ---- Task 28: the connection log ----
+
+#[tokio::test]
+async fn chain_log_names_each_step() {
+    let Some(_slot) = shared_route().await else {
+        return;
+    };
+    let pool = ConnectionPool::new();
+    let (c, _, log) = logged_route(
+        &pool,
+        route(3),
+        &known_route(host_pub("bastion2")),
+        Scripted::new(),
+    )
+    .await;
+    // Held: the pool keeps hops only while a route uses them.
+    let _held = c.unwrap();
+    let fp = |svc: &str| fingerprint(&host_pub(svc));
+    let auth = "auth publickey (ssh-ed25519) · accepted";
+    let b1 = hop_lines(&log, 0);
+    let host_b1 = format!("host key ssh-ed25519 {} · known, matches", fp("bastion1"));
+    assert_in_order(
+        &b1,
+        &[
+            "tcp 127.0.0.1:2202 connected",
+            &host_b1,
+            "kex curve25519-sha256 · cipher ",
+            auth,
+        ],
+    );
+    let host_b2 = format!("host key ssh-ed25519 {} · known, matches", fp("bastion2"));
+    assert_in_order(
+        &hop_lines(&log, 1),
+        &[
+            "direct-tcpip → bastion2:22 via bastion1",
+            &host_b2,
+            "kex ",
+            auth,
+        ],
+    );
+    let host_t = format!("host key ssh-ed25519 {} · known, matches", fp("target"));
+    assert_in_order(
+        &hop_lines(&log, 2),
+        &[
+            "direct-tcpip → target:22 via bastion2",
+            &host_t,
+            "kex ",
+            auth,
+        ],
+    );
+    assert!(log.iter().all(|l| l.level == LogLevel::Info), "{log:#?}");
+    assert!(log.windows(2).all(|w| w[0].at_ms <= w[1].at_ms));
+
+    // A second route through the pooled bastion dials nothing there and says so.
+    let (c, _, log) = logged_route(
+        &pool,
+        route(2),
+        &known_route(host_pub("bastion2")),
+        Scripted::new(),
+    )
+    .await;
+    c.unwrap();
+    assert_eq!(
+        hop_lines(&log, 0),
+        vec!["bastion1: reusing the open connection"]
+    );
+}
+
+#[tokio::test]
+async fn chain_log_resolves_names_and_reports_failures() {
+    let Some(_slot) = shared_route().await else {
+        return;
+    };
+    let pool = ConnectionPool::new();
+    let mut h = hop(ResolvedAuth::Password(secret("test")));
+    h.host = "localhost".into();
+    let known = known_with(vec![pin("localhost", 2201, &host_pub("direct"))]);
+    let (c, _, log) = logged_route(&pool, vec![h], &known, Scripted::new()).await;
+    c.unwrap();
+    assert_in_order(
+        &hop_lines(&log, 0),
+        &[
+            "resolve localhost → 127.0.0.1",
+            "tcp 127.0.0.1:2201 connected",
+        ],
+    );
+
+    // bastion2 is pinned to the wrong key: its hop logs the mismatch and the failure kind.
+    let (r, _, log) = logged_route(
+        &pool,
+        route(3),
+        &known_route(host_pub("direct")),
+        Scripted::new(),
+    )
+    .await;
+    assert!(matches!(r, Err(CoreError::HostKeyMismatch(_))));
+    let errors: Vec<_> = log
+        .iter()
+        .filter(|l| l.level == LogLevel::Error)
+        .map(|l| (l.hop, l.text.as_str()))
+        .collect();
+    assert_eq!(errors.len(), 2, "{log:#?}");
+    assert!(errors[0].1.contains("CHANGED"), "{errors:?}");
+    assert!(
+        errors[1]
+            .1
+            .starts_with("bastion2: failed (HostKeyMismatch)"),
+        "{errors:?}"
+    );
+    assert!(errors.iter().all(|e| e.0 == Some(1)));
+    assert!(hop_lines(&log, 2).is_empty(), "{log:#?}");
+}
+
+/// No password, keyboard-interactive answer or key material reaches any log line, on success
+/// or failure. The fixture's real secrets equal the user name ("test"), which is never logged,
+/// so "test" must not appear at all; the failing attempts use distinctive wrong secrets.
+#[tokio::test]
+async fn connection_log_never_holds_secrets() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    const WRONG_PW: &str = "Pw-Secret-9f2c";
+    const WRONG_KI: &str = "Ki-Secret-41ab";
+    let key_text = client_key("id_ed25519");
+    let key_body: Vec<String> = key_text
+        .expose_secret()
+        .lines()
+        .filter(|l| !l.starts_with("-----"))
+        .map(str::to_owned)
+        .collect();
+    let attempts: Vec<(ResolvedAuth, Arc<Scripted>, bool)> = vec![
+        (
+            ResolvedAuth::Password(secret("test")),
+            Scripted::new(),
+            true,
+        ),
+        (
+            ResolvedAuth::KeyboardInteractive,
+            Scripted::with(HostKeyDecision::Reject, None, Some("test")),
+            true,
+        ),
+        (
+            ResolvedAuth::Key {
+                private_key: key_text.clone(),
+                passphrase: None,
+            },
+            Scripted::new(),
+            true,
+        ),
+        (
+            ResolvedAuth::Password(secret(WRONG_PW)),
+            Scripted::new(),
+            false,
+        ),
+        (
+            ResolvedAuth::KeyboardInteractive,
+            Scripted::with(HostKeyDecision::Reject, None, Some(WRONG_KI)),
+            false,
+        ),
+    ];
+    let mut all = vec![];
+    for (auth, p, ok) in attempts {
+        let (r, _, log) = logged_route(
+            &ConnectionPool::new(),
+            vec![hop(auth)],
+            &known(Some(host_pub("direct"))),
+            p,
+        )
+        .await;
+        assert_eq!(r.is_ok(), ok, "{:?} {log:#?}", r.err());
+        all.extend(log);
+    }
+    let ki_prompts = all
+        .iter()
+        .filter(|l| {
+            l.text
+                .starts_with("auth keyboard-interactive · server asks \"")
+        })
+        .count();
+    assert!(ki_prompts >= 2, "server prompts are logged: {all:#?}");
+    assert!(all.iter().any(|l| l.text == "auth password · accepted"));
+    assert!(all
+        .iter()
+        .any(|l| l.text.starts_with("auth password · rejected")));
+    for l in &all {
+        for s in ["test", WRONG_PW, WRONG_KI] {
+            assert!(!l.text.contains(s), "{s:?} in {l:?}");
+        }
+        for b in &key_body {
+            assert!(!l.text.contains(b.as_str()), "key material in {l:?}");
+        }
+    }
 }

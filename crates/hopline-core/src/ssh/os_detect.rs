@@ -130,7 +130,7 @@ fn unquote(v: &str) -> String {
 }
 
 /// No control, bidi or zero-width format characters, trimmed, at most `max` chars (counted as chars, never bytes).
-fn clean(v: &str, max: usize) -> String {
+pub(crate) fn clean(v: &str, max: usize) -> String {
     // Bidi overrides, isolates, zero-width and BOM could reorder or hide text next to it in the UI.
     let hidden = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
     let s: String = v

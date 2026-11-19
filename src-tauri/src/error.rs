@@ -68,29 +68,7 @@ impl AppError {
 
 impl From<CoreError> for AppError {
     fn from(e: CoreError) -> Self {
-        let kind = match &e {
-            CoreError::Io(_) => "Io",
-            CoreError::Git(_) => "Git",
-            CoreError::Parse(_) => "Parse",
-            CoreError::ReadOnlyVault => "ReadOnlyVault",
-            CoreError::DanglingRef { .. } => "DanglingRef",
-            CoreError::JumpCycle(_) => "JumpCycle",
-            CoreError::NotFound(_) => "NotFound",
-            CoreError::Conflict(_) => "Conflict",
-            CoreError::WrongPassphrase => "WrongPassphrase",
-            CoreError::KeyFileDamaged(_) => "KeyFileDamaged",
-            CoreError::WrongRecoveryKey => "WrongRecoveryKey",
-            CoreError::Crypto(_) => "Crypto",
-            CoreError::HostKeyMismatch(_) => "HostKeyMismatch",
-            CoreError::HostKeyRejected => "HostKeyRejected",
-            CoreError::AuthFailed { .. } => "AuthFailed",
-            CoreError::Cancelled { .. } => "Cancelled",
-            CoreError::Ssh(_) => "Ssh",
-            CoreError::Timeout => "Timeout",
-            CoreError::InvalidKey(_) => "InvalidKey",
-            CoreError::Internal(_) => "Internal",
-        };
-        let mut out = Self::new(kind, e.to_string());
+        let mut out = Self::new(e.kind(), e.to_string());
         if let CoreError::HostKeyMismatch(m) = &e {
             out.details = Some(Box::new(MismatchDetails {
                 hop: m.hop.clone(),

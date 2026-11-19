@@ -9,6 +9,7 @@ use russh::keys::{decode_secret_key, HashAlg, PrivateKey, PrivateKeyWithHashAlg}
 use russh::{AgentAuthError, MethodKind, MethodSet};
 use secrecy::{ExposeSecret, SecretString};
 
+use super::log::{quote, ConnLog};
 use crate::error::{CoreError, Result};
 
 /// One SSH server on a route, with its credentials already resolved from the vault.
@@ -125,8 +126,26 @@ fn failed(hop: &Hop, reason: impl Into<String>) -> CoreError {
 }
 
 fn offered(methods: &MethodSet) -> String {
+    format!("server offers: {}", method_names(methods))
+}
+
+fn method_names(methods: &MethodSet) -> String {
     let names: Vec<&str> = methods.iter().map(<&str>::from).collect();
-    format!("server offers: {}", names.join(", "))
+    names.join(", ")
+}
+
+/// Logs one method's result and passes it through. `what` names the method, never a secret.
+fn logged(log: &ConnLog, what: &str, r: AuthResult) -> AuthResult {
+    match &r {
+        AuthResult::Success => log.info(format!("auth {what} · accepted")),
+        AuthResult::Failure {
+            remaining_methods, ..
+        } => log.info(format!(
+            "auth {what} · rejected ({})",
+            method_names(remaining_methods)
+        )),
+    }
+    r
 }
 
 /// Runs the hop's method once. `agent_sock` overrides the agent location (tests).
@@ -135,24 +154,32 @@ pub(crate) async fn authenticate<H: Handler>(
     hop: &Hop,
     prompter: &dyn Prompter,
     agent_sock: Option<PathBuf>,
+    log: &ConnLog,
 ) -> Result<()> {
     let user = hop.username.clone();
     let res = match &hop.auth {
         // russh copies the password into a String it owns; that copy is not zeroized.
-        ResolvedAuth::Password(p) => h.authenticate_password(user, p.expose_secret()).await?,
+        ResolvedAuth::Password(p) => logged(
+            log,
+            "password",
+            h.authenticate_password(user, p.expose_secret()).await?,
+        ),
         ResolvedAuth::Key {
             private_key,
             passphrase,
         } => {
-            let key = load_key(hop, private_key, passphrase.as_ref(), prompter).await?;
+            let key = load_key(hop, private_key, passphrase.as_ref(), prompter, log).await?;
+            let what = format!("publickey ({})", key.algorithm().as_str());
             let hash = rsa_hash(h, key.algorithm().is_rsa()).await?;
-            h.authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
-                .await?
+            let r = h
+                .authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash))
+                .await?;
+            logged(log, &what, r)
         }
-        ResolvedAuth::KeyboardInteractive => keyboard_interactive(h, hop, prompter).await?,
-        ResolvedAuth::Agent => agent(h, hop, agent_sock).await?,
-        ResolvedAuth::None => h.authenticate_none(user).await?,
-        ResolvedAuth::Default => default_auth(h, hop, prompter, agent_sock).await?,
+        ResolvedAuth::KeyboardInteractive => keyboard_interactive(h, hop, prompter, log).await?,
+        ResolvedAuth::Agent => agent(h, hop, agent_sock, log).await?,
+        ResolvedAuth::None => logged(log, "none", h.authenticate_none(user).await?),
+        ResolvedAuth::Default => default_auth(h, hop, prompter, agent_sock, log).await?,
     };
     match res {
         AuthResult::Success => Ok(()),
@@ -168,8 +195,13 @@ async fn default_auth<H: Handler>(
     hop: &Hop,
     prompter: &dyn Prompter,
     agent_sock: Option<PathBuf>,
+    log: &ConnLog,
 ) -> Result<AuthResult> {
-    let mut res = h.authenticate_none(hop.username.clone()).await?;
+    let mut res = logged(
+        log,
+        "none",
+        h.authenticate_none(hop.username.clone()).await?,
+    );
     let offers = |r: &AuthResult| match r {
         AuthResult::Failure {
             remaining_methods, ..
@@ -181,28 +213,33 @@ async fn default_auth<H: Handler>(
     }
     if offers(&res).contains(&MethodKind::PublicKey) {
         // No agent, no keys or a refusal are not fatal here; a lost connection is.
-        if let Ok(r) = try_agent(h, hop, agent_sock).await? {
-            res = r;
+        match try_agent(h, hop, agent_sock, log).await? {
+            Ok(r) => res = r,
+            Err(why) => log.info(format!("auth agent · skipped: {why}")),
         }
     }
     if matches!(res, AuthResult::Success) {
         return Ok(res);
     }
     if offers(&res).contains(&MethodKind::KeyboardInteractive) {
-        res = keyboard_interactive(h, hop, prompter).await?;
+        res = keyboard_interactive(h, hop, prompter, log).await?;
         if matches!(res, AuthResult::Success) {
             return Ok(res);
         }
     }
     if offers(&res).contains(&MethodKind::Password) {
+        log.info("auth password · asking");
         let answer = prompter
             .keyboard_interactive(&hop.label, "", "", vec![("Password: ".to_string(), false)])
             .await
             .and_then(|a| a.into_iter().next())
             .ok_or_else(|| cancelled(hop, "password prompt"))?;
-        res = h
-            .authenticate_password(hop.username.clone(), answer.expose_secret())
-            .await?;
+        res = logged(
+            log,
+            "password",
+            h.authenticate_password(hop.username.clone(), answer.expose_secret())
+                .await?,
+        );
     }
     Ok(res)
 }
@@ -213,6 +250,7 @@ async fn load_key(
     text: &SecretString,
     passphrase: Option<&SecretString>,
     prompter: &dyn Prompter,
+    log: &ConnLog,
 ) -> Result<PrivateKey> {
     // russh would hand SEC1 to its PKCS#8 decoder and fail with an opaque parse error.
     if text
@@ -246,6 +284,7 @@ async fn load_key(
                     // Encrypted PKCS#8 without a passphrase fails as a plain parse error.
                     || text.expose_secret().contains("BEGIN ENCRYPTED PRIVATE KEY")) =>
         {
+            log.info("private key is encrypted · asking for its passphrase");
             let p = prompter
                 .key_passphrase(&hop.label)
                 .await
@@ -269,21 +308,28 @@ async fn keyboard_interactive<H: Handler>(
     h: &mut Handle<H>,
     hop: &Hop,
     prompter: &dyn Prompter,
+    log: &ConnLog,
 ) -> Result<AuthResult> {
     let mut r = h
         .authenticate_keyboard_interactive_start(hop.username.clone(), None::<String>)
         .await?;
     loop {
         match r {
-            KeyboardInteractiveAuthResponse::Success => return Ok(AuthResult::Success),
+            KeyboardInteractiveAuthResponse::Success => {
+                return Ok(logged(log, "keyboard-interactive", AuthResult::Success))
+            }
             KeyboardInteractiveAuthResponse::Failure {
                 remaining_methods,
                 partial_success,
             } => {
-                return Ok(AuthResult::Failure {
-                    remaining_methods,
-                    partial_success,
-                })
+                return Ok(logged(
+                    log,
+                    "keyboard-interactive",
+                    AuthResult::Failure {
+                        remaining_methods,
+                        partial_success,
+                    },
+                ))
             }
             KeyboardInteractiveAuthResponse::InfoRequest {
                 name,
@@ -291,6 +337,13 @@ async fn keyboard_interactive<H: Handler>(
                 prompts,
             } => {
                 // Servers may send an empty round; answer it without bothering the user.
+                // Only the server's prompt text is logged, quoted and capped; never an answer.
+                for p in &prompts {
+                    log.info(format!(
+                        "auth keyboard-interactive · server asks {}",
+                        quote(&p.prompt)
+                    ));
+                }
                 let answers = if prompts.is_empty() {
                     vec![]
                 } else {
@@ -343,8 +396,11 @@ async fn agent<H: Handler>(
     h: &mut Handle<H>,
     hop: &Hop,
     sock: Option<PathBuf>,
+    log: &ConnLog,
 ) -> Result<AuthResult> {
-    try_agent(h, hop, sock).await?.map_err(|e| failed(hop, e))
+    try_agent(h, hop, sock, log)
+        .await?
+        .map_err(|e| failed(hop, e))
 }
 
 /// The inner `Err` is why the agent could not be used; the outer one is fatal.
@@ -352,6 +408,7 @@ async fn try_agent<H: Handler>(
     h: &mut Handle<H>,
     hop: &Hop,
     sock: Option<PathBuf>,
+    log: &ConnLog,
 ) -> Result<std::result::Result<AuthResult, String>> {
     let mut agent = match connect_agent(sock).await {
         Ok(a) => a,
@@ -367,15 +424,16 @@ async fn try_agent<H: Handler>(
     let mut last = Err("SSH agent could not sign".to_string());
     for id in ids {
         let key = id.public_key().into_owned();
+        let what = format!("publickey (agent, {})", key.algorithm().as_str());
         let hash = rsa_hash(h, key.algorithm().is_rsa()).await?;
         match h
             .authenticate_publickey_with(hop.username.clone(), key, hash, &mut agent)
             .await
         {
-            Ok(AuthResult::Success) => return Ok(Ok(AuthResult::Success)),
-            Ok(f) => last = Ok(f),
+            Ok(AuthResult::Success) => return Ok(Ok(logged(log, &what, AuthResult::Success))),
+            Ok(f) => last = Ok(logged(log, &what, f)),
             // The agent declined or failed to sign with this key; try the next one.
-            Err(AgentAuthError::Key(_)) => {}
+            Err(AgentAuthError::Key(_)) => log.info(format!("auth {what} · agent could not sign")),
             Err(AgentAuthError::Send(_)) => {
                 return Err(CoreError::Ssh(
                     "connection lost during agent authentication".into(),
@@ -464,10 +522,16 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
     #[tokio::test]
     async fn sec1_key_has_clear_error() {
         let asks = Asks(AtomicU32::new(0));
-        let e = load_key(&hop(), &SEC1.to_string().into(), None, &asks)
-            .await
-            .err()
-            .unwrap();
+        let e = load_key(
+            &hop(),
+            &SEC1.to_string().into(),
+            None,
+            &asks,
+            &ConnLog::off(),
+        )
+        .await
+        .err()
+        .unwrap();
         let CoreError::AuthFailed { reason, .. } = e else {
             panic!("{e:?}")
         };
@@ -499,11 +563,15 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         };
         let asks = Asks(AtomicU32::new(0));
 
-        let got = load_key(&hop, &text(plain), None, &asks).await.unwrap();
+        let got = load_key(&hop, &text(plain), None, &asks, &ConnLog::off())
+            .await
+            .unwrap();
         assert_eq!(got.public_key().key_data(), key.public_key().key_data());
         assert_eq!(asks.0.load(Ordering::SeqCst), 0);
 
-        let got = load_key(&hop, &text(enc), None, &asks).await.unwrap();
+        let got = load_key(&hop, &text(enc), None, &asks, &ConnLog::off())
+            .await
+            .unwrap();
         assert_eq!(got.public_key().key_data(), key.public_key().key_data());
         assert_eq!(asks.0.load(Ordering::SeqCst), 1);
     }
@@ -540,7 +608,7 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         let mut enc = vec![];
         encode_pkcs8_pem_encrypted(&key, b"pw", 2, &mut enc).unwrap();
         let text = SecretString::from(String::from_utf8(enc).unwrap());
-        let e = load_key(&hop(), &text, None, &Declines)
+        let e = load_key(&hop(), &text, None, &Declines, &ConnLog::off())
             .await
             .err()
             .unwrap();

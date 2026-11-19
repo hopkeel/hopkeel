@@ -9,7 +9,8 @@ use hopline_core::ssh::chain::build_hops;
 use hopline_core::ssh::known_hosts::KnownHosts;
 use hopline_core::ssh::os_detect::OsInfo;
 use hopline_core::ssh::{
-    ChainProgress, Connection, Hop, HopState, Prompter, PtyRequest, ResolvedAuth, ShellEvent,
+    ChainProgress, ConnLog, Connection, Hop, HopState, LogLevel, LogLine, Prompter, PtyRequest,
+    ResolvedAuth, ShellEvent,
 };
 use hopline_core::CoreError;
 use serde::Serialize;
@@ -52,6 +53,37 @@ pub enum SessionEvent {
     Warning(String),
     /// The remote OS, probed once after the shell opened. Never sent when detection fails.
     OsDetected(OsInfoDto),
+    /// One step of this attempt's connection log: sanitised, capped and never secret.
+    Log {
+        /// Milliseconds since the attempt started.
+        at_ms: u32,
+        /// The hop it is about (first hop 0), or none for the whole attempt.
+        hop: Option<u32>,
+        level: LogLevelDto,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum LogLevelDto {
+    Info,
+    Warn,
+    Error,
+}
+
+impl From<LogLine> for SessionEvent {
+    fn from(l: LogLine) -> Self {
+        Self::Log {
+            at_ms: l.at_ms,
+            hop: l.hop.map(|h| u32::try_from(h).unwrap_or(u32::MAX)),
+            level: match l.level {
+                LogLevel::Info => LogLevelDto::Info,
+                LogLevel::Warn => LogLevelDto::Warn,
+                LogLevel::Error => LogLevelDto::Error,
+            },
+            text: l.text,
+        }
+    }
 }
 
 /// Probed from the remote host: untrusted text, already filtered and capped by the core.
@@ -307,6 +339,7 @@ impl AppState {
         known: &KnownHosts,
         prompter: Arc<dyn Prompter>,
         on_event: &Sink<SessionEvent>,
+        log: &ConnLog,
     ) -> std::result::Result<Arc<Connection>, CoreError> {
         let pool = guard(&self.pool).clone();
         // The core reports Connecting only once it holds the hop's pool slot; a tab queued
@@ -327,7 +360,7 @@ impl AppState {
                 }
             })
         };
-        let res = pool.connect_chain(hops, known, prompter, tx).await;
+        let res = pool.connect_chain(hops, known, prompter, tx, log).await;
         let _ = fwd.await;
         self.persist_or_warn(pool.take_new_host_keys(), on_event)
             .await;
@@ -380,6 +413,11 @@ impl AppState {
             }
             _ => return Err(AppError::invalid("give either host_id or quick")),
         };
+        // Lives only for this attempt: the UI keeps the lines in memory, nothing persists them.
+        let log = {
+            let on_event = on_event.clone();
+            ConnLog::new(move |l| on_event(l.into()))
+        };
         let Prepared {
             hops,
             terminal,
@@ -391,15 +429,26 @@ impl AppState {
         };
         let term = terminal.as_ref().and_then(|t| t.term.clone());
         let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter));
-        let conn = self.dial(hops, &known, prompter, &on_event).await?;
-        let mut shell = conn
+        let last = log.for_hop(hops.len().saturating_sub(1));
+        let conn = self.dial(hops, &known, prompter, &on_event, &log).await?;
+        let term = term.unwrap_or_else(|| DEFAULT_TERM.into());
+        let pty = format!("pty {term} {cols}×{rows}");
+        let mut shell = match conn
             .open_shell(PtyRequest {
                 cols,
                 rows,
-                term: term.unwrap_or_else(|| DEFAULT_TERM.into()),
+                term,
                 env,
             })
-            .await?;
+            .await
+        {
+            Ok(sh) => sh,
+            Err(e) => {
+                last.error(format!("{pty} · shell failed ({}): {e}", e.kind()));
+                return Err(e.into());
+            }
+        };
+        last.info(format!("{pty} · shell open"));
         if let Target::Host(h) = target {
             // Best effort: a failed write must not fail a live session. Recorded before the session
             // is registered, so nothing is awaited between registering it and returning its id
@@ -790,6 +839,26 @@ mod tests {
             .unwrap()
             .iter()
             .any(|e| matches!(e, SessionEvent::Progress(p) if p.state == HopStateDto::Up)));
+        // Task 28: the attempt's log reaches the UI, ending with the shell.
+        let log: Vec<String> = events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                SessionEvent::Log { hop, text, .. } => Some(format!("{hop:?} {text}")),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            log.iter()
+                .any(|l| l == "Some(0) host key accepted and saved"),
+            "{log:#?}"
+        );
+        assert_eq!(
+            log.last().map(String::as_str),
+            Some("Some(0) pty xterm-256color 80×24 · shell open"),
+            "{log:#?}"
+        );
         assert_eq!(s.recent_hosts().unwrap(), vec![host]);
         // Task 27: the fixture's distro arrives as an event after the shell is up.
         until("OsDetected", || {

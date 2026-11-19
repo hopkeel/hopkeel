@@ -3,6 +3,11 @@ import { useHosts } from "./hosts";
 import { setActive } from "./ui";
 import type { ChainProgressDto, MismatchDetails, OsInfoDto, SessionEvent } from "../bindings";
 
+/** One connection-log line as the core sends it (sanitised, never secret). */
+export type LogEntry = Extract<SessionEvent, { type: "Log" }>["data"];
+/** Lines kept per attempt; the core caps at the same count. */
+export const LOG_MAX = 500;
+
 export type Target = { hostId: string | null; quick: string | null };
 export type SessionError = { kind: string; message: string; details?: MismatchDetails | null };
 export type Session = {
@@ -25,6 +30,12 @@ export type Session = {
   termTheme: string | null;
   /** The remote OS this session detected (a saved host's last detection is in the OS cache). */
   os: OsInfoDto | null;
+  /** This attempt's connection log, in memory only; reconnect() starts a new one. */
+  log: LogEntry[];
+  /** Wall-clock ms the attempt started, taken from its first log line (0: no line yet). */
+  logStart: number;
+  /** The connection-log panel is open on this tab. */
+  logOpen: boolean;
 };
 export type Restored = { target: Target; title: string; pinned: boolean };
 
@@ -35,6 +46,7 @@ type Store = {
   /** Adds restored tabs as idle sessions, in order, without connecting or taking focus; returns their ids. */
   restore: (tabs: readonly Restored[]) => string[];
   setPinned: (id: string, pinned: boolean) => void;
+  setLogOpen: (id: string, open: boolean) => void;
   reconnect: (id: string) => void;
   /** `attempt`, when given, must match the session's current attempt or the event is dropped (stale channel). */
   applyEvent: (id: string, ev: SessionEvent, attempt?: number) => void;
@@ -73,6 +85,9 @@ export const useSessions = create<Store>((set) => ({
           restored: false,
           termTheme: hostTheme(target.hostId),
           os: null,
+          log: [],
+          logStart: 0,
+          logOpen: false,
         },
       },
     }));
@@ -103,12 +118,16 @@ export const useSessions = create<Store>((set) => ({
         restored: true,
         termTheme: hostTheme(t.target.hostId),
         os: null,
+        log: [],
+        logStart: 0,
+        logOpen: false,
       } satisfies Session,
     }));
     set((s) => ({ sessions: { ...s.sessions, ...Object.fromEntries(added.map((a) => [a.id, a.s])) } }));
     return added.map((a) => a.id);
   },
   setPinned: (id, pinned) => set((s) => patch(s, id, () => ({ pinned }))),
+  setLogOpen: (id, logOpen) => set((s) => patch(s, id, () => ({ logOpen }))),
   reconnect: (id) =>
     set((s) =>
       patch(s, id, (x) => ({
@@ -117,6 +136,8 @@ export const useSessions = create<Store>((set) => ({
         reason: null,
         error: null,
         warnings: [],
+        log: [],
+        logStart: 0,
         attempt: x.attempt + 1,
       })),
     ),
@@ -142,6 +163,9 @@ export const useSessions = create<Store>((set) => ({
             return { warnings: [...x.warnings, ev.data] };
           case "OsDetected":
             return { os: ev.data };
+          case "Log":
+            if (x.log.length >= LOG_MAX) return {};
+            return { log: [...x.log, ev.data], logStart: x.logStart || Date.now() - ev.data.at_ms };
           case "Exit":
             return x.state === "closed" || x.state === "idle"
               ? {}

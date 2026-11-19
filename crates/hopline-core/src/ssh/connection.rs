@@ -15,6 +15,7 @@ use tokio::time::Instant;
 
 use super::auth::{authenticate, Hop, HostKeyDecision, Prompter};
 use super::known_hosts::{fingerprint, randomart, HostKeyStatus, KnownHosts};
+use super::log::ConnLog;
 use crate::error::{CoreError, Result};
 use crate::model::{EntityId, KnownHostEntry};
 use crate::vault::paths::slugify;
@@ -62,7 +63,18 @@ pub(crate) struct Client {
     /// Resolves when `connect` returns or is dropped, so a pending prompt is dropped too
     /// instead of outliving the attempt inside russh's session task.
     cancel: oneshot::Receiver<()>,
+    /// This attempt's log, taken when the first key exchange is done: a pooled connection
+    /// outlives the attempt and must not write into its log on a later rekey.
+    log: Option<ConnLog>,
     _alive: watch::Sender<()>,
+}
+
+impl Client {
+    fn log(&self, f: impl FnOnce(&ConnLog)) {
+        if let Some(l) = &self.log {
+            f(l);
+        }
+    }
 }
 
 /// Connect deadline that stands still while a prompt waits for the user.
@@ -139,24 +151,37 @@ impl client::Handler for Client {
             russh::keys::PublicKey::to_openssh(key).map_err(|e| CoreError::Ssh(e.to_string()))?;
         let key = ssh_key::PublicKey::from_openssh(&line).map_err(bad)?;
         let fp = fingerprint(&key);
+        let seen = format!("host key {} {fp}", key.algorithm().as_str());
         match self.known.check(&self.host, self.port, &key) {
-            HostKeyStatus::Trusted => Ok(true),
-            HostKeyStatus::Mismatch { expected, sources } => Err(CoreError::HostKeyMismatch(
-                Box::new(crate::error::Mismatch {
-                    hop: self.hop.clone(),
-                    host: self.host.clone(),
-                    port: self.port,
-                    presented: fp,
-                    expected,
-                    sources,
-                }),
-            )),
+            HostKeyStatus::Trusted => {
+                self.log(|l| l.info(format!("{seen} · known, matches")));
+                Ok(true)
+            }
+            HostKeyStatus::Mismatch { expected, sources } => {
+                self.log(|l| l.error(format!("{seen} · CHANGED: does not match the pinned key")));
+                Err(CoreError::HostKeyMismatch(Box::new(
+                    crate::error::Mismatch {
+                        hop: self.hop.clone(),
+                        host: self.host.clone(),
+                        port: self.port,
+                        presented: fp,
+                        expected,
+                        sources,
+                    },
+                )))
+            }
             HostKeyStatus::Unknown => {
+                self.log(|l| l.info(format!("{seen} · new, asking")));
                 let art = randomart(&key);
                 let decision = tokio::select! {
                     d = self.prompter.host_key(&self.hop, &self.host, self.port, &fp, &art) => d,
                     _ = &mut self.cancel => return Err(CoreError::Ssh("connect cancelled".into())),
                 };
+                self.log(|l| match decision {
+                    HostKeyDecision::AcceptOnce => l.info("host key accepted once"),
+                    HostKeyDecision::AcceptAndSave => l.info("host key accepted and saved"),
+                    HostKeyDecision::Reject => l.warn("host key rejected"),
+                });
                 match decision {
                     HostKeyDecision::AcceptOnce => Ok(true),
                     HostKeyDecision::AcceptAndSave => {
@@ -175,6 +200,22 @@ impl client::Handler for Client {
                 }
             }
         }
+    }
+
+    async fn kex_done(
+        &mut self,
+        _shared_secret: Option<&[u8]>,
+        names: &russh::Names,
+        _session: &mut client::Session,
+    ) -> std::result::Result<(), CoreError> {
+        if let Some(l) = self.log.take() {
+            l.info(format!(
+                "kex {} · cipher {}",
+                names.kex.as_ref(),
+                names.cipher.as_ref()
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -264,6 +305,7 @@ impl Connection {
             agent_sock,
             limit,
             save.clone(),
+            &ConnLog::off(),
             || {},
         )
         .await?;
@@ -286,6 +328,7 @@ impl Connection {
         agent_sock: Option<PathBuf>,
         limit: Duration,
         save: Saved,
+        log: &ConnLog,
         on_auth: impl FnOnce() + Send,
     ) -> Result<Connection> {
         let (clock, mut tick) = watch::channel(Clock {
@@ -297,7 +340,9 @@ impl Connection {
             inner: prompter,
             clock: clock.clone(),
         });
-        let attempt = Self::establish(hop, known, prompter, transport, agent_sock, save, on_auth);
+        let attempt = Self::establish(
+            hop, known, prompter, transport, agent_sock, save, log, on_auth,
+        );
         tokio::pin!(attempt);
         loop {
             let c = *tick.borrow_and_update();
@@ -311,6 +356,10 @@ impl Connection {
         }
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "connect_reporting's inputs passed through one to one"
+    )]
     async fn establish(
         hop: Hop,
         known: &KnownHosts,
@@ -318,6 +367,7 @@ impl Connection {
         transport: Transport,
         agent_sock: Option<PathBuf>,
         save: Saved,
+        log: &ConnLog,
         on_auth: impl FnOnce() + Send,
     ) -> Result<Connection> {
         let config = Arc::new(config(&known.algorithms_for(&hop.host, hop.port)));
@@ -332,18 +382,25 @@ impl Connection {
             prompter: prompter.clone(),
             save: save.clone(),
             cancel,
+            log: Some(log.clone()),
             _alive: alive_tx,
         };
         let mut handle = match transport {
             Transport::Tcp => {
                 let tcp = TcpStream::connect((hop.host.as_str(), hop.port)).await?;
                 tcp.set_nodelay(true)?;
+                if let Ok(a) = tcp.peer_addr() {
+                    if hop.host.parse::<std::net::IpAddr>().is_err() {
+                        log.info(format!("resolve {} → {}", hop.host, a.ip()));
+                    }
+                    log.info(format!("tcp {a} connected"));
+                }
                 client::connect_stream(config, tcp, handler).await?
             }
             Transport::Stream(s) => client::connect_stream(config, s, handler).await?,
         };
         on_auth();
-        authenticate(&mut handle, &hop, &*prompter, agent_sock).await?;
+        authenticate(&mut handle, &hop, &*prompter, agent_sock, log).await?;
         Ok(Connection {
             handle,
             label: hop.label,

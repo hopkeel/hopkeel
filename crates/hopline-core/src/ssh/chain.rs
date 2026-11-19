@@ -7,6 +7,7 @@ use tokio::sync::mpsc;
 use super::auth::{Hop, Prompter, ResolvedAuth};
 use super::connection::{Connection, Transport};
 use super::known_hosts::KnownHosts;
+use super::log::ConnLog;
 use crate::crypto::KeyStore;
 use crate::error::{CoreError, Result};
 use crate::model::{AuthMethod, EntityId, KnownHostEntry};
@@ -168,13 +169,15 @@ impl ConnectionPool {
 
     /// Connects hop by hop, each over a `direct-tcpip` channel on the one before it,
     /// reusing pooled prefixes. Stops at the first failing hop: nothing past it is dialled.
-    /// Progress is best effort (dropped if `progress` is full or closed).
+    /// Progress is best effort (dropped if `progress` is full or closed). Each step is also
+    /// written to `log`, tagged with its hop.
     pub async fn connect_chain(
         &self,
         hops: Vec<Hop>,
         known: &KnownHosts,
         prompter: Arc<dyn Prompter>,
         progress: mpsc::Sender<ChainProgress>,
+        log: &ConnLog,
     ) -> Result<Arc<Connection>> {
         let report = |hop_index: usize, label: &str, state: HopState| {
             let _ = progress.try_send(ChainProgress {
@@ -186,6 +189,7 @@ impl ConnectionPool {
         let mut key = Key::new();
         let mut parent: Option<Arc<Connection>> = None;
         for (i, hop) in hops.into_iter().enumerate() {
+            let log = log.for_hop(i);
             key.push((
                 hop.username.clone(),
                 hop.host.clone(),
@@ -202,11 +206,14 @@ impl ConnectionPool {
                 _ => false,
             });
             let conn = match reusable {
-                Some(c) => c,
+                Some(c) => {
+                    log.info(format!("{label}: reusing the open connection"));
+                    c
+                }
                 None => {
                     report(i, &label, HopState::Connecting);
                     match self
-                        .dial(hop, parent.take(), known, prompter.clone(), || {
+                        .dial(hop, parent.take(), known, prompter.clone(), &log, || {
                             report(i, &label, HopState::Authenticating)
                         })
                         .await
@@ -216,6 +223,7 @@ impl ConnectionPool {
                             c
                         }
                         Err(e) => {
+                            log.error(format!("{label}: failed ({}): {e}", e.kind()));
                             report(i, &label, HopState::Failed(e.to_string()));
                             return Err(e);
                         }
@@ -234,11 +242,16 @@ impl ConnectionPool {
         parent: Option<Arc<Connection>>,
         known: &KnownHosts,
         prompter: Arc<dyn Prompter>,
+        log: &ConnLog,
         on_auth: impl FnOnce() + Send,
     ) -> Result<Arc<Connection>> {
         let transport = match &parent {
             None => Transport::Tcp,
             Some(p) => {
+                log.info(format!(
+                    "direct-tcpip → {}:{} via {}",
+                    hop.host, hop.port, p.label
+                ));
                 // Bounded: it runs under the slot lock shared by every route through `p`.
                 let open = p.handle.channel_open_direct_tcpip(
                     hop.host.clone(),
@@ -261,6 +274,7 @@ impl ConnectionPool {
             None,
             super::connection::CONNECT_TIMEOUT,
             save.clone(),
+            log,
             on_auth,
         )
         .await;
