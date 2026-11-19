@@ -283,7 +283,7 @@ const PinIcon = () => (
   <svg className="tab-pin" width="12" height="12" viewBox="0 0 12 12" role="img" aria-label="Pinned">
     <path
       // A vertical push-pin: flat head bar, tapered body flaring to a collar, needle; caps stay >= 1px inside the box.
-      d="M3.5 1.5h5M4.5 1.5v3l-2 2h7l-2-2v-3M6 6.5v4"
+      d="M3.5 1.6h5M4.5 1.6v2.9l-2 2h7l-2-2v-2.9M6 6.5v3.9"
       fill="none"
       stroke="currentColor"
       strokeWidth="1.2"
