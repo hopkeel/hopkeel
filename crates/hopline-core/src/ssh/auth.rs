@@ -514,6 +514,35 @@ fn stale_replacement(
     .then(|| t.code_now(now))
 }
 
+/// Replaces `slot` with the current code when it still holds `filled` and that code is stale.
+fn refresh_if_stale(
+    slot: &mut SecretString,
+    filled: &SecretString,
+    t: &TotpFill,
+    filled_at: u64,
+    now: u64,
+    log: &ConnLog,
+) {
+    if let Some(current) = stale_replacement(slot, filled, t, filled_at, now) {
+        log.info("auth keyboard-interactive · filled code expired; sent the current one");
+        *slot = current;
+    }
+}
+
+/// Auto-sent codes of a round whose other prompts were asked waited for the dialog too.
+fn refresh_auto(
+    auto: &mut [Option<SecretString>],
+    t: &TotpFill,
+    filled_at: u64,
+    now: u64,
+    log: &ConnLog,
+) {
+    for slot in auto.iter_mut().flatten() {
+        let filled = slot.clone();
+        refresh_if_stale(slot, &filled, t, filled_at, now, log);
+    }
+}
+
 /// How one prompt of a round is answered.
 enum Planned {
     /// Sent without asking.
@@ -633,7 +662,7 @@ async fn keyboard_interactive<H: Handler>(
                 let filled_at = unix_now();
                 let plan = plan_round(&prompts, hop.totp.as_ref(), &mut fill, filled_at, log);
                 let mut asked = vec![];
-                let mut auto = vec![];
+                let mut auto: Vec<Option<SecretString>> = vec![];
                 let mut filled = None;
                 for ((text, echo), p) in prompts.into_iter().zip(plan) {
                     match p {
@@ -657,15 +686,15 @@ async fn keyboard_interactive<H: Handler>(
                         .filter(|a| a.len() == n)
                         .ok_or_else(|| cancelled(hop, "keyboard-interactive prompt"))?
                 };
+                let now = unix_now();
                 if let Some((at, code, t)) = &filled {
-                    let now = unix_now();
                     note_answer(&mut fill, &[code, &t.code_now(now)], given.get(*at));
                     if let Some(a) = given.get_mut(*at) {
-                        if let Some(current) = stale_replacement(a, code, t, filled_at, now) {
-                            log.info("auth keyboard-interactive · filled code expired; sent the current one");
-                            *a = current;
-                        }
+                        refresh_if_stale(a, code, t, filled_at, now, log);
                     }
+                }
+                if let Some(t) = &hop.totp {
+                    refresh_auto(&mut auto, t, filled_at, now, log);
                 }
                 let mut given = given.into_iter();
                 let answers = auto
@@ -1138,6 +1167,26 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         let late = 1_111_111_138;
         let ahead = code(late + 30);
         assert!(stale_replacement(&ahead, &ahead, &f, late, late + 5).is_none());
+        // Auto-sent beside an asked prompt: it waited for the dialog too, so it is refreshed as well.
+        let (log, lines) = capture();
+        let mut auto = vec![None, Some(code(t))];
+        refresh_auto(&mut auto, &f, t, t + 40, &log);
+        assert_eq!(auto[0].as_ref().map(|c| c.expose_secret().to_owned()), None);
+        assert_eq!(
+            auto[1].as_ref().map(|c| c.expose_secret().to_owned()),
+            Some(code(t + 40).expose_secret().to_owned())
+        );
+        assert!(!lines
+            .lock()
+            .unwrap()
+            .join("\n")
+            .contains(code(t + 40).expose_secret()));
+        let mut kept = vec![Some(code(t))];
+        refresh_auto(&mut kept, &f, t, t + 20, &log);
+        assert_eq!(
+            kept[0].as_ref().map(|c| c.expose_secret().to_owned()),
+            Some(filled.expose_secret().to_owned())
+        );
         // A code refreshed in the dialog counts as unedited.
         let mut st = FillState {
             clean: true,
