@@ -227,6 +227,15 @@ export type MismatchDetails = {
 	sources: PinSource[],
 };
 
+/**  Probed from the remote host: untrusted text, already filtered and capped by the core. */
+export type OsInfoDto = {
+	id: string,
+	id_like: string[],
+	pretty: string,
+	kernel: string | null,
+	arch: string | null,
+};
+
 /**  Mirrors the core `PinSource`. */
 export type PinSource = 
 /**  A saved key in the vault (Keychain > Known hosts). */
@@ -262,7 +271,9 @@ export type SessionEvent = { type: "Progress"; data: ChainProgressDto } |
 /**  Some(reason) when the connection was lost rather than the shell closed. */
 { type: "Closed"; data?: string | null } | 
 /**  Something went wrong that does not end the session (never secret). */
-{ type: "Warning"; data: string };
+{ type: "Warning"; data: string } | 
+/**  The remote OS, probed once after the shell opened. Never sent when detection fails. */
+{ type: "OsDetected"; data: OsInfoDto };
 
 export type TerminalForm = {
 	theme: string | null,

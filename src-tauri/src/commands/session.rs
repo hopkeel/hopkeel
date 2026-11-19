@@ -1,11 +1,13 @@
 //! Connecting and interactive shell sessions.
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::sync::Arc;
 
 use hopline_core::model::KnownHostEntry;
 use hopline_core::model::TerminalPrefs;
 use hopline_core::ssh::chain::build_hops;
 use hopline_core::ssh::known_hosts::KnownHosts;
+use hopline_core::ssh::os_detect::OsInfo;
 use hopline_core::ssh::{
     ChainProgress, Connection, Hop, HopState, Prompter, PtyRequest, ResolvedAuth, ShellEvent,
 };
@@ -48,6 +50,30 @@ pub enum SessionEvent {
     Closed(Option<String>),
     /// Something went wrong that does not end the session (never secret).
     Warning(String),
+    /// The remote OS, probed once after the shell opened. Never sent when detection fails.
+    OsDetected(OsInfoDto),
+}
+
+/// Probed from the remote host: untrusted text, already filtered and capped by the core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct OsInfoDto {
+    pub id: String,
+    pub id_like: Vec<String>,
+    pub pretty: String,
+    pub kernel: Option<String>,
+    pub arch: Option<String>,
+}
+
+impl From<OsInfo> for OsInfoDto {
+    fn from(o: OsInfo) -> Self {
+        Self {
+            id: o.id,
+            id_like: o.id_like,
+            pretty: o.pretty,
+            kernel: o.kernel,
+            arch: o.arch,
+        }
+    }
 }
 
 impl From<ChainProgress> for ChainProgressDto {
@@ -155,16 +181,36 @@ impl Credit {
 }
 
 /// Forwards shell events to the UI, pausing while too much output is unacked. Always ends
-/// with exactly one `Closed`.
+/// with exactly one `Closed`. `probe` runs beside it on the same task: it starts once the shell
+/// is up and never holds output back, and it is dropped (with its channel) when the session
+/// ends, so `OsDetected` never follows `Closed`.
 async fn forward(
     mut events: mpsc::Receiver<ShellEvent>,
     credit: Arc<Credit>,
     on_data: Sink<Vec<u8>>,
     on_event: Sink<SessionEvent>,
+    probe: impl Future<Output = Option<OsInfo>>,
 ) {
+    let report = {
+        let on_event = on_event.clone();
+        async move {
+            if let Some(os) = probe.await {
+                on_event(SessionEvent::OsDetected(os.into()));
+            }
+            std::future::pending::<()>().await;
+        }
+    };
+    tokio::pin!(report);
     loop {
-        credit.below_high_water().await;
-        let Some(ev) = events.recv().await else { break };
+        let next = async {
+            credit.below_high_water().await;
+            events.recv().await
+        };
+        let ev = tokio::select! {
+            () = &mut report => continue,
+            ev = next => ev,
+        };
+        let Some(ev) = ev else { break };
         match ev {
             ShellEvent::Data(b) => {
                 credit.sent(b.len());
@@ -372,8 +418,12 @@ impl AppState {
             let events_sink = on_event.clone();
             let credit = Arc::new(Credit::new());
             let c = credit.clone();
+            let probe = {
+                let conn = conn.clone();
+                async move { conn.detect_os().await }
+            };
             let pump = tokio::spawn(async move {
-                forward(events, c, on_data, on_event).await;
+                forward(events, c, on_data, on_event, probe).await;
                 // Drops the session's Arc<Connection>, letting the pool evict it.
                 guard(&all).remove(&sid);
             });
@@ -741,6 +791,15 @@ mod tests {
             .iter()
             .any(|e| matches!(e, SessionEvent::Progress(p) if p.state == HopStateDto::Up)));
         assert_eq!(s.recent_hosts().unwrap(), vec![host]);
+        // Task 27: the fixture's distro arrives as an event after the shell is up.
+        until("OsDetected", || {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, SessionEvent::OsDetected(o) if o.id == "alpine"))
+        })
+        .await;
 
         s.session_write(id.clone(), b"echo hi\n".to_vec())
             .await
@@ -972,7 +1031,9 @@ mod tests {
         tx.send(ShellEvent::Closed(None)).await.unwrap();
         let (data, events, on_data, on_event) = capture();
         let credit = Arc::new(Credit::new());
-        let task = tokio::spawn(forward(rx, credit.clone(), on_data, on_event));
+        let task = tokio::spawn(forward(rx, credit.clone(), on_data, on_event, async {
+            None
+        }));
         let got = || data.lock().unwrap().len();
         let settle = || tokio::time::sleep(std::time::Duration::from_millis(50));
         until("first pause", || got() == HIGH_WATER + MIB).await;
@@ -988,6 +1049,58 @@ mod tests {
         credit.ack(u32::MAX as usize); // a bogus ack clamps at zero
         until("drained", || got() == 20 * MIB).await;
         task.await.unwrap();
+        assert_eq!(*events.lock().unwrap(), vec![SessionEvent::Closed(None)]);
+    }
+
+    /// Task 27: a detected OS is reported while the shell runs; a probe still running when the
+    /// session ends is dropped, so nothing follows `Closed`.
+    #[tokio::test]
+    async fn os_probe_reports_beside_output_and_never_after_closed() {
+        let os = || OsInfo {
+            id: "alpine".into(),
+            id_like: vec![],
+            pretty: "Alpine Linux v3.20".into(),
+            kernel: Some("Linux 6.6".into()),
+            arch: Some("x86_64".into()),
+        };
+        let (tx, rx) = mpsc::channel(4);
+        let (_d, events, on_data, on_event) = capture();
+        let o = os();
+        let task = tokio::spawn(forward(
+            rx,
+            Arc::new(Credit::new()),
+            on_data,
+            on_event,
+            async move { Some(o) },
+        ));
+        until("os", || events.lock().unwrap().len() == 1).await;
+        tx.send(ShellEvent::Closed(None)).await.unwrap();
+        task.await.unwrap();
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                SessionEvent::OsDetected(os().into()),
+                SessionEvent::Closed(None)
+            ]
+        );
+
+        let (tx, rx) = mpsc::channel(4);
+        let (_d, events, on_data, on_event) = capture();
+        let o = os();
+        let slow = async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            Some(o)
+        };
+        let task = tokio::spawn(forward(
+            rx,
+            Arc::new(Credit::new()),
+            on_data,
+            on_event,
+            slow,
+        ));
+        tx.send(ShellEvent::Closed(None)).await.unwrap();
+        task.await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert_eq!(*events.lock().unwrap(), vec![SessionEvent::Closed(None)]);
     }
 

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { useHosts } from "./hosts";
 import { setActive } from "./ui";
-import type { ChainProgressDto, MismatchDetails, SessionEvent } from "../bindings";
+import type { ChainProgressDto, MismatchDetails, OsInfoDto, SessionEvent } from "../bindings";
 
 export type Target = { hostId: string | null; quick: string | null };
 export type SessionError = { kind: string; message: string; details?: MismatchDetails | null };
@@ -23,6 +23,8 @@ export type Session = {
   restored: boolean;
   /** The host's resolved terminal theme, taken when the tab opens like its other terminal settings (null: none). */
   termTheme: string | null;
+  /** The remote OS this session detected (a saved host's last detection is in the OS cache). */
+  os: OsInfoDto | null;
 };
 export type Restored = { target: Target; title: string; pinned: boolean };
 
@@ -70,6 +72,7 @@ export const useSessions = create<Store>((set) => ({
           pinned: false,
           restored: false,
           termTheme: hostTheme(target.hostId),
+          os: null,
         },
       },
     }));
@@ -99,6 +102,7 @@ export const useSessions = create<Store>((set) => ({
         pinned: t.pinned,
         restored: true,
         termTheme: hostTheme(t.target.hostId),
+        os: null,
       } satisfies Session,
     }));
     set((s) => ({ sessions: { ...s.sessions, ...Object.fromEntries(added.map((a) => [a.id, a.s])) } }));
@@ -136,6 +140,8 @@ export const useSessions = create<Store>((set) => ({
           }
           case "Warning":
             return { warnings: [...x.warnings, ev.data] };
+          case "OsDetected":
+            return { os: ev.data };
           case "Exit":
             return x.state === "closed" || x.state === "idle"
               ? {}

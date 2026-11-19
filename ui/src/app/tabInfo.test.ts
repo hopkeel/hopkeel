@@ -21,6 +21,7 @@ const s = (p: Partial<Session>): Session => ({
   pinned: false,
   restored: false,
   termTheme: null,
+  os: null,
   ...p,
 });
 
