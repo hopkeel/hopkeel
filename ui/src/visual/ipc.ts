@@ -1,7 +1,7 @@
 // Dev-only visual harness: fake backend for the mockup comparison. Loaded before the app so its first IPC call is mocked.
 import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { HostSummary } from "../bindings";
+import type { HostSummary, LocalInfo } from "../bindings";
 
 const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "hostname">): HostSummary => ({
   folder: [],
@@ -80,6 +80,20 @@ const COLOUR_SCREEN = [
   PROMPT,
 ].join("\r\n");
 
+// Task 29: this device, and its shell's first screen.
+const LOCAL_INFO: LocalInfo = {
+  os: {
+    id: "fedora",
+    id_like: [],
+    pretty: "Fedora Linux 41 (Workstation Edition)",
+    kernel: "Linux 6.11.4",
+    arch: "x86_64",
+  },
+  shell: "/bin/zsh",
+  home: "/home/ana",
+};
+const LOCAL_SCREEN = ["ana@workstation ~ % uname -sr", "Linux 6.11.4", "ana@workstation ~ % "].join("\r\n");
+
 let next = 0;
 const enc = new TextEncoder();
 const RESULTS: Record<string, unknown> = {
@@ -96,12 +110,19 @@ const RESULTS: Record<string, unknown> = {
   list_known_hosts: [],
   vault_info: { id: "v1", name: "Personal" },
   vault_load_errors: [],
+  local_info: LOCAL_INFO,
   "plugin:window|is_maximized": false,
 };
 
 mockWindows("main");
 mockIPC(
   (cmd, args) => {
+    if (cmd === "open_local_session") {
+      const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
+      const data = a.onData;
+      if (data instanceof Channel) setTimeout(() => data.onmessage(enc.encode(LOCAL_SCREEN).buffer), 50);
+      return `backend-${next++}`;
+    }
     if (cmd === "connect") {
       // The states scenario keeps staging-web connecting.
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};

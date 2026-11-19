@@ -1,4 +1,4 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|connect|connect-fail|connect-log|logo`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -129,6 +129,13 @@ if (scenario === "states") {
     "background:radial-gradient(circle at 50% 50%, rgba(94,234,212,.08), transparent 70%), #0b0d10";
   document.body.append(stage);
   createRoot(stage).render(<LogoMotion mode="launch" size={200} />);
+} else if (scenario.startsWith("local")) {
+  // Task 29: a running local tab (shown by "local"; behind the Hosts list for "local-hosts", so the row has its badge),
+  // or Settings › General scrolled to Local terminal.
+  if (scenario !== "local-settings") {
+    const local = s.open({ local: true });
+    focus = scenario === "local" ? local : null;
+  }
 } else if (scenario === "settings" || scenario === "identity") {
   // identity: New identity in the Keychain (auth = key, Key source = Generate new). settings: Settings › General.
 } else {
@@ -168,6 +175,9 @@ const settle = () => {
   if (scenario === "identity") openIdentity();
   else if (scenario === "restore") restored();
   else if (scenario === "settings") openSettings();
-  else ready();
+  else if (scenario === "local-settings") {
+    useUi.setState({ settingsFocus: "local" });
+    openSettings();
+  } else ready();
 };
 requestAnimationFrame(settle);

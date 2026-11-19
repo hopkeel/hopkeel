@@ -42,6 +42,8 @@
   flex-grow: 1;
   max-width: 760px;
   padding: 22px 36px;
+  /* The page scrolls on its own, so the section list stays put. */
+  overflow-y: auto;
 }
 .set-page h2 {
   margin: 0;
