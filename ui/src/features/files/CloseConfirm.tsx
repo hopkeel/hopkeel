@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { commands } from "../../bindings";
 import { useSessions } from "../../state/sessions";
+import { useFocused } from "../panes/panes";
 import { Confirm } from "../hosts/common";
 import { pruneEdits, stopEdit, tabEdits, useEdits } from "./useEdits";
 import { liveTransfers, useFiles } from "./useSftp";
@@ -16,7 +17,8 @@ export function CloseConfirm({ onClose }: { onClose: (tabId: string) => void }) 
   const n = useFiles((s) => (s.closing ? liveTransfers(s.rows, s.closing).length : 0));
   const rows = useEdits((s) => s.rows);
   const m = tabId ? Object.values(rows).filter((r) => r.tabId === tabId).length : 0;
-  const title = useSessions((s) => (tabId ? (s.sessions[tabId]?.title ?? "") : ""));
+  const pane = useFocused(tabId ?? "");
+  const title = useSessions((s) => (pane ? (s.sessions[pane]?.title ?? "") : ""));
   // Edits whose changes could not be saved: asked about before the tab closes (P27).
   // Bound to the tab that asked: another tab closing meanwhile never acts on these rows.
   const [unsaved, setUnsaved] = useState<{ tab: string; keys: string[] } | null>(null);

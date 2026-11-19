@@ -8,7 +8,9 @@ import { conflictCount, useFiles } from "../features/files/useSftp";
 import { THEMES, termFrame, type ThemeId } from "../features/terminal/themes";
 import { useTermTheme } from "../features/terminal/useTermTheme";
 import { useHosts } from "../state/hosts";
-import { useSessions } from "../state/sessions";
+import { useBroadcast } from "../features/panes/Broadcast";
+import { useFocused } from "../features/panes/panes";
+import { isTabPinned, tabIds, useSessions } from "../state/sessions";
 import { tabOrder } from "../state/tabs";
 import { CLOSE_KEY, IS_MAC } from "./platform";
 import { RouteCard } from "./RouteCard";
@@ -64,9 +66,9 @@ export function Tabs({
   onNew?: () => void;
   tools?: readonly ToolId[];
 }) {
-  // Ids only (pinned first): each SessionTab selects its own session, so one session's events re-render one tab (P-02).
+  // Tab ids only (pinned first): each SessionTab selects its own session, so one session's events re-render one tab (P-02).
   const ids = useSessions(useShallow((s) => tabOrder(s.sessions)));
-  const pinned = useSessions(useShallow((s) => Object.keys(s.sessions).filter((id) => s.sessions[id]?.pinned)));
+  const pinned = useSessions(useShallow((s) => tabIds(s.sessions).filter((id) => isTabPinned(s.sessions, id))));
   const rest = ids.slice(pinned.length);
   // The tab whose context menu is (or was last) open; kept after closing so focus can return to it.
   const [menu, setMenu] = useState<TabMenuTarget | null>(null);
@@ -164,7 +166,7 @@ export function Tabs({
         onClose={onClose}
       />
       {peek && !menuOpen && ids.includes(peek.id) && (
-        <RouteCard id={`route-${peek.id}`} sessionId={peek.id} top={peek.top} left={peek.left} />
+        <RouteCard id={`route-${peek.id}`} tabId={peek.id} top={peek.top} left={peek.left} />
       )}
     </>
   );
@@ -183,6 +185,8 @@ type TabProps = {
   /** A session tab's terminal theme: while active, the tab takes its frame and merges into the terminal. */
   termTheme?: ThemeId;
   describedBy?: string;
+  /** Broadcast input is on in this tab: a "Broadcast" tag in the attention amber. */
+  broadcast?: boolean;
   /** A background tab waits on the user (P23: a transfer conflict): an amber dot and a description. */
   attention?: boolean;
   onSelect: (id: string) => void;
@@ -193,17 +197,22 @@ type TabProps = {
 };
 
 /**
- * A session's tab: selects only its own session and its host's env tag. A pinned tab shows a pin and has no ×.
+ * A session's tab: selects only its focused pane's session and its host's env tag. A pinned tab shows a pin and has no ×.
+ * A broadcasting tab shows a "Broadcast" tag.
  * A known OS replaces the status dot with its glyph, the state riding on it as a badge; unknown keeps the plain dot.
  */
 function SessionTab({
   onClose,
   ...p
-}: Readonly<Omit<TabProps, "label" | "program" | "lead" | "env" | "name" | "termTheme" | "attention">>) {
-  const s = useSessions((x) => x.sessions[p.id]);
+}: Readonly<Omit<TabProps, "label" | "program" | "lead" | "env" | "name" | "termTheme" | "attention" | "broadcast">>) {
+  // A split tab shows its focused pane; attention and pinned belong to the tab.
+  const sid = useFocused(p.id) ?? p.id;
+  const s = useSessions((x) => x.sessions[sid]);
+  const pinned = useSessions((x) => isTabPinned(x.sessions, p.id));
+  const broadcast = useBroadcast(p.id).length > 0;
   const waiting = useFiles((x) => conflictCount(x.rows, p.id) > 0);
-  const program = useProgramTitle(p.id);
-  const termTheme = useTermTheme(p.id, null);
+  const program = useProgramTitle(sid);
+  const termTheme = useTermTheme(sid, null);
   const hostId = s?.hostId;
   const env = useHosts((h) => {
     const host = hostId ? h.hosts.find((x) => x.id === hostId) : undefined;
@@ -220,15 +229,15 @@ function SessionTab({
   return (
     <Tab
       {...p}
-      onClose={s.pinned ? undefined : onClose}
+      onClose={pinned ? undefined : onClose}
       termTheme={termTheme}
       attention={waiting && !p.active}
       label={s.title}
       // A pinned tab stays compact: its program shows on hover (the route card) and in its name only.
-      program={s.pinned ? null : program}
+      program={pinned ? null : program}
       lead={
         <>
-          {s.pinned && <PinIcon />}
+          {pinned && <PinIcon />}
           {osText ? (
             <OsMark glyph={glyph} label={`${osText}, ${state.toLowerCase()}`} state={st} />
           ) : (
@@ -237,10 +246,12 @@ function SessionTab({
         </>
       }
       env={env}
+      broadcast={broadcast}
       name={
         osText || program
-          ? [s.pinned && "Pinned", s.title, program, osText, state.toLowerCase(), env].filter(Boolean).join(", ")
-          : [s.pinned && "Pinned", state, s.title, env].filter(Boolean).join(" ")
+          ? [pinned && "Pinned", s.title, program, osText, state.toLowerCase(), env].filter(Boolean).join(", ") +
+            (broadcast ? ", broadcast on" : "")
+          : [pinned && "Pinned", state, s.title, env, broadcast && "Broadcast"].filter(Boolean).join(" ")
       }
     />
   );
@@ -257,6 +268,7 @@ function Tab({
   termTheme,
   describedBy,
   attention,
+  broadcast,
   onSelect,
   onClose,
   onPeek,
@@ -305,6 +317,7 @@ function Tab({
             {env}
           </span>
         )}
+        {broadcast && <span className="env tab-bc">Broadcast</span>}
         {attention && <span className="tab-attn" aria-hidden="true" />}
       </button>
       {onClose && (

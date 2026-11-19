@@ -13,13 +13,15 @@ import { Edits } from "./Edits";
 import { Transfers } from "./Transfers";
 import { useOsDrop } from "./useOsDrop";
 import { parentOf, setFiles, useListing, useSftpSession, useTabFiles } from "./useSftp";
+import { useFocused } from "../panes/panes";
 import "./files.css";
 
 export const NO_DROP_HINT = "Drop isn't available on this platform yet — use Upload";
 /** "deploy@prod-db" for a saved host; a quick connect's tab title already reads that way. */
 function useWho(tabId: string, hostId: string | null) {
   const host = useHosts((s) => (hostId ? s.hosts.find((h) => h.id === hostId) : undefined));
-  const title = useSessions((s) => s.sessions[tabId]?.title ?? "");
+  const pane = useFocused(tabId);
+  const title = useSessions((s) => (pane ? (s.sessions[pane]?.title ?? "") : ""));
   return host ? `${host.username ? `${host.username}@` : ""}${host.label}` : title;
 }
 const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types && [...e.dataTransfer.types].includes("Files");

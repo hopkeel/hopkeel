@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { useSessions, type Session } from "../../state/sessions";
+import { tabIds, useSessions, type Session } from "../../state/sessions";
+import { focusedOf, useFocused } from "../panes/panes";
 import { availableViews, listSideViews, type SideViewCtx } from "./views";
 
 export const WIDTH_MIN = 320;
@@ -50,9 +51,11 @@ export const CLOSED: PaneState = { open: false, width: WIDTH_DEFAULT, regions: [
 export const usePane = (tabId: string) => useSidePane((s) => s.tabs[tabId] ?? CLOSED);
 export const usePaneOpen = (tabId: string) => useSidePane((s) => s.tabs[tabId]?.open ?? false);
 
-// A closed session takes its pane state with it.
+// A closed tab takes its pane state with it (closing one of its split panes does not).
 useSessions.subscribe((s, prev) => {
-  const gone = Object.keys(prev.sessions).filter((id) => !(id in s.sessions));
+  if (s.sessions === prev.sessions) return;
+  const now = new Set(tabIds(s.sessions));
+  const gone = tabIds(prev.sessions).filter((id) => !now.has(id));
   if (gone.some((id) => id in useSidePane.getState().tabs))
     useSidePane.setState((st) => ({
       tabs: Object.fromEntries(Object.entries(st.tabs).filter(([id]) => !gone.includes(id))),
@@ -157,15 +160,22 @@ export const sideCtxFor = (tabId: string, s: RouteInfo | undefined): SideViewCtx
   const route = s && !s.target.local && s.state === "up" && backendId ? { Session: backendId } : null;
   return { tabId, hostId: s?.hostId ?? null, backendId, route };
 };
-/** Primitive selectors, so a tab's bar and pane re-render only when the context's own inputs change (R-11). */
+/**
+ * The tab's context, from its focused pane's session (P1). Primitive selectors, so a tab's bar and pane re-render only
+ * when the context's own inputs change (R-11).
+ */
 export const useSideCtx = (tabId: string): SideViewCtx => {
-  const target = useSessions((s) => s.sessions[tabId]?.target);
-  const hostId = useSessions((s) => s.sessions[tabId]?.hostId ?? null);
-  const backendId = useSessions((s) => s.sessions[tabId]?.backendId ?? null);
-  const state = useSessions((s) => s.sessions[tabId]?.state);
+  const id = useFocused(tabId) ?? "";
+  const target = useSessions((s) => s.sessions[id]?.target);
+  const hostId = useSessions((s) => s.sessions[id]?.hostId ?? null);
+  const backendId = useSessions((s) => s.sessions[id]?.backendId ?? null);
+  const state = useSessions((s) => s.sessions[id]?.state);
   return sideCtxFor(tabId, target && state ? { target, hostId, backendId, state } : undefined);
 };
 
-/** Moves focus into the tab's terminal, e.g. before the focused pane control unmounts. */
-export const focusTerminal = (tabId: string) =>
-  document.querySelector<HTMLElement>(`[id="panel-${tabId}"] .xterm-helper-textarea`)?.focus();
+/** Moves focus into the tab's terminal (its focused pane), e.g. before the focused pane control unmounts. */
+export const focusTerminal = (tabId: string) => {
+  const pane = focusedOf(tabId);
+  const sel = pane ? `[data-pane="${CSS.escape(pane)}"]` : `[id="panel-${tabId}"]`;
+  document.querySelector<HTMLElement>(`${sel} .xterm-helper-textarea`)?.focus();
+};

@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { commands, type RemoteEntryDto, type RouteTarget, type SftpOpened, type TransferEvent } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import { errText } from "../../state/hosts";
-import { useSessions } from "../../state/sessions";
+import { tabIds, useSessions } from "../../state/sessions";
 
 export const FILES_VIEW = "core.files";
 
@@ -88,9 +88,11 @@ const drop = (id: string) =>
 
 /** Tabs that closed: their transfers' late events are dropped, not shown again. */
 const closed = new Set<string>();
-// A closed tab takes its Files state with it.
+// A closed tab takes its Files state with it; closing one of its split panes does not (transfers belong to the tab).
 useSessions.subscribe((st, prev) => {
-  const gone = Object.keys(prev.sessions).filter((id) => !(id in st.sessions));
+  if (st.sessions === prev.sessions) return;
+  const now = new Set(tabIds(st.sessions));
+  const gone = tabIds(prev.sessions).filter((id) => !now.has(id));
   if (!gone.length) return;
   gone.forEach((id) => closed.add(id));
   useFiles.setState((s) => ({

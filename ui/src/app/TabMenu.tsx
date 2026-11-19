@@ -1,5 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
 import { useRef } from "react";
+import { closePane, focusedOf, splitPane, usePanes } from "../features/panes/panes";
 import { useSessions } from "../state/sessions";
 import { setActive } from "../state/ui";
 import { CLOSE_KEY } from "./platform";
@@ -8,7 +9,8 @@ import { CLOSE_KEY } from "./platform";
 export type TabMenuTarget = { id: string; byKey: boolean };
 
 /**
- * The tab context menu, anchored to the tab: Pin/Unpin, Connection log, Close tab, Close other tabs, Close tabs to the right.
+ * The tab context menu, anchored to the tab: Pin/Unpin, Connection log, Split right/down, Broadcast…, Close pane, Close tab,
+ * Close other tabs, Close tabs to the right. Pane actions act on the tab's focused pane.
  * `order` is the strip's visual order; pinned tabs are never closed from here.
  */
 export function TabMenu({
@@ -32,6 +34,7 @@ export function TabMenu({
   const id = menu?.id;
   const isPinned = id !== undefined && pinned.includes(id);
   const closeAll = (xs: readonly string[]) => xs.filter((x) => !pinned.includes(x)).forEach(onClose);
+  const split = usePanes((s) => id !== undefined && s.trees[id]?.kind === "split");
   return (
     <Menu.Root
       open={open}
@@ -70,12 +73,45 @@ export function TabMenu({
                 <Menu.Item
                   className="tab-mi"
                   onClick={() => {
-                    toLog.current = id;
-                    useSessions.getState().setLogOpen(id, true);
+                    const pane = focusedOf(id) ?? id;
+                    toLog.current = pane;
+                    useSessions.getState().setLogOpen(pane, true);
                     setActive(id);
                   }}
                 >
                   Connection log
+                </Menu.Item>
+                <Menu.Separator className="tab-menu-sep" />
+                <Menu.Item
+                  className="tab-mi"
+                  onClick={() => {
+                    splitPane(id, "row");
+                    setActive(id);
+                  }}
+                >
+                  Split right
+                </Menu.Item>
+                <Menu.Item
+                  className="tab-mi"
+                  onClick={() => {
+                    splitPane(id, "column");
+                    setActive(id);
+                  }}
+                >
+                  Split down
+                </Menu.Item>
+                <Menu.Item className="tab-mi" disabled={!split} onClick={() => usePanes.setState({ picking: id })}>
+                  Broadcast…
+                </Menu.Item>
+                <Menu.Item
+                  className="tab-mi"
+                  disabled={!split}
+                  onClick={() => {
+                    const pane = focusedOf(id);
+                    if (pane) closePane(id, pane);
+                  }}
+                >
+                  Close pane
                 </Menu.Item>
                 <Menu.Separator className="tab-menu-sep" />
                 <Menu.Item className="tab-mi" disabled={isPinned} onClick={() => onClose(id)}>

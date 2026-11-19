@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { commands, type SnippetDto } from "../../bindings";
 import { useSessions } from "../../state/sessions";
+import { focusedOf } from "../panes/panes";
 import { useUi } from "../../state/ui";
 import { fillTemplate, parseTemplate } from "./template";
 
@@ -9,9 +10,9 @@ export const useFill = create<{ pending: { snippet: SnippetDto; backendId: strin
   pending: [],
 }));
 
-/** The active tab's backend session id, when that tab is a connected terminal. */
+/** The active tab's focused pane's backend session id, when that pane is a connected terminal. */
 export const activeBackendId = () => {
-  const s = useSessions.getState().sessions[useUi.getState().active];
+  const s = useSessions.getState().sessions[focusedOf(useUi.getState().active) ?? ""];
   return s?.state === "up" ? s.backendId : null;
 };
 

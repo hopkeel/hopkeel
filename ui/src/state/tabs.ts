@@ -4,7 +4,8 @@ import { LOCAL_DEFAULTS, toLocalSettings, type LocalSettings } from "../features
 import { isStorableQuick } from "../features/palette/quick";
 import { isThemeSetting, type TermThemeSetting } from "../features/terminal/themes";
 import { useHosts } from "./hosts";
-import { LOCAL_TITLE, useSessions, type Restored, type Session } from "./sessions";
+import { focusedOf, leaves, treeFor, usePanes } from "../features/panes/panes";
+import { LOCAL_TITLE, isTabPinned, tabIds, useSessions, type Restored, type Session } from "./sessions";
 import { setActive, useUi } from "./ui";
 
 export type ConnectMode = "lazy" | "eager";
@@ -108,29 +109,35 @@ export function readTabs(): SavedTabs {
   }
 }
 
-/** The strip's session order: pinned first, then the rest, each in opening order. */
-export const tabOrder = (sessions: Readonly<Record<string, Pick<Session, "pinned">>>) => {
-  const ids = Object.keys(sessions);
-  return [...ids.filter((id) => sessions[id]?.pinned), ...ids.filter((id) => !sessions[id]?.pinned)];
+/** The strip's tab order: pinned first, then the rest, each in opening order. */
+export const tabOrder = (sessions: Readonly<Record<string, Pick<Session, "tab" | "pinned">>>) => {
+  const ids = tabIds(sessions);
+  return [...ids.filter((id) => isTabPinned(sessions, id)), ...ids.filter((id) => !isTabPinned(sessions, id))];
 };
 
 function snapshot(): SavedTabs {
   const { sessions } = useSessions.getState();
   const all = useSettings.getState().restoreTabs;
-  const kept = tabOrder(sessions).flatMap((id) => {
-    const s = sessions[id];
-    if (!s || (!all && !s.pinned)) return [];
-    const { hostId, quick } = s.target;
-    const t: SavedTab | null = s.target.local
-      ? { kind: "local", pinned: s.pinned }
-      : hostId
-        ? { kind: "host", hostId, pinned: s.pinned }
-        : quick && isStorableQuick(quick)
-          ? { kind: "quick", target: quick, pinned: s.pinned }
-          : null;
-    return t ? [{ id, t }] : [];
+  // Ruling 12: each pane is saved as its own tab (layouts are not restored); only a tab's first pane keeps pinned.
+  const kept = tabOrder(sessions).flatMap((tab) => {
+    const tree = treeFor(tab);
+    return (tree ? leaves(tree) : []).flatMap((id, i) => {
+      const s = sessions[id];
+      const pinned = i === 0 && !!s?.pinned;
+      if (!s || (!all && !pinned)) return [];
+      const { hostId, quick } = s.target;
+      const t: SavedTab | null = s.target.local
+        ? { kind: "local", pinned }
+        : hostId
+          ? { kind: "host", hostId, pinned }
+          : quick && isStorableQuick(quick)
+            ? { kind: "quick", target: quick, pinned }
+            : null;
+      return t ? [{ id, t }] : [];
+    });
   });
-  const i = kept.findIndex((k) => k.id === useUi.getState().active);
+  const active = focusedOf(useUi.getState().active);
+  const i = kept.findIndex((k) => k.id === active);
   return { tabs: kept.map((k) => k.t), active: i < 0 ? null : i };
 }
 
@@ -154,6 +161,7 @@ const schedule = () => {
   timer = setTimeout(flushTabs, 300);
 };
 useSessions.subscribe(schedule);
+usePanes.subscribe((s, prev) => (s.trees !== prev.trees || s.focused !== prev.focused) && schedule());
 useSettings.subscribe(schedule);
 useUi.subscribe((s, prev) => s.active !== prev.active && schedule());
 if (typeof window !== "undefined") window.addEventListener("beforeunload", flushTabs);
@@ -194,8 +202,12 @@ export function restoreTabs() {
   schedule();
 }
 
-const isLazyIdle = (id: string) =>
-  useSessions.getState().sessions[id]?.state === "idle" && useSettings.getState().connectRestored === "lazy";
+/** A restored tab (a single pane) that connects when opened; its session id is the tab's focused pane. */
+const lazyIdle = (tab: string) => {
+  const id = focusedOf(tab);
+  const idle = id && useSessions.getState().sessions[id]?.state === "idle";
+  return idle && useSettings.getState().connectRestored === "lazy" ? id : null;
+};
 let dwell: ReturnType<typeof setTimeout> | undefined;
 /** How long arrow-key selection must rest on an idle tab before it connects (passing over one does not). */
 export const DWELL_MS = 400;
@@ -207,9 +219,10 @@ export const DWELL_MS = 400;
 export function selectTab(id: string) {
   clearTimeout(dwell);
   setActive(id);
-  if (!isLazyIdle(id)) return;
+  if (!lazyIdle(id)) return;
   dwell = setTimeout(() => {
-    if (useUi.getState().active === id && isLazyIdle(id)) useSessions.getState().reconnect(id);
+    const s = useUi.getState().active === id && lazyIdle(id);
+    if (s) useSessions.getState().reconnect(s);
   }, DWELL_MS);
 }
 
@@ -217,5 +230,6 @@ export function selectTab(id: string) {
 export function activateTab(id: string) {
   clearTimeout(dwell);
   setActive(id);
-  if (isLazyIdle(id)) useSessions.getState().reconnect(id);
+  const s = lazyIdle(id);
+  if (s) useSessions.getState().reconnect(s);
 }

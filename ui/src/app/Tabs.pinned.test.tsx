@@ -101,6 +101,10 @@ it("the ContextMenu key opens the tab menu on its first item; Esc closes it and 
   expect(items.map((i) => i.textContent)).toEqual([
     "Pin tab",
     "Connection log",
+    "Split right",
+    "Split down",
+    "Broadcast…",
+    "Close pane",
     "Close tabCtrl+W",
     "Close other tabs",
     "Close tabs to the right",

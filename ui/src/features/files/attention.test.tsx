@@ -28,14 +28,8 @@ vi.mock("../hosts/HostsTab", () => ({ HostsTab: () => null }));
 vi.mock("../hosts/Keychain", () => ({ Keychain: () => null }));
 vi.mock("../prompts/PromptHost", () => ({ PromptHost: () => null }));
 vi.mock("../tunnels/TunnelHost", () => ({ TunnelHost: () => null }));
-// The terminal itself is out of scope: each session panel is just its side pane.
-vi.mock("../terminal/TerminalView", async () => {
-  const { SidePane } = await import("../sidepane/SidePane");
-  const { useSideCtx } = await import("../sidepane/useSidePane");
-  return {
-    TerminalView: ({ sessionId }: { sessionId: string }) => <SidePane ctx={useSideCtx(sessionId)} tabTitle="t" />,
-  };
-});
+// The terminal itself is out of scope: each tab panel (PaneTree) still renders its side pane and rail.
+vi.mock("../terminal/TerminalView", () => ({ TerminalView: () => null }));
 import { Shell } from "../../app/App";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";

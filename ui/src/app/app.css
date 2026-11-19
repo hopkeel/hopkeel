@@ -125,6 +125,10 @@
   color: var(--warning);
   border-color: var(--warning-line);
 }
+.tab-bc {
+  color: var(--warning);
+  border-color: var(--warning-line);
+}
 .env[data-env="STG"] {
   color: var(--focus);
   border-color: var(--focus-line);

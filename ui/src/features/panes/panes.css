@@ -1,0 +1,161 @@
+/* A terminal tab's panes: absolutely placed from the tree (PaneTree), so reshaping never moves a terminal in the DOM. */
+.tv-wrap > .panes {
+  flex: 1;
+  min-width: 240px;
+}
+.panes {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+.panes[hidden] {
+  display: none;
+}
+.panes-area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+.pane {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  /* A fitted terminal can round a pixel past its box; it must not scroll the panel. */
+  overflow: hidden;
+}
+.pane-body {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+/* Broadcast target: an amber ring drawn over the pane (an outline, not a border, so the terminal keeps its size). */
+.pane[data-broadcast]::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  outline: 2px solid var(--warning);
+  outline-offset: -2px;
+  pointer-events: none;
+}
+.pane-head {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 26px;
+  flex: none;
+  padding: 0 4px 0 10px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.pane[data-focused] .pane-head {
+  color: var(--text);
+  box-shadow: inset 0 2px 0 var(--selected-line);
+}
+.pane-grip {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: grab;
+}
+.pane-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+  cursor: pointer;
+}
+.pane-btn:hover {
+  background: var(--hover);
+}
+.pane-btn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+/* Where a dragged pane lands: the half of the target on the nearest edge. */
+.pane-drop {
+  position: absolute;
+  z-index: 4;
+  background: var(--selected-bg);
+  border: 1px solid var(--selected-line);
+  opacity: 0.7;
+  pointer-events: none;
+}
+.pane-drop[data-edge="left"] {
+  inset: 0 50% 0 0;
+}
+.pane-drop[data-edge="right"] {
+  inset: 0 0 0 50%;
+}
+.pane-drop[data-edge="top"] {
+  inset: 0 0 50% 0;
+}
+.pane-drop[data-edge="bottom"] {
+  inset: 50% 0 0 0;
+}
+/* The house separator, placed on the boundary between a split's two panes. */
+.pane-split {
+  position: absolute;
+  z-index: 2;
+  display: flex;
+}
+.pane-split[data-dir="row"] {
+  width: 6px;
+}
+.pane-split[data-dir="column"] {
+  flex-direction: column;
+  height: 6px;
+}
+.pane-split > .sp-vdiv,
+.pane-split > .sp-hdiv {
+  flex: 1;
+}
+.bc-bar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 12px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--warning-line);
+  color: var(--warning);
+  font-size: 12px;
+  font-weight: 500;
+}
+.bc-stop {
+  padding: 0 2px;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  border-radius: 4px;
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+}
+.bc-stop:focus-visible {
+  outline: 2px solid var(--focus);
+}
+.bc-list {
+  margin: 0 0 12px;
+  padding: 0;
+  list-style: none;
+}
+.bc-list label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}

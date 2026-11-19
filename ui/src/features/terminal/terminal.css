@@ -2,13 +2,6 @@
   display: flex;
   height: 100%;
 }
-.tv-wrap > .tv {
-  flex: 1;
-  min-width: 240px;
-}
-.tv-wrap > .tv[hidden] {
-  display: none;
-}
 /* The frame follows the terminal theme: --term-* set inline, the scheme's tokens via data-term-scheme. */
 .tv {
   display: flex;

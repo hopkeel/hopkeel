@@ -1,4 +1,4 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local|tunnels|tunnels-editor|sidepane|sidepane-max|files|files-transfers|files-attention`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local|tunnels|tunnels-editor|sidepane|sidepane-max|files|files-transfers|files-attention|split`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -15,6 +15,7 @@ import { rememberOs } from "../features/os/osCache";
 import type { Glyph } from "../features/os/osGlyph";
 import { OsGlyph, OsMark } from "../features/os/OsGlyph";
 import { registerRailCard } from "../features/rail/cards";
+import { splitPane, usePanes } from "../features/panes/panes";
 import { addView, setMax, togglePane } from "../features/sidepane/useSidePane";
 import { registerSideView } from "../features/sidepane/views";
 import { useSessions } from "../state/sessions";
@@ -254,6 +255,16 @@ if (scenario === "states") {
   addView(ctx, "core.files");
   addView(ctx, "core.docker");
   if (scenario === "sidepane-max") setMax(focus, "core.files");
+} else if (scenario === "split") {
+  // Split panes: prod-db | (staging-web / prod-db), broadcast on the two prod-db panes.
+  useUi.setState({ railOpen: false });
+  focus = s.open({ hostId: "h-prod-db" }, "prod-db");
+  up(focus, ["bastion-eu", "db-jump", "prod-db"]);
+  const stg = splitPane(focus, "row", { hostId: "h-staging" }, "staging-web");
+  up(stg, ["jump-stg", "staging-web"]);
+  const again = splitPane(focus, "column", { hostId: "h-prod-db" }, "prod-db");
+  up(again, ["bastion-eu", "db-jump", "prod-db"]);
+  usePanes.getState().setBroadcast(focus, [focus, again]);
 } else {
   const prod = s.open({ hostId: "h-prod-db" }, "prod-db");
   const stg = s.open({ hostId: "h-staging" }, "staging-web");

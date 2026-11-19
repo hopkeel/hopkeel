@@ -11,6 +11,9 @@ const constructed: Record<string, unknown>[] = [];
 const sessionSaw: { fontSize: unknown; fits: number }[] = [];
 let setTitle: (t: string) => void = () => {};
 const titleDisposed = vi.fn();
+type KeyHandler = (e: KeyboardEvent) => boolean;
+const keyHandlers: KeyHandler[] = [];
+const buffer = { active: { type: "normal" } };
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     unicode = { activeVersion: "" };
@@ -25,7 +28,10 @@ vi.mock("@xterm/xterm", () => ({
     refresh = refresh;
     loadAddon() {}
     open() {}
-    attachCustomKeyEventHandler() {}
+    buffer = buffer;
+    attachCustomKeyEventHandler(h: KeyHandler) {
+      keyHandlers.push(h);
+    }
     dispose() {}
     onResize() {
       return { dispose() {} };
@@ -77,6 +83,8 @@ import { addView, setMax, togglePane, useSidePane } from "../sidepane/useSidePan
 import { registerSideView, unregisterSideView } from "../sidepane/views";
 import { setTheme } from "../../theme/theme";
 import { EMPTY_TERM } from "../hosts/common";
+import { PaneTree } from "../panes/PaneTree";
+import { splitPane, usePanes } from "../panes/panes";
 import { TerminalView } from "./TerminalView";
 import { THEMES } from "./themes";
 
@@ -109,6 +117,8 @@ afterEach(() => {
 });
 beforeEach(() => {
   constructed.length = 0;
+  keyHandlers.length = 0;
+  buffer.active.type = "normal";
   sessionSaw.length = 0;
   useHosts.setState({ hosts: [] });
   fit.mockReset();
@@ -166,8 +176,9 @@ it("hides the canvas (kept mounted) while a side view is maximized", async () =>
   let avail = true;
   registerSideView({ id: "t.v", title: "V", order: 1, available: () => avail, render: () => null });
   const ctx = { tabId: id, hostId: null, backendId: null, route: null };
-  const { container } = render(<TerminalView sessionId={id} />);
-  const canvas = container.querySelector(".tv");
+  // The tab (PaneTree) owns the side pane now: it hides its panes, each pane's canvas inside them.
+  const { container } = render(<PaneTree tabId={id} />);
+  const canvas = container.querySelector(".panes");
   act(() => {
     togglePane(ctx);
     addView(ctx, "t.v");
@@ -363,4 +374,27 @@ it("program titles from the terminal reach the session, and the listener is disp
   expect(titleDisposed).not.toHaveBeenCalled();
   unmount();
   expect(titleDisposed).toHaveBeenCalledTimes(1);
+});
+
+it("Alt+arrow moves to the next pane of a split tab, but not in the alternate screen or a single pane", async () => {
+  const a = useSessions.getState().open({ quick: "a@b" });
+  render(<PaneTree tabId={a} />);
+  await screen.findAllByRole("region", { name: "Terminal" });
+  const alt = (key: string) => new KeyboardEvent("keydown", { key, altKey: true, cancelable: true });
+  // A single pane: the shell gets Alt+arrow.
+  expect(keyHandlers[0]?.(alt("ArrowRight"))).toBe(true);
+  let b = "";
+  act(() => void (b = splitPane(a, "row")));
+  await vi.waitFor(() => expect(keyHandlers).toHaveLength(2));
+  expect(usePanes.getState().focused[a]).toBe(b);
+  const e = alt("ArrowLeft");
+  expect(keyHandlers[1]?.(e)).toBe(false);
+  expect(e.defaultPrevented).toBe(true);
+  expect(usePanes.getState().focused[a]).toBe(a);
+  // No pane on that side: the key goes to the shell.
+  expect(keyHandlers[0]?.(alt("ArrowLeft"))).toBe(true);
+  // A full-screen program owns the keys.
+  buffer.active.type = "alternate";
+  expect(keyHandlers[0]?.(alt("ArrowRight"))).toBe(true);
+  expect(usePanes.getState().focused[a]).toBe(a);
 });

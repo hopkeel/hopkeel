@@ -49,3 +49,20 @@ it("a host query offers Browse files under Connect, for its best matches only", 
   expect(items.filter((x) => x.id.startsWith("files:")).length).toBe(5);
   expect(buildItems("", hosts).some((x) => x.id.startsWith("files:"))).toBe(false);
 });
+
+it("Split with host: offered for a query's best matches while a terminal tab is active, and splits that tab", async () => {
+  const { useSessions } = await import("../../state/sessions");
+  const { setActive } = await import("../../state/ui");
+  const { leaves, treeFor } = await import("../panes/panes");
+  expect(buildItems("host1", hosts).some((x) => x.id.startsWith("split:"))).toBe(false);
+  const tab = useSessions.getState().open({ quick: "a@b" });
+  const items = buildItems("host1", hosts);
+  expect(items.filter((x) => x.id.startsWith("split:")).length).toBe(5);
+  const split = items.find((x) => x.id === "split:h1");
+  expect(split?.label).toBe("Split with host: host1");
+  void split?.run();
+  const t = treeFor(tab);
+  const pane = t ? leaves(t)[1] : undefined;
+  expect(pane && useSessions.getState().sessions[pane]).toMatchObject({ tab, hostId: "h1", title: "host1" });
+  setActive("hosts");
+});

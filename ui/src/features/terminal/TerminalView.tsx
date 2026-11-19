@@ -12,9 +12,7 @@ import { IS_MAC } from "../../app/platform";
 import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
 import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
-import { Rail } from "../rail/Rail";
-import { SidePane } from "../sidepane/SidePane";
-import { useMaxView, useSideCtx } from "../sidepane/useSidePane";
+import { focusNeighbor, type Edge } from "../panes/panes";
 import { IdleCard } from "./IdleCard";
 import "./terminal.css";
 import { termOptions } from "./termOptions";
@@ -22,6 +20,14 @@ import { THEMES, termFrame } from "./themes";
 import { useSession } from "./useSession";
 import { currentTermTheme, useTermTheme } from "./useTermTheme";
 
+const ARROW_EDGE: Partial<Record<string, Edge>> = {
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  ArrowUp: "top",
+  ArrowDown: "bottom",
+};
+
+/** One session's terminal canvas: a pane of its tab (PaneTree owns the tab's side pane and rail). */
 export function TerminalView({ sessionId }: { sessionId: string }) {
   const s = useSessions((x) => x.sessions[sessionId]);
   const host = useRef<HTMLDivElement>(null);
@@ -33,9 +39,6 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   const [seenWarnings, setSeenWarnings] = useState(0);
   const refit = useRef(() => {});
   const railOpen = useUi((x) => x.railOpen);
-  const sideCtx = useSideCtx(sessionId);
-  // A maximized view hides the canvas (kept mounted: the terminal and its session live in it).
-  const canvasHidden = useMaxView(sideCtx) !== null;
   // The panel changes the terminal's width; fit after that commit rather than wait for the observer.
   useEffect(() => {
     refit.current();
@@ -85,6 +88,15 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
         const wantFind = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
         if (isHostsShortcut(e) || isPaletteShortcut(e, true) || isRailShortcut(e) || isCloseTabShortcut(e, true))
           return false; // let the app handle it
+        // Alt+arrow moves to the next pane of a split tab, unless a full-screen program (alternate screen) has the keys.
+        const edge = ARROW_EDGE[e.key];
+        const plainAlt = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+        if (e.type === "keydown" && edge && plainAlt && t.buffer.active.type !== "alternate") {
+          if (focusNeighbor(sessionId, edge)) {
+            e.preventDefault(); // Alt+Left is history Back in a webview
+            return false;
+          }
+        }
         if (e.type === "keydown" && wantFind && e.key.toLowerCase() === "f") {
           setSearching(true);
           return false;
@@ -150,63 +162,54 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   const newWarnings = s.warnings.slice(seenWarnings);
 
   return (
-    <div className="tv-wrap">
-      <div
-        className="tv canvas"
-        hidden={canvasHidden}
-        data-term-scheme={THEMES[themeId].scheme}
-        style={termFrame(themeId)}
-      >
-        <div className="tv-body">
-          <div ref={host} className="tv-term" role="region" aria-label="Terminal" />
-          {/* Top-right corner: search and session warnings, stacked; it lets clicks through to the terminal. */}
-          <div className="tv-corner">
-            {searching && (
-              <div className="tv-search" role="search">
-                <input
-                  autoFocus
-                  aria-label="Search terminal"
-                  placeholder="Find"
-                  onChange={(e) => search.current?.findNext(e.target.value, { incremental: true })}
-                  onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
-                    if (e.key === "Escape") {
-                      setSearching(false);
-                      term?.focus();
-                    } else if (e.key === "Enter")
-                      search.current?.[e.shiftKey ? "findPrevious" : "findNext"](e.currentTarget.value);
-                  }}
-                />
-              </div>
-            )}
-            {/* Always mounted, so inserting a warning is announced. E.g. an accepted host key that was not saved. */}
-            <div role="status" className="tv-warn-live">
-              {newWarnings.length > 0 && (
-                <div className="tv-warn">
-                  <span title={newWarnings.join("\n")}>
-                    {newWarnings.length} warning(s): {newWarnings[newWarnings.length - 1]}
-                  </span>
-                  <button
-                    className="tv-warn-x"
-                    aria-label="Dismiss warnings"
-                    onClick={() => setSeenWarnings(s.warnings.length)}
-                  >
-                    ×
-                  </button>
-                </div>
-              )}
-            </div>
-          </div>
-          {toast && (
-            <div className="tv-toast" role="status">
-              {toast}
+    <div className="tv canvas" data-term-scheme={THEMES[themeId].scheme} style={termFrame(themeId)}>
+      <div className="tv-body">
+        <div ref={host} className="tv-term" role="region" aria-label="Terminal" />
+        {/* Top-right corner: search and session warnings, stacked; it lets clicks through to the terminal. */}
+        <div className="tv-corner">
+          {searching && (
+            <div className="tv-search" role="search">
+              <input
+                autoFocus
+                aria-label="Search terminal"
+                placeholder="Find"
+                onChange={(e) => search.current?.findNext(e.target.value, { incremental: true })}
+                onKeyDown={(e: KeyboardEvent<HTMLInputElement>) => {
+                  if (e.key === "Escape") {
+                    setSearching(false);
+                    term?.focus();
+                  } else if (e.key === "Enter")
+                    search.current?.[e.shiftKey ? "findPrevious" : "findNext"](e.currentTarget.value);
+                }}
+              />
             </div>
           )}
-          {s.state === "idle" && <IdleCard sessionId={sessionId} />}
-          <ConnectLayer id={sessionId} s={s} />
+          {/* Always mounted, so inserting a warning is announced. E.g. an accepted host key that was not saved. */}
+          <div role="status" className="tv-warn-live">
+            {newWarnings.length > 0 && (
+              <div className="tv-warn">
+                <span title={newWarnings.join("\n")}>
+                  {newWarnings.length} warning(s): {newWarnings[newWarnings.length - 1]}
+                </span>
+                <button
+                  className="tv-warn-x"
+                  aria-label="Dismiss warnings"
+                  onClick={() => setSeenWarnings(s.warnings.length)}
+                >
+                  ×
+                </button>
+              </div>
+            )}
+          </div>
         </div>
+        {toast && (
+          <div className="tv-toast" role="status">
+            {toast}
+          </div>
+        )}
+        {s.state === "idle" && <IdleCard sessionId={sessionId} />}
+        <ConnectLayer id={sessionId} s={s} />
       </div>
-      <SidePane ctx={sideCtx} tabTitle={s.title} />
-      <Rail tabId={sessionId} hostId={s.hostId} session={s} />
     </div>
   );
 }

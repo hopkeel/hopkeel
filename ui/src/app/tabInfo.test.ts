@@ -9,6 +9,7 @@ const hop = (hop_index: number, state: ChainProgressDto["state"], label = `h${ho
   state,
 });
 const s = (p: Partial<Session>): Session => ({
+  tab: "t",
   title: "t",
   hostId: null,
   target: { hostId: null, quick: "t" },

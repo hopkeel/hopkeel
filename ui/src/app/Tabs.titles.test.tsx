@@ -91,7 +91,7 @@ it("with the setting off, the tab, its name and the route card show no title", (
   strip(id);
   const tab = screen.getByRole("tab", { name: "Connected prod-db" });
   expect(tab.querySelector(".tab-prog")).toBeNull();
-  render(<RouteCard id="rc" sessionId={id} top={0} left={0} />);
+  render(<RouteCard id="rc" tabId={id} top={0} left={0} />);
   expect(screen.queryByText(/Running:/)).toBeNull();
 });
 
@@ -108,7 +108,7 @@ it("a pinned tab keeps its host label; the title is in its name and on hover onl
 it("the route card shows the full title on its own line, as text", () => {
   const long = `vim ${"a".repeat(100)} <b>x</b>`;
   const id = openUp(long);
-  render(<RouteCard id="rc" sessionId={id} top={0} left={0} />);
+  render(<RouteCard id="rc" tabId={id} top={0} left={0} />);
   const line = screen.getByText(/^Running: /);
   expect(line).toHaveTextContent(`Running: ${long}`);
   expect(line.querySelector("b")).toBeNull();

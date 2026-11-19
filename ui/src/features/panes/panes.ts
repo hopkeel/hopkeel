@@ -1,0 +1,253 @@
+// A tab's pane tree (each leaf a session), its focused pane, and broadcast input. The tree is pure data; views key
+// each pane by its session id and position it from layout(), so reshaping never remounts a terminal (R-19).
+import { create } from "zustand";
+import { tabSessions, useSessions, type Target } from "../../state/sessions";
+import { useUi } from "../../state/ui";
+
+export type PaneNode =
+  | { kind: "leaf"; sessionId: string }
+  | { kind: "split"; dir: "row" | "column"; ratio: number; a: PaneNode; b: PaneNode };
+export type Edge = "left" | "right" | "top" | "bottom";
+/** Which child to take at each split, from the root. */
+export type PanePath = readonly ("a" | "b")[];
+
+export const RATIO_MIN = 0.15;
+export const RATIO_MAX = 0.85;
+
+const leaf = (sessionId: string): PaneNode => ({ kind: "leaf", sessionId });
+const mapLeaf = (t: PaneNode, id: string, f: (l: PaneNode) => PaneNode): PaneNode =>
+  t.kind === "leaf" ? (t.sessionId === id ? f(t) : t) : { ...t, a: mapLeaf(t.a, id, f), b: mapLeaf(t.b, id, f) };
+
+/** Splits the pane `at` in two: it stays first (left or top), `newId` takes the other half. */
+export const split = (tree: PaneNode, at: string, dir: "row" | "column", newId: string): PaneNode =>
+  mapLeaf(tree, at, (l) => ({ kind: "split", dir, ratio: 0.5, a: l, b: leaf(newId) }));
+
+/** Removes a pane; its sibling takes the parent's place. Null when it was the only pane. */
+export function remove(tree: PaneNode, sessionId: string): PaneNode | null {
+  if (tree.kind === "leaf") return tree.sessionId === sessionId ? null : tree;
+  const a = remove(tree.a, sessionId);
+  const b = remove(tree.b, sessionId);
+  if (!a) return b;
+  if (!b) return a;
+  return a === tree.a && b === tree.b ? tree : { ...tree, a, b };
+}
+
+/** Moves pane `from` onto an edge of pane `to`: the two share `to`'s old place, `from` on that edge. */
+export function move(tree: PaneNode, from: string, to: string, edge: Edge): PaneNode {
+  const rest = from === to ? null : remove(tree, from);
+  if (!rest || !leaves(rest).includes(to)) return tree;
+  const dir = edge === "left" || edge === "right" ? "row" : "column";
+  const first = edge === "left" || edge === "top";
+  return mapLeaf(rest, to, (l) => ({
+    kind: "split",
+    dir,
+    ratio: 0.5,
+    a: first ? leaf(from) : l,
+    b: first ? l : leaf(from),
+  }));
+}
+
+const clamp = (r: number) => Math.min(RATIO_MAX, Math.max(RATIO_MIN, r));
+/** Sets the ratio of the split at `path`, clamped to 15–85 %. */
+export function setRatio(tree: PaneNode, path: PanePath, ratio: number): PaneNode {
+  if (tree.kind === "leaf") return tree;
+  const [head, ...rest] = path;
+  if (head === undefined) return { ...tree, ratio: clamp(ratio) };
+  return { ...tree, [head]: setRatio(tree[head], rest, ratio) };
+}
+
+/** Session ids in reading order (left to right, top to bottom). */
+export const leaves = (t: PaneNode): string[] => (t.kind === "leaf" ? [t.sessionId] : [...leaves(t.a), ...leaves(t.b)]);
+
+type Box = { x: number; y: number; w: number; h: number };
+export type PaneBox = Box & { sessionId: string };
+export type SplitBox = Box & { path: PanePath; dir: "row" | "column"; ratio: number };
+/** Each pane's box and each split's box, as fractions of the tab's pane area. */
+export function layout(tree: PaneNode) {
+  const panes: PaneBox[] = [];
+  const splitters: SplitBox[] = [];
+  const walk = (t: PaneNode, b: Box, path: PanePath) => {
+    if (t.kind === "leaf") return void panes.push({ sessionId: t.sessionId, ...b });
+    splitters.push({ ...b, path, dir: t.dir, ratio: t.ratio });
+    const row = t.dir === "row";
+    const [wa, ha] = row ? [b.w * t.ratio, b.h] : [b.w, b.h * t.ratio];
+    walk(t.a, { x: b.x, y: b.y, w: wa, h: ha }, [...path, "a"]);
+    walk(t.b, row ? { x: b.x + wa, y: b.y, w: b.w - wa, h: b.h } : { x: b.x, y: b.y + ha, w: b.w, h: b.h - ha }, [
+      ...path,
+      "b",
+    ]);
+  };
+  walk(tree, { x: 0, y: 0, w: 1, h: 1 }, []);
+  return { panes, splitters };
+}
+
+const EPS = 1e-6;
+/** The pane next to `from` towards `edge` (Alt+arrow): the nearest one that overlaps it across, null at the edge. */
+export function neighbor(tree: PaneNode, from: string, edge: Edge): string | null {
+  const { panes } = layout(tree);
+  const r = panes.find((p) => p.sessionId === from);
+  if (!r) return null;
+  const horizontal = edge === "left" || edge === "right";
+  const overlap = (p: Box) =>
+    horizontal
+      ? Math.min(r.y + r.h, p.y + p.h) - Math.max(r.y, p.y)
+      : Math.min(r.x + r.w, p.x + p.w) - Math.max(r.x, p.x);
+  const gap = (p: Box) =>
+    ({ left: r.x - (p.x + p.w), right: p.x - (r.x + r.w), top: r.y - (p.y + p.h), bottom: p.y - (r.y + r.h) })[edge];
+  const best = panes
+    .filter((p) => p.sessionId !== from && gap(p) > -EPS && overlap(p) > EPS)
+    .sort((p, q) => gap(p) - gap(q) || overlap(q) - overlap(p))[0];
+  return best?.sessionId ?? null;
+}
+
+/** The edge of a pane's rect nearest the pointer: where a dragged pane lands. */
+export function edgeAt(r: Pick<DOMRect, "left" | "top" | "width" | "height">, x: number, y: number): Edge {
+  const dx = (x - r.left) / (r.width || 1);
+  const dy = (y - r.top) / (r.height || 1);
+  const d: [Edge, number][] = [
+    ["left", dx],
+    ["right", 1 - dx],
+    ["top", dy],
+    ["bottom", 1 - dy],
+  ];
+  return d.reduce((m, e) => (e[1] < m[1] ? e : m))[0];
+}
+
+type Store = {
+  /** Only split tabs have an entry; a tab without one is its single session. */
+  trees: Record<string, PaneNode>;
+  focused: Record<string, string>;
+  /** Target session ids; empty or absent = off. */
+  broadcast: Record<string, readonly string[]>;
+  /** The tab whose Broadcast… checklist is open. */
+  picking: string | null;
+  setBroadcast: (tab: string, ids: readonly string[]) => void;
+};
+export const usePanes = create<Store>((set) => ({
+  trees: {},
+  focused: {},
+  broadcast: {},
+  picking: null,
+  setBroadcast: (tab, ids) => set((s) => ({ broadcast: { ...s.broadcast, [tab]: ids } })),
+}));
+
+/** The tab's tree: its split layout, else its one session as a leaf; null for a tab that is gone. */
+export function treeFor(tab: string): PaneNode | null {
+  const t = usePanes.getState().trees[tab];
+  if (t) return t;
+  const [only] = tabSessions(useSessions.getState().sessions, tab);
+  return only ? leaf(only) : null;
+}
+/** The tab's focused pane: the one last focused while it still exists, else its first. */
+export function focusedOf(tab: string): string | null {
+  const f = usePanes.getState().focused[tab];
+  const t = treeFor(tab);
+  if (!t) return null;
+  const ids = leaves(t);
+  return f && ids.includes(f) ? f : (ids[0] ?? null);
+}
+/** Hook form of focusedOf; re-renders when the focus or the tab's sessions change. */
+export function useFocused(tab: string): string | null {
+  usePanes((s) => s.focused[tab]);
+  usePanes((s) => s.trees[tab]);
+  useSessions((s) => tabSessions(s.sessions, tab).join());
+  return focusedOf(tab);
+}
+
+const patchTree = (tab: string, tree: PaneNode, focus?: string) =>
+  usePanes.setState((s) => ({
+    trees: { ...s.trees, [tab]: tree },
+    focused: focus ? { ...s.focused, [tab]: focus } : s.focused,
+  }));
+
+/** Splits the tab's focused pane: a new session to the same target (or `target`) opens beside it and takes focus. */
+export function splitPane(tab: string, dir: "row" | "column", target?: Partial<Target>, title?: string): string {
+  const at = focusedOf(tab);
+  const s = at ? useSessions.getState().sessions[at] : undefined;
+  const tree = treeFor(tab);
+  if (!at || !s || !tree) return "";
+  const id = useSessions.getState().open(target ?? s.target, target ? title : s.title, tab);
+  patchTree(tab, split(tree, at, dir, id), id);
+  return id;
+}
+
+export function movePane(tab: string, from: string, to: string, edge: Edge) {
+  const t = treeFor(tab);
+  if (t) patchTree(tab, move(t, from, to, edge));
+}
+
+export function setPaneRatio(tab: string, path: PanePath, ratio: number) {
+  const t = treeFor(tab);
+  if (t) patchTree(tab, setRatio(t, path, ratio));
+}
+
+/** Closes one pane. The last pane closes the tab, through the same path as Ctrl+W (pinned rule, close prompt). */
+export function closePane(tab: string, id: string) {
+  const t = treeFor(tab);
+  const rest = t && remove(t, id);
+  if (!rest) return useUi.getState().closeTab(tab);
+  const near = (["right", "left", "bottom", "top"] as const).map((e) => neighbor(t, id, e)).find(Boolean);
+  if (focusedOf(tab) === id) patchTree(tab, rest, near ?? leaves(rest)[0]);
+  // The store subscription below drops it from the tree and broadcast.
+  useSessions.getState().close(id);
+}
+
+/** Focuses a pane: the store, and its terminal's input when `dom`. */
+export function focusPane(tab: string, id: string, dom = false) {
+  if (usePanes.getState().focused[tab] !== id) usePanes.setState((s) => ({ focused: { ...s.focused, [tab]: id } }));
+  if (dom) document.querySelector<HTMLElement>(`[data-pane="${CSS.escape(id)}"] .xterm-helper-textarea`)?.focus();
+}
+
+/** Alt+arrow from a pane's terminal: moves focus to the neighbouring pane; false when there is none. */
+export function focusNeighbor(sessionId: string, edge: Edge): boolean {
+  const tab = useSessions.getState().sessions[sessionId]?.tab;
+  const t = tab ? usePanes.getState().trees[tab] : undefined;
+  const to = t && tab ? neighbor(t, sessionId, edge) : null;
+  if (!to || !tab) return false;
+  focusPane(tab, to, true);
+  return true;
+}
+
+/** Each connected terminal's writer (its own ordered chain to the backend), registered by useSession. */
+const writers = new Map<string, (bytes: number[]) => void>();
+export function registerWriter(id: string, write: (bytes: number[]) => void) {
+  writers.set(id, write);
+  return () => void (writers.get(id) === write && writers.delete(id));
+}
+/**
+ * Keystrokes typed into `from`: written to it and, while broadcast is on and it is a target, to every other target
+ * whose session is up. Closed or reconnecting targets are skipped silently and stay in the list.
+ */
+export function sendInput(from: string, bytes: number[]) {
+  writers.get(from)?.(bytes);
+  const { sessions } = useSessions.getState();
+  const tab = sessions[from]?.tab;
+  const targets = (tab && usePanes.getState().broadcast[tab]) || [];
+  if (!targets.includes(from)) return;
+  for (const t of targets) if (t !== from && sessions[t]?.state === "up") writers.get(t)?.(bytes);
+}
+
+// Sessions that go (pane closed, tab closed, lock) leave the trees, focus and broadcast lists.
+useSessions.subscribe((st, prev) => {
+  if (st.sessions === prev.sessions) return;
+  const gone = Object.keys(prev.sessions).filter((id) => !(id in st.sessions));
+  if (!gone.length) return;
+  usePanes.setState((s) => {
+    const keep = <V>(r: Record<string, V>, f: (tab: string, v: V) => V | null) =>
+      Object.fromEntries(
+        Object.entries(r).flatMap(([tab, v]) => {
+          const n = f(tab, v);
+          return n === null ? [] : [[tab, n]];
+        }),
+      );
+    return {
+      trees: keep(s.trees, (_, t) => gone.reduce<PaneNode | null>((x, id) => x && remove(x, id), t)),
+      focused: keep(s.focused, (_, f) => (gone.includes(f) ? null : f)),
+      broadcast: keep(s.broadcast, (_, b) => {
+        const left = b.filter((id) => !gone.includes(id));
+        return left.length ? left : null;
+      }),
+      picking: s.picking && Object.values(st.sessions).some((x) => x.tab === s.picking) ? s.picking : null,
+    };
+  });
+});

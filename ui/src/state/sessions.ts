@@ -15,6 +15,8 @@ export type Target = { hostId: string | null; quick: string | null; local?: bool
 export const LOCAL_TITLE = "This device";
 export type SessionError = { kind: string; message: string; details?: MismatchDetails | null };
 export type Session = {
+  /** The tab this session is a pane of: the id of the session the tab opened with, kept after that pane closes. */
+  tab: string;
   title: string;
   hostId: string | null;
   target: Target;
@@ -26,7 +28,7 @@ export type Session = {
   /** Bumped by reconnect(); useSession re-runs connect when it changes. */
   attempt: number;
   warnings: string[];
-  /** Pinned tabs sit first, have no close, and always reopen on launch. */
+  /** Pinned tabs sit first, have no close, and always reopen on launch. A tab property: every pane of a tab carries it. */
   pinned: boolean;
   /** Restored and never up yet: a prompt cancelled on its connect returns it to idle rather than closed. */
   restored: boolean;
@@ -55,11 +57,19 @@ export type Restored = { target: Target; title: string; pinned: boolean };
 
 type Store = {
   sessions: Record<string, Session>;
-  open: (target: { hostId?: string | null; quick?: string | null; local?: boolean }, title?: string) => string;
+  /** With `tab`, the session is a new pane of that tab and the active tab stays as it is. */
+  open: (
+    target: { hostId?: string | null; quick?: string | null; local?: boolean },
+    title?: string,
+    tab?: string,
+  ) => string;
   close: (id: string) => void;
+  /** Closes every pane (session) of a tab. */
+  closeTab: (tab: string) => void;
   /** Adds restored tabs as idle sessions, in order, without connecting or taking focus; returns their ids. */
   restore: (tabs: readonly Restored[]) => string[];
-  setPinned: (id: string, pinned: boolean) => void;
+  /** Pins or unpins a tab (all of its panes). */
+  setPinned: (tab: string, pinned: boolean) => void;
   setLogOpen: (id: string, open: boolean) => void;
   reconnect: (id: string) => void;
   /** `attempt`, when given, must match the session's current attempt or the event is dropped (stale channel). */
@@ -89,7 +99,7 @@ const isCancel = (e: SessionError) => e.kind === "Cancelled" || e.kind === "Host
 
 export const useSessions = create<Store>((set) => ({
   sessions: {},
-  open: (t, title) => {
+  open: (t, title, tab) => {
     const id = crypto.randomUUID();
     const target: Target = t.local
       ? { hostId: null, quick: null, local: true }
@@ -98,6 +108,7 @@ export const useSessions = create<Store>((set) => ({
       sessions: {
         ...s.sessions,
         [id]: {
+          tab: tab ?? id,
           title: title ?? (target.local ? LOCAL_TITLE : (target.quick ?? target.hostId ?? "Session")),
           hostId: target.hostId,
           target,
@@ -107,7 +118,7 @@ export const useSessions = create<Store>((set) => ({
           error: null,
           attempt: 0,
           warnings: [],
-          pinned: false,
+          pinned: tab !== undefined && isTabPinned(s.sessions, tab),
           restored: false,
           termTheme: hostTheme(target.hostId),
           os: null,
@@ -118,8 +129,8 @@ export const useSessions = create<Store>((set) => ({
         },
       },
     }));
-    // A newly opened session takes focus.
-    setActive(id);
+    // A newly opened tab takes focus; a new pane leaves the active tab as it is.
+    if (tab === undefined) setActive(id);
     return id;
   },
   // The backend session itself is closed by useSession's cleanup when the view unmounts.
@@ -128,33 +139,44 @@ export const useSessions = create<Store>((set) => ({
       const { [id]: _, ...rest } = s.sessions;
       return { sessions: rest };
     }),
+  closeTab: (tab) =>
+    set((s) => ({ sessions: Object.fromEntries(Object.entries(s.sessions).filter(([, x]) => x.tab !== tab)) })),
   restore: (tabs) => {
-    const added = tabs.map((t) => ({
-      id: crypto.randomUUID(),
-      s: {
-        title: t.title,
-        hostId: t.target.hostId,
-        target: t.target,
-        state: "idle",
-        progress: [],
-        reason: null,
-        error: null,
-        attempt: 0,
-        warnings: [],
-        pinned: t.pinned,
-        restored: true,
-        termTheme: hostTheme(t.target.hostId),
-        os: null,
-        log: [],
-        logStart: 0,
-        logOpen: false,
-        ...NO_TITLE,
-      } satisfies Session,
-    }));
+    const added = tabs.map((t) => {
+      const id = crypto.randomUUID();
+      return {
+        id,
+        s: {
+          tab: id,
+          title: t.title,
+          hostId: t.target.hostId,
+          target: t.target,
+          state: "idle",
+          progress: [],
+          reason: null,
+          error: null,
+          attempt: 0,
+          warnings: [],
+          pinned: t.pinned,
+          restored: true,
+          termTheme: hostTheme(t.target.hostId),
+          os: null,
+          log: [],
+          logStart: 0,
+          logOpen: false,
+          ...NO_TITLE,
+        } satisfies Session,
+      };
+    });
     set((s) => ({ sessions: { ...s.sessions, ...Object.fromEntries(added.map((a) => [a.id, a.s])) } }));
     return added.map((a) => a.id);
   },
-  setPinned: (id, pinned) => set((s) => patch(s, id, () => ({ pinned }))),
+  setPinned: (tab, pinned) =>
+    set((s) => ({
+      sessions: Object.fromEntries(
+        Object.entries(s.sessions).map(([id, x]) => [id, x.tab === tab ? { ...x, pinned } : x]),
+      ),
+    })),
   setLogOpen: (id, logOpen) => set((s) => patch(s, id, () => ({ logOpen }))),
   reconnect: (id) =>
     set((s) =>
@@ -233,6 +255,16 @@ export const useSessions = create<Store>((set) => ({
       return oscTitle === x.oscTitle ? s : patch(s, id, () => ({ oscTitle }));
     }),
 }));
+
+type Sessions = Readonly<Record<string, Pick<Session, "tab" | "pinned">>>;
+/** The tab ids, in opening order (a tab's place is that of its first session still open). */
+export const tabIds = (sessions: Sessions) => [...new Set(Object.values(sessions).map((x) => x.tab))];
+/** A tab's session ids, in opening order. */
+export const tabSessions = (sessions: Sessions, tab: string) =>
+  Object.keys(sessions).filter((id) => sessions[id]?.tab === tab);
+export const hasTab = (sessions: Sessions, tab: string) => Object.values(sessions).some((x) => x.tab === tab);
+export const isTabPinned = (sessions: Sessions, tab: string) =>
+  Object.values(sessions).some((x) => x.tab === tab && x.pinned);
 
 /** Wording for a hop's state, shared by the connecting view and the rail. */
 export const HOP_LABEL = { Connecting: "Connecting", Authenticating: "Authenticating", Up: "Connected" } as const;

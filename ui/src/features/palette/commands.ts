@@ -3,7 +3,8 @@ import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { copyCode } from "../totp/useTotpCode";
 import { openLocal } from "../local/local";
-import { useSessions } from "../../state/sessions";
+import { hasTab, isTabPinned, useSessions } from "../../state/sessions";
+import { focusPane, focusedOf, leaves, splitPane, usePanes } from "../panes/panes";
 import { useSnippets } from "../../state/snippets";
 import { useTunnels } from "../tunnels/store";
 import { suspendTabs } from "../../state/tabs";
@@ -45,7 +46,7 @@ export const listCommands = () => [...registry.values(), ...viewCommands()];
 /** Opens the rail if needed, then the Cards… checklist of the active tab, if that tab has a rail (Hosts or a session). */
 export const showCards = () => {
   const { active } = useUi.getState();
-  if (active !== "hosts" && !Object.prototype.hasOwnProperty.call(useSessions.getState().sessions, active)) return;
+  if (active !== "hosts" && !hasTab(useSessions.getState().sessions, active)) return;
   if (!useUi.getState().railOpen) toggleRail();
   setCardsOpen(active);
 };
@@ -140,7 +141,7 @@ registerCommand({
     const { active, closeTab } = useUi.getState();
     closeTab(active);
   },
-  disabled: () => useSessions.getState().sessions[useUi.getState().active]?.pinned === true,
+  disabled: () => isTabPinned(useSessions.getState().sessions, useUi.getState().active),
 });
 registerCommand({
   id: "settings.open",
@@ -164,7 +165,7 @@ registerCommand({
 
 /** The active tab's saved host id, when that host resolves a one-time code. */
 const activeTotpHost = () => {
-  const hostId = useSessions.getState().sessions[useUi.getState().active]?.target.hostId;
+  const hostId = useSessions.getState().sessions[focusedOf(useUi.getState().active) ?? ""]?.target.hostId;
   return useHosts.getState().hosts.find((h) => h.id === hostId && h.totp)?.id ?? null;
 };
 registerCommand({
@@ -183,7 +184,7 @@ registerCommand({
 /** The active session tab's side pane context, or null on Hosts and tool tabs. */
 const sideCtx = (): SideViewCtx | null => {
   const { active } = useUi.getState();
-  const s = useSessions.getState().sessions[active];
+  const s = useSessions.getState().sessions[focusedOf(active) ?? ""];
   return s ? sideCtxFor(active, s) : null;
 };
 registerCommand({
@@ -194,5 +195,52 @@ registerCommand({
   run: () => {
     const ctx = sideCtx();
     if (ctx) togglePane(ctx);
+  },
+});
+
+/** The active tab, when it is a terminal tab. */
+const activeTab = () => {
+  const { active } = useUi.getState();
+  return hasTab(useSessions.getState().sessions, active) ? active : null;
+};
+const isSplit = () => {
+  const tab = activeTab();
+  return !!tab && usePanes.getState().trees[tab]?.kind === "split";
+};
+for (const [dir, side] of [
+  ["row", "right"],
+  ["column", "down"],
+] as const)
+  registerCommand({
+    id: `pane.split.${side}`,
+    title: `Split ${side}`,
+    keywords: ["pane", "split", "terminal"],
+    disabled: () => !activeTab(),
+    run: () => {
+      const tab = activeTab();
+      if (tab) splitPane(tab, dir);
+    },
+  });
+registerCommand({
+  id: "pane.broadcast",
+  title: "Broadcast…",
+  keywords: ["pane", "split", "type", "send", "all", "multiple"],
+  disabled: () => !isSplit(),
+  run: () => usePanes.setState({ picking: activeTab() }),
+});
+registerCommand({
+  id: "pane.focus",
+  title: "Focus next pane",
+  keywords: ["pane", "split", "move", "switch"],
+  // Inside a split tab's terminal, Alt+arrow moves to the pane on that side.
+  shortcut: "Alt+←↑→↓",
+  disabled: () => !isSplit(),
+  run: () => {
+    const tab = activeTab();
+    const tree = tab ? usePanes.getState().trees[tab] : undefined;
+    if (!tab || !tree) return;
+    const ids = leaves(tree);
+    const next = ids[(ids.indexOf(focusedOf(tab) ?? "") + 1) % ids.length];
+    if (next) focusPane(tab, next, true);
   },
 });

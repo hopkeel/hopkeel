@@ -11,7 +11,8 @@ import { TunnelsTab } from "../features/tunnels/TunnelsTab";
 import { guardExternalDrops } from "../features/hosts/HostTable";
 import { OPEN_DIALOG } from "../features/prompts/dialog";
 import { PromptHost } from "../features/prompts/PromptHost";
-import { TerminalView } from "../features/terminal/TerminalView";
+import { BroadcastDialog } from "../features/panes/Broadcast";
+import { PaneTree } from "../features/panes/PaneTree";
 import { RecoverScreen } from "../features/unlock/RecoverScreen";
 import { RecoveryKeyScreen } from "../features/unlock/RecoveryKeyScreen";
 import { SetupScreen } from "../features/unlock/SetupScreen";
@@ -21,7 +22,7 @@ import { loadLocalInfo } from "../features/local/local";
 import { CommandPalette } from "../features/palette/CommandPalette";
 import { Settings } from "../features/settings/Settings";
 import { useHosts } from "../state/hosts";
-import { useSessions } from "../state/sessions";
+import { isTabPinned, tabIds, tabSessions, useSessions } from "../state/sessions";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the auto-reconnect store subscription (tabs.ts cannot import it: cycle)
 import "../state/reconnect";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the built-in side views (core.files)
@@ -46,8 +47,8 @@ import "../features/unlock/unlock.css";
 
 /** Unlocked main layout: title bar with the tabs, plus every tab's view. Session views stay mounted (unmounting closes the SSH session). */
 export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
-  // Ids only: each TerminalView selects its own session (P-02).
-  const ids = useSessions(useShallow((s) => Object.keys(s.sessions)));
+  // Tab ids only: each pane's TerminalView selects its own session (P-02).
+  const ids = useSessions(useShallow((s) => tabIds(s.sessions)));
   // The store holds the active id (set by tab clicks, shortcuts, closing, and sessions.open); a stale id shows Hosts.
   const active = useUi((s) => s.active);
   // Closable tool tabs (Keychain, Settings); they stay mounted while hidden.
@@ -66,7 +67,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
     [openTool],
   );
 
-  const close = useSessions((s) => s.close);
+  const close = useSessions((s) => s.closeTab);
   const closeNow = useCallback(
     (id: string) => {
       const wasActive = useUi.getState().active === id;
@@ -80,7 +81,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const closeTab = useCallback(
     (id: string) => {
       // Hosts and pinned tabs never close (×, middle-click, Ctrl+W, the palette and the tab menu all come here).
-      if (id === HOSTS || useSessions.getState().sessions[id]?.pinned) return;
+      if (id === HOSTS || isTabPinned(useSessions.getState().sessions, id)) return;
       // Live Files transfers ask first (P24); the confirm closes through closeNow.
       if (!isToolId(id) && askBeforeClose(id)) return;
       closeNow(id);
@@ -165,15 +166,20 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
             className="panel"
             hidden={current !== id}
           >
-            {/* A crash unmounts the view, which ends its backend session: say so, and Reload reconnects. */}
+            {/* Each pane has its own boundary; this one catches the tab's frame (side pane, rail), which takes every pane down. */}
             <PanelBoundary
               focusId={`tab-${id}`}
-              onCrash={() =>
-                useSessions.getState().fail(id, { kind: "Error", message: "The terminal view hit an error" })
-              }
-              onReload={() => useSessions.getState().reconnect(id)}
+              onCrash={() => {
+                const st = useSessions.getState();
+                for (const s of tabSessions(st.sessions, id))
+                  st.fail(s, { kind: "Error", message: "The terminal view hit an error" });
+              }}
+              onReload={() => {
+                const st = useSessions.getState();
+                for (const s of tabSessions(st.sessions, id)) st.reconnect(s);
+              }}
             >
-              <TerminalView sessionId={id} />
+              <PaneTree tabId={id} />
             </PanelBoundary>
           </div>
         ))}
@@ -181,6 +187,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       <FillHost />
       <TunnelHost />
       <CloseConfirm onClose={closeNow} />
+      <BroadcastDialog />
     </div>
   );
 }

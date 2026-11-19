@@ -17,7 +17,7 @@ const text = (call: [string, number[]] | undefined) => new TextDecoder().decode(
 beforeEach(() => {
   sessionWrite.mockClear();
   useFill.setState({ pending: [] });
-  useSessions.setState({ sessions: { t1: { state: "up", backendId: "b1" } as Session } });
+  useSessions.setState({ sessions: { t1: { tab: "t1", state: "up", backendId: "b1" } as Session } });
   useUi.setState({ active: "t1" });
 });
 

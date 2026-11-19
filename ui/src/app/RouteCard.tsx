@@ -2,11 +2,13 @@ import { Fragment } from "react";
 import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
 import { osName } from "../features/os/osGlyph";
+import { useFocused } from "../features/panes/panes";
 import { useSessions } from "../state/sessions";
 import { hopStatus, hopText, isDirect, routeLine, useChainHops, useProgramTitle } from "./tabInfo";
 
-/** Hover/focus card for a session tab: status line, the OS once detected, then (multi-hop only) hop line and one row per hop, from the session's progress. */
-export function RouteCard({ id, sessionId, top, left }: { id: string; sessionId: string; top: number; left: number }) {
+/** Hover/focus card for a session tab: status line, the OS once detected, then (multi-hop only) hop line and one row per hop, from the session's progress. A split tab shows its focused pane's. */
+export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string; top: number; left: number }) {
+  const sessionId = useFocused(tabId) ?? tabId;
   const s = useSessions((st) => st.sessions[sessionId]);
   const hops = useChainHops(s?.hostId);
   const cached = useHostOs(s?.hostId);

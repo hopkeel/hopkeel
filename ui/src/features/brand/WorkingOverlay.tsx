@@ -1,6 +1,6 @@
 import { useDelayedBusy } from "../../app/useDelayedBusy";
 import { useBusy } from "../../state/busy";
-import { useSessions } from "../../state/sessions";
+import { hasTab, useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
 import { LogoMotion } from "./LogoMotion";
 
@@ -9,7 +9,7 @@ export function WorkingOverlay() {
   const busy = useBusy((s) => s.pending > 0);
   // Never over a terminal: if a session tab is showing, the operation's own view is not in sight anyway.
   const active = useUi((x) => x.active);
-  const onTerminal = useSessions((x) => x.sessions[active] !== undefined);
+  const onTerminal = useSessions((x) => hasTab(x.sessions, active));
   const show = useDelayedBusy(busy, 400) && !onTerminal;
   return (
     <>

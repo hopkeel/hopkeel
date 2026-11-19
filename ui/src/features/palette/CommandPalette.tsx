@@ -1,7 +1,9 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useHosts } from "../../state/hosts";
-import { useSessions } from "../../state/sessions";
+import { hasTab, useSessions } from "../../state/sessions";
+import { useUi } from "../../state/ui";
+import { splitPane } from "../panes/panes";
 import { useSnippets } from "../../state/snippets";
 import { activeBackendId, runInActive } from "../snippets/run";
 import { browseFiles } from "../files/register";
@@ -47,6 +49,8 @@ export function buildItems(
   hosts: ReturnType<typeof useHosts.getState>["hosts"],
   snippets: ReturnType<typeof useSnippets.getState>["snippets"] = [],
 ): Item[] {
+  const { active } = useUi.getState();
+  const splitTab = hasTab(useSessions.getState().sessions, active) ? active : null;
   const hostItems = rank(hosts, (h) => {
     const scores = [h.label, h.folder.join("/"), h.hostname]
       .map((t) => fuzzy(q, t))
@@ -73,7 +77,21 @@ export function buildItems(
         run: () => browseFiles(h.id, h.label),
       },
     };
-    return q && i < BROWSE_HOSTS ? [connect, files] : [connect];
+    // "Split with host…": a new pane on this host beside the active terminal tab's focused pane.
+    const split: Scored[] = splitTab
+      ? [
+          {
+            s,
+            it: {
+              id: `split:${h.id}`,
+              section: "Hosts",
+              label: `Split with host: ${name}`,
+              run: () => void splitPane(splitTab, "row", { hostId: h.id }, h.label),
+            },
+          },
+        ]
+      : [];
+    return q && i < BROWSE_HOSTS ? [connect, files, ...split] : [connect];
   });
   const actions = rank(listCommands(), (c) => fuzzy(q, `${c.title} ${c.keywords.join(" ")}`)).map(
     ({ x: c, s }): Scored => ({

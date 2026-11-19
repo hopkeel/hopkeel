@@ -1,5 +1,5 @@
 import type { ReactNode } from "react";
-import { useSessions } from "../state/sessions";
+import { hasTab, useSessions } from "../state/sessions";
 import { toggleRail, useUi } from "../state/ui";
 import { AttentionPill } from "../features/files/Attention";
 import { togglePane, usePaneOpen, useSideCtx } from "../features/sidepane/useSidePane";
@@ -37,7 +37,7 @@ export function TitleBar({ children, right }: { children?: ReactNode; right?: Re
 export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const railOpen = useUi((s) => s.railOpen);
   const active = useUi((s) => s.active);
-  const isSession = useSessions((s) => active in s.sessions);
+  const isSession = useSessions((s) => hasTab(s.sessions, active));
   const viewsOpen = usePaneOpen(active);
   const ctx = useSideCtx(active);
   return (
