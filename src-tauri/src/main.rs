@@ -5,7 +5,7 @@ mod error;
 mod menu;
 mod state;
 
-use commands::{hosts, keys, local, prompt, session, totp, vault};
+use commands::{hosts, keys, local, prompt, session, totp, two_step, vault};
 use tauri_specta::{collect_commands, Builder};
 
 /// Every command the webview may call; `build.rs` lists the same names for the ACL.
@@ -19,6 +19,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vault::change_passphrase,
             vault::passphrase_age_days,
             vault::lock,
+            two_step::submit_unlock_code,
+            two_step::two_step_status,
+            two_step::begin_two_step_setup,
+            two_step::confirm_two_step_setup,
+            two_step::cancel_two_step_setup,
+            two_step::turn_off_two_step,
             vault::vault_info,
             vault::vault_load_errors,
             vault::import_ssh_config,

@@ -2,7 +2,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hopline_core::crypto::{KeyStore, RecoveryKey};
+use hopline_core::crypto::{KeyStore, RecoveryKey, UnlockCode};
 use hopline_core::import::ssh_config::{self, ImportReport};
 use hopline_core::model::{EntityId, View};
 use hopline_core::ssh::known_hosts::fingerprint;
@@ -22,7 +22,16 @@ use crate::state::{blocking, guard, parse_id, AppState, Unlocked};
 pub enum AppStatus {
     Setup,
     Locked,
+    /// Passphrase accepted; two-step unlock waits for a one-time code. Vault commands answer `Locked`.
+    NeedsCode,
     Unlocked,
+}
+
+/// What a successful recovery changed beyond the passphrase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub struct Recovered {
+    /// Two-step unlock was on and recovery turned it off (its key was sealed to the old device key).
+    pub two_step_turned_off: bool,
 }
 
 /// The recovery key text, shown once. Zeroized when dropped; tauri's serialized copy of
@@ -119,6 +128,8 @@ impl AppState {
     pub fn app_status(&self) -> AppStatus {
         if guard(&self.inner).is_some() {
             AppStatus::Unlocked
+        } else if guard(&self.needs_code).is_some() {
+            AppStatus::NeedsCode
         } else if self.paths.keys.join("device.age").exists() {
             AppStatus::Locked
         } else {
@@ -152,9 +163,26 @@ impl AppState {
         )))
     }
 
-    pub fn unlock(&self, passphrase: String) -> Result<()> {
+    /// `Unlocked`, or `NeedsCode` when two-step is on: the key store is then held in memory only and the vault stays
+    /// closed until `submit_unlock_code`. A damaged two-step file fails the unlock (`UnlockCodeDamaged`).
+    pub fn unlock(&self, passphrase: String) -> Result<AppStatus> {
         let passphrase = SecretString::from(passphrase);
         let keys = KeyStore::unlock(&self.paths.keys, &passphrase)?;
+        if UnlockCode::is_on(&self.paths.keys)? {
+            let code = UnlockCode::load(&self.paths.keys, &keys)?;
+            *guard(&self.needs_code) = Some(crate::state::NeedsCode {
+                keys,
+                code,
+                failures: 0,
+            });
+            return Ok(AppStatus::NeedsCode);
+        }
+        self.open_unlocked(keys)?;
+        Ok(AppStatus::Unlocked)
+    }
+
+    /// Opens the vault with `keys` and becomes `Unlocked`.
+    pub(crate) fn open_unlocked(&self, keys: KeyStore) -> Result<()> {
         let vault = open_or_create(&self.paths.vault)?;
         *guard(&self.inner) = Some(Unlocked { keys, vault });
         guard(&self.prompts).open = true;
@@ -165,16 +193,17 @@ impl AppState {
     /// `new_passphrase`, re-seals every secret to the new device key (one commit), and unlocks.
     /// Everything that can fail is checked before the device key is replaced. If re-sealing
     /// then fails, the new passphrase already unlocks and running recover again repairs it.
+    /// Works without a one-time code (from `Locked` or `NeedsCode`) and turns two-step unlock off.
     pub fn recover(
         &self,
         recovery_key: String,
         new_passphrase: String,
         device_name: String,
-    ) -> Result<()> {
+    ) -> Result<Recovered> {
         let recovery_key = SecretString::from(recovery_key);
         let passphrase = SecretString::from(new_passphrase);
         let _writer = guard(&self.key_file_lock);
-        if self.app_status() != AppStatus::Locked {
+        if !matches!(self.app_status(), AppStatus::Locked | AppStatus::NeedsCode) {
             return Err(AppError::new(
                 "Conflict",
                 "recovery is only available while locked",
@@ -188,6 +217,7 @@ impl AppState {
             return Err(CoreError::ReadOnlyVault.into());
         }
         let name = Some(device_name.trim()).filter(|n| !n.is_empty());
+        let two_step_was_on = UnlockCode::is_on(&self.paths.keys)?;
         #[cfg(test)]
         let keys = KeyStore::recover_with_work_factor(
             &self.paths.keys,
@@ -203,9 +233,13 @@ impl AppState {
             rk.identity(),
             &[keys.device_recipient(), keys.recovery_recipient()],
         )?;
+        guard(&self.needs_code).take();
+        *guard(&self.code_limit) = crate::state::CodeLimit::default();
         *guard(&self.inner) = Some(Unlocked { keys, vault });
         guard(&self.prompts).open = true;
-        Ok(())
+        Ok(Recovered {
+            two_step_turned_off: two_step_was_on,
+        })
     }
 
     /// Re-seals the device key under `new` after proving `current`. Only while unlocked; the vault stays unlocked
@@ -244,6 +278,8 @@ impl AppState {
     /// (dropping a prompt's sender answers it Reject/None).
     pub async fn lock(&self) -> Result<()> {
         guard(&self.inner).take();
+        guard(&self.needs_code).take();
+        guard(&self.two_step_setup).take();
         // Before the closes below, so a stalled close cannot delay rejecting a connect.
         *guard(&self.pool) = Arc::new(ConnectionPool::new());
         {
@@ -413,11 +449,11 @@ pub async fn setup(
 
 #[tauri::command]
 #[specta::specta]
-pub async fn unlock(state: State<'_, Arc<AppState>>, passphrase: String) -> Result<()> {
+pub async fn unlock(state: State<'_, Arc<AppState>>, passphrase: String) -> Result<AppStatus> {
     blocking(state.inner(), move |s| s.unlock(passphrase)).await
 }
 
-/// Resets a forgotten passphrase with the recovery key, then unlocks.
+/// Resets a forgotten passphrase with the recovery key, then unlocks. Turns two-step unlock off.
 #[tauri::command]
 #[specta::specta]
 pub async fn recover(
@@ -425,7 +461,7 @@ pub async fn recover(
     recovery_key: String,
     new_passphrase: String,
     device_name: String,
-) -> Result<()> {
+) -> Result<Recovered> {
     blocking(state.inner(), move |s| {
         s.recover(recovery_key, new_passphrase, device_name)
     })

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use hopline_core::crypto::KeyStore;
+use hopline_core::crypto::{KeyStore, UnlockCode};
 use hopline_core::local::LocalShell;
 use hopline_core::model::EntityId;
 use hopline_core::ssh::known_hosts::KnownHosts;
@@ -34,6 +34,23 @@ pub struct Paths {
 pub struct Unlocked {
     pub keys: KeyStore,
     pub vault: Vault,
+}
+
+/// Passphrase accepted, two-step on: waiting for the one-time code. The vault is not open.
+pub struct NeedsCode {
+    pub keys: KeyStore,
+    pub code: UnlockCode,
+    /// Wrong codes since this passphrase entry; at 10 the key store is dropped.
+    pub failures: u32,
+}
+
+/// Wrong-code backoff. Kept outside `NeedsCode` so locking and re-entering the passphrase does not reset it; only a
+/// correct code or a recovery does.
+#[derive(Default)]
+pub struct CodeLimit {
+    pub streak: u32,
+    /// Unix seconds; codes are refused before this.
+    pub until: u64,
 }
 
 /// What a session's shell runs over.
@@ -113,8 +130,14 @@ pub struct AppState {
     pub prompt_timeout: Duration,
     /// Serialises the read-modify-write of `recent.json`.
     pub recent_lock: Mutex<()>,
-    /// Held for a whole setup, recover or passphrase change, so two writers of `device.age` never overlap.
+    /// Held for a whole setup, recover, passphrase change or `unlock-totp.age` write, so two writers of the key files
+    /// never overlap.
     pub key_file_lock: Mutex<()>,
+    /// `Some` while the app is in `NeedsCode`. `inner` stays `None`, so every vault command answers `Locked`.
+    pub needs_code: Mutex<Option<NeedsCode>>,
+    pub code_limit: Mutex<CodeLimit>,
+    /// The two-step key being set up, in memory only until a correct confirm code; dropped on cancel and lock.
+    pub two_step_setup: Mutex<Option<UnlockCode>>,
 }
 
 /// Runs `f` on the blocking pool: vault commits, scrypt and key generation must not stall
@@ -158,6 +181,9 @@ impl AppState {
             prompt_timeout: PROMPT_TIMEOUT,
             recent_lock: Mutex::new(()),
             key_file_lock: Mutex::new(()),
+            needs_code: Mutex::new(None),
+            code_limit: Mutex::default(),
+            two_step_setup: Mutex::new(None),
         }
     }
 

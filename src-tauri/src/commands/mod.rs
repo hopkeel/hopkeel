@@ -6,4 +6,5 @@ pub mod local;
 pub mod prompt;
 pub mod session;
 pub mod totp;
+pub mod two_step;
 pub mod vault;

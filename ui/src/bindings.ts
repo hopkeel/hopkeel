@@ -11,14 +11,22 @@ export const commands = {
 	 *  key text exactly once.
 	 */
 	setup: (passphrase: string, deviceName: string, options?: InvokeOptions) => __TAURI_INVOKE<RecoveryText>("setup", { passphrase, deviceName }, options),
-	unlock: (passphrase: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("unlock", { passphrase }, options),
-	/**  Resets a forgotten passphrase with the recovery key, then unlocks. */
-	recover: (recoveryKey: string, newPassphrase: string, deviceName: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("recover", { recoveryKey, newPassphrase, deviceName }, options),
+	unlock: (passphrase: string, options?: InvokeOptions) => __TAURI_INVOKE<AppStatus>("unlock", { passphrase }, options),
+	/**  Resets a forgotten passphrase with the recovery key, then unlocks. Turns two-step unlock off. */
+	recover: (recoveryKey: string, newPassphrase: string, deviceName: string, options?: InvokeOptions) => __TAURI_INVOKE<Recovered>("recover", { recoveryKey, newPassphrase, deviceName }, options),
 	/**  Changes the vault passphrase (re-seals this device's key). Does not lock or close sessions. */
 	changePassphrase: (currentPassphrase: string, newPassphrase: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("change_passphrase", { currentPassphrase, newPassphrase }, options),
 	/**  Whole days since the vault passphrase was set or last changed. */
 	passphraseAgeDays: (options?: InvokeOptions) => __TAURI_INVOKE<number>("passphrase_age_days", undefined, options),
 	lock: (options?: InvokeOptions) => __TAURI_INVOKE<null>("lock", undefined, options),
+	/**  The one-time code after the passphrase (two-step unlock). Only in `NeedsCode`. */
+	submitUnlockCode: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<CodeOutcome>("submit_unlock_code", { code }, options),
+	twoStepStatus: (options?: InvokeOptions) => __TAURI_INVOKE<TwoStepStatus>("two_step_status", undefined, options),
+	/**  Starts turning two-step unlock on: a new key, shown only now. */
+	beginTwoStepSetup: (options?: InvokeOptions) => __TAURI_INVOKE<TwoStepSetup>("begin_two_step_setup", undefined, options),
+	confirmTwoStepSetup: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("confirm_two_step_setup", { code }, options),
+	cancelTwoStepSetup: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_two_step_setup", undefined, options),
+	turnOffTwoStep: (proof: TwoStepProof, options?: InvokeOptions) => __TAURI_INVOKE<null>("turn_off_two_step", { proof }, options),
 	vaultInfo: (options?: InvokeOptions) => __TAURI_INVOKE<VaultInfo>("vault_info", undefined, options),
 	vaultLoadErrors: (options?: InvokeOptions) => __TAURI_INVOKE<LoadErrorDto[]>("vault_load_errors", undefined, options),
 	/**  `path` defaults to `~/.ssh/config`. */
@@ -85,7 +93,9 @@ export type AppError = {
 	details: MismatchDetails | null,
 };
 
-export type AppStatus = "Setup" | "Locked" | "Unlocked";
+export type AppStatus = "Setup" | "Locked" | 
+/**  Passphrase accepted; two-step unlock waits for a one-time code. Vault commands answer `Locked`. */
+"NeedsCode" | "Unlocked";
 
 /**  "Ask each time" in the editor is `keyboard_interactive`. */
 export type AuthType = "password" | "key" | "agent" | "keyboard_interactive" | 
@@ -97,6 +107,13 @@ export type ChainProgressDto = {
 	label: string,
 	state: HopStateDto,
 };
+
+/**  The answer to a submitted unlock code. */
+export type CodeOutcome = { type: "Unlocked" } | { type: "Wrong" } | 
+/**  Too many wrong codes: try again in this many seconds. */
+{ type: "LockedOut"; data: number } | 
+/**  Too many wrong codes in all: the key store was dropped; enter the passphrase again. */
+{ type: "StartOver" };
 
 export type FolderSettingsForm = {
 	identity: string | null,
@@ -209,6 +226,12 @@ export type KeySummary = {
 	created: string,
 };
 
+/**
+ *  The setup key text, shown only during setup. Zeroized when dropped; tauri's serialized copy is not (as
+ *  `RecoveryText`).
+ */
+export type KeyText = string;
+
 export type KeyType = "ed25519" | "rsa4096" | "ecdsa256";
 
 /**  `Debug` is written by hand: it never prints the code. */
@@ -295,6 +318,12 @@ export type PromptResponse = { type: "HostKey"; value: HostKeyChoice } |
 /**  None cancels. */
 { type: "Passphrase"; value?: string | null };
 
+/**  What a successful recovery changed beyond the passphrase. */
+export type Recovered = {
+	/**  Two-step unlock was on and recovery turned it off (its key was sealed to the old device key). */
+	two_step_turned_off: boolean,
+};
+
 /**
  *  The recovery key text, shown once. Zeroized when dropped; tauri's serialized copy of
  *  the IPC response is not (see the Task 11 report).
@@ -354,6 +383,22 @@ export type TotpFrom =
 
 /**  Where a code is set or asked for. */
 export type TotpTarget = { type: "Host"; value: string } | { type: "Folder"; value: string[] } | { type: "Identity"; value: string };
+
+/**  How turning two-step off is proven. */
+export type TwoStepProof = { type: "Code"; value: string } | { type: "Passphrase"; value: string };
+
+/**  What the setup panel shows: the key grouped in fours and the scan code's modules (row-major, true = dark). */
+export type TwoStepSetup = {
+	key: KeyText,
+	qr_width: number,
+	qr_dark: boolean[],
+};
+
+export type TwoStepStatus = {
+	on: boolean,
+	/**  Unix seconds; null when off or when the file cannot be read. */
+	set_up_at: number | null,
+};
 
 /**  The one (personal) vault in M1: the UI needs its id for key commands and its name for `vault:` queries. */
 export type VaultInfo = {
