@@ -109,6 +109,7 @@
   position: absolute;
   top: calc(100% + 20px);
   display: flex;
+  align-items: center;
   gap: 8px;
 }
 .co-btn {
@@ -296,6 +297,33 @@
   75% {
     transform: translateX(-3px);
   }
+}
+
+/* A dropped session (task R): the same overlay over the dimmed last output; lost and gave up are the bad tone. */
+.co[data-mode] {
+  background: color-mix(in srgb, var(--term-bg) 80%, transparent);
+}
+.co:is([data-mode="lost"], [data-mode="gaveup"]) .co-halo {
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--danger) 10%, transparent), transparent 65%);
+}
+.co:is([data-mode="lost"], [data-mode="gaveup"]) .co-scanwrap {
+  display: none;
+}
+.co-retry {
+  margin: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.co-note {
+  fill: var(--danger);
+  font: 12px var(--font-ui);
+}
+/* A drop is not a refused dial: the lost hop does not shake. */
+.co-route[data-dropped] .co-node[data-state="failed"] .co-shake {
+  animation: none;
 }
 
 /* Connection log panel. */

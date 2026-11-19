@@ -52,6 +52,11 @@ export type Session = {
   dropped: boolean;
   /** Auto-reconnect: try `n` (1-based) fires at `at` (ms); `at` 0 means it gave up after `n` tries. Owned by reconnect.ts. */
   retry: { n: number; at: number } | null;
+  /**
+   * The live session dropped: the hop it lost (label from its route while up; null: no hop to blame, e.g. the server
+   * closed the channel). Kept through the retries that follow, so their views can mark it; cleared once up again.
+   */
+  lost: { label: string | null } | null;
   /** Written once after the first output, then dropped (ruling P2: Docker's Open shell). Never saved. */
   initialInput?: string;
 };
@@ -77,6 +82,8 @@ type Store = {
   setPinned: (tab: string, pinned: boolean) => void;
   setLogOpen: (id: string, open: boolean) => void;
   reconnect: (id: string) => void;
+  /** Abandons a dialing attempt: closed, with a new attempt number so its late events and result are dropped. */
+  abandon: (id: string) => void;
   /** `attempt`, when given, must match the session's current attempt or the event is dropped (stale channel). */
   applyEvent: (id: string, ev: SessionEvent, attempt?: number) => void;
   /** A title the terminal's program set (untrusted); dropped while the session is not running. */
@@ -130,6 +137,7 @@ export const useSessions = create<Store>((set) => ({
           log: [],
           logStart: 0,
           logOpen: false,
+          lost: null,
           ...NO_TITLE,
           ...(opts?.initialInput ? { initialInput: opts.initialInput } : {}),
         },
@@ -181,6 +189,7 @@ export const useSessions = create<Store>((set) => ({
           log: [],
           logStart: 0,
           logOpen: false,
+          lost: null,
           ...NO_TITLE,
         } satisfies Session,
       };
@@ -207,7 +216,15 @@ export const useSessions = create<Store>((set) => ({
         logStart: 0,
         attempt: x.attempt + 1,
         ...NO_TITLE,
+        // The try number stays on screen while the try dials; reconnect.ts clears it for a manual reconnect.
+        retry: x.retry,
       })),
+    ),
+  abandon: (id) =>
+    set((s) =>
+      patch(s, id, (x) =>
+        x.state === "connecting" ? { state: "closed", progress: [], attempt: x.attempt + 1, ...NO_TITLE } : {},
+      ),
     ),
   fail: (id, error) =>
     set((s) =>
@@ -218,7 +235,9 @@ export const useSessions = create<Store>((set) => ({
       ),
     ),
   markUp: (id, backendId) =>
-    set((s) => patch(s, id, (x) => (x.state === "connecting" ? { state: "up", restored: false, backendId } : {}))),
+    set((s) =>
+      patch(s, id, (x) => (x.state === "connecting" ? { state: "up", restored: false, backendId, lost: null } : {})),
+    ),
   setRetry: (id, retry) => set((s) => patch(s, id, () => ({ retry }))),
   applyEvent: (id, ev, attempt) =>
     set((s) =>
@@ -254,10 +273,18 @@ export const useSessions = create<Store>((set) => ({
                   ...NO_TITLE,
                 };
           // Closed can arrive twice (close racing a server close): first one wins.
-          case "Closed":
-            return x.state === "closed" || x.state === "idle"
-              ? {}
-              : { state: "closed", reason: ev.data ?? null, ...NO_TITLE, dropped: x.state === "up" };
+          case "Closed": {
+            if (x.state === "closed" || x.state === "idle") return {};
+            const hop = ev.data?.hop;
+            const label = hop == null ? null : (x.progress.find((p) => p.hop_index === hop)?.label ?? null);
+            return {
+              state: "closed",
+              reason: ev.data?.reason ?? null,
+              ...NO_TITLE,
+              dropped: x.state === "up",
+              ...(x.state === "up" ? { lost: { label } } : {}),
+            };
+          }
         }
       }),
     ),

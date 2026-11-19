@@ -9,8 +9,8 @@ use hopline_core::ssh::chain::build_hops;
 use hopline_core::ssh::known_hosts::KnownHosts;
 use hopline_core::ssh::os_detect::OsInfo;
 use hopline_core::ssh::{
-    ChainProgress, ConnLog, Connection, Hop, HopState, LogLevel, LogLine, Prompter, PtyRequest,
-    ResolvedAuth, ShellEvent,
+    ChainProgress, CloseReason, ConnLog, Connection, Hop, HopState, LogLevel, LogLine, Prompter,
+    PtyRequest, ResolvedAuth, ShellEvent,
 };
 use hopline_core::CoreError;
 use serde::Serialize;
@@ -48,7 +48,7 @@ pub enum SessionEvent {
     /// Exit status; None when the remote process died from a signal.
     Exit(Option<u32>),
     /// Some(reason) when the connection was lost rather than the shell closed.
-    Closed(Option<String>),
+    Closed(Option<CloseReasonDto>),
     /// Something went wrong that does not end the session (never secret).
     Warning(String),
     /// The remote OS, probed once after the shell opened. Never sent when detection fails.
@@ -67,6 +67,23 @@ pub enum SessionEvent {
     Foreground {
         name: Option<String>,
     },
+}
+
+/// Why a session's connection ended (never secret).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct CloseReasonDto {
+    pub reason: String,
+    /// The hop whose loss ended the session (first hop 0), or none when no hop is to blame.
+    pub hop: Option<u32>,
+}
+
+impl From<CloseReason> for CloseReasonDto {
+    fn from(c: CloseReason) -> Self {
+        Self {
+            reason: c.reason,
+            hop: c.hop.map(|h| u32::try_from(h).unwrap_or(u32::MAX)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -264,7 +281,7 @@ async fn forward(
             }
             ShellEvent::Exit(c) => on_event(SessionEvent::Exit(c)),
             ShellEvent::Foreground(name) => on_event(SessionEvent::Foreground { name }),
-            ShellEvent::Closed(r) => return on_event(SessionEvent::Closed(r)),
+            ShellEvent::Closed(r) => return on_event(SessionEvent::Closed(r.map(Into::into))),
         }
     }
     // The stream just ended.
@@ -1310,7 +1327,7 @@ pub(crate) mod tests {
         }
         let secs = t.elapsed().as_secs_f64();
         let overflow = events.lock().unwrap().iter().any(
-            |e| matches!(e, SessionEvent::Closed(Some(r)) if r.contains("output buffer overflow")),
+            |e| matches!(e, SessionEvent::Closed(Some(r)) if r.reason.contains("output buffer overflow")),
         );
         let _ = s.session_close(id).await;
         acker.abort();
@@ -1472,6 +1489,30 @@ pub(crate) mod tests {
                 SessionEvent::Foreground { name: None },
                 SessionEvent::Closed(None)
             ]
+        );
+    }
+
+    /// Task R: a lost connection's hop reaches the UI with its reason.
+    #[tokio::test]
+    async fn forwards_the_dropped_hop() {
+        let (tx, rx) = mpsc::channel(4);
+        let (_d, events, on_data, on_event) = capture();
+        tx.send(ShellEvent::Closed(Some(CloseReason {
+            reason: "hop db-jump disconnected".into(),
+            hop: Some(1),
+        })))
+        .await
+        .unwrap();
+        forward(rx, Arc::new(Credit::new()), on_data, on_event, async {
+            None
+        })
+        .await;
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![SessionEvent::Closed(Some(CloseReasonDto {
+                reason: "hop db-jump disconnected".into(),
+                hop: Some(1)
+            }))]
         );
     }
 

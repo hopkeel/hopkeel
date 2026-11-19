@@ -12,4 +12,4 @@ pub use chain::{ChainProgress, ConnectionPool, HopState};
 pub(crate) use connection::CONNECT_TIMEOUT;
 pub use connection::{Connection, SshStream, Transport};
 pub use log::{ConnLog, LogLevel, LogLine};
-pub use shell::{ExecOutput, PtyRequest, ShellChannel, ShellEvent};
+pub use shell::{CloseReason, ExecOutput, PtyRequest, ShellChannel, ShellEvent};

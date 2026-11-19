@@ -239,7 +239,7 @@ it("Show log opens the panel; Copy copies plain text; Close and Esc close it; re
 it("the closed panel has the same log toggle", async () => {
   const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
   render(<Layer id={id} />);
-  act(() => useSessions.getState().applyEvent(id, { type: "Closed", data: "connection lost" }));
+  act(() => useSessions.getState().applyEvent(id, { type: "Closed", data: { reason: "connection lost", hop: null } }));
   expect(screen.getByText("connection lost")).toBeInTheDocument();
   // The toggle is a control, not part of the announced status.
   const status = screen.getByText("connection lost").closest("[role=status]");

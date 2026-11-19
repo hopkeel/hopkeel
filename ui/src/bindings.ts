@@ -172,6 +172,13 @@ export type ChainProgressDto = {
 	state: HopStateDto,
 };
 
+/**  Why a session's connection ended (never secret). */
+export type CloseReasonDto = {
+	reason: string,
+	/**  The hop whose loss ended the session (first hop 0), or none when no hop is to blame. */
+	hop: number | null,
+};
+
 /**  The answer to a submitted unlock code. */
 export type CodeOutcome = { type: "Unlocked" } | { type: "Wrong" } | 
 /**  Too many wrong codes: try again in this many seconds. */
@@ -580,7 +587,7 @@ export type SessionEvent = { type: "Progress"; data: ChainProgressDto } |
 /**  Exit status; None when the remote process died from a signal. */
 { type: "Exit"; data?: number | null } | 
 /**  Some(reason) when the connection was lost rather than the shell closed. */
-{ type: "Closed"; data?: string | null } | 
+{ type: "Closed"; data?: CloseReasonDto | null } | 
 /**  Something went wrong that does not end the session (never secret). */
 { type: "Warning"; data: string } | 
 /**  The remote OS, probed once after the shell opened. Never sent when detection fails. */

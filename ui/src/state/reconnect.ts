@@ -35,6 +35,13 @@ export function cancelReconnect(id: string) {
   if (s.sessions[id]?.retry) s.setRetry(id, null);
 }
 
+/** The Cancel control: stops the run and abandons a try that is dialing, leaving the session closed (brief R gap 3). */
+export function stopReconnect(id: string) {
+  // The run ends first, so the abandoned try's close is not taken for a failed try.
+  cancelReconnect(id);
+  useSessions.getState().abandon(id);
+}
+
 /** Schedules the next automatic try for a closed session, or records that it gave up after the last. */
 export function scheduleReconnect(id: string) {
   const n = tries.get(id) ?? 0;

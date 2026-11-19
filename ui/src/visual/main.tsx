@@ -59,7 +59,7 @@ if (scenario === "states") {
   s.fail(bad, { kind: "Ssh", message: "host key changed" });
   const old = s.open({ hostId: "h-edge" }, "edge-switch");
   up(old, ["edge-switch"]);
-  s.applyEvent(old, { type: "Closed", data: "Session ended" });
+  s.applyEvent(old, { type: "Closed", data: { reason: "Session ended", hop: null } });
 } else if (scenario === "direct") {
   focus = s.open({ hostId: "h-edge" }, "edge-switch");
   up(focus, ["edge-switch"]);

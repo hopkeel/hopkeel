@@ -22,7 +22,7 @@ const HOST_ROW: HostSummary = {
 test("Closed twice is idempotent", () => {
   const { open, applyEvent } = useSessions.getState();
   const id = open({ hostId: "h1" });
-  applyEvent(id, { type: "Closed", data: "connection lost" });
+  applyEvent(id, { type: "Closed", data: { reason: "connection lost", hop: null } });
   const first = useSessions.getState().sessions[id];
   applyEvent(id, { type: "Closed", data: null });
   const second = useSessions.getState().sessions[id];
@@ -59,7 +59,7 @@ test("stale attempt events are ignored after reconnect", () => {
   const id = open({ hostId: "h" });
   const a0 = useSessions.getState().sessions[id]?.attempt;
   reconnect(id);
-  applyEvent(id, { type: "Closed", data: "old" }, a0);
+  applyEvent(id, { type: "Closed", data: { reason: "old", hop: null } }, a0);
   expect(useSessions.getState().sessions[id]?.state).toBe("connecting");
 });
 
@@ -215,4 +215,32 @@ test("backendId is cleared when the session ends", () => {
   markUp(id, "b1");
   applyEvent(id, { type: "Closed", data: null });
   expect(useSessions.getState().sessions[id]?.backendId).toBeNull();
+});
+
+// Task R: a live session that drops names the hop it lost, taken from its route while it was up.
+test("a drop records the lost hop's label and keeps it through the retries until up", () => {
+  const { open, applyEvent, markUp, reconnect } = useSessions.getState();
+  const id = open({ hostId: "h" });
+  applyEvent(id, { type: "Progress", data: { hop_index: 0, label: "bastion-eu", state: { type: "Up" } } });
+  applyEvent(id, { type: "Progress", data: { hop_index: 1, label: "db-jump", state: { type: "Up" } } });
+  applyEvent(id, { type: "Progress", data: { hop_index: 2, label: "prod-db", state: { type: "Up" } } });
+  markUp(id, "b");
+  expect(useSessions.getState().sessions[id]?.lost).toBeNull();
+  applyEvent(id, { type: "Closed", data: { reason: "hop db-jump disconnected", hop: 1 } });
+  expect(useSessions.getState().sessions[id]?.lost).toEqual({ label: "db-jump" });
+  reconnect(id);
+  expect(useSessions.getState().sessions[id]?.lost).toEqual({ label: "db-jump" });
+  markUp(id, "b2");
+  expect(useSessions.getState().sessions[id]?.lost).toBeNull();
+});
+
+test("a drop with no hop to blame is lost with no hop; a close before up is not lost", () => {
+  const { open, applyEvent, markUp } = useSessions.getState();
+  const up = open({ hostId: "h" });
+  markUp(up, "b");
+  applyEvent(up, { type: "Closed", data: null });
+  expect(useSessions.getState().sessions[up]?.lost).toEqual({ label: null });
+  const early = open({ hostId: "h" });
+  applyEvent(early, { type: "Closed", data: { reason: "x", hop: 0 } });
+  expect(useSessions.getState().sessions[early]?.lost).toBeNull();
 });

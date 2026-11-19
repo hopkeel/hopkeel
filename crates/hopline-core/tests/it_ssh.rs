@@ -1213,7 +1213,11 @@ async fn bastion_restart_closes_descendants() {
     })
     .await
     .expect("target shell not closed within 60 s");
-    assert_eq!(closed.as_deref(), Some("hop bastion1 disconnected"));
+    // bastion1 is the route's first hop (index 0).
+    assert_eq!(
+        closed.map(|c| (c.reason, c.hop)),
+        Some(("hop bastion1 disconnected".into(), Some(0)))
+    );
     within(c.closed()).await;
     assert!(c.is_closed());
     assert_eq!(pool.live_count(), 0);
@@ -1309,7 +1313,11 @@ async fn silent_bastion_drop_names_dead_hop() {
     .await
     .expect("target shell not closed within 60 s of a silent drop");
     eprintln!("silent drop detected after {:?}", t0.elapsed());
-    assert_eq!(closed.as_deref(), Some("hop bastion1 disconnected"));
+    // bastion1 is the route's first hop (index 0).
+    assert_eq!(
+        closed.map(|c| (c.reason, c.hop)),
+        Some(("hop bastion1 disconnected".into(), Some(0)))
+    );
 }
 
 /// No Docker: a folder sets the route, a host inherits it, jump hosts bring their own.

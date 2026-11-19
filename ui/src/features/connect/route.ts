@@ -1,3 +1,4 @@
+import { remoteText } from "../../app/remoteText";
 import type { ChainProgressDto } from "../../bindings";
 
 export type NodeState = "idle" | "connecting" | "auth" | "up" | "failed";
@@ -68,4 +69,52 @@ export function announce(nodes: readonly RouteNode[]): string {
   if (!n) return "";
   if (n.state === "up" && at === nodes.length - 1) return "Connected";
   return n.state === "failed" ? `${n.label}: failed, ${n.failure ?? ""}` : `${n.label}: ${WORD[n.state]}`;
+}
+
+/** How a dropped session's view reads (task R): lost (countdown or stopped), reconnecting (a try dialing), gave up. */
+export type RunMode = "lost" | "reconnecting" | "gaveup";
+
+/**
+ * Where a dropped session's route broke: the last try's failed hop when it has one; otherwise the lost hop (found by
+ * label, the destination when no hop is to blame) marked "connection lost", the hops before it up and after it pending.
+ */
+export function lostRoute(
+  nodes: readonly RouteNode[],
+  lost: string | null,
+): { nodes: readonly RouteNode[]; at: number } {
+  const failed = nodes.findIndex((x) => x.state === "failed");
+  if (failed >= 0) return { nodes, at: failed };
+  const found = lost === null ? -1 : nodes.findIndex((x) => x.label === lost);
+  const at = found >= 0 ? found : nodes.length - 1;
+  return {
+    at,
+    nodes: nodes.map((x, i): RouteNode => {
+      if (i < at) return { label: x.label, state: "up" };
+      return i === at
+        ? { label: x.label, state: "failed", failure: "connection lost" }
+        : { label: x.label, state: "idle" };
+    }),
+  };
+}
+
+/** Title and subtitle of a dropped session's view; `tries` is the run's length. Hop names and errors are remote text. */
+export function runText(
+  mode: RunMode,
+  nodes: readonly RouteNode[],
+  at: number,
+  dest: string,
+  reduced: boolean,
+  retry: { readonly n: number; readonly at: number } | null,
+  tries: number,
+) {
+  const of = retry ? ` · Try ${retry.n} of ${tries}` : "";
+  if (mode === "reconnecting") {
+    const { sub } = routeText(nodes, dest, reduced);
+    return { title: `Reconnecting to ${remoteText(dest)}`, sub: `${remoteText(sub)}${of}` };
+  }
+  const hop = remoteText(nodes[at]?.label ?? dest);
+  const why = remoteText(nodes[at]?.failure ?? "connection lost");
+  if (mode === "gaveup")
+    return { title: `Gave up after ${retry?.n ?? tries} tries`, sub: `Last error · ${hop}: ${why}`, note: why };
+  return { title: `Connection to ${hop} lost`, sub: `${hop}: ${why}${retry?.at ? of : ""}` };
 }

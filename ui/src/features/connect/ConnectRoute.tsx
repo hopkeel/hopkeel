@@ -17,10 +17,16 @@ export function ConnectRoute({
   nodes,
   reduced,
   glyph,
+  note,
+  dropped,
 }: {
   nodes: readonly RouteNode[];
   reduced: boolean;
   glyph: Glyph | null;
+  /** An error line drawn under the failed hop (gave up: the last try's error). Already made safe to show. */
+  note?: string;
+  /** A live session that was lost: the failed hop is where it dropped, and the destination was reached once. */
+  dropped?: boolean;
 }) {
   // Tabs stay mounted: each route needs its own filter id.
   const glow = `co-glow-${useId().replace(/:/g, "")}`;
@@ -36,6 +42,7 @@ export function ConnectRoute({
       aria-hidden="true"
       data-reduced={reduced || undefined}
       data-failed={failedAt >= 0 || undefined}
+      data-dropped={dropped || undefined}
     >
       <defs>
         <filter id={glow} x="-50%" y="-50%" width="200%" height="200%">
@@ -77,7 +84,7 @@ export function ConnectRoute({
         const r = dest ? 11 : 9;
         const unreached = failedAt >= 0 && i > failedAt;
         let label = node.label;
-        if (dest && unreached) label += " · not reached";
+        if (dest && unreached) label += dropped ? " · connection lost" : " · not reached";
         else if (reduced && (node.state === "connecting" || node.state === "auth")) label += ` · ${WORD[node.state]}`;
         return (
           <g key={`node-${i}`} className="co-node" data-state={node.state} data-dest={dest || undefined}>
@@ -119,6 +126,11 @@ export function ConnectRoute({
             <text className="co-label" x={x} y={y + (dest ? 36 : 32)} textAnchor="middle">
               {label}
             </text>
+            {note && node.state === "failed" && (
+              <text className="co-note" x={x} y={y + (dest ? 54 : 50)} textAnchor="middle">
+                {note}
+              </text>
+            )}
           </g>
         );
       })}

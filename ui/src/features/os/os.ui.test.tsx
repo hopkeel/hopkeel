@@ -71,7 +71,7 @@ it("tabs: a detected OS replaces the dot, the state rides on it as an A-07 badge
   act(() => s().markUp(id, "b"));
   expect(badge()).toHaveAttribute("data-state", "up");
   expect(tab).toHaveAccessibleName("prod-db, Ubuntu 24.04 LTS, connected");
-  act(() => s().applyEvent(id, { type: "Closed", data: "bye" }));
+  act(() => s().applyEvent(id, { type: "Closed", data: { reason: "bye", hop: null } }));
   expect(badge()).toHaveAttribute("data-state", "closed");
   act(() => s().reconnect(id));
   act(() => s().fail(id, { kind: "Ssh", message: "nope" }));

@@ -189,7 +189,7 @@ it("hides the canvas (kept mounted) while a side view is maximized", async () =>
   expect(canvas?.hasAttribute("hidden")).toBe(true);
   expect(container.querySelector(".tv-term")).not.toBeNull();
   // The maximized view stops being available (the session dropped): the canvas comes back.
-  act(() => useSessions.getState().applyEvent(id, { type: "Closed", data: "lost" }));
+  act(() => useSessions.getState().applyEvent(id, { type: "Closed", data: { reason: "lost", hop: null } }));
   expect(canvas?.hasAttribute("hidden")).toBe(false);
 });
 

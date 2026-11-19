@@ -28,10 +28,18 @@ pub enum ShellEvent {
     /// `None` when the remote process died from a signal.
     Exit(Option<u32>),
     /// `Some(reason)` when the connection was lost rather than the channel closed.
-    Closed(Option<String>),
+    Closed(Option<CloseReason>),
     /// Local terminal only: the foreground program's name, or `None` back at the shell. Sent only
     /// on change, already sanitised and capped. An SSH shell never sends it.
     Foreground(Option<String>),
+}
+
+/// Why a shell ended other than its channel closing. Never secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CloseReason {
+    pub reason: String,
+    /// The hop whose loss ended it (first hop 0); `None` when no hop is to blame.
+    pub hop: Option<usize>,
 }
 
 pub struct ShellChannel {
@@ -271,7 +279,8 @@ impl Lost {
     /// The hop nearest the client that is down; this hop if none of its ancestors is.
     /// Ancestors that still look open are probed: on a silent drop every hop's keepalive
     /// counts inner traffic as liveness, so a descendant can time out before the dead hop.
-    async fn reason(self) -> String {
+    /// A hop's index is its depth: the first hop has no parent.
+    async fn reason(self) -> CloseReason {
         if let Some(p) = &self.parent {
             // A parent's teardown can lag its child's EOF slightly.
             let _ = tokio::time::timeout(CAUSE_GRACE, p.closed()).await;
@@ -282,12 +291,16 @@ impl Lost {
             hop = c.parent.clone();
             ancestors.push(c);
         }
-        for c in ancestors.iter().rev() {
+        let lost = |hop: usize, label: &str| CloseReason {
+            reason: format!("hop {label} disconnected"),
+            hop: Some(hop),
+        };
+        for (i, c) in ancestors.iter().rev().enumerate() {
             if c.is_closed() || !c.answers(PROBE).await {
-                return format!("hop {} disconnected", c.label);
+                return lost(i, &c.label);
             }
         }
-        format!("hop {} disconnected", self.label)
+        lost(ancestors.len(), &self.label)
     }
 }
 
@@ -360,8 +373,7 @@ async fn pump(
                             reason = "the channel ends once: this arm queues Closed and sets `read` to None"
                         )]
                         let lost = lost.take().expect("lost once");
-                        let reason = lost.reason().await;
-                        ShellEvent::Closed(Some(reason))
+                        ShellEvent::Closed(Some(lost.reason().await))
                     }
                 };
                 if matches!(ev, ShellEvent::Closed(_)) {
@@ -372,7 +384,10 @@ async fn pump(
                 if queued > OUTPUT_CAP && read.is_some() {
                     read = None;
                     let _ = writer.close().await;
-                    queue.push_back(ShellEvent::Closed(Some("output buffer overflow".into())));
+                    queue.push_back(ShellEvent::Closed(Some(CloseReason {
+                        reason: "output buffer overflow".into(),
+                        hop: None,
+                    })));
                 }
             }
             // Consumer gone: close the channel so it stops holding the session open.

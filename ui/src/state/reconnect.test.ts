@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { cancelReconnect, DELAYS } from "./reconnect";
+import { cancelReconnect, DELAYS, stopReconnect } from "./reconnect";
 import { useSessions } from "./sessions";
 import { setSetting } from "./tabs";
 
@@ -10,7 +10,7 @@ const sess = (id: string) => st().sessions[id];
 function drop(reason: string | null = "connection lost") {
   const id = st().open({ hostId: "h1" });
   st().markUp(id, "b");
-  st().applyEvent(id, { type: "Closed", data: reason });
+  st().applyEvent(id, { type: "Closed", data: reason === null ? null : { reason, hop: null } });
   return id;
 }
 const fail = (id: string, kind: string) => st().fail(id, { kind, message: kind });
@@ -46,7 +46,7 @@ test("a successful retry ends the run and a later drop starts again at 2 s", () 
   vi.advanceTimersByTime(2000);
   st().markUp(id, "b2");
   expect(sess(id)?.retry).toBeNull();
-  st().applyEvent(id, { type: "Closed", data: "lost" });
+  st().applyEvent(id, { type: "Closed", data: { reason: "lost", hop: null } });
   expect(sess(id)?.retry?.n).toBe(1);
   expect(vi.getTimerCount()).toBe(1);
 });
@@ -143,10 +143,40 @@ test("a split tab's second pane reconnects on its own after a drop", () => {
   const pane = st().open({ hostId: "h1" }, "web", tab);
   st().markUp(tab, "b1");
   st().markUp(pane, "b2");
-  st().applyEvent(pane, { type: "Closed", data: "lost" });
+  st().applyEvent(pane, { type: "Closed", data: { reason: "lost", hop: null } });
   expect(sess(pane)?.retry?.n).toBe(1);
   expect(sess(tab)?.retry).toBeNull();
   vi.advanceTimersByTime(2000);
   expect(sess(pane)).toMatchObject({ state: "connecting", attempt: 1, tab });
   expect(sess(tab)?.state).toBe("up");
+});
+
+test("the try count stays visible while that try is dialing (brief R gap 2)", () => {
+  const id = drop();
+  vi.advanceTimersByTime(2000);
+  expect(sess(id)).toMatchObject({ state: "connecting", retry: { n: 1 } });
+  fail(id, "Io");
+  vi.advanceTimersByTime(4000);
+  expect(sess(id)).toMatchObject({ state: "connecting", retry: { n: 2 } });
+});
+
+test("Cancel during a try abandons the dial and leaves the closed state, with no further tries (brief R gap 3)", () => {
+  const id = drop();
+  vi.advanceTimersByTime(2000);
+  const attempt = sess(id)?.attempt ?? 0;
+  stopReconnect(id);
+  // A new attempt number: the dialing attempt's events and result are dropped, and the dial is not restarted.
+  expect(sess(id)).toMatchObject({ state: "closed", retry: null, attempt: attempt + 1 });
+  expect(vi.getTimerCount()).toBe(0);
+  // A late failure of the abandoned try does not restart the run.
+  st().applyEvent(id, { type: "Closed", data: null }, attempt);
+  vi.advanceTimersByTime(120_000);
+  expect(sess(id)).toMatchObject({ state: "closed", retry: null, attempt: attempt + 1 });
+});
+
+test("Cancel during the countdown stops the timer and keeps the session closed", () => {
+  const id = drop();
+  stopReconnect(id);
+  expect(sess(id)).toMatchObject({ state: "closed", retry: null, attempt: 0 });
+  expect(vi.getTimerCount()).toBe(0);
 });

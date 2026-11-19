@@ -17,10 +17,17 @@ export function useSession(tabId: string, term: Terminal | null) {
   useEffect(() => {
     if (!term) return;
     const session = useSessions.getState().sessions[tabId];
-    // A restored tab waits for reconnect() (select, Connect, or the after-unlock pass), which bumps `attempt`.
-    if (!session || session.state === "idle") return;
+    // A restored tab waits for reconnect() (select, Connect, or the after-unlock pass), which bumps `attempt`; an
+    // abandoned attempt (Cancel while dialing) bumps it too and leaves the session closed: neither dials.
+    if (!session || session.state === "idle" || session.state === "closed") return;
     const { target } = session;
-    term.reset();
+    // The last output stays (dimmed behind the reconnecting overlay) until this attempt has output or is up.
+    let fresh = false;
+    const clear = () => {
+      if (fresh) return;
+      fresh = true;
+      term.reset();
+    };
     let backendId: string | null = null;
     let disposed = false;
     // Written bytes are acked so the backend keeps sending; output can arrive before the
@@ -57,6 +64,7 @@ export function useSession(tabId: string, term: Terminal | null) {
     const onData = new Channel<ArrayBuffer>();
     onData.onmessage = (buf) => {
       if (disposed) return;
+      clear();
       batcher.push(new Uint8Array(buf));
       sawOutput = true;
       maybeStartup();
@@ -100,6 +108,7 @@ export function useSession(tabId: string, term: Terminal | null) {
       (id) => {
         if (disposed) return void commands.sessionClose(id).catch(() => {});
         backendId = id;
+        clear();
         ack(0);
         useSessions.getState().markUp(tabId, id);
         maybeStartup();

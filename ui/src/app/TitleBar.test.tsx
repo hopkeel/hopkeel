@@ -26,7 +26,7 @@ it("shows a status dot per session state", () => {
   const s = useSessions.getState();
   s.markUp(up, "b");
   s.fail(failed, { kind: "Ssh", message: "refused" });
-  s.applyEvent(closed, { type: "Closed", data: "Session ended" });
+  s.applyEvent(closed, { type: "Closed", data: { reason: "Session ended", hop: null } });
   render(<Shell />);
   const tabs = screen.getByRole("tablist");
   expect(within(tabs).getByRole("img", { name: "Connected" })).toBeInTheDocument();
