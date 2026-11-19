@@ -28,7 +28,7 @@ pub struct Hop {
     pub identity: Option<crate::model::EntityId>,
     pub auth: ResolvedAuth,
     /// Fills one-time-code prompts; set only when the resolved config has `autofill` on.
-    pub totp: Option<TotpFill>,
+    pub totp: Option<Arc<TotpFill>>,
 }
 
 /// A one-time-code generator for sign-in, its key already decrypted. No derived `Debug`.
@@ -37,6 +37,27 @@ pub struct TotpFill {
     pub params: TotpParams,
     /// Answer the prompt without showing it.
     pub auto_send: bool,
+}
+
+/// When a code filled at `now` is generated for: the next step when under 3 s are left, since a
+/// code about to expire may be stale by the time the server checks it.
+fn fill_time(p: &TotpParams, now: u64) -> u64 {
+    if remaining(p, now) < 3 {
+        now + u64::from(p.period())
+    } else {
+        now
+    }
+}
+
+impl TotpFill {
+    /// The code to fill at `now` (unix seconds).
+    pub fn code_now(&self, now: u64) -> SecretString {
+        SecretString::from(code_at(
+            &self.secret,
+            &self.params,
+            fill_time(&self.params, now),
+        ))
+    }
 }
 
 /// One keyboard-interactive question as the prompter shows it. No derived `Debug`: `fill`
@@ -50,8 +71,9 @@ pub struct KiQuestion {
 
 pub enum CodeFill {
     None,
-    /// A code from the vault, filled in; the prompter may send it after a short countdown.
-    Vault(SecretString),
+    /// A code from the vault, filled in; the prompter may send it after a short countdown. The
+    /// generator lets the prompter offer the current code if the prompt waited (the key stays here).
+    Vault(SecretString, Arc<TotpFill>),
     /// Sign-in failed after a code from the vault went out; ask normally and say so.
     /// `vault_code`: the code was the round's only answer, sent as filled, so it was the code
     /// that was rejected; otherwise only "sign-in was rejected" is known.
@@ -468,11 +490,28 @@ struct FillState {
     clean: bool,
 }
 
-/// Records whether the user changed the filled code before sending it.
-fn note_answer(st: &mut FillState, code: &SecretString, answer: Option<&SecretString>) {
-    if answer.is_none_or(|a| a.expose_secret() != code.expose_secret()) {
+/// Records whether the user changed the filled code before sending it. `codes`: the filled code
+/// and the current one (which the dialog's Refresh puts in).
+fn note_answer(st: &mut FillState, codes: &[&SecretString], answer: Option<&SecretString>) {
+    if answer.is_none_or(|a| !codes.iter().any(|c| a.expose_secret() == c.expose_secret())) {
         st.clean = false;
     }
+}
+
+/// The current code, when `answer` is the code filled at `filled_at`, unedited, and its step has
+/// since rolled over (the prompt waited). Never undoes the look-ahead: a code generated for the
+/// next step is not stale until that step has passed.
+fn stale_replacement(
+    answer: &SecretString,
+    filled: &SecretString,
+    t: &TotpFill,
+    filled_at: u64,
+    now: u64,
+) -> Option<SecretString> {
+    let p = &t.params;
+    (answer.expose_secret() == filled.expose_secret()
+        && p.step(fill_time(p, now)) > p.step(fill_time(p, filled_at)))
+    .then(|| t.code_now(now))
 }
 
 /// How one prompt of a round is answered.
@@ -486,7 +525,7 @@ enum Planned {
 /// is a code prompt. Log lines never hold the code.
 fn plan_round(
     prompts: &[(String, bool)],
-    totp: Option<&TotpFill>,
+    totp: Option<&Arc<TotpFill>>,
     st: &mut FillState,
     now: u64,
     log: &ConnLog,
@@ -507,20 +546,13 @@ fn plan_round(
             Some((at, t)) if at == i => {
                 st.used = true;
                 st.clean = prompts.len() == 1;
-                // A code about to expire may be stale by the time the server checks it.
-                let p = u64::from(t.params.period());
-                let when = if remaining(&t.params, now) < 3 {
-                    now + p
-                } else {
-                    now
-                };
-                let code = SecretString::from(code_at(&t.secret, &t.params, when));
+                let code = t.code_now(now);
                 log.info("auth keyboard-interactive · code filled from vault");
                 if t.auto_send {
                     log.info("auth keyboard-interactive · code sent automatically");
                     Planned::Auto(code)
                 } else {
-                    Planned::Ask(CodeFill::Vault(code))
+                    Planned::Ask(CodeFill::Vault(code, t.clone()))
                 }
             }
             _ if codes.contains(&i) && st.rejected && !st.noted => {
@@ -598,7 +630,8 @@ async fn keyboard_interactive<H: Handler>(
                 }
                 let prompts: Vec<(String, bool)> =
                     prompts.into_iter().map(|p| (p.prompt, p.echo)).collect();
-                let plan = plan_round(&prompts, hop.totp.as_ref(), &mut fill, unix_now(), log);
+                let filled_at = unix_now();
+                let plan = plan_round(&prompts, hop.totp.as_ref(), &mut fill, filled_at, log);
                 let mut asked = vec![];
                 let mut auto = vec![];
                 let mut filled = None;
@@ -606,8 +639,8 @@ async fn keyboard_interactive<H: Handler>(
                     match p {
                         Planned::Auto(code) => auto.push(Some(code)),
                         Planned::Ask(fill) => {
-                            if let CodeFill::Vault(c) = &fill {
-                                filled = Some((asked.len(), c.clone()));
+                            if let CodeFill::Vault(c, t) = &fill {
+                                filled = Some((asked.len(), c.clone(), t.clone()));
                             }
                             auto.push(None);
                             asked.push(KiQuestion { text, echo, fill });
@@ -615,7 +648,7 @@ async fn keyboard_interactive<H: Handler>(
                     }
                 }
                 let n = asked.len();
-                let given = if asked.is_empty() {
+                let mut given = if asked.is_empty() {
                     vec![]
                 } else {
                     prompter
@@ -624,8 +657,15 @@ async fn keyboard_interactive<H: Handler>(
                         .filter(|a| a.len() == n)
                         .ok_or_else(|| cancelled(hop, "keyboard-interactive prompt"))?
                 };
-                if let Some((at, code)) = &filled {
-                    note_answer(&mut fill, code, given.get(*at));
+                if let Some((at, code, t)) = &filled {
+                    let now = unix_now();
+                    note_answer(&mut fill, &[code, &t.code_now(now)], given.get(*at));
+                    if let Some(a) = given.get_mut(*at) {
+                        if let Some(current) = stale_replacement(a, code, t, filled_at, now) {
+                            log.info("auth keyboard-interactive · filled code expired; sent the current one");
+                            *a = current;
+                        }
+                    }
                 }
                 let mut given = given.into_iter();
                 let answers = auto
@@ -956,12 +996,12 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         (ConnLog::new(move |x| l.lock().unwrap().push(x.text)), lines)
     }
 
-    fn fill(auto_send: bool) -> TotpFill {
-        TotpFill {
+    fn fill(auto_send: bool) -> Arc<TotpFill> {
+        Arc::new(TotpFill {
             secret: TotpSecret::new(zeroize::Zeroizing::new(b"12345678901234567890".to_vec())),
             params: TotpParams::default(),
             auto_send,
-        }
+        })
     }
 
     fn q(texts: &[&str]) -> Vec<(String, bool)> {
@@ -972,7 +1012,7 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         p.iter()
             .map(|p| match p {
                 Planned::Auto(c) => format!("auto:{}", c.expose_secret()),
-                Planned::Ask(CodeFill::Vault(c)) => format!("vault:{}", c.expose_secret()),
+                Planned::Ask(CodeFill::Vault(c, _)) => format!("vault:{}", c.expose_secret()),
                 Planned::Ask(CodeFill::Rejected { vault_code: true }) => "rejected:code".into(),
                 Planned::Ask(CodeFill::Rejected { vault_code: false }) => "rejected:sign-in".into(),
                 Planned::Ask(CodeFill::None) => "ask".into(),
@@ -1055,7 +1095,7 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         let (log, lines) = capture();
         let f = fill(true);
         let t = 1_111_111_111;
-        let none = |prompts: &[&str], totp: Option<&TotpFill>| {
+        let none = |prompts: &[&str], totp: Option<&Arc<TotpFill>>| {
             show(&plan_round(
                 &q(prompts),
                 totp,
@@ -1075,6 +1115,38 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         assert!(lines.lock().unwrap().is_empty());
     }
 
+    /// M1: a filled code sent unedited after its step rolled over (the prompt waited) is replaced
+    /// by the current one; an edited answer, a code still current, or a look-ahead code is kept.
+    #[test]
+    fn a_stale_filled_code_is_replaced_by_the_current_one() {
+        let f = fill(false);
+        let p = TotpParams::default();
+        let code = |t| SecretString::from(code_at(&f.secret, &p, t));
+        let t = 1_111_111_111; // 29 s left
+        let filled = code(t);
+        let swap = |answer: &SecretString, at: u64, now: u64| {
+            stale_replacement(answer, &filled, &f, at, now).map(|c| c.expose_secret().to_owned())
+        };
+        assert_eq!(
+            swap(&filled, t, t + 40),
+            Some(code(t + 40).expose_secret().to_owned())
+        );
+        assert_eq!(swap(&filled, t, t + 20), None, "same step");
+        let edited = SecretString::from("000000".to_string());
+        assert_eq!(swap(&edited, t, t + 40), None, "edited by the user");
+        // Filled 2 s before the boundary with the next step's code: still current 5 s later.
+        let late = 1_111_111_138;
+        let ahead = code(late + 30);
+        assert!(stale_replacement(&ahead, &ahead, &f, late, late + 5).is_none());
+        // A code refreshed in the dialog counts as unedited.
+        let mut st = FillState {
+            clean: true,
+            ..Default::default()
+        };
+        note_answer(&mut st, &[&filled, &code(t + 40)], Some(&code(t + 40)));
+        assert!(st.clean);
+    }
+
     #[test]
     fn rejection_blames_the_code_only_when_it_was_the_whole_unedited_answer() {
         let (log, _) = capture();
@@ -1092,20 +1164,20 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         // Sole prompt, sent as filled.
         let mut st = FillState::default();
         let got = plan_round(&q(&["Verification code: "]), Some(&f), &mut st, t, &log);
-        let Some(Planned::Ask(CodeFill::Vault(code))) = got.first() else {
+        let Some(Planned::Ask(CodeFill::Vault(code, _))) = got.first() else {
             panic!("not filled")
         };
-        note_answer(&mut st, code, Some(&code.clone()));
+        note_answer(&mut st, &[code], Some(&code.clone()));
         assert_eq!(again(&mut st), ["rejected:code"]);
         // Sole prompt, edited by the user.
         let mut st = FillState::default();
         let got = plan_round(&q(&["Verification code: "]), Some(&f), &mut st, t, &log);
-        let Some(Planned::Ask(CodeFill::Vault(code))) = got.first() else {
+        let Some(Planned::Ask(CodeFill::Vault(code, _))) = got.first() else {
             panic!("not filled")
         };
         note_answer(
             &mut st,
-            code,
+            &[code],
             Some(&SecretString::from("000000".to_string())),
         );
         assert_eq!(again(&mut st), ["rejected:sign-in"]);

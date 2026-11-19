@@ -5,7 +5,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hopline_core::ssh::os_detect::clean;
-use hopline_core::ssh::{CodeFill, HostKeyDecision, KiQuestion, Prompter};
+use hopline_core::ssh::{CodeFill, HostKeyDecision, KiQuestion, Prompter, TotpFill};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -126,8 +126,9 @@ pub struct UiPrompter {
 }
 
 impl UiPrompter {
-    /// None on timeout, lock, or a dropped sender.
-    async fn ask(&self, kind: PromptKind) -> Option<Answer> {
+    /// None on timeout, lock, or a dropped sender. `code`: the generator behind a filled vault
+    /// code, reachable through `prompt_code` while the prompt waits.
+    async fn ask(&self, kind: PromptKind, code: Option<Arc<TotpFill>>) -> Option<Answer> {
         let prompt_id = hopline_core::model::EntityId::new().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
@@ -137,13 +138,20 @@ impl UiPrompter {
                 return None;
             }
             p.waiting.insert(prompt_id.clone(), tx);
+            if let Some(c) = code {
+                p.codes.insert(prompt_id.clone(), c);
+            }
         }
         self.emitter.prompt(&PromptRequest {
             prompt_id: prompt_id.clone(),
             kind,
         });
         let got = tokio::time::timeout(self.timeout, rx).await;
-        guard(&self.pending).waiting.remove(&prompt_id);
+        {
+            let mut p = guard(&self.pending);
+            p.waiting.remove(&prompt_id);
+            p.codes.remove(&prompt_id);
+        }
         got.ok()?.ok()
     }
 }
@@ -165,7 +173,7 @@ impl Prompter for UiPrompter {
             fingerprint: fingerprint.into(),
             randomart: randomart.into(),
         };
-        match self.ask(kind).await {
+        match self.ask(kind, None).await {
             Some(Answer::HostKey(d)) => d,
             // A mismatched answer is treated as Reject.
             _ => HostKeyDecision::Reject,
@@ -180,6 +188,11 @@ impl Prompter for UiPrompter {
         prompts: Vec<KiQuestion>,
     ) -> Option<Vec<SecretString>> {
         let n = prompts.len();
+        // At most one prompt per round is filled.
+        let code = prompts.iter().find_map(|q| match &q.fill {
+            CodeFill::Vault(_, t) => Some(t.clone()),
+            _ => None,
+        });
         // Server-sent text: no control, bidi or zero-width characters reach the dialog.
         let kind = PromptKind::KeyboardInteractive {
             hop: hop.into(),
@@ -199,7 +212,7 @@ impl Prompter for UiPrompter {
                     echo: q.echo,
                     // The code leaves its SecretString here, to be shown and sent by the dialog.
                     vault_code: match &q.fill {
-                        CodeFill::Vault(c) => Some(c.expose_secret().to_string()),
+                        CodeFill::Vault(c, _) => Some(c.expose_secret().to_string()),
                         _ => None,
                     },
                     rejected_note: match q.fill {
@@ -214,14 +227,17 @@ impl Prompter for UiPrompter {
                 })
                 .collect(),
         };
-        match self.ask(kind).await {
+        match self.ask(kind, code).await {
             Some(Answer::Answers(a)) if a.len() == n => Some(a),
             _ => None,
         }
     }
 
     async fn key_passphrase(&self, hop: &str) -> Option<SecretString> {
-        match self.ask(PromptKind::Passphrase { hop: hop.into() }).await {
+        match self
+            .ask(PromptKind::Passphrase { hop: hop.into() }, None)
+            .await
+        {
             Some(Answer::Passphrase(p)) => p,
             _ => None,
         }
@@ -238,6 +254,20 @@ impl AppState {
         }
     }
 
+    /// The current code for a waiting prompt whose code was filled from the vault: the dialog's
+    /// "Refresh code" after it waited behind another prompt. Codes cross IPC; the key never does.
+    pub fn prompt_code(&self, prompt_id: &str) -> Result<String> {
+        let code = guard(&self.prompts)
+            .codes
+            .get(prompt_id)
+            .cloned()
+            .ok_or_else(|| AppError::not_found("prompt (answered or timed out)"))?;
+        Ok(code
+            .code_now(crate::commands::totp::unix_now())
+            .expose_secret()
+            .to_owned())
+    }
+
     pub fn respond_prompt(&self, prompt_id: String, response: PromptResponse) -> Result<()> {
         let answer = Answer::from(response);
         let tx = guard(&self.prompts)
@@ -248,6 +278,14 @@ impl AppState {
         tx.send(answer)
             .map_err(|_| AppError::not_found("prompt (answered or timed out)"))
     }
+}
+
+/// The current one-time code for a waiting prompt filled from the vault. Unknown, answered or
+/// expired ids give `NotFound`.
+#[tauri::command]
+#[specta::specta]
+pub async fn prompt_code(state: State<'_, Arc<AppState>>, prompt_id: String) -> Result<String> {
+    state.prompt_code(&prompt_id)
 }
 
 /// Answers a `prompt` event. Unknown or expired ids give `NotFound`.
@@ -312,14 +350,29 @@ mod tests {
         let s = Arc::new(s);
         let rec = Arc::new(Recorder(Mutex::new(vec![])));
         let p = s.prompter(rec.clone());
+        let source = Arc::new(hopline_core::ssh::TotpFill {
+            secret: hopline_core::totp::TotpSecret::new(zeroize::Zeroizing::new(
+                b"12345678901234567890".to_vec(),
+            )),
+            params: hopline_core::totp::TotpParams::default(),
+            auto_send: false,
+        });
         let answer = {
-            let (s, rec) = (s.clone(), rec.clone());
+            let (s, rec, source) = (s.clone(), rec.clone(), source.clone());
             tokio::spawn(async move {
                 loop {
                     let id = guard(&rec.0).first().map(|r| r.prompt_id.clone());
                     if let Some(id) = id {
+                        // M1: a waiting dialog can ask for the current code; the key stays here.
+                        let now = crate::commands::totp::unix_now();
+                        let fresh = s.prompt_code(&id).unwrap();
+                        assert!(
+                            fresh == source.code_now(now).expose_secret()
+                                || fresh == source.code_now(now + 1).expose_secret()
+                        );
                         let r = PromptResponse::Answers(vec!["123456".into()]);
-                        return s.respond_prompt(id, r);
+                        s.respond_prompt(id.clone(), r)?;
+                        return Ok::<_, AppError>(id);
                     }
                     tokio::time::sleep(Duration::from_millis(5)).await;
                 }
@@ -333,13 +386,18 @@ mod tests {
                 vec![KiQuestion {
                     text: "Verification code: ".into(),
                     echo: false,
-                    fill: CodeFill::Vault(SecretString::from("482913".to_string())),
+                    fill: CodeFill::Vault(SecretString::from("482913".to_string()), source),
                 }],
             )
             .await
             .unwrap();
-        answer.await.unwrap().unwrap();
-        use secrecy::ExposeSecret;
+        let id = answer.await.unwrap().unwrap();
+        assert_eq!(
+            s.prompt_code(&id).unwrap_err().kind,
+            "NotFound",
+            "gone once answered"
+        );
+        assert!(guard(&s.prompts).codes.is_empty());
         assert_eq!(got[0].expose_secret(), "123456");
         let json = serde_json::to_string(&guard(&rec.0)[0]).unwrap();
         assert!(json.contains("\"type\":\"KeyboardInteractive\""), "{json}");

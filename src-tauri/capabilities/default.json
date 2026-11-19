@@ -65,6 +65,7 @@
     "allow-session-close",
     "allow-local-info",
     "allow-open-local-session",
-    "allow-respond-prompt"
+    "allow-respond-prompt",
+    "allow-prompt-code"
   ]
 }

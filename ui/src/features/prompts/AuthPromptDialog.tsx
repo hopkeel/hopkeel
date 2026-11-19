@@ -15,13 +15,38 @@ const PASSPHRASE: readonly KiPrompt[] = [
   { text: "Key passphrase", echo: false, vault_code: null, rejected_note: null },
 ];
 
-/** onSubmit gets answers (KI) or one passphrase; null cancels. Values live only in local state and are cleared on send. */
-export function AuthPromptDialog({ kind, onSubmit }: { kind: Auth; onSubmit: (answers: string[] | null) => void }) {
+/**
+ * onSubmit gets answers (KI) or one passphrase; null cancels. Values live only in local state and are cleared on send.
+ * `waited`: the prompt queued behind another, so a filled code may be stale: it is never sent by itself, and
+ * `onRefresh` fetches the current one.
+ */
+export function AuthPromptDialog({
+  kind,
+  onSubmit,
+  waited = false,
+  onRefresh,
+}: {
+  kind: Auth;
+  onSubmit: (answers: string[] | null) => void;
+  waited?: boolean;
+  onRefresh?: () => Promise<string>;
+}) {
   const prompts = kind.type === "Passphrase" ? PASSPHRASE : kind.prompts;
   const [vals, setVals] = useState<string[]>(() => prompts.map((p) => p.vault_code ?? ""));
   const filled = prompts.findIndex((p) => p.vault_code !== null);
   // Sent by itself only when the code is the whole answer; with other prompts it is filled and waits.
-  const [counting, setCounting] = useState(filled >= 0 && prompts.length === 1);
+  const [counting, setCounting] = useState(filled >= 0 && prompts.length === 1 && !waited);
+  const [refreshErr, setRefreshErr] = useState<string | null>(null);
+  const refresh = async () => {
+    if (!onRefresh) return;
+    try {
+      const code = await onRefresh();
+      setVals((v) => v.map((x, j) => (j === filled ? code : x)));
+      setRefreshErr(null);
+    } catch {
+      setRefreshErr("Could not get the current code. Type it from your authenticator app.");
+    }
+  };
   const [left, setLeft] = useState(SEND_IN);
   const [announce, setAnnounce] = useState("");
   const inputs = useRef<(HTMLInputElement | null)[]>([]);
@@ -104,8 +129,22 @@ export function AuthPromptDialog({ kind, onSubmit }: { kind: Auth; onSubmit: (an
                 <CodeRing period={SEND_IN} remaining={SEND_IN} />
                 Filled from the vault · sends in {left} s
               </span>
+            ) : waited && filled >= 0 ? (
+              <span className="totp-filled">
+                Filled from the vault · it may have expired while this waited
+                {onRefresh && (
+                  <button type="button" className="btn btn-sm" onClick={() => void refresh()}>
+                    Refresh code
+                  </button>
+                )}
+              </span>
             ) : (
               filled >= 0 && <span className="totp-filled">Filled from the vault</span>
+            )}
+            {refreshErr && (
+              <span role="alert" className="err">
+                {refreshErr}
+              </span>
             )}
             <span role="status" className="sr">
               {announce}

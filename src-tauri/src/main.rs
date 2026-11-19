@@ -64,6 +64,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             local::local_info,
             local::open_local_session,
             prompt::respond_prompt,
+            prompt::prompt_code,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.
         .disable_serde_phases()

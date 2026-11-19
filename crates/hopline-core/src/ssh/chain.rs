@@ -61,7 +61,12 @@ fn flatten(
 
 /// The resolved one-time-code config, decrypted, when it fills prompts. An unreadable key
 /// (missing, undecryptable or not base32) must not block the connection: warn, fill nothing.
-fn totp_fill(vault: &Vault, keys: &KeyStore, r: &ResolvedHost, log: &ConnLog) -> Option<TotpFill> {
+fn totp_fill(
+    vault: &Vault,
+    keys: &KeyStore,
+    r: &ResolvedHost,
+    log: &ConnLog,
+) -> Option<Arc<TotpFill>> {
     let (_, t) = r.totp.as_ref().filter(|(_, t)| t.autofill)?;
     let secret = vault
         .get_secret(t.secret, keys)
@@ -70,11 +75,11 @@ fn totp_fill(vault: &Vault, keys: &KeyStore, r: &ResolvedHost, log: &ConnLog) ->
     if secret.is_none() {
         log.warn("one-time code key could not be read; continuing without auto-fill");
     }
-    Some(TotpFill {
+    Some(Arc::new(TotpFill {
         secret: secret?,
         params: t.params,
         auto_send: t.auto_send,
-    })
+    }))
 }
 
 fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost, log: &ConnLog) -> Result<Hop> {

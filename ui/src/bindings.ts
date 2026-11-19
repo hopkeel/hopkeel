@@ -80,6 +80,11 @@ export const commands = {
 	openLocalSession: (cols: number, rows: number, shell: string | null, args: string[], cwd: string | null, onData: Channel<ArrayBuffer>, onEvent: Channel<SessionEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("open_local_session", { cols, rows, shell, args, cwd, onData, onEvent }, options),
 	/**  Answers a `prompt` event. Unknown or expired ids give `NotFound`. */
 	respondPrompt: (promptId: string, response: PromptResponse, options?: InvokeOptions) => __TAURI_INVOKE<null>("respond_prompt", { promptId, response }, options),
+	/**
+	 *  The current one-time code for a waiting prompt filled from the vault. Unknown, answered or
+	 *  expired ids give `NotFound`.
+	 */
+	promptCode: (promptId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("prompt_code", { promptId }, options),
 };
 
 /* Constants */

@@ -105,3 +105,44 @@ it("a rejected vault code: the prompt is plain, empty, and says so", () => {
   expect(screen.queryByText(/sends in/)).toBeNull();
   expect(screen.getByRole("button", { name: "Continue" })).toBeInTheDocument();
 });
+
+it("a code that waited behind another prompt is not sent by itself and can be refreshed", async () => {
+  vi.useFakeTimers();
+  const onSubmit = vi.fn();
+  const onRefresh = vi.fn(async () => "777888");
+  render(
+    <AuthPromptDialog
+      kind={ki([p("Verification code: ", { vault_code: "482913" })])}
+      waited
+      onRefresh={onRefresh}
+      onSubmit={onSubmit}
+    />,
+  );
+  expect(screen.queryByText(/sends in/)).toBeNull();
+  expect(screen.getByText(/may have expired/)).toBeInTheDocument();
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(onSubmit).not.toHaveBeenCalled();
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Refresh code" }));
+  });
+  expect(onRefresh).toHaveBeenCalledTimes(1);
+  expect(screen.getByLabelText("Verification code:")).toHaveValue("777888");
+  fireEvent.click(screen.getByRole("button", { name: "Continue" }));
+  expect(onSubmit).toHaveBeenCalledWith(["777888"]);
+});
+
+it("a failed refresh keeps the code and says so", async () => {
+  render(
+    <AuthPromptDialog
+      kind={ki([p("OTP: ", { vault_code: "482913" })])}
+      waited
+      onRefresh={async () => Promise.reject(new Error("gone"))}
+      onSubmit={() => {}}
+    />,
+  );
+  await act(async () => {
+    fireEvent.click(screen.getByRole("button", { name: "Refresh code" }));
+  });
+  expect(screen.getByLabelText("OTP:")).toHaveValue("482913");
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not get the current code");
+});

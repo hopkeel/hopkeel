@@ -109,6 +109,8 @@ impl Session {
 #[derive(Default)]
 pub struct Prompts {
     pub waiting: HashMap<String, tokio::sync::oneshot::Sender<Answer>>,
+    /// The code generator behind a waiting prompt's filled vault code, for `prompt_code`.
+    pub codes: HashMap<String, Arc<hopline_core::ssh::TotpFill>>,
     pub open: bool,
     pub generation: u64,
 }

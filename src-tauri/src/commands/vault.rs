@@ -322,6 +322,7 @@ impl AppState {
             p.open = false;
             p.generation += 1;
             p.waiting.clear();
+            p.codes.clear();
         }
         guard(&self.sessions).drain().map(|(_, s)| s).collect()
     }

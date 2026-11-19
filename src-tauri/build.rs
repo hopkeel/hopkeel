@@ -53,6 +53,7 @@ const COMMANDS: &[&str] = &[
     "local_info",
     "open_local_session",
     "respond_prompt",
+    "prompt_code",
 ];
 
 fn main() {

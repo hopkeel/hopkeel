@@ -260,14 +260,14 @@ impl Prompter for Scripted {
             .unwrap()
             .extend(prompts.iter().map(|q| match &q.fill {
                 CodeFill::None => format!("{}|none", q.text),
-                CodeFill::Vault(c) => format!("{}|vault:{}", q.text, c.expose_secret()),
+                CodeFill::Vault(c, _) => format!("{}|vault:{}", q.text, c.expose_secret()),
                 CodeFill::Rejected { vault_code } => format!("{}|rejected:{vault_code}", q.text),
             }));
         // A filled code is sent as is, like the dialog after its countdown.
         prompts
             .iter()
             .map(|q| match &q.fill {
-                CodeFill::Vault(c) => Some(c.clone()),
+                CodeFill::Vault(c, _) => Some(c.clone()),
                 _ => self.ki_answer.map(secret),
             })
             .collect()
@@ -1809,11 +1809,11 @@ const WRONG_OTP_KEY: &[u8] = b"not-the-fixture-key!";
 fn otp_hop(auth: ResolvedAuth, key: &[u8], auto_send: bool) -> Hop {
     let mut h = hop(auth);
     h.username = "otp".into();
-    h.totp = Some(TotpFill {
+    h.totp = Some(std::sync::Arc::new(TotpFill {
         secret: TotpSecret::new(zeroize::Zeroizing::new(key.to_vec())),
         params: TotpParams::default(),
         auto_send,
-    });
+    }));
     h
 }
 

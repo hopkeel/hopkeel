@@ -6,13 +6,16 @@ import { useUi } from "../../state/ui";
 import { AuthPromptDialog } from "./AuthPromptDialog";
 import { HostKeyDialog } from "./HostKeyDialog";
 
+/** `waited`: it arrived while another prompt was showing, so a code filled into it may have expired. */
+type Queued = { req: PromptRequest; waited: boolean };
+
 /** Shows backend prompts one at a time. Mount once in the app shell. */
 export function PromptHost() {
-  const [queue, setQueue] = useState<PromptRequest[]>([]);
+  const [queue, setQueue] = useState<Queued[]>([]);
   useEffect(() => {
     // The payload is checked before it is queued (TS-10); a malformed one is dropped.
     const un = listen<unknown>(PROMPT_EVENT, ({ payload }) => {
-      if (isPromptRequest(payload)) setQueue((q) => [...q, payload]);
+      if (isPromptRequest(payload)) setQueue((q) => [...q, { req: payload, waited: q.length > 0 }]);
     });
     return () => {
       un.then((f) => f());
@@ -27,8 +30,9 @@ export function PromptHost() {
     setQueue([]);
   }
 
-  const cur = queue[0];
-  if (!cur) return null;
+  const head = queue[0];
+  if (!head) return null;
+  const cur = head.req;
   const respond = (r: PromptResponse) => {
     setQueue((q) => q.slice(1));
     // NotFound (expired after the backend's 110 s timeout) is dismissed quietly.
@@ -41,6 +45,8 @@ export function PromptHost() {
     <AuthPromptDialog
       key={cur.prompt_id}
       kind={k}
+      waited={head.waited}
+      onRefresh={() => commands.promptCode(cur.prompt_id)}
       onSubmit={(a) =>
         respond(
           k.type === "Passphrase" ? { type: "Passphrase", value: a?.[0] ?? null } : { type: "Answers", value: a ?? [] },
