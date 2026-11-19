@@ -62,6 +62,11 @@ pub enum SessionEvent {
         level: LogLevelDto,
         text: String,
     },
+    /// Local terminal only: the foreground program's name, or null back at the shell. Sent only on
+    /// change; sanitised and capped (32 chars) by the core. Untrusted text.
+    Foreground {
+        name: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -250,6 +255,7 @@ async fn forward(
                 on_data(b.to_vec());
             }
             ShellEvent::Exit(c) => on_event(SessionEvent::Exit(c)),
+            ShellEvent::Foreground(name) => on_event(SessionEvent::Foreground { name }),
             ShellEvent::Closed(r) => return on_event(SessionEvent::Closed(r)),
         }
     }
@@ -1187,6 +1193,32 @@ mod tests {
         task.await.unwrap();
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert_eq!(*events.lock().unwrap(), vec![SessionEvent::Closed(None)]);
+    }
+
+    /// Task 33: the local shell's foreground changes reach the UI in stream order.
+    #[tokio::test]
+    async fn forwards_foreground_changes() {
+        let (tx, rx) = mpsc::channel(4);
+        let (_d, events, on_data, on_event) = capture();
+        tx.send(ShellEvent::Foreground(Some("vim".into())))
+            .await
+            .unwrap();
+        tx.send(ShellEvent::Foreground(None)).await.unwrap();
+        tx.send(ShellEvent::Closed(None)).await.unwrap();
+        forward(rx, Arc::new(Credit::new()), on_data, on_event, async {
+            None
+        })
+        .await;
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![
+                SessionEvent::Foreground {
+                    name: Some("vim".into())
+                },
+                SessionEvent::Foreground { name: None },
+                SessionEvent::Closed(None)
+            ]
+        );
     }
 
     fn host_in(folder: &[&str], label: &str, terminal: Option<TerminalForm>) -> HostForm {

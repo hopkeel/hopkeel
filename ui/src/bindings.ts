@@ -349,6 +349,13 @@ export type SessionEvent = { type: "Progress"; data: ChainProgressDto } |
 	hop: number | null,
 	level: LogLevelDto,
 	text: string,
+} } | 
+/**
+ *  Local terminal only: the foreground program's name, or null back at the shell. Sent only on
+ *  change; sanitised and capped (32 chars) by the core. Untrusted text.
+ */
+{ type: "Foreground"; data: {
+	name: string | null,
 } };
 
 export type TerminalForm = {

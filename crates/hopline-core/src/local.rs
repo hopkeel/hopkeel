@@ -18,6 +18,8 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use tokio::sync::mpsc;
 
 use crate::error::{CoreError, Result};
+#[cfg(target_os = "linux")]
+use crate::ssh::os_detect::clean;
 use crate::ssh::os_detect::{parse_probe, OsInfo};
 use crate::ssh::ShellEvent;
 
@@ -40,6 +42,24 @@ const GRACE: Duration = Duration::from_secs(1);
 const DRAIN: Duration = Duration::from_millis(500);
 
 type Master = Arc<Mutex<Option<Box<dyn MasterPty + Send>>>>;
+
+/// Wakes the foreground poller: output arrived or input was written. `None` where there is no
+/// poller (every OS but Linux).
+type Poke = Option<std::sync::mpsc::SyncSender<()>>;
+
+/// Never blocks: one pending wake is as good as many.
+fn poke(p: &Poke) {
+    if let Some(p) = p {
+        let _ = p.try_send(());
+    }
+}
+
+/// The foreground poller looks at most this often.
+#[cfg(target_os = "linux")]
+const FG_EVERY: Duration = Duration::from_millis(500);
+/// A foreground program's name is at most this many chars.
+#[cfg(target_os = "linux")]
+const FG_MAX: usize = 32;
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -75,6 +95,7 @@ pub struct LocalShell {
     pub events: mpsc::Receiver<ShellEvent>,
     master: Master,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
+    poke: Poke,
     pid: Option<u32>,
     /// Set by the wait thread once the shell has exited and been reaped.
     exited: Arc<AtomicBool>,
@@ -111,8 +132,15 @@ impl LocalShell {
         // The child has its own slave; ours would keep the pty open after the child is gone.
         drop(pair.slave);
         let (tx, events) = mpsc::channel(QUEUE);
+        #[cfg(target_os = "linux")]
+        let (poke_tx, wake) = std::sync::mpsc::sync_channel(1);
+        #[cfg(target_os = "linux")]
+        let poke_tx: Poke = Some(poke_tx);
+        #[cfg(not(target_os = "linux"))]
+        let poke_tx: Poke = None;
         let shell = Self {
             events,
+            poke: poke_tx.clone(),
             pid: child.process_id(),
             #[cfg(windows)]
             killer: Mutex::new(child.clone_killer()),
@@ -131,7 +159,14 @@ impl LocalShell {
         let read_tx = tx.clone();
         std::thread::Builder::new()
             .name("hopline-pty-read".into())
-            .spawn(move || read_loop(reader, read_tx, reader_state))?;
+            .spawn(move || read_loop(reader, read_tx, reader_state, poke_tx))?;
+        #[cfg(target_os = "linux")]
+        if let Some(pid) = shell.pid {
+            let (master, fg_tx) = (shell.master.clone(), tx.clone());
+            std::thread::Builder::new()
+                .name("hopline-pty-fg".into())
+                .spawn(move || fg_loop(wake, || foreground(&master, pid), fg_tx, FG_EVERY))?;
+        }
         let end = End {
             master: shell.master.clone(),
             exited: shell.exited.clone(),
@@ -150,6 +185,7 @@ impl LocalShell {
 
     /// Writes run on the blocking pool: a shell that stops reading input blocks the write.
     pub async fn write(&self, data: &[u8]) -> Result<()> {
+        poke(&self.poke);
         let (w, data) = (self.writer.clone(), data.to_vec());
         tokio::task::spawn_blocking(move || {
             let mut w = lock(&w);
@@ -246,13 +282,14 @@ struct Reader {
     _done: std::sync::mpsc::Sender<()>,
 }
 
-fn read_loop(mut r: Box<dyn Read + Send>, tx: mpsc::Sender<ShellEvent>, st: Reader) {
+fn read_loop(mut r: Box<dyn Read + Send>, tx: mpsc::Sender<ShellEvent>, st: Reader, wake: Poke) {
     let mut buf = vec![0u8; READ_CHUNK];
     loop {
         match r.read(&mut buf) {
             Ok(0) => return,
             Ok(n) => {
                 let chunk = Bytes::copy_from_slice(buf.get(..n).unwrap_or_default());
+                poke(&wake);
                 // Blocks while the consumer is paused: that is the backpressure.
                 st.sending.store(true, SeqCst);
                 let sent = tx.blocking_send(ShellEvent::Data(chunk));
@@ -266,6 +303,61 @@ fn read_loop(mut r: Box<dyn Read + Send>, tx: mpsc::Sender<ShellEvent>, st: Read
             Err(_) => return,
         }
     }
+}
+
+/// Sends the foreground program's name on change (`None`: the shell itself). Idle until woken by
+/// output or input; then looks at once (at most every `every`) and keeps looking while activity
+/// continues, plus one look after it stops, since a program may start silently after its echoed
+/// command line. Never blocks on a paused consumer: a change that cannot be sent is retried at the
+/// next look. Ends once every waker is gone or the stream is closed.
+#[cfg(target_os = "linux")]
+fn fg_loop(
+    wake: std::sync::mpsc::Receiver<()>,
+    mut probe: impl FnMut() -> Option<String>,
+    tx: mpsc::Sender<ShellEvent>,
+    every: Duration,
+) {
+    use std::sync::mpsc::TryRecvError;
+    let mut last: Option<String> = None;
+    let mut at: Option<std::time::Instant> = None;
+    while wake.recv().is_ok() {
+        // Looks still owed: this one, and one after the activity stops.
+        let mut owed = 2;
+        while owed > 0 {
+            if let Some(t) = at {
+                std::thread::sleep(every.saturating_sub(t.elapsed()));
+            }
+            match wake.try_recv() {
+                Ok(()) => owed = 2,
+                Err(TryRecvError::Empty) => {}
+                Err(TryRecvError::Disconnected) => return,
+            }
+            owed -= 1;
+            at = Some(std::time::Instant::now());
+            let now = probe();
+            if now != last {
+                match tx.try_send(ShellEvent::Foreground(now.clone())) {
+                    Ok(()) => last = now,
+                    Err(mpsc::error::TrySendError::Full(_)) => {}
+                    Err(mpsc::error::TrySendError::Closed(_)) => return,
+                }
+            }
+        }
+    }
+}
+
+/// The pty's foreground process group, by its leader's name; `None` when it is the shell itself.
+#[cfg(target_os = "linux")]
+fn foreground(master: &Master, shell: u32) -> Option<String> {
+    let group = lock(master).as_ref()?.process_group_leader()?;
+    let group = u32::try_from(group).ok().filter(|g| *g != shell)?;
+    fg_name(&std::fs::read_to_string(format!("/proc/{group}/comm")).ok()?)
+}
+
+/// A process name is untrusted text (any program can rename itself): sanitised and capped.
+#[cfg(target_os = "linux")]
+fn fg_name(comm: &str) -> Option<String> {
+    Some(clean(comm, FG_MAX)).filter(|n| !n.is_empty())
 }
 
 /// What the wait thread needs to end the stream.
@@ -590,6 +682,114 @@ mod tests {
         let pid = s.pid().unwrap();
         drop(s);
         assert!(gone(pid).await);
+    }
+
+    /// Runs `fg_loop` on a thread with a scripted probe; returns the waker, the event receiver
+    /// and the probe's call count.
+    #[cfg(target_os = "linux")]
+    fn fg_harness(
+        script: Vec<Option<&'static str>>,
+    ) -> (
+        std::sync::mpsc::SyncSender<()>,
+        mpsc::Receiver<ShellEvent>,
+        Arc<std::sync::atomic::AtomicUsize>,
+    ) {
+        let (poke, wake) = std::sync::mpsc::sync_channel(1);
+        let (tx, rx) = mpsc::channel(16);
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let c = calls.clone();
+        let probe = move || {
+            let i = c.fetch_add(1, SeqCst);
+            script
+                .get(i)
+                .or(script.last())
+                .copied()
+                .flatten()
+                .map(str::to_owned)
+        };
+        std::thread::spawn(move || fg_loop(wake, probe, tx, Duration::from_millis(20)));
+        (poke, rx, calls)
+    }
+
+    #[cfg(target_os = "linux")]
+    fn drain_fg(rx: &mut mpsc::Receiver<ShellEvent>) -> Vec<ShellEvent> {
+        std::iter::from_fn(|| rx.try_recv().ok()).collect()
+    }
+
+    /// Nothing is looked at until activity, and looking stops soon after it does.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn foreground_poller_is_idle_without_activity() {
+        let (poke, _rx, calls) = fg_harness(vec![None]);
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(calls.load(SeqCst), 0, "polled while idle");
+        poke.try_send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let after = calls.load(SeqCst);
+        assert!((1..=3).contains(&after), "{after} looks after one poke");
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(calls.load(SeqCst), after, "kept polling once idle");
+    }
+
+    /// Each change is sent once; repeats are not, and the first `None` (at the shell) is not.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn foreground_poller_emits_only_on_change() {
+        let script = vec![None, Some("vim"), Some("vim"), Some("vim"), None, None];
+        let (poke, mut rx, calls) = fg_harness(script);
+        while calls.load(SeqCst) < 6 {
+            let _ = poke.try_send(());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            drain_fg(&mut rx),
+            vec![
+                ShellEvent::Foreground(Some("vim".into())),
+                ShellEvent::Foreground(None)
+            ]
+        );
+    }
+
+    /// The poller ends once every waker is gone (the shell and its reader).
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn foreground_poller_ends_with_its_wakers() {
+        let (poke, wake) = std::sync::mpsc::sync_channel(1);
+        let (tx, _rx) = mpsc::channel(4);
+        let t = std::thread::spawn(move || fg_loop(wake, || None, tx, Duration::from_millis(5)));
+        drop(poke);
+        t.join().unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn foreground_names_are_sanitised_and_capped() {
+        assert_eq!(fg_name("sleep\n").as_deref(), Some("sleep"));
+        assert_eq!(fg_name("\u{202E}vi\u{1b}m\u{200B}").as_deref(), Some("vim"));
+        assert_eq!(fg_name(" \t\n"), None);
+        assert_eq!(
+            fg_name(&"x".repeat(40)).map(|n| n.chars().count()),
+            Some(32)
+        );
+    }
+
+    /// A real job: `sleep` in an interactive shell shows as the foreground, then the shell again.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn reports_the_foreground_program_then_the_shell() {
+        let mut s = sh(&["-i"], home());
+        s.write(b"sleep 1\n").await.unwrap();
+        let mut seen = vec![];
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while seen.last() != Some(&None) || seen.is_empty() {
+            match tokio::time::timeout_at(deadline, s.events.recv()).await {
+                Ok(Some(ShellEvent::Foreground(n))) => seen.push(n),
+                Ok(Some(ShellEvent::Data(_))) => {}
+                other => panic!("{other:?}; foreground so far: {seen:?}"),
+            }
+        }
+        assert_eq!(seen, vec![Some("sleep".to_owned()), None]);
     }
 
     #[test]

@@ -27,6 +27,9 @@ pub enum ShellEvent {
     Exit(Option<u32>),
     /// `Some(reason)` when the connection was lost rather than the channel closed.
     Closed(Option<String>),
+    /// Local terminal only: the foreground program's name, or `None` back at the shell. Sent only
+    /// on change, already sanitised and capped. An SSH shell never sends it.
+    Foreground(Option<String>),
 }
 
 pub struct ShellChannel {
