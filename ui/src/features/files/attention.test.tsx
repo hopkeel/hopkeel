@@ -123,7 +123,10 @@ it("closing a tab with live transfers asks, then cancels them and closes", async
   act(() => useUi.getState().closeTab(prod));
   const dlg = await screen.findByRole("dialog");
   expect(within(dlg).getByRole("heading")).toHaveTextContent(/^Close prod-db and stop 2 transfers\?$/);
-  expect(dlg).not.toHaveTextContent("Partial files");
+  // P76: what stopping does to partial files, as the backend does it (cancel deletes a single file's .part).
+  expect(dlg).toHaveTextContent(
+    "Partial files are deleted. A folder keeps the files already copied and the .part of the one in progress.",
+  );
   expect(useSessions.getState().sessions[prod]).toBeDefined();
   await userEvent.click(within(dlg).getByRole("button", { name: "Close and stop" }));
   await waitFor(() => expect(useSessions.getState().sessions[prod]).toBeUndefined());
@@ -156,6 +159,7 @@ it("closing a tab with running edits says so, saves them, and closes", async () 
   editing(prod);
   const dlg = await closeTab();
   expect(within(dlg).getByRole("heading")).toHaveTextContent(/^Close prod-db and stop 1 edit\?$/);
+  expect(dlg).not.toHaveTextContent("Partial files");
   await userEvent.click(within(dlg).getByRole("button", { name: "Close and stop" }));
   await waitFor(() => expect(useSessions.getState().sessions[prod]).toBeUndefined());
   expect(commands.sftpEditStop).toHaveBeenCalledWith("e1", false);

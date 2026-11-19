@@ -32,13 +32,19 @@ export type Row = TransferEvent & {
   samples: readonly Sample[];
 };
 type Sample = { readonly t: number; readonly done: number };
-const SPEED_WINDOW_MS = 3000;
+export const SPEED_WINDOW_MS = 3000;
+/** What cancelling does to partial files (src-tauri transfers.rs `discard_part`): a single file's `.part` is deleted;
+ * a folder transfer keeps the files it finished and its in-flight file's `.part` (P76). */
+export const CANCEL_NOTE =
+  "Partial files are deleted. A folder keeps the files already copied and the .part of the one in progress.";
 
-/** Bytes per second over the sample window; null until there are two samples a moment apart. */
-export function speed(r: Row): number | null {
+/** Bytes per second over the sample window; null until there are two samples a moment apart, and null again once
+ * the last sample is older than the window at `now` (a stalled transfer). */
+export function speed(r: Row, now: number): number | null {
   const a = r.samples[0];
   const b = r.samples[r.samples.length - 1];
-  return a && b && b.t > a.t ? ((b.done - a.done) * 1000) / (b.t - a.t) : null;
+  if (!a || !b || now - b.t > SPEED_WINDOW_MS) return null;
+  return b.t > a.t ? ((b.done - a.done) * 1000) / (b.t - a.t) : null;
 }
 function addSample(prev: readonly Sample[], done: number): Sample[] {
   const t = Date.now();
@@ -172,8 +178,12 @@ export async function transferAction(r: Row, a: keyof typeof ACTIONS | "Dismiss"
   try {
     await ACTIONS[a](r.id);
   } catch (e) {
-    // Gone from the backend (a cancel that ended Failed, say): the row can only be dismissed, so drop it.
-    if (isAppError(e) && e.kind === "NotFound") return drop(r.id);
+    // Gone from the backend (a cancel that ended Failed, say): the row can only be dismissed, so drop it, unless it
+    // finished meanwhile: its Done (and skip report) stays until dismissed.
+    if (isAppError(e) && e.kind === "NotFound") {
+      if (useFiles.getState().rows[r.id]?.state.type !== "Done") drop(r.id);
+      return;
+    }
     setFiles(r.tabId, { note: errText(e) });
   }
 }

@@ -23,7 +23,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 import { Transfers } from "./Transfers";
 import { NameDialog } from "./NameDialog";
-import { applyTransfer, isTransferEvent, startTransfer, useFiles } from "./useSftp";
+import { applyTransfer, isTransferEvent, startTransfer, transferAction, useFiles } from "./useSftp";
 
 const ev = (id: string, state: TransferEvent["state"], label = `${id}.bin`): TransferEvent => ({
   id,
@@ -34,7 +34,11 @@ const ev = (id: string, state: TransferEvent["state"], label = `${id}.bin`): Tra
 const put = (e: TransferEvent, batch = "b1") =>
   act(() => applyTransfer("t1", batch, e, "/srv/app/releases", e.dir === "Up" ? "deploy@prod-db" : "this device"));
 
-const openDone = () => userEvent.click(screen.getByRole("button", { name: /^Done \(/ }));
+// Opens the Done group unless it already is (a row with skips opens it by itself).
+const openDone = async () => {
+  const disc = screen.getByRole("button", { name: /^Done \(/ });
+  if (disc.getAttribute("aria-expanded") !== "true") await userEvent.click(disc);
+};
 
 beforeEach(() => {
   Object.values(commands).forEach((f) => f.mockReset().mockResolvedValue(null));
@@ -58,7 +62,7 @@ it("transfer row shows progress and Pause", async () => {
   expect(commands.transferPause).toHaveBeenCalledWith("a");
 });
 
-it("a failed transfer shows its message verbatim with Resume and Cancel", async () => {
+it("a failed transfer shows its message verbatim with Retry and Cancel", async () => {
   render(<Transfers tabId="t1" ask />);
   const msg = "The server for this transfer changed; start the transfer again";
   put(ev("a", { type: "Failed", data: msg }, "app.js"));
@@ -220,10 +224,10 @@ it("Cancel is the filled square; a failed row's Retry is the circular arrow, sho
   render(<Transfers tabId="t1" ask={false} />);
   put(ev("x", { type: "Failed", data: "boom" }));
   const cancel = screen.getByRole("button", { name: "Cancel x.bin" });
-  expect(cancel.querySelector("rect")).toHaveAttribute("fill", "currentColor");
+  expect(cancel.querySelector("svg")).toHaveAttribute("data-icon", "stop");
   const retry = screen.getByRole("button", { name: "Retry x.bin" });
   expect(retry).toBeVisible();
-  expect(retry.querySelector("path")).toHaveAttribute("d", "M3 8a5 5 0 1 1 1.5 3.5M3 12V8.5h3.5");
+  expect(retry.querySelector("svg")).toHaveAttribute("data-icon", "refresh");
 });
 
 it("dialog button rows carry fv-dlg-actions (nowrap)", async () => {
@@ -336,7 +340,10 @@ it("Cancel all… confirms with active + queued and leaves failed rows and other
   expect(cancelAll).toHaveTextContent("Cancel all…");
   await userEvent.click(cancelAll);
   const dlg = await screen.findByRole("dialog", { name: "Cancel 3 transfers?" });
-  expect(dlg).toHaveTextContent("Partial files are kept.");
+  // P76: what cancel does to partial files (transfers.rs discard_part), never "kept".
+  expect(dlg).toHaveTextContent(
+    "Partial files are deleted. A folder keeps the files already copied and the .part of the one in progress.",
+  );
   await userEvent.click(within(dlg).getByRole("button", { name: "Keep transferring" }));
   expect(commands.transferCancel).not.toHaveBeenCalled();
   await userEvent.click(cancelAll);
@@ -370,7 +377,7 @@ it("the Done group collapses and expands, and Dismiss all clears only finished r
   render(<Transfers tabId="t1" ask />);
   put(ev("a", run(1, 2)));
   put(ev("d1", { type: "Done", data: { skipped: [] } }));
-  put(ev("d2", { type: "Done", data: { skipped: ["s"] } }));
+  put(ev("d2", { type: "Done", data: { skipped: [] } }));
   const disc = screen.getByRole("button", { name: "Done (2)" });
   expect(disc).toHaveAttribute("aria-expanded", "false");
   expect(screen.queryByText("↑ d1.bin")).toBeNull();
@@ -385,4 +392,67 @@ it("the Done group collapses and expands, and Dismiss all clears only finished r
   await userEvent.click(all);
   expect(screen.queryByRole("button", { name: /^Done/ })).toBeNull();
   expect(within(list()).getByText("↑ a.bin")).toBeInTheDocument();
+});
+
+// Second pass B-I2: a row that finished while the confirm was open keeps its Done (and its skips).
+it("Cancel all skips a row that finished while its confirm was open, and keeps that row's skips", async () => {
+  render(<Transfers tabId="t1" ask={false} />);
+  put(ev("a", run(1, 2)));
+  put(ev("b", run(1, 2)));
+  await userEvent.click(screen.getByRole("button", { name: "Cancel all…" }));
+  const dlg = await screen.findByRole("dialog", { name: "Cancel 2 transfers?" });
+  put(ev("b", { type: "Done", data: { skipped: ["dev: special file"] } }));
+  await userEvent.click(within(dlg).getByRole("button", { name: "Cancel transfers" }));
+  expect(commands.transferCancel.mock.calls).toEqual([["a"]]);
+  expect(useFiles.getState().rows.b?.state.type).toBe("Done");
+});
+
+it("an action whose row reached Done meanwhile does not drop it on NotFound", async () => {
+  commands.transferCancel.mockRejectedValue({ kind: "NotFound", message: "transfer", details: null });
+  put(ev("a", run(1, 2)));
+  const stale = useFiles.getState().rows.a;
+  put(ev("a", { type: "Done", data: { skipped: ["x: skipped"] } }));
+  if (stale) await act(() => transferAction(stale, "Cancel"));
+  expect(useFiles.getState().rows.a?.state.type).toBe("Done");
+});
+
+// Second pass B-I3: skips are never hidden in a collapsed group.
+it("the Done group says how many rows have skips and opens by itself when one does", () => {
+  render(<Transfers tabId="t1" ask />);
+  put(ev("d1", { type: "Done", data: { skipped: [] } }));
+  expect(screen.getByRole("button", { name: "Done (1)" })).toHaveAttribute("aria-expanded", "false");
+  put(ev("d2", { type: "Done", data: { skipped: ["link: symlinks are not uploaded"] } }));
+  put(ev("d3", { type: "Done", data: { skipped: [] } }));
+  const disc = screen.getByRole("button", { name: "Done (3 · 1 with skips)" });
+  expect(disc).toHaveAttribute("aria-expanded", "true");
+  expect(screen.getByText("link: symlinks are not uploaded")).toBeInTheDocument();
+});
+
+// Second pass B-M6: a failure mounts a new alert node, so it is announced (a role flip often is not).
+it("a row that fails mounts a fresh alert node for its error", () => {
+  render(<Transfers tabId="t1" ask />);
+  put(ev("a", run(1, 2)));
+  const before = list().querySelector('[data-row="a"] .fv-tdetail');
+  put(ev("a", { type: "Failed", data: "reset" }));
+  const alert = screen.getByRole("alert");
+  expect(alert).toHaveTextContent("reset");
+  expect(alert).not.toBe(before);
+});
+
+// Second pass B-M9: a stalled transfer stops showing a speed once its samples are older than the window.
+it("a stalled transfer's speed disappears after about 3 s without progress", () => {
+  vi.useFakeTimers();
+  let now = 1_000_000;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  render(<Transfers tabId="t1" ask />);
+  put(ev("a", run(1_000_000, 9_000_000)));
+  now += 1000;
+  put(ev("a", run(2_000_000, 9_000_000)));
+  const detail = () => list().querySelector('[data-row="a"] .fv-tdetail');
+  expect(detail()).toHaveTextContent("/s");
+  now += 4000;
+  act(() => vi.advanceTimersByTime(4000));
+  expect(detail()).not.toHaveTextContent("/s");
+  clock.mockRestore();
+  vi.useRealTimers();
 });

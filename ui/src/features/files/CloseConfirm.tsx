@@ -4,7 +4,7 @@ import { useSessions } from "../../state/sessions";
 import { useFocused } from "../panes/panes";
 import { Confirm } from "../hosts/common";
 import { pruneEdits, stopEdit, tabEdits, useEdits } from "./useEdits";
-import { liveTransfers, useFiles } from "./useSftp";
+import { CANCEL_NOTE, liveTransfers, useFiles } from "./useSftp";
 import { remoteText } from "../../app/remoteText";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
@@ -55,6 +55,7 @@ export function CloseConfirm({ onClose }: { onClose: (tabId: string) => void }) 
     <Confirm
       actionsClass="fv-dlg-actions"
       title={`Close ${title} and stop ${what(n, m)}?`}
+      body={n ? CANCEL_NOTE : undefined}
       action="Close and stop"
       onConfirm={async () => {
         const ids = liveTransfers(useFiles.getState().rows, tabId).map((r) => r.id);

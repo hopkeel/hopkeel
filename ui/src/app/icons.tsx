@@ -104,6 +104,7 @@ export function Icon({ name, size = 14, className }: { name: IconName; size?: 14
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"
+      data-icon={name}
     >
       {GLYPHS[name]}
     </svg>

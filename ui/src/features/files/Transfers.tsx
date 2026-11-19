@@ -1,9 +1,18 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { bytes } from "../tunnels/store";
 import { Confirm } from "../hosts/common";
 import { ConflictDialog } from "./ConflictDialog";
-import { setFiles, speed, transferAction, useFiles, useTabFiles, type Row } from "./useSftp";
+import {
+  CANCEL_NOTE,
+  SPEED_WINDOW_MS,
+  setFiles,
+  speed,
+  transferAction,
+  useFiles,
+  useTabFiles,
+  type Row,
+} from "./useSftp";
 import { remoteText } from "../../app/remoteText";
 import { Icon, IconButton, type IconName } from "../../app/icons";
 
@@ -26,7 +35,7 @@ const ICONS: Record<Action, IconName> = { Pause: "pause", Resume: "play", Cancel
 const pct = (r: Row) =>
   r.state.type === "Done" ? 100 : r.last?.total ? Math.round((r.last.done / r.last.total) * 100) : 0;
 const amount = (r: Row) => (r.last ? `${bytes(r.last.done)} / ${bytes(r.last.total)}` : "");
-function detail(r: Row) {
+function detail(r: Row, now: number) {
   switch (r.state.type) {
     case "Queued":
       return "queued";
@@ -39,7 +48,7 @@ function detail(r: Row) {
     case "Paused":
       return r.last ? `${amount(r)} · paused` : "paused";
     case "Running": {
-      const v = speed(r);
+      const v = speed(r, now);
       return (amount(r) || "running") + (v === null ? "" : ` · ${bytes(Math.round(v))}/s`);
     }
     case "Skipped":
@@ -55,14 +64,28 @@ const is =
 const ACTIVE = is("Running", "Paused", "Conflict");
 const IN_FLIGHT = is("Running", "Paused", "Conflict", "Queued");
 
+/** The time, ticking while `on` (a running row), so a stalled transfer's speed goes away (B-M9). */
+function useNow(on: boolean) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!on) return;
+    const t = setInterval(() => setNow(Date.now()), SPEED_WINDOW_MS / 3);
+    return () => clearInterval(t);
+  }, [on]);
+  return now;
+}
+
 function TransferRow({ r }: { r: Row }) {
+  const running = r.state.type === "Running";
+  // A progress event re-renders the row too: the newest sample is never newer than the clock read here.
+  const now = Math.max(useNow(running), r.samples[r.samples.length - 1]?.t ?? 0);
   const label = `${r.dir === "Up" ? "↑" : "↓"} ${remoteText(r.label)}`;
   const name = remoteText(r.label);
   const p = pct(r);
   // Not started, or waiting on an answer: no amount to report (an indeterminate bar).
   const known = r.state.type !== "Queued" && r.state.type !== "Conflict";
   const failed = r.state.type === "Failed";
-  const text = failed ? remoteText(detail(r)) : detail(r);
+  const text = failed ? remoteText(detail(r, now)) : detail(r, now);
   return (
     <div className="fv-trow" data-row={r.id}>
       <span className="fv-tlabel">{label}</span>
@@ -91,9 +114,16 @@ function TransferRow({ r }: { r: Row }) {
           );
         })}
       </span>
-      <span className={failed ? "fv-tdetail err" : "fv-tdetail"} role={failed ? "alert" : undefined} title={text}>
-        {text}
-      </span>
+      {/* A failure mounts a new alert node (keyed), so it is announced; a role flip often is not (B-M6). */}
+      {failed ? (
+        <span key="failed" className="fv-tdetail err" role="alert" title={text}>
+          {text}
+        </span>
+      ) : (
+        <span key="detail" className="fv-tdetail" title={text}>
+          {text}
+        </span>
+      )}
       {r.state.type === "Done" && r.state.data.skipped.length > 0 && (
         <details className="fv-tmsg">
           <summary>Why</summary>
@@ -170,14 +200,22 @@ function Head({ rows }: { rows: readonly Row[] }) {
       )}
       {confirm && (
         <Confirm
-          title={`Cancel ${confirm.length} transfers?`}
-          body="Partial files are kept."
+          title={`Cancel ${confirm.length} transfer${confirm.length === 1 ? "" : "s"}?`}
+          body={CANCEL_NOTE}
           cancel="Keep transferring"
           action="Cancel transfers"
           actionsClass="fv-dlg-actions"
           onClose={() => setConfirm(null)}
           onConfirm={async () => {
-            await all(confirm, "Cancel");
+            // The title's N stays frozen, but a row that finished while this was open is not cancelled (B-I2).
+            const current = useFiles.getState().rows;
+            await all(
+              confirm.flatMap((r) => {
+                const now = current[r.id];
+                return now && IN_FLIGHT(now) ? [now] : [];
+              }),
+              "Cancel",
+            );
             return null;
           }}
         />
@@ -189,13 +227,22 @@ function Head({ rows }: { rows: readonly Row[] }) {
 /** Finished rows, collapsed under a disclosure at the bottom (P72). */
 function DoneGroup({ rows }: { rows: readonly Row[] }) {
   const [open, setOpen] = useState(false);
+  const skips = rows.filter((r) => r.state.type === "Done" && r.state.data.skipped.length > 0).length;
+  // A row with skips opens the group (once per arrival, during render), so a skip report is never hidden (B-I3); it
+  // stays open after that row is dismissed, and the user may still close it.
+  const [seenSkips, setSeenSkips] = useState(0);
+  if (skips !== seenSkips) {
+    setSeenSkips(skips);
+    if (skips > seenSkips) setOpen(true);
+  }
   if (!rows.length) return null;
   return (
     <>
       <div className="fv-done">
         <button className="fv-disc" aria-expanded={open} onClick={() => setOpen(!open)}>
           <Icon name="chevron" className="fv-disc-i" />
-          Done ({rows.length})
+          Done ({rows.length}
+          {skips > 0 && ` · ${skips} with skips`})
         </button>
         <IconButton
           icon="close"
