@@ -367,3 +367,92 @@ fn unlock_refuses_symlinked_key_file() {
     std::os::unix::fs::symlink(&real, d.path().join("device.age")).unwrap();
     assert!(KeyStore::unlock(d.path(), &pass("hunter2")).is_err());
 }
+
+fn listing(dir: &Path) -> Vec<String> {
+    let mut v: Vec<_> = fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    v.sort();
+    v
+}
+
+fn change(dir: &Path, cur: &str, new: &str) -> hopline_core::Result<()> {
+    KeyStore::change_passphrase_with_work_factor(dir, &pass(cur), &pass(new), WF)
+}
+
+#[test]
+fn change_passphrase_reseals_the_same_keys() {
+    let d = TempDir::new().unwrap();
+    let (ks, _) = new_store(&d);
+    let (pub_toml, rec) = (
+        digest(&d.path().join("device.pub.toml")),
+        digest(&d.path().join("recovery.pub")),
+    );
+    let names = listing(d.path());
+    change(d.path(), "hunter2", "correct horse battery").unwrap();
+
+    let after = KeyStore::unlock(d.path(), &pass("correct horse battery")).unwrap();
+    assert!(matches!(
+        KeyStore::unlock(d.path(), &pass("hunter2")).err().unwrap(),
+        CoreError::WrongPassphrase
+    ));
+    assert_eq!(
+        after.device_recipient().to_string(),
+        ks.device_recipient().to_string()
+    );
+    assert_eq!(after.signing_public_key(), ks.signing_public_key());
+    assert_eq!(after.device_id(), ks.device_id());
+    assert_eq!(digest(&d.path().join("device.pub.toml")), pub_toml);
+    assert_eq!(digest(&d.path().join("recovery.pub")), rec);
+    assert_eq!(listing(d.path()), names, "no temp or backup left behind");
+}
+
+#[test]
+fn change_passphrase_with_wrong_current_changes_nothing() {
+    let d = TempDir::new().unwrap();
+    new_store(&d);
+    let before = digest(&d.path().join("device.age"));
+    let names = listing(d.path());
+    assert!(matches!(
+        change(d.path(), "nope", "correct horse battery").unwrap_err(),
+        CoreError::WrongPassphrase
+    ));
+    assert_eq!(digest(&d.path().join("device.age")), before);
+    assert_eq!(listing(d.path()), names);
+}
+
+#[test]
+fn change_passphrase_refuses_the_same_passphrase() {
+    let d = TempDir::new().unwrap();
+    new_store(&d);
+    let before = digest(&d.path().join("device.age"));
+    assert!(change(d.path(), "hunter2", "hunter2").is_err());
+    assert_eq!(digest(&d.path().join("device.age")), before);
+}
+
+#[cfg(unix)]
+#[test]
+fn change_passphrase_refuses_a_symlinked_key_file() {
+    let d = TempDir::new().unwrap();
+    let real = TempDir::new().unwrap();
+    new_store(&real);
+    for n in ["device.pub.toml", "recovery.pub"] {
+        fs::copy(real.path().join(n), d.path().join(n)).unwrap();
+    }
+    std::os::unix::fs::symlink(real.path().join("device.age"), d.path().join("device.age"))
+        .unwrap();
+    let before = digest(&real.path().join("device.age"));
+    assert!(matches!(
+        change(d.path(), "hunter2", "correct horse battery").unwrap_err(),
+        CoreError::Conflict(_)
+    ));
+    assert_eq!(digest(&real.path().join("device.age")), before);
+    assert!(d
+        .path()
+        .join("device.age")
+        .symlink_metadata()
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}

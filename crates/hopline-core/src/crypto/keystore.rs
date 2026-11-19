@@ -158,12 +158,55 @@ struct Fresh {
     pub_toml: String,
 }
 
-fn fresh(name: &str, passphrase: &SecretString, log_n: Option<u8>) -> Result<Fresh> {
+/// Scrypt-encrypt `payload` with `passphrase`. `log_n: None` is age's default, the work factor `create` uses.
+fn seal(payload: &[u8], passphrase: &SecretString, log_n: Option<u8>) -> Result<Vec<u8>> {
     if log_n.is_some_and(|n| !(1..=30).contains(&n)) {
         return Err(CoreError::Crypto(
             "scrypt work factor must be 1..=30".into(),
         ));
     }
+    let mut r = age::scrypt::Recipient::new(passphrase.clone());
+    if let Some(n) = log_n {
+        r.set_work_factor(n);
+    }
+    let enc = age::Encryptor::with_recipients(std::iter::once(&r as _)).map_err(crypto)?;
+    let mut out = vec![];
+    let mut w = enc.wrap_output(&mut out)?;
+    w.write_all(payload)?;
+    w.finish()?;
+    Ok(out)
+}
+
+/// Atomically replace `dir/name` with `bytes`. The original is hard-linked to a unique backup first, so `name` exists
+/// at every moment; the fsynced temp is renamed over it and the directory synced. On failure the backup is put back
+/// (and kept if that fails too). `rename` is `fs::rename` outside tests.
+fn replace(
+    dir: &Path,
+    name: &str,
+    bytes: &[u8],
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let (tmp, dst) = (tmp_for(dir, name), dir.join(name));
+    let backup = dir.join(format!("{name}.{}.bak", ulid::Ulid::generate()));
+    let mut keep_backup = false;
+    let res = (|| -> std::io::Result<()> {
+        write_tmp(&tmp, bytes)?;
+        // shortcut: needs a filesystem with hard links (not FAT/exFAT), as `create` does.
+        fs::hard_link(&dst, &backup)?;
+        if let Err(e) = rename(&tmp, &dst).and_then(|()| sync_dir(dir)) {
+            keep_backup = fs::rename(&backup, &dst).is_err();
+            return Err(e);
+        }
+        Ok(())
+    })();
+    let _ = fs::remove_file(&tmp);
+    if !keep_backup {
+        let _ = fs::remove_file(&backup);
+    }
+    res
+}
+
+fn fresh(name: &str, passphrase: &SecretString, log_n: Option<u8>) -> Result<Fresh> {
     let identity = Identity::generate();
     let ssh = ssh_key::PrivateKey::random(&mut OsRng, Algorithm::Ed25519).map_err(crypto)?;
     let id = EntityId::new();
@@ -177,15 +220,7 @@ fn fresh(name: &str, passphrase: &SecretString, log_n: Option<u8>) -> Result<Fre
     put_field(&mut payload, age_str.expose_secret().as_bytes());
     put_field(&mut payload, ssh_str.as_bytes());
 
-    let mut r = age::scrypt::Recipient::new(passphrase.clone());
-    if let Some(n) = log_n {
-        r.set_work_factor(n);
-    }
-    let enc = age::Encryptor::with_recipients(std::iter::once(&r as _)).map_err(crypto)?;
-    let mut device_age = vec![];
-    let mut w = enc.wrap_output(&mut device_age)?;
-    w.write_all(&payload)?;
-    w.finish()?;
+    let device_age = seal(&payload, passphrase, log_n)?;
 
     let pub_toml = toml::to_string(&PubFile {
         device_id: id,
@@ -296,6 +331,11 @@ impl KeyStore {
 
     /// Decrypt `dir/device.age`. Read-only; see the module docs for the error mapping.
     pub fn unlock(dir: &Path, passphrase: &SecretString) -> Result<KeyStore> {
+        Self::open(dir, passphrase).map(|(ks, _)| ks)
+    }
+
+    /// `unlock`, also returning the decrypted payload so it can be re-sealed byte for byte.
+    fn open(dir: &Path, passphrase: &SecretString) -> Result<(KeyStore, Zeroizing<Vec<u8>>)> {
         for p in [
             dir,
             &dir.join(DEVICE_FILE),
@@ -339,13 +379,48 @@ impl KeyStore {
             .trim()
             .parse::<Recipient>()
             .map_err(|_| damaged("bad recovery.pub"))?;
-        Ok(KeyStore {
+        let ks = KeyStore {
             id: p.device_id,
             name: p.name,
             identity,
             ssh,
             recovery,
-        })
+        };
+        Ok((ks, buf))
+    }
+
+    /// Re-seal `dir/device.age` (the same age identity and SSH key) under `new`, after proving `current` exactly as
+    /// `unlock` does (same errors). Device id, `device.pub.toml` and `recovery.pub` are untouched; nothing in any vault
+    /// changes. The file is replaced atomically: a crash leaves the old file or the new one.
+    pub fn change_passphrase(dir: &Path, current: &SecretString, new: &SecretString) -> Result<()> {
+        Self::change_inner(dir, current, new, None)
+    }
+
+    /// Test-only (feature `test-kdf`), see `create_with_work_factor`.
+    #[cfg(feature = "test-kdf")]
+    pub fn change_passphrase_with_work_factor(
+        dir: &Path,
+        current: &SecretString,
+        new: &SecretString,
+        log_n: u8,
+    ) -> Result<()> {
+        Self::change_inner(dir, current, new, Some(log_n))
+    }
+
+    fn change_inner(
+        dir: &Path,
+        current: &SecretString,
+        new: &SecretString,
+        log_n: Option<u8>,
+    ) -> Result<()> {
+        if current.expose_secret() == new.expose_secret() {
+            return Err(CoreError::Conflict(
+                "the new passphrase is the same as the current one".into(),
+            ));
+        }
+        let (_, payload) = Self::open(dir, current)?;
+        let sealed = seal(&payload, new, log_n)?;
+        Ok(replace(dir, DEVICE_FILE, &sealed, |a, b| fs::rename(a, b))?)
     }
 
     /// Replace the device keypair using the recovery key, protecting it with `new_passphrase`.
@@ -460,5 +535,28 @@ impl KeyStore {
     /// The decryption identity; for use inside `hopline-core` only, never expose to the UI.
     pub fn device_identity(&self) -> &Identity {
         &self.identity
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replace_failing_rename_keeps_the_old_file_and_cleans_up() {
+        let d = tempfile::tempdir().unwrap();
+        fs::write(d.path().join("f"), b"old").unwrap();
+        let fail = |_: &Path, _: &Path| Err(std::io::Error::other("injected"));
+        assert!(replace(d.path(), "f", b"new", fail).is_err());
+        assert_eq!(fs::read(d.path().join("f")).unwrap(), b"old");
+        assert_eq!(
+            fs::read_dir(d.path()).unwrap().count(),
+            1,
+            "no temp or backup"
+        );
+
+        replace(d.path(), "f", b"new", |a, b| fs::rename(a, b)).unwrap();
+        assert_eq!(fs::read(d.path().join("f")).unwrap(), b"new");
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
     }
 }
