@@ -182,7 +182,8 @@ export const THEMES: Readonly<Record<ThemeId, TermTheme>> = {
     frame: { bg: "#ffffff", fg: "#000000", dim: "#333333", line: "#8a8a8a", surface: "#f2f2f2", accent: "#0f6b62" },
   },
 };
-export const THEME_IDS = Object.keys(THEMES) as readonly ThemeId[]; // as: keys of a Record<ThemeId, …> literal
+// why: Object.keys widens to string[]; THEMES is a Record<ThemeId, …> literal with exactly these keys.
+export const THEME_IDS = Object.keys(THEMES) as readonly ThemeId[];
 
 export const isThemeId = (id: unknown): id is ThemeId =>
   typeof id === "string" && Object.prototype.hasOwnProperty.call(THEMES, id);
@@ -201,7 +202,7 @@ export function resolveTermTheme(hostPref: unknown, settingDefault: unknown, app
 /** The frame tokens as inline custom properties. */
 export function termFrame(id: ThemeId): CSSProperties {
   const f = THEMES[id].frame;
-  // as: React passes custom properties through, but CSSProperties does not declare them.
+  // why: React passes custom properties through, but CSSProperties does not declare them.
   return {
     "--term-bg": f.bg,
     "--term-fg": f.fg,
