@@ -47,6 +47,7 @@
   display: none;
 }
 .tab-wrap {
+  --osg-cut: var(--bar);
   display: flex;
   align-items: center;
   flex-shrink: 0;
@@ -55,9 +56,11 @@
   color: var(--text-dim);
 }
 .tab-wrap:hover {
+  --osg-cut: var(--surface);
   background: var(--surface);
 }
 .tab-wrap[data-active="true"] {
+  --osg-cut: var(--ground);
   background: var(--ground);
   color: var(--text);
 }
@@ -68,6 +71,7 @@
   --text-dim: var(--term-dim);
   --line: var(--term-line);
   --accent: var(--term-accent);
+  --osg-cut: var(--term-bg);
   background: var(--term-bg);
   color: var(--term-fg);
 }
@@ -245,7 +249,8 @@
   box-shadow: var(--shadow-menu);
   cursor: default;
 }
-.route-status {
+.route-status,
+.route-os {
   font-size: 12px;
   color: var(--text-dim);
 }

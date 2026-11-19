@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { useShallow } from "zustand/shallow";
+import { useHostOs } from "../features/os/osCache";
+import { osGlyph, osName } from "../features/os/osGlyph";
+import { OsMark } from "../features/os/OsGlyph";
 import { THEMES, termFrame, type ThemeId } from "../features/terminal/themes";
 import { useTermTheme } from "../features/terminal/useTermTheme";
 import { useHosts } from "../state/hosts";
@@ -178,7 +181,10 @@ type TabProps = {
   onMenu?: () => void;
 };
 
-/** A session's tab: selects only its own session and its host's env tag. A pinned tab shows a pin and has no ×. */
+/**
+ * A session's tab: selects only its own session and its host's env tag. A pinned tab shows a pin and has no ×.
+ * A known OS replaces the status dot with its glyph, the state riding on it as a badge; unknown keeps the plain dot.
+ */
 function SessionTab({ onClose, ...p }: Readonly<Omit<TabProps, "label" | "lead" | "env" | "name" | "termTheme">>) {
   const s = useSessions((x) => x.sessions[p.id]);
   const termTheme = useTermTheme(p.id, null);
@@ -187,8 +193,13 @@ function SessionTab({ onClose, ...p }: Readonly<Omit<TabProps, "label" | "lead" 
     const host = hostId ? h.hosts.find((x) => x.id === hostId) : undefined;
     return host ? envTag(host.tags) : null;
   });
+  const cached = useHostOs(hostId);
   if (!s) return null;
   const st = sessionStatus(s);
+  const os = s.os ?? cached ?? null;
+  const glyph = osGlyph(os);
+  const osText = os && glyph.shape !== "unknown" ? osName(os) : null;
+  const state = STATUS_LABEL[st];
   return (
     <Tab
       {...p}
@@ -198,11 +209,19 @@ function SessionTab({ onClose, ...p }: Readonly<Omit<TabProps, "label" | "lead" 
       lead={
         <>
           {s.pinned && <PinIcon />}
-          <span className="dot" role="img" aria-label={STATUS_LABEL[st]} data-state={st} />
+          {osText ? (
+            <OsMark glyph={glyph} label={`${osText}, ${state.toLowerCase()}`} state={st} />
+          ) : (
+            <span className="dot" role="img" aria-label={state} data-state={st} />
+          )}
         </>
       }
       env={env}
-      name={[s.pinned && "Pinned", STATUS_LABEL[st], s.title, env].filter(Boolean).join(" ")}
+      name={
+        osText
+          ? [s.pinned && "Pinned", s.title, osText, state.toLowerCase(), env].filter(Boolean).join(", ")
+          : [s.pinned && "Pinned", state, s.title, env].filter(Boolean).join(" ")
+      }
     />
   );
 }

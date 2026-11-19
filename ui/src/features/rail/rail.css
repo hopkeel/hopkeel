@@ -400,3 +400,8 @@
   padding: 12px 6px 4px;
   border-top: 1px solid var(--line);
 }
+.rail-os {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+}

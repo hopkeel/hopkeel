@@ -1,16 +1,21 @@
 import { Fragment } from "react";
+import { useHostOs } from "../features/os/osCache";
+import { osName } from "../features/os/osGlyph";
 import { useSessions } from "../state/sessions";
 import { hopStatus, hopText, isDirect, routeLine, useChainHops } from "./tabInfo";
 
-/** Hover/focus card for a session tab: status line, then (multi-hop only) hop line and one row per hop, from the session's progress. */
+/** Hover/focus card for a session tab: status line, the OS once detected, then (multi-hop only) hop line and one row per hop, from the session's progress. */
 export function RouteCard({ id, sessionId, top, left }: { id: string; sessionId: string; top: number; left: number }) {
   const s = useSessions((st) => st.sessions[sessionId]);
   const hops = useChainHops(s?.hostId);
+  const cached = useHostOs(s?.hostId);
   if (!s) return null;
   const route = isDirect(s, hops) ? [] : s.progress;
+  const os = s.os ?? cached;
   return (
     <div role="tooltip" id={id} className="route-card" style={{ top, left }} data-tauri-drag-region="false">
       <span className="route-status">{routeLine(s, hops)}</span>
+      {os && <span className="route-os">{osName(os)}</span>}
       {route.length > 0 && (
         <span className="route-line" aria-hidden="true">
           {route.map((p, i) => (

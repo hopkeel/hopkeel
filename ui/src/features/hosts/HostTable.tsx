@@ -1,12 +1,18 @@
 import { Menu } from "@base-ui/react/menu";
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { HostSummary } from "../../bindings";
+import { STATUS_LABEL } from "../../app/tabInfo";
 import { useHosts } from "../../state/hosts";
+import { useOsCache } from "../os/osCache";
+import { osGlyph, osName } from "../os/osGlyph";
+import { OsMark } from "../os/OsGlyph";
 
 type Props = {
   hosts: HostSummary[];
   view: "list" | "grid";
   connected: Set<string>;
+  /** Hosts with a session still connecting: their OS glyph carries the connecting badge. */
+  connecting?: ReadonlySet<string>;
   onOpen: (id: string) => void;
   onEdit: (id: string) => void;
   onDuplicate: (id: string) => void;
@@ -38,8 +44,11 @@ export function guardExternalDrops(doc: Document) {
 
 export const route = (h: HostSummary) => [...h.chain_labels, h.hostname].join(" › ");
 
+const NONE: ReadonlySet<string> = new Set();
+
 export function HostTable(p: Props) {
-  const { hosts, view, connected, onSelectionChange } = p;
+  const { hosts, view, connected, connecting = NONE, onSelectionChange } = p;
+  const osCache = useOsCache((s) => s.entries);
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [focus, setFocus] = useState(0);
   /** The last row clicked or arrowed to; drives the details panel when nothing is selected. */
@@ -164,14 +173,19 @@ export function HostTable(p: Props) {
       onChange={() => select(toggled(h.id), current)}
     />
   );
-  const dot = (h: HostSummary) => (
-    <span
-      className="ht-dot"
-      data-on={connected.has(h.id)}
-      title={connected.has(h.id) ? "Connected" : undefined}
-      aria-label={connected.has(h.id) ? "connected" : undefined}
-    />
-  );
+  // The OS glyph before the name ("?" until detected); the state badge only while connected or connecting.
+  const dot = (h: HostSummary) => {
+    const os = osCache[h.id];
+    const state = connected.has(h.id) ? "up" : connecting.has(h.id) ? "connecting" : undefined;
+    const name = os ? osName(os) : "OS not detected yet";
+    return (
+      <OsMark
+        glyph={osGlyph(os ?? null)}
+        label={state ? `${name}, ${STATUS_LABEL[state].toLowerCase()}` : name}
+        state={state}
+      />
+    );
+  };
   const tags = (h: HostSummary) =>
     h.tags.map((t) => (
       <span key={t} className="tag">

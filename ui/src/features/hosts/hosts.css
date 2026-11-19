@@ -305,6 +305,7 @@ textarea {
   background: color-mix(in srgb, var(--text) 4%, transparent);
 }
 [role="row"]:is([aria-selected="true"], [aria-current="true"]) {
+  --osg-cut: var(--selected-bg);
   background: var(--selected-bg);
   outline: 1px solid var(--selected-line);
   outline-offset: -1px;
@@ -319,18 +320,6 @@ textarea {
   gap: 8px;
   font-weight: 500;
 }
-.ht-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
-  border: 1px solid var(--text-dim);
-  box-sizing: border-box;
-  flex-shrink: 0;
-}
-.ht-dot[data-on="true"] {
-  background: var(--accent);
-  border-color: var(--accent);
-}
 .tag {
   display: inline-block;
   margin-right: 6px;
@@ -344,6 +333,7 @@ textarea {
   gap: 12px;
 }
 .tile {
+  --osg-cut: var(--surface);
   display: flex;
   flex-direction: column;
   gap: 8px;

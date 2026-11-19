@@ -85,9 +85,11 @@ function Ask({
   );
 }
 
+type Sessions = Readonly<ReturnType<typeof useSessions.getState>["sessions"]>;
+const hostsIn = (sessions: Sessions, state: "up" | "connecting") =>
+  Object.values(sessions).flatMap((s) => (s.state === state && s.hostId ? [s.hostId] : []));
 /** Ids of hosts with a live session. */
-const connectedHosts = (sessions: Readonly<ReturnType<typeof useSessions.getState>["sessions"]>) =>
-  Object.values(sessions).flatMap((s) => (s.state === "up" && s.hostId ? [s.hostId] : []));
+const connectedHosts = (sessions: Sessions) => hostsIn(sessions, "up");
 
 // Stable so the editors, which reload when `folder` changes, do not reload on every render.
 const ROOT: string[] = [];
@@ -101,6 +103,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const refresh = useHosts((s) => s.refresh);
   // Only the connected host ids: progress and warnings of a session never re-render the list (P-02).
   const connectedIds = useSessions(useShallow((s) => connectedHosts(s.sessions)));
+  const connectingIds = useSessions(useShallow((s) => hostsIn(s.sessions, "connecting")));
   const [sel, setSel] = useState<Sel>({ kind: "folder", path: [] });
   const [view, setView] = useState<"list" | "grid">("list");
   const [filter, setFilter] = useState("");
@@ -121,6 +124,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   );
 
   const connected = useMemo(() => new Set(connectedIds), [connectedIds]);
+  const connecting = useMemo(() => new Set(connectingIds), [connectingIds]);
   // Recent changes when a session opens or goes up (the backend records it when connect returns), so reload then.
   useEffect(() => {
     refresh();
@@ -287,6 +291,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           onSelectionChange={(ids, current) => setPicked({ sel: ids, current })}
           view={view}
           connected={connected}
+          connecting={connecting}
           onOpen={open}
           onEdit={(id) => setDlg({ k: "host", id })}
           onDuplicate={duplicate}

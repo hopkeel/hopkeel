@@ -1,0 +1,38 @@
+/* OS glyph, 16px. Between --text and --text-dim, so it follows the app theme and, on the active terminal tab,
+   the terminal theme's remapped tokens. */
+.osg {
+  position: relative;
+  display: inline-flex;
+  flex-shrink: 0;
+  width: 16px;
+  height: 16px;
+  color: color-mix(in srgb, var(--text) 50%, var(--text-dim));
+}
+.osg > svg {
+  display: block;
+}
+/* Corner badge: the A-07 dot shapes (app.css), cut out of the glyph by a ring in the colour behind it.
+   Each surface sets --osg-cut (tabs in app.css, host rows in hosts.css). */
+.osg .dot {
+  position: absolute;
+  right: -3px;
+  bottom: -3px;
+  border: 1.5px solid var(--osg-cut, var(--ground));
+}
+.osg .dot:is([data-state="connecting"], [data-state="idle"], [data-state="closed"]) {
+  background: var(--osg-cut, var(--ground));
+}
+.osg .dot[data-state="connecting"] {
+  border-color: var(--accent);
+}
+.osg .dot[data-state="idle"] {
+  border: 1.4px dashed var(--idle);
+}
+.osg .dot[data-state="closed"] {
+  border: 1.4px solid var(--text-dim);
+}
+.osg .dot[data-state="failed"] {
+  width: 6px;
+  height: 6px;
+  border: 0;
+}

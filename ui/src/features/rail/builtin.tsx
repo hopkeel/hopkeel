@@ -2,6 +2,9 @@ import type { ReactNode } from "react";
 import { chainHops, hopStatus, isDirect } from "../../app/tabInfo";
 import type { ChainProgressDto } from "../../bindings";
 import { AUTH } from "../hosts/common";
+import { useHostOs } from "../os/osCache";
+import { osGlyph, osName } from "../os/osGlyph";
+import { OsGlyph } from "../os/OsGlyph";
 import { registerRailCard } from "./cards";
 import type { RailCardCtx } from "./cards";
 
@@ -14,6 +17,42 @@ const Row = ({ k, mono, children }: { k: ReactNode; mono?: boolean; children: Re
     <dd className={mono ? "mono" : undefined}>{children}</dd>
   </div>
 );
+
+/** "today 10:02", "yesterday 18:40", else the date: when the OS was last detected. */
+export function detectedWhen(at: number, now = Date.now()) {
+  const d = new Date(at);
+  const day = (t: number) => new Date(t).toDateString();
+  const hm = `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+  if (day(at) === day(now)) return `today ${hm}`;
+  if (day(at) === day(now - 86_400_000)) return `yesterday ${hm}`;
+  return d.toLocaleDateString();
+}
+
+/** OS, Kernel and Detected rows for a saved host; nothing until its OS has been detected. */
+function OsRows({ hostId }: { hostId: string }) {
+  const os = useHostOs(hostId);
+  if (!os) return null;
+  return (
+    <>
+      <Row k="OS">
+        <span className="rail-os">
+          <span className="osg">
+            <OsGlyph glyph={osGlyph(os)} />
+          </span>
+          {osName(os)}
+        </span>
+      </Row>
+      {os.kernel && (
+        <Row k="Kernel" mono>
+          {[os.kernel, os.arch].filter(Boolean).join(" · ")}
+        </Row>
+      )}
+      <Row k="Detected">
+        <span className="dim">on connect, {detectedWhen(os.detectedAt)}</span>
+      </Row>
+    </>
+  );
+}
 
 /** The rail's own lowercase wording for a hop, as on the board ("bastion-eu up"). */
 const HOP = { Connecting: "connecting", Authenticating: "authenticating", Up: "up" } as const;
@@ -35,6 +74,7 @@ registerRailCard({
         <Row k="Address" mono>
           {h.hostname}:{h.port}
         </Row>
+        <OsRows hostId={h.id} />
         {h.folder.length > 0 && <Row k="Folder">{h.folder.join(" / ")}</Row>}
         {h.tags.length > 0 && <Row k="Tags">{h.tags.map((t) => `#${t}`).join(" ")}</Row>}
       </dl>

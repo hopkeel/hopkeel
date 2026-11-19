@@ -4,6 +4,7 @@ import type { Terminal } from "@xterm/xterm";
 import { toAppError } from "../../app/guards";
 import { commands, type SessionEvent } from "../../bindings";
 import { useSessions } from "../../state/sessions";
+import { rememberOs } from "../os/osCache";
 import { createFrameBatcher } from "./frameBatcher";
 
 /** Connects `tabId` once `term` exists (unless it is idle), and again on each reconnect (attempt change). */
@@ -34,7 +35,10 @@ export function useSession(tabId: string, term: Terminal | null) {
     };
     const onEvent = new Channel<SessionEvent>();
     onEvent.onmessage = (ev) => {
-      if (!disposed) useSessions.getState().applyEvent(tabId, ev, attempt);
+      if (disposed) return;
+      useSessions.getState().applyEvent(tabId, ev, attempt);
+      // Quick-connect targets are not cached.
+      if (ev.type === "OsDetected" && target.hostId) rememberOs(target.hostId, ev.data);
     };
 
     const enc = new TextEncoder();
