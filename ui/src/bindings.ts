@@ -44,6 +44,7 @@ export const commands = {
 	saveHost: (form: HostForm, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_host", { form }, options),
 	deleteHost: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_host", { id }, options),
 	moveHost: (id: string, folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_host", { id, folder }, options),
+	moveFolder: (from: string[], toParent: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_folder", { from, toParent }, options),
 	getFolderSettings: (folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<FolderSettingsForm>("get_folder_settings", { folder }, options),
 	saveFolderSettings: (folder: string[], form: FolderSettingsForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_folder_settings", { folder, form }, options),
 	listIdentities: (options?: InvokeOptions) => __TAURI_INVOKE<IdentitySummary[]>("list_identities", undefined, options),

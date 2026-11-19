@@ -1,6 +1,9 @@
 import { useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { commands } from "../../bindings";
-import { bulk, useHosts } from "../../state/hosts";
+import { moveFolderPrefs } from "../../extensions/prefs";
+import { bulk, errText, useHosts } from "../../state/hosts";
+import { FOLDER_MIME } from "./HostTable";
+import { parseViewQuery } from "./viewQuery";
 
 export type Sel =
   { kind: "recent" } | { kind: "connected" } | { kind: "view"; id: string } | { kind: "folder"; path: string[] };
@@ -27,9 +30,33 @@ function buildTree(paths: string[][]): Node[] {
 }
 
 /**
- * Moves the dragged host rows into `target`. Folders are not draggable: moving hosts alone would
- * leave the folder's `_folder.toml` behind and change how they connect (folder move is M2).
+ * Moves folder `from` (hosts, settings and tunnels with it) under `toParent`. Returns a notice: the error,
+ * or that a saved view still names the old path (views are not rewritten); null on a quiet success.
  */
+export async function moveFolderTo(from: string[], toParent: string[]): Promise<{ msg: string | null; to?: string[] }> {
+  const old = from.join("/").toLowerCase();
+  const named = useHosts
+    .getState()
+    .views.filter((v) =>
+      parseViewQuery(v.query).some(
+        (t) => t.k === "folder" && (t.v.toLowerCase() === old || t.v.toLowerCase().startsWith(`${old}/`)),
+      ),
+    );
+  try {
+    await commands.moveFolder(from, toParent);
+  } catch (e) {
+    return { msg: errText(e) };
+  }
+  const to = [...toParent, ...from.slice(-1)];
+  moveFolderPrefs(from, to);
+  await useHosts.getState().refresh();
+  const msg = named.length
+    ? `Moved. ${named.map((v) => v.label).join(", ")} still filters on ${from.join("/")}.`
+    : null;
+  return { msg, to };
+}
+
+/** Moves the dragged host rows into `target`. */
 export async function dropOn(target: string[]) {
   const { dragging } = useHosts.getState();
   useHosts.setState({ dragging: [] });
@@ -45,9 +72,20 @@ type Props = {
   onOpenKeychain: () => void;
   /** Non-blocking notice after a drop, e.g. which hosts failed to move. */
   onError: (e: string | null) => void;
+  /** After a folder moved, so the caller can follow it. */
+  onFolderMoved?: (from: string[], to: string[]) => void;
 };
 
-export function FolderTree({ sel, onSelect, connectedCount, extraFolders, onNewView, onOpenKeychain, onError }: Props) {
+export function FolderTree({
+  sel,
+  onSelect,
+  connectedCount,
+  extraFolders,
+  onNewView,
+  onOpenKeychain,
+  onError,
+  onFolderMoved,
+}: Props) {
   const hosts = useHosts((s) => s.hosts);
   const views = useHosts((s) => s.views);
   const vault = useHosts((s) => s.vault);
@@ -105,8 +143,13 @@ export function FolderTree({ sel, onSelect, connectedCount, extraFolders, onNewV
       onDrop: async (e: DragEvent) => {
         e.preventDefault();
         setOver(null);
-        const err = await dropOn(drop);
-        onError(err);
+        const raw = e.dataTransfer?.getData(FOLDER_MIME);
+        if (!raw) return onError(await dropOn(drop));
+        const from = JSON.parse(raw) as string[];
+        if (from.slice(0, -1).join("/") === drop.join("/")) return; // already there
+        const r = await moveFolderTo(from, drop);
+        onError(r.msg);
+        if (r.to) onFolderMoved?.(from, r.to);
       },
     };
     return (
@@ -117,6 +160,14 @@ export function FolderTree({ sel, onSelect, connectedCount, extraFolders, onNewV
         aria-level={opts.level ?? 1}
         tabIndex={tabStop === k ? 0 : -1}
         className={`ti${opts.drop ? " drop-target" : ""}`}
+        draggable={n ? true : undefined}
+        onDragStart={
+          n &&
+          ((e: DragEvent) => {
+            e.dataTransfer.setData(FOLDER_MIME, JSON.stringify(n.path));
+            e.dataTransfer.effectAllowed = "move";
+          })
+        }
         data-over={over === k}
         style={{ paddingLeft: 10 + ((opts.level ?? 1) - 1) * 14 }}
         onClick={() => onSelect(s)}

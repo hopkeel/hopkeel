@@ -1,8 +1,12 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("../../bindings", () => ({
-  commands: { moveHost: vi.fn(async () => null), listHosts: vi.fn(async () => []) },
+  commands: {
+    moveHost: vi.fn(async () => null),
+    moveFolder: vi.fn(async () => null),
+    listHosts: vi.fn(async () => []),
+  },
 }));
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
@@ -37,15 +41,31 @@ beforeEach(() => {
   useHosts.setState({ hosts: [h("a", ["prod", "db"]), h("b", ["staging"])], views: [], dragging: [] });
 });
 
-it("folder treeitems are not draggable and dropping a folder payload does nothing", () => {
+const fakeTransfer = () => {
+  const d: Record<string, string> = {};
+  return {
+    setData: (k: string, v: string) => void (d[k] = v),
+    getData: (k: string) => d[k] ?? "",
+    get types() {
+      return Object.keys(d);
+    },
+    effectAllowed: "",
+  };
+};
+
+it("drag folder onto folder calls moveFolder", async () => {
+  vi.mocked(commands.moveFolder).mockClear();
   render(<FolderTree {...props} sel={{ kind: "folder", path: [] }} />);
   const prod = screen.getByRole("treeitem", { name: /^prod/ });
-  expect(prod).not.toHaveAttribute("draggable", "true");
-  fireEvent.dragStart(prod);
-  const staging = screen.getByRole("treeitem", { name: /^staging/ });
-  fireEvent.dragOver(staging);
-  fireEvent.drop(staging);
+  expect(prod).toHaveAttribute("draggable", "true");
+  const dataTransfer = fakeTransfer();
+  const { refresh } = useHosts.getState();
+  useHosts.setState({ refresh: async () => {} });
+  fireEvent.dragStart(prod, { dataTransfer });
+  fireEvent.drop(screen.getByRole("treeitem", { name: /^staging/ }), { dataTransfer });
+  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["prod"], ["staging"]));
   expect(commands.moveHost).not.toHaveBeenCalled();
+  useHosts.setState({ refresh });
 });
 
 it("tab stop falls back to the first treeitem when the selected one disappears", () => {

@@ -94,3 +94,17 @@ export function extensionRunsOn(id: string, host: HostSummary | null): boolean |
     w.folders.map(bare).some((f) => f !== "" && (path === f || path.startsWith(`${f}/`)))
   );
 }
+
+/** A folder moved on this device's vault: rewrite the "where it runs" folder entries that name it or a subfolder. */
+export function moveFolderPrefs(from: string[], to: string[]) {
+  const [f, t] = [from.join("/"), to.join("/")];
+  for (const [id, p] of Object.entries(useExtStore.getState())) {
+    const w = p.where;
+    if (w?.mode !== "match") continue;
+    const folders = w.folders.map((x) => {
+      const b = bare(x);
+      return b === f || b.startsWith(`${f}/`) ? t + b.slice(f.length) : x;
+    });
+    if (folders.some((x, i) => x !== w.folders[i])) savePrefs(id, { where: { ...w, folders } });
+  }
+}

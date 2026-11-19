@@ -7,7 +7,7 @@ import { onOpenEditor } from "../../state/ui";
 import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
 import { FolderSettingsEditor } from "./FolderSettingsEditor";
-import { FolderTree, selKey, type Sel } from "./FolderTree";
+import { FolderTree, moveFolderTo, selKey, type Sel } from "./FolderTree";
 import { HostEditor, splitPath } from "./HostEditor";
 import { HostTable } from "./HostTable";
 import { ImportDialog } from "./ImportDialog";
@@ -25,7 +25,8 @@ type Dlg =
   | { k: "move"; ids: string[] }
   | { k: "tag"; ids: string[] }
   | { k: "delete"; id: string }
-  | { k: "newfolder" };
+  | { k: "newfolder" }
+  | { k: "movefolder" };
 
 /** One text field and a submit; for Move to…, Add tag and New folder. */
 function Ask({
@@ -188,6 +189,15 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           ? (viewForm?.label ?? "View")
           : null;
 
+  // The folder open in the tab moved (or sits inside one that did): follow it to its new path.
+  function follow(from: string[], to: string[]) {
+    setSel((s) =>
+      s.kind === "folder" && from.every((x, i) => s.path[i] === x)
+        ? { kind: "folder", path: [...to, ...s.path.slice(from.length)] }
+        : s,
+    );
+  }
+
   async function duplicate(id: string) {
     setErr(
       await mutate(async () => {
@@ -210,6 +220,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         onNewView={() => setDlg({ k: "view", view: null })}
         onOpenKeychain={() => onOpenTool("tool:keychain")}
         onError={setNotice}
+        onFolderMoved={follow}
       />
       <main className="hosts-main canvas fade-in" key={selKey(sel)} aria-label="Hosts list">
         <LoadErrorsBanner />
@@ -252,9 +263,14 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
               </button>
             </div>
             {sel.kind === "folder" && path.length > 0 && (
-              <button className="btn btn-sm" onClick={() => setDlg({ k: "folder" })}>
-                Folder settings
-              </button>
+              <>
+                <button className="btn btn-sm" onClick={() => setDlg({ k: "folder" })}>
+                  Folder settings
+                </button>
+                <button className="btn btn-sm" onClick={() => setDlg({ k: "movefolder" })}>
+                  Move folder…
+                </button>
+              </>
             )}
             {sel.kind === "view" && viewForm && (
               <button className="btn btn-sm" onClick={() => setDlg({ k: "view", view: viewForm })}>
@@ -336,6 +352,22 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           onClose={() => setDlg(null)}
           onSubmit={async (v) => {
             setNotice(await bulk(dlg.ids, (id) => commands.moveHost(id, splitPath(v))));
+            return null;
+          }}
+        />
+      )}
+      {dlg?.k === "movefolder" && (
+        <Ask
+          title={`Move ${path.join("/")}`}
+          label="Into folder (blank for the top level)"
+          options={allFolders}
+          action="Move"
+          onClose={() => setDlg(null)}
+          onSubmit={async (v) => {
+            const r = await moveFolderTo(path, splitPath(v));
+            if (!r.to) return r.msg;
+            follow(path, r.to);
+            setNotice(r.msg);
             return null;
           }}
         />

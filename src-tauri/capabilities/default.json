@@ -41,6 +41,7 @@
     "allow-save-host",
     "allow-delete-host",
     "allow-move-host",
+    "allow-move-folder",
     "allow-get-folder-settings",
     "allow-save-folder-settings",
     "allow-list-identities",

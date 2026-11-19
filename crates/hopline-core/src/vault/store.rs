@@ -604,6 +604,140 @@ impl Vault {
         let msg = format!("{} -> {}", subject(&old), folder_label(folder));
         self.commit("host", "move", p, Some(msg))
     }
+    /// Moves folder `from` (its hosts, nested `_folder.toml` files and folder tunnels) under
+    /// `to_parent` as one batch and one commit. Conflict if the target exists or `to_parent`
+    /// is inside `from`; not found if `from` holds no host or settings. A failure part way
+    /// restores the files and the in-memory state, and nothing is committed.
+    pub fn move_folder(
+        &mut self,
+        from: &FolderPath,
+        to_parent: &FolderPath,
+    ) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let under = |f: &FolderPath, base: &FolderPath| f.segments().starts_with(base.segments());
+        let name = from
+            .segments()
+            .last()
+            .ok_or_else(|| CoreError::Conflict("the top level cannot be moved".into()))?;
+        if under(to_parent, from) {
+            return Err(CoreError::Conflict(format!(
+                "{} is inside {}",
+                folder_label(to_parent),
+                folder_label(from)
+            )));
+        }
+        let to = FolderPath::new([to_parent.segments(), std::slice::from_ref(name)].concat())?;
+        let rebase = |f: &FolderPath| {
+            FolderPath::new([to.segments(), &f.segments()[from.segments().len()..]].concat())
+        };
+        let host_ids: Vec<_> = self
+            .hosts()
+            .filter(|(f, _)| under(f, from))
+            .map(|(_, h)| h.id)
+            .collect();
+        let settings: Vec<_> = self
+            .folders
+            .keys()
+            .filter(|f| under(f, from))
+            .cloned()
+            .collect();
+        if host_ids.is_empty() && settings.is_empty() {
+            return Err(CoreError::NotFound(folder_label(from)));
+        }
+        let taken = self.hosts().any(|(f, _)| under(f, &to))
+            || self.folders.keys().any(|f| under(f, &to))
+            || settings
+                .iter()
+                .any(|f| rebase(f).is_ok_and(|n| self.guard.occupied(&folder_settings_file(&n))));
+        if taken {
+            return Err(CoreError::Conflict(format!(
+                "{} already exists",
+                folder_label(&to)
+            )));
+        }
+        let tunnel_ids: Vec<_> = self
+            .tunnels()
+            .filter(|t| t.folder.as_ref().is_some_and(|f| under(f, from)))
+            .map(|t| t.id)
+            .collect();
+        // Undo data: every file the move can touch, and the in-memory state.
+        let mut saved = std::collections::HashMap::new();
+        let old_files = host_ids
+            .iter()
+            .filter_map(|id| self.hosts.path_of(*id))
+            .chain(tunnel_ids.iter().filter_map(|id| self.tunnels.path_of(*id)))
+            .chain(settings.iter().map(folder_settings_file));
+        for rel in old_files {
+            saved.insert(rel.clone(), self.guard.read(&rel)?);
+        }
+        let mem = (
+            self.hosts.items.clone(),
+            self.tunnels.items.clone(),
+            self.folders.clone(),
+        );
+        let msg = format!("move: {} → {}", folder_label(from), folder_label(&to));
+        let res = self.batch(
+            |_| msg,
+            |v| {
+                let res = (|| {
+                    for id in &host_ids {
+                        let at = v
+                            .host_folder(*id)
+                            .cloned()
+                            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
+                        v.move_host(*id, &rebase(&at)?)?;
+                    }
+                    for f in &settings {
+                        let s = v.folders.get(f).cloned().unwrap_or_default();
+                        let (old, new) = (folder_settings_file(f), rebase(f)?);
+                        v.guard.write(
+                            &folder_settings_file(&new),
+                            &toml::to_string(&s).map_err(|e| CoreError::Parse(e.to_string()))?,
+                        )?;
+                        v.guard.remove(&old)?;
+                        v.folders.remove(f);
+                        v.folders.insert(new.clone(), s);
+                        v.commit(
+                            "folder",
+                            "move",
+                            vec![old, folder_settings_file(&new)],
+                            None,
+                        )?;
+                    }
+                    for id in &tunnel_ids {
+                        let mut t = v
+                            .tunnel(*id)
+                            .cloned()
+                            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
+                        t.folder = t.folder.as_ref().map(&rebase).transpose()?;
+                        v.put_tunnel(t)?;
+                    }
+                    Ok(v.batch.clone().unwrap_or_default())
+                })();
+                if res.is_err() {
+                    for rel in v.batch.clone().unwrap_or_default() {
+                        // Best effort: put the old bytes back, drop files the move created.
+                        let _ = match saved.get(&rel) {
+                            Some(b) => v.guard.write(&rel, b),
+                            None => v.guard.remove(&rel),
+                        };
+                    }
+                    (v.hosts.items, v.tunnels.items, v.folders) = mem;
+                }
+                res
+            },
+        );
+        if res.is_ok() {
+            // Emptied directories; a later move back must not meet them. Deepest first.
+            let mut dirs: Vec<_> = saved.keys().filter_map(|p| p.parent()).collect();
+            dirs.sort_by_key(|d| std::cmp::Reverse(d.components().count()));
+            dirs.dedup();
+            for d in dirs.into_iter().filter(|d| d.starts_with(HOSTS_DIR)) {
+                let _ = fs::remove_dir(self.guard.root.join(d));
+            }
+        }
+        res
+    }
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
         let p = self.hosts.delete(&self.guard, id)?;
         self.commit("host", "delete", p, None)

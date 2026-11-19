@@ -873,3 +873,113 @@ fn delete_tunnel_removes_it() {
     v.delete_tunnel(t.id).unwrap();
     assert_eq!(Vault::open(d.path()).unwrap().tunnels().count(), 0);
 }
+
+fn commits(d: &Path) -> (usize, String) {
+    let git = |args: &[&str]| {
+        let o = std::process::Command::new("git")
+            .arg("-C")
+            .arg(d)
+            .args(args)
+            .output()
+            .unwrap();
+        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    };
+    (
+        git(&["rev-list", "--count", "HEAD"]).parse().unwrap(),
+        git(&["log", "-1", "--format=%s"]),
+    )
+}
+
+fn env_settings(k: &str, val: &str) -> FolderSettings {
+    FolderSettings {
+        env: Some(BTreeMap::from([(k.to_string(), val.to_string())])),
+        ..Default::default()
+    }
+}
+
+#[test]
+fn move_folder_moves_hosts_and_settings_in_one_commit() {
+    let (d, mut v) = new_vault();
+    let (a, b) = (host("A"), host("B"));
+    v.put_host(&folder(&["prod"]), a.clone()).unwrap();
+    v.put_host(&folder(&["prod", "db"]), b.clone()).unwrap();
+    set_folder(&mut v, &["prod"], env_settings("K", "1"));
+    set_folder(&mut v, &["prod", "db"], env_settings("D", "2"));
+    let t = tunnel("metrics", None, Some(folder(&["prod", "db"])));
+    v.put_tunnel(t.clone()).unwrap();
+    v.put_host(&folder(&["infra"]), host("Z")).unwrap();
+    let (n, _) = commits(d.path());
+    let paths = v
+        .move_folder(&folder(&["prod"]), &folder(&["infra"]))
+        .unwrap();
+    assert!(paths.contains(&PathBuf::from("hosts/infra/prod/_folder.toml")));
+    let (n2, msg) = commits(d.path());
+    assert_eq!((n2, msg.as_str()), (n + 1, "move: prod → infra/prod"));
+    let v = Vault::open(d.path()).unwrap();
+    assert!(!d.path().join("hosts/prod").exists());
+    let at = |id| v.hosts().find(|(_, h)| h.id == id).unwrap().0.clone();
+    assert_eq!(at(a.id), folder(&["infra", "prod"]));
+    assert_eq!(at(b.id), folder(&["infra", "prod", "db"]));
+    assert!(v
+        .folder_settings(&folder(&["infra", "prod", "db"]))
+        .is_some());
+    assert!(v.folder_settings(&folder(&["prod"])).is_none());
+    assert_eq!(
+        v.tunnel(t.id).unwrap().folder,
+        Some(folder(&["infra", "prod", "db"]))
+    );
+}
+
+#[test]
+fn move_into_self_is_conflict() {
+    let (_d, mut v) = new_vault();
+    v.put_host(&folder(&["prod", "db"]), host("A")).unwrap();
+    for to in [folder(&["prod"]), folder(&["prod", "db"])] {
+        assert!(matches!(
+            v.move_folder(&folder(&["prod"]), &to),
+            Err(CoreError::Conflict(_))
+        ));
+    }
+}
+
+#[test]
+fn move_onto_existing_is_conflict() {
+    let (d, mut v) = new_vault();
+    v.put_host(&folder(&["a", "x"]), host("A")).unwrap();
+    v.put_host(&folder(&["b", "x"]), host("B")).unwrap();
+    let before = commits(d.path());
+    assert!(matches!(
+        v.move_folder(&folder(&["a", "x"]), &folder(&["b"])),
+        Err(CoreError::Conflict(_))
+    ));
+    assert_eq!(commits(d.path()), before);
+    assert!(matches!(
+        v.move_folder(&folder(&["nope"]), &folder(&["b"])),
+        Err(CoreError::NotFound(_))
+    ));
+}
+
+#[test]
+fn inheritance_follows_folder() {
+    let (_d, mut v) = new_vault();
+    let h = host("A");
+    set_folder(&mut v, &["p1"], env_settings("P", "one"));
+    set_folder(&mut v, &["p2"], env_settings("P", "two"));
+    set_folder(&mut v, &["p1", "s"], env_settings("S", "x"));
+    v.put_host(&folder(&["p1", "s"]), h.clone()).unwrap();
+    let env = |v: &Vault| v.resolve_host(h.id).unwrap().env;
+    let before = env(&v);
+    // Different parent chain: the moved folder keeps its own settings, takes the new parent's.
+    v.move_folder(&folder(&["p1", "s"]), &folder(&["p2"]))
+        .unwrap();
+    let after = env(&v);
+    assert_eq!(after.get("S").map(String::as_str), Some("x"));
+    assert_eq!(before.get("P").map(String::as_str), Some("one"));
+    assert_eq!(after.get("P").map(String::as_str), Some("two"));
+    // Equal parent chains: resolves the same.
+    set_folder(&mut v, &["p3"], env_settings("P", "two"));
+    let before = env(&v);
+    v.move_folder(&folder(&["p2", "s"]), &folder(&["p3"]))
+        .unwrap();
+    assert_eq!(env(&v), before);
+}

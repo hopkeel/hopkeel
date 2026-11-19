@@ -1088,6 +1088,39 @@ mod owner_tests {
     }
 
     #[tokio::test]
+    async fn moving_a_folder_keeps_its_tunnel_run_and_rewrites_the_folder() {
+        let (_m, port) = mute();
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let h = host_at(&s, &["prod"], port);
+        let id = s.save_tunnel(form(None, Some(&["prod"]))).unwrap();
+        let (seen, sink) = recorder();
+        s.start_tunnel(rec_seen(&seen), id, Some(h), false, sink)
+            .unwrap();
+        s.move_folder(vec!["prod".into()], vec!["infra".into()])
+            .unwrap();
+        assert_eq!(guard(&s.tunnels.runs).len(), 1, "the run survives");
+        let rows = s.list_tunnels().unwrap();
+        assert_eq!(
+            rows[0].folder,
+            Some(vec!["infra".to_string(), "prod".to_string()])
+        );
+        assert!(!stopped(&seen));
+        assert_eq!(
+            s.move_folder(vec!["infra".into()], vec!["infra".into(), "prod".into()])
+                .unwrap_err()
+                .kind,
+            "Conflict"
+        );
+        assert_eq!(
+            s.move_folder(vec!["bad/seg".into()], vec![])
+                .unwrap_err()
+                .kind,
+            "InvalidInput"
+        );
+    }
+
+    #[tokio::test]
     async fn deleting_a_failed_tunnel_reports_stopped() {
         // Nothing listens on port 1: the run ends in `error` at once.
         let (_d, s) = unlocked().await;

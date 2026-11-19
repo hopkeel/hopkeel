@@ -532,6 +532,17 @@ impl AppState {
         Ok(())
     }
 
+    pub fn move_folder(&self, from: Vec<String>, to_parent: Vec<String>) -> Result<()> {
+        let (from, to_parent) = (folder(from)?, folder(to_parent)?);
+        self.with(|u| {
+            u.vault.move_folder(&from, &to_parent)?;
+            Ok(())
+        })?;
+        // Hosts moved together with their folder: its tunnels' runs still apply.
+        self.prune_tunnel_runs();
+        Ok(())
+    }
+
     pub fn get_folder_settings(&self, path: Vec<String>) -> Result<FolderSettingsForm> {
         let path = folder(path)?;
         self.with(|u| {
@@ -744,6 +755,16 @@ pub async fn move_host(
     folder: Vec<String>,
 ) -> Result<()> {
     blocking(state.inner(), move |s| s.move_host(id, folder)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn move_folder(
+    state: State<'_, Arc<AppState>>,
+    from: Vec<String>,
+    to_parent: Vec<String>,
+) -> Result<()> {
+    blocking(state.inner(), move |s| s.move_folder(from, to_parent)).await
 }
 
 #[tauri::command]
