@@ -1,0 +1,187 @@
+//! Snippets: saved command text, optionally with `{{name}}` placeholders the UI fills in.
+use std::sync::Arc;
+
+use hopline_core::model::Snippet;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::State;
+
+use crate::error::{AppError, Result};
+use crate::state::{blocking, parse_id, AppState};
+
+const LABEL_MAX: usize = 80;
+const BODY_MAX: usize = 64 * 1024;
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct SnippetDto {
+    pub id: String,
+    pub label: String,
+    pub body: String,
+}
+
+#[derive(Debug, Clone, Deserialize, Type)]
+pub struct SnippetForm {
+    pub id: Option<String>,
+    pub label: String,
+    pub body: String,
+}
+
+impl AppState {
+    pub fn list_snippets(&self) -> Result<Vec<SnippetDto>> {
+        self.with(|u| {
+            Ok(u.vault
+                .snippets()
+                .map(|s| SnippetDto {
+                    id: s.id.to_string(),
+                    label: s.label.clone(),
+                    body: s.body.clone(),
+                })
+                .collect())
+        })
+    }
+
+    pub fn save_snippet(&self, form: SnippetForm) -> Result<String> {
+        let id = form.id.as_deref().map(parse_id).transpose()?;
+        let label = form.label.trim().to_string();
+        if label.is_empty() || label.chars().count() > LABEL_MAX {
+            return Err(AppError::invalid("label must be 1 to 80 characters"));
+        }
+        if form.body.is_empty() || form.body.len() > BODY_MAX {
+            return Err(AppError::invalid("body must be 1 to 64 KiB"));
+        }
+        self.with(|u| {
+            let id = id.unwrap_or_else(hopline_core::model::EntityId::new);
+            u.vault.put_snippet(Snippet {
+                id,
+                slug: String::new(),
+                label,
+                body: form.body,
+            })?;
+            Ok(id.to_string())
+        })
+    }
+
+    pub fn delete_snippet(&self, id: String) -> Result<()> {
+        let id = parse_id(&id)?;
+        self.with(|u| {
+            u.vault.delete_snippet(id)?;
+            Ok(())
+        })
+    }
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_snippets(state: State<'_, Arc<AppState>>) -> Result<Vec<SnippetDto>> {
+    blocking(state.inner(), move |s| s.list_snippets()).await
+}
+
+/// Returns the snippet id.
+#[tauri::command]
+#[specta::specta]
+pub async fn save_snippet(state: State<'_, Arc<AppState>>, form: SnippetForm) -> Result<String> {
+    blocking(state.inner(), move |s| s.save_snippet(form)).await
+}
+
+/// Refused with `Conflict` while a host or folder uses the snippet as its startup snippet.
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_snippet(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
+    blocking(state.inner(), move |s| s.delete_snippet(id)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::hosts::{FolderSettingsForm, HostForm};
+    use crate::state::test_support::*;
+
+    fn form(label: &str, body: &str) -> SnippetForm {
+        SnippetForm {
+            id: None,
+            label: label.into(),
+            body: body.into(),
+        }
+    }
+
+    #[tokio::test]
+    async fn save_validates_and_roundtrips() {
+        let (_d, s) = unlocked().await;
+        assert_eq!(
+            s.save_snippet(form("", "ls")).unwrap_err().kind,
+            "InvalidInput"
+        );
+        assert_eq!(
+            s.save_snippet(form(&"a".repeat(81), "ls"))
+                .unwrap_err()
+                .kind,
+            "InvalidInput"
+        );
+        assert_eq!(
+            s.save_snippet(form("a", "")).unwrap_err().kind,
+            "InvalidInput"
+        );
+        assert_eq!(
+            s.save_snippet(form("a", &"x".repeat(64 * 1024 + 1)))
+                .unwrap_err()
+                .kind,
+            "InvalidInput"
+        );
+        let id = s
+            .save_snippet(form("Tail", "tail -f {{file:/var/log/syslog}}"))
+            .unwrap();
+        let mut edit = form("Tail log", "tail -n 5 x");
+        edit.id = Some(id.clone());
+        assert_eq!(s.save_snippet(edit).unwrap(), id);
+        let l = s.list_snippets().unwrap();
+        assert_eq!((l.len(), l[0].label.as_str()), (1, "Tail log"));
+    }
+
+    #[tokio::test]
+    async fn delete_snippet_refused_while_used_as_startup() {
+        let (_d, s) = unlocked().await;
+        let id = s.save_snippet(form("Hello", "echo hi")).unwrap();
+        let host = s
+            .save_host(HostForm {
+                id: None,
+                label: "web".into(),
+                hostname: "web.example.com".into(),
+                port: None,
+                username: None,
+                folder: vec![],
+                identity: None,
+                no_identity: false,
+                jump: None,
+                env: Default::default(),
+                startup_snippet: Some(id.clone()),
+                tags: vec![],
+                terminal: None,
+                detect_os: None,
+            })
+            .unwrap();
+        let e = s.delete_snippet(id.clone()).unwrap_err();
+        assert_eq!(e.kind, "Conflict");
+        assert!(e.message.contains("web"), "{}", e.message);
+        assert_eq!(s.list_snippets().unwrap().len(), 1);
+
+        // A folder reference blocks too, and the message names it.
+        let mut h = s.get_host(host).unwrap();
+        h.startup_snippet = None;
+        s.save_host(h).unwrap();
+        s.save_folder_settings(
+            vec!["prod".into()],
+            FolderSettingsForm {
+                startup_snippet: Some(id.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let e = s.delete_snippet(id.clone()).unwrap_err();
+        assert!(e.message.contains("prod"), "{}", e.message);
+
+        s.save_folder_settings(vec!["prod".into()], FolderSettingsForm::default())
+            .unwrap();
+        s.delete_snippet(id).unwrap();
+        assert!(s.list_snippets().unwrap().is_empty());
+    }
+}

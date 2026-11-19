@@ -633,6 +633,26 @@ impl Vault {
         let p = self.snippets.put(&self.guard, &FolderPath::root(), e)?;
         self.committed("snippet", old, p)
     }
+    /// Refused while a host or folder names the snippet as its startup snippet.
+    pub fn delete_snippet(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
+        let user = self
+            .hosts()
+            .find(|(_, h)| h.startup_snippet == Some(id))
+            .map(|(_, h)| format!("host {}", h.label))
+            .or_else(|| {
+                self.folders
+                    .iter()
+                    .find(|(_, s)| s.startup_snippet == Some(id))
+                    .map(|(f, _)| format!("folder {}", folder_label(f)))
+            });
+        if let Some(user) = user {
+            return Err(CoreError::Conflict(format!(
+                "the snippet is the startup snippet of {user}"
+            )));
+        }
+        let p = self.snippets.delete(&self.guard, id)?;
+        self.commit("snippet", "delete", p, None)
+    }
     pub fn put_tunnel(&mut self, e: Tunnel) -> Result<Vec<PathBuf>> {
         let old = self.tunnels.path_of(e.id);
         let p = self.tunnels.put(&self.guard, &FolderPath::root(), e)?;

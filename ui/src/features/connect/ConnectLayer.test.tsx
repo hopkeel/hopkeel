@@ -17,6 +17,7 @@ const HOST: HostSummary = {
   tags: [],
   chain_labels: ["bastion-eu", "db-jump"],
   totp: false,
+  startup_snippet: null,
   username: null,
   identity: null,
   auth: null,

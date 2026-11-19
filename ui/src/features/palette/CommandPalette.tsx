@@ -2,6 +2,8 @@ import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
+import { useSnippets } from "../../state/snippets";
+import { activeBackendId, runInActive } from "../snippets/run";
 import { listCommands } from "./commands";
 import { fuzzy } from "./fuzzy";
 import { isQuick } from "./quick";
@@ -14,6 +16,8 @@ type Item = {
   label: string;
   shortcut?: string;
   disabled?: boolean;
+  /** Why it cannot run now. */
+  note?: string;
   run: () => void | Promise<unknown>;
 };
 
@@ -29,7 +33,11 @@ const rank = <T,>(xs: T[], score: (x: T) => number | null) =>
     .sort((a, b) => b.s - a.s)
     .map((r) => r.x);
 
-export function buildItems(q: string, hosts: ReturnType<typeof useHosts.getState>["hosts"]): Item[] {
+export function buildItems(
+  q: string,
+  hosts: ReturnType<typeof useHosts.getState>["hosts"],
+  snippets: ReturnType<typeof useSnippets.getState>["snippets"] = [],
+): Item[] {
   const hostItems = rank(hosts, (h) => {
     const scores = [h.label, h.folder.join("/"), h.hostname]
       .map((t) => fuzzy(q, t))
@@ -49,7 +57,16 @@ export function buildItems(q: string, hosts: ReturnType<typeof useHosts.getState
     disabled: c.disabled?.(),
     run: c.run,
   }));
-  const items = [...hostItems.slice(0, 40), ...actions];
+  const noTerminal = activeBackendId() === null;
+  const snippetItems = rank(snippets, (s) => fuzzy(q, `Run snippet: ${s.label}`)).map((s): Item => ({
+    id: `snippet:${s.id}`,
+    section: "Actions",
+    label: `Run snippet: ${s.label}`,
+    disabled: noTerminal,
+    note: noTerminal ? "Open a connected terminal first" : undefined,
+    run: () => runInActive(s),
+  }));
+  const items = [...hostItems.slice(0, 40), ...actions, ...snippetItems];
   if (
     q &&
     ((q.includes("@") && isQuick(q)) || (!hostItems.length && (isBareHost(q) || (/^\w+$/.test(q) && !actions.length))))
@@ -66,6 +83,9 @@ export function buildItems(q: string, hosts: ReturnType<typeof useHosts.getState
 
 export function CommandPalette({ onClose }: { onClose: () => void }) {
   const hosts = useHosts((s) => s.hosts);
+  const snippets = useSnippets((s) => s.snippets);
+  const refreshSnippets = useSnippets((s) => s.refresh);
+  useEffect(() => void refreshSnippets(), [refreshSnippets]);
   const [query, setQuery] = useState("");
   const [at, setAt] = useState(0);
   // Read before the input's autoFocus; Base UI would otherwise treat the input as the element to return to.
@@ -73,7 +93,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   const restore = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // StrictMode's simulated unmount schedules a restore; the remount cancels it, so only a real close restores.
   useEffect(() => clearTimeout(restore.current), []);
-  const items = useMemo(() => buildItems(query.trim(), hosts), [query, hosts]);
+  const items = useMemo(() => buildItems(query.trim(), hosts, snippets), [query, hosts, snippets]);
   const cur = Math.min(at, items.length - 1);
   useEffect(() => {
     document.getElementById(`pal-${items[cur]?.id}`)?.scrollIntoView?.({ block: "nearest" });
@@ -149,6 +169,7 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
                         onClick={() => run(it)}
                       >
                         <span>{it.label}</span>
+                        {it.note && <span className="dim">{it.note}</span>}
                         {it.shortcut && <kbd>{it.shortcut}</kbd>}
                       </div>
                     ))}

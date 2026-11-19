@@ -50,6 +50,11 @@ export const commands = {
 	getIdentity: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<IdentityView>("get_identity", { id }, options),
 	/**  Returns the identity id. A given password is sealed at once and never returned. */
 	saveIdentity: (form: IdentityForm, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_identity", { form }, options),
+	listSnippets: (options?: InvokeOptions) => __TAURI_INVOKE<SnippetDto[]>("list_snippets", undefined, options),
+	/**  Returns the snippet id. */
+	saveSnippet: (form: SnippetForm, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_snippet", { form }, options),
+	/**  Refused with `Conflict` while a host or folder uses the snippet as its startup snippet. */
+	deleteSnippet: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_snippet", { id }, options),
 	totpCode: (target: TotpTarget, options?: InvokeOptions) => __TAURI_INVOKE<TotpCode | null>("totp_code", { target }, options),
 	/**  `input` is a base32 key or an `otpauth://totp/` link; it is sealed and never returned. */
 	setTotp: (target: TotpTarget, input: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_totp", { target, input }, options),
@@ -177,6 +182,8 @@ export type HostSummary = {
 	terminal: TerminalForm | null,
 	/**  A one-time code resolves for this host (its own, its identity's or a folder's). */
 	totp: boolean,
+	/**  Resolved startup snippet (the host's, else the nearest folder's); run after the shell's first output. */
+	startup_snippet: string | null,
 };
 
 /**
@@ -373,6 +380,18 @@ export type SessionEvent = { type: "Progress"; data: ChainProgressDto } |
 { type: "Foreground"; data: {
 	name: string | null,
 } };
+
+export type SnippetDto = {
+	id: string,
+	label: string,
+	body: string,
+};
+
+export type SnippetForm = {
+	id: string | null,
+	label: string,
+	body: string,
+};
 
 export type TerminalForm = {
 	theme: string | null,

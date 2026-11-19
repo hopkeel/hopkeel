@@ -30,6 +30,7 @@ const h = (id: string): HostSummary => ({
   tags: [],
   chain_labels: [],
   totp: false,
+  startup_snippet: null,
   username: null,
   identity: null,
   auth: null,

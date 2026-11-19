@@ -35,6 +35,8 @@ pub struct HostSummary {
     pub terminal: Option<TerminalForm>,
     /// A one-time code resolves for this host (its own, its identity's or a folder's).
     pub totp: bool,
+    /// Resolved startup snippet (the host's, else the nearest folder's); run after the shell's first output.
+    pub startup_snippet: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -218,6 +220,10 @@ impl AppState {
                     let r = v.resolve_host(h.id).ok();
                     let terminal = r.as_ref().and_then(|r| r.terminal.clone()).map(Into::into);
                     let totp = r.as_ref().is_some_and(|r| r.totp.is_some());
+                    let startup_snippet = r
+                        .as_ref()
+                        .and_then(|r| r.startup_snippet)
+                        .map(|i| i.to_string());
                     let ident = r.and_then(|r| r.identity);
                     HostSummary {
                         id: h.id.to_string(),
@@ -238,6 +244,7 @@ impl AppState {
                         auth: ident.as_ref().map(|i| auth_type(&i.auth)),
                         terminal,
                         totp,
+                        startup_snippet,
                     }
                 })
                 .collect())

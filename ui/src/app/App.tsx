@@ -3,6 +3,8 @@ import { useShallow } from "zustand/shallow";
 import { commands, type AppStatus } from "../bindings";
 import { HostsTab } from "../features/hosts/HostsTab";
 import { Keychain } from "../features/hosts/Keychain";
+import { FillHost } from "../features/snippets/FillDialog";
+import { SnippetsTab } from "../features/snippets/SnippetsTab";
 import { guardExternalDrops } from "../features/hosts/HostTable";
 import { OPEN_DIALOG } from "../features/prompts/dialog";
 import { PromptHost } from "../features/prompts/PromptHost";
@@ -161,6 +163,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
           </div>
         ))}
       </div>
+      <FillHost />
     </div>
   );
 }
@@ -169,6 +172,8 @@ function ToolView({ id }: { id: ToolId }) {
   switch (id) {
     case "tool:keychain":
       return <Keychain />;
+    case "tool:snippets":
+      return <SnippetsTab />;
     case "tool:settings":
       return <Settings />;
     default: {

@@ -16,7 +16,7 @@ import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle } from "./tabInfo"
 import "./app.css";
 
 export const HOSTS = "hosts";
-export const TOOLS = { "tool:keychain": "Keychain", "tool:settings": "Settings" } as const;
+export const TOOLS = { "tool:keychain": "Keychain", "tool:snippets": "Snippets", "tool:settings": "Settings" } as const;
 export type ToolId = keyof typeof TOOLS;
 export const isToolId = (id: string): id is ToolId => Object.prototype.hasOwnProperty.call(TOOLS, id);
 

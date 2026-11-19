@@ -5,7 +5,9 @@ import { toAppError } from "../../app/guards";
 import { commands, type SessionEvent } from "../../bindings";
 import { useSessions } from "../../state/sessions";
 import { useSettings } from "../../state/tabs";
+import { useHosts } from "../../state/hosts";
 import { rememberOs } from "../os/osCache";
+import { runStartup } from "../snippets/run";
 import { createFrameBatcher } from "./frameBatcher";
 
 /** Connects `tabId` once `term` exists (unless it is idle), and again on each reconnect (attempt change). */
@@ -30,9 +32,23 @@ export function useSession(tabId: string, term: Terminal | null) {
       unacked = 0;
     };
     const batcher = createFrameBatcher((c, done) => term.write(c, done), undefined, ack);
+    // The host's startup snippet runs once per attempt, after the shell's first output (quick and local have none).
+    const startup = target.hostId
+      ? useHosts.getState().hosts.find((h) => h.id === target.hostId)?.startup_snippet
+      : null;
+    let sawOutput = false;
+    let started = false;
+    const maybeStartup = () => {
+      if (!startup || started || !sawOutput || !backendId || disposed) return;
+      started = true;
+      void runStartup(startup, backendId);
+    };
     const onData = new Channel<ArrayBuffer>();
     onData.onmessage = (buf) => {
-      if (!disposed) batcher.push(new Uint8Array(buf));
+      if (disposed) return;
+      batcher.push(new Uint8Array(buf));
+      sawOutput = true;
+      maybeStartup();
     };
     const onEvent = new Channel<SessionEvent>();
     onEvent.onmessage = (ev) => {
@@ -72,6 +88,7 @@ export function useSession(tabId: string, term: Terminal | null) {
         backendId = id;
         ack(0);
         useSessions.getState().markUp(tabId, id);
+        maybeStartup();
         // The size may have changed while connecting; the debounced resize was dropped then.
         if (term.cols !== c0 || term.rows !== r0) void commands.sessionResize(id, term.cols, term.rows).catch(() => {});
       },

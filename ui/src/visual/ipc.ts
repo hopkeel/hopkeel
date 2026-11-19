@@ -9,6 +9,7 @@ const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "host
   tags: [],
   chain_labels: [],
   totp: false,
+  startup_snippet: null,
   username: null,
   identity: null,
   auth: null,

@@ -4,6 +4,7 @@ import { useHosts } from "../../state/hosts";
 import { copyCode } from "../totp/useTotpCode";
 import { openLocal } from "../local/local";
 import { useSessions } from "../../state/sessions";
+import { useSnippets } from "../../state/snippets";
 import { suspendTabs } from "../../state/tabs";
 import { openEditor, resetOnLock, setCardsOpen, toggleRail, useUi } from "../../state/ui";
 import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
@@ -52,6 +53,12 @@ registerCommand({
   run: () => openEditor("identity"),
 });
 registerCommand({
+  id: "snippets.open",
+  title: "Snippets",
+  keywords: ["commands", "saved", "template", "manage"],
+  run: () => useUi.getState().openTool("tool:snippets"),
+});
+registerCommand({
   id: "import.ssh",
   title: "Import ~/.ssh/config",
   keywords: ["ssh", "config", "openssh"],
@@ -78,6 +85,7 @@ registerCommand({
       error: null,
       loaded: false,
     });
+    useSnippets.setState({ snippets: [] });
     resetOnLock();
     useUi.getState().onLocked();
   },
