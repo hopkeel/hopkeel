@@ -5,6 +5,7 @@ import { useHosts } from "../../state/hosts";
 import { setCardsOpen, useUi } from "../../state/ui";
 import { Checklist, GripIcon } from "./Checklist";
 import type { RailCard, RailCardCtx } from "./cards";
+import { runningByHost, useTunnels } from "../tunnels/store";
 import { isCollapsed, moveBy, moveCard, orderedCards, setCollapsed, setHidden, useRailPrefs } from "./prefs";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the built-in rail cards on load
 import "./builtin";
@@ -199,6 +200,8 @@ function RailCards({ tabId, hostId, session }: RailProps) {
   const hiddenMap = useRailPrefs((p) => p.hidden);
   const order = useRailPrefs((p) => p.order);
   const host = useHosts((s) => s.hosts.find((h) => h.id === hostId)) ?? null;
+  // Card summaries are plain functions; the Tunnels card's count lives in the tunnels store, so follow it here.
+  useTunnels((s) => (hostId ? (runningByHost(s.rows)[hostId] ?? 0) : 0));
   const [drop, setDrop] = useState<{ id: string; after: boolean } | null>(null);
   const [dragId, setDragId] = useState<string | null>(null);
   const drag: Drag = { id: dragId, drop, setId: setDragId, setDrop };

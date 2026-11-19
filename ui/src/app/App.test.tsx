@@ -12,6 +12,7 @@ vi.mock("../bindings", () => ({
   },
 }));
 vi.mock("../features/prompts/PromptHost", () => ({ PromptHost: () => null }));
+vi.mock("../features/tunnels/TunnelHost", () => ({ TunnelHost: () => null }));
 vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => <div>hosts-stub</div> }));
 vi.mock("../features/hosts/Keychain", () => ({ Keychain: () => null }));
 let crashFor: string | null = null;

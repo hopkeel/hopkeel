@@ -70,12 +70,12 @@ pub struct TunnelStatus {
     /// reach its target, or an accepted host key that was not saved).
     pub error: Option<String>,
     /// Bytes since the run started: local side towards SSH.
-    // Bytes: exact in a JS number up to 8 PiB.
-    #[specta(type = f64)]
+    // TS `number` (u32 is only how specta is told so): the JSON number stays exact up to 8 PiB.
+    #[specta(type = u32)]
     pub up: u64,
     /// Bytes since the run started: SSH towards the local side.
-    // Bytes: exact in a JS number up to 8 PiB.
-    #[specta(type = f64)]
+    // TS `number` (u32 is only how specta is told so): the JSON number stays exact up to 8 PiB.
+    #[specta(type = u32)]
     pub down: u64,
 }
 
@@ -100,9 +100,9 @@ pub struct TunnelDto {
     pub state: TunnelState,
     pub bound_port: Option<u16>,
     pub error: Option<String>,
-    #[specta(type = f64)]
+    #[specta(type = u32)]
     pub up: u64,
-    #[specta(type = f64)]
+    #[specta(type = u32)]
     pub down: u64,
 }
 
@@ -145,11 +145,17 @@ pub struct Taken(Vec<Run>);
 
 impl Taken {
     pub async fn finish(self) {
-        for mut r in self.0 {
-            drop(r.stop.take());
-            if let Some(t) = r.task.take() {
-                let _ = t.await;
-            }
+        // Every stop first: one slow remote cancel must not keep the other listeners open.
+        let tasks: Vec<_> = self
+            .0
+            .into_iter()
+            .filter_map(|r| {
+                drop(r.stop);
+                r.task
+            })
+            .collect();
+        for t in tasks {
+            let _ = t.await;
         }
     }
 }
@@ -535,6 +541,11 @@ async fn drive(
             Ok((rt, rx, warning)) => {
                 st.error = warning;
                 (rt, rx)
+            }
+            // A lock while dialling fails the dial ("locked") before it drops our stop: that is a stop.
+            Err(_) if guard(&state.inner).is_none() => {
+                st.state = TunnelState::Stopped;
+                return report(st);
             }
             Err(e) => {
                 st.state = TunnelState::Error;

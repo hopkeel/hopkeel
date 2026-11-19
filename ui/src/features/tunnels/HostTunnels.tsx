@@ -1,0 +1,98 @@
+import { useEffect, useState } from "react";
+import { useShallow } from "zustand/shallow";
+import { commands, type TunnelDto } from "../../bindings";
+import { errText } from "../../state/hosts";
+import "./tunnels.css";
+import { StartStop } from "./StartStop";
+import { bytes, KIND_LABEL, rowKey, specText, useTunnels } from "./store";
+import { TunnelForm, type Owner } from "./TunnelForm";
+
+const same = (a: readonly string[] | null, b: readonly string[]) => !!a && a.join("/") === b.join("/");
+
+/** The Tunnels section of a host's settings (own and inherited, board 7), or of a folder's (its own, no Start). */
+export function HostTunnels(owner: Owner) {
+  const host = "hostId" in owner;
+  const rows = useTunnels(
+    useShallow((s) =>
+      "hostId" in owner
+        ? s.rows.filter((r) => r.host_id === owner.hostId).sort((a, b) => Number(!!a.folder) - Number(!!b.folder))
+        : // A folder's tunnel is listed once per host below it; show it once.
+          s.rows.filter((r, i, all) => same(r.folder, owner.folder) && all.findIndex((x) => x.id === r.id) === i),
+    ),
+  );
+  const failed = useTunnels((s) => s.failed);
+  const [adding, setAdding] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => void useTunnels.getState().refresh(), []);
+  const del = async (r: TunnelDto) => {
+    try {
+      await commands.deleteTunnel(r.id);
+      setErr(null);
+    } catch (e) {
+      setErr(errText(e));
+    }
+    await useTunnels.getState().refresh();
+  };
+  return (
+    <section className="host-tunnels" aria-label="Tunnels">
+      <div className="ht-tun-head">
+        <div>
+          <h3>Tunnels</h3>
+          <p className="dim">
+            {host
+              ? "Forward ports through this host. Tunnels can run without opening a terminal."
+              : "Every host in this folder gets these tunnels."}
+          </p>
+        </div>
+        <button type="button" className="btn btn-sm btn-primary" onClick={() => setAdding(true)} disabled={adding}>
+          Add tunnel
+        </button>
+      </div>
+      {rows.length > 0 && (
+        <div role="list" className="tun-list">
+          {rows.map((r) => {
+            const inherited = host && !!r.folder;
+            // While up, `error` is a warning; it shows on the row either way.
+            const e = failed[rowKey(r)] ?? r.error;
+            const note = inherited
+              ? `Inherited from folder ${r.folder?.join("/")}/ · ${r.label}${e ? ` · ${e}` : ""}`
+              : (e ?? (r.state === "up" ? `${r.label} · up · ${bytes(r.up + r.down)}` : r.label));
+            const dot = inherited && r.state === "stopped" ? "inherited" : r.state;
+            return (
+              <div role="listitem" key={rowKey(r)} className="tun-item">
+                <span className="tun-dot" data-dot={dot} aria-label={inherited ? `${r.state}, inherited` : r.state} />
+                <span className="tun-kind">{KIND_LABEL[r.kind]}</span>
+                <div className="tun-main">
+                  <div className="mono tun-spec-text">{specText(r)}</div>
+                  <div className={e ? "tun-note warn-text" : "tun-note dim"}>{note}</div>
+                </div>
+                <span className="dim tun-when">
+                  {r.auto_start ? `Auto with ${host ? (owner.hostLabel ?? "") : "each host"}` : "Manual"}
+                </span>
+                <span className="tun-act">
+                  {host && <StartStop r={r} />}
+                  {!inherited && (
+                    <button
+                      type="button"
+                      className="icon-btn"
+                      aria-label={`Delete tunnel ${r.label}`}
+                      onClick={() => void del(r)}
+                    >
+                      ×
+                    </button>
+                  )}
+                </span>
+              </div>
+            );
+          })}
+        </div>
+      )}
+      {err && (
+        <p role="alert" className="err">
+          {err}
+        </p>
+      )}
+      {adding && <TunnelForm {...owner} onDone={() => setAdding(false)} />}
+    </section>
+  );
+}

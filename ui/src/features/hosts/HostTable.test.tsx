@@ -5,6 +5,8 @@ import type { HostSummary } from "../../bindings";
 import { useState } from "react";
 import { Modal } from "./common";
 import { HostTable } from "./HostTable";
+import { useTunnels } from "../tunnels/store";
+import { row as tunnelRow } from "../tunnels/testRows";
 
 const h = (id: string, chain: string[] = []): HostSummary => ({
   id,
@@ -117,4 +119,18 @@ it("row menu: Edit opens a dialog and its initial focus stays there, not on ⋯"
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   }
+});
+
+it("a host row shows how many of its tunnels run", () => {
+  useTunnels.setState({
+    rows: [
+      tunnelRow({ id: "t1", host_id: "b", state: "up" }),
+      tunnelRow({ id: "t2", host_id: "b", state: "up" }),
+      tunnelRow({ id: "t3", host_id: "c", state: "stopped" }),
+    ],
+  });
+  render(<HostTable {...props} onOpen={noop} />);
+  expect(within(screen.getByRole("row", { name: /^b\b/ })).getByTitle("2 tunnels running")).toHaveTextContent("⇄ 2");
+  expect(within(screen.getByRole("row", { name: /^c\b/ })).queryByTitle(/tunnels? running/)).toBeNull();
+  useTunnels.setState({ rows: [] });
 });

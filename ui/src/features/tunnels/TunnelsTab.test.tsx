@@ -1,0 +1,76 @@
+import { render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { expect, it, vi } from "vitest";
+import { row } from "./testRows";
+
+const { commands, rows } = vi.hoisted(() => {
+  const list: { current: unknown[] } = { current: [] };
+  return {
+    rows: list,
+    commands: {
+      listTunnels: vi.fn(async () => list.current),
+      startTunnel: vi.fn(async () => "run1"),
+      stopTunnel: vi.fn(async () => null),
+      listHosts: vi.fn(async () => []),
+    },
+  };
+});
+vi.mock("../../bindings", () => ({ commands, TUNNEL_EVENT: "tunnel" }));
+vi.mock("@tauri-apps/api/core", () => ({
+  Channel: class {
+    onmessage: (m: unknown) => void = () => {};
+  },
+}));
+import { PublicBindConfirm } from "./PublicBindConfirm";
+import { TunnelsTab } from "./TunnelsTab";
+
+it("TunnelsTab filters Running and Errors", async () => {
+  rows.current = [
+    row({ id: "a", label: "pg", state: "up", run_id: "r1", up: 7_000_000, down: 31_000_000 }),
+    row({ id: "b", label: "web", kind: "remote", state: "error", error: "Server refused the remote port" }),
+    row({ id: "c", label: "socks", kind: "dynamic", target_host: null, target_port: null }),
+  ];
+  render(<TunnelsTab />);
+  const table = await screen.findByRole("table");
+  expect(within(table).getAllByRole("row")).toHaveLength(4);
+  expect(screen.getByText(/Starting a tunnel connects its host quietly in the background/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Running 1" }));
+  expect(screen.getByRole("button", { name: "Running 1" })).toHaveAttribute("aria-pressed", "true");
+  expect(within(table).getAllByRole("row")).toHaveLength(2);
+  expect(within(table).getByRole("button", { name: "Stop" })).toBeInTheDocument();
+  expect(within(table).getByText("↓ 31 MB ↑ 7.0 MB")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Errors 1" }));
+  expect(within(table).getAllByRole("row")).toHaveLength(2);
+  expect(within(table).getByText("Server refused the remote port")).toBeInTheDocument();
+  await userEvent.click(within(table).getByRole("button", { name: "Retry" }));
+  expect(commands.startTunnel).toHaveBeenCalledWith("b", "h1", false, expect.anything());
+  await userEvent.click(screen.getByRole("button", { name: "All 3" }));
+  expect(within(table).getAllByRole("row")).toHaveLength(4);
+});
+
+it("public bind asks for confirmation", async () => {
+  commands.startTunnel.mockClear();
+  rows.current = [row({ id: "p", bind_addr: "0.0.0.0" })];
+  render(
+    <>
+      <TunnelsTab />
+      <PublicBindConfirm />
+    </>,
+  );
+  await screen.findByText("0.0.0.0:15432 → 127.0.0.1:5432");
+  await userEvent.click(screen.getByRole("button", { name: "Start" }));
+  const dlg = await screen.findByRole("dialog");
+  expect(dlg).toHaveTextContent("Listen on all networks?");
+  expect(dlg).toHaveTextContent("Anyone who can reach this computer can use this tunnel.");
+  expect(commands.startTunnel).not.toHaveBeenCalled();
+  await userEvent.click(within(dlg).getByRole("button", { name: "Listen on all networks" }));
+  expect(commands.startTunnel).toHaveBeenCalledWith("p", "h1", true, expect.anything());
+});
+
+it("an up tunnel shows its warning (host key not saved) on its row", async () => {
+  rows.current = [row({ id: "w", state: "up", run_id: "r9", error: "the accepted host key was not saved: disk full" })];
+  render(<TunnelsTab />);
+  const note = await screen.findByText("the accepted host key was not saved: disk full");
+  expect(note).toHaveClass("warn-text");
+  expect(screen.getByRole("button", { name: "Stop" })).toBeInTheDocument();
+});

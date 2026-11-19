@@ -17,7 +17,7 @@ import { matchesView, parseViewQuery } from "./viewQuery";
 import "./hosts.css";
 
 type Dlg =
-  | { k: "host"; id: string | null }
+  | { k: "host"; id: string | null; section?: "tunnels" }
   | { k: "folder" }
   | { k: "view"; view: ViewForm | null }
   | { k: "import" }
@@ -118,6 +118,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     () =>
       onOpenEditor((kind, id) => {
         if (kind === "host") setDlg({ k: "host", id: id ?? null });
+        else if (kind === "tunnels" && id) setDlg({ k: "host", id, section: "tunnels" });
         else if (kind === "import") setDlg({ k: "import" });
       }),
     [],
@@ -307,7 +308,9 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       </main>
       <Rail tabId="hosts" hostId={railIds.length === 1 ? (railIds[0] ?? null) : null} />
 
-      {dlg?.k === "host" && <HostEditor hostId={dlg.id} folder={path} onClose={() => setDlg(null)} />}
+      {dlg?.k === "host" && (
+        <HostEditor hostId={dlg.id} folder={path} section={dlg.section} onClose={() => setDlg(null)} />
+      )}
       {dlg?.k === "folder" && <FolderSettingsEditor folder={path} onClose={() => setDlg(null)} />}
       {dlg?.k === "view" && (
         <ViewEditor

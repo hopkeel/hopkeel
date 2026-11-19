@@ -1,4 +1,4 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local|tunnels|tunnels-editor`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -216,6 +216,16 @@ const openSettings = () => {
   useUi.getState().openTool("tool:settings");
   requestAnimationFrame(openSettings);
 };
+const openTunnels = () => {
+  if (document.getElementById("tab-tool:tunnels")) return ready();
+  useUi.getState().openTool("tool:tunnels");
+  requestAnimationFrame(openTunnels);
+};
+const openHostTunnels = () => {
+  if (document.querySelector("[role=dialog]")) return ready();
+  openEditor("tunnels", "h-prod-db");
+  requestAnimationFrame(openHostTunnels);
+};
 const openSecurity = () => {
   const nav = document.querySelector<HTMLButtonElement>(".set-nav-item:nth-child(2)");
   if (!nav) {
@@ -245,6 +255,8 @@ const settle = () => {
   else if (scenario === "settings") openSettings();
   else if (scenario.startsWith("security")) openSecurity();
   else if (scenario === "totp-editor") openHostEditor();
+  else if (scenario === "tunnels") openTunnels();
+  else if (scenario === "tunnels-editor") openHostTunnels();
   else if (scenario === "totp-prompt") {
     const kind = {
       type: "KeyboardInteractive",

@@ -10,6 +10,7 @@ import { useHostOs } from "../os/osCache";
 import { osGlyph, osName } from "../os/osGlyph";
 import { OsGlyph } from "../os/OsGlyph";
 import { TotpCard } from "../totp/TotpCard";
+import { tunnelsCard } from "../tunnels/card";
 import { registerRailCard } from "./cards";
 import type { RailCardCtx } from "./cards";
 
@@ -203,11 +204,4 @@ registerRailCard({
     ),
 });
 
-registerRailCard({
-  id: "core.tunnels",
-  title: "Tunnels",
-  order: 50,
-  defaultCollapsed: true,
-  // SSH only, like Route and Login (which have nothing to show without a saved host).
-  render: ({ session }) => (session?.target.local ? null : <p className="dim">Tunnels arrive in a later version.</p>),
-});
+registerRailCard(tunnelsCard);

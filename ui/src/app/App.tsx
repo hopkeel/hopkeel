@@ -5,6 +5,8 @@ import { HostsTab } from "../features/hosts/HostsTab";
 import { Keychain } from "../features/hosts/Keychain";
 import { FillHost } from "../features/snippets/FillDialog";
 import { SnippetsTab } from "../features/snippets/SnippetsTab";
+import { TunnelHost } from "../features/tunnels/TunnelHost";
+import { TunnelsTab } from "../features/tunnels/TunnelsTab";
 import { guardExternalDrops } from "../features/hosts/HostTable";
 import { OPEN_DIALOG } from "../features/prompts/dialog";
 import { PromptHost } from "../features/prompts/PromptHost";
@@ -166,6 +168,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
         ))}
       </div>
       <FillHost />
+      <TunnelHost />
     </div>
   );
 }
@@ -176,6 +179,8 @@ function ToolView({ id }: { id: ToolId }) {
       return <Keychain />;
     case "tool:snippets":
       return <SnippetsTab />;
+    case "tool:tunnels":
+      return <TunnelsTab />;
     case "tool:settings":
       return <Settings />;
     default: {

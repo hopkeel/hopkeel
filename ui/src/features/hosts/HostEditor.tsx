@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useHosts } from "../../state/hosts";
@@ -27,6 +27,7 @@ import {
   type Level,
 } from "./common";
 import { ProxyRow, inheritedProxy } from "./ProxyRow";
+import { HostTunnels } from "../tunnels/HostTunnels";
 
 const blank = (folder: string[]): HostForm => ({
   id: null,
@@ -57,16 +58,21 @@ const envLines = (e: Record<string, string>) =>
     .map(([k, v]) => `${k}=${v}`)
     .join("\n");
 
-/** Host settings: own fields plus inheritable ones with their source. `hostId` null creates a host in `folder`. */
+/** Host settings: own fields plus inheritable ones with their source. `hostId` null creates a host in `folder`.
+ * `section` "tunnels" scrolls to the Tunnels section (the Tunnels tab's New tunnel). */
 export function HostEditor({
   hostId,
   folder,
+  section,
   onClose,
 }: {
   hostId: string | null;
   folder: string[];
+  section?: "tunnels";
   onClose: () => void;
 }) {
+  const formId = useId();
+  const tunnels = useRef<HTMLDivElement>(null);
   const [f, setF] = useState<HostForm | null>(null);
   const [chain, setChain] = useState<Level[]>([]);
   const [env, setEnv] = useState("");
@@ -87,6 +93,10 @@ export function HostEditor({
       (e) => setErr(errText(e)),
     );
   }, [hostId, folder]);
+  const loaded = f !== null;
+  useEffect(() => {
+    if (loaded && section === "tunnels") tunnels.current?.scrollIntoView?.({ block: "start" });
+  }, [loaded, section]);
 
   if (!f)
     return (
@@ -129,6 +139,7 @@ export function HostEditor({
     <Modal title={hostId ? `Edit ${f.label}` : "New host"} onClose={onClose} wide>
       <p>Values from the folders above are shown dimmed; change one to set it for this host only.</p>
       <form
+        id={formId}
         className="editor"
         onSubmit={(e) => {
           e.preventDefault();
@@ -237,7 +248,16 @@ export function HostEditor({
         </InheritRow>
         <DetectOsRow value={f.detect_os} chain={chain} onChange={(detect_os) => set({ detect_os })} />
         <AgentForwardRow value={f.agent_forward} chain={chain} onChange={(agent_forward) => set({ agent_forward })} />
-
+      </form>
+      {/* Outside the form: tunnels save on their own, and their buttons must not submit the host. */}
+      <div ref={tunnels}>
+        {hostId ? (
+          <HostTunnels hostId={hostId} hostLabel={f.label} />
+        ) : (
+          <p className="dim">Save the host to add tunnels.</p>
+        )}
+      </div>
+      <div className="editor">
         {!f.username?.trim() && !resolvedId && <p className="dim">Connecting will need a username or an identity.</p>}
         {err && (
           <p role="alert" className="err">
@@ -248,11 +268,11 @@ export function HostEditor({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary">
+          <button type="submit" form={formId} className="btn btn-primary">
             Save
           </button>
         </div>
-      </form>
+      </div>
     </Modal>
   );
 }

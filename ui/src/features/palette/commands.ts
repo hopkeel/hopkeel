@@ -5,6 +5,7 @@ import { copyCode } from "../totp/useTotpCode";
 import { openLocal } from "../local/local";
 import { useSessions } from "../../state/sessions";
 import { useSnippets } from "../../state/snippets";
+import { useTunnels } from "../tunnels/store";
 import { suspendTabs } from "../../state/tabs";
 import { openEditor, resetOnLock, setCardsOpen, toggleRail, useUi } from "../../state/ui";
 import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
@@ -59,6 +60,12 @@ registerCommand({
   run: () => useUi.getState().openTool("tool:snippets"),
 });
 registerCommand({
+  id: "tunnels.open",
+  title: "Tunnels",
+  keywords: ["forward", "port", "socks", "proxy", "manage"],
+  run: () => useUi.getState().openTool("tool:tunnels"),
+});
+registerCommand({
   id: "import.ssh",
   title: "Import ~/.ssh/config",
   keywords: ["ssh", "config", "openssh"],
@@ -86,6 +93,8 @@ registerCommand({
       loaded: false,
     });
     useSnippets.setState({ snippets: [] });
+    // Lock stopped every run in the backend.
+    useTunnels.setState({ rows: [], confirm: null, failed: {} });
     resetOnLock();
     useUi.getState().onLocked();
   },

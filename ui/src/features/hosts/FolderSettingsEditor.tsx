@@ -28,6 +28,7 @@ import {
   type Level,
 } from "./common";
 import { ProxyRow, inheritedProxy } from "./ProxyRow";
+import { HostTunnels } from "../tunnels/HostTunnels";
 
 const under = (f: string[], path: string[]) => path.length >= f.length && f.every((s, i) => path[i] === s);
 
@@ -211,6 +212,8 @@ export function FolderSettingsEditor({ folder, onClose }: { folder: string[]; on
           {overriding && overriding.length === 0 && inside.length > 0 && <p>No host overrides login.</p>}
         </aside>
       </div>
+      {/* Saved on their own, like a host's; every host below inherits them. */}
+      <HostTunnels folder={folder} />
     </Modal>
   );
 }

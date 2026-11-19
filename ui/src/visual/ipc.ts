@@ -1,7 +1,7 @@
 // Dev-only visual harness: fake backend for the mockup comparison. Loaded before the app so its first IPC call is mocked.
 import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
-import type { HostSummary, LocalInfo } from "../bindings";
+import type { HostSummary, LocalInfo, TunnelDto } from "../bindings";
 
 const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "hostname">): HostSummary => ({
   folder: [],
@@ -185,7 +185,42 @@ const TWO_STEP_RESULTS: Record<string, unknown> = {
 
 let next = 0;
 const enc = new TextEncoder();
+// Board 8's rows, through the harness's hosts.
+const tunnel = (t: Partial<TunnelDto> & Pick<TunnelDto, "id" | "label">): TunnelDto => ({
+  kind: "local",
+  bind_addr: "127.0.0.1",
+  bind_port: 15432,
+  target_host: "127.0.0.1",
+  target_port: 5432,
+  auto_start: false,
+  host_id: "h-prod-db",
+  folder: null,
+  through_host: "prod-db",
+  run_id: null,
+  state: "stopped",
+  bound_port: null,
+  error: null,
+  up: 0,
+  down: 0,
+  ...t,
+});
+const TUNNELS: TunnelDto[] = [
+  tunnel({ id: "t1", label: "Postgres", auto_start: true, state: "up", run_id: "r1", down: 31e6, up: 7e6 }),
+  tunnel({
+    id: "t2",
+    label: "Admin",
+    kind: "remote",
+    bind_port: 9000,
+    target_host: "localhost",
+    target_port: 3000,
+    state: "error",
+    error: "Server refused the remote port (already in use)",
+  }),
+  tunnel({ id: "t3", label: "Browse", kind: "dynamic", bind_port: 1080, target_host: null, target_port: null }),
+];
+
 const RESULTS: Record<string, unknown> = {
+  list_tunnels: TUNNELS,
   app_status: location.search.includes("s=unlock-code") ? "NeedsCode" : "Unlocked",
   list_hosts: location.search.includes("s=restore")
     ? RESTORE_HOSTS
@@ -221,7 +256,9 @@ mockIPC(
       if (a.code === "111111") return { type: "LockedOut", data: 30 };
       return { type: "Unlocked" };
     }
-    if (TOTP && cmd === "get_folder_settings") {
+    // Board 7: prod-db's editor at its Tunnels section.
+    if (location.search.includes("s=tunnels-editor") && cmd === "get_host") return TOTP_RESULTS.get_host;
+    if ((TOTP || location.search.includes("s=tunnels-editor")) && cmd === "get_folder_settings") {
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       const prod = Array.isArray(a.folder) && a.folder.length === 1 && a.folder[0] === "prod";
       return {

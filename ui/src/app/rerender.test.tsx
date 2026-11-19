@@ -7,6 +7,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 const renders: Record<string, number> = {};
 const count = (k: string) => void (renders[k] = (renders[k] ?? 0) + 1);
 
+vi.mock("../features/tunnels/TunnelHost", () => ({ TunnelHost: () => null }));
 vi.mock("../bindings", () => ({
   // Every command the shell's children call resolves to an empty list.
   commands: new Proxy({}, { get: () => async () => [] }),

@@ -7,6 +7,8 @@ import { LocalRow } from "../local/LocalRow";
 import { useOsCache } from "../os/osCache";
 import { osGlyph, osName } from "../os/osGlyph";
 import { OsMark } from "../os/OsGlyph";
+import { useShallow } from "zustand/shallow";
+import { runningByHost, useTunnels } from "../tunnels/store";
 
 type Props = {
   hosts: HostSummary[];
@@ -52,6 +54,7 @@ const NONE: ReadonlySet<string> = new Set();
 export function HostTable(p: Props) {
   const { hosts, view, connected, connecting = NONE, onSelectionChange } = p;
   const osCache = useOsCache((s) => s.entries);
+  const running = useTunnels(useShallow((s) => runningByHost(s.rows)));
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [focus, setFocus] = useState(0);
   /** The last row clicked or arrowed to; drives the details panel when nothing is selected. */
@@ -201,6 +204,14 @@ export function HostTable(p: Props) {
       />
     );
   };
+  const tunnels = (h: HostSummary) => {
+    const n = running[h.id];
+    return n ? (
+      <span className="tun-count" title={`${n} ${n === 1 ? "tunnel" : "tunnels"} running`}>
+        ⇄ {n}
+      </span>
+    ) : null;
+  };
   const osText = (h: HostSummary) => {
     const os = osCache[h.id];
     return os ? osName(os) : "Not detected yet";
@@ -302,6 +313,7 @@ export function HostTable(p: Props) {
                   <span className="ht-name">
                     {dot(h)}
                     {h.label}
+                    {tunnels(h)}
                   </span>
                 </td>
                 <td className="mono">{route(h)}</td>
@@ -320,7 +332,10 @@ export function HostTable(p: Props) {
               <div role="gridcell" className="tile-top">
                 {check(h)}
                 {dot(h)}
-                <span className="ht-name">{h.label}</span>
+                <span className="ht-name">
+                  {h.label}
+                  {tunnels(h)}
+                </span>
                 {actions(h)}
               </div>
               <div role="gridcell" className="mono dim">

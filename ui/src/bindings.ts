@@ -486,8 +486,8 @@ export type TunnelDto = {
 	state: TunnelState,
 	bound_port: number | null,
 	error: string | null,
-	up: number | null,
-	down: number | null,
+	up: number,
+	down: number,
 };
 
 /**  Exactly one of `host_id` and `folder`. */
@@ -521,9 +521,9 @@ export type TunnelStatus = {
 	 */
 	error: string | null,
 	/**  Bytes since the run started: local side towards SSH. */
-	up: number | null,
+	up: number,
 	/**  Bytes since the run started: SSH towards the local side. */
-	down: number | null,
+	down: number,
 };
 
 /**  How turning two-step off is proven. */

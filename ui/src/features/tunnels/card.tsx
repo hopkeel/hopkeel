@@ -1,0 +1,58 @@
+import { useShallow } from "zustand/shallow";
+import type { RailCard } from "../rail/cards";
+import "./tunnels.css";
+import { isLive, runningByHost, startTunnel, stopTunnel, useTunnels } from "./store";
+
+const LETTER = { local: "L", remote: "R", dynamic: "D" } as const;
+
+/** The active host's tunnels: kind and port, where they lead, state, and Start/Stop. */
+function TunnelsCard({ hostId }: { hostId: string }) {
+  const rows = useTunnels(useShallow((s) => s.rows.filter((r) => r.host_id === hostId)));
+  if (rows.length === 0) return <p className="dim">No tunnels. Add one in the host's settings.</p>;
+  return (
+    <dl className="kvs">
+      {rows.map((r) => {
+        const live = isLive(r.state);
+        return (
+          <div className="kv" key={r.id}>
+            <dt className="mono">
+              {LETTER[r.kind]} {r.bound_port ?? r.bind_port}
+            </dt>
+            <dd className="rail-tun">
+              <span className="tun-dot" data-dot={r.state} aria-label={r.state} />
+              <span className="mono">
+                {r.kind === "dynamic" ? "SOCKS" : `→ ${r.target_host ?? ""}:${r.target_port ?? ""}`}
+              </span>
+              <button
+                type="button"
+                className="link-btn"
+                aria-label={`${live ? "Stop" : "Start"} ${r.label}`}
+                onClick={() => void (live ? stopTunnel(r) : startTunnel(r))}
+              >
+                {live ? "Stop" : "Start"}
+              </button>
+              {r.error && <span className="warn-text tun-note rail-tun-err">{r.error}</span>}
+            </dd>
+          </div>
+        );
+      })}
+    </dl>
+  );
+}
+
+/** Running tunnels through `hostId`; the rail re-renders when it changes (see Rail). */
+export const runningFor = (hostId: string | undefined) =>
+  hostId ? (runningByHost(useTunnels.getState().rows)[hostId] ?? 0) : 0;
+
+export const tunnelsCard: RailCard = {
+  id: "core.tunnels",
+  title: "Tunnels",
+  order: 50,
+  defaultCollapsed: true,
+  summary: ({ host }) => {
+    const n = runningFor(host?.id);
+    return n ? String(n) : null;
+  },
+  // SSH only, like Route and Login (which have nothing to show without a saved host).
+  render: ({ host, session }) => (session?.target.local || !host ? null : <TunnelsCard hostId={host.id} />),
+};

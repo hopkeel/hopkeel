@@ -1,7 +1,9 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { HostSummary } from "../../bindings";
+import type { HostSummary, TunnelDto } from "../../bindings";
+import { useTunnels } from "../tunnels/store";
+import { row } from "../tunnels/testRows";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { setSetting } from "../../state/tabs";
@@ -386,4 +388,20 @@ it.each([
   expect(p.hidden).toEqual({});
   if (raw === "{not json") expect(p).toMatchObject({ collapsed: {}, order: [] });
   else expect(p).toMatchObject({ collapsed: { "core.login": true }, order: ["core.login"] });
+});
+
+it("the Tunnels card lists the host's tunnels and its summary follows the running count", () => {
+  set({});
+  const t = (id: string, state: TunnelDto["state"]) =>
+    row({ id, label: id, state, run_id: state === "up" ? id : null });
+  useTunnels.setState({ rows: [t("pg", "up"), t("web", "stopped"), { ...t("x", "up"), host_id: "h2" }] });
+  render(<Rail tabId="hosts" hostId="h1" />);
+  const sum = () => toggleOf("Tunnels").querySelector(".rcard-sum")?.textContent;
+  expect(sum()).toBe("1");
+  fireEvent.click(toggleOf("Tunnels"));
+  expect(within(bodyOf("Tunnels")).getByRole("button", { name: "Stop pg" })).toBeInTheDocument();
+  expect(within(bodyOf("Tunnels")).getByRole("button", { name: "Start web" })).toBeInTheDocument();
+  act(() => useTunnels.setState({ rows: [t("pg", "up"), t("web", "up")] }));
+  expect(sum()).toBe("2");
+  act(() => useTunnels.setState({ rows: [] }));
 });
