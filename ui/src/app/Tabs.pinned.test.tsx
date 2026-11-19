@@ -138,3 +138,35 @@ it("the palette's Settings command opens Settings as a closable tool tab", async
   await userEvent.click(screen.getByRole("button", { name: "Close Settings" }));
   expect(screen.queryByRole("tab", { name: "Settings" })).toBeNull();
 });
+
+it("Shell restores saved tabs once the host list has loaded, idle and pinned first; clicking an idle tab connects it", async () => {
+  const { useHosts } = await import("../state/hosts");
+  const { suspendTabs, TABS_KEY } = await import("../state/tabs");
+  suspendTabs();
+  useSessions.setState({ sessions: {} });
+  useHosts.setState({ hosts: [], loaded: false });
+  localStorage.setItem(
+    TABS_KEY,
+    JSON.stringify({
+      tabs: [
+        { kind: "quick", target: "x@one", pinned: false },
+        { kind: "quick", target: "y@two", pinned: true },
+      ],
+      active: null,
+    }),
+  );
+  render(<Shell />);
+  expect(tabNames()).toEqual(["hosts"]);
+  act(() => useHosts.setState({ loaded: true }));
+  expect(screen.getAllByRole("tab").map((t) => t.getAttribute("aria-label"))).toEqual([
+    null,
+    "Pinned Not connected (restored) y@two",
+    "Not connected (restored) x@one",
+  ]);
+  await userEvent.click(screen.getByRole("tab", { name: /x@one/ }));
+  expect(screen.getByRole("tab", { name: /x@one/ })).toHaveAccessibleName("Connecting x@one");
+  expect(screen.getByRole("tab", { name: /y@two/ })).toHaveAccessibleName("Pinned Not connected (restored) y@two");
+  act(() => suspendTabs());
+  localStorage.clear();
+  useHosts.setState({ loaded: false });
+});

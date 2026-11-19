@@ -1,5 +1,6 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useEffect, useState } from "react";
+import { flushTabs } from "../state/tabs";
 
 // A refused window call (ACL, platform) has nothing useful to show; the button simply does nothing.
 const ignore = () => {};
@@ -52,7 +53,10 @@ export function WindowButtons() {
         className="wc wc-x"
         aria-label="Close window"
         title="Close"
-        onClick={() => void getCurrentWindow().close().catch(ignore)}
+        onClick={() => {
+          flushTabs(); // the open tabs are saved before the window goes (no wait for the debounce)
+          void getCurrentWindow().close().catch(ignore);
+        }}
       >
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M0.5 0.5l9 9M9.5 0.5l-9 9" stroke="currentColor" strokeWidth="1" />
