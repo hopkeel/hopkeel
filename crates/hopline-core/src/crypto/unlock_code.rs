@@ -41,8 +41,8 @@ impl std::fmt::Debug for UnlockCode {
     }
 }
 
-/// A QR code's modules, row-major, `true` = dark. No quiet zone.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// A QR code's modules, row-major, `true` = dark. No quiet zone. The modules encode the setup key: no derived
+/// `Debug` (RS-10).
 pub struct QrMatrix {
     pub width: usize,
     pub version: u8,
@@ -81,6 +81,15 @@ fn percent_encode(s: &str) -> String {
         }
     }
     out
+}
+
+impl std::fmt::Debug for QrMatrix {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("QrMatrix")
+            .field("width", &self.width)
+            .field("version", &self.version)
+            .finish_non_exhaustive()
+    }
 }
 
 impl UnlockCode {

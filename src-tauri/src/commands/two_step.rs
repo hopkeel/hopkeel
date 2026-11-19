@@ -1,5 +1,6 @@
 //! Two-step unlock (Task 32): the one-time code after the passphrase, and its setup in Settings › Security.
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use hopline_core::crypto::{qr_matrix, KeyStore, UnlockCode};
 use hopline_core::CoreError;
@@ -93,43 +94,53 @@ fn grouped(key: &SecretString) -> Zeroizing<String> {
 }
 
 impl AppState {
-    /// Verify the one-time code in `NeedsCode` (±1 step, replay refused). A correct code persists the used step
-    /// before unlocking; if that write fails the app stays in `NeedsCode` (fail closed).
-    pub fn submit_unlock_code(&self, code: String, now: u64) -> Result<CodeOutcome> {
+    /// Verify the one-time code in `NeedsCode` (±1 step, replay refused). `unix` is for the code, `mono` for the
+    /// lockout (a clock change cannot shorten it). A correct code persists the used step before unlocking; if that
+    /// write fails the app stays in `NeedsCode` (fail closed).
+    pub fn submit_unlock_code(
+        &self,
+        code: String,
+        unix: u64,
+        mono: Instant,
+    ) -> Result<CodeOutcome> {
         let code = Zeroizing::new(code);
         check_code(&code)?;
         let _writer = guard(&self.key_file_lock);
+        // Held until `inner` is set: `lock` clears `needs_code` first, so it either wins (no key store here) or waits
+        // and then locks what this unlocked.
         let mut nc = guard(&self.needs_code);
         let Some(p) = nc.as_mut() else {
             return Err(AppError::locked());
         };
         let mut limit = guard(&self.code_limit);
-        if now < limit.until {
-            return Ok(CodeOutcome::LockedOut(secs(limit.until - now)));
+        if let Some(left) = limit.until.and_then(|u| u.checked_duration_since(mono)) {
+            if !left.is_zero() {
+                return Ok(CodeOutcome::LockedOut(secs_up(left)));
+            }
         }
-        if p.code.accept(&code, now) {
+        if p.code.accept(&code, unix) {
             p.code.save(&self.paths.keys, &p.keys)?;
             *limit = CodeLimit::default();
             drop(limit);
             let Some(p) = nc.take() else {
                 return Err(AppError::locked());
             };
-            drop(nc);
             self.open_unlocked(p.keys)?;
+            drop(nc);
             return Ok(CodeOutcome::Unlocked);
         }
         limit.streak += 1;
         p.failures += 1;
+        let wait = (limit.streak >= FREE_TRIES)
+            .then(|| (LOCKOUT_FIRST << (limit.streak - FREE_TRIES).min(4)).min(LOCKOUT_MAX));
+        if let Some(w) = wait {
+            limit.until = Some(mono + Duration::from_secs(w));
+        }
         if p.failures >= MAX_FAILURES {
             nc.take();
             return Ok(CodeOutcome::StartOver);
         }
-        if limit.streak < FREE_TRIES {
-            return Ok(CodeOutcome::Wrong);
-        }
-        let wait = (LOCKOUT_FIRST << (limit.streak - FREE_TRIES).min(4)).min(LOCKOUT_MAX);
-        limit.until = now + wait;
-        Ok(CodeOutcome::LockedOut(secs(wait)))
+        Ok(wait.map_or(CodeOutcome::Wrong, |w| CodeOutcome::LockedOut(secs(w))))
     }
 
     pub fn two_step_status(&self) -> Result<TwoStepStatus> {
@@ -217,6 +228,11 @@ fn secs(s: u64) -> u32 {
     u32::try_from(s).unwrap_or(u32::MAX)
 }
 
+/// Whole seconds, rounded up, so "0 s" is never shown while still locked.
+fn secs_up(d: Duration) -> u32 {
+    secs(d.as_secs() + u64::from(d.subsec_nanos() > 0))
+}
+
 /// The one-time code after the passphrase (two-step unlock). Only in `NeedsCode`.
 #[tauri::command]
 #[specta::specta]
@@ -225,7 +241,7 @@ pub async fn submit_unlock_code(
     code: String,
 ) -> Result<CodeOutcome> {
     blocking(state.inner(), move |s| {
-        s.submit_unlock_code(code, unix_now())
+        s.submit_unlock_code(code, unix_now(), Instant::now())
     })
     .await
 }
@@ -277,6 +293,13 @@ mod tests {
 
     const NOW: u64 = 1_800_000_000;
     const PASS: &str = "correct horse battery";
+
+    /// Monotonic time `t - NOW` seconds after a fixed start, so lockouts follow the test's clock.
+    fn submit(s: &AppState, code: impl Into<String>, t: u64) -> Result<CodeOutcome> {
+        static BASE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let base = *BASE.get_or_init(Instant::now);
+        s.submit_unlock_code(code.into(), t, base + Duration::from_secs(t - NOW))
+    }
 
     /// Turns two-step on; returns the code an authenticator app shows at `t`.
     fn enable(s: &AppState) -> impl Fn(u64) -> String {
@@ -334,6 +357,7 @@ mod tests {
     #[tokio::test]
     async fn unlock_goes_straight_in_without_the_file_and_to_needs_code_with_it() {
         let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
         s.lock().await.unwrap();
         assert_eq!(s.unlock(PASS.into()).unwrap(), AppStatus::Unlocked);
         let code = enable(&s);
@@ -353,27 +377,51 @@ mod tests {
             s.two_step_status().err().map(|e| e.kind),
             s.begin_two_step_setup(NOW).err().map(|e| e.kind),
             s.known_hosts().err().map(|e| e.kind),
+            s.totp_code(crate::commands::totp::TotpTarget::Folder(vec![]))
+                .err()
+                .map(|e| e.kind),
         ] {
             assert_eq!(kind.as_deref(), Some("Locked"));
         }
+        // Sessions: neither SSH nor the local shell starts.
+        let (on_data, on_event): (
+            crate::commands::session::Sink<Vec<u8>>,
+            crate::commands::session::Sink<crate::commands::session::SessionEvent>,
+        ) = (Arc::new(|_| {}), Arc::new(|_| {}));
+        let e = s
+            .connect(
+                Arc::new(crate::state::test_support::Recorder(Default::default())),
+                None,
+                Some("me@example.invalid".into()),
+                80,
+                24,
+                on_data.clone(),
+                on_event.clone(),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "Locked");
+        let e = s
+            .open_local(80, 24, None, vec![], None, on_data, on_event)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "Locked");
+        assert!(guard(&s.sessions).is_empty());
         assert!(!guard(&s.prompts).open, "prompts stay closed");
 
         // A correct code unlocks; the step is persisted so replaying it fails after a re-lock.
         let c = code(NOW + 30);
         assert_eq!(
-            s.submit_unlock_code(c.clone(), NOW + 30).unwrap(),
+            submit(&s, c.clone(), NOW + 30).unwrap(),
             CodeOutcome::Unlocked
         );
         assert_eq!(s.app_status(), AppStatus::Unlocked);
         assert!(s.vault_info().is_ok());
         s.lock().await.unwrap();
         assert_eq!(s.unlock(PASS.into()).unwrap(), AppStatus::NeedsCode);
+        assert_eq!(submit(&s, c, NOW + 30).unwrap(), CodeOutcome::Wrong);
         assert_eq!(
-            s.submit_unlock_code(c, NOW + 30).unwrap(),
-            CodeOutcome::Wrong
-        );
-        assert_eq!(
-            s.submit_unlock_code(code(NOW + 60), NOW + 60).unwrap(),
+            submit(&s, code(NOW + 60), NOW + 60).unwrap(),
             CodeOutcome::Unlocked
         );
         // Lock while waiting for a code drops the key store.
@@ -381,10 +429,7 @@ mod tests {
         s.unlock(PASS.into()).unwrap();
         s.lock().await.unwrap();
         assert_eq!(s.app_status(), AppStatus::Locked);
-        assert_eq!(
-            s.submit_unlock_code("123456".into(), NOW).unwrap_err().kind,
-            "Locked"
-        );
+        assert_eq!(submit(&s, "123456", NOW).unwrap_err().kind, "Locked");
     }
 
     #[tokio::test]
@@ -394,7 +439,7 @@ mod tests {
         s.lock().await.unwrap();
         s.unlock(PASS.into()).unwrap();
         let mut t = NOW + 1000;
-        let wrong = |t: u64| s.submit_unlock_code("000000".into(), t).unwrap();
+        let wrong = |t: u64| submit(&s, "000000", t).unwrap();
         // shortcut: assumes "000000" is not the code at these times (1 in a million per step).
         for _ in 0..4 {
             assert_eq!(wrong(t), CodeOutcome::Wrong);
@@ -409,22 +454,21 @@ mod tests {
         assert_eq!(wrong(t), CodeOutcome::StartOver, "10 failures");
         assert_eq!(s.app_status(), AppStatus::Locked);
 
-        // The streak survives re-entering the passphrase: the next wrong code is locked out again at once.
+        // The 10th failure also locks out: re-entering the passphrase at once does not get a try, even a correct code.
         s.unlock(PASS.into()).unwrap();
-        t += 400;
+        assert_eq!(submit(&s, code(t), t).unwrap(), CodeOutcome::LockedOut(300));
+        // The streak survives the passphrase re-entry: the next wrong code is locked out again.
+        t += 300;
         assert_eq!(
-            s.submit_unlock_code("000000".into(), t).unwrap(),
+            submit(&s, "000000", t).unwrap(),
             CodeOutcome::LockedOut(300)
         );
-        t += 400;
-        assert_eq!(
-            s.submit_unlock_code(code(t), t).unwrap(),
-            CodeOutcome::Unlocked
-        );
+        t += 300;
+        assert_eq!(submit(&s, code(t), t).unwrap(), CodeOutcome::Unlocked);
         s.lock().await.unwrap();
         s.unlock(PASS.into()).unwrap();
         assert_eq!(
-            s.submit_unlock_code("000000".into(), t + 30).unwrap(),
+            submit(&s, "000000", t + 30).unwrap(),
             CodeOutcome::Wrong,
             "success reset the streak"
         );
@@ -519,5 +563,81 @@ mod tests {
         std::os::unix::fs::symlink(&target, s.paths.keys.join("unlock-totp.age")).unwrap();
         assert!(s.unlock(PASS.into()).is_err());
         assert_eq!(s.app_status(), AppStatus::Locked);
+    }
+
+    #[tokio::test]
+    async fn recovery_reports_but_survives_a_failed_two_step_cleanup() {
+        let (_d, s) = crate::state::test_support::state();
+        let rk = s.setup(PASS.into(), "test".into()).unwrap();
+        let sid = s
+            .with(|u| {
+                let to = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+                Ok(u.vault.put_secret("s3cret".to_owned().into(), &to)?.0)
+            })
+            .unwrap();
+        s.lock().await.unwrap();
+        // A directory in its place cannot be removed with remove_file.
+        let f = s.paths.keys.join("unlock-totp.age");
+        std::fs::create_dir(&f).unwrap();
+        std::fs::write(f.join("x"), b"x").unwrap();
+        let r = s
+            .recover(
+                serde_json::to_value(&rk)
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+                "new passphrase!".into(),
+                String::new(),
+            )
+            .unwrap();
+        assert!(r.two_step_turned_off);
+        assert!(r.two_step_cleanup_failed);
+        assert_eq!(s.app_status(), AppStatus::Unlocked);
+        // The vault was still re-sealed to the new device key.
+        let plain = s.with(|u| Ok(u.vault.get_secret(sid, &u.keys)?)).unwrap();
+        assert_eq!(plain.expose_secret(), "s3cret");
+    }
+
+    /// `lock` while a correct code is being accepted ends locked, whichever wins.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+    async fn lock_racing_a_correct_code_ends_locked() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let code = enable(&s);
+        s.lock().await.unwrap();
+        s.unlock(PASS.into()).unwrap();
+        // Stall the submit just before it sets `inner` (a thread holds that lock): it then holds `needs_code`.
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+        let holder = {
+            let s = s.clone();
+            std::thread::spawn(move || {
+                let _held = guard(&s.inner);
+                held_tx.send(()).unwrap();
+                wait.recv().unwrap();
+            })
+        };
+        held_rx.recv().unwrap();
+        let sub = {
+            let s = s.clone();
+            let c = code(NOW + 30);
+            tokio::task::spawn_blocking(move || submit(&s, c, NOW + 30))
+        };
+        while s.needs_code.try_lock().is_ok() {
+            tokio::task::yield_now().await;
+        }
+        let locker = {
+            let s = s.clone();
+            tokio::spawn(async move { s.lock().await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        release.send(()).unwrap();
+        holder.join().unwrap();
+        let outcome = sub.await.unwrap();
+        locker.await.unwrap().unwrap();
+        assert!(matches!(outcome, Ok(CodeOutcome::Unlocked) | Err(_)));
+        assert_eq!(s.app_status(), AppStatus::Locked);
+        assert!(s.vault_info().is_err());
     }
 }

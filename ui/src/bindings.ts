@@ -322,6 +322,8 @@ export type PromptResponse = { type: "HostKey"; value: HostKeyChoice } |
 export type Recovered = {
 	/**  Two-step unlock was on and recovery turned it off (its key was sealed to the old device key). */
 	two_step_turned_off: boolean,
+	/**  The old two-step file could not be removed; the next unlock reports it as damaged until it is. */
+	two_step_cleanup_failed: boolean,
 };
 
 /**

@@ -448,7 +448,8 @@ impl KeyStore {
     /// `device.age.<ulid>.bak` (still encrypted under the old passphrase; unique, so no earlier
     /// backup is ever overwritten) so a failed or regretted recovery loses nothing. The recovery recipient is unchanged. The caller then calls
     /// `Vault::reseal_all` with the recovery identity so secrets decrypt on the new device key.
-    /// `device_name: None` keeps the stored name. Two-step unlock (`unlock-totp.age`) is turned off.
+    /// `device_name: None` keeps the stored name. `unlock-totp.age` is left for the caller to remove once the vault is
+    /// re-sealed: it was sealed to the old device key, so until then it fails closed as damaged.
     pub fn recover(
         dir: &Path,
         recovery: SecretString,
@@ -529,9 +530,6 @@ impl KeyStore {
         let _ = fs::remove_file(&new_age);
         let _ = fs::remove_file(&new_pub);
         res?;
-        // The two-step file was sealed to the old device identity: recovery turns two-step off. Removed only after
-        // the new key is in place; if this fails, the stale file fails closed as damaged and recovery can be re-run.
-        super::unlock_code::UnlockCode::remove(dir)?;
         Ok(KeyStore {
             id: f.id,
             name,

@@ -153,11 +153,19 @@ fn a_symlinked_file_is_refused() {
 }
 
 #[test]
-fn recovery_turns_two_step_off() {
+fn after_recovery_the_old_two_step_file_fails_closed_until_removed() {
     let d = tempfile::tempdir().unwrap();
     let (ks, rk) = new_store(&d);
     UnlockCode::generate(NOW).save(d.path(), &ks).unwrap();
-    KeyStore::recover_with_work_factor(d.path(), rk.display(), &pass("new"), None, WF).unwrap();
+    let new =
+        KeyStore::recover_with_work_factor(d.path(), rk.display(), &pass("new"), None, WF).unwrap();
+    // Sealed to the old device key: unreadable with the new one, never "off".
+    assert!(UnlockCode::is_on(d.path()).unwrap());
+    assert!(matches!(
+        UnlockCode::load(d.path(), &new),
+        Err(CoreError::UnlockCodeDamaged)
+    ));
+    UnlockCode::remove(d.path()).unwrap();
     assert!(!UnlockCode::is_on(d.path()).unwrap());
 }
 

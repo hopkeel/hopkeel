@@ -49,8 +49,8 @@ pub struct NeedsCode {
 #[derive(Default)]
 pub struct CodeLimit {
     pub streak: u32,
-    /// Unix seconds; codes are refused before this.
-    pub until: u64,
+    /// Codes are refused before this (monotonic, so a clock change cannot shorten a lockout).
+    pub until: Option<std::time::Instant>,
 }
 
 /// What a session's shell runs over.

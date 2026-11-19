@@ -32,6 +32,8 @@ pub enum AppStatus {
 pub struct Recovered {
     /// Two-step unlock was on and recovery turned it off (its key was sealed to the old device key).
     pub two_step_turned_off: bool,
+    /// The old two-step file could not be removed; the next unlock reports it as damaged until it is.
+    pub two_step_cleanup_failed: bool,
 }
 
 /// The recovery key text, shown once. Zeroized when dropped; tauri's serialized copy of
@@ -233,12 +235,17 @@ impl AppState {
             rk.identity(),
             &[keys.device_recipient(), keys.recovery_recipient()],
         )?;
+        // The two-step file was sealed to the old device key, so recovery turns two-step off. The new key is already
+        // committed: a failed removal is reported, not an error (the leftover fails closed as damaged at unlock).
+        let two_step_cleanup_failed =
+            two_step_was_on && UnlockCode::remove(&self.paths.keys).is_err();
         guard(&self.needs_code).take();
         *guard(&self.code_limit) = crate::state::CodeLimit::default();
         *guard(&self.inner) = Some(Unlocked { keys, vault });
         guard(&self.prompts).open = true;
         Ok(Recovered {
             two_step_turned_off: two_step_was_on,
+            two_step_cleanup_failed,
         })
     }
 
@@ -277,8 +284,10 @@ impl AppState {
     /// Drops the key store and vault, closes every session, and rejects pending prompts
     /// (dropping a prompt's sender answers it Reject/None).
     pub async fn lock(&self) -> Result<()> {
-        guard(&self.inner).take();
+        // `needs_code` before `inner`: a code submit holds `needs_code` until it has set `inner`, so this either stops
+        // it or waits for it and then locks what it unlocked.
         guard(&self.needs_code).take();
+        guard(&self.inner).take();
         guard(&self.two_step_setup).take();
         // Before the closes below, so a stalled close cannot delay rejecting a connect.
         *guard(&self.pool) = Arc::new(ConnectionPool::new());
