@@ -54,7 +54,10 @@ export function ConnectLayer({ id, s }: { id: string; s: Session }) {
     else if (s.state === "closed" && s.retry && !s.retry.at) mode = "gaveup";
     else if (s.state === "closed" && (s.retry || s.lost)) mode = "lost";
   }
-  const broken = mode === "lost" || mode === "gaveup" ? lostRoute(drawn, s.lost?.label ?? null) : null;
+  // What broke when no hop of the last try failed: that try's error, else the close reason when no hop is to blame
+  // (a hop's reason only repeats its name).
+  const why = s.error?.message ?? (s.lost?.label == null ? s.reason : null) ?? "connection lost";
+  const broken = mode === "lost" || mode === "gaveup" ? lostRoute(drawn, s.lost?.label ?? null, why) : null;
   const nodes = broken?.nodes ?? drawn;
   const text = mode
     ? runText(mode, nodes, broken?.at ?? -1, dest, reduced, s.retry, DELAYS.length)
@@ -67,8 +70,8 @@ export function ConnectLayer({ id, s }: { id: string; s: Session }) {
           ? s.state === "connecting"
             ? "Starting shell"
             : ""
-          : broken
-            ? `${text.title}. ${text.sub}`
+          : mode
+            ? [text.title, text.sub, mode === "reconnecting" && announce(nodes)].filter(Boolean).join(". ")
             : s.state === "connecting" || s.state === "up" || routeFailed
               ? announce(nodes)
               : ""}

@@ -76,11 +76,12 @@ export type RunMode = "lost" | "reconnecting" | "gaveup";
 
 /**
  * Where a dropped session's route broke: the last try's failed hop when it has one; otherwise the lost hop (found by
- * label, the destination when no hop is to blame) marked "connection lost", the hops before it up and after it pending.
+ * label, the destination when no hop is to blame) marked with `failure`, the hops before it up and after it pending.
  */
 export function lostRoute(
   nodes: readonly RouteNode[],
   lost: string | null,
+  failure: string,
 ): { nodes: readonly RouteNode[]; at: number } {
   const failed = nodes.findIndex((x) => x.state === "failed");
   if (failed >= 0) return { nodes, at: failed };
@@ -90,9 +91,7 @@ export function lostRoute(
     at,
     nodes: nodes.map((x, i): RouteNode => {
       if (i < at) return { label: x.label, state: "up" };
-      return i === at
-        ? { label: x.label, state: "failed", failure: "connection lost" }
-        : { label: x.label, state: "idle" };
+      return i === at ? { label: x.label, state: "failed", failure } : { label: x.label, state: "idle" };
     }),
   };
 }

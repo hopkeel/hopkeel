@@ -82,13 +82,23 @@ it("connection lost: the dropped hop on the route, Try N of 6, the countdown wit
   expect(screen.getByText(/Reconnecting in/).closest('[role="status"]')).toBeNull();
 });
 
-it("a drop with no hop to blame marks the destination", () => {
+it("a drop with no hop to blame marks the destination with the close reason", () => {
   const id = st().open({ hostId: HOST.id }, "prod-db");
   const { container } = render(<Layer id={id} />);
   act(() => st().markUp(id, "b1"));
-  act(() => st().applyEvent(id, { type: "Closed", data: null }));
+  act(() => st().applyEvent(id, { type: "Closed", data: { reason: "output buffer overflow", hop: null } }));
   expect(screen.getByRole("heading", { name: "Connection to prod-db lost" })).toBeInTheDocument();
+  expect(screen.getByText("prod-db: output buffer overflow · Try 1 of 6")).toBeInTheDocument();
   expect(nodeStates(container)).toEqual(["up", "up", "failed"]);
+});
+
+it("a try that fails with no failed hop shows its error, and gave up names it as the last error", () => {
+  const { id } = dropAtDbJump();
+  act(() => vi.advanceTimersByTime(2000));
+  act(() => st().fail(id, { kind: "Timeout", message: "timed out after 15 s" }));
+  expect(screen.getByText("db-jump: timed out after 15 s · Try 2 of 6")).toBeInTheDocument();
+  act(() => st().setRetry(id, { n: 6, at: 0 }));
+  expect(screen.getByText("Last error · db-jump: timed out after 15 s")).toBeInTheDocument();
 });
 
 it("reconnecting: the route re-dials hop by hop and keeps Try N of 6 during the dial, with Cancel", () => {
@@ -98,9 +108,14 @@ it("reconnecting: the route re-dials hop by hop and keeps Try N of 6 during the 
   expect(screen.getByRole("heading", { name: "Reconnecting to prod-db" })).toBeInTheDocument();
   expect(screen.getByText("through bastion-eu → db-jump · 3 hops · Try 1 of 6")).toBeInTheDocument();
   expect(container.querySelector(".co")?.getAttribute("data-mode")).toBe("reconnecting");
+  // A-05: the state and the try number are announced before any hop has started.
+  expect(status()).toBe("Reconnecting to prod-db. through bastion-eu → db-jump · 3 hops · Try 1 of 6");
   prog(id, 0, "bastion-eu", { type: "Up" });
   prog(id, 1, "db-jump", { type: "Authenticating" });
   expect(nodeStates(container)).toEqual(["up", "auth", "idle"]);
+  expect(status()).toBe(
+    "Reconnecting to prod-db. through bastion-eu → db-jump · 3 hops · Try 1 of 6. db-jump: authenticating",
+  );
   expect(container.querySelector(".co-node[data-state=auth] .co-orbit")).not.toBeNull();
   expect(screen.getByText("through bastion-eu → db-jump · 3 hops · Try 1 of 6")).toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: "Cancel reconnect" })).toHaveLength(1);
