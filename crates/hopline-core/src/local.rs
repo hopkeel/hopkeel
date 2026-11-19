@@ -5,6 +5,7 @@
 //! stops the reader, the pty's kernel buffer fills and the child blocks on write. Unread output
 //! is therefore never more than `QUEUE` chunks of `READ_CHUNK` bytes (4 MiB), far under the
 //! 64 MiB the SSH queue allows, and nothing is ever dropped or closed for overflow.
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::SeqCst};
@@ -90,6 +91,73 @@ pub fn is_internal_var(key: &str) -> bool {
     key.starts_with("HOPLINE_")
 }
 
+/// Set for Hopline itself by the AppImage runtime, its GTK hook and `AppRun`; never the user's.
+const APPIMAGE_VARS: &[&str] = &[
+    "APPDIR",
+    "APPIMAGE",
+    "ARGV0",
+    "OWD",
+    "GTK_DATA_PREFIX",
+    "GTK_THEME",
+    "GTK_EXE_PREFIX",
+    "GTK_PATH",
+    "GTK_IM_MODULE_FILE",
+    "GSETTINGS_SCHEMA_DIR",
+    "GI_TYPELIB_PATH",
+    "GIO_MODULE_DIR",
+    "GDK_PIXBUF_MODULE_FILE",
+    "PYTHONDONTWRITEBYTECODE",
+];
+
+/// Path lists `AppRun` prefixes with `$APPDIR` entries in front of the user's own.
+const APPIMAGE_PATH_LISTS: &[&str] = &[
+    "XDG_DATA_DIRS",
+    "PATH",
+    "LD_LIBRARY_PATH",
+    "PYTHONPATH",
+    "PYTHONHOME",
+    "PERL5LIB",
+    "PERLLIB",
+    "QT_PLUGIN_PATH",
+    "GST_PLUGIN_SYSTEM_PATH",
+    "GST_PLUGIN_SYSTEM_PATH_1_0",
+];
+
+/// Launched from an AppImage: the edits that keep the bundle's environment out of the user's
+/// shell (its libraries, GTK theme and data dirs would otherwise leak into every program run
+/// there). `None` removes the variable. Empty outside an AppImage.
+pub fn appimage_env_fixes(env: &HashMap<String, String>) -> Vec<(String, Option<String>)> {
+    let set = |k: &str| env.get(k).is_some_and(|v| !v.is_empty());
+    if !set("APPIMAGE") && !set("APPDIR") {
+        return vec![];
+    }
+    let appdir = env
+        .get("APPDIR")
+        .map(|d| d.trim_end_matches('/'))
+        .filter(|d| !d.is_empty());
+    let bundled = |p: &str| appdir.is_some_and(|d| p == d || p.starts_with(&format!("{d}/")));
+    let mut out: Vec<_> = APPIMAGE_VARS
+        .iter()
+        .filter(|k| env.contains_key(**k))
+        .map(|k| ((*k).to_owned(), None))
+        .collect();
+    for k in APPIMAGE_PATH_LISTS {
+        let Some(v) = env.get(*k) else { continue };
+        // Empty entries go too: `AppRun` leaves a trailing `:` when the variable was unset.
+        let kept: Vec<&str> = v
+            .split(':')
+            .filter(|p| !p.is_empty() && !bundled(p))
+            .collect();
+        let kept = kept.join(":");
+        if kept.is_empty() {
+            out.push(((*k).to_owned(), None));
+        } else if kept != *v {
+            out.push(((*k).to_owned(), Some(kept)));
+        }
+    }
+    out
+}
+
 /// A running local shell. Dropping it ends the shell like `terminate`.
 pub struct LocalShell {
     pub events: mpsc::Receiver<ShellEvent>,
@@ -124,6 +192,16 @@ impl LocalShell {
         for (k, _) in std::env::vars_os() {
             if k.to_str().is_some_and(is_internal_var) {
                 cmd.env_remove(k);
+            }
+        }
+        // `vars()` would panic on a non-UTF-8 entry; none of the ones scrubbed is.
+        let utf8 = std::env::vars_os()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect();
+        for (k, v) in appimage_env_fixes(&utf8) {
+            match v {
+                Some(v) => cmd.env(k, v),
+                None => cmd.env_remove(k),
             }
         }
         cmd.env("TERM", "xterm-256color");
@@ -844,5 +922,110 @@ mod tests {
         assert!(kernel.starts_with(want), "{os:?}");
         assert!(!os.pretty.is_empty());
         assert_eq!(os.arch.as_deref(), Some(std::env::consts::ARCH));
+    }
+}
+
+#[cfg(test)]
+mod appimage_env_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    fn env(pairs: &[(&str, &str)]) -> HashMap<String, String> {
+        pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+            .collect()
+    }
+
+    fn apply(e: &HashMap<String, String>) -> HashMap<String, String> {
+        let mut out = e.clone();
+        for (k, v) in appimage_env_fixes(e) {
+            match v {
+                Some(v) => out.insert(k, v),
+                None => out.remove(&k),
+            };
+        }
+        out
+    }
+
+    #[test]
+    fn outside_an_appimage_nothing_changes() {
+        let e = env(&[("PATH", "/usr/bin"), ("GTK_THEME", "Adwaita:dark")]);
+        assert!(appimage_env_fixes(&e).is_empty());
+    }
+
+    /// What the AppImage runtime, the GTK hook and AppRun.wrapped export (taken from a real bundle).
+    #[test]
+    fn the_appimage_launch_environment_is_scrubbed() {
+        let d = "/tmp/.mount_HoplinXYZ";
+        let e = env(&[
+            ("APPIMAGE", "/home/u/Hopline.AppImage"),
+            ("APPDIR", d),
+            ("ARGV0", "./Hopline.AppImage"),
+            ("OWD", "/home/u"),
+            ("GTK_DATA_PREFIX", d),
+            ("GTK_THEME", "Adwaita:light"),
+            (
+                "XDG_DATA_DIRS",
+                &format!("{d}/usr/share/:{d}/usr/share:/usr/share:"),
+            ),
+            (
+                "GSETTINGS_SCHEMA_DIR",
+                &format!("{d}//usr/share/glib-2.0/schemas"),
+            ),
+            ("GI_TYPELIB_PATH", &format!("{d}//usr/lib/girepository-1.0")),
+            ("GIO_MODULE_DIR", &format!("{d}//usr/lib/gio/modules")),
+            ("GTK_EXE_PREFIX", &format!("{d}//usr")),
+            ("GTK_PATH", &format!("{d}//usr/lib/gtk-3.0")),
+            (
+                "GTK_IM_MODULE_FILE",
+                &format!("{d}//usr/lib/gtk-3.0/3.0.0/immodules.cache"),
+            ),
+            (
+                "GDK_PIXBUF_MODULE_FILE",
+                &format!("{d}//usr/lib/gdk-pixbuf-2.0/2.10.0/loaders.cache"),
+            ),
+            (
+                "PATH",
+                &format!("{d}/usr/bin/:{d}/usr/sbin/:/usr/local/bin:/usr/bin"),
+            ),
+            ("LD_LIBRARY_PATH", &format!("{d}/usr/lib/:{d}/lib/:")),
+            ("PYTHONPATH", &format!("{d}/usr/share/pyshared/:/home/u/py")),
+            ("PYTHONHOME", &format!("{d}/usr/")),
+            ("PYTHONDONTWRITEBYTECODE", "1"),
+            (
+                "PERLLIB",
+                &format!("{d}/usr/share/perl5/:{d}/usr/lib/perl5/:"),
+            ),
+            ("PERL5LIB", "/home/u/perl"),
+            ("QT_PLUGIN_PATH", &format!("{d}/usr/lib/qt5/plugins/:")),
+            ("GST_PLUGIN_SYSTEM_PATH", &format!("{d}/usr/lib/gstreamer:")),
+            (
+                "GST_PLUGIN_SYSTEM_PATH_1_0",
+                &format!("{d}/usr/lib/gstreamer-1.0:"),
+            ),
+            ("HOME", "/home/u"),
+        ]);
+        let got = apply(&e);
+        let want = env(&[
+            ("XDG_DATA_DIRS", "/usr/share"),
+            ("PATH", "/usr/local/bin:/usr/bin"),
+            ("PYTHONPATH", "/home/u/py"),
+            ("PERL5LIB", "/home/u/perl"),
+            ("HOME", "/home/u"),
+        ]);
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn an_emptied_xdg_data_dirs_is_unset_and_a_lookalike_dir_is_kept() {
+        let e = env(&[
+            ("APPIMAGE", "/a.AppImage"),
+            ("APPDIR", "/tmp/.mount_x/"),
+            ("XDG_DATA_DIRS", "/tmp/.mount_x/usr/share"),
+            ("PATH", "/tmp/.mount_xy/bin:/bin"),
+        ]);
+        let got = apply(&e);
+        assert_eq!(got, env(&[("PATH", "/tmp/.mount_xy/bin:/bin")]));
     }
 }
