@@ -368,7 +368,10 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   **Why:** the webview is untrusted input. `review`
 - **TB-07** Streams use `Channel`, and terminal bytes go raw as `Channel<ArrayBuffer>` with credit
   flow control (`session_ack`, a 16 MiB unacked cap). `emit` events are only for rare app-wide
-  notices (`PROMPT_EVENT`).
+  notices (`PROMPT_EVENT`) and for `TUNNEL_EVENT` (ruling P56): a tunnel auto-started when its host
+  connects has no caller holding a `Channel`, so its status reaches the UI only as an event.
+  Traffic ticks stay at most one per second per tunnel; the duplicate `Channel` send of the same
+  status is kept only for `start_tunnel` callers.
   **Why:** events serialise to JSON and have no backpressure. `review`
 - **TB-08** A type the UI needs that is not in a command signature is registered with `.typ::<T>()`
   or `.constant()`. It is never re-declared in TypeScript.

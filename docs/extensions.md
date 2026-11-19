@@ -44,10 +44,18 @@ An extension runs nothing on a host except through
     no leading `-`); a test and a debug assertion enforce it.
 - The template's `{0}`, `{1}` … placeholders are filled in one pass. An argument that contains
   `{1}` is copied as is, never expanded.
-- The command runs on its own exec channel with stdin closed, a 4 MiB output cap and a 20 s
-  timeout. It returns `{ stdout, exit, truncated, warning }`, and a non-zero exit is a result,
+- The command runs on its own exec channel with stdin closed, a 4 MiB output cap and its row's
+  time limit (ruling P54): 20 s for read-only rows, 10 minutes for compose, container-action and
+  prune rows. It returns `{ stdout, exit, truncated, warning }`, and a non-zero exit is a result,
   not an error.
 - `stdout` holds stderr too. A row whose output gets parsed should end in `2>/dev/null`.
+- `stdout` is untrusted remote text. The UI shows it only through `remoteText()`
+  (`ui/src/app/remoteText.ts`): terminal escape sequences are dropped, then `visible()` shows any
+  control, bidi or invisible character as an escape. Raw values stay for commands.
+- Argument masking (rulings P50, P51) is one rule, in Rust as `mask_args` (`ext.rs`) and in the UI
+  as `maskArgs`, with shared cases in `ui/src/extensions/mask-cases.json`: every `=`-assignment
+  value (`--password=••••••••`, `password=••••••••`) and the word after a flag whose name contains
+  pass, secret, token or key (`--api-key ••••••••`) is masked.
 
 ## Docker (`ui/src/extensions/docker/`)
 
@@ -62,5 +70,29 @@ An extension runs nothing on a host except through
   containers, unused volumes, unused build cache. There is no `system prune` row (ruling P40):
   System clean up runs the container, image and builder prunes in that order, and its preview is
   their union, counting an image whose containers are all stopped (the first step removes them).
-- Environment values and logs live only in component state. Inspect shows an allow-list of fields
-  (ruling P41) with env names only; `Args`, `CreateCommand` and env values never reach the page.
+- `inspect` is projected in Rust before it leaves the backend (ruling P55): only the P41
+  allow-list (id, name, created, image, restart count, state without health-check output, image,
+  working dir, command, env, labels, restart policy, mounts, ports, network addresses). The command
+  (`Cmd`, `Entrypoint`) is masked with `mask_args`; env and labels keep their names, with every
+  value masked (ruling P50). `Args`, `CreateCommand`, env values, label values and `Health.Log`
+  never reach the webview, so the Environment tab lists names only: read a value with
+  `docker inspect` in a terminal. Output that is not an inspect result (cut off, an error) is
+  dropped, never passed through.
+- Logs live only in component state and are shown through `remoteText()`.
+- Compose up, Down and every clean up ask before running.
+
+## Host Stats (`ui/src/extensions/hoststats/`)
+
+- One row, `hoststats.probe`, read-only: `/proc/meminfo`, `df -kP`, `/proc/loadavg`, then `top`
+  in batch mode, between `@@mem`, `@@df`, `@@load` and `@@ps` marker lines, in one `sh -c` (so a
+  fish or csh login shell runs it too). stderr is dropped. procps gets full command lines
+  (`-c -w 512`); busybox falls back to plain `top`.
+- `top` takes two samples one second apart (ruling P39); the parser reads the second block, the
+  CPU use over that second. Fewer than two blocks (cut off), or all-zero CPU, gives no process list.
+  The probe's own `sh -c` and `top` lines are filtered out; a user's own `sh`, `top` or `vim` stay.
+- Pseudo filesystems (`/proc`, `/sys`, `/dev`, `/run`), empty ones and, inside a container, the
+  host disk's bind mounts are left out of the disk card.
+- Process command lines are masked with `maskArgs` (ruling P51) after the probe filter, and every
+  command line and mount path is shown through `remoteText()`.
+- It runs only on an SSH session that is up; the local terminal is never probed. It polls only while
+  a card is showing and its tab is active, every 15 s or 1 min (option).
