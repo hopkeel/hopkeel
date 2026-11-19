@@ -1,4 +1,4 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -8,7 +8,11 @@ import { emit } from "@tauri-apps/api/event";
 import { createRoot } from "react-dom/client";
 import { PROMPT_EVENT, type ChainProgressDto } from "../bindings";
 import { LogoMotion } from "../features/brand/LogoMotion";
+import type { MarkKey } from "../features/os/marks";
+import { MARKS } from "../features/os/marks";
 import { rememberOs } from "../features/os/osCache";
+import type { Glyph } from "../features/os/osGlyph";
+import { OsGlyph, OsMark } from "../features/os/OsGlyph";
 import { registerRailCard } from "../features/rail/cards";
 import { useSessions } from "../state/sessions";
 import { TABS_KEY } from "../state/tabs";
@@ -130,6 +134,30 @@ if (scenario === "states") {
     "background:radial-gradient(circle at 50% 50%, rgba(94,234,212,.08), transparent 70%), #0b0d10";
   document.body.append(stage);
   createRoot(stage).render(<LogoMotion mode="launch" size={200} />);
+} else if (scenario === "os-legend") {
+  // Task 34: every official mark and Hopline fallback at 16 and 24px, with the failed badge over the 16px ones.
+  const sheet = document.createElement("div");
+  sheet.id = "os-legend";
+  sheet.style.cssText =
+    "position:fixed;inset:0;z-index:9999;background:var(--ground);color:var(--text);padding:16px;font:12px Inter,sans-serif;" +
+    "display:grid;grid-template-columns:repeat(auto-fill,150px);gap:10px;align-content:start";
+  document.body.append(sheet);
+  const marks = Object.keys(MARKS).map((k): [string, Glyph] => [k, { shape: "mark", mark: k as MarkKey }]);
+  const own = (shape: "window" | "router" | "unknown"): [string, Glyph] => [shape, { shape, mark: null }];
+  createRoot(sheet).render(
+    [...marks, own("window"), own("router"), own("unknown")].map(([name, glyph]) => (
+      <div key={name} style={{ display: "flex", alignItems: "center", gap: 10 }}>
+        <span className="osg">
+          <OsGlyph glyph={glyph} />
+        </span>
+        <span className="osg" style={{ width: 24, height: 24 }}>
+          <OsGlyph glyph={glyph} size={24} />
+        </span>
+        <OsMark glyph={glyph} label={name} state="failed" />
+        {name}
+      </div>
+    )),
+  );
 } else if (scenario.startsWith("local")) {
   // Task 29: a running local tab (shown by "local"; behind the Hosts list for "local-hosts", so the row has its badge),
   // or Settings › General scrolled to Local terminal.
