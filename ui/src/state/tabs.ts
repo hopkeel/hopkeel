@@ -135,6 +135,8 @@ export function suspendTabs() {
 export function restoreTabs() {
   if (live) return;
   live = true;
+  // A hot update re-evaluates this module and resets `live` while the sessions survive; never append to a non-empty list.
+  if (Object.keys(useSessions.getState().sessions).length) return schedule();
   const { restoreTabs: all, connectRestored } = useSettings.getState();
   const hosts = new Map(useHosts.getState().hosts.map((h) => [h.id, h]));
   const saved = readTabs();

@@ -322,3 +322,13 @@ it("keyboard selection connects an idle tab only after resting on it for DWELL_M
   vi.advanceTimersByTime(DWELL_MS);
   expect(stateOf("d")).toBe("idle");
 });
+
+it("restores nothing into sessions already open, as after a hot reload resets the once-guard, and saves no duplicates", () => {
+  save(SAVED);
+  useHosts.setState({ hosts: HOSTS, loaded: true });
+  useSessions.getState().restore([{ target: { hostId: "h1", quick: null }, title: "prod-db", pinned: true }]);
+  restoreTabs();
+  expect(titles()).toEqual(["prod-db"]);
+  flushTabs();
+  expect(readTabs().tabs).toEqual([{ kind: "host", hostId: "h1", pinned: true }]);
+});
