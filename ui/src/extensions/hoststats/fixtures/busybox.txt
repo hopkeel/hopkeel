@@ -1,54 +1,54 @@
 @@mem
 MemTotal:       61486708 kB
-MemFree:        31100448 kB
-MemAvailable:   46971388 kB
-Buffers:          384240 kB
-Cached:         14613028 kB
-SwapCached:        18096 kB
-Active:          8071272 kB
-Inactive:       17532232 kB
-Active(anon):    5037076 kB
-Inactive(anon):  5583204 kB
-Active(file):    3034196 kB
-Inactive(file): 11949028 kB
-Unevictable:          64 kB
-Mlocked:              64 kB
+MemFree:        23582524 kB
+MemAvailable:   43248616 kB
+Buffers:          593264 kB
+Cached:         18252780 kB
+SwapCached:        18100 kB
+Active:         12545976 kB
+Inactive:       20062180 kB
+Active(anon):    8292992 kB
+Inactive(anon):  5565776 kB
+Active(file):    4252984 kB
+Inactive(file): 14496404 kB
+Unevictable:         436 kB
+Mlocked:             436 kB
 SwapTotal:       2097148 kB
-SwapFree:         746056 kB
+SwapFree:         746988 kB
 Zswap:                 0 kB
 Zswapped:              0 kB
-Dirty:              2928 kB
+Dirty:            214940 kB
 Writeback:             0 kB
-AnonPages:      10589292 kB
-Mapped:           856336 kB
-Shmem:             14080 kB
-KReclaimable:    1563152 kB
-Slab:            2252912 kB
-SReclaimable:    1563152 kB
-SUnreclaim:       689760 kB
-KernelStack:       50784 kB
-PageTables:       298620 kB
-SecPageTables:      5684 kB
+AnonPages:      13744700 kB
+Mapped:          1746808 kB
+Shmem:             96720 kB
+KReclaimable:    1592140 kB
+Slab:            2278328 kB
+SReclaimable:    1592140 kB
+SUnreclaim:       686188 kB
+KernelStack:       66216 kB
+PageTables:       338324 kB
+SecPageTables:      5740 kB
 NFS_Unstable:          0 kB
 Bounce:                0 kB
 WritebackTmp:          0 kB
 CommitLimit:    32840500 kB
-Committed_AS:   30410220 kB
+Committed_AS:   45979440 kB
 VmallocTotal:   34359738367 kB
-VmallocUsed:      123816 kB
+VmallocUsed:      139032 kB
 VmallocChunk:          0 kB
 Percpu:            30208 kB
 HardwareCorrupted:     0 kB
 AnonHugePages:     63488 kB
 ShmemHugePages:        0 kB
 ShmemPmdMapped:        0 kB
-FileHugePages:   2916352 kB
+FileHugePages:   3274752 kB
 FilePmdMapped:         0 kB
 CmaTotal:              0 kB
-CmaFree:          175444 kB
+CmaFree:          514764 kB
 Unaccepted:            0 kB
 Balloon:               0 kB
-GPUActive:      39040728 kB
+GPUActive:      39142628 kB
 GPUReclaim:            0 kB
 HugePages_Total:       0
 HugePages_Free:        0
@@ -61,14 +61,14 @@ DirectMap2M:    15853568 kB
 DirectMap1G:     4194304 kB
 @@df
 Filesystem           1024-blocks    Used Available Capacity Mounted on
-overlay              959786032 668198468 242759356  73% /
+overlay              959786032 668297276 242660548  73% /
 tmpfs                    65536         0     65536   0% /dev
 shm                      65536         0     65536   0% /dev/shm
-/dev/nvme0n1p1       960302096 324071032 626447072  34% /hostkeys
-/dev/nvme0n1p1       960302096 324071032 626447072  34% /keys
-/dev/nvme1n1p2       959786032 668198468 242759356  73% /etc/hostname
-/dev/nvme1n1p2       959786032 668198468 242759356  73% /etc/hosts
-/dev/nvme1n1p2       959786032 668198468 242759356  73% /etc/resolv.conf
+/dev/nvme0n1p1       960302096 327361776 623156328  34% /hostkeys
+/dev/nvme0n1p1       960302096 327361776 623156328  34% /keys
+/dev/nvme1n1p2       959786032 668297280 242660544  73% /etc/hostname
+/dev/nvme1n1p2       959786032 668297280 242660544  73% /etc/hosts
+/dev/nvme1n1p2       959786032 668297280 242660544  73% /etc/resolv.conf
 tmpfs                        4         0         4   0% /proc/acpi
 tmpfs                        4         0         4   0% /proc/asound
 tmpfs                    65536         0     65536   0% /proc/interrupts
@@ -80,22 +80,18 @@ tmpfs                    65536         0     65536   0% /proc/timer_list
 tmpfs                        4         0         4   0% /sys/devices/virtual/powercap
 tmpfs                        4         0         4   0% /sys/firmware
 @@load
-1.14 5.04 6.10 4/3188 30
+5.13 7.67 7.15 11/4135 30
 @@ps
-Mem: 30407212K used, 31079496K free, 14084K shrd, 384272K buff, 14613036K cached
-CPU:   8% usr   2% sys   0% nic  89% idle   0% io   0% irq   0% sirq
-Load average: 1.14 5.04 6.10 3/3189 32
+Mem: 37922252K used, 23564456K free, 96716K shrd, 593432K buff, 18253528K cached
+CPU:  53% usr   5% sys   0% nic  40% idle   0% io   0% irq   0% sirq
+Load average: 5.13 7.67 7.15 14/4143 31
   PID  PPID USER     STAT   VSZ %VSZ CPU %CPU COMMAND
-    1     0 root     S     6660   0%   6   0% sshd.pam: /usr/sbin/sshd.pam -D -e -h /etc/ssh/host_key_ecdsa [listener] 0 of 100-200 startups
-   22     0 root     S     1636   0%  14   0% sh -c echo @@mem; cat /proc/meminfo; echo @@df; df -kP; echo @@load; cat /proc/loadavg; echo @@ps; top -b -n 2 -d 1 | head -n 5000
-   31    22 root     R     1632   0%   7   0% top -b -n 2 -d 1
-   32    22 root     S     1620   0%   1   0% head -n 5000
-Mem: 30411724K used, 31074984K free, 14088K shrd, 384384K buff, 14613224K cached
-CPU:  10% usr   0% sys   0% nic  89% idle   0% io   0% irq   0% sirq
-Load average: 1.14 5.04 6.10 9/3197 32
+    1     0 root     S     6660   0%   3   0% sshd.pam: /usr/sbin/sshd.pam -D -e -h /etc/ssh/host_key_ecdsa [listener] 0 of 100-200 startups
+   22     0 root     R     1632   0%   2   0% top -b -n 2 -d 1
+Mem: 37957888K used, 23528820K free, 102868K shrd, 593536K buff, 18260764K cached
+CPU:  27% usr   2% sys   0% nic  70% idle   0% io   0% irq   0% sirq
+Load average: 5.13 7.67 7.15 11/4143 31
   PID  PPID USER     STAT   VSZ %VSZ CPU %CPU COMMAND
-    1     0 root     S     6660   0%   6   0% sshd.pam: /usr/sbin/sshd.pam -D -e -h /etc/ssh/host_key_ecdsa [listener] 0 of 100-200 startups
-   22     0 root     S     1636   0%  14   0% sh -c echo @@mem; cat /proc/meminfo; echo @@df; df -kP; echo @@load; cat /proc/loadavg; echo @@ps; top -b -n 2 -d 1 | head -n 5000
-   31    22 root     R     1632   0%   7   0% top -b -n 2 -d 1
-   32    22 root     S     1620   0%   1   0% head -n 5000
+    1     0 root     S     6660   0%   3   0% sshd.pam: /usr/sbin/sshd.pam -D -e -h /etc/ssh/host_key_ecdsa [listener] 0 of 100-200 startups
+   22     0 root     R     1632   0%   2   0% top -b -n 2 -d 1
 

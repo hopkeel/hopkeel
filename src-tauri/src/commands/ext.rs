@@ -46,14 +46,15 @@ type Row = (&'static str, &'static str, &'static [ArgKind], &'static str);
 pub static ALLOWED: &[Row] = &[
     // Host Stats: memory, mounts, load and the busiest processes in one call, between `@@` marker
     // lines. `sh -c` so a fish or csh login shell runs it too. `top` takes two samples one second
-    // apart (the last block is the CPU use over that second; busybox and procps both have it).
+    // apart (the second block is the CPU use over that second). procps gets full command lines (-c -w 512),
+    // busybox has neither flag and falls back to plain `top`. No `head`: a cut-off output would hide the second sample.
     // stderr is dropped so nothing but the markers and their data reaches the parser.
     (
         "hoststats",
         "probe",
         &[],
-        "sh -c 'echo @@mem; cat /proc/meminfo; echo @@df; df -kP; echo @@load; cat /proc/loadavg; \\
-         echo @@ps; top -b -n 2 -d 1 | head -n 5000' 2>/dev/null",
+        "sh -c 'echo @@mem; cat /proc/meminfo; echo @@df; df -kP; echo @@load; cat /proc/loadavg; \
+         echo @@ps; top -b -n 2 -d 1 -c -w 512 2>/dev/null || top -b -n 2 -d 1' 2>/dev/null",
     ),
 ];
 

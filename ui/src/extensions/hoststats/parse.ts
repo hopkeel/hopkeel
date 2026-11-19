@@ -42,7 +42,7 @@ const memory = (lines: string[]) => {
 
 /** `df -kP` rows: pseudo mounts and empty filesystems dropped; a real device mounted several times kept once
  * (shortest mount); and, inside a container, the host disk's bind mounts (a device with the overlay root's size
- * and use) dropped. Two distinct devices with equal size and use both stay. Fullest first. */
+ * and about its use: the two are read a moment apart) dropped. Two distinct devices with equal size and use both stay. Fullest first. */
 const disks = (lines: string[]): Disk[] => {
   const seen = new Map<string, Disk & { dev: string }>();
   for (const l of lines) {
@@ -59,21 +59,27 @@ const disks = (lines: string[]): Disk[] => {
   const all = [...seen.values()];
   const roots = all.filter((d) => d.dev === "overlay");
   return all
-    .filter((d) => d.dev === "overlay" || !roots.some((r) => r.totalKb === d.totalKb && r.usedKb === d.usedKb))
+    .filter(
+      (d) =>
+        d.dev === "overlay" ||
+        !roots.some((r) => r.totalKb === d.totalKb && Math.abs(r.usedKb - d.usedKb) <= r.totalKb / 100),
+    )
     .map(({ dev: _dev, ...d }) => d)
     .sort((a, b) => b.pct - a.pct);
 };
 
-/** The probe's own `sh -c`, `top` and `head` (busybox shows the command line, procps only the name). */
-const OWN = /^(sh( -c\b.*@@mem.*)?|top( -b.*)?|head( -n.*)?)$/;
+/** The probe's own command lines, and nothing else: the `sh -c` whose script holds the `@@mem` marker (possibly behind
+ * a wrapper shell) and `top` with exactly the probe's flags. A user's own `sh`, `top` or `vim` stay. */
+const OWN = /^(\S*\/)?\w*sh -c .*echo @@mem; |^top -b -n 2 -d 1( -c -w 512)?$/;
+const HEADER = /^\s*PID\b.*%CPU/;
 
-/** The LAST `PID … %CPU … COMMAND` block of `top` (its second sample: CPU use over the probe's one second), busybox
- * and procps alike: columns come from the header. All-zero CPU gives no list, since it cannot be ordered. */
+/** The second `PID … %CPU … COMMAND` block of `top` (CPU use over the probe's one second, busybox and procps alike):
+ * columns come from the header. The first block is since boot on procps, so a probe with fewer than two blocks
+ * (cut off) gives no list; so does all-zero CPU, which cannot be ordered. */
 const processes = (lines: string[]): Proc[] => {
-  const h = lines
-    .map((l, i) => (/^\s*PID\b/.test(l) && l.includes("%CPU") ? i : -1))
-    .reduce((a, b) => Math.max(a, b), -1);
-  if (h < 0) return [];
+  const heads = lines.flatMap((l, i) => (HEADER.test(l) ? [i] : []));
+  const h = heads[1];
+  if (heads.length !== 2 || h === undefined) return [];
   const cols = (lines[h] ?? "").trim().split(/\s+/);
   const ci = cols.indexOf("%CPU");
   const out: Proc[] = [];

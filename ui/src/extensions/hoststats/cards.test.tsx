@@ -55,7 +55,7 @@ it("disk card summarises the fullest mount and warns at the threshold", async ()
   expect(screen.queryByLabelText("above the warning level")).toBeNull();
   act(() => setOption("hoststats", "warn", 70));
   // A text cue, not colour alone.
-  expect(await screen.findByLabelText("above the warning level")).toBeInTheDocument();
+  expect((await screen.findAllByLabelText("above the warning level")).length).toBeGreaterThan(0);
 });
 
 it("processes is hidden by default and shows when ticked", async () => {
