@@ -35,3 +35,8 @@
   width: 6px;
   height: 6px;
 }
+/* The rail Host card draws the mark at 24px. */
+.rail-os .osg {
+  width: 24px;
+  height: 24px;
+}

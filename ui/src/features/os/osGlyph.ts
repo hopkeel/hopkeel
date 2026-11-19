@@ -1,51 +1,43 @@
-// The pure lookup from a detected OS to one of Hopline's own glyphs (OsGlyphs board, approved 2026-11-18).
+// The pure lookup from a detected OS to its official mark (marks.ts), or to one of Hopline's own glyphs where the
+// pinned release has none (Windows) and for network gear and unknown.
 import type { OsInfoDto } from "../../bindings";
+import type { MarkKey } from "./marks";
 
 export type OsInfo = OsInfoDto;
-/** Family containers, then the non-Linux drawings. `router` is drawn but no lookup reaches it yet. */
-export type Shape =
-  | "circle"
-  | "square"
-  | "triangle"
-  | "capsule"
-  | "diamond"
-  | "hexagon"
-  | "bsd"
-  | "laptop"
-  | "window"
-  | "router"
-  | "unknown";
-export type Glyph = { readonly shape: Shape; readonly mono: string | null };
+/** `mark` is an official mark; the rest are Hopline's own fallbacks. `router` is drawn but no lookup reaches it yet. */
+export type Shape = "mark" | "window" | "router" | "unknown";
+export type Glyph = { readonly shape: Shape; readonly mark: MarkKey | null };
 
-const g = (shape: Shape, mono: string | null = null): Glyph => ({ shape, mono });
+const m = (mark: MarkKey): Glyph => ({ shape: "mark", mark });
+const g = (shape: Exclude<Shape, "mark">): Glyph => ({ shape, mark: null });
 
 const DISTRO: Readonly<Record<string, Glyph>> = {
-  debian: g("circle", "D"),
-  ubuntu: g("circle", "U"),
-  linuxmint: g("circle", "M"),
-  pop: g("circle", "P"),
-  rhel: g("square", "R"),
-  fedora: g("square", "F"),
-  rocky: g("square", "Rk"),
-  almalinux: g("square", "Al"),
-  arch: g("triangle", "A"),
-  manjaro: g("triangle", "Mj"),
-  sles: g("capsule", "S"),
-  alpine: g("diamond", "A"),
-  nixos: g("hexagon", "N"),
-  freebsd: g("bsd", "F"),
-  openbsd: g("bsd", "O"),
+  debian: m("debian"),
+  ubuntu: m("ubuntu"),
+  linuxmint: m("linuxmint"),
+  pop: m("pop"),
+  rhel: m("rhel"),
+  fedora: m("fedora"),
+  rocky: m("rocky"),
+  almalinux: m("almalinux"),
+  arch: m("arch"),
+  manjaro: m("manjaro"),
+  sles: m("suse"),
+  alpine: m("alpine"),
+  nixos: m("nixos"),
+  freebsd: m("freebsd"),
+  openbsd: m("openbsd"),
 };
 
 const FAMILY: Readonly<Record<string, Glyph>> = {
-  debian: g("circle", "D"),
-  ubuntu: g("circle", "D"),
-  rhel: g("square", "R"),
-  fedora: g("square", "R"),
-  centos: g("square", "R"),
-  arch: g("triangle", "A"),
-  suse: g("capsule", "S"),
-  opensuse: g("capsule", "S"),
+  debian: m("debian"),
+  ubuntu: m("debian"),
+  rhel: m("rhel"),
+  fedora: m("rhel"),
+  centos: m("rhel"),
+  arch: m("arch"),
+  suse: m("suse"),
+  opensuse: m("suse"),
 };
 
 const own = (o: Readonly<Record<string, Glyph>>, k: string) =>
@@ -54,17 +46,17 @@ const own = (o: Readonly<Record<string, Glyph>>, k: string) =>
 /** os-release ID, else the first known ID_LIKE family, else `uname -s` (the kernel's first word), else unknown. */
 export function osGlyph(os: OsInfo | null): Glyph {
   if (!os) return g("unknown");
-  const distro = os.id.startsWith("opensuse-") ? g("capsule", "S") : own(DISTRO, os.id);
+  const distro = os.id.startsWith("opensuse-") ? m("opensuse") : own(DISTRO, os.id);
   if (distro) return distro;
   for (const like of os.id_like) {
     const f = own(FAMILY, like);
     if (f) return f;
   }
   const sys = os.kernel?.split(" ")[0] ?? "";
-  if (sys === "Linux") return g("hexagon");
-  if (sys === "Darwin") return g("laptop");
-  if (sys === "FreeBSD") return g("bsd", "F");
-  if (sys === "OpenBSD") return g("bsd", "O");
+  if (sys === "Linux") return m("linux");
+  if (sys === "Darwin") return m("apple");
+  if (sys === "FreeBSD") return m("freebsd");
+  if (sys === "OpenBSD") return m("openbsd");
   if (["MINGW", "MSYS", "CYGWIN", "Windows_NT"].some((w) => sys.includes(w))) return g("window");
   return g("unknown");
 }

@@ -9,6 +9,7 @@ import { Rail } from "../rail/Rail";
 import { detectedWhen } from "../rail/builtin";
 import { useRailPrefs } from "../rail/prefs";
 import { useUi } from "../../state/ui";
+import { MARKS } from "./marks";
 import { rememberOs, useOsCache } from "./osCache";
 
 const UBUNTU: OsInfoDto = {
@@ -62,8 +63,8 @@ it("tabs: a detected OS replaces the dot, the state rides on it as an A-07 badge
   const tab = screen.getByRole("tab", { name: "prod-db, Ubuntu 24.04 LTS, connecting" });
   const mark = within(tab).getByRole("img", { name: "Ubuntu 24.04 LTS, connecting" });
   expect(mark.querySelector("svg")).toHaveAttribute("aria-hidden", "true");
-  expect(mark.querySelector("circle")).toHaveAttribute("r", "9");
-  expect(mark.querySelector("text")).toHaveTextContent("U");
+  expect(mark.querySelector("svg > path")).toHaveAttribute("d", MARKS.ubuntu.path);
+  expect(mark.querySelector("text")).toBeNull();
   const badge = () => tab.querySelector(".osg > .dot");
   expect(badge()).toHaveAttribute("data-state", "connecting");
   act(() => s().markUp(id));
@@ -81,9 +82,7 @@ it("tabs: a restored idle tab shows its host's cached glyph with the idle badge;
   s().restore([{ target: { hostId: "h1", quick: null }, title: "prod-db", pinned: true }]);
   tabs();
   const tab = screen.getByRole("tab", { name: "Pinned, prod-db, Rocky Linux 9.4, not connected (restored)" });
-  expect(tab.querySelector("rect")).toHaveAttribute("rx", "4.5");
-  expect(tab.querySelector("text")).toHaveTextContent("Rk");
-  expect(tab.querySelector("text")).toHaveAttribute("font-size", "7");
+  expect(tab.querySelector(".osg svg > path")).toHaveAttribute("d", MARKS.rocky.path);
   expect(tab.querySelector(".osg > .dot")).toHaveAttribute("data-state", "idle");
   fireEvent.mouseEnter(tab);
   expect(screen.getByRole("tooltip")).toHaveTextContent("Rocky Linux 9.4");

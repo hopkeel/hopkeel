@@ -42,7 +42,7 @@ function OsRows({ hostId }: { hostId: string }) {
       <Row k="OS">
         <span className="rail-os">
           <span className="osg">
-            <OsGlyph glyph={osGlyph(os)} />
+            <OsGlyph glyph={osGlyph(os)} size={24} />
           </span>
           {osName(os)}
         </span>
@@ -71,7 +71,7 @@ function LocalRows() {
         {os ? (
           <span className="rail-os">
             <span className="osg">
-              <OsGlyph glyph={osGlyph(os)} />
+              <OsGlyph glyph={osGlyph(os)} size={24} />
             </span>
             {osName(os)}
           </span>
