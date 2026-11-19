@@ -110,6 +110,13 @@ pub trait Prompter: Send + Sync {
     async fn key_passphrase(&self, hop: &str) -> Option<SecretString>;
 }
 
+fn cancelled(hop: &Hop, what: &'static str) -> CoreError {
+    CoreError::Cancelled {
+        hop: hop.label.clone(),
+        what,
+    }
+}
+
 fn failed(hop: &Hop, reason: impl Into<String>) -> CoreError {
     CoreError::AuthFailed {
         hop: hop.label.clone(),
@@ -192,7 +199,7 @@ async fn default_auth<H: Handler>(
             .keyboard_interactive(&hop.label, "", "", vec![("Password: ".to_string(), false)])
             .await
             .and_then(|a| a.into_iter().next())
-            .ok_or_else(|| failed(hop, "password prompt cancelled"))?;
+            .ok_or_else(|| cancelled(hop, "password prompt"))?;
         res = h
             .authenticate_password(hop.username.clone(), answer.expose_secret())
             .await?;
@@ -242,7 +249,7 @@ async fn load_key(
             let p = prompter
                 .key_passphrase(&hop.label)
                 .await
-                .ok_or_else(|| failed(hop, "key passphrase not provided"))?;
+                .ok_or_else(|| cancelled(hop, "key passphrase prompt"))?;
             decode(Some(&p)).await?.map_err(|_| unreadable())
         }
         Err(_) => Err(unreadable()),
@@ -291,7 +298,7 @@ async fn keyboard_interactive<H: Handler>(
                     prompter
                         .keyboard_interactive(&hop.label, &name, &instructions, prompts)
                         .await
-                        .ok_or_else(|| failed(hop, "keyboard-interactive cancelled"))?
+                        .ok_or_else(|| cancelled(hop, "keyboard-interactive prompt"))?
                 };
                 let answers = answers
                     .iter()
@@ -499,5 +506,59 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         let got = load_key(&hop, &text(enc), None, &asks).await.unwrap();
         assert_eq!(got.public_key().key_data(), key.public_key().key_data());
         assert_eq!(asks.0.load(Ordering::SeqCst), 1);
+    }
+
+    /// Answers no prompt: every prompt is dismissed.
+    struct Declines;
+
+    #[async_trait]
+    impl Prompter for Declines {
+        async fn host_key(&self, _: &str, _: &str, _: u16, _: &str, _: &str) -> HostKeyDecision {
+            HostKeyDecision::Reject
+        }
+        async fn keyboard_interactive(
+            &self,
+            _: &str,
+            _: &str,
+            _: &str,
+            _: Vec<(String, bool)>,
+        ) -> Option<Vec<SecretString>> {
+            None
+        }
+        async fn key_passphrase(&self, _: &str) -> Option<SecretString> {
+            None
+        }
+    }
+
+    #[tokio::test]
+    async fn dismissed_passphrase_prompt_is_cancelled() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/fixtures/sshd/keys/id_ed25519"
+        );
+        let key = decode_secret_key(&std::fs::read_to_string(path).unwrap(), None).unwrap();
+        let mut enc = vec![];
+        encode_pkcs8_pem_encrypted(&key, b"pw", 2, &mut enc).unwrap();
+        let text = SecretString::from(String::from_utf8(enc).unwrap());
+        let e = load_key(&hop(), &text, None, &Declines)
+            .await
+            .err()
+            .unwrap();
+        let CoreError::Cancelled { hop, what } = e else {
+            panic!("{e:?}")
+        };
+        assert_eq!((hop.as_str(), what), ("h", "key passphrase prompt"));
+    }
+
+    #[test]
+    fn cancelled_names_the_prompt_and_hop() {
+        assert_eq!(
+            cancelled(&hop(), "password prompt").to_string(),
+            "password prompt cancelled for h"
+        );
+        assert_eq!(
+            cancelled(&hop(), "keyboard-interactive prompt").to_string(),
+            "keyboard-interactive prompt cancelled for h"
+        );
     }
 }

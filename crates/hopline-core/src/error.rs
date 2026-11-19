@@ -38,6 +38,9 @@ pub enum CoreError {
     /// `reason` names the methods the server offered; never secret material.
     #[error("authentication failed for {hop}: {reason}")]
     AuthFailed { hop: String, reason: String },
+    /// The user dismissed a prompt (password, key passphrase, keyboard-interactive); `what` names it.
+    #[error("{what} cancelled for {hop}")]
+    Cancelled { hop: String, what: &'static str },
     #[error("ssh error: {0}")]
     Ssh(String),
     #[error("timed out")]

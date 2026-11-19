@@ -84,6 +84,7 @@ impl From<CoreError> for AppError {
             CoreError::HostKeyMismatch(_) => "HostKeyMismatch",
             CoreError::HostKeyRejected => "HostKeyRejected",
             CoreError::AuthFailed { .. } => "AuthFailed",
+            CoreError::Cancelled { .. } => "Cancelled",
             CoreError::Ssh(_) => "Ssh",
             CoreError::Timeout => "Timeout",
             CoreError::InvalidKey(_) => "InvalidKey",
@@ -113,6 +114,18 @@ impl From<std::io::Error> for AppError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_prompt_is_its_own_kind() {
+        let e: AppError = CoreError::Cancelled {
+            hop: "bastion".into(),
+            what: "password prompt",
+        }
+        .into();
+        let v = serde_json::to_value(&e).unwrap();
+        assert_eq!(v["kind"], "Cancelled");
+        assert_eq!(v["message"], "password prompt cancelled for bastion");
+    }
 
     #[test]
     fn mismatch_serialises_details_and_others_null() {

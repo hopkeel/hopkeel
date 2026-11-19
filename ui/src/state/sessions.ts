@@ -40,9 +40,8 @@ type Store = {
 const patch = (s: Store, id: string, f: (x: Session) => Partial<Session>) =>
   s.sessions[id] ? { sessions: { ...s.sessions, [id]: { ...s.sessions[id], ...f(s.sessions[id]) } } } : s;
 
-/** The user cancelled a prompt: an unknown host key rejected, or a password / keyboard-interactive prompt dismissed. */
-const isCancel = (e: SessionError) =>
-  e.kind === "HostKeyRejected" || (e.kind === "AuthFailed" && /cancelled$/.test(e.message));
+/** The user cancelled a prompt: a password, key passphrase or keyboard-interactive prompt, or an unknown host key. */
+const isCancel = (e: SessionError) => e.kind === "Cancelled" || e.kind === "HostKeyRejected";
 
 export const useSessions = create<Store>((set) => ({
   sessions: {},

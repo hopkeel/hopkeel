@@ -402,7 +402,16 @@ async fn encrypted_key_with_passphrase() {
         passphrase: None,
     };
     let e = connect(auth, Scripted::new()).await.err().unwrap();
-    assert!(matches!(e, CoreError::AuthFailed { .. }), "{e:?}");
+    assert!(
+        matches!(
+            e,
+            CoreError::Cancelled {
+                what: "key passphrase prompt",
+                ..
+            }
+        ),
+        "{e:?}"
+    );
 }
 
 #[tokio::test]
@@ -428,7 +437,16 @@ async fn keyboard_interactive_auth() {
         .await
         .err()
         .unwrap();
-    assert!(matches!(e, CoreError::AuthFailed { .. }), "{e:?}");
+    assert!(
+        matches!(
+            e,
+            CoreError::Cancelled {
+                what: "keyboard-interactive prompt",
+                ..
+            }
+        ),
+        "{e:?}"
+    );
 }
 
 async fn connect_default(user: &str, p: Arc<Scripted>) -> hopline_core::Result<Connection> {
@@ -503,7 +521,16 @@ async fn default_auth_cancel_is_final() {
     };
     let p = Scripted::new();
     let e = connect_default("test", p.clone()).await.err().unwrap();
-    assert!(matches!(e, CoreError::AuthFailed { .. }), "{e:?}");
+    assert!(
+        matches!(
+            e,
+            CoreError::Cancelled {
+                what: "keyboard-interactive prompt",
+                ..
+            }
+        ),
+        "{e:?}"
+    );
     assert_eq!(p.calls().len(), 1, "{:?}", p.calls());
 }
 
@@ -527,7 +554,16 @@ async fn default_auth_password_cancel_is_final() {
     };
     let p = Scripted::new();
     let e = connect_default("pwonly", p.clone()).await.err().unwrap();
-    assert!(matches!(e, CoreError::AuthFailed { .. }), "{e:?}");
+    assert!(
+        matches!(
+            e,
+            CoreError::Cancelled {
+                what: "password prompt",
+                ..
+            }
+        ),
+        "{e:?}"
+    );
     assert_eq!(p.calls().len(), 1, "{:?}", p.calls());
 }
 
