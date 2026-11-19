@@ -327,8 +327,13 @@ const OPTIONS_SHOWN: usize = 200;
 /// or `environment="…"` value may hold a secret (M10).
 fn option_names(opts: &str) -> String {
     let (mut names, mut cur, mut quoted, mut value) = (vec![], String::new(), false, false);
-    for c in opts.chars() {
+    let mut chars = opts.chars();
+    while let Some(c) = chars.next() {
         match c {
+            // `\"` inside a quoted value is part of it, not its end.
+            '\\' if quoted => {
+                chars.next();
+            }
             '"' => quoted = !quoted,
             ',' if !quoted => {
                 names.push(std::mem::take(&mut cur));
@@ -827,6 +832,10 @@ mod tests {
                 r#"command="echo s3cret,x=1",environment="T=s3cret",no-pty,from="10.0.0.0/8""#
             ),
             "command, environment, no-pty, from"
+        );
+        assert_eq!(
+            option_names(r#"command="echo \"a,b=s3cret\"",no-pty"#),
+            "command, no-pty"
         );
         assert_eq!(option_names(""), "");
     }

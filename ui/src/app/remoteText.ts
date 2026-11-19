@@ -44,10 +44,18 @@ const SECRET_FLAG = /pass|secret|token|key/i;
  * `=`-assignment value, and the word after a flag whose name holds pass, secret, token or key, is masked. */
 export function maskArgs(words: readonly string[]): string[] {
   let hide = false;
-  return words.map((w) => {
-    const i = w.indexOf("=");
-    const out = hide ? MASK : i >= 0 ? `${w.slice(0, i)}=${MASK}` : w;
-    hide = w.startsWith("-") && i < 0 && SECRET_FLAG.test(w);
-    return out;
-  });
+  // A word holding whitespace (shell form: `sh -c "app --password x"`) is masked token by token, spacing kept.
+  return words.map((w) =>
+    w
+      .split(/(?<=\s)/)
+      .map((t) => {
+        const core = t.trimEnd();
+        if (!core) return t;
+        const i = core.indexOf("=");
+        const out = hide ? MASK : i >= 0 ? `${core.slice(0, i)}=${MASK}` : core;
+        hide = core.startsWith("-") && i < 0 && SECRET_FLAG.test(core);
+        return out + t.slice(core.length);
+      })
+      .join(""),
+  );
 }

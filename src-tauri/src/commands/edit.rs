@@ -771,6 +771,28 @@ mod tests {
         s.stop_edits();
     }
 
+    /// P52 (ui-a I1): closing the view's SFTP session (unmount on a focus move) does not end an
+    /// edit: a later save still reaches the server.
+    #[tokio::test]
+    async fn edit_outlives_its_sftp_session() {
+        if !live() {
+            return;
+        }
+        let (_d, _e, s) = ready().await;
+        let s = Arc::new(s);
+        let h = direct_host(&s).await;
+        let id = session_on(&s, h.clone()).await;
+        let (_dir, f) = remote_file(&s, &id, b"one").await;
+        let (r, seen, opened) = start(&s, &id, &f).await;
+        r.unwrap();
+        s.sftp_close(&id).unwrap();
+        std::fs::write(&guard(&opened)[0], b"after close").unwrap();
+        until("upload after close", || count(&seen, uploaded) == 1).await;
+        let id2 = session_on(&s, h).await;
+        assert_eq!(remote_text(&s, &id2, &f).await, b"after close");
+        s.stop_edits();
+    }
+
     #[tokio::test]
     async fn change_triggers_upload_once_per_change() {
         if !live() {

@@ -1,16 +1,54 @@
 [
-  { "in": ["node", "worker.js"], "out": ["node", "worker.js"] },
-  { "in": ["app", "--token=s3cret"], "out": ["app", "--token=••••••••"] },
-  { "in": ["psql", "-c", "password=s3cret"], "out": ["psql", "-c", "password=••••••••"] },
+  {
+    "in": ["node", "worker.js"],
+    "out": ["node", "worker.js"]
+  },
+  {
+    "in": ["app", "--token=s3cret"],
+    "out": ["app", "--token=••••••••"]
+  },
+  {
+    "in": ["psql", "-c", "password=s3cret"],
+    "out": ["psql", "-c", "password=••••••••"]
+  },
   {
     "in": ["mysqld", "--password", "s3cret", "--port", "3306"],
     "out": ["mysqld", "--password", "••••••••", "--port", "3306"]
   },
-  { "in": ["x", "--API-KEY", "s3cret"], "out": ["x", "--API-KEY", "••••••••"] },
-  { "in": ["x", "-secret", "s3cret", "keep"], "out": ["x", "-secret", "••••••••", "keep"] },
-  { "in": ["x", "--client-secret-file", "/run/s"], "out": ["x", "--client-secret-file", "••••••••"] },
-  { "in": ["DB_URL=postgres://u:s3cret@db", "run"], "out": ["DB_URL=••••••••", "run"] },
-  { "in": ["x", "--access-token"], "out": ["x", "--access-token"] },
-  { "in": ["x", "--verbose", "file"], "out": ["x", "--verbose", "file"] },
-  { "in": [], "out": [] }
+  {
+    "in": ["x", "--API-KEY", "s3cret"],
+    "out": ["x", "--API-KEY", "••••••••"]
+  },
+  {
+    "in": ["x", "-secret", "s3cret", "keep"],
+    "out": ["x", "-secret", "••••••••", "keep"]
+  },
+  {
+    "in": ["x", "--client-secret-file", "/run/s"],
+    "out": ["x", "--client-secret-file", "••••••••"]
+  },
+  {
+    "in": ["DB_URL=postgres://u:s3cret@db", "run"],
+    "out": ["DB_URL=••••••••", "run"]
+  },
+  {
+    "in": ["x", "--access-token"],
+    "out": ["x", "--access-token"]
+  },
+  {
+    "in": ["x", "--verbose", "file"],
+    "out": ["x", "--verbose", "file"]
+  },
+  {
+    "in": ["/bin/sh", "-c", "app --password s3cret  x=1\tnext"],
+    "out": ["/bin/sh", "-c", "app --password ••••••••  x=••••••••\tnext"]
+  },
+  {
+    "in": ["sh", "-c", "run --token", "s3cret"],
+    "out": ["sh", "-c", "run --token", "••••••••"]
+  },
+  {
+    "in": [],
+    "out": []
+  }
 ]

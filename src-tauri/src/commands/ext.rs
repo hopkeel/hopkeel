@@ -283,18 +283,33 @@ fn secret_flag(w: &str) -> bool {
 
 /// Rulings P50/P51: every `=`-assignment value and the word after a secret-named flag become
 /// `MASK`. The cases are shared with the UI's `maskArgs` (`ui/src/extensions/mask-cases.json`).
+/// A word holding whitespace (a shell-form `sh -c "app --password x"`) is masked token by token,
+/// keeping its spacing.
 pub fn mask_args<S: AsRef<str>>(words: &[S]) -> Vec<String> {
     let mut hide = false;
     words
         .iter()
         .map(|w| {
-            let w = w.as_ref();
-            let out = match w.split_once('=') {
-                _ if hide => MASK.to_owned(),
-                Some((k, _)) => format!("{k}={MASK}"),
-                None => w.to_owned(),
-            };
-            hide = secret_flag(w);
+            let mut out = String::new();
+            for t in w.as_ref().split_inclusive(char::is_whitespace) {
+                let core = t.trim_end();
+                let tail = &t[core.len()..];
+                if core.is_empty() {
+                    out.push_str(t);
+                    continue;
+                }
+                match core.split_once('=') {
+                    _ if hide => out.push_str(MASK),
+                    Some((k, _)) => {
+                        out.push_str(k);
+                        out.push('=');
+                        out.push_str(MASK);
+                    }
+                    None => out.push_str(core),
+                }
+                out.push_str(tail);
+                hide = secret_flag(core);
+            }
             out
         })
         .collect()

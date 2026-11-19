@@ -103,7 +103,11 @@ export function parseStats(out: string): Map<string, Usage> {
   const m = new Map<string, Usage>();
   for (const v of jsonLines(out))
     if (isObj(v) && str(v.ID))
-      m.set(str(v.ID), { cpu: pct(str(v.CPUPerc)), mem: str(v.MemUsage).split(" / ")[0] ?? "", net: str(v.NetIO) });
+      m.set(str(v.ID), {
+        cpu: remoteText(pct(str(v.CPUPerc))),
+        mem: remoteText(str(v.MemUsage).split(" / ")[0] ?? ""),
+        net: remoteText(str(v.NetIO)),
+      });
   return m;
 }
 

@@ -158,3 +158,8 @@ it("open shell input: only a listed prefix and a valid id, quoted", () => {
   expect(shellInput("docker", "x'; id #")).toBeNull();
   expect(shellInput("docker", "-it")).toBeNull();
 });
+
+it("stats are shown through remoteText (ui-b I3)", () => {
+  const s = parseStats('{"ID":"a1","CPUPerc":"1%","MemUsage":"5MiB / 1GiB","NetIO":"1kB\\u001b[31m\\u202e / 2kB"}');
+  expect(s.get("a1")?.net).toBe("1kB\\u202e / 2kB");
+});

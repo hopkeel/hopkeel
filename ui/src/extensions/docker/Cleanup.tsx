@@ -104,7 +104,7 @@ function Preview({ k, d, onClose }: { k: Kind; d: DockerCtx; onClose: () => void
               // oxlint-disable-next-line react/no-array-index-key -- names may repeat (untagged images); the list is fixed
               <li key={i}>
                 <span className="dk-mono">{remoteText(it.name)}</span>
-                <span className="dk-dim">{it.size}</span>
+                <span className="dk-dim">{remoteText(it.size)}</span>
               </li>
             ))}
           </ul>
