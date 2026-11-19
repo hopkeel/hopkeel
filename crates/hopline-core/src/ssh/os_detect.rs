@@ -132,7 +132,9 @@ fn unquote(v: &str) -> String {
 /// No control, bidi or zero-width format characters, trimmed, at most `max` chars (counted as chars, never bytes).
 pub(crate) fn clean(v: &str, max: usize) -> String {
     // Bidi overrides, isolates, zero-width and BOM could reorder or hide text next to it in the UI.
-    let hidden = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
+    // Also the Arabic letter mark, word joiner and invisible operators, the deprecated format
+    // controls and the soft hyphen: the Cf characters that can hide or reorder text.
+    let hidden = |c: char| matches!(c, '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}');
     let s: String = v
         .chars()
         .filter(|&c| !c.is_control() && !hidden(c))
@@ -483,6 +485,12 @@ PRETTY_NAME="FreeBSD 14.1-RELEASE"
         let i = parse_probe(out.as_slice()).unwrap();
         assert_eq!(i.pretty, "UbuntuSL 24.04");
         assert_eq!(i.kernel.as_deref(), Some("Linux 6.8"));
+    }
+
+    #[test]
+    fn invisible_format_chars_are_stripped() {
+        let s = "a\u{061C}b\u{2060}c\u{2061}d\u{2064}e\u{00AD}f\u{206A}g\u{180E}h";
+        assert_eq!(clean(s, 100), "abcdefgh");
     }
 
     #[test]

@@ -170,8 +170,9 @@ mod tests {
         assert!(q.starts_with("\"Password: "), "{q}");
     }
 
+    /// Smoke test: a log with no sink (and its hop handles) accepts lines without panicking.
     #[test]
-    fn off_drops_everything() {
+    fn off_accepts_lines_without_a_sink() {
         ConnLog::off().for_hop(3).error("nothing");
     }
 }

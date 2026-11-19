@@ -1652,6 +1652,7 @@ async fn connection_log_never_holds_secrets() {
     };
     const WRONG_PW: &str = "Pw-Secret-9f2c";
     const WRONG_KI: &str = "Ki-Secret-41ab";
+    const WRONG_DEFAULT: &str = "Df-Secret-7e31";
     let key_text = client_key("id_ed25519");
     let enc_text = client_key("id_ed25519_enc");
     let key_body: Vec<String> = [key_text.expose_secret(), enc_text.expose_secret()]
@@ -1708,6 +1709,21 @@ async fn connection_log_never_holds_secrets() {
         ),
     ];
     let mut all = vec![];
+    // Like `ssh user@host`: none, the agent, keyboard-interactive, then a prompted password,
+    // each answered with the same wrong secret.
+    let (r, _, log) = logged_route(
+        &ConnectionPool::new(),
+        vec![hop(ResolvedAuth::Default)],
+        &known(Some(host_pub("direct"))),
+        Scripted::with(HostKeyDecision::Reject, None, Some(WRONG_DEFAULT)),
+    )
+    .await;
+    assert!(r.is_err(), "{log:#?}");
+    assert!(
+        log.iter().any(|l| l.text == "auth password · asking"),
+        "default auth reached the password prompt: {log:#?}"
+    );
+    all.extend(log);
     for (auth, p, ok) in attempts {
         let (r, _, log) = logged_route(
             &ConnectionPool::new(),
@@ -1737,7 +1753,7 @@ async fn connection_log_never_holds_secrets() {
         "{all:#?}"
     );
     for l in &all {
-        for s in ["test", "hunter2", WRONG_PW, WRONG_KI] {
+        for s in ["test", "hunter2", WRONG_PW, WRONG_KI, WRONG_DEFAULT] {
             assert!(!l.text.contains(s), "{s:?} in {l:?}");
         }
         for b in &key_body {
