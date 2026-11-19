@@ -3,7 +3,8 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const submit = vi.fn();
-vi.mock("../../bindings", () => ({ commands: { submitUnlockCode: (c: string) => submit(c) } }));
+const lock = vi.fn(async () => null);
+vi.mock("../../bindings", () => ({ commands: { submitUnlockCode: (c: string) => submit(c), lock: () => lock() } }));
 import { CodeScreen } from "./CodeScreen";
 
 beforeEach(() => submit.mockReset());
@@ -86,4 +87,19 @@ it("the recovery link opens recovery", async () => {
   expect(screen.getByText(/Lost your phone\?/)).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Use your recovery key" }));
   expect(props.onRecover).toHaveBeenCalled();
+});
+
+it("Use a different passphrase locks and returns to the passphrase screen", async () => {
+  const { props } = setup();
+  await userEvent.click(screen.getByRole("button", { name: "Use a different passphrase" }));
+  expect(lock).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(props.onStartOver).toHaveBeenCalledWith(null));
+});
+
+it("a failed lock keeps the code screen and says so", async () => {
+  lock.mockRejectedValueOnce({ kind: "Internal", message: "boom", details: null });
+  const { props } = setup();
+  await userEvent.click(screen.getByRole("button", { name: "Use a different passphrase" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("boom");
+  expect(props.onStartOver).not.toHaveBeenCalled();
 });

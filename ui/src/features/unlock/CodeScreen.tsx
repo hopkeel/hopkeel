@@ -7,7 +7,8 @@ import "./unlock.css";
 
 /**
  * Two-step unlock: the passphrase was accepted and the backend waits for the one-time code (`NeedsCode`). The sixth
- * digit submits. `onStartOver` returns to the passphrase screen (too many wrong codes, or the key store is gone).
+ * digit submits. `onStartOver` returns to the passphrase screen with an optional notice (too many wrong codes, the key
+ * store is gone, or the user chose a different passphrase).
  */
 export function CodeScreen({
   onUnlocked,
@@ -15,7 +16,7 @@ export function CodeScreen({
   onRecover,
 }: {
   readonly onUnlocked: () => void;
-  readonly onStartOver: (notice: string) => void;
+  readonly onStartOver: (notice: string | null) => void;
   readonly onRecover: () => void;
 }) {
   const [code, setCode] = useState("");
@@ -71,6 +72,18 @@ export function CodeScreen({
     setTimeout(() => input.current?.focus(), 0);
   }
 
+  // Drops the key store waiting for a code, so the passphrase screen starts clean.
+  async function otherPassphrase() {
+    setBusy(true);
+    try {
+      await commands.lock();
+      return onStartOver(null);
+    } catch (x) {
+      setErr(isAppError(x) ? x.message : "Could not lock.");
+    }
+    setBusy(false);
+  }
+
   const onSubmit = (e: FormEvent) => {
     e.preventDefault();
     void submit(code);
@@ -108,6 +121,11 @@ export function CodeScreen({
           Lost your phone?{" "}
           <button type="button" className="link" onClick={onRecover}>
             Use your recovery key
+          </button>
+        </p>
+        <p className="code-lost">
+          <button type="button" className="link" disabled={busy} onClick={() => void otherPassphrase()}>
+            Use a different passphrase
           </button>
         </p>
       </form>
