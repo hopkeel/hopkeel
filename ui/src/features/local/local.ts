@@ -1,7 +1,8 @@
 // The built-in "This device" host: this machine's OS and default shell, and opening its terminal. Never in the vault.
 import { create } from "zustand";
 import { commands, type LocalInfo } from "../../bindings";
-import { LOCAL_TITLE, useSessions, type Session } from "../../state/sessions";
+import { LOCAL_TITLE, tabSessions, useSessions, type Session } from "../../state/sessions";
+import { focusPane } from "../panes/panes";
 import { tabOrder } from "../../state/tabs";
 import { setActive, useUi } from "../../state/ui";
 
@@ -29,12 +30,19 @@ export const isLocal = (s: Pick<Session, "target"> | undefined) => s?.target.loc
  */
 export function openLocal(newTab = false) {
   const { sessions, open, reconnect } = useSessions.getState();
-  const id = newTab ? undefined : tabOrder(sessions).find((k) => isLocal(sessions[k]));
+  // A local shell may be any pane of a split tab: show its tab, focused on that pane.
+  const id = newTab
+    ? undefined
+    : tabOrder(sessions)
+        .flatMap((t) => tabSessions(sessions, t))
+        .find((k) => isLocal(sessions[k]));
   if (!id) return open({ local: true }, LOCAL_TITLE);
-  setActive(id);
+  const tab = sessions[id]?.tab ?? id;
+  focusPane(tab, id);
+  setActive(tab);
   const state = sessions[id]?.state;
   if (state === "idle" || state === "closed") reconnect(id);
-  return id;
+  return tab;
 }
 
 /** Settings › General, scrolled to Local terminal. */

@@ -77,22 +77,25 @@ export function buildItems(
         run: () => browseFiles(h.id, h.label),
       },
     };
-    // "Split with host…": a new pane on this host beside the active terminal tab's focused pane.
-    const split: Scored[] = splitTab
-      ? [
-          {
+    return q && i < BROWSE_HOSTS ? [connect, files] : [connect];
+  });
+  // "Split with host…": a new pane on a host beside the active terminal tab's focused pane. Scored on its own label,
+  // so "split" finds it; like Browse files, only for a query's best few hosts.
+  const splitLabel = (h: (typeof hosts)[number]) => `Split with host: ${[...h.folder, h.label].join("/")}`;
+  const splitItems: Scored[] =
+    splitTab && q
+      ? rank(hosts, (h) => fuzzy(q, splitLabel(h)))
+          .slice(0, BROWSE_HOSTS)
+          .map(({ x: h, s }) => ({
             s,
             it: {
               id: `split:${h.id}`,
               section: "Hosts",
-              label: `Split with host: ${name}`,
+              label: splitLabel(h),
               run: () => void splitPane(splitTab, "row", { hostId: h.id }, h.label),
             },
-          },
-        ]
+          }))
       : [];
-    return q && i < BROWSE_HOSTS ? [connect, files, ...split] : [connect];
-  });
   const actions = rank(listCommands(), (c) => fuzzy(q, `${c.title} ${c.keywords.join(" ")}`)).map(
     ({ x: c, s }): Scored => ({
       s,
@@ -121,7 +124,7 @@ export function buildItems(
   // With a query every result competes by score; with none, hosts are limited and snippets keep their room.
   const room = Math.max(0, CAP - Math.min(snippetItems.length, EMPTY_SNIPPETS));
   const picked = q
-    ? [...hostItems, ...actions, ...snippetItems].sort((a, b) => b.s - a.s)
+    ? [...hostItems, ...splitItems, ...actions, ...snippetItems].sort((a, b) => b.s - a.s)
     : [...hostItems.slice(0, EMPTY_HOSTS), ...actions].slice(0, room).concat(snippetItems.slice(0, EMPTY_SNIPPETS));
   const items: Item[] = picked.map((r) => r.it);
   if (

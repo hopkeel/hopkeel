@@ -137,3 +137,16 @@ test("turning the setting off cancels a pending retry", () => {
   expect(sess(id)?.attempt).toBe(0);
   expect(sess(id)?.retry).toBeNull();
 });
+
+test("a split tab's second pane reconnects on its own after a drop", () => {
+  const tab = st().open({ hostId: "h1" });
+  const pane = st().open({ hostId: "h1" }, "web", tab);
+  st().markUp(tab, "b1");
+  st().markUp(pane, "b2");
+  st().applyEvent(pane, { type: "Closed", data: "lost" });
+  expect(sess(pane)?.retry?.n).toBe(1);
+  expect(sess(tab)?.retry).toBeNull();
+  vi.advanceTimersByTime(2000);
+  expect(sess(pane)).toMatchObject({ state: "connecting", attempt: 1, tab });
+  expect(sess(tab)?.state).toBe("up");
+});

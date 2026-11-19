@@ -129,6 +129,10 @@
   color: var(--warning);
   border-color: var(--warning-line);
 }
+/* The Broadcast tag widens its tab by its own width, so the host name keeps the room it had. */
+.tab:has(.tab-bc) {
+  max-width: 270px;
+}
 .env[data-env="STG"] {
   color: var(--focus);
   border-color: var(--focus-line);

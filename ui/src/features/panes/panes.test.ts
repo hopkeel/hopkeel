@@ -9,6 +9,7 @@ import { setActive, useUi } from "../../state/ui";
 import { useHosts } from "../../state/hosts";
 import { useFiles } from "../files/useSftp";
 import { CLOSED, useSidePane } from "../sidepane/useSidePane";
+import { openLocal } from "../local/local";
 import {
   closePane,
   layout,
@@ -153,4 +154,22 @@ it("closing a split tab's first pane keeps the tab's side pane and transfers; cl
   expect(useSidePane.getState().tabs[a]).toBeUndefined();
   expect(useFiles.getState().rows.r1).toBeUndefined();
   expect(usePanes.getState().trees[a]).toBeUndefined();
+});
+
+it("a tab keeps its place in the strip when its first pane closes", () => {
+  const a = useSessions.getState().open({ hostId: "h1" }, "prod-db");
+  const b = useSessions.getState().open({ hostId: "h2" }, "bastion");
+  splitPane(a, "row");
+  closePane(a, a);
+  expect(tabOrder(useSessions.getState().sessions)).toEqual([a, b]);
+});
+
+it("Open local terminal finds a local pane of a split tab and shows that tab", () => {
+  const a = useSessions.getState().open({ local: true }, "This device");
+  const b = splitPane(a, "row");
+  closePane(a, a);
+  setActive("hosts");
+  expect(openLocal()).toBe(a);
+  expect(useUi.getState().active).toBe(a);
+  expect(Object.keys(useSessions.getState().sessions)).toEqual([b]);
 });

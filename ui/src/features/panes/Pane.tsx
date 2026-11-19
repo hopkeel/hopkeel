@@ -3,7 +3,7 @@ import { useState, type CSSProperties, type DragEvent } from "react";
 import { PanelBoundary } from "../../app/PanelBoundary";
 import { useSessions } from "../../state/sessions";
 import { TerminalView } from "../terminal/TerminalView";
-import { closePane, edgeAt, focusPane, movePane, neighbor, treeFor, type Edge } from "./panes";
+import { closePane, edgeAt, focusPane, focusedOf, movePane, neighbor, treeFor, type Edge } from "./panes";
 
 /** Drag payload: the dragged pane's session id. */
 export const PANE_MIME = "application/x-hopline-pane";
@@ -123,7 +123,16 @@ function PaneHead({ tabId, sessionId, title }: { tabId: string; sessionId: strin
           </Menu.Positioner>
         </Menu.Portal>
       </Menu.Root>
-      <button className="pane-btn" aria-label={`Close pane ${title}`} onClick={() => closePane(tabId, sessionId)}>
+      <button
+        className="pane-btn"
+        aria-label={`Close pane ${title}`}
+        onClick={() => {
+          closePane(tabId, sessionId);
+          // Focus goes into the pane that takes over (the last pane's close is a tab close, which moves it itself).
+          const heir = focusedOf(tabId);
+          if (heir && heir !== sessionId) focusPane(tabId, heir, true);
+        }}
+      >
         <svg width="10" height="10" viewBox="0 0 10 10" aria-hidden="true">
           <path d="M2 2l6 6M8 2 2 8" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" />
         </svg>

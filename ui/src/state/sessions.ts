@@ -136,8 +136,18 @@ export const useSessions = create<Store>((set) => ({
   // The backend session itself is closed by useSession's cleanup when the view unmounts.
   close: (id) =>
     set((s) => {
-      const { [id]: _, ...rest } = s.sessions;
-      return { sessions: rest };
+      const gone = s.sessions[id];
+      if (!gone) return s;
+      // A tab's place in the strip is its first session's: the tab's next pane takes the closed one's slot.
+      const mates = Object.keys(s.sessions).filter((k) => s.sessions[k]?.tab === gone.tab);
+      const next = mates[0] === id ? mates[1] : undefined;
+      const moved = next ? s.sessions[next] : undefined;
+      const entries = Object.entries(s.sessions).flatMap(([k, x]): [string, Session][] => {
+        if (k === next) return [];
+        if (k !== id) return [[k, x]];
+        return next && moved ? [[next, moved]] : [];
+      });
+      return { sessions: Object.fromEntries(entries) };
     }),
   closeTab: (tab) =>
     set((s) => ({ sessions: Object.fromEntries(Object.entries(s.sessions).filter(([, x]) => x.tab !== tab)) })),

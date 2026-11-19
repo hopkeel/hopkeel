@@ -12,7 +12,11 @@ vi.mock("../terminal/TerminalView", () => ({
       life.mounts.push(sessionId);
       return () => void life.unmounts.push(sessionId);
     }, [sessionId]);
-    return <div data-testid={`term-${sessionId}`} />;
+    return (
+      <div data-testid={`term-${sessionId}`}>
+        <textarea className="xterm-helper-textarea" aria-label={`input ${sessionId}`} />
+      </div>
+    );
   },
 }));
 vi.mock("../rail/Rail", () => ({ Rail: () => null }));
@@ -91,4 +95,6 @@ it("each split pane has a header with its title and a close button, and focus fo
   expect(usePanes.getState().focused[a]).toBe(a);
   fireEvent.click(screen.getByRole("button", { name: "Close pane db" }));
   expect(useSessions.getState().sessions[b]).toBeUndefined();
+  // Focus moves into the pane that takes over, not to the page.
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: `input ${a}` }));
 });

@@ -60,6 +60,8 @@ it("Split with host: offered for a query's best matches while a terminal tab is 
   expect(items.filter((x) => x.id.startsWith("split:")).length).toBe(5);
   const split = items.find((x) => x.id === "split:h1");
   expect(split?.label).toBe("Split with host: host1");
+  // Found by its own words too, not only by the host's.
+  expect(buildItems("split with", hosts).filter((x) => x.id.startsWith("split:")).length).toBe(5);
   void split?.run();
   const t = treeFor(tab);
   const pane = t ? leaves(t)[1] : undefined;
