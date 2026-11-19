@@ -54,7 +54,7 @@ use tauri::{AppHandle, State};
 use tokio::sync::{watch, Semaphore};
 use tokio::task::JoinSet;
 
-use super::run::{check_hosts, PARALLEL};
+use super::run::{check_hosts, RunEnd, PARALLEL};
 use super::session::{AppEmitter, Sink};
 use super::vault::ImportReportDto;
 use crate::error::{AppError, Result};
@@ -323,6 +323,27 @@ fn step(host: &str, step: KeyStep) -> KeyEvent {
 /// Longest options text quoted back from a remote authorized_keys line.
 const OPTIONS_SHOWN: usize = 200;
 
+/// An authorized_keys options field's names only (`command, from, no-pty`): a `command="…"`
+/// or `environment="…"` value may hold a secret (M10).
+fn option_names(opts: &str) -> String {
+    let (mut names, mut cur, mut quoted, mut value) = (vec![], String::new(), false, false);
+    for c in opts.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            ',' if !quoted => {
+                names.push(std::mem::take(&mut cur));
+                value = false;
+            }
+            '=' if !quoted => value = true,
+            _ if !value && !quoted => cur.push(c),
+            _ => {}
+        }
+    }
+    names.push(cur);
+    names.retain(|n| !n.is_empty());
+    names.join(", ").chars().take(OPTIONS_SHOWN).collect()
+}
+
 /// The reason alone, as a host row shows it.
 fn reason(e: CoreError) -> String {
     match e {
@@ -397,8 +418,14 @@ impl AppState {
         let line = self.with(|u| Ok(key(u, id)?.public_key))?;
         let line: Arc<str> = keys_install::canonical(&line)?.into();
         let (run_id, stop) = self.start_run()?;
-        let (state, rid) = (self.clone(), run_id.clone());
+        let state = self.clone();
+        let end = RunEnd {
+            state: self.clone(),
+            id: run_id.clone(),
+            last: Some((sink.clone(), KeyEvent::Finished)),
+        };
         tokio::spawn(async move {
+            let _end = end;
             for h in &hosts {
                 sink(step(h, KeyStep::Queued));
             }
@@ -419,8 +446,6 @@ impl AppState {
                 }
             })
             .await;
-            guard(&state.runs).remove(&rid);
-            sink(KeyEvent::Finished);
         });
         Ok(run_id)
     }
@@ -462,14 +487,18 @@ impl AppState {
         })?;
         let old_line: Arc<str> = keys_install::canonical(&old_line)?.into();
         let (run_id, stop) = self.start_run()?;
-        let (state, rid) = (self.clone(), run_id.clone());
+        let state = self.clone();
+        let end = RunEnd {
+            state: self.clone(),
+            id: run_id.clone(),
+            last: Some((sink.clone(), KeyEvent::Finished)),
+        };
         let new = (label, kind(form.key_type), secret(form.passphrase));
         tokio::spawn(async move {
+            let _end = end;
             state
-                .rotate(emitter, old, new, old_line, hosts, stop, sink.clone())
+                .rotate(emitter, old, new, old_line, hosts, stop, sink)
                 .await;
-            guard(&state.runs).remove(&rid);
-            sink(KeyEvent::Finished);
         });
         Ok(run_id)
     }
@@ -637,7 +666,7 @@ impl AppState {
             match keys_install::restrictions(&routed.conn, old).await {
                 Ok(None) => {}
                 Ok(Some(opts)) => {
-                    let opts: String = opts.chars().take(OPTIONS_SHOWN).collect();
+                    let opts = option_names(&opts);
                     return KeyStep::Failed(format!(
                         "The old key has restrictions on this host ({opts}); rotate it by hand"
                     ));
@@ -789,6 +818,18 @@ mod tests {
     use super::*;
     use crate::commands::hosts::{AuthType, IdentityForm};
     use crate::state::test_support::*;
+
+    /// M10: option values (a forced command, an environment) are never quoted back.
+    #[test]
+    fn restrictions_show_option_names_only() {
+        assert_eq!(
+            option_names(
+                r#"command="echo s3cret,x=1",environment="T=s3cret",no-pty,from="10.0.0.0/8""#
+            ),
+            "command, environment, no-pty, from"
+        );
+        assert_eq!(option_names(""), "");
+    }
 
     fn vault_id(s: &AppState) -> String {
         s.with(|u| Ok(u.vault.id().to_string())).unwrap()
@@ -1506,8 +1547,7 @@ mod tests {
         assert_eq!(
             finals(&seen)[&on_direct],
             KeyStep::Failed(
-                "The old key has restrictions on this host (from=\"10.0.0.0/8\"); rotate it by hand"
-                    .into()
+                "The old key has restrictions on this host (from); rotate it by hand".into()
             )
         );
         assert!(!guard(&seen).iter().any(|e| e.step == KeyStep::Verifying));

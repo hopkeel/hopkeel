@@ -148,7 +148,8 @@ pub struct AppState {
     pub tunnels: Arc<crate::commands::tunnels::TunnelManager>,
     /// Open SFTP sessions by id; lock drops them.
     pub sftp: crate::commands::sftp::SftpSessions,
-    /// Running edits by id; lock, closing their session and app exit stop them.
+    /// Running edits by id; only an explicit stop (the UI's Stop, closing the Files view or the
+    /// tab), lock or app exit ends one (P52): closing the SFTP session does not.
     pub edits: crate::commands::edit::Edits,
     pub transfers: Arc<crate::transfers::TransferManager>,
     /// Live multi-host runs; lock drops them, which cancels them.

@@ -15,7 +15,9 @@ use crate::state::{AppState, Emitter, RouteTarget};
 
 /// Output kept per call (stdout and stderr together; past it the output is cut).
 pub const OUTPUT_MAX: usize = 4 * 1024 * 1024;
-pub const TIMEOUT: Duration = Duration::from_secs(20);
+/// Per-row time limits (ruling P54): reads answer fast; a compose pull or a prune may not.
+const READ: Duration = Duration::from_secs(20);
+const LONG: Duration = Duration::from_secs(10 * 60);
 const PATH_MAX: usize = 4096;
 const ID_MAX: usize = 128;
 
@@ -31,8 +33,14 @@ pub enum ArgKind {
     Choice(&'static [&'static str]),
 }
 
-/// (extension id, command, argument kinds, template with `{0}`, `{1}`… placeholders).
-type Row = (&'static str, &'static str, &'static [ArgKind], &'static str);
+/// (extension id, command, argument kinds, template with `{0}`, `{1}`… placeholders, time limit).
+type Row = (
+    &'static str,
+    &'static str,
+    &'static [ArgKind],
+    &'static str,
+    Duration,
+);
 
 /// Every command an extension may run. A row's output that is parsed should end in `2>/dev/null`:
 /// stderr arrives mixed into `stdout`.
@@ -48,16 +56,24 @@ pub static ALLOWED: &[Row] = &[
         &[],
         "sh -c 'echo @@mem; cat /proc/meminfo; echo @@df; df -kP; echo @@load; cat /proc/loadavg; \
          echo @@ps; top -b -n 2 -d 1 -c -w 512 2>/dev/null || top -b -n 2 -d 1' 2>/dev/null",
+        READ,
     ),
     // Docker (ruling 6): `{0}` is the Docker command option. A plain `ps`: exit 127, or "command
     // not found" (sudo exits 1), means no Docker. stderr is kept for that cause; the parser skips
     // lines that are not JSON.
-    ("docker", "ps", DOCKER, "{0} ps --all --format '{{json .}}'"),
+    (
+        "docker",
+        "ps",
+        DOCKER,
+        "{0} ps --all --format '{{json .}}'",
+        READ,
+    ),
     (
         "docker",
         "stats",
         DOCKER,
         "{0} stats --no-stream --format '{{json .}}' 2>/dev/null",
+        READ,
     ),
     // The engine version (a JSON string line), then one JSON line per kind of disk use.
     (
@@ -66,6 +82,7 @@ pub static ALLOWED: &[Row] = &[
         DOCKER,
         "{0} version --format '{{json .Server.Version}}' 2>/dev/null; \
          {0} system df --format '{{json .}}' 2>/dev/null",
+        READ,
     ),
     // The clean-up preview: every image, container, volume and build cache entry with its use.
     (
@@ -73,15 +90,18 @@ pub static ALLOWED: &[Row] = &[
         "df_verbose",
         DOCKER,
         "{0} system df -v --format '{{json .}}' 2>/dev/null",
+        READ,
     ),
+    // Projected in Rust before it leaves (ruling P55): see `project_inspect`.
     (
         "docker",
         "inspect",
         DOCKER_ID,
         "{0} inspect {1} 2>/dev/null",
+        READ,
     ),
     // Logs and actions keep stderr: the container's own stderr is log text, an action's is its error.
-    ("docker", "logs", DOCKER_ID, "{0} logs --tail 500 {1}"),
+    ("docker", "logs", DOCKER_ID, "{0} logs --tail 500 {1}", READ),
     (
         "docker",
         "container_action",
@@ -91,6 +111,7 @@ pub static ALLOWED: &[Row] = &[
             ArgKind::ContainerId,
         ],
         "{0} {1} {2}",
+        LONG,
     ),
     // `-p` with the project's label name, so a project started with `-p` is not taken for a new one.
     (
@@ -103,6 +124,7 @@ pub static ALLOWED: &[Row] = &[
             ArgKind::Choice(&["up -d", "restart", "pull", "down"]),
         ],
         "{0} compose -p {1} -f {2} {3}",
+        LONG,
     ),
     // Each prune removes exactly what the `df_verbose` preview lists as unused: images with no
     // container, stopped containers, unused volumes (named too), unused build cache. There is no
@@ -120,6 +142,7 @@ pub static ALLOWED: &[Row] = &[
             ]),
         ],
         "{0} {1}",
+        LONG,
     ),
 ];
 
@@ -131,22 +154,24 @@ const DOCKER_ID: &[ArgKind] = &[ArgKind::Choice(DOCKER_CMDS), ArgKind::Container
 /// Rows for this module's tests only (the `direct` fixture runs them).
 #[cfg(test)]
 static TEST_ROWS: &[Row] = &[
-    ("test", "echo", &[ArgKind::AbsPath], "printf %s {0}"),
+    ("test", "echo", &[ArgKind::AbsPath], "printf %s {0}", READ),
     (
         "test",
         "pair",
         &[ArgKind::ContainerId, ArgKind::Choice(&["up -d", "down"])],
         "printf '%s|' {0} {1}",
+        READ,
     ),
-    ("test", "exit", &[ArgKind::Choice(&["3"])], "exit {0}"),
+    ("test", "exit", &[ArgKind::Choice(&["3"])], "exit {0}", READ),
     (
         "test",
         "braces",
         &[ArgKind::ContainerId],
         "printf '%s' '{{json .}}' {0} '${HOME}' '{x}'",
+        READ,
     ),
     // The fixture's fake docker logs each mutating call here.
-    ("test", "docker_calls", &[], "cat /tmp/docker-calls"),
+    ("test", "docker_calls", &[], "cat /tmp/docker-calls", READ),
 ];
 #[cfg(not(test))]
 static TEST_ROWS: &[Row] = &[];
@@ -186,12 +211,16 @@ fn word(kind: ArgKind, a: &str) -> Result<String> {
 
 /// The command line for `(ext, command)` with `args`, or `invalid` for an unknown pair, the wrong
 /// number of arguments or any argument that fails its kind.
-fn build(ext: &str, command: &str, args: &[String]) -> Result<String> {
-    let (_, _, kinds, template) = ALLOWED
+fn row(ext: &str, command: &str) -> Result<&'static Row> {
+    ALLOWED
         .iter()
         .chain(TEST_ROWS)
         .find(|r| r.0 == ext && r.1 == command)
-        .ok_or_else(|| AppError::invalid("unknown extension command"))?;
+        .ok_or_else(|| AppError::invalid("unknown extension command"))
+}
+
+fn build(ext: &str, command: &str, args: &[String]) -> Result<String> {
+    let (_, _, kinds, template, _) = row(ext, command)?;
     if kinds.len() != args.len() {
         return Err(AppError::invalid(format!(
             "{ext}.{command} takes {} arguments",
@@ -239,6 +268,143 @@ fn build(ext: &str, command: &str, args: &[String]) -> Result<String> {
     Ok(out)
 }
 
+/// What a masked value shows; the UI's `MASK` is the same string.
+pub const MASK: &str = "••••••••";
+
+/// A flag whose value is likely a credential: `--password`, `-secret`, `--api-key`, `--token`.
+fn secret_flag(w: &str) -> bool {
+    let l = w.to_ascii_lowercase();
+    w.starts_with('-')
+        && !w.contains('=')
+        && ["pass", "secret", "token", "key"]
+            .iter()
+            .any(|k| l.contains(k))
+}
+
+/// Rulings P50/P51: every `=`-assignment value and the word after a secret-named flag become
+/// `MASK`. The cases are shared with the UI's `maskArgs` (`ui/src/extensions/mask-cases.json`).
+pub fn mask_args<S: AsRef<str>>(words: &[S]) -> Vec<String> {
+    let mut hide = false;
+    words
+        .iter()
+        .map(|w| {
+            let w = w.as_ref();
+            let out = match w.split_once('=') {
+                _ if hide => MASK.to_owned(),
+                Some((k, _)) => format!("{k}={MASK}"),
+                None => w.to_owned(),
+            };
+            hide = secret_flag(w);
+            out
+        })
+        .collect()
+}
+
+/// `docker inspect`'s first object cut to the P41 allow-list with P50 masking (ruling P55), as
+/// a one-element JSON array; env values, `Args`, `CreateCommand` and health-check output never
+/// leave the backend. Output that is not an inspect result (cut off, an error) gives "".
+fn project_inspect(out: &str) -> String {
+    use serde_json::{json, Map, Value};
+    let Ok(Value::Array(all)) = serde_json::from_str::<Value>(out) else {
+        return String::new();
+    };
+    let Some(v) = all.first().filter(|v| v.is_object()) else {
+        return String::new();
+    };
+    let pick = |o: &Value, keys: &[&str]| -> Value {
+        Value::Object(
+            keys.iter()
+                .filter_map(|k| o.get(*k).map(|x| ((*k).to_owned(), x.clone())))
+                .collect(),
+        )
+    };
+    let words = |x: &Value| -> Value {
+        match x {
+            Value::Array(a) => {
+                let w: Vec<&str> = a.iter().filter_map(Value::as_str).collect();
+                json!(mask_args(&w))
+            }
+            Value::String(s) => {
+                json!(mask_args(&s.split_whitespace().collect::<Vec<_>>()).join(" "))
+            }
+            _ => Value::Null,
+        }
+    };
+    let null = Value::Null;
+    let cfg = v.get("Config").unwrap_or(&null);
+    let state = v.get("State").unwrap_or(&null);
+    let ns = v.get("NetworkSettings").unwrap_or(&null);
+    let mut config = pick(cfg, &["Image", "WorkingDir"]);
+    if let Value::Object(c) = &mut config {
+        for k in ["Cmd", "Entrypoint"] {
+            c.insert(k.into(), words(cfg.get(k).unwrap_or(&null)));
+        }
+        let names = |x: Option<&Value>| -> Vec<String> {
+            x.and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|e| format!("{}={MASK}", e.split_once('=').map_or(e, |p| p.0)))
+                .collect()
+        };
+        c.insert("Env".into(), json!(names(cfg.get("Env"))));
+        let labels: Map<String, Value> = cfg
+            .get("Labels")
+            .and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .map(|(k, _)| (k.clone(), json!(MASK)))
+            .collect();
+        c.insert("Labels".into(), Value::Object(labels));
+    }
+    let mut st = pick(
+        state,
+        &[
+            "Status",
+            "Running",
+            "Paused",
+            "Restarting",
+            "ExitCode",
+            "StartedAt",
+            "FinishedAt",
+        ],
+    );
+    if let (Value::Object(s), Some(h)) = (&mut st, state.get("Health")) {
+        // Not Health.Log: health-check output may print secrets.
+        s.insert("Health".into(), pick(h, &["Status", "FailingStreak"]));
+    }
+    let mounts: Vec<Value> = v
+        .get("Mounts")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|m| pick(m, &["Name", "Source", "Destination", "Mode", "RW"]))
+        .collect();
+    let nets: Map<String, Value> = ns
+        .get("Networks")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(n, x)| (n.clone(), pick(x, &["IPAddress"])))
+        .collect();
+    let mut shown = pick(v, &["Id", "Name", "Created", "Image", "RestartCount"]);
+    if let Value::Object(o) = &mut shown {
+        o.insert("State".into(), st);
+        o.insert("Config".into(), config);
+        let rp = v.pointer("/HostConfig/RestartPolicy").unwrap_or(&null);
+        o.insert(
+            "HostConfig".into(),
+            json!({ "RestartPolicy": pick(rp, &["Name", "MaximumRetryCount"]) }),
+        );
+        o.insert("Mounts".into(), Value::Array(mounts));
+        o.insert(
+            "NetworkSettings".into(),
+            json!({ "Ports": ns.get("Ports").cloned().unwrap_or(Value::Null), "Networks": nets }),
+        );
+    }
+    json!([shown]).to_string()
+}
+
 /// How an extension command ended. `stdout` is lossy UTF-8 of stdout and stderr together, at most
 /// 4 MiB (untrusted remote text); `exit` is `None` when it was killed or its output cut.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -262,10 +428,16 @@ impl AppState {
         args: Vec<String>,
     ) -> Result<ExecOutput> {
         let cmd = build(&ext, &command, &args)?;
+        let limit = row(&ext, &command)?.4;
         let routed = self.route(emitter, route).await?;
-        let o = routed.conn.exec_run(&cmd, OUTPUT_MAX, TIMEOUT).await?;
+        let o = routed.conn.exec_run(&cmd, OUTPUT_MAX, limit).await?;
+        let stdout = String::from_utf8_lossy(&o.output).into_owned();
         Ok(ExecOutput {
-            stdout: String::from_utf8_lossy(&o.output).into_owned(),
+            stdout: if (ext.as_str(), command.as_str()) == ("docker", "inspect") {
+                project_inspect(&stdout)
+            } else {
+                stdout
+            },
             exit: o.exit,
             truncated: o.truncated,
             warning: routed.warning,
@@ -394,7 +566,7 @@ mod tests {
     /// Every row uses each of its arguments and builds with a legal value for each kind.
     #[test]
     fn production_rows_are_well_formed() {
-        for (ext, cmd, kinds, template) in ALLOWED.iter().chain(TEST_ROWS) {
+        for (ext, cmd, kinds, template, _) in ALLOWED.iter().chain(TEST_ROWS) {
             let used = placeholders(template);
             assert_eq!(used, (0..kinds.len()).collect::<Vec<_>>(), "{ext}.{cmd}");
             let args: Vec<String> = kinds
@@ -462,6 +634,89 @@ mod tests {
             b("prune", &["docker", "system prune -a -f"]),
         ] {
             assert_eq!(kind(bad), "InvalidInput");
+        }
+    }
+
+    /// Ruling P54: compose and prune rows may run 10 minutes; every read row stops at 20 s.
+    #[test]
+    fn row_time_limits() {
+        for (ext, cmd, ..) in ALLOWED {
+            let want = match *cmd {
+                "compose_action" | "prune" | "container_action" => LONG,
+                _ => READ,
+            };
+            assert_eq!(row(ext, cmd).unwrap().4, want, "{ext}.{cmd}");
+        }
+    }
+
+    /// Rulings P50/P51: the cases the UI's `maskArgs` test also reads.
+    #[test]
+    fn mask_args_matches_the_shared_cases() {
+        let cases: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../ui/src/extensions/mask-cases.json"))
+                .unwrap();
+        assert!(!cases.is_empty());
+        for c in cases {
+            let w = |k: &str| -> Vec<String> {
+                c[k].as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_str().unwrap().to_owned())
+                    .collect()
+            };
+            assert_eq!(mask_args(&w("in")), w("out"), "{c}");
+        }
+    }
+
+    /// Ruling P55: only the allow-list leaves, masked; secrets in any other field stay behind.
+    #[test]
+    fn inspect_is_projected_and_masked() {
+        let raw = r#"[{"Id":"a71e","Name":"/w","Created":"2026","Path":"node",
+            "Args":["--token=s3cret"],"CreateCommand":["podman","-e","TOKEN=s3cret"],
+            "Image":"sha256:77","RestartCount":2,
+            "State":{"Status":"running","Pid":7,"Health":{"Status":"unhealthy","FailingStreak":3,"Log":[{"Output":"pw=s3cret"}]}},
+            "Mounts":[{"Type":"volume","Name":"up","Source":"/v","Destination":"/data","Mode":"z","RW":false,"Propagation":"x"}],
+            "Config":{"Image":"acme/w:1","Cmd":["node","w.js","--password","s3cret"],"Entrypoint":"sh -c db_pass=s3cret",
+              "WorkingDir":"/app","Env":["NODE_ENV=production","DATABASE_URL=postgres://a:s3cret@db","BARE"],
+              "Labels":{"traefik.auth":"user:s3cret"},"Hostname":"h"},
+            "HostConfig":{"RestartPolicy":{"Name":"always","MaximumRetryCount":0},"Binds":["/s3cret:/x"]},
+            "NetworkSettings":{"Ports":{"80/tcp":null},"Networks":{"n":{"IPAddress":"172.20.0.4","Gateway":"g"}}}}]"#;
+        let out = project_inspect(raw);
+        assert!(!out.contains("s3cret"), "{out}");
+        for gone in [
+            "Args",
+            "CreateCommand",
+            "\"Log\"",
+            "Binds",
+            "Gateway",
+            "Pid",
+            "Hostname",
+        ] {
+            assert!(!out.contains(gone), "{gone}: {out}");
+        }
+        let v: serde_json::Value = serde_json::from_str(&out).unwrap();
+        let o = &v[0];
+        assert_eq!(o["Config"]["Env"][1], format!("DATABASE_URL={MASK}"));
+        assert_eq!(o["Config"]["Env"][2], format!("BARE={MASK}"));
+        assert_eq!(o["Config"]["Cmd"][3], MASK);
+        assert_eq!(o["Config"]["Entrypoint"], format!("sh -c db_pass={MASK}"));
+        assert_eq!(o["Config"]["Labels"]["traefik.auth"], MASK);
+        assert_eq!(o["State"]["Health"]["FailingStreak"], 3);
+        assert_eq!(o["Mounts"][0]["RW"], false);
+        assert_eq!(o["RestartCount"], 2);
+        assert_eq!(
+            o["NetworkSettings"]["Networks"]["n"]["IPAddress"],
+            "172.20.0.4"
+        );
+        // Fails closed: cut-off or foreign output gives nothing.
+        for bad in [
+            &raw[..raw.len() - 3],
+            "Error: no such object",
+            "[]",
+            "[1]",
+            "",
+        ] {
+            assert_eq!(project_inspect(bad), "", "{bad:?}");
         }
     }
 
@@ -692,10 +947,13 @@ mod tests {
             .await
             .stdout
             .contains("BuildCache"));
-        assert!(docker("inspect", &["docker", "a71e09c4d2f8"])
-            .await
-            .stdout
-            .contains("\"Env\""));
+        // Projected (P55): env names reach the page, never their values.
+        let o = docker("inspect", &["docker", "a71e09c4d2f8"]).await.stdout;
+        assert!(o.starts_with("[{") && o.contains("\"Env\""), "{o}");
+        assert!(
+            !o.contains("CreateCommand") && !o.contains("\"Args\""),
+            "{o}"
+        );
         // Logs keep the container's stderr.
         let o = docker("logs", &["docker", "a71e09c4d2f8"]).await;
         assert!(

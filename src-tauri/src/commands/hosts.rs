@@ -141,6 +141,13 @@ fn check_proxy(proxy: &Option<ProxyForm>, no_proxy: bool) -> Result<()> {
             "a proxy needs a host without spaces and a port",
         ));
     }
+    // A DNS name is at most 253 bytes; a control character could end a line it is written to.
+    let control = |s: &str| s.contains(char::is_control);
+    if p.host.len() > 253 || control(&p.host) || p.username.as_deref().is_some_and(control) {
+        return Err(AppError::invalid(
+            "a proxy host is at most 253 characters, and no field may hold a control character",
+        ));
+    }
     let user = p
         .username
         .as_deref()
@@ -1367,5 +1374,29 @@ mod tests {
             ..proxy_form(Some("pw"), false)
         });
         assert_eq!(s.save_host(f).unwrap_err().kind, "InvalidInput");
+    }
+
+    /// M9: a proxy host over 253 bytes, or any field with a control character, is refused.
+    #[test]
+    fn proxy_host_is_capped_and_control_free() {
+        let p = |host: &str, user: Option<&str>| {
+            check_proxy(
+                &Some(ProxyForm {
+                    host: host.into(),
+                    username: user.map(Into::into),
+                    ..proxy_form(Some("pw"), false)
+                }),
+                false,
+            )
+        };
+        assert!(p("proxy.example.com", Some("u")).is_ok());
+        assert!(p(&"a".repeat(253), None).is_ok());
+        for bad in [
+            p(&"a".repeat(254), None),
+            p("a\u{7f}b", None),
+            p("p", Some("u\u{1b}")),
+        ] {
+            assert_eq!(bad.unwrap_err().kind, "InvalidInput");
+        }
     }
 }

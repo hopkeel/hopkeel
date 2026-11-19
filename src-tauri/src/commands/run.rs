@@ -58,6 +58,23 @@ pub struct RunEvent {
 /// Live runs by id. Dropping a run's sender cancels every host still going (`cancel_run`, lock).
 pub type Runs = Mutex<HashMap<String, watch::Sender<()>>>;
 
+/// Ends a run when its spawned body ends, by return or by panic (T18): removes it from `runs`,
+/// then sends `last` if given, so a UI waiting for the end is never left waiting.
+pub(crate) struct RunEnd<E> {
+    pub state: Arc<AppState>,
+    pub id: String,
+    pub last: Option<(Sink<E>, E)>,
+}
+
+impl<E> Drop for RunEnd<E> {
+    fn drop(&mut self) {
+        guard(&self.state.runs).remove(&self.id);
+        if let Some((sink, e)) = self.last.take() {
+            sink(e);
+        }
+    }
+}
+
 impl AppState {
     /// Starts `command` on `host_ids` (1–200 distinct ids; the command 1 byte–64 KiB, no NUL) and
     /// returns the run id at once; every host's states go to `sink`.
@@ -77,10 +94,14 @@ impl AppState {
             let (state, emitter, command) = (state.clone(), emitter.clone(), command.clone());
             async move { run_one(&state, emitter, h, &command, &sink).await }
         };
-        let state = self.clone();
+        let end = RunEnd::<()> {
+            state: self.clone(),
+            id,
+            last: None,
+        };
         tokio::spawn(async move {
+            let _end = end;
             run_all(hosts, stop, sink, one).await;
-            guard(&state.runs).remove(&id);
         });
         Ok(run_id)
     }
@@ -259,6 +280,30 @@ pub(crate) mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     type Seen = Arc<std::sync::Mutex<Vec<RunEvent>>>;
+
+    /// T18: a run body that panics still leaves `runs` and sends its last event.
+    #[tokio::test]
+    async fn a_panicking_run_still_ends() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let (id, _stop) = s.start_run().unwrap();
+        let got = Arc::new(std::sync::Mutex::new(vec![]));
+        let g = got.clone();
+        let sink: Sink<&'static str> = Arc::new(move |e| g.lock().unwrap().push(e));
+        let end = RunEnd {
+            state: s.clone(),
+            id,
+            last: Some((sink, "finished")),
+        };
+        let r = tokio::spawn(async move {
+            let _end = end;
+            panic!("boom");
+        })
+        .await;
+        assert!(r.is_err());
+        assert_eq!(*got.lock().unwrap(), ["finished"]);
+        assert!(guard(&s.runs).is_empty());
+    }
 
     fn recorder() -> (Seen, Sink<RunEvent>) {
         let seen: Seen = Arc::default();

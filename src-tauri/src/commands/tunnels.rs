@@ -343,11 +343,27 @@ impl AppState {
         if host.is_some() == folder.is_some() {
             return Err(AppError::invalid("give either host_id or folder"));
         }
-        self.with(|u| {
+        let (id, moved) = self.with(|u| {
             if let Some(h) = host {
                 u.vault.host(h).ok_or_else(|| AppError::not_found("host"))?;
             }
             let id = id.unwrap_or_else(EntityId::new);
+            // A running forward keeps its old listener: a changed forward stops it (I4).
+            let moved = u.vault.tunnel(id).is_some_and(|t| {
+                (
+                    t.kind,
+                    &t.bind_addr,
+                    t.bind_port,
+                    &t.target_host,
+                    t.target_port,
+                ) != (
+                    form.kind.into(),
+                    &form.bind_addr,
+                    form.bind_port,
+                    &form.target_host,
+                    form.target_port,
+                )
+            });
             u.vault.put_tunnel(Tunnel {
                 id,
                 slug: String::new(),
@@ -361,8 +377,14 @@ impl AppState {
                 target_port: form.target_port,
                 auto_start: form.auto_start,
             })?;
-            Ok(id.to_string())
-        })
+            Ok((id, moved))
+        })?;
+        if moved {
+            self.tunnels.take(|k, _| k.0 == id).finish_later();
+        }
+        // A tunnel moved to another host or folder: runs that no longer apply stop.
+        self.prune_tunnel_runs();
+        Ok(id.to_string())
     }
 
     /// Stops the tunnel's runs, then deletes it.
@@ -900,6 +922,47 @@ pub(crate) mod tests {
             .start_tunnel(rec(), id, Some(other), false, sink)
             .unwrap_err();
         assert_eq!(e.kind, "InvalidInput");
+    }
+
+    /// I4: a run whose tunnel moved to another host, or whose forward changed, stops on save.
+    #[tokio::test]
+    async fn save_stops_runs_that_no_longer_apply() {
+        let mute = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = mute.local_addr().unwrap().port();
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let (a, b) = (host_at(&s, &[], port), host_at(&s, &[], port));
+        let start = |id: &str| {
+            let (_seen, sink) = recorder();
+            s.start_tunnel(rec(), id.to_owned(), None, false, sink)
+                .unwrap()
+        };
+        let id = s.save_tunnel(form(Some(&a), None)).unwrap();
+        start(&id);
+        let same = TunnelForm {
+            id: Some(id.clone()),
+            label: "renamed".into(),
+            ..form(Some(&a), None)
+        };
+        s.save_tunnel(same.clone()).unwrap();
+        assert_eq!(guard(&s.tunnels.runs).len(), 1, "a rename keeps it running");
+        s.save_tunnel(TunnelForm {
+            bind_port: same.bind_port + 1,
+            ..same.clone()
+        })
+        .unwrap();
+        assert!(guard(&s.tunnels.runs).is_empty(), "a new port stops it");
+        let moved = TunnelForm {
+            bind_port: same.bind_port + 1,
+            ..same
+        };
+        start(&id);
+        s.save_tunnel(TunnelForm {
+            host_id: Some(b.clone()),
+            ..moved
+        })
+        .unwrap();
+        assert!(guard(&s.tunnels.runs).is_empty(), "re-parented: stopped");
     }
 
     #[tokio::test]
