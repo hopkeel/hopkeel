@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { commands, type ImportReportDto } from "../../bindings";
+import { tracked } from "../../state/busy";
 import { errText, useHosts } from "../../state/hosts";
 import { Modal, pickFile } from "./common";
 
@@ -52,7 +53,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setErr(null);
     try {
-      setReport(await commands.importSshConfig(path));
+      setReport(await tracked(() => commands.importSshConfig(path)));
     } catch (e) {
       setErr(errText(e));
     }

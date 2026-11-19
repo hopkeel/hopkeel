@@ -83,3 +83,7 @@
     transform var(--t) var(--ease),
     background-color var(--t) var(--ease);
 }
+.gate-mark {
+  align-self: center;
+  --lm-hole: var(--surface);
+}

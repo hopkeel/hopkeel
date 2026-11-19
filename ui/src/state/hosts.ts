@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { tracked } from "./busy";
 import {
   commands,
   type HostSummary,
@@ -73,7 +74,7 @@ export const useHosts = create<Store>((set) => ({
 /** Runs a mutation, refreshes the store, and returns an error message or null. */
 export async function mutate(f: () => Promise<unknown>): Promise<string | null> {
   try {
-    await f();
+    await tracked(f);
     return null;
   } catch (e) {
     return errText(e);

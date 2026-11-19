@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { isAppError } from "../../app/guards";
 import { commands } from "../../bindings";
+import { GateMark } from "./GateMark";
 import "./unlock.css";
 
 const MIN = 12;
@@ -40,6 +41,7 @@ export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void
   return (
     <main className="gate">
       <form className="card" onSubmit={submit} aria-labelledby="recover-h">
+        <GateMark busy={busy} />
         <h1 id="recover-h">Reset your passphrase</h1>
         <p>
           Paste the recovery key you saved at setup. It sets a new passphrase for this device; your hosts, keys and

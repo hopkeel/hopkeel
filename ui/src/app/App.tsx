@@ -27,6 +27,7 @@ import {
   isPaletteShortcut,
   type ToolId,
 } from "./Tabs";
+import { WorkingOverlay } from "../features/brand/WorkingOverlay";
 import { PanelBoundary } from "./PanelBoundary";
 import { BarActions, TitleBar } from "./TitleBar";
 import "./app.css";
@@ -256,6 +257,7 @@ export function App() {
       <>
         <Shell onOpenPalette={() => setPalette(true)} />
         {palette && <CommandPalette onClose={() => setPalette(false)} />}
+        <WorkingOverlay />
       </>
     );
   }

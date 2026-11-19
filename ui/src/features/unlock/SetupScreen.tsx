@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { isAppError } from "../../app/guards";
 import { commands } from "../../bindings";
+import { GateMark } from "./GateMark";
 import "./unlock.css";
 
 const MIN = 12;
@@ -40,6 +41,7 @@ export function SetupScreen({ onDone }: { onDone: (recoveryKey: string) => void 
   return (
     <main className="gate">
       <form className="card" onSubmit={submit} aria-labelledby="setup-h">
+        <GateMark busy={busy} />
         <h1 id="setup-h">Set up Hopline</h1>
         <p>
           Choose a passphrase. It protects the keys on this device and cannot be recovered without your recovery key.

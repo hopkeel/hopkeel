@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from "react";
 import { isAppError } from "../../app/guards";
 import { commands } from "../../bindings";
+import { GateMark } from "./GateMark";
 import "./unlock.css";
 
 const MESSAGES: Record<string, string> = {
@@ -30,6 +31,7 @@ export function UnlockScreen({ onUnlocked, onRecover }: { onUnlocked: () => void
   return (
     <main className="gate">
       <form className="card" onSubmit={submit} aria-labelledby="unlock-h">
+        <GateMark busy={busy} />
         <h1 id="unlock-h">Unlock Hopline</h1>
         <label>
           Passphrase

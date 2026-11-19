@@ -1,0 +1,64 @@
+/* LogoMotion: colours from tokens; the hole takes the surface it sits on (--lm-hole). */
+.lm {
+  display: block;
+  overflow: visible;
+}
+.lm-line {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 5;
+  stroke-linecap: round;
+}
+.lm-dot {
+  fill: var(--accent);
+}
+.lm-mid {
+  stroke: var(--accent);
+  stroke-width: 4;
+}
+.lm-hole {
+  fill: var(--lm-hole, var(--surface));
+}
+@keyframes lm-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+.lm-rm {
+  animation: lm-pulse 2.4s ease-in-out infinite;
+}
+/* motion.css zeroes every animation under reduced motion; this soft pulse is the reduced-motion design itself. */
+@media (prefers-reduced-motion: reduce) {
+  .lm-rm {
+    animation-duration: 2.4s !important;
+  }
+}
+
+/* The "working" overlay for slow operations (useDelayedBusy): above dialogs, never blocking input. */
+.working {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+}
+.working-card {
+  --lm-hole: var(--surface);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 20px 28px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+  box-shadow: var(--shadow-pop);
+  color: var(--text-dim);
+  font-size: 13px;
+  animation: fade-in var(--t) var(--ease);
+}
