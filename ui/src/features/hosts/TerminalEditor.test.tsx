@@ -49,9 +49,9 @@ it("the theme is a select of the five themes plus Default, and round-trips", asy
 
 it("a stored unknown theme shows as Unknown (uses default) and can be cleared", async () => {
   const onChange = vi.fn();
-  render(<TerminalEditor value={{ ...EMPTY_TERM, theme: "solar-x" }} inherited={null} onChange={onChange} />);
+  render(<TerminalEditor value={{ ...EMPTY_TERM, theme: "custom-x" }} inherited={null} onChange={onChange} />);
   const select = screen.getByRole("combobox", { name: "Theme" });
-  expect(select).toHaveValue("solar-x");
+  expect(select).toHaveValue("custom-x");
   expect(screen.getByRole("option", { name: "Unknown (uses default)" })).toBeInTheDocument();
   await userEvent.selectOptions(select, "Default");
   expect(onChange).toHaveBeenLastCalledWith({ ...EMPTY_TERM, theme: null });
