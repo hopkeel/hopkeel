@@ -1,6 +1,6 @@
 import { Channel } from "@tauri-apps/api/core";
 import { useEffect, useRef, useState } from "react";
-import { commands, type HostStep, type KeyStep } from "../../bindings";
+import { commands, type HostStep, type KeyEvent, type KeyStep } from "../../bindings";
 import { errText, useHosts } from "../../state/hosts";
 import { visible } from "../snippets/runs";
 
@@ -17,6 +17,12 @@ const BARE = new Set([
 const WITH_TEXT = new Set(["NotSwitched", "RemoveFailed", "Failed"]);
 
 /** A channel payload (TS-10). */
+export function isKeyEvent(x: unknown): x is KeyEvent {
+  if (typeof x !== "object" || x === null) return false;
+  const o: Record<string, unknown> = { ...x };
+  return o.type === "Finished" || (o.type === "Step" && isHostStep(o.data));
+}
+
 export function isHostStep(x: unknown): x is HostStep {
   if (typeof x !== "object" || x === null) return false;
   const o: Record<string, unknown> = { ...x };
@@ -83,12 +89,15 @@ export function stepText(s: KeyStep): string {
 
 type Row = { readonly hostId: string; readonly step: KeyStep };
 
-/** One install or rotation run: start it, follow each host's steps, cancel it. `onDone` runs once, when every
- * host has ended. Steps arriving after unmount are dropped. */
+/** One install or rotation run: start it, follow each host's steps, cancel it. It runs until the backend sends
+ * `Finished` (also with no hosts at all); `onDone` runs then. A cancel before the run id arrives is applied when
+ * it does. Events arriving after unmount are dropped. */
 export function useKeySteps(onDone?: () => void) {
   const [rows, setRows] = useState<readonly Row[] | null>(null);
-  const [runId, setRunId] = useState<string | null>(null);
+  const [finished, setFinished] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const runId = useRef<string | null>(null);
+  const cancelWanted = useRef(false);
   const alive = useRef(true);
   useEffect(() => {
     alive.current = true;
@@ -97,24 +106,33 @@ export function useKeySteps(onDone?: () => void) {
     };
   }, []);
 
-  async function start(run: (ch: Channel<HostStep>) => Promise<string>) {
+  const sendCancel = (id: string) => {
+    // why: a run that already ended has nothing to cancel; its steps still arrive and say how it ended.
+    void commands.cancelRun(id).catch(() => {});
+  };
+
+  async function start(run: (ch: Channel<KeyEvent>) => Promise<string>) {
     const steps = new Map<string, KeyStep>();
-    let done = false;
+    runId.current = null;
+    cancelWanted.current = false;
     setErr(null);
+    setFinished(false);
     setRows([]);
-    const ch = new Channel<HostStep>();
+    const ch = new Channel<KeyEvent>();
     ch.onmessage = (e: unknown) => {
-      if (!alive.current || !isHostStep(e)) return;
-      steps.set(e.host_id, e.step);
-      setRows([...steps].map(([hostId, step]) => ({ hostId, step })));
-      if (!done && [...steps.values()].every(isEnded)) {
-        done = true;
+      if (!alive.current || !isKeyEvent(e)) return;
+      if (e.type === "Finished") {
+        setFinished(true);
         onDone?.();
+        return;
       }
+      steps.set(e.data.host_id, e.data.step);
+      setRows([...steps].map(([hostId, step]) => ({ hostId, step })));
     };
     try {
       const id = await run(ch);
-      if (alive.current) setRunId(id);
+      runId.current = id;
+      if (cancelWanted.current) sendCancel(id);
     } catch (e) {
       if (alive.current) {
         setErr(errText(e));
@@ -122,9 +140,10 @@ export function useKeySteps(onDone?: () => void) {
       }
     }
   }
-  const running = rows !== null && !(rows.length > 0 && rows.every((r) => isEnded(r.step)));
+  const running = rows !== null && !finished;
   const cancel = () => {
-    if (runId) commands.cancelRun(runId).catch(() => {});
+    if (runId.current) sendCancel(runId.current);
+    else cancelWanted.current = true;
   };
   return { rows, err, running, start, cancel };
 }

@@ -134,12 +134,12 @@ export const commands = {
 	 *  Installs a key's public line on hosts; returns the run id (`cancel_run` stops it). Steps arrive
 	 *  on `on_event`.
 	 */
-	installKey: (keyId: string, hostIds: string[], onEvent: Channel<HostStep>, options?: InvokeOptions) => __TAURI_INVOKE<string>("install_key", { keyId, hostIds, onEvent }, options),
+	installKey: (keyId: string, hostIds: string[], onEvent: Channel<KeyEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("install_key", { keyId, hostIds, onEvent }, options),
 	/**
 	 *  Rotates a key on every host using it; returns the run id (`cancel_run` stops it). `new` is
 	 *  reserved in TypeScript, hence `new_key`.
 	 */
-	rotateKey: (keyId: string, newKey: NewKeyForm, onEvent: Channel<HostStep>, options?: InvokeOptions) => __TAURI_INVOKE<string>("rotate_key", { keyId, newKey, onEvent }, options),
+	rotateKey: (keyId: string, newKey: NewKeyForm, onEvent: Channel<KeyEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("rotate_key", { keyId, newKey, onEvent }, options),
 	extExec: (route: RouteTarget, ext: string, command: string, args: string[], options?: InvokeOptions) => __TAURI_INVOKE<ExecOutput>("ext_exec", { route, ext, command, args }, options),
 };
 
@@ -335,6 +335,9 @@ export type ImportReportDto = {
 	/**  (subject, note) */
 	notes: ([string, string])[],
 };
+
+/**  What an install or rotation run sends: each host's steps, then `Finished` once, last. */
+export type KeyEvent = { type: "Step"; data: HostStep } | { type: "Finished" };
 
 /**
  *  One host's place in an install or a rotation (module doc). Ends in `Added`, `AlreadyPresent`,

@@ -261,6 +261,17 @@ pub mod test_support {
         pub lock_steps: std::sync::atomic::AtomicU32,
         /// When set, `recover` fails as if re-sealing the vault failed, after the device key was replaced.
         pub fail_reseal: std::sync::atomic::AtomicBool,
+        /// A rotation reaching a named point sends on the first channel, then waits on the second.
+        #[expect(clippy::type_complexity, reason = "test-only hook table")]
+        pub park_rotate: Mutex<
+            HashMap<
+                &'static str,
+                (
+                    tokio::sync::oneshot::Sender<()>,
+                    tokio::sync::oneshot::Receiver<()>,
+                ),
+            >,
+        >,
     }
 
     impl Emitter for Recorder {

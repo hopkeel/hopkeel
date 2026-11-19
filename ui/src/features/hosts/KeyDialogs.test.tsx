@@ -30,7 +30,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { useHosts } from "../../state/hosts";
 import { InstallKeyDialog } from "./InstallKeyDialog";
 import { RotateKeyDialog } from "./RotateKeyDialog";
-import { isHostStep } from "./keySteps";
+import { isHostStep, isKeyEvent } from "./keySteps";
 
 const key: KeySummary = {
   id: "k1",
@@ -57,7 +57,8 @@ const hostRow = (id: string, label: string) => ({
   terminal: null,
   totp: false,
 });
-const send = (e: HostStep) => act(() => channels[channels.length - 1]!.onmessage(e));
+const send = (e: HostStep) => act(() => channels[channels.length - 1]!.onmessage({ type: "Step", data: e }));
+const finish = () => act(() => channels[channels.length - 1]!.onmessage({ type: "Finished" }));
 
 beforeEach(() => {
   channels.length = 0;
@@ -75,6 +76,10 @@ it("isHostStep accepts the backend's shapes and rejects others", () => {
   expect(isHostStep({ host_id: "h", step: { type: "Nope" } })).toBe(false);
   expect(isHostStep({ step: { type: "Queued" } })).toBe(false);
   expect(isHostStep(null)).toBe(false);
+  expect(isKeyEvent({ type: "Finished" })).toBe(true);
+  expect(isKeyEvent({ type: "Step", data: { host_id: "h", step: { type: "Queued" } } })).toBe(true);
+  expect(isKeyEvent({ type: "Step", data: { host_id: "h" } })).toBe(false);
+  expect(isKeyEvent({ host_id: "h", step: { type: "Queued" } })).toBe(false);
 });
 
 it("InstallKeyDialog installs on the chosen hosts and lists each host's result", async () => {
@@ -94,6 +99,9 @@ it("InstallKeyDialog installs on the chosen hosts and lists each host's result",
   // Remote text is shown neutralised.
   expect(within(rows()[1]!).getByText("exit 1: \\x1b[31mdenied")).toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("1 of 1 finished · 1 failed");
+  // Still running until the backend says the run is over.
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+  await finish();
   expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
 });
 
@@ -132,6 +140,8 @@ it("RotateKeyDialog confirms with the key and host count, then shows each step",
   send({ host_id: "h1", step: { type: "NotSwitched", data: "Another host failed; nothing was switched" } });
   expect(within(table).getByText("Not switched: Another host failed; nothing was switched")).toBeInTheDocument();
   expect(screen.getByRole("status")).toHaveTextContent("2 of 2 finished · 1 failed");
+  expect(commands.listKeys).not.toHaveBeenCalled();
+  await finish();
   // A finished rotation reloads keys and identities.
   expect(commands.listKeys).toHaveBeenCalled();
 });
@@ -145,4 +155,26 @@ it("RotateKeyDialog reports a switch whose old line stayed", async () => {
   const table = screen.getByRole("table", { name: "Hosts" });
   expect(within(table).getByText("Rotated")).toBeInTheDocument();
   expect(within(table).getByText("Switched; old key not removed: connection lost")).toBeInTheDocument();
+});
+
+it("a run with no hosts ends when the backend says so", async () => {
+  render(<RotateKeyDialog k={{ ...key, hosts: 0 }} onClose={() => {}} />);
+  await userEvent.click(screen.getByRole("button", { name: "Rotate…" }));
+  await userEvent.click(screen.getByRole("button", { name: "Rotate key" }));
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+  await finish();
+  expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+  expect(screen.getByRole("status")).toHaveTextContent("0 of 0 finished");
+});
+
+it("Cancel before the run id arrives is applied when it does", async () => {
+  let resolve: (id: string) => void = () => {};
+  commands.installKey.mockImplementationOnce(() => new Promise<string>((r) => (resolve = r)));
+  render(<InstallKeyDialog k={key} onClose={() => {}} />);
+  await userEvent.click(screen.getByRole("checkbox", { name: /web-1/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Install" }));
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(commands.cancelRun).not.toHaveBeenCalled();
+  await act(async () => resolve("run9"));
+  expect(commands.cancelRun).toHaveBeenCalledWith("run9");
 });

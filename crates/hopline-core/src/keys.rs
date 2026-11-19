@@ -69,19 +69,19 @@ impl NewKey {
     }
 }
 
-/// Hosts whose resolved identity signs in with key `id` (a host that does not resolve is skipped).
+/// Hosts whose identity signs in with key `id`, including hosts that do not resolve (a dangling
+/// or cyclic jump): a rotation must reach them all or not switch.
 pub fn hosts_using_key(v: &Vault, id: EntityId) -> Vec<EntityId> {
     let uses = |h: EntityId| {
-        v.resolve_host(h).is_ok_and(|r| {
-            r.identity
-                .is_some_and(|i| i.auth == AuthMethod::Key { key: id })
-        })
+        v.identity_of(h)
+            .and_then(|i| v.identity(i))
+            .is_some_and(|i| i.auth == AuthMethod::Key { key: id })
     };
     v.hosts().map(|(_, h)| h.id).filter(|h| uses(*h)).collect()
 }
 
 /// Step 3 of a rotation (see `src-tauri` `commands::keys`): refused with `Conflict`, changing
-/// nothing, unless every host now using `old` is in `verified`. Then the new key is sealed and
+/// nothing, unless every host now using `old` (resolvable or not) is in `verified`. Then the new key is sealed and
 /// every identity using `old` switches to it, in one commit. `old` itself stays in the vault.
 pub fn rotate_commit(
     v: &mut Vault,
@@ -377,6 +377,21 @@ mod tests {
             AuthMethod::Key { key: old.id }
         );
 
+        // A host using the key whose jump host is gone still counts, and can never be verified.
+        let (_, broken) = ident_host(&mut v, old.id);
+        let (_, gone) = ident_host(&mut v, EntityId::new());
+        let mut h = v.host(broken).unwrap().clone();
+        h.jump = Some(vec![gone]);
+        v.put_host(&crate::model::FolderPath::root(), h).unwrap();
+        v.delete_host(gone).unwrap();
+        assert!(v.resolve_host(broken).is_err());
+        assert!(hosts_using_key(&v, old.id).contains(&broken));
+        let before = head();
+        let e = rotate_commit(&mut v, &ks, old.id, "new", new.clone(), &[web, db]);
+        assert!(matches!(e, Err(CoreError::Conflict(_))), "{e:?}");
+        assert_eq!(head(), before);
+        v.delete_host(broken).unwrap();
+        let before = head();
         let k = rotate_commit(&mut v, &ks, old.id, "new", new, &[web, db]).unwrap();
         let repo = git2::Repository::open(d.path().join("v")).unwrap();
         assert_eq!(

@@ -103,6 +103,17 @@ impl Vault {
         Ok(())
     }
 
+    /// The identity id host `id` signs in with, not checked to exist: the first level (host, then
+    /// folders nearest first) that sets an identity or `no_identity` decides.
+    pub fn identity_of(&self, id: EntityId) -> Option<EntityId> {
+        let host = self.host(id)?;
+        let chain = self.chain(self.host_folder(id)?);
+        std::iter::once((host.identity, host.no_identity))
+            .chain(chain.iter().rev().map(|s| (s.identity, s.no_identity)))
+            .find(|(i, n)| i.is_some() || *n)
+            .and_then(|(i, _)| i)
+    }
+
     pub fn resolve_host(&self, id: EntityId) -> Result<ResolvedHost> {
         let host = self
             .host(id)
@@ -115,12 +126,7 @@ impl Vault {
         let chain = self.chain(&folder);
         let dangling = |to| CoreError::DanglingRef { from: id, to };
 
-        // The first level that sets either field decides; `no_identity` stops the walk.
-        let identity = match std::iter::once((host.identity, host.no_identity))
-            .chain(chain.iter().rev().map(|s| (s.identity, s.no_identity)))
-            .find(|(i, n)| i.is_some() || *n)
-            .and_then(|(i, _)| i)
-        {
+        let identity = match self.identity_of(id) {
             Some(i) => Some(self.identity(i).ok_or_else(|| dangling(i))?.clone()),
             None => None,
         };
