@@ -14,6 +14,8 @@ test-kdf = []
 age = "0.11.5"
 async-trait = "0.1"
 bytes = "1"
+# TOTP base32 (Task 31): already in the lock through russh.
+data-encoding = "2.11.1"
 base64ct = { version = "1", features = ["alloc"] }
 dirs = "6"
 hmac = "0.12"
@@ -27,6 +29,8 @@ zeroize = "1"
 git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
 serde = { version = "1.0.229", features = ["derive"] }
 sha1 = "0.10"
+# TOTP SHA-256/512 (Task 31): the 0.10 line already in the lock, paired with hmac 0.12.
+sha2 = "0.10.9"
 thiserror = "2"
 tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros"] }
 toml = "1.2.1"
