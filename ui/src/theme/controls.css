@@ -32,3 +32,45 @@
   clip: rect(0 0 0 0);
   white-space: nowrap;
 }
+/* A-08 icon-only button: 28 × 28 (30 in the title bar), 14 px icon (16 in the title bar). */
+.ibtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-dim);
+  cursor: pointer;
+  white-space: nowrap;
+}
+.ibtn-bar {
+  width: 30px;
+  height: 30px;
+  border-radius: 7px;
+}
+.ibtn:hover:not(:disabled),
+.ibtn[aria-pressed="true"] {
+  border-color: var(--border);
+  color: var(--text);
+}
+.ibtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.ibtn:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+/* Icon + text (the one primary of a surface) and text labels never wrap. */
+.btn {
+  white-space: nowrap;
+}
+:is(.btn, .sp-btn, .link-btn) > .icon {
+  margin-right: 6px;
+  vertical-align: -2px;
+}
