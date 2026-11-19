@@ -2,6 +2,7 @@ pub mod crypto;
 mod error;
 pub mod import;
 pub mod keys;
+pub mod keys_install;
 pub mod local;
 pub mod model;
 pub mod net;

@@ -322,6 +322,33 @@ impl ConnectionPool {
         parent.ok_or_else(|| CoreError::NotFound("empty host chain".into()))
     }
 
+    /// `connect_chain` for every hop but the last, which is always dialled anew and never put in
+    /// (or taken from) the pool: a sign-in that proves the last hop's own credentials. Host keys
+    /// accepted on it are kept for `take_new_host_keys` like any other.
+    pub async fn connect_fresh(
+        &self,
+        mut hops: Vec<Hop>,
+        known: &KnownHosts,
+        prompter: Arc<dyn Prompter>,
+        log: &ConnLog,
+    ) -> Result<Arc<Connection>> {
+        let last = hops
+            .pop()
+            .ok_or_else(|| CoreError::NotFound("empty host chain".into()))?;
+        let n = hops.len();
+        let parent = if hops.is_empty() {
+            None
+        } else {
+            let (tx, _rx) = mpsc::channel(1);
+            Some(
+                self.connect_chain(hops, known, prompter.clone(), tx, log)
+                    .await?,
+            )
+        };
+        self.dial(last, parent, known, prompter, &log.for_hop(n), || {})
+            .await
+    }
+
     async fn dial(
         &self,
         hop: Hop,

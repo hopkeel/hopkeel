@@ -3326,3 +3326,167 @@ async fn download_resumes_after_connection_drop() {
     assert!(!part.exists());
     done(&s, &dir).await;
 }
+
+// ---- Installing keys (Task 18) ----
+
+/// These tests rewrite the fixture user `keys`'s authorized_keys (no other test signs in as it);
+/// remove's read-then-move would drop a concurrent append, so they take turns.
+static KEYS_FILE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A throwaway key: its private text and canonical public line.
+fn throwaway() -> (SecretString, String) {
+    let k =
+        ssh_key::PrivateKey::random(&mut ssh_key::rand_core::OsRng, ssh_key::Algorithm::Ed25519)
+            .unwrap();
+    let text = k.to_openssh(ssh_key::LineEnding::LF).unwrap();
+    let line =
+        hopline_core::keys_install::canonical(&k.public_key().to_openssh().unwrap()).unwrap();
+    (secret(&text), line)
+}
+
+fn keys_hop(auth: ResolvedAuth) -> Hop {
+    Hop {
+        username: "keys".into(),
+        ..hop(auth)
+    }
+}
+
+fn fixture_auth() -> ResolvedAuth {
+    ResolvedAuth::Key {
+        private_key: client_key("id_ed25519"),
+        passphrase: None,
+    }
+}
+
+async fn as_keys(auth: ResolvedAuth) -> hopline_core::Result<Arc<Connection>> {
+    within(ConnectionPool::new().connect_fresh(
+        vec![keys_hop(auth)],
+        &known(Some(host_pub("direct"))),
+        Scripted::new(),
+        &ConnLog::off(),
+    ))
+    .await
+}
+
+async fn authorized_keys(c: &Connection) -> String {
+    let o = within(c.exec_run("cat .ssh/authorized_keys", 1 << 20, T))
+        .await
+        .unwrap();
+    assert_eq!(o.exit, Some(0));
+    String::from_utf8(o.output).unwrap()
+}
+
+fn count(file: &str, line: &str) -> usize {
+    file.lines().filter(|l| *l == line).count()
+}
+
+#[tokio::test]
+async fn install_adds_once() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let _file = KEYS_FILE.lock().await;
+    let c = as_keys(fixture_auth()).await.unwrap();
+    let (text, line) = throwaway();
+    // Not yet installed: the new key alone is refused.
+    let refused = as_keys(ResolvedAuth::Key {
+        private_key: text.clone(),
+        passphrase: None,
+    })
+    .await;
+    assert!(
+        matches!(refused, Err(CoreError::AuthFailed { .. })),
+        "{:?}",
+        refused.err()
+    );
+    use hopline_core::keys_install::{install, remove, InstallOutcome};
+    assert_eq!(
+        within(install(&c, &line)).await.unwrap(),
+        InstallOutcome::Added
+    );
+    assert_eq!(
+        within(install(&c, &line)).await.unwrap(),
+        InstallOutcome::AlreadyPresent
+    );
+    let file = authorized_keys(&c).await;
+    assert_eq!(count(&file, &line), 1, "{file}");
+    let o = within(c.exec_run("stat -c %a .ssh .ssh/authorized_keys", 1024, T))
+        .await
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&o.output), "700\n600\n");
+    // The new key now signs in on its own.
+    let fresh = as_keys(ResolvedAuth::Key {
+        private_key: text,
+        passphrase: None,
+    })
+    .await
+    .unwrap();
+    let who = within(fresh.exec_run("whoami", 1024, T)).await.unwrap();
+    assert_eq!(who.output, b"keys\n");
+    // Cleanup: the fixture user's file is back as it was.
+    assert!(within(remove(&c, &line)).await.unwrap());
+    assert_eq!(count(&authorized_keys(&c).await, &line), 0);
+}
+
+#[tokio::test]
+async fn remove_drops_only_that_line() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let _file = KEYS_FILE.lock().await;
+    use hopline_core::keys_install::{install, remove};
+    let c = as_keys(fixture_auth()).await.unwrap();
+    let before = authorized_keys(&c).await;
+    let ((_, a), (_, b)) = (throwaway(), throwaway());
+    within(install(&c, &a)).await.unwrap();
+    within(install(&c, &b)).await.unwrap();
+    assert!(within(remove(&c, &a)).await.unwrap());
+    let after = authorized_keys(&c).await;
+    assert_eq!(after, format!("{before}{b}\n"), "only a's line went");
+    assert!(!within(remove(&c, &a)).await.unwrap(), "already gone");
+    // The fixture key still signs in.
+    as_keys(fixture_auth()).await.unwrap();
+    assert!(within(remove(&c, &b)).await.unwrap());
+    assert_eq!(authorized_keys(&c).await, before);
+}
+
+/// A rotation's verify must prove the new key: a pooled connection to the same user@host (with the
+/// old key) must never satisfy it, on a direct host or at the end of a route.
+#[tokio::test]
+async fn fresh_dial_is_not_satisfied_by_the_pool() {
+    let Some((_r, _slot)) = shared_route().await else {
+        return;
+    };
+    let known = known_route(host_pub("bastion2"));
+    let pool = ConnectionPool::new();
+    let (pooled, _) = connect_route(&pool, route(3), &known, Scripted::new()).await;
+    let pooled = pooled.unwrap();
+    let (stranger, _) = throwaway();
+    let mut hops = route(3);
+    hops[2].auth = ResolvedAuth::Key {
+        private_key: stranger,
+        passphrase: None,
+    };
+    let r = timeout(
+        LONG,
+        pool.connect_fresh(hops, &known, Scripted::new(), &ConnLog::off()),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(r, Err(CoreError::AuthFailed { .. })),
+        "{:?}",
+        r.err()
+    );
+    // The same route with good credentials dials a new last hop over the pooled prefix.
+    let fresh = timeout(
+        LONG,
+        pool.connect_fresh(route(3), &known, Scripted::new(), &ConnLog::off()),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(!Arc::ptr_eq(&fresh, &pooled));
+    let o = within(fresh.exec_run("hostname", 1024, T)).await.unwrap();
+    assert_eq!(o.output, b"target\n");
+}

@@ -9,7 +9,8 @@ use ssh_key::{Algorithm, EcdsaCurve, LineEnding, PrivateKey};
 
 use crate::crypto::KeyStore;
 use crate::import::ssh_config::{fp, parse_key_text, today};
-use crate::model::{EntityId, SshKey};
+use crate::model::{AuthMethod, EntityId, SshKey};
+use crate::ssh::ResolvedAuth;
 use crate::vault::Vault;
 use crate::{CoreError, Result};
 
@@ -42,6 +43,8 @@ fn openssh(key: &PrivateKey, passphrase: Option<&SecretString>) -> Result<Secret
 }
 
 /// A parsed or generated key not yet in the vault. Private text stays in a `SecretString`.
+/// No `Debug`: it holds the private key (RS-10).
+#[derive(Clone)]
 pub struct NewKey {
     text: SecretString,
     public: String,
@@ -49,6 +52,74 @@ pub struct NewKey {
     /// Sealed beside the key; only for an encrypted key.
     passphrase: Option<SecretString>,
     encrypted: bool,
+}
+
+impl NewKey {
+    /// The OpenSSH public key line.
+    pub fn public(&self) -> &str {
+        &self.public
+    }
+
+    /// Sign in with this key alone (never the agent): how a rotation verifies it before sealing.
+    pub fn auth(&self) -> ResolvedAuth {
+        ResolvedAuth::Key {
+            private_key: self.text.clone(),
+            passphrase: self.passphrase.clone(),
+        }
+    }
+}
+
+/// Hosts whose resolved identity signs in with key `id` (a host that does not resolve is skipped).
+pub fn hosts_using_key(v: &Vault, id: EntityId) -> Vec<EntityId> {
+    let uses = |h: EntityId| {
+        v.resolve_host(h).is_ok_and(|r| {
+            r.identity
+                .is_some_and(|i| i.auth == AuthMethod::Key { key: id })
+        })
+    };
+    v.hosts().map(|(_, h)| h.id).filter(|h| uses(*h)).collect()
+}
+
+/// Step 3 of a rotation (see `src-tauri` `commands::keys`): refused with `Conflict`, changing
+/// nothing, unless every host now using `old` is in `verified`. Then the new key is sealed and
+/// every identity using `old` switches to it, in one commit. `old` itself stays in the vault.
+pub fn rotate_commit(
+    v: &mut Vault,
+    ks: &KeyStore,
+    old: EntityId,
+    label: &str,
+    new: NewKey,
+    verified: &[EntityId],
+) -> Result<SshKey> {
+    let old_key = v
+        .key(old)
+        .cloned()
+        .ok_or_else(|| CoreError::NotFound(format!("key {old}")))?;
+    let unverified = hosts_using_key(v, old)
+        .into_iter()
+        .filter(|h| !verified.contains(h))
+        .count();
+    if unverified > 0 {
+        return Err(CoreError::Conflict(format!(
+            "{unverified} host(s) using the key were not verified with the new key"
+        )));
+    }
+    let identities: Vec<_> = v
+        .identities()
+        .filter(|i| i.auth == AuthMethod::Key { key: old })
+        .cloned()
+        .collect();
+    v.batch(
+        |k: &SshKey| format!("key: rotate {} to {}", old_key.slug, k.slug),
+        |v| {
+            let k = add_key(v, ks, label, new)?;
+            for mut i in identities {
+                i.auth = AuthMethod::Key { key: k.id };
+                v.put_identity(i)?;
+            }
+            Ok(k)
+        },
+    )
 }
 
 /// Seal the key text (and passphrase) and add the key, as one commit.
@@ -241,6 +312,84 @@ mod tests {
 
     fn pass(s: &str) -> Option<SecretString> {
         Some(SecretString::from(s.to_owned()))
+    }
+
+    fn ident_host(v: &mut Vault, key: EntityId) -> (EntityId, EntityId) {
+        let i = crate::model::Identity {
+            id: EntityId::new(),
+            slug: String::new(),
+            label: "ops".into(),
+            username: "ops".into(),
+            auth: AuthMethod::Key { key },
+            totp: None,
+        };
+        let iid = i.id;
+        v.put_identity(i).unwrap();
+        let h = crate::model::Host {
+            id: EntityId::new(),
+            slug: String::new(),
+            label: "web".into(),
+            hostname: "web".into(),
+            port: None,
+            username: None,
+            identity: Some(iid),
+            no_identity: false,
+            jump: None,
+            env: Default::default(),
+            startup_snippet: None,
+            tags: vec![],
+            terminal: None,
+            totp: None,
+            detect_os: None,
+            agent_forward: None,
+            proxy: None,
+            no_proxy: false,
+        };
+        let hid = h.id;
+        v.put_host(&crate::model::FolderPath::root(), h).unwrap();
+        (iid, hid)
+    }
+
+    #[test]
+    fn rotate_commit_needs_every_host_verified_then_switches_in_one_commit() {
+        let (d, mut v, ks) = env();
+        let old = generate_key(&mut v, &ks, "old", KeyKind::Ed25519, None).unwrap();
+        let (iid, web) = ident_host(&mut v, old.id);
+        let (iid2, db) = ident_host(&mut v, old.id);
+        assert_eq!(hosts_using_key(&v, old.id).len(), 2);
+        let head = || {
+            git2::Repository::open(d.path().join("v"))
+                .unwrap()
+                .head()
+                .unwrap()
+                .peel_to_commit()
+                .unwrap()
+                .id()
+        };
+        let before = head();
+        let new = generate(KeyKind::Ed25519, "new", None).unwrap();
+        let e = rotate_commit(&mut v, &ks, old.id, "new", new.clone(), &[web]);
+        assert!(matches!(e, Err(CoreError::Conflict(_))), "{e:?}");
+        assert_eq!(head(), before, "nothing committed");
+        assert_eq!(v.keys().count(), 1);
+        assert_eq!(
+            v.identity(iid).unwrap().auth,
+            AuthMethod::Key { key: old.id }
+        );
+
+        let k = rotate_commit(&mut v, &ks, old.id, "new", new, &[web, db]).unwrap();
+        let repo = git2::Repository::open(d.path().join("v")).unwrap();
+        assert_eq!(
+            repo.find_commit(head()).unwrap().parent_id(0).unwrap(),
+            before
+        );
+        for i in [iid, iid2] {
+            assert_eq!(v.identity(i).unwrap().auth, AuthMethod::Key { key: k.id });
+        }
+        assert!(v.key(old.id).is_some(), "the old key stays");
+        assert!(hosts_using_key(&v, old.id).is_empty());
+        let text = v.get_secret(k.secret, &ks).unwrap();
+        russh::keys::decode_secret_key(text.expose_secret(), None).unwrap();
     }
 
     #[test]
