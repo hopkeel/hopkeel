@@ -3,7 +3,7 @@ import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { commands, type FolderSettingsForm, type KeyType, type TerminalForm } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSettings } from "../../state/tabs";
-import { setFlyoverWidth, useUi } from "../../state/ui";
+import { setFlyoverWidth, showEditor, useUi } from "../../state/ui";
 import { IconButton } from "../../app/icons";
 import { Separator } from "../sidepane/Separator";
 import { THEMES, THEME_IDS, isThemeId } from "../terminal/themes";
@@ -39,8 +39,16 @@ export function Modal({
 
 const FLY_MIN = 380;
 const FLY_STEP = 16;
-const flyMax = () => Math.max(FLY_MIN, Math.round(window.innerWidth * 0.6));
-const clampFly = (w: number) => Math.min(flyMax(), Math.max(FLY_MIN, w));
+/** Width bounds for a window `winW` wide: 380 to 60%, and at a narrow window 60% is both. */
+const flyBounds = (winW: number) => {
+  const max = Math.round(winW * 0.6);
+  return { min: Math.min(FLY_MIN, max), max };
+};
+const clampTo = (b: { min: number; max: number }, w: number) => Math.min(b.max, Math.max(b.min, w));
+/** Where focus goes when the flyover closes: who asked for it, else who had focus when it mounted, else the tab. */
+const focusBack = (mounted: HTMLElement | null) =>
+  [useUi.getState().editorInvoker, mounted].find((x) => x?.isConnected && !x.closest(".flyover")) ??
+  document.getElementById(`tab-${useUi.getState().active}`);
 
 /**
  * The editors' side flyover: docked right below the title bar, non-modal (no backdrop, no focus trap), so the list,
@@ -61,6 +69,15 @@ export function Flyover({
 }) {
   const titleId = useId();
   const box = useRef<HTMLElement>(null);
+  const gone = useUi((s) => s.editorGone);
+  const [winW, setWinW] = useState(window.innerWidth);
+  useEffect(() => {
+    const onResize = () => setWinW(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const bounds = flyBounds(winW);
+  const clampFly = (w: number) => clampTo(bounds, w);
   const width = clampFly(useUi((s) => s.flyoverWidth));
   const dragFrom = useRef(width);
   // Latest onClose for the native Esc listener, which is bound once.
@@ -102,7 +119,7 @@ export function Flyover({
       el?.removeEventListener("keydown", onEsc);
       window.removeEventListener("focusin", onFocus);
       window.removeEventListener("keydown", onKey);
-      if (invoker?.isConnected) invoker.focus();
+      focusBack(invoker)?.focus();
     };
   }, []);
 
@@ -120,8 +137,8 @@ export function Flyover({
         orientation="vertical"
         label="Resize editor"
         now={width}
-        min={FLY_MIN}
-        max={flyMax()}
+        min={bounds.min}
+        max={bounds.max}
         onStep={(dir) => setFlyoverWidth(clampFly(width - dir * FLY_STEP))}
         onDragStart={() => (dragFrom.current = width)}
         onDrag={(d) => setFlyoverWidth(clampFly(dragFrom.current - d))}
@@ -130,8 +147,23 @@ export function Flyover({
         <h2 id={titleId}>{title}</h2>
         <IconButton icon="close" label="Close editor" onClick={onClose} />
       </header>
-      <div className="flyover-body">{children}</div>
-      {footer && <footer className="flyover-foot">{footer}</footer>}
+      <div className="flyover-body">
+        {gone && (
+          <p role="alert" className="banner">
+            {gone}. Your changes can't be saved.
+          </p>
+        )}
+        {children}
+      </div>
+      {gone ? (
+        <footer className="flyover-foot">
+          <button type="button" className="btn" onClick={() => showEditor(null)}>
+            Close
+          </button>
+        </footer>
+      ) : (
+        footer && <footer className="flyover-foot">{footer}</footer>
+      )}
     </section>
   );
 }

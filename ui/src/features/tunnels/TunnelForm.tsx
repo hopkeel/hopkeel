@@ -103,8 +103,8 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
         <button type="button" className="btn btn-sm" onClick={p.onDone}>
           Cancel
         </button>
-        {/* In a host's editor the flyover's Save is the one primary. */}
-        <button type="button" className={host ? "btn btn-sm" : "btn btn-sm btn-primary"} onClick={() => void save()}>
+        {/* Always inside an editor flyover: the editor's own Save is the one primary. */}
+        <button type="button" className="btn btn-sm" onClick={() => void save()}>
           {host ? "Save and start" : "Save"}
         </button>
       </div>

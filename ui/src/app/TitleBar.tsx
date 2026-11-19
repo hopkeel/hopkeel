@@ -37,6 +37,7 @@ export function TitleBar({ children, right }: { children?: ReactNode; right?: Re
 /** Right side of the bar: the palette pill and the rail toggle. */
 export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const railOpen = useRailShown();
+  const editorOpen = useUi((s) => s.editor !== null);
   const active = useUi((s) => s.active);
   const isSession = useSessions((s) => hasTab(s.sessions, active));
   const viewsOpen = usePaneOpen(active);
@@ -67,10 +68,12 @@ export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
       <IconButton
         icon="panelRight"
         label="Rail"
-        shortcut="⌘I / Ctrl+Alt+I"
+        // The flyover hides the rail; the tooltip says why the toggle is off.
+        shortcut={editorOpen ? "Close the editor to show the rail" : "⌘I / Ctrl+Alt+I"}
         bar
         className="bar-btn"
         aria-pressed={railOpen}
+        disabled={editorOpen}
         onClick={toggleRail}
       />
     </>

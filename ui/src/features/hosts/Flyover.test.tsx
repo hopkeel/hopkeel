@@ -92,3 +92,22 @@ it("F6 moves focus between the flyover and the main area", async () => {
   await userEvent.keyboard("{F6}");
   expect(screen.getByRole("button", { name: "Outside" })).toHaveFocus();
 });
+
+it("at a narrow window the separator reports the real clamped width, and follows a resize", async () => {
+  const w = window.innerWidth;
+  render(<Harness />);
+  await userEvent.click(screen.getByRole("button", { name: "Edit db-1" }));
+  act(() => {
+    window.innerWidth = 500;
+    window.dispatchEvent(new Event("resize"));
+  });
+  const sep = screen.getByRole("separator", { name: "Resize editor" });
+  expect(sep).toHaveAttribute("aria-valuemax", "300");
+  expect(sep).toHaveAttribute("aria-valuemin", "300");
+  expect(sep).toHaveAttribute("aria-valuenow", "300");
+  expect(screen.getByRole("dialog")).toHaveStyle({ width: "300px" });
+  act(() => {
+    window.innerWidth = w;
+    window.dispatchEvent(new Event("resize"));
+  });
+});

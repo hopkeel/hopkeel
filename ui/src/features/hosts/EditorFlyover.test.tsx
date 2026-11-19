@@ -51,12 +51,12 @@ vi.mock("../../bindings", () => ({
 }));
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
-import { requestEditor, showEditor, useRailShown, useUi } from "../../state/ui";
+import { editorFolderMoved, requestEditor, showEditor, toggleRail, useRailShown, useUi } from "../../state/ui";
 import { EditorFlyover } from "./EditorFlyover";
 
 beforeEach(() => {
   act(() => showEditor(null));
-  useHosts.setState({ identities: [], hosts: [], keys: [], vault: { id: "v", name: "personal" } });
+  useHosts.setState({ identities: [], hosts: [], keys: [], loaded: false, vault: { id: "v", name: "personal" } });
 });
 
 const editHost = () => act(() => requestEditor({ kind: "host", id: "h1", folder: [] }));
@@ -137,5 +137,79 @@ it("the rail is hidden while the flyover is open and comes back as it was", () =
   expect(result.current).toBe(false);
   act(() => requestEditor(null));
   expect(result.current).toBe(true);
+  expect(useUi.getState().railOpen).toBe(true);
+});
+
+it("a clean editor whose host is deleted closes", async () => {
+  useHosts.setState({ hosts: [{ id: "h1" } as never], loaded: true });
+  render(<EditorFlyover />);
+  editHost();
+  await screen.findByLabelText("Name");
+  act(() => useHosts.setState({ hosts: [] }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("a dirty editor whose host is deleted says so, cannot save, and only closes", async () => {
+  useHosts.setState({ hosts: [{ id: "h1" } as never], loaded: true });
+  render(<EditorFlyover />);
+  editHost();
+  await userEvent.type(await screen.findByLabelText("Name"), "x");
+  act(() => useHosts.setState({ hosts: [] }));
+  expect(screen.getByRole("alert")).toHaveTextContent("This host was deleted");
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(screen.queryByText(/Discard/)).toBeNull();
+});
+
+it("a dirty folder editor whose folder moves says so", async () => {
+  render(<EditorFlyover />);
+  act(() => requestEditor({ kind: "folder", folder: ["prod", "db"] }));
+  await userEvent.click(await screen.findByRole("checkbox", { name: "Forward my SSH agent" }));
+  act(() => editorFolderMoved(["prod"]));
+  expect(screen.getByRole("alert")).toHaveTextContent("This folder was moved");
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+});
+
+it("switching editors A to B returns focus to B's invoker on close", async () => {
+  render(
+    <>
+      <button onClick={() => requestEditor({ kind: "identity", id: null })}>A</button>
+      <button onClick={() => requestEditor({ kind: "folder", folder: ["prod"] })}>B</button>
+      <EditorFlyover />
+    </>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "A" }));
+  await userEvent.click(screen.getByRole("button", { name: "B" }));
+  await screen.findByRole("checkbox", { name: "Forward my SSH agent" });
+  await userEvent.click(screen.getByRole("button", { name: "Close editor" }));
+  expect(screen.getByRole("button", { name: "B" })).toHaveFocus();
+});
+
+it("after Discard, focus returns to the control that opened the editor", async () => {
+  render(
+    <>
+      <button onClick={() => requestEditor({ kind: "identity", id: null })}>A</button>
+      <EditorFlyover />
+    </>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: "A" }));
+  await userEvent.type(screen.getByLabelText("Name"), "x");
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Discard" }));
+  await waitFor(() => expect(screen.getByRole("button", { name: "A" })).toHaveFocus());
+});
+
+it("the title is neutral until the host loads", async () => {
+  vi.mocked(commands.getHost).mockReturnValueOnce(new Promise(() => {}));
+  render(<EditorFlyover />);
+  editHost();
+  expect(screen.getByRole("dialog", { name: "Loading…" })).toBeInTheDocument();
+});
+
+it("the rail toggle does nothing while the flyover is open", () => {
+  useUi.setState({ railOpen: true });
+  act(() => requestEditor({ kind: "identity", id: null }));
+  toggleRail();
   expect(useUi.getState().railOpen).toBe(true);
 });

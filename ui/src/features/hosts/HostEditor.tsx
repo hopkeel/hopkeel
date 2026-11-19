@@ -109,7 +109,7 @@ export function HostEditor({
 
   if (!f)
     return (
-      <Flyover title={hostId ? "Edit host" : "New host"} onClose={onClose}>
+      <Flyover title={hostId ? "Loading…" : "New host"} onClose={onClose}>
         {err ? (
           <p role="alert" className="err">
             {err}

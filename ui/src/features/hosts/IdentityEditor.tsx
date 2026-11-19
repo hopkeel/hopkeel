@@ -116,7 +116,7 @@ export function IdentityEditor({
   const pwLabel = hasPassword ? "New password (leave blank to keep the saved one)" : "Password";
   return (
     <Flyover
-      title={identityId ? `Edit ${label || "identity"}` : "New identity"}
+      title={identityId ? (initial === null ? "Loading…" : `Edit ${label || "identity"}`) : "New identity"}
       onClose={onClose}
       footer={
         <>

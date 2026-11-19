@@ -7,7 +7,7 @@ vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => null }));
 vi.mock("../features/hosts/Keychain", () => ({ Keychain: () => null }));
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
-import { useUi } from "../state/ui";
+import { showEditor, useUi } from "../state/ui";
 import { Shell } from "./App";
 
 const open = (quick: string) => useSessions.getState().open({ quick });
@@ -149,6 +149,18 @@ it("the rail toggle reflects and changes railOpen", async () => {
   await userEvent.click(btn);
   expect(useUi.getState().railOpen).toBe(false);
   expect(btn).toHaveAttribute("aria-pressed", "false");
+});
+
+it("while the editor flyover is open the rail toggle is off and says why", () => {
+  useUi.setState({ railOpen: true });
+  render(<Shell />);
+  act(() => showEditor({ kind: "folder", folder: ["prod"] }));
+  const btn = screen.getByRole("button", { name: "Rail" });
+  expect(btn).toBeDisabled();
+  expect(btn).toHaveAttribute("title", "Rail (Close the editor to show the rail)");
+  act(() => showEditor(null));
+  expect(btn).toBeEnabled();
+  expect(btn).toHaveAttribute("aria-pressed", "true");
 });
 
 it("P66: Views and Rail are 30 px icon-only toggles with their tooltips", () => {

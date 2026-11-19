@@ -548,6 +548,10 @@ impl AppState {
         check_proxy(&form.proxy, form.no_proxy)?;
         self.with(|u| {
             check_refs(&u.vault, identity, &jump, startup_snippet)?;
+            // An edit of a host deleted meanwhile (a stale editor) must not re-create it.
+            if id.is_some_and(|id| u.vault.host(id).is_none()) {
+                return Err(AppError::not_found("this host was deleted"));
+            }
             let id = id.unwrap_or_else(EntityId::new);
             // The form never carries the one-time-code config; it has its own commands.
             let totp = u.vault.host(id).and_then(|h| h.totp.clone());
@@ -1052,6 +1056,19 @@ mod tests {
         assert_eq!(s.list_keys().unwrap_err().kind, "Locked");
         assert_eq!(s.list_views().unwrap_err().kind, "Locked");
         assert_eq!(s.save_host(host_form("a")).unwrap_err().kind, "Locked");
+    }
+
+    #[tokio::test]
+    async fn saving_a_deleted_host_is_not_found_and_never_recreates_it() {
+        let (_d, s) = unlocked().await;
+        let id = s.save_host(host_form("db-1")).unwrap();
+        s.delete_host(id.clone()).unwrap();
+        let mut f = host_form("db-1");
+        f.id = Some(id);
+        assert_eq!(s.save_host(f).unwrap_err().kind, "NotFound");
+        assert!(s.list_hosts().unwrap().is_empty());
+        // A new host (no id) still saves.
+        s.save_host(host_form("db-2")).unwrap();
     }
 
     #[tokio::test]

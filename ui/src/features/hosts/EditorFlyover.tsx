@@ -1,4 +1,6 @@
-import { requestEditor, showEditor, useUi } from "../../state/ui";
+import { useEffect } from "react";
+import { useHosts } from "../../state/hosts";
+import { markEditorGone, requestEditor, showEditor, useUi } from "../../state/ui";
 import { Confirm } from "./common";
 import { FolderSettingsEditor } from "./FolderSettingsEditor";
 import { HostEditor } from "./HostEditor";
@@ -13,6 +15,23 @@ export function EditorFlyover() {
   const seq = useUi((s) => s.editorSeq);
   const ask = useUi((s) => s.discardAsk);
   const dirty = useUi((s) => s.editorDirty);
+  // A host or identity deleted under its editor (from the list, or dropped by a vault reload): Save would re-create it.
+  useEffect(() => {
+    const check = () => {
+      const e = useUi.getState().editor;
+      const h = useHosts.getState();
+      if (!h.loaded || useUi.getState().editorGone || !e || e.kind === "folder" || !e.id) return;
+      const list: readonly { id: string }[] = e.kind === "host" ? h.hosts : h.identities;
+      if (!list.some((x) => x.id === e.id))
+        markEditorGone(e.kind === "host" ? "This host was deleted" : "This identity was deleted");
+    };
+    const offHosts = useHosts.subscribe(check);
+    const offUi = useUi.subscribe((s, prev) => s.editor !== prev.editor && check());
+    return () => {
+      offHosts();
+      offUi();
+    };
+  }, []);
   return (
     <>
       {t?.kind === "host" && (
