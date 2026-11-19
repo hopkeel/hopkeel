@@ -487,14 +487,20 @@ mod tests {
         let _code = enable(&s);
         s.lock().await.unwrap();
         assert_eq!(s.unlock(PASS.into()).unwrap(), AppStatus::NeedsCode);
-        assert_eq!(submit(&s, "000000", NOW + 1000).unwrap(), CodeOutcome::Wrong);
+        assert_eq!(
+            submit(&s, "000000", NOW + 1000).unwrap(),
+            CodeOutcome::Wrong
+        );
         assert_eq!(s.unlock(PASS.into()).unwrap(), AppStatus::NeedsCode);
         assert_eq!(
             guard(&s.needs_code).as_ref().map(|n| n.failures),
             Some(1),
             "not reset"
         );
-        assert_eq!(s.unlock("wrong".into()).unwrap_err().kind, "WrongPassphrase");
+        assert_eq!(
+            s.unlock("wrong".into()).unwrap_err().kind,
+            "WrongPassphrase"
+        );
         assert_eq!(s.app_status(), AppStatus::NeedsCode);
     }
 
@@ -663,6 +669,40 @@ mod tests {
         assert_eq!(plain.expose_secret(), "s3cret");
     }
 
+    /// M3: the lock command waits for `needs_code` (held by a code submit) on the blocking pool, so the async runtime
+    /// keeps running. On this single-threaded runtime an inline wait would stop the ticker below.
+    #[tokio::test]
+    async fn lock_waits_off_the_async_runtime() {
+        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let (held_tx, held) = std::sync::mpsc::channel();
+        let holder = {
+            let s = s.clone();
+            std::thread::spawn(move || {
+                let _g = guard(&s.needs_code);
+                held_tx.send(()).unwrap();
+                std::thread::sleep(Duration::from_millis(300));
+            })
+        };
+        held.recv().unwrap();
+        let ticks = Arc::new(AtomicU32::new(0));
+        let ticker = {
+            let ticks = ticks.clone();
+            tokio::spawn(async move {
+                loop {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                    ticks.fetch_add(1, SeqCst);
+                }
+            })
+        };
+        s.lock_app().await.unwrap();
+        ticker.abort();
+        holder.join().unwrap();
+        assert!(ticks.load(SeqCst) >= 5, "ticks: {}", ticks.load(SeqCst));
+        assert_eq!(s.app_status(), AppStatus::Locked);
+    }
+
     /// `lock` arriving while a correct code is being accepted ends locked. Forced interleaving: the submit is parked
     /// after it took the key store and before it sets `inner`; `lock` then starts. With `needs_code` cleared first,
     /// `lock` waits for the submit and then locks what it opened. Had `lock` cleared `inner` first, it would get past
@@ -691,7 +731,7 @@ mod tests {
             .unwrap();
         let locker = {
             let s = s.clone();
-            tokio::spawn(async move { s.lock().await })
+            tokio::spawn(async move { s.lock_app().await })
         };
         // An `inner`-first lock gets past its first step now (the submit does not hold `inner`): wait until it has, so
         // that order deterministically ends `Unlocked`. This order cannot (the submit holds `needs_code`), so the wait

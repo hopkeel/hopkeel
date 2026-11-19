@@ -303,9 +303,9 @@ impl AppState {
         Ok(u32::try_from(secs / 86_400).unwrap_or(u32::MAX))
     }
 
-    /// Drops the key store and vault, closes every session, and rejects pending prompts
-    /// (dropping a prompt's sender answers it Reject/None).
-    pub async fn lock(&self) -> Result<()> {
+    /// Drops the key store and vault, and rejects pending prompts (dropping a prompt's sender answers it Reject/None).
+    /// Returns the sessions to end. Blocking: it waits for a code submit that holds `needs_code`.
+    fn lock_now(&self) -> Vec<crate::state::Session> {
         // `needs_code` before `inner`: a code submit holds `needs_code` until it has set `inner`, so this either stops
         // it or waits for it and then locks what it unlocked.
         guard(&self.needs_code).take();
@@ -323,8 +323,23 @@ impl AppState {
             p.generation += 1;
             p.waiting.clear();
         }
-        let sessions: Vec<_> = guard(&self.sessions).drain().map(|(_, s)| s).collect();
+        guard(&self.sessions).drain().map(|(_, s)| s).collect()
+    }
+
+    /// Locks (see `lock_now`, run on the blocking pool so a wait never stalls a runtime worker), then closes every
+    /// session.
+    pub async fn lock_app(self: &Arc<Self>) -> Result<()> {
+        let sessions = blocking(self, |s| Ok(s.lock_now())).await?;
         for s in sessions {
+            s.end().await;
+        }
+        Ok(())
+    }
+
+    /// `lock_app` inline, for tests that hold a bare `AppState`.
+    #[cfg(test)]
+    pub async fn lock(&self) -> Result<()> {
+        for s in self.lock_now() {
             s.end().await;
         }
         Ok(())
@@ -527,7 +542,7 @@ pub async fn passphrase_age_days(state: State<'_, Arc<AppState>>) -> Result<u32>
 #[tauri::command]
 #[specta::specta]
 pub async fn lock(state: State<'_, Arc<AppState>>) -> Result<()> {
-    state.lock().await
+    state.inner().lock_app().await
 }
 
 #[tauri::command]
