@@ -1,13 +1,14 @@
 import { Menu } from "@base-ui/react/menu";
 import { useRef } from "react";
 import { useSessions } from "../state/sessions";
+import { setActive } from "../state/ui";
 import { CLOSE_KEY } from "./platform";
 
 /** The session tab whose menu is (or was last) open, and whether the keyboard opened it. */
 export type TabMenuTarget = { id: string; byKey: boolean };
 
 /**
- * The tab context menu, anchored to the tab: Pin/Unpin, Close tab, Close other tabs, Close tabs to the right.
+ * The tab context menu, anchored to the tab: Pin/Unpin, Connection log, Close tab, Close other tabs, Close tabs to the right.
  * `order` is the strip's visual order; pinned tabs are never closed from here.
  */
 export function TabMenu({
@@ -57,6 +58,15 @@ export function TabMenu({
               <>
                 <Menu.Item className="tab-mi" onClick={() => useSessions.getState().setPinned(id, !isPinned)}>
                   {isPinned ? "Unpin tab" : "Pin tab"}
+                </Menu.Item>
+                <Menu.Item
+                  className="tab-mi"
+                  onClick={() => {
+                    useSessions.getState().setLogOpen(id, true);
+                    setActive(id);
+                  }}
+                >
+                  Connection log
                 </Menu.Item>
                 <Menu.Separator className="tab-menu-sep" />
                 <Menu.Item className="tab-mi" disabled={isPinned} onClick={() => onClose(id)}>

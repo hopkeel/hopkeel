@@ -114,7 +114,6 @@
   background: var(--line);
   color: var(--text);
 }
-.tv-hops,
 .tv-closed {
   position: absolute;
   inset: 0;
@@ -125,31 +124,8 @@
   justify-content: center;
   align-items: center;
   gap: 12px;
-  list-style: none;
   margin: 0;
   padding: 24px;
-}
-.tv-hops li {
-  display: flex;
-  flex-direction: column;
-  min-width: 260px;
-  padding-left: 14px;
-  border-left: 2px solid #2f5b57;
-  padding-bottom: 12px;
-}
-.tv-hops li[data-state="Authenticating"] {
-  border-color: var(--warning);
-}
-.tv-hops li[data-state="Connecting"] {
-  border-color: var(--border);
-}
-.tv-hops li.hops-title {
-  border: 0;
-  font: 600 20px var(--font-head);
-  padding: 0;
-}
-.tv-hops .bad {
-  color: var(--danger);
 }
 
 /* A restored tab that is not connected (Restore board). It sits on the terminal and so takes its frame tokens. */

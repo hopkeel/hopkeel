@@ -58,7 +58,8 @@ export const setCardsOpen = (cardsOpen: string | null) => useUi.setState({ cards
 export const resetOnLock = () => useUi.setState((s) => ({ active: "hosts", cardsOpen: null, locks: s.locks + 1 }));
 export const setActive = (active: string) => useUi.setState({ active });
 
-type EditorOpener = (kind: EditorKind) => void;
+/** `id`: an existing entity to edit (the host editor), else a new one. */
+type EditorOpener = (kind: EditorKind, id?: string) => void;
 const editorOpeners = new Set<EditorOpener>();
 /** Views that own an editor (and Shell, which shows the right tab) register here; returns the unregister. */
 export const onOpenEditor = (f: EditorOpener) => {
@@ -66,4 +67,4 @@ export const onOpenEditor = (f: EditorOpener) => {
   return () => void editorOpeners.delete(f);
 };
 /** Called by the palette: each registered view opens its editor directly, no store round trip. */
-export const openEditor = (kind: EditorKind) => editorOpeners.forEach((f) => f(kind));
+export const openEditor = (kind: EditorKind, id?: string) => editorOpeners.forEach((f) => f(kind, id));

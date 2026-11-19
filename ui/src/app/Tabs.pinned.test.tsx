@@ -85,6 +85,7 @@ it("the ContextMenu key opens the tab menu on its first item; Esc closes it and 
   const items = within(menu).getAllByRole("menuitem");
   expect(items.map((i) => i.textContent)).toEqual([
     "Pin tab",
+    "Connection log",
     "Close tabCtrl+W",
     "Close other tabs",
     "Close tabs to the right",
@@ -201,4 +202,13 @@ it("arrowing across idle tabs connects nothing and keeps focus on the tab; resti
   expect(state(r)).toBe("connecting");
   expect(state(p)).toBe("idle");
   vi.useRealTimers();
+});
+
+it("Connection log in the tab menu opens that tab's log panel and shows the tab", async () => {
+  render(<Shell />);
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /bravo/ }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Connection log" }));
+  expect(useSessions.getState().sessions[b]?.logOpen).toBe(true);
+  expect(useSessions.getState().sessions[a]?.logOpen).toBe(false);
+  expect(useUi.getState().active).toBe(b);
 });

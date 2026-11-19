@@ -1,0 +1,377 @@
+/* Connecting overlay (Connecting board). It sits on the terminal, so it takes the frame tokens: --term-bg and the
+   scheme set (--accent, --line, --border, --danger, --text, --text-dim) under .tv[data-term-scheme]. Motion is
+   transform, opacity and stroke-dashoffset only. */
+.co {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  overflow: hidden;
+  background: var(--term-bg);
+  color: var(--text);
+}
+.co[data-leaving] {
+  animation: co-out 0.5s var(--ease) 0.3s forwards;
+}
+@keyframes co-out {
+  to {
+    opacity: 0;
+  }
+}
+.co-grid {
+  position: absolute;
+  inset: 0;
+  --g: color-mix(in srgb, var(--accent) 5%, transparent);
+  background-image:
+    linear-gradient(var(--g) 1px, transparent 1px), linear-gradient(90deg, var(--g) 1px, transparent 1px);
+  background-size: 40px 40px;
+  mask-image: radial-gradient(ellipse at 50% 45%, #000 20%, transparent 70%);
+}
+.co-halo {
+  position: absolute;
+  left: 50%;
+  top: 42%;
+  width: 760px;
+  height: 420px;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(ellipse, color-mix(in srgb, var(--accent) 16%, transparent), transparent 65%);
+  animation: co-breathe 3.2s ease-in-out infinite;
+}
+@keyframes co-breathe {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 0.7;
+  }
+}
+.co-scanwrap {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  opacity: 0.5;
+}
+.co-scan {
+  height: 50%;
+  background: linear-gradient(
+    transparent,
+    color-mix(in srgb, var(--accent) 5%, transparent) 85%,
+    color-mix(in srgb, var(--accent) 12%, transparent)
+  );
+  animation: co-scan 3.6s linear infinite;
+}
+@keyframes co-scan {
+  from {
+    transform: translateY(-100%);
+  }
+  to {
+    transform: translateY(100%);
+  }
+}
+.co[data-reduced] :is(.co-halo, .co-scan) {
+  animation: none;
+}
+
+.co-center {
+  position: absolute;
+  left: 50%;
+  top: 46%;
+  transform: translate(-50%, -50%);
+  width: min(900px, calc(100% - 48px));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+}
+.co-route {
+  width: 100%;
+  height: auto;
+  overflow: visible;
+}
+.co-text {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  text-align: center;
+}
+.co-title {
+  margin: 0;
+  font: 600 20px var(--font-head);
+  letter-spacing: 0.02em;
+}
+.co-sub {
+  margin: 0;
+  color: var(--text-dim);
+}
+.co-actions {
+  display: flex;
+  gap: 8px;
+}
+.co-btn {
+  padding: 5px 14px;
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  font: 12.5px var(--font-ui);
+  cursor: pointer;
+}
+.co-btn:hover {
+  color: var(--text);
+}
+.co-btn[aria-expanded="true"] {
+  background: var(--line);
+  color: var(--text);
+  font-weight: 600;
+}
+.co-logtoggle {
+  position: absolute;
+  left: 24px;
+  top: 16px;
+}
+.tv-closed .co-logtoggle {
+  position: static;
+}
+.co-steps {
+  position: absolute;
+  left: 28px;
+  bottom: 24px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font: 12px/1.8 var(--font-mono);
+  color: var(--text-dim);
+}
+.co-steps li {
+  white-space: pre;
+  animation: co-line 0.35s ease-out;
+}
+.co-steps li[data-state="up"] {
+  color: var(--accent);
+}
+.co-steps li[data-state="failed"] {
+  color: var(--danger);
+}
+@keyframes co-line {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+}
+
+/* The route. */
+.co-label {
+  fill: var(--text);
+  font: 13px var(--font-ui);
+}
+.co-label-device {
+  fill: var(--text-dim);
+}
+.co-node[data-dest] .co-label {
+  font-size: 14px;
+  font-weight: 600;
+}
+.co-base {
+  stroke: var(--line);
+  stroke-width: 2;
+}
+.co-draw {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+}
+.co-link[data-state="connecting"] .co-draw {
+  animation: co-draw 0.9s var(--ease) forwards;
+}
+.co-link:is([data-state="auth"], [data-state="up"], [data-state="failed"]) .co-draw {
+  stroke-dashoffset: 0;
+}
+.co-link[data-state="failed"] .co-draw {
+  stroke: var(--danger);
+}
+@keyframes co-draw {
+  from {
+    stroke-dashoffset: 1;
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+.co-pulse {
+  fill: color-mix(in srgb, var(--accent) 25%, var(--term-fg));
+}
+.co-device {
+  fill: var(--accent);
+}
+.co-dot {
+  fill: var(--term-bg);
+  stroke: var(--accent);
+  stroke-width: 2;
+  transition: fill var(--t-fast) var(--ease);
+}
+.co-node[data-state="up"] .co-dot {
+  fill: var(--accent);
+}
+/* Not started yet: dim outline once the route can no longer reach it, and on the static (reduced) view. */
+:is(.co-route[data-reduced], .co-route[data-failed]) .co-node[data-state="idle"] .co-dot {
+  stroke: var(--border);
+}
+:is(.co-route[data-reduced], .co-route[data-failed]) .co-node[data-dest][data-state="idle"] .co-label {
+  fill: var(--text-dim);
+  font-weight: 400;
+}
+.co-orbit {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  stroke-dasharray: 6 8;
+}
+.co-ring,
+.co-burst {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+  transform-box: fill-box;
+  transform-origin: center;
+  opacity: 0;
+  animation: co-ring 0.6s ease-out forwards;
+}
+.co-burst {
+  stroke-width: 2;
+  animation: co-burst 0.84s ease-out forwards;
+}
+@keyframes co-ring {
+  from {
+    opacity: 0.9;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(3.33);
+  }
+}
+@keyframes co-burst {
+  from {
+    opacity: 1;
+    transform: scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: scale(4.36);
+  }
+}
+.co-glyph {
+  color: var(--accent);
+}
+.co-node[data-state="up"] .co-glyph {
+  color: var(--term-bg);
+}
+.co-diamond {
+  fill: var(--danger);
+  stroke: var(--danger);
+  stroke-width: 2;
+}
+.co-node[data-state="failed"] .co-label {
+  fill: var(--danger);
+}
+.co-node[data-state="failed"] .co-shake {
+  animation: co-shake 0.48s ease-in-out;
+}
+@keyframes co-shake {
+  25% {
+    transform: translateX(-4px);
+  }
+  50% {
+    transform: translateX(4px);
+  }
+  75% {
+    transform: translateX(-3px);
+  }
+}
+
+/* Connection log panel. */
+.clog {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 3;
+  width: min(520px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: color-mix(in srgb, var(--term-surface) 36%, var(--term-bg));
+  border-left: 1px solid var(--line);
+  color: var(--text);
+}
+.clog-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 40px;
+  flex: none;
+  padding: 0 8px 0 16px;
+  border-bottom: 1px solid var(--line);
+}
+.clog-title {
+  font: 600 12px var(--font-ui);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.clog-sub {
+  color: var(--idle);
+  font-size: 12px;
+}
+.clog-grow {
+  flex-grow: 1;
+}
+.clog-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 8px;
+  background: transparent;
+  color: var(--text-dim);
+  border: 0;
+  border-radius: 5px;
+  font: 13px var(--font-ui);
+  cursor: pointer;
+}
+.clog-btn:hover {
+  background: var(--line);
+  color: var(--text);
+}
+.clog-body {
+  flex-grow: 1;
+  overflow: auto;
+  padding: 12px 16px;
+  font: 11.5px/1.75 var(--font-mono);
+  color: var(--text-dim);
+  white-space: pre;
+  /* Themed like every scroll area (tokens.css); the gutter keeps lines from shifting when it appears. */
+  scrollbar-gutter: stable;
+}
+.clog-line {
+  display: block;
+}
+.clog-line[data-level="Warn"] {
+  color: var(--warning);
+}
+.clog-line[data-level="Error"] {
+  color: var(--danger);
+}
+.clog-t,
+.clog-empty {
+  color: var(--idle);
+}
+.clog-foot {
+  flex: none;
+  padding: 8px 16px;
+  border-top: 1px solid var(--line);
+  color: var(--idle);
+  font-size: 11.5px;
+}

@@ -116,8 +116,8 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   // The palette's New host and Import open their dialog here.
   useEffect(
     () =>
-      onOpenEditor((kind) => {
-        if (kind === "host") setDlg({ k: "host", id: null });
+      onOpenEditor((kind, id) => {
+        if (kind === "host") setDlg({ k: "host", id: id ?? null });
         else if (kind === "import") setDlg({ k: "import" });
       }),
     [],

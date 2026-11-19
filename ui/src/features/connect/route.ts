@@ -1,0 +1,65 @@
+import type { ChainProgressDto } from "../../bindings";
+
+export type NodeState = "idle" | "connecting" | "auth" | "up" | "failed";
+/** One hop on the drawn route (this device is implicit, before the first). */
+export type RouteNode = { readonly label: string; readonly state: NodeState; readonly failure?: string };
+
+const STATE: Record<ChainProgressDto["state"]["type"], NodeState> = {
+  Connecting: "connecting",
+  Authenticating: "auth",
+  Up: "up",
+  Failed: "failed",
+};
+const WORD: Record<NodeState, string> = {
+  idle: "waiting",
+  connecting: "connecting",
+  auth: "authenticating",
+  up: "connected",
+  failed: "failed",
+};
+
+/**
+ * The route's hops: `expected` (the host's jumps then the host, known before connecting) overridden and extended by
+ * the backend's progress, whose hop list is the real, flattened one.
+ */
+export function routeNodes(expected: readonly string[], progress: readonly ChainProgressDto[]): RouteNode[] {
+  const n = Math.max(expected.length, ...progress.map((p) => p.hop_index + 1));
+  return Array.from({ length: n }, (_, i) => {
+    const p = progress.find((x) => x.hop_index === i);
+    if (!p) return { label: expected[i] ?? "", state: "idle" };
+    return p.state.type === "Failed"
+      ? { label: p.label, state: "failed", failure: p.state.data }
+      : { label: p.label, state: STATE[p.state.type] };
+  });
+}
+
+/** The node furthest along that has started, if any. */
+const current = (nodes: readonly RouteNode[]) => {
+  for (let i = nodes.length - 1; i >= 0; i--) if (nodes[i]?.state !== "idle") return i;
+  return -1;
+};
+
+/** Title and subtitle under the route, as on the Connecting board. */
+export function routeText(nodes: readonly RouteNode[], dest: string, reduced: boolean) {
+  const failed = nodes.find((x) => x.state === "failed");
+  if (failed)
+    return {
+      title: `Couldn’t reach ${dest}`,
+      sub: `${failed.label}: ${failed.failure ?? "failed"} · Retry or edit the route`,
+    };
+  const title = `Connecting to ${dest}`;
+  const at = current(nodes);
+  if (reduced && at >= 0)
+    return { title, sub: `hop ${at + 1} of ${nodes.length} · ${WORD[nodes[at]?.state ?? "idle"]}` };
+  const jumps = nodes.slice(0, -1).map((x) => x.label);
+  return { title, sub: jumps.length ? `through ${jumps.join(" → ")} · ${nodes.length} hops` : "direct" };
+}
+
+/** What the polite live region says: the furthest hop's state, or "Connected" once the destination is up. */
+export function announce(nodes: readonly RouteNode[]): string {
+  const at = current(nodes);
+  const n = nodes[at];
+  if (!n) return "";
+  if (n.state === "up" && at === nodes.length - 1) return "Connected";
+  return n.state === "failed" ? `${n.label}: failed, ${n.failure ?? ""}` : `${n.label}: ${WORD[n.state]}`;
+}

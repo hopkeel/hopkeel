@@ -6,8 +6,8 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { HOP_LABEL, useSessions } from "../../state/sessions";
-import { MismatchPanel } from "../prompts/HostKeyDialog";
+import { useSessions } from "../../state/sessions";
+import { ConnectLayer } from "../connect/ConnectLayer";
 import { IS_MAC } from "../../app/platform";
 import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
 import { useHosts } from "../../state/hosts";
@@ -22,7 +22,6 @@ import { currentTermTheme, useTermTheme } from "./useTermTheme";
 
 export function TerminalView({ sessionId }: { sessionId: string }) {
   const s = useSessions((x) => x.sessions[sessionId]);
-  const reconnect = useSessions((x) => x.reconnect);
   const host = useRef<HTMLDivElement>(null);
   const [term, setTerm] = useState<Terminal | null>(null);
   const search = useRef<SearchAddon | null>(null);
@@ -137,8 +136,6 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   // Reconnect clears the session's warnings; start counting again (adjusted during render).
   if (s.warnings.length < seenWarnings) setSeenWarnings(0);
   const newWarnings = s.warnings.slice(seenWarnings);
-  const connecting = s.state === "connecting";
-  const mismatch = s.error?.kind === "HostKeyMismatch";
 
   return (
     <div className="tv-wrap">
@@ -187,35 +184,8 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
               {toast}
             </div>
           )}
-          {connecting && (
-            <ol className="tv-hops" aria-label="Connection progress">
-              <li className="hops-title">Connecting to {s.title}</li>
-              {s.progress.length === 0 && <li className="dim">Starting…</li>}
-              {s.progress.map((p) => (
-                <li key={p.hop_index} data-state={p.state.type}>
-                  <strong>{p.label}</strong>
-                  <span className={p.state.type === "Failed" ? "bad" : "dim"}>
-                    {p.state.type === "Failed" ? p.state.data : HOP_LABEL[p.state.type]}
-                  </span>
-                </li>
-              ))}
-            </ol>
-          )}
           {s.state === "idle" && <IdleCard sessionId={sessionId} />}
-          {s.state === "closed" && (
-            <div className="tv-closed" role="status">
-              {mismatch && s.error ? (
-                <MismatchPanel error={s.error} />
-              ) : (
-                <>
-                  <p>{s.error?.message ?? s.reason ?? "Session closed"}</p>
-                  <button className="btn btn-primary" onClick={() => reconnect(sessionId)}>
-                    Reconnect
-                  </button>
-                </>
-              )}
-            </div>
-          )}
+          <ConnectLayer id={sessionId} s={s} />
         </div>
       </div>
       <Rail tabId={sessionId} hostId={s.hostId} session={s} />

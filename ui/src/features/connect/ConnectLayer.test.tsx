@@ -1,0 +1,209 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { ChainProgressDto, HostSummary } from "../../bindings";
+import { useHosts } from "../../state/hosts";
+import { useSessions } from "../../state/sessions";
+import { ConnectLayer } from "./ConnectLayer";
+import { logText, stamp } from "./ConnLogPanel";
+
+const HOST: HostSummary = {
+  id: "h-prod",
+  label: "prod-db",
+  hostname: "10.0.4.12",
+  folder: [],
+  port: 22,
+  tags: [],
+  chain_labels: ["bastion-eu", "db-jump"],
+  username: null,
+  identity: null,
+  auth: null,
+  terminal: null,
+};
+
+function Layer({ id }: { id: string }) {
+  const s = useSessions((x) => x.sessions[id]);
+  return s ? <ConnectLayer id={id} s={s} /> : null;
+}
+const prog = (id: string, hop_index: number, label: string, state: ChainProgressDto["state"]) =>
+  act(() => useSessions.getState().applyEvent(id, { type: "Progress", data: { hop_index, label, state } }));
+const nodeStates = (c: HTMLElement) => [...c.querySelectorAll(".co-node")].map((n) => n.getAttribute("data-state"));
+const reduce = (on: boolean) =>
+  vi.stubGlobal("matchMedia", (q: string) => ({
+    matches: on && q.includes("reduced-motion"),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+
+beforeEach(() => {
+  useSessions.setState({ sessions: {} });
+  useHosts.setState({ hosts: [HOST] });
+});
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+it("draws this device, each hop and the destination, driven by ChainProgress", () => {
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  const { container } = render(<Layer id={id} />);
+  expect(screen.getByRole("heading", { name: "Connecting to prod-db" })).toBeInTheDocument();
+  expect(screen.getByText("through bastion-eu → db-jump · 3 hops")).toBeInTheDocument();
+  expect(nodeStates(container)).toEqual(["idle", "idle", "idle"]);
+  expect(container.querySelectorAll(".co-link")).toHaveLength(3);
+
+  prog(id, 0, "bastion-eu", { type: "Connecting" });
+  // The link to the hop draws, with a pulse travelling along it.
+  expect(container.querySelector(".co-link[data-state=connecting] animateMotion")).not.toBeNull();
+  prog(id, 0, "bastion-eu", { type: "Up" });
+  prog(id, 1, "db-jump", { type: "Authenticating" });
+  expect(nodeStates(container)).toEqual(["up", "auth", "idle"]);
+  // Up: the glow ring; authenticating: the orbiting ring.
+  expect(container.querySelector(".co-node[data-state=up] .co-ring")).not.toBeNull();
+  expect(container.querySelector(".co-node[data-state=auth] .co-orbit animateTransform")).not.toBeNull();
+  prog(id, 1, "db-jump", { type: "Up" });
+  prog(id, 2, "prod-db", { type: "Up" });
+  expect(container.querySelector(".co-node[data-dest][data-state=up] .co-burst")).not.toBeNull();
+  // The step list keeps the old hop list's text for screen readers.
+  const steps = screen.getByRole("list", { name: "Connection progress" });
+  expect(
+    within(steps)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent),
+  ).toEqual(["✓ bastion-eu connected", "✓ db-jump connected", "✓ prod-db connected"]);
+});
+
+it("a direct connection is a single link", () => {
+  const id = useSessions.getState().open({ quick: "admin@edge" }, "edge-switch");
+  const { container } = render(<Layer id={id} />);
+  prog(id, 0, "admin@edge", { type: "Connecting" });
+  expect(container.querySelectorAll(".co-link")).toHaveLength(1);
+  expect(nodeStates(container)).toEqual(["connecting"]);
+  expect(screen.getByText("direct")).toBeInTheDocument();
+});
+
+it("a failed hop shows the diamond, the board's title and subtitle, Retry and Edit route", async () => {
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  const { container } = render(<Layer id={id} />);
+  prog(id, 0, "bastion-eu", { type: "Up" });
+  prog(id, 1, "db-jump", { type: "Failed", data: "connection refused" });
+  act(() => useSessions.getState().fail(id, { kind: "Ssh", message: "connection refused" }));
+  expect(nodeStates(container)).toEqual(["up", "failed", "idle"]);
+  expect(container.querySelector(".co-node[data-state=failed] .co-shake .co-diamond")).not.toBeNull();
+  expect(screen.getByText("prod-db · not reached")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Couldn’t reach prod-db" })).toBeInTheDocument();
+  expect(screen.getByText("db-jump: connection refused · Retry or edit the route")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Edit route" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(useSessions.getState().sessions[id]?.state).toBe("connecting");
+  expect(nodeStates(container)).toEqual(["idle", "idle", "idle"]);
+});
+
+it("reduced motion renders the static view: states without pulse, orbit, ring, burst or shake", () => {
+  reduce(true);
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  const { container } = render(<Layer id={id} />);
+  prog(id, 0, "bastion-eu", { type: "Connecting" });
+  prog(id, 0, "bastion-eu", { type: "Up" });
+  prog(id, 1, "db-jump", { type: "Authenticating" });
+  expect(container.querySelector(".co-route")).toHaveAttribute("data-reduced", "true");
+  expect(nodeStates(container)).toEqual(["up", "auth", "idle"]);
+  expect(container.querySelector("animateMotion, animateTransform, .co-ring, .co-burst")).toBeNull();
+  expect(screen.getByText("db-jump · authenticating")).toBeInTheDocument();
+  expect(screen.getByText("hop 2 of 3 · authenticating")).toBeInTheDocument();
+  // Up hides the overlay at once: no burst-and-fade exit.
+  prog(id, 2, "prod-db", { type: "Up" });
+  act(() => useSessions.getState().markUp(id));
+  expect(container.querySelector(".co")).toBeNull();
+});
+
+it("the destination's cached OS glyph shows on its node", () => {
+  localStorage.clear();
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  act(() =>
+    useSessions.getState().applyEvent(id, {
+      type: "OsDetected",
+      data: { id: "ubuntu", id_like: ["debian"], pretty: "Ubuntu 24.04", kernel: null, arch: null },
+    }),
+  );
+  const { container } = render(<Layer id={id} />);
+  expect(container.querySelector(".co-node[data-dest] .co-glyph svg")).not.toBeNull();
+});
+
+it("after the destination is up, the overlay stays for its burst and fade, then leaves", () => {
+  vi.useFakeTimers();
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  const { container } = render(<Layer id={id} />);
+  act(() => useSessions.getState().markUp(id));
+  expect(container.querySelector(".co")).toHaveAttribute("data-leaving", "true");
+  act(() => vi.advanceTimersByTime(800));
+  expect(container.querySelector(".co")).toBeNull();
+});
+
+it("the polite live region announces each hop's state, then Connected", () => {
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  render(<Layer id={id} />);
+  const live = screen.getAllByRole("status").find((e) => e.getAttribute("aria-live") === "polite");
+  expect(live).toHaveClass("sr");
+  expect(live).toHaveTextContent("");
+  prog(id, 0, "bastion-eu", { type: "Up" });
+  prog(id, 1, "db-jump", { type: "Authenticating" });
+  expect(live).toHaveTextContent("db-jump: authenticating");
+  prog(id, 1, "db-jump", { type: "Up" });
+  prog(id, 2, "prod-db", { type: "Up" });
+  expect(live).toHaveTextContent("Connected");
+});
+
+it("Show log opens the panel; Copy copies plain text; Close and Esc close it; reconnect starts a new list", async () => {
+  const writeText = vi.fn(async () => {});
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  render(<Layer id={id} />);
+  const line = (text: string, at_ms: number, level: "Info" | "Error" = "Info") =>
+    act(() => useSessions.getState().applyEvent(id, { type: "Log", data: { at_ms, hop: 0, level, text } }));
+  line("tcp 203.0.113.7:22 connected", 19);
+  line("bastion-eu: failed (Io): io error: refused", 40, "Error");
+
+  await userEvent.click(screen.getByRole("button", { name: "Show log" }));
+  const panel = screen.getByRole("region", { name: "Connection log" });
+  const log = within(panel).getByRole("log");
+  expect(log).toHaveFocus();
+  expect(screen.getByRole("button", { name: "Hide log" })).toHaveAttribute("aria-expanded", "true");
+  expect(within(panel).getByText("prod-db · this attempt")).toBeInTheDocument();
+  expect(within(panel).getByText(/Secrets are never logged/)).toBeInTheDocument();
+  const lines = log.querySelectorAll(".clog-line");
+  expect([...lines].map((l) => l.getAttribute("data-level"))).toEqual(["Info", "Error"]);
+
+  const start = useSessions.getState().sessions[id]?.logStart ?? 0;
+  await userEvent.click(within(panel).getByRole("button", { name: "Copy log" }));
+  expect(writeText).toHaveBeenCalledWith(
+    `${stamp(start + 19)}  tcp 203.0.113.7:22 connected\n${stamp(start + 40)}  bastion-eu: failed (Io): io error: refused`,
+  );
+
+  await userEvent.click(within(panel).getByRole("button", { name: "Close log" }));
+  expect(screen.queryByRole("region", { name: "Connection log" })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Show log" }));
+  fireEvent.keyDown(screen.getByRole("log"), { key: "Escape" });
+  expect(screen.queryByRole("region", { name: "Connection log" })).toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: "Show log" }));
+  act(() => useSessions.getState().reconnect(id));
+  expect(screen.getByRole("log")).toHaveTextContent("No steps yet.");
+  line("tcp 203.0.113.7:22 connected", 5);
+  expect(screen.getByRole("log").querySelectorAll(".clog-line")).toHaveLength(1);
+});
+
+it("the closed panel has the same log toggle", async () => {
+  const id = useSessions.getState().open({ hostId: HOST.id }, "prod-db");
+  render(<Layer id={id} />);
+  act(() => useSessions.getState().applyEvent(id, { type: "Closed", data: "connection lost" }));
+  expect(screen.getByText("connection lost")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Show log" }));
+  expect(screen.getByRole("region", { name: "Connection log" })).toBeInTheDocument();
+});
+
+it("stamps are local wall-clock time with milliseconds, and the copied text has one line per step", () => {
+  const t = new Date(2026, 10, 18, 10, 2, 4, 112).getTime();
+  expect(stamp(t)).toBe("10:02:04.112");
+  expect(logText([{ at_ms: 0, hop: null, level: "Info", text: "a" }], t)).toBe("10:02:04.112  a");
+});

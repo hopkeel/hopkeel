@@ -1,0 +1,141 @@
+import { useEffect, useState } from "react";
+import { useHosts } from "../../state/hosts";
+import { useSessions, type Session } from "../../state/sessions";
+import { openEditor } from "../../state/ui";
+import { useReducedMotion } from "../../theme/reducedMotion";
+import { useHostOs } from "../os/osCache";
+import { osGlyph } from "../os/osGlyph";
+import { MismatchPanel } from "../prompts/HostKeyDialog";
+import { ConnectRoute } from "./ConnectRoute";
+import { ConnLogPanel } from "./ConnLogPanel";
+import { announce, routeNodes, routeText } from "./route";
+import "./connect.css";
+
+const SYMBOL = { idle: "·", connecting: "…", auth: "…", up: "✓", failed: "✗" } as const;
+const STEP = { idle: "waiting", connecting: "connecting", auth: "authenticating", up: "connected" } as const;
+
+/** Keeps the overlay up briefly after the destination comes up, so its burst and fade play (never under reduced motion). */
+function useLeaving(state: Session["state"] | undefined, reduced: boolean) {
+  const [prev, setPrev] = useState(state);
+  const [leaving, setLeaving] = useState(false);
+  if (prev !== state) {
+    setPrev(state);
+    setLeaving(prev === "connecting" && state === "up" && !reduced);
+  }
+  useEffect(() => {
+    if (!leaving) return;
+    const t = setTimeout(() => setLeaving(false), 800);
+    return () => clearTimeout(t);
+  }, [leaving]);
+  return leaving;
+}
+
+function LogToggle({ id, s, panel }: { id: string; s: Session; panel: string }) {
+  return (
+    <button
+      type="button"
+      className="co-btn co-logtoggle"
+      aria-expanded={s.logOpen}
+      aria-controls={panel}
+      onClick={() => useSessions.getState().setLogOpen(id, !s.logOpen)}
+    >
+      {s.logOpen ? "Hide log" : "Show log"}
+    </button>
+  );
+}
+
+/** The connecting overlay: the drawn route, its text, a polite live region and, on failure, Retry and Edit route. */
+function Overlay({ id, s, leaving, reduced }: { id: string; s: Session; leaving: boolean; reduced: boolean }) {
+  const host = useHosts((x) => (s.hostId ? x.hosts.find((h) => h.id === s.hostId) : undefined));
+  const cached = useHostOs(s.hostId);
+  const os = s.os ?? cached ?? null;
+  const dest = host?.label ?? s.title;
+  const nodes = routeNodes(host ? [...host.chain_labels, host.label] : [s.title], s.progress);
+  const failed = nodes.some((x) => x.state === "failed");
+  const { title, sub } = routeText(nodes, dest, reduced);
+  return (
+    <div className="co" data-leaving={leaving || undefined} data-reduced={reduced || undefined}>
+      <div className="co-grid" aria-hidden="true" />
+      <div className="co-halo" aria-hidden="true" />
+      <div className="co-scanwrap" aria-hidden="true">
+        <div className="co-scan" />
+      </div>
+      <LogToggle id={id} s={s} panel={`connlog-${id}`} />
+      <div className="co-center">
+        <ConnectRoute nodes={nodes} reduced={reduced} glyph={os ? osGlyph(os) : null} />
+        <div className="co-text">
+          <h2 className="co-title">{title}</h2>
+          <p className="co-sub">{sub}</p>
+        </div>
+        {failed && s.state === "closed" && (
+          <div className="co-actions">
+            <button type="button" className="btn btn-primary" onClick={() => useSessions.getState().reconnect(id)}>
+              Retry
+            </button>
+            {s.hostId && (
+              <button type="button" className="btn" onClick={() => s.hostId && openEditor("host", s.hostId)}>
+                Edit route
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+      {/* The step list: the old hop list's text, kept for screen readers and as the board's summary. */}
+      <ol className="co-steps" aria-label="Connection progress">
+        {nodes.map((n, i) =>
+          n.state === "idle" ? null : (
+            <li key={`hop-${i}`} data-state={n.state}>
+              {SYMBOL[n.state]} {n.label} {n.state === "failed" ? n.failure : STEP[n.state]}
+            </li>
+          ),
+        )}
+      </ol>
+      <div className="sr" role="status" aria-live="polite">
+        {announce(nodes)}
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Everything over the terminal while it is not a live shell: the connecting overlay (and its failure view), the
+ * closed panel, and the connection-log panel, which can stay open over a live shell too.
+ */
+export function ConnectLayer({ id, s }: { id: string; s: Session }) {
+  const reduced = useReducedMotion();
+  const leaving = useLeaving(s.state, reduced);
+  const mismatch = s.error?.kind === "HostKeyMismatch";
+  const routeFailed = s.state === "closed" && !mismatch && s.progress.some((p) => p.state.type === "Failed");
+  const panel = `connlog-${id}`;
+  return (
+    <>
+      {(s.state === "connecting" || leaving || routeFailed) && (
+        <Overlay id={id} s={s} leaving={leaving} reduced={reduced} />
+      )}
+      {s.state === "closed" && !routeFailed && (
+        <div className="tv-closed" role="status">
+          {mismatch && s.error ? (
+            <MismatchPanel error={s.error} />
+          ) : (
+            <>
+              <p>{s.error?.message ?? s.reason ?? "Session closed"}</p>
+              <button type="button" className="btn btn-primary" onClick={() => useSessions.getState().reconnect(id)}>
+                Reconnect
+              </button>
+            </>
+          )}
+          <LogToggle id={id} s={s} panel={panel} />
+        </div>
+      )}
+      {s.logOpen && (
+        <ConnLogPanel
+          id={panel}
+          title={s.title}
+          log={s.log}
+          start={s.logStart}
+          onClose={() => useSessions.getState().setLogOpen(id, false)}
+        />
+      )}
+    </>
+  );
+}
