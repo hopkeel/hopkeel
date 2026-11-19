@@ -6,7 +6,7 @@ pub mod log;
 pub mod os_detect;
 mod shell;
 
-pub use auth::{Hop, HostKeyDecision, Prompter, ResolvedAuth};
+pub use auth::{CodeFill, Hop, HostKeyDecision, KiQuestion, Prompter, ResolvedAuth, TotpFill};
 pub use chain::{ChainProgress, ConnectionPool, HopState};
 pub use connection::{Connection, SshStream, Transport};
 pub use log::{ConnLog, LogLevel, LogLine};

@@ -4,13 +4,16 @@ use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::mpsc;
 
-use super::auth::{Hop, Prompter, ResolvedAuth};
+use secrecy::ExposeSecret;
+
+use super::auth::{Hop, Prompter, ResolvedAuth, TotpFill};
 use super::connection::{Connection, Transport};
 use super::known_hosts::KnownHosts;
 use super::log::ConnLog;
 use crate::crypto::KeyStore;
 use crate::error::{CoreError, Result};
 use crate::model::{AuthMethod, EntityId, KnownHostEntry};
+use crate::totp::TotpSecret;
 use crate::vault::{ResolvedHost, Vault};
 
 /// The hops to `host_id`, first jump first and the host itself last. Each jump host
@@ -46,7 +49,27 @@ fn flatten(
     Ok(())
 }
 
+/// The resolved one-time-code config, decrypted, when it fills prompts.
+fn totp_fill(vault: &Vault, keys: &KeyStore, r: &ResolvedHost) -> Result<Option<TotpFill>> {
+    let Some((_, t)) = r.totp.as_ref().filter(|(_, t)| t.autofill) else {
+        return Ok(None);
+    };
+    let key = vault.get_secret(t.secret, keys)?;
+    let secret = TotpSecret::from_base32(key.expose_secret()).map_err(|_| {
+        CoreError::Crypto(format!(
+            "the one-time-code key for {} is unreadable",
+            r.host.label
+        ))
+    })?;
+    Ok(Some(TotpFill {
+        secret,
+        params: t.params,
+        auto_send: t.auto_send,
+    }))
+}
+
 fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost) -> Result<Hop> {
+    let totp = totp_fill(vault, keys, &r)?;
     let label = r.host.label;
     let Some(identity) = r.identity else {
         let Some(username) = r.host.username else {
@@ -56,6 +79,7 @@ fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost) -> Result<Hop> {
             });
         };
         return Ok(Hop {
+            totp,
             label,
             host: r.host.hostname,
             port: r.host.port.unwrap_or(22),
@@ -83,6 +107,7 @@ fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost) -> Result<Hop> {
         AuthMethod::None => ResolvedAuth::None,
     };
     Ok(Hop {
+        totp,
         label,
         host: r.host.hostname,
         port: r.host.port.unwrap_or(22),

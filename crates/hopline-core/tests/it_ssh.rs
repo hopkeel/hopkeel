@@ -14,10 +14,13 @@ use hopline_core::model::{
 };
 use hopline_core::ssh::chain::build_hops;
 use hopline_core::ssh::known_hosts::{fingerprint, KnownHosts, PinSource};
+use hopline_core::ssh::TotpFill;
 use hopline_core::ssh::{
-    ChainProgress, ConnLog, Connection, ConnectionPool, Hop, HopState, HostKeyDecision, LogLevel,
-    LogLine, Prompter, PtyRequest, ResolvedAuth, ShellChannel, ShellEvent, Transport,
+    ChainProgress, CodeFill, ConnLog, Connection, ConnectionPool, Hop, HopState, HostKeyDecision,
+    KiQuestion, LogLevel, LogLine, Prompter, PtyRequest, ResolvedAuth, ShellChannel, ShellEvent,
+    Transport,
 };
+use hopline_core::totp::{code_at, TotpParams, TotpSecret};
 use hopline_core::vault::Vault;
 use hopline_core::CoreError;
 use secrecy::{ExposeSecret, SecretString};
@@ -129,6 +132,7 @@ fn known_route(bastion2_key: PublicKey) -> KnownHosts {
 
 fn key_hop(label: &str, host: &str, port: u16) -> Hop {
     Hop {
+        totp: None,
         label: label.into(),
         host: host.into(),
         port,
@@ -154,6 +158,7 @@ fn route(n: usize) -> Vec<Hop> {
 
 fn hop(auth: ResolvedAuth) -> Hop {
     Hop {
+        totp: None,
         label: "direct".into(),
         host: "127.0.0.1".into(),
         port: 2201,
@@ -170,6 +175,8 @@ struct Scripted {
     calls: Mutex<Vec<String>>,
     /// Prompts of the last keyboard-interactive call.
     last_prompts: Mutex<Vec<(String, bool)>>,
+    /// Every keyboard-interactive prompt asked, as `text|none`, `text|vault:<code>` or `text|rejected`.
+    fills: Mutex<Vec<String>>,
     /// Host-key prompt: wait this long before answering.
     delay: Duration,
     /// Host-key prompt: never answer; `dropped` is set when the prompt future is dropped.
@@ -199,6 +206,7 @@ impl Scripted {
             ki_answer,
             calls: Mutex::new(vec![]),
             last_prompts: Mutex::new(vec![]),
+            fills: Mutex::new(vec![]),
             delay: Duration::ZERO,
             hang: false,
             dropped: Arc::new(AtomicBool::new(false)),
@@ -239,15 +247,30 @@ impl Prompter for Scripted {
         hop: &str,
         _name: &str,
         _instructions: &str,
-        prompts: Vec<(String, bool)>,
+        prompts: Vec<KiQuestion>,
     ) -> Option<Vec<SecretString>> {
         self.calls
             .lock()
             .unwrap()
             .push(format!("keyboard_interactive {hop} {}", prompts.len()));
-        *self.last_prompts.lock().unwrap() = prompts.clone();
-        let a = self.ki_answer?;
-        Some(prompts.iter().map(|_| secret(a)).collect())
+        *self.last_prompts.lock().unwrap() =
+            prompts.iter().map(|q| (q.text.clone(), q.echo)).collect();
+        self.fills
+            .lock()
+            .unwrap()
+            .extend(prompts.iter().map(|q| match &q.fill {
+                CodeFill::None => format!("{}|none", q.text),
+                CodeFill::Vault(c) => format!("{}|vault:{}", q.text, c.expose_secret()),
+                CodeFill::Rejected => format!("{}|rejected", q.text),
+            }));
+        // A filled code is sent as is, like the dialog after its countdown.
+        prompts
+            .iter()
+            .map(|q| match &q.fill {
+                CodeFill::Vault(c) => Some(c.clone()),
+                _ => self.ki_answer.map(secret),
+            })
+            .collect()
     }
     async fn key_passphrase(&self, hop: &str) -> Option<SecretString> {
         self.calls
@@ -1250,6 +1273,7 @@ fn build_hops_from_vault_inheritance() {
     };
     v.put_key(key.clone()).unwrap();
     let ident = |label: &str, user: &str, auth| Identity {
+        totp: None,
         id: EntityId::new(),
         slug: String::new(),
         label: label.into(),
@@ -1263,6 +1287,7 @@ fn build_hops_from_vault_inheritance() {
         v.put_identity(i.clone()).unwrap();
     }
     let host = |label: &str, port, identity: Option<&Identity>| Host {
+        totp: None,
         id: EntityId::new(),
         slug: String::new(),
         label: label.into(),
@@ -1752,12 +1777,179 @@ async fn connection_log_never_holds_secrets() {
             .any(|l| l.text == "private key is encrypted · asking for its passphrase"),
         "{all:#?}"
     );
+    // One-time codes: auto-sent, prefilled, rejected.
+    all.extend(otp_scenarios().await.into_iter().flatten());
+    let codes = otp_codes_near_now();
     for l in &all {
+        for c in &codes {
+            assert!(!l.text.contains(c.as_str()), "one-time code in {l:?}");
+        }
         for s in ["test", "hunter2", WRONG_PW, WRONG_KI, WRONG_DEFAULT] {
             assert!(!l.text.contains(s), "{s:?} in {l:?}");
         }
         for b in &key_body {
             assert!(!l.text.contains(b.as_str()), "key material in {l:?}");
+        }
+    }
+}
+
+/// The fixture `otp` user's key (`tests/fixtures/sshd/otp_google_authenticator`).
+const OTP_KEY: &[u8] = b"12345678901234567890";
+const WRONG_OTP_KEY: &[u8] = b"not-the-fixture-key!";
+
+/// `otp` on direct, asked "Verification code: " by pam_google_authenticator.
+fn otp_hop(auth: ResolvedAuth, key: &[u8], auto_send: bool) -> Hop {
+    let mut h = hop(auth);
+    h.username = "otp".into();
+    h.totp = Some(TotpFill {
+        secret: TotpSecret::new(zeroize::Zeroizing::new(key.to_vec())),
+        params: TotpParams::default(),
+        auto_send,
+    });
+    h
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+/// Codes for both keys, two steps either side of now: none may reach a log line.
+fn otp_codes_near_now() -> Vec<String> {
+    let p = TotpParams::default();
+    let now = unix_now();
+    [OTP_KEY, WRONG_OTP_KEY]
+        .iter()
+        .flat_map(|k| {
+            let s = TotpSecret::new(zeroize::Zeroizing::new(k.to_vec()));
+            (0..5)
+                .map(|i| code_at(&s, &p, now + i * 30 - 60))
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The one-time-code scenarios: auto-send (through the default chain), prefill, and a
+/// rejected vault code answered by hand. Each returns its log.
+async fn otp_scenarios() -> Vec<Vec<LogLine>> {
+    let known = known(Some(host_pub("direct")));
+    let mut logs = vec![];
+
+    // Auto-send: no prompt is shown at all.
+    let p = Scripted::new();
+    let (r, _, log) = logged_route(
+        &ConnectionPool::new(),
+        vec![otp_hop(ResolvedAuth::Default, OTP_KEY, true)],
+        &known,
+        p.clone(),
+    )
+    .await;
+    assert!(r.is_ok(), "{:?} {log:#?}", r.err());
+    assert!(p.calls().is_empty(), "{:?}", p.calls());
+    let text: Vec<&str> = log.iter().map(|l| l.text.as_str()).collect();
+    for want in [
+        "auth keyboard-interactive · code filled from vault",
+        "auth keyboard-interactive · code sent automatically",
+        "auth keyboard-interactive · accepted",
+    ] {
+        assert!(text.contains(&want), "{want:?} in {text:#?}");
+    }
+    logs.push(log);
+
+    // Prefill: the prompt shows the code from the vault; the prompter sends it.
+    let p = Scripted::new();
+    let (r, _, log) = logged_route(
+        &ConnectionPool::new(),
+        vec![otp_hop(ResolvedAuth::KeyboardInteractive, OTP_KEY, false)],
+        &known,
+        p.clone(),
+    )
+    .await;
+    assert!(r.is_ok(), "{:?} {log:#?}", r.err());
+    let fills = p.fills.lock().unwrap().clone();
+    assert_eq!(fills.len(), 1, "{fills:?}");
+    let code = fills[0].strip_prefix("Verification code: |vault:").unwrap();
+    assert!(
+        otp_codes_near_now()[..5].iter().any(|c| c == code),
+        "{fills:?}"
+    );
+    assert!(log
+        .iter()
+        .all(|l| l.text != "auth keyboard-interactive · code sent automatically"));
+    logs.push(log);
+
+    // Fill once: a wrong vault code is rejected (pam ends the attempt), so keyboard-interactive
+    // starts once more and asks normally, saying so; the right code typed by hand gets in.
+    let right: &'static str = Box::leak(
+        code_at(
+            &TotpSecret::new(zeroize::Zeroizing::new(OTP_KEY.to_vec())),
+            &TotpParams::default(),
+            unix_now(),
+        )
+        .into_boxed_str(),
+    );
+    let p = Scripted::with(HostKeyDecision::Reject, None, Some(right));
+    let (r, _, log) = logged_route(
+        &ConnectionPool::new(),
+        vec![otp_hop(
+            ResolvedAuth::KeyboardInteractive,
+            WRONG_OTP_KEY,
+            true,
+        )],
+        &known,
+        p.clone(),
+    )
+    .await;
+    assert!(r.is_ok(), "{:?} {log:#?}", r.err());
+    assert_eq!(
+        *p.fills.lock().unwrap(),
+        ["Verification code: |rejected"],
+        "no second fill, the rejection is said"
+    );
+    let text: Vec<&str> = log.iter().map(|l| l.text.as_str()).collect();
+    assert_eq!(
+        text.iter()
+            .filter(|t| **t == "auth keyboard-interactive · code rejected")
+            .count(),
+        1,
+        "{text:#?}"
+    );
+    logs.push(log);
+
+    // A rejected code is never sent again: wrong key, and nobody answers the second prompt.
+    let p = Scripted::new();
+    let (r, _, log) = logged_route(
+        &ConnectionPool::new(),
+        vec![otp_hop(
+            ResolvedAuth::KeyboardInteractive,
+            WRONG_OTP_KEY,
+            true,
+        )],
+        &known,
+        p.clone(),
+    )
+    .await;
+    assert!(
+        matches!(r, Err(CoreError::Cancelled { .. })),
+        "{:?}",
+        r.err()
+    );
+    assert_eq!(p.calls().len(), 1);
+    logs.push(log);
+    logs
+}
+
+#[tokio::test]
+async fn totp_autofill_auto_send_prefill_and_rejected() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let codes = otp_codes_near_now();
+    for l in otp_scenarios().await.iter().flatten() {
+        for c in &codes {
+            assert!(!l.text.contains(c.as_str()), "code in {l:?}");
         }
     }
 }

@@ -178,6 +178,7 @@ struct St {
 
 fn new_host(label: &str, hostname: &str, port: Option<u16>, identity: Option<EntityId>) -> Host {
     Host {
+        totp: None,
         id: EntityId::new(),
         slug: String::new(),
         label: label.into(),
@@ -223,6 +224,7 @@ fn identity_for(
     };
     let id = EntityId::new();
     v.put_identity(Identity {
+        totp: None,
         id,
         slug: String::new(),
         label: format!("{user} ({how})"),

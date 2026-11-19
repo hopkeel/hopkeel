@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use hopline_core::ssh::{HostKeyDecision, Prompter};
-use secrecy::SecretString;
+use hopline_core::ssh::{CodeFill, HostKeyDecision, KiQuestion, Prompter};
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
@@ -22,10 +22,30 @@ pub struct PromptRequest {
     pub kind: PromptKind,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+/// `Debug` is written by hand: it never prints the code.
+#[derive(Clone, Serialize, Type)]
 pub struct KiPrompt {
     pub text: String,
     pub echo: bool,
+    /// A one-time code from the vault, filled in; the dialog sends it after a short countdown
+    /// unless the user edits it. Codes cross IPC; the key never does.
+    pub vault_code: Option<String>,
+    /// The code from the vault was just rejected: ask normally and say so.
+    pub code_rejected: bool,
+}
+
+impl std::fmt::Debug for KiPrompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("KiPrompt")
+            .field("text", &self.text)
+            .field("echo", &self.echo)
+            .field(
+                "vault_code",
+                &self.vault_code.as_ref().map(|_| "<redacted>"),
+            )
+            .field("code_rejected", &self.code_rejected)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -150,7 +170,7 @@ impl Prompter for UiPrompter {
         hop: &str,
         name: &str,
         instructions: &str,
-        prompts: Vec<(String, bool)>,
+        prompts: Vec<KiQuestion>,
     ) -> Option<Vec<SecretString>> {
         let n = prompts.len();
         let kind = PromptKind::KeyboardInteractive {
@@ -159,7 +179,16 @@ impl Prompter for UiPrompter {
             instructions: instructions.into(),
             prompts: prompts
                 .into_iter()
-                .map(|(text, echo)| KiPrompt { text, echo })
+                .map(|q| KiPrompt {
+                    text: q.text,
+                    echo: q.echo,
+                    // The code leaves its SecretString here, to be shown and sent by the dialog.
+                    vault_code: match &q.fill {
+                        CodeFill::Vault(c) => Some(c.expose_secret().to_string()),
+                        _ => None,
+                    },
+                    code_rejected: matches!(q.fill, CodeFill::Rejected),
+                })
                 .collect(),
         };
         match self.ask(kind).await {
@@ -274,7 +303,16 @@ mod tests {
             })
         };
         let got = p
-            .keyboard_interactive("web", "", "", vec![("Code: ".into(), false)])
+            .keyboard_interactive(
+                "web",
+                "",
+                "",
+                vec![KiQuestion {
+                    text: "Verification code: ".into(),
+                    echo: false,
+                    fill: CodeFill::Vault(SecretString::from("482913".to_string())),
+                }],
+            )
             .await
             .unwrap();
         answer.await.unwrap().unwrap();
@@ -282,5 +320,7 @@ mod tests {
         assert_eq!(got[0].expose_secret(), "123456");
         let json = serde_json::to_string(&guard(&rec.0)[0]).unwrap();
         assert!(json.contains("\"type\":\"KeyboardInteractive\""), "{json}");
+        assert!(json.contains("\"vault_code\":\"482913\""), "{json}");
+        assert!(!format!("{:?}", guard(&rec.0)[0]).contains("482913"));
     }
 }

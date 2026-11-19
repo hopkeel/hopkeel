@@ -122,7 +122,7 @@ impl Prompter for Timed {
         hop: &str,
         name: &str,
         instructions: &str,
-        prompts: Vec<(String, bool)>,
+        prompts: Vec<super::auth::KiQuestion>,
     ) -> Option<Vec<SecretString>> {
         self.paused(
             self.inner

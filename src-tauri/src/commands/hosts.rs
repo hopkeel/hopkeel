@@ -287,9 +287,12 @@ impl AppState {
         self.with(|u| {
             check_refs(&u.vault, identity, &jump, startup_snippet)?;
             let id = id.unwrap_or_else(EntityId::new);
+            // The form never carries the one-time-code config; it has its own commands.
+            let totp = u.vault.host(id).and_then(|h| h.totp.clone());
             u.vault.put_host(
                 &folder,
                 Host {
+                    totp,
                     id,
                     slug: String::new(),
                     label: form.label,
@@ -312,7 +315,23 @@ impl AppState {
     pub fn delete_host(&self, id: String) -> Result<()> {
         let id = parse_id(&id)?;
         self.with(|u| {
-            u.vault.delete_host(id)?;
+            let Some((slug, secret)) = u
+                .vault
+                .host(id)
+                .and_then(|h| Some((h.slug.clone(), h.totp.as_ref()?.secret)))
+            else {
+                u.vault.delete_host(id)?;
+                return Ok(());
+            };
+            // One commit for the host and its one-time-code key.
+            u.vault.batch(
+                |_| format!("host: delete {slug}"),
+                |v| {
+                    v.delete_host(id)?;
+                    v.delete_secret(secret)?;
+                    Ok(())
+                },
+            )?;
             Ok(())
         })
     }
@@ -351,9 +370,11 @@ impl AppState {
         let startup_snippet = opt_id(form.startup_snippet)?;
         self.with(|u| {
             check_refs(&u.vault, identity, &jump, startup_snippet)?;
+            let totp = u.vault.folder_settings(&path).and_then(|s| s.totp.clone());
             u.vault.put_folder_settings(
                 &path,
                 FolderSettings {
+                    totp,
                     identity,
                     no_identity: form.no_identity,
                     jump,
@@ -421,6 +442,7 @@ impl AppState {
         }
         self.with(|u| {
             let old = id.and_then(|i| u.vault.identity(i)).map(|i| i.auth.clone());
+            let totp = id.and_then(|i| u.vault.identity(i)?.totp.clone());
             let old_secret = match old {
                 Some(AuthMethod::Password { secret }) => Some(secret),
                 _ => None,
@@ -464,6 +486,7 @@ impl AppState {
                     let replaced =
                         old_secret.filter(|s| auth != AuthMethod::Password { secret: *s });
                     v.put_identity(Identity {
+                        totp,
                         id,
                         slug: String::new(),
                         label,

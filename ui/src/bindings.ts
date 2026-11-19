@@ -204,9 +204,17 @@ export type KeySummary = {
 
 export type KeyType = "ed25519" | "rsa4096" | "ecdsa256";
 
+/**  `Debug` is written by hand: it never prints the code. */
 export type KiPrompt = {
 	text: string,
 	echo: boolean,
+	/**
+	 *  A one-time code from the vault, filled in; the dialog sends it after a short countdown
+	 *  unless the user edits it. Codes cross IPC; the key never does.
+	 */
+	vault_code: string | null,
+	/**  The code from the vault was just rejected: ask normally and say so. */
+	code_rejected: boolean,
 };
 
 /**  A host key saved in the vault, for the Keychain's Known hosts list. */

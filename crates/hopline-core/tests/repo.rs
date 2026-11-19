@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 fn host(label: &str) -> Host {
     Host {
+        totp: None,
         id: EntityId::new(),
         slug: String::new(),
         label: label.into(),
@@ -109,6 +110,7 @@ fn delete_host_commits_removal() {
 fn other_kinds_and_folder_messages() {
     let (d, mut v) = new_vault();
     let i = Identity {
+        totp: None,
         id: EntityId::new(),
         slug: String::new(),
         label: "deploy".into(),

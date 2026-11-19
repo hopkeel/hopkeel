@@ -4,5 +4,5 @@ mod resolve;
 mod store;
 
 pub use repo::VaultRepo;
-pub use resolve::ResolvedHost;
+pub use resolve::{ResolvedHost, TotpSource};
 pub use store::{LoadError, Vault};

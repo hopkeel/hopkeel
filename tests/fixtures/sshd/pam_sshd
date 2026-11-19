@@ -1,0 +1,11 @@
+#%PAM-1.0
+# `otp` signs in with a one-time code only (pam_google_authenticator asks "Verification code: ");
+# everyone else uses the stock stack.
+# For pam_setcred the first line returns PAM_IGNORE and falls through to the module's success,
+# which is why the test is inverted (a jump there would leave the stack at PAM_IGNORE).
+auth      [success=1 default=ignore]  pam_succeed_if.so user notin otp quiet
+auth      [success=done default=die]  pam_google_authenticator.so
+auth      include   base-auth
+account   include   base-account
+password  include   base-password
+session   include   base-session

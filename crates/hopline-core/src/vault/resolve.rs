@@ -14,15 +14,44 @@ pub struct ResolvedHost {
     pub startup_snippet: Option<EntityId>,
     /// Nearest-wins as a whole; fields are not merged.
     pub terminal: Option<TerminalPrefs>,
+    /// Host, then the folders nearest first, then the identity; the secret is still sealed.
+    pub totp: Option<(TotpSource, TotpConfig)>,
+}
+
+/// Where a resolved one-time-code config was set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TotpSource {
+    Host,
+    Folder(FolderPath),
+    Identity(EntityId),
 }
 
 impl Vault {
     /// Folder settings from the root down to `folder`, root first.
     fn chain(&self, folder: &FolderPath) -> Vec<&FolderSettings> {
+        self.chain_paths(folder)
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect()
+    }
+
+    fn chain_paths(&self, folder: &FolderPath) -> Vec<(FolderPath, &FolderSettings)> {
         let segs = folder.segments();
         (0..=segs.len())
-            .filter_map(|n| self.folders.get(&FolderPath::new(segs[..n].to_vec()).ok()?))
+            .filter_map(|n| {
+                let p = FolderPath::new(segs[..n].to_vec()).ok()?;
+                let s = self.folders.get(&p)?;
+                Some((p, s))
+            })
             .collect()
+    }
+
+    /// The nearest folder from `folder` up to the root that sets `totp`, and its config.
+    pub fn folder_totp(&self, folder: &FolderPath) -> Option<(FolderPath, TotpConfig)> {
+        self.chain_paths(folder)
+            .into_iter()
+            .rev()
+            .find_map(|(p, s)| Some((p, s.totp.clone()?)))
     }
 
     fn jump_of(&self, id: EntityId) -> Result<Vec<EntityId>> {
@@ -102,7 +131,20 @@ impl Vault {
         {
             env.extend(e.clone());
         }
+        let totp = host
+            .totp
+            .clone()
+            .map(|t| (TotpSource::Host, t))
+            .or_else(|| {
+                self.folder_totp(&folder)
+                    .map(|(p, t)| (TotpSource::Folder(p), t))
+            })
+            .or_else(|| {
+                let i = identity.as_ref()?;
+                Some((TotpSource::Identity(i.id), i.totp.clone()?))
+            });
         Ok(ResolvedHost {
+            totp,
             jump: self.jump_of(id)?,
             terminal: host
                 .terminal

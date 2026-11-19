@@ -12,6 +12,7 @@ use tempfile::TempDir;
 
 fn host(label: &str) -> Host {
     Host {
+        totp: None,
         id: EntityId::new(),
         slug: String::new(),
         label: label.into(),
@@ -30,6 +31,7 @@ fn host(label: &str) -> Host {
 
 fn identity(label: &str) -> Identity {
     Identity {
+        totp: None,
         id: EntityId::new(),
         slug: String::new(),
         label: label.into(),
@@ -569,4 +571,62 @@ mod symlinks {
             .iter()
             .any(|e| e.path == Path::new("identities")));
     }
+}
+
+fn totp(autofill: bool) -> TotpConfig {
+    TotpConfig {
+        secret: EntityId::new(),
+        params: hopline_core::totp::TotpParams::default(),
+        autofill,
+        auto_send: false,
+    }
+}
+
+#[test]
+fn totp_resolves_host_then_nearest_folder_then_identity() {
+    use hopline_core::vault::TotpSource;
+    let (d, mut v) = new_vault();
+    let mut i = identity("Me");
+    let (on_id, on_root, on_a, on_host) = (totp(true), totp(true), totp(false), totp(true));
+    i.totp = Some(on_id.clone());
+    v.put_identity(i.clone()).unwrap();
+    let mut h = host("H");
+    h.identity = Some(i.id);
+    v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
+    let got = |v: &Vault| v.resolve_host(h.id).unwrap().totp;
+    assert_eq!(got(&v), Some((TotpSource::Identity(i.id), on_id)));
+
+    set_folder(
+        &mut v,
+        &[],
+        FolderSettings {
+            totp: Some(on_root.clone()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(got(&v), Some((TotpSource::Folder(folder(&[])), on_root)));
+    set_folder(
+        &mut v,
+        &["a"],
+        FolderSettings {
+            totp: Some(on_a.clone()),
+            ..Default::default()
+        },
+    );
+    assert_eq!(
+        got(&v),
+        Some((TotpSource::Folder(folder(&["a"])), on_a.clone()))
+    );
+    assert_eq!(
+        v.folder_totp(&folder(&["a", "b"])),
+        Some((folder(&["a"]), on_a))
+    );
+
+    h.totp = Some(on_host.clone());
+    v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
+    assert_eq!(got(&v), Some((TotpSource::Host, on_host.clone())));
+    // Persisted and reloaded as written.
+    let v2 = Vault::open(d.path()).unwrap();
+    assert!(v2.load_errors().is_empty(), "{:?}", v2.load_errors());
+    assert_eq!(got(&v2), Some((TotpSource::Host, on_host)));
 }

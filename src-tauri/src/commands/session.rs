@@ -178,6 +178,7 @@ pub fn parse_quick(s: &str) -> Result<(String, String, u16)> {
 /// Quick connect has no vault identity: signs in like `ssh user@host`.
 fn quick_hop(user: &str, host: &str, port: u16) -> Hop {
     Hop {
+        totp: None,
         label: format!("{user}@{host}"),
         host: host.into(),
         port,

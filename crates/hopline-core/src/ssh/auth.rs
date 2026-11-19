@@ -11,6 +11,7 @@ use secrecy::{ExposeSecret, SecretString};
 
 use super::log::{quote, ConnLog};
 use crate::error::{CoreError, Result};
+use crate::totp::{code_at, remaining, TotpParams, TotpSecret};
 
 /// One SSH server on a route, with its credentials already resolved from the vault.
 /// `Debug` is written by hand and redacts `auth` (RS-10).
@@ -26,6 +27,43 @@ pub struct Hop {
     /// The vault identity the credentials came from; never secret. Part of the pool key.
     pub identity: Option<crate::model::EntityId>,
     pub auth: ResolvedAuth,
+    /// Fills one-time-code prompts; set only when the resolved config has `autofill` on.
+    pub totp: Option<TotpFill>,
+}
+
+/// A one-time-code generator for sign-in, its key already decrypted. No derived `Debug`.
+pub struct TotpFill {
+    pub secret: TotpSecret,
+    pub params: TotpParams,
+    /// Answer the prompt without showing it.
+    pub auto_send: bool,
+}
+
+/// One keyboard-interactive question as the prompter shows it. No derived `Debug`: `fill`
+/// can hold a code.
+pub struct KiQuestion {
+    pub text: String,
+    /// Whether the answer may be echoed.
+    pub echo: bool,
+    pub fill: CodeFill,
+}
+
+pub enum CodeFill {
+    None,
+    /// A code from the vault, filled in; the prompter may send it after a short countdown.
+    Vault(SecretString),
+    /// The code from the vault was rejected; ask normally and say so.
+    Rejected,
+}
+
+impl KiQuestion {
+    pub fn plain(text: impl Into<String>, echo: bool) -> Self {
+        Self {
+            text: text.into(),
+            echo,
+            fill: CodeFill::None,
+        }
+    }
 }
 
 /// How to authenticate on a hop, with any secret already decrypted. `Debug` never prints a
@@ -58,6 +96,7 @@ impl std::fmt::Debug for Hop {
             .field("username", &self.username)
             .field("identity", &self.identity)
             .field("auth", &self.auth)
+            .field("totp", &self.totp.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -100,13 +139,13 @@ pub trait Prompter: Send + Sync {
         fingerprint: &str,
         randomart: &str,
     ) -> HostKeyDecision;
-    /// One answer per prompt; `bool` is whether the answer may be echoed. `None` cancels.
+    /// One answer per prompt. `None` cancels.
     async fn keyboard_interactive(
         &self,
         hop: &str,
         name: &str,
         instructions: &str,
-        prompts: Vec<(String, bool)>,
+        prompts: Vec<KiQuestion>,
     ) -> Option<Vec<SecretString>>;
     async fn key_passphrase(&self, hop: &str) -> Option<SecretString>;
 }
@@ -230,7 +269,12 @@ async fn default_auth<H: Handler>(
     if offers(&res).contains(&MethodKind::Password) {
         log.info("auth password · asking");
         let answer = prompter
-            .keyboard_interactive(&hop.label, "", "", vec![("Password: ".to_string(), false)])
+            .keyboard_interactive(
+                &hop.label,
+                "",
+                "",
+                vec![KiQuestion::plain("Password: ", false)],
+            )
             .await
             .and_then(|a| a.into_iter().next())
             .ok_or_else(|| cancelled(hop, "password prompt"))?;
@@ -304,6 +348,108 @@ async fn rsa_hash<H: Handler>(h: &Handle<H>, is_rsa: bool) -> Result<Option<Hash
     Ok(Some(best.unwrap_or(HashAlg::Sha256)))
 }
 
+/// Whether a keyboard-interactive prompt asks for a one-time code. A prompt that mentions a
+/// password is never one (it may want password and code together), unless the password is
+/// itself the one-time kind. When unsure, the answer is no.
+pub(crate) fn is_code_prompt(text: &str) -> bool {
+    const WORDS: [&str; 11] = [
+        "verification code",
+        "one-time",
+        "one time",
+        "otp",
+        "authenticator",
+        "2fa",
+        "two-factor",
+        "two factor",
+        "token code",
+        "passcode",
+        "security code",
+    ];
+    let t = text.trim().to_lowercase();
+    let word = |w: &str| {
+        t.match_indices(w).any(|(i, _)| {
+            let before = t[..i].chars().next_back();
+            let after = t[i + w.len()..].chars().next();
+            !before.is_some_and(char::is_alphanumeric) && !after.is_some_and(char::is_alphanumeric)
+        })
+    };
+    let rest = t
+        .replace("one-time password", "")
+        .replace("one time password", "");
+    !rest.contains("password") && WORDS.iter().any(|w| word(w))
+}
+
+/// Auto-fill bookkeeping for one keyboard-interactive attempt: a code from the vault goes out
+/// at most once, and a rejection is said once.
+#[derive(Default)]
+struct FillState {
+    used: bool,
+    rejected: bool,
+    noted: bool,
+}
+
+/// How one prompt of a round is answered.
+enum Planned {
+    /// Sent without asking.
+    Auto(SecretString),
+    Ask(CodeFill),
+}
+
+/// Decides each prompt of a round at `now` (unix seconds). Fills only when exactly one prompt
+/// is a code prompt. Log lines never hold the code.
+fn plan_round(
+    prompts: &[(String, bool)],
+    totp: Option<&TotpFill>,
+    st: &mut FillState,
+    now: u64,
+    log: &ConnLog,
+) -> Vec<Planned> {
+    let codes: Vec<usize> = (0..prompts.len())
+        .filter(|&i| is_code_prompt(&prompts[i].0))
+        .collect();
+    if !codes.is_empty() && st.used && !st.rejected {
+        log.info("auth keyboard-interactive · code rejected");
+        st.rejected = true;
+    }
+    let fill_at = match (codes.as_slice(), totp) {
+        ([i], Some(t)) if !st.used => Some((*i, t)),
+        _ => None,
+    };
+    (0..prompts.len())
+        .map(|i| match fill_at {
+            Some((at, t)) if at == i => {
+                st.used = true;
+                // A code about to expire may be stale by the time the server checks it.
+                let p = u64::from(t.params.period());
+                let when = if remaining(&t.params, now) < 3 {
+                    now + p
+                } else {
+                    now
+                };
+                let code = SecretString::from(code_at(&t.secret, &t.params, when));
+                log.info("auth keyboard-interactive · code filled from vault");
+                if t.auto_send {
+                    log.info("auth keyboard-interactive · code sent automatically");
+                    Planned::Auto(code)
+                } else {
+                    Planned::Ask(CodeFill::Vault(code))
+                }
+            }
+            _ if codes.contains(&i) && st.rejected && !st.noted => {
+                st.noted = true;
+                Planned::Ask(CodeFill::Rejected)
+            }
+            _ => Planned::Ask(CodeFill::None),
+        })
+        .collect()
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
+}
+
 async fn keyboard_interactive<H: Handler>(
     h: &mut Handle<H>,
     hop: &Hop,
@@ -313,10 +459,24 @@ async fn keyboard_interactive<H: Handler>(
     let mut r = h
         .authenticate_keyboard_interactive_start(hop.username.clone(), None::<String>)
         .await?;
+    let mut fill = FillState::default();
     loop {
         match r {
             KeyboardInteractiveAuthResponse::Success => {
                 return Ok(logged(log, "keyboard-interactive", AuthResult::Success))
+            }
+            // Servers that end the attempt on a wrong code get one more, asked normally.
+            KeyboardInteractiveAuthResponse::Failure {
+                remaining_methods, ..
+            } if fill.used
+                && !fill.rejected
+                && remaining_methods.contains(&MethodKind::KeyboardInteractive) =>
+            {
+                log.info("auth keyboard-interactive · code rejected");
+                fill.rejected = true;
+                r = h
+                    .authenticate_keyboard_interactive_start(hop.username.clone(), None::<String>)
+                    .await?;
             }
             KeyboardInteractiveAuthResponse::Failure {
                 remaining_methods,
@@ -344,18 +504,35 @@ async fn keyboard_interactive<H: Handler>(
                         quote(&p.prompt)
                     ));
                 }
-                let answers = if prompts.is_empty() {
+                let prompts: Vec<(String, bool)> =
+                    prompts.into_iter().map(|p| (p.prompt, p.echo)).collect();
+                let plan = plan_round(&prompts, hop.totp.as_ref(), &mut fill, unix_now(), log);
+                let mut asked = vec![];
+                let mut auto = vec![];
+                for ((text, echo), p) in prompts.into_iter().zip(plan) {
+                    match p {
+                        Planned::Auto(code) => auto.push(Some(code)),
+                        Planned::Ask(fill) => {
+                            auto.push(None);
+                            asked.push(KiQuestion { text, echo, fill });
+                        }
+                    }
+                }
+                let n = asked.len();
+                let mut given = if asked.is_empty() {
                     vec![]
                 } else {
-                    let prompts = prompts.into_iter().map(|p| (p.prompt, p.echo)).collect();
                     prompter
-                        .keyboard_interactive(&hop.label, &name, &instructions, prompts)
+                        .keyboard_interactive(&hop.label, &name, &instructions, asked)
                         .await
+                        .filter(|a| a.len() == n)
                         .ok_or_else(|| cancelled(hop, "keyboard-interactive prompt"))?
-                };
-                let answers = answers
-                    .iter()
-                    .map(|a| a.expose_secret().to_string())
+                }
+                .into_iter();
+                let answers = auto
+                    .into_iter()
+                    .map(|a| a.or_else(|| given.next()))
+                    .map(|a| a.map(|a| a.expose_secret().to_string()).unwrap_or_default())
                     .collect();
                 r = h.authenticate_keyboard_interactive_respond(answers).await?;
             }
@@ -451,6 +628,7 @@ pub(crate) mod tests {
     #[test]
     fn debug_never_prints_secrets() {
         let hop = |auth| Hop {
+            totp: None,
             label: "db".into(),
             host: "10.0.0.5".into(),
             port: 22,
@@ -490,7 +668,7 @@ pub(crate) mod tests {
             _: &str,
             _: &str,
             _: &str,
-            _: Vec<(String, bool)>,
+            _: Vec<KiQuestion>,
         ) -> Option<Vec<SecretString>> {
             None
         }
@@ -502,6 +680,7 @@ pub(crate) mod tests {
 
     pub(crate) fn hop() -> Hop {
         Hop {
+            totp: None,
             label: "h".into(),
             host: "x".into(),
             port: 22,
@@ -554,6 +733,7 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
         encode_pkcs8_pem_encrypted(&key, b"pw", 2, &mut enc).unwrap();
         let text = |v: Vec<u8>| SecretString::from(String::from_utf8(v).unwrap());
         let hop = Hop {
+            totp: None,
             label: "h".into(),
             host: "x".into(),
             port: 22,
@@ -589,7 +769,7 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
             _: &str,
             _: &str,
             _: &str,
-            _: Vec<(String, bool)>,
+            _: Vec<KiQuestion>,
         ) -> Option<Vec<SecretString>> {
             None
         }
@@ -628,5 +808,165 @@ oJnsVgSQlazTY09F1W813w2dyY4kQZXAag==
             cancelled(&hop(), "keyboard-interactive prompt").to_string(),
             "keyboard-interactive prompt cancelled for h"
         );
+    }
+
+    #[test]
+    fn code_prompt_table() {
+        let cases = [
+            // pam_google_authenticator
+            ("Verification code: ", true),
+            // Duo
+            ("Passcode or option (1-3): ", true),
+            ("Duo two-factor login for alice", true),
+            // FreeIPA: no listed word, so not filled.
+            ("First Factor: ", false),
+            ("Second factor: ", false),
+            ("Password: ", false),
+            ("alice@db's password: ", false),
+            ("Password + OTP: ", false),
+            ("Enter password and OTP: ", false),
+            ("One-time password (OATH) for `alice': ", true),
+            // pam_yubico: no listed word.
+            ("Yubikey for `alice': ", false),
+            ("OTP: ", true),
+            ("  otp code  ", true),
+            ("Enter your 2FA code: ", true),
+            ("Two factor code: ", true),
+            ("Authenticator app code: ", true),
+            ("Token code: ", true),
+            ("Enter PASSCODE: ", true),
+            ("Security code: ", true),
+            ("One time code: ", true),
+            // Whole words only.
+            ("HOTP counter: ", false),
+            ("Hotplug: ", false),
+            ("Username: ", false),
+            ("", false),
+        ];
+        for (text, want) in cases {
+            assert_eq!(is_code_prompt(text), want, "{text:?}");
+        }
+    }
+
+    use std::sync::Mutex;
+
+    fn capture() -> (ConnLog, Arc<Mutex<Vec<String>>>) {
+        let lines = Arc::new(Mutex::new(vec![]));
+        let l = lines.clone();
+        (ConnLog::new(move |x| l.lock().unwrap().push(x.text)), lines)
+    }
+
+    fn fill(auto_send: bool) -> TotpFill {
+        TotpFill {
+            secret: TotpSecret::new(zeroize::Zeroizing::new(b"12345678901234567890".to_vec())),
+            params: TotpParams::default(),
+            auto_send,
+        }
+    }
+
+    fn q(texts: &[&str]) -> Vec<(String, bool)> {
+        texts.iter().map(|t| (t.to_string(), false)).collect()
+    }
+
+    fn show(p: &[Planned]) -> Vec<String> {
+        p.iter()
+            .map(|p| match p {
+                Planned::Auto(c) => format!("auto:{}", c.expose_secret()),
+                Planned::Ask(CodeFill::Vault(c)) => format!("vault:{}", c.expose_secret()),
+                Planned::Ask(CodeFill::Rejected) => "rejected".into(),
+                Planned::Ask(CodeFill::None) => "ask".into(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn plan_round_prefills_once_and_auto_sends() {
+        let (log, lines) = capture();
+        let f = fill(false);
+        let p = TotpParams::default();
+        let code = |t| code_at(&f.secret, &p, t);
+        let t = 1_111_111_111; // 29 s left
+        assert_eq!(remaining(&p, t), 29);
+
+        let mut st = FillState::default();
+        let got = plan_round(
+            &q(&["Password: ", "Verification code: "]),
+            Some(&f),
+            &mut st,
+            t,
+            &log,
+        );
+        assert_eq!(
+            show(&got),
+            ["ask".to_string(), format!("vault:{}", code(t))]
+        );
+        // Fill once: a later round asks normally and says the code was rejected.
+        let got = plan_round(&q(&["Verification code: "]), Some(&f), &mut st, t, &log);
+        assert_eq!(show(&got), ["rejected"]);
+        let got = plan_round(&q(&["Verification code: "]), Some(&f), &mut st, t, &log);
+        assert_eq!(show(&got), ["ask"], "said once");
+
+        let a = fill(true);
+        let mut st = FillState::default();
+        let got = plan_round(&q(&["OTP: "]), Some(&a), &mut st, t, &log);
+        assert_eq!(show(&got), [format!("auto:{}", code(t))]);
+
+        let text = lines.lock().unwrap().join("\n");
+        assert_eq!(
+            text,
+            [
+                "auth keyboard-interactive · code filled from vault",
+                "auth keyboard-interactive · code rejected",
+                "auth keyboard-interactive · code filled from vault",
+                "auth keyboard-interactive · code sent automatically",
+            ]
+            .join("\n")
+        );
+        assert!(!text.contains(&code(t)));
+    }
+
+    #[test]
+    fn plan_round_uses_the_next_code_near_the_boundary() {
+        let (log, _) = capture();
+        let f = fill(true);
+        let p = TotpParams::default();
+        // 1_111_111_110 starts a step.
+        for (t, next) in [
+            (1_111_111_136, false),
+            (1_111_111_137, false),
+            (1_111_111_138, true),
+            (1_111_111_139, true),
+        ] {
+            let left = remaining(&p, t);
+            assert_eq!(left < 3, next, "{t}: {left} s left");
+            let want = code_at(&f.secret, &p, if next { t + 30 } else { t });
+            let got = plan_round(&q(&["OTP: "]), Some(&f), &mut FillState::default(), t, &log);
+            assert_eq!(show(&got), [format!("auto:{want}")], "{t}");
+        }
+    }
+
+    #[test]
+    fn plan_round_never_fills_when_unsure_or_unset() {
+        let (log, lines) = capture();
+        let f = fill(true);
+        let t = 1_111_111_111;
+        let none = |prompts: &[&str], totp: Option<&TotpFill>| {
+            show(&plan_round(
+                &q(prompts),
+                totp,
+                &mut FillState::default(),
+                t,
+                &log,
+            ))
+        };
+        assert_eq!(none(&["Password + OTP: "], Some(&f)), ["ask"]);
+        assert_eq!(none(&["Second factor: "], Some(&f)), ["ask"]);
+        assert_eq!(
+            none(&["OTP: ", "Verification code: "], Some(&f)),
+            ["ask", "ask"],
+            "two code prompts"
+        );
+        assert_eq!(none(&["Verification code: "], None), ["ask"]);
+        assert!(lines.lock().unwrap().is_empty());
     }
 }

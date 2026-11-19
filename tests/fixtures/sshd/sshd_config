@@ -15,3 +15,8 @@ Match User open
 # `pwonly` offers only password, to exercise the plain password prompt.
 Match User pwonly
     KbdInteractiveAuthentication no
+
+# `otp` answers a one-time code over keyboard-interactive and nothing else (Task 31).
+Match User otp
+    PasswordAuthentication no
+    PubkeyAuthentication no

@@ -4,6 +4,7 @@ use std::path::{Component, Path};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 
+use crate::totp::{Algorithm, TotpParams};
 use crate::vault::paths::validate_segment;
 use crate::{CoreError, Result};
 
@@ -107,6 +108,9 @@ pub struct Host {
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalPrefs>,
+    /// One-time codes for keyboard-interactive sign-in; the first level that sets it wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp: Option<TotpConfig>,
 }
 
 /// Stored as `hosts/<folder>/_folder.toml`.
@@ -126,6 +130,9 @@ pub struct FolderSettings {
     pub startup_snippet: Option<EntityId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalPrefs>,
+    /// One-time codes for keyboard-interactive sign-in; the first level that sets it wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp: Option<TotpConfig>,
 }
 
 /// Serialized as a table with `type = "password" | "key" | "agent" | "keyboard_interactive" | "none"`.
@@ -195,6 +202,64 @@ impl From<AuthMethod> for AuthRaw {
     }
 }
 
+/// A one-time-code generator. The key is a sealed vault secret, stored like a password.
+/// Serialized flat: `secret`, `digits`, `period`, `algorithm`, `autofill`, `auto_send`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "TotpRaw", into = "TotpRaw")]
+pub struct TotpConfig {
+    pub secret: EntityId,
+    pub params: TotpParams,
+    /// Fill in the code when the server asks for one.
+    pub autofill: bool,
+    /// Send the filled code without showing the prompt.
+    pub auto_send: bool,
+}
+
+// Strict wire form, like `AuthRaw`; the conversion validates digits and period.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TotpRaw {
+    secret: EntityId,
+    digits: u8,
+    period: u32,
+    algorithm: Algorithm,
+    #[serde(default = "yes")]
+    autofill: bool,
+    #[serde(default)]
+    auto_send: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl TryFrom<TotpRaw> for TotpConfig {
+    type Error = String;
+
+    fn try_from(r: TotpRaw) -> std::result::Result<Self, String> {
+        Ok(Self {
+            secret: r.secret,
+            params: TotpParams::new(r.algorithm, r.digits, r.period)
+                .map_err(|e| format!("totp: {e}"))?,
+            autofill: r.autofill,
+            auto_send: r.auto_send,
+        })
+    }
+}
+
+impl From<TotpConfig> for TotpRaw {
+    fn from(c: TotpConfig) -> Self {
+        Self {
+            secret: c.secret,
+            digits: c.params.digits(),
+            period: c.params.period(),
+            algorithm: c.params.algorithm(),
+            autofill: c.autofill,
+            auto_send: c.auto_send,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Identity {
@@ -203,6 +268,9 @@ pub struct Identity {
     pub label: String,
     pub username: String,
     pub auth: AuthMethod,
+    /// One-time codes for keyboard-interactive sign-in; the first level that sets it wins.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp: Option<TotpConfig>,
 }
 
 /// The fingerprint is derived from `public_key` at runtime, not stored.
@@ -291,6 +359,7 @@ mod tests {
 
     fn host() -> Host {
         Host {
+            totp: None,
             id: EntityId::new(),
             slug: "web".into(),
             label: "Web".into(),
@@ -335,6 +404,7 @@ mod tests {
     #[test]
     fn auth_method_tagged() {
         let i = Identity {
+            totp: None,
             id: EntityId::new(),
             slug: "me".into(),
             label: "Me".into(),
@@ -349,6 +419,7 @@ mod tests {
     #[test]
     fn none_auth_and_host_username_roundtrip() {
         let i = Identity {
+            totp: None,
             id: EntityId::new(),
             slug: "open".into(),
             label: "Open".into(),
@@ -420,5 +491,91 @@ mod tests {
             matches!(&e, CoreError::Parse(m) if m.contains("bogus_field")),
             "{e}"
         );
+    }
+
+    fn totp() -> TotpConfig {
+        TotpConfig {
+            secret: EntityId::new(),
+            params: TotpParams::new(Algorithm::Sha256, 8, 60).unwrap(),
+            autofill: true,
+            auto_send: false,
+        }
+    }
+
+    #[test]
+    fn totp_roundtrips_on_host_folder_and_identity() {
+        let mut h = host();
+        h.totp = Some(totp());
+        let s = toml::to_string(&h).unwrap();
+        assert!(
+            s.contains("[totp]") && s.contains("algorithm = \"sha256\""),
+            "{s}"
+        );
+        assert_eq!(toml::from_str::<Host>(&s).unwrap(), h);
+
+        let f = FolderSettings {
+            totp: Some(totp()),
+            ..Default::default()
+        };
+        let s = toml::to_string(&f).unwrap();
+        assert_eq!(toml::from_str::<FolderSettings>(&s).unwrap(), f);
+
+        let i = Identity {
+            id: EntityId::new(),
+            slug: "me".into(),
+            label: "Me".into(),
+            username: "me".into(),
+            auth: AuthMethod::Agent,
+            totp: Some(totp()),
+        };
+        let s = toml::to_string(&i).unwrap();
+        assert_eq!(toml::from_str::<Identity>(&s).unwrap(), i);
+    }
+
+    #[test]
+    fn old_files_without_totp_load_and_write_unchanged() {
+        let id = EntityId::new();
+        let old = format!(
+            "id = \"{id}\"\nslug = \"web\"\nlabel = \"Web\"\nhostname = \"web.example.com\"\n"
+        );
+        let h: Host = toml::from_str(&old).unwrap();
+        assert_eq!(h.totp, None);
+        assert_eq!(toml::to_string(&h).unwrap(), old);
+        let old = format!(
+            "id = \"{id}\"\nslug = \"me\"\nlabel = \"Me\"\nusername = \"me\"\n\n[auth]\ntype = \"agent\"\n"
+        );
+        let i: Identity = toml::from_str(&old).unwrap();
+        assert_eq!(i.totp, None);
+        assert_eq!(toml::to_string(&i).unwrap(), old);
+        let f: FolderSettings = toml::from_str("").unwrap();
+        assert_eq!(f, FolderSettings::default());
+    }
+
+    #[test]
+    fn totp_strict_fields_and_values() {
+        let s = toml::to_string(&FolderSettings {
+            totp: Some(totp()),
+            ..Default::default()
+        })
+        .unwrap();
+        let reject = |s: &str, want: &str| {
+            let e = toml::from_str::<FolderSettings>(s)
+                .map_err(CoreError::from)
+                .unwrap_err();
+            assert!(matches!(&e, CoreError::Parse(m) if m.contains(want)), "{e}");
+        };
+        reject(&s.replace("digits = 8", "digits = 8\nbogus = 1"), "bogus");
+        reject(&s.replace("digits = 8", "digits = 7"), "6 or 8 digits");
+        reject(&s.replace("period = 60", "period = 0"), "period");
+        reject(&s.replace("\"sha256\"", "\"md5\""), "md5");
+        // autofill defaults on, auto_send off.
+        let min = s
+            .replace("autofill = true\n", "")
+            .replace("auto_send = false\n", "");
+        let t = toml::from_str::<FolderSettings>(&min)
+            .unwrap()
+            .totp
+            .unwrap();
+        assert!(t.autofill && !t.auto_send);
     }
 }
