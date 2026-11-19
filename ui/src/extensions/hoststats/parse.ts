@@ -10,13 +10,19 @@ export type HostStats = {
 /** Mounts that are never a disk to watch: kernel and runtime filesystems. */
 const PSEUDO = /^\/(proc|sys|dev|run)(\/|$)/;
 
+const ORDER = ["mem", "df", "load", "ps"];
+/** Each marker opens its section once, in this order; a later repeat (or one out of order) is just a line of
+ * the section it appears in, so remote text cannot replace an earlier section. */
 const sections = (out: string) => {
   const by: Record<string, string[]> = {};
   let cur: string[] | null = null;
+  let next = 0;
   for (const line of out.split("\n")) {
     const m = /^@@(\w+)\s*$/.exec(line);
-    if (m?.[1]) cur = by[m[1]] = [];
-    else cur?.push(line.trimEnd());
+    if (m?.[1] && m[1] === ORDER[next]) {
+      cur = by[m[1]] = [];
+      next++;
+    } else cur?.push(line.trimEnd());
   }
   return by;
 };
@@ -34,25 +40,39 @@ const memory = (lines: string[]) => {
   return { totalKb: total, usedKb, pct: Math.round((usedKb / total) * 100) };
 };
 
-/** `df -kP` rows: pseudo mounts and empty filesystems dropped, a disk mounted many times (same size and use) kept once
- * (shortest mount), fullest first. A mount with a space in its name keeps it (the mount is the rest of the row). */
+/** `df -kP` rows: pseudo mounts and empty filesystems dropped; a real device mounted several times kept once
+ * (shortest mount); and, inside a container, the host disk's bind mounts (a device with the overlay root's size
+ * and use) dropped. Two distinct devices with equal size and use both stay. Fullest first. */
 const disks = (lines: string[]): Disk[] => {
-  const seen = new Map<string, Disk>();
+  const seen = new Map<string, Disk & { dev: string }>();
   for (const l of lines) {
     const m = /^(\S+)\s+(\d+)\s+(\d+)\s+\d+\s+(\d+)%\s+(\/.*)$/.exec(l);
     if (!m) continue;
-    const d = { mount: m[5] ?? "", pct: Number(m[4]), totalKb: Number(m[2]), usedKb: Number(m[3]) };
+    const dev = m[1] ?? "";
+    const d = { dev, mount: m[5] ?? "", pct: Number(m[4]), totalKb: Number(m[2]), usedKb: Number(m[3]) };
     if (!d.totalKb || PSEUDO.test(d.mount)) continue;
-    const key = `${d.totalKb}|${d.usedKb}`; // docker shows the same disk under other device names
+    // Only a real device name identifies a disk; "tmpfs" or "overlay" says nothing about which one.
+    const key = dev.startsWith("/") ? dev : `${dev}|${d.mount}`;
     const was = seen.get(key);
     if (!was || d.mount.length < was.mount.length) seen.set(key, d);
   }
-  return [...seen.values()].sort((a, b) => b.pct - a.pct);
+  const all = [...seen.values()];
+  const roots = all.filter((d) => d.dev === "overlay");
+  return all
+    .filter((d) => d.dev === "overlay" || !roots.some((r) => r.totalKb === d.totalKb && r.usedKb === d.usedKb))
+    .map(({ dev: _dev, ...d }) => d)
+    .sort((a, b) => b.pct - a.pct);
 };
 
-/** procps `ps` (PID %CPU %MEM COMMAND) and busybox `top` (… %CPU COMMAND) both: columns come from the header. */
+/** The probe's own `sh -c`, `top` and `head` (busybox shows the command line, procps only the name). */
+const OWN = /^(sh( -c\b.*@@mem.*)?|top( -b.*)?|head( -n.*)?)$/;
+
+/** The LAST `PID … %CPU … COMMAND` block of `top` (its second sample: CPU use over the probe's one second), busybox
+ * and procps alike: columns come from the header. All-zero CPU gives no list, since it cannot be ordered. */
 const processes = (lines: string[]): Proc[] => {
-  const h = lines.findIndex((l) => /^\s*PID\b/.test(l) && l.includes("%CPU"));
+  const h = lines
+    .map((l, i) => (/^\s*PID\b/.test(l) && l.includes("%CPU") ? i : -1))
+    .reduce((a, b) => Math.max(a, b), -1);
   if (h < 0) return [];
   const cols = (lines[h] ?? "").trim().split(/\s+/);
   const ci = cols.indexOf("%CPU");
@@ -61,10 +81,11 @@ const processes = (lines: string[]): Proc[] => {
     const f = l.trim().split(/\s+/);
     const pid = Number(f[0]);
     const cpu = parseFloat(f[ci] ?? "");
-    if (!Number.isInteger(pid) || Number.isNaN(cpu)) continue;
-    out.push({ pid, cpu, cmd: f.slice(cols.length - 1).join(" ") });
+    const cmd = f.slice(cols.length - 1).join(" ");
+    if (!Number.isInteger(pid) || Number.isNaN(cpu) || OWN.test(cmd)) continue;
+    out.push({ pid, cpu, cmd });
   }
-  return out.sort((a, b) => b.cpu - a.cpu).slice(0, 5);
+  return out.some((p) => p.cpu > 0) ? out.sort((a, b) => b.cpu - a.cpu).slice(0, 5) : [];
 };
 
 /** The probe's output as numbers, or null when it is not Linux (no /proc/meminfo) or not a probe's output at all. */

@@ -45,16 +45,15 @@ type Row = (&'static str, &'static str, &'static [ArgKind], &'static str);
 /// stderr arrives mixed into `stdout`.
 pub static ALLOWED: &[Row] = &[
     // Host Stats: memory, mounts, load and the busiest processes in one call, between `@@` marker
-    // lines. `sh -c` so a fish or csh login shell runs it too; procps `ps` sorts by CPU, busybox has
-    // only `top`. No `{`: only `{digits}` is a placeholder, but this stays plain on purpose.
+    // lines. `sh -c` so a fish or csh login shell runs it too. `top` takes two samples one second
+    // apart (the last block is the CPU use over that second; busybox and procps both have it).
+    // stderr is dropped so nothing but the markers and their data reaches the parser.
     (
         "hoststats",
         "probe",
         &[],
-        "sh -c 'echo @@mem; cat /proc/meminfo; echo @@df; df -kP; echo @@load; cat /proc/loadavg; \
-         echo @@ps; if ps -eo pid,pcpu,pmem,comm --sort=-pcpu >/dev/null 2>&1; \
-         then ps -eo pid,pcpu,pmem,comm --sort=-pcpu | head -n 6; else top -b -n 1 | head -n 20; fi' \
-         2>/dev/null",
+        "sh -c 'echo @@mem; cat /proc/meminfo; echo @@df; df -kP; echo @@load; cat /proc/loadavg; \\
+         echo @@ps; top -b -n 2 -d 1 | head -n 5000' 2>/dev/null",
     ),
 ];
 
@@ -453,8 +452,15 @@ mod tests {
         assert_eq!((o.exit, o.truncated), (Some(0), false), "{}", o.stdout);
         let marks: Vec<&str> = o.stdout.lines().filter(|l| l.starts_with("@@")).collect();
         assert_eq!(marks, ["@@mem", "@@df", "@@load", "@@ps"]);
-        for want in ["MemTotal:", "Mounted on", "PID", "COMMAND"] {
+        for want in ["MemTotal:", "Mounted on", "COMMAND"] {
             assert!(o.stdout.contains(want), "{want}: {}", o.stdout);
         }
+        // Two `top` samples, and stderr stays out: the first line is a marker, no tool error lines.
+        assert_eq!(o.stdout.matches("%CPU").count(), 2, "{}", o.stdout);
+        assert_eq!(o.stdout.lines().next(), Some("@@mem"));
+        assert!(!o
+            .stdout
+            .lines()
+            .any(|l| l.starts_with("ps:") || l.starts_with("top:")));
     }
 }

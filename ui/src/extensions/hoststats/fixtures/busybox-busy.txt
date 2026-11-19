@@ -1,0 +1,103 @@
+@@mem
+MemTotal:       61486708 kB
+MemFree:        31100448 kB
+MemAvailable:   46971388 kB
+Buffers:          384240 kB
+Cached:         14613028 kB
+SwapCached:        18096 kB
+Active:          8071272 kB
+Inactive:       17532232 kB
+Active(anon):    5037076 kB
+Inactive(anon):  5583204 kB
+Active(file):    3034196 kB
+Inactive(file): 11949028 kB
+Unevictable:          64 kB
+Mlocked:              64 kB
+SwapTotal:       2097148 kB
+SwapFree:         746056 kB
+Zswap:                 0 kB
+Zswapped:              0 kB
+Dirty:              2928 kB
+Writeback:             0 kB
+AnonPages:      10589292 kB
+Mapped:           856336 kB
+Shmem:             14080 kB
+KReclaimable:    1563152 kB
+Slab:            2252912 kB
+SReclaimable:    1563152 kB
+SUnreclaim:       689760 kB
+KernelStack:       50784 kB
+PageTables:       298620 kB
+SecPageTables:      5684 kB
+NFS_Unstable:          0 kB
+Bounce:                0 kB
+WritebackTmp:          0 kB
+CommitLimit:    32840500 kB
+Committed_AS:   30410220 kB
+VmallocTotal:   34359738367 kB
+VmallocUsed:      123816 kB
+VmallocChunk:          0 kB
+Percpu:            30208 kB
+HardwareCorrupted:     0 kB
+AnonHugePages:     63488 kB
+ShmemHugePages:        0 kB
+ShmemPmdMapped:        0 kB
+FileHugePages:   2916352 kB
+FilePmdMapped:         0 kB
+CmaTotal:              0 kB
+CmaFree:          175444 kB
+Unaccepted:            0 kB
+Balloon:               0 kB
+GPUActive:      39040728 kB
+GPUReclaim:            0 kB
+HugePages_Total:       0
+HugePages_Free:        0
+HugePages_Rsvd:        0
+HugePages_Surp:        0
+Hugepagesize:       2048 kB
+Hugetlb:               0 kB
+DirectMap4k:    43691416 kB
+DirectMap2M:    15853568 kB
+DirectMap1G:     4194304 kB
+@@df
+Filesystem           1024-blocks    Used Available Capacity Mounted on
+overlay              959786032 668198468 242759356  73% /
+tmpfs                    65536         0     65536   0% /dev
+shm                      65536         0     65536   0% /dev/shm
+/dev/nvme0n1p1       960302096 324071032 626447072  34% /hostkeys
+/dev/nvme0n1p1       960302096 324071032 626447072  34% /keys
+/dev/nvme1n1p2       959786032 668198468 242759356  73% /etc/hostname
+/dev/nvme1n1p2       959786032 668198468 242759356  73% /etc/hosts
+/dev/nvme1n1p2       959786032 668198468 242759356  73% /etc/resolv.conf
+tmpfs                        4         0         4   0% /proc/acpi
+tmpfs                        4         0         4   0% /proc/asound
+tmpfs                    65536         0     65536   0% /proc/interrupts
+tmpfs                    65536         0     65536   0% /proc/kcore
+tmpfs                    65536         0     65536   0% /proc/keys
+tmpfs                    65536         0     65536   0% /proc/latency_stats
+tmpfs                        4         0         4   0% /proc/scsi
+tmpfs                    65536         0     65536   0% /proc/timer_list
+tmpfs                        4         0         4   0% /sys/devices/virtual/powercap
+tmpfs                        4         0         4   0% /sys/firmware
+@@load
+1.14 5.04 6.10 4/3188 30
+@@ps
+Mem: 30407212K used, 31079496K free, 14084K shrd, 384272K buff, 14613036K cached
+CPU:   8% usr   2% sys   0% nic  89% idle   0% io   0% irq   0% sirq
+Load average: 1.14 5.04 6.10 3/3189 32
+  PID  PPID USER     STAT   VSZ %VSZ CPU %CPU COMMAND
+    1     0 root     S     6660   0%   6   0% sshd.pam: /usr/sbin/sshd.pam -D -e -h /etc/ssh/host_key_ecdsa [listener] 0 of 100-200 startups
+   22     0 root     S     1636   0%  14   0% sh -c echo @@mem; cat /proc/meminfo; echo @@df; df -kP; echo @@load; cat /proc/loadavg; echo @@ps; top -b -n 2 -d 1 | head -n 5000
+   31    22 root     R     1632   0%   7   0% top -b -n 2 -d 1
+   32    22 root     S     1620   0%   1   0% head -n 5000
+Mem: 30411724K used, 31074984K free, 14088K shrd, 384384K buff, 14613224K cached
+CPU:  10% usr   0% sys   0% nic  89% idle   0% io   0% irq   0% sirq
+Load average: 1.14 5.04 6.10 9/3197 32
+  PID  PPID USER     STAT   VSZ %VSZ CPU %CPU COMMAND
+  210     1 app      S    90000   1%   2  12% nginx: worker process
+  211     1 app      R   500000   3%   3  41% node server.js --port 80
+    1     0 root     S     6660   0%   6   0% sshd.pam: /usr/sbin/sshd.pam -D -e -h /etc/ssh/host_key_ecdsa [listener] 0 of 100-200 startups
+   22     0 root     S     1636   0%  14   3% sh -c echo @@mem; cat /proc/meminfo; echo @@df; df -kP; echo @@load; cat /proc/loadavg; echo @@ps; top -b -n 2 -d 1 | head -n 5000
+   31    22 root     R     1632   0%   7   2% top -b -n 2 -d 1
+   32    22 root     S     1620   0%   1   1% head -n 5000
+

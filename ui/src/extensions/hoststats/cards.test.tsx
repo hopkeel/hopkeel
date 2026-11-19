@@ -8,7 +8,8 @@ import { useUi } from "../../state/ui";
 import { Rail } from "../../features/rail/Rail";
 import { useRailPrefs, setHidden } from "../../features/rail/prefs";
 import { host } from "../testManifest";
-import busybox from "./fixtures/busybox.txt?raw";
+import idle from "./fixtures/busybox.txt?raw";
+import busybox from "./fixtures/busybox-busy.txt?raw";
 import { resetStats } from "./cards";
 import { HOST_STATS } from "./index";
 
@@ -51,9 +52,10 @@ it("disk card summarises the fullest mount and warns at the threshold", async ()
   rail();
   expect(await screen.findByText("73%", { selector: ".rcard-sum" })).toBeInTheDocument();
   expect(exec).toHaveBeenCalledWith({ Session: "b1" }, "hoststats", "probe", []);
-  expect(document.querySelector(".kv .warn-text")).toBeNull();
+  expect(screen.queryByLabelText("above the warning level")).toBeNull();
   act(() => setOption("hoststats", "warn", 70));
-  expect(await screen.findAllByText("73%", { selector: ".warn-text" })).not.toHaveLength(0);
+  // A text cue, not colour alone.
+  expect(await screen.findByLabelText("above the warning level")).toBeInTheDocument();
 });
 
 it("processes is hidden by default and shows when ticked", async () => {
@@ -62,7 +64,7 @@ it("processes is hidden by default and shows when ticked", async () => {
   expect(screen.queryByText("Processes")).toBeNull();
   act(() => setHidden(["hoststats.processes"], false));
   expect(await screen.findByText("Processes")).toBeInTheDocument();
-  expect(screen.getAllByText(/sshd\.pam/).length).toBeGreaterThan(0);
+  expect(screen.getByText("node server.js --port 80")).toBeInTheDocument();
 });
 
 it("no refresh while tab hidden", async () => {
@@ -97,4 +99,33 @@ it("shows nothing before the session is up", () => {
   rail(session({ state: "connecting", backendId: null }));
   expect(screen.queryByText("Disk usage")).toBeNull();
   expect(exec).not.toHaveBeenCalled();
+});
+
+it("processes says so when every CPU value is 0", async () => {
+  exec.mockResolvedValue(out(idle));
+  rail();
+  await screen.findByText("Disk usage");
+  act(() => setHidden(["hoststats.processes"], false));
+  expect(await screen.findByText("CPU order not available on this host")).toBeInTheDocument();
+  expect(screen.queryByText("top 5")).toBeNull();
+});
+
+it("a probe error is announced as status", async () => {
+  exec.mockRejectedValue(new Error("channel closed"));
+  rail();
+  expect(await screen.findAllByRole("status")).not.toHaveLength(0);
+});
+
+it("an older probe response never overwrites a newer one", async () => {
+  let first: (v: unknown) => void = () => {};
+  exec.mockReturnValueOnce(new Promise((r) => (first = r)));
+  rail();
+  await waitFor(() => expect(exec).toHaveBeenCalledTimes(1));
+  // The next interval's probe answers first (73%), then the stale first one arrives (a different disk).
+  await act(() => vi.advanceTimersByTimeAsync(61_000));
+  expect(await screen.findByText("73%", { selector: ".rcard-sum" })).toBeInTheDocument();
+  first(out(busybox.replace("73%", "99%")));
+  await act(() => vi.advanceTimersByTimeAsync(10));
+  expect(screen.getByText("73%", { selector: ".rcard-sum" })).toBeInTheDocument();
+  expect(screen.queryByText("99%", { selector: ".rcard-sum" })).toBeNull();
 });

@@ -1,54 +1,54 @@
 @@mem
 MemTotal:       61486708 kB
-MemFree:         5078408 kB
-MemAvailable:   20618040 kB
-Buffers:          262084 kB
-Cached:         14871096 kB
-SwapCached:        48244 kB
-Active:         19492840 kB
-Inactive:       31383368 kB
-Active(anon):   17200936 kB
-Inactive(anon): 19000964 kB
-Active(file):    2291904 kB
-Inactive(file): 12382404 kB
-Unevictable:         956 kB
-Mlocked:             956 kB
+MemFree:        31084276 kB
+MemAvailable:   46955524 kB
+Buffers:          384384 kB
+Cached:         14613228 kB
+SwapCached:        18096 kB
+Active:          8064688 kB
+Inactive:       17532544 kB
+Active(anon):    5030496 kB
+Inactive(anon):  5583204 kB
+Active(file):    3034192 kB
+Inactive(file): 11949340 kB
+Unevictable:          64 kB
+Mlocked:              64 kB
 SwapTotal:       2097148 kB
-SwapFree:            228 kB
+SwapFree:         746056 kB
 Zswap:                 0 kB
 Zswapped:              0 kB
-Dirty:              4204 kB
+Dirty:              3128 kB
 Writeback:             0 kB
-AnonPages:      35698612 kB
-Mapped:          1787104 kB
-Shmem:            458944 kB
-KReclaimable:    1565336 kB
-Slab:            2381872 kB
-SReclaimable:    1565336 kB
-SUnreclaim:       816536 kB
-KernelStack:      135136 kB
-PageTables:       692144 kB
+AnonPages:      10582328 kB
+Mapped:           829828 kB
+Shmem:             14088 kB
+KReclaimable:    1563152 kB
+Slab:            2252912 kB
+SReclaimable:    1563152 kB
+SUnreclaim:       689760 kB
+KernelStack:       50848 kB
+PageTables:       298720 kB
 SecPageTables:      5684 kB
 NFS_Unstable:          0 kB
 Bounce:                0 kB
 WritebackTmp:          0 kB
 CommitLimit:    32840500 kB
-Committed_AS:   151650988 kB
+Committed_AS:   29960788 kB
 VmallocTotal:   34359738367 kB
-VmallocUsed:      209216 kB
+VmallocUsed:      123800 kB
 VmallocChunk:          0 kB
 Percpu:            30208 kB
 HardwareCorrupted:     0 kB
-AnonHugePages:    350208 kB
+AnonHugePages:     63488 kB
 ShmemHugePages:        0 kB
 ShmemPmdMapped:        0 kB
-FileHugePages:   2922496 kB
+FileHugePages:   2916352 kB
 FilePmdMapped:         0 kB
 CmaTotal:              0 kB
-CmaFree:          118436 kB
+CmaFree:          175460 kB
 Unaccepted:            0 kB
 Balloon:               0 kB
-GPUActive:      40905488 kB
+GPUActive:      39040728 kB
 GPUReclaim:            0 kB
 HugePages_Total:       0
 HugePages_Free:        0
@@ -61,21 +61,52 @@ DirectMap2M:    15853568 kB
 DirectMap1G:     4194304 kB
 @@df
 Filesystem     1024-blocks      Used Available Capacity Mounted on
-tmpfs              6148672      3960   6144712       1% /run
-/dev/nvme1n1p2   959786032 668424104 242533720      74% /
-tmpfs             30743352    154516  30588836       1% /dev/shm
+tmpfs              6148672      3464   6145208       1% /run
+/dev/nvme1n1p2   959786032 668198648 242759176      74% /
+tmpfs             30743352         0  30743352       0% /dev/shm
 tmpfs                 5120         0      5120       0% /run/lock
 efivarfs               128        52        72      42% /sys/firmware/efi/efivars
 tmpfs             30743352         0  30743352       0% /run/qemu
-/dev/nvme0n1p1   960302096 324108848 626409256      35% /data
+/dev/nvme0n1p1   960302096 324071032 626447072      35% /data
 /dev/nvme1n1p1      523248      6288    516960       2% /boot/efi
-tmpfs              6148668     18296   6130372       1% /run/user/1000
+tmpfs              6148668       356   6148312       1% /run/user/1000
+tmpfs              6148668       108   6148560       1% /run/user/121
 @@load
-9.69 10.06 6.97 2/9027 3066851
+1.14 5.04 6.10 9/3185 3110946
 @@ps
-    PID %CPU %MEM COMMAND
-3066724  303  0.3 tk
-3852565 85.2  1.8 traders-x-serve
-2394175 16.5  1.2 tradingview
-3913232 10.5  0.8 WebKitWebProces
-2117626  4.5  0.3 Xorg
+top - 09:08:49 up 2 days,  2:58,  3 users,  load average: 1.14, 5.04, 6.10
+Tasks: 774 total,   1 running, 738 sleeping,   0 stopped,  35 zombie
+%Cpu(s): 33.7 us,  3.2 sy,  0.0 ni, 62.6 id,  0.5 wa,  0.0 hi,  0.0 si,  0.0 st 
+MiB Mem :  60045.6 total,  30354.3 free,  14191.7 used,  16173.0 buff/cache     
+MiB Swap:   2048.0 total,    728.6 free,   1319.4 used.  45853.9 avail Mem 
+
+    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+   6508 user   20   0 5775996 248656  34540 S   8.3   0.4   7:15.33 editor
+1246941 user   20   0 6554448 188212  14084 S   8.3   0.3  14:49.42 indicat+
+3110947 user   20   0   15820   6464   4220 R   8.3   0.0   0:00.02 top
+      1 root      20   0   23392   9584   5444 S   0.0   0.0   0:52.91 systemd
+      2 root      20   0       0      0      0 S   0.0   0.0   0:00.38 kthreadd
+      3 root      20   0       0      0      0 S   0.0   0.0   0:00.00 pool_wo+
+      4 root       0 -20       0      0      0 I   0.0   0.0   0:00.00 kworker+
+      5 root       0 -20       0      0      0 I   0.0   0.0   0:00.00 kworker+
+      6 root       0 -20       0      0      0 I   0.0   0.0   0:00.00 kworker+
+      7 root       0 -20       0      0      0 I   0.0   0.0   0:00.00 kworker+
+top - 09:08:50 up 2 days,  2:58,  3 users,  load average: 1.14, 5.04, 6.10
+Tasks: 742 total,   1 running, 706 sleeping,   0 stopped,  35 zombie
+%Cpu(s): 11.4 us,  0.7 sy,  0.0 ni, 87.8 id,  0.0 wa,  0.0 hi,  0.1 si,  0.0 st 
+MiB Mem :  60045.6 total,  30354.3 free,  14191.7 used,  16173.0 buff/cache     
+MiB Swap:   2048.0 total,    728.6 free,   1319.4 used.  45853.9 avail Mem 
+
+    PID USER      PR  NI    VIRT    RES    SHR S  %CPU  %MEM     TIME+ COMMAND
+3852565 user   20   0 3625040   1.1g  33104 S 188.2   1.9     11,12 worker+
+ 822631 user   20   0 5777616 610980  81816 S   4.9   1.0  19:27.86 editor
+1246941 user   20   0 6554448 189996  14084 S   2.9   0.3  14:49.45 indicat+
+3110950 user   20   0    9000   2000   1500 S   1.5   0.0   0:00.01 sh
+3110951 user   20   0    9000   2000   1500 S   0.5   0.0   0:00.01 head
+   1292 root      20   0 1386284  86860  17644 S   2.0   0.1  73:52.94 netbird
+3110947 user   20   0   15820   6684   4436 R   2.0   0.0   0:00.04 top
+    617 root     -51   0       0      0      0 S   1.0   0.0   2:53.91 irq/128+
+    974 avahi     20   0    9152   2516   1580 S   1.0   0.0   0:14.87 avahi-d+
+   1458 user   20   0 1754568 121324   1488 S   1.0   0.2   4:21.12 tk
+   2341 root      20   0 3858228  24084   6892 S   1.0   0.0   5:53.97 teamvie+
+   3375 dnsmasq   20   0   43092   3512    552 S   1.0   0.0   5:24.48 valkey-+
