@@ -511,6 +511,34 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   **Why:** one rule set for every screen; dense lists stay scannable while decisions and
   destructive actions stay unambiguous. Owner, 2026-11-19. `review`
 
+- **A-09** Context menus (owner rule, 2026-11-19). Anything a person would naturally right-click
+  gets a context menu: list and table rows (hosts, folders, keys, identities, known hosts, snippets,
+  tunnels, transfers, containers, files), tabs, panes, the folder tree including its blank area,
+  and a terminal's text. A context menu is a **shortcut, never the only way**: every item in it is
+  also reachable from a visible button, the row's ⋯ menu, a keyboard shortcut or the command
+  palette.
+
+  - **Opening.** Right-click, the `ContextMenu` key, and Shift+F10 all open it, at the pointer for a
+    right-click and at the focused item for the keys. Right-clicking an unselected row selects it
+    first; right-clicking inside a multi-selection acts on the whole selection and says so
+    (`Delete 3 hosts…`). Use Base UI `Menu` (A-04), as `HostTable`, `LocalRow` and `Tabs` do;
+    never the browser's native menu, which stays suppressed except in text inputs.
+  - **Contents.** Same items, same order and same labels as the row's ⋯ menu where one exists, so
+    one list of actions serves both. Order: open/primary action first, then edit actions
+    (Rename, Duplicate), then clipboard (Cut, Copy, Paste), then the rest, then a separator and
+    destructive items last. Labels follow A-08's text rules (sentence case, verb first, "…" when
+    a dialog follows) and show their shortcut on the right.
+  - **Only what works here.** An item that cannot work for this target is left out, not greyed out
+    (e.g. Paste appears only where a paste is valid). Grey out only an item whose absence would
+    confuse, and give it a tooltip saying why.
+  - **Clipboard.** Where items can be moved or duplicated (hosts, folders, snippets, files), Cut,
+    Copy and Paste work file-explorer style, with Cmd/Ctrl+X/C/V, instead of a "Move to…" dialog.
+    A cut item looks dimmed until it is pasted or Esc cancels.
+  - **Terminal.** Copy, Paste, Select all, Clear, Find… only; the shell's own keys still win (A-06).
+
+  **Why:** owner asked for right-click everywhere it is intuitive; one item list per surface keeps
+  the ⋯ menu, context menu and palette in step. Owner, 2026-11-19. `review`
+
 ## Security and secrets
 
 - **SEC-01** Plaintext secrets never appear in zustand stores, `localStorage`, logs, error
