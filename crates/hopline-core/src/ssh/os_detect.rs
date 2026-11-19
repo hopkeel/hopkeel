@@ -129,9 +129,14 @@ fn unquote(v: &str) -> String {
     out
 }
 
-/// No control characters, trimmed, at most `max` chars (counted as chars, never bytes).
+/// No control, bidi or zero-width format characters, trimmed, at most `max` chars (counted as chars, never bytes).
 fn clean(v: &str, max: usize) -> String {
-    let s: String = v.chars().filter(|c| !c.is_control()).collect();
+    // Bidi overrides, isolates, zero-width and BOM could reorder or hide text next to it in the UI.
+    let hidden = |c: char| matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}');
+    let s: String = v
+        .chars()
+        .filter(|&c| !c.is_control() && !hidden(c))
+        .collect();
     s.trim()
         .chars()
         .take(max)
@@ -467,6 +472,17 @@ PRETTY_NAME="FreeBSD 14.1-RELEASE"
         let kernel = i.kernel.unwrap();
         assert!(kernel.chars().count() <= KERNEL_MAX && !kernel.chars().any(char::is_control));
         assert!(i.arch.unwrap().chars().count() <= ARCH_MAX);
+    }
+
+    #[test]
+    fn bidi_and_format_chars_are_stripped() {
+        let out = probe(
+            "PRETTY_NAME=\"Ubuntu\u{202E}SL \u{200B}24.04\u{2066}\u{FEFF}\u{200F}\"\nID=ubuntu\n",
+            "Linux\u{202A} 6.8 x86_64",
+        );
+        let i = parse_probe(out.as_slice()).unwrap();
+        assert_eq!(i.pretty, "UbuntuSL 24.04");
+        assert_eq!(i.kernel.as_deref(), Some("Linux 6.8"));
     }
 
     #[test]
