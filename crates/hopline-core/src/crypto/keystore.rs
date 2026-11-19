@@ -33,6 +33,7 @@ use ssh_key::rand_core::OsRng;
 use ssh_key::{Algorithm, LineEnding};
 use zeroize::Zeroizing;
 
+use super::unlock_code::UNLOCK_CODE_FILE;
 use crate::model::EntityId;
 use crate::{CoreError, Result};
 
@@ -115,7 +116,7 @@ fn take_field<'a>(b: &mut &'a [u8]) -> Option<&'a str> {
     std::str::from_utf8(f).ok()
 }
 
-fn refuse_symlink(p: &Path) -> Result<()> {
+pub(super) fn refuse_symlink(p: &Path) -> Result<()> {
     match p.symlink_metadata() {
         Ok(m) if m.file_type().is_symlink() => {
             Err(CoreError::Conflict(format!("{} is a symlink", p.display())))
@@ -181,7 +182,7 @@ fn seal(payload: &[u8], passphrase: &SecretString, log_n: Option<u8>) -> Result<
 /// the new ones at every moment, then the directory is synced. Once the rename succeeds the new file is live, so a
 /// failed directory sync is not reported as a failure (there is no warning path in core). `rename` is `fs::rename`
 /// outside tests.
-fn replace(
+pub(super) fn replace(
     dir: &Path,
     name: &str,
     bytes: &[u8],
@@ -197,14 +198,18 @@ fn replace(
     Ok(())
 }
 
-/// Removes `.device.age.*.tmp` left in `dir` by an interrupted write. `device.age.*.bak` (kept by `recover` so a
-/// regretted recovery loses nothing) is left alone. A failure is returned, naming the file only.
-fn remove_leftovers(dir: &Path) -> Result<()> {
+/// Removes `.device.age.*.tmp` and `.unlock-totp.age.*.tmp` left in `dir` by an interrupted write. Callers hold the
+/// key-file lock, so no live write owns them. `device.age.*.bak` (kept by `recover` so a regretted recovery loses
+/// nothing) is left alone. A failure is returned, naming the file only.
+pub(super) fn remove_leftovers(dir: &Path) -> Result<()> {
     for e in fs::read_dir(dir)? {
         let e = e?;
         let n = e.file_name();
         let n = n.to_string_lossy();
-        let tmp = n.starts_with(&format!(".{DEVICE_FILE}.")) && n.ends_with(".tmp");
+        let tmp = [DEVICE_FILE, UNLOCK_CODE_FILE]
+            .iter()
+            .any(|f| n.starts_with(&format!(".{f}.")))
+            && n.ends_with(".tmp");
         if tmp && e.file_type()?.is_file() {
             fs::remove_file(e.path()).map_err(|err| {
                 CoreError::Conflict(format!("could not remove {}: {err}", e.path().display()))
@@ -443,7 +448,7 @@ impl KeyStore {
     /// `device.age.<ulid>.bak` (still encrypted under the old passphrase; unique, so no earlier
     /// backup is ever overwritten) so a failed or regretted recovery loses nothing. The recovery recipient is unchanged. The caller then calls
     /// `Vault::reseal_all` with the recovery identity so secrets decrypt on the new device key.
-    /// `device_name: None` keeps the stored name.
+    /// `device_name: None` keeps the stored name. Two-step unlock (`unlock-totp.age`) is turned off.
     pub fn recover(
         dir: &Path,
         recovery: SecretString,
@@ -477,6 +482,7 @@ impl KeyStore {
             &dir.join(DEVICE_FILE),
             &dir.join(PUB_FILE),
             &dir.join(RECOVERY_FILE),
+            &dir.join(UNLOCK_CODE_FILE),
         ] {
             refuse_symlink(p)?;
         }
@@ -523,6 +529,9 @@ impl KeyStore {
         let _ = fs::remove_file(&new_age);
         let _ = fs::remove_file(&new_pub);
         res?;
+        // The two-step file was sealed to the old device identity: recovery turns two-step off. Removed only after
+        // the new key is in place; if this fails, the stale file fails closed as damaged and recovery can be re-run.
+        super::unlock_code::UnlockCode::remove(dir)?;
         Ok(KeyStore {
             id: f.id,
             name,
@@ -581,6 +590,8 @@ mod tests {
             "device.age.01J.bak",
             ".device.age.01J.tmp",
             ".device.pub.toml.01J.tmp",
+            ".unlock-totp.age.01J.tmp",
+            "unlock-totp.age",
         ] {
             fs::write(d.path().join(n), b"x").unwrap();
         }
@@ -597,7 +608,8 @@ mod tests {
                 "device.age",
                 "device.age.01J.bak",
                 "device.pub.toml",
-                "recovery.pub"
+                "recovery.pub",
+                "unlock-totp.age"
             ]
         );
     }

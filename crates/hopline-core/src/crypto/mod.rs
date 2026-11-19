@@ -1,4 +1,6 @@
 mod keystore;
 pub mod secrets;
+mod unlock_code;
 
 pub use keystore::{KeyStore, RecoveryKey};
+pub use unlock_code::{qr_matrix, QrMatrix, UnlockCode, UNLOCK_CODE_FILE};

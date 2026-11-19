@@ -23,6 +23,8 @@ hmac = "0.12"
 portable-pty = "=0.9.0"
 # ring instead of the default aws-lc-rs: no cmake/nasm needed on the Windows CI runner.
 russh = { version = "0.65.2", default-features = false, features = ["ring", "rsa", "flate2"] }
+# Two-step unlock setup (Task 32): the module matrix only; the UI draws it. No image or svg features.
+qrcode = { version = "=0.14.1", default-features = false }
 secrecy = "0.10"
 ssh-key = { version = "0.6", default-features = false, features = ["ecdsa", "ed25519", "encryption", "p256", "rsa", "rand_core", "std"] }
 zeroize = "1"

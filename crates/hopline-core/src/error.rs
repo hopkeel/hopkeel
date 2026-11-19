@@ -27,6 +27,9 @@ pub enum CoreError {
     KeyFileDamaged(String),
     #[error("recovery key does not match this device store")]
     WrongRecoveryKey,
+    /// `unlock-totp.age` cannot be read or decrypted. Unlock fails closed; the recovery key is the way out.
+    #[error("two-step data damaged; use your recovery key")]
+    UnlockCodeDamaged,
     /// Never carries secret material, only a generic reason.
     #[error("crypto error: {0}")]
     Crypto(String),
@@ -68,6 +71,7 @@ impl CoreError {
             CoreError::WrongPassphrase => "WrongPassphrase",
             CoreError::KeyFileDamaged(_) => "KeyFileDamaged",
             CoreError::WrongRecoveryKey => "WrongRecoveryKey",
+            CoreError::UnlockCodeDamaged => "UnlockCodeDamaged",
             CoreError::Crypto(_) => "Crypto",
             CoreError::HostKeyMismatch(_) => "HostKeyMismatch",
             CoreError::HostKeyRejected => "HostKeyRejected",
