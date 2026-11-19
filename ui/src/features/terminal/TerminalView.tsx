@@ -13,7 +13,7 @@ import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut 
 import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { Rail } from "../rail/Rail";
-import { IdleCard, RetryNotice } from "./IdleCard";
+import { IdleCard } from "./IdleCard";
 import "./terminal.css";
 import { termOptions } from "./termOptions";
 import { THEMES, termFrame } from "./themes";
@@ -193,7 +193,6 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           )}
           {s.state === "idle" && <IdleCard sessionId={sessionId} />}
           <ConnectLayer id={sessionId} s={s} />
-          {s.state === "closed" && s.retry && <RetryNotice id={sessionId} retry={s.retry} />}
         </div>
       </div>
       <Rail tabId={sessionId} hostId={s.hostId} session={s} />

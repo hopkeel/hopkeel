@@ -17,6 +17,27 @@ it("an empty query still lists snippets after 45 hosts", () => {
 });
 
 it("a query merges all results by score before capping", () => {
-  const items = buildItems("snip-b", hosts, snippets);
-  expect(items.find((i) => i.id !== "quick")?.id).toBe("snippet:b");
+  // 60 hosts that match "snip" only loosely, and one snippet that matches it tightly.
+  const loose = Array.from({ length: 60 }, (_, i) => ({
+    id: `l${i}`,
+    label: `s${i}xxnxxixxp`,
+    folder: [],
+    hostname: "x.example",
+  })) as never;
+  const items = buildItems("snip", loose, [{ id: "t", label: "snip", body: "x" }] as never);
+  expect(items).toHaveLength(50);
+  // Without the merge only 40 hosts fit before the snippet.
+  expect(items.filter((i) => i.id.startsWith("host:")).length).toBeGreaterThan(40);
+  expect(items.some((i) => i.id === "snippet:t")).toBe(true);
+});
+
+it("the list never exceeds the cap, however many snippets or the quick row", () => {
+  const many = Array.from({ length: 60 }, (_, i) => ({ id: `m${i}`, label: `u@h${i}`, body: "x" })) as never;
+  const empty = buildItems("", [], many);
+  expect(empty.length).toBeLessThanOrEqual(50);
+  expect(empty.filter((i) => i.id.startsWith("snippet:")).length).toBeGreaterThan(0);
+  expect(buildItems("u@h", [], many)).toHaveLength(50);
+  const q = buildItems("u@h", [], many);
+  expect(q).toHaveLength(50);
+  expect(q.some((i) => i.id === "quick")).toBe(true);
 });

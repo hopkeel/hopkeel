@@ -5,6 +5,7 @@ import { openEditor } from "../../state/ui";
 import { useReducedMotion } from "../../theme/reducedMotion";
 import { useHostOs } from "../os/osCache";
 import { osGlyph, type Glyph } from "../os/osGlyph";
+import { cancelReconnect } from "../../state/reconnect";
 import { MismatchPanel } from "../prompts/HostKeyDialog";
 import { ConnectRoute } from "./ConnectRoute";
 import { ConnLogPanel } from "./ConnLogPanel";
@@ -28,6 +29,23 @@ function useLeaving(state: Session["state"] | undefined, reduced: boolean) {
     return () => clearTimeout(t);
   }, [leaving]);
   return leaving;
+}
+
+/** The closed card's live countdown with Cancel; the seconds sit outside the live region so they are not announced. */
+function RetryCountdown({ id, at }: { id: string; at: number }) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(t);
+  }, []);
+  return (
+    <p className="co-retry">
+      Reconnecting in {Math.max(0, Math.ceil((at - now) / 1000))} s ·{" "}
+      <button type="button" className="btn" onClick={() => cancelReconnect(id)}>
+        Cancel
+      </button>
+    </p>
+  );
 }
 
 function LogToggle({ id, s, panel }: { id: string; s: Session; panel: string }) {
@@ -154,12 +172,18 @@ export function ConnectLayer({ id, s }: { id: string; s: Session }) {
             ) : (
               <>
                 <p>{s.error?.message ?? s.reason ?? "Session closed"}</p>
+                {s.retry && (
+                  <p className={s.retry.at ? "sr" : undefined}>
+                    {s.retry.at ? "Reconnecting automatically" : `Gave up after ${s.retry.n} tries`}
+                  </p>
+                )}
                 <button type="button" className="btn btn-primary" onClick={() => useSessions.getState().reconnect(id)}>
                   {local ? "Restart shell" : "Reconnect"}
                 </button>
               </>
             )}
           </div>
+          {s.retry?.at ? <RetryCountdown id={id} at={s.retry.at} /> : null}
           {!local && <LogToggle id={id} s={s} panel={panel} />}
         </div>
       )}

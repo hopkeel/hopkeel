@@ -36,6 +36,8 @@ type Scored = { s: number; it: Item };
 const SECTIONS = ["Quick connect", "Hosts", "Actions"] as const;
 /** An empty query lists at most this many hosts, so actions and snippets stay in the capped list. */
 const EMPTY_HOSTS = 30;
+/** ...and at most this many snippets, reserved room in the list. */
+const EMPTY_SNIPPETS = 10;
 
 export function buildItems(
   q: string,
@@ -82,9 +84,10 @@ export function buildItems(
     },
   }));
   // With a query every result competes by score; with none, hosts are limited and snippets keep their room.
+  const room = Math.max(0, CAP - Math.min(snippetItems.length, EMPTY_SNIPPETS));
   const picked = q
-    ? [...hostItems, ...actions, ...snippetItems].sort((a, b) => b.s - a.s).slice(0, CAP)
-    : [...hostItems.slice(0, EMPTY_HOSTS), ...actions].slice(0, CAP - snippetItems.length).concat(snippetItems);
+    ? [...hostItems, ...actions, ...snippetItems].sort((a, b) => b.s - a.s)
+    : [...hostItems.slice(0, EMPTY_HOSTS), ...actions].slice(0, room).concat(snippetItems.slice(0, EMPTY_SNIPPETS));
   const items: Item[] = picked.map((r) => r.it);
   if (
     q &&
@@ -97,7 +100,7 @@ export function buildItems(
       run: () => void useSessions.getState().open({ quick: q }),
     });
   }
-  return items.sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section));
+  return items.slice(0, CAP).sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section));
 }
 
 export function CommandPalette({ onClose }: { onClose: () => void }) {

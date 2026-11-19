@@ -1,5 +1,4 @@
-import { useEffect, useRef, useState } from "react";
-import { cancelReconnect } from "../../state/reconnect";
+import { useEffect, useRef } from "react";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
@@ -44,35 +43,6 @@ export function IdleCard({ sessionId }: { sessionId: string }) {
           )}
         </div>
       </div>
-    </div>
-  );
-}
-
-/** Auto-reconnect status under the closed card's reason: a live countdown with Cancel, or the give-up line. */
-export function RetryNotice({ id, retry }: { id: string; retry: { n: number; at: number } }) {
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!retry.at) return;
-    const t = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(t);
-  }, [retry.at]);
-  return (
-    <div className="tv-retry" role="status">
-      {retry.at ? (
-        <>
-          <span>Reconnecting in {Math.max(0, Math.ceil((retry.at - now) / 1000))} s ·</span>
-          <button type="button" className="btn" onClick={() => cancelReconnect(id)}>
-            Cancel
-          </button>
-        </>
-      ) : (
-        <>
-          <span>Gave up after {retry.n} tries ·</span>
-          <button type="button" className="btn" onClick={() => useSessions.getState().reconnect(id)}>
-            Reconnect
-          </button>
-        </>
-      )}
     </div>
   );
 }

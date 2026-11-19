@@ -68,3 +68,8 @@ useSessions.subscribe((s, prev) => {
     } else if (x.state !== "connecting" || firing !== id) cancelReconnect(id);
   }
 });
+
+// Turning the setting off ends every run, including pending timers.
+useSettings.subscribe((s, prev) => {
+  if (prev.autoReconnect && !s.autoReconnect) for (const id of [...timers.keys(), ...tries.keys()]) cancelReconnect(id);
+});

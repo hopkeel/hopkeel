@@ -128,3 +128,12 @@ test("a clean exit, a failed first connect, the setting off and the local shell 
   expect(sess(off)?.retry).toBeNull();
   expect(vi.getTimerCount()).toBe(0);
 });
+
+test("turning the setting off cancels a pending retry", () => {
+  const id = drop();
+  expect(sess(id)?.retry?.n).toBe(1);
+  setSetting({ autoReconnect: false });
+  vi.advanceTimersByTime(60_000);
+  expect(sess(id)?.attempt).toBe(0);
+  expect(sess(id)?.retry).toBeNull();
+});
