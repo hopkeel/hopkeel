@@ -18,6 +18,8 @@ export type Settings = {
   programTitles: boolean;
   /** Run the read-only OS probe once per connection; a host or folder can override it. */
   detectOs: boolean;
+  /** Reconnect (2 s, 4 s … 30 s, six tries) when a connection drops; never after a clean exit or a refused login. */
+  autoReconnect: boolean;
 };
 export type SavedTab = ({ kind: "host"; hostId: string } | { kind: "quick"; target: string } | { kind: "local" }) & {
   pinned: boolean;
@@ -33,6 +35,7 @@ const DEFAULTS: Settings = {
   local: LOCAL_DEFAULTS,
   programTitles: true,
   detectOs: true,
+  autoReconnect: false,
 };
 const EMPTY: SavedTabs = { tabs: [], active: null };
 
@@ -53,6 +56,7 @@ export function readSettings(): Settings {
       local: toLocalSettings(p.local),
       programTitles: typeof p.programTitles === "boolean" ? p.programTitles : DEFAULTS.programTitles,
       detectOs: typeof p.detectOs === "boolean" ? p.detectOs : DEFAULTS.detectOs,
+      autoReconnect: typeof p.autoReconnect === "boolean" ? p.autoReconnect : DEFAULTS.autoReconnect,
     };
   } catch {
     return DEFAULTS;
@@ -72,6 +76,7 @@ export function setSetting(patch: Partial<Settings>) {
         local: s.local,
         programTitles: s.programTitles,
         detectOs: s.detectOs,
+        autoReconnect: s.autoReconnect,
       }),
     );
   } catch {

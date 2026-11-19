@@ -46,6 +46,10 @@ export type Session = {
   foreground: string | null;
   /** The backend session id while connected (the tab id is not it); features that reuse the tab's SSH route pass it. */
   backendId: string | null;
+  /** An up session the server closed (a Closed event, not the shell's own Exit); only such a drop may auto-reconnect. */
+  dropped: boolean;
+  /** Auto-reconnect: try `n` (1-based) fires at `at` (ms); `at` 0 means it gave up after `n` tries. Owned by reconnect.ts. */
+  retry: { n: number; at: number } | null;
 };
 export type Restored = { target: Target; title: string; pinned: boolean };
 
@@ -62,8 +66,9 @@ type Store = {
   applyEvent: (id: string, ev: SessionEvent, attempt?: number) => void;
   /** A title the terminal's program set (untrusted); dropped while the session is not running. */
   setOscTitle: (id: string, raw: string) => void;
-  /** The connect resolved: the session is up; `backendId` is its backend session id (tests may omit it). */
-  markUp: (id: string, backendId?: string) => void;
+  /** The connect resolved: the session is up; `backendId` is its backend session id. */
+  markUp: (id: string, backendId: string) => void;
+  setRetry: (id: string, retry: Session["retry"]) => void;
   fail: (id: string, err: SessionError) => void;
 };
 
@@ -73,8 +78,8 @@ const patch = (s: Store, id: string, f: (x: Session) => Partial<Session>) =>
 const hostTheme = (hostId: string | null) =>
   (hostId && useHosts.getState().hosts.find((h) => h.id === hostId)?.terminal?.theme) || null;
 
-/** No program title, foreground name or backend id: a fresh, ended or reconnecting session. */
-const NO_TITLE = { oscTitle: null, foreground: null, backendId: null } as const;
+/** No program title, foreground name, backend id or retry state: a fresh, ended or reconnecting session. */
+const NO_TITLE = { oscTitle: null, foreground: null, backendId: null, dropped: false, retry: null } as const;
 /** A foreground name is at most this long (the core caps it too). */
 const FOREGROUND_MAX = 32;
 const running = (x: Session) => x.state === "up" || x.state === "connecting";
@@ -174,11 +179,8 @@ export const useSessions = create<Store>((set) => ({
       ),
     ),
   markUp: (id, backendId) =>
-    set((s) =>
-      patch(s, id, (x) =>
-        x.state === "connecting" ? { state: "up", restored: false, backendId: backendId ?? null } : {},
-      ),
-    ),
+    set((s) => patch(s, id, (x) => (x.state === "connecting" ? { state: "up", restored: false, backendId } : {}))),
+  setRetry: (id, retry) => set((s) => patch(s, id, () => ({ retry }))),
   applyEvent: (id, ev, attempt) =>
     set((s) =>
       patch(s, id, (x) => {
@@ -216,7 +218,7 @@ export const useSessions = create<Store>((set) => ({
           case "Closed":
             return x.state === "closed" || x.state === "idle"
               ? {}
-              : { state: "closed", reason: ev.data ?? null, ...NO_TITLE };
+              : { state: "closed", reason: ev.data ?? null, ...NO_TITLE, dropped: x.state === "up" };
         }
       }),
     ),

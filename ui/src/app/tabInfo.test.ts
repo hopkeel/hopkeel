@@ -28,6 +28,8 @@ const s = (p: Partial<Session>): Session => ({
   oscTitle: null,
   foreground: null,
   backendId: null,
+  dropped: false,
+  retry: null,
   ...p,
 });
 

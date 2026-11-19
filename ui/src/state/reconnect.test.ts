@@ -1,0 +1,130 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { cancelReconnect, DELAYS } from "./reconnect";
+import { useSessions } from "./sessions";
+import { setSetting } from "./tabs";
+
+const st = () => useSessions.getState();
+const sess = (id: string) => st().sessions[id];
+
+/** A session that was up and then lost its connection. */
+function drop(reason: string | null = "connection lost") {
+  const id = st().open({ hostId: "h1" });
+  st().markUp(id, "b");
+  st().applyEvent(id, { type: "Closed", data: reason });
+  return id;
+}
+const fail = (id: string, kind: string) => st().fail(id, { kind, message: kind });
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  useSessions.setState({ sessions: {} });
+  setSetting({ autoReconnect: true });
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+test("retries with backoff after a drop", () => {
+  const id = drop();
+  expect(sess(id)?.retry).toMatchObject({ n: 1 });
+  expect(sess(id)?.retry?.at).toBe(Date.now() + 2000);
+  vi.advanceTimersByTime(1999);
+  expect(sess(id)?.state).toBe("closed");
+  vi.advanceTimersByTime(1);
+  expect(sess(id)?.state).toBe("connecting");
+  expect(sess(id)?.attempt).toBe(1);
+  fail(id, "Io");
+  expect(sess(id)?.retry?.n).toBe(2);
+  vi.advanceTimersByTime(3999);
+  expect(sess(id)?.state).toBe("closed");
+  vi.advanceTimersByTime(1);
+  expect(sess(id)?.attempt).toBe(2);
+});
+
+test("a successful retry ends the run and a later drop starts again at 2 s", () => {
+  const id = drop();
+  vi.advanceTimersByTime(2000);
+  st().markUp(id, "b2");
+  expect(sess(id)?.retry).toBeNull();
+  st().applyEvent(id, { type: "Closed", data: "lost" });
+  expect(sess(id)?.retry?.n).toBe(1);
+  expect(vi.getTimerCount()).toBe(1);
+});
+
+test("no_auto_reconnect_after_auth_failure", () => {
+  const id = drop();
+  vi.advanceTimersByTime(2000);
+  fail(id, "AuthFailed");
+  expect(sess(id)?.retry).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(120_000);
+  expect(sess(id)?.state).toBe("closed");
+  expect(sess(id)?.attempt).toBe(1);
+});
+
+test("no retry after host key mismatch or rejection", () => {
+  for (const kind of ["HostKeyMismatch", "HostKeyRejected", "Cancelled"]) {
+    const id = drop();
+    vi.advanceTimersByTime(2000);
+    fail(id, kind);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(sess(id)?.attempt).toBe(1);
+  }
+});
+
+test("close cancels pending retry", () => {
+  const id = drop();
+  st().close(id);
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(60_000);
+  expect(sess(id)).toBeUndefined();
+});
+
+test("lock cancels pending retry", () => {
+  drop();
+  useSessions.setState({ sessions: {} });
+  expect(vi.getTimerCount()).toBe(0);
+});
+
+test("manual reconnect and Cancel stop the run", () => {
+  const a = drop();
+  st().reconnect(a);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(sess(a)?.retry).toBeNull();
+  const b = drop();
+  cancelReconnect(b);
+  expect(vi.getTimerCount()).toBe(0);
+  expect(sess(b)?.retry).toBeNull();
+  expect(sess(b)?.state).toBe("closed");
+});
+
+test("gives up after 6", () => {
+  const id = drop();
+  for (let i = 0; i < DELAYS.length; i++) {
+    expect(sess(id)?.retry).toMatchObject({ n: i + 1 });
+    vi.advanceTimersByTime(DELAYS[i] ?? 0);
+    expect(sess(id)?.attempt).toBe(i + 1);
+    fail(id, "Timeout");
+  }
+  expect(sess(id)?.retry).toEqual({ n: 6, at: 0 });
+  expect(vi.getTimerCount()).toBe(0);
+  vi.advanceTimersByTime(120_000);
+  expect(sess(id)?.attempt).toBe(6);
+});
+
+test("a clean exit, a failed first connect, the setting off and the local shell never retry", () => {
+  const exit = st().open({ hostId: "h1" });
+  st().markUp(exit, "b");
+  st().applyEvent(exit, { type: "Exit", data: 0 });
+  const never = st().open({ hostId: "h1" });
+  fail(never, "Io");
+  const local = st().open({ local: true });
+  st().markUp(local, "b");
+  st().applyEvent(local, { type: "Closed", data: null });
+  expect(vi.getTimerCount()).toBe(0);
+  setSetting({ autoReconnect: false });
+  vi.clearAllTimers(); // the settings save debounce
+  const off = drop();
+  expect(sess(off)?.retry).toBeNull();
+  expect(vi.getTimerCount()).toBe(0);
+});

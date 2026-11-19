@@ -46,6 +46,7 @@ function General() {
   const mode = useSettings((s) => s.connectRestored);
   const titles = useSettings((s) => s.programTitles);
   const detectOs = useSettings((s) => s.detectOs);
+  const autoReconnect = useSettings((s) => s.autoReconnect);
   const theme = useSyncExternalStore(onTheme, getTheme);
   return (
     <section aria-label="General settings" className="set-page">
@@ -145,6 +146,22 @@ function General() {
             aria-checked={detectOs}
             aria-label="Detect the remote OS"
             onClick={() => setSetting({ detectOs: !detectOs })}
+          />
+        </div>
+        <div className="set-row">
+          <div className="set-text">
+            <span className="set-label">Reconnect automatically</span>
+            <span className="set-note">
+              When a connection drops, try again after 2 s, 4 s, 8 s, 16 s and 30 s (twice), then stop. Never after you
+              exit, close the tab or lock, or when the login or host key is refused.
+            </span>
+          </div>
+          <button
+            className="set-switch"
+            role="switch"
+            aria-checked={autoReconnect}
+            aria-label="Reconnect automatically"
+            onClick={() => setSetting({ autoReconnect: !autoReconnect })}
           />
         </div>
       </div>

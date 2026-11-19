@@ -18,6 +18,7 @@ beforeEach(() => {
     local: LOCAL_DEFAULTS,
     programTitles: true,
     detectOs: true,
+    autoReconnect: false,
   });
   theme.setTheme("system");
 });
@@ -36,6 +37,7 @@ it("the restore switch and the connect radio persist on this device", async () =
     local: { shell: "", args: [], cwd: "" },
     programTitles: true,
     detectOs: true,
+    autoReconnect: false,
   });
   expect(screen.getByRole("radio", { name: /When I open the tab/ })).toBeChecked();
   await userEvent.click(screen.getByRole("radio", { name: /All at once after unlock/ }));
@@ -46,6 +48,7 @@ it("the restore switch and the connect radio persist on this device", async () =
     local: { shell: "", args: [], cwd: "" },
     programTitles: true,
     detectOs: true,
+    autoReconnect: false,
   });
   expect(screen.getByText(/never written to the vault/)).toBeInTheDocument();
 });

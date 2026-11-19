@@ -19,6 +19,8 @@ import { CommandPalette } from "../features/palette/CommandPalette";
 import { Settings } from "../features/settings/Settings";
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
+// oxlint-disable-next-line import/no-unassigned-import -- registers the auto-reconnect store subscription (tabs.ts cannot import it: cycle)
+import "../state/reconnect";
 import { activateTab, restoreTabs, selectTab } from "../state/tabs";
 import { onOpenEditor, setActive, toggleRail, useUi } from "../state/ui";
 import {

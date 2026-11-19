@@ -128,6 +128,21 @@
   padding: 24px;
 }
 
+/* Auto-reconnect status, on the closed card (z-index 2) near its foot. */
+.tv-retry {
+  position: absolute;
+  z-index: 3;
+  left: 0;
+  right: 0;
+  bottom: 24px;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  gap: 12px;
+  color: var(--text-dim);
+  font-size: 13px;
+}
+
 /* A restored tab that is not connected (Restore board). It sits on the terminal and so takes its frame tokens. */
 .tv-idle {
   position: absolute;
