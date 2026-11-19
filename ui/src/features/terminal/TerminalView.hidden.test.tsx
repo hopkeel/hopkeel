@@ -84,7 +84,7 @@ import { registerSideView, unregisterSideView } from "../sidepane/views";
 import { setTheme } from "../../theme/theme";
 import { EMPTY_TERM } from "../hosts/common";
 import { PaneTree } from "../panes/PaneTree";
-import { isUserInput, splitPane, usePanes } from "../panes/panes";
+import { isUserInput, markComposed, markUserInput, splitPane, usePanes } from "../panes/panes";
 import { TerminalView } from "./TerminalView";
 import { THEMES } from "./themes";
 
@@ -413,14 +413,29 @@ it("marks keys, paste, text input and IME commits as the user's input (what broa
   // An app shortcut does not reach the terminal and is not marked.
   keyHandlers[0]?.(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, shiftKey: true }));
   expect(isUserInput(id, "k")).toBe(false);
-  for (const type of ["paste", "input"]) {
-    region.dispatchEvent(new Event(type, { bubbles: true }));
-    expect(isUserInput(id, "text")).toBe(true);
-    await settle();
-  }
+  // Paste and text input go through real xterm listeners: see panes/paste.test.tsx.
   region.dispatchEvent(new CompositionEvent("compositionend", { data: "日本", bubbles: true }));
   await settle();
   expect(isUserInput(id, "\x1b[I")).toBe(false);
   expect(isUserInput(id, "日本")).toBe(true);
   expect(isUserInput(id, "日本")).toBe(false);
+});
+
+it("a pending IME commit match ends with the next key, or after a second", async () => {
+  vi.useFakeTimers();
+  try {
+    const id = "s-ime";
+    markComposed(id, "日本");
+    markUserInput(id);
+    await Promise.resolve();
+    expect(isUserInput(id, "日本")).toBe(false);
+    markComposed(id, "日本");
+    vi.advanceTimersByTime(1000);
+    expect(isUserInput(id, "日本")).toBe(false);
+    markComposed(id, "日本");
+    vi.advanceTimersByTime(999);
+    expect(isUserInput(id, "日本")).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
 });

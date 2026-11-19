@@ -12,7 +12,16 @@ import { IS_MAC } from "../../app/platform";
 import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
 import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
-import { focusNeighbor, markComposed, markUserInput, type Edge } from "../panes/panes";
+import {
+  focusNeighbor,
+  holdUserInput,
+  markComposed,
+  markUserInput,
+  pasteInput,
+  registerPaster,
+  releaseUserInput,
+  type Edge,
+} from "../panes/panes";
 import { IdleCard } from "./IdleCard";
 import "./terminal.css";
 import { termOptions } from "./termOptions";
@@ -105,12 +114,24 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
         markUserInput(sessionId);
         return true;
       });
-      // Paste and text input (emoji picker, dictation) reach xterm as DOM events on its textarea; marked in the
-      // capture phase, before xterm handles them. An IME commits on compositionend, emitted by xterm later.
-      const onUserEvent = () => markUserInput(sessionId);
+      // Paste (keyboard, middle-click, context menu) is taken here, before xterm, and pasted through xterm's own paste
+      // into this pane and each broadcast target (P33): every terminal brackets it per its own mode.
+      const unregisterPaster = registerPaster(sessionId, (text) => t.paste(text));
+      const onPaste = (e: ClipboardEvent) => {
+        const text = e.clipboardData?.getData("text/plain") ?? "";
+        e.preventDefault();
+        e.stopPropagation();
+        if (text) pasteInput(sessionId, text);
+      };
+      // Text input (emoji picker, dictation): held from the capture phase until after xterm's own listener on its
+      // textarea (listeners on one target run in registration order; microtasks run between them).
+      const onInput = () => holdUserInput(sessionId);
+      const onInputDone = () => releaseUserInput(sessionId);
+      // An IME commits on compositionend, emitted by xterm later.
       const onComposed = (e: CompositionEvent) => markComposed(sessionId, e.data);
-      el.addEventListener("paste", onUserEvent, true);
-      el.addEventListener("input", onUserEvent, true);
+      el.addEventListener("paste", onPaste, true);
+      el.addEventListener("input", onInput, true);
+      t.textarea?.addEventListener("input", onInputDone);
       el.addEventListener("compositionend", onComposed, true);
       // A hidden tab (display:none) measures 0x0; fitting then would shrink the remote PTY to 2x1.
       // A WebGL canvas can lose its pixels while hidden and fit() repaints nothing at an unchanged size,
@@ -132,8 +153,11 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       ro.observe(el);
       setTerm(t);
       return () => {
-        el.removeEventListener("paste", onUserEvent, true);
-        el.removeEventListener("input", onUserEvent, true);
+        unregisterPaster();
+        releaseUserInput(sessionId);
+        el.removeEventListener("paste", onPaste, true);
+        el.removeEventListener("input", onInput, true);
+        t.textarea?.removeEventListener("input", onInputDone);
         el.removeEventListener("compositionend", onComposed, true);
         clearTimeout(toastTimer);
         ro.disconnect();

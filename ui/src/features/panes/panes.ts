@@ -245,6 +245,29 @@ export function focusNeighbor(sessionId: string, edge: Edge): boolean {
   return true;
 }
 
+/** Each pane's xterm paste (its own bracketed-paste mode), registered by TerminalView. */
+const pasters = new Map<string, (text: string) => void>();
+export function registerPaster(id: string, paste: (text: string) => void) {
+  pasters.set(id, paste);
+  return () => void (pasters.get(id) === paste && pasters.delete(id));
+}
+/**
+ * The user pasted `text` into `from` (P33): it is pasted into `from`'s own terminal and, while broadcast is on and
+ * `from` is a target, into every other up target's terminal, so each applies its own bracketed-paste mode and no
+ * pane's brackets reach a shell that did not ask for them. Each terminal's paste then writes to its own backend.
+ */
+export function pasteInput(from: string, text: string) {
+  pasters.get(from)?.(text);
+  for (const t of otherTargets(from)) pasters.get(t)?.(text);
+}
+/** The tab's other broadcast targets whose session is up, when `from` is a target; else none. */
+function otherTargets(from: string): string[] {
+  const { sessions } = useSessions.getState();
+  const tab = sessions[from]?.tab;
+  const targets = (tab && usePanes.getState().broadcast[tab]) || [];
+  return targets.includes(from) ? targets.filter((t) => t !== from && sessions[t]?.state === "up") : [];
+}
+
 /** Each connected terminal's writer (its own ordered chain to the backend), registered by useSession. */
 const writers = new Map<string, (bytes: number[]) => void>();
 export function registerWriter(id: string, write: (bytes: number[]) => void) {
@@ -259,16 +282,28 @@ export function registerWriter(id: string, write: (bytes: number[]) => void) {
  */
 const typing = new Set<string>();
 export function markUserInput(id: string) {
+  composed.delete(id); // a key after a composition ends any pending commit match
   if (typing.has(id)) return;
   typing.add(id);
   queueMicrotask(() => typing.delete(id));
 }
-/** An IME's committed text: xterm emits it after compositionend, on a timer, so it is matched by its text. */
+/**
+ * An `input` event (emoji picker, dictation): the browser runs microtasks between the capture listener that marks it
+ * and xterm's listener on its textarea, so this mark is held until a listener registered after xterm's releases it.
+ */
+const held = new Set<string>();
+export const holdUserInput = (id: string) => void held.add(id);
+export const releaseUserInput = (id: string) => void held.delete(id);
+/** An IME's committed text: xterm emits it after compositionend, on a timer, so it is matched by its text (1 s). */
 const composed = new Map<string, string>();
-export const markComposed = (id: string, text: string) => void (text && composed.set(id, text));
+export function markComposed(id: string, text: string) {
+  if (!text) return;
+  composed.set(id, text);
+  setTimeout(() => composed.get(id) === text && composed.delete(id), 1000);
+}
 /** Whether `data`, just emitted by `id`'s terminal, came from the user (consumes a matching composition). */
 export function isUserInput(id: string, data: string): boolean {
-  if (typing.has(id)) return true;
+  if (typing.has(id) || held.has(id)) return true;
   if (composed.get(id) !== data) return false;
   composed.delete(id);
   return true;
@@ -281,12 +316,7 @@ export function isUserInput(id: string, data: string): boolean {
  */
 export function sendInput(from: string, bytes: number[], user = true) {
   writers.get(from)?.(bytes);
-  if (!user) return;
-  const { sessions } = useSessions.getState();
-  const tab = sessions[from]?.tab;
-  const targets = (tab && usePanes.getState().broadcast[tab]) || [];
-  if (!targets.includes(from)) return;
-  for (const t of targets) if (t !== from && sessions[t]?.state === "up") writers.get(t)?.(bytes);
+  if (user) for (const t of otherTargets(from)) writers.get(t)?.(bytes);
 }
 
 // Sessions that go (pane closed, tab closed, lock) leave the trees, focus and broadcast lists.
