@@ -479,6 +479,25 @@ mod tests {
         );
     }
 
+    /// M2: unlock runs only while `Locked` or `NeedsCode`; a second passphrase submit keeps the code wait as it is.
+    #[tokio::test]
+    async fn a_second_unlock_keeps_the_code_wait() {
+        let (_d, s) = unlocked().await;
+        assert_eq!(s.unlock(PASS.into()).unwrap_err().kind, "Conflict");
+        let _code = enable(&s);
+        s.lock().await.unwrap();
+        assert_eq!(s.unlock(PASS.into()).unwrap(), AppStatus::NeedsCode);
+        assert_eq!(submit(&s, "000000", NOW + 1000).unwrap(), CodeOutcome::Wrong);
+        assert_eq!(s.unlock(PASS.into()).unwrap(), AppStatus::NeedsCode);
+        assert_eq!(
+            guard(&s.needs_code).as_ref().map(|n| n.failures),
+            Some(1),
+            "not reset"
+        );
+        assert_eq!(s.unlock("wrong".into()).unwrap_err().kind, "WrongPassphrase");
+        assert_eq!(s.app_status(), AppStatus::NeedsCode);
+    }
+
     #[tokio::test]
     async fn a_damaged_file_fails_closed() {
         let (_d, s) = unlocked().await;

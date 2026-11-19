@@ -166,10 +166,20 @@ impl AppState {
     }
 
     /// `Unlocked`, or `NeedsCode` when two-step is on: the key store is then held in memory only and the vault stays
-    /// closed until `submit_unlock_code`. A damaged two-step file fails the unlock (`UnlockCodeDamaged`).
+    /// closed until `submit_unlock_code`. A damaged two-step file fails the unlock (`UnlockCodeDamaged`). Only while
+    /// `Locked` or `NeedsCode`; in `NeedsCode` a correct passphrase (a double submit) leaves the code wait, and its
+    /// failure count, as it is.
     pub fn unlock(&self, passphrase: String) -> Result<AppStatus> {
         let passphrase = SecretString::from(passphrase);
+        let _writer = guard(&self.key_file_lock);
+        let status = self.app_status();
+        if !matches!(status, AppStatus::Locked | AppStatus::NeedsCode) {
+            return Err(AppError::new("Conflict", "Hopline is not locked"));
+        }
         let keys = KeyStore::unlock(&self.paths.keys, &passphrase)?;
+        if status == AppStatus::NeedsCode {
+            return Ok(AppStatus::NeedsCode);
+        }
         if UnlockCode::is_on(&self.paths.keys)? {
             let code = UnlockCode::load(&self.paths.keys, &keys)?;
             *guard(&self.needs_code) = Some(crate::state::NeedsCode {
