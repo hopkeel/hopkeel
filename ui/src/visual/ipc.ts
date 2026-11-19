@@ -123,6 +123,14 @@ mockIPC(
       if (data instanceof Channel) setTimeout(() => data.onmessage(enc.encode(LOCAL_SCREEN).buffer), 50);
       return `backend-${next++}`;
     }
+    if (cmd === "change_passphrase") {
+      // Task 30: "wrong" as the current passphrase shows the wrong-current state.
+      const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
+      if (a.currentPassphrase === "wrong") {
+        return Promise.reject({ kind: "WrongPassphrase", message: "Current passphrase is incorrect", details: null });
+      }
+      return null;
+    }
     if (cmd === "connect") {
       // The states scenario keeps staging-web connecting.
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};

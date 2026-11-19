@@ -1,4 +1,4 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -136,8 +136,9 @@ if (scenario === "states") {
     const local = s.open({ local: true });
     focus = scenario === "local" ? local : null;
   }
-} else if (scenario === "settings" || scenario === "identity") {
+} else if (scenario === "settings" || scenario === "identity" || scenario === "security") {
   // identity: New identity in the Keychain (auth = key, Key source = Generate new). settings: Settings › General.
+  // security: Settings › Security (Task 30); the capture script opens the dialog.
 } else {
   const prod = s.open({ hostId: "h-prod-db" }, "prod-db");
   const stg = s.open({ hostId: "h-staging" }, "staging-web");
@@ -167,6 +168,15 @@ const openSettings = () => {
   useUi.getState().openTool("tool:settings");
   requestAnimationFrame(openSettings);
 };
+const openSecurity = () => {
+  const nav = document.querySelector<HTMLButtonElement>(".set-nav-item:nth-child(2)");
+  if (!nav) {
+    useUi.getState().openTool("tool:settings");
+    return void requestAnimationFrame(openSecurity);
+  }
+  nav.click();
+  ready();
+};
 const settle = () => {
   const tab = focus ? document.getElementById(`tab-${focus}`) : document.getElementById("tab-hosts");
   if (!tab) return void requestAnimationFrame(settle);
@@ -175,6 +185,7 @@ const settle = () => {
   if (scenario === "identity") openIdentity();
   else if (scenario === "restore") restored();
   else if (scenario === "settings") openSettings();
+  else if (scenario === "security") openSecurity();
   else if (scenario === "local-settings") {
     useUi.setState({ settingsFocus: "local" });
     openSettings();
