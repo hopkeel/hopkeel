@@ -193,9 +193,15 @@ fn quick_hop(user: &str, host: &str, port: u16) -> Hop {
     }
 }
 
-/// Unacked output above which the pump stops pulling shell output. The backlog then waits
-/// in the core's per-shell queue, whose 64 MiB cap closes the shell with "output buffer
-/// overflow"; russh's session loop is never blocked.
+/// Unacked output above which the pump stops pulling shell output. What happens to the
+/// backlog then depends on the transport:
+/// - SSH: it waits in the core's per-shell queue, whose 64 MiB cap closes the shell with
+///   "output buffer overflow". The queue cannot push back instead, because russh runs every
+///   channel of a connection (other tabs, jump routes, tunnels) on one session loop: blocking
+///   it for one stalled tab would stall them all.
+/// - Local: the pty reader blocks on its small bounded queue, the kernel's pty buffer fills
+///   and the shell blocks on write. Nothing else shares that pipe, so nothing is closed or
+///   dropped.
 pub const HIGH_WATER: usize = 16 * 1024 * 1024;
 
 /// Output sent to the webview that xterm has not yet written (acked via `session_ack`).
