@@ -42,7 +42,7 @@ export function Confirm({
   onClose,
 }: {
   title: string;
-  body: string;
+  body?: string;
   action: string;
   onConfirm: () => Promise<string | null>;
   onClose: () => void;
@@ -50,7 +50,7 @@ export function Confirm({
   const [err, setErr] = useState<string | null>(null);
   return (
     <Modal title={title} onClose={onClose}>
-      <p>{body}</p>
+      {body && <p>{body}</p>}
       {err && (
         <p role="alert" className="err">
           {err}

@@ -116,8 +116,8 @@ it("closing a tab with live transfers asks, then cancels them and closes", async
   render(<Shell />);
   act(() => useUi.getState().closeTab(prod));
   const dlg = await screen.findByRole("dialog");
-  expect(dlg).toHaveTextContent("Close prod-db and stop 2 transfers?");
-  expect(dlg).toHaveTextContent("Partial files are kept.");
+  expect(within(dlg).getByRole("heading")).toHaveTextContent(/^Close prod-db and stop 2 transfers\?$/);
+  expect(dlg).not.toHaveTextContent("Partial files");
   expect(useSessions.getState().sessions[prod]).toBeDefined();
   await userEvent.click(within(dlg).getByRole("button", { name: "Close and stop" }));
   await waitFor(() => expect(useSessions.getState().sessions[prod]).toBeUndefined());

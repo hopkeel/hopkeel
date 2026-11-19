@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Menu } from "@base-ui/react/menu";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -104,6 +104,9 @@ it("maximize hides canvas and Esc restores", async () => {
   expect(screen.queryByRole("button", { name: "+ Add view" })).toBeNull();
   // Hidden by maximize, still mounted (R-19).
   expect(screen.getByText("two").closest("[data-region]")?.hasAttribute("hidden")).toBe(true);
+  // Maximize hands focus to Restore on the next animation frame; Esc only reaches the pane once it is there.
+  // Waiting for it keeps the test from racing that frame (it failed when this file ran alone).
+  await waitFor(() => expect(screen.getByRole("button", { name: "Restore" })).toHaveFocus());
   await user.keyboard("{Escape}");
   expect(pane()?.max).toBeNull();
 });

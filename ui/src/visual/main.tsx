@@ -1,4 +1,4 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local|tunnels|tunnels-editor|sidepane|sidepane-max|files|files-transfers`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local|tunnels|tunnels-editor|sidepane|sidepane-max|files|files-transfers|files-attention`): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -190,6 +190,20 @@ if (scenario === "states") {
 } else if (scenario === "settings" || scenario === "identity" || scenario.startsWith("security")) {
   // identity: New identity in the Keychain (auth = key, Key source = Generate new). settings: Settings › General.
   // security: Settings › Security (Task 30); the capture script opens the dialog.
+} else if (scenario === "files-attention") {
+  // P23: prod-db (active, pane closed) and staging-web (background) each wait on a conflict answer: the title bar's
+  // amber pill, and the amber dot on staging-web's tab.
+  useUi.setState({ railOpen: false });
+  const stg = s.open({ hostId: "h-staging" }, "staging-web");
+  up(stg, ["jump-stg", "staging-web"]);
+  focus = s.open({ hostId: "h-prod-db" }, "prod-db");
+  up(focus, ["bastion-eu", "db-jump", "prod-db"]);
+  const conflict = { type: "Conflict", data: { name: "current", existing_size: 10, existing_mtime: null } } as const;
+  for (const [tab, id] of [
+    [focus, "c1"],
+    [stg, "c2"],
+  ] as const)
+    applyTransfer(tab, "b1", { id, label: "current", dir: "Up", state: conflict }, "/srv/app/releases");
 } else if (scenario.startsWith("files")) {
   // Task 10: the real Files view (mocked SFTP) in the Sidepane board's frame, above a stand-in Docker region.
   // files-transfers adds board 4's transfers block (two running, one queued).

@@ -13,7 +13,6 @@ export function CloseConfirm({ onClose }: { onClose: (tabId: string) => void }) 
   return (
     <Confirm
       title={`Close ${title} and stop ${n} ${n === 1 ? "transfer" : "transfers"}?`}
-      body="Partial files are kept."
       action="Close and stop"
       onConfirm={async () => {
         const ids = liveTransfers(useFiles.getState().rows, tabId).map((r) => r.id);
