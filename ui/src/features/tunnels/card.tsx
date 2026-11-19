@@ -3,6 +3,7 @@ import type { RailCard } from "../rail/cards";
 import "./tunnels.css";
 import { isLive, runningByHost, startTunnel, stopTunnel, useTunnels } from "./store";
 import { remoteText } from "../../app/remoteText";
+import { IconButton } from "../../app/icons";
 
 const LETTER = { local: "L", remote: "R", dynamic: "D" } as const;
 
@@ -24,14 +25,19 @@ function TunnelsCard({ hostId }: { hostId: string }) {
               <span className="mono">
                 {r.kind === "dynamic" ? "SOCKS" : `→ ${r.target_host ?? ""}:${r.target_port ?? ""}`}
               </span>
-              <button
-                type="button"
-                className="link-btn"
-                aria-label={`${live ? "Stop" : "Start"} ${r.label}`}
-                onClick={() => void (live ? stopTunnel(r) : startTunnel(r))}
-              >
-                {live ? "Stop" : "Start"}
-              </button>
+              {live ? (
+                <button
+                  type="button"
+                  className="link-btn"
+                  aria-label={`Stop ${r.label}`}
+                  onClick={() => void stopTunnel(r)}
+                >
+                  Stop
+                </button>
+              ) : (
+                // A-08: Start is a per-row icon (rule 5); Stop disconnects, so it stays text (rule 2).
+                <IconButton icon="play" label={`Start ${r.label}`} onClick={() => void startTunnel(r)} />
+              )}
               {r.error && <span className="warn-text tun-note rail-tun-err">{remoteText(r.error)}</span>}
             </dd>
           </div>

@@ -42,7 +42,7 @@ it("TunnelsTab filters Running and Errors", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Errors 1" }));
   expect(within(table).getAllByRole("row")).toHaveLength(2);
   expect(within(table).getByText("Server refused the remote port")).toBeInTheDocument();
-  await userEvent.click(within(table).getByRole("button", { name: "Retry" }));
+  await userEvent.click(within(table).getByRole("button", { name: "Retry web" }));
   expect(commands.startTunnel).toHaveBeenCalledWith("b", "h1", false, expect.anything());
   await userEvent.click(screen.getByRole("button", { name: "All 3" }));
   expect(within(table).getAllByRole("row")).toHaveLength(4);
@@ -58,7 +58,7 @@ it("public bind asks for confirmation", async () => {
     </>,
   );
   await screen.findByText("0.0.0.0:15432 → 127.0.0.1:5432");
-  await userEvent.click(screen.getByRole("button", { name: "Start" }));
+  await userEvent.click(screen.getByRole("button", { name: "Start pg" }));
   const dlg = await screen.findByRole("dialog");
   expect(dlg).toHaveTextContent("Listen on all networks?");
   expect(dlg).toHaveTextContent("Anyone who can reach this computer can use this tunnel.");

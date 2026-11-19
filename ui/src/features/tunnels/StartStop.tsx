@@ -1,10 +1,20 @@
 import type { TunnelDto } from "../../bindings";
 import { isLive, startTunnel, stopTunnel } from "./store";
+import { IconButton } from "../../app/icons";
 
-/** Start, Stop or Retry for one row, as on the boards. */
-export function StartStop({ r }: { r: TunnelDto }) {
+/** Start, Stop or Retry for one row, as on the boards. `row`: a list row outside a dialog, where Start and Retry
+ * are icons (A-08 rule 5); Stop disconnects live forwards, so it stays text (rule 2), as does all of it in a dialog. */
+export function StartStop({ r, row }: { r: TunnelDto; row?: boolean }) {
   const live = isLive(r.state);
   const label = live ? "Stop" : r.state === "error" ? "Retry" : "Start";
+  if (row && !live)
+    return (
+      <IconButton
+        icon={label === "Retry" ? "refresh" : "play"}
+        label={`${label} ${r.label}`}
+        onClick={() => void startTunnel(r)}
+      />
+    );
   return (
     <button
       type="button"

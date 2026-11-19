@@ -8,6 +8,7 @@ import { StartStop, stateText } from "./StartStop";
 import { bytes, isLive, KIND_LABEL, rowKey, specText, useTunnels } from "./store";
 import type { TunnelDto } from "../../bindings";
 import { remoteText } from "../../app/remoteText";
+import { Icon } from "../../app/icons";
 
 type Filter = "all" | "running" | "errors";
 const KEEP: Record<Filter, (r: TunnelDto) => boolean> = {
@@ -40,6 +41,7 @@ export function TunnelsTab() {
           ))}
         </div>
         <button className="btn btn-sm btn-primary" onClick={() => setPicking(true)}>
+          <Icon name="add" />
           New tunnel
         </button>
       </div>
@@ -105,7 +107,7 @@ function TunnelRow({ r, failed }: { r: TunnelDto; failed?: string }) {
       </td>
       <td className="dim tun-traffic">{moving ? `↓ ${bytes(r.down)} ↑ ${bytes(r.up)}` : "—"}</td>
       <td className="tun-act">
-        <StartStop r={r} />
+        <StartStop r={r} row />
       </td>
     </tr>
   );
