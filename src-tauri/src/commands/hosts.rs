@@ -404,7 +404,12 @@ impl AppState {
             &crate::commands::sftp::protected(&self.paths),
             &crate::commands::sftp::resolve(&target),
         )?;
-        let rep = self.with(|u| Ok(export_core(&u.vault, &ids)?))?;
+        let rep = self.with(|u| {
+            if !ids.iter().any(|i| u.vault.host(*i).is_some()) {
+                return Err(AppError::invalid("no hosts selected"));
+            }
+            Ok(export_core(&u.vault, &ids)?)
+        })?;
         if rep.written == 0 {
             let why: Vec<String> = rep
                 .skipped

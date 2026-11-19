@@ -14,6 +14,7 @@ use std::fmt::Write;
 use serde::Serialize;
 
 use crate::model::*;
+use crate::vault::paths::slugify;
 use crate::vault::Vault;
 use crate::Result;
 
@@ -145,10 +146,22 @@ fn names(blocks: &[Block]) -> HashMap<EntityId, String> {
     }
     dup.sort_by_key(|b| (b.folder.clone(), b.id.to_string()));
     for b in dup {
-        let base = if b.folder.is_empty() {
+        // Folder names allow almost anything; only the slug alphabet is safe in a Host pattern or ProxyJump list.
+        let dir: Vec<String> = b
+            .folder
+            .iter()
+            .map(|s| {
+                if s.chars().any(|c| c.is_ascii_alphanumeric()) {
+                    slugify(s)
+                } else {
+                    "f".into()
+                }
+            })
+            .collect();
+        let base = if dir.is_empty() {
             format!("root-{}", b.slug)
         } else {
-            format!("{}-{}", b.folder.join("-"), b.slug)
+            format!("{}-{}", dir.join("-"), b.slug)
         };
         let mut name = base.clone();
         let mut n = 2;
@@ -226,7 +239,6 @@ fn block(v: &Vault, id: EntityId) -> std::result::Result<Block, ExportNote> {
     };
     let tunnels = v.tunnels_for_host(id);
     let mut fields: Vec<&str> = vec![&h.slug, &h.hostname];
-    fields.extend(folder.iter().map(String::as_str));
     fields.extend(user.as_deref());
     fields.extend(key_slug.as_deref());
     fields.extend(jump_slugs.iter().copied());
@@ -497,6 +509,69 @@ mod tests {
         let (a, s) = (get("app"), get("staging-web"));
         assert_eq!(s.hostname, "staging.example.com");
         assert_eq!(a.jump, Some(vec![s.id]));
+    }
+
+    #[test]
+    fn folder_names_are_slugified_and_validated_only_when_used() {
+        let mut e = env();
+        let mut ids = vec![];
+        for (i, f) in ["Prod *", "a,b", "!x", "***"].iter().enumerate() {
+            ids.push(e.add(&[f], host("web", &format!("h{i}.example.com"))));
+        }
+        let mut h = host("app", "app.example.com");
+        h.jump = Some(vec![ids[1], ids[2]]);
+        ids.push(e.add(&[], h));
+        let rep = export_ssh_config(&e.v, &ids).unwrap();
+        for n in ["prod-web", "a-b-web", "x-web", "f-web"] {
+            assert_eq!(
+                rep.text.matches(&format!("Host {n}\n")).count(),
+                1,
+                "{}",
+                rep.text
+            );
+        }
+        assert!(
+            rep.text.contains("ProxyJump a-b-web,x-web\n"),
+            "{}",
+            rep.text
+        );
+        assert!(!rep.text.contains("Host *"));
+        // A quote in a folder name only matters when the name is derived from it.
+        let solo = e.add(&["say \"hi\""], host("solo", "s.example.com"));
+        let rep = export_ssh_config(&e.v, &[solo]).unwrap();
+        assert_eq!(rep.written, 1, "{:?}", rep.skipped);
+        let dup = e.add(&["say \"hi\""], host("web", "d.example.com"));
+        let rep = export_ssh_config(&e.v, &[dup, ids[0]]).unwrap();
+        assert_eq!(rep.written, 2, "{:?}", rep.skipped);
+        assert!(rep.text.contains("Host say-hi-web\n"));
+    }
+
+    #[test]
+    fn unique_slug_colliding_with_a_derived_name_gets_a_suffix() {
+        let mut e = env();
+        let plain = e.add(&[], host("prod-web", "p.example.com"));
+        let prod = e.add(&["prod"], host("web", "prod.example.com"));
+        let staging = e.add(&["staging"], host("web", "staging.example.com"));
+        let mut h = host("app", "app.example.com");
+        h.jump = Some(vec![prod, staging]);
+        let app = e.add(&[], h);
+        let rep = export_ssh_config(&e.v, &[plain, app]).unwrap();
+        for n in ["prod-web", "prod-web-2", "staging-web"] {
+            assert_eq!(
+                rep.text.matches(&format!("Host {n}\n")).count(),
+                1,
+                "{}",
+                rep.text
+            );
+        }
+        // The unique slug keeps its name; the derived one is suffixed.
+        let at = rep.text.find("Host prod-web-2\n").unwrap();
+        assert!(rep.text[at..].contains("prod.example.com"));
+        assert!(
+            rep.text.contains("ProxyJump prod-web-2,staging-web\n"),
+            "{}",
+            rep.text
+        );
     }
 
     #[test]
