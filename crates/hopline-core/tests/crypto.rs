@@ -458,3 +458,18 @@ fn change_passphrase_refuses_a_symlinked_key_file() {
         .file_type()
         .is_symlink());
 }
+
+#[test]
+fn change_passphrase_removes_stale_backups_and_temps() {
+    let kd = TempDir::new().unwrap();
+    let (_, rk) = KeyStore::create_with_work_factor(kd.path(), &pass("old"), "n", WF).unwrap();
+    KeyStore::recover_with_work_factor(kd.path(), rk.display(), &pass("mid"), None, WF).unwrap();
+    assert_eq!(baks(kd.path()).len(), 1, "recover keeps the old key file");
+    fs::write(kd.path().join(".device.age.01JUNK.tmp"), b"half").unwrap();
+    change(kd.path(), "mid", "correct horse battery").unwrap();
+    assert!(baks(kd.path()).is_empty());
+    assert_eq!(
+        listing(kd.path()),
+        ["device.age", "device.pub.toml", "recovery.pub"]
+    );
+}

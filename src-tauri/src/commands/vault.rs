@@ -128,6 +128,7 @@ impl AppState {
 
     pub fn setup(&self, passphrase: String, device_name: String) -> Result<RecoveryText> {
         let passphrase = SecretString::from(passphrase);
+        let _writer = guard(&self.key_file_lock);
         if self.app_status() != AppStatus::Setup {
             return Err(AppError::new("Conflict", "Hopline is already set up"));
         }
@@ -172,6 +173,7 @@ impl AppState {
     ) -> Result<()> {
         let recovery_key = SecretString::from(recovery_key);
         let passphrase = SecretString::from(new_passphrase);
+        let _writer = guard(&self.key_file_lock);
         if self.app_status() != AppStatus::Locked {
             return Err(AppError::new(
                 "Conflict",
@@ -210,6 +212,7 @@ impl AppState {
     /// and sessions stay open (the in-memory key store is unchanged). Like unlock, wrong attempts are not rate-limited.
     pub fn change_passphrase(&self, current: String, new: String) -> Result<()> {
         let (current, new) = (SecretString::from(current), SecretString::from(new));
+        let _writer = guard(&self.key_file_lock);
         self.with(|_| Ok(()))?;
         check_new_passphrase(&new)?;
         if current.expose_secret() == new.expose_secret() {
@@ -763,6 +766,33 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.kind, "Locked");
         assert_eq!(s.passphrase_age_days().unwrap_err().kind, "Locked");
+    }
+
+    /// Two overlapping changes from the same current passphrase: the key-file lock serialises them, so the second
+    /// proves the old passphrase against the new file and fails; exactly one new passphrase is in effect.
+    #[tokio::test]
+    async fn overlapping_changes_cannot_both_succeed() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let threads: Vec<_> = ["first new passphrase", "second new passphrase"]
+            .into_iter()
+            .map(|new| {
+                let s = s.clone();
+                std::thread::spawn(move || {
+                    (
+                        new,
+                        s.change_passphrase("correct horse battery".into(), new.into()),
+                    )
+                })
+            })
+            .collect();
+        let results: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        let won: Vec<_> = results.iter().filter(|(_, r)| r.is_ok()).collect();
+        assert_eq!(won.len(), 1, "exactly one change succeeds");
+        let lost = results.iter().find(|(_, r)| r.is_err()).unwrap();
+        assert_eq!(lost.1.as_ref().unwrap_err().kind, "WrongPassphrase");
+        s.lock().await.unwrap();
+        s.unlock(won[0].0.into()).unwrap();
     }
 
     #[tokio::test]

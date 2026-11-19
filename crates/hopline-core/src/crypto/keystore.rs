@@ -177,35 +177,42 @@ fn seal(payload: &[u8], passphrase: &SecretString, log_n: Option<u8>) -> Result<
     Ok(out)
 }
 
-/// Atomically replace `dir/name` with `bytes`. The original is hard-linked to a unique backup first, so `name` exists
-/// at every moment; the fsynced temp is renamed over it and the directory synced. If that sync fails the backup is put
-/// back (and kept if that fails too). `rename` is `fs::rename` outside tests.
+/// Atomically replace `dir/name` with `bytes`: an fsynced temp is renamed over it, so `name` holds the old bytes or
+/// the new ones at every moment, then the directory is synced. Once the rename succeeds the new file is live, so a
+/// failed directory sync is not reported as a failure (there is no warning path in core). `rename` is `fs::rename`
+/// outside tests.
 fn replace(
     dir: &Path,
     name: &str,
     bytes: &[u8],
     rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    let (tmp, dst) = (tmp_for(dir, name), dir.join(name));
-    let backup = dir.join(format!("{name}.{}.bak", ulid::Ulid::generate()));
-    let mut keep_backup = false;
-    let res = (|| -> std::io::Result<()> {
-        write_tmp(&tmp, bytes)?;
-        // shortcut: needs a filesystem with hard links (not FAT/exFAT), as `create` does.
-        fs::hard_link(&dst, &backup)?;
-        // A failed rename-over leaves the old file in place; only a failed sync after it needs the rollback.
-        rename(&tmp, &dst)?;
-        if let Err(e) = sync_dir(dir) {
-            keep_backup = fs::rename(&backup, &dst).is_err();
-            return Err(e);
-        }
-        Ok(())
-    })();
-    let _ = fs::remove_file(&tmp);
-    if !keep_backup {
-        let _ = fs::remove_file(&backup);
+    let tmp = tmp_for(dir, name);
+    let res = write_tmp(&tmp, bytes).and_then(|()| rename(&tmp, &dir.join(name)));
+    if res.is_err() {
+        let _ = fs::remove_file(&tmp); // best effort; the next change removes it
     }
-    res
+    res?;
+    let _ = sync_dir(dir);
+    Ok(())
+}
+
+/// Removes key-file leftovers in `dir`: `.device.age.*.tmp` from an interrupted write and `device.age.*.bak` (a key
+/// sealed under an earlier passphrase, e.g. kept by `recover`). A failure is returned, naming the file only.
+fn remove_leftovers(dir: &Path) -> Result<()> {
+    for e in fs::read_dir(dir)? {
+        let e = e?;
+        let n = e.file_name();
+        let n = n.to_string_lossy();
+        let tmp = n.starts_with(&format!(".{DEVICE_FILE}.")) && n.ends_with(".tmp");
+        let bak = n.starts_with(&format!("{DEVICE_FILE}.")) && n.ends_with(".bak");
+        if (tmp || bak) && e.file_type()?.is_file() {
+            fs::remove_file(e.path()).map_err(|err| {
+                CoreError::Conflict(format!("could not remove {}: {err}", e.path().display()))
+            })?;
+        }
+    }
+    Ok(())
 }
 
 fn fresh(name: &str, passphrase: &SecretString, log_n: Option<u8>) -> Result<Fresh> {
@@ -393,7 +400,8 @@ impl KeyStore {
 
     /// Re-seal `dir/device.age` (the same age identity and SSH key) under `new`, after proving `current` exactly as
     /// `unlock` does (same errors). Device id, `device.pub.toml` and `recovery.pub` are untouched; nothing in any vault
-    /// changes. The file is replaced atomically: a crash leaves the old file or the new one.
+    /// changes. The file is replaced atomically: a crash leaves the old file or the new one. Leftover temp and `.bak`
+    /// key files (including the one `recover` keeps) are removed first, since a backup is sealed under an old passphrase.
     pub fn change_passphrase(dir: &Path, current: &SecretString, new: &SecretString) -> Result<()> {
         Self::change_inner(dir, current, new, None)
     }
@@ -426,6 +434,7 @@ impl KeyStore {
             ));
         }
         let (_, payload) = Self::open(dir, current)?;
+        remove_leftovers(dir)?;
         let sealed = seal(&payload, new, log_n)?;
         Ok(replace(dir, DEVICE_FILE, &sealed, |a, b| fs::rename(a, b))?)
     }
@@ -556,14 +565,40 @@ mod tests {
         let fail = |_: &Path, _: &Path| Err(std::io::Error::other("injected"));
         assert!(replace(d.path(), "f", b"new", fail).is_err());
         assert_eq!(fs::read(d.path().join("f")).unwrap(), b"old");
-        assert_eq!(
-            fs::read_dir(d.path()).unwrap().count(),
-            1,
-            "no temp or backup"
-        );
+        assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1, "no temp left");
 
         replace(d.path(), "f", b"new", |a, b| fs::rename(a, b)).unwrap();
         assert_eq!(fs::read(d.path().join("f")).unwrap(), b"new");
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn leftovers_are_removed_and_nothing_else() {
+        let d = tempfile::tempdir().unwrap();
+        for n in [
+            "device.age",
+            "device.pub.toml",
+            "recovery.pub",
+            "device.age.01J.bak",
+            ".device.age.01J.tmp",
+            ".device.pub.toml.01J.tmp",
+        ] {
+            fs::write(d.path().join(n), b"x").unwrap();
+        }
+        remove_leftovers(d.path()).unwrap();
+        let mut left: Vec<_> = fs::read_dir(d.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        left.sort();
+        assert_eq!(
+            left,
+            [
+                ".device.pub.toml.01J.tmp",
+                "device.age",
+                "device.pub.toml",
+                "recovery.pub"
+            ]
+        );
     }
 }

@@ -113,6 +113,8 @@ pub struct AppState {
     pub prompt_timeout: Duration,
     /// Serialises the read-modify-write of `recent.json`.
     pub recent_lock: Mutex<()>,
+    /// Held for a whole setup, recover or passphrase change, so two writers of `device.age` never overlap.
+    pub key_file_lock: Mutex<()>,
 }
 
 /// Runs `f` on the blocking pool: vault commits, scrypt and key generation must not stall
@@ -155,6 +157,7 @@ impl AppState {
             prompts: Arc::default(),
             prompt_timeout: PROMPT_TIMEOUT,
             recent_lock: Mutex::new(()),
+            key_file_lock: Mutex::new(()),
         }
     }
 
