@@ -14,6 +14,8 @@ import "./theme/tokens.css";
 import "./theme/motion.css";
 import "./theme/controls.css";
 import { App } from "./app/App";
+// oxlint-disable-next-line import/no-unassigned-import -- registers the built-in extensions on load
+import "./extensions";
 import { initTheme } from "./theme/theme";
 import React from "react";
 import { createRoot } from "react-dom/client";

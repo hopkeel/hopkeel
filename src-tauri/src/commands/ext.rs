@@ -43,7 +43,20 @@ type Row = (&'static str, &'static str, &'static [ArgKind], &'static str);
 
 /// Every command an extension may run. A row's output that is parsed should end in `2>/dev/null`:
 /// stderr arrives mixed into `stdout`.
-pub static ALLOWED: &[Row] = &[];
+pub static ALLOWED: &[Row] = &[
+    // Host Stats: memory, mounts, load and the busiest processes in one call, between `@@` marker
+    // lines. `sh -c` so a fish or csh login shell runs it too; procps `ps` sorts by CPU, busybox has
+    // only `top`. No `{`: only `{digits}` is a placeholder, but this stays plain on purpose.
+    (
+        "hoststats",
+        "probe",
+        &[],
+        "sh -c 'echo @@mem; cat /proc/meminfo; echo @@df; df -kP; echo @@load; cat /proc/loadavg; \
+         echo @@ps; if ps -eo pid,pcpu,pmem,comm --sort=-pcpu >/dev/null 2>&1; \
+         then ps -eo pid,pcpu,pmem,comm --sort=-pcpu | head -n 6; else top -b -n 1 | head -n 20; fi' \
+         2>/dev/null",
+    ),
+];
 
 /// Rows for this module's tests only (the `direct` fixture runs them).
 #[cfg(test)]
@@ -411,5 +424,37 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.kind, "InvalidInput");
+    }
+
+    /// Live: the Host Stats probe runs on the alpine (busybox) fixture, prints every marker and the
+    /// busybox `top` table, and its stdout is not polluted by stderr.
+    #[tokio::test]
+    async fn hoststats_probe_runs_on_alpine_fixture() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let host = direct_host(&s).await;
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let o = s
+            .ext_exec(
+                auto,
+                RouteTarget::Host(host),
+                "hoststats".into(),
+                "probe".into(),
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert_eq!((o.exit, o.truncated), (Some(0), false), "{}", o.stdout);
+        let marks: Vec<&str> = o.stdout.lines().filter(|l| l.starts_with("@@")).collect();
+        assert_eq!(marks, ["@@mem", "@@df", "@@load", "@@ps"]);
+        for want in ["MemTotal:", "Mounted on", "PID", "COMMAND"] {
+            assert!(o.stdout.contains(want), "{want}: {}", o.stdout);
+        }
     }
 }

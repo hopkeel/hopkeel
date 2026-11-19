@@ -1,7 +1,7 @@
 import { setOption } from "../../extensions/prefs";
 import { setExtensionOn, setViewVisible, useExtensionPrefs } from "../../extensions/registry";
 import type { ExtensionManifest, OptionSpec, OptionValue } from "../../extensions/types";
-import { setHidden, useRailPrefs } from "../rail/prefs";
+import { isHidden, setHidden, useRailPrefs } from "../rail/prefs";
 import { ExtIcon, ExtMenu } from "./ExtMenu";
 import { WhereItRuns } from "./WhereItRuns";
 
@@ -60,7 +60,7 @@ export function ExtensionPage({ m, onReport }: { m: ExtensionManifest; onReport:
         id,
         title: c.title,
         where: "rail card",
-        visible: !railHidden[id],
+        visible: !isHidden(railHidden, { id, defaultHidden: c.defaultHidden }),
         set: (v: boolean) => setHidden([id], !v),
       };
     }),

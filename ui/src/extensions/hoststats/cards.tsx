@@ -1,0 +1,161 @@
+import { useEffect, type ReactNode } from "react";
+import { commands } from "../../bindings";
+import type { Session } from "../../state/sessions";
+import { useUi } from "../../state/ui";
+import type { ExtRailCard } from "../types";
+import { extensionSignal, useExtensionPrefs } from "../registry";
+import { useExtVersion } from "../prefs";
+import { errText } from "../../state/hosts";
+import { parseProbe, type HostStats } from "./parse";
+
+export const ID = "hoststats";
+type Entry = { stats: HostStats | null; error?: string };
+/** Latest probe by backend session id. Card summaries are plain functions, so they read this directly. */
+const results = new Map<string, Entry>();
+const startedAt = new Map<string, number>();
+
+/** Test seam: forgets every result. */
+export const resetStats = () => {
+  results.clear();
+  startedAt.clear();
+};
+
+/** One probe per session per interval, shared by the three cards: a sibling that just ran makes this a no-op. */
+async function probe(key: string, ms: number, sig: AbortSignal) {
+  const last = startedAt.get(key);
+  if (last !== undefined && Date.now() - last < ms / 2) return;
+  startedAt.set(key, Date.now());
+  let e: Entry;
+  try {
+    e = { stats: parseProbe((await commands.extExec({ Session: key }, ID, "probe", [])).stdout) };
+  } catch (err) {
+    e = { stats: null, error: errText(err) };
+  }
+  if (sig.aborted) return;
+  results.set(key, e);
+  // The rail follows this counter, so the summaries (plain functions) redraw with the new numbers.
+  useExtVersion.setState((v) => ({ version: v.version + 1 }));
+}
+
+const keyOf = (s: Session | undefined) => (s && s.state === "up" && !s.target.local ? s.backendId : null);
+
+/** Polls while this card is on screen (mounted by the rail) and its tab is the active one. */
+function usePolling(s: Session, every: unknown) {
+  const active = useUi((u) => u.active === s.tab);
+  const key = keyOf(s);
+  useEffect(() => {
+    const sig = extensionSignal(ID);
+    if (!active || !key || sig.aborted) return;
+    const ms = Number(every) * 1000;
+    const tick = () => void probe(key, ms, sig);
+    tick();
+    const t = setInterval(tick, ms);
+    const stop = () => clearInterval(t);
+    sig.addEventListener("abort", stop, { once: true });
+    return () => {
+      stop();
+      sig.removeEventListener("abort", stop);
+    };
+  }, [active, key, every]);
+}
+
+const gb = (kb: number) => (kb >= 1 << 20 ? `${(kb / (1 << 20)).toFixed(1)} GB` : `${Math.round(kb / 1024)} MB`);
+
+type Options = Record<string, unknown>;
+function Stat({ session, body }: { session: Session; body: (s: HostStats, o: Options) => ReactNode }) {
+  const { options } = useExtensionPrefs(ID);
+  usePolling(session, options.every);
+  useExtVersion((v) => v.version);
+  const e = results.get(keyOf(session) ?? "");
+  if (!e) return <p className="dim">Reading…</p>;
+  if (e.error) return <p className="warn-text">{e.error}</p>;
+  return e.stats ? (
+    <dl className="kvs">{body(e.stats, options)}</dl>
+  ) : (
+    <p className="dim">Not available on this host</p>
+  );
+}
+
+const Row = ({ k, children }: { k: ReactNode; children: ReactNode }) => (
+  <div className="kv">
+    <dt className="mono">{k}</dt>
+    <dd>{children}</dd>
+  </div>
+);
+
+const stats = (s: Session | undefined) => results.get(keyOf(s) ?? "")?.stats ?? null;
+const live = (s: Session | undefined): s is Session => keyOf(s) !== null;
+
+export const diskCard: ExtRailCard = {
+  id: "disk",
+  title: "Disk usage",
+  order: 45,
+  summary: ({ session }) => {
+    const d = stats(session)?.disks[0];
+    return d ? `${d.pct}%` : null;
+  },
+  render: ({ session }) =>
+    live(session) && (
+      <Stat
+        session={session}
+        body={(s, o) =>
+          s.disks.slice(0, 5).map((d) => (
+            <Row key={d.mount} k={d.mount}>
+              <span className={d.pct >= Number(o.warn) ? "warn-text" : undefined}>{d.pct}%</span>{" "}
+              <span className="dim">
+                {gb(d.usedKb)} of {gb(d.totalKb)}
+              </span>
+            </Row>
+          ))
+        }
+      />
+    ),
+};
+
+export const memoryCard: ExtRailCard = {
+  id: "memory",
+  title: "Memory",
+  order: 46,
+  summary: ({ session }) => {
+    const m = stats(session)?.mem;
+    return m ? `${m.pct}%` : null;
+  },
+  render: ({ session }) =>
+    live(session) && (
+      <Stat
+        session={session}
+        body={(s) => (
+          <>
+            <Row k="Used">
+              {s.mem.pct}%{" "}
+              <span className="dim">
+                {gb(s.mem.usedKb)} of {gb(s.mem.totalKb)}
+              </span>
+            </Row>
+            {s.load && <Row k="Load">{s.load.join("  ")}</Row>}
+          </>
+        )}
+      />
+    ),
+};
+
+export const processesCard: ExtRailCard = {
+  id: "processes",
+  title: "Processes",
+  order: 47,
+  defaultHidden: true,
+  summary: ({ session }) => (stats(session) ? "top 5" : null),
+  render: ({ session }) =>
+    live(session) && (
+      <Stat
+        session={session}
+        body={(s) =>
+          s.procs.map((p) => (
+            <Row key={p.pid} k={`${p.cpu}%`}>
+              <span className="mono">{p.cmd}</span>
+            </Row>
+          ))
+        }
+      />
+    ),
+};

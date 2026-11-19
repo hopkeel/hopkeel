@@ -182,3 +182,27 @@ it("ask shows the prompt in an open view; off removes the view from the mounted 
   expect(screen.queryByText("pods body")).toBeNull();
   expect(screen.queryByText("Pods")).toBeNull();
 });
+
+it("a default-hidden card's Visible box is unticked on first run, and ticking it shows the card", async () => {
+  defineExtension({
+    ...TEST_EXT,
+    id: "hid",
+    name: "Hid Ext",
+    railCards: [{ id: "late", title: "Late card", order: 46, defaultHidden: true, render: () => "body" }],
+    sideViews: [],
+  });
+  render(
+    <>
+      <Rail tabId="t1" hostId="h1" />
+      <Extensions />
+    </>,
+  );
+  const inRail = () => [...document.querySelectorAll(".rcard-title")].some((t) => t.textContent === "Late card");
+  expect(inRail()).toBe(false);
+  await userEvent.click(screen.getByRole("button", { name: /^Hid Ext/ }));
+  const box = screen.getByRole("checkbox", { name: "Late card · rail card visible" });
+  expect(box).not.toBeChecked();
+  await userEvent.click(box);
+  expect(inRail()).toBe(true);
+  expect(box).toBeChecked();
+});

@@ -1,0 +1,81 @@
+@@mem
+MemTotal:       61486708 kB
+MemFree:         5078408 kB
+MemAvailable:   20618040 kB
+Buffers:          262084 kB
+Cached:         14871096 kB
+SwapCached:        48244 kB
+Active:         19492840 kB
+Inactive:       31383368 kB
+Active(anon):   17200936 kB
+Inactive(anon): 19000964 kB
+Active(file):    2291904 kB
+Inactive(file): 12382404 kB
+Unevictable:         956 kB
+Mlocked:             956 kB
+SwapTotal:       2097148 kB
+SwapFree:            228 kB
+Zswap:                 0 kB
+Zswapped:              0 kB
+Dirty:              4204 kB
+Writeback:             0 kB
+AnonPages:      35698612 kB
+Mapped:          1787104 kB
+Shmem:            458944 kB
+KReclaimable:    1565336 kB
+Slab:            2381872 kB
+SReclaimable:    1565336 kB
+SUnreclaim:       816536 kB
+KernelStack:      135136 kB
+PageTables:       692144 kB
+SecPageTables:      5684 kB
+NFS_Unstable:          0 kB
+Bounce:                0 kB
+WritebackTmp:          0 kB
+CommitLimit:    32840500 kB
+Committed_AS:   151650988 kB
+VmallocTotal:   34359738367 kB
+VmallocUsed:      209216 kB
+VmallocChunk:          0 kB
+Percpu:            30208 kB
+HardwareCorrupted:     0 kB
+AnonHugePages:    350208 kB
+ShmemHugePages:        0 kB
+ShmemPmdMapped:        0 kB
+FileHugePages:   2922496 kB
+FilePmdMapped:         0 kB
+CmaTotal:              0 kB
+CmaFree:          118436 kB
+Unaccepted:            0 kB
+Balloon:               0 kB
+GPUActive:      40905488 kB
+GPUReclaim:            0 kB
+HugePages_Total:       0
+HugePages_Free:        0
+HugePages_Rsvd:        0
+HugePages_Surp:        0
+Hugepagesize:       2048 kB
+Hugetlb:               0 kB
+DirectMap4k:    43691416 kB
+DirectMap2M:    15853568 kB
+DirectMap1G:     4194304 kB
+@@df
+Filesystem     1024-blocks      Used Available Capacity Mounted on
+tmpfs              6148672      3960   6144712       1% /run
+/dev/nvme1n1p2   959786032 668424104 242533720      74% /
+tmpfs             30743352    154516  30588836       1% /dev/shm
+tmpfs                 5120         0      5120       0% /run/lock
+efivarfs               128        52        72      42% /sys/firmware/efi/efivars
+tmpfs             30743352         0  30743352       0% /run/qemu
+/dev/nvme0n1p1   960302096 324108848 626409256      35% /data
+/dev/nvme1n1p1      523248      6288    516960       2% /boot/efi
+tmpfs              6148668     18296   6130372       1% /run/user/1000
+@@load
+9.69 10.06 6.97 2/9027 3066851
+@@ps
+    PID %CPU %MEM COMMAND
+3066724  303  0.3 tk
+3852565 85.2  1.8 traders-x-serve
+2394175 16.5  1.2 tradingview
+3913232 10.5  0.8 WebKitWebProces
+2117626  4.5  0.3 Xorg

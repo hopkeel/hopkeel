@@ -1,0 +1,28 @@
+import type { ExtensionManifest } from "../types";
+import { diskCard, ID, memoryCard, processesCard } from "./cards";
+
+export const HOST_STATS: ExtensionManifest = {
+  id: ID,
+  name: "Host Stats",
+  version: "1.0.0",
+  publisher: "Hopline",
+  blurb: "Disk, memory and top processes of the host, in the rail.",
+  permissions: [
+    "Runs one read-only command on the host over your SSH session: it reads /proc/meminfo and /proc/loadavg, runs df and ps (or top), and prints the result.",
+    "Runs only while a Host Stats card is showing and its tab is the active one.",
+  ],
+  options: [
+    {
+      key: "every",
+      label: "Refresh every",
+      kind: "select",
+      choices: [
+        { value: "15", label: "15 seconds" },
+        { value: "60", label: "1 minute" },
+      ],
+      default: "60",
+    },
+    { key: "warn", label: "Warn at disk use", kind: "percent", default: 80, min: 50, max: 99 },
+  ],
+  railCards: [diskCard, memoryCard, processesCard],
+};
