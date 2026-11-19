@@ -3,7 +3,8 @@ import { create } from "zustand";
 import { commands, type EditEvent, type RemoteEntryDto } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import { errText } from "../../state/hosts";
-import { setFiles } from "./useSftp";
+import { useSidePane } from "../sidepane/useSidePane";
+import { FILES_VIEW, setFiles } from "./useSftp";
 
 /** One file being edited in a local app. `editId` is known once the backend has opened it. */
 export type EditRow = { tabId: string; name: string; editId: string | null; note: string; stopping: boolean };
@@ -92,3 +93,16 @@ export async function stopEdit(key: string, discard = false): Promise<"ok" | "un
   drop(key);
   return "ok";
 }
+
+/** Files is part of the tab's open pane: what Close view, Close all and Views off end. Focus moves and maximizing
+ * another view leave it so. */
+const filesOn = (p: { open: boolean; regions: readonly { viewId: string }[] } | undefined) =>
+  !!p && p.open && p.regions.some((r) => r.viewId === FILES_VIEW);
+
+/** Ruling P52: an edit ends only on an explicit action, never because the view unmounted (it does so whenever focus
+ * moves to a pane Files cannot serve). Closing the Files view, closing all views or turning Views off stops the tab's
+ * edits; one whose changes could not be saved keeps its row for when Files opens again. */
+useSidePane.subscribe((s, prev) => {
+  for (const tabId of Object.keys(prev.tabs))
+    if (filesOn(prev.tabs[tabId]) && !filesOn(s.tabs[tabId])) for (const [k] of tabEdits(tabId)) void stopEdit(k);
+});

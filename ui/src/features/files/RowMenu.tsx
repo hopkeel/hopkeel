@@ -1,5 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
 import type { RemoteEntryDto } from "../../bindings";
+import { remoteText } from "../../app/remoteText";
 
 export type RowAction = "download" | "rename" | "chmod" | "edit" | "copy" | "delete";
 const ITEMS: [RowAction, string][] = [
@@ -18,7 +19,7 @@ export function RowMenu({ entry, onAction }: { entry: RemoteEntryDto; onAction: 
     <Menu.Root>
       <Menu.Trigger
         className="sp-ib fv-more"
-        aria-label={`Actions for ${entry.name}`}
+        aria-label={`Actions for ${remoteText(entry.name)}`}
         onClick={(e) => e.stopPropagation()}
       >
         <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">

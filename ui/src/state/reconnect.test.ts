@@ -62,8 +62,8 @@ test("no_auto_reconnect_after_auth_failure", () => {
   expect(sess(id)?.attempt).toBe(1);
 });
 
-test("no retry after host key mismatch or rejection", () => {
-  for (const kind of ["HostKeyMismatch", "HostKeyRejected", "Cancelled"]) {
+test("no retry after host key mismatch or rejection, or a route that cannot be built (ui-a M5)", () => {
+  for (const kind of ["HostKeyMismatch", "HostKeyRejected", "Cancelled", "NotFound", "DanglingRef", "JumpCycle"]) {
     const id = drop();
     vi.advanceTimersByTime(2000);
     fail(id, kind);

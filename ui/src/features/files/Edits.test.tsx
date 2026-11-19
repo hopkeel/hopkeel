@@ -25,11 +25,11 @@ vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));
 import { useSessions } from "../../state/sessions";
-import { useSidePane } from "../sidepane/useSidePane";
+import { addView, closeAll, closeView, setMax, togglePane, useSidePane } from "../sidepane/useSidePane";
 import type { SideViewCtx } from "../sidepane/views";
 import { FilesView } from "./FilesView";
 import { useEdits } from "./useEdits";
-import { useFiles } from "./useSftp";
+import { FILES_VIEW, useFiles } from "./useSftp";
 
 const HOME = "/srv/app";
 const ent = (name: string, kind: RemoteEntryDto["kind"]): RemoteEntryDto => ({
@@ -93,13 +93,34 @@ it("a refused edit says why and leaves no row", async () => {
   expect(screen.queryByText("Editing app.conf")).toBeNull();
 });
 
-it("closing the view stops its edits", async () => {
+it("an edit survives the view unmounting (focus moved away), and ends on Close view (P52)", async () => {
+  addView(ctx, FILES_VIEW);
   const r = render(<FilesView {...ctx} maximized={false} />);
   await userEvent.click(await edit("app.conf"));
   await screen.findByText("Editing app.conf");
   r.unmount();
+  // A later save still reaches the row: the channel handler lives in the store.
+  send({ type: "Uploaded", data: { at: 1_700_000_000 } });
+  expect(commands.sftpEditStop).not.toHaveBeenCalled();
+  expect(Object.values(useEdits.getState().rows)[0]?.note).toMatch(/saved/);
+  render(<FilesView {...ctx} maximized={false} />);
+  expect(await screen.findByText("Editing app.conf")).toBeInTheDocument();
+  act(() => closeView(ctx, FILES_VIEW));
   expect(commands.sftpEditStop).toHaveBeenCalledWith("e1", false);
   await waitFor(() => expect(Object.keys(useEdits.getState().rows)).toHaveLength(0));
+});
+
+it("Close all and Views off end the tab's edits; maximizing another view does not (P52)", async () => {
+  for (const end of [() => closeAll(ctx), () => togglePane(ctx)]) {
+    commands.sftpEditStop.mockClear();
+    useEdits.setState({ rows: { k: { tabId: "t1", name: "a", editId: "e9", note: "", stopping: false } } });
+    addView(ctx, FILES_VIEW);
+    act(() => setMax("t1", "other"));
+    expect(commands.sftpEditStop).not.toHaveBeenCalled();
+    act(end);
+    expect(commands.sftpEditStop).toHaveBeenCalledWith("e9", false);
+    await waitFor(() => expect(useEdits.getState().rows).toEqual({}));
+  }
 });
 
 it("shows the resolved target in the status", async () => {
@@ -135,10 +156,11 @@ it("closing the view with unsaved changes keeps the row for later", async () => 
     message: "Your changes were not saved: x",
     details: null,
   });
-  const r = render(<FilesView {...ctx} maximized={false} />);
+  addView(ctx, FILES_VIEW);
+  render(<FilesView {...ctx} maximized={false} />);
   await userEvent.click(await edit("app.conf"));
   await screen.findByText("Editing app.conf");
-  r.unmount();
+  act(() => closeView(ctx, FILES_VIEW));
   await waitFor(() => expect(commands.sftpEditStop).toHaveBeenCalledWith("e1", false));
   expect(Object.keys(useEdits.getState().rows)).toHaveLength(1);
 });
@@ -175,4 +197,14 @@ it("a mode warning is shown as a note, not as a failed upload", async () => {
   await screen.findByText("Editing app.conf");
   send({ type: "Warning", data: "Saved, but the file mode could not be restored: denied" });
   expect(await screen.findByText("Saved, but the file mode could not be restored: denied")).toBeInTheDocument();
+});
+
+it("remote names are shown escaped in the list and the edit row; operations keep the raw name (ui-a I5)", async () => {
+  const odd = "a\u001b[2Jb\u202ec.conf";
+  commands.sftpList.mockResolvedValue([ent(odd, { type: "File" })]);
+  render(<FilesView {...ctx} maximized={false} />);
+  expect(await screen.findByRole("row", { name: "ab\\u202ec.conf" })).toBeInTheDocument();
+  await userEvent.click(await edit("ab\\u202ec.conf"));
+  expect(commands.sftpEdit).toHaveBeenCalledWith("s1", `${HOME}/${odd}`, chans.list[0]);
+  expect(await screen.findByText("Editing ab\\u202ec.conf")).toBeInTheDocument();
 });

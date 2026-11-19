@@ -5,9 +5,20 @@ import { useSettings } from "./tabs";
 export const DELAYS = [2000, 4000, 8000, 16000, 30000, 30000];
 /**
  * Connect errors a retry cannot fix and should not repeat: auth rejected, a host key that changed or was refused,
- * a prompt the user cancelled, an unusable key, a locked vault.
+ * a prompt the user cancelled, an unusable key, a locked vault, and a route that cannot be built (a host or key
+ * that is gone, a reference to nothing, a jump cycle).
  */
-const PERMANENT = new Set(["AuthFailed", "HostKeyMismatch", "HostKeyRejected", "Cancelled", "InvalidKey", "Locked"]);
+const PERMANENT = new Set([
+  "AuthFailed",
+  "HostKeyMismatch",
+  "HostKeyRejected",
+  "Cancelled",
+  "InvalidKey",
+  "Locked",
+  "NotFound",
+  "DanglingRef",
+  "JumpCycle",
+]);
 
 const timers = new Map<string, ReturnType<typeof setTimeout>>();
 /** Tries scheduled so far in the current run, per session (absent: no run). */

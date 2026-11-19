@@ -20,7 +20,8 @@ export function AttentionPill({ ctx }: { ctx: SideViewCtx }) {
   const n = useConflicts(ctx.tabId);
   const showing = useFilesShowing(ctx);
   const max = useMaxView(ctx);
-  if (!n || showing) return null;
+  // P52: while Files cannot serve the focused pane (local, connecting), the pill could not open it: hidden.
+  if (!n || showing || ctx.route === null) return null;
   return (
     <button
       className="attn-pill"

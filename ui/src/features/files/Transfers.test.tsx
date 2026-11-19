@@ -8,15 +8,21 @@ const commands = vi.hoisted(() => ({
   transferResume: vi.fn(),
   transferCancel: vi.fn(),
   transferResolve: vi.fn(),
+  sftpUpload: vi.fn(),
+  sftpDownload: vi.fn(),
 }));
+const chans = vi.hoisted(() => ({ list: [] as { onmessage: (m: unknown) => void }[] }));
 vi.mock("../../bindings", () => ({ commands }));
 vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {
     onmessage: (m: unknown) => void = () => {};
+    constructor() {
+      chans.list.push(this);
+    }
   },
 }));
 import { Transfers } from "./Transfers";
-import { applyTransfer, isTransferEvent, useFiles } from "./useSftp";
+import { applyTransfer, isTransferEvent, startTransfer, useFiles } from "./useSftp";
 
 const ev = (id: string, state: TransferEvent["state"], label = `${id}.bin`): TransferEvent => ({
   id,
@@ -24,7 +30,8 @@ const ev = (id: string, state: TransferEvent["state"], label = `${id}.bin`): Tra
   dir: "Up",
   state,
 });
-const put = (e: TransferEvent, batch = "b1") => act(() => applyTransfer("t1", batch, e, "/srv/app/releases"));
+const put = (e: TransferEvent, batch = "b1") =>
+  act(() => applyTransfer("t1", batch, e, "/srv/app/releases", e.dir === "Up" ? "deploy@prod-db" : "this device"));
 
 beforeEach(() => {
   Object.values(commands).forEach((f) => f.mockReset().mockResolvedValue(null));
@@ -32,7 +39,7 @@ beforeEach(() => {
 });
 
 it("transfer row shows progress and Pause", async () => {
-  render(<Transfers tabId="t1" ask who="deploy@prod-db" />);
+  render(<Transfers tabId="t1" ask />);
   expect(screen.queryByRole("region", { name: "Transfers" })).toBeNull();
   put(ev("a", { type: "Running", data: { done: 503_000, total: 812_000 } }, "app.js"));
   put(ev("b", { type: "Queued" }));
@@ -49,7 +56,7 @@ it("transfer row shows progress and Pause", async () => {
 });
 
 it("a failed transfer shows its message verbatim with Resume and Cancel", async () => {
-  render(<Transfers tabId="t1" ask who="deploy@prod-db" />);
+  render(<Transfers tabId="t1" ask />);
   const msg = "The server for this transfer changed; start the transfer again";
   put(ev("a", { type: "Failed", data: msg }, "app.js"));
   expect(screen.getByText(msg)).toBeInTheDocument();
@@ -62,7 +69,7 @@ it("a failed transfer shows its message verbatim with Resume and Cancel", async 
 });
 
 it("a done folder with skips stays until dismissed; a clean done leaves", async () => {
-  render(<Transfers tabId="t1" ask who="deploy@prod-db" />);
+  render(<Transfers tabId="t1" ask />);
   put(ev("a", { type: "Done", data: { skipped: ["link: symlinks are not uploaded", "dev: special file"] } }));
   expect(screen.getByText("2 skipped")).toBeInTheDocument();
   expect(screen.getByText("link: symlinks are not uploaded")).toBeInTheDocument();
@@ -73,7 +80,7 @@ it("a done folder with skips stays until dismissed; a clean done leaves", async 
 });
 
 it("a refused transfer's error shows in the strip", () => {
-  render(<Transfers tabId="t1" ask who="deploy@prod-db" />);
+  render(<Transfers tabId="t1" ask />);
   act(() =>
     useFiles.setState({
       tabs: { t1: { path: "/", host: null, filter: "", hidden: false, rev: 0, note: "already in transfer" } },
@@ -83,7 +90,7 @@ it("a refused transfer's error shows in the strip", () => {
 });
 
 it("conflict dialog apply-to-all", async () => {
-  render(<Transfers tabId="t1" ask who="deploy@prod-db" />);
+  render(<Transfers tabId="t1" ask />);
   const conflict = { type: "Conflict", data: { name: "a.bin", existing_size: 10, existing_mtime: null } } as const;
   put(ev("a", conflict));
   put(ev("b", { type: "Queued" }));
@@ -94,6 +101,31 @@ it("conflict dialog apply-to-all", async () => {
   await userEvent.click(within(dlg).getByRole("checkbox", { name: "Do this for the remaining 2" }));
   await userEvent.click(within(dlg).getByRole("button", { name: "Keep both" }));
   expect(commands.transferResolve).toHaveBeenCalledWith("a", "KeepBoth", true);
+});
+
+it("a conflict names the host its transfer started on, not the focused pane's; a download's says this device (ui-a I4)", async () => {
+  chans.list = [];
+  render(<Transfers tabId="t1" ask />);
+  // A split tab: pane A (deploy@a) started the upload; focus has since moved to pane B.
+  await startTransfer("t1", "sA", "Up", ["/l/a.bin"], "/srv", "deploy@a");
+  const conflict = { type: "Conflict", data: { name: "a.bin", existing_size: 1, existing_mtime: null } } as const;
+  act(() => chans.list[0]?.onmessage({ id: "u1", label: "a.bin", dir: "Up", state: conflict }));
+  const dlg = await screen.findByRole("dialog");
+  expect(within(dlg).getByRole("heading")).toHaveTextContent("deploy@a: /srv/a.bin already exists");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Skip" }));
+  act(() => useFiles.setState({ rows: {} }));
+  await startTransfer("t1", "sB", "Down", ["/srv/b.bin"], "/home/me", "deploy@b");
+  act(() =>
+    chans.list[1]?.onmessage({
+      id: "d1",
+      label: "b.bin",
+      dir: "Down",
+      state: { type: "Conflict", data: { name: "b\u202e.bin", existing_size: 1, existing_mtime: null } },
+    }),
+  );
+  expect(within(await screen.findByRole("dialog")).getByRole("heading")).toHaveTextContent(
+    "this device: /home/me/b\\u202e.bin already exists",
+  );
 });
 
 it("isTransferEvent checks the payload shape", () => {
@@ -107,20 +139,20 @@ it("isTransferEvent checks the payload shape", () => {
 
 it("an action on a transfer the backend no longer knows drops its row", async () => {
   commands.transferResume.mockRejectedValue({ kind: "NotFound", message: "transfer not found", details: null });
-  render(<Transfers tabId="t1" ask who="deploy@prod-db" />);
+  render(<Transfers tabId="t1" ask />);
   put(ev("a", { type: "Failed", data: "cancelled, but its .part was not deleted: busy" }, "app.js"));
   await userEvent.click(screen.getByRole("button", { name: "Resume ↑ app.js" }));
   expect(screen.queryByRole("region", { name: "Transfers" })).toBeNull();
 });
 
 it("the conflict dialog waits while this tab may not ask (another tab is active or Files is not showing)", () => {
-  render(<Transfers tabId="t1" ask={false} who="deploy@prod-db" />);
+  render(<Transfers tabId="t1" ask={false} />);
   put(ev("a", { type: "Conflict", data: { name: "a.bin", existing_size: 1, existing_mtime: null } }));
   expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 it("a download's Done does not list the folder again; an upload's does", () => {
-  render(<Transfers tabId="t1" ask who="x" />);
+  render(<Transfers tabId="t1" ask />);
   act(() =>
     applyTransfer("t1", "b", { id: "d", label: "d", dir: "Down", state: { type: "Done", data: { skipped: [] } } }),
   );
@@ -132,7 +164,7 @@ it("a download's Done does not list the folder again; an upload's does", () => {
 });
 
 it("identical skip reasons each get their own line", () => {
-  render(<Transfers tabId="t1" ask who="x" />);
+  render(<Transfers tabId="t1" ask />);
   put(ev("a", { type: "Done", data: { skipped: ["dev: special file", "dev: special file"] } }));
   expect(screen.getAllByText("dev: special file")).toHaveLength(2);
 });

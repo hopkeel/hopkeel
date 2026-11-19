@@ -78,7 +78,9 @@ beforeEach(() => {
 });
 
 const event = (tab: string, id: string, state: TransferEvent["state"]) =>
-  act(() => applyTransfer(tab, "batch", { id, label: "current", dir: "Up", state }, "/srv/app/releases"));
+  act(() =>
+    applyTransfer(tab, "batch", { id, label: "current", dir: "Up", state }, "/srv/app/releases", "deploy@prod-db"),
+  );
 
 it("a background tab's conflict never asks over the active tab; its tab shows the dot", async () => {
   event(other, "x1", conflict);
@@ -105,6 +107,13 @@ it("the active tab's conflict with the pane closed shows the pill; clicking it o
     "deploy@prod-db: /srv/app/releases/current already exists",
   );
   expect(screen.queryByRole("button", { name: /need an answer/ })).toBeNull();
+});
+
+it("the pill is hidden while Files cannot serve the focused pane (P52)", () => {
+  event(prod, "x1", conflict);
+  useSessions.setState((s) => ({ sessions: { ...s.sessions, [prod]: { ...s.sessions[prod]!, state: "connecting" } } }));
+  render(<Shell />);
+  expect(screen.queryByRole("button", { name: /needs? an answer/ })).toBeNull();
 });
 
 it("closing a tab with live transfers asks, then cancels them and closes", async () => {

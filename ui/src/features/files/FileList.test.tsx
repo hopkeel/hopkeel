@@ -2,6 +2,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import type { RemoteEntryDto } from "../../bindings";
+import { Breadcrumbs } from "./Breadcrumbs";
 import { ChmodDialog, modeText } from "./ChmodDialog";
 import { modified, shown } from "./FileList";
 
@@ -77,4 +78,11 @@ it.each([
   expect(screen.getByRole("button", { name: "Apply" })).toBeEnabled();
   await userEvent.click(screen.getByRole("button", { name: "Apply" }));
   expect(apply).toHaveBeenCalledWith(mode);
+});
+
+it("breadcrumbs show remote folder names escaped and go to the raw path (ui-a I5)", async () => {
+  const go = vi.fn();
+  render(<Breadcrumbs path={"/srv/a‮b"} onGo={go} />);
+  await userEvent.click(screen.getByRole("button", { name: "a\\u202eb" }));
+  expect(go).toHaveBeenCalledWith("/srv/a‮b");
 });

@@ -263,7 +263,7 @@ it("a tab that moves to another host starts at that host's home", async () => {
 });
 
 it("a change with the session gone says so instead of closing as done", async () => {
-  const { result } = renderHook(() => useFileOps("t1", null, HOME));
+  const { result } = renderHook(() => useFileOps("t1", null, HOME, "deploy@prod-db"));
   expect(await result.current.mkdir("x")).toBe(CLOSED);
   expect(await result.current.chmod(ENTRIES[0] as RemoteEntryDto, 0o600)).toBe(CLOSED);
   expect(commands.sftpMkdir).not.toHaveBeenCalled();

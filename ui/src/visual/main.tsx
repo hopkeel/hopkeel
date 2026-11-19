@@ -215,7 +215,13 @@ if (scenario === "states") {
     [focus, "c1"],
     [stg, "c2"],
   ] as const)
-    applyTransfer(tab, "b1", { id, label: "current", dir: "Up", state: conflict }, "/srv/app/releases");
+    applyTransfer(
+      tab,
+      "b1",
+      { id, label: "current", dir: "Up", state: conflict },
+      "/srv/app/releases",
+      "deploy@prod-db",
+    );
 } else if (scenario.startsWith("files")) {
   // Task 10: the real Files view (mocked SFTP) in the Sidepane board's frame, above a stand-in Docker region.
   // files-transfers adds board 4's transfers block (two running, one queued).

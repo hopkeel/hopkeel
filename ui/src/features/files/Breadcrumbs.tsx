@@ -1,3 +1,5 @@
+import { remoteText } from "../../app/remoteText";
+
 /** The current path as buttons, one per folder; the root is "/". */
 export function Breadcrumbs({ path, onGo }: { path: string; onGo: (path: string) => void }) {
   const parts = path.split("/").filter(Boolean);
@@ -16,7 +18,7 @@ export function Breadcrumbs({ path, onGo }: { path: string; onGo: (path: string)
         <span key={at(i)} className="fv-crumbpart">
           {i > 0 && <span aria-hidden="true">/</span>}
           <button className="fv-crumb" aria-current={i === parts.length - 1 || undefined} onClick={() => onGo(at(i))}>
-            {p}
+            {remoteText(p)}
           </button>
         </span>
       ))}

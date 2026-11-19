@@ -46,3 +46,25 @@ it("shows the give-up text with exactly one Reconnect", () => {
   expect(screen.getByText("Gave up after 6 tries")).toBeInTheDocument();
   expect(screen.getAllByRole("button", { name: "Reconnect" })).toHaveLength(1);
 });
+
+const hopFailed = (retry: Session["retry"]) =>
+  ({
+    ...closed(retry),
+    progress: [{ hop_index: 0, label: "b", state: { type: "Failed", data: "refused" } }],
+  }) as unknown as Session;
+
+it("an automatic try that failed on a hop shows the countdown in the failure view, with one Retry (ui-a I2)", async () => {
+  useSessions.setState({ sessions: { t: hopFailed({ n: 2, at: Date.now() + 4000 }) } });
+  render(<Layer />);
+  expect(screen.getByText(/Reconnecting in [34] s/)).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: /^(Retry|Reconnect)$/ })).toHaveLength(1);
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.queryByText(/Reconnecting in/)).toBeNull();
+});
+
+it("the failure view says when the automatic tries gave up (ui-a I2)", () => {
+  useSessions.setState({ sessions: { t: hopFailed({ n: 6, at: 0 }) } });
+  render(<Layer />);
+  expect(screen.getByText("Gave up after 6 tries")).toBeInTheDocument();
+  expect(screen.getAllByRole("button", { name: /^(Retry|Reconnect)$/ })).toHaveLength(1);
+});

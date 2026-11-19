@@ -6,6 +6,7 @@ import { NameDialog } from "./NameDialog";
 import type { RowAction } from "./RowMenu";
 import { startEdit } from "./useEdits";
 import { joinPath, parentOf, refresh, setFiles, startTransfer } from "./useSftp";
+import { remoteText } from "../../app/remoteText";
 
 export type Dialog =
   | { kind: "mkdir" }
@@ -33,8 +34,9 @@ async function pick(directory: boolean): Promise<string[]> {
 }
 
 /** The view's file operations, for one SFTP session and the current folder. */
-export function useFileOps(tabId: string, id: string | null, path: string | null) {
-  const upload = (paths: string[]) => void (id && path && startTransfer(tabId, id, "Up", paths, path));
+/** `who` names the host, for a conflict's question. */
+export function useFileOps(tabId: string, id: string | null, path: string | null, who: string) {
+  const upload = (paths: string[]) => void (id && path && startTransfer(tabId, id, "Up", paths, path, who));
   // The session went away under an open dialog: say so rather than close as if it worked.
   const need = (f: (id: string) => Promise<unknown>) =>
     id && path ? run(tabId, () => f(id)) : Promise.resolve(CLOSED);
@@ -49,6 +51,7 @@ export function useFileOps(tabId: string, id: string | null, path: string | null
           "Down",
           list.map((e) => e.path),
           dir,
+          who,
         );
     }, failed);
   return {
@@ -84,13 +87,13 @@ const deleteText = (list: RemoteEntryDto[]) => {
   const one = list.length === 1 ? list[0] : undefined;
   if (one)
     return {
-      title: `Delete ${one.name}?`,
+      title: `Delete ${remoteText(one.name)}?`,
       body:
         one.kind.type === "Dir"
           ? "The folder and everything in it will be deleted from the server."
           : "It will be deleted from the server.",
     };
-  const names = list.slice(0, 3).map((e) => e.name);
+  const names = list.slice(0, 3).map((e) => remoteText(e.name));
   const more = list.length > 3 ? ` and ${list.length - 3} more` : "";
   return {
     title: `Delete ${list.length} items?`,
@@ -106,7 +109,7 @@ export function FileDialogs({ dialog: d, ops, onClose }: { dialog: Dialog | null
     case "rename":
       return (
         <NameDialog
-          title={`Rename ${d.e.name}`}
+          title={`Rename ${remoteText(d.e.name)}`}
           action="Rename"
           initial={d.e.name}
           onSubmit={(n) => ops.rename(d.e, n)}
@@ -114,7 +117,9 @@ export function FileDialogs({ dialog: d, ops, onClose }: { dialog: Dialog | null
         />
       );
     case "chmod":
-      return <ChmodDialog name={d.e.name} mode={d.e.mode} onApply={(m) => ops.chmod(d.e, m)} onClose={onClose} />;
+      return (
+        <ChmodDialog name={remoteText(d.e.name)} mode={d.e.mode} onApply={(m) => ops.chmod(d.e, m)} onClose={onClose} />
+      );
     case "delete":
       return <Confirm {...deleteText(d.list)} action="Delete" onConfirm={() => ops.remove(d.list)} onClose={onClose} />;
   }

@@ -22,6 +22,9 @@ export type TabFiles = {
  * `target` the folder it writes into. */
 export type Row = TransferEvent & {
   tabId: string;
+  /** Where the conflicting file lives, as the dialog names it: the host for an upload, "this device" for a download.
+   * Recorded at start, so a split tab's conflict never names the other pane's host (ui-a I4). */
+  who: string;
   batch: string;
   target: string;
   last: { done: number; total: number } | null;
@@ -102,7 +105,7 @@ useSessions.subscribe((st, prev) => {
 });
 
 /** Folds a channel event in. Cancelled, Skipped and a clean Done leave the strip; a Done with skips stays to be read. */
-export function applyTransfer(tabId: string, batch: string, ev: TransferEvent, target = "") {
+export function applyTransfer(tabId: string, batch: string, ev: TransferEvent, target = "", who = "") {
   if (closed.has(tabId)) return;
   const t = ev.state.type;
   // Only an upload changes the folder shown.
@@ -111,22 +114,25 @@ export function applyTransfer(tabId: string, batch: string, ev: TransferEvent, t
   // Paused and Failed carry no progress: the bar keeps the last Running numbers.
   useFiles.setState((s) => {
     const last = ev.state.type === "Running" ? ev.state.data : (s.rows[ev.id]?.last ?? null);
-    return { rows: { ...s.rows, [ev.id]: { ...ev, tabId, batch, target, last } } };
+    return { rows: { ...s.rows, [ev.id]: { ...ev, tabId, batch, target, who, last } } };
   });
 }
 
-/** Starts an upload (local paths into `target`) or a download (remote paths into local folder `target`). */
+/** Starts an upload (local paths into `target`) or a download (remote paths into local folder `target`). `host`
+ * names the server side ("deploy@prod-db"). */
 export async function startTransfer(
   tabId: string,
   sftpId: string,
   dir: "Up" | "Down",
   paths: string[],
   target: string,
+  host: string,
 ) {
+  const who = dir === "Up" ? host : "this device";
   const batch = crypto.randomUUID();
   const ch = new Channel<TransferEvent>();
   // Checked all the same: the payload crossed IPC.
-  ch.onmessage = (m: unknown) => void (isTransferEvent(m) && applyTransfer(tabId, batch, m, target));
+  ch.onmessage = (m: unknown) => void (isTransferEvent(m) && applyTransfer(tabId, batch, m, target, who));
   setFiles(tabId, { note: null });
   try {
     await (dir === "Up"

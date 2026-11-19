@@ -5,6 +5,7 @@ import { useFocused } from "../panes/panes";
 import { Confirm } from "../hosts/common";
 import { pruneEdits, stopEdit, tabEdits, useEdits } from "./useEdits";
 import { liveTransfers, useFiles } from "./useSftp";
+import { remoteText } from "../../app/remoteText";
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 /** "stop 2 transfers", "stop 1 edit" or "stop 2 transfers and 1 edit". */
@@ -33,7 +34,7 @@ export function CloseConfirm({ onClose }: { onClose: (tabId: string) => void }) 
     onClose(tab);
   };
   if (unsaved) {
-    const names = unsaved.keys.map((k) => rows[k]?.name ?? "").filter(Boolean);
+    const names = unsaved.keys.map((k) => remoteText(rows[k]?.name ?? "")).filter(Boolean);
     return (
       <Confirm
         title={`Discard your unsaved changes to ${names.join(", ")}?`}

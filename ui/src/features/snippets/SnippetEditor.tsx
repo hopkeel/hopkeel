@@ -2,6 +2,7 @@ import { useState } from "react";
 import { commands, type SnippetDto } from "../../bindings";
 import { errText } from "../../state/hosts";
 import { useSnippets } from "../../state/snippets";
+import { Confirm } from "../hosts/common";
 
 /** Create, edit or delete a snippet. `snippet` null is a new one; the parent keys this by snippet id. */
 export function SnippetEditor({
@@ -15,6 +16,7 @@ export function SnippetEditor({
   const [label, setLabel] = useState(snippet?.label ?? "");
   const [body, setBody] = useState(snippet?.body ?? "");
   const [err, setErr] = useState<string | null>(null);
+  const [asking, setAsking] = useState(false);
   async function run(f: () => Promise<string | null>) {
     setErr(null);
     try {
@@ -61,13 +63,21 @@ export function SnippetEditor({
       )}
       <div className="dlg-actions">
         {snippet && (
-          <button
-            type="button"
-            className="btn"
-            onClick={() => void run(async () => (await commands.deleteSnippet(snippet.id), null))}
-          >
+          <button type="button" className="btn" onClick={() => setAsking(true)}>
             Delete
           </button>
+        )}
+        {snippet && asking && (
+          <Confirm
+            title={`Delete snippet ${snippet.label}?`}
+            action="Delete"
+            onConfirm={async () => {
+              // run shows a refusal in the editor; the dialog closes either way.
+              await run(async () => (await commands.deleteSnippet(snippet.id), null));
+              return null;
+            }}
+            onClose={() => setAsking(false)}
+          />
         )}
         <button type="submit" className="btn btn-primary">
           {snippet ? "Save" : "Create snippet"}

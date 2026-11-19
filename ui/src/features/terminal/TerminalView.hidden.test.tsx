@@ -419,6 +419,18 @@ it("marks keys, paste, text input and IME commits as the user's input (what broa
   expect(isUserInput(id, "\x1b[I")).toBe(false);
   expect(isUserInput(id, "日本")).toBe(true);
   expect(isUserInput(id, "日本")).toBe(false);
+  // WebKit: a keyCode 229 keydown and the keyups after compositionend keep the commit match (ui-a I3).
+  region.dispatchEvent(new CompositionEvent("compositionend", { data: "語", bubbles: true }));
+  keyHandlers[0]?.(new KeyboardEvent("keydown", { key: "Process", keyCode: 229 }));
+  keyHandlers[0]?.(new KeyboardEvent("keyup", { key: "Process", keyCode: 229 }));
+  keyHandlers[0]?.(new KeyboardEvent("keydown", { key: "a", isComposing: true }));
+  await settle();
+  expect(isUserInput(id, "語")).toBe(true);
+  // A real key after it ends the match.
+  region.dispatchEvent(new CompositionEvent("compositionend", { data: "語", bubbles: true }));
+  keyHandlers[0]?.(new KeyboardEvent("keydown", { key: "b" }));
+  await settle();
+  expect(isUserInput(id, "語")).toBe(false);
 });
 
 it("a pending IME commit match ends with the next key, or after a second", async () => {

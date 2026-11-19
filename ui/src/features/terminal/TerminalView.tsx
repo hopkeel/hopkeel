@@ -111,7 +111,9 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           return false;
         }
         // The key goes to the terminal: what xterm emits for it now is the user's (broadcast may fan it out).
-        markUserInput(sessionId);
+        // A keyup, or a key the IME still owns, keeps a pending IME commit match (WebKit, ui-a I3).
+        // keyCode is deprecated, but 229 is how WebKit flags an IME key once isComposing is already false.
+        markUserInput(sessionId, e.type === "keydown" && !e.isComposing && e.keyCode !== 229);
         return true;
       });
       // Paste (keyboard, middle-click, context menu) is taken here, before xterm, and pasted through xterm's own paste

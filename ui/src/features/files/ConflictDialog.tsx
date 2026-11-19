@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { commands, type ConflictChoice } from "../../bindings";
+import { remoteText } from "../../app/remoteText";
 import { errText } from "../../state/hosts";
 import { Modal } from "../hosts/common";
 import { bytes } from "../tunnels/store";
@@ -20,7 +21,7 @@ const target = (r: Row, name: string) => {
 const OPEN = new Set<Row["state"]["type"]>(["Queued", "Running", "Paused", "Conflict"]);
 
 /** A transfer whose target exists: Replace, Skip or Keep both; optionally for the rest of its batch. */
-export function ConflictDialog({ row, rows, who }: { row: Row; rows: readonly Row[]; who: string }) {
+export function ConflictDialog({ row, rows }: { row: Row; rows: readonly Row[] }) {
   const [all, setAll] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   if (row.state.type !== "Conflict") return null;
@@ -36,7 +37,7 @@ export function ConflictDialog({ row, rows, who }: { row: Row; rows: readonly Ro
   };
   return (
     // Esc does not answer for the user: the transfer waits until a choice is made.
-    <Modal title={`${who}: ${target(row, c.name)} already exists`} onClose={() => {}}>
+    <Modal title={`${row.who}: ${remoteText(target(row, c.name))} already exists`} onClose={() => {}}>
       <p>
         The one there is {bytes(c.existing_size)}, modified {modified(c.existing_mtime)}.
       </p>

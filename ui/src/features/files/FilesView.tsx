@@ -45,7 +45,7 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
   const [hint, setHint] = useState(false);
   const zone = useRef<HTMLDivElement>(null);
   const listFocus = useRef(false);
-  const ops = useFileOps(tabId, id, path);
+  const ops = useFileOps(tabId, id, path, who);
   useOsDrop(zone, ops.upload);
   const go = (p: string) => setFiles(tabId, { path: p, filter: "" });
   const open = (e: RemoteEntryDto) => {
@@ -119,7 +119,7 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
         )}
       </div>
       <Edits tabId={tabId} />
-      <Transfers tabId={tabId} ask={active && showing} who={who} />
+      <Transfers tabId={tabId} ask={active && showing} />
       <FileDialogs dialog={dialog} ops={ops} onClose={() => setDialog(null)} />
     </div>
   );

@@ -98,6 +98,13 @@ function Overlay({
         </div>
         {failed && s.state === "closed" && (
           <div className="co-actions">
+            {/* An automatic try that failed on a hop lands here, not on the closed card (P10, ui-a I2). */}
+            {s.retry && (
+              <p className={s.retry.at ? "sr" : undefined}>
+                {s.retry.at ? "Reconnecting automatically" : `Gave up after ${s.retry.n} tries`}
+              </p>
+            )}
+            {s.retry?.at ? <RetryCountdown id={id} at={s.retry.at} /> : null}
             <button type="button" className="btn btn-primary" onClick={() => useSessions.getState().reconnect(id)}>
               Retry
             </button>

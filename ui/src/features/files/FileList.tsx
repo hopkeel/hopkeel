@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type 
 import type { RemoteEntryDto } from "../../bindings";
 import { bytes } from "../tunnels/store";
 import { RowMenu, type RowAction } from "./RowMenu";
+import { remoteText } from "../../app/remoteText";
 
 const isDir = (e: RemoteEntryDto) => e.kind.type === "Dir";
 /** Dirs first, then by name; dotfiles only with Show hidden; the filter matches names, ignoring case. */
@@ -107,7 +108,7 @@ export function FileList({ entries, focusRef, onOpen, onUp, onAction }: Props) {
           key={e.path}
           role="row"
           ref={(el) => void (rows.current[i] = el)}
-          aria-label={e.name}
+          aria-label={remoteText(e.name)}
           aria-selected={sel.has(e.path)}
           tabIndex={i === at ? 0 : -1}
           className="fv-row"
@@ -116,7 +117,7 @@ export function FileList({ entries, focusRef, onOpen, onUp, onAction }: Props) {
         >
           <span role="gridcell" className="fv-name">
             <span className="fv-mark" data-dir={isDir(e) || undefined} aria-hidden="true" />
-            <span className="fv-text">{e.name}</span>
+            <span className="fv-text">{remoteText(e.name)}</span>
           </span>
           <span role="gridcell" className="fv-size">
             {size(e)}

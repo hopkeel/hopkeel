@@ -2,6 +2,7 @@ import { useShallow } from "zustand/shallow";
 import { bytes } from "../tunnels/store";
 import { ConflictDialog } from "./ConflictDialog";
 import { setFiles, transferAction, useFiles, useTabFiles, type Row } from "./useSftp";
+import { remoteText } from "../../app/remoteText";
 
 type Action = Parameters<typeof transferAction>[1];
 const ACTIONS: Record<Row["state"]["type"], Action[]> = {
@@ -37,7 +38,7 @@ function detail(r: Row) {
 }
 
 function TransferRow({ r }: { r: Row }) {
-  const label = `${r.dir === "Up" ? "↑" : "↓"} ${r.label}`;
+  const label = `${r.dir === "Up" ? "↑" : "↓"} ${remoteText(r.label)}`;
   const p = pct(r);
   // Not started, or waiting on an answer: no amount to report (an indeterminate bar).
   const known = r.state.type !== "Queued" && r.state.type !== "Conflict";
@@ -73,7 +74,7 @@ function TransferRow({ r }: { r: Row }) {
           <ul>
             {r.state.data.skipped.map((s, i) => (
               // Reasons can repeat; the list never reorders.
-              <li key={`${i}:${s}`}>{s}</li>
+              <li key={`${i}:${s}`}>{remoteText(s)}</li>
             ))}
           </ul>
         </details>
@@ -83,8 +84,8 @@ function TransferRow({ r }: { r: Row }) {
 }
 
 /** Board 4's transfers block, inside the Files region: shown while this tab has transfers or a refused one. */
-/** `ask`: this tab is active and its Files region on screen, so a conflict may ask (P23); `who` names the host. */
-export function Transfers({ tabId, ask, who }: { tabId: string; ask: boolean; who: string }) {
+/** `ask`: this tab is active and its Files region on screen, so a conflict may ask (P23). */
+export function Transfers({ tabId, ask }: { tabId: string; ask: boolean }) {
   const rows = useFiles(useShallow((s) => Object.values(s.rows).filter((r) => r.tabId === tabId)));
   const note = useTabFiles(tabId, "note");
   if (!rows.length && !note) return null;
@@ -111,7 +112,7 @@ export function Transfers({ tabId, ask, who }: { tabId: string; ask: boolean; wh
       {rows.map((r) => (
         <TransferRow key={r.id} r={r} />
       ))}
-      {ask && conflict && <ConflictDialog key={conflict.id} row={conflict} rows={rows} who={who} />}
+      {ask && conflict && <ConflictDialog key={conflict.id} row={conflict} rows={rows} />}
     </section>
   );
 }

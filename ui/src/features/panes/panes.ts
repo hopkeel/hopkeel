@@ -281,8 +281,10 @@ export function registerWriter(id: string, write: (bytes: number[]) => void) {
  * mark lasts until the current task's microtasks run.
  */
 const typing = new Set<string>();
-export function markUserInput(id: string) {
-  composed.delete(id); // a key after a composition ends any pending commit match
+/** `endsComposition` false for the IME's own key events (WebKit sends a keyCode 229 keydown after compositionend,
+ * and every keyup): they must not drop the commit match before xterm emits the committed text. */
+export function markUserInput(id: string, endsComposition = true) {
+  if (endsComposition) composed.delete(id); // a real key after a composition ends any pending commit match
   if (typing.has(id)) return;
   typing.add(id);
   queueMicrotask(() => typing.delete(id));
