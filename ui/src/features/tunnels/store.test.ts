@@ -36,3 +36,12 @@ it("uptime reads as on board 7", () => {
   expect(uptime(0, 14 * 60 + 59)).toBe("up 14m");
   expect(uptime(0, 2 * 3600 + 14 * 60)).toBe("up 2h 14m");
 });
+
+it("a listener that cannot subscribe is reported, not left unhandled", async () => {
+  const ev = await import("@tauri-apps/api/event");
+  vi.spyOn(ev, "listen").mockRejectedValueOnce(new Error("no IPC"));
+  const { listenTunnels, useTunnels } = await import("./store");
+  const un = listenTunnels();
+  await vi.waitFor(() => expect(useTunnels.getState().error).toBe("Tunnel updates are unavailable: no IPC"));
+  un();
+});

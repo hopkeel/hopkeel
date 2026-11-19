@@ -101,8 +101,12 @@ export function apply(s: TunnelStatus) {
 export function listenTunnels() {
   const un = listen<unknown>(TUNNEL_EVENT, ({ payload }) => {
     if (isTunnelStatus(payload)) apply(payload);
+  }).catch((e: unknown) => {
+    // No event channel: the list still loads and follows host changes, and a start's own channel still reports.
+    useTunnels.setState({ error: `Tunnel updates are unavailable: ${errText(e)}` });
+    return null;
   });
-  return () => void un.then((f) => f());
+  return () => void un.then((f) => f?.());
 }
 
 const setFailed = (r: TunnelDto, msg: string | null) =>
