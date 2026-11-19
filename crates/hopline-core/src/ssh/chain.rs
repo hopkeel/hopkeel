@@ -18,11 +18,21 @@ use crate::vault::{ResolvedHost, Vault};
 
 /// The hops to `host_id`, first jump first and the host itself last. Each jump host
 /// brings its own identity and its own jumps (placed before it); a host reached twice
-/// keeps its first place.
-pub fn build_hops(vault: &Vault, keys: &KeyStore, host_id: EntityId) -> Result<Vec<Hop>> {
+/// keeps its first place. A hop whose one-time-code key cannot be read goes without auto-fill,
+/// with a warning in `log`.
+pub fn build_hops(
+    vault: &Vault,
+    keys: &KeyStore,
+    host_id: EntityId,
+    log: &ConnLog,
+) -> Result<Vec<Hop>> {
     let mut route = vec![];
     flatten(vault, host_id, &mut vec![], &mut route)?;
-    route.into_iter().map(|r| to_hop(vault, keys, r)).collect()
+    route
+        .into_iter()
+        .enumerate()
+        .map(|(i, r)| to_hop(vault, keys, r, &log.for_hop(i)))
+        .collect()
 }
 
 fn flatten(
@@ -49,27 +59,26 @@ fn flatten(
     Ok(())
 }
 
-/// The resolved one-time-code config, decrypted, when it fills prompts.
-fn totp_fill(vault: &Vault, keys: &KeyStore, r: &ResolvedHost) -> Result<Option<TotpFill>> {
-    let Some((_, t)) = r.totp.as_ref().filter(|(_, t)| t.autofill) else {
-        return Ok(None);
-    };
-    let key = vault.get_secret(t.secret, keys)?;
-    let secret = TotpSecret::from_base32(key.expose_secret()).map_err(|_| {
-        CoreError::Crypto(format!(
-            "the one-time-code key for {} is unreadable",
-            r.host.label
-        ))
-    })?;
-    Ok(Some(TotpFill {
-        secret,
+/// The resolved one-time-code config, decrypted, when it fills prompts. An unreadable key
+/// (missing, undecryptable or not base32) must not block the connection: warn, fill nothing.
+fn totp_fill(vault: &Vault, keys: &KeyStore, r: &ResolvedHost, log: &ConnLog) -> Option<TotpFill> {
+    let (_, t) = r.totp.as_ref().filter(|(_, t)| t.autofill)?;
+    let secret = vault
+        .get_secret(t.secret, keys)
+        .ok()
+        .and_then(|k| TotpSecret::from_base32(k.expose_secret()).ok());
+    if secret.is_none() {
+        log.warn("one-time code key could not be read; continuing without auto-fill");
+    }
+    Some(TotpFill {
+        secret: secret?,
         params: t.params,
         auto_send: t.auto_send,
-    }))
+    })
 }
 
-fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost) -> Result<Hop> {
-    let totp = totp_fill(vault, keys, &r)?;
+fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost, log: &ConnLog) -> Result<Hop> {
+    let totp = totp_fill(vault, keys, &r, log);
     let label = r.host.label;
     let Some(identity) = r.identity else {
         let Some(username) = r.host.username else {

@@ -1322,7 +1322,7 @@ fn build_hops_from_vault_inheritance() {
     )
     .unwrap();
 
-    let hops = build_hops(&v, &ks, app.id).unwrap();
+    let hops = build_hops(&v, &ks, app.id, &ConnLog::off()).unwrap();
     let summary: Vec<_> = hops
         .iter()
         .map(|h| {
@@ -1363,7 +1363,7 @@ fn build_hops_from_vault_inheritance() {
     // A host with no identity anywhere is an error naming it.
     let lone = host("lone", None, None);
     v.put_host(&root, lone.clone()).unwrap();
-    match build_hops(&v, &ks, lone.id).err().unwrap() {
+    match build_hops(&v, &ks, lone.id, &ConnLog::off()).err().unwrap() {
         CoreError::AuthFailed { hop, reason } => {
             assert_eq!(hop, "lone");
             assert_eq!(reason, "no username or identity configured for lone");
@@ -1383,7 +1383,11 @@ fn build_hops_from_vault_inheritance() {
     for h in [&named, &over, &none_id] {
         v.put_host(&root, h.clone()).unwrap();
     }
-    let one = |h: &Host| build_hops(&v, &ks, h.id).unwrap().remove(0);
+    let one = |h: &Host| {
+        build_hops(&v, &ks, h.id, &ConnLog::off())
+            .unwrap()
+            .remove(0)
+    };
     let (a, b, c) = (one(&named), one(&over), one(&none_id));
     assert_eq!((a.username.as_str(), a.identity), ("pat", None));
     assert!(matches!(a.auth, ResolvedAuth::Default));
@@ -1397,7 +1401,10 @@ fn build_hops_from_vault_inheritance() {
     off.username = Some("pat".into());
     off.no_identity = true;
     v.put_host(&prod, off.clone()).unwrap();
-    let d = build_hops(&v, &ks, off.id).unwrap().pop().unwrap();
+    let d = build_hops(&v, &ks, off.id, &ConnLog::off())
+        .unwrap()
+        .pop()
+        .unwrap();
     assert_eq!((d.username.as_str(), d.identity), ("pat", None));
     assert!(matches!(d.auth, ResolvedAuth::Default));
 }

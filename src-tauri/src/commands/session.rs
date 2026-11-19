@@ -370,11 +370,12 @@ impl AppState {
 
     /// The synchronous part of `connect`: resolves the host, decrypts its secrets (age) and
     /// reads the known-hosts file. Run it through `blocking`.
-    fn prepare(&self, target: &Target) -> Result<Prepared> {
+    /// `log` gets a warning for a hop whose one-time-code key cannot be read.
+    fn prepare(&self, target: &Target, log: &ConnLog) -> Result<Prepared> {
         let (hops, terminal, env) = self.with(|u| match target {
             Target::Host(id) => {
                 let r = u.vault.resolve_host(*id)?;
-                let hops = build_hops(&u.vault, &u.keys, *id)?;
+                let hops = build_hops(&u.vault, &u.keys, *id, log)?;
                 Ok((hops, r.terminal, r.env))
             }
             Target::Quick(user, host, port) => {
@@ -425,8 +426,8 @@ impl AppState {
             env,
             known,
         } = {
-            let t = target.clone();
-            blocking(self, move |s| s.prepare(&t)).await?
+            let (t, l) = (target.clone(), log.clone());
+            blocking(self, move |s| s.prepare(&t, &l)).await?
         };
         let term = terminal.as_ref().and_then(|t| t.term.clone());
         let prompter: Arc<dyn Prompter> = Arc::new(self.prompter(emitter));
@@ -1252,7 +1253,7 @@ mod tests {
         for (form, want) in cases {
             let label = form.label.clone();
             let id = parse_id(&s.save_host(form).unwrap()).unwrap();
-            let p = s.prepare(&Target::Host(id)).unwrap();
+            let p = s.prepare(&Target::Host(id), &ConnLog::off()).unwrap();
             assert_eq!(p.terminal.map(TerminalForm::from), want, "{label}");
             // The same resolution reaches the UI in the host list, before any connect.
             let listed = s.list_hosts().unwrap();
@@ -1260,9 +1261,46 @@ mod tests {
             assert_eq!(h.terminal, want, "{label}");
         }
         let q = s
-            .prepare(&Target::Quick("u".into(), "h".into(), 22))
+            .prepare(&Target::Quick("u".into(), "h".into(), 22), &ConnLog::off())
             .unwrap();
         assert!(q.terminal.is_none());
+    }
+
+    /// An unreadable one-time-code key never blocks connecting: the hop goes without auto-fill
+    /// and the connection log says so (Task 31 ruling).
+    #[tokio::test]
+    async fn unreadable_totp_key_warns_and_connects_without_autofill() {
+        let (_d, s) = unlocked().await;
+        let id = s.save_host(host_in(&[], "a", None)).unwrap();
+        let target = crate::commands::totp::TotpTarget::Host(id.clone());
+        s.set_totp(target, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into())
+            .unwrap();
+        let id = parse_id(&id).unwrap();
+        let secret = s
+            .with(|u| Ok(u.vault.host(id).unwrap().totp.clone().unwrap().secret))
+            .unwrap();
+        let file = s.paths.vault.join("secrets").join(format!("{secret}.age"));
+        let readable = s.prepare(&Target::Host(id), &ConnLog::off()).unwrap();
+        assert!(readable.hops[0].totp.is_some());
+        std::fs::write(&file, b"not an age file").unwrap();
+
+        let lines = Arc::new(std::sync::Mutex::new(vec![]));
+        let log = {
+            let lines = lines.clone();
+            ConnLog::new(move |l| lines.lock().unwrap().push(l))
+        };
+        let p = s.prepare(&Target::Host(id), &log).unwrap();
+        assert!(p.hops[0].totp.is_none());
+        let lines = lines.lock().unwrap().clone();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert_eq!(
+            (lines[0].level, lines[0].hop, lines[0].text.as_str()),
+            (
+                LogLevel::Warn,
+                Some(0),
+                "one-time code key could not be read; continuing without auto-fill"
+            )
+        );
     }
 
     #[tokio::test]
