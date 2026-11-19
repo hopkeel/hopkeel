@@ -76,6 +76,21 @@ it("the key name is the rename control (P71): no Rename button, pencil + name, E
   expect(commands.renameKey).toHaveBeenCalledTimes(1);
   expect(commands.renameKey).toHaveBeenCalledWith("k1", "ops-2026");
   await waitFor(() => expect(within(detail).queryByRole("textbox", { name: "Key name" })).toBeNull());
+  // Focus returns to the name button.
+  expect(within(detail).getByRole("button", { name: /^Rename key/ })).toHaveFocus();
+});
+
+it("Esc returns focus to the name; a name is trimmed, and blank after trimming is refused", async () => {
+  const detail = await openKey();
+  await userEvent.click(within(detail).getByRole("button", { name: "Rename key ops-2020" }));
+  await userEvent.keyboard("x{Escape}");
+  expect(within(detail).getByRole("button", { name: "Rename key ops-2020" })).toHaveFocus();
+  await userEvent.click(within(detail).getByRole("button", { name: "Rename key ops-2020" }));
+  await userEvent.keyboard("   {Enter}");
+  expect(within(detail).getByRole("alert")).toHaveTextContent("Enter a name.");
+  expect(commands.renameKey).not.toHaveBeenCalled();
+  await userEvent.keyboard("{Control>}a{/Control}  ops-c  {Enter}");
+  expect(commands.renameKey).toHaveBeenCalledWith("k1", "ops-c");
 });
 
 it("Esc cancels a rename; blur saves only a changed, valid name; an empty name shows an error", async () => {

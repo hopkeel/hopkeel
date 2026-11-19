@@ -3,7 +3,7 @@ import { useShallow } from "zustand/shallow";
 import { bytes } from "../tunnels/store";
 import { Confirm } from "../hosts/common";
 import { ConflictDialog } from "./ConflictDialog";
-import { setFiles, transferAction, useFiles, useTabFiles, type Row } from "./useSftp";
+import { setFiles, speed, transferAction, useFiles, useTabFiles, type Row } from "./useSftp";
 import { remoteText } from "../../app/remoteText";
 import { Icon, IconButton, type IconName } from "../../app/icons";
 
@@ -38,8 +38,10 @@ function detail(r: Row) {
       return r.state.data;
     case "Paused":
       return r.last ? `${amount(r)} · paused` : "paused";
-    case "Running":
-      return amount(r) || "running";
+    case "Running": {
+      const v = speed(r);
+      return (amount(r) || "running") + (v === null ? "" : ` · ${bytes(Math.round(v))}/s`);
+    }
     case "Skipped":
     case "Cancelled":
       return "";
@@ -51,7 +53,7 @@ const is =
   (r: Row) =>
     t.includes(r.state.type);
 const ACTIVE = is("Running", "Paused", "Conflict");
-const CANCELLABLE = is("Running", "Paused", "Conflict", "Queued");
+const IN_FLIGHT = is("Running", "Paused", "Conflict", "Queued");
 
 function TransferRow({ r }: { r: Row }) {
   const label = `${r.dir === "Up" ? "↑" : "↓"} ${remoteText(r.label)}`;
@@ -71,8 +73,9 @@ function TransferRow({ r }: { r: Row }) {
         aria-valuemin={0}
         aria-valuemax={100}
         className="fv-bar"
+        data-ind={!known}
       >
-        <div style={{ width: `${p}%` }} data-state={r.state.type} />
+        <div style={{ width: `${known ? p : 100}%` }} data-state={r.state.type} />
       </div>
       <span className="fv-tacts">
         {ACTIONS[r.state.type].map((a) => {
@@ -108,13 +111,14 @@ function TransferRow({ r }: { r: Row }) {
 
 /** Counts, the aggregate bar and the bulk actions; they act on this tab's rows only (P72). */
 function Head({ rows }: { rows: readonly Row[] }) {
-  const [confirm, setConfirm] = useState(false);
-  const live = rows.filter((r) => r.state.type !== "Done");
+  // The rows Cancel all… will cancel, frozen when its confirm opens.
+  const [confirm, setConfirm] = useState<readonly Row[] | null>(null);
   const running = rows.filter(is("Running"));
   const paused = rows.filter(is("Paused"));
-  const cancellable = rows.filter(CANCELLABLE);
-  // Rows with a known total; a transfer that never reported one adds nothing.
-  const sized = live.filter((r) => r.last?.total);
+  // Still to finish: Failed and Done rows are not in flight and add nothing to the aggregate.
+  const inFlight = rows.filter(IN_FLIGHT);
+  const sized = inFlight.filter((r) => r.last?.total);
+  const sizing = inFlight.length - sized.length;
   const done = sized.reduce((n, r) => n + (r.last?.done ?? 0), 0);
   const total = sized.reduce((n, r) => n + (r.last?.total ?? 0), 0);
   const agg = total ? Math.round((done / total) * 100) : null;
@@ -140,11 +144,11 @@ function Head({ rows }: { rows: readonly Row[] }) {
           disabled={!paused.length}
           onClick={() => void all(paused, "Resume")}
         />
-        <button className="btn btn-sm" disabled={!cancellable.length} onClick={() => setConfirm(true)}>
+        <button className="btn btn-sm" disabled={!inFlight.length} onClick={() => setConfirm(inFlight)}>
           Cancel all…
         </button>
       </div>
-      {live.length > 0 && (
+      {inFlight.length > 0 && (
         <div className="fv-agg">
           <div
             role="progressbar"
@@ -153,26 +157,27 @@ function Head({ rows }: { rows: readonly Row[] }) {
             aria-valuemin={0}
             aria-valuemax={100}
             className="fv-bar fv-bar-thin"
+            data-ind={agg === null}
           >
-            <div style={{ width: `${agg ?? 0}%` }} />
+            <div style={{ width: `${agg ?? 100}%` }} />
           </div>
-          {agg !== null && (
-            <span className="dim">
-              {agg}% · {bytes(done)} of {bytes(total)}
-            </span>
-          )}
+          <span className="dim">
+            {agg === null
+              ? `${sizing} sizing…`
+              : `${agg}%${sizing ? " of known" : ""} · ${bytes(done)} of ${bytes(total)}${sizing ? ` · ${sizing} sizing…` : ""}`}
+          </span>
         </div>
       )}
       {confirm && (
         <Confirm
-          title={`Cancel ${cancellable.length} transfers?`}
+          title={`Cancel ${confirm.length} transfers?`}
           body="Partial files are kept."
           cancel="Keep transferring"
           action="Cancel transfers"
           actionsClass="fv-dlg-actions"
-          onClose={() => setConfirm(false)}
+          onClose={() => setConfirm(null)}
           onConfirm={async () => {
-            await all(cancellable, "Cancel");
+            await all(confirm, "Cancel");
             return null;
           }}
         />
@@ -209,14 +214,14 @@ function DoneGroup({ rows }: { rows: readonly Row[] }) {
   );
 }
 
-/** Board 4's transfers block, inside the Files region: shown while this tab has transfers or a refused one. */
-/** `ask`: this tab is active and its Files region on screen, so a conflict may ask (P23). */
+/** Board 4's transfers block, inside the Files region: shown while this tab has transfers or a refused one.
+ * `ask`: this tab is active and its Files region on screen, so a conflict may ask (P23). */
 export function Transfers({ tabId, ask }: { tabId: string; ask: boolean }) {
   const rows = useFiles(useShallow((s) => Object.values(s.rows).filter((r) => r.tabId === tabId)));
   const note = useTabFiles(tabId, "note");
   if (!rows.length && !note) return null;
   const conflict = rows.find((r) => r.state.type === "Conflict");
-  const live = rows.filter((r) => r.state.type !== "Done");
+  const unfinished = rows.filter((r) => r.state.type !== "Done");
   return (
     <section aria-label="Transfers" className="fv-transfers">
       <Head rows={rows} />
@@ -225,11 +230,11 @@ export function Transfers({ tabId, ask }: { tabId: string; ask: boolean }) {
           {note} <IconButton icon="close" label="Dismiss" onClick={() => setFiles(tabId, { note: null })} />
         </p>
       )}
-      {live.length > 0 && (
+      {unfinished.length > 0 && (
         // A keyboard user scrolls the list once it holds more than about six rows.
         // oxlint-disable-next-line jsx-a11y/no-noninteractive-tabindex -- a scroll container must be focusable
         <div className="fv-tlist" role="group" aria-label="Transfer list" tabIndex={0}>
-          {live.map((r) => (
+          {unfinished.map((r) => (
             <TransferRow key={r.id} r={r} />
           ))}
         </div>

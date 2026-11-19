@@ -28,7 +28,25 @@ export type Row = TransferEvent & {
   batch: string;
   target: string;
   last: { done: number; total: number } | null;
+  /** Running progress samples over about the last 3 s, oldest first: the speed's moving average (P74). */
+  samples: readonly Sample[];
 };
+type Sample = { readonly t: number; readonly done: number };
+const SPEED_WINDOW_MS = 3000;
+
+/** Bytes per second over the sample window; null until there are two samples a moment apart. */
+export function speed(r: Row): number | null {
+  const a = r.samples[0];
+  const b = r.samples[r.samples.length - 1];
+  return a && b && b.t > a.t ? ((b.done - a.done) * 1000) / (b.t - a.t) : null;
+}
+function addSample(prev: readonly Sample[], done: number): Sample[] {
+  const t = Date.now();
+  const next = [...prev, { t, done }];
+  // Keep two samples at least, so slow event streams still show a speed.
+  while (next.length > 2 && (next[0]?.t ?? t) < t - SPEED_WINDOW_MS) next.shift();
+  return next;
+}
 /** `closing`: a tab whose close waits on "stop its transfers?" (P24). */
 type Store = { tabs: Record<string, TabFiles>; rows: Record<string, Row>; closing: string | null };
 
@@ -111,10 +129,14 @@ export function applyTransfer(tabId: string, batch: string, ev: TransferEvent, t
   // Only an upload changes the folder shown.
   if (t === "Done" && ev.dir === "Up") refresh(tabId);
   if (t === "Cancelled" || t === "Skipped") return drop(ev.id);
-  // Paused and Failed carry no progress: the bar keeps the last Running numbers.
+  // Paused and Failed carry no progress: the bar keeps the last Running numbers. Speed restarts after any
+  // non-Running state (pause, resume, conflict).
   useFiles.setState((s) => {
-    const last = ev.state.type === "Running" ? ev.state.data : (s.rows[ev.id]?.last ?? null);
-    return { rows: { ...s.rows, [ev.id]: { ...ev, tabId, batch, target, who, last } } };
+    const old = s.rows[ev.id];
+    const running = ev.state.type === "Running" ? ev.state.data : null;
+    const last = running ?? old?.last ?? null;
+    const samples = running ? addSample(old?.state.type === "Running" ? old.samples : [], running.done) : [];
+    return { rows: { ...s.rows, [ev.id]: { ...ev, tabId, batch, target, who, last, samples } } };
   });
 }
 

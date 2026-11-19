@@ -246,7 +246,8 @@ it("header: counts, the aggregate bar over known totals, and Resume all disabled
   const agg = within(strip).getByRole("progressbar", { name: "All transfers" });
   // Rows without a known total (queued, failed before any progress) add nothing.
   expect(agg).toHaveAttribute("aria-valuenow", "62");
-  expect(strip).toHaveTextContent("62% · 41 MB of 66 MB");
+  // The queued row has no total yet: the label says the percentage covers only the known ones.
+  expect(strip).toHaveTextContent("62% of known · 41 MB of 66 MB · 1 sizing…");
   const resume = within(strip).getByRole("button", { name: "Resume all transfers" });
   expect(resume).toBeDisabled();
   await userEvent.click(within(strip).getByRole("button", { name: "Pause all transfers" }));
@@ -258,10 +259,70 @@ it("header: counts, the aggregate bar over known totals, and Resume all disabled
   expect(commands.transferResume.mock.calls).toEqual([["a"]]);
 });
 
-it("the aggregate bar is indeterminate when no transfer has a total yet", () => {
+it("the aggregate bar is indeterminate (striped) when no transfer has a total yet; failed and done rows add nothing", () => {
   render(<Transfers tabId="t1" ask />);
   put(ev("q", { type: "Queued" }));
-  expect(screen.getByRole("progressbar", { name: "All transfers" })).not.toHaveAttribute("aria-valuenow");
+  put(ev("f", run(5, 10)));
+  put(ev("f", { type: "Failed", data: "reset" }));
+  put(ev("d", run(5, 10)));
+  put(ev("d", { type: "Done", data: { skipped: [] } }));
+  const agg = screen.getByRole("progressbar", { name: "All transfers" });
+  expect(agg).not.toHaveAttribute("aria-valuenow");
+  expect(agg).toHaveAttribute("data-ind", "true");
+  expect(screen.getByRole("progressbar", { name: "↑ q.bin" })).toHaveAttribute("data-ind", "true");
+  expect(screen.getByRole("region", { name: "Transfers" })).not.toHaveTextContent("%");
+});
+
+it("all sized: a plain percentage", () => {
+  render(<Transfers tabId="t1" ask />);
+  put(ev("a", run(10_000_000, 20_000_000)));
+  expect(screen.getByRole("region", { name: "Transfers" })).toHaveTextContent("50% · 10 MB of 20 MB");
+  expect(screen.getByRole("region", { name: "Transfers" })).not.toHaveTextContent("of known");
+});
+
+it("speed: hidden after one sample, a moving average after two, cleared on pause", () => {
+  let now = 1_000_000;
+  const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+  render(<Transfers tabId="t1" ask />);
+  put(ev("a", run(503_000, 8_120_000)));
+  const detail = () => list().querySelector('[data-row="a"] .fv-tdetail');
+  expect(detail()).toHaveTextContent("503 KB / 8.1 MB");
+  expect(detail()).not.toHaveTextContent("/s");
+  now += 1000;
+  put(ev("a", run(4_603_000, 8_120_000)));
+  expect(detail()).toHaveTextContent("4.6 MB / 8.1 MB · 4.1 MB/s");
+  now += 1000;
+  put(ev("a", run(6_503_000, 8_120_000)));
+  // Averaged over the window: (6.503 - 0.503) MB over 2 s.
+  expect(detail()).toHaveTextContent("· 3.0 MB/s");
+  put(ev("a", { type: "Paused" }));
+  now += 1000;
+  put(ev("a", run(6_700_000, 8_120_000)));
+  expect(detail()).not.toHaveTextContent("/s");
+  clock.mockRestore();
+});
+
+it("a failed row keeps its Retry after Cancel all", async () => {
+  render(<Transfers tabId="t1" ask={false} />);
+  put(ev("a", run(1, 2)));
+  put(ev("f", { type: "Failed", data: "reset" }));
+  await userEvent.click(screen.getByRole("button", { name: "Cancel all…" }));
+  await userEvent.click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Cancel transfers" }));
+  put(ev("a", { type: "Cancelled" }));
+  expect(screen.getByRole("button", { name: "Retry f.bin" })).toBeVisible();
+  expect(commands.transferCancel.mock.calls).toEqual([["a"]]);
+});
+
+it("Cancel all's N is frozen when its confirm opens", async () => {
+  render(<Transfers tabId="t1" ask={false} />);
+  put(ev("a", run(1, 2)));
+  put(ev("b", run(1, 2)));
+  await userEvent.click(screen.getByRole("button", { name: "Cancel all…" }));
+  await screen.findByRole("dialog", { name: "Cancel 2 transfers?" });
+  put(ev("c", { type: "Queued" }));
+  const dlg = screen.getByRole("dialog", { name: "Cancel 2 transfers?" });
+  await userEvent.click(within(dlg).getByRole("button", { name: "Cancel transfers" }));
+  expect(commands.transferCancel.mock.calls.map((c) => c[0]).sort()).toEqual(["a", "b"]);
 });
 
 it("Cancel all… confirms with active + queued and leaves failed rows and other tabs alone", async () => {

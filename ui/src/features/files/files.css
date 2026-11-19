@@ -280,6 +280,11 @@
   background: var(--accent);
   transition: width var(--t) var(--ease);
 }
+/* Indeterminate (no total yet): a full striped track; the bar's aria-valuenow is absent. */
+.fv-bar[data-ind="true"] > div {
+  background: repeating-linear-gradient(-45deg, var(--text-dim) 0 4px, transparent 4px 8px);
+  opacity: 0.5;
+}
 .fv-bar > [data-state="Failed"] {
   background: var(--danger);
 }
