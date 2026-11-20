@@ -99,7 +99,6 @@ const table = (p: { connected?: string[]; connecting?: string[] } = {}) =>
       onOpen={noop}
       onEdit={noop}
       onDuplicate={noop}
-      onMove={noop}
       onDelete={noop}
       onAddTag={noop}
       onExport={noop}

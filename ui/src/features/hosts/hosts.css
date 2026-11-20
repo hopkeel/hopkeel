@@ -759,3 +759,8 @@ textarea {
   flex: 1;
   min-width: 0;
 }
+
+/* A cut host or folder stays dimmed until it is pasted or Esc cancels (A-07: it also carries an aria-description). */
+[data-cut="true"] {
+  opacity: 0.5;
+}

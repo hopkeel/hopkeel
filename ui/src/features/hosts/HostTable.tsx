@@ -13,6 +13,7 @@ import { useShallow } from "zustand/shallow";
 import { runningByHost, useTunnels } from "../tunnels/store";
 import { openRunDialog } from "../snippets/runs";
 import { Icon, IconButton } from "../../app/icons";
+import { CUT_DESC, ClipItems, clipKey, pasteShown, type HostClipboard } from "./clipboard";
 
 type Props = {
   hosts: HostSummary[];
@@ -23,7 +24,6 @@ type Props = {
   onOpen: (id: string) => void;
   onEdit: (id: string) => void;
   onDuplicate: (id: string) => void;
-  onMove: (ids: string[]) => void;
   onDelete: (id: string) => void;
   onAddTag: (ids: string[]) => void;
   onExport: (ids: string[]) => void;
@@ -32,6 +32,8 @@ type Props = {
   /** Called from the handlers that change the selection: the checked ids and the last row clicked or arrowed to.
    * The parent prunes both against `hosts`, as the table does when the listing changes. */
   onSelectionChange?: (sel: readonly string[], current: string | null) => void;
+  /** Cut / Copy / Paste of hosts (row menu and Cmd/Ctrl+X/C/V). */
+  clip?: HostClipboard;
 };
 
 /** Marks drags that carry host rows; anything else (a file from the OS) is external. */
@@ -137,7 +139,16 @@ export function HostTable(p: Props) {
       moveFocus(to, e.shiftKey && target ? new Set(sel).add(target.id) : sel);
       return;
     }
-    if (e.key === "Enter") {
+    const ck = p.clip && clipKey(e);
+    if (p.clip && ck) {
+      e.preventDefault();
+      const h = hosts[i];
+      if (ck === "v") void p.clip.paste(h?.folder ?? []);
+      else (ck === "x" ? p.clip.cut : p.clip.copy)({ hosts: picked(id), folders: [] });
+    } else if (e.key === "Escape" && p.clip?.clip && menuFor === null) {
+      e.preventDefault();
+      p.clip.clear();
+    } else if (e.key === "Enter") {
       e.preventDefault();
       p.onOpen(id);
     } else if (e.key === " ") {
@@ -159,6 +170,8 @@ export function HostTable(p: Props) {
   }
 
   const selected = [...sel];
+  /** What a row's action covers: the whole selection when the row is in it, else the row alone. */
+  const picked = (id: string) => (sel.has(id) ? selected : [id]);
   // The row is the grid's tab stop when focused there, or when there is no host row to hold it.
   const local = {
     tabIndex: focus < 0 || hosts.length === 0 ? 0 : -1,
@@ -177,6 +190,8 @@ export function HostTable(p: Props) {
     // The rail's host when nothing is checked: drawn like a selected row.
     "aria-current": (!sel.size && current === h.id) || undefined,
     tabIndex: i === focus ? 0 : -1,
+    "data-cut": p.clip?.isCut({ host: h.id }) || undefined,
+    "aria-description": p.clip?.isCut({ host: h.id }) ? CUT_DESC : undefined,
     draggable: true,
     onClick: (e: MouseEvent) => onClick(e, i),
     onDoubleClick: (e: MouseEvent) => {
@@ -257,9 +272,17 @@ export function HostTable(p: Props) {
             <Menu.Item className="menu-item" onClick={() => p.onDuplicate(h.id)}>
               Duplicate
             </Menu.Item>
-            <Menu.Item className="menu-item" onClick={() => p.onMove(sel.has(h.id) ? selected : [h.id])}>
-              Move to…
-            </Menu.Item>
+            {p.clip && (
+              <ClipItems
+                className="menu-item"
+                what={sel.has(h.id) && sel.size > 1 ? `${sel.size} hosts` : undefined}
+                onCut={() => p.clip?.cut({ hosts: picked(h.id), folders: [] })}
+                onCopy={() => p.clip?.copy({ hosts: picked(h.id), folders: [] })}
+                onPaste={
+                  pasteShown(p.clip.clip, { folder: h.folder, host: h.id }) ? () => p.clip?.paste(h.folder) : undefined
+                }
+              />
+            )}
             <Menu.Item className="menu-item" onClick={() => browseFiles(h.id, h.label)}>
               Browse files
             </Menu.Item>
@@ -289,9 +312,6 @@ export function HostTable(p: Props) {
               {/* P67: play already means Connect on this bar, so Run snippet… is text. */}
               <button className="btn btn-sm" onClick={() => openRunDialog(selected)}>
                 Run snippet…
-              </button>
-              <button className="btn btn-sm" onClick={() => p.onMove(selected)}>
-                Move to…
               </button>
               <IconButton icon="add" label="Add tag" onClick={() => p.onAddTag(selected)} />
               <button className="btn btn-sm" onClick={() => p.onExport(selected)}>

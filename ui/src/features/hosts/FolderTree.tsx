@@ -1,4 +1,4 @@
-import { useRef, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { commands } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import { moveFolderPrefs } from "../../extensions/prefs";
@@ -7,6 +7,8 @@ import { FOLDER_MIME } from "./HostTable";
 import { parseViewQuery } from "./viewQuery";
 import { editorFolderMoved, editorHostMoved } from "../../state/ui";
 import { Icon } from "../../app/icons";
+import { CUT_DESC, clipKey, type HostClipboard } from "./clipboard";
+import { TreeMenu, treeMenuHasItems, type TreeMenuAt } from "./TreeMenu";
 
 export type Sel =
   { kind: "recent" } | { kind: "connected" } | { kind: "view"; id: string } | { kind: "folder"; path: string[] };
@@ -102,6 +104,8 @@ type Props = {
   onError: (e: string | null) => void;
   /** After a folder moved, so the caller can follow it. */
   onFolderMoved?: (from: string[], to: string[]) => void;
+  /** Cut / Copy / Paste of folders (menu and Cmd/Ctrl+X/C/V); without it the tree has no menu. */
+  clip?: HostClipboard;
 };
 
 export function FolderTree({
@@ -113,6 +117,7 @@ export function FolderTree({
   onOpenKeychain,
   onError,
   onFolderMoved,
+  clip,
 }: Props) {
   const hosts = useHosts((s) => s.hosts);
   const views = useHosts((s) => s.views);
@@ -122,6 +127,15 @@ export function FolderTree({
   // Not readable during dragover (the payload is protected then), so kept here.
   const [dragFolder, setDragFolder] = useState<string[] | null>(null);
   const tree = useRef<HTMLUListElement>(null);
+  const [menuAt, setMenuAt] = useState<TreeMenuAt | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  /** Opens the menu for `path` if it has anything to offer there; true when it did. */
+  const openMenu = (at: TreeMenuAt) => {
+    if (!clip || !treeMenuHasItems(clip, at.path)) return false;
+    setMenuAt(at);
+    setMenuOpen(true);
+    return true;
+  };
   const folders = buildTree([...hosts.map((h) => h.folder), ...extraFolders]);
   const current = selKey(sel);
   // The selected item is the tab stop unless it is gone or collapsed away; then the first item is.
@@ -165,6 +179,7 @@ export function FolderTree({
     const open = n ? !collapsed.has(k) : undefined;
     const drop = opts.drop;
     const refused = !!drop && !!dragFolder && within(drop, dragFolder);
+    const cut = !!n && !!clip?.isCut({ folder: n.path });
     const dropProps = drop && {
       onDragOver: (e: DragEvent) => {
         if (refused) return;
@@ -204,13 +219,37 @@ export function FolderTree({
         }
         onDragEnd={n && (() => setDragFolder(null))}
         data-over={over === k}
+        data-cut={cut || undefined}
+        // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- ARIA 1.3 aria-description (ruling P23); the rule's table predates it
+        aria-description={cut ? CUT_DESC : undefined}
+        onContextMenu={
+          drop &&
+          ((e: MouseEvent<HTMLElement>) => {
+            const at = { path: drop, el: e.currentTarget, x: e.clientX, y: e.clientY, byKey: false };
+            if (openMenu(at)) e.preventDefault();
+          })
+        }
         style={{ paddingLeft: 10 + ((opts.level ?? 1) - 1) * 14 }}
         onClick={() => onSelect(s)}
         onKeyDown={(e) => {
           if (e.target !== e.currentTarget) return;
+          const key = clipKey(e);
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             onSelect(s);
+          } else if (drop && clip && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
+            const at = { path: drop, el: e.currentTarget, x: 0, y: 0, byKey: true };
+            if (openMenu(at)) e.preventDefault();
+          } else if (drop && clip && key) {
+            e.preventDefault();
+            const marked = { hosts: [], folders: [drop] };
+            if (key === "v") void clip.paste(drop);
+            // The top level itself can't be cut or copied.
+            else if (drop.length) (key === "x" ? clip.cut : clip.copy)(marked);
+          } else if (e.key === "Escape" && clip?.clip && !menuOpen) {
+            // (An open menu takes Esc for itself.)
+            e.preventDefault();
+            clip.clear();
           } else if (n && n.children.length && (e.key === "ArrowRight" || e.key === "ArrowLeft")) {
             e.preventDefault();
             toggle(k, e.key === "ArrowRight");
@@ -256,7 +295,16 @@ export function FolderTree({
     });
 
   return (
-    <nav className="tree" aria-label="Folders">
+    // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- a right-click on the blank area is a pointer shortcut; the keyboard pastes to the top level on All hosts
+    <nav
+      className="tree"
+      aria-label="Folders"
+      onContextMenu={(e) => {
+        // The blank area pastes to the top level (P81); items open their own menu.
+        if (e.target instanceof Element && e.target.closest('[role="treeitem"], button')) return;
+        if (openMenu({ path: [], el: null, x: e.clientX, y: e.clientY, byKey: false })) e.preventDefault();
+      }}
+    >
       <ul role="tree" aria-label="Hosts and folders" ref={tree} onKeyDown={onKey}>
         <li role="none">{item({ kind: "recent" }, "Recent")}</li>
         <li role="none">{item({ kind: "connected" }, "Connected", { count: connectedCount })}</li>
@@ -285,6 +333,7 @@ export function FolderTree({
         <li role="none">{item({ kind: "folder", path: [] }, "All hosts", { count: hosts.length, drop: [] })}</li>
         {renderNodes(folders, 2)}
       </ul>
+      {clip && <TreeMenu at={menuAt} open={menuOpen} onOpenChange={setMenuOpen} clip={clip} />}
       <div className="tree-foot">
         <button className="link-btn" onClick={onOpenKeychain}>
           Keychain

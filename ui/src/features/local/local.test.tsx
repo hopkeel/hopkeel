@@ -46,7 +46,6 @@ const table = (view: "list" | "grid" = "list") => (
     onOpen={noop}
     onEdit={noop}
     onDuplicate={noop}
-    onMove={noop}
     onDelete={noop}
     onAddTag={noop}
     onExport={noop}
@@ -165,7 +164,6 @@ it("an empty listing still says so under This device", () => {
       onOpen={noop}
       onEdit={noop}
       onDuplicate={noop}
-      onMove={noop}
       onDelete={noop}
       onAddTag={noop}
       onExport={noop}

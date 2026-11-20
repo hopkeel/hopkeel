@@ -31,7 +31,6 @@ const props = {
   connected: new Set<string>(),
   onEdit: noop,
   onDuplicate: noop,
-  onMove: noop,
   onDelete: noop,
   onAddTag: noop,
   onExport: noop,

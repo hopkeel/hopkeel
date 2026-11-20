@@ -6,7 +6,8 @@ import { useSessions } from "../../state/sessions";
 import { onOpenEditor, requestEditor } from "../../state/ui";
 import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
-import { FolderTree, moveFolderTo, selKey, within, type Sel } from "./FolderTree";
+import { FolderTree, selKey, within, type Sel } from "./FolderTree";
+import { useHostClipboard } from "./clipboard";
 import { splitPath } from "./HostEditor";
 import { HostTable } from "./HostTable";
 import { ExportDialog } from "./ExportDialog";
@@ -22,24 +23,20 @@ type Dlg =
   | { k: "view"; view: ViewForm | null }
   | { k: "import" }
   | { k: "export"; ids: string[] }
-  | { k: "move"; ids: string[] }
   | { k: "tag"; ids: string[] }
   | { k: "delete"; id: string }
-  | { k: "newfolder" }
-  | { k: "movefolder" };
+  | { k: "newfolder" };
 
-/** One text field and a submit; for Move to…, Add tag and New folder. */
+/** One text field and a submit; for Add tag and New folder. */
 function Ask({
   title,
   label,
-  options,
   action,
   onSubmit,
   onClose,
 }: {
   title: string;
   label: string;
-  options?: string[];
   action: string;
   onSubmit: (v: string) => Promise<string | null>;
   onClose: () => void;
@@ -59,16 +56,8 @@ function Ask({
       >
         <label>
           {label}
-          <input autoFocus value={v} list={options && "ask-options"} onChange={(e) => setV(e.target.value)} />
+          <input autoFocus value={v} onChange={(e) => setV(e.target.value)} />
         </label>
-        {options && (
-          <datalist id="ask-options">
-            {options.map((o) => (
-              // oxlint-disable-next-line jsx-a11y/control-has-associated-label -- a datalist option is named by its value
-              <option key={o} value={o} />
-            ))}
-          </datalist>
-        )}
         {err && (
           <p role="alert" className="err">
             {err}
@@ -210,6 +199,8 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     );
   }
 
+  const clip = useHostClipboard({ hosts, folders: allFolders, follow, onError: setErr });
+
   async function duplicate(id: string) {
     setErr(
       await mutate(async () => {
@@ -233,6 +224,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         onOpenKeychain={() => onOpenTool("tool:keychain")}
         onError={setNotice}
         onFolderMoved={follow}
+        clip={clip}
       />
       <main className="hosts-main canvas fade-in" key={selKey(sel)} aria-label="Hosts list">
         <LoadErrorsBanner />
@@ -277,9 +269,6 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
                   label="Folder settings"
                   onClick={() => requestEditor({ kind: "folder", folder: path })}
                 />
-                <button className="btn btn-sm" onClick={() => setDlg({ k: "movefolder" })}>
-                  Move folder…
-                </button>
               </>
             )}
             {sel.kind === "view" && viewForm && (
@@ -327,13 +316,16 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           onOpen={open}
           onEdit={(id) => requestEditor({ kind: "host", id, folder: ROOT })}
           onDuplicate={duplicate}
-          onMove={(ids) => setDlg({ k: "move", ids })}
+          clip={clip}
           onAddTag={(ids) => setDlg({ k: "tag", ids })}
           onExport={(ids) => setDlg({ k: "export", ids })}
           onDelete={(id) => setDlg({ k: "delete", id })}
         />
         <p className="hint dim small">
           Double-click or Enter to connect · drag rows onto a folder to move them · right-click or ⋯ for more
+        </p>
+        <p role="status" className="dim small">
+          {clip.copied}
         </p>
       </main>
       <Rail tabId="hosts" hostId={railIds.length === 1 ? (railIds[0] ?? null) : null} />
@@ -348,39 +340,6 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       )}
       {dlg?.k === "import" && <ImportDialog onClose={() => setDlg(null)} />}
       {dlg?.k === "export" && <ExportDialog ids={dlg.ids} onClose={() => setDlg(null)} />}
-      {dlg?.k === "move" && (
-        <Ask
-          title={`Move ${dlg.ids.length} ${dlg.ids.length === 1 ? "host" : "hosts"}`}
-          label="Folder (blank for the top level)"
-          options={allFolders}
-          action="Move"
-          onClose={() => setDlg(null)}
-          onSubmit={async (v) => {
-            setNotice(await bulk(dlg.ids, (id) => commands.moveHost(id, splitPath(v))));
-            return null;
-          }}
-        />
-      )}
-      {dlg?.k === "movefolder" && (
-        <Ask
-          title={`Move ${path.join("/")}`}
-          label="Into folder (blank for the top level)"
-          options={allFolders.filter((f) => {
-            const p = splitPath(f);
-            // Not the folder itself, inside it, or where it already is.
-            return !within(p, path) && p.join("/") !== path.slice(0, -1).join("/");
-          })}
-          action="Move"
-          onClose={() => setDlg(null)}
-          onSubmit={async (v) => {
-            const r = await moveFolderTo(path, splitPath(v));
-            if (!r.to) return r.msg;
-            follow(path, r.to);
-            setNotice(r.msg);
-            return null;
-          }}
-        />
-      )}
       {dlg?.k === "tag" && (
         <Ask
           title="Add tag"

@@ -1,0 +1,191 @@
+import { Menu } from "@base-ui/react/menu";
+import { useState, type KeyboardEvent } from "react";
+import { commands, type HostSummary } from "../../bindings";
+import { isAppError } from "../../app/guards";
+import { IS_MAC } from "../../app/platform";
+import { errText, useHosts } from "../../state/hosts";
+import { useUi } from "../../state/ui";
+import { moveFolderTo, moveHostsTo, within } from "./FolderTree";
+
+/** File-explorer Cut / Copy / Paste of hosts and folders (P81, P82). */
+export type Clip = { mode: "cut" | "copy"; hosts: readonly string[]; folders: readonly (readonly string[])[] };
+/** What a Paste lands on: a folder (the tree; [] is the top level) or a host row (into that host's folder). */
+export type PasteAt = { folder: readonly string[]; host?: string };
+
+export const CUT_DESC = "Cut — paste to move";
+const KEYS = IS_MAC ? { x: "⌘X", c: "⌘C", v: "⌘V" } : { x: "Ctrl+X", c: "Ctrl+C", v: "Ctrl+V" };
+const ARIA_MOD = IS_MAC ? "Meta" : "Control";
+const same = (a: readonly string[], b: readonly string[]) => a.join("/") === b.join("/");
+const parent = (f: readonly string[]) => f.slice(0, -1);
+const n = (count: number, one: string) => `${count} ${one}${count === 1 ? "" : "s"}`;
+
+/** Where Paste is offered: never on a cut item itself, nor in a marked folder or below it (it can't go into itself). */
+export function pasteShown(clip: Clip | null, at: PasteAt): boolean {
+  if (!clip) return false;
+  if (at.host && clip.mode === "cut" && clip.hosts.includes(at.host)) return false;
+  return !clip.folders.some((f) => within([...at.folder], [...f]));
+}
+
+/** The "1 folder copied" / "3 hosts copied" status line; empty unless something is copied. */
+export function copiedText(clip: Clip | null): string {
+  if (clip?.mode !== "copy") return "";
+  const parts = [
+    clip.folders.length ? n(clip.folders.length, "folder") : "",
+    clip.hosts.length ? n(clip.hosts.length, "host") : "",
+  ];
+  return `${parts.filter(Boolean).join(" and ")} copied`;
+}
+
+/**
+ * Why pasting `clip` into `target` must be refused, or null. `folders` lists every folder that exists; `root` names the
+ * top level. A folder never goes into itself or below it; a cut folder never lands on a same-named folder (P82).
+ */
+export function pasteRefusal(
+  clip: Clip,
+  target: readonly string[],
+  folders: readonly string[],
+  root: string,
+): string | null {
+  const inside = clip.folders.find((f) => within([...target], [...f]));
+  if (inside) return `Can't paste ${inside.join("/")} into ${target.join("/")} — that's inside it.`;
+  if (clip.mode !== "cut") return null;
+  const taken = (to: string[]) => folders.some((x) => within(x.split("/"), to));
+  const clash = clip.folders.find((f) => !same(parent(f), target) && taken([...target, ...f.slice(-1)]));
+  return clash ? `${target.join("/") || root} already has a folder named ${clash[clash.length - 1]}.` : null;
+}
+
+/** Cmd/Ctrl+X, C or V (no other modifier), else null. */
+export function clipKey(e: KeyboardEvent): "x" | "c" | "v" | null {
+  if (!(IS_MAC ? e.metaKey : e.ctrlKey) || e.altKey || e.shiftKey || (IS_MAC ? e.ctrlKey : e.metaKey)) return null;
+  const k = e.key.toLowerCase();
+  // Text selected in the page keeps the browser's own copy.
+  if (window.getSelection?.()?.isCollapsed === false) return null;
+  return k === "x" || k === "c" || k === "v" ? k : null;
+}
+
+/**
+ * The clipboard of the Hosts tab. It forgets what it marked when that is gone from the vault (deleted, moved away by a
+ * reload) and on lock; `follow` is the tab's own "a folder moved" handler.
+ */
+export function useHostClipboard({
+  hosts,
+  folders,
+  follow,
+  onError,
+}: {
+  hosts: readonly HostSummary[];
+  /** Every folder that exists, as "a/b" paths. */
+  folders: readonly string[];
+  follow: (from: string[], to: string[]) => void;
+  onError: (msg: string | null) => void;
+}) {
+  const [clip, setClip] = useState<Clip | null>(null);
+  const locks = useUi((s) => s.locks);
+  const root = useHosts((s) => s.vault?.name) ?? "the top level";
+  // Adjusted during render, as the tab's selection is: a lock, or a marked item gone from the listing.
+  const [seenLocks, setSeenLocks] = useState(locks);
+  const live =
+    !clip ||
+    (clip.hosts.every((id) => hosts.some((h) => h.id === id)) &&
+      clip.folders.every((f) => folders.some((x) => within(x.split("/"), [...f]))));
+  if (seenLocks !== locks || !live) {
+    setSeenLocks(locks);
+    setClip(null);
+  }
+
+  const mark = (mode: Clip["mode"], sel: Pick<Clip, "hosts" | "folders">) => {
+    onError(null);
+    setClip({ mode, ...sel });
+  };
+
+  async function paste(target: readonly string[]) {
+    if (!clip) return;
+    const why = pasteRefusal(clip, target, folders, root);
+    if (why) return onError(why);
+    onError(null);
+    const to = [...target];
+    if (clip.mode === "copy") {
+      try {
+        await commands.copyEntries(
+          [...clip.hosts],
+          clip.folders.map((f) => [...f]),
+          to,
+        );
+      } catch (e) {
+        // A folder that exists only in this tab has nothing stored to copy.
+        onError(
+          isAppError(e) && e.kind === "NotFound" ? "There is nothing saved in that folder to copy yet." : errText(e),
+        );
+      }
+      await useHosts.getState().refresh();
+      return;
+    }
+    // Cut: the clipboard clears even when part of the paste fails; what stays where it was is said.
+    setClip(null);
+    const msgs: string[] = [];
+    for (const f of clip.folders) {
+      if (same(parent(f), to)) continue;
+      const r = await moveFolderTo([...f], to);
+      if (r.msg) msgs.push(r.msg);
+      if (r.to) follow([...f], r.to);
+    }
+    const moving = clip.hosts.filter((id) => !same(hosts.find((h) => h.id === id)?.folder ?? [], to));
+    if (moving.length) {
+      const r = await moveHostsTo(moving, to);
+      if (r) msgs.push(r);
+    }
+    onError(msgs.join(" ") || null);
+  }
+
+  return {
+    clip,
+    copied: copiedText(clip),
+    cut: (sel: Pick<Clip, "hosts" | "folders">) => mark("cut", sel),
+    copy: (sel: Pick<Clip, "hosts" | "folders">) => mark("copy", sel),
+    paste,
+    clear: () => setClip(null),
+    isCut: (x: { host?: string; folder?: readonly string[] }) =>
+      clip?.mode === "cut" &&
+      (x.host ? clip.hosts.includes(x.host) : !!x.folder && clip.folders.some((f) => same(f, x.folder ?? []))),
+  };
+}
+export type HostClipboard = ReturnType<typeof useHostClipboard>;
+
+/** Cut, Copy and (where it can work) Paste, for a row's or a folder's menu. `what` names a multi-selection. */
+export function ClipItems({
+  className,
+  what,
+  onCut,
+  onCopy,
+  onPaste,
+}: {
+  className: string;
+  what?: string;
+  onCut?: () => void;
+  onCopy?: () => void;
+  /** Left out when Paste can't work here. */
+  onPaste?: () => void;
+}) {
+  return (
+    <>
+      {onCut && (
+        <Menu.Item className={className} onClick={onCut} aria-keyshortcuts={`${ARIA_MOD}+X`}>
+          {what ? `Cut ${what}` : "Cut"}
+          <kbd aria-hidden="true">{KEYS.x}</kbd>
+        </Menu.Item>
+      )}
+      {onCopy && (
+        <Menu.Item className={className} onClick={onCopy} aria-keyshortcuts={`${ARIA_MOD}+C`}>
+          {what ? `Copy ${what}` : "Copy"}
+          <kbd aria-hidden="true">{KEYS.c}</kbd>
+        </Menu.Item>
+      )}
+      {onPaste && (
+        <Menu.Item className={className} onClick={onPaste} aria-keyshortcuts={`${ARIA_MOD}+V`}>
+          Paste
+          <kbd aria-hidden="true">{KEYS.v}</kbd>
+        </Menu.Item>
+      )}
+    </>
+  );
+}

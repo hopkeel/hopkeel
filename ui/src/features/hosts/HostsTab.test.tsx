@@ -1,4 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("../../bindings", () => ({
@@ -47,6 +48,7 @@ vi.mock("../../bindings", () => ({
     })),
     moveHost: vi.fn(async () => null),
     moveFolder: vi.fn(async () => null),
+    copyEntries: vi.fn(async () => null),
     exportSshConfig: vi.fn(async () => ({
       written: 2,
       skipped: [
@@ -59,10 +61,15 @@ vi.mock("../../bindings", () => ({
 const save = vi.hoisted(() => vi.fn(async (): Promise<string | null> => "/home/me/config"));
 vi.mock("@tauri-apps/plugin-dialog", () => ({ save }));
 import { commands } from "../../bindings";
+import { useHosts } from "../../state/hosts";
 import { openEditor, showEditor, useUi } from "../../state/ui";
 import { HostsTab } from "./HostsTab";
 
-beforeEach(() => vi.mocked(commands.moveHost).mockClear());
+beforeEach(() => {
+  vi.mocked(commands.moveHost).mockClear();
+  vi.mocked(commands.moveFolder).mockClear();
+  vi.mocked(commands.copyEntries).mockClear();
+});
 
 it("drag host onto folder calls moveHost", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
@@ -150,16 +157,6 @@ it("Run on selected hosts acts on what is still checked: a filter or folder chan
   expect(useRuns.getState().selected).toEqual([]);
 });
 
-it("Move folder… offers neither the folder, its subfolders nor its parent, and moves to the top level", async () => {
-  render(<HostsTab onOpenTool={() => {}} />);
-  fireEvent.click(await screen.findByRole("treeitem", { name: /^staging/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Move folder…" }));
-  const offered = [...document.querySelectorAll("#ask-options option")].map((o) => o.getAttribute("value"));
-  expect(offered).toEqual(["prod"]);
-  fireEvent.click(screen.getByRole("button", { name: "Move" }));
-  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["staging"], []));
-});
-
 it("Export to ssh_config… (selection bar and palette) saves the checked hosts and shows the result inline", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   fireEvent.click(await screen.findByRole("checkbox", { name: "Select db-1" }));
@@ -181,4 +178,158 @@ it("Export to ssh_config… (selection bar and palette) saves the checked hosts 
   fireEvent.click(await screen.findByRole("button", { name: "Choose file…" }));
   await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
   expect(commands.exportSshConfig).not.toHaveBeenCalled();
+});
+
+// Cut / Copy / Paste replaces Move folder… and Move to… (P81, P82).
+const tree = (name: string) => screen.getByRole("treeitem", { name: new RegExp(`^${name}\\b`) });
+const menuItems = async () =>
+  within(await screen.findByRole("menu"))
+    .getAllByRole("menuitem")
+    .map((i) => i.textContent);
+const press = (el: HTMLElement, keys: string) => {
+  el.focus();
+  return userEvent.keyboard(keys);
+};
+
+it("no Move folder… or Move to… remains", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await screen.findByRole("treeitem", { name: /^staging/ }));
+  expect(screen.queryByRole("button", { name: "Move folder…" })).toBeNull();
+  fireEvent.contextMenu(await screen.findByRole("row", { name: /^web\b/ }));
+  expect(await menuItems()).not.toContain("Move to…");
+});
+
+it("a folder's menu has Cut and Copy; Paste appears only once something is marked, never on the cut folder", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  fireEvent.contextMenu(tree("staging"));
+  expect(await menuItems()).toEqual(["CutCtrl+X", "CopyCtrl+C"]);
+  const cut = screen.getByRole("menuitem", { name: "Cut" });
+  expect(cut).toHaveAttribute("aria-keyshortcuts", "Control+X");
+  await userEvent.click(cut);
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(tree("staging")).toHaveAttribute("data-cut", "true");
+  // The blank tree area offers nothing until something is marked; now it offers Paste (to the top level).
+  fireEvent.contextMenu(tree("staging"));
+  expect(await menuItems()).toEqual(["CutCtrl+X", "CopyCtrl+C"]);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  fireEvent.contextMenu(tree("prod"));
+  expect(await menuItems()).toEqual(["CutCtrl+X", "CopyCtrl+C", "PasteCtrl+V"]);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Paste" }));
+  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["staging"], ["prod"]));
+  // Cut-paste clears the clipboard.
+  await waitFor(() => expect(tree("staging")).not.toHaveAttribute("data-cut"));
+});
+
+it("the blank tree area offers Paste (to the top level) only while something is marked", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  const row = await screen.findByRole("row", { name: /^db-1\b/ });
+  const blank = screen.getByRole("navigation", { name: "Folders" });
+  fireEvent.contextMenu(blank);
+  expect(screen.queryByRole("menu")).toBeNull();
+  await press(row, "{Control>}x{/Control}");
+  fireEvent.contextMenu(blank);
+  expect(await menuItems()).toEqual(["PasteCtrl+V"]);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Paste" }));
+  await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", []));
+});
+
+it("Cut dims the item with a description until Esc clears it", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  const row = await screen.findByRole("row", { name: /^db-1\b/ });
+  await press(row, "{Control>}x{/Control}");
+  expect(row).toHaveAttribute("data-cut", "true");
+  expect(row).toHaveAttribute("aria-description", "Cut — paste to move");
+  await userEvent.keyboard("{Escape}");
+  expect(row).not.toHaveAttribute("data-cut");
+  await press(tree("staging"), "{Control>}x{/Control}");
+  expect(tree("staging")).toHaveAttribute("aria-description", "Cut — paste to move");
+  await userEvent.keyboard("{Escape}");
+  expect(tree("staging")).not.toHaveAttribute("aria-description");
+});
+
+it("a host row's menu pastes into that host's folder, and is hidden on the cut host itself", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  const db = await screen.findByRole("row", { name: /^db-1\b/ });
+  await press(db, "{Control>}x{/Control}");
+  fireEvent.contextMenu(db);
+  expect(await menuItems()).not.toContain("PasteCtrl+V");
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  fireEvent.contextMenu(screen.getByRole("row", { name: /^web\b/ }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Paste" }));
+  await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", ["staging"]));
+});
+
+it("multi-select Copy says how many; Paste copies them and the clipboard stays for another copy", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await screen.findByRole("checkbox", { name: "Select db-1" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select web" }));
+  fireEvent.contextMenu(screen.getByRole("row", { name: /^web\b/ }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Copy 2 hosts" }));
+  expect(screen.getByText("2 hosts copied")).toHaveAttribute("role", "status");
+  await press(tree("prod"), "{Control>}v{/Control}");
+  await waitFor(() => expect(commands.copyEntries).toHaveBeenCalledWith(["h1", "h2"], [], ["prod"]));
+  expect(screen.getByText("2 hosts copied")).toBeInTheDocument();
+  await press(tree("prod"), "{Control>}v{/Control}");
+  await waitFor(() => expect(commands.copyEntries).toHaveBeenCalledTimes(2));
+});
+
+it("a folder copied onto itself is refused inline", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  await press(tree("prod"), "{Control>}c{/Control}");
+  expect(screen.getByText("1 folder copied")).toBeInTheDocument();
+  await userEvent.keyboard("{Control>}v{/Control}");
+  expect(screen.getByRole("alert")).toHaveTextContent("Can't paste prod into prod — that's inside it.");
+  expect(commands.copyEntries).not.toHaveBeenCalled();
+});
+
+it("a cut folder that would land on a same-named folder is refused inline (P82)", async () => {
+  const base = await commands.listHosts();
+  const extra = { ...base[0], id: "h3", label: "cache", folder: ["staging", "prod"] } as (typeof base)[number];
+  vi.mocked(commands.listHosts).mockResolvedValue([...base, extra]);
+  try {
+    render(<HostsTab onOpenTool={() => {}} />);
+    await screen.findByRole("row", { name: /^cache\b/ });
+    const prod = screen.getAllByRole("treeitem", { name: /^prod\b/ })[0];
+    if (!prod) throw new Error("no prod folder");
+    await press(prod, "{Control>}x{/Control}");
+    await press(tree("staging"), "{Control>}v{/Control}");
+    expect(screen.getByRole("alert")).toHaveTextContent("staging already has a folder named prod.");
+    expect(commands.moveFolder).not.toHaveBeenCalled();
+  } finally {
+    vi.mocked(commands.listHosts).mockResolvedValue(base);
+  }
+});
+
+it("the shortcuts never fire from an input or over selected text", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  const row = await screen.findByRole("row", { name: /^db-1\b/ });
+  await press(screen.getByRole("searchbox", { name: "Filter hosts" }), "{Control>}x{/Control}");
+  await press(screen.getByRole("checkbox", { name: "Select db-1" }), "{Control>}c{/Control}");
+  expect(row).not.toHaveAttribute("data-cut");
+  expect(screen.queryByText(/copied/)).toBeNull();
+  const sel = vi.spyOn(window, "getSelection").mockReturnValue({ isCollapsed: false } as Selection);
+  await press(row, "{Control>}x{/Control}");
+  sel.mockRestore();
+  expect(row).not.toHaveAttribute("data-cut");
+});
+
+it("a lock, or the marked host leaving the vault, clears the clipboard", async () => {
+  const base = await commands.listHosts();
+  render(<HostsTab onOpenTool={() => {}} />);
+  await press(await screen.findByRole("row", { name: /^db-1\b/ }), "{Control>}c{/Control}");
+  expect(screen.getByText("1 host copied")).toBeInTheDocument();
+  act(() => useUi.setState((s) => ({ locks: s.locks + 1 })));
+  expect(screen.queryByText("1 host copied")).toBeNull();
+  await press(screen.getByRole("row", { name: /^db-1\b/ }), "{Control>}c{/Control}");
+  vi.mocked(commands.listHosts).mockResolvedValue(base.filter((h) => h.id !== "h1"));
+  try {
+    await act(() => useHosts.getState().refresh());
+    expect(screen.queryByText("1 host copied")).toBeNull();
+  } finally {
+    vi.mocked(commands.listHosts).mockResolvedValue(base);
+  }
 });
