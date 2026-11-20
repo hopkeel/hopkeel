@@ -69,6 +69,26 @@ pub fn is_secret_ref(key_path: &[String]) -> bool {
     )
 }
 
+/// True when `Edit(v)` at `key_path` could write a secret reference: the path is one, a parent of
+/// one (`totp`, `proxy`, `auth`, `env`, `env.<NAME>`, the root), or `v` holds one below it.
+fn edit_refused(key_path: &[String], v: &Value) -> bool {
+    let p: Vec<&str> = key_path.iter().map(String::as_str).collect();
+    if is_secret_ref(key_path)
+        || matches!(
+            p.as_slice(),
+            [] | ["proxy" | "auth" | "totp" | "env"] | ["env", _]
+        )
+    {
+        return true;
+    }
+    let Value::Table(t) = v else { return false };
+    t.iter().any(|(k, sub)| {
+        let mut path = key_path.to_vec();
+        path.push(k.clone());
+        edit_refused(&path, sub)
+    })
+}
+
 fn parse(bytes: &[u8]) -> Option<Table> {
     std::str::from_utf8(bytes).ok()?.parse().ok()
 }
@@ -125,7 +145,7 @@ fn merge_tables(
     out
 }
 
-/// `Err(())` on unparseable input; the caller turns that into a whole-file conflict.
+/// Unparseable input becomes `Inner::Whole`, a whole-file conflict.
 fn merge_inner(base: Option<&[u8]>, mine: Option<&[u8]>, theirs: Option<&[u8]>) -> Inner {
     let side = |s: Option<&[u8]>| match s {
         None => Some(None),
@@ -182,15 +202,16 @@ pub fn merge3(
     mine: Option<&[u8]>,
     theirs: Option<&[u8]>,
 ) -> Merged {
+    // Trivial cases keep the input bytes (git takes one side's blob as is); only a real
+    // two-sided change is parsed and re-serialized.
+    if mine == theirs || theirs == base {
+        return Merged::Clean(mine.map(<[u8]>::to_vec));
+    }
+    if mine == base {
+        return Merged::Clean(theirs.map(<[u8]>::to_vec));
+    }
     if whole_file_kind(path) {
-        let pick = if mine == theirs || theirs == base {
-            Some(mine)
-        } else if mine == base {
-            Some(theirs)
-        } else {
-            None
-        };
-        return pick.map_or_else(whole_conflict, |p| Merged::Clean(p.map(<[u8]>::to_vec)));
+        return whole_conflict();
     }
     match merge_inner(base, mine, theirs) {
         Inner::Whole => whole_conflict(),
@@ -238,7 +259,7 @@ pub fn apply_resolution(
     choices: &[(Vec<String>, Choice)],
 ) -> Result<Vec<u8>> {
     for (k, c) in choices {
-        if matches!(c, Choice::Edit(_)) && is_secret_ref(k) {
+        if matches!(c, Choice::Edit(v) if edit_refused(k, v)) {
             return Err(CoreError::InvalidInput(format!(
                 "{} is a secret reference and cannot be edited",
                 dotted(k)
@@ -439,9 +460,39 @@ mod tests {
 
     #[test]
     fn table_keys_come_out_sorted() {
-        // Guards the BTreeMap (no `preserve_order`): insertion order must never reach the output.
-        let out = clean(m("", "zeta = 1\nalpha = 2\n", "zeta = 1\nalpha = 2\n"));
-        assert_eq!(out, "alpha = 2\nzeta = 1\n");
+        // Guards the BTreeMap (no `preserve_order`): insertion order must never reach field-merged output.
+        let out = clean(m(
+            "a = 0\n",
+            "zeta = 1\nalpha = 2\na = 0\n",
+            "zeta = 1\nalpha = 2\na = 9\n",
+        ));
+        assert_eq!(out, "a = 9\nalpha = 2\nzeta = 1\n");
+    }
+
+    #[test]
+    fn trivial_cases_keep_input_bytes() {
+        // Struct-order, non-sorted bytes: a re-serialize would reorder them.
+        let (b, x, y) = ("z = 1\na = 1\n", "z = 2\na = 1\n", "z = 1\na = 1\nm = 5\n");
+        let bytes = |s: &str| Some(s.as_bytes().to_vec());
+        let r = |b: Option<&str>, mi: Option<&str>, th: Option<&str>| {
+            merge3(
+                P,
+                b.map(str::as_bytes),
+                mi.map(str::as_bytes),
+                th.map(str::as_bytes),
+            )
+        };
+        assert_eq!(r(Some(b), Some(x), Some(x)), Merged::Clean(bytes(x)));
+        assert_eq!(r(Some(b), Some(x), Some(b)), Merged::Clean(bytes(x)));
+        assert_eq!(r(Some(b), Some(b), Some(y)), Merged::Clean(bytes(y)));
+        assert_eq!(r(None, Some(x), None), Merged::Clean(bytes(x)));
+        assert_eq!(r(None, None, Some(y)), Merged::Clean(bytes(y)));
+        assert_eq!(r(Some(b), None, None), Merged::Clean(None));
+        // Unparseable only conflicts when both sides changed.
+        assert_eq!(
+            r(Some(b), Some("= ="), Some(b)),
+            Merged::Clean(bytes("= ="))
+        );
     }
 
     #[test]
@@ -524,6 +575,45 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out, b"");
+    }
+
+    #[test]
+    fn edit_cannot_reach_secret_refs_through_a_parent() {
+        let sealed = |k: &str| {
+            let mut t = Table::new();
+            t.insert(k.into(), Value::String("id".into()));
+            Value::Table(t)
+        };
+        let nested = |outer: &[&str], k: &str| {
+            outer.iter().rev().fold(sealed(k), |v, o| {
+                let mut t = Table::new();
+                t.insert((*o).into(), v);
+                Value::Table(t)
+            })
+        };
+        for (path, v) in [
+            (vec!["totp"], sealed("secret")),
+            (vec!["proxy"], sealed("password")),
+            (vec!["auth"], sealed("secret")),
+            (vec!["env"], nested(&["N"], "sealed")),
+            (vec!["env", "N"], sealed("sealed")),
+            (vec![], nested(&["totp"], "secret")),
+        ] {
+            let k = kp(&path);
+            let r = apply_resolution(
+                P,
+                Some(b"a = 1\n"),
+                Some(b"a = 2\n"),
+                Some(b"a = 3\n"),
+                &[(k, Choice::Edit(v))],
+            );
+            assert!(
+                r.unwrap_err().to_string().contains("secret reference"),
+                "{path:?}"
+            );
+        }
+        // A non-secret edit still passes the guard.
+        assert!(!edit_refused(&kp(&["a"]), &Value::Integer(1)));
     }
 
     // Guards cross-device consensus: every device must produce these exact bytes. Do NOT "update"
