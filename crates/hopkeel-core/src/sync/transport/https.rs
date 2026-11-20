@@ -653,6 +653,21 @@ mod server_tests {
         )
         .unwrap();
         std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A process forked by a parallel test can briefly hold the script's write descriptor
+        // (ETXTBSY); wait until it is executable before the real run.
+        for _ in 0..100 {
+            match std::process::Command::new(&script)
+                .arg("probe")
+                .arg("probe")
+                .output()
+            {
+                Err(e) if e.raw_os_error() == Some(26) => {
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                _ => break,
+            }
+        }
+        let _ = std::fs::remove_file(&log);
         (script.display().to_string(), log)
     }
 

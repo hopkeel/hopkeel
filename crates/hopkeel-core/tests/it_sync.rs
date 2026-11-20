@@ -232,6 +232,46 @@ fn lease_race(make: impl Fn() -> GitRemote) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn lease_is_compare_and_swap_over_local_path() {
+    if !enabled() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let bare = tmp.path().join("remote.git");
+    git2::Repository::init_opts(
+        &bare,
+        git2::RepositoryInitOptions::new()
+            .bare(true)
+            .initial_head("main"),
+    )
+    .unwrap();
+    let url = bare.to_str().unwrap().to_owned();
+    let rt = tokio::runtime::Handle::current();
+    blocking(move || {
+        let make = || {
+            GitRemote::new(TransportCtx {
+                url: RemoteUrl::parse(&url).unwrap(),
+                ssh: None,
+                https: None,
+                rt: rt.clone(),
+            })
+        };
+        // Once on an empty remote (create races), once on existing history (update races).
+        lease_race(make);
+        lease_race(make);
+        // No temporary refs are left on the remote.
+        let refs: Vec<String> = git2::Repository::open_bare(&url)
+            .unwrap()
+            .references()
+            .unwrap()
+            .map(|r| r.unwrap().name().unwrap().to_owned())
+            .collect();
+        assert_eq!(refs, vec!["refs/heads/main".to_string()]);
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn lease_is_compare_and_swap_over_ssh() {
     if !enabled() {
         return;

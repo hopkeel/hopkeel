@@ -4,11 +4,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use git2::{
-    AutotagOption, Direction, ErrorCode, FetchOptions, Oid, PushOptions, Reference, Remote,
-    RemoteCallbacks, Repository, Signature,
+    AutotagOption, Direction, ErrorCode, FetchOptions, ObjectType, Oid, PushOptions, Reference,
+    Remote, RemoteCallbacks, Repository, Signature,
 };
 
-use super::transport::{register_transports, with_ctx, TransportCtx};
+use super::transport::{register_transports, with_ctx, RemoteUrl, TransportCtx};
 use super::{PushOutcome, SyncProvider, INCOMING};
 use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
@@ -79,7 +79,7 @@ fn fetch_opts(cap: u64, over: &Cell<bool>) -> FetchOptions<'_> {
 /// The error for a fetch the byte cap stopped, or `e`.
 fn capped(over: &Cell<bool>, cap: u64, e: git2::Error) -> CoreError {
     if over.get() {
-        CoreError::Remote(format!("the fetch exceeds {} MiB", cap >> 20))
+        CoreError::Remote(format!("the fetch exceeds {} KiB", cap >> 10))
     } else {
         e.into()
     }
@@ -100,15 +100,51 @@ fn check_ref(name: &str) -> Result<()> {
     }
 }
 
-/// The payload of a `push_ref` commit: parentless, one blob named `data`; else None.
+/// Room for a payload commit's or tree's own bytes beyond the data.
+const SLACK: usize = 4 << 10;
+/// What `fetch_refs` may download: every allowed ref at its largest.
+const REFS_BUDGET: u64 = (MAX_REFS * (MAX_REF_BYTES + SLACK)) as u64;
+
+/// True when object `id` is a `kind` of at most `max` bytes, judged from its header alone, so
+/// a deflated multi-GiB object is never inflated.
+fn fits(odb: &git2::Odb<'_>, id: Oid, kind: ObjectType, max: usize) -> bool {
+    odb.read_header(id)
+        .is_ok_and(|(size, k)| k == kind && size <= max)
+}
+
+/// The payload of a `push_ref` commit: parentless, one blob named `data`; else None. Each
+/// object's size is checked before it is loaded.
 fn payload(repo: &Repository, id: Oid) -> Option<Vec<u8>> {
-    let commit = repo.find_commit(id).ok()?;
-    let tree = commit.tree().ok()?;
-    if commit.parent_count() != 0 || tree.len() != 1 {
+    let odb = repo.odb().ok()?;
+    if !fits(&odb, id, ObjectType::Commit, MAX_REF_BYTES + SLACK) {
         return None;
     }
-    let blob = repo.find_blob(tree.get_name(DATA)?.id()).ok()?;
-    (blob.size() <= MAX_REF_BYTES).then(|| blob.content().to_vec())
+    let commit = repo.find_commit(id).ok()?;
+    if commit.parent_count() != 0 || !fits(&odb, commit.tree_id(), ObjectType::Tree, SLACK) {
+        return None;
+    }
+    let tree = commit.tree().ok()?;
+    let entry = tree.get_name(DATA)?;
+    if tree.len() != 1 || !fits(&odb, entry.id(), ObjectType::Blob, MAX_REF_BYTES) {
+        return None;
+    }
+    Some(repo.find_blob(entry.id()).ok()?.content().to_vec())
+}
+
+/// Compare-and-swap `main` in a local bare repo from `old` to `new`; false when it moved.
+/// libgit2's local transport writes refs without comparing, so this replaces its ref update.
+fn local_cas(path: &Path, old: Option<Oid>, new: Oid) -> Result<bool> {
+    let repo = Repository::open(path)?;
+    let msg = "hopkeel: push";
+    let r = match old {
+        Some(o) => repo.reference_matching(MAIN, new, true, o, msg).map(drop),
+        None => repo.reference(MAIN, new, false, msg).map(drop),
+    };
+    match r {
+        Ok(()) => Ok(true),
+        Err(e) if matches!(e.code(), ErrorCode::Modified | ErrorCode::Exists) => Ok(false),
+        Err(e) => Err(e.into()),
+    }
 }
 
 /// `rejected` text from the server that means "fetch first".
@@ -219,8 +255,7 @@ impl SyncProvider for GitRemote {
         self.call(|url| {
             // One connection for the check and the push: libgit2 sends the advertised id as the
             // old value, so receive-pack refuses if `main` moved in between (compare-and-swap).
-            // A local-path remote is the exception: libgit2's local transport writes the ref
-            // without comparing.
+            // A local-path remote gets the same guarantee through `local_cas`.
             let mut remote = repo.remote_anonymous(url)?;
             remote.connect(Direction::Push)?;
             let tip = remote_tip(&remote, MAIN)?;
@@ -246,6 +281,21 @@ impl SyncProvider for GitRemote {
             };
             if let Some(f) = &self.before_push {
                 f();
+            }
+            if let RemoteUrl::Local(path) = &self.ctx.url {
+                // Objects go over under a temporary ref; `main` then moves by compare-and-swap.
+                let tmp = format!("refs/hopkeel/push/{}", ulid::Ulid::generate());
+                if let Some(m) = Self::push_on(&mut remote, &[format!("+{head}:{tmp}")])? {
+                    return Ok(PushOutcome::Rejected(m));
+                }
+                let moved = local_cas(path, tip, head);
+                // Best effort: a leftover temporary ref holds only objects already pushed.
+                let _ = Repository::open(path).and_then(|r| r.find_reference(&tmp)?.delete());
+                return Ok(if moved? {
+                    PushOutcome::Pushed
+                } else {
+                    PushOutcome::RemoteAhead
+                });
             }
             let spec = format!("{}{head}:{MAIN}", if force { "+" } else { "" });
             match Self::push_on(&mut remote, &[spec]) {
@@ -330,9 +380,10 @@ impl SyncProvider for GitRemote {
             }
             let spec = format!("+{prefix}*:{FETCHED}*");
             let over = Cell::new(false);
+            let cap = REFS_BUDGET.min(self.max_fetch);
             remote
-                .fetch(&[spec], Some(&mut fetch_opts(self.max_fetch, &over)), None)
-                .map_err(|e| capped(&over, self.max_fetch, e))?;
+                .fetch(&[spec], Some(&mut fetch_opts(cap, &over)), None)
+                .map_err(|e| capped(&over, cap, e))?;
             Ok(heads)
         })?;
         let mut out: Vec<_> = heads
@@ -367,7 +418,6 @@ impl SyncProvider for GitRemote {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sync::transport::RemoteUrl;
 
     /// A bare local remote and a provider for it.
     fn local() -> (tempfile::TempDir, Repository, GitRemote) {
@@ -480,5 +530,42 @@ mod tests {
         ] {
             assert!(check_ref(bad).is_err(), "{bad}");
         }
+    }
+
+    #[tokio::test]
+    async fn oversized_objects_are_judged_by_header_before_loading() {
+        let (tmp, bare, r) = local();
+        let p = "refs/hopkeel/pairing/z/";
+        // 10 MiB of zeros deflates to a few KiB: well under the download budget.
+        let id = put(&bare, &format!("{p}zeros"), DATA, &vec![0u8; 10 << 20]);
+        let blob = bare
+            .find_commit(id)
+            .unwrap()
+            .tree()
+            .unwrap()
+            .get_name(DATA)
+            .unwrap()
+            .id();
+        let odb = bare.odb().unwrap();
+        assert!(!fits(&odb, blob, ObjectType::Blob, MAX_REF_BYTES));
+        // Wrong kind is refused too.
+        assert!(!fits(&odb, blob, ObjectType::Commit, usize::MAX));
+        assert!(fits(&odb, id, ObjectType::Commit, MAX_REF_BYTES));
+        let mut s = GitStore::init(&tmp.path().join("s")).unwrap();
+        assert!(r.fetch_refs(&mut s, p).unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn fetch_refs_download_is_budgeted() {
+        let (tmp, bare, r) = local();
+        let p = "refs/hopkeel/pairing/n/";
+        // Incompressible and over MAX_REFS × (MAX_REF_BYTES + 4 KiB).
+        put(&bare, &format!("{p}big"), DATA, &noise(6 << 20));
+        let mut s = GitStore::init(&tmp.path().join("s")).unwrap();
+        let e = r.fetch_refs(&mut s, p).unwrap_err();
+        assert!(
+            matches!(&e, CoreError::Remote(m) if m.contains("exceeds")),
+            "{e}"
+        );
     }
 }

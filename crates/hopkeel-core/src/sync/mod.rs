@@ -47,7 +47,8 @@ pub trait SyncProvider: Send + Sync {
     /// Store `bytes` on the remote at ref `name` (under `refs/hopkeel/`), replacing what is there.
     fn push_ref(&self, s: &Self::Store, name: &str, bytes: &[u8]) -> Result<()>;
     /// Every remote ref under `prefix` (`refs/hopkeel/…/`) with the bytes `push_ref` stored.
-    /// Refs that do not hold a `push_ref` payload are skipped.
+    /// Refs that do not hold a `push_ref` payload, or hold one over `MAX_REF_BYTES`, are skipped
+    /// (they read as "no request"); more than `MAX_REFS` refs under the prefix is an error.
     fn fetch_refs(&self, s: &mut Self::Store, prefix: &str) -> Result<Vec<(String, Vec<u8>)>>;
     /// Delete ref `name` (under `refs/hopkeel/`) on the remote.
     fn delete_ref(&self, name: &str) -> Result<()>;

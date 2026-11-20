@@ -166,10 +166,13 @@ impl RemoteUrl {
                 }
                 // `user:pass@host:path` splits at the first colon; refuse rather than guess.
                 let first = path.split('/').next().unwrap_or("");
-                if user.as_deref().is_some_and(has_password)
-                    || (user.is_none() && first.contains('@'))
-                {
+                if user.as_deref().is_some_and(has_password) {
                     return Err(bad("ssh URLs must not carry a password"));
+                }
+                if user.is_none() && first.contains('@') {
+                    return Err(bad(
+                        "an scp-style path must not contain '@' (write ssh://user@host/path)",
+                    ));
                 }
                 // git-upload-pack would read it as an option.
                 if path.starts_with('-') {
@@ -480,6 +483,8 @@ mod tests {
             );
         }
         // The refusal never echoes the password.
+        let e = RemoteUrl::parse("host:team@x/v.git").unwrap_err();
+        assert!(e.to_string().contains("must not contain '@'"), "{e}");
         let e = RemoteUrl::parse("https://u:hunter2@h/v").unwrap_err();
         assert!(!e.to_string().contains("hunter2"), "{e}");
     }
