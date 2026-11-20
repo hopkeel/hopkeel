@@ -1,6 +1,4 @@
 import { useEffect, useId, useState } from "react";
-import { copyText } from "../../app/clipboard";
-import { Confirm } from "../../features/hosts/common";
 import { setMax } from "../../features/sidepane/useSidePane";
 import { useSessions } from "../../state/sessions";
 import { Env, Logs, Overview } from "./DetailPanes";
@@ -8,7 +6,8 @@ import { DetailTabs, type Tab } from "./DetailTabs";
 import { dotOf } from "./Groups";
 import { parseInspect, shellInput, type Container, type Details, type Group, type Usage } from "./parse";
 import { readDocker } from "./useDocker";
-import { MoreMenu, type DockerCtx } from "./ui";
+import type { DockerCtx } from "./ui";
+import { ContainerMenu } from "./ContainerMenu";
 import { IconButton } from "../../app/icons";
 
 export const VIEW_ID = "docker.containers";
@@ -20,7 +19,6 @@ const openShell = (d: DockerCtx, c: Container) => {
 };
 
 function Actions({ c, d }: { c: Container; d: DockerCtx }) {
-  const [ask, setAsk] = useState<"stop" | "rm" | null>(null);
   const act = (a: string) => d.act("container_action", [a, c.id]);
   return (
     <>
@@ -38,36 +36,7 @@ function Actions({ c, d }: { c: Container; d: DockerCtx }) {
       <button className="sp-btn" aria-label={`Restart ${c.name}`} onClick={() => act("restart")}>
         Restart
       </button>
-      <MoreMenu
-        label={`More actions for ${c.name}`}
-        items={[
-          c.running
-            ? { id: "stop", label: "Stop…", onClick: () => setAsk("stop") }
-            : { id: "start", label: "Start", onClick: () => act("start") },
-          c.state === "paused"
-            ? { id: "unpause", label: "Unpause", onClick: () => act("unpause") }
-            : { id: "pause", label: "Pause", disabled: !c.running, onClick: () => act("pause") },
-          {
-            id: "copy",
-            label: "Copy container ID",
-            onClick: () => void copyText(c.id).catch(() => d.say("Copy failed")),
-          },
-          { id: "rm", label: "Remove container…", danger: true, sep: true, onClick: () => setAsk("rm") },
-        ]}
-      />
-      {ask && (
-        <Confirm
-          title={`${ask === "rm" ? "Remove" : "Stop"} ${c.name}?`}
-          body={
-            ask === "rm"
-              ? "Removes the container and its writable layer. Its volumes stay."
-              : "The container stops. Start it again from this menu."
-          }
-          action={ask === "rm" ? "Remove" : "Stop"}
-          onConfirm={() => d.run("container_action", [ask, c.id])}
-          onClose={() => setAsk(null)}
-        />
-      )}
+      <ContainerMenu c={c} d={d} label={`More actions for ${c.name}`} />
     </>
   );
 }

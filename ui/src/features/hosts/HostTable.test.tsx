@@ -105,7 +105,7 @@ it("row menu: Edit opens a dialog and its initial focus stays there, not on ⋯"
   for (const open of ["click", "keyboard"] as const) {
     if (open === "click") {
       await userEvent.click(more);
-      await userEvent.click(await screen.findByRole("menuitem", { name: "Edit" }));
+      await userEvent.click(await screen.findByRole("menuitem", { name: "Edit…" }));
     } else {
       more.focus();
       await userEvent.keyboard("{Enter}");

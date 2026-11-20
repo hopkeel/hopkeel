@@ -329,11 +329,17 @@ it("a file row's context menu has its ⋯ menu's items, selects the row first, a
   expect(menuNames(await screen.findByRole("menu"))).toEqual(dots);
 });
 
-it("inside a multi-selection, the row's context menu deletes all of it", async () => {
+it("inside a multi-selection, the menu acts on all of it and says so; single-item actions are left out", async () => {
   await view();
   const row = screen.getByRole("row", { name: "deploy.log" });
   fireEvent.keyDown(row, { key: "a", ctrlKey: true });
   fireEvent.contextMenu(row);
+  expect(menuNames(await screen.findByRole("menu"))).toEqual(["Download 4 items", "Delete 4 items…Del"]);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  // The ⋯ of a row in the selection says the same.
+  await userEvent.click(within(row).getByRole("button", { name: "Actions for deploy.log" }));
+  expect(menuNames(await screen.findByRole("menu"))).toEqual(["Download 4 items", "Delete 4 items…Del"]);
   await userEvent.click(await screen.findByRole("menuitem", { name: /^Delete 4 items…/ }));
   expect(await screen.findByRole("dialog")).toHaveTextContent("Delete 4 items?");
 });

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type MutableRefObject } from "react";
 import type { RemoteEntryDto } from "../../bindings";
 import { bytes } from "../tunnels/store";
-import { RowMenu, type RowAction } from "./RowMenu";
+import { RowMenu, downloadable, type RowAction } from "./RowMenu";
 import { remoteText } from "../../app/remoteText";
 import { useItemMenu } from "../../app/ItemMenu";
 import { viaBackdrop } from "../../app/menus";
@@ -141,8 +141,10 @@ export function FileList({ entries, focusRef, onOpen, onUp, onAction }: Props) {
             <RowMenu
               m={menu}
               entry={e}
-              count={picked(e).length}
-              onAction={(a) => onAction(a, a === "delete" ? picked(e) : [e])}
+              sel={picked(e)}
+              onAction={(a) =>
+                onAction(a, a === "delete" ? picked(e) : a === "download" ? downloadable(picked(e)) : [e])
+              }
             />
           </span>
         </div>

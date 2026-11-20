@@ -256,7 +256,7 @@ export function HostTable(p: Props) {
     const clip = p.clip;
     return [
       { id: "connect", label: "Connect", kbd: "Enter", keys: "Enter", onClick: () => p.onOpen(h.id) },
-      { id: "edit", label: "Edit", onClick: () => p.onEdit(h.id) },
+      { id: "edit", label: "Edit…", onClick: () => p.onEdit(h.id) },
       { id: "duplicate", label: "Duplicate", onClick: () => p.onDuplicate(h.id) },
       ...(clip
         ? clipItems({

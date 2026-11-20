@@ -98,7 +98,8 @@ it("the ContextMenu key opens the tab menu on its first item; Esc closes it and 
   await userEvent.keyboard("{ContextMenu}");
   const menu = await screen.findByRole("menu", { name: "Tab actions" });
   const items = within(menu).getAllByRole("menuitem");
-  expect(items.map((i) => i.textContent)).toEqual([
+  // A greyed item is named by its label; its reason is its description (P88).
+  expect(items.map((i) => i.getAttribute("aria-label") ?? i.textContent)).toEqual([
     "Pin tab",
     "Connection log",
     "Split right",
@@ -125,7 +126,12 @@ it("Pin tab and Unpin tab from the menu (right-click); a pinned tab's Close tab 
   expect(useSessions.getState().sessions[b]?.pinned).toBe(true);
   expect(tabNames()).toEqual(["hosts", b, c, a, d]);
   fireEvent.contextMenu(screen.getByRole("tab", { name: /charlie/ }));
-  expect(await screen.findByRole("menuitem", { name: "Close tabCtrl+W" })).toHaveAttribute("aria-disabled", "true");
+  const close = await screen.findByRole("menuitem", { name: "Close tab" });
+  expect(close).toHaveAttribute("aria-disabled", "true");
+  expect(close).toHaveAccessibleDescription("Unpin the tab to close it.");
+  expect(screen.getByRole("menuitem", { name: "Close pane" })).toHaveAccessibleDescription(
+    "The tab has one pane; split it first.",
+  );
   await userEvent.click(screen.getByRole("menuitem", { name: "Unpin tab" }));
   expect(useSessions.getState().sessions[c]?.pinned).toBe(false);
   expect(tabNames()).toEqual(["hosts", b, a, c, d]);

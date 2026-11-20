@@ -3,7 +3,8 @@ import { Confirm, Modal } from "../../features/hosts/common";
 import { useExtensionPrefs } from "../registry";
 import { fmtSize, previewItems, type Df, type Item, type PruneKind } from "./parse";
 import { ID, readDocker } from "./useDocker";
-import { ICON, MoreMenu, type DockerCtx } from "./ui";
+import { ICON, type DockerCtx } from "./ui";
+import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 import { remoteText } from "../../app/remoteText";
 
 /** Each prune row value, its menu label, what its items are called, and its size from `system df`. */
@@ -142,33 +143,32 @@ function Preview({ k, d, onClose }: { k: Kind; d: DockerCtx; onClose: () => void
 export function Cleanup({ df, d }: { df: Df; d: DockerCtx }) {
   const preview = useExtensionPrefs(ID).options.preview !== false;
   const [open, setOpen] = useState<Kind | null>(null);
+  const menu = useItemMenu();
   return (
     <>
-      <MoreMenu
+      <ItemMenu
+        m={menu}
         label="Clean up"
-        title="Clean up"
-        className="sp-btn dk-cleanup"
         trigger={<>Clean up{ICON.down}</>}
+        variant="card"
+        triggerClass="sp-btn dk-cleanup"
+        popupClass="dk-menu"
+        itemClass="dk-mi"
         items={KINDS.map((k) => ({
           id: k.kind,
-          label: (
-            <>
-              {k.label}
-              <span className="dk-msize">{fmtSize(k.size(df))}</span>
-            </>
-          ),
+          label: k.label,
+          extra: <span className="dk-msize">{fmtSize(k.size(df))}</span>,
           danger: k.kind === "system",
           sep: k.kind === "system",
           onClick: () => setOpen(k),
         }))}
-        footer={
-          <span className="dk-mfoot">
-            {preview
-              ? "Each action shows what is currently unused and asks before running."
-              : "Each action asks before running."}
-          </span>
-        }
-      />
+      >
+        <span className="dk-mfoot">
+          {preview
+            ? "Each action shows what is currently unused and asks before running."
+            : "Each action asks before running."}
+        </span>
+      </ItemMenu>
       {open && preview && <Preview k={open} d={d} onClose={() => setOpen(null)} />}
       {open && !preview && (
         <Confirm

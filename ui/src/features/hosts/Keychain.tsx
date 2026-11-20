@@ -105,7 +105,7 @@ export function Keychain() {
                 <ItemMenu
                   m={menu}
                   id={i.id}
-                  items={[{ id: "edit", label: "Edit", onClick: () => requestEditor({ kind: "identity", id: i.id }) }]}
+                  items={[{ id: "edit", label: "Edit…", onClick: () => requestEditor({ kind: "identity", id: i.id }) }]}
                   menuLabel={`Actions for identity ${i.label}`}
                 />
               </li>

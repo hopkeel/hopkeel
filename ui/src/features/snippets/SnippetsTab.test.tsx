@@ -52,7 +52,7 @@ it("a snippet's context menu offers Edit and Delete…, which asks first (A-09)"
     within(menu)
       .getAllByRole("menuitem")
       .map((i) => i.textContent),
-  ).toEqual(["Edit", "Delete…"]);
+  ).toEqual(["Edit…", "Delete…"]);
   await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete…" }));
   expect(await screen.findByRole("dialog", { name: "Delete snippet Beta?" })).toBeInTheDocument();
   // Behind the dialog, the editor shows the snippet the menu was for.

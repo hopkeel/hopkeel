@@ -20,7 +20,7 @@ export function SnippetsTab() {
   // A snippet row's context menu: what its click and its editor offer (A-09).
   const menu = useItemMenu();
   const items = (id: string): MenuItem[] => [
-    { id: "edit", label: "Edit", onClick: () => pick(id) },
+    { id: "edit", label: "Edit…", onClick: () => pick(id) },
     {
       id: "delete",
       label: "Delete…",

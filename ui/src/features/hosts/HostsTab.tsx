@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
-import { commands, type ViewForm } from "../../bindings";
+import { commands, type HostSummary, type ViewForm } from "../../bindings";
 import { bulk, mutate, useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { editorFolderDeleted, onOpenEditor, requestEditor } from "../../state/ui";
@@ -85,8 +85,20 @@ const hostsIn = (sessions: Sessions, state: "up" | "connecting") =>
 /** Ids of hosts with a live session. */
 const connectedHosts = (sessions: Sessions) => hostsIn(sessions, "up");
 
-const deleteFolderBody = (n: number) =>
-  `${n ? `Its ${n} ${n === 1 ? "host" : "hosts"}, the` : "The"} folders inside it, their folder settings and tunnels are removed from the vault.`;
+/** The delete-folder confirm: what goes, and (as a host delete warns) the hosts outside it that jump through it. */
+function deleteFolderBody(hosts: readonly HostSummary[], path: string[]) {
+  const inside = hosts.filter((h) => within(h.folder, path));
+  // shortcut: a summary names its jump hosts by label only, so a same-named host elsewhere counts too; upgrade
+  // when HostSummary carries jump ids.
+  const names = new Set(inside.map((h) => h.label));
+  const jumpers = hosts.filter((h) => !within(h.folder, path) && h.chain_labels.some((l) => names.has(l))).length;
+  const n = inside.length;
+  const gone = `${n ? `Its ${n} ${n === 1 ? "host" : "hosts"}, the` : "The"} folders inside it, their folder settings and tunnels are removed from the vault.`;
+  if (!jumpers) return gone;
+  return jumpers === 1
+    ? `${gone} 1 host outside this folder jumps through a host in it; it will fail to connect.`
+    : `${gone} ${jumpers} hosts outside this folder jump through hosts in it; they will fail to connect.`;
+}
 
 // Stable so the editors, which reload when `folder` changes, do not reload on every render.
 const ROOT: string[] = [];
@@ -405,7 +417,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       {dlg?.k === "delfolder" && (
         <Confirm
           title={`Delete folder ${dlg.path.join("/")}?`}
-          body={deleteFolderBody(hosts.filter((h) => within(h.folder, dlg.path)).length)}
+          body={deleteFolderBody(hosts, dlg.path)}
           action="Delete folder"
           onClose={() => setDlg(null)}
           onConfirm={async () => {
@@ -440,7 +452,8 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           }
           action={dlg.ids.length === 1 ? "Delete host" : `Delete ${dlg.ids.length} hosts`}
           onClose={() => setDlg(null)}
-          onConfirm={() => bulk(dlg.ids, (id) => commands.deleteHost(id))}
+          // One commit for the whole selection.
+          onConfirm={() => mutate(() => commands.deleteHosts(dlg.ids))}
         />
       )}
     </div>

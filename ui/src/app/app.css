@@ -276,6 +276,14 @@
   color: var(--text-dim);
   cursor: default;
 }
+/* A greyed item's reason under its label (P88). */
+.tab-mi:has(.menu-note) {
+  flex-wrap: wrap;
+}
+.tab-mi .menu-note {
+  flex-basis: 100%;
+  max-width: 260px;
+}
 .tab-mi kbd {
   font: 11px var(--font-mono);
   color: var(--text-dim);

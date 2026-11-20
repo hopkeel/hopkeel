@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { Cleanup } from "./Cleanup";
 import { fmtSize, type Container, type Df } from "./parse";
-import { MoreMenu, type DockerCtx } from "./ui";
+import type { DockerCtx } from "./ui";
+import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 
 const Stat = ({ k, children }: { k: string; children: ReactNode }) => (
   <div className="dk-stat">
@@ -24,6 +25,7 @@ export function HostStrip({
   onRefresh: () => void;
 }) {
   const running = cs.filter((c) => c.running).length;
+  const menu = useItemMenu();
   const parts = df
     ? ([
         ["images", df.images.size, "dk-c1"],
@@ -73,7 +75,15 @@ export function HostStrip({
       )}
       <span className="dk-grow" />
       {df && <Cleanup df={df} d={d} />}
-      <MoreMenu label="More Docker actions" items={[{ id: "refresh", label: "Refresh now", onClick: onRefresh }]} />
+      <ItemMenu
+        m={menu}
+        label="More Docker actions"
+        variant="card"
+        triggerClass="ibtn dk-ib"
+        popupClass="dk-menu"
+        itemClass="dk-mi"
+        items={[{ id: "refresh", label: "Refresh now", onClick: onRefresh }]}
+      />
     </section>
   );
 }

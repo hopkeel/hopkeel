@@ -1,8 +1,3 @@
-import { Menu } from "@base-ui/react/menu";
-import { Fragment, type ReactNode } from "react";
-import { Icon } from "../../app/icons";
-import { useMenu } from "../../app/menus";
-
 /** What every Docker component acts with: the session to run on, the Docker command, and where it is shown. */
 export type DockerCtx = {
   readonly key: string;
@@ -37,58 +32,3 @@ export const ICON = {
     </svg>
   ),
 };
-
-export type Item = {
-  readonly id: string;
-  readonly label: ReactNode;
-  readonly onClick: () => void;
-  readonly danger?: boolean;
-  readonly disabled?: boolean;
-  /** A separator above this item. */
-  readonly sep?: boolean;
-};
-
-/** A ⋯ (or labelled) menu in the house menu style. */
-export function MoreMenu({
-  label,
-  items,
-  trigger = <Icon name="more" />,
-  className = "ibtn dk-ib",
-  title,
-  footer,
-}: {
-  label: string;
-  items: readonly Item[];
-  trigger?: ReactNode;
-  className?: string;
-  title?: string;
-  footer?: ReactNode;
-}) {
-  const menu = useMenu();
-  return (
-    <Menu.Root {...menu.root}>
-      <Menu.Trigger className={className} aria-label={label} title={title ?? label}>
-        {trigger}
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner className="rcard-menu-pos" align="end" sideOffset={3} collisionPadding={0}>
-          <Menu.Popup finalFocus={menu.finalFocus} className="rcard-menu dk-menu">
-            {items.map((it) => (
-              <Fragment key={it.id}>
-                {it.sep && <Menu.Separator className="rcard-menu-sep" />}
-                <Menu.Item
-                  className={it.danger ? "rcard-mi dk-mi dk-danger" : "rcard-mi dk-mi"}
-                  disabled={it.disabled}
-                  onClick={it.onClick}
-                >
-                  {it.label}
-                </Menu.Item>
-              </Fragment>
-            ))}
-            {footer}
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
-  );
-}

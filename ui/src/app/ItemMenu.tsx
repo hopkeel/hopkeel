@@ -26,6 +26,8 @@ export type MenuItem = {
   readonly disabled?: string;
   /** A separator above this item. */
   readonly sep?: boolean;
+  /** Shown after the label (Docker's Clean up sizes); the label alone names the item. */
+  readonly extra?: ReactNode;
 };
 
 /** Where the open menu is anchored: the pointer (a right-click) or the focused element (Shift+F10, the Menu key). */
@@ -130,6 +132,8 @@ export function ItemMenu({
   alignOffset,
   collisionPadding = 0,
   stopClick,
+  trigger,
+  title,
   children,
 }: {
   m: ItemMenuState;
@@ -150,6 +154,10 @@ export function ItemMenu({
   collisionPadding?: number;
   /** The trigger's click stays off the row (rows select on click). */
   stopClick?: boolean;
+  /** The trigger's content when it is not ⋯ (a text button such as "Clean up ▾"). */
+  trigger?: ReactNode;
+  /** The trigger's tooltip, when it differs from its name. */
+  title?: string;
   /** After the items (a footer). */
   children?: ReactNode;
 }) {
@@ -182,10 +190,10 @@ export function ItemMenu({
             ref={m.triggerRef(id)}
             className={triggerClass ?? "ibtn"}
             aria-label={label}
-            title={label}
+            title={title ?? label}
             onClick={stopClick ? (e) => e.stopPropagation() : undefined}
           >
-            <Icon name="more" />
+            {trigger ?? <Icon name="more" />}
           </Menu.Trigger>
         )}
         <Menu.Portal>
@@ -223,6 +231,7 @@ export function ItemMenu({
                     onClick={it.onClick}
                   >
                     {it.label}
+                    {it.extra}
                     {it.kbd && <kbd aria-hidden="true">{it.kbd}</kbd>}
                     {it.disabled && (
                       <span id={`${uid}-${it.id}`} className="menu-note dim small">

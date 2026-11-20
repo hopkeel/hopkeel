@@ -312,3 +312,48 @@ it("failures keep their cause; a dialog's error shows only in the dialog; Down r
   expect(calls("compose_action")).toHaveLength(1);
   expect(screen.queryAllByRole("status").filter((s) => s.textContent?.includes("no such service"))).toEqual([]);
 });
+
+// A-09: container rows and compose project headers open their ⋯ lists on right-click and Shift+F10.
+const menuNames = () =>
+  within(screen.getAllByRole("menu").filter((m) => !m.hasAttribute("data-closed"))[0] ?? document.body)
+    .getAllByRole("menuitem")
+    .map((i) => i.getAttribute("aria-label") ?? i.textContent);
+it("a container row's right-click has its details' ⋯ items; a greyed Pause says why", async () => {
+  view();
+  const row = await screen.findByRole("button", { name: /app-worker-1/ });
+  await userEvent.click(row);
+  await userEvent.click(await screen.findByRole("button", { name: "More actions for app-worker-1" }));
+  await screen.findByRole("menu");
+  const dots = menuNames();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(screen.queryAllByRole("menu").filter((m) => !m.hasAttribute("data-closed"))).toHaveLength(0),
+  );
+  fireEvent.contextMenu(row);
+  await screen.findByRole("menu", { name: "Actions for app-worker-1" });
+  expect(menuNames()).toEqual(dots);
+  await userEvent.keyboard("{Escape}");
+  // A stopped container: Pause is greyed, with its reason as text (P88).
+  const stopped = screen
+    .getAllByRole("button", { pressed: false })
+    .find((b) => b.classList.contains("dk-crow") && b.querySelector(".dk-dot.off"));
+  if (!stopped) throw new Error("no stopped container in the fixture");
+  stopped.focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  const pause = await screen.findByRole("menuitem", { name: "Pause" });
+  expect(pause).toHaveAttribute("aria-disabled", "true");
+  expect(pause).toHaveAccessibleDescription("The container is not running.");
+});
+
+it("a compose project's header right-click opens the project's ⋯ items, also when not maximized", async () => {
+  view();
+  await screen.findByText("app-api-1");
+  fireEvent.contextMenu(group("app"));
+  await screen.findByRole("menu", { name: "Actions for project app" });
+  expect(menuNames()).toEqual(["Pull images", "Copy compose file path", "Down (stop and remove containers)…"]);
+  await userEvent.keyboard("{Escape}");
+  // A project without exactly one compose file: its items say why they are greyed.
+  fireEvent.contextMenu(group("monitoring"));
+  const pull = await screen.findByRole("menuitem", { name: "Pull images" });
+  expect(pull).toHaveAccessibleDescription(/Needs exactly one compose file/);
+});

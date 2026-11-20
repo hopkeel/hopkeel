@@ -28,6 +28,6 @@ it("an identity's context menu offers Edit, which opens its editor (A-09)", asyn
   render(<Keychain />);
   fireEvent.contextMenu(await screen.findByRole("button", { name: /ops/ }));
   const menu = await screen.findByRole("menu", { name: "Actions for identity ops" });
-  await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit" }));
+  await userEvent.click(within(menu).getByRole("menuitem", { name: "Edit…" }));
   expect(useUi.getState().editor).toEqual({ kind: "identity", id: "i1" });
 });

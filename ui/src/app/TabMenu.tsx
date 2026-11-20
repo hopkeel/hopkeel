@@ -1,6 +1,6 @@
 import { menuReplaced } from "./menus";
 import { Menu } from "@base-ui/react/menu";
-import { useRef } from "react";
+import { useId, useRef } from "react";
 import { closePane, focusedOf, splitPane, usePanes } from "../features/panes/panes";
 import { useSessions } from "../state/sessions";
 import { setActive } from "../state/ui";
@@ -38,13 +38,31 @@ export function TabMenu({
   const isPinned = id !== undefined && pinned.includes(id);
   const closeAll = (xs: readonly string[]) => xs.filter((x) => !pinned.includes(x)).forEach(onClose);
   const split = usePanes((s) => id !== undefined && s.trees[id]?.kind === "split");
+  const uid = useId();
+  /** A greyed item says why, as text under its label (P88): its name, description and note. */
+  const why = (key: string, label: string, reason: string | false) =>
+    reason
+      ? {
+          props: { disabled: true, "aria-label": label, "aria-describedby": `${uid}-${key}` },
+          note: (
+            <span id={`${uid}-${key}`} className="menu-note dim small">
+              {reason}
+            </span>
+          ),
+        }
+      : { props: { disabled: false }, note: null };
+  const ONE_PANE = "The tab has one pane; split it first.";
+  const broadcast = why("bc", "Broadcast…", !split && ONE_PANE);
+  const closePaneWhy = why("cp", "Close pane", !split && ONE_PANE);
+  const closeTab = why("ct", "Close tab", isPinned && "Unpin the tab to close it.");
   return (
     <Menu.Root
       open={open}
       onOpenChange={onOpenChange}
       // Opened from the keyboard (no trigger to press): start on the first item, as a trigger's menu does.
       onOpenChangeComplete={(o) => {
-        if (o && menu?.byKey) popup.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+        if (o && menu?.byKey)
+          popup.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus();
       }}
     >
       <Menu.Portal>
@@ -109,12 +127,13 @@ export function TabMenu({
                 >
                   Split down
                 </Menu.Item>
-                <Menu.Item className="tab-mi" disabled={!split} onClick={() => usePanes.setState({ picking: id })}>
+                <Menu.Item className="tab-mi" {...broadcast.props} onClick={() => usePanes.setState({ picking: id })}>
                   Broadcast…
+                  {broadcast.note}
                 </Menu.Item>
                 <Menu.Item
                   className="tab-mi"
-                  disabled={!split}
+                  {...closePaneWhy.props}
                   onClick={() => {
                     const pane = focusedOf(id);
                     if (!pane) return;
@@ -123,10 +142,12 @@ export function TabMenu({
                   }}
                 >
                   Close pane
+                  {closePaneWhy.note}
                 </Menu.Item>
                 <Menu.Separator className="tab-menu-sep" />
-                <Menu.Item className="tab-mi" disabled={isPinned} onClick={() => onClose(id)}>
+                <Menu.Item className="tab-mi" {...closeTab.props} onClick={() => onClose(id)}>
                   Close tab<kbd>{CLOSE_KEY}</kbd>
+                  {closeTab.note}
                 </Menu.Item>
                 <Menu.Item className="tab-mi" onClick={() => closeAll(order.filter((x) => x !== id))}>
                   Close other tabs

@@ -51,6 +51,7 @@ vi.mock("../../bindings", () => ({
     renameFolder: vi.fn(async () => null),
     deleteFolder: vi.fn(async () => null),
     deleteHost: vi.fn(async () => null),
+    deleteHosts: vi.fn(async () => null),
     copyEntries: vi.fn(async () => null),
     exportSshConfig: vi.fn(async () => ({
       written: 2,
@@ -482,9 +483,12 @@ it("Delete… (menu or Del) asks first, then deletes the folder", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   await screen.findByRole("row", { name: /^db-1\b/ });
   await press(tree("staging"), "{Delete}");
-  expect(await screen.findByRole("dialog", { name: "Delete folder staging?" })).toHaveTextContent(
+  const ask = await screen.findByRole("dialog", { name: "Delete folder staging?" });
+  expect(ask).toHaveTextContent(
     "Its 1 host, the folders inside it, their folder settings and tunnels are removed from the vault.",
   );
+  // No host outside staging jumps through web: no warning.
+  expect(ask).not.toHaveTextContent("jump");
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
   expect(commands.deleteFolder).not.toHaveBeenCalled();
   fireEvent.contextMenu(tree("staging"));
@@ -503,7 +507,7 @@ it("Folder settings… opens the folder's editor", async () => {
 });
 
 it("a host row's context menu has the ⋯ menu's items; Delete… asks, and Del deletes the selection", async () => {
-  vi.mocked(commands.deleteHost).mockClear();
+  vi.mocked(commands.deleteHosts).mockClear();
   render(<HostsTab onOpenTool={() => {}} />);
   fireEvent.click(await screen.findByRole("treeitem", { name: /^All hosts/ }));
   const web = await screen.findByRole("row", { name: /^web\b/ });
@@ -513,7 +517,7 @@ it("a host row's context menu has the ⋯ menu's items; Delete… asks, and Del 
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   fireEvent.contextMenu(web);
   expect(await menuItems()).toEqual(dots);
-  expect(dots).toEqual(["ConnectEnter", "Edit", "Duplicate", "CutCtrl+X", "CopyCtrl+C", "Browse files", "Delete…Del"]);
+  expect(dots).toEqual(["ConnectEnter", "Edit…", "Duplicate", "CutCtrl+X", "CopyCtrl+C", "Browse files", "Delete…Del"]);
   await userEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
   expect(await screen.findByRole("dialog", { name: "Delete web?" })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
@@ -525,5 +529,55 @@ it("a host row's context menu has the ⋯ menu's items; Delete… asks, and Del 
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   await press(web, "{Delete}");
   await userEvent.click(await screen.findByRole("button", { name: "Delete 2 hosts" }));
-  await waitFor(() => expect(commands.deleteHost).toHaveBeenCalledTimes(2));
+  // One command, one commit, for the whole selection.
+  await waitFor(() => expect(commands.deleteHosts).toHaveBeenCalledWith(["h1", "h2"]));
+});
+
+it("the delete-folder confirm warns about the hosts outside it that jump through it, with the count", async () => {
+  const base = await commands.listHosts();
+  const via = (id: string) =>
+    ({ ...base[0], id, label: id, folder: ["prod"], chain_labels: ["web"] }) as (typeof base)[number];
+  vi.mocked(commands.listHosts).mockResolvedValue([...base, via("api"), via("cache")]);
+  try {
+    render(<HostsTab onOpenTool={() => {}} />);
+    await screen.findByRole("row", { name: /^db-1\b/ });
+    await press(tree("staging"), "{Delete}");
+    expect(await screen.findByRole("dialog", { name: "Delete folder staging?" })).toHaveTextContent(
+      "2 hosts outside this folder jump through hosts in it; they will fail to connect.",
+    );
+  } finally {
+    vi.mocked(commands.listHosts).mockResolvedValue(base);
+  }
+});
+
+it("a rename that the vault refuses keeps the name field open with the error", async () => {
+  vi.mocked(commands.renameFolder).mockRejectedValueOnce({
+    kind: "Conflict",
+    message: "prod already exists",
+    details: null,
+  });
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  await press(tree("staging"), "{F2}");
+  await userEvent.clear(await screen.findByRole("textbox", { name: "Folder name" }));
+  await userEvent.keyboard("prod{Enter}");
+  expect(await screen.findByRole("alert")).toHaveTextContent("prod already exists");
+  expect(screen.getByRole("textbox", { name: "Folder name" })).toHaveValue("prod");
+});
+
+it("after a folder delete the tab shows its parent, and an editor on the folder closes", async () => {
+  vi.mocked(commands.deleteFolder).mockClear();
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  fireEvent.click(tree("staging"));
+  expect(tree("staging")).toHaveAttribute("aria-selected", "true");
+  act(() => useUi.setState({ editor: { kind: "folder", folder: ["staging"] }, editorDirty: null }));
+  fireEvent.contextMenu(tree("staging"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Delete folder" }));
+  await waitFor(() => expect(commands.deleteFolder).toHaveBeenCalledWith(["staging"]));
+  await waitFor(() =>
+    expect(screen.getByRole("treeitem", { name: /^All hosts/ })).toHaveAttribute("aria-selected", "true"),
+  );
+  expect(useUi.getState().editor).toBeNull();
 });
