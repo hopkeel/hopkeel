@@ -59,7 +59,7 @@ impl RemoteEntry {
 /// One SFTP session; keeps its connection up while it lives.
 pub struct Sftp {
     pub(crate) s: SftpSession,
-    _conn: Arc<Connection>,
+    conn: Arc<Connection>,
 }
 
 impl From<SftpError> for CoreError {
@@ -69,9 +69,9 @@ impl From<SftpError> for CoreError {
                 CoreError::NotFound(s.error_message)
             }
             SftpError::Timeout => CoreError::Timeout,
-            // russh-sftp's read loop ended: the channel or the connection under it is gone.
+            // russh-sftp's read loop ended: the channel is gone (`Sftp::err` says when the connection went too).
             SftpError::UnexpectedBehavior(m) if m == "sender dropped" || m == "session closed" => {
-                start::SftpFailure::Lost.into()
+                start::SftpFailure::SessionClosed.into()
             }
             e => CoreError::Ssh(format!("sftp: {e}")),
         }
@@ -129,8 +129,9 @@ impl Connection {
                 r => r?,
             };
             ch.request_subsystem(true, "sftp").await?;
-            // russh only sends the request: the reply is ours to wait for.
-            let mut exit = None;
+            // russh only sends the request: the reply is ours to wait for. What arrives before it (text, an
+            // exit status) is kept for the classifier.
+            let mut pre = start::Seen::default();
             loop {
                 match ch.wait().await {
                     Some(ChannelMsg::Success) => break,
@@ -138,15 +139,26 @@ impl Connection {
                         let server = start::software(self.server_id());
                         return Err(start::SftpFailure::NoSubsystem { server }.into());
                     }
-                    None | Some(ChannelMsg::Eof | ChannelMsg::Close) => {
-                        let server = start::software(self.server_id());
-                        return Err(start::SftpFailure::ClosedAtStart { server, exit }.into());
+                    Some(ChannelMsg::Eof) => {
+                        // The exit status and close follow an early end at once; wait briefly for them.
+                        let _ = tokio::time::timeout(start::EOF_GRACE, async {
+                            while let Some(m) = ch.wait().await {
+                                pre.record(&m);
+                                if matches!(m, ChannelMsg::Close) {
+                                    break;
+                                }
+                            }
+                        })
+                        .await;
+                        return Err(start::before_reply(&pre, self.server_id()).into());
                     }
-                    Some(ChannelMsg::ExitStatus { exit_status }) => exit = Some(exit_status),
-                    Some(_) => {}
+                    None | Some(ChannelMsg::Close) => {
+                        return Err(start::before_reply(&pre, self.server_id()).into())
+                    }
+                    Some(m) => pre.record(&m),
                 }
             }
-            let (stream, seen) = start::stream(ch);
+            let (stream, seen) = start::stream(ch, pre);
             SftpSession::new(stream).await.map_err(|e| {
                 let seen = seen.lock().map(|s| s.clone()).unwrap_or_default();
                 start::classify(e, &seen, self.is_closed(), self.server_id())
@@ -162,21 +174,35 @@ impl Connection {
             })?;
         Ok(Sftp {
             s,
-            _conn: self.clone(),
+            conn: self.clone(),
         })
     }
 }
 
 impl Sftp {
+    /// An SFTP error, named by which end went: an ended session on a dead connection is `Lost`.
+    pub(crate) fn explain(&self, e: CoreError) -> CoreError {
+        match e {
+            CoreError::SftpUnavailable {
+                reason: start::SftpFailure::SessionClosed,
+            } if self.conn.is_closed() => start::SftpFailure::Lost.into(),
+            e => e,
+        }
+    }
+
+    fn err(&self, e: SftpError) -> CoreError {
+        self.explain(e.into())
+    }
+
     /// The login directory.
     pub async fn home(&self) -> Result<String> {
-        Ok(self.s.canonicalize(".").await?)
+        self.s.canonicalize(".").await.map_err(|e| self.err(e))
     }
 
     /// Directories (and links to them) first, then by name, case-insensitively.
     pub async fn list(&self, dir: &str) -> Result<Vec<RemoteEntry>> {
         let mut out = vec![];
-        for e in self.s.read_dir(dir).await? {
+        for e in self.s.read_dir(dir).await.map_err(|e| self.err(e))? {
             let path = join(dir, &e.file_name());
             let mut r = entry(e.file_name(), path, &e.metadata());
             self.fill_link(&mut r).await;
@@ -211,7 +237,7 @@ impl Sftp {
                 self.fill_link(&mut r).await;
                 Ok(Some(r))
             }
-            Err(e) => match CoreError::from(e) {
+            Err(e) => match self.err(e) {
                 CoreError::NotFound(_) => Ok(None),
                 e => Err(e),
             },
@@ -222,7 +248,7 @@ impl Sftp {
     pub async fn stat_followed(&self, path: &str) -> Result<Option<RemoteEntry>> {
         match self.s.metadata(path).await {
             Ok(a) => Ok(Some(entry(base_name(path).to_owned(), path.to_owned(), &a))),
-            Err(e) => match CoreError::from(e) {
+            Err(e) => match self.err(e) {
                 CoreError::NotFound(_) => Ok(None),
                 e => Err(e),
             },
@@ -231,32 +257,36 @@ impl Sftp {
 
     /// `path` made absolute with symlinks resolved, as the server spells it.
     pub async fn real_path(&self, path: &str) -> Result<String> {
-        Ok(self.s.canonicalize(path).await?)
+        self.s.canonicalize(path).await.map_err(|e| self.err(e))
     }
 
     /// Creates one directory; fails if it exists or its parent does not.
     pub async fn mkdir(&self, path: &str) -> Result<()> {
-        Ok(self.s.create_dir(path).await?)
+        self.s.create_dir(path).await.map_err(|e| self.err(e))
     }
 
     /// Fails if `to` exists: a user rename never replaces anything.
     pub async fn rename(&self, from: &str, to: &str) -> Result<()> {
-        Ok(self.s.rename(from, to).await?)
+        self.s.rename(from, to).await.map_err(|e| self.err(e))
     }
 
     /// Removes a file, a symlink (never what it points to) or a directory; a non-empty
     /// directory only with `recursive`.
     pub async fn remove(&self, path: &str, recursive: bool) -> Result<()> {
-        let a = self.s.symlink_metadata(path).await?;
+        let a = self
+            .s
+            .symlink_metadata(path)
+            .await
+            .map_err(|e| self.err(e))?;
         if kind_of(&a) != EntryKind::Dir {
-            return Ok(self.s.remove_file(path).await?);
+            return self.s.remove_file(path).await.map_err(|e| self.err(e));
         }
         if recursive {
-            for e in self.s.read_dir(path).await? {
+            for e in self.s.read_dir(path).await.map_err(|e| self.err(e))? {
                 Box::pin(self.remove(&join(path, &e.file_name()), true)).await?;
             }
         }
-        Ok(self.s.remove_dir(path).await?)
+        self.s.remove_dir(path).await.map_err(|e| self.err(e))
     }
 
     /// Sets the permission bits; nothing else in the attributes is sent.
@@ -265,11 +295,11 @@ impl Sftp {
             permissions: Some(mode & 0o7777),
             ..FileAttributes::empty()
         };
-        Ok(self.s.set_metadata(path, a).await?)
+        self.s.set_metadata(path, a).await.map_err(|e| self.err(e))
     }
 
     /// A symlink's target, as stored (possibly relative).
     pub async fn read_link(&self, path: &str) -> Result<String> {
-        Ok(self.s.read_link(path).await?)
+        self.s.read_link(path).await.map_err(|e| self.err(e))
     }
 }

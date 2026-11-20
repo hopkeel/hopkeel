@@ -55,16 +55,15 @@ impl OpenSftp {
     }
 }
 
-/// One stderr line per failed SFTP start: the error kind, its message (already sanitised, never
-/// secret) and the server's banner, so a report can name the server software.
+/// One stderr line per failed SFTP start: the error kind and the server's banner, so a report can name the server
+/// software. Ruling P93 (RS-14: kinds, never values): never the message, which can quote server text.
 #[expect(
     clippy::print_stderr,
-    reason = "no logging crate yet (standards RS-14); the owner's diagnostics read stderr"
+    reason = "no logging crate in M2 (ruling P93); the owner's diagnostics read stderr"
 )]
 fn log_open_failure(conn: &Connection, e: &hopline_core::CoreError) {
     eprintln!(
-        "hopline: sftp open failed on {} (server {}): {}: {e}",
-        conn.label(),
+        "hopline: sftp open failed (server {}): {}",
         conn.server_id().unwrap_or("unknown"),
         e.kind()
     );

@@ -1,26 +1,42 @@
-import type { MouseEvent } from "react";
+import { useId, useState, type MouseEvent } from "react";
 
-let current: (() => void) | null = null;
+// The open menu: its key and how to close it.
+let current: { key: string; close: () => void } | null = null;
 // Base UI's internal backdrop (`utils/InternalBackdrop`): a full-window div marked for its outside-press detection.
 const BACKDROP = "[role=presentation][data-base-ui-inert]";
-// Set while a replaced menu closes, before the menu replacing it has mounted.
-let replacing = false;
 
 /** One menu open at a time: a menu that opens (a right-click's context menu, a ⋯ menu, the tree's or a tab's menu)
- * first closes the one opened before it, so a context menu never opens beside or under another. Pass the new menu's
- * own close; calling an old close again is harmless (it sets its menu closed). */
-export function claimMenu(close: () => void) {
+ * first closes the one opened before it, so a context menu never opens beside or under another. `key` names the menu
+ * (stable across renders); `close` closes it. */
+export function claimMenu(key: string, close: () => void) {
   const was = current;
-  current = close;
-  if (!was || was === close) return;
-  replacing = true;
-  setTimeout(() => (replacing = false));
-  was();
+  current = { key, close };
+  if (was && was.key !== key) was.close();
+}
+
+/** A menu closed itself (Esc, an item, an outside press): it no longer holds the registry. */
+export function releaseMenu(key: string) {
+  if (current?.key === key) current = null;
 }
 
 /** For a closing menu's `finalFocus`: true when another menu replaced it. Focus then stays with that menu; moving it
- * back would close the new menu as focus leaving it. (A closing popup has no `data-open`.) */
-export const menuReplaced = () => replacing || document.querySelector('[role="menu"][data-open]') !== null;
+ * back would close the new menu as focus leaving it. */
+export const menuReplaced = (key: string) => current !== null && current.key !== key;
+
+/** A ⋯ menu in the registry: spread `root` on Menu.Root and pass `finalFocus` to Menu.Popup (back to the trigger,
+ * unless another menu replaced it). `onOpen` runs as it opens. */
+export function useMenu(onOpen?: () => void) {
+  const key = useId();
+  const [open, setOpen] = useState(false);
+  const onOpenChange = (o: boolean) => {
+    if (o) {
+      claimMenu(key, () => setOpen(false));
+      onOpen?.();
+    } else releaseMenu(key);
+    setOpen(o);
+  };
+  return { root: { open, onOpenChange }, finalFocus: () => !menuReplaced(key) };
+}
 
 /** A right-click that reached `onContextMenu` through an open menu's full-window backdrop: Base UI renders the
  * backdrop in a portal inside the menu's React tree, so React bubbles the event to the row or tree that owns the old
@@ -33,7 +49,9 @@ export function viaBackdrop(e: MouseEvent<Element>): boolean {
   e.stopPropagation();
   // Inside the open menu's own popup: nothing to open there.
   if (!t.matches(BACKDROP)) return true;
-  claimMenu(() => {});
+  const was = current;
+  current = null;
+  was?.close();
   const { clientX, clientY } = e;
   const under = document.elementsFromPoint?.(clientX, clientY).find((el) => !el.matches(BACKDROP));
   under?.dispatchEvent(

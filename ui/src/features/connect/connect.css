@@ -72,13 +72,12 @@
   animation: none;
 }
 
-/* Centred by margins, not translate(-50%): a transform's half-pixel offset blurs text in WebKitGTK. The 8% bottom
-   inset lifts the centre to 46%. */
+/* Whole pixels at any size (P92), as .dlg: a known width centred with round(), a rounded fixed top. Centring on
+   the content's height (translate or margins) lands on half pixels and WebKitGTK blurs the text. */
 .co-center {
   position: absolute;
-  inset: 0 0 8%;
-  margin: auto;
-  height: fit-content;
+  top: max(24px, round(down, 20%, 1px));
+  left: round(down, calc(50% - min(450px, 50% - 24px)), 1px);
   width: min(900px, calc(100% - 48px));
   display: flex;
   flex-direction: column;

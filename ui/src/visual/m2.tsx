@@ -336,7 +336,6 @@ function longName(): Scene {
   return { focus: null, after: (ready) => when('[role=row][aria-label^="analytics-warehouse"]', () => settled(ready)) };
 }
 
-/** The M2 scene for `scene`, or null for an older board's scene. */
 // ── Fields (f3): inputs and selects side by side under each screen's own field rules ───────────────────────────
 function fields(): Scene {
   // Each row: the wrapper classes a screen puts around its fields, then an input, a select and an input.
@@ -376,8 +375,32 @@ function fields(): Scene {
   };
 }
 
+// ── Toasts (P92): the terminal's and Settings' status toasts, on whole pixels at any window size ────────────────
+function toasts(): Scene {
+  const id = st().open({ hostId: "h-db-1" }, "db-1");
+  up(id, ["bastion-eu", "db-1"]);
+  return {
+    focus: id,
+    after: (ready) =>
+      when(".tv-body", (body) => {
+        // The real elements' classes; their text is what each screen says.
+        const toast = (cls: string, say: string) =>
+          Object.assign(document.createElement("div"), {
+            className: `${cls} toast`,
+            role: "status",
+            textContent: say,
+          });
+        body.append(toast("tv-toast", "Copied 42 characters"));
+        document.body.append(toast("set-toast", "Passphrase changed"));
+        settled(ready);
+      }),
+  };
+}
+
+/** The M2 scene for `scene`, or null for an older board's scene. */
 export function m2Scene(scene: string): Scene | null {
   if (scene === "fields") return fields();
+  if (scene === "toasts") return toasts();
   if (scene.startsWith("flyover-")) return flyover(scene);
   if (/^connect-(lost|retry|gaveup)(-split)?$/.test(scene)) return connect(scene);
   if (scene.startsWith("xfer")) return transfers(scene);

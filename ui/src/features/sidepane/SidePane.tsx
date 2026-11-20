@@ -24,6 +24,7 @@ import {
 import { availableViews, listSideViews, type SideViewCtx } from "./views";
 import "./sidepane.css";
 import { Icon, IconButton } from "../../app/icons";
+import { useMenu } from "../../app/menus";
 
 const STEP = 16;
 const ROW_STEP = 5;
@@ -32,15 +33,16 @@ const OPEN_OVERLAY = `${OPEN_DIALOG}, [role="menu"][data-open]`;
 
 function AddView({ ctx, open }: { ctx: SideViewCtx; open: string[] }) {
   const views = availableViews(ctx);
+  const menu = useMenu();
   return (
-    <Menu.Root>
+    <Menu.Root {...menu.root}>
       <Menu.Trigger className="sp-btn">
         <Icon name="add" />
         Add view
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="rcard-menu-pos" align="start" sideOffset={3} collisionPadding={0}>
-          <Menu.Popup className="rcard-menu">
+          <Menu.Popup finalFocus={menu.finalFocus} className="rcard-menu">
             {views.length === 0 && (
               <Menu.Item className="rcard-mi" disabled>
                 No views available yet

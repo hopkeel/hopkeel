@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { claimMenu, viaBackdrop } from "../../app/menus";
+import { claimMenu, releaseMenu, viaBackdrop } from "../../app/menus";
 import { useHosts } from "../../state/hosts";
 import { FOLDER_MIME } from "./HostTable";
 import { moveFolderTo, moveHostsTo, within } from "./moves";
@@ -88,7 +88,7 @@ export function FolderTree({
   /** Opens the menu for `path` if it has anything to offer there; true when it did. */
   const openMenu = (at: TreeMenuAt) => {
     if (!clip || !treeMenuHasItems(clip, at.path)) return false;
-    claimMenu(closeMenu);
+    claimMenu("tree", closeMenu);
     setMenuAt(at);
     setMenuOpen(true);
     return true;
@@ -296,7 +296,17 @@ export function FolderTree({
         <li role="none">{item({ kind: "folder", path: [] }, "All hosts", { count: hosts.length, drop: [] })}</li>
         {renderNodes(folders, 2)}
       </ul>
-      {clip && <TreeMenu at={menuAt} open={menuOpen} onOpenChange={setMenuOpen} clip={clip} />}
+      {clip && (
+        <TreeMenu
+          at={menuAt}
+          open={menuOpen}
+          onOpenChange={(o) => {
+            if (!o) releaseMenu("tree");
+            setMenuOpen(o);
+          }}
+          clip={clip}
+        />
+      )}
       <div className="tree-foot">
         <button className="link-btn" onClick={onOpenKeychain}>
           Keychain

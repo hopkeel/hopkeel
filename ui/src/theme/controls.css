@@ -19,6 +19,26 @@
   opacity: 0.5;
   cursor: not-allowed;
 }
+/* A status toast on whole pixels at any size (P92): a known width centred with round(), a fixed height above
+   --toast-bottom. Fit-content centring lands on half pixels and WebKitGTK blurs the text. The element sets position. */
+.toast:not(:empty) {
+  --toast-w: 320px;
+  --toast-h: 30px;
+  box-sizing: border-box;
+  top: round(down, calc(100% - var(--toast-bottom, 12px) - var(--toast-h)), 1px);
+  left: max(16px, round(down, calc(50% - var(--toast-w) / 2), 1px));
+  width: min(var(--toast-w), calc(100% - 32px));
+  height: var(--toast-h);
+  padding: 0 12px;
+  line-height: calc(var(--toast-h) - 2px);
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
 /* Visually hidden, still read. The -1px margin keeps it from adding a pixel of scroll height: the working
    overlay's region is always mounted just below the full-height .shell. */
 .sr {

@@ -1,6 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { claimMenu, menuReplaced, viaBackdrop } from "../../app/menus";
+import { claimMenu, menuReplaced, releaseMenu, viaBackdrop } from "../../app/menus";
 import { STATUS_LABEL } from "../../app/tabInfo";
 import { LOCAL_TITLE, useSessions } from "../../state/sessions";
 import { osGlyph, osName } from "../os/osGlyph";
@@ -50,7 +50,8 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
     <Menu.Root
       open={menu}
       onOpenChange={(o) => {
-        if (o) claimMenu(closeMenu);
+        if (o) claimMenu("local", closeMenu);
+        else releaseMenu("local");
         setMenu(o);
       }}
     >
@@ -65,7 +66,7 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="menu-pos" align="end" sideOffset={4} collisionPadding={0}>
-          <Menu.Popup className="menu" finalFocus={() => (menuReplaced() ? false : (trigger.current ?? true))}>
+          <Menu.Popup className="menu" finalFocus={() => (menuReplaced("local") ? false : (trigger.current ?? true))}>
             <Menu.Item className="menu-item" onClick={() => openLocal()}>
               Open
             </Menu.Item>
@@ -109,7 +110,7 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
     onContextMenu: (e: MouseEvent) => {
       if (viaBackdrop(e)) return;
       e.preventDefault();
-      claimMenu(closeMenu);
+      claimMenu("local", closeMenu);
       setMenu(true);
     },
   };

@@ -12,6 +12,7 @@ import { Icon } from "../../app/icons";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the built-in rail cards on load
 import "./builtin";
 import "./rail.css";
+import { useMenu } from "../../app/menus";
 
 const BUILT_IN = "Built into Hopline";
 
@@ -23,8 +24,9 @@ type Drag = {
 };
 
 function CardMenu({ card, onMove }: { card: RailCard; onMove: (dir: -1 | 1) => void }) {
+  const menu = useMenu();
   return (
-    <Menu.Root>
+    <Menu.Root {...menu.root}>
       <Menu.Trigger
         className="rcard-more"
         aria-label={`Actions for ${card.title} card`}
@@ -35,7 +37,7 @@ function CardMenu({ card, onMove }: { card: RailCard; onMove: (dir: -1 | 1) => v
       <Menu.Portal>
         {/* 3px under the ⋯ button, right edge 2px inside it, as on the board. */}
         <Menu.Positioner className="rcard-menu-pos" align="end" sideOffset={3} alignOffset={2} collisionPadding={0}>
-          <Menu.Popup className="rcard-menu">
+          <Menu.Popup finalFocus={menu.finalFocus} className="rcard-menu">
             <div className="rcard-menu-label">
               {card.provider ? `Provided by ${card.provider} (extension)` : BUILT_IN}
             </div>

@@ -1,6 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { Fragment, type ReactNode } from "react";
 import { Icon } from "../../app/icons";
+import { useMenu } from "../../app/menus";
 
 /** What every Docker component acts with: the session to run on, the Docker command, and where it is shown. */
 export type DockerCtx = {
@@ -63,14 +64,15 @@ export function MoreMenu({
   title?: string;
   footer?: ReactNode;
 }) {
+  const menu = useMenu();
   return (
-    <Menu.Root>
+    <Menu.Root {...menu.root}>
       <Menu.Trigger className={className} aria-label={label} title={title ?? label}>
         {trigger}
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="rcard-menu-pos" align="end" sideOffset={3} collisionPadding={0}>
-          <Menu.Popup className="rcard-menu dk-menu">
+          <Menu.Popup finalFocus={menu.finalFocus} className="rcard-menu dk-menu">
             {items.map((it) => (
               <Fragment key={it.id}>
                 {it.sep && <Menu.Separator className="rcard-menu-sep" />}

@@ -90,6 +90,18 @@ pub async fn upload(
     cancel: CancellationToken,
     progress: impl Fn(u64, u64),
 ) -> Result<Vec<String>> {
+    upload_inner(sftp, local, remote, cancel, progress)
+        .await
+        .map_err(|e| sftp.explain(e))
+}
+
+async fn upload_inner(
+    sftp: &Sftp,
+    local: &Path,
+    remote: &str,
+    cancel: CancellationToken,
+    progress: impl Fn(u64, u64),
+) -> Result<Vec<String>> {
     let mut dirs = vec![];
     let mut files = vec![];
     let mut skipped = vec![];
@@ -265,6 +277,18 @@ fn windows_unsafe(name: &str) -> bool {
 /// descended: cycles) and anything not a file or directory are skipped and returned with why.
 /// Never writes through an existing local symlink.
 pub async fn download(
+    sftp: &Sftp,
+    remote: &str,
+    local: &Path,
+    cancel: CancellationToken,
+    progress: impl Fn(u64, u64),
+) -> Result<Vec<String>> {
+    download_inner(sftp, remote, local, cancel, progress)
+        .await
+        .map_err(|e| sftp.explain(e))
+}
+
+async fn download_inner(
     sftp: &Sftp,
     remote: &str,
     local: &Path,

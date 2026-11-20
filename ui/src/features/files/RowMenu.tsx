@@ -2,6 +2,7 @@ import { Menu } from "@base-ui/react/menu";
 import type { RemoteEntryDto } from "../../bindings";
 import { remoteText } from "../../app/remoteText";
 import { Icon } from "../../app/icons";
+import { useMenu } from "../../app/menus";
 
 export type RowAction = "download" | "rename" | "chmod" | "edit" | "copy" | "delete";
 const ITEMS: [RowAction, string][] = [
@@ -16,8 +17,9 @@ const ITEMS: [RowAction, string][] = [
 const editable = (e: RemoteEntryDto) => e.kind.type === "File" || (e.kind.type === "Symlink" && !e.kind.data.to_dir);
 
 export function RowMenu({ entry, onAction }: { entry: RemoteEntryDto; onAction: (a: RowAction) => void }) {
+  const menu = useMenu();
   return (
-    <Menu.Root>
+    <Menu.Root {...menu.root}>
       <Menu.Trigger
         className="sp-ib fv-more"
         aria-label={`Actions for ${remoteText(entry.name)}`}
@@ -28,7 +30,7 @@ export function RowMenu({ entry, onAction }: { entry: RemoteEntryDto; onAction: 
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="rcard-menu-pos" align="end" sideOffset={3} collisionPadding={0}>
-          <Menu.Popup className="rcard-menu">
+          <Menu.Popup finalFocus={menu.finalFocus} className="rcard-menu">
             {ITEMS.map(([a, label]) => (
               <Menu.Item
                 key={a}

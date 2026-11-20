@@ -49,7 +49,7 @@ export function TreeMenu({
             ref={popup}
             className="menu"
             aria-label={path.length ? `Actions for folder ${path.join("/")}` : "Folder actions"}
-            finalFocus={() => (menuReplaced() ? false : (at?.el ?? true))}
+            finalFocus={() => (menuReplaced("tree") ? false : (at?.el ?? true))}
           >
             {at && (
               <ClipItems

@@ -1,20 +1,25 @@
 import { expect, it, vi } from "vitest";
-import { claimMenu, menuReplaced } from "./menus";
+import { claimMenu, menuReplaced, releaseMenu } from "./menus";
 
-it("closes the menu opened before, never the one opening", () => {
+it("closes the menu opened before, never the one opening; a replaced menu knows it", () => {
   const a = vi.fn();
   const b = vi.fn();
-  claimMenu(a);
-  expect(a).not.toHaveBeenCalled();
-  claimMenu(b);
+  claimMenu("a", a);
+  expect(menuReplaced("a")).toBe(false);
+  claimMenu("b", b);
   expect(a).toHaveBeenCalledTimes(1);
-  claimMenu(b);
+  expect(menuReplaced("a")).toBe(true);
+  claimMenu("b", b);
   expect(b).not.toHaveBeenCalled();
+  releaseMenu("b");
 });
 
-it("reports a replaced menu while it closes, so its focus is not sent back", async () => {
-  claimMenu(() => {});
-  expect(menuReplaced()).toBe(true);
-  await new Promise((r) => setTimeout(r));
-  expect(menuReplaced()).toBe(false);
+it("a menu that closes itself releases the registry: nothing is closed later, focus goes back", () => {
+  const a = vi.fn();
+  claimMenu("a", a);
+  releaseMenu("a");
+  expect(menuReplaced("a")).toBe(false);
+  claimMenu("c", () => {});
+  expect(a).not.toHaveBeenCalled();
+  releaseMenu("c");
 });

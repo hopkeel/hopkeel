@@ -1,7 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { HostSummary } from "../../bindings";
-import { claimMenu, menuReplaced, viaBackdrop } from "../../app/menus";
+import { claimMenu, menuReplaced, releaseMenu, viaBackdrop } from "../../app/menus";
 import { OS_DROP_ATTR } from "../../app/platform";
 import { STATUS_LABEL } from "../../app/tabInfo";
 import { useHosts } from "../../state/hosts";
@@ -205,7 +205,7 @@ export function HostTable(p: Props) {
     onContextMenu: (e: MouseEvent) => {
       if (viaBackdrop(e)) return;
       e.preventDefault();
-      claimMenu(closeMenu);
+      claimMenu(`host:${h.id}`, closeMenu);
       setMenuAt({ x: e.clientX, y: e.clientY });
       setMenuFor(h.id);
     },
@@ -258,9 +258,9 @@ export function HostTable(p: Props) {
       open={menuFor === h.id}
       onOpenChange={(o) => {
         if (o) {
-          claimMenu(closeMenu);
+          claimMenu(`host:${h.id}`, closeMenu);
           setMenuAt(null);
-        }
+        } else releaseMenu(`host:${h.id}`);
         setMenuFor(o ? h.id : null);
       }}
     >
@@ -284,7 +284,10 @@ export function HostTable(p: Props) {
           collisionPadding={menuAt ? 4 : 0}
         >
           {/* Back to ⋯ on close, also when the row's context menu opened it. */}
-          <Menu.Popup className="menu" finalFocus={() => (menuReplaced() ? false : (triggers.current[h.id] ?? true))}>
+          <Menu.Popup
+            className="menu"
+            finalFocus={() => (menuReplaced(`host:${h.id}`) ? false : (triggers.current[h.id] ?? true))}
+          >
             <Menu.Item className="menu-item" onClick={() => p.onOpen(h.id)}>
               Connect
             </Menu.Item>

@@ -60,7 +60,7 @@ export function Security() {
           }}
         />
       )}
-      <div className="set-toast" role="status">
+      <div className="set-toast toast" role="status">
         {toast}
       </div>
     </section>

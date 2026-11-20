@@ -6,6 +6,7 @@ import { osName } from "../os/osGlyph";
 import { setExtensionOn } from "../../extensions/registry";
 import type { ExtensionManifest } from "../../extensions/types";
 import { Icon } from "../../app/icons";
+import { useMenu } from "../../app/menus";
 
 export const useOn = (id: string) => useExtStore((s) => prefsOf(s, id).on);
 
@@ -43,14 +44,15 @@ export function ExtMenu({
   onReport: (note: string) => void;
 }) {
   const on = useOn(m.id);
+  const menu = useMenu();
   return (
-    <Menu.Root>
+    <Menu.Root {...menu.root}>
       <Menu.Trigger className="ext-more" aria-label={`More for ${m.name}`} title={`More for ${m.name}`}>
         <Icon name="more" />
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="rcard-menu-pos" align="end" sideOffset={4} collisionPadding={0}>
-          <Menu.Popup className="rcard-menu ext-menu">
+          <Menu.Popup finalFocus={menu.finalFocus} className="rcard-menu ext-menu">
             {flip && (
               <Menu.Item className="rcard-mi" onClick={() => setExtensionOn(m.id, !on)}>
                 {on ? "Turn off" : "Turn on"}

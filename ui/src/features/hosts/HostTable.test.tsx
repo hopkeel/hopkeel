@@ -134,3 +134,20 @@ it("a host row shows how many of its tunnels run", () => {
   expect(within(screen.getByRole("row", { name: /^c\b/ })).queryByTitle(/tunnels? running/)).toBeNull();
   useTunnels.setState({ rows: [] });
 });
+
+it("an open ⋯ menu elsewhere (a file row's) closes when a host row's context menu opens: one menu, at the pointer", async () => {
+  const { RowMenu } = await import("../files/RowMenu");
+  const file = { name: "f.txt", path: "/f.txt", kind: { type: "File" }, size: 1, mtime: null, mode: 0o644 } as const;
+  render(
+    <>
+      <RowMenu entry={file} onAction={noop} />
+      <HostTable {...props} onOpen={noop} />
+    </>,
+  );
+  await userEvent.click(screen.getByRole("button", { name: /f\.txt/ }));
+  await screen.findByRole("menuitem", { name: "Download" });
+  fireEvent.contextMenu(screen.getByRole("row", { name: /^b\b/ }), { clientX: 200, clientY: 100 });
+  await waitFor(() => expect(screen.queryByRole("menuitem", { name: "Download" })).toBeNull());
+  expect(screen.getByRole("menuitem", { name: "Connect" })).toBeInTheDocument();
+  expect(screen.getAllByRole("menu").filter((m) => !m.hasAttribute("data-closed"))).toHaveLength(1);
+});

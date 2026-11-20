@@ -51,6 +51,14 @@ const SCENES: [string, number, number, string?][] = [
   ["status-keys", 1400, 820],
   ["docker-logs", 1400, 820],
   ["fields", 1400, 820],
+  ["toasts", 1400, 820],
+  // P92: overlays stay on whole pixels at an odd window size too (FRACTIONAL at more than one size).
+  ["flyover-discard", 1367, 769],
+  ["xfer", 1367, 769],
+  ["connect-lost", 1367, 769],
+  ["connect-retry-split", 1367, 769],
+  ["toasts", 1367, 769],
+  ["toasts", 1401, 821],
 ];
 
 /** Findings looked at and kept on purpose (Task V report): printed, but they do not fail the run. */
@@ -264,7 +272,7 @@ async function main(): Promise<number> {
     const res = (await check()) ?? ["NO CHECK: the checker wrote no findings within 5 s"];
     if (process.env.VQA_EVAL) console.log(await evaluate(process.env.VQA_EVAL));
     const shot = await send("Page.captureScreenshot", { format: "png" });
-    const png = join(OUT, `${scene}.png`);
+    const png = join(OUT, width === 1400 && height === 820 ? `${scene}.png` : `${scene}@${width}x${height}.png`);
     await Bun.write(png, Buffer.from(String(shot.data), "base64"));
     const crashed = Number(await evaluate("document.querySelectorAll('.panel-error').length"));
     const lines = [

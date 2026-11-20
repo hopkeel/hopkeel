@@ -9,6 +9,7 @@ import { InstallKeyDialog } from "./InstallKeyDialog";
 import { RotateKeyDialog } from "./RotateKeyDialog";
 import { Icon, IconButton } from "../../app/icons";
 import { InlineRename } from "../../app/InlineRename";
+import { useMenu } from "../../app/menus";
 
 const DAY = 86_400_000;
 function age(created: string, now = Date.now()) {
@@ -236,8 +237,9 @@ function KeyMenu({
     usedBy.length === 1
       ? `Can't delete while identity ${usedBy[0]} uses it.`
       : `Can't delete while identities ${usedBy.join(", ")} use it.`;
+  const menu = useMenu();
   return (
-    <Menu.Root>
+    <Menu.Root {...menu.root}>
       <Menu.Trigger
         className="ibtn"
         aria-label={`More actions for key ${k.label}`}
@@ -247,7 +249,7 @@ function KeyMenu({
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="menu-pos" align="end" sideOffset={4}>
-          <Menu.Popup className="menu">
+          <Menu.Popup finalFocus={menu.finalFocus} className="menu">
             {/* A disabled item's reason is visible text inside it (P88): named by aria-label, described by the note. */}
             <Menu.Item
               className="menu-item"

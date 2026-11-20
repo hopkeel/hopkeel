@@ -341,7 +341,7 @@
     // origin is off the device-pixel grid (centring with translate(-50%), a 0.5 px offset). WebKitGTK blurs its text.
     var dpr = window.devicePixelRatio || 1;
     var floaty =
-      "[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[role=tooltip],[popover],dialog,.dlg,.menu";
+      "[role=dialog],[role=alertdialog],[role=menu],[role=listbox],[role=tooltip],[popover],dialog,.dlg,.menu,.toast,.co-center";
     var fracSeen = [];
     all.forEach(function (el) {
       if (

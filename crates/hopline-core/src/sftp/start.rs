@@ -22,6 +22,8 @@ const SEEN_MAX: usize = 1024;
 const PACKET_MAX: u32 = 256 * 1024;
 /// The server software named in a message, from its SSH banner.
 const SOFTWARE_MAX: usize = 48;
+/// How long an end before the subsystem reply waits for the exit status and close that follow it.
+pub(crate) const EOF_GRACE: std::time::Duration = std::time::Duration::from_millis(250);
 
 /// Why SFTP could not start, or stopped. Display is the message the UI shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +39,8 @@ pub enum SftpFailure {
     },
     /// The server refused to open another session channel (MaxSessions).
     ChannelRefused,
+    /// The SFTP session ended while the SSH connection is still up.
+    SessionClosed,
     /// The SSH connection ended.
     Lost,
 }
@@ -71,6 +75,7 @@ impl std::fmt::Display for SftpFailure {
             Self::ChannelRefused => f.write_str(
                 "The server refused another channel (MaxSessions). Close a tab on this host or raise MaxSessions.",
             ),
+            Self::SessionClosed => f.write_str("The server closed the SFTP session."),
             Self::Lost => f.write_str("The connection to the server was lost."),
         }
     }
@@ -102,6 +107,38 @@ pub(crate) struct Seen {
     pub exit: Option<u32>,
 }
 
+impl Seen {
+    /// Keeps a channel message's data (up to `SEEN_MAX` in all) and exit status.
+    pub(crate) fn record(&mut self, msg: &ChannelMsg) {
+        match msg {
+            ChannelMsg::Data { data } => {
+                let n = data.len().min(SEEN_MAX.saturating_sub(self.bytes.len()));
+                self.bytes.extend_from_slice(&data[..n]);
+            }
+            ChannelMsg::ExitStatus { exit_status } => self.exit = Some(*exit_status),
+            _ => {}
+        }
+    }
+}
+
+/// The channel ended before the subsystem reply: any text it sent is shell output (SFTP had not started).
+pub(crate) fn before_reply(seen: &Seen, banner: Option<&str>) -> SftpFailure {
+    match first_line(&seen.bytes) {
+        Some(line) => SftpFailure::ShellPrinted { line },
+        None => SftpFailure::ClosedAtStart {
+            server: software(banner),
+            exit: seen.exit,
+        },
+    }
+}
+
+/// The first non-blank line of `b`, sanitised and capped; None when there is none.
+fn first_line(b: &[u8]) -> Option<String> {
+    let text = String::from_utf8_lossy(b);
+    let line = clean(text.lines().find(|l| !l.trim().is_empty())?, MAX_QUOTE);
+    (!line.is_empty()).then_some(line)
+}
+
 /// Why `SftpSession::new` failed, from what the server sent first. `closed`: the SSH
 /// connection itself is gone, whatever the channel showed.
 pub(crate) fn classify(e: SftpError, seen: &Seen, closed: bool, banner: Option<&str>) -> CoreError {
@@ -124,10 +161,8 @@ pub(crate) fn classify(e: SftpError, seen: &Seen, closed: bool, banner: Option<&
         .get(..4)
         .map(|h| u32::from_be_bytes([h[0], h[1], h[2], h[3]]));
     if len.is_none_or(|n| n > PACKET_MAX) {
-        let text = String::from_utf8_lossy(b);
-        let first = text.lines().find(|l| !l.trim().is_empty()).unwrap_or("");
         return SftpFailure::ShellPrinted {
-            line: clean(first, MAX_QUOTE),
+            line: first_line(b).unwrap_or_default(),
         }
         .into();
     }
@@ -155,10 +190,10 @@ pub(crate) struct SftpStream {
     seen: Arc<Mutex<Seen>>,
 }
 
-/// Splits `ch` into the stream and the record of its start.
-pub(crate) fn stream(ch: russh::Channel<Msg>) -> (SftpStream, Arc<Mutex<Seen>>) {
+/// Splits `ch` into the stream and the record of its start, which begins with `pre` (what came before the reply).
+pub(crate) fn stream(ch: russh::Channel<Msg>, pre: Seen) -> (SftpStream, Arc<Mutex<Seen>>) {
     let (r, w) = ch.split();
-    let seen = Arc::new(Mutex::new(Seen::default()));
+    let seen = Arc::new(Mutex::new(pre));
     let s = SftpStream {
         next: Some(next(r)),
         data: Bytes::new(),
@@ -173,14 +208,8 @@ pub(crate) fn stream(ch: russh::Channel<Msg>) -> (SftpStream, Arc<Mutex<Seen>>) 
 
 impl SftpStream {
     fn record(&self, msg: &ChannelMsg) {
-        let Ok(mut s) = self.seen.lock() else { return };
-        match msg {
-            ChannelMsg::Data { data } => {
-                let n = data.len().min(SEEN_MAX.saturating_sub(s.bytes.len()));
-                s.bytes.extend_from_slice(&data[..n]);
-            }
-            ChannelMsg::ExitStatus { exit_status } => s.exit = Some(*exit_status),
-            _ => {}
+        if let Ok(mut s) = self.seen.lock() {
+            s.record(msg);
         }
     }
 
@@ -381,18 +410,44 @@ mod tests {
             false,
             OPENSSH,
         );
-        assert_eq!(reason(e), SftpFailure::Lost);
+        assert_eq!(reason(e), SftpFailure::SessionClosed);
         let bad = SftpError::UnexpectedPacket;
         let e = classify(bad, &seen(&[0, 0, 0, 5, 2], None), false, OPENSSH);
         assert_eq!(e.kind(), "Ssh");
     }
 
     #[test]
-    fn ended_session_errors_after_open_are_lost() {
+    fn ended_session_errors_after_open_name_the_session() {
         for m in ["sender dropped", "session closed"] {
             let e: CoreError = SftpError::UnexpectedBehavior(m.into()).into();
-            assert_eq!(reason(e), SftpFailure::Lost, "{m}");
+            assert_eq!(reason(e), SftpFailure::SessionClosed, "{m}");
         }
+        assert_eq!(
+            SftpFailure::SessionClosed.to_string(),
+            "The server closed the SFTP session."
+        );
+    }
+
+    #[test]
+    fn an_end_before_the_reply_keeps_its_text_and_exit_status() {
+        let mut pre = Seen::default();
+        pre.record(&ChannelMsg::ExitStatus { exit_status: 1 });
+        assert_eq!(
+            before_reply(&pre, OPENSSH),
+            SftpFailure::ClosedAtStart {
+                server: None,
+                exit: Some(1)
+            }
+        );
+        pre.record(&ChannelMsg::Data {
+            data: Bytes::from_static(b"\nmotd line\n"),
+        });
+        assert_eq!(
+            before_reply(&pre, OPENSSH),
+            SftpFailure::ShellPrinted {
+                line: "motd line".into()
+            }
+        );
     }
 
     #[test]

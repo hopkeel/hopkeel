@@ -67,16 +67,7 @@
 }
 .tv-toast {
   position: absolute;
-  bottom: 12px;
-  /* Centred by margins: translateX(-50%) blurs text on half pixels in WebKitGTK. */
-  left: 0;
-  right: 0;
-  margin-inline: auto;
-  width: fit-content;
-  background: var(--surface);
-  border: 1px solid var(--border);
-  border-radius: 8px;
-  padding: 6px 12px;
+  --toast-bottom: 12px;
   z-index: 3;
 }
 .tv-warn {

@@ -5,6 +5,7 @@ import { useSessions } from "../../state/sessions";
 import { TerminalView } from "../terminal/TerminalView";
 import { closePane, edgeAt, focusPane, focusedOf, movePane, neighbor, treeFor, type Edge } from "./panes";
 import { Icon } from "../../app/icons";
+import { useMenu } from "../../app/menus";
 
 /** Drag payload: the dragged pane's session id. */
 export const PANE_MIME = "application/x-hopline-pane";
@@ -82,6 +83,10 @@ export function Pane({ tabId, sessionId, style, split, focused, broadcast }: Pro
 function PaneHead({ tabId, sessionId, title }: { tabId: string; sessionId: string; title: string }) {
   // Read when the menu opens, so it is current without subscribing every header to the tree.
   const [next, setNext] = useState<Partial<Record<Edge, string>>>({});
+  const menu = useMenu(() => {
+    const t = treeFor(tabId);
+    if (t) setNext(Object.fromEntries(MOVES.map(([e]) => [e, neighbor(t, sessionId, e) ?? undefined])));
+  });
   return (
     <div className="pane-head">
       <span
@@ -95,18 +100,13 @@ function PaneHead({ tabId, sessionId, title }: { tabId: string; sessionId: strin
       >
         {title}
       </span>
-      <Menu.Root
-        onOpenChange={(o) => {
-          const t = treeFor(tabId);
-          if (o && t) setNext(Object.fromEntries(MOVES.map(([e]) => [e, neighbor(t, sessionId, e) ?? undefined])));
-        }}
-      >
+      <Menu.Root {...menu.root}>
         <Menu.Trigger className="pane-btn" aria-label={`Pane actions for ${title}`} title={`Pane actions for ${title}`}>
           <Icon name="more" />
         </Menu.Trigger>
         <Menu.Portal>
           <Menu.Positioner className="rcard-menu-pos" align="end" sideOffset={3} collisionPadding={4}>
-            <Menu.Popup className="rcard-menu">
+            <Menu.Popup finalFocus={menu.finalFocus} className="rcard-menu">
               {MOVES.map(([e, label]) => (
                 <Menu.Item
                   key={e}

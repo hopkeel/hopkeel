@@ -241,7 +241,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           </div>
         </div>
         {toast && (
-          <div className="tv-toast" role="status">
+          <div className="tv-toast toast" role="status">
             {toast}
           </div>
         )}

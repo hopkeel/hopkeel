@@ -61,7 +61,7 @@ export function TabMenu({
             className="tab-menu"
             aria-label="Tab actions"
             finalFocus={() => {
-              if (menuReplaced()) return false;
+              if (menuReplaced("tabs")) return false;
               const log = toLog.current;
               toLog.current = null;
               const heir = toPane.current;

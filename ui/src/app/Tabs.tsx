@@ -12,7 +12,7 @@ import { useBroadcast } from "../features/panes/Broadcast";
 import { useFocused } from "../features/panes/panes";
 import { isTabPinned, tabIds, useSessions } from "../state/sessions";
 import { tabOrder } from "../state/tabs";
-import { claimMenu, viaBackdrop } from "./menus";
+import { claimMenu, releaseMenu, viaBackdrop } from "./menus";
 import { CLOSE_KEY, IS_MAC } from "./platform";
 import { RouteCard } from "./RouteCard";
 import { TabMenu, type TabMenuTarget } from "./TabMenu";
@@ -118,7 +118,7 @@ export function Tabs({
 
   function openMenu(id: string, byKey = false) {
     hide();
-    claimMenu(closeMenu);
+    claimMenu("tabs", closeMenu);
     setMenu({ id, byKey });
     setMenuOpen(true);
   }
@@ -166,7 +166,10 @@ export function Tabs({
       <TabMenu
         menu={menu}
         open={menuOpen}
-        onOpenChange={setMenuOpen}
+        onOpenChange={(o) => {
+          if (!o) releaseMenu("tabs");
+          setMenuOpen(o);
+        }}
         pinned={pinned}
         order={[...pinned, ...tools, ...rest]}
         onClose={onClose}
