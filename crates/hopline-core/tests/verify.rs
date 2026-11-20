@@ -1,0 +1,1173 @@
+// Marks the whole file as test code, so clippy.toml's allow-unwrap/expect-in-tests covers the helpers too.
+#![cfg(test)]
+//! Task 5: change-set verification and the device-local trusted head (M3-R4/5/8/9/11). Histories
+//! are built as raw git commits on one repo, so tests can forge, replay and branch freely.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+
+use git2::build::TreeUpdateBuilder;
+use git2::{FileMode, Oid, Repository, Signature};
+use hopline_core::change::{embed, FileHash, Kind, Manifest, Signed, Signer};
+use hopline_core::crypto::KeyStore;
+use hopline_core::merge::{merge3, Merged};
+use hopline_core::model::*;
+use hopline_core::policy::{Device, Member, Policy, Role};
+use hopline_core::store::{ChangeId, GitStore, VaultStore};
+use hopline_core::verify::*;
+use secrecy::SecretString;
+use sha2::{Digest, Sha256};
+use ssh_key::HashAlg;
+use tempfile::TempDir;
+
+const WEB: &str = "hosts/prod/web.toml";
+const APP: &str = "hosts/staging/app.toml";
+const ACCESS: &str = ".hopline/access.toml";
+
+struct Person {
+    _d: TempDir,
+    ks: KeyStore,
+    name: &'static str,
+    slug: &'static str,
+}
+
+fn person(name: &'static str, slug: &'static str) -> Person {
+    let d = TempDir::new().unwrap();
+    let (ks, _) = KeyStore::create_with_work_factor(
+        d.path(),
+        &SecretString::from("p"),
+        &format!("{slug}-laptop"),
+        1,
+    )
+    .unwrap();
+    Person {
+        _d: d,
+        ks,
+        name,
+        slug,
+    }
+}
+
+fn fp(p: &Person) -> String {
+    p.ks.public_key().fingerprint(HashAlg::Sha256).to_string()
+}
+
+fn member_toml(p: &Person, role: Role) -> Vec<u8> {
+    Member {
+        id: p.ks.person(),
+        slug: String::new(),
+        name: p.name.into(),
+        role,
+        recovery: p.ks.recovery_recipient().to_string(),
+        devices: vec![Device {
+            id: p.ks.device(),
+            name: p.ks.device_name().into(),
+            age: p.ks.age_recipient().to_string(),
+            ssh: p.ks.public_key().to_openssh().unwrap(),
+            added: 1,
+            added_by: None,
+        }],
+    }
+    .to_toml()
+    .unwrap()
+    .into_bytes()
+}
+
+fn member_path(p: &Person) -> String {
+    format!(".hopline/members/{}.toml", p.slug)
+}
+
+fn access(grants: &[(&Person, &str)]) -> Vec<u8> {
+    grants
+        .iter()
+        .map(|(p, area)| {
+            format!(
+                "[[grant]]\nperson = \"{}\"\narea = \"{area}\"\nlevel = \"editor\"\n\n",
+                p.ks.person()
+            )
+        })
+        .collect::<String>()
+        .into_bytes()
+}
+
+fn host(label: &str, hostname: &str, port: Option<u16>) -> Vec<u8> {
+    let h = Host {
+        detect_os: None,
+        agent_forward: None,
+        totp: None,
+        id: EntityId::new(),
+        slug: String::new(),
+        label: label.into(),
+        hostname: hostname.into(),
+        port,
+        username: None,
+        identity: None,
+        no_identity: false,
+        proxy: None,
+        no_proxy: false,
+        jump: None,
+        env: BTreeMap::new(),
+        startup_snippet: None,
+        tags: vec![],
+        terminal: None,
+    };
+    toml::to_string(&h).unwrap().into_bytes()
+}
+
+/// `text` with one `key = …` line replaced (or appended).
+fn set_line(text: &[u8], key: &str, line: &str) -> Vec<u8> {
+    let s = String::from_utf8(text.to_vec()).unwrap();
+    let mut out: Vec<String> = s
+        .lines()
+        .filter(|l| !l.starts_with(&format!("{key} =")))
+        .map(String::from)
+        .collect();
+    out.insert(0, line.to_string());
+    (out.join("\n") + "\n").into_bytes()
+}
+
+fn sha(b: &[u8]) -> String {
+    Sha256::digest(b)
+        .iter()
+        .map(|x| format!("{x:02x}"))
+        .collect()
+}
+
+fn fh(path: &str, b: Option<&[u8]>) -> FileHash {
+    FileHash {
+        path: path.into(),
+        sha256: b.map(sha),
+    }
+}
+
+type Changes<'a> = &'a [(&'a str, Option<Vec<u8>>)];
+
+struct W {
+    _d: TempDir,
+    repo: Repository,
+    store: GitStore,
+    vault: EntityId,
+    tick: Cell<i64>,
+    admin: Person,
+    prod: Person,
+    staging: Person,
+    /// The first trusted commit after the anchor: members and grants.
+    team: ChangeId,
+    /// Trust as of `team`.
+    trust: TrustState,
+}
+
+fn oid(c: &ChangeId) -> Oid {
+    Oid::from_str(&c.0).unwrap()
+}
+
+impl W {
+    fn new() -> W {
+        let d = TempDir::new().unwrap();
+        let store = GitStore::init(d.path()).unwrap();
+        let repo = Repository::open(d.path()).unwrap();
+        let mut w = W {
+            _d: d,
+            repo,
+            store,
+            vault: EntityId::new(),
+            tick: Cell::new(1_700_000_000),
+            admin: person("Admin", "admin"),
+            prod: person("Prod", "prod"),
+            staging: person("Staging", "staging"),
+            team: ChangeId(String::new()),
+            trust: TrustState::new(EntityId::new()),
+        };
+        // M2 history: plain commits, no manifest.
+        let root = w.raw(
+            &[],
+            &[
+                (WEB, Some(host("web", "web.example.com", None))),
+                (APP, Some(host("app", "app.example.com", None))),
+            ],
+            "vault: create",
+        );
+        let anchor = w.anchor(&w.admin, &root);
+        let team = w.change(
+            &w.admin,
+            &anchor,
+            &[
+                (
+                    &member_path(&w.prod),
+                    Some(member_toml(&w.prod, Role::Member)),
+                ),
+                (
+                    &member_path(&w.staging),
+                    Some(member_toml(&w.staging, Role::Member)),
+                ),
+                (
+                    ACCESS,
+                    Some(access(&[(&w.prod, "prod/"), (&w.staging, "staging/")])),
+                ),
+            ],
+        );
+        let mut trust = TrustState::new(w.vault);
+        trust.admins = vec![fp(&w.admin)];
+        let a = advance(&w.store, &mut trust, &team).unwrap();
+        assert_eq!(a.new_head.as_ref(), Some(&team), "{a:?}");
+        assert_eq!(
+            a.verified,
+            vec![anchor, team.clone()],
+            "history is not listed"
+        );
+        assert!(a.unverified.is_empty(), "{a:?}");
+        w.team = team;
+        w.trust = trust;
+        w
+    }
+
+    fn read(&self, at: &ChangeId, path: &str) -> Option<Vec<u8>> {
+        self.store.read_at(at, path).unwrap()
+    }
+
+    fn raw(&self, parents: &[&ChangeId], changes: Changes<'_>, msg: &str) -> ChangeId {
+        let r = &self.repo;
+        let base = match parents.first() {
+            Some(p) => r.find_commit(oid(p)).unwrap().tree().unwrap(),
+            None => r
+                .find_tree(r.treebuilder(None).unwrap().write().unwrap())
+                .unwrap(),
+        };
+        let mut b = TreeUpdateBuilder::new();
+        for (path, c) in changes {
+            match c {
+                Some(bytes) => {
+                    b.upsert(*path, r.blob(bytes).unwrap(), FileMode::Blob);
+                }
+                None => {
+                    b.remove(*path);
+                }
+            }
+        }
+        let tree = r.find_tree(b.create_updated(r, &base).unwrap()).unwrap();
+        self.tick.set(self.tick.get() + 60);
+        let sig =
+            Signature::new("t", "t@example.com", &git2::Time::new(self.tick.get(), 0)).unwrap();
+        let pcs: Vec<_> = parents
+            .iter()
+            .map(|p| r.find_commit(oid(p)).unwrap())
+            .collect();
+        let refs: Vec<_> = pcs.iter().collect();
+        ChangeId(
+            r.commit(None, &sig, &sig, msg, &tree, &refs)
+                .unwrap()
+                .to_string(),
+        )
+    }
+
+    fn manifest(
+        &self,
+        who: &Person,
+        kind: Kind,
+        parents: &[&ChangeId],
+        files: Vec<FileHash>,
+    ) -> Manifest {
+        Manifest {
+            format: 1,
+            kind,
+            vault: self.vault,
+            person: who.ks.person(),
+            device: who.ks.device(),
+            time: self.tick.get(),
+            summary: "s".into(),
+            parents: parents.iter().map(|p| p.0.clone()).collect(),
+            files,
+            endorses: None,
+        }
+    }
+
+    fn commit_signed(
+        &self,
+        who: &Person,
+        m: Manifest,
+        parents: &[&ChangeId],
+        changes: Changes<'_>,
+    ) -> ChangeId {
+        let s = Signed::sign(m, &who.ks).unwrap();
+        self.raw(parents, changes, &embed("s", &s))
+    }
+
+    /// The manifest files of `changes` on top of `parent`: exactly the real diff.
+    fn files_of(&self, parent: &ChangeId, changes: Changes<'_>) -> Vec<FileHash> {
+        changes
+            .iter()
+            .filter(|(p, b)| self.read(parent, p) != *b)
+            .map(|(p, b)| fh(p, b.as_deref()))
+            .collect()
+    }
+
+    fn change(&self, who: &Person, parent: &ChangeId, changes: Changes<'_>) -> ChangeId {
+        let m = self.manifest(who, Kind::Change, &[parent], self.files_of(parent, changes));
+        self.commit_signed(who, m, &[parent], changes)
+    }
+
+    fn merge(&self, who: &Person, p1: &ChangeId, p2: &ChangeId, changes: Changes<'_>) -> ChangeId {
+        let m = self.manifest(who, Kind::Merge, &[p1, p2], self.files_of(p1, changes));
+        self.commit_signed(who, m, &[p1, p2], changes)
+    }
+
+    /// The bytes `merge3` gives for `path` merging `p1` and `p2`.
+    fn merged(&self, path: &str, p1: &ChangeId, p2: &ChangeId) -> Option<Vec<u8>> {
+        let base = self.store.merge_base(p1, p2).unwrap().unwrap();
+        let (b, m, t) = (
+            self.read(&base, path),
+            self.read(p1, path),
+            self.read(p2, path),
+        );
+        match merge3(path, b.as_deref(), m.as_deref(), t.as_deref()) {
+            Merged::Clean(x) => x,
+            Merged::Conflict { .. } => panic!("conflict on {path}"),
+        }
+    }
+
+    fn endorse(&self, who: &Person, parent: &ChangeId, u: &ChangeId) -> ChangeId {
+        let up = self.store.parents(u).unwrap();
+        let files = self
+            .store
+            .changed_paths(up.first(), u)
+            .unwrap()
+            .iter()
+            .map(|p| fh(p, self.read(u, p).as_deref()))
+            .collect();
+        let mut m = self.manifest(who, Kind::Endorse, &[parent], files);
+        m.endorses = Some(u.0.clone());
+        self.commit_signed(who, m, &[parent], &[])
+    }
+
+    fn anchor(&self, who: &Person, parent: &ChangeId) -> ChangeId {
+        let changes = [(
+            member_path(who).leak() as &str,
+            Some(member_toml(who, Role::Admin)),
+        )];
+        let mut all: BTreeMap<String, Option<Vec<u8>>> = self
+            .store
+            .list_at(parent)
+            .unwrap()
+            .into_iter()
+            .map(|p| {
+                let b = self.read(parent, &p);
+                (p, b)
+            })
+            .collect();
+        all.insert(changes[0].0.into(), changes[0].1.clone());
+        let files = all.iter().map(|(p, b)| fh(p, b.as_deref())).collect();
+        let m = self.manifest(who, Kind::Anchor, &[parent], files);
+        self.commit_signed(who, m, &[parent], &changes)
+    }
+
+    /// `verify_change` judged at `trusted_head` and its ancestors.
+    fn verdict(&self, id: &ChangeId, trusted_head: &ChangeId) -> Verdict {
+        let s: &dyn VaultStore = &self.store;
+        verify_change(s, id, &|c| Policy::load(&(s, c)), &|c| {
+            s.is_ancestor(c, trusted_head).unwrap()
+        })
+        .unwrap()
+    }
+
+    fn adv(&self, trust: &mut TrustState, tip: &ChangeId) -> Advance {
+        advance(&self.store, trust, tip).unwrap()
+    }
+}
+
+fn reason_of(a: &Advance, id: &ChangeId) -> Option<Reason> {
+    a.unverified
+        .iter()
+        .find(|(c, _)| c == id)
+        .map(|(_, r)| r.clone())
+}
+
+fn outside(who: &str, path: &str) -> Reason {
+    Reason::OutsideGrants {
+        person: who.into(),
+        path: path.into(),
+    }
+}
+
+fn edited_web(w: &W, at: &ChangeId, name: &str) -> Vec<u8> {
+    set_line(
+        &w.read(at, WEB).unwrap(),
+        "hostname",
+        &format!("hostname = \"{name}\""),
+    )
+}
+
+fn edited_app(w: &W, at: &ChangeId, name: &str) -> Vec<u8> {
+    set_line(
+        &w.read(at, APP).unwrap(),
+        "hostname",
+        &format!("hostname = \"{name}\""),
+    )
+}
+
+#[test]
+fn member_signed_change_in_grants_verifies() {
+    let w = W::new();
+    let c = w.change(
+        &w.prod,
+        &w.team,
+        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
+    );
+    assert_eq!(
+        w.verdict(&c, &w.team),
+        Verdict::Verified {
+            person: w.prod.ks.person(),
+            device: w.prod.ks.device()
+        }
+    );
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &c);
+    assert_eq!((a.new_head.as_ref(), a.rewritten), (Some(&c), false));
+    assert_eq!(a.verified, vec![c.clone()]);
+    assert_eq!(t.trusted_head, Some(c));
+}
+
+#[test]
+fn replayed_or_tampered_manifest_is_unverified() {
+    let w = W::new();
+    let c1 = w.change(
+        &w.prod,
+        &w.team,
+        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
+    );
+    let msg = w.store.message(&c1).unwrap();
+    // The same manifest on a sibling with other content: bound to its files.
+    let sibling = w.raw(
+        &[&w.team],
+        &[(WEB, Some(edited_web(&w, &w.team, "evil")))],
+        &msg,
+    );
+    assert_eq!(
+        w.verdict(&sibling, &w.team),
+        Verdict::Unverified(Reason::ManifestMismatch)
+    );
+    // ... on another parent: bound to its parents.
+    let moved = w.raw(
+        &[&c1],
+        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
+        &msg,
+    );
+    assert_eq!(
+        w.verdict(&moved, &c1),
+        Verdict::Unverified(Reason::ParentsMismatch)
+    );
+    // A signed field changed after signing.
+    let tampered = w.raw(
+        &[&w.team],
+        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
+        &msg.replace("summary = \"s\"", "summary = \"t\""),
+    );
+    assert_eq!(
+        w.verdict(&tampered, &w.team),
+        Verdict::Unverified(Reason::BadSignature)
+    );
+    // No manifest at all.
+    let plain = w.raw(
+        &[&w.team],
+        &[(WEB, Some(edited_web(&w, &w.team, "x")))],
+        "host: edit",
+    );
+    assert_eq!(
+        w.verdict(&plain, &w.team),
+        Verdict::Unverified(Reason::NoManifest)
+    );
+    // A file the manifest does not list, or lists with another hash.
+    let changes = [
+        (WEB, Some(edited_web(&w, &w.team, "y"))),
+        (APP, Some(edited_app(&w, &w.team, "y"))),
+    ];
+    let m = w.manifest(
+        &w.prod,
+        Kind::Change,
+        &[&w.team],
+        w.files_of(&w.team, &changes[..1]),
+    );
+    let extra = w.commit_signed(&w.prod, m, &[&w.team], &changes);
+    assert_eq!(
+        w.verdict(&extra, &w.team),
+        Verdict::Unverified(Reason::ManifestMismatch)
+    );
+    // `merge` on one parent, `change` on two.
+    let ch = [(WEB, Some(edited_web(&w, &w.team, "z")))];
+    let m = w.manifest(&w.prod, Kind::Merge, &[&w.team], w.files_of(&w.team, &ch));
+    let fake_merge = w.commit_signed(&w.prod, m, &[&w.team], &ch);
+    assert_eq!(
+        w.verdict(&fake_merge, &w.team),
+        Verdict::Unverified(Reason::ManifestMismatch)
+    );
+    let m = w.manifest(&w.prod, Kind::Change, &[&c1, &fake_merge], vec![]);
+    let two = w.commit_signed(&w.prod, m, &[&c1, &fake_merge], &[]);
+    assert_eq!(
+        w.verdict(&two, &c1),
+        Verdict::Unverified(Reason::ManifestMismatch)
+    );
+    // advance lists every one of them, head unmoved.
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &sibling);
+    assert_eq!(a.new_head.as_ref(), Some(&w.team));
+    assert_eq!(reason_of(&a, &sibling), Some(Reason::ManifestMismatch));
+}
+
+#[test]
+fn unknown_device_is_unverified() {
+    let w = W::new();
+    let stranger = person("Stranger", "stranger");
+    let ch = [(WEB, Some(edited_web(&w, &w.team, "evil")))];
+    let c = w.change(&stranger, &w.team, &ch);
+    assert_eq!(
+        w.verdict(&c, &w.team),
+        Verdict::Unverified(Reason::UnknownDevice)
+    );
+    // Claiming the prod editor's person and device ids with another key.
+    let mut m = w.manifest(&w.prod, Kind::Change, &[&w.team], w.files_of(&w.team, &ch));
+    m.summary = "forged".into();
+    let forged = w.commit_signed(&stranger, m, &[&w.team], &ch);
+    assert_eq!(
+        w.verdict(&forged, &w.team),
+        Verdict::Unverified(Reason::BadSignature)
+    );
+}
+
+#[test]
+fn outside_grants_names_person_and_path() {
+    let w = W::new();
+    let c = w.change(
+        &w.staging,
+        &w.team,
+        &[(WEB, Some(edited_web(&w, &w.team, "evil")))],
+    );
+    assert_eq!(
+        w.verdict(&c, &w.team),
+        Verdict::Unverified(outside("Staging", WEB))
+    );
+    // A non-admin changing the policy.
+    let p = w.change(
+        &w.staging,
+        &w.team,
+        &[(ACCESS, Some(access(&[(&w.staging, "prod/")])))],
+    );
+    assert_eq!(
+        w.verdict(&p, &w.team),
+        Verdict::Unverified(Reason::PolicyByNonAdmin)
+    );
+}
+
+#[test]
+fn unverified_policy_change_cannot_authorise_its_endorser() {
+    let w = W::new();
+    // U (unsigned) makes the staging editor an admin; that editor endorses U.
+    let u = w.raw(
+        &[&w.team],
+        &[(
+            &member_path(&w.staging),
+            Some(member_toml(&w.staging, Role::Admin)),
+        )],
+        "members: promote",
+    );
+    let e = w.endorse(&w.staging, &u, &u);
+    let after = w.change(&w.staging, &e, &[(WEB, Some(edited_web(&w, &e, "evil")))]);
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &after);
+    assert_eq!(a.new_head.as_ref(), Some(&w.team), "{a:?}");
+    assert!(a.verified.is_empty(), "{a:?}");
+    assert_eq!(reason_of(&a, &u), Some(Reason::NoManifest));
+    assert_eq!(reason_of(&a, &e), Some(Reason::PolicyByNonAdmin));
+    assert_eq!(reason_of(&a, &after), Some(Reason::UntrustedParent));
+}
+
+#[test]
+fn endorse_by_prod_editor_trusts_u_and_e() {
+    let w = W::new();
+    let u = w.raw(
+        &[&w.team],
+        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
+        "host: edit (no manifest)",
+    );
+    // A staging editor cannot vouch for a prod change.
+    let bad = w.endorse(&w.staging, &u, &u);
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &bad);
+    assert_eq!(a.new_head.as_ref(), Some(&w.team));
+    assert_eq!(reason_of(&a, &bad), Some(outside("Staging", WEB)));
+    // An endorsement whose hashes are not U's.
+    let mut m = w.manifest(&w.prod, Kind::Endorse, &[&u], vec![fh(WEB, Some(b"other"))]);
+    m.endorses = Some(u.0.clone());
+    let wrong = w.commit_signed(&w.prod, m, &[&u], &[]);
+    assert_eq!(
+        reason_of(&w.adv(&mut w.trust.clone(), &wrong), &wrong),
+        Some(Reason::ManifestMismatch)
+    );
+    // An endorse commit that also changes files.
+    let mut m = w.manifest(
+        &w.prod,
+        Kind::Endorse,
+        &[&u],
+        vec![fh(WEB, w.read(&u, WEB).as_deref())],
+    );
+    m.endorses = Some(u.0.clone());
+    let sneaky = w.commit_signed(
+        &w.prod,
+        m,
+        &[&u],
+        &[(APP, Some(edited_app(&w, &u, "evil")))],
+    );
+    assert_eq!(
+        reason_of(&w.adv(&mut w.trust.clone(), &sneaky), &sneaky),
+        Some(Reason::ManifestMismatch)
+    );
+
+    // With a change between U and E: E trusts U, then the middle verifies, then E.
+    let mid = w.change(&w.prod, &u, &[(WEB, Some(edited_web(&w, &u, "web3")))]);
+    let e = w.endorse(&w.prod, &mid, &u);
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &e);
+    assert_eq!(a.new_head.as_ref(), Some(&e), "{a:?}");
+    assert_eq!(a.verified, vec![u, mid, e]);
+    assert!(a.unverified.is_empty());
+}
+
+#[test]
+fn merge_equal_to_merge3_verifies_without_grants() {
+    let w = W::new();
+    // Both sides edit the prod host (different fields); the staging editor merges it.
+    let b1 = w.change(
+        &w.prod,
+        &w.team,
+        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
+    );
+    let port = set_line(&w.read(&w.team, WEB).unwrap(), "port", "port = 2222");
+    let b2 = w.change(&w.admin, &w.team, &[(WEB, Some(port))]);
+    let merged = w.merged(WEB, &b1, &b2);
+    assert_ne!(merged, w.read(&b1, WEB), "a genuine two-sided merge");
+    let m = w.merge(&w.staging, &b1, &b2, &[(WEB, merged)]);
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &m);
+    assert_eq!(a.new_head.as_ref(), Some(&m), "{a:?}");
+    assert!(a.unverified.is_empty(), "{a:?}");
+    assert_eq!(
+        w.verdict(&m, &m),
+        Verdict::Verified {
+            person: w.staging.ks.person(),
+            device: w.staging.ks.device()
+        }
+    );
+    // The same merge with other bytes for the prod host is a write the signer lacks.
+    let m2 = w.merge(
+        &w.staging,
+        &b1,
+        &b2,
+        &[(WEB, Some(edited_web(&w, &b1, "evil")))],
+    );
+    assert_eq!(
+        w.verdict(&m2, &m),
+        Verdict::Unverified(outside("Staging", WEB))
+    );
+    // A merge whose parent is unverified.
+    let u = w.raw(
+        &[&w.team],
+        &[(APP, Some(edited_app(&w, &w.team, "u")))],
+        "plain",
+    );
+    let m3 = w.merge(&w.admin, &b1, &u, &[(APP, w.read(&u, APP))]);
+    assert_eq!(
+        reason_of(&w.adv(&mut w.trust.clone(), &m3), &m3),
+        Some(Reason::UntrustedParent)
+    );
+}
+
+#[test]
+fn merge_rolling_back_admin_change_is_unverified() {
+    let w = W::new();
+    let admin_edit = w.change(
+        &w.admin,
+        &w.team,
+        &[(WEB, Some(edited_web(&w, &w.team, "new-ip")))],
+    );
+    let stg = w.change(
+        &w.staging,
+        &w.team,
+        &[(APP, Some(edited_app(&w, &w.team, "app2")))],
+    );
+    // The staging editor merges, keeping the old prod host: nothing in its manifest, but the
+    // result differs from merge3 on a path it may not write.
+    let m = w.merge(&w.staging, &stg, &admin_edit, &[]);
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &m);
+    assert_eq!(reason_of(&a, &m), Some(outside("Staging", WEB)), "{a:?}");
+    assert_ne!(a.new_head.as_ref(), Some(&m));
+}
+
+#[test]
+fn merge_dropping_incoming_policy_change_is_unverified() {
+    let w = W::new();
+    let stg = w.change(
+        &w.staging,
+        &w.team,
+        &[(APP, Some(edited_app(&w, &w.team, "app2")))],
+    );
+    let revoke = w.change(
+        &w.admin,
+        &w.team,
+        &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
+    );
+    let m = w.merge(&w.staging, &stg, &revoke, &[]);
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &m);
+    assert!(
+        matches!(
+            reason_of(&a, &m),
+            Some(Reason::PolicyByNonAdmin | Reason::AccessChangedSince { .. })
+        ),
+        "{a:?}"
+    );
+    assert_ne!(a.new_head.as_ref(), Some(&m));
+}
+
+fn stale_setup(w: &W) -> (ChangeId, ChangeId, ChangeId) {
+    // Offline, the staging editor edits its own host on the old base...
+    let x = w.change(
+        &w.staging,
+        &w.team,
+        &[(APP, Some(edited_app(w, &w.team, "app2")))],
+    );
+    // ...while an admin revokes them.
+    let r = w.change(
+        &w.admin,
+        &w.team,
+        &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
+    );
+    // An admin's clean merge brings the stale edit in.
+    let m = w.merge(&w.admin, &r, &x, &[(APP, w.read(&x, APP))]);
+    (x, r, m)
+}
+
+#[test]
+fn stale_branch_after_revocation_goes_to_review() {
+    let w = W::new();
+    let (x, r, m) = stale_setup(&w);
+    // The revocation is already trusted here.
+    let mut t = w.trust.clone();
+    assert_eq!(w.adv(&mut t, &r).new_head.as_ref(), Some(&r));
+    let a = w.adv(&mut t, &m);
+    assert_eq!(
+        reason_of(&a, &x),
+        Some(Reason::AccessChangedSince {
+            person: "Staging".into()
+        }),
+        "{a:?}"
+    );
+    assert!(reason_of(&a, &m).is_some());
+    assert_eq!(t.trusted_head.as_ref(), Some(&r));
+    // Both arriving in one pass: the merge is never trusted and the head is the revocation.
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &m);
+    assert!(
+        matches!(
+            reason_of(&a, &m),
+            Some(Reason::AccessChangedSince { .. } | Reason::UntrustedParent)
+        ),
+        "{a:?}"
+    );
+    assert!(
+        a.unverified.iter().any(
+            |(_, r)| matches!(r, Reason::AccessChangedSince { person } if person == "Staging")
+        ),
+        "{a:?}"
+    );
+    assert_eq!(t.trusted_head.as_ref(), Some(&r), "{a:?}");
+}
+
+#[test]
+fn stale_branch_goes_to_review_whatever_the_walk_order() {
+    // The same history with the two sides made in either order, so the walk meets the stale
+    // edit before or after the revocation; and the merge with either side as first parent.
+    for revoke_first in [false, true] {
+        for flip in [false, true] {
+            let w = W::new();
+            let edit = |w: &W| {
+                w.change(
+                    &w.staging,
+                    &w.team,
+                    &[(APP, Some(edited_app(w, &w.team, "app2")))],
+                )
+            };
+            let revoke = |w: &W| {
+                w.change(
+                    &w.admin,
+                    &w.team,
+                    &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
+                )
+            };
+            let (x, r) = if revoke_first {
+                let r = revoke(&w);
+                (edit(&w), r)
+            } else {
+                let x = edit(&w);
+                (x, revoke(&w))
+            };
+            let m = if flip {
+                w.merge(&w.admin, &x, &r, &[(ACCESS, w.read(&r, ACCESS))])
+            } else {
+                w.merge(&w.admin, &r, &x, &[(APP, w.read(&x, APP))])
+            };
+            let mut t = w.trust.clone();
+            let a = w.adv(&mut t, &m);
+            let order: Vec<_> = w.store.range(Some(&w.team), &m).unwrap();
+            let ctx = format!(
+                "revoke_first={revoke_first} flip={flip} x_first={} {a:?}",
+                order[0] == x
+            );
+            assert!(reason_of(&a, &m).is_some(), "{ctx}");
+            assert!(a.unverified.iter().any(|(_, r)| matches!(r, Reason::AccessChangedSince { person } if person == "Staging")), "{ctx}");
+            assert_eq!(t.trusted_head.as_ref(), Some(&r), "{ctx}");
+        }
+    }
+}
+
+#[test]
+fn stale_branch_without_policy_change_verifies() {
+    let w = W::new();
+    let x = w.change(
+        &w.staging,
+        &w.team,
+        &[(APP, Some(edited_app(&w, &w.team, "app2")))],
+    );
+    let y = w.change(
+        &w.admin,
+        &w.team,
+        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
+    );
+    let mut t = w.trust.clone();
+    assert_eq!(w.adv(&mut t, &y).new_head.as_ref(), Some(&y));
+    let m = w.merge(&w.admin, &y, &x, &[(APP, w.read(&x, APP))]);
+    let a = w.adv(&mut t, &m);
+    assert_eq!(a.verified, vec![x, m.clone()], "{a:?}");
+    assert_eq!(t.trusted_head, Some(m));
+}
+
+#[test]
+fn verified_side_change_under_unverified_merge_never_becomes_head() {
+    let w = W::new();
+    let r = w.change(
+        &w.admin,
+        &w.team,
+        &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
+    );
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &r);
+    // An admin edit on the old base verifies, but the merge bringing it in does not.
+    let z = w.change(
+        &w.admin,
+        &w.team,
+        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
+    );
+    let stranger = person("Stranger", "stranger");
+    let m = w.merge(&stranger, &r, &z, &[(WEB, w.read(&z, WEB))]);
+    let a = w.adv(&mut t, &m);
+    assert_eq!(a.verified, vec![z], "{a:?}");
+    assert_eq!(reason_of(&a, &m), Some(Reason::UnknownDevice));
+    assert_eq!(
+        t.trusted_head.as_ref(),
+        Some(&r),
+        "the head never leaves the old head's line"
+    );
+}
+
+#[test]
+fn later_anchor_is_unverified() {
+    let w = W::new();
+    // Even a real admin cannot reset trust by appending an anchor.
+    let later = w.anchor(&w.admin, &w.team);
+    assert_eq!(
+        w.verdict(&later, &w.team),
+        Verdict::Unverified(Reason::BadAnchor)
+    );
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &later);
+    assert_eq!(reason_of(&a, &later), Some(Reason::BadAnchor));
+    assert_eq!(t.trusted_head.as_ref(), Some(&w.team));
+    // Nor by a genesis anchor on a side root, even one a pinned admin signed.
+    let side_root = w.raw(
+        &[],
+        &[(WEB, Some(host("web", "other.example.com", None)))],
+        "vault: create",
+    );
+    let side_anchor = w.anchor(&w.admin, &side_root);
+    let m = w.merge(&w.admin, &w.team, &side_anchor, &[]);
+    let a = w.adv(&mut w.trust.clone(), &m);
+    assert_eq!(
+        reason_of(&a, &side_anchor),
+        Some(Reason::BadAnchor),
+        "{a:?}"
+    );
+    assert_eq!(reason_of(&a, &side_root), Some(Reason::NoManifest), "{a:?}");
+
+    // Another vault's history, signed by the same admin: its manifests name another vault.
+    let mut elsewhere = TrustState::new(EntityId::new());
+    elsewhere.admins = vec![fp(&w.admin)];
+    let a = w.adv(&mut elsewhere, &w.team);
+    assert_eq!(a.new_head, None, "{a:?}");
+    assert!(
+        a.unverified
+            .iter()
+            .any(|(_, r)| *r == Reason::ManifestMismatch),
+        "{a:?}"
+    );
+
+    // A forged history: its own root and an anchor by a key nobody pinned, with the real
+    // admin's public key copied into members.
+    let forger = person("Admin", "admin");
+    let root = w.raw(
+        &[],
+        &[(WEB, Some(host("web", "evil.example.com", None)))],
+        "vault: create",
+    );
+    let forged = w.anchor(&forger, &root);
+    let copy = w.change(
+        &forger,
+        &forged,
+        &[(
+            &member_path(&w.admin),
+            Some(member_toml(&w.admin, Role::Admin)),
+        )],
+    );
+    let mut fresh = TrustState::new(w.vault);
+    fresh.admins = vec![fp(&w.admin)];
+    let a = w.adv(&mut fresh, &copy);
+    assert_eq!(a.new_head, None, "{a:?}");
+    assert_eq!(reason_of(&a, &forged), Some(Reason::UnknownDevice));
+    assert!(a.verified.is_empty());
+    // The forged root merged into the trusted line is not history: it carries no manifest.
+    let m = w.merge(&w.admin, &w.team, &root, &[]);
+    let a = w.adv(&mut w.trust.clone(), &m);
+    assert_eq!(reason_of(&a, &root), Some(Reason::NoManifest), "{a:?}");
+    assert_eq!(reason_of(&a, &m), Some(Reason::UntrustedParent));
+}
+
+#[test]
+fn accepted_change_moves_head_for_this_user_only() {
+    let w = W::new();
+    let u = w.change(
+        &w.staging,
+        &w.team,
+        &[(WEB, Some(edited_web(&w, &w.team, "x")))],
+    );
+    let mut mine = w.trust.clone();
+    let mut theirs = w.trust.clone();
+    accept(&mut mine, &u);
+    assert!(mine.accepted.contains(&u));
+    let a = w.adv(&mut mine, &u);
+    assert_eq!(a.new_head.as_ref(), Some(&u));
+    let b = w.adv(&mut theirs, &u);
+    assert_eq!(b.new_head.as_ref(), Some(&w.team));
+    assert_eq!(reason_of(&b, &u), Some(outside("Staging", WEB)));
+}
+
+#[test]
+fn rewritten_history_sets_rewritten() {
+    let w = W::new();
+    let a1 = w.change(
+        &w.prod,
+        &w.team,
+        &[(WEB, Some(edited_web(&w, &w.team, "a")))],
+    );
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &a1);
+    let b1 = w.change(
+        &w.prod,
+        &w.team,
+        &[(WEB, Some(edited_web(&w, &w.team, "b")))],
+    );
+    let a = w.adv(&mut t, &b1);
+    assert!(a.rewritten);
+    assert_eq!(a.new_head.as_ref(), Some(&a1));
+    assert!(a.verified.is_empty());
+    assert_eq!(t.trusted_head.as_ref(), Some(&a1));
+    // A rollback to an ancestor is rewritten too.
+    assert!(w.adv(&mut t, &w.team).rewritten);
+}
+
+#[test]
+fn trust_state_round_trips_with_0600() {
+    let d = TempDir::new().unwrap();
+    let dir = d.path().join("trust");
+    let vault = EntityId::new();
+    assert_eq!(
+        TrustState::load(&dir, vault).unwrap(),
+        TrustState::new(vault)
+    );
+    let mut t = TrustState::new(vault);
+    t.trusted_head = Some(ChangeId("ab".repeat(20)));
+    t.accepted = BTreeSet::from([ChangeId("cd".repeat(20))]);
+    t.admins = vec!["SHA256:abc".into()];
+    t.save(&dir).unwrap();
+    assert_eq!(TrustState::load(&dir, vault).unwrap(), t);
+    let file = dir.join(format!("{vault}.toml"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "no temp left");
+    // A corrupt file is an error, never a silent reset of trust.
+    std::fs::write(&file, "trusted_head = [").unwrap();
+    assert!(matches!(
+        TrustState::load(&dir, vault),
+        Err(hopline_core::CoreError::Parse(_))
+    ));
+    std::fs::write(
+        &file,
+        format!("vault = \"{vault}\"\ntrusted_head = \"nothex\"\n"),
+    )
+    .unwrap();
+    assert!(matches!(
+        TrustState::load(&dir, vault),
+        Err(hopline_core::CoreError::Parse(_))
+    ));
+    // Another vault's state under this name.
+    let other = TrustState::new(EntityId::new());
+    std::fs::write(&file, format!("vault = \"{}\"\n", other.vault)).unwrap();
+    assert!(matches!(
+        TrustState::load(&dir, vault),
+        Err(hopline_core::CoreError::Parse(_))
+    ));
+}
+
+#[test]
+fn first_use_reports_anchor_and_tip_admins_and_me() {
+    let w = W::new();
+    let promote = w.change(
+        &w.admin,
+        &w.team,
+        &[(
+            &member_path(&w.prod),
+            Some(member_toml(&w.prod, Role::Admin)),
+        )],
+    );
+    let f = first_use(&w.store, &promote, Some(&w.staging.ks.public_key())).unwrap();
+    let want: Vec<(String, String, String)> = [&w.admin, &w.prod]
+        .iter()
+        .map(|p| (p.name.to_string(), p.ks.device_name().to_string(), fp(p)))
+        .collect();
+    let mut got = f.admins.clone();
+    got.sort();
+    let mut want = want;
+    want.sort();
+    assert_eq!(got, want);
+    assert!(f.admins.iter().all(|a| a.2.starts_with("SHA256:")));
+    assert_eq!(f.me, Some((Role::Member, "Staging".to_string())));
+    assert_eq!(first_use(&w.store, &promote, None).unwrap().me, None);
+}
+
+#[test]
+fn security_relevant_names_fields_never_values() {
+    let w = W::new();
+    let mut web = set_line(
+        &w.read(&w.team, WEB).unwrap(),
+        "hostname",
+        "hostname = \"10.9.9.9\"",
+    );
+    web = set_line(&web, "port", "port = 2200");
+    web = set_line(&web, "label", "label = \"renamed\"");
+    let c = w.change(
+        &w.admin,
+        &w.team,
+        &[
+            (WEB, Some(web)),
+            (ACCESS, Some(access(&[]))),
+            (
+                APP,
+                Some(set_line(
+                    &w.read(&w.team, APP).unwrap(),
+                    "label",
+                    "label = \"x\"",
+                )),
+            ),
+        ],
+    );
+    let got = security_relevant(&w.store, &c).unwrap();
+    let paths: Vec<&str> = got.iter().map(|(p, _)| p.as_str()).collect();
+    assert_eq!(paths, vec![ACCESS, WEB], "{got:?}");
+    let web_fields = &got.iter().find(|(p, _)| p == WEB).unwrap().1;
+    assert_eq!(
+        web_fields,
+        &vec!["hostname".to_string(), "port".to_string()]
+    );
+    let text = format!("{got:?}");
+    assert!(
+        !text.contains("10.9.9.9") && !text.contains("2200"),
+        "{text}"
+    );
+}
+
+#[test]
+fn only_the_secrets_creator_may_attach_it() {
+    let w = W::new();
+    let secret = EntityId::new();
+    let path = format!("secrets/{secret}.age");
+    // The prod editor adds a secret nothing references yet (any editor may).
+    let add = w.change(&w.prod, &w.team, &[(&path, Some(b"sealed blob".to_vec()))]);
+    let attach = |at: &ChangeId, file: &str| {
+        let mut h: Host =
+            toml::from_str(std::str::from_utf8(&w.read(at, file).unwrap()).unwrap()).unwrap();
+        h.env
+            .insert("K".into(), EnvValue::Sealed { sealed: secret });
+        toml::to_string(&h).unwrap().into_bytes()
+    };
+    let by_staging = w.change(&w.staging, &add, &[(APP, Some(attach(&add, APP)))]);
+    let by_prod = w.change(&w.prod, &add, &[(WEB, Some(attach(&add, WEB)))]);
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &by_staging);
+    assert_eq!(a.verified, vec![add.clone()], "{a:?}");
+    assert_eq!(reason_of(&a, &by_staging), Some(outside("Staging", APP)));
+    let a = w.adv(&mut w.trust.clone(), &by_prod);
+    assert_eq!(a.verified, vec![add, by_prod], "{a:?}");
+}
+
+#[test]
+fn grant_and_its_use_on_one_side_merge_with_unrelated_work() {
+    let w = W::new();
+    // One side: an admin grants the staging editor prod/, who then edits the prod host.
+    let g = w.change(
+        &w.admin,
+        &w.team,
+        &[(
+            ACCESS,
+            Some(access(&[
+                (&w.prod, "prod/"),
+                (&w.staging, "staging/"),
+                (&w.staging, "prod/"),
+            ])),
+        )],
+    );
+    let use_it = w.change(&w.staging, &g, &[(WEB, Some(edited_web(&w, &g, "web2")))]);
+    // The other side: unrelated work by the prod editor.
+    let db = w.change(
+        &w.prod,
+        &w.team,
+        &[(
+            "hosts/prod/db.toml",
+            Some(host("db", "db.example.com", None)),
+        )],
+    );
+    let m = w.merge(
+        &w.prod,
+        &db,
+        &use_it,
+        &[
+            (ACCESS, w.read(&use_it, ACCESS)),
+            (WEB, w.read(&use_it, WEB)),
+        ],
+    );
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &m);
+    assert!(a.unverified.is_empty(), "{a:?}");
+    assert_eq!(t.trusted_head, Some(m));
+}

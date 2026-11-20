@@ -1,0 +1,384 @@
+//! The device-local trust state and how the trusted head moves (M3-R5, M3-R8, M3-R11).
+
+use std::cell::RefCell;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::Path;
+use std::rc::Rc;
+
+use serde::{Deserialize, Serialize};
+use ssh_key::HashAlg;
+
+use super::{is_change_id, name_of, At, Judge, Reason, Verdict};
+use crate::change::{extract, Kind};
+use crate::model::EntityId;
+use crate::policy::{Policy, Role};
+use crate::store::{ChangeId, VaultStore};
+use crate::{CoreError, Result};
+
+/// What this device trusts in one vault. Never committed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrustState {
+    pub vault: EntityId,
+    pub trusted_head: Option<ChangeId>,
+    /// Changes this user accepted although they did not verify.
+    pub accepted: BTreeSet<ChangeId>,
+    /// `SHA256:` fingerprints of the admin device keys trusted on first use.
+    pub admins: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TrustFile {
+    vault: EntityId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trusted_head: Option<String>,
+    #[serde(default)]
+    accepted: Vec<String>,
+    #[serde(default)]
+    admins: Vec<String>,
+}
+
+fn change_id(s: String) -> Result<ChangeId> {
+    if is_change_id(&s) {
+        Ok(ChangeId(s))
+    } else {
+        Err(CoreError::Parse(
+            "trust state holds an invalid change id".into(),
+        ))
+    }
+}
+
+impl TrustState {
+    /// Nothing trusted yet.
+    pub fn new(vault: EntityId) -> Self {
+        TrustState {
+            vault,
+            trusted_head: None,
+            accepted: BTreeSet::new(),
+            admins: vec![],
+        }
+    }
+
+    fn file_name(vault: EntityId) -> String {
+        format!("{vault}.toml")
+    }
+
+    /// `<dir>/<vault>.toml`; a missing file is a fresh state. A file that does not parse, or
+    /// belongs to another vault, is `CoreError::Parse`: trust is never silently reset.
+    pub fn load(dir: &Path, vault: EntityId) -> Result<Self> {
+        let text = match std::fs::read_to_string(dir.join(Self::file_name(vault))) {
+            Ok(t) => t,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Self::new(vault)),
+            Err(e) => return Err(e.into()),
+        };
+        let f: TrustFile = toml::from_str(&text)?;
+        if f.vault != vault {
+            return Err(CoreError::Parse("trust state is for another vault".into()));
+        }
+        Ok(TrustState {
+            vault,
+            trusted_head: f.trusted_head.map(change_id).transpose()?,
+            accepted: f
+                .accepted
+                .into_iter()
+                .map(change_id)
+                .collect::<Result<_>>()?,
+            admins: f.admins,
+        })
+    }
+
+    /// Atomically replaces `<dir>/<vault>.toml` (mode 0600 on unix), creating `dir`.
+    pub fn save(&self, dir: &Path) -> Result<()> {
+        let f = TrustFile {
+            vault: self.vault,
+            trusted_head: self.trusted_head.as_ref().map(|c| c.0.clone()),
+            accepted: self.accepted.iter().map(|c| c.0.clone()).collect(),
+            admins: self.admins.clone(),
+        };
+        let text = toml::to_string(&f).map_err(|e| CoreError::Parse(e.to_string()))?;
+        std::fs::create_dir_all(dir)?;
+        crate::crypto::replace(
+            dir,
+            &Self::file_name(self.vault),
+            text.as_bytes(),
+            |a, b| std::fs::rename(a, b),
+        )?;
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Advance {
+    pub new_head: Option<ChangeId>,
+    /// Newly trusted by verification (an endorsed change counts), oldest first.
+    pub verified: Vec<ChangeId>,
+    /// Not trusted, oldest first. Accepted changes that became trusted are in neither list.
+    pub unverified: Vec<(ChangeId, Reason)>,
+    /// The tip does not descend from the trusted head: nothing was applied (M3-R11).
+    pub rewritten: bool,
+}
+
+/// Accept `id` on this device only: it becomes trusted once its parents are.
+pub fn accept(trust: &mut TrustState, id: &ChangeId) {
+    trust.accepted.insert(id.clone());
+}
+
+/// One `advance` pass: the trusted set over `range(trusted_head, tip)`.
+struct Walk<'a> {
+    store: &'a dyn VaultStore,
+    h0: Option<ChangeId>,
+    in_range: HashSet<ChangeId>,
+    trusted: RefCell<HashSet<ChangeId>>,
+    policies: RefCell<HashMap<ChangeId, Rc<Policy>>>,
+}
+
+impl Walk<'_> {
+    /// With a head, everything outside the range is its ancestor; without one, nothing is
+    /// trusted until a pinned genesis anchor makes its own history trusted.
+    fn is_trusted(&self, c: &ChangeId) -> bool {
+        self.trusted.borrow().contains(c) || (self.h0.is_some() && !self.in_range.contains(c))
+    }
+
+    fn policy(&self, c: &ChangeId) -> Result<Rc<Policy>> {
+        if let Some(p) = self.policies.borrow().get(c) {
+            return Ok(p.clone());
+        }
+        let p = Rc::new(Policy::load(&At {
+            store: self.store,
+            at: Some(c),
+        })?);
+        self.policies.borrow_mut().insert(c.clone(), p.clone());
+        Ok(p)
+    }
+
+    /// The policy at `c`'s nearest trusted ancestor-or-self, along first parents; the empty
+    /// policy when there is none.
+    fn policy_at(&self, c: &ChangeId) -> Result<Rc<Policy>> {
+        let mut cur = c.clone();
+        loop {
+            if self.is_trusted(&cur) {
+                return self.policy(&cur);
+            }
+            match self.store.parents(&cur)?.into_iter().next() {
+                Some(p) => cur = p,
+                None => return Ok(Rc::new(Policy::default())),
+            }
+        }
+    }
+}
+
+/// Walks `range(trusted_head, tip)` oldest first, to a fixpoint: a change becomes trusted when
+/// it verifies, is accepted, or a verified endorse names it, and all its parents are trusted. Each
+/// non-anchor change must also pass under the policy at the current head (else
+/// `AccessChangedSince`). Without a head, only a genesis anchor signed by a device in
+/// `trust.admins` starts trust, and only its ancestors count as unchecked history. The new head is
+/// the newest trusted change that descends from the old one. Updates `trust.trusted_head`.
+pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -> Result<Advance> {
+    let h0 = trust.trusted_head.clone();
+    if let Some(h) = &h0 {
+        if !store.is_ancestor(h, tip)? {
+            return Ok(Advance {
+                new_head: h0,
+                rewritten: true,
+                ..Advance::default()
+            });
+        }
+    }
+    let range = store.range(h0.as_ref(), tip)?;
+    let mut descends = vec![];
+    for c in &range {
+        descends.push(match &h0 {
+            Some(h) => store.is_ancestor(h, c)?,
+            None => true,
+        });
+    }
+    let walk = Walk {
+        store,
+        h0: h0.clone(),
+        in_range: range.iter().cloned().collect(),
+        trusted: RefCell::default(),
+        policies: RefCell::default(),
+    };
+    let judge = Judge::new(store, Some(trust.vault));
+    let mut endorsed: HashSet<ChangeId> = HashSet::new();
+    let mut verdicts: HashMap<ChangeId, Verdict> = HashMap::new();
+    // Index into `range` of the current head (None: still `h0`).
+    let mut head: Option<usize> = None;
+    loop {
+        let mut progress = false;
+        for (i, c) in range.iter().enumerate() {
+            if walk.is_trusted(c) {
+                continue;
+            }
+            let cur_head = head.map(|i| range[i].clone()).or_else(|| h0.clone());
+            let v = judge_one(&walk, &judge, trust, c, cur_head.as_ref())?;
+            let signed = extract(&store.message(c)?).and_then(|s| s.ok());
+            let kind = signed.as_ref().map(|s| s.manifest.kind);
+            if matches!(v, Verdict::Verified { .. }) && kind == Some(Kind::Endorse) {
+                let u = signed.as_ref().and_then(|s| s.manifest.endorses.clone());
+                progress |= u.is_some_and(|u| endorsed.insert(ChangeId(u)));
+            }
+            let vouched = matches!(v, Verdict::Verified { .. })
+                || trust.accepted.contains(c)
+                || endorsed.contains(c);
+            let parents_ok = kind == Some(Kind::Anchor) && matches!(v, Verdict::Verified { .. })
+                || store.parents(c)?.iter().all(|p| walk.is_trusted(p));
+            verdicts.insert(c.clone(), v);
+            if vouched && parents_ok {
+                walk.trusted.borrow_mut().insert(c.clone());
+                if kind == Some(Kind::Anchor) {
+                    // Its history: not checked (M3-R5).
+                    walk.trusted.borrow_mut().extend(store.range(None, c)?);
+                }
+                if descends[i] && head.is_none_or(|h| h < i) {
+                    head = Some(i);
+                }
+                progress = true;
+            }
+        }
+        if !progress {
+            break;
+        }
+    }
+    let mut out = Advance {
+        new_head: head.map(|i| range[i].clone()).or(h0),
+        ..Advance::default()
+    };
+    for c in &range {
+        let v = verdicts.get(c);
+        if walk.is_trusted(c) {
+            // History made trusted by its anchor, and changes trusted only by acceptance, are not listed.
+            if matches!(v, Some(Verdict::Verified { .. })) || endorsed.contains(c) {
+                out.verified.push(c.clone());
+            }
+        } else {
+            let r = match v {
+                Some(Verdict::Unverified(r)) => r.clone(),
+                _ => Reason::UntrustedParent,
+            };
+            out.unverified.push((c.clone(), r));
+        }
+    }
+    trust.trusted_head = out.new_head.clone();
+    Ok(out)
+}
+
+/// `c`'s verdict in this pass: the plain verdict, then the anchor pin or the current head's
+/// policy.
+fn judge_one(
+    walk: &Walk<'_>,
+    judge: &Judge<'_>,
+    trust: &TrustState,
+    c: &ChangeId,
+    cur_head: Option<&ChangeId>,
+) -> Result<Verdict> {
+    let store = walk.store;
+    let is_trusted = |x: &ChangeId| walk.is_trusted(x);
+    let v = judge.verdict(c, &|x| walk.policy_at(x), &is_trusted, true)?;
+    let Verdict::Verified { person, device } = v else {
+        return Ok(v);
+    };
+    let Some(Ok(signed)) = extract(&store.message(c)?) else {
+        return Ok(Verdict::Unverified(Reason::NoManifest));
+    };
+    if signed.manifest.kind == Kind::Anchor {
+        // Once a head exists, trust is never reset by an anchor (M3-R5).
+        if walk.h0.is_some() {
+            return Ok(Verdict::Unverified(Reason::BadAnchor));
+        }
+        let own = Policy::load(&At { store, at: Some(c) })?;
+        let pinned = own
+            .member(person)
+            .and_then(|m| m.devices.iter().find(|d| d.id == device))
+            .and_then(|d| ssh_key::PublicKey::from_openssh(&d.ssh).ok())
+            .is_some_and(|k| {
+                trust
+                    .admins
+                    .contains(&k.fingerprint(HashAlg::Sha256).to_string())
+            });
+        return Ok(if pinned {
+            v
+        } else {
+            Verdict::Unverified(Reason::UnknownDevice)
+        });
+    }
+    // Revocation wins: it must also pass under the head it is applied onto (M3-R8).
+    if let Some(h) = cur_head {
+        let hp = walk.policy(h)?;
+        let at_head = judge.verdict(c, &|_| Ok(hp.clone()), &is_trusted, false)?;
+        if let Verdict::Unverified(_) = at_head {
+            let parent = store.parents(c)?.into_iter().next();
+            let name = match parent {
+                Some(p) => name_of(&*walk.policy_at(&p)?, person),
+                None => person.to_string(),
+            };
+            return Ok(Verdict::Unverified(Reason::AccessChangedSince {
+                person: name,
+            }));
+        }
+    }
+    Ok(v)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FirstUse {
+    /// (person name, device name, `SHA256:` fingerprint) of every admin device, at the anchor
+    /// and at the tip.
+    pub admins: Vec<(String, String, String)>,
+    /// This device's role and person name, when the tip's policy lists `me`.
+    pub me: Option<(Role, String)>,
+}
+
+/// What to show for trust on first use: the admins at the newest genesis anchor in `tip`'s
+/// history and at `tip`. `me` is this device's signing key. `NotFound` when there is no anchor.
+pub fn first_use(
+    store: &dyn VaultStore,
+    tip: &ChangeId,
+    me: Option<&ssh_key::PublicKey>,
+) -> Result<FirstUse> {
+    let mut manifests = vec![];
+    let mut anchors = vec![];
+    for c in store.range(None, tip)? {
+        match extract(&store.message(&c)?) {
+            Some(Ok(s)) if s.manifest.kind == Kind::Anchor => anchors.push(c.clone()),
+            _ => {}
+        }
+        if extract(&store.message(&c)?).is_some() {
+            manifests.push(c);
+        }
+    }
+    let mut anchor = None;
+    'next: for a in anchors.iter().rev() {
+        for m in &manifests {
+            if m != a && store.is_ancestor(m, a)? {
+                continue 'next;
+            }
+        }
+        anchor = Some(a.clone());
+        break;
+    }
+    let anchor = anchor.ok_or_else(|| CoreError::NotFound("vault has no anchor".into()))?;
+    let at = |c: &ChangeId| Policy::load(&At { store, at: Some(c) });
+    let tip_policy = at(tip)?;
+    let mut admins = BTreeSet::new();
+    for p in [&at(&anchor)?, &tip_policy] {
+        for m in p.members.iter().filter(|m| m.role == Role::Admin) {
+            for d in &m.devices {
+                if let Ok(k) = ssh_key::PublicKey::from_openssh(&d.ssh) {
+                    admins.insert((
+                        m.name.clone(),
+                        d.name.clone(),
+                        k.fingerprint(HashAlg::Sha256).to_string(),
+                    ));
+                }
+            }
+        }
+    }
+    let me = me
+        .and_then(|k| tip_policy.device_by_key(k))
+        .map(|(m, _)| (m.role, m.name.clone()));
+    Ok(FirstUse {
+        admins: admins.into_iter().collect(),
+        me,
+    })
+}

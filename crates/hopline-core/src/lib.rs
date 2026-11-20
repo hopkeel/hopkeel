@@ -19,5 +19,6 @@ pub mod store;
 pub mod totp;
 pub mod tunnel;
 pub mod vault;
+pub mod verify;
 
 pub use error::{CoreError, Mismatch, Result};

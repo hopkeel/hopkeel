@@ -187,7 +187,7 @@ fn seal(payload: &[u8], passphrase: &SecretString, log_n: Option<u8>) -> Result<
 /// the new ones at every moment, then the directory is synced. Once the rename succeeds the new file is live, so a
 /// failed directory sync is not reported as a failure (there is no warning path in core). `rename` is `fs::rename`
 /// outside tests.
-pub(super) fn replace(
+pub(crate) fn replace(
     dir: &Path,
     name: &str,
     bytes: &[u8],
