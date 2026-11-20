@@ -960,6 +960,19 @@ fn move_onto_existing_is_conflict() {
 }
 
 #[test]
+fn move_onto_a_folder_differing_only_in_case_is_conflict() {
+    let (d, mut v) = new_vault();
+    v.put_host(&folder(&["a", "db"]), host("A")).unwrap();
+    v.put_host(&folder(&["b", "DB"]), host("B")).unwrap();
+    let before = commits(d.path());
+    assert!(matches!(
+        v.move_folder(&folder(&["a", "db"]), &folder(&["b"])),
+        Err(CoreError::Conflict(_))
+    ));
+    assert_eq!(commits(d.path()), before);
+}
+
+#[test]
 fn inheritance_follows_folder() {
     let (_d, mut v) = new_vault();
     let h = host("A");
@@ -1265,6 +1278,40 @@ mod copy {
         assert_eq!(commits(d.path()), before);
         assert!(!d.path().join("hosts/x").exists());
         assert_eq!(v.hosts().count(), 2);
+    }
+
+    #[test]
+    fn refuses_repeated_or_overlapping_items() {
+        let (d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        let (a, b) = (host("A"), host("B"));
+        v.put_host(&folder(&["prod"]), a.clone()).unwrap();
+        v.put_host(&folder(&["prod", "db"]), b.clone()).unwrap();
+        let before = commits(d.path());
+        let x = folder(&["x"]);
+        for (hs, fs) in [
+            (vec![a.id, a.id], vec![]),
+            (vec![], vec![folder(&["prod"]), folder(&["prod"])]),
+            (vec![], vec![folder(&["prod"]), folder(&["prod", "db"])]),
+            (vec![b.id], vec![folder(&["prod"])]),
+        ] {
+            let r = v.copy_entries(&hs, &fs, &x, &ks);
+            assert!(matches!(r, Err(CoreError::InvalidInput(_))), "{r:?}");
+        }
+        assert_eq!(commits(d.path()), before);
+    }
+
+    #[test]
+    fn folder_clashes_ignore_case() {
+        let (d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        v.put_host(&folder(&["a", "db"]), host("A")).unwrap();
+        v.put_host(&folder(&["b", "DB"]), host("B")).unwrap();
+        v.copy_entries(&[], &[folder(&["a", "db"])], &folder(&["b"]), &ks)
+            .unwrap();
+        let v = Vault::open(d.path()).unwrap();
+        assert_eq!(at(&v, &folder(&["b", "db (copy)"])).len(), 1);
+        assert_eq!(at(&v, &folder(&["b", "DB"])).len(), 1);
     }
 
     #[cfg(unix)]

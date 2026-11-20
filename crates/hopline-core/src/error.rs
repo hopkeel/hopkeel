@@ -21,6 +21,9 @@ pub enum CoreError {
     NotFound(String),
     #[error("conflict: {0}")]
     Conflict(String),
+    /// Arguments that can never work together (e.g. the same item listed twice).
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
     #[error("wrong passphrase")]
     WrongPassphrase,
     #[error("device key file is damaged: {0}")]
@@ -71,6 +74,7 @@ impl CoreError {
             CoreError::JumpCycle(_) => "JumpCycle",
             CoreError::NotFound(_) => "NotFound",
             CoreError::Conflict(_) => "Conflict",
+            CoreError::InvalidInput(_) => "InvalidInput",
             CoreError::WrongPassphrase => "WrongPassphrase",
             CoreError::KeyFileDamaged(_) => "KeyFileDamaged",
             CoreError::WrongRecoveryKey => "WrongRecoveryKey",

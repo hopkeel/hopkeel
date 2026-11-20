@@ -685,6 +685,7 @@ impl AppState {
             .map(folder)
             .collect::<Result<Vec<_>>>()?;
         let target = folder(target)?;
+        hopline_core::vault::check_copy_items(&hosts, &folders)?;
         self.with(|u| {
             u.vault.copy_entries(&hosts, &folders, &target, &u.keys)?;
             Ok(())
@@ -1064,6 +1065,22 @@ mod tests {
         assert_eq!(
             kind(s.copy_entries(vec![], vec![vec!["prod".into()]], vec!["prod".into()])),
             "Conflict"
+        );
+        assert_eq!(
+            kind(s.copy_entries(vec![id.clone(), id.clone()], vec![], vec![])),
+            "InvalidInput"
+        );
+        assert_eq!(
+            kind(s.copy_entries(
+                vec![],
+                vec![vec!["prod".into()], vec!["prod".into(), "db".into()]],
+                vec![]
+            )),
+            "InvalidInput"
+        );
+        assert_eq!(
+            kind(s.copy_entries(vec![id.clone()], vec![vec!["prod".into()]], vec![])),
+            "InvalidInput"
         );
         s.copy_entries(vec![id.clone()], vec![], vec!["prod".into()])
             .unwrap();

@@ -5,4 +5,4 @@ mod store;
 
 pub use repo::VaultRepo;
 pub use resolve::{ResolvedHost, TotpSource};
-pub use store::{LoadError, Vault};
+pub use store::{check_copy_items, LoadError, Vault};

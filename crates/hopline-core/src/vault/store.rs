@@ -672,7 +672,10 @@ impl Vault {
         if moves.is_empty() {
             return Err(CoreError::NotFound(folder_label(from)));
         }
-        if self.hosts().any(|(f, _)| under(f, &to)) || self.folders.keys().any(|f| under(f, &to)) {
+        // Names compare without case: on a case-insensitive file system `DB` and `db` are one folder.
+        if self.hosts().any(|(f, _)| under_any_case(f, &to))
+            || self.folders.keys().any(|f| under_any_case(f, &to))
+        {
             return Err(CoreError::Conflict(format!(
                 "{} already exists",
                 folder_label(&to)
@@ -774,9 +777,24 @@ impl Vault {
         ks: &crate::crypto::KeyStore,
     ) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
+        check_copy_items(hosts, folders)?;
         let under = |f: &FolderPath, base: &FolderPath| f.segments().starts_with(base.segments());
-        let taken_folder = |v: &Vault, f: &FolderPath| {
+        if let Some((f, h)) = self
+            .hosts()
+            .find(|(f, h)| hosts.contains(&h.id) && folders.iter().any(|g| under(f, g)))
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "{} is inside {}, which is also listed",
+                h.label,
+                folder_label(f)
+            )));
+        }
+        let exists = |v: &Vault, f: &FolderPath| {
             v.hosts().any(|(g, _)| under(g, f)) || v.folders.keys().any(|g| under(g, f))
+        };
+        let taken_folder = |v: &Vault, f: &FolderPath| {
+            v.hosts().any(|(g, _)| under_any_case(g, f))
+                || v.folders.keys().any(|g| under_any_case(g, f))
         };
         // Plan: (folder, host) and (folder, settings) to write, plus tunnels keyed to old hosts.
         let mut new_hosts: Vec<(FolderPath, Host, EntityId)> = vec![];
@@ -795,7 +813,7 @@ impl Vault {
                     folder_label(from)
                 )));
             }
-            if !taken_folder(self, from) {
+            if !exists(self, from) {
                 return Err(CoreError::NotFound(folder_label(from)));
             }
             let mut to = FolderPath::root();
@@ -806,7 +824,7 @@ impl Vault {
                     _ => format!("{name} (copy {})", n - 1),
                 };
                 to = FolderPath::new([target.segments(), &[seg]].concat())?;
-                if !taken_folder(self, &to) && !used.contains(&to) {
+                if !taken_folder(self, &to) && !used.iter().any(|u| under_any_case(u, &to)) {
                     break;
                 }
             }
@@ -1071,6 +1089,39 @@ fn prune_empty_dirs(dir: &Path) -> bool {
         empty &= sub;
     }
     empty && fs::remove_dir(dir).is_ok()
+}
+
+/// Whether `f` is `base` or inside it, comparing names without case: on a case-insensitive file system
+/// `DB` and `db` are one directory, so a new folder must not take either.
+fn under_any_case(f: &FolderPath, base: &FolderPath) -> bool {
+    f.segments().len() >= base.segments().len()
+        && f.segments()
+            .iter()
+            .zip(base.segments())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+}
+
+/// Refuses a copy list that names an item twice, or an item inside a listed folder: each would be
+/// copied twice. Called by `Vault::copy_entries` and by the command before it.
+pub fn check_copy_items(hosts: &[EntityId], folders: &[FolderPath]) -> Result<()> {
+    let bad = |m: String| Err(CoreError::InvalidInput(m));
+    for (i, h) in hosts.iter().enumerate() {
+        if hosts[..i].contains(h) {
+            return bad(format!("host {h} is listed twice"));
+        }
+    }
+    for (i, f) in folders.iter().enumerate() {
+        for (j, g) in folders.iter().enumerate() {
+            if i != j && f.segments().starts_with(g.segments()) {
+                return bad(format!(
+                    "{} is listed twice or inside {}",
+                    folder_label(f),
+                    folder_label(g)
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn folder_label(f: &FolderPath) -> String {
