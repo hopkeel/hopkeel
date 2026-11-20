@@ -4,8 +4,8 @@
 use std::fs;
 use std::path::Path;
 
-use git2::Repository;
 use hopline_core::crypto::{secrets, KeyStore, RecoveryKey};
+use hopline_core::store::{GitStore, VaultStore};
 use hopline_core::vault::Vault;
 use hopline_core::CoreError;
 use secrecy::{ExposeSecret, SecretSlice, SecretString};
@@ -178,35 +178,24 @@ fn secret_never_in_plaintext_on_disk() {
         }
     }
     scan(d.path(), needle.as_bytes());
-    let r = Repository::open(d.path()).unwrap();
-    // git objects are zlib-compressed on disk: search their decompressed contents too,
-    // after proving the secret file really is in the HEAD commit.
-    let tree = r.head().unwrap().peel_to_tree().unwrap();
-    assert!(tree
-        .get_path(Path::new(&format!("secrets/{id}.age")))
-        .is_ok());
-    let odb = r.odb().unwrap();
-    let mut objects = 0;
-    odb.foreach(|oid| {
-        let o = odb.read(*oid).unwrap();
-        assert!(!o
-            .data()
-            .windows(needle.len())
-            .any(|w| w == needle.as_bytes()));
-        objects += 1;
-        true
-    })
-    .unwrap();
-    assert!(objects >= 3);
-    let msg = r
-        .head()
+    let r = GitStore::open(d.path()).unwrap();
+    // git objects are zlib-compressed on disk: search every committed file's decompressed
+    // bytes too, after proving the secret file really is in the HEAD commit.
+    let head = r.head().unwrap().unwrap();
+    assert!(r
+        .list_at(&head)
         .unwrap()
-        .peel_to_commit()
-        .unwrap()
-        .message()
-        .unwrap()
-        .to_owned();
-    assert_eq!(msg, format!("secret: add {id}"));
+        .contains(&format!("secrets/{id}.age")));
+    let mut files = 0;
+    for c in r.range(None, &head).unwrap() {
+        for p in r.list_at(&c).unwrap() {
+            let b = r.read_at(&c, &p).unwrap().unwrap();
+            assert!(!b.windows(needle.len()).any(|w| w == needle.as_bytes()));
+            files += 1;
+        }
+    }
+    assert!(files >= 3);
+    assert_eq!(r.message(&head).unwrap(), format!("secret: add {id}"));
 }
 
 #[test]
@@ -270,15 +259,8 @@ fn recover_with_recovery_key_reseals() {
     assert_eq!(v.get_secret(a, &rec).unwrap().expose_secret(), "one");
     assert_eq!(v.get_secret(b, &rec).unwrap().expose_secret(), "two");
     assert!(v.get_secret(a, &old).is_err());
-    let r = Repository::open(d.path()).unwrap();
-    let msg = r
-        .head()
-        .unwrap()
-        .peel_to_commit()
-        .unwrap()
-        .message()
-        .unwrap()
-        .to_owned();
+    let r = GitStore::open(d.path()).unwrap();
+    let msg = r.message(&r.head().unwrap().unwrap()).unwrap();
     assert_eq!(msg, "secrets: reseal (2)");
 }
 

@@ -296,6 +296,7 @@ pub fn change_passphrase(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{GitStore, VaultStore};
 
     fn env() -> (tempfile::TempDir, Vault, KeyStore) {
         let d = tempfile::tempdir().unwrap();
@@ -358,13 +359,11 @@ mod tests {
         let (iid2, db) = ident_host(&mut v, old.id);
         assert_eq!(hosts_using_key(&v, old.id).len(), 2);
         let head = || {
-            git2::Repository::open(d.path().join("v"))
+            GitStore::open(&d.path().join("v"))
                 .unwrap()
                 .head()
                 .unwrap()
-                .peel_to_commit()
                 .unwrap()
-                .id()
         };
         let before = head();
         let new = generate(KeyKind::Ed25519, "new", None).unwrap();
@@ -393,10 +392,12 @@ mod tests {
         v.delete_host(broken).unwrap();
         let before = head();
         let k = rotate_commit(&mut v, &ks, old.id, "new", new, &[web, db]).unwrap();
-        let repo = git2::Repository::open(d.path().join("v")).unwrap();
         assert_eq!(
-            repo.find_commit(head()).unwrap().parent_id(0).unwrap(),
-            before
+            GitStore::open(&d.path().join("v"))
+                .unwrap()
+                .parents(&head())
+                .unwrap(),
+            vec![before]
         );
         for i in [iid, iid2] {
             assert_eq!(v.identity(i).unwrap().auth, AuthMethod::Key { key: k.id });
@@ -434,19 +435,21 @@ mod tests {
         let k = generate_key(&mut v, &ks, "gen", KeyKind::Ed25519, None).unwrap();
         assert!(!is_encrypted(&v, &ks, &k).unwrap());
         let head = |d: &tempfile::TempDir| {
-            git2::Repository::open(d.path().join("v"))
+            GitStore::open(&d.path().join("v"))
                 .unwrap()
                 .head()
                 .unwrap()
-                .peel_to_commit()
                 .unwrap()
-                .id()
         };
         let before = head(&d);
         let k2 = change_passphrase(&mut v, &ks, k.id, None, pass("new")).unwrap();
-        let repo = git2::Repository::open(d.path().join("v")).unwrap();
-        let c = repo.find_commit(head(&d)).unwrap();
-        assert_eq!(c.parent_id(0).unwrap(), before);
+        assert_eq!(
+            GitStore::open(&d.path().join("v"))
+                .unwrap()
+                .parents(&head(&d))
+                .unwrap(),
+            vec![before]
+        );
         assert!(v.get_secret(k.secret, &ks).is_err(), "old secret removed");
         assert!(is_encrypted(&v, &ks, &k2).unwrap() && k2.encrypted);
         let text = v.get_secret(k2.secret, &ks).unwrap();

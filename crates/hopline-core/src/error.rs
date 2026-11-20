@@ -4,8 +4,9 @@ use thiserror::Error;
 pub enum CoreError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
-    #[error("git error: {0}")]
-    Git(#[from] git2::Error),
+    /// The vault's history store failed (git today); never carries secret material.
+    #[error("store error: {0}")]
+    Store(String),
     #[error("parse error: {0}")]
     Parse(String),
     #[error("vault was written by a newer version and is read-only")]
@@ -73,7 +74,7 @@ impl CoreError {
     pub fn kind(&self) -> &'static str {
         match self {
             CoreError::Io(_) => "Io",
-            CoreError::Git(_) => "Git",
+            CoreError::Store(_) => "Store",
             CoreError::Parse(_) => "Parse",
             CoreError::ReadOnlyVault => "ReadOnlyVault",
             CoreError::DanglingRef { .. } => "DanglingRef",

@@ -728,10 +728,11 @@ mod tests {
                 .clone()
         }
         fn commits(&self) -> usize {
-            let r = git2::Repository::open(self.dir.path().join("vault")).unwrap();
-            let mut w = r.revwalk().unwrap();
-            w.push_head().unwrap();
-            w.count()
+            let s = crate::store::GitStore::open(&self.dir.path().join("vault")).unwrap();
+            let head = crate::store::VaultStore::head(&s).unwrap().unwrap();
+            crate::store::VaultStore::range(&s, None, &head)
+                .unwrap()
+                .len()
         }
     }
 
@@ -906,15 +907,12 @@ mod tests {
         let before = e.commits();
         let r = e.run("Host a\n IdentityFile {d}/id_a\n ProxyJump u@j\nHost b\n");
         assert_eq!(e.commits(), before + 1);
-        let repo = git2::Repository::open(e.dir.path().join("vault")).unwrap();
-        let msg = repo
-            .head()
-            .unwrap()
-            .peel_to_commit()
-            .unwrap()
-            .message()
-            .unwrap()
-            .to_owned();
+        let s = crate::store::GitStore::open(&e.dir.path().join("vault")).unwrap();
+        let msg = crate::store::VaultStore::message(
+            &s,
+            &crate::store::VaultStore::head(&s).unwrap().unwrap(),
+        )
+        .unwrap();
         assert_eq!(msg, format!("import: ssh_config ({} hosts)", r.hosts_added));
         assert_eq!(r.hosts_added, 3);
     }

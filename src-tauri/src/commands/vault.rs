@@ -630,6 +630,7 @@ pub async fn recent_hosts(state: State<'_, Arc<AppState>>) -> Result<Vec<String>
 mod tests {
     use super::*;
     use crate::state::test_support::*;
+    use hopline_core::store::{GitStore, VaultStore};
 
     #[tokio::test]
     async fn setup_then_unlock_roundtrip() {
@@ -765,12 +766,9 @@ mod tests {
         s.delete_known_host(k.id.clone()).unwrap();
         assert!(s.list_known_hosts().unwrap().is_empty());
         assert!(!Arc::ptr_eq(&pool, &guard(&s.pool)), "pool replaced");
-        let repo = git2::Repository::open(d.path().join("vaults").join("personal")).unwrap();
-        let head = repo.head().unwrap().peel_to_commit().unwrap();
-        assert_eq!(
-            head.message().unwrap().trim(),
-            "known_host: delete h-example-2222"
-        );
+        let repo = GitStore::open(&d.path().join("vaults").join("personal")).unwrap();
+        let head = repo.message(&repo.head().unwrap().unwrap()).unwrap();
+        assert_eq!(head.trim(), "known_host: delete h-example-2222");
         assert_eq!(
             s.delete_known_host(k.id.clone()).unwrap_err().kind,
             "NotFound"

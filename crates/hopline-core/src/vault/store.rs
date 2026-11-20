@@ -8,8 +8,8 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::paths::*;
-use super::repo::VaultRepo;
 use crate::model::*;
+use crate::store::{GitStore, VaultStore};
 use crate::{CoreError, Result};
 
 const META_FILE: &str = ".hopline/vault.toml";
@@ -244,7 +244,7 @@ impl<T: Entity> Store<T> {
 pub struct Vault {
     guard: Guard,
     /// None only for a read-only vault that has no repo.
-    repo: Option<VaultRepo>,
+    repo: Option<Box<dyn VaultStore>>,
     meta: Meta,
     errors: Vec<LoadError>,
     /// Some while inside `batch`: paths changed so far, committed once at the end.
@@ -315,13 +315,13 @@ impl Vault {
         let hosts = load(root, HOSTS_DIR, true, &mut errors, &mut folders);
         let mut none = BTreeMap::new();
         let read_only = major > SUPPORTED_MAJOR;
-        let repo = match VaultRepo::open(root) {
-            Ok(r) => Some(r),
-            Err(CoreError::Git(e)) if e.code() == git2::ErrorCode::NotFound => {
+        let repo: Option<Box<dyn VaultStore>> = match GitStore::open(root) {
+            Ok(r) => Some(Box::new(r)),
+            Err(CoreError::NotFound(_)) => {
                 if read_only {
                     None
                 } else {
-                    Some(init_repo(root, &meta.name)?)
+                    Some(Box::new(init_repo(root, &meta.name)?))
                 }
             }
             Err(e) => return Err(e),
@@ -354,6 +354,10 @@ impl Vault {
     }
     pub fn read_only(&self) -> bool {
         self.guard.read_only
+    }
+    /// The history store; None only for a read-only vault that has no repo.
+    pub fn store(&self) -> Option<&dyn VaultStore> {
+        self.repo.as_deref()
     }
     pub fn load_errors(&self) -> &[LoadError] {
         &self.errors
@@ -436,9 +440,9 @@ impl Vault {
         )]
         let subject = detail.unwrap_or_else(|| subject(paths.last().expect("a change has a path")));
         self.repo
-            .as_ref()
+            .as_mut()
             .ok_or(CoreError::ReadOnlyVault)?
-            .commit_paths(&paths, &format!("{kind}: {verb} {subject}"))?;
+            .commit(&paths, &format!("{kind}: {verb} {subject}"))?;
         Ok(paths)
     }
 
@@ -495,9 +499,9 @@ impl Vault {
         paths.retain(|p| seen.insert(p.clone()));
         if !paths.is_empty() {
             self.repo
-                .as_ref()
+                .as_mut()
                 .ok_or(CoreError::ReadOnlyVault)?
-                .commit_paths(&paths, &message(&out))?;
+                .commit(&paths, &message(&out))?;
         }
         Ok(out)
     }
@@ -1388,8 +1392,8 @@ fn subject(rel: &Path) -> String {
 }
 
 /// Create the repo for a vault that has none: `.gitignore` plus an initial commit.
-fn init_repo(root: &Path, name: &str) -> Result<VaultRepo> {
-    let repo = VaultRepo::init(root)?;
+fn init_repo(root: &Path, name: &str) -> Result<GitStore> {
+    let mut repo = GitStore::init(root)?;
     if !root.join(GITIGNORE).exists() {
         Guard {
             root: root.into(),
@@ -1397,7 +1401,7 @@ fn init_repo(root: &Path, name: &str) -> Result<VaultRepo> {
         }
         .write(Path::new(GITIGNORE), "*.tmp\n")?;
     }
-    repo.commit_paths(
+    repo.commit(
         &[META_FILE.into(), GITIGNORE.into()],
         &format!("vault: create {name}"),
     )?;
