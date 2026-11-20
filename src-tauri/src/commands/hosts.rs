@@ -598,36 +598,58 @@ impl AppState {
     }
 
     pub fn delete_host(&self, id: String) -> Result<()> {
-        let id = parse_id(&id)?;
+        self.delete_hosts(vec![id])
+    }
+
+    /// Deletes hosts, each with the secrets only it uses and its own tunnels, as one commit.
+    pub fn delete_hosts(&self, ids: Vec<String>) -> Result<()> {
+        if ids.is_empty() || ids.len() > COPY_MAX_ITEMS {
+            return Err(AppError::invalid(format!(
+                "delete 1 to {COPY_MAX_ITEMS} hosts at a time"
+            )));
+        }
+        let ids = ids
+            .iter()
+            .map(|s| parse_id(s))
+            .collect::<Result<Vec<_>>>()?;
         let res = self.with(|u| {
-            let Some(h) = u.vault.host(id) else {
-                u.vault.delete_host(id)?;
-                return Ok(());
-            };
-            let slug = h.slug.clone();
-            // One commit for the host and the secrets only it uses.
-            let secrets: Vec<EntityId> = h
-                .totp
+            let slugs: Vec<String> = ids
                 .iter()
-                .map(|t| t.secret)
-                .chain(h.proxy.iter().filter_map(|p| p.password))
+                .filter_map(|id| u.vault.host(*id).map(|h| h.slug.clone()))
                 .collect();
-            // Its own tunnels go with it, in the same commit.
-            let tunnels: Vec<EntityId> = u
-                .vault
-                .tunnels()
-                .filter(|t| t.host == Some(id))
-                .map(|t| t.id)
-                .collect();
+            let msg = match slugs.as_slice() {
+                [one] => format!("host: delete {one}"),
+                _ => format!("host: delete {} hosts", ids.len()),
+            };
             u.vault.batch(
-                |_| format!("host: delete {slug}"),
+                |_| msg,
                 |v| {
-                    v.delete_host(id)?;
-                    for s in secrets {
-                        v.delete_secret(s)?;
-                    }
-                    for t in tunnels {
-                        v.delete_tunnel(t)?;
+                    for &id in &ids {
+                        let Some(h) = v.host(id) else {
+                            // Not found: the store says so.
+                            v.delete_host(id)?;
+                            continue;
+                        };
+                        // The host and the secrets only it uses.
+                        let secrets: Vec<EntityId> = h
+                            .totp
+                            .iter()
+                            .map(|t| t.secret)
+                            .chain(h.proxy.iter().filter_map(|p| p.password))
+                            .collect();
+                        // Its own tunnels go with it.
+                        let tunnels: Vec<EntityId> = v
+                            .tunnels()
+                            .filter(|t| t.host == Some(id))
+                            .map(|t| t.id)
+                            .collect();
+                        v.delete_host(id)?;
+                        for s in secrets {
+                            v.delete_secret(s)?;
+                        }
+                        for t in tunnels {
+                            v.delete_tunnel(t)?;
+                        }
                     }
                     Ok(())
                 },
@@ -983,6 +1005,13 @@ pub async fn move_folder(
     blocking(state.inner(), move |s| s.move_folder(from, to_parent)).await
 }
 
+/// Deletes hosts (the selection), with their own secrets and tunnels, as one commit.
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_hosts(state: State<'_, Arc<AppState>>, ids: Vec<String>) -> Result<()> {
+    blocking(state.inner(), move |s| s.delete_hosts(ids)).await
+}
+
 /// Renames folder `from` to `name` in its parent (hosts, settings and tunnels with it).
 #[tauri::command]
 #[specta::specta]
@@ -1245,6 +1274,33 @@ mod tests {
         assert!(s.list_hosts().unwrap().is_empty());
         // A new host (no id) still saves.
         s.save_host(host_form("db-2")).unwrap();
+    }
+
+    #[tokio::test]
+    async fn delete_hosts_removes_the_selection_in_one_commit() {
+        let (d, s) = unlocked().await;
+        let a = s.save_host(host_form("a")).unwrap();
+        let b = s.save_host(host_form("b")).unwrap();
+        s.save_host(host_form("c")).unwrap();
+        let commits = || {
+            let out = std::process::Command::new("git")
+                .args(["rev-list", "--count", "HEAD"])
+                .current_dir(d.path().join("vaults/personal"))
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let before: u32 = commits().parse().unwrap();
+        s.delete_hosts(vec![a, b]).unwrap();
+        assert_eq!(commits().parse::<u32>().unwrap(), before + 1);
+        let left: Vec<_> = s
+            .list_hosts()
+            .unwrap()
+            .into_iter()
+            .map(|h| h.label)
+            .collect();
+        assert_eq!(left, ["c"]);
+        assert_eq!(s.delete_hosts(vec![]).unwrap_err().kind, "InvalidInput");
     }
 
     /// Second pass A-M4: a stale edit of a deleted host whose identity is also gone says the host

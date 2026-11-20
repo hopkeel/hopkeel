@@ -48,8 +48,30 @@ pub fn validate_slug(slug: &str) -> Result<()> {
 
 /// OS-independent: vaults are synced across platforms, so reject anything that
 /// could act as a separator, drive prefix or traversal on any of them.
+/// Also refused: control characters, leading or trailing whitespace, a trailing dot, names over
+/// 128 characters, and the names Windows reserves (CON, PRN, AUX, NUL, COM1–9, LPT1–9, with or
+/// without an extension, any case).
 pub(crate) fn validate_segment(seg: &str) -> Result<()> {
-    if seg.is_empty() || seg == "." || seg == ".." || seg.contains(['/', '\\', ':', '\0']) {
+    let stem = seg
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_uppercase();
+    let reserved = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+            && stem.len() == 4
+            && stem.as_bytes()[3].is_ascii_digit()
+            && stem.as_bytes()[3] != b'0');
+    if seg.is_empty()
+        || seg == "."
+        || seg == ".."
+        || seg.contains(['/', '\\', ':'])
+        || seg.chars().any(char::is_control)
+        || seg.trim() != seg
+        || seg.ends_with('.')
+        || seg.chars().count() > 128
+        || reserved
+    {
         return Err(CoreError::Parse(format!("invalid folder name: {seg:?}")));
     }
     Ok(())
@@ -108,8 +130,35 @@ mod tests {
 
     #[test]
     fn folder_new_validates() {
-        for bad in ["", ".", "..", "a/b", "a\\b", "c:", "a\0b"] {
+        let long = "a".repeat(129);
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a/b",
+            "a\\b",
+            "c:",
+            "a\0b",
+            "a\nb",
+            "a\u{7f}",
+            " a",
+            "a ",
+            "a\t",
+            "a.",
+            long.as_str(),
+            "CON",
+            "con",
+            "Nul.txt",
+            "aux",
+            "PRN",
+            "com1",
+            "LPT9",
+            "lpt3.log",
+        ] {
             assert!(FolderPath::new(vec![bad.into()]).is_err(), "{bad:?}");
+        }
+        for good in ["prod", "a b", "db (copy)", ".hidden", "COM0", "COM10", "console", "CONx", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
+            assert!(FolderPath::new(vec![good.into()]).is_ok(), "{good:?}");
         }
         assert!(FolderPath::root().segments().is_empty());
     }

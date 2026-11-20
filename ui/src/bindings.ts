@@ -48,6 +48,8 @@ export const commands = {
 	moveFolder: (from: string[], toParent: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_folder", { from, toParent }, options),
 	/**  Renames folder `from` to `name` in its parent (hosts, settings and tunnels with it). */
 	renameFolder: (from: string[], name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_folder", { from, name }, options),
+	/**  Deletes hosts (the selection), with their own secrets and tunnels, as one commit. */
+	deleteHosts: (ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_hosts", { ids }, options),
 	/**  Deletes a folder with its hosts, nested folders, their secrets and tunnels, as one commit. */
 	deleteFolder: (path: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_folder", { path }, options),
 	/**  Cut / Copy / Paste's Copy: duplicates `hosts` and `folders` into `target` as one commit. */

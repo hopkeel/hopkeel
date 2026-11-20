@@ -648,7 +648,32 @@ impl Vault {
         if &to == from {
             return Ok(vec![]);
         }
-        self.relocate_folder(from, &to, "rename")
+        let old = from.segments().last().map(|n| n.to_lowercase());
+        if old != Some(name.to_lowercase()) {
+            return self.relocate_folder(from, &to, "rename");
+        }
+        // Only the case changes (db → DB): on a case-insensitive file system that is one directory, so go
+        // through a temporary sibling name, as one commit.
+        let tmp = FolderPath::new([parent, &[format!("_rename-{}", EntityId::new())]].concat())?;
+        let msg = format!("rename: {} → {}", folder_label(from), folder_label(&to));
+        let (from, to) = (from.clone(), to.clone());
+        self.batch(
+            |_| msg,
+            |v| {
+                v.relocate_folder(&from, &tmp, "rename")?;
+                if let Err(e) = v.relocate_folder(&tmp, &to, "rename") {
+                    // Back to where it was; if that fails too, say where the folder is now.
+                    return Err(match v.relocate_folder(&tmp, &from, "rename") {
+                        Ok(_) => e,
+                        Err(_) => CoreError::Conflict(format!(
+                            "The rename failed part way; the folder is now {}.",
+                            folder_label(&tmp)
+                        )),
+                    });
+                }
+                Ok(v.batch.clone().unwrap_or_default())
+            },
+        )
     }
     /// Files under `from` that did not load: a move or delete would leave them behind.
     fn refuse_unloaded(&self, from: &FolderPath, verb: &str) -> Result<PathBuf> {
@@ -1035,7 +1060,9 @@ impl Vault {
         if hosts.is_empty() && settings.is_empty() {
             return Err(CoreError::NotFound(folder_label(f)));
         }
-        let ids: Vec<EntityId> = hosts.iter().map(|h| h.id).collect();
+        let mut ids: Vec<EntityId> = hosts.iter().map(|h| h.id).collect();
+        // In path order, so a failure part way is deterministic.
+        ids.sort_by_key(|id| self.hosts.path_of(*id));
         let secrets: Vec<EntityId> = hosts
             .iter()
             .flat_map(|h| {
@@ -1060,24 +1087,63 @@ impl Vault {
             })
             .map(|t| t.id)
             .collect();
+        // Every file the delete removes, read first: a failure part way writes them all back.
+        let mut files: Vec<PathBuf> = ids
+            .iter()
+            .filter_map(|id| self.hosts.path_of(*id))
+            .collect();
+        files.extend(folders.iter().map(folder_settings_file));
+        files.extend(
+            secrets
+                .iter()
+                .map(|s| PathBuf::from(SECRETS_DIR).join(format!("{s}.age"))),
+        );
+        files.extend(tunnels.iter().filter_map(|t| self.tunnels.path_of(*t)));
+        let mut saved = vec![];
+        for rel in files {
+            match self.guard.read(&rel) {
+                Ok(bytes) => saved.push((rel, bytes)),
+                // A secret already gone has nothing to restore.
+                Err(CoreError::NotFound(_)) => {}
+                Err(e) => return Err(e),
+            }
+        }
         let label = folder_label(f);
         self.batch(
             |_| format!("folder: delete {label}"),
             |v| {
-                for id in ids {
-                    v.delete_host(id)?;
-                }
-                for g in &folders {
-                    let rel = folder_settings_file(g);
-                    v.guard.remove(&rel)?;
-                    v.folders.remove(g);
-                    v.commit("folder", "delete", vec![rel], None)?;
-                }
-                for s in secrets {
-                    v.delete_secret(s)?;
-                }
-                for t in tunnels {
-                    v.delete_tunnel(t)?;
+                let res = (|| -> Result<()> {
+                    for id in ids {
+                        v.delete_host(id)?;
+                    }
+                    for g in &folders {
+                        let rel = folder_settings_file(g);
+                        v.guard.remove(&rel)?;
+                        v.folders.remove(g);
+                        v.commit("folder", "delete", vec![rel], None)?;
+                    }
+                    for s in secrets {
+                        v.delete_secret(s)?;
+                    }
+                    for t in tunnels {
+                        v.delete_tunnel(t)?;
+                    }
+                    Ok(())
+                })();
+                if let Err(e) = res {
+                    let stuck: Vec<_> = saved
+                        .iter()
+                        .filter_map(|(p, b)| v.guard.write(p, b).err().map(|_| p.display().to_string()))
+                        .collect();
+                    let reloaded = v.reload();
+                    if stuck.is_empty() {
+                        reloaded?;
+                        return Err(e);
+                    }
+                    return Err(CoreError::Conflict(format!(
+                        "The delete failed and could not be fully undone: {}. Close and reopen the vault.",
+                        stuck.join(", ")
+                    )));
                 }
                 prune_empty_dirs(&v.guard.root.join(&dir));
                 Ok(v.batch.clone().unwrap_or_default())

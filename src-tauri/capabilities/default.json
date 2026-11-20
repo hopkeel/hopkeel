@@ -45,6 +45,7 @@
     "allow-move-host",
     "allow-move-folder",
     "allow-rename-folder",
+    "allow-delete-hosts",
     "allow-delete-folder",
     "allow-copy-entries",
     "allow-get-folder-settings",

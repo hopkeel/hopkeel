@@ -1076,6 +1076,31 @@ mod failing_moves {
         assert_eq!(commits(d.path()), before);
         intact(d.path(), &a, &b);
     }
+
+    #[test]
+    fn failure_part_way_through_a_folder_delete_restores_every_file() {
+        let (d, mut v) = new_vault();
+        if !enforced(d.path()) {
+            return;
+        }
+        let (a, b) = two(&mut v);
+        set_folder(&mut v, &["prod"], env_settings("K", "1"));
+        // a.toml (hosts/prod) goes first, then b.toml in the locked hosts/prod/db fails.
+        let locked = d.path().join("hosts/prod/db");
+        chmod(&locked, 0o555);
+        let before = commits(d.path());
+        let r = v.delete_folder(&folder(&["prod"]));
+        chmod(&locked, 0o755);
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(commits(d.path()), before);
+        assert!(
+            d.path().join("hosts/prod/a.toml").exists(),
+            "a was restored"
+        );
+        assert!(d.path().join("hosts/prod/_folder.toml").exists());
+        intact(d.path(), &a, &b);
+        assert_eq!(v.hosts().count(), 2);
+    }
 }
 
 #[test]
@@ -1425,7 +1450,7 @@ fn rename_folder_same_name_is_a_no_op_and_clashes_are_conflicts() {
     v.put_host(&folder(&["b"]), host("B")).unwrap();
     let before = commits(d.path());
     assert!(v.rename_folder(&folder(&["a"]), "a").unwrap().is_empty());
-    for to in ["b", "B", "A"] {
+    for to in ["b", "B"] {
         assert!(
             matches!(
                 v.rename_folder(&folder(&["a"]), to),
@@ -1443,4 +1468,45 @@ fn rename_folder_same_name_is_a_no_op_and_clashes_are_conflicts() {
         Err(CoreError::Conflict(_))
     ));
     assert_eq!(commits(d.path()), before);
+}
+
+#[test]
+fn rename_folder_refuses_when_a_file_under_it_did_not_load() {
+    let (d, mut v) = new_vault();
+    v.put_host(&folder(&["prod"]), host("A")).unwrap();
+    fs::write(d.path().join("hosts/prod/bad.toml"), "not = [valid").unwrap();
+    let mut v2 = Vault::open(d.path()).unwrap();
+    let before = commits(d.path());
+    match v2.rename_folder(&folder(&["prod"]), "live") {
+        Err(CoreError::Conflict(m)) => assert!(m.contains("bad.toml"), "{m}"),
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(commits(d.path()), before);
+    assert!(d.path().join("hosts/prod/bad.toml").exists());
+    let _ = &mut v;
+}
+
+#[test]
+fn rename_folder_changing_only_case_goes_through_a_temporary_name_in_one_commit() {
+    let (d, mut v) = new_vault();
+    let a = host("A");
+    v.put_host(&folder(&["db", "x"]), a.clone()).unwrap();
+    set_folder(&mut v, &["db"], env_settings("K", "1"));
+    let (n, _) = commits(d.path());
+    v.rename_folder(&folder(&["db"]), "DB").unwrap();
+    let (n2, msg) = commits(d.path());
+    assert_eq!((n2, msg.as_str()), (n + 1, "rename: db → DB"));
+    let v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.hosts().next().unwrap().0, &folder(&["DB", "x"]));
+    assert!(v.folder_settings(&folder(&["DB"])).is_some());
+    let names: Vec<_> = fs::read_dir(d.path().join("hosts"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert_eq!(
+        names,
+        vec![std::ffi::OsString::from("DB")],
+        "no temporary folder left"
+    );
 }
