@@ -105,6 +105,12 @@ const SCENES: [string, number, number, string?][] = [
   }),
 ];
 
+/** Scenes captured mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it only binds at rest). */
+const MID = new Set(["palette-mid"]);
+/** At rest: no finite animation or transition still running (spinners and pulses loop forever, so they are left out). */
+const SETTLED =
+  "document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getTiming().iterations === Infinity)";
+
 /** Findings looked at and kept on purpose (Task V report): printed, but they do not fail the run. */
 const ACCEPTED: [RegExp, string][] = [
   [/^WRAP: span\.irow-label /, "the flyover's label column is 100 px by design (hosts.css .flyover .irow)"],
@@ -142,6 +148,7 @@ const MUST_NOT = [
   'CLIP: button "Scrolls"',
   'TABSTRIP: button[role=tab] "Clear"',
   'TABSTRIP: button[role=tab] "At max"',
+  "VSCROLL",
 ];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -283,8 +290,12 @@ async function main(): Promise<number> {
     await send("Page.navigate", { url: pathToFileURL(SELFTEST).href });
     await until("document.readyState === 'complete'", 5000);
     const res = (await check()) ?? ["checker did not run"];
+    // VSCROLL needs the page scrolled, which would shift every other fixture: a second pass, scrolled by 1 px.
+    await evaluate("document.getElementById('vqa').remove(); scrollTo(0, 1)");
+    const scrolled = (await check()) ?? ["checker did not run"];
     const missing = MUST.filter((k) => !res.some((l) => l.includes(k)));
     const extra = MUST_NOT.filter((k) => res.some((l) => l.includes(k)));
+    if (!scrolled.some((l) => l.startsWith("VSCROLL: document"))) missing.push("VSCROLL: document (scrolled pass)");
     for (const k of missing) console.log(`selftest FAIL: no ${k}`);
     for (const k of extra) console.log(`selftest FAIL: flagged ${k}`);
     if (missing.length || extra.length) console.log(res.map((l) => `  ${l}`).join("\n"));
@@ -319,7 +330,14 @@ async function main(): Promise<number> {
       const q = (await send("DOM.querySelector", { nodeId: root.nodeId, selector: hover })) as { nodeId: number };
       if (q.nodeId) await send("CSS.forcePseudoState", { nodeId: q.nodeId, forcedPseudoClasses: ["hover"] });
     }
-    await sleep(600); // transitions and the docker poll settle
+    await sleep(600); // the docker poll settles
+    let resting = true;
+    if (MID.has(scene)) {
+      // A frame mid-transition (the board's 90 ms): every finite animation paused there. FRACTIONAL is exempt below.
+      await evaluate(
+        "document.getAnimations().forEach((a) => { if (a.effect?.getTiming().iterations !== Infinity) { a.pause(); a.currentTime = 90; } })",
+      );
+    } else resting = await until(SETTLED, 3000);
     // The checker's root is #root by default; portaled dialogs and menus live beside it, so check the whole body.
     // An open modal marks the rest of the page aria-hidden, which the checker reads as decoration and skips: unmark
     // what holds controls (decoration never does; no visual change) so the page under a dialog is checked too.
@@ -338,12 +356,15 @@ async function main(): Promise<number> {
     const crashed = Number(await evaluate("document.querySelectorAll('.panel-error').length"));
     const lines = [
       ...(ready ? [] : ["NOT READY: the scene never set data-visual-ready"]),
+      ...(resting ? [] : ["NOT AT REST: a transition or animation was still running after 3 s"]),
       ...thrown.map((t) => `THROWN: ${t}`),
       ...(crashed ? [`CRASHED: ${crashed} panel error boundary shown`] : []),
       ...res
         .filter((l) => l !== "CLEAN")
         .map((l) => {
-          const ok = ACCEPTED.find(([re]) => re.test(l))?.[1];
+          const ok =
+            ACCEPTED.find(([re]) => re.test(l))?.[1] ??
+            (MID.has(scene) && l.startsWith("FRACTIONAL: ") ? "mid-transition frame, not at rest" : undefined);
           const owed = EXPECTED.find(([re]) => re.test(l))?.[1];
           return ok ? `accepted (${ok}): ${l}` : owed ? `expected (${owed}): ${l}` : l;
         }),

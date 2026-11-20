@@ -337,6 +337,16 @@
         add("HSCROLL", el, "content " + el.scrollWidth + "px wide in a " + el.clientWidth + "px vertical scroller");
     });
 
+    // 4b. The page itself scrolled (a scrollIntoView or focus() moved the whole document): everything is shifted and
+    // the title bar can be off screen. A scene that scrolls on purpose sets data-vqa-scroll-ok on <html>.
+    var se = document.scrollingElement || document.documentElement;
+    var sx = Math.max(Math.abs(window.scrollX), Math.abs(se.scrollLeft), Math.abs(document.body.scrollLeft)),
+      sy = Math.max(Math.abs(window.scrollY), Math.abs(se.scrollTop), Math.abs(document.body.scrollTop));
+    if ((sx || sy) && !document.documentElement.hasAttribute("data-vqa-scroll-ok"))
+      out.push(
+        "VSCROLL: document — the page is scrolled by " + sx + "," + sy + " px; nothing should scroll the window",
+      );
+
     // 4c. Fractional device pixels: a dialog, popover, menu, overlay or transformed box with text whose rendered
     // origin is off the device-pixel grid (centring with translate(-50%), a 0.5 px offset). WebKitGTK blurs its text.
     var dpr = window.devicePixelRatio || 1;
