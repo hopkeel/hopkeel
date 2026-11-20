@@ -427,8 +427,12 @@ async function main(): Promise<number> {
     // The real pointer must not stay over the next scene.
     if (hover?.startsWith("pointer:")) await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
     const crashed = Number(await evaluate("document.querySelectorAll('.panel-error').length"));
+    // The harness names what it was still waiting for (`when` in src/visual/m2.tsx).
+    const waitingFor = ready ? "" : String(await evaluate("document.documentElement.dataset.visualWaiting ?? ''"));
     const lines = [
-      ...(ready ? [] : ["NOT READY: the scene never set data-visual-ready"]),
+      ...(ready
+        ? []
+        : [`NOT READY: the scene never set data-visual-ready${waitingFor ? `, waiting for ${waitingFor}` : ""}`]),
       ...(moving.length ? [`NOT AT REST: still moving after ${REST_MS / 1000} s: ${moving.join(", ")}`] : []),
       ...thrown.map((t) => `THROWN: ${t}`),
       ...(crashed ? [`CRASHED: ${crashed} panel error boundary shown`] : []),

@@ -25,11 +25,14 @@ const up = (id: string, labels: string[]) =>
 const hop = (id: string, hop_index: number, label: string, state: ChainProgressDto["state"]) =>
   st().applyEvent(id, { type: "Progress", data: { hop_index, label, state } });
 
+/** Names what a scene is waiting for, so the runner's NOT READY line can say it (main.tsx's `ready` clears it). */
+const waiting = (what: string) => void (document.documentElement.dataset.visualWaiting = what);
 /** Runs `then` with the first element matching `sel` (and `pick`), once it exists. */
 function when<T extends Element>(sel: string, then: (el: T) => void, pick: (el: T) => boolean = () => true): void {
   const el = [...document.querySelectorAll<T>(sel)].find(pick);
   if (el) return then(el);
-  else requestAnimationFrame(() => when(sel, then, pick));
+  waiting(sel);
+  requestAnimationFrame(() => when(sel, then, pick));
 }
 const text = (t: string) => (el: Element) => (el.textContent ?? "").trim().startsWith(t);
 /** Types into a React-controlled input. */
@@ -653,35 +656,43 @@ function images(scene: string): Scene {
   const ctx = { tabId: id, hostId: local ? null : "h-prod-db", backendId: null, route: null };
   togglePane(ctx);
   addView(ctx, "docker.containers");
-  const tab = (then: () => void) =>
-    when<HTMLButtonElement>(".dk-listbar .seg button", (b) => (b.click(), then()), text("Images"));
+  /** `when` on the Images tab: Images is clicked again whenever it is not pressed, so a remount of the Docker region
+   * (which resets it to Containers) can't leave the scene waiting for a list that never shows. */
+  const onImages = <T extends Element>(sel: string, then: (el: T) => void, pick: (el: T) => boolean = () => true) => {
+    const b = [...document.querySelectorAll<HTMLButtonElement>(".dk-listbar .seg button")].find(text("Images"));
+    const on = b?.getAttribute("aria-pressed") === "true";
+    if (b && !on) b.click();
+    const el = on ? [...document.querySelectorAll<T>(sel)].find(pick) : undefined;
+    if (el) return then(el);
+    waiting(`${sel} on the Images tab`);
+    requestAnimationFrame(() => onImages(sel, then, pick));
+  };
   return {
     focus: id,
-    after: (ready) =>
-      tab(() => {
-        if (scene === "images-empty") return when(".dk-msg", () => settled(ready), text("No images"));
-        when(
-          ".dk-itr",
-          (row) => {
-            if (scene === "images-rm") {
-              rightClick(row);
-              return when<HTMLElement>(
-                "[role=menuitem]",
-                (mi) => (mi.click(), when(".dlg-actions", () => settled(ready))),
-                text("Remove…"),
-              );
-            }
-            if (scene === "images-prune")
-              return when<HTMLButtonElement>(
-                ".dk-listbar .sp-btn",
-                (b) => (b.click(), when(".dk-preview li", () => settled(ready))),
-                text("Remove unused"),
-              );
-            settled(ready);
-          },
-          scene === "images-rm" ? text("ghcr.io/acme/api:1.41.2") : undefined,
-        );
-      }),
+    after: (ready) => {
+      if (scene === "images-empty") return onImages(".dk-msg", () => settled(ready), text("No images"));
+      onImages(
+        ".dk-itr",
+        (row) => {
+          if (scene === "images-rm") {
+            rightClick(row);
+            return when<HTMLElement>(
+              "[role=menuitem]",
+              (mi) => (mi.click(), when(".dlg-actions", () => settled(ready))),
+              text("Remove…"),
+            );
+          }
+          if (scene === "images-prune")
+            return when<HTMLButtonElement>(
+              ".dk-listbar .sp-btn",
+              (b) => (b.click(), when(".dk-preview li", () => settled(ready))),
+              text("Remove unused"),
+            );
+          settled(ready);
+        },
+        scene === "images-rm" ? text("ghcr.io/acme/api:1.41.2") : undefined,
+      );
+    },
   };
 }
 

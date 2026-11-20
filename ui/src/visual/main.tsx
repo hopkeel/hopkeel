@@ -308,7 +308,10 @@ else if (scenario === "states") {
 }
 
 // Selects the scenario's tab once the shell has rendered, then flags readiness for the capture script.
-const ready = () => void (document.documentElement.dataset.visualReady = "1");
+const ready = () => {
+  delete document.documentElement.dataset.visualWaiting;
+  document.documentElement.dataset.visualReady = "1";
+};
 // The Shell registers its editor opener in an effect, which can run after the tab first paints: retry until it opens.
 const openIdentity = () => {
   if (document.getElementById("tab-tool:keychain")) return ready();
