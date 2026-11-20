@@ -48,7 +48,6 @@
     "allow-check-folder-name",
     "allow-check-new-folder",
     "allow-copy-env-value",
-    "allow-read-clipboard-text",
     "allow-delete-hosts",
     "allow-delete-folder",
     "allow-copy-entries",

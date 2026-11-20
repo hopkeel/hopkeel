@@ -8,7 +8,6 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { copyText } from "../../app/clipboard";
-import { commands } from "../../bindings";
 import { ItemMenu, isMenuKey, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { useSettings } from "../../state/tabs";
 import { useSessions } from "../../state/sessions";
@@ -45,6 +44,8 @@ import { useSession } from "./useSession";
 import { currentTermTheme, useTermTheme } from "./useTermTheme";
 import { IconButton } from "../../app/icons";
 
+/** P123: when the browser refuses a menu or right-click paste, the key that pastes from the keyboard instead. */
+const PASTE_HINT = `Press ${IS_MAC ? "⌘V" : "Ctrl+Shift+V"} to paste`;
 const ARROW_EDGE: Partial<Record<string, Edge>> = {
   ArrowLeft: "left",
   ArrowRight: "right",
@@ -194,12 +195,17 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       const unregisterActions = registerTermActions(sessionId, {
         hasSelection: () => t.hasSelection(),
         copy,
-        // P119/P120: read in Rust (the webview may refuse); the keyboard's paste event needs no read.
-        paste: () =>
-          void commands.readClipboardText().then(
-            (text) => requestPaste(sessionId, text),
-            () => flash("Couldn't read the clipboard"),
-          ),
+        // P123: the browser's own read, called inside the click (the user's gesture); Hopline has no command that
+        // returns the clipboard. Refused or missing: name the paste key and focus the terminal, never another path.
+        paste: () => {
+          const refused = () => {
+            flash(PASTE_HINT);
+            t.focus();
+          };
+          const read = navigator.clipboard?.readText?.bind(navigator.clipboard);
+          if (!read) return refused();
+          read().then((text) => requestPaste(sessionId, text), refused);
+        },
         pasteSelection: () => requestPaste(sessionId, t.getSelection()),
         selectAll: () => t.selectAll(),
         clear: () => t.clear(),

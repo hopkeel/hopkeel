@@ -376,22 +376,16 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 - **TB-08** A type the UI needs that is not in a command signature is registered with `.typ::<T>()`
   or `.constant()`. It is never re-declared in TypeScript.
   **Why:** there is one source of truth. `gate: bindings`
-- **TB-09** Secrets never cross to the webview unasked. There are three deliberate exceptions:
+- **TB-09** Secrets never cross to the webview unasked. There are two deliberate exceptions:
   - the recovery key, returned once by `setup` and held only in component state, never a store;
   - answers and passphrases the user types, which go *to* the backend and are wrapped in
-    `SecretString` immediately (`prompt.rs`);
-  - clipboard text that `read_clipboard_text` returns for a terminal paste (menu, right-click,
-    palette). It can be a sealed value the user just copied (P120): pasting clipboard text into a
-    terminal is user input, whichever way it is pasted.
+    `SecretString` immediately (`prompt.rs`).
 
   Sealed env values are copied by the backend (`copy_env_value` writes from Rust and never returns
-  the value); Hopline never sends them to the webview unasked (ruling P100: no Reveal; a sealed row
-  stays masked and changes by typing a new value).
-  Residual risk, accepted (P120): the backend cannot tell a user's click from a script call. A
-  compromised webview could call `copy_env_value` and then `read_clipboard_text` and read every
-  sealed value of a host, one per 500 ms: both commands refuse calls closer than 500 ms apart
-  (`claim`, `claim_read`), and that rate limit is the only gate. The platform's own clipboard APIs
-  are a further path where the webview allows them.
+  the value); Hopline never sends them to the webview (ruling P100: no Reveal; a sealed row stays
+  masked and changes by typing a new value). The webview reads the clipboard only through the
+  browser's own API, during a user gesture; Hopline has no command that returns clipboard contents
+  (ruling P123). Pasting clipboard text into a terminal is user input, whichever way it is pasted.
 
   **Why:** webview memory is not a place for secrets. `review`
 

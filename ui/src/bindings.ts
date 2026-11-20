@@ -60,11 +60,6 @@ export const commands = {
 	 *  if unchanged. The value never reaches the webview (P100).
 	 */
 	copyEnvValue: (owner: EnvOwner, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("copy_env_value", { owner, name }, options),
-	/**
-	 *  Reads the clipboard's text for a terminal paste (menu, right-click, palette). Called only from
-	 *  a user's action (P119, P120).
-	 */
-	readClipboardText: (options?: InvokeOptions) => __TAURI_INVOKE<string>("read_clipboard_text", undefined, options),
 	/**  Deletes hosts (the selection), with their own secrets and tunnels, as one commit. */
 	deleteHosts: (ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_hosts", { ids }, options),
 	/**  Deletes a folder with its hosts, nested folders, their secrets and tunnels, as one commit. */

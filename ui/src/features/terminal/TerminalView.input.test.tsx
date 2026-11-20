@@ -14,6 +14,7 @@ const term = vi.hoisted(() => ({
   addons: [] as string[],
   disposed: [] as string[],
   mouse: "none",
+  focused: 0,
 }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
@@ -55,6 +56,9 @@ vi.mock("@xterm/xterm", () => ({
       term.pasted.push(t);
     }
     refresh() {}
+    focus() {
+      term.focused++;
+    }
     dispose() {}
     onResize() {
       return { dispose() {} };
@@ -101,8 +105,8 @@ vi.mock("../../app/platform", async (orig: () => Promise<Record<string, unknown>
 }));
 const clip = vi.hoisted(() => ({ copyText: vi.fn(async (_t: string) => {}), readText: vi.fn(async () => "") }));
 vi.mock("../../app/clipboard", () => ({ copyText: clip.copyText }));
-// P119: a paste with no paste event reads the clipboard through the backend.
-vi.mock("../../bindings", () => ({ commands: { readClipboardText: clip.readText } }));
+// P123: a paste with no paste event reads through the browser's own API, inside the click; no command reads it.
+vi.mock("../../bindings", () => ({ commands: {} }));
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { setSetting } from "../../state/tabs";
@@ -137,9 +141,11 @@ beforeEach(() => {
     addons: [],
     disposed: [],
     mouse: "none",
+    focused: 0,
   });
   clip.copyText.mockClear();
   clip.readText.mockReset();
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { readText: clip.readText } });
   useSessions.setState({ sessions: {} });
   usePanes.setState({ trees: {}, focused: {}, broadcast: {}, picking: null, route: {} });
   usePasteAsk.setState({ ask: null });
@@ -306,21 +312,42 @@ it("macOS: under mouse reporting Option+right-click opens the menu, as Option fo
   }
 });
 
-it("a refused clipboard read says so", async () => {
+it("P123: a refused read names the paste key and focuses the terminal, with no other read", async () => {
   const { el } = await view();
-  clip.readText.mockRejectedValue({ kind: "Io", message: "couldn't read the clipboard" });
+  clip.readText.mockRejectedValue(new DOMException("denied", "NotAllowedError"));
   await userEvent.pointer({ keys: "[MouseRight]", target: el });
   await userEvent.click(screen.getByRole("menuitem", { name: "Paste" }));
-  expect(await screen.findByText("Couldn't read the clipboard")).toBeInTheDocument();
+  expect(await screen.findByText("Press Ctrl+Shift+V to paste")).toBeInTheDocument();
+  expect(term.focused).toBeGreaterThan(0);
+  expect(clip.readText).toHaveBeenCalledTimes(1);
+  expect(term.pasted).toEqual([]);
 });
 
-it("menu Paste reads through read_clipboard_text, a sealed copy included (P120)", async () => {
+it("P123: with Right-click pastes on, a refused read shows the same note; no clipboard API at all does too", async () => {
   const { el } = await view();
-  clip.readText.mockResolvedValue("s3cret");
+  setSetting({ rightClickPaste: true });
+  try {
+    clip.readText.mockRejectedValue(new DOMException("denied", "NotAllowedError"));
+    await userEvent.pointer({ keys: "[MouseRight]", target: el });
+    expect(await screen.findByText("Press Ctrl+Shift+V to paste")).toBeInTheDocument();
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: undefined });
+    await userEvent.pointer({ keys: "[MouseRight]", target: el });
+    expect(await screen.findByText("Press Ctrl+Shift+V to paste")).toBeInTheDocument();
+    expect(term.pasted).toEqual([]);
+  } finally {
+    setSetting({ rightClickPaste: false });
+  }
+});
+
+it("P123: menu Paste reads with the browser's readText, called inside the click (the user gesture)", async () => {
+  const { el } = await view();
+  clip.readText.mockResolvedValue("whoami");
   await userEvent.pointer({ keys: "[MouseRight]", target: el });
-  await userEvent.click(screen.getByRole("menuitem", { name: "Paste" }));
+  const item = screen.getByRole("menuitem", { name: "Paste" });
+  act(() => item.click());
+  // Synchronously, before any await: the read runs in the click's own task.
   expect(clip.readText).toHaveBeenCalledTimes(1);
-  await waitFor(() => expect(term.pasted).toEqual(["s3cret"]));
+  await waitFor(() => expect(term.pasted).toEqual(["whoami"]));
 });
 
 it("Shift+F10 and the Menu key open the menu from the terminal and stay out of the shell; Ctrl+F still reaches it", async () => {
