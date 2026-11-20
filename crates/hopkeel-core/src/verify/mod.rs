@@ -110,9 +110,9 @@ pub(crate) fn name_of(p: &Policy, person: EntityId) -> String {
 }
 
 /// The tree as of a change, or the empty tree.
-struct At<'a> {
-    store: &'a dyn VaultStore,
-    at: Option<&'a ChangeId>,
+pub(crate) struct At<'a> {
+    pub(crate) store: &'a dyn VaultStore,
+    pub(crate) at: Option<&'a ChangeId>,
 }
 
 impl Tree for At<'_> {

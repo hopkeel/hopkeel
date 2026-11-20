@@ -1021,6 +1021,43 @@ mod team {
         .unwrap();
     }
 
+    /// `p` writes `rel` as one signed change made by hand (no Vault API writes vault.toml).
+    pub fn signed_change(p: &Peer, rel: &str, bytes: &[u8], summary: &str) {
+        std::fs::write(p.root.join(rel), bytes).unwrap();
+        let repo = git2::Repository::open(&p.root).unwrap();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let mut idx = repo.index().unwrap();
+        idx.add_path(Path::new(rel)).unwrap();
+        idx.write().unwrap();
+        let tree = repo.find_tree(idx.write_tree().unwrap()).unwrap();
+        let m = Manifest {
+            format: 1,
+            kind: Kind::Change,
+            vault: p.vault.id(),
+            person: p.dev.ks.person(),
+            device: p.dev.ks.device(),
+            time: 1,
+            summary: summary.into(),
+            parents: vec![head.id().to_string()],
+            files: vec![FileHash {
+                path: rel.into(),
+                sha256: Some(hex(bytes)),
+            }],
+            endorses: None,
+        };
+        let s = Signed::sign(m, &*p.dev.ks).unwrap();
+        let sig = git2::Signature::now("t", "t@localhost").unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            &embed(summary, &s),
+            &tree,
+            &[&head],
+        )
+        .unwrap();
+    }
+
     fn hex(b: &[u8]) -> String {
         Sha256::digest(b)
             .iter()
@@ -1507,9 +1544,6 @@ mod team {
             }])
             .unwrap();
         assert_eq!(priya.sync().pushed, 2);
-        // Her trusted head takes in the re-add (verdicts are judged against each device's own
-        // trusted head; one still before the re-add would hold Marco's stale edit for review).
-        assert_eq!(priya.sync().state, SyncState::UpToDate);
         let o = marco.sync();
         assert_eq!(
             (o.state.clone(), o.pushed),
@@ -1518,10 +1552,60 @@ mod team {
         );
         assert!(!marco.vault.read_only());
         assert!(marco.has_host("After"));
+        // Priya's trusted head was still before the re-add: Marco's stale edit gets one round of
+        // review (verdicts are judged against each device's own trusted head), then verifies.
+        let o = priya.sync();
+        assert!(
+            matches!(o.state, SyncState::WaitingForReview { .. }),
+            "{o:?}"
+        );
+        assert!(o
+            .unverified
+            .iter()
+            .any(|(_, r)| matches!(r, Reason::AccessChangedSince { .. })));
+        assert_eq!(priya.host("Db").port, Some(2001));
         let o = priya.sync();
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         assert!(o.unverified.is_empty(), "{o:?}");
         assert_eq!(priya.host("Db").port, Some(2002));
+    }
+
+    /// A newer-format vault.toml that arrives by sync makes the vault read-only: an older build
+    /// never writes into it or pushes.
+    pub fn newer_format_by_sync_turns_read_only(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let rel = hopkeel_core::policy::META_FILE;
+        let meta = std::fs::read_to_string(priya.root.join(rel)).unwrap();
+        let newer: String = meta
+            .lines()
+            .map(|l| {
+                if l.starts_with("format_version") {
+                    "format_version = \"99.0\"".to_string()
+                } else {
+                    l.to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+            + "\n";
+        signed_change(&priya, rel, newer.as_bytes(), "vault: format 99");
+        let o = priya.sync();
+        assert_eq!(o.pushed, 1, "{o:?}");
+        let tip = marco.remote_tip();
+        let o = marco.sync();
+        assert_eq!(
+            (o.state.clone(), o.applied.len()),
+            (SyncState::UpToDate, 1),
+            "{o:?}"
+        );
+        assert!(marco.vault.read_only() && marco.vault.newer_format());
+        assert!(matches!(
+            marco.vault.put_host(&prod(), host("OldBuildWrite")),
+            Err(CoreError::ReadOnlyVault)
+        ));
+        let o = marco.sync();
+        assert_eq!(o.pushed, 0, "{o:?}");
+        assert_eq!(marco.remote_tip(), tip);
     }
 
     pub fn clone_by_non_member_is_read_only(w: Where, rt: tokio::runtime::Handle) {
@@ -1590,6 +1674,10 @@ scenario!(
 scenario!(
     resolve_writes_choice_and_syncs,
     resolve_writes_choice_and_syncs_on_gitea
+);
+scenario!(
+    newer_format_by_sync_turns_read_only,
+    newer_format_by_sync_turns_read_only_on_gitea
 );
 scenario!(
     clone_by_non_member_is_read_only,

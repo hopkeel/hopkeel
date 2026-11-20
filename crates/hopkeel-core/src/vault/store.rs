@@ -474,17 +474,21 @@ impl Vault {
         self.team
     }
 
-    /// For a team vault: writable only while `policy` (the trusted head's) lists `signer`'s device,
-    /// and never when the vault's format is newer than this build. Personal vaults are untouched.
-    pub(crate) fn follow_membership(&mut self, policy: &Policy, signer: &dyn Signer) {
+    /// Follow the new trusted head before it is applied: `newer` (its `vault.toml` has a newer
+    /// major format) makes any vault read-only; a team vault is also writable only while `policy`
+    /// (the head's) lists `signer`'s device. A personal vault's membership is never consulted.
+    pub(crate) fn follow_head(&mut self, policy: &Policy, signer: &dyn Signer, newer: bool) {
+        let newer = newer || self.newer_format();
         if self.team {
-            self.guard.read_only = self.newer_format() || !is_member(policy, signer);
+            self.guard.read_only = newer || !is_member(policy, signer);
+        } else if newer {
+            self.guard.read_only = true;
         }
     }
 
     /// Written by a newer major format than this build supports (always read-only).
     pub fn newer_format(&self) -> bool {
-        format_major(&self.meta.format_version).is_none_or(|m| m > SUPPORTED_MAJOR)
+        newer_major(&self.meta.format_version)
     }
 
     /// Members and grants as of the working tree; files that did not load are in `load_errors`.
@@ -1411,6 +1415,11 @@ impl Vault {
         self.folders = f.folders;
         self.errors = f.errors;
         self.policy = f.policy;
+        // A newer format that arrived on disk (by sync) makes the vault read-only, whatever kind.
+        if f.guard.read_only {
+            self.guard.read_only = true;
+        }
+        self.meta = f.meta;
         Ok(())
     }
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
@@ -1750,6 +1759,11 @@ fn now() -> i64 {
 
 fn format_major(v: &str) -> Option<u64> {
     v.split('.').next().and_then(|m| m.parse::<u64>().ok())
+}
+
+/// A `format_version` this build must not write (newer major, or unreadable: fails closed).
+pub(crate) fn newer_major(v: &str) -> bool {
+    format_major(v).is_none_or(|m| m > SUPPORTED_MAJOR)
 }
 
 /// Does `p` list exactly this signer's person and device?

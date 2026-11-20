@@ -3,4 +3,5 @@ mod resolve;
 mod store;
 
 pub use resolve::{ResolvedHost, TotpSource};
+pub(crate) use store::newer_major;
 pub use store::{check_copy_items, LoadError, Vault};

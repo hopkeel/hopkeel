@@ -21,7 +21,7 @@ use crate::model::EntityId;
 use crate::policy::{Policy, Tree};
 use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::vault::Vault;
-use crate::verify::{advance, first_use, FirstUse, Reason, TrustState};
+use crate::verify::{advance, first_use, At, FirstUse, Reason, TrustState};
 use crate::{CoreError, Result};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,6 +147,15 @@ pub fn clone_remote<P: SyncProvider<Store = GitStore>>(
     })
 }
 
+/// Whether a `vault.toml` names a format newer than this build (unreadable: yes, fail closed).
+fn format_newer(meta: &[u8]) -> bool {
+    let v = std::str::from_utf8(meta)
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .and_then(|t| t.get("format_version")?.as_str().map(str::to_owned));
+    v.is_none_or(|v| crate::vault::newer_major(&v))
+}
+
 fn vault_id(meta: &[u8]) -> Result<EntityId> {
     #[derive(Deserialize)]
     struct Meta {
@@ -190,18 +199,6 @@ pub fn checkout_trusted(store: &mut GitStore, trust: &mut TrustState) -> Result<
         unverified: a.unverified,
         ..SyncOutcome::new(state)
     })
-}
-
-/// The tree as of one change, for loading the policy there.
-struct AtCommit<'a>(&'a GitStore, &'a ChangeId);
-
-impl Tree for AtCommit<'_> {
-    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
-        self.0.read_at(self.1, path)
-    }
-    fn list(&self) -> Result<Vec<String>> {
-        self.0.list_at(self.1)
-    }
 }
 
 /// The first change in `range(from, to)` that adds a file over the size cap, with the path.
@@ -267,11 +264,20 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
     let mut out = SyncOutcome::new(SyncState::UpToDate);
     out.unverified = a.unverified;
     if let Some(t) = &a.new_head {
-        // A team vault's writability follows membership at the new trusted head, before anything
-        // is applied: a removed device stops merging, a re-added one can merge and push again.
-        let policy = Policy::load(&AtCommit(store, t))?;
-        v.follow_membership(&policy, signer);
-        let (read_only, newer) = (v.read_only(), v.newer_format());
+        // Writability follows the new trusted head before anything is applied: a newer vault
+        // format makes it read-only; a team vault also follows membership there (a removed device
+        // stops merging, a re-added one can merge and push again).
+        let at = At {
+            store: &*store,
+            at: Some(t),
+        };
+        let policy = Policy::load(&at)?;
+        let newer = match at.read(crate::policy::META_FILE)? {
+            Some(b) => format_newer(&b),
+            None => true,
+        };
+        v.follow_head(&policy, signer, newer);
+        let (read_only, newer) = (v.read_only(), newer || v.newer_format());
         let store = v.git_mut()?;
         let local = store.head()?;
         out.applied = store.range(local.as_ref(), t)?;
@@ -413,14 +419,14 @@ fn refused_reason(r: Option<&Reason>) -> String {
 
 /// Push the local branch onto `remote` (the trusted head) when every change on top of it
 /// verifies under the trusted policy, exactly as every peer will judge it: `advance` on a copy
-/// of `trust` over HEAD must reach HEAD. A read-only vault pushes nothing.
+/// of `trust` over HEAD must reach HEAD. A read-only vault pushes nothing and refuses them.
 fn push_own<P: SyncProvider<Store = GitStore>>(
     v: &mut Vault,
     p: &P,
     trust: &TrustState,
     remote: &ChangeId,
 ) -> Result<Pushed> {
-    let read_only = v.read_only();
+    let (read_only, newer) = (v.read_only(), v.newer_format());
     let store = v.git_mut()?;
     let Some(head) = store.head()? else {
         return Ok(Pushed::Count(0));
@@ -438,7 +444,15 @@ fn push_own<P: SyncProvider<Store = GitStore>>(
         ));
     }
     if read_only {
-        return Ok(Pushed::Count(0));
+        let reason = if newer {
+            "This vault was written by a newer version of Hopkeel".into()
+        } else {
+            refused_reason(Some(&Reason::UnknownDevice))
+        };
+        return Ok(Pushed::Refused(
+            store.range(Some(remote), &head)?.len(),
+            reason,
+        ));
     }
     let n = store.range(Some(remote), &head)?.len();
     Ok(match p.push(store, &head, None) {

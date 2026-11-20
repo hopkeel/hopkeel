@@ -462,13 +462,13 @@ fn fixpoint(
                 let u = signed.as_ref().and_then(|s| s.manifest.endorses.clone());
                 progress |= u.is_some_and(|u| endorsed.insert(ChangeId(u)));
             }
-            let vouched = matches!(v, Verdict::Verified { .. })
+            let backed = matches!(v, Verdict::Verified { .. })
                 || trust.accepted.contains(c)
                 || endorsed.contains(c);
             let parents_ok = kind == Some(Kind::Anchor) && matches!(v, Verdict::Verified { .. })
                 || store.parents(c)?.iter().all(|p| walk.is_trusted(p));
             verdicts.insert(c.clone(), v);
-            if vouched && parents_ok {
+            if backed && parents_ok {
                 walk.trusted.borrow_mut().insert(c.clone());
                 if kind == Some(Kind::Anchor) {
                     // Its history: not checked (M3-R5).

@@ -136,12 +136,15 @@ impl GitStore {
 
     /// Mark this repo, device-locally (its git config, never committed), as a team vault's.
     pub fn mark_team(&self) -> Result<()> {
-        Ok(self.repo.config()?.set_bool(TEAM_KEY, true)?)
+        let mut c = self.repo.config()?.open_level(git2::ConfigLevel::Local)?;
+        Ok(c.set_bool(TEAM_KEY, true)?)
     }
 
     /// Whether `mark_team` was called on this repo.
     pub fn is_team(&self) -> Result<bool> {
-        match self.repo.config()?.get_bool(TEAM_KEY) {
+        // The repo's own config only: a global or system setting never marks a vault.
+        let c = self.repo.config()?.open_level(git2::ConfigLevel::Local)?;
+        match c.get_bool(TEAM_KEY) {
             Ok(b) => Ok(b),
             Err(e) if e.code() == ErrorCode::NotFound => Ok(false),
             Err(e) => Err(e.into()),
@@ -786,6 +789,16 @@ mod tests {
         ));
         assert_eq!(s.head().unwrap(), None);
         assert!(d.path().join("evil").symlink_metadata().is_err());
+    }
+
+    #[test]
+    fn the_team_mark_is_the_repos_own() {
+        let d = TempDir::new().unwrap();
+        let s = GitStore::init(d.path()).unwrap();
+        assert!(!s.is_team().unwrap());
+        s.mark_team().unwrap();
+        assert!(s.is_team().unwrap());
+        assert!(GitStore::open(d.path()).unwrap().is_team().unwrap());
     }
 
     #[test]
