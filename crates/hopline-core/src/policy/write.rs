@@ -37,9 +37,10 @@ use crate::Result;
 ///   [`super::creator_of`]), so attaching it cannot widen who it is sealed to.
 /// - An entity id the file carries that another file of its kind already carries: that file
 ///   must also be writable by the signer (the loader drops every file of a duplicated id).
-/// - A path that equals another existing path but for case is refused, and so is one with a
-///   segment that is not ASCII or not a valid new folder name (`validate_new_segment`): a
-///   filesystem could alias it to another (Unicode normalisation, a trailing dot or space).
+/// - A path that equals another existing path but for case is refused, and so is a new path
+///   (absent before) with a segment that is not ASCII or not a valid new folder name
+///   (`validate_new_segment`): a filesystem could alias it to another (Unicode normalisation, a
+///   trailing dot or space). Existing paths stay editable and deletable.
 pub fn may_write(
     p: &Policy,
     signer: &Member,
@@ -85,10 +86,9 @@ fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
         return Ok(true);
     }
     let rule = Rule { p, who: signer.id };
-    if !path
-        .split('/')
-        .all(|s| s.is_ascii() && validate_new_segment(s).is_ok())
-    {
+    // Only a new path can create an alias; what already exists stays editable.
+    let plain = |s: &str| s.is_ascii() && validate_new_segment(s).is_ok();
+    if !path.split('/').all(plain) && before.read(path)?.is_none() {
         return Ok(false);
     }
     let Some((top, rest)) = path.split_once('/') else {
@@ -619,6 +619,30 @@ mod tests {
         let mut web = host_at(&w, "hosts/prod/web.toml");
         sealed(w.orphan_of_prod)(&mut web);
         assert!(may(&w, &w.prod, "hosts/prod/web.toml", ser(&web)));
+    }
+
+    #[test]
+    fn existing_paths_under_non_ascii_folders_stay_editable() {
+        let mut w = World::new();
+        w.policy.grants.push(Grant {
+            person: w.staging.id,
+            area: "Caf\u{e9}/".into(),
+            level: Level::Editor,
+        });
+        let mut h = host_at(&w, "hosts/staging/app.toml");
+        h.slug = "old".into();
+        let old = "hosts/Caf\u{e9}/old.toml";
+        w.tree.insert(old.into(), ser(&h).unwrap());
+        // Editing and deleting what is already there is fine.
+        assert!(may(&w, &w.staging, old, Some(touched(&w, old))));
+        assert!(may(&w, &w.staging, old, None));
+        // A new file there, or a trailing-dot alias, still needs an admin.
+        let mut n = h.clone();
+        n.id = EntityId::new();
+        n.slug = "new".into();
+        assert!(!may(&w, &w.staging, "hosts/Caf\u{e9}/new.toml", ser(&n)));
+        assert!(!may(&w, &w.staging, "hosts/staging./new.toml", ser(&n)));
+        assert!(may(&w, &w.admin, "hosts/Caf\u{e9}/new.toml", ser(&n)));
     }
 
     #[test]
