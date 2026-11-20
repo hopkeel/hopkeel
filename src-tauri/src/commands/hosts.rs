@@ -9,7 +9,7 @@ use hopline_core::model::{
     TerminalPrefs,
 };
 use hopline_core::vault::Vault;
-use secrecy::{ExposeSecret, SecretString};
+use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
@@ -897,13 +897,12 @@ impl AppState {
         })
     }
 
-    /// The plain text of one sealed variable `owner` sets itself (P94: Reveal and Copy).
-    pub fn reveal_env_value(&self, owner: EnvOwner, id: String) -> Result<String> {
+    /// The sealed value of variable `name` that `owner` sets itself, for `copy_env_value` (P100: it stays in Rust).
+    pub fn sealed_env_value(&self, owner: EnvOwner, name: String) -> Result<SecretString> {
         enum Owner {
             Host(EntityId),
             Folder(FolderPath),
         }
-        let id = parse_id(&id)?;
         let owner = match owner {
             EnvOwner::Host(h) => Owner::Host(parse_id(&h)?),
             EnvOwner::Folder(f) => Owner::Folder(folder(f)?),
@@ -913,10 +912,11 @@ impl AppState {
                 Owner::Host(h) => u.vault.host(*h).map(|h| &h.env),
                 Owner::Folder(f) => u.vault.folder_settings(f).and_then(|s| s.env.as_ref()),
             };
-            if !env.is_some_and(|e| e.values().any(|v| v.sealed_id() == Some(id))) {
-                return Err(AppError::not_found("sealed value"));
-            }
-            Ok(u.vault.get_secret(id, &u.keys)?.expose_secret().to_string())
+            let id = env
+                .and_then(|e| e.get(&name))
+                .and_then(EnvValue::sealed_id)
+                .ok_or_else(|| AppError::not_found("no saved sealed value by that name"))?;
+            Ok(u.vault.get_secret(id, &u.keys)?)
         })
     }
 
@@ -1142,17 +1142,6 @@ pub async fn rename_folder(
     name: String,
 ) -> Result<()> {
     blocking(state.inner(), move |s| s.rename_folder(from, name)).await
-}
-
-/// The plain text of a sealed variable the host or folder sets itself (P94: Reveal and Copy).
-#[tauri::command]
-#[specta::specta]
-pub async fn reveal_env_value(
-    state: State<'_, Arc<AppState>>,
-    owner: EnvOwner,
-    id: String,
-) -> Result<String> {
-    blocking(state.inner(), move |s| s.reveal_env_value(owner, id)).await
 }
 
 /// Whether `name` is allowed for a new or renamed folder (core's strict rule); the error says why not.
@@ -1769,8 +1758,8 @@ mod tests {
         }
     }
 
-    /// P94: a sealed variable is sealed on save, comes back as an id only, survives a rename,
-    /// is revealed only for its owner, and its secret goes when replaced, unsealed or removed.
+    /// P94/P100: a sealed variable is sealed on save, comes back as an id only, survives a rename,
+    /// is read (for the backend copy) only for its owner, and its secret goes when replaced, unsealed or removed.
     #[tokio::test]
     async fn sealed_env_is_sealed_kept_renamed_and_cleaned_up() {
         let (d, s) = unlocked().await;
@@ -1785,9 +1774,13 @@ mod tests {
         let pw = &back["DB_PASSWORD"];
         assert!(pw.sealed && pw.value.is_none());
         let sec = pw.keep.clone().unwrap();
-        let reveal = |o: EnvOwner, i: &str| s.reveal_env_value(o, i.into());
+        let read = |o: EnvOwner, n: &str| {
+            use secrecy::ExposeSecret;
+            s.sealed_env_value(o, n.into())
+                .map(|v| v.expose_secret().to_string())
+        };
         assert_eq!(
-            reveal(EnvOwner::Host(id.clone()), &sec).unwrap(),
+            read(EnvOwner::Host(id.clone()), "DB_PASSWORD").unwrap(),
             "s3cret-value"
         );
         let file = walkdir_find(d.path(), "hosts")
@@ -1796,7 +1789,7 @@ mod tests {
         let text = std::fs::read_to_string(file).unwrap();
         assert!(!text.contains("s3cret"), "{text}");
 
-        // Renamed with its keep: same secret. Another host can't reveal or keep it.
+        // Renamed with its keep: same secret. Another host can't read or keep it.
         f.id = Some(id.clone());
         f.env = BTreeMap::from([("PGPASSWORD".into(), keep(&sec))]);
         s.save_host(f.clone()).unwrap();
@@ -1805,7 +1798,7 @@ mod tests {
         assert_eq!(back["PGPASSWORD"].keep.as_deref(), Some(sec.as_str()));
         let other = s.save_host(host_form("other")).unwrap();
         assert_eq!(
-            reveal(EnvOwner::Host(other.clone()), &sec)
+            read(EnvOwner::Host(other.clone()), "PGPASSWORD")
                 .unwrap_err()
                 .kind,
             "NotFound"
@@ -1824,8 +1817,8 @@ mod tests {
             .unwrap();
         assert_ne!(sec2, sec);
         assert_eq!(
-            reveal(EnvOwner::Host(id.clone()), &sec).unwrap_err().kind,
-            "NotFound"
+            read(EnvOwner::Host(id.clone()), "PGPASSWORD").unwrap(),
+            "next"
         );
         let gone = |i: &str| {
             s.with(|u| Ok(u.vault.get_secret(parse_id(i)?, &u.keys).is_err()))
@@ -1876,7 +1869,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn folder_sealed_env_roundtrips_and_reveals() {
+    async fn folder_sealed_env_roundtrips_and_reads() {
         let (_d, s) = unlocked().await;
         let fs = FolderSettingsForm {
             env: Some(BTreeMap::from([("API_KEY".into(), seal_new("k-123"))])),
@@ -1890,11 +1883,13 @@ mod tests {
             .unwrap();
         let sec = got["API_KEY"].keep.clone().unwrap();
         assert!(got["API_KEY"].value.is_none());
-        assert_eq!(
-            s.reveal_env_value(EnvOwner::Folder(vec!["prod".into()]), sec.clone())
-                .unwrap(),
-            "k-123"
-        );
+        {
+            use secrecy::ExposeSecret;
+            let v = s
+                .sealed_env_value(EnvOwner::Folder(vec!["prod".into()]), "API_KEY".into())
+                .unwrap();
+            assert_eq!(v.expose_secret(), "k-123");
+        }
         // Emptied: no env table and the secret deleted.
         let empty = FolderSettingsForm {
             env: Some(BTreeMap::new()),
@@ -1907,11 +1902,14 @@ mod tests {
             .env
             .is_none());
         assert_eq!(
-            s.reveal_env_value(EnvOwner::Folder(vec!["prod".into()]), sec)
+            s.sealed_env_value(EnvOwner::Folder(vec!["prod".into()]), "API_KEY".into())
                 .unwrap_err()
                 .kind,
             "NotFound"
         );
+        assert!(s
+            .with(|u| Ok(u.vault.get_secret(parse_id(&sec)?, &u.keys).is_err()))
+            .unwrap());
     }
 
     #[test]

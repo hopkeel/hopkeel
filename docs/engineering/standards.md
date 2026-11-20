@@ -381,6 +381,9 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   - answers and passphrases the user types, which go *to* the backend and are wrapped in
     `SecretString` immediately (`prompt.rs`).
 
+  Sealed env values are copied by the backend (copy_env_value); they never cross to the webview
+  (ruling P100: no Reveal; a sealed row stays masked and changes by typing a new value).
+
   **Why:** webview memory is not a place for secrets. `review`
 
 ## Testing

@@ -1,20 +1,18 @@
-import { useId, useState, type ClipboardEvent } from "react";
+import { useId, type ClipboardEvent } from "react";
 import { commands, type EnvOwner } from "../../../bindings";
-import { copyText } from "../../../app/clipboard";
 import { errText } from "../../../state/hosts";
-import { type EnvRow, type VarRow, mergeParsed, pasteNote, rowError } from "./envRows";
+import { type EnvRow, type VarRow, copyable, mergeParsed, pasteNote, rowError } from "./envRows";
 import { parseEnvText } from "./envText";
 import { BadRow, VarRowView } from "./EnvVarRow";
 import type { EnvEditor } from "./useEnvEditor";
 import "./env.css";
 
 export type InheritedVar = { name: string; value: string | null; sealed: boolean; from: string };
-const CLEAR_AFTER_MS = 30_000;
 
 /**
- * The editors' Environment section (Task E, e1; P94): a Name/Value table or .env Source text. Inherited variables
- * show dimmed and read-only; adding the same name overrides one. A sealed value is masked, revealed and copied
- * through core, and never sent back unless the user typed a new one.
+ * The editors' Environment section (Task E, e1; P94, P100): a Name/Value table or .env Source text. Inherited
+ * variables show dimmed and read-only; adding the same name overrides one. A sealed value stays masked: it is never
+ * sent to the webview, the backend copies it (copy_env_value), and the user changes it by typing a new one.
  */
 export function EnvSection({
   ed,
@@ -23,48 +21,27 @@ export function EnvSection({
   where,
 }: Readonly<{ ed: EnvEditor; owner: EnvOwner | null; inherited: readonly InheritedVar[]; where: "host" | "folder" }>) {
   const headId = useId();
-  // Plain text fetched for a stored sealed value (shown while revealed), by row id; never saved from here.
-  const [plain, setPlain] = useState<Record<string, string>>({});
-  const [shown, setShown] = useState<ReadonlySet<string>>(new Set());
   const { rows, setRows, setNote } = ed;
   const own = new Set(rows.flatMap((r) => (r.kind === "var" ? [r.name] : [])));
   const inh = inherited.filter((v) => !own.has(v.name));
   const patch = (id: string, p: Partial<VarRow>) =>
     setRows(rows.map((r) => (r.id === id && r.kind === "var" ? { ...r, ...p } : r)));
 
-  /** The row's value: typed, or fetched from core for a stored sealed one. */
-  async function valueOf(r: VarRow): Promise<string | null> {
-    const v = r.value ?? plain[r.id];
-    if (v !== undefined) return v;
-    if (!owner || !r.keep) return null;
-    try {
-      const got = await commands.revealEnvValue(owner, r.keep);
-      setPlain((p) => ({ ...p, [r.id]: got }));
-      return got;
-    } catch (e) {
-      setNote(errText(e));
-      return null;
-    }
-  }
   const actions = {
     patch,
     remove: (id: string) => setRows(rows.filter((r) => r.id !== id)),
-    async reveal(r: VarRow) {
-      if (shown.has(r.id)) return setShown(new Set([...shown].filter((x) => x !== r.id)));
-      if ((await valueOf(r)) !== null) setShown(new Set([...shown, r.id]));
-    },
-    async copy(r: VarRow) {
-      const v = await valueOf(r);
-      if (v === null) return;
-      copyText(v, CLEAR_AFTER_MS).then(
+    copy(r: VarRow) {
+      if (!owner || !copyable(r)) return;
+      commands.copyEnvValue(owner, r.name).then(
         () => setNote(`Copied ${r.name} · clears in 30 s`),
-        () => setNote("Copy failed."),
+        (e: unknown) => setNote(errText(e)),
       );
     },
-    async seal(r: VarRow) {
+    seal(r: VarRow) {
       if (!r.sealed) return patch(r.id, { sealed: true });
-      const v = await valueOf(r);
-      if (v !== null) patch(r.id, { sealed: false, value: v });
+      // A stored sealed value never comes back: unsealing starts an empty plain value to type.
+      patch(r.id, { sealed: false, value: r.value ?? "" });
+      if (r.value === null) setNote(`Type a plain value for ${r.name}`);
     },
     /** Multi-line text pasted into any cell becomes one row per variable. */
     paste(id: string, e: ClipboardEvent<HTMLInputElement>) {
@@ -78,8 +55,8 @@ export function EnvSection({
   };
 
   return (
-    <section className="env-sec" aria-labelledby={headId}>
-      <div className="env-head">
+    <section className="env-sec sec-card" aria-labelledby={headId}>
+      <div className="env-head sec-head">
         <h3 id={headId}>Environment</h3>
         <div className="seg" role="group" aria-label="Show variables as">
           {(["table", "source"] as const).map((m) => (
@@ -114,14 +91,7 @@ export function EnvSection({
             r.kind === "bad" ? (
               <BadRow key={r.id} row={r} n={i + 1} rows={rows} setRows={setRows} remove={actions.remove} />
             ) : (
-              <VarRowView
-                key={r.id}
-                row={r}
-                n={i + 1}
-                error={rowError(r, rows)}
-                shown={shown.has(r.id) ? (r.value ?? plain[r.id] ?? "") : null}
-                act={actions}
-              />
+              <VarRowView key={r.id} row={r} n={i + 1} error={rowError(r, rows)} act={actions} />
             ),
           )}
         </div>
@@ -154,7 +124,7 @@ export function EnvSection({
           Add variable
         </button>
         <span className="env-hint">
-          Sealed values are encrypted in the vault, like passwords. Others are stored with the {where} as plain text.
+          {`Sealed values are encrypted in the vault, like passwords. Others are stored with the ${where} as plain text.`}
         </span>
       </div>
     </section>

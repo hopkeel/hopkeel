@@ -763,21 +763,6 @@ textarea {
 }
 
 /* Route section (Task E, e3; board M2RouteStepper): numbered hops joined by a line, then this host. */
-.route {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-.route-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-}
-.editor .route-head h3 {
-  margin: 0;
-  flex-grow: 1;
-}
 .route-n {
   color: var(--accent-text);
   font-size: 12px;
@@ -796,12 +781,12 @@ textarea {
   align-items: center;
   height: 52px;
   box-sizing: border-box;
-  padding: 0 0 0 4px;
+  padding: 0 8px 0 14px;
 }
 .route-step:not(:last-child)::after {
   content: "";
   position: absolute;
-  left: 15px;
+  left: 25px;
   top: 38px;
   width: 2px;
   height: 28px;
@@ -867,9 +852,42 @@ textarea {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 2px 0 8px 38px;
+  padding: 2px 14px 12px 48px;
 }
 .route-menu {
   max-height: 260px;
   overflow-y: auto;
+}
+
+/* Section card (boards M2EnvEditor, M2RouteStepper, M2TunnelFields): a title row over a bordered card. Environment,
+   Route and Tunnels use it; the other editor sections keep their headings for now. */
+.sec-card {
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  margin-top: 10px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--ground);
+}
+.sec-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 0 8px 0 14px;
+}
+.flyover .sec-head h3 {
+  margin: 0;
+  flex-grow: 1;
+  font: 600 13px var(--font-ui);
+  color: var(--text);
+  letter-spacing: 0;
+  text-transform: none;
+}
+.sec-empty {
+  margin: 0;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+  color: var(--text-dim);
 }

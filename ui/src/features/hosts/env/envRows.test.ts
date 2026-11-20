@@ -19,7 +19,10 @@ describe("form ↔ rows", () => {
       PGPASSWORD: { value: null, sealed: true, keep: "s1" },
     };
     const rows = fromForm(env);
-    expect(strip(rows)).toEqual(strip([v("LANG", "C"), v("PGPASSWORD", null, true, "s1")]));
+    expect(strip(rows)).toEqual([
+      { ...strip([v("LANG", "C")])[0], saved: "LANG" },
+      { ...strip([v("PGPASSWORD", null, true, "s1")])[0], saved: "PGPASSWORD" },
+    ]);
     expect(toForm(rows)).toEqual(env);
   });
 

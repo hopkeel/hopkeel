@@ -485,7 +485,7 @@ function editors(scene: string): Scene {
   const show = (sel: string, ready: () => void) =>
     when(sel, (el) => (el.scrollIntoView({ block: "start" }), settled(ready)));
   const tunnel = (kind: string, fill: [string, string][], ready: () => void, save = false) =>
-    click(".btn", text("Add tunnel"), () => {
+    click(".ibtn", named("Add tunnel"), () => {
       click("[role=radio]", text(kind), () => {
         fill.forEach(([label, v]) =>
           when<HTMLInputElement>(
@@ -504,9 +504,11 @@ function editors(scene: string): Scene {
     focus: id,
     after: (ready) => {
       requestEditor({ kind: "host", id: "h-db-1", folder: [] });
-      if (what === "env-table") return when(".env-mask", () => show(".env-sec", ready));
+      if (what === "env-table") return when(".env-sv input", () => show(".env-sec", ready));
       if (what === "env-source")
-        return when(".env-mask", () => click(".env-head .seg button", text("Source"), () => show(".env-sec", ready)));
+        return when(".env-sv input", () =>
+          click(".env-head .seg button", text("Source"), () => show(".env-sec", ready)),
+        );
       if (what === "env-paste")
         return click(".env-foot .btn", text("Add variable"), () =>
           when<HTMLInputElement>(

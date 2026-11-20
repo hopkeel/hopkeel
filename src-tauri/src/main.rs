@@ -7,8 +7,8 @@ mod state;
 mod transfers;
 
 use commands::{
-    edit, ext, hosts, keys, local, prompt, run, session, sftp, snippets, totp, tunnels, two_step,
-    vault,
+    edit, env_clip, ext, hosts, keys, local, prompt, run, session, sftp, snippets, totp, tunnels,
+    two_step, vault,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -47,7 +47,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hosts::move_folder,
             hosts::rename_folder,
             hosts::check_folder_name,
-            hosts::reveal_env_value,
+            env_clip::copy_env_value,
             hosts::delete_hosts,
             hosts::delete_folder,
             hosts::copy_entries,
@@ -147,6 +147,7 @@ fn main() {
     let app = app
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(state.clone())
         .invoke_handler(builder.invoke_handler())
         .build(tauri::generate_context!())

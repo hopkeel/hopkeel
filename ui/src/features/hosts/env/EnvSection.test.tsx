@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useEffect } from "react";
 import { beforeEach, expect, it, vi } from "vitest";
 
-vi.mock("../../../bindings", () => ({ commands: { revealEnvValue: vi.fn(async () => "s3cret") } }));
+vi.mock("../../../bindings", () => ({ commands: { copyEnvValue: vi.fn(async () => null) } }));
 vi.mock("../../../app/clipboard", () => ({ copyText: vi.fn(async () => {}) }));
 import { commands, type EnvVar } from "../../../bindings";
 import { copyText } from "../../../app/clipboard";
@@ -45,7 +45,7 @@ it("pasting lines into a Name cell adds one row each and seals what looks secret
     "Added 3 variables from pasted text · Sealed 1 value that looks secret",
   );
   expect(screen.getByRole("textbox", { name: "Name, row 1" })).toHaveValue("PGHOST");
-  expect(screen.getByRole("img", { name: "Value of PGPASSWORD, sealed" })).toHaveTextContent("••••");
+  expect(screen.getByLabelText("Value of PGPASSWORD, sealed")).toHaveValue("pw");
   expect(screen.getByRole("button", { name: "Unseal PGPASSWORD" })).toHaveAttribute("aria-pressed", "true");
   expect(ed.saved()).toEqual({
     env: {
@@ -72,18 +72,30 @@ it("Source view masks an unsaved sealed value too, and keeps it on the way back"
   });
 });
 
-it("reveals and copies a stored sealed value through core, and unseals it", async () => {
+it("a stored sealed value stays masked: no Reveal, Copy goes through the backend, typing replaces it", async () => {
   render(<Harness env={PW} />);
-  await userEvent.click(screen.getByRole("button", { name: "Reveal PGPASSWORD" }));
-  expect(commands.revealEnvValue).toHaveBeenCalledWith({ type: "Host", value: "h1" }, "s1");
-  expect(screen.getByRole("textbox", { name: "Value of PGPASSWORD" })).toHaveValue("s3cret");
-  expect(screen.getByRole("button", { name: "Reveal PGPASSWORD" })).toHaveAttribute("aria-pressed", "true");
-  // Revealing alone keeps the stored secret.
-  expect(ed.saved()).toEqual({ env: PW });
+  const field = screen.getByLabelText("Value of PGPASSWORD, sealed");
+  expect(field).toHaveAttribute("type", "password");
+  expect(field).toHaveValue("");
+  expect(screen.queryByRole("button", { name: /Reveal/ })).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Copy PGPASSWORD" }));
-  expect(copyText).toHaveBeenCalledWith("s3cret", 30_000);
+  expect(commands.copyEnvValue).toHaveBeenCalledWith({ type: "Host", value: "h1" }, "PGPASSWORD");
+  expect(copyText).not.toHaveBeenCalled();
+  expect(await screen.findByRole("status")).toHaveTextContent("Copied PGPASSWORD · clears in 30 s");
+  expect(ed.saved()).toEqual({ env: PW });
+  await userEvent.type(field, "new");
+  expect(ed.saved()).toEqual({ env: { PGPASSWORD: { value: "new", sealed: true, keep: "s1" } } });
+  // A typed value isn't stored yet: nothing for the backend to copy.
+  expect(screen.queryByRole("button", { name: "Copy PGPASSWORD" })).toBeNull();
+  await userEvent.clear(field);
+  expect(ed.saved()).toEqual({ env: PW });
+});
+
+it("unsealing a stored value starts an empty plain value; nothing is fetched", async () => {
+  render(<Harness env={PW} />);
   await userEvent.click(screen.getByRole("button", { name: "Unseal PGPASSWORD" }));
-  expect(ed.saved()).toEqual({ env: { PGPASSWORD: { value: "s3cret", sealed: false, keep: "s1" } } });
+  expect(screen.getByRole("textbox", { name: "Value of PGPASSWORD" })).toHaveValue("");
+  expect(ed.saved()).toEqual({ env: { PGPASSWORD: { value: "", sealed: false, keep: "s1" } } });
 });
 
 it("Source view shows sealed values as the mark and keeps them on the way back", async () => {

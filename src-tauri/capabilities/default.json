@@ -46,7 +46,7 @@
     "allow-move-folder",
     "allow-rename-folder",
     "allow-check-folder-name",
-    "allow-reveal-env-value",
+    "allow-copy-env-value",
     "allow-delete-hosts",
     "allow-delete-folder",
     "allow-copy-entries",

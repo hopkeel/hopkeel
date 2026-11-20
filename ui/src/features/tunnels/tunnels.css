@@ -167,24 +167,17 @@
   font-size: 12px;
 }
 
-/* Host / folder editor section */
-.host-tunnels {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  margin-top: 8px;
+/* Host / folder editor section: a section card (hosts.css .sec-card); the list and form sit inside it. */
+.host-tunnels .tun-list {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
 }
-.ht-tun-head {
-  display: flex;
-  align-items: flex-end;
-  gap: 12px;
+.host-tunnels .tun-new {
+  margin: 4px 10px 10px;
 }
-.ht-tun-head > div {
-  flex-grow: 1;
-}
-.ht-tun-head h3,
-.ht-tun-head p {
-  margin: 0 0 4px;
+.host-tunnels > .err {
+  margin: 0 14px 10px;
 }
 .tun-list {
   display: flex;

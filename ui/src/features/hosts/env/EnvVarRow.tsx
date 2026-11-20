@@ -1,12 +1,11 @@
 import { useId, type ClipboardEvent } from "react";
 import { Icon, IconButton } from "../../../app/icons";
-import type { EnvRow, VarRow } from "./envRows";
+import { type EnvRow, type VarRow, copyable } from "./envRows";
 import { parseEnvText } from "./envText";
 
 type Act = {
   patch: (id: string, p: Partial<VarRow>) => void;
   remove: (id: string) => void;
-  reveal: (r: VarRow) => void;
   copy: (r: VarRow) => void;
   seal: (r: VarRow) => void;
   paste: (id: string, e: ClipboardEvent<HTMLInputElement>) => void;
@@ -22,28 +21,16 @@ function RowError({ id, text }: Readonly<{ id: string; text: string | null }>) {
   );
 }
 
-/** One own variable: Name, Value (masked while sealed), Seal toggle, Remove. */
+/** One own variable: Name, Value (masked while sealed: type a new one to replace it), Seal toggle, Remove. */
 export function VarRowView({
   row: r,
   n,
   error,
-  shown,
   act,
-}: Readonly<{ row: VarRow; n: number; error: string | null; shown: string | null; act: Act }>) {
+}: Readonly<{ row: VarRow; n: number; error: string | null; act: Act }>) {
   const errId = useId();
   const who = r.name || `row ${n}`;
   const valueLabel = r.name ? `Value of ${r.name}` : `Value, row ${n}`;
-  const valueInput = (value: string) => (
-    <input
-      className="mono"
-      aria-label={valueLabel}
-      spellCheck={false}
-      autoComplete="off"
-      value={value}
-      onChange={(e) => act.patch(r.id, { value: e.target.value })}
-      onPaste={(e) => act.paste(r.id, e)}
-    />
-  );
   return (
     <>
       <div role="row" className="env-row">
@@ -62,26 +49,21 @@ export function VarRowView({
           />
         </span>
         <span role="cell" className={r.sealed ? "env-sv" : undefined}>
-          {!r.sealed ? (
-            valueInput(r.value ?? "")
-          ) : shown !== null ? (
-            valueInput(shown)
-          ) : (
-            <span className="env-mask" role="img" aria-label={`${valueLabel}, sealed`}>
-              ••••
-            </span>
-          )}
-          {r.sealed && (
-            <>
-              <IconButton
-                icon="eye"
-                label={`Reveal ${who}`}
-                aria-pressed={shown !== null}
-                onClick={() => act.reveal(r)}
-              />
-              <IconButton icon="copy" label={`Copy ${who}`} onClick={() => act.copy(r)} />
-            </>
-          )}
+          <input
+            className="mono"
+            type={r.sealed ? "password" : "text"}
+            aria-label={r.sealed ? `${valueLabel}, sealed` : valueLabel}
+            // A stored sealed value never reaches the webview: the field is empty, and typing replaces it.
+            placeholder={r.sealed && r.value === null ? "••••" : undefined}
+            spellCheck={false}
+            autoComplete={r.sealed ? "new-password" : "off"}
+            value={r.value ?? ""}
+            onChange={(e) =>
+              act.patch(r.id, { value: e.target.value === "" && r.keep && r.sealed ? null : e.target.value })
+            }
+            onPaste={(e) => act.paste(r.id, e)}
+          />
+          {copyable(r) && <IconButton icon="copy" label={`Copy ${who}`} onClick={() => act.copy(r)} />}
         </span>
         <span role="cell">
           <IconButton

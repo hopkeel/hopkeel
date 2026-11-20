@@ -56,8 +56,8 @@ export function RouteSection({
   const addable = hosts.filter((h) => h.id !== exclude && !hops.includes(h.id));
 
   return (
-    <section className="route" aria-labelledby={headId}>
-      <div className="route-head">
+    <section className="route sec-card" aria-labelledby={headId}>
+      <div className="sec-head">
         <h3 id={headId}>Route</h3>
         {own && hops.length > 0 && (
           <span className="route-n">

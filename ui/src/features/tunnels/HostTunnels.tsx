@@ -10,6 +10,7 @@ import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { bytes, KIND_LABEL, rowKey, specText, uptime, useTunnels } from "./store";
 import { useNowSecs } from "./useNow";
 import { TunnelForm, type Owner } from "./TunnelForm";
+import { IconButton } from "../../app/icons";
 
 const same = (a: readonly string[] | null, b: readonly string[]) => !!a && a.join("/") === b.join("/");
 
@@ -46,20 +47,18 @@ export function HostTunnels(owner: Owner) {
     return why;
   };
   return (
-    <section className="host-tunnels" aria-label="Tunnels">
-      <div className="ht-tun-head">
-        <div>
-          <h3>Tunnels</h3>
-          <p className="dim">
-            {host
-              ? "Forward ports through this host. Tunnels can run without opening a terminal."
-              : "Every host in this folder gets these tunnels."}
-          </p>
-        </div>
-        <button type="button" className="btn btn-sm btn-primary" onClick={() => setAdding(true)} disabled={adding}>
-          Add tunnel
-        </button>
+    <section className="host-tunnels sec-card" aria-label="Tunnels">
+      <div className="sec-head">
+        <h3>Tunnels</h3>
+        <IconButton icon="add" label="Add tunnel" onClick={() => setAdding(true)} disabled={adding} />
       </div>
+      {rows.length === 0 && !adding && (
+        <p className="sec-empty">
+          {host
+            ? "No tunnels on this host yet. Tunnels forward ports and run without a terminal."
+            : "No tunnels in this folder yet. Every host in it gets the ones you add."}
+        </p>
+      )}
       {rows.length > 0 && (
         <div role="list" className="tun-list">
           {rows.map((r) => {

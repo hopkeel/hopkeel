@@ -12,6 +12,10 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 # Opens the edit temp copy with the OS default app; called from Rust only, so no webview permission.
 tauri-plugin-opener = "=2.5.4"
+# Copies a sealed env value from Rust (P100); no webview clipboard permission is granted.
+tauri-plugin-clipboard-manager = "=2.3.2"
+# SHA-256 of a copied value, to clear the clipboard only if it still holds it; the version hopline-core uses.
+sha2 = "0.10.9"
 hopline-core = { path = "../crates/hopline-core" }
 # tauri-specta has no stable 2.x yet; these three rc/0.0 versions are pinned to resolve together.
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }

@@ -3,9 +3,20 @@ import type { EnvVar } from "../../../bindings";
 import { looksSecret } from "./looksSecret";
 import { type EnvEntry, NAME_RE, NAME_RULE, SEALED_MARK } from "./envText";
 
-/** `value` null: a stored sealed value (`keep`) not replaced. A `bad` row is a line Source view couldn't read. */
+/**
+ * `value` null: a stored sealed value (`keep`) not replaced. `saved`: the name it was loaded under (the backend copies
+ * a sealed value by it). A `bad` row is a line Source view couldn't read.
+ */
 export type EnvRow =
-  | { id: string; kind: "var"; name: string; value: string | null; sealed: boolean; keep: string | null }
+  | {
+      id: string;
+      kind: "var";
+      name: string;
+      value: string | null;
+      sealed: boolean;
+      keep: string | null;
+      saved?: string;
+    }
   | { id: string; kind: "bad"; text: string; reason: string };
 export type VarRow = Extract<EnvRow, { kind: "var" }>;
 
@@ -15,8 +26,11 @@ export const emptyRow = (): VarRow => ({ id: rowId(), kind: "var", name: "", val
 
 export const fromForm = (env: Partial<Record<string, EnvVar>> | null): EnvRow[] =>
   Object.entries(env ?? {}).flatMap(([name, x]) =>
-    x ? [{ id: rowId(), kind: "var" as const, name, value: x.value, sealed: x.sealed, keep: x.keep }] : [],
+    x ? [{ id: rowId(), kind: "var" as const, name, value: x.value, sealed: x.sealed, keep: x.keep, saved: name }] : [],
   );
+
+/** A sealed row whose stored value the backend can copy: saved, unchanged and under its saved name. */
+export const copyable = (r: VarRow) => r.sealed && r.value === null && r.keep !== null && r.saved === r.name;
 
 const blank = (r: VarRow) => r.name === "" && r.value === "" && !r.keep;
 

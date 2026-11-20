@@ -50,8 +50,11 @@ export const commands = {
 	renameFolder: (from: string[], name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_folder", { from, name }, options),
 	/**  Whether `name` is allowed for a new or renamed folder (core's strict rule); the error says why not. */
 	checkFolderName: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("check_folder_name", { name }, options),
-	/**  The plain text of a sealed variable the host or folder sets itself (P94: Reveal and Copy). */
-	revealEnvValue: (owner: EnvOwner, id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("reveal_env_value", { owner, id }, options),
+	/**
+	 *  Copies a saved sealed variable to the system clipboard; it clears after 30 s if unchanged.
+	 *  The value never reaches the webview (P100).
+	 */
+	copyEnvValue: (owner: EnvOwner, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("copy_env_value", { owner, name }, options),
 	/**  Deletes hosts (the selection), with their own secrets and tunnels, as one commit. */
 	deleteHosts: (ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_hosts", { ids }, options),
 	/**  Deletes a folder with its hosts, nested folders, their secrets and tunnels, as one commit. */
