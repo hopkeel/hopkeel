@@ -46,6 +46,10 @@ export const commands = {
 	exportSshConfig: (hostIds: string[], path: string, options?: InvokeOptions) => __TAURI_INVOKE<ExportReportDto>("export_ssh_config", { hostIds, path }, options),
 	moveHost: (id: string, folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_host", { id, folder }, options),
 	moveFolder: (from: string[], toParent: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_folder", { from, toParent }, options),
+	/**  Renames folder `from` to `name` in its parent (hosts, settings and tunnels with it). */
+	renameFolder: (from: string[], name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_folder", { from, name }, options),
+	/**  Deletes a folder with its hosts, nested folders, their secrets and tunnels, as one commit. */
+	deleteFolder: (path: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_folder", { path }, options),
 	/**  Cut / Copy / Paste's Copy: duplicates `hosts` and `folders` into `target` as one commit. */
 	copyEntries: (hosts: string[], folders: string[][], target: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("copy_entries", { hosts, folders, target }, options),
 	getFolderSettings: (folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<FolderSettingsForm>("get_folder_settings", { folder }, options),

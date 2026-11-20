@@ -1339,4 +1339,108 @@ mod copy {
         assert_eq!(v.hosts().count(), 2);
         assert_eq!(Vault::open(d.path()).unwrap().hosts().count(), 2);
     }
+    #[test]
+    fn delete_folder_removes_hosts_settings_secrets_and_tunnels_in_one_commit() {
+        let (d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        let (a, mut b) = (host("A"), host("B"));
+        b.proxy = Some(proxy(seal(&mut v, &ks, "host-pw")));
+        v.put_host(&folder(&["prod"]), a.clone()).unwrap();
+        v.put_host(&folder(&["prod", "db"]), b.clone()).unwrap();
+        let mut s = env_settings("K", "1");
+        s.proxy = Some(proxy(seal(&mut v, &ks, "folder-pw")));
+        set_folder(&mut v, &["prod", "db"], s.clone());
+        let ft = tunnel("metrics", None, Some(folder(&["prod", "db"])));
+        let ht = tunnel("pg", Some(b.id), None);
+        v.put_tunnel(ft.clone()).unwrap();
+        v.put_tunnel(ht.clone()).unwrap();
+        // A sibling whose name starts the same is not inside.
+        let keep = host("Keep");
+        v.put_host(&folder(&["prod-eu"]), keep.clone()).unwrap();
+        let (n, _) = commits(d.path());
+        v.delete_folder(&folder(&["prod"])).unwrap();
+        let (n2, msg) = commits(d.path());
+        assert_eq!((n2, msg.as_str()), (n + 1, "folder: delete prod"));
+        assert!(!d.path().join("hosts/prod").exists());
+        let v = Vault::open(d.path()).unwrap();
+        let ids: Vec<_> = v.hosts().map(|(_, h)| h.id).collect();
+        assert_eq!(ids, vec![keep.id]);
+        assert!(v.folder_settings(&folder(&["prod", "db"])).is_none());
+        assert!(v.tunnel(ft.id).is_none() && v.tunnel(ht.id).is_none());
+        for pw in [b.proxy.unwrap().password, s.proxy.unwrap().password] {
+            assert!(v.get_secret(pw.unwrap(), &ks).is_err());
+        }
+    }
+
+    #[test]
+    fn delete_folder_refuses_the_top_level_and_a_missing_folder() {
+        let (d, mut v) = new_vault();
+        v.put_host(&folder(&["prod"]), host("A")).unwrap();
+        let before = commits(d.path());
+        assert!(matches!(
+            v.delete_folder(&FolderPath::root()),
+            Err(CoreError::Conflict(_))
+        ));
+        assert!(matches!(
+            v.delete_folder(&folder(&["nope"])),
+            Err(CoreError::NotFound(_))
+        ));
+        assert_eq!(commits(d.path()), before);
+    }
+}
+
+#[test]
+fn rename_folder_renames_hosts_settings_and_tunnels_in_one_commit() {
+    let (d, mut v) = new_vault();
+    let a = host("A");
+    v.put_host(&folder(&["infra", "prod", "db"]), a.clone())
+        .unwrap();
+    set_folder(&mut v, &["infra", "prod"], env_settings("K", "1"));
+    let t = tunnel("metrics", None, Some(folder(&["infra", "prod", "db"])));
+    v.put_tunnel(t.clone()).unwrap();
+    let (n, _) = commits(d.path());
+    v.rename_folder(&folder(&["infra", "prod"]), "live")
+        .unwrap();
+    let (n2, msg) = commits(d.path());
+    assert_eq!(
+        (n2, msg.as_str()),
+        (n + 1, "rename: infra/prod → infra/live")
+    );
+    let v = Vault::open(d.path()).unwrap();
+    assert_eq!(
+        v.hosts().next().unwrap().0,
+        &folder(&["infra", "live", "db"])
+    );
+    assert!(v.folder_settings(&folder(&["infra", "live"])).is_some());
+    assert_eq!(
+        v.tunnel(t.id).unwrap().folder,
+        Some(folder(&["infra", "live", "db"]))
+    );
+}
+
+#[test]
+fn rename_folder_same_name_is_a_no_op_and_clashes_are_conflicts() {
+    let (d, mut v) = new_vault();
+    v.put_host(&folder(&["a"]), host("A")).unwrap();
+    v.put_host(&folder(&["b"]), host("B")).unwrap();
+    let before = commits(d.path());
+    assert!(v.rename_folder(&folder(&["a"]), "a").unwrap().is_empty());
+    for to in ["b", "B", "A"] {
+        assert!(
+            matches!(
+                v.rename_folder(&folder(&["a"]), to),
+                Err(CoreError::Conflict(_))
+            ),
+            "{to}"
+        );
+    }
+    assert!(matches!(
+        v.rename_folder(&folder(&["a"]), "x/y"),
+        Err(CoreError::Parse(_))
+    ));
+    assert!(matches!(
+        v.rename_folder(&FolderPath::root(), "x"),
+        Err(CoreError::Conflict(_))
+    ));
+    assert_eq!(commits(d.path()), before);
 }

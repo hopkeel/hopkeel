@@ -620,17 +620,12 @@ impl Vault {
         from: &FolderPath,
         to_parent: &FolderPath,
     ) -> Result<Vec<PathBuf>> {
-        enum Undo {
-            Remove(PathBuf),
-            Write(PathBuf, Vec<u8>),
-        }
         self.guard.writable()?;
-        let under = |f: &FolderPath, base: &FolderPath| f.segments().starts_with(base.segments());
         let name = from
             .segments()
             .last()
             .ok_or_else(|| CoreError::Conflict("the top level cannot be moved".into()))?;
-        if under(to_parent, from) {
+        if to_parent.segments().starts_with(from.segments()) {
             return Err(CoreError::Conflict(format!(
                 "{} is inside {}",
                 folder_label(to_parent),
@@ -638,9 +633,25 @@ impl Vault {
             )));
         }
         let to = FolderPath::new([to_parent.segments(), std::slice::from_ref(name)].concat())?;
-        let rebase = |f: &FolderPath| {
-            FolderPath::new([to.segments(), &f.segments()[from.segments().len()..]].concat())
-        };
+        self.relocate_folder(from, &to, "move")
+    }
+    /// Renames folder `from` to `name` in its parent, as `move_folder` moves it (one batch, one
+    /// commit, undone on failure). Renaming to the same name changes nothing; a name that differs
+    /// only in case, or that a sibling has, is a conflict.
+    pub fn rename_folder(&mut self, from: &FolderPath, name: &str) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let (_, parent) = from
+            .segments()
+            .split_last()
+            .ok_or_else(|| CoreError::Conflict("the top level cannot be renamed".into()))?;
+        let to = FolderPath::new([parent, &[name.to_owned()]].concat())?;
+        if &to == from {
+            return Ok(vec![]);
+        }
+        self.relocate_folder(from, &to, "rename")
+    }
+    /// Files under `from` that did not load: a move or delete would leave them behind.
+    fn refuse_unloaded(&self, from: &FolderPath, verb: &str) -> Result<PathBuf> {
         let dir = folder_settings_file(from)
             .parent()
             .map(Path::to_path_buf)
@@ -653,11 +664,29 @@ impl Vault {
             .collect();
         if !bad.is_empty() {
             return Err(CoreError::Conflict(format!(
-                "cannot move {}: these files did not load, fix or remove them first: {}",
+                "cannot {verb} {}: these files did not load, fix or remove them first: {}",
                 folder_label(from),
                 bad.join(", ")
             )));
         }
+        Ok(dir)
+    }
+    fn relocate_folder(
+        &mut self,
+        from: &FolderPath,
+        to: &FolderPath,
+        verb: &str,
+    ) -> Result<Vec<PathBuf>> {
+        enum Undo {
+            Remove(PathBuf),
+            Write(PathBuf, Vec<u8>),
+        }
+        let under = |f: &FolderPath, base: &FolderPath| f.segments().starts_with(base.segments());
+        let to = to.clone();
+        let rebase = |f: &FolderPath| {
+            FolderPath::new([to.segments(), &f.segments()[from.segments().len()..]].concat())
+        };
+        let dir = self.refuse_unloaded(from, verb)?;
         // (old file, new file, bytes), sorted by old path so a failure part way is deterministic.
         let mut moves = vec![];
         for (f, h) in self.hosts.items.iter().filter(|(f, _)| under(f, from)) {
@@ -708,7 +737,7 @@ impl Vault {
             let body = toml::to_string(&n).map_err(|e| CoreError::Parse(e.to_string()))?;
             tunnels.push((self.guard.read(&rel)?, rel, body));
         }
-        let msg = format!("move: {} → {}", folder_label(from), folder_label(&to));
+        let msg = format!("{verb}: {} → {}", folder_label(from), folder_label(&to));
         let paths: Vec<_> = files
             .iter()
             .flat_map(|(o, n, _)| [o.clone(), n.clone()])
@@ -755,7 +784,7 @@ impl Vault {
                 }
                 v.reload()?;
                 prune_empty_dirs(&v.guard.root.join(&dir));
-                v.commit("folder", "move", paths, None)
+                v.commit("folder", verb, paths, None)
             },
         )
     }
@@ -982,6 +1011,78 @@ impl Vault {
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
         let p = self.hosts.delete(&self.guard, id)?;
         self.commit("host", "delete", p, None)
+    }
+    /// Deletes folder `f` with everything in it as one commit: its hosts, nested folders' settings,
+    /// the secrets those name (TOTP keys, proxy passwords), the hosts' own tunnels and the folders'
+    /// tunnels. Conflict for the top level or when a file under `f` did not load (it would be left
+    /// behind); not found if `f` holds no host or settings. As for every batch, a failure part way
+    /// leaves what was already removed uncommitted.
+    pub fn delete_folder(&mut self, f: &FolderPath) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        if f.segments().is_empty() {
+            return Err(CoreError::Conflict(
+                "the top level cannot be deleted".into(),
+            ));
+        }
+        let dir = self.refuse_unloaded(f, "delete")?;
+        let under = |g: &FolderPath| g.segments().starts_with(f.segments());
+        let hosts: Vec<_> = self
+            .hosts()
+            .filter(|(g, _)| under(g))
+            .map(|(_, h)| h)
+            .collect();
+        let settings: Vec<_> = self.folders.iter().filter(|(g, _)| under(g)).collect();
+        if hosts.is_empty() && settings.is_empty() {
+            return Err(CoreError::NotFound(folder_label(f)));
+        }
+        let ids: Vec<EntityId> = hosts.iter().map(|h| h.id).collect();
+        let secrets: Vec<EntityId> = hosts
+            .iter()
+            .flat_map(|h| {
+                [
+                    h.totp.as_ref().map(|t| t.secret),
+                    h.proxy.as_ref().and_then(|p| p.password),
+                ]
+            })
+            .chain(settings.iter().flat_map(|(_, s)| {
+                [
+                    s.totp.as_ref().map(|t| t.secret),
+                    s.proxy.as_ref().and_then(|p| p.password),
+                ]
+            }))
+            .flatten()
+            .collect();
+        let folders: Vec<FolderPath> = settings.iter().map(|(g, _)| (*g).clone()).collect();
+        let tunnels: Vec<EntityId> = self
+            .tunnels()
+            .filter(|t| {
+                t.host.is_some_and(|h| ids.contains(&h)) || t.folder.as_ref().is_some_and(under)
+            })
+            .map(|t| t.id)
+            .collect();
+        let label = folder_label(f);
+        self.batch(
+            |_| format!("folder: delete {label}"),
+            |v| {
+                for id in ids {
+                    v.delete_host(id)?;
+                }
+                for g in &folders {
+                    let rel = folder_settings_file(g);
+                    v.guard.remove(&rel)?;
+                    v.folders.remove(g);
+                    v.commit("folder", "delete", vec![rel], None)?;
+                }
+                for s in secrets {
+                    v.delete_secret(s)?;
+                }
+                for t in tunnels {
+                    v.delete_tunnel(t)?;
+                }
+                prune_empty_dirs(&v.guard.root.join(&dir));
+                Ok(v.batch.clone().unwrap_or_default())
+            },
+        )
     }
     pub fn put_folder_settings(
         &mut self,

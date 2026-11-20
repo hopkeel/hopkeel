@@ -662,6 +662,29 @@ impl AppState {
         Ok(())
     }
 
+    pub fn rename_folder(&self, from: Vec<String>, name: String) -> Result<()> {
+        let from = folder(from)?;
+        // The new name is one folder name: no separators, not empty.
+        folder(vec![name.clone()])?;
+        self.with(|u| {
+            u.vault.rename_folder(&from, &name)?;
+            Ok(())
+        })?;
+        self.prune_tunnel_runs();
+        Ok(())
+    }
+
+    pub fn delete_folder(&self, path: Vec<String>) -> Result<()> {
+        let f = folder(path)?;
+        let res = self.with(|u| {
+            u.vault.delete_folder(&f)?;
+            Ok(())
+        });
+        // Also after a failure: part of it may have been written.
+        self.prune_tunnel_runs();
+        res
+    }
+
     /// Copies hosts and folders into `target` (see `Vault::copy_entries`); secrets are re-sealed
     /// in core and never leave it.
     pub fn copy_entries(
@@ -958,6 +981,24 @@ pub async fn move_folder(
     to_parent: Vec<String>,
 ) -> Result<()> {
     blocking(state.inner(), move |s| s.move_folder(from, to_parent)).await
+}
+
+/// Renames folder `from` to `name` in its parent (hosts, settings and tunnels with it).
+#[tauri::command]
+#[specta::specta]
+pub async fn rename_folder(
+    state: State<'_, Arc<AppState>>,
+    from: Vec<String>,
+    name: String,
+) -> Result<()> {
+    blocking(state.inner(), move |s| s.rename_folder(from, name)).await
+}
+
+/// Deletes a folder with its hosts, nested folders, their secrets and tunnels, as one commit.
+#[tauri::command]
+#[specta::specta]
+pub async fn delete_folder(state: State<'_, Arc<AppState>>, path: Vec<String>) -> Result<()> {
+    blocking(state.inner(), move |s| s.delete_folder(path)).await
 }
 
 /// Cut / Copy / Paste's Copy: duplicates `hosts` and `folders` into `target` as one commit.

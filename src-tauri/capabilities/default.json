@@ -44,6 +44,8 @@
     "allow-export-ssh-config",
     "allow-move-host",
     "allow-move-folder",
+    "allow-rename-folder",
+    "allow-delete-folder",
     "allow-copy-entries",
     "allow-get-folder-settings",
     "allow-save-folder-settings",
