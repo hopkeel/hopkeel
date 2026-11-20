@@ -1,0 +1,34 @@
+# Sync IT (M3 Task 6): Gitea over TLS from the fixture CA in ./ca (see setup.sh), with its built-in
+# ssh server. Two members, priya and marco, and one empty repo priya/vault, provisioned by setup.sh.
+name: hopkeel-it-gitea
+
+services:
+  gitea:
+    image: gitea/gitea:28.4.0
+    hostname: gitea
+    environment:
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__service__DISABLE_REGISTRATION: "true"
+      GITEA__repository__DEFAULT_BRANCH: main
+      GITEA__server__PROTOCOL: https
+      GITEA__server__DOMAIN: localhost
+      GITEA__server__HTTP_PORT: "3443"
+      GITEA__server__ROOT_URL: https://localhost:3443/
+      GITEA__server__CERT_FILE: /certs/server.pem
+      GITEA__server__KEY_FILE: /certs/server.key
+      GITEA__server__DISABLE_SSH: "false"
+      GITEA__server__START_SSH_SERVER: "true"
+      GITEA__server__SSH_PORT: "2222"
+      GITEA__server__SSH_LISTEN_PORT: "2222"
+      GITEA__log__LEVEL: Warn
+    volumes:
+      - ./ca:/certs:ro
+    ports: ["127.0.0.1:3443:3443", "127.0.0.1:2222:2222"]
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "--cacert", "/certs/ca.pem", "https://localhost:3443/api/healthz"]
+      start_period: 60s
+      start_interval: 1s
+      interval: 10m
+      timeout: 2s
+      retries: 3

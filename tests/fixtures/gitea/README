@@ -1,0 +1,1 @@
+The CA and server key here are intentionally public, test-only fixtures (regenerate with `setup.sh ca`). Never use them anywhere real.

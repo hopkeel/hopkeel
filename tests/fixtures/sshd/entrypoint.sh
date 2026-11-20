@@ -16,5 +16,7 @@ install -m 600 -o otpkey -g otpkey /keys/id_ed25519.pub /home/otpkey/.ssh/author
 # `keys`: key install and rotation tests rewrite this file, so no other test signs in as it.
 install -d -m 700 -o keys -g keys /home/keys/.ssh
 install -m 600 -o keys -g keys /keys/id_ed25519.pub /home/keys/.ssh/authorized_keys
+install -d -m 700 -o git -g git /home/git/.ssh
+install -m 600 -o git -g git /keys/id_ed25519.pub /home/git/.ssh/authorized_keys
 # shellcheck disable=SC2086
 exec /usr/sbin/sshd.pam -D -e $extra
