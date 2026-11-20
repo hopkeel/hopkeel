@@ -1,7 +1,6 @@
-import { Menu } from "@base-ui/react/menu";
 import { useId, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { IconButton } from "../../app/icons";
-import { useMenu } from "../../app/menus";
+import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 import { useHosts } from "../../state/hosts";
 import { type Inherited, hostName } from "./common";
 import "../rail/rail.css";
@@ -37,7 +36,7 @@ export function RouteSection({
 }>) {
   const headId = useId();
   const hosts = useHosts((s) => s.hosts);
-  const menu = useMenu();
+  const menu = useItemMenu();
   // Read out after a move (live region): "bastion-eu moved to step 2 of 3".
   const [said, setSaid] = useState("");
   const own = value !== null || !inherited;
@@ -154,23 +153,24 @@ export function RouteSection({
       </p>
       {own && (
         <div className="route-add">
-          <Menu.Root {...menu.root}>
-            <Menu.Trigger className="btn btn-sm" disabled={addable.length === 0}>
-              Add jump host…
-            </Menu.Trigger>
-            <Menu.Portal>
-              <Menu.Positioner className="rcard-menu-pos" align="start" sideOffset={3}>
-                <Menu.Popup finalFocus={menu.finalFocus} className="rcard-menu route-menu">
-                  {addable.map((h) => (
-                    <Menu.Item key={h.id} className="rcard-mi" onClick={() => set([...hops, h.id])}>
-                      {h.label}
-                    </Menu.Item>
-                  ))}
-                </Menu.Popup>
-              </Menu.Positioner>
-            </Menu.Portal>
-          </Menu.Root>
-          <span className="route-sub">Adds a hop before this host</span>
+          {addable.length ? (
+            <ItemMenu
+              m={menu}
+              items={addable.map((h) => ({ id: h.id, label: h.label, onClick: () => set([...hops, h.id]) }))}
+              label="Add jump host"
+              trigger="Add jump host"
+              triggerClass="btn btn-sm"
+              variant="card"
+              popupClass="route-menu"
+            />
+          ) : (
+            <button type="button" className="btn btn-sm" disabled aria-describedby={`${headId}-none`}>
+              Add jump host
+            </button>
+          )}
+          <span className="route-sub" id={`${headId}-none`}>
+            {addable.length ? "Adds a hop before this host" : "Every other saved host is already on the route"}
+          </span>
         </div>
       )}
       {children && <div className="sec-body">{children}</div>}

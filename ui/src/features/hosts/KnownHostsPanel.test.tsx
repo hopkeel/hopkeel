@@ -17,7 +17,7 @@ it("lists saved host keys and deletes one after confirming", async () => {
   const row = await screen.findByRole("row", { name: /h\.example/ });
   expect(within(row).getByText("SHA256:abc")).toBeInTheDocument();
   expect(within(row).getByText("2222")).toBeInTheDocument();
-  await userEvent.click(within(row).getByRole("button", { name: "Delete" }));
+  await userEvent.click(within(row).getByRole("button", { name: "Delete…" }));
   expect(deleteKnownHost).not.toHaveBeenCalled();
   await userEvent.click(await screen.findByRole("button", { name: "Forget key" }));
   expect(deleteKnownHost).toHaveBeenCalledWith("kh1");
@@ -36,7 +36,7 @@ it("a known host's context menu offers Delete…, from a right-click or Shift+F1
       .map((i) => i.textContent),
   ).toEqual(["Delete…"]);
   await userEvent.keyboard("{Escape}");
-  within(row).getByRole("button", { name: "Delete" }).focus();
+  within(row).getByRole("button", { name: "Delete…" }).focus();
   await userEvent.keyboard("{Shift>}{F10}{/Shift}");
   await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
   expect(await screen.findByRole("button", { name: "Forget key" })).toBeInTheDocument();

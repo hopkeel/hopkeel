@@ -230,7 +230,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     );
   }
 
-  const clip = useHostClipboard({ hosts, folders: allFolders, follow, onError: setErr });
+  const clip = useHostClipboard({ hosts, folders: allFolders, follow, onError: setErr, onNotice: setNotice });
   // The palette's Cut / Copy take the checked hosts, else the current row, else the folder open in the tab.
   const marked = picked.sel.length
     ? { hosts: picked.sel, folders: [] }
@@ -241,13 +241,11 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         : null;
   useClipActions(clip, marked, path);
 
+  // The one copy path (P82): Rust re-seals the copy's secrets; they never pass through the webview.
   async function duplicate(id: string) {
-    setErr(
-      await mutate(async () => {
-        const h = await commands.getHost(id);
-        await commands.saveHost({ ...h, id: null, label: `${h.label} copy` });
-      }),
-    );
+    const h = hosts.find((x) => x.id === id);
+    if (!h) return;
+    setErr(await mutate(() => commands.copyEntries([id], [], h.folder)));
   }
 
   return (

@@ -59,7 +59,7 @@ afterEach(() => {
 
 const frame = () => act(() => new Promise((r) => requestAnimationFrame(() => r(undefined))));
 const over = (id: string) => document.getElementById(`tab-${id}`)?.parentElement?.hasAttribute("data-over");
-const more = () => screen.getByRole("button", { name: /more tabs$/ });
+const more = () => screen.getByRole("button", { name: /more tabs?$/ });
 
 it("with more tabs than room, the right ones collapse into +N; the active one stays visible", async () => {
   // 700 - 30 (New tab) = 670 of room, less +N: Hosts and four tabs at 102 each, then the active one.
@@ -74,6 +74,15 @@ it("with more tabs than room, the right ones collapse into +N; the active one st
   expect(more()).toHaveAttribute("aria-label", "5 more tabs");
   expect(more()).toHaveAttribute("title", "5 more tabs");
   expect(more()).toHaveAttribute("aria-haspopup", "menu");
+});
+
+it("one tab in +N reads 1 more tab", async () => {
+  // 30 (New tab) + 34 (+N) + Hosts and nine tabs at 102: the tenth tab is hidden.
+  room = 30 + 34 + 10 * 102;
+  render(<Shell />);
+  await frame();
+  expect(ids.filter(over)).toHaveLength(1);
+  expect(screen.getByRole("button", { name: "1 more tab" })).toHaveAttribute("title", "1 more tab");
 });
 
 it("everything fits: no +N", async () => {
@@ -111,6 +120,31 @@ it("Ctrl+Tab cycles through every tab, hidden ones included; Ctrl+Shift+Tab goes
   act(() => setActive(ids[9] ?? ""));
   fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
   expect(useUi.getState().active).toBe("hosts");
+});
+
+it("Ctrl+Tab is left alone under an open dialog or in the flyover, but a closing menu does not block it", async () => {
+  act(() => setActive(ids[4] ?? ""));
+  render(<Shell />);
+  await frame();
+  const add = (html: string) => {
+    const el = document.createElement("div");
+    el.innerHTML = html;
+    document.body.append(el);
+    return el;
+  };
+  const dialog = add('<div role="dialog" data-open=""></div>');
+  fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+  expect(useUi.getState().active).toBe(ids[4]);
+  dialog.remove();
+  const fly = add('<div class="flyover"><input /></div>');
+  fireEvent.keyDown(fly.querySelector("input") ?? fly, { key: "Tab", ctrlKey: true });
+  expect(useUi.getState().active).toBe(ids[4]);
+  fly.remove();
+  // A menu playing its exit motion is still in the DOM, without data-open: the key is ours again.
+  const closing = add('<div role="menu"></div>');
+  fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+  expect(useUi.getState().active).toBe(ids[5]);
+  closing.remove();
 });
 
 it("arrow keys skip the hidden tabs", async () => {

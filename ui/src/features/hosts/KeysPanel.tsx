@@ -63,7 +63,10 @@ export function KeysPanel() {
   const usedBy = (k: KeySummary) =>
     k.used_by.map((id) => identities.find((i) => i.id === id)?.label ?? "unknown identity");
   const opener = (id: string) => (d: KeyDialog) => setDlg({ d, id });
-  const menuKey = keys.find((k) => k.id === menu.openFor);
+  // The last key whose menu opened: the menu stays mounted after it closes, so its exit motion plays (as FolderTree).
+  const [lastId, setLastId] = useState<string | null>(null);
+  if (menu.openFor && menu.openFor !== lastId) setLastId(menu.openFor);
+  const menuKey = keys.find((k) => k.id === lastId);
   const dlgKey = keys.find((k) => k.id === dlg?.id);
   const closeDlg = () => setDlg(null);
 

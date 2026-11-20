@@ -95,6 +95,7 @@ export function FolderTree({
   // The folder being renamed in place, and the one to focus once its renamed item shows.
   const [renaming, setRenaming] = useState<string | null>(null);
   const [focusKey, setFocusKey] = useState<string | null>(null);
+  const renamedTo = useRef<string | null>(null);
   // Focus goes back to the renamed folder once its item (under the new path) is in the tree.
   const refocus = (k: string) =>
     k === focusKey
@@ -263,12 +264,14 @@ export function FolderTree({
             name={n.name}
             onSave={async (name) => {
               const e = await actions.onRename(n.path, name);
-              if (!e) setFocusKey(selKey({ kind: "folder", path: [...n.path.slice(0, -1), name] }));
+              if (!e) renamedTo.current = selKey({ kind: "folder", path: [...n.path.slice(0, -1), name] });
               return e;
             }}
-            onDone={() => {
+            onDone={(byKey) => {
               setRenaming(null);
-              setFocusKey((f) => f ?? k);
+              // After a blur the user has put focus somewhere else: leave it there.
+              if (byKey) setFocusKey(renamedTo.current ?? k);
+              renamedTo.current = null;
             }}
           />
         ) : (
@@ -301,8 +304,9 @@ export function FolderTree({
       aria-label="Folders"
       onContextMenu={(e) => {
         if (viaBackdrop(e)) return;
-        // The blank area pastes to the top level (P81); items open their own menu.
-        if (e.target instanceof Element && e.target.closest('[role="treeitem"], button')) return;
+        // The blank area pastes to the top level (P81); folders open their own menu. Recent, Connected, a view and
+        // New view have none, and the webview's native menu stays suppressed there too (A-09).
+        if (e.target instanceof Element && e.target.closest('[role="treeitem"], button')) return e.preventDefault();
         if (!act) return;
         setMenuPath([]);
         menu.onContextMenu()(e);

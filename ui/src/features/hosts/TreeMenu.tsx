@@ -46,7 +46,8 @@ export function treeItems(path: string[], act: FolderActions, clip?: HostClipboa
   ];
 }
 
-/** Renames a tree folder in place: Enter or a blur saves, Esc cancels; an error keeps the field open. */
+/** Renames a tree folder in place: Enter or a blur saves, Esc cancels; an error keeps the field open.
+ * `onDone(byKey)` says whether it ended by Enter or Esc (focus goes back) or by a blur (focus stays). */
 export function FolderNameInput({
   name,
   onSave,
@@ -55,7 +56,7 @@ export function FolderNameInput({
   name: string;
   /** Resolves null on success, else the error to show. */
   onSave: (next: string) => Promise<string | null>;
-  onDone: () => void;
+  onDone: (byKey: boolean) => void;
 }) {
   const [err, setErr] = useState<string | null>(null);
   const [text, setText] = useState(name);
@@ -64,9 +65,10 @@ export function FolderNameInput({
   const shown = err ?? why;
   // Enter then blur (or a blur as the field goes away) must not save twice.
   const busy = useRef(false);
+  const byKey = useRef(false);
   const finish = () => {
     busy.current = true;
-    onDone();
+    onDone(byKey.current);
   };
   async function save(raw: string) {
     if (busy.current) return;
@@ -99,13 +101,18 @@ export function FolderNameInput({
           e.stopPropagation();
           if (e.key === "Enter") {
             e.preventDefault();
+            byKey.current = true;
             void save(e.currentTarget.value);
           } else if (e.key === "Escape") {
             e.preventDefault();
+            byKey.current = true;
             finish();
           }
         }}
-        onBlur={(e) => void save(e.currentTarget.value)}
+        onBlur={(e) => {
+          byKey.current = false;
+          void save(e.currentTarget.value);
+        }}
       />
       {shown && (
         <span id="ti-rename-err" role="alert" className="err rn-err">

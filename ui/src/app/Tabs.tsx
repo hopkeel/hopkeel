@@ -4,6 +4,7 @@ import { THEMES, termFrame, type ThemeId } from "../features/terminal/themes";
 import { isTabPinned, tabIds, useSessions } from "../state/sessions";
 import { tabOrder } from "../state/tabs";
 import { claimMenu, releaseMenu, viaBackdrop } from "./menus";
+import { isMenuKey } from "./ItemMenu";
 import { CLOSE_KEY, IS_MAC } from "./platform";
 import { RouteCard } from "./RouteCard";
 import { TabMenu, type TabMenuTarget } from "./TabMenu";
@@ -23,6 +24,14 @@ export const TOOLS = {
 } as const;
 export type ToolId = keyof typeof TOOLS;
 export const isToolId = (id: string): id is ToolId => Object.prototype.hasOwnProperty.call(TOOLS, id);
+/** The strip's order, for the strip and Ctrl+Tab alike: Hosts, the pinned tabs, the open tools, then the other tabs.
+ * `ids` is `tabOrder` (pinned first), `pinned` how many of them are pinned. */
+export const stripOrder = (ids: readonly string[], pinned: number, tools: readonly ToolId[]) => [
+  HOSTS,
+  ...ids.slice(0, pinned),
+  ...tools,
+  ...ids.slice(pinned),
+];
 
 /** Cmd+1 on macOS, Ctrl+1 elsewhere. */
 export const isHostsShortcut = (e: globalThis.KeyboardEvent) =>
@@ -70,7 +79,7 @@ export function Tabs({
   const ids = useSessions(useShallow((s) => tabOrder(s.sessions)));
   const pinned = useSessions(useShallow((s) => tabIds(s.sessions).filter((id) => isTabPinned(s.sessions, id))));
   const rest = ids.slice(pinned.length);
-  const order = [HOSTS, ...pinned, ...tools, ...rest];
+  const order = stripOrder(ids, pinned.length, tools);
   // Tabs that do not fit before the title-bar actions sit in "+N", mounted but out of the strip.
   const { strip, hidden } = useTabOverflow(order, active);
   const over = (id: string) => hidden.includes(id);
@@ -106,7 +115,7 @@ export function Tabs({
     // The tab, or its ×, has focus: the menu keys open that tab's menu.
     const wrap = document.activeElement?.closest(".tab-wrap");
     const focused = wrap?.querySelector<HTMLElement>('[role="tab"]')?.dataset.tab;
-    if ((e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) && focused && ids.includes(focused)) {
+    if (isMenuKey(e) && focused && ids.includes(focused)) {
       e.preventDefault();
       openMenu(focused, true);
       return;

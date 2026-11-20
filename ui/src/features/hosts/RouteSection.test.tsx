@@ -90,11 +90,18 @@ it("drags a hop onto another to reorder", () => {
 
 it("adds a jump host from the menu, leaving out this host and hops already on the route", async () => {
   render(<Harness start={["b"]} />);
-  await userEvent.click(screen.getByRole("button", { name: "Add jump host…" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add jump host" }));
   const items = (await screen.findAllByRole("menuitem")).map((i) => i.textContent);
   expect(items).toEqual(["jump-db", "extra"]);
   await userEvent.click(screen.getByRole("menuitem", { name: "jump-db" }));
   expect(last).toEqual(["b", "j"]);
+});
+
+it("with every other host already on the route, Add jump host is greyed and says why", () => {
+  render(<Harness start={["b", "j", "x"]} />);
+  const add = screen.getByRole("button", { name: "Add jump host" });
+  expect(add).toBeDisabled();
+  expect(add).toHaveAccessibleDescription("Every other saved host is already on the route");
 });
 
 it("an inherited route is one dimmed block; Override copies it into an editable list", async () => {

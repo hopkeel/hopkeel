@@ -28,7 +28,7 @@ export function MoreTabs({
     if (empty && open) onOpenChange(false);
   }, [empty, open, onOpenChange]);
   if (empty) return null;
-  const say = `${n} more tabs`;
+  const say = `${n} more ${n === 1 ? "tab" : "tabs"}`;
   return (
     // A right-click on the open menu's backdrop reaches here through the portal: hand it to what is under the pointer.
     <span className="tov" onContextMenu={(e) => viaBackdrop(e)}>

@@ -190,6 +190,9 @@ export function setPaneRatio(tab: string, path: PanePath, ratio: number) {
   if (t) patchTree(tab, setRatio(t, path, ratio));
 }
 
+/** Why a pane action (Broadcast…, Close pane) is greyed in a tab that is not split. */
+export const ONE_PANE = "The tab has one pane; split it first.";
+
 /** Closes one pane. The last pane closes the tab, through the same path as Ctrl+W (pinned rule, close prompt). */
 export function closePane(tab: string, id: string) {
   const t = treeFor(tab);

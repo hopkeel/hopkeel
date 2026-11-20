@@ -43,6 +43,7 @@ import {
   isHostsShortcut,
   isNextTabShortcut,
   isPaletteShortcut,
+  stripOrder,
   type ToolId,
 } from "./Tabs";
 import { WorkingOverlay } from "../features/brand/WorkingOverlay";
@@ -54,6 +55,8 @@ import "./app.css";
 import "../features/unlock/unlock.css";
 
 /** The key went to the editor flyover (its fields, or the region itself). */
+/** An open menu; one playing its exit motion has lost `data-open` and no longer holds the keys. */
+const OPEN_MENU = '[role="menu"][data-open]';
 const inFlyover = (e: KeyboardEvent) => e.target instanceof Element && !!e.target.closest(".flyover");
 
 /** Unlocked main layout: title bar with the tabs, plus every tab's view. Session views stay mounted (unmounting closes the SSH session). */
@@ -134,19 +137,18 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       } else if (isNextTabShortcut(e)) {
         // Every tab in strip order, the ones in "+N" too. Not under a modal, in the editor flyover or an open menu:
         // the key is theirs there (left alone, not swallowed).
-        if (document.querySelector(`${OPEN_DIALOG}, [role="menu"]`) || inFlyover(e)) return;
+        if (document.querySelector(`${OPEN_DIALOG}, ${OPEN_MENU}`) || inFlyover(e)) return;
         e.preventDefault();
         const all = useSessions.getState().sessions;
         const open = tabOrder(all);
-        const pinned = open.filter((id) => isTabPinned(all, id));
-        const order = [HOSTS, ...pinned, ...tools, ...open.slice(pinned.length)];
+        const order = stripOrder(open, open.filter((id) => isTabPinned(all, id)).length, tools);
         const next = order[(order.indexOf(current) + (e.shiftKey ? -1 : 1) + order.length) % order.length];
         if (next) selectTab(next);
       } else if (isNewHostShortcut(e) || isSettingsShortcut(e) || isBrowseFilesShortcut(e)) {
         // The palette's own commands, so key and palette share one disabled rule (a no-op when greyed there). Never
         // under a modal, an open menu or typed in the editor flyover; swallowed either way so the webview cannot act.
         e.preventDefault();
-        if (document.querySelector(`${OPEN_DIALOG}, [role="menu"][data-open]`) || inFlyover(e)) return;
+        if (document.querySelector(`${OPEN_DIALOG}, ${OPEN_MENU}`) || inFlyover(e)) return;
         runCommand(isNewHostShortcut(e) ? "host.new" : isSettingsShortcut(e) ? "settings.open" : "files.browse");
       } else if (isHostsShortcut(e)) {
         e.preventDefault();

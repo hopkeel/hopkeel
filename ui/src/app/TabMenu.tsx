@@ -1,10 +1,10 @@
 import { menuReplaced } from "./menus";
 import { Menu } from "@base-ui/react/menu";
 import { useId, useRef } from "react";
-import { closePane, focusedOf, splitPane, usePanes } from "../features/panes/panes";
+import { ONE_PANE, closePane, focusedOf, splitPane, usePanes } from "../features/panes/panes";
 import { useSessions } from "../state/sessions";
 import { setActive } from "../state/ui";
-import { CLOSE_KEY } from "./platform";
+import { CLOSE_KEY, IS_MAC } from "./platform";
 import { MenuNote } from "./ItemMenu";
 
 /** The session tab whose menu is (or was last) open, and whether the keyboard opened it. */
@@ -48,7 +48,6 @@ export function TabMenu({
           note: <MenuNote id={`${uid}-${key}`}>{reason}</MenuNote>,
         }
       : { props: { disabled: false }, note: null };
-  const ONE_PANE = "The tab has one pane; split it first.";
   const broadcast = why("bc", "Broadcast…", !split && ONE_PANE);
   const closePaneWhy = why("cp", "Close pane", !split && ONE_PANE);
   const closeTab = why("ct", "Close tab", isPinned && "Unpin the tab to close it.");
@@ -142,8 +141,13 @@ export function TabMenu({
                   {closePaneWhy.note}
                 </Menu.Item>
                 <Menu.Separator className="tab-menu-sep" />
-                <Menu.Item className="tab-mi" {...closeTab.props} onClick={() => onClose(id)}>
-                  Close tab<kbd>{CLOSE_KEY}</kbd>
+                <Menu.Item
+                  className="tab-mi"
+                  {...closeTab.props}
+                  aria-keyshortcuts={IS_MAC ? "Meta+W" : "Control+W"}
+                  onClick={() => onClose(id)}
+                >
+                  Close tab<kbd aria-hidden="true">{CLOSE_KEY}</kbd>
                   {closeTab.note}
                 </Menu.Item>
                 <Menu.Item className="tab-mi" onClick={() => closeAll(order.filter((x) => x !== id))}>

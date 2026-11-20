@@ -13,10 +13,13 @@ import { type EnvEditor, useEnvEditor } from "./useEnvEditor";
 let ed: EnvEditor;
 function Harness({ env }: { env: Record<string, EnvVar> }) {
   const e = useEnvEditor();
-  ed = e;
+  // The test reads the editor after each render.
+  useEffect(() => {
+    ed = e;
+  });
   const { reset } = e;
-  // oxlint-disable-next-line react-hooks/exhaustive-deps -- loads once, like an editor's fetch
-  useEffect(() => reset(env), []);
+  // Loads once, like an editor's fetch: `reset` is stable and each test renders one `env`.
+  useEffect(() => reset(env), [reset, env]);
   return (
     <EnvSection
       ed={e}

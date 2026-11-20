@@ -615,3 +615,52 @@ it("after a folder delete the tab shows its parent, and an editor on the folder 
   );
   expect(useUi.getState().editor).toBeNull();
 });
+
+it("Duplicate copies the host in Rust (secrets re-sealed there), into its own folder", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await screen.findByRole("treeitem", { name: /^All hosts/ }));
+  fireEvent.contextMenu(await screen.findByRole("row", { name: /^db-1\b/ }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
+  // getHost/saveHost would carry a sealed variable's `keep` to a new owner, which the backend refuses.
+  await waitFor(() => expect(commands.copyEntries).toHaveBeenCalledWith(["h1"], [], ["prod"]));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("a rename saved by a click elsewhere leaves focus where the user clicked", async () => {
+  vi.mocked(commands.renameFolder).mockClear();
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  await press(tree("staging"), "{F2}");
+  // The name is unchanged, so the folder's item comes back at once: focus must stay on the filter.
+  const input = await screen.findByRole("textbox", { name: "Folder name" });
+  const filter = screen.getByRole("searchbox", { name: "Filter hosts" });
+  await userEvent.click(filter);
+  await waitFor(() => expect(input).not.toBeInTheDocument());
+  expect(filter).toHaveFocus();
+  expect(commands.renameFolder).not.toHaveBeenCalled();
+});
+
+it("a cut folder pasted elsewhere reports its note as a status, not an error", async () => {
+  vi.mocked(commands.listViews).mockResolvedValue([{ id: "v1", label: "Prod view", query: "folder:prod" }]);
+  try {
+    render(<HostsTab onOpenTool={() => {}} />);
+    await screen.findByRole("row", { name: /^db-1\b/ });
+    await screen.findByRole("treeitem", { name: /^Prod view/ });
+    await press(tree("prod"), "{Control>}x{/Control}");
+    await press(tree("staging"), "{Control>}v{/Control}");
+    await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["prod"], ["staging"]));
+    expect(await screen.findByText(/Prod view still filters on prod/)).toHaveAttribute("role", "status");
+    expect(screen.queryByRole("alert")).toBeNull();
+  } finally {
+    vi.mocked(commands.listViews).mockResolvedValue([]);
+  }
+});
+
+it("a right-click on Recent, Connected or a view gets no native menu", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  // fireEvent returns false when the event's default was prevented.
+  expect(fireEvent.contextMenu(screen.getByRole("treeitem", { name: /^Recent/ }))).toBe(false);
+  expect(fireEvent.contextMenu(screen.getByRole("treeitem", { name: /^Connected/ }))).toBe(false);
+  expect(fireEvent.contextMenu(screen.getByRole("button", { name: "New view" }))).toBe(false);
+});

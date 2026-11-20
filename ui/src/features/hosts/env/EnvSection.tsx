@@ -1,7 +1,7 @@
 import { useId, useState, type ClipboardEvent } from "react";
 import { commands, type EnvOwner } from "../../../bindings";
 import { errText } from "../../../state/hosts";
-import { type EnvRow, copyable, mergePaste, pasteNote, rowError } from "./envRows";
+import { type EnvRow, cellPasteNote, copyable, mergePaste, pasteNote, rowError } from "./envRows";
 import { envFileText, parseEnvText } from "./envText";
 import { copyText } from "../../../app/clipboard";
 import { InfoTip } from "../../../app/InfoTip";
@@ -67,7 +67,7 @@ export function EnvSection({
       e.preventDefault();
       const m = mergePaste(rows, parseEnvText(text), id);
       setRows(m.rows);
-      setNote(pasteNote(m));
+      setNote(cellPasteNote(m));
     },
   };
 

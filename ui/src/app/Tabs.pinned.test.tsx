@@ -110,6 +110,8 @@ it("the ContextMenu key opens the tab menu on its first item; Esc closes it and 
     "Close other tabs",
     "Close tabs to the right",
   ]);
+  // The shortcut is shown, not read as part of the name; it is the item's aria-keyshortcuts.
+  expect(within(menu).getByRole("menuitem", { name: "Close tab" })).toHaveAttribute("aria-keyshortcuts", "Control+W");
   await vi.waitFor(() => expect(items[0]).toHaveFocus());
   await userEvent.keyboard("{Escape}");
   await vi.waitFor(() => expect(screen.queryByRole("menu")).toBeNull());

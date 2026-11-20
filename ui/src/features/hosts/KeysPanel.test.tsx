@@ -175,7 +175,8 @@ it("a key row's context menu (right-click or Shift+F10) has the ⋯ menu's items
   expect(names(await screen.findByRole("menu", { name: "Actions for key ops-2020" }))).toEqual(dots);
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
-  row.focus();
+  // The menu stays mounted, so its close hands focus back to the row it opened on.
+  await waitFor(() => expect(row).toHaveFocus());
   await userEvent.keyboard("{Shift>}{F10}{/Shift}");
   const menu = await screen.findByRole("menu", { name: "Actions for key ops-2020" });
   await waitFor(() => expect(within(menu).getAllByRole("menuitem")[1]).toHaveFocus());

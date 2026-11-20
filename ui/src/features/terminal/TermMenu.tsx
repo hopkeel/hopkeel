@@ -1,7 +1,7 @@
 import type { MenuItem } from "../../app/ItemMenu";
 import { IS_MAC } from "../../app/platform";
 import { keyOf } from "../../app/shortcuts";
-import { paneMoves, splitPane, usePanes } from "../panes/panes";
+import { ONE_PANE, paneMoves, splitPane, usePanes } from "../panes/panes";
 import { termActions } from "./termActions";
 
 /** Shown only where the key works today: macOS's ⌘C / ⌘V reach the webview's own copy and paste (A-06). */
@@ -35,7 +35,7 @@ export function termMenuItems(sessionId: string, tab: string | null): MenuItem[]
             id: "bc",
             label: "Broadcast…",
             onClick: () => usePanes.setState({ picking: tab }),
-            ...(split ? {} : { disabled: "The tab has one pane; split it first." }),
+            ...(split ? {} : { disabled: ONE_PANE }),
           },
         ]
       : []),

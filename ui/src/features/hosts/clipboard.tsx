@@ -74,12 +74,15 @@ export function useHostClipboard({
   folders,
   follow,
   onError,
+  onNotice,
 }: {
   hosts: readonly HostSummary[];
   /** Every folder that exists, as "a/b" paths. */
   folders: readonly string[];
   follow: (from: string[], to: string[]) => void;
   onError: (msg: string | null) => void;
+  /** A move that worked but has something to say (a view still filters on the old path). */
+  onNotice: (msg: string) => void;
 }) {
   const [clip, setClip] = useState<Clip | null>(null);
   const locks = useUi((s) => s.locks);
@@ -125,10 +128,12 @@ export function useHostClipboard({
     // Cut: the clipboard clears even when part of the paste fails; what stays where it was is said.
     setClip(null);
     const msgs: string[] = [];
+    const notes: string[] = [];
     for (const f of clip.folders) {
       if (same(parent(f), to)) continue;
       const r = await moveFolderTo([...f], to);
-      if (r.msg) msgs.push(r.msg);
+      // With `to` the move worked, and its msg is a note; without it the msg is the failure.
+      if (r.msg) (r.to ? notes : msgs).push(r.msg);
       if (r.to) follow([...f], r.to);
     }
     if (clip.hosts.length) {
@@ -136,6 +141,7 @@ export function useHostClipboard({
       if (r) msgs.push(r);
     }
     onError(msgs.join(" ") || null);
+    if (notes.length) onNotice(notes.join(" "));
   }
 
   return {

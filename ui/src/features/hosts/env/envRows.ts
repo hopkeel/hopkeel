@@ -100,6 +100,12 @@ export const pasteNote = (m: Merged) =>
     .filter(Boolean)
     .join(" · ");
 
+/** A paste into a cell shows no list, so its note counts the unreadable lines (P101: none dropped silently). */
+export const cellPasteNote = (m: Merged) =>
+  [pasteNote(m), m.bad.length && `${plural(m.bad.length, "line", "lines")} not read (Paste .env… lists them)`]
+    .filter(Boolean)
+    .join(" · ");
+
 /** The Paste .env… dialog's preview: "Adds 5 · updates 1 · seals 2". */
 export const previewText = (m: Merged) =>
   [m.added && `Adds ${m.added}`, m.updated && `updates ${m.updated}`, m.sealed && `seals ${m.sealed}`]

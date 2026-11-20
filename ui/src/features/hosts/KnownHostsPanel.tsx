@@ -60,7 +60,7 @@ export function KnownHostsPanel() {
               <td className="mono">{k.fingerprint}</td>
               <td>
                 <button className="btn btn-sm btn-danger" onClick={() => setDel(k)}>
-                  Delete
+                  Delete…
                 </button>
                 <ItemMenu
                   m={menu}

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { parseEnvText } from "./envText";
-import { type EnvRow, fromForm, mergePaste, pasteNote, previewText, rowError, toForm } from "./envRows";
+import { type EnvRow, cellPasteNote, fromForm, mergePaste, pasteNote, previewText, rowError, toForm } from "./envRows";
 
 const v = (name: string, value: string | null, sealed = false, keep: string | null = null): EnvRow => ({
   id: name,
@@ -65,6 +65,12 @@ describe("mergePaste", () => {
     expect([m.added, m.updated, m.sealed]).toEqual([2, 2, 1]);
     expect(pasteNote(m)).toBe("Added 2 variables from pasted text · Updated 2 · Sealed 1 value that looks secret");
     expect(previewText(m)).toBe("Adds 2 · updates 2 · seals 1");
+  });
+
+  it("a cell paste's note counts the lines it could not read", () => {
+    const m = mergePaste([], parseEnvText('A=1\nB=2\nKEY="abc'));
+    expect(cellPasteNote(m)).toBe("Added 2 variables from pasted text · 1 line not read (Paste .env… lists them)");
+    expect(cellPasteNote(mergePaste([], parseEnvText("x\ny")))).toBe("2 lines not read (Paste .env… lists them)");
   });
 
   it("leaves unreadable lines out and lists them by number", () => {
