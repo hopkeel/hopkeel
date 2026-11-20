@@ -38,3 +38,9 @@ it("the copied status counts folders and hosts", () => {
   expect(copiedText({ mode: "copy", hosts: ["a", "b", "c"], folders: [] })).toBe("3 hosts copied");
   expect(copiedText(cut([["a"]]))).toBe("");
 });
+
+it("a cut folder's name clash ignores case (one folder on a case-insensitive file system)", () => {
+  expect(pasteRefusal(cut([["prod", "db"]]), ["staging"], ["staging/DB/x"], "personal")).toBe(
+    "staging already has a folder named db.",
+  );
+});

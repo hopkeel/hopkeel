@@ -340,3 +340,27 @@ it("Ctrl+V on an item that is not a folder (Recent) pastes to the top level", as
   await press(tree("Recent"), "{Control>}v{/Control}");
   await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", []));
 });
+
+// P87: Cut, Copy and Paste are palette commands too, on the Hosts tab's selection, hidden when they can't work.
+it("the palette's Cut, Copy and Paste act on the Hosts tab's selection and are hidden when they can't work", async () => {
+  const { listCommands } = await import("../palette/commands");
+  const cmd = (title: string) => listCommands().find((c) => c.title === title);
+  useUi.setState({ active: "hosts" });
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  // Nothing selected, nothing marked: none of them.
+  expect([cmd("Cut"), cmd("Copy"), cmd("Paste")]).toEqual([undefined, undefined, undefined]);
+  fireEvent.click(screen.getByRole("row", { name: /^db-1\b/ }));
+  expect(cmd("Cut")?.shortcut).toBe("Ctrl+X");
+  expect(cmd("Copy")?.shortcut).toBe("Ctrl+C");
+  act(() => void cmd("Cut")?.run());
+  expect(screen.getByRole("row", { name: /^db-1\b/ })).toHaveAttribute("data-cut", "true");
+  // Into the folder open in the tab (here the top level).
+  expect(cmd("Paste")?.shortcut).toBe("Ctrl+V");
+  await act(async () => cmd("Paste")?.run());
+  await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", []));
+  // Another tab is active: hidden.
+  act(() => useUi.setState({ active: "other" }));
+  expect(cmd("Copy")).toBeUndefined();
+  act(() => useUi.setState({ active: "hosts" }));
+});

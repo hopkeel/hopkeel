@@ -13,6 +13,7 @@ import { openEditor, resetOnLock, setCardsOpen, toggleRail, useUi } from "../../
 import { listSideViews, type SideViewCtx } from "../sidepane/views";
 import { addView, sideCtxFor, togglePane } from "../sidepane/useSidePane";
 import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
+import { clipActions, KEYS as CLIP_KEYS } from "../hosts/clipboard";
 
 export type Command = {
   id: string;
@@ -22,6 +23,8 @@ export type Command = {
   run: () => void | Promise<unknown>;
   /** Shown but not runnable while this returns true. */
   disabled?: () => boolean;
+  /** Left out of the list while this returns true (it can't work here, A-09). */
+  hidden?: () => boolean;
 };
 
 const registry = new Map<string, Command>();
@@ -42,7 +45,7 @@ const viewCommands = (): Command[] =>
       if (ctx) addView(ctx, v.id);
     },
   }));
-export const listCommands = () => [...registry.values(), ...viewCommands()];
+export const listCommands = () => [...registry.values(), ...viewCommands()].filter((c) => !c.hidden?.());
 
 /** Opens the rail if needed, then the Cards… checklist of the active tab, if that tab has a rail (Hosts or a session). */
 export const showCards = () => {
@@ -100,6 +103,20 @@ registerCommand({
   disabled: () => useRuns.getState().selected.length === 0,
   run: () => openRunDialog(useRuns.getState().selected),
 });
+// P87: the Hosts tab's Cut / Copy / Paste, so their shortcuts can be found (A-06).
+for (const [k, title, key, what] of [
+  ["cut", "Cut", "x", "move"],
+  ["copy", "Copy", "c", "duplicate"],
+  ["paste", "Paste", "v", "move duplicate"],
+] as const)
+  registerCommand({
+    id: `hosts.${k}`,
+    title,
+    keywords: ["clipboard", "host", "folder", what],
+    shortcut: CLIP_KEYS[key],
+    hidden: () => useUi.getState().active !== "hosts" || !clipActions()[k],
+    run: () => clipActions()[k]?.(),
+  });
 registerCommand({
   id: "import.ssh",
   title: "Import ~/.ssh/config",

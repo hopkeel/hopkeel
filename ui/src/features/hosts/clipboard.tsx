@@ -1,11 +1,11 @@
 import { Menu } from "@base-ui/react/menu";
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import { commands, type HostSummary } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import { IS_MAC } from "../../app/platform";
 import { errText, useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
-import { moveFolderTo, moveHostsTo, within } from "./FolderTree";
+import { moveFolderTo, moveHostsTo, within } from "./moves";
 
 /** File-explorer Cut / Copy / Paste of hosts and folders (P81, P82). */
 export type Clip = { mode: "cut" | "copy"; hosts: readonly string[]; folders: readonly (readonly string[])[] };
@@ -13,7 +13,7 @@ export type Clip = { mode: "cut" | "copy"; hosts: readonly string[]; folders: re
 export type PasteAt = { folder: readonly string[]; host?: string };
 
 export const CUT_DESC = "Cut — paste to move";
-const KEYS = IS_MAC ? { x: "⌘X", c: "⌘C", v: "⌘V" } : { x: "Ctrl+X", c: "Ctrl+C", v: "Ctrl+V" };
+export const KEYS = IS_MAC ? { x: "⌘X", c: "⌘C", v: "⌘V" } : { x: "Ctrl+X", c: "Ctrl+C", v: "Ctrl+V" };
 const ARIA_MOD = IS_MAC ? "Meta" : "Control";
 const same = (a: readonly string[], b: readonly string[]) => a.join("/") === b.join("/");
 const parent = (f: readonly string[]) => f.slice(0, -1);
@@ -49,7 +49,9 @@ export function pasteRefusal(
   const inside = clip.folders.find((f) => within([...target], [...f]));
   if (inside) return `Can't paste ${inside.join("/")} into ${target.join("/")} — that's inside it.`;
   if (clip.mode !== "cut") return null;
-  const taken = (to: string[]) => folders.some((x) => within(x.split("/"), to));
+  // Without case: on a case-insensitive file system DB and db are one folder (the backend refuses it too).
+  const lower = (p: readonly string[]) => p.map((x) => x.toLowerCase());
+  const taken = (to: string[]) => folders.some((x) => within(lower(x.split("/")), lower(to)));
   const clash = clip.folders.find((f) => !same(parent(f), target) && taken([...target, ...f.slice(-1)]));
   return clash ? `${target.join("/") || root} already has a folder named ${clash[clash.length - 1]}.` : null;
 }
@@ -186,5 +188,31 @@ export function ClipItems({
         </Menu.Item>
       )}
     </>
+  );
+}
+
+/** The palette's Cut, Copy and Paste (P87): what each would do on the Hosts tab right now; absent when it can't. */
+type ClipActions = { cut?: () => void; copy?: () => void; paste?: () => void };
+let actions: ClipActions = {};
+export const clipActions = (): Readonly<ClipActions> => actions;
+
+/**
+ * Publishes the tab's Cut / Copy / Paste for the palette: `marked` is what Cut and Copy take (the selection), `target`
+ * where Paste lands (the folder open in the tab). The tab stays mounted, so this lives as long as it does.
+ */
+export function useClipActions(clip: HostClipboard, marked: Pick<Clip, "hosts" | "folders"> | null, target: string[]) {
+  // Every render: the closures read this render's selection.
+  useEffect(() => {
+    actions = {
+      cut: marked ? () => clip.cut(marked) : undefined,
+      copy: marked ? () => clip.copy(marked) : undefined,
+      paste: pasteShown(clip.clip, { folder: target }) ? () => void clip.paste(target) : undefined,
+    };
+  });
+  useEffect(
+    () => () => {
+      actions = {};
+    },
+    [],
   );
 }

@@ -6,8 +6,9 @@ import { useSessions } from "../../state/sessions";
 import { onOpenEditor, requestEditor } from "../../state/ui";
 import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
-import { FolderTree, selKey, within, type Sel } from "./FolderTree";
-import { useHostClipboard } from "./clipboard";
+import { FolderTree, selKey, type Sel } from "./FolderTree";
+import { within } from "./moves";
+import { useClipActions, useHostClipboard } from "./clipboard";
 import { splitPath } from "./HostEditor";
 import { HostTable } from "./HostTable";
 import { ExportDialog } from "./ExportDialog";
@@ -200,6 +201,15 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   }
 
   const clip = useHostClipboard({ hosts, folders: allFolders, follow, onError: setErr });
+  // The palette's Cut / Copy take the checked hosts, else the current row, else the folder open in the tab.
+  const marked = picked.sel.length
+    ? { hosts: picked.sel, folders: [] }
+    : picked.current
+      ? { hosts: [picked.current], folders: [] }
+      : path.length
+        ? { hosts: [], folders: [path] }
+        : null;
+  useClipActions(clip, marked, path);
 
   async function duplicate(id: string) {
     setErr(
