@@ -90,6 +90,13 @@ pub(crate) struct World {
     pub prod_key_secret: EntityId,
     pub prod_totp_secret: EntityId,
     pub stg_secret: EntityId,
+    /// Secrets nothing references, made by the prod and the staging editor.
+    pub orphan_of_prod: EntityId,
+    pub orphan_of_staging: EntityId,
+    /// An identity nothing references, with `orphan_of_prod` as its password.
+    pub orphan_identity: EntityId,
+    /// Secret → the person who made it.
+    pub creators: BTreeMap<EntityId, EntityId>,
 }
 
 impl World {
@@ -131,6 +138,13 @@ impl World {
         let id_prod = identity("prod", AuthMethod::Key { key: key.id });
         let id_stg = identity("stg", AuthMethod::Password { secret: stg_secret });
         let id_folder = identity("folder", AuthMethod::Agent);
+        let (orphan_of_prod, orphan_of_staging) = (EntityId::new(), EntityId::new());
+        let id_orphan = identity(
+            "orphan",
+            AuthMethod::Password {
+                secret: orphan_of_prod,
+            },
+        );
         let mut web = host("web", "web.prod.example");
         web.identity = Some(id_prod.id);
         web.totp = Some(TotpConfig {
@@ -183,12 +197,20 @@ impl World {
         put("identities/prod.toml".into(), ser(&id_prod));
         put("identities/stg.toml".into(), ser(&id_stg));
         put("identities/folder.toml".into(), ser(&id_folder));
+        put("identities/orphan.toml".into(), ser(&id_orphan));
         put("keys/prod-key.toml".into(), ser(&key));
         put("tunnels/web-db.toml".into(), ser(&tunnel));
         put("known_hosts/web.toml".into(), ser(&known));
-        for s in [prod_key_secret, prod_totp_secret, stg_secret] {
+        for s in [
+            prod_key_secret,
+            prod_totp_secret,
+            stg_secret,
+            orphan_of_prod,
+            orphan_of_staging,
+        ] {
             put(format!("secrets/{s}.age"), "sealed".into());
         }
+        let creators = BTreeMap::from([(orphan_of_prod, prod.id), (orphan_of_staging, staging.id)]);
         let policy = Policy::load(&tree).unwrap();
         assert!(policy.errors.is_empty(), "{:?}", policy.errors);
         World {
@@ -205,7 +227,16 @@ impl World {
             prod_key_secret,
             prod_totp_secret,
             stg_secret,
+            orphan_of_prod,
+            orphan_of_staging,
+            orphan_identity: id_orphan.id,
+            creators,
         }
+    }
+
+    /// `creators` as `may_write`'s lookup.
+    pub(crate) fn creator(&self) -> impl Fn(EntityId) -> Result<Option<EntityId>> + '_ {
+        |s| Ok(self.creators.get(&s).copied())
     }
 }
 

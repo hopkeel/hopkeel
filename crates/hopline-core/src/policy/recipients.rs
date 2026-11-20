@@ -58,51 +58,64 @@ pub fn readers_of(
     Ok(out.into_values().collect())
 }
 
-/// The person who first added `path` as of `at`: the OLDEST change in which the file appears
-/// while no parent has it and that carries a manifest bound to that change (listing `path` with
-/// the change's own sha256 of it, and the change's own parents). Unsigned or unbound changes
-/// are skipped, so deleting and re-adding a file, or copying a manifest onto another change,
-/// never makes someone its creator. None when no such change exists or its signature does not
-/// verify against the device `p` lists for it; a manifest that does not parse is an error.
+/// The person who added `path` as of `at`, when that is certain. The adders are the changes
+/// that have the file while none of their parents does (signed or not). There must be one
+/// adder that is an ancestor of every other (with forks, the order of unrelated changes is up to
+/// whoever made them), and it must carry a manifest bound to it: listing `path` with the
+/// change's own sha256 of it and the change's own parents, signed by the device `p` lists for
+/// it. Otherwise None (the admins only). So deleting and re-adding a file, adding it on a fork,
+/// or copying a manifest onto another change never makes someone its creator. A manifest on that
+/// earliest adder that does not parse is an error.
 pub fn creator_of(
     p: &Policy,
     store: &dyn VaultStore,
     at: &ChangeId,
     path: &str,
 ) -> Result<Option<EntityId>> {
+    let mut adders = vec![];
     for c in store.range(None, at)? {
-        let Some(bytes) = store.read_at(&c, path)? else {
+        if store.read_at(&c, path)?.is_none() {
             continue;
-        };
-        let parents = store.parents(&c)?;
+        }
         let mut existed = false;
-        for parent in &parents {
-            existed |= store.read_at(parent, path)?.is_some();
+        for parent in store.parents(&c)? {
+            existed |= store.read_at(&parent, path)?.is_some();
         }
-        if existed {
-            continue;
+        if !existed {
+            adders.push(c);
         }
-        let signed = match extract(&store.message(&c)?) {
-            None => continue,
-            Some(s) => s?,
-        };
-        let m = &signed.manifest;
-        let sha = data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(&bytes));
-        let bound = m.parents.iter().eq(parents.iter().map(|x| &x.0))
-            && m.files
-                .iter()
-                .any(|f| f.path == path && f.sha256.as_deref() == Some(sha.as_str()));
-        if !bound {
-            continue;
+    }
+    let mut first = None;
+    for e in &adders {
+        let mut earliest = true;
+        for o in &adders {
+            earliest &= store.is_ancestor(e, o)?;
         }
-        let verified = p
-            .member(m.person)
+        if earliest {
+            first = Some(e);
+            break;
+        }
+    }
+    let Some(e) = first else {
+        return Ok(None);
+    };
+    let Some(signed) = extract(&store.message(e)?).transpose()? else {
+        return Ok(None);
+    };
+    let m = &signed.manifest;
+    let bytes = store.read_at(e, path)?.unwrap_or_default();
+    let sha = data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(&bytes));
+    let parents = store.parents(e)?;
+    let bound = m.parents.iter().eq(parents.iter().map(|x| &x.0))
+        && m.files
+            .iter()
+            .any(|f| f.path == path && f.sha256.as_deref() == Some(sha.as_str()));
+    let verified = bound
+        && p.member(m.person)
             .and_then(|x| x.devices.iter().find(|d| d.id == m.device))
             .and_then(|d| ssh_key::PublicKey::from_openssh(&d.ssh).ok())
             .is_some_and(|k| signed.verify_signature(&k).is_ok());
-        return Ok(verified.then_some(m.person));
-    }
-    Ok(None)
+    Ok(verified.then_some(m.person))
 }
 
 #[cfg(test)]

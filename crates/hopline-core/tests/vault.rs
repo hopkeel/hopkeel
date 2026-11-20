@@ -2272,6 +2272,21 @@ mod signed {
         path: &str,
         tamper: fn(&mut Manifest),
     ) -> ChangeId {
+        let parents = store.head().unwrap().into_iter().map(|c| c.0).collect();
+        let sha = fs::read(root.join(path)).ok().map(|b| hex(&b));
+        let msg = signed_message(vault, who, parents, path, sha, tamper);
+        store.commit(&[PathBuf::from(path)], &msg, None).unwrap()
+    }
+
+    /// A commit message whose manifest, signed by `who`, lists `path` with `sha256`.
+    fn signed_message(
+        vault: EntityId,
+        who: &KeyStore,
+        parents: Vec<String>,
+        path: &str,
+        sha256: Option<String>,
+        tamper: fn(&mut Manifest),
+    ) -> String {
         let mut m = Manifest {
             format: 1,
             kind: Kind::Change,
@@ -2280,22 +2295,19 @@ mod signed {
             device: who.device_id(),
             time: 1,
             summary: "s".into(),
-            parents: store.head().unwrap().into_iter().map(|c| c.0).collect(),
+            parents,
             files: vec![FileHash {
                 path: path.into(),
-                sha256: fs::read(root.join(path)).ok().map(|b| hex(&b)),
+                sha256,
             }],
             endorses: None,
         };
         tamper(&mut m);
-        let signed = Signed::sign(m, who).unwrap();
-        store
-            .commit(&[PathBuf::from(path)], &embed("s", &signed), None)
-            .unwrap()
+        embed("s", &Signed::sign(m, who).unwrap())
     }
 
     #[test]
-    fn creator_is_the_oldest_signed_change_bound_to_its_commit() {
+    fn creator_is_the_one_earliest_adder_signed_and_bound() {
         let d = TempDir::new().unwrap();
         let (_k1, alice) = keys();
         let (_k2, mallory) = keys();
@@ -2370,5 +2382,54 @@ mod signed {
             )
             .unwrap();
         assert!(creator_of(&policy, &store, &head, &p).is_err());
+
+        // A fork: Alice and Mallory each add the same file on a branch of their own, both
+        // signed and bound. Neither is earlier than the other: unknown, whatever the order.
+        let repo = git2::Repository::open(d.path()).unwrap();
+        let base = store.head().unwrap().unwrap();
+        let f = format!("secrets/{}.age", EntityId::new());
+        fs::write(d.path().join(&f), b"f").unwrap();
+        let x = signed_commit(&mut store, d.path(), vid, &alice, &f, |_| {});
+        let xc = repo
+            .find_commit(git2::Oid::from_str(&x.0).unwrap())
+            .unwrap();
+        let basec = repo
+            .find_commit(git2::Oid::from_str(&base.0).unwrap())
+            .unwrap();
+        let sig = git2::Signature::now("t", "t@t").unwrap();
+        let msg = signed_message(
+            vid,
+            &mallory,
+            vec![base.0.clone()],
+            &f,
+            Some(hex(b"f")),
+            |_| {},
+        );
+        let y = repo
+            .commit(None, &sig, &sig, &msg, &xc.tree().unwrap(), &[&basec])
+            .unwrap();
+        let yc = repo.find_commit(y).unwrap();
+        for parents in [[&xc, &yc], [&yc, &xc]] {
+            let m = repo
+                .commit(None, &sig, &sig, "merge", &xc.tree().unwrap(), &parents)
+                .unwrap();
+            let m = ChangeId(m.to_string());
+            assert_eq!(creator_of(&policy, &store, &m, &f).unwrap(), None);
+        }
+
+        // An unsigned first add, then a signed re-add: the earliest adder is unsigned, so
+        // unknown (admins only), not the re-adder.
+        let g = format!("secrets/{}.age", EntityId::new());
+        fs::write(d.path().join(&g), b"g").unwrap();
+        store
+            .commit(&[PathBuf::from(&g)], "plain add", None)
+            .unwrap();
+        fs::remove_file(d.path().join(&g)).unwrap();
+        store
+            .commit(&[PathBuf::from(&g)], "plain delete", None)
+            .unwrap();
+        fs::write(d.path().join(&g), b"g").unwrap();
+        let head = signed_commit(&mut store, d.path(), vid, &alice, &g, |_| {});
+        assert_eq!(creator_of(&policy, &store, &head, &g).unwrap(), None);
     }
 }

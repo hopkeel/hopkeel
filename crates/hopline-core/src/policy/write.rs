@@ -32,10 +32,14 @@ use crate::Result;
 /// - What a host, folder settings, identity or key file newly reaches (through every reference,
 ///   jumps included) must pass the test a direct edit of each newly reached file would face,
 ///   ignoring this file's own old references; a newly reached jump host needs editor on its
-///   folder. Something not in the tree before is free to reference.
+///   folder. Something not in the tree before is free to reference. An existing secret nothing
+///   else references may be newly reached only by its creator (`creator`, see
+///   [`super::creator_of`]), so attaching it cannot widen who it is sealed to.
 /// - An entity id the file carries that another file of its kind already carries: that file
 ///   must also be writable by the signer (the loader drops every file of a duplicated id).
-/// - A path that equals another existing path but for case is refused.
+/// - A path that equals another existing path but for case is refused, and so is one with a
+///   segment that is not ASCII or not a valid new folder name (`validate_new_segment`): a
+///   filesystem could alias it to another (Unicode normalisation, a trailing dot or space).
 pub fn may_write(
     p: &Policy,
     signer: &Member,
@@ -43,23 +47,50 @@ pub fn may_write(
     path: &str,
     before: &dyn Tree,
     after: &dyn Tree,
+    creator: &dyn Fn(EntityId) -> Result<Option<EntityId>>,
 ) -> Result<bool> {
-    check(p, signer, signer_device, path, before, after, true)
+    let c = Ctx {
+        p,
+        signer,
+        device: signer_device,
+        before,
+        after,
+        creator,
+    };
+    check(&c, path, true)
 }
 
-fn check(
-    p: &Policy,
-    signer: &Member,
-    signer_device: &Device,
-    path: &str,
-    before: &dyn Tree,
-    after: &dyn Tree,
-    dups: bool,
-) -> Result<bool> {
+/// Everything one `may_write` call is about.
+#[derive(Clone, Copy)]
+struct Ctx<'a> {
+    p: &'a Policy,
+    signer: &'a Member,
+    device: &'a Device,
+    before: &'a dyn Tree,
+    after: &'a dyn Tree,
+    /// A secret's creator.
+    creator: &'a dyn Fn(EntityId) -> Result<Option<EntityId>>,
+}
+
+fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
+    let Ctx {
+        p,
+        signer,
+        device: signer_device,
+        before,
+        after,
+        ..
+    } = *c;
     if p.member(signer.id).is_some_and(|m| m.role == Role::Admin) {
         return Ok(true);
     }
     let rule = Rule { p, who: signer.id };
+    if !path
+        .split('/')
+        .all(|s| s.is_ascii() && validate_new_segment(s).is_ok())
+    {
+        return Ok(false);
+    }
     let Some((top, rest)) = path.split_once('/') else {
         return Ok(false);
     };
@@ -119,9 +150,10 @@ fn check(
         }
         _ => false,
     };
-    Ok(base
-        && new_reach_ok(&rule, top, &file, path, before, after)?
-        && (!dups || ids_ok(p, signer, signer_device, top, &file, path, before, after)?))
+    Ok(
+        base && new_reach_ok(c, &rule, top, &file, path)?
+            && (!dups || ids_ok(c, top, &file, path)?),
+    )
 }
 
 /// The signer's levels.
@@ -182,14 +214,9 @@ impl Tree for Without<'_> {
 /// Everything the file reaches after the change that it did not reach before must pass the
 /// test a direct edit of it would face (other referrers in the before tree, this file aside); a
 /// newly reached jump host needs editor on its folder. Nodes new to the tree are free.
-fn new_reach_ok(
-    rule: &Rule<'_>,
-    top: &str,
-    file: &str,
-    path: &str,
-    before: &dyn Tree,
-    after: &dyn Tree,
-) -> Result<bool> {
+// shortcut: builds a whole-tree Index up to three times per call; build one per change and share it if verifying gets slow.
+fn new_reach_ok(c: &Ctx<'_>, rule: &Rule<'_>, top: &str, file: &str, path: &str) -> Result<bool> {
+    let (before, after) = (c.before, c.after);
     let refs = |t: &dyn Tree| -> Result<Vec<Node>> {
         Ok(t.read(path)?
             .map(|b| direct_refs(top, file, &b))
@@ -216,13 +243,15 @@ fn new_reach_ok(
             _ => {
                 let referrers = others.referrers(rule.p, &HashSet::from([n.clone()]));
                 if referrers.is_empty() {
-                    let existed = match &n {
+                    match &n {
+                        // A creator-only secret: attaching it would widen its readers.
                         Node::Secret(id) => {
-                            before.read(&format!("{SECRETS_DIR}/{id}.age"))?.is_some()
+                            before.read(&format!("{SECRETS_DIR}/{id}.age"))?.is_none()
+                                || (c.creator)(*id)? == Some(c.signer.id)
                         }
-                        _ => old.has(&n),
-                    };
-                    !existed || rule.any_editor()
+                        // Its secrets are nodes of their own in `new`, checked as above.
+                        _ => !old.has(&n) || rule.any_editor(),
+                    }
                 } else {
                     referrers.into_iter().all(|a| rule.all_editor(a))
                 }
@@ -241,20 +270,8 @@ struct IdOnly {
 }
 
 /// Every other file of this kind carrying the same id must be one the signer may write too.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "it re-enters `check` for the other file, which needs the whole context"
-)]
-fn ids_ok(
-    p: &Policy,
-    signer: &Member,
-    device: &Device,
-    top: &str,
-    file: &str,
-    path: &str,
-    before: &dyn Tree,
-    after: &dyn Tree,
-) -> Result<bool> {
+fn ids_ok(c: &Ctx<'_>, top: &str, file: &str, path: &str) -> Result<bool> {
+    let after = c.after;
     let kinds = [
         HOSTS_DIR,
         TUNNELS_DIR,
@@ -281,11 +298,7 @@ fn ids_ok(
         let same_kind = q.starts_with(&prefix)
             && q.ends_with(".toml")
             && !q.ends_with(&format!("/{FOLDER_SETTINGS_FILE}"));
-        if q != path
-            && same_kind
-            && id_of(&q)? == Some(id)
-            && !check(p, signer, device, &q, before, after, false)?
-        {
+        if q != path && same_kind && id_of(&q)? == Some(id) && !check(c, &q, false)? {
             return Ok(false);
         }
     }
@@ -358,7 +371,16 @@ mod tests {
             Some(b) => t.insert(path.into(), b),
             None => t.remove(path),
         };
-        may_write(&w.policy, who, &who.devices[0], path, &w.tree, &t).unwrap()
+        may_write(
+            &w.policy,
+            who,
+            &who.devices[0],
+            path,
+            &w.tree,
+            &t,
+            &w.creator(),
+        )
+        .unwrap()
     }
 
     fn touched(w: &World, path: &str) -> Vec<u8> {
@@ -548,6 +570,76 @@ mod tests {
             },
         );
         assert!(may(&w, &w.prod, "hosts/prod/web.toml", ser(&web2)));
+    }
+
+    #[test]
+    fn only_its_creator_may_attach_an_orphan_secret() {
+        let w = World::new();
+        let app = "hosts/staging/app.toml";
+        let with = |f: &dyn Fn(&mut Host)| {
+            let mut h = host_at(&w, app);
+            f(&mut h);
+            ser(&h)
+        };
+        let sealed = |s: EntityId| {
+            move |h: &mut Host| {
+                h.env.insert("K".into(), EnvValue::Sealed { sealed: s });
+            }
+        };
+        // The prod editor's orphan secret, attached by the staging editor: refused.
+        assert!(!may(&w, &w.staging, app, with(&sealed(w.orphan_of_prod))));
+        // The staging editor's own orphan: allowed.
+        assert!(may(&w, &w.staging, app, with(&sealed(w.orphan_of_staging))));
+        // An orphan identity carrying the prod editor's secret: refused, directly and from
+        // folder settings.
+        assert!(!may(
+            &w,
+            &w.staging,
+            app,
+            with(&|h| h.identity = Some(w.orphan_identity))
+        ));
+        let folder = FolderSettings {
+            identity: Some(w.orphan_identity),
+            ..Default::default()
+        };
+        assert!(!may(
+            &w,
+            &w.staging,
+            "hosts/staging/_folder.toml",
+            ser(&folder)
+        ));
+        // An identity pointing at the orphan.
+        let mut stg: Identity = parse(&w.tree["identities/stg.toml"]).unwrap();
+        stg.totp = None;
+        stg.auth = AuthMethod::Password {
+            secret: w.orphan_of_prod,
+        };
+        assert!(!may(&w, &w.staging, "identities/stg.toml", ser(&stg)));
+        // The prod editor may attach their own orphan.
+        let mut web = host_at(&w, "hosts/prod/web.toml");
+        sealed(w.orphan_of_prod)(&mut web);
+        assert!(may(&w, &w.prod, "hosts/prod/web.toml", ser(&web)));
+    }
+
+    #[test]
+    fn aliasing_folder_names_need_an_admin() {
+        let w = World::new();
+        for path in [
+            "hosts/prod/databases./pg.toml",
+            "hosts/prod/databases /pg.toml",
+            "hosts/prod/cafe\u{301}/x.toml",
+            "hosts/prod/caf\u{e9}/x.toml",
+            "hosts/prod/web.toml.",
+        ] {
+            assert!(!may(&w, &w.prod, path, Some(b"x".to_vec())), "{path:?}");
+            assert!(may(&w, &w.admin, path, Some(b"x".to_vec())), "{path:?}");
+        }
+        assert!(may(
+            &w,
+            &w.prod,
+            "hosts/prod/cafe/x.toml",
+            Some(b"x".to_vec())
+        ));
     }
 
     #[test]
@@ -790,7 +882,16 @@ mod tests {
             path.clone(),
             edit(&|m| m.devices.push(new_dev.clone())).unwrap(),
         );
-        assert!(!may_write(&w.policy, &w.staging, &new_dev, &path, &w.tree, &t).unwrap());
+        assert!(!may_write(
+            &w.policy,
+            &w.staging,
+            &new_dev,
+            &path,
+            &w.tree,
+            &t,
+            &w.creator()
+        )
+        .unwrap());
         // Someone else's file.
         let prods = format!("{MEMBERS_DIR}/{}.toml", w.prod.slug);
         let mut other = w.prod.clone();
