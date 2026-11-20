@@ -1015,6 +1015,7 @@ fn trust_state_round_trips_with_0600() {
     t.trusted_head = Some(ChangeId("ab".repeat(20)));
     t.accepted = BTreeSet::from([ChangeId("cd".repeat(20))]);
     t.admins = vec!["SHA256:abc".into()];
+    t.pending_policy = vec![ChangeId("ef".repeat(20))];
     t.save(&dir).unwrap();
     assert_eq!(TrustState::load(&dir, vault).unwrap(), t);
     let file = dir.join(format!("{vault}.toml"));
@@ -1042,6 +1043,12 @@ fn trust_state_round_trips_with_0600() {
         TrustState::load(&dir, vault),
         Err(hopline_core::CoreError::Parse(_))
     ));
+    // A file written before `pending_policy` existed still loads.
+    std::fs::write(&file, format!("vault = \"{vault}\"\n")).unwrap();
+    assert!(TrustState::load(&dir, vault)
+        .unwrap()
+        .pending_policy
+        .is_empty());
     // Another vault's state under this name.
     let other = TrustState::new(EntityId::new());
     std::fs::write(&file, format!("vault = \"{}\"\n", other.vault)).unwrap();
@@ -1564,4 +1571,166 @@ fn endorsed_merge_head_first_and_side_policy_and_extra_file_are_refused() {
     let e = w.endorse(&w.prod, &u, &u);
     w.adv(&mut t, &e);
     assert_eq!(t.trusted_head.as_ref(), Some(&b1));
+}
+
+// --- Fix round 3 ---
+
+fn access_edit(w: &W, extra: &str) -> ChangeId {
+    w.change(
+        &w.admin,
+        &w.team,
+        &[(
+            ACCESS,
+            Some(access(&[
+                (&w.prod, "prod/"),
+                (&w.staging, "staging/"),
+                (&w.prod, extra),
+            ])),
+        )],
+    )
+}
+
+#[test]
+fn unjoined_policy_changes_hold_the_head_at_their_common_ancestor() {
+    for flip in [false, true] {
+        let w = W::new();
+        let r = revoke_staging(&w, &w.team);
+        let p2 = access_edit(&w, "x/");
+        let j = if flip {
+            w.raw(&[&p2, &r], &[("junk.txt", Some(b"x".to_vec()))], "join")
+        } else {
+            w.raw(&[&r, &p2], &[("junk.txt", Some(b"x".to_vec()))], "join")
+        };
+        let mut t = w.trust.clone();
+        let a = w.adv(&mut t, &j);
+        assert_eq!(t.trusted_head.as_ref(), Some(&w.team), "flip={flip} {a:?}");
+        assert_eq!(
+            t.pending_policy.iter().cloned().collect::<BTreeSet<_>>(),
+            BTreeSet::from([r.clone(), p2.clone()]),
+            "flip={flip}"
+        );
+        // The revoked editor writes on the sibling that lacks the revocation; a later tip still
+        // holding the revocation never makes that write current.
+        let y = w.change(&w.staging, &p2, &[(APP, Some(edited_app(&w, &p2, "evil")))]);
+        let j2 = w.raw(&[&j, &y], &[(APP, w.read(&y, APP))], "join2");
+        let a = w.adv(&mut t, &j2);
+        assert!(!a.rewritten);
+        assert_eq!(t.trusted_head.as_ref(), Some(&w.team), "flip={flip} {a:?}");
+        // A signed admin merge of the two policy changes moves the head past both.
+        let m = w.merge(&w.admin, &r, &p2, &[(ACCESS, w.read(&r, ACCESS))]);
+        let a = w.adv(&mut w.trust.clone(), &m);
+        assert_eq!(a.new_head.as_ref(), Some(&m), "flip={flip} {a:?}");
+    }
+    // Three siblings.
+    let w = W::new();
+    let r = revoke_staging(&w, &w.team);
+    let p2 = access_edit(&w, "x/");
+    let p3 = access_edit(&w, "y/");
+    let j = w.raw(&[&r, &p2], &[], "join");
+    let j3 = w.raw(&[&j, &p3], &[], "join3");
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &j3);
+    assert_eq!(t.trusted_head.as_ref(), Some(&w.team), "{a:?}");
+    assert_eq!(t.pending_policy.len(), 3);
+}
+
+#[test]
+fn force_push_dropping_a_seen_policy_change_is_rewritten() {
+    let w = W::new();
+    let r = revoke_staging(&w, &w.team);
+    let p2 = access_edit(&w, "x/");
+    let j = w.raw(&[&r, &p2], &[], "join");
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &j);
+    // The remote now shows only the sibling without the revocation, plus the revoked editor's
+    // write: it descends from the head but not from the seen revocation.
+    let y = w.change(&w.staging, &p2, &[(APP, Some(edited_app(&w, &p2, "evil")))]);
+    let a = w.adv(&mut t, &y);
+    assert!(a.rewritten, "{a:?}");
+    assert_eq!(t.trusted_head.as_ref(), Some(&w.team));
+    // Once the head contains it, it is no longer pending.
+    let m = w.merge(&w.admin, &r, &p2, &[(ACCESS, w.read(&r, ACCESS))]);
+    let tip = w.merge(&w.admin, &m, &j, &[]);
+    let a = w.adv(&mut t, &tip);
+    assert!(!a.rewritten && a.new_head.is_some(), "{a:?}");
+    assert!(t.pending_policy.is_empty(), "{t:?}");
+}
+
+#[test]
+fn single_advance_with_an_untrusted_join_never_makes_the_unrevoked_side_current() {
+    for flip in [false, true] {
+        let w = W::new();
+        let r = revoke_staging(&w, &w.team);
+        let p2 = access_edit(&w, "x/");
+        let y = w.change(&w.staging, &p2, &[(APP, Some(edited_app(&w, &p2, "evil")))]);
+        let a1 = w.raw(&[&y], &[("junk.txt", Some(b"x".to_vec()))], "junk");
+        let j = if flip {
+            w.raw(&[&a1, &r], &[], "join")
+        } else {
+            w.raw(&[&r, &a1], &[], "join")
+        };
+        let mut t = w.trust.clone();
+        w.adv(&mut t, &j);
+        assert_ne!(t.trusted_head.as_ref(), Some(&y), "flip={flip}");
+        w.adv(&mut t, &y);
+        assert_ne!(t.trusted_head.as_ref(), Some(&y), "flip={flip}");
+    }
+}
+
+#[test]
+fn accepting_a_change_does_not_extend_to_later_ones() {
+    let w = W::new();
+    let u = w.raw(
+        &[&w.team],
+        &[(APP, Some(edited_app(&w, &w.team, "u")))],
+        "u",
+    );
+    let mut t = w.trust.clone();
+    accept(&mut t, &u);
+    let r = revoke_staging(&w, &u);
+    let y = w.change(&w.staging, &r, &[(APP, Some(edited_app(&w, &r, "y")))]);
+    w.adv(&mut t, &y);
+    assert_eq!(t.trusted_head.as_ref(), Some(&r));
+    let w = W::new();
+    let u = w.raw(
+        &[&w.team],
+        &[(APP, Some(edited_app(&w, &w.team, "u")))],
+        "u",
+    );
+    let mut t = w.trust.clone();
+    accept(&mut t, &u);
+    let r = revoke_staging(&w, &w.team);
+    let y = w.change(&w.staging, &u, &[(APP, Some(edited_app(&w, &u, "y")))]);
+    let j = w.raw(&[&r, &y], &[], "join");
+    w.adv(&mut t, &j);
+    assert_eq!(t.trusted_head.as_ref(), Some(&r));
+}
+
+#[test]
+fn endorse_chains_do_not_launder_trust() {
+    let w = W::new();
+    let u = w.raw(
+        &[&w.team],
+        &[(APP, Some(edited_app(&w, &w.team, "evil")))],
+        "u",
+    );
+    let e1 = w.endorse(&w.prod, &u, &u);
+    let e2 = w.endorse(&w.admin, &e1, &e1);
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &e2);
+    assert_eq!(t.trusted_head.as_ref(), Some(&w.team));
+    let w = W::new();
+    let r = w.raw(
+        &[&w.team],
+        &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
+        "web edit",
+    );
+    let er = w.endorse(&w.admin, &r, &r);
+    let u = w.raw(&[&er], &[(APP, Some(edited_app(&w, &er, "evil")))], "edit");
+    let e1 = w.endorse(&w.staging, &u, &u);
+    let e2 = w.endorse(&w.staging, &e1, &e1);
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &e2);
+    let head = t.trusted_head.clone().unwrap();
+    assert_ne!(w.read(&head, APP), w.read(&u, APP));
 }

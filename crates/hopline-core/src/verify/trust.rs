@@ -24,6 +24,10 @@ pub struct TrustState {
     pub accepted: BTreeSet<ChangeId>,
     /// `SHA256:` fingerprints of the admin device keys trusted on first use.
     pub admins: Vec<String>,
+    /// Trusted changes to `.hopline/` seen but not yet contained by the head (they were on
+    /// sibling branches not yet joined by a trusted change). A tip that does not descend from all
+    /// of them is a rewritten history.
+    pub pending_policy: Vec<ChangeId>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -36,6 +40,8 @@ struct TrustFile {
     accepted: Vec<String>,
     #[serde(default)]
     admins: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pending_policy: Vec<String>,
 }
 
 fn change_id(s: String) -> Result<ChangeId> {
@@ -56,6 +62,7 @@ impl TrustState {
             trusted_head: None,
             accepted: BTreeSet::new(),
             admins: vec![],
+            pending_policy: vec![],
         }
     }
 
@@ -84,6 +91,11 @@ impl TrustState {
                 .map(change_id)
                 .collect::<Result<_>>()?,
             admins: f.admins,
+            pending_policy: f
+                .pending_policy
+                .into_iter()
+                .map(change_id)
+                .collect::<Result<_>>()?,
         })
     }
 
@@ -94,6 +106,7 @@ impl TrustState {
             trusted_head: self.trusted_head.as_ref().map(|c| c.0.clone()),
             accepted: self.accepted.iter().map(|c| c.0.clone()).collect(),
             admins: self.admins.clone(),
+            pending_policy: self.pending_policy.iter().map(|c| c.0.clone()).collect(),
         };
         let text = toml::to_string(&f).map_err(|e| CoreError::Parse(e.to_string()))?;
         std::fs::create_dir_all(dir)?;
@@ -110,11 +123,13 @@ impl TrustState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Advance {
     pub new_head: Option<ChangeId>,
-    /// Newly trusted by verification (an endorsed change counts), oldest first.
+    /// Newly trusted by verification (an endorsed change counts), oldest first. Includes trusted
+    /// changes the head does not contain (on a sibling branch it could not move onto).
     pub verified: Vec<ChangeId>,
     /// Not trusted, oldest first. Accepted changes that became trusted are in neither list.
     pub unverified: Vec<(ChangeId, Reason)>,
-    /// The tip does not descend from the trusted head: nothing was applied (M3-R11).
+    /// The tip does not descend from the trusted head, or drops a change in `pending_policy`:
+    /// nothing was applied (M3-R11).
     pub rewritten: bool,
 }
 
@@ -175,8 +190,12 @@ impl Walk<'_> {
 /// the newest trusted change that descends from the old one. Updates `trust.trusted_head`.
 pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -> Result<Advance> {
     let h0 = trust.trusted_head.clone();
+    let mut kept = true;
+    for p in &trust.pending_policy {
+        kept &= store.is_ancestor(p, tip).unwrap_or(false);
+    }
     if let Some(h) = &h0 {
-        if !store.is_ancestor(h, tip)? {
+        if !kept || !store.is_ancestor(h, tip)? {
             return Ok(Advance {
                 new_head: h0,
                 rewritten: true,
@@ -243,7 +262,8 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
     };
     // Invariants of the head: (1) it descends from every trusted change since the old head that
     // changes a `.hopline/` path, so a revocation is never left behind on a side branch; when no
-    // trusted change does, it stays on the newest such policy change. (2) Endorse trust comes
+    // trusted change does, it stays on their newest trusted common ancestor, and they are kept in
+    // `pending_policy` until a head contains them (a tip dropping one is rewritten). (2) Endorse trust comes
     // only from endorses whose verdict is Verified in the final pass (lapsed ones are demoted).
     let mut trusted_desc = vec![];
     let mut policy = vec![];
@@ -271,11 +291,36 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
             break;
         }
     }
-    let head = head.or(policy.last().copied());
+    // None contains them all: stay on the newest trusted common ancestor of them all (at worst
+    // the old head), so every one stays in range for later passes.
+    if head.is_none() {
+        'next: for &i in trusted_desc.iter().rev() {
+            for &p in &policy {
+                if !store.is_ancestor(&range[i], &range[p])? {
+                    continue 'next;
+                }
+            }
+            head = Some(i);
+            break;
+        }
+    }
     let mut out = Advance {
         new_head: head.map(|i| range[i].clone()).or(h0),
         ..Advance::default()
     };
+    let mut pending: Vec<ChangeId> = trust.pending_policy.clone();
+    pending.extend(policy.iter().map(|&i| range[i].clone()));
+    let mut still = vec![];
+    for p in pending {
+        let held = match &out.new_head {
+            Some(h) => store.is_ancestor(&p, h)?,
+            None => false,
+        };
+        if !held && !still.contains(&p) {
+            still.push(p);
+        }
+    }
+    trust.pending_policy = still;
     for c in &range {
         let v = verdicts.get(c);
         if walk.is_trusted(c) {
