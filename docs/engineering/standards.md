@@ -530,7 +530,9 @@ A suppression uses the directive syntax and always carries a reason after `--`:
     a dialog follows) and show their shortcut on the right.
   - **Only what works here.** An item that cannot work for this target is left out, not greyed out
     (e.g. Paste appears only where a paste is valid). Grey out only an item whose absence would
-    confuse, and give it a tooltip saying why.
+    confuse, and say why: as visible text under the item inside the menu, tied to it with
+    `aria-describedby` (ruling P88; WebKit shows no tooltip on a disabled item), or as a tooltip
+    where the item stays hoverable.
   - **Clipboard.** Where items can be moved or duplicated (hosts, folders, snippets, files), Cut,
     Copy and Paste work file-explorer style, with Cmd/Ctrl+X/C/V, instead of a "Move to…" dialog.
     A cut item looks dimmed until it is pasted or Esc cancels.
