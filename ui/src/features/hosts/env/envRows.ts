@@ -1,7 +1,7 @@
 // The Environment table's rows: loaded from and saved to the form, checked, and merged with parsed .env text.
 import type { EnvVar } from "../../../bindings";
 import { looksSecret } from "./looksSecret";
-import { type EnvEntry, NAME_RE, NAME_RULE, SEALED_MARK } from "./envText";
+import { type EnvEntry, NAME_RE, NAME_RULE, SEALED_MARK, lineName, parseEnvText } from "./envText";
 
 /**
  * `value` null: a stored sealed value (`keep`) not replaced. `saved`: the name it was loaded under (the backend copies
@@ -17,7 +17,14 @@ export type EnvRow =
       keep: string | null;
       saved?: string;
     }
-  | { id: string; kind: "bad"; text: string; reason: string };
+  | {
+      id: string;
+      kind: "bad";
+      text: string;
+      reason: string;
+      /** The sealed state of the row this line replaced (same name), carried to the row it is fixed into. */
+      was?: { sealed: boolean; keep: string | null };
+    };
 export type VarRow = Extract<EnvRow, { kind: "var" }>;
 
 let seq = 0;
@@ -48,6 +55,8 @@ export function rowError(row: EnvRow, rows: readonly EnvRow[]): string | null {
   if (blank(row)) return null;
   if (row.name === "") return "Enter a name";
   if (!NAME_RE.test(row.name)) return NAME_RULE;
+  // Sealed with nothing to seal, or unsealed from a stored secret with nothing typed: saving would lose it.
+  if (row.value === "" && (row.sealed ? !row.keep : !!row.keep)) return "Enter a value or remove the variable";
   const first = rows.find((r) => r.kind === "var" && r.name === row.name);
   return first && first.id !== row.id ? `${row.name} is already set above` : null;
 }
@@ -71,7 +80,8 @@ export function mergeParsed(
   let sealed = 0;
   for (const e of entries) {
     if (e.kind === "bad") {
-      out.push({ id: rowId(), ...e });
+      const prev = old.get(lineName(e.text) ?? "");
+      out.push({ id: rowId(), ...e, ...(prev ? { was: { sealed: prev.sealed, keep: prev.keep } } : {}) });
       continue;
     }
     const prev = old.get(e.name);
@@ -120,3 +130,18 @@ export const pasteNote = (m: Merged) =>
   ]
     .filter(Boolean)
     .join(" · ");
+
+/** An unreadable row edited into `text`: a variable when it now reads as one (sealed when the row it replaced was, or
+ * when it looks secret; the mark keeps that row's stored secret), else still unreadable with the new reason. */
+export function fixBad(r: Extract<EnvRow, { kind: "bad" }>, text: string): EnvRow {
+  const [e, ...more] = parseEnvText(text);
+  if (e?.kind !== "var" || more.length > 0)
+    return { ...r, text, reason: e?.kind === "bad" ? e.reason : "Not NAME=value" };
+  const was = r.was;
+  if (e.value === SEALED_MARK)
+    return was?.sealed && was.keep
+      ? { id: r.id, kind: "var", name: e.name, value: null, sealed: true, keep: was.keep }
+      : { ...r, text, reason: "No sealed value to keep" };
+  const sealed = (was?.sealed ?? false) || looksSecret(e.name, e.value);
+  return { id: r.id, kind: "var", name: e.name, value: e.value, sealed, keep: was?.keep ?? null };
+}

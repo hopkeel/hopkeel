@@ -153,10 +153,12 @@ fn main() {
         .build(tauri::generate_context!())
         .expect("error while building Hopline");
     // Nothing is dropped at process exit, so local shells are ended here rather than left orphaned.
-    app.run(move |_, ev| {
+    app.run(move |app, ev| {
         if let tauri::RunEvent::Exit = ev {
             state.end_local_shells();
             state.stop_edits();
+            // A sealed value copied in the last 30 s does not outlive the app.
+            env_clip::on_exit(&env_clip::SystemClip(app.clone()), &env_clip::PENDING);
         }
     });
 }

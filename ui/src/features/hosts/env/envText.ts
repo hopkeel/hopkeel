@@ -69,3 +69,10 @@ const quote = (v: string) =>
 export function formatEnvText(rows: readonly { name: string; value: string | null; sealed: boolean }[]): string {
   return rows.map((r) => `${r.name}=${r.sealed ? SEALED_MARK : quote(r.value ?? "")}`).join("\n");
 }
+
+/** The name an unreadable line was meant to set (text before its `=`), or null. */
+export function lineName(text: string): string | null {
+  const m = /^\s*(?:export\s+)?([^=]*)=/.exec(text.replace(/^\uFEFF/, ""));
+  const name = m?.[1]?.trim();
+  return name && NAME_RE.test(name) ? name : null;
+}

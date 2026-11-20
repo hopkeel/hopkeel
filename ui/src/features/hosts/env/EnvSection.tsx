@@ -38,7 +38,13 @@ export function EnvSection({
       );
     },
     seal(r: VarRow) {
-      if (!r.sealed) return patch(r.id, { sealed: true });
+      if (!r.sealed) {
+        // Unsealed and sealed again with nothing typed: the stored secret stays.
+        patch(r.id, { sealed: true, ...(r.value === "" && r.keep ? { value: null } : {}) });
+        if (r.saved !== undefined && !r.keep)
+          setNote("Earlier versions in the vault's history still contain the old value.");
+        return;
+      }
       // A stored sealed value never comes back: unsealing starts an empty plain value to type.
       patch(r.id, { sealed: false, value: r.value ?? "" });
       if (r.value === null) setNote(`Type a plain value for ${r.name}`);

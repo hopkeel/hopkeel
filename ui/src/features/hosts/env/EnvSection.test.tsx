@@ -95,7 +95,8 @@ it("unsealing a stored value starts an empty plain value; nothing is fetched", a
   render(<Harness env={PW} />);
   await userEvent.click(screen.getByRole("button", { name: "Unseal PGPASSWORD" }));
   expect(screen.getByRole("textbox", { name: "Value of PGPASSWORD" })).toHaveValue("");
-  expect(ed.saved()).toEqual({ env: { PGPASSWORD: { value: "", sealed: false, keep: "s1" } } });
+  await userEvent.type(screen.getByRole("textbox", { name: "Value of PGPASSWORD" }), "plain");
+  expect(ed.saved()).toEqual({ env: { PGPASSWORD: { value: "plain", sealed: false, keep: "s1" } } });
 });
 
 it("Source view shows sealed values as the mark and keeps them on the way back", async () => {
@@ -129,4 +130,45 @@ it("marks a bad name inline and removes a row with its icon", async () => {
   );
   await userEvent.click(screen.getByRole("button", { name: "Remove 9X" }));
   expect(screen.queryByRole("textbox", { name: "Name, row 1" })).toBeNull();
+});
+
+it("I2: unseal then seal again without typing keeps the stored secret", async () => {
+  render(<Harness env={PW} />);
+  await userEvent.click(screen.getByRole("button", { name: "Unseal PGPASSWORD" }));
+  await userEvent.click(screen.getByRole("button", { name: "Seal PGPASSWORD" }));
+  expect(ed.saved()).toEqual({ env: PW });
+});
+
+it("10: unseal then Save with nothing typed asks for a value", async () => {
+  render(<Harness env={PW} />);
+  await userEvent.click(screen.getByRole("button", { name: "Unseal PGPASSWORD" }));
+  let r: unknown;
+  act(() => {
+    r = ed.saved();
+  });
+  expect(r).toEqual({ error: expect.stringContaining("Fix the variables") });
+  expect(screen.getByRole("textbox", { name: "Name, row 1" })).toHaveAccessibleDescription(
+    "Enter a value or remove the variable",
+  );
+});
+
+it("8: sealing a variable stored plain warns that the vault's history keeps the old value", async () => {
+  render(<Harness env={{ DB_PASS: { value: "old", sealed: false, keep: null } }} />);
+  await userEvent.click(screen.getByRole("button", { name: "Seal DB_PASS" }));
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "Earlier versions in the vault's history still contain the old value.",
+  );
+});
+
+it("I1: the whole Source → unreadable → fixed in Table path saves sealed", async () => {
+  render(<Harness env={PW} />);
+  await userEvent.click(screen.getByRole("button", { name: "Source" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Environment variables as .env text" }), {
+    target: { value: 'PGPASSWORD="new' },
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Table" }));
+  fireEvent.change(screen.getByRole("textbox", { name: "Unreadable line 1" }), {
+    target: { value: 'PGPASSWORD="new"' },
+  });
+  expect(ed.saved()).toEqual({ env: { PGPASSWORD: { value: "new", sealed: true, keep: "s1" } } });
 });

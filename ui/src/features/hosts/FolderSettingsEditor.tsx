@@ -21,6 +21,7 @@ import {
   normaliseIdentity,
   mergedEnv,
   same,
+  SecCard,
   termText,
   type Level,
   useEditorDirty,
@@ -153,39 +154,46 @@ export function FolderSettingsEditor({
             save();
           }}
         >
-          <h3>Login</h3>
-          <InheritRow label="Identity" own={f.identity !== null || f.no_identity} inherited={inhIdRow}>
-            <IdentitySelect
-              label={`Identity for ${name}`}
-              inherited={inhIdRow}
-              value={identityChoice(f)}
-              onChange={(v) => set(fromIdentityChoice(v))}
-            />
-          </InheritRow>
-          <TotpField target={totpTarget} />
+          <SecCard title="Login">
+            <InheritRow label="Identity" own={f.identity !== null || f.no_identity} inherited={inhIdRow}>
+              <IdentitySelect
+                label={`Identity for ${name}`}
+                inherited={inhIdRow}
+                value={identityChoice(f)}
+                onChange={(v) => set(fromIdentityChoice(v))}
+              />
+            </InheritRow>
+            <TotpField target={totpTarget} />
+          </SecCard>
           <RouteSection
             value={f.jump}
             inherited={inhJump}
             dest={{ label: `each host in ${name}`, address: "its own address" }}
             onChange={(jump) => set({ jump })}
-          />
-          <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
-          <EnvSection ed={env} owner={{ type: "Folder", value: folder }} inherited={mergedEnv(chain)} where="folder" />
-          <h3>Terminal</h3>
-          <InheritRow
-            label="Terminal"
-            own={f.terminal !== null}
-            inherited={inhTerm && { value: termText(inhTerm.value), from: inhTerm.from }}
-            reset={() => set({ terminal: null })}
           >
-            <TerminalEditor
-              value={f.terminal}
-              inherited={inhTerm?.value ?? null}
-              onChange={(terminal) => set({ terminal })}
+            <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
+          </RouteSection>
+          <EnvSection ed={env} owner={{ type: "Folder", value: folder }} inherited={mergedEnv(chain)} where="folder" />
+          <SecCard title="Terminal">
+            <InheritRow
+              label="Terminal"
+              own={f.terminal !== null}
+              inherited={inhTerm && { value: termText(inhTerm.value), from: inhTerm.from }}
+              reset={() => set({ terminal: null })}
+            >
+              <TerminalEditor
+                value={f.terminal}
+                inherited={inhTerm?.value ?? null}
+                onChange={(terminal) => set({ terminal })}
+              />
+            </InheritRow>
+            <DetectOsRow value={f.detect_os} chain={chain} onChange={(detect_os) => set({ detect_os })} />
+            <AgentForwardRow
+              value={f.agent_forward}
+              chain={chain}
+              onChange={(agent_forward) => set({ agent_forward })}
             />
-          </InheritRow>
-          <DetectOsRow value={f.detect_os} chain={chain} onChange={(detect_os) => set({ detect_os })} />
-          <AgentForwardRow value={f.agent_forward} chain={chain} onChange={(agent_forward) => set({ agent_forward })} />
+          </SecCard>
           {err && (
             <p role="alert" className="err">
               {err}

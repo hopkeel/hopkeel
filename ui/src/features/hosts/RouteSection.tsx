@@ -1,5 +1,5 @@
 import { Menu } from "@base-ui/react/menu";
-import { useId, type DragEvent, type KeyboardEvent } from "react";
+import { useId, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { IconButton } from "../../app/icons";
 import { useMenu } from "../../app/menus";
 import { useHosts } from "../../state/hosts";
@@ -24,6 +24,7 @@ export function RouteSection({
   exclude,
   dest,
   onChange,
+  children,
 }: Readonly<{
   /** This level's own hops; null inherits. */
   value: string[] | null;
@@ -31,10 +32,14 @@ export function RouteSection({
   exclude?: string | null;
   dest: { label: string; address: string };
   onChange: (v: string[] | null) => void;
+  /** More route settings under the steps (the proxy row). */
+  children?: ReactNode;
 }>) {
   const headId = useId();
   const hosts = useHosts((s) => s.hosts);
   const menu = useMenu();
+  // Read out after a move (live region): "bastion-eu moved to step 2 of 3".
+  const [said, setSaid] = useState("");
   const own = value !== null || !inherited;
   const hops = value ?? inherited?.value ?? [];
   const sub = (id: string) => {
@@ -42,16 +47,22 @@ export function RouteSection({
     return x ? `${x.username ? `${x.username}@` : ""}${x.hostname}:${x.port}` : "";
   };
   const set = (v: string[]) => onChange(v);
+  const reorder = (from: number, to: number) => {
+    const next = move(hops, from, to);
+    const id = hops[from];
+    set(next);
+    if (id !== undefined) setSaid(`${hostName(id)} moved to step ${next.indexOf(id) + 1} of ${next.length + 1}`);
+  };
   const onKey = (i: number) => (e: KeyboardEvent) => {
     if (!e.altKey || (e.key !== "ArrowUp" && e.key !== "ArrowDown")) return;
     e.preventDefault();
-    set(move(hops, i, e.key === "ArrowUp" ? i - 1 : i + 1));
+    reorder(i, e.key === "ArrowUp" ? i - 1 : i + 1);
   };
   const onDrop = (i: number) => (e: DragEvent) => {
     const from = Number(e.dataTransfer.getData(HOP_MIME));
     if (e.dataTransfer.getData(HOP_MIME) === "" || Number.isNaN(from)) return;
     e.preventDefault();
-    set(move(hops, from, i));
+    reorder(from, i);
   };
   const addable = hosts.filter((h) => h.id !== exclude && !hops.includes(h.id));
 
@@ -138,6 +149,9 @@ export function RouteSection({
           </div>
         </li>
       </ol>
+      <p role="status" className="sr">
+        {said}
+      </p>
       {own && (
         <div className="route-add">
           <Menu.Root {...menu.root}>
@@ -159,6 +173,7 @@ export function RouteSection({
           <span className="route-sub">Adds a hop before this host</span>
         </div>
       )}
+      {children && <div className="sec-body">{children}</div>}
     </section>
   );
 }

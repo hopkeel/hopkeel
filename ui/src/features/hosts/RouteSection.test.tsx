@@ -64,6 +64,7 @@ it("Alt+Down / Alt+Up move a hop and keep focus on its grip; remove takes it out
   fireEvent.keyDown(grip, { key: "ArrowDown", altKey: true });
   expect(last).toEqual(["j", "b"]);
   expect(screen.getByRole("button", { name: "Reorder bastion-eu" })).toHaveFocus();
+  expect(screen.getByRole("status")).toHaveTextContent("bastion-eu moved to step 2 of 3");
   fireEvent.keyDown(screen.getByRole("button", { name: "Reorder bastion-eu" }), { key: "ArrowUp", altKey: true });
   expect(last).toEqual(["b", "j"]);
   await userEvent.click(screen.getByRole("button", { name: "Remove jump-db" }));

@@ -383,6 +383,8 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 
   Sealed env values are copied by the backend (copy_env_value); they never cross to the webview
   (ruling P100: no Reveal; a sealed row stays masked and changes by typing a new value).
+  Residual risk, accepted: where the platform allows, the webview could read the clipboard after a copy; Copy is a
+  click on the editor's Copy button, and copy_env_value refuses calls closer than 500 ms apart.
 
   **Why:** webview memory is not a place for secrets. `review`
 

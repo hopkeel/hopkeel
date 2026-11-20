@@ -21,6 +21,7 @@ import {
   normaliseIdentity,
   mergedEnv,
   same,
+  SecCard,
   termText,
   type Level,
   useEditorDirty,
@@ -178,84 +179,85 @@ export function HostEditor({
           save();
         }}
       >
-        <h3>General</h3>
-        <label>
-          Name
-          <input required value={f.label} onChange={(e) => set({ label: e.target.value })} />
-        </label>
-        <label>
-          Address
-          <input required value={f.hostname} onChange={(e) => set({ hostname: e.target.value })} />
-        </label>
-        <label>
-          Port
-          <input
-            type="number"
-            min={1}
-            max={65535}
-            placeholder="22"
-            value={f.port ?? ""}
-            onChange={(e) => set({ port: e.target.value ? Number(e.target.value) : null })}
-          />
-        </label>
-        <label>
-          Folder
-          <input
-            value={folderText}
-            placeholder="prod/replicas"
-            onChange={(e) => setFolderText(e.target.value)}
-            onBlur={() => {
-              const next = splitPath(folderText);
-              set({ folder: next });
-              // The inherited values come from the folder chain, so a new folder reloads it.
-              if (next.join("/") !== f.folder.join("/")) loadChain(next).then(setChain, (e) => setErr(errText(e)));
-            }}
-          />
-        </label>
-        <label>
-          Tags
-          <input
-            value={f.tags.join(" ")}
-            placeholder="postgres eu-west"
-            onChange={(e) =>
-              set({
-                tags: e.target.value
-                  .split(/[\s,]+/)
-                  .map((t) => t.replace(/^#/, ""))
-                  .filter(Boolean),
-              })
-            }
-          />
-        </label>
-
-        <h3>Login</h3>
-        <label>
-          Username
-          <input
-            autoComplete="off"
-            value={f.username ?? ""}
-            placeholder={idUser ?? "e.g. admin"}
-            onChange={(e) => set({ username: e.target.value })}
-          />
-        </label>
-        <InheritRow label="Identity" own={f.identity !== null || f.no_identity} inherited={inhIdRow}>
-          <IdentitySelect
-            label="Identity for this host"
-            inherited={inhIdRow}
-            value={identityChoice(f)}
-            onChange={(v) => set(fromIdentityChoice(v))}
-          />
-        </InheritRow>
-        <TotpField target={totpTarget} />
-
+        <SecCard title="General">
+          <label>
+            Name
+            <input required value={f.label} onChange={(e) => set({ label: e.target.value })} />
+          </label>
+          <label>
+            Address
+            <input required value={f.hostname} onChange={(e) => set({ hostname: e.target.value })} />
+          </label>
+          <label>
+            Port
+            <input
+              type="number"
+              min={1}
+              max={65535}
+              placeholder="22"
+              value={f.port ?? ""}
+              onChange={(e) => set({ port: e.target.value ? Number(e.target.value) : null })}
+            />
+          </label>
+          <label>
+            Folder
+            <input
+              value={folderText}
+              placeholder="prod/replicas"
+              onChange={(e) => setFolderText(e.target.value)}
+              onBlur={() => {
+                const next = splitPath(folderText);
+                set({ folder: next });
+                // The inherited values come from the folder chain, so a new folder reloads it.
+                if (next.join("/") !== f.folder.join("/")) loadChain(next).then(setChain, (e) => setErr(errText(e)));
+              }}
+            />
+          </label>
+          <label>
+            Tags
+            <input
+              value={f.tags.join(" ")}
+              placeholder="postgres eu-west"
+              onChange={(e) =>
+                set({
+                  tags: e.target.value
+                    .split(/[\s,]+/)
+                    .map((t) => t.replace(/^#/, ""))
+                    .filter(Boolean),
+                })
+              }
+            />
+          </label>
+        </SecCard>
+        <SecCard title="Login">
+          <label>
+            Username
+            <input
+              autoComplete="off"
+              value={f.username ?? ""}
+              placeholder={idUser ?? "e.g. admin"}
+              onChange={(e) => set({ username: e.target.value })}
+            />
+          </label>
+          <InheritRow label="Identity" own={f.identity !== null || f.no_identity} inherited={inhIdRow}>
+            <IdentitySelect
+              label="Identity for this host"
+              inherited={inhIdRow}
+              value={identityChoice(f)}
+              onChange={(v) => set(fromIdentityChoice(v))}
+            />
+          </InheritRow>
+          <TotpField target={totpTarget} />
+        </SecCard>
         <RouteSection
           value={f.jump}
           inherited={inhJump}
           exclude={f.id}
           dest={{ label: f.label || "new host", address: `${f.hostname || "address"}:${f.port ?? 22}` }}
           onChange={(jump) => set({ jump })}
-        />
-        <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
+        >
+          <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
+        </RouteSection>
 
         <EnvSection
           ed={env}
@@ -263,28 +265,31 @@ export function HostEditor({
           inherited={mergedEnv(chain)}
           where="host"
         />
-        <h3>Terminal</h3>
-        <InheritRow
-          label="Terminal"
-          own={f.terminal !== null}
-          inherited={inhTerm && { value: termText(inhTerm.value), from: inhTerm.from }}
-          reset={() => set({ terminal: null })}
-        >
-          <TerminalEditor
-            value={f.terminal}
-            inherited={inhTerm?.value ?? null}
-            onChange={(terminal) => set({ terminal })}
-          />
-        </InheritRow>
-        <DetectOsRow value={f.detect_os} chain={chain} onChange={(detect_os) => set({ detect_os })} />
-        <AgentForwardRow value={f.agent_forward} chain={chain} onChange={(agent_forward) => set({ agent_forward })} />
+        <SecCard title="Terminal">
+          <InheritRow
+            label="Terminal"
+            own={f.terminal !== null}
+            inherited={inhTerm && { value: termText(inhTerm.value), from: inhTerm.from }}
+            reset={() => set({ terminal: null })}
+          >
+            <TerminalEditor
+              value={f.terminal}
+              inherited={inhTerm?.value ?? null}
+              onChange={(terminal) => set({ terminal })}
+            />
+          </InheritRow>
+          <DetectOsRow value={f.detect_os} chain={chain} onChange={(detect_os) => set({ detect_os })} />
+          <AgentForwardRow value={f.agent_forward} chain={chain} onChange={(agent_forward) => set({ agent_forward })} />
+        </SecCard>
       </form>
       {/* Outside the form: tunnels save on their own, and their buttons must not submit the host. */}
       <div ref={tunnels}>
         {hostId ? (
           <HostTunnels hostId={hostId} hostLabel={f.label} />
         ) : (
-          <p className="dim">Save the host to add tunnels.</p>
+          <SecCard title="Tunnels">
+            <p className="dim">Save the host to add tunnels.</p>
+          </SecCard>
         )}
       </div>
       <div className="editor">

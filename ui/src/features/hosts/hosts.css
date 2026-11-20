@@ -859,9 +859,11 @@ textarea {
   overflow-y: auto;
 }
 
-/* Section card (boards M2EnvEditor, M2RouteStepper, M2TunnelFields): a title row over a bordered card. Environment,
-   Route and Tunnels use it; the other editor sections keep their headings for now. */
+/* Section card (boards M2EditorFlyover, M2EnvEditor, M2RouteStepper, M2TunnelFields): a title row over a bordered
+   card. Every host and folder editor section uses it (SecCard, EnvSection, RouteSection, HostTunnels). */
 .sec-card {
+  /* Holds its visually hidden live regions (.sr is absolute), which would otherwise grow the page. */
+  position: relative;
   display: flex;
   flex-direction: column;
   flex-shrink: 0;
@@ -885,9 +887,54 @@ textarea {
   letter-spacing: 0;
   text-transform: none;
 }
+.sec-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--line);
+}
+/* Inherited rows inside a card run edge to edge like the boards' rows (the accent bar on the card's left edge); the
+   card's own rule is the first separator. */
+.sec-body > .irow {
+  margin: 0 -14px;
+  padding-right: 14px;
+  padding-left: 11px;
+}
+.sec-body > .irow:first-child {
+  border-top: 0;
+}
+/* Two columns in a card: Reset sits under the label, so the value keeps the width at 380 px. */
+.flyover .sec-body > .irow {
+  grid-template-columns: 100px minmax(0, 1fr);
+}
+.sec-body > .irow .irow-label {
+  grid-column: 1;
+  grid-row: 1;
+}
+.sec-body > .irow .irow-value {
+  grid-column: 2;
+  grid-row: 1 / 3;
+}
+.sec-body > .irow .irow-reset {
+  grid-column: 1;
+  grid-row: 2;
+  justify-self: start;
+  align-self: start;
+}
+.sec-body .irow-edit :is(select, input:not([type="checkbox"])) {
+  max-width: 100%;
+}
 .sec-empty {
   margin: 0;
   padding: 12px 14px;
   border-top: 1px solid var(--line);
   color: var(--text-dim);
+}
+/* A checkbox and its text on one row (outranks `.editor label`, a column). */
+.editor label.check {
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
 }

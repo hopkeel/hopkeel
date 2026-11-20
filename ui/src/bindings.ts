@@ -51,8 +51,8 @@ export const commands = {
 	/**  Whether `name` is allowed for a new or renamed folder (core's strict rule); the error says why not. */
 	checkFolderName: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("check_folder_name", { name }, options),
 	/**
-	 *  Copies a saved sealed variable to the system clipboard; it clears after 30 s if unchanged.
-	 *  The value never reaches the webview (P100).
+	 *  Copies a saved sealed variable to the system clipboard; it clears 30 s after the latest copy
+	 *  if unchanged. The value never reaches the webview (P100).
 	 */
 	copyEnvValue: (owner: EnvOwner, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("copy_env_value", { owner, name }, options),
 	/**  Deletes hosts (the selection), with their own secrets and tunnels, as one commit. */

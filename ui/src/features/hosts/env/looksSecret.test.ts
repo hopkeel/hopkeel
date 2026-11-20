@@ -14,6 +14,8 @@ it.each([
   ["SMTP_CREDENTIALS", "x"],
   ["BASIC_AUTH", "x"],
   ["SENTRY_DSN", "https://abc:def@o1.ingest.example/1"],
+  ["REDIS_URL", "redis://:pw@cache.internal:6379"],
+  ["MONGODB_URI", "mongodb://app:s3cret@db.internal/app"],
 ])("seals %s", (name, value) => expect(looksSecret(name, value)).toBe(true));
 
 it.each([
@@ -23,4 +25,5 @@ it.each([
   ["AUTHOR", "me"],
   ["MONKEY", "x"],
   ["HOME_URL", "https://example.com/a@b"],
+  ["MONGODB_URI", "mongodb://db.internal/app"],
 ])("leaves %s plain", (name, value) => expect(looksSecret(name, value)).toBe(false));

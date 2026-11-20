@@ -1,7 +1,6 @@
 import { useId, type ClipboardEvent } from "react";
 import { Icon, IconButton } from "../../../app/icons";
-import { type EnvRow, type VarRow, copyable } from "./envRows";
-import { parseEnvText } from "./envText";
+import { type EnvRow, type VarRow, copyable, fixBad } from "./envRows";
 
 type Act = {
   patch: (id: string, p: Partial<VarRow>) => void;
@@ -98,14 +97,7 @@ export function BadRow({
   remove: (id: string) => void;
 }>) {
   const errId = useId();
-  function edit(text: string) {
-    const [e, ...more] = parseEnvText(text);
-    const next: EnvRow =
-      e?.kind === "var" && more.length === 0
-        ? { id: r.id, kind: "var", name: e.name, value: e.value, sealed: false, keep: null }
-        : { ...r, text, reason: e?.kind === "bad" ? e.reason : "Not NAME=value" };
-    setRows(rows.map((x) => (x.id === r.id ? next : x)));
-  }
+  const edit = (text: string) => setRows(rows.map((x) => (x.id === r.id ? fixBad(r, text) : x)));
   return (
     <>
       <div role="row" className="env-row env-bad">

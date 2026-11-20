@@ -290,6 +290,19 @@ export const identityName = (id: string | null | undefined) => {
   return i ? `${i.label} (${i.auth_type.replace("_", "-")})` : "Unknown identity";
 };
 export const hostName = (id: string) => useHosts.getState().hosts.find((h) => h.id === id)?.label ?? "Unknown host";
+/** An editor section as the boards draw it: a title row over a bordered card (hosts.css .sec-card). */
+export function SecCard({ title, children }: Readonly<{ title: string; children: ReactNode }>) {
+  const id = useId();
+  return (
+    <section className="sec-card" aria-labelledby={id}>
+      <div className="sec-head">
+        <h3 id={id}>{title}</h3>
+      </div>
+      <div className="sec-body">{children}</div>
+    </section>
+  );
+}
+
 /** Deep equality for the JSON-shaped values a form field holds. */
 export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
