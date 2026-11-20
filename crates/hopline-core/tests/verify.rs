@@ -1842,3 +1842,155 @@ fn pending_policy_lookup_errors_propagate_and_missing_objects_rewrite() {
     t.pending_policy = vec![ChangeId("not an id".into())];
     assert!(advance(&w.store, &mut t, &c).is_err());
 }
+
+// --- Fix round 5 ---
+
+#[test]
+fn revocation_forked_before_the_head_and_merged_in_binds_the_head() {
+    for (flip, tflip) in [(false, false), (false, true), (true, false), (true, true)] {
+        let w = W::new();
+        // An admin revokes prod, forked from team before the head moves on.
+        let q = w.change(
+            &w.admin,
+            &w.team,
+            &[(ACCESS, Some(access(&[(&w.staging, "staging/")])))],
+        );
+        let h = w.change(
+            &w.staging,
+            &w.team,
+            &[(APP, Some(edited_app(&w, &w.team, "h")))],
+        );
+        let mut t = w.trust.clone();
+        w.adv(&mut t, &h);
+        assert_eq!(t.trusted_head.as_ref(), Some(&h));
+        let e1 = w.change(&w.staging, &h, &[(APP, Some(edited_app(&w, &h, "e1")))]);
+        let m = if flip {
+            w.merge(&w.staging, &q, &e1, &[(APP, w.read(&e1, APP))])
+        } else {
+            w.merge(&w.staging, &e1, &q, &[(ACCESS, w.read(&q, ACCESS))])
+        };
+        let e2 = w.change(&w.staging, &e1, &[(APP, Some(edited_app(&w, &e1, "e2")))]);
+        let p = w.change(&w.prod, &e2, &[(WEB, Some(edited_web(&w, &e2, "evil")))]);
+        let pj = w.raw(&[&p], &[("junk.txt", Some(b"x".to_vec()))], "pj");
+        let tip = if tflip {
+            w.raw(&[&m, &pj], &[], "j")
+        } else {
+            w.raw(&[&pj, &m], &[], "j")
+        };
+        let a = w.adv(&mut t, &tip);
+        let case = format!("mflip={flip} tflip={tflip}");
+        assert!(a.verified.contains(&m), "{case}");
+        assert_eq!(t.trusted_head.as_ref(), Some(&m), "{case}");
+        // A later tip on prod's line alone, never containing the revocation.
+        let p2 = w.change(&w.prod, &p, &[(WEB, Some(edited_web(&w, &p, "evil2")))]);
+        let a = w.adv(&mut t, &p2);
+        assert!(a.rewritten, "{case}");
+        assert_eq!(t.trusted_head.as_ref(), Some(&m), "{case}");
+    }
+}
+
+#[test]
+fn endorse_trusting_a_pending_policy_change_must_stay_in_the_tip() {
+    let w = W::new();
+    // An unsigned revocation U, endorsed by the admin; a concurrent admin policy change P2.
+    let u = w.raw(
+        &[&w.team],
+        &[(ACCESS, Some(access(&[(&w.staging, "staging/")])))],
+        "revoke prod",
+    );
+    let e = w.endorse(&w.admin, &u, &u);
+    let p2 = w.change(
+        &w.admin,
+        &w.team,
+        &[(
+            &member_path(&w.staging),
+            Some(member_toml(&w.staging, Role::Admin)),
+        )],
+    );
+    let j = w.raw(&[&e, &p2], &[], "j");
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &j);
+    assert!(a.verified.contains(&u));
+    assert_eq!(t.trusted_head.as_ref(), Some(&w.team));
+    for c in [&u, &e, &p2] {
+        assert!(t.pending_policy.contains(c));
+    }
+    // The remote drops E but keeps U: rewritten, nothing dropped.
+    let j2 = w.raw(&[&u, &p2], &[], "j2");
+    let a = w.adv(&mut t, &j2);
+    assert!(a.rewritten);
+    assert!(t.pending_policy.contains(&u));
+    // Then a tip that drops U entirely: still rewritten, prod's change never becomes the head.
+    let p = w.change(&w.prod, &p2, &[(WEB, Some(edited_web(&w, &p2, "evil")))]);
+    let a = w.adv(&mut t, &p);
+    assert!(a.rewritten);
+    assert_eq!(t.trusted_head.as_ref(), Some(&w.team));
+    // A tip joining E and P2 under an admin merge clears pending.
+    let n = w.merge(
+        &w.admin,
+        &e,
+        &p2,
+        &[(
+            &member_path(&w.staging),
+            w.read(&p2, &member_path(&w.staging)),
+        )],
+    );
+    w.adv(&mut t, &n);
+    assert_eq!(t.trusted_head.as_ref(), Some(&n));
+    assert!(t.pending_policy.is_empty());
+}
+
+#[test]
+fn honest_policy_merges_bind_the_head() {
+    // An admin merge that edits access beyond the clean merge.
+    let w = W::new();
+    let q = access_edit(&w, "x/");
+    let e1 = w.change(
+        &w.staging,
+        &w.team,
+        &[(APP, Some(edited_app(&w, &w.team, "s1")))],
+    );
+    let mut acc = w.read(&q, ACCESS).unwrap();
+    acc.extend(
+        format!(
+            "[[grant]]\nperson = \"{}\"\narea = \"y/\"\nlevel = \"editor\"\n\n",
+            w.prod.ks.person()
+        )
+        .into_bytes(),
+    );
+    let m = w.merge(&w.admin, &e1, &q, &[(ACCESS, Some(acc))]);
+    let other = w.change(&w.staging, &e1, &[(APP, Some(edited_app(&w, &e1, "o")))]);
+    let tip = w.raw(&[&other, &m], &[], "j");
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &tip);
+    assert!(a.verified.contains(&m));
+    assert_eq!(t.trusted_head.as_ref(), Some(&m));
+    assert!(t.pending_policy.is_empty());
+    // A merge of two policy changes.
+    let w = W::new();
+    let p1 = access_edit(&w, "x/");
+    let p2 = w.change(
+        &w.admin,
+        &w.team,
+        &[(
+            &member_path(&w.staging),
+            Some(member_toml(&w.staging, Role::Admin)),
+        )],
+    );
+    let m = w.merge(
+        &w.admin,
+        &p1,
+        &p2,
+        &[(
+            &member_path(&w.staging),
+            w.read(&p2, &member_path(&w.staging)),
+        )],
+    );
+    let side = w.change(&w.prod, &p1, &[(WEB, Some(edited_web(&w, &p1, "s")))]);
+    let tip = w.raw(&[&side, &m], &[], "j");
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &tip);
+    assert!(a.verified.contains(&m));
+    assert_eq!(t.trusted_head.as_ref(), Some(&m));
+    assert!(t.pending_policy.is_empty());
+}

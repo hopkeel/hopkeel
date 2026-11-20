@@ -273,8 +273,19 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
     for (i, c) in range.iter().enumerate() {
         if descends[i] && walk.is_trusted(c) {
             trusted_desc.push(i);
-            // Against every parent: a merge that only carries one side's policy change is not one.
-            let ps = store.parents(c)?;
+            // Against every parent on the head's line (the old head or its descendants): a merge
+            // carrying one such side's policy change is not one, but one bringing in a policy
+            // change forked before the old head is.
+            let all = store.parents(c)?;
+            let mut ps = vec![];
+            for q in &all {
+                if h0.as_ref().map_or(Ok(true), |h| store.is_ancestor(h, q))? {
+                    ps.push(q.clone());
+                }
+            }
+            if ps.is_empty() {
+                ps = all;
+            }
             let mut every = true;
             for q in ps.iter().map(Some).chain(ps.is_empty().then_some(None)) {
                 every &= store
@@ -315,19 +326,58 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
         new_head: head.map(|i| range[i].clone()).or(h0),
         ..Advance::default()
     };
+    // Pending: policy changes the new head does not hold, plus the endorse each one trusted only
+    // by endorsement relies on (a tip dropping it is rewritten). One demoted in this pass, or
+    // untrusted because its endorse was, binds nothing; an endorse binds only while its change does.
     let mut pending: Vec<ChangeId> = trust.pending_policy.clone();
     pending.extend(policy.iter().map(|&i| range[i].clone()));
-    let mut still = vec![];
-    for p in pending {
-        let held = match &out.new_head {
-            Some(h) => store.is_ancestor(&p, h)?,
-            None => false,
-        };
-        // One no longer trusted (demoted since) binds nothing.
-        if !held && walk.is_trusted(&p) && !still.contains(&p) {
-            still.push(p);
+    let mut endorses: HashMap<ChangeId, Vec<ChangeId>> = HashMap::new();
+    for e in &range {
+        if let Some(u) = endorsed_by(store, e)? {
+            endorses.entry(u).or_default().push(e.clone());
         }
     }
+    let of = |p: &ChangeId| endorses.get(p).map_or(&[][..], Vec::as_slice);
+    let mut still: Vec<ChangeId> = vec![];
+    for p in &pending {
+        if endorsed_by(store, p)?.is_some() {
+            continue;
+        }
+        let held = match &out.new_head {
+            Some(h) => store.is_ancestor(p, h)?,
+            None => false,
+        };
+        let dropped = demoted.contains_key(p)
+            || !walk.is_trusted(p) && of(p).iter().any(|e| demoted.contains_key(e));
+        if !held && !dropped && !still.contains(p) {
+            still.push(p.clone());
+        }
+    }
+    let mut binds = vec![];
+    for p in &pending {
+        if let Some(u) = endorsed_by(store, p)? {
+            if still.contains(&u) && !demoted.contains_key(p) && !binds.contains(p) {
+                binds.push(p.clone());
+            }
+        }
+    }
+    for u in &still {
+        let by_endorse = walk.is_trusted(u)
+            && endorsed.contains(u)
+            && !trust.accepted.contains(u)
+            && !matches!(verdicts.get(u), Some(Verdict::Verified { .. }))
+            && !of(u).iter().any(|e| binds.contains(e));
+        if by_endorse {
+            let e = of(u).iter().find(|e| {
+                !demoted.contains_key(*e)
+                    && matches!(verdicts.get(*e), Some(Verdict::Verified { .. }))
+            });
+            if let Some(e) = e {
+                binds.push(e.clone());
+            }
+        }
+    }
+    still.extend(binds);
     trust.pending_policy = still;
     for c in &range {
         let v = verdicts.get(c);
