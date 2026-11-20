@@ -338,9 +338,24 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
         }
     }
     let of = |p: &ChangeId| endorses.get(p).map_or(&[][..], Vec::as_slice);
+    // A pending policy change still in range that lost its trust without being demoted here,
+    // directly or through its own endorse (its support, such as an endorse of an ancestor on a
+    // sibling line, was left out of this tip), is a rewritten history: it must keep binding, so
+    // the head holds and nothing is applied (M3-R8, M3-R11).
+    for p in &trust.pending_policy {
+        let lapsed = demoted.contains_key(p) || of(p).iter().any(|e| demoted.contains_key(e));
+        if walk.in_range.contains(p) && !walk.is_trusted(p) && !lapsed {
+            return Ok(Advance {
+                new_head: trust.trusted_head.clone(),
+                rewritten: true,
+                ..Advance::default()
+            });
+        }
+    }
     let mut still: Vec<ChangeId> = vec![];
     for p in &pending {
-        if endorsed_by(store, p)?.is_some() {
+        // An endorse entry is a binding (below).
+        if binding_endorse(store, p)?.is_some() {
             continue;
         }
         let held = match &out.new_head {
@@ -355,7 +370,7 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
     }
     let mut binds = vec![];
     for p in &pending {
-        if let Some(u) = endorsed_by(store, p)? {
+        if let Some(u) = binding_endorse(store, p)? {
             if still.contains(&u) && !demoted.contains_key(p) && !binds.contains(p) {
                 binds.push(p.clone());
             }
@@ -479,6 +494,17 @@ fn endorsed_by(store: &dyn VaultStore, e: &ChangeId) -> Result<Option<ChangeId>>
             .map(ChangeId),
         _ => None,
     })
+}
+
+/// The change `e` endorses when `e` is an endorse that changes no paths: only such an entry in
+/// `pending_policy` is a binding; an endorse-shaped change with paths (trusted only by acceptance)
+/// is a policy change like any other.
+fn binding_endorse(store: &dyn VaultStore, e: &ChangeId) -> Result<Option<ChangeId>> {
+    let Some(u) = endorsed_by(store, e)? else {
+        return Ok(None);
+    };
+    let paths = store.changed_paths(store.parents(e)?.first(), e)?;
+    Ok(paths.is_empty().then_some(u))
 }
 
 /// `c`'s verdict in this pass: the plain verdict, then the anchor pin or the current head's

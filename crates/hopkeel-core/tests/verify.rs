@@ -1994,3 +1994,71 @@ fn honest_policy_merges_bind_the_head() {
     assert_eq!(t.trusted_head.as_ref(), Some(&m));
     assert!(t.pending_policy.is_empty());
 }
+
+// --- Task 7 first step: transitive endorse support (M3-R8) ---
+
+fn promote_staging(w: &W) -> ChangeId {
+    w.change(
+        &w.admin,
+        &w.team,
+        &[(
+            &member_path(&w.staging),
+            Some(member_toml(&w.staging, Role::Admin)),
+        )],
+    )
+}
+
+/// Pending revocation `p` built on `u`, which is trusted only by the endorse `e` on a sibling
+/// line; a concurrent policy change keeps `p` pending. Returns (trust, p, p2, e).
+fn transitive_setup(w: &W, two_parent: bool) -> (TrustState, ChangeId, ChangeId, ChangeId) {
+    let u = w.raw(&[&w.team], &[(APP, Some(edited_app(w, &w.team, "u")))], "u");
+    let e = w.endorse(&w.admin, &u, &u);
+    let p = w.change(
+        &w.admin,
+        &u,
+        &[(ACCESS, Some(access(&[(&w.staging, "staging/")])))],
+    );
+    let p2 = promote_staging(w);
+    let j = if two_parent {
+        let ep = w.raw(&[&e, &p], &[], "ep");
+        w.raw(&[&ep, &p2], &[], "j")
+    } else {
+        w.raw(&[&e, &p, &p2], &[], "j")
+    };
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &j);
+    assert_eq!(t.trusted_head.as_ref(), Some(&w.team));
+    assert!(t.pending_policy.contains(&p));
+    (t, p, p2, e)
+}
+
+#[test]
+fn a_pending_revocation_whose_endorse_support_is_dropped_holds_the_head() {
+    for two_parent in [false, true] {
+        let w = W::new();
+        let (mut t, p, p2, _e) = transitive_setup(&w, two_parent);
+        // The revoked prod writes on P2; the tip keeps P but omits the endorse.
+        let x = w.change(&w.prod, &p2, &[(WEB, Some(edited_web(&w, &p2, "evil")))]);
+        let j2 = w.raw(&[&p, &x], &[], "j2");
+        let before = t.clone();
+        let a = w.adv(&mut t, &j2);
+        assert!(a.rewritten, "two_parent={two_parent}");
+        assert_eq!(t, before, "nothing applied");
+        assert_eq!(t.trusted_head.as_ref(), Some(&w.team));
+    }
+}
+
+#[test]
+fn a_pending_revocation_with_its_endorse_still_binds_without_rewrite() {
+    for two_parent in [false, true] {
+        let w = W::new();
+        let (mut t, p, p2, e) = transitive_setup(&w, two_parent);
+        let x = w.change(&w.prod, &p2, &[(WEB, Some(edited_web(&w, &p2, "evil")))]);
+        let pe = w.raw(&[&p, &e], &[], "pe");
+        let j2 = w.raw(&[&pe, &x], &[], "j2");
+        let a = w.adv(&mut t, &j2);
+        assert!(!a.rewritten, "two_parent={two_parent}");
+        assert_ne!(t.trusted_head.as_ref(), Some(&x));
+        assert!(t.pending_policy.contains(&p));
+    }
+}
