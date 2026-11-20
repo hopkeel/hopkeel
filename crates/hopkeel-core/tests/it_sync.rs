@@ -1453,28 +1453,27 @@ mod team {
         priya.vault.put_access(&[]).unwrap();
         let o = priya.sync();
         assert_eq!(o.pushed, 2, "{o:?}");
-        // Marco, not yet synced, edits on the old base. His sync applies the removal, but his
-        // own changes no longer verify: they stay local, nothing is pushed.
+        // Marco, not yet synced, edits on the old base. His sync sees the removal at the trusted
+        // head: the vault turns read-only, his change stays local, nothing is merged or pushed.
         let tip = marco.remote_tip();
         marco.edit("Db", |h| h.port = Some(2002));
         let o = marco.sync();
         assert!(o.unverified.is_empty(), "{o:?}");
         assert!(
-            matches!(&o.state, SyncState::LocalChangesRefused { count: 2, .. }),
+            matches!(&o.state, SyncState::LocalChangesRefused { count: 1, reason }
+                if reason.contains("no longer a member")),
             "{o:?}"
         );
         assert_eq!((o.pushed, marco.remote_tip()), (0, tip.clone()));
-        assert!(marco
-            .vault
-            .policy()
-            .member(marco.dev.ks.person())
-            .is_some_and(|m| m.devices.is_empty()));
         assert_eq!(
             marco.host("Db").port,
             Some(2002),
             "his edit is kept locally"
         );
-        assert!(marco.vault.read_only(), "membership is refreshed on reload");
+        assert!(
+            marco.vault.read_only(),
+            "membership follows the trusted head"
+        );
         assert!(matches!(
             marco.vault.put_host(&prod(), host("More")),
             Err(CoreError::ReadOnlyVault)
@@ -1493,10 +1492,36 @@ mod team {
         );
         assert_eq!(o.pushed, 0);
         assert!(!marco.has_host("After"));
-        // Reopened, Marco's clone is read-only.
-        let (v, err) = Vault::open_clone(&marco.root, Some(marco.dev.ks.clone())).unwrap();
-        assert!(matches!(err, Some(CoreError::NotAMember)));
-        assert!(v.read_only());
+        // Re-added: Marco becomes writable again, merges the team's changes, and his locally
+        // refused edit now verifies and is pushed.
+        priya
+            .vault
+            .put_members(&member_of(&marco.dev.ks, &priya.dev.ks))
+            .unwrap();
+        priya
+            .vault
+            .put_access(&[Grant {
+                person: marco.dev.ks.person(),
+                area: "prod/".into(),
+                level: Level::Editor,
+            }])
+            .unwrap();
+        assert_eq!(priya.sync().pushed, 2);
+        // Her trusted head takes in the re-add (verdicts are judged against each device's own
+        // trusted head; one still before the re-add would hold Marco's stale edit for review).
+        assert_eq!(priya.sync().state, SyncState::UpToDate);
+        let o = marco.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 2),
+            "{o:?}"
+        );
+        assert!(!marco.vault.read_only());
+        assert!(marco.has_host("After"));
+        let o = priya.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert_eq!(priya.host("Db").port, Some(2002));
     }
 
     pub fn clone_by_non_member_is_read_only(w: Where, rt: tokio::runtime::Handle) {

@@ -1754,6 +1754,46 @@ mod signed {
     use std::collections::BTreeSet;
     use std::sync::Arc;
 
+    #[test]
+    fn a_recovered_personal_vault_stays_writable_across_reload() {
+        let d = TempDir::new().unwrap();
+        let kd = TempDir::new().unwrap();
+        let (ks, rk) =
+            KeyStore::create_with_work_factor(kd.path(), &SecretString::from("p"), "laptop", 1)
+                .unwrap();
+        let ks = Arc::new(ks);
+        let mut v = Vault::create(d.path(), "personal", signer(&ks)).unwrap();
+        v.anchor_if_needed(&ks.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        v.put_host(&folder(&["prod"]), host("Web")).unwrap();
+        drop(v);
+        // M1 recovery: new device key, same person; the members file still names the old key.
+        let rec = Arc::new(
+            KeyStore::recover_with_work_factor(
+                kd.path(),
+                rk.display(),
+                &SecretString::from("n"),
+                None,
+                1,
+            )
+            .unwrap(),
+        );
+        let mut v = Vault::open(d.path(), signer(&rec)).unwrap();
+        assert!(v
+            .anchor_if_needed(&rec.recovery_recipient())
+            .unwrap()
+            .is_none());
+        assert!(!v.read_only(), "writable right after recovery");
+        v.put_host(&folder(&["prod"]), host("Db")).unwrap();
+        v.rename_folder(&folder(&["prod"]), "live").unwrap();
+        v.put_host(&folder(&["live"]), host("Cache")).unwrap();
+        assert!(
+            !v.read_only(),
+            "a recovered personal vault must stay writable"
+        );
+    }
+
     fn keys() -> (TempDir, Arc<KeyStore>) {
         let d = TempDir::new().unwrap();
         let (ks, _rk) =

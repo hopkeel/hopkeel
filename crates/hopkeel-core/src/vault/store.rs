@@ -265,6 +265,8 @@ pub struct Vault {
     pub(super) folders: BTreeMap<FolderPath, FolderSettings>,
     /// Members and grants as of the working tree.
     policy: Policy,
+    /// A team vault: writability follows membership (see `follow_membership`).
+    team: bool,
 }
 
 fn flat<T: Entity>(s: &Store<T>) -> impl Iterator<Item = &T> {
@@ -309,14 +311,9 @@ impl Vault {
             .map_err(|_| CoreError::Parse("vault.toml is not UTF-8".into()))?;
         let table: toml::Table = meta_text.parse()?;
         let meta: Meta = table.clone().try_into()?;
-        let major = meta
-            .format_version
-            .split('.')
-            .next()
-            .and_then(|m| m.parse::<u64>().ok())
-            .ok_or_else(|| {
-                CoreError::Parse(format!("bad format_version: {:?}", meta.format_version))
-            })?;
+        let major = format_major(&meta.format_version).ok_or_else(|| {
+            CoreError::Parse(format!("bad format_version: {:?}", meta.format_version))
+        })?;
         if major <= SUPPORTED_MAJOR
             && table
                 .keys()
@@ -340,6 +337,11 @@ impl Vault {
             }
             Err(e) => return Err(e),
         };
+        let team = repo
+            .as_ref()
+            .map(GitStore::is_team)
+            .transpose()?
+            .unwrap_or(false);
         let mut v = Vault {
             repo,
             guard: Guard {
@@ -357,6 +359,7 @@ impl Vault {
             errors,
             batch: None,
             signer,
+            team,
             meta,
             policy: Policy::default(),
         };
@@ -374,6 +377,8 @@ impl Vault {
         recovery: &age::x25519::Recipient,
     ) -> Result<Vault> {
         let mut v = Vault::create(root, name, Some(signer))?;
+        v.git_mut()?.mark_team()?;
+        v.team = true;
         v.anchor_if_needed(recovery)?
             .ok_or_else(|| CoreError::Internal("the new team vault was not anchored".into()))?;
         Ok(v)
@@ -386,7 +391,7 @@ impl Vault {
         root: &Path,
         signer: Option<Arc<dyn Signer + Send + Sync>>,
     ) -> Result<(Vault, Option<CoreError>)> {
-        GitStore::open(root)?;
+        GitStore::open(root)?.mark_team()?;
         let mut v = Vault::open(root, signer)?;
         if v.signer
             .as_ref()
@@ -461,6 +466,25 @@ impl Vault {
         let id = self.record(Kind::Change, &[path], None, summary)?;
         self.reload()?;
         Ok(id)
+    }
+
+    /// A team vault (made by `create_team` or opened by `open_clone`, marked device-locally):
+    /// its writability follows this device's membership. Personal vaults never do.
+    pub fn is_team(&self) -> bool {
+        self.team
+    }
+
+    /// For a team vault: writable only while `policy` (the trusted head's) lists `signer`'s device,
+    /// and never when the vault's format is newer than this build. Personal vaults are untouched.
+    pub(crate) fn follow_membership(&mut self, policy: &Policy, signer: &dyn Signer) {
+        if self.team {
+            self.guard.read_only = self.newer_format() || !is_member(policy, signer);
+        }
+    }
+
+    /// Written by a newer major format than this build supports (always read-only).
+    pub fn newer_format(&self) -> bool {
+        format_major(&self.meta.format_version).is_none_or(|m| m > SUPPORTED_MAJOR)
     }
 
     /// Members and grants as of the working tree; files that did not load are in `load_errors`.
@@ -1387,13 +1411,6 @@ impl Vault {
         self.folders = f.folders;
         self.errors = f.errors;
         self.policy = f.policy;
-        // A vault with members (a team vault after a sync) follows this device's membership:
-        // removed means read-only, re-added means writable again (a newer format stays read-only).
-        if let Some(s) = &self.signer {
-            if !self.policy.members.is_empty() {
-                self.guard.read_only = f.guard.read_only || !is_member(&self.policy, &**s);
-            }
-        }
         Ok(())
     }
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
@@ -1729,6 +1746,10 @@ fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+fn format_major(v: &str) -> Option<u64> {
+    v.split('.').next().and_then(|m| m.parse::<u64>().ok())
 }
 
 /// Does `p` list exactly this signer's person and device?

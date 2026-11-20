@@ -17,6 +17,9 @@ impl From<git2::Error> for CoreError {
     }
 }
 
+/// The git config key marking a team vault's repo (device-local).
+const TEAM_KEY: &str = "hopkeel.team";
+
 /// The local git repository backing one vault.
 pub struct GitStore {
     repo: Repository,
@@ -129,6 +132,20 @@ impl GitStore {
             }
         }
         Ok(None)
+    }
+
+    /// Mark this repo, device-locally (its git config, never committed), as a team vault's.
+    pub fn mark_team(&self) -> Result<()> {
+        Ok(self.repo.config()?.set_bool(TEAM_KEY, true)?)
+    }
+
+    /// Whether `mark_team` was called on this repo.
+    pub fn is_team(&self) -> Result<bool> {
+        match self.repo.config()?.get_bool(TEAM_KEY) {
+            Ok(b) => Ok(b),
+            Err(e) if e.code() == ErrorCode::NotFound => Ok(false),
+            Err(e) => Err(e.into()),
+        }
     }
 
     /// The repository itself, for the sync transports (`crate::sync`).

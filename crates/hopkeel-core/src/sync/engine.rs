@@ -1,5 +1,6 @@
 //! The sync engine (M3-R3, M3-R10, M3-R11): fetch, verify, move the local branch only to trusted
-//! changes plus this device's own, and push only what holds nothing untrusted.
+//! changes plus this device's local changes, and push only local changes that verify under the
+//! trusted policy, on top of nothing untrusted.
 //!
 //! The local branch is the trusted state. It moves to [`Advance::new_head`] and never to anything
 //! else that was fetched: trusted changes on a sibling line the head does not contain stay in
@@ -17,7 +18,7 @@ use super::{PushOutcome, SyncProvider, INCOMING};
 use crate::change::Signer;
 use crate::merge::{apply_resolution, merge3, Choice, FieldConflict, Merged};
 use crate::model::EntityId;
-use crate::policy::Tree;
+use crate::policy::{Policy, Tree};
 use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::vault::Vault;
 use crate::verify::{advance, first_use, FirstUse, Reason, TrustState};
@@ -191,6 +192,18 @@ pub fn checkout_trusted(store: &mut GitStore, trust: &mut TrustState) -> Result<
     })
 }
 
+/// The tree as of one change, for loading the policy there.
+struct AtCommit<'a>(&'a GitStore, &'a ChangeId);
+
+impl Tree for AtCommit<'_> {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        self.0.read_at(self.1, path)
+    }
+    fn list(&self) -> Result<Vec<String>> {
+        self.0.list_at(self.1)
+    }
+}
+
 /// The first change in `range(from, to)` that adds a file over the size cap, with the path.
 fn oversized_in(
     store: &GitStore,
@@ -208,7 +221,7 @@ fn oversized_in(
 /// One sync round: fetch; [`advance`] once; fast-forward to the trusted head or merge it in with
 /// `merge3` per path (a conflicted path takes theirs, mine is kept under `conflicts_dir`, M3-R10);
 /// reload the vault; push only when the remote tip is the trusted head and every local change on
-/// top of it is this device's own. `trust` is updated (the caller saves it).
+/// top of it verifies under the trusted policy. `trust` is updated (the caller saves it).
 pub fn sync<P: SyncProvider<Store = GitStore>>(
     v: &mut Vault,
     p: &P,
@@ -232,7 +245,6 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
         }
         return first_push(v, p, trust);
     };
-    let read_only = v.read_only();
     let store = v.git_mut()?;
     if let Some(h) = &trust.trusted_head {
         if !store.is_ancestor(h, &tip)? {
@@ -255,6 +267,12 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
     let mut out = SyncOutcome::new(SyncState::UpToDate);
     out.unverified = a.unverified;
     if let Some(t) = &a.new_head {
+        // A team vault's writability follows membership at the new trusted head, before anything
+        // is applied: a removed device stops merging, a re-added one can merge and push again.
+        let policy = Policy::load(&AtCommit(store, t))?;
+        v.follow_membership(&policy, signer);
+        let (read_only, newer) = (v.read_only(), v.newer_format());
+        let store = v.git_mut()?;
         let local = store.head()?;
         out.applied = store.range(local.as_ref(), t)?;
         let diverged = match &local {
@@ -265,10 +283,12 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
             // No longer a member: local changes cannot be merged or pushed; nothing is applied.
             let count = store.range(Some(t), &head_of(&local)?)?.len();
             out.applied.clear();
-            out.state = SyncState::LocalChangesRefused {
-                count,
-                reason: refused_reason(Some(&Reason::UnknownDevice)),
+            let reason = if newer {
+                "This vault was written by a newer version of Hopkeel".into()
+            } else {
+                refused_reason(Some(&Reason::UnknownDevice))
             };
+            out.state = SyncState::LocalChangesRefused { count, reason };
         } else if diverged {
             out.conflicts = merge_in(v, t, signer, conflicts_dir)?;
         } else if !out.applied.is_empty() {
