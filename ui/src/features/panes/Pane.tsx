@@ -7,7 +7,7 @@ import { Icon } from "../../app/icons";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 
 /** Drag payload: the dragged pane's session id. */
-export const PANE_MIME = "application/x-hopline-pane";
+export const PANE_MIME = "application/x-hopkeel-pane";
 
 type Props = {
   tabId: string;

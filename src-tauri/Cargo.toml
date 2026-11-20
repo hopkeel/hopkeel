@@ -1,5 +1,5 @@
 [package]
-name = "hopline"
+name = "hopkeel"
 version = "0.1.0"
 edition = "2021"
 license = "Apache-2.0"
@@ -15,9 +15,9 @@ tauri-plugin-opener = "=2.5.4"
 # Copies a sealed env value from Rust (P100), marked secret so clipboard history skips it (P102);
 # no webview clipboard permission is granted. Wayland via data-control, as the Tauri plugin it replaces.
 arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }
-# SHA-256 of a copied value, to clear the clipboard only if it still holds it; the version hopline-core uses.
+# SHA-256 of a copied value, to clear the clipboard only if it still holds it; the version hopkeel-core uses.
 sha2 = "0.10.9"
-hopline-core = { path = "../crates/hopline-core" }
+hopkeel-core = { path = "../crates/hopkeel-core" }
 # tauri-specta has no stable 2.x yet; these three rc/0.0 versions are pinned to resolve together.
 specta = { version = "=2.0.0-rc.28", features = ["derive"] }
 specta-typescript = "=0.0.15"
@@ -31,12 +31,12 @@ zeroize = "1"
 dirs = "6"
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
 
-# Probes whether an edit folder's owner process is alive; the version hopline-core already pins.
+# Probes whether an edit folder's owner process is alive; the version hopkeel-core already pins.
 [target.'cfg(unix)'.dependencies]
 nix = { version = "=0.28.0", default-features = false, features = ["signal"] }
 
 [dev-dependencies]
-hopline-core = { path = "../crates/hopline-core", features = ["test-kdf"] }
+hopkeel-core = { path = "../crates/hopkeel-core", features = ["test-kdf"] }
 tempfile = "3"
 tokio = { version = "1", features = ["rt-multi-thread"] }
 

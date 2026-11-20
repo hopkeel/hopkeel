@@ -2,8 +2,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use hopline_core::crypto::{qr_matrix, KeyStore, UnlockCode};
-use hopline_core::CoreError;
+use hopkeel_core::crypto::{qr_matrix, KeyStore, UnlockCode};
+use hopkeel_core::CoreError;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -294,7 +294,7 @@ mod tests {
     use super::*;
     use crate::commands::vault::AppStatus;
     use crate::state::test_support::unlocked;
-    use hopline_core::totp::{code_at, parse};
+    use hopkeel_core::totp::{code_at, parse};
 
     const NOW: u64 = 1_800_000_000;
     const PASS: &str = "correct horse battery";

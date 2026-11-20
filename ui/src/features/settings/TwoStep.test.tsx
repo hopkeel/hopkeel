@@ -27,7 +27,7 @@ const SETUP = {
   qr_dark: Array.from({ length: 21 * 21 }, (_, i) => i < 21),
 };
 const LIMIT =
-  "The code key is stored on this device, sealed with your device key. It stops someone who has learned your passphrase from unlocking Hopline at this computer. It does not protect against someone who copies this device's files and also knows your passphrase.";
+  "The code key is stored on this device, sealed with your device key. It stops someone who has learned your passphrase from unlocking Hopkeel at this computer. It does not protect against someone who copies this device's files and also knows your passphrase.";
 
 beforeEach(() => {
   for (const f of [status, begin, confirm, cancel, off]) f.mockClear();

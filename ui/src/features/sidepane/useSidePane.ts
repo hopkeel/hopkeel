@@ -17,7 +17,7 @@ type Store = { tabs: Record<string, PaneState> };
 
 // Device-local: the last width, and the views last open per host.
 type Prefs = { width: number; views: Record<string, string[]> };
-const KEY = "hopline.sidepane";
+const KEY = "hopkeel.sidepane";
 const clamp = (n: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, n));
 
 const readPrefs = (): Prefs => {

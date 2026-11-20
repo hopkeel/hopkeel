@@ -146,7 +146,7 @@ else if (scenario === "states") {
   document.body.append(stage);
   createRoot(stage).render(<LogoMotion mode="launch" size={200} />);
 } else if (scenario === "os-legend") {
-  // Task 34: every official mark and Hopline fallback at 16 and 24px, with the failed badge over the 16px ones.
+  // Task 34: every official mark and Hopkeel fallback at 16 and 24px, with the failed badge over the 16px ones.
   const sheet = document.createElement("div");
   sheet.id = "os-legend";
   sheet.style.cssText =
@@ -196,7 +196,7 @@ else if (scenario === "states") {
 } else if (scenario.startsWith("extensions")) {
   // Extensions board (Settings › Extensions, Docker selected) and, with extensions-cards, the Cards board's
   // checklist with the extension groups over prod-db's rail.
-  localStorage.removeItem("hopline.extensions");
+  localStorage.removeItem("hopkeel.extensions");
   defineBoardExtensions();
   if (scenario === "extensions-cards") {
     focus = s.open({ hostId: "h-prod-db" }, "prod-db");

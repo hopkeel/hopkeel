@@ -3,16 +3,16 @@ use std::collections::{BTreeMap, HashMap};
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
-use hopline_core::model::KnownHostEntry;
-use hopline_core::model::{EnvValue, TerminalPrefs};
-use hopline_core::ssh::chain::build_hops;
-use hopline_core::ssh::known_hosts::KnownHosts;
-use hopline_core::ssh::os_detect::OsInfo;
-use hopline_core::ssh::{
+use hopkeel_core::model::KnownHostEntry;
+use hopkeel_core::model::{EnvValue, TerminalPrefs};
+use hopkeel_core::ssh::chain::build_hops;
+use hopkeel_core::ssh::known_hosts::KnownHosts;
+use hopkeel_core::ssh::os_detect::OsInfo;
+use hopkeel_core::ssh::{
     ChainProgress, CloseReason, ConnLog, Connection, Hop, HopState, LogLevel, LogLine, Prompter,
     PtyRequest, ResolvedAuth, ShellEvent,
 };
-use hopline_core::CoreError;
+use hopkeel_core::CoreError;
 use secrecy::SecretString;
 use serde::Serialize;
 use specta::Type;
@@ -173,7 +173,7 @@ pub fn parse_quick(s: &str) -> Result<(String, String, u16)> {
     }
     let (user, rest) = match s.split_once('@') {
         Some((u, r)) => (u.to_owned(), r),
-        None => (hopline_core::import::ssh_config::os_user(), s),
+        None => (hopkeel_core::import::ssh_config::os_user(), s),
     };
     let (host, port) = match rest.strip_prefix('[') {
         Some(r) => {
@@ -291,7 +291,7 @@ async fn forward(
 
 #[derive(Clone)]
 enum Target {
-    Host(hopline_core::model::EntityId),
+    Host(hopkeel_core::model::EntityId),
     Quick(String, String, u16),
 }
 
@@ -776,9 +776,9 @@ impl AppState {
         on_data: Sink<Vec<u8>>,
         on_event: Sink<SessionEvent>,
         probe: impl Future<Output = Option<OsInfo>> + Send + 'static,
-        host: Option<hopline_core::model::EntityId>,
+        host: Option<hopkeel_core::model::EntityId>,
     ) -> Result<String> {
-        let id = hopline_core::model::EntityId::new().to_string();
+        let id = hopkeel_core::model::EntityId::new().to_string();
         let mut sessions = guard(&self.sessions);
         if guard(&self.inner).is_none() {
             return Err(AppError::locked());
@@ -856,7 +856,7 @@ pub struct Routed {
 fn release_host(
     sessions: &std::sync::Mutex<std::collections::HashMap<String, Session>>,
     tunnels: &Arc<super::tunnels::TunnelManager>,
-    host: Option<hopline_core::model::EntityId>,
+    host: Option<hopkeel_core::model::EntityId>,
 ) {
     let Some(h) = host else { return };
     if guard(sessions).values().any(|s| s.host == Some(h)) {
@@ -969,7 +969,7 @@ pub(crate) mod tests {
             parse_quick("alice@example.com:2222").unwrap(),
             ("alice".into(), "example.com".into(), 2222)
         );
-        let os_user = hopline_core::import::ssh_config::os_user();
+        let os_user = hopkeel_core::import::ssh_config::os_user();
         assert_eq!(
             parse_quick("example.com").unwrap(),
             (os_user, "example.com".into(), 22)
@@ -1001,7 +1001,7 @@ pub(crate) mod tests {
 
     fn entry(host: &str, port: u16, key: &str) -> KnownHostEntry {
         KnownHostEntry {
-            id: hopline_core::model::EntityId::new(),
+            id: hopkeel_core::model::EntityId::new(),
             slug: String::new(),
             host: host.into(),
             port,
@@ -1052,7 +1052,7 @@ pub(crate) mod tests {
     impl Emitter for AutoAnswer {
         fn prompt(&self, req: &PromptRequest) {
             use super::super::prompt::{Answer, PromptKind};
-            use hopline_core::ssh::HostKeyDecision;
+            use hopkeel_core::ssh::HostKeyDecision;
             let answer = match &req.kind {
                 PromptKind::HostKey { .. } => {
                     self.host_key_prompts
@@ -1078,9 +1078,9 @@ pub(crate) mod tests {
         reason = "tells the developer why a live test was skipped"
     )]
     pub(crate) fn live() -> bool {
-        let on = std::env::var("HOPLINE_IT").as_deref() == Ok("1");
+        let on = std::env::var("HOPKEEL_IT").as_deref() == Ok("1");
         if !on {
-            eprintln!("skipping: set HOPLINE_IT=1 and run scripts/it-up.sh");
+            eprintln!("skipping: set HOPKEEL_IT=1 and run scripts/it-up.sh");
         }
         on
     }
@@ -1979,7 +1979,7 @@ pub(crate) mod tests {
     impl Emitter for HoldAuth {
         fn prompt(&self, req: &PromptRequest) {
             use super::super::prompt::{Answer, PromptKind};
-            use hopline_core::ssh::HostKeyDecision;
+            use hopkeel_core::ssh::HostKeyDecision;
             guard(&self.seen).push(req.clone());
             if matches!(req.kind, PromptKind::HostKey { .. }) {
                 if let Some(tx) = guard(&self.pending).waiting.remove(&req.prompt_id) {

@@ -39,12 +39,12 @@
 use std::collections::HashMap;
 use std::future::Future;
 
-use hopline_core::import::ssh_config;
-use hopline_core::keys::{self, KeyKind, NewKey};
-use hopline_core::keys_install::{self, InstallOutcome};
-use hopline_core::model::{AuthMethod, EntityId, SshKey};
-use hopline_core::ssh::known_hosts::fingerprint;
-use hopline_core::CoreError;
+use hopkeel_core::import::ssh_config;
+use hopkeel_core::keys::{self, KeyKind, NewKey};
+use hopkeel_core::keys_install::{self, InstallOutcome};
+use hopkeel_core::model::{AuthMethod, EntityId, SshKey};
+use hopkeel_core::ssh::known_hosts::fingerprint;
+use hopkeel_core::CoreError;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -1413,15 +1413,15 @@ mod tests {
         for (h, f) in l.admin.iter().zip(&l.before) {
             let cmd = format!(
                 "printf '%s' {} > .ssh/authorized_keys",
-                hopline_core::shell::quote(f)
+                hopkeel_core::shell::quote(f)
             );
             exec(l, h, &cmd).await;
             assert_eq!(exec(l, h, "cat .ssh/authorized_keys").await, *f);
         }
     }
 
-    fn throwaway_auth(l: &Live) -> hopline_core::ssh::ResolvedAuth {
-        hopline_core::ssh::ResolvedAuth::Key {
+    fn throwaway_auth(l: &Live) -> hopkeel_core::ssh::ResolvedAuth {
+        hopkeel_core::ssh::ResolvedAuth::Key {
             private_key: SecretString::from(l.text.clone()),
             passphrase: None,
         }
@@ -1570,7 +1570,7 @@ mod tests {
     async fn append(l: &Live, line: &str) {
         let cmd = format!(
             "printf '%s\\n' {} >> .ssh/authorized_keys",
-            hopline_core::shell::quote(line)
+            hopkeel_core::shell::quote(line)
         );
         exec(l, &l.admin[0], &cmd).await;
     }

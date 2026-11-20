@@ -278,7 +278,7 @@ async function main(): Promise<number> {
     base = vite?.resolvedUrls?.local[0] ?? "http://localhost:1430/";
   }
 
-  profile = mkdtempSync(join(tmpdir(), "hopline-vqa-"));
+  profile = mkdtempSync(join(tmpdir(), "hopkeel-vqa-"));
   const flags = [
     "--headless=new",
     "--disable-gpu",

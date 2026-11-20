@@ -69,7 +69,7 @@ function General() {
           <div className="set-text">
             <span className="set-label">Restore open tabs on launch</span>
             <span className="set-note">
-              Reopens the tabs you had open when Hopline closed. Pinned tabs always reopen, even when this is off.
+              Reopens the tabs you had open when Hopkeel closed. Pinned tabs always reopen, even when this is off.
             </span>
           </div>
           <button
@@ -203,7 +203,7 @@ function Radio(p: { checked: boolean; onChange: () => void; label: string; note:
 
 function About() {
   return (
-    <section aria-label="About Hopline" className="set-page">
+    <section aria-label="About Hopkeel" className="set-page">
       <h2>About</h2>
       <dl className="set-about">
         <dt>Version</dt>

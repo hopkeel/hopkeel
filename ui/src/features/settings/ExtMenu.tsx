@@ -15,15 +15,15 @@ export const ExtIcon = ({ m, on, big }: { m: ExtensionManifest; on: boolean; big
   </span>
 );
 
-export const REPORT_COPIED = "Copied. Paste it into a new issue on Hopline's project page.";
+export const REPORT_COPIED = "Copied. Paste it into a new issue on Hopkeel's project page.";
 
 /** A plain-text problem report: no network, no opener (P37; a real issue URL waits for a published repo). */
 export const problemReport = (m: ExtensionManifest) => {
   const os = useLocalInfo.getState().info?.os;
   return [
-    "Hopline problem report",
+    "Hopkeel problem report",
     `Extension: ${m.name} ${m.version} (built in)`,
-    `Hopline: ${APP_VERSION}`,
+    `Hopkeel: ${APP_VERSION}`,
     `OS: ${os ? osName(os) : "not detected"}`,
     "",
     "What happened:",

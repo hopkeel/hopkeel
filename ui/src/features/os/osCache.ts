@@ -4,7 +4,7 @@ import { useHosts } from "../../state/hosts";
 import { cleanTitle } from "../terminal/programTitle";
 import type { OsInfo } from "./osGlyph";
 
-export const OS_KEY = "hopline.os.v1";
+export const OS_KEY = "hopkeel.os.v1";
 export type CachedOs = OsInfo & { readonly detectedAt: number };
 type Stored = {
   id: string;

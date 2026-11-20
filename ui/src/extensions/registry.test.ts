@@ -90,12 +90,12 @@ it("ask remembers per host", () => {
 
 it("stored prefs are guarded", () => {
   localStorage.setItem(
-    "hopline.extensions",
+    "hopkeel.extensions",
     JSON.stringify({ tx: { on: "yes", where: { mode: "match", tags: [1, "a"] }, options: { a: {} }, hidden: [2] } }),
   );
   // Only well-formed fields are kept; the rest come from the manifest.
   expect(readExtPrefs().tx).toEqual({ where: { mode: "match", tags: ["a"], folders: [] }, options: {} });
-  localStorage.setItem("hopline.extensions", "{not json");
+  localStorage.setItem("hopkeel.extensions", "{not json");
   expect(readExtPrefs()).toEqual({});
 });
 
@@ -110,7 +110,7 @@ it("manifest defaults apply on first run and a user change overrides them", () =
   expect(ids()).toEqual([]);
   expect(extensionRunsOn("tx", host())).toBe(false);
   // Nothing is written until the user changes something.
-  expect(localStorage.getItem("hopline.extensions")).toBeNull();
+  expect(localStorage.getItem("hopkeel.extensions")).toBeNull();
   setExtensionOn("tx", true);
   expect(extensionRunsOn("tx", host())).toBe("ask");
   // The default-hidden view is not offered; the default-hidden card is registered but hidden in the rail.

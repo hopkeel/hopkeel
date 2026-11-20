@@ -71,7 +71,7 @@ export function TwoStep({ onToast }: { readonly onToast: (text: string) => void 
         <div className="set-text">
           <span className="set-label">Ask for a one-time code when unlocking</span>
           <span className="set-note">
-            After your passphrase, Hopline asks for the 6-digit code from your authenticator app. Your recovery key
+            After your passphrase, Hopkeel asks for the 6-digit code from your authenticator app. Your recovery key
             still works without a code.
           </span>
           {status && !setup && (

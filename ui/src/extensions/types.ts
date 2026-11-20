@@ -1,7 +1,7 @@
 import type { RailCard } from "../features/rail/cards";
 import type { SideView } from "../features/sidepane/views";
 
-/** An option Hopline draws on the extension's settings page; extensions draw no settings UI. */
+/** An option Hopkeel draws on the extension's settings page; extensions draw no settings UI. */
 export type OptionSpec =
   | {
       key: string;
@@ -44,7 +44,7 @@ export type ExtensionManifest = {
   id: string;
   name: string;
   version: string;
-  publisher: "Hopline";
+  publisher: "Hopkeel";
   /** One line in the list. */
   blurb: string;
   /** Plain words: what it runs on the host and what it reads. */

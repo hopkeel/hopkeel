@@ -15,7 +15,7 @@ export function TitleBar({ children, right }: { children?: ReactNode; right?: Re
   return (
     <header className="titlebar" data-tauri-drag-region data-mac={IS_MAC || undefined}>
       <span className="mark" data-tauri-drag-region="deep">
-        <svg width="18" height="18" viewBox="0 0 20 20" role="img" aria-label="Hopline">
+        <svg width="18" height="18" viewBox="0 0 20 20" role="img" aria-label="Hopkeel">
           <path d="M3 15 L10 9 L17 5" fill="none" stroke="var(--accent)" strokeWidth="1.6" strokeLinecap="round" />
           <circle cx="3" cy="15" r="2.3" fill="var(--accent)" />
           <circle cx="10" cy="9" r="2.3" fill="var(--bar)" stroke="var(--accent)" strokeWidth="1.6" />

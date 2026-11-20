@@ -2,10 +2,10 @@
 //! and never sent back: the webview only ever gets codes.
 use std::sync::Arc;
 
-use hopline_core::model::{EntityId, FolderPath, TotpConfig};
-use hopline_core::totp::{self, Algorithm, TotpSecret};
-use hopline_core::vault::{TotpSource, Vault};
-use hopline_core::CoreError;
+use hopkeel_core::model::{EntityId, FolderPath, TotpConfig};
+use hopkeel_core::totp::{self, Algorithm, TotpSecret};
+use hopkeel_core::vault::{TotpSource, Vault};
+use hopkeel_core::CoreError;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -125,7 +125,7 @@ fn own(v: &Vault, t: &Target) -> Result<Option<TotpConfig>> {
     })
 }
 
-fn write_own(v: &mut Vault, t: &Target, totp: Option<TotpConfig>) -> hopline_core::Result<()> {
+fn write_own(v: &mut Vault, t: &Target, totp: Option<TotpConfig>) -> hopkeel_core::Result<()> {
     match t {
         Target::Host(id) => {
             let (folder, mut h) = v

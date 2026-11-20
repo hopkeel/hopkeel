@@ -7,7 +7,7 @@ import { levelName } from "../hosts/common";
 /** How long a copied code stays on the clipboard. */
 export const CLEAR_AFTER_MS = 30_000;
 
-/** Copies a code; the clipboard is emptied after 30 s unless Hopline copied something else since. */
+/** Copies a code; the clipboard is emptied after 30 s unless Hopkeel copied something else since. */
 export const copyCode = (code: string) => copyText(code, CLEAR_AFTER_MS);
 
 /** "482 913", "1234 5678": groups of three or four digits. */

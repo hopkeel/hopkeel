@@ -1,6 +1,6 @@
 //! macOS application menu: Tauri's `Menu::default` minus its two Close Window items. Their ⌘W
 //! (`performClose:`) would close the window, and every session with it, before the webview saw
-//! the key; in Hopline ⌘W closes the active tab. Linux and Windows install no menu.
+//! the key; in Hopkeel ⌘W closes the active tab. Linux and Windows install no menu.
 
 use tauri::menu::{AboutMetadata, Menu, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Runtime};

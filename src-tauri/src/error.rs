@@ -1,6 +1,6 @@
 //! The one error type every command returns: `{ kind, message }`. Messages come from
 //! `CoreError`'s Display, which never carries secret material.
-use hopline_core::CoreError;
+use hopkeel_core::CoreError;
 use serde::Serialize;
 use specta::Type;
 
@@ -34,9 +34,9 @@ pub enum PinSource {
     Revoked,
 }
 
-impl From<hopline_core::ssh::known_hosts::PinSource> for PinSource {
-    fn from(s: hopline_core::ssh::known_hosts::PinSource) -> Self {
-        use hopline_core::ssh::known_hosts::PinSource as C;
+impl From<hopkeel_core::ssh::known_hosts::PinSource> for PinSource {
+    fn from(s: hopkeel_core::ssh::known_hosts::PinSource) -> Self {
+        use hopkeel_core::ssh::known_hosts::PinSource as C;
         match s {
             C::Vault => Self::Vault,
             C::UserFile => Self::UserFile,
@@ -107,15 +107,15 @@ mod tests {
 
     #[test]
     fn mismatch_serialises_details_and_others_null() {
-        let e: AppError = CoreError::HostKeyMismatch(Box::new(hopline_core::Mismatch {
+        let e: AppError = CoreError::HostKeyMismatch(Box::new(hopkeel_core::Mismatch {
             hop: "bastion".into(),
             host: "h.example".into(),
             port: 22,
             presented: "SHA256:new".into(),
             expected: vec!["SHA256:old".into()],
             sources: vec![
-                hopline_core::ssh::known_hosts::PinSource::Vault,
-                hopline_core::ssh::known_hosts::PinSource::UserFile,
+                hopkeel_core::ssh::known_hosts::PinSource::Vault,
+                hopkeel_core::ssh::known_hosts::PinSource::UserFile,
             ],
         }))
         .into();

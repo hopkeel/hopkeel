@@ -21,10 +21,10 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use hopline_core::model::EntityId;
-use hopline_core::sftp::transfer::{self, CancellationToken};
-use hopline_core::sftp::{base_name, join};
-use hopline_core::CoreError;
+use hopkeel_core::model::EntityId;
+use hopkeel_core::sftp::transfer::{self, CancellationToken};
+use hopkeel_core::sftp::{base_name, join};
+use hopkeel_core::CoreError;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tokio::sync::{oneshot, watch};
@@ -112,7 +112,7 @@ pub struct Job {
     pub label: String,
     pub sink: Sink<TransferEvent>,
     pub batch: Arc<Batch>,
-    /// A download's target must stay outside these (Hopline's own data).
+    /// A download's target must stay outside these (Hopkeel's own data).
     pub protected: Arc<[PathBuf]>,
     /// The target's name once checked for a conflict; a resume keeps it.
     target: Mutex<Option<String>>,

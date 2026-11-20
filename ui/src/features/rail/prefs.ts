@@ -2,7 +2,7 @@ import { create } from "zustand";
 import { listRailCards, type RailCard } from "./cards";
 
 type Prefs = { collapsed: Record<string, boolean>; order: string[]; hidden: Record<string, boolean> };
-const KEY = "hopline.rail.cards";
+const KEY = "hopkeel.rail.cards";
 const EMPTY: Prefs = { collapsed: {}, order: [], hidden: {} };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

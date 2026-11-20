@@ -2,14 +2,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use hopline_core::change::Signer;
-use hopline_core::crypto::{KeyStore, RecoveryKey, UnlockCode};
-use hopline_core::import::ssh_config::{self, ImportReport};
-use hopline_core::model::{EntityId, View};
-use hopline_core::ssh::known_hosts::fingerprint;
-use hopline_core::ssh::ConnectionPool;
-use hopline_core::vault::Vault;
-use hopline_core::CoreError;
+use hopkeel_core::change::Signer;
+use hopkeel_core::crypto::{KeyStore, RecoveryKey, UnlockCode};
+use hopkeel_core::import::ssh_config::{self, ImportReport};
+use hopkeel_core::model::{EntityId, View};
+use hopkeel_core::ssh::known_hosts::fingerprint;
+use hopkeel_core::ssh::ConnectionPool;
+use hopkeel_core::vault::Vault;
+use hopkeel_core::CoreError;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -123,7 +123,7 @@ fn open_or_create(
     root: &std::path::Path,
     signer: Option<Arc<dyn Signer + Send + Sync>>,
 ) -> Result<Vault> {
-    if root.join(".hopline").join("vault.toml").exists() {
+    if root.join(".hopkeel").join("vault.toml").exists() {
         Ok(Vault::open(root, signer)?)
     } else {
         Ok(Vault::create(root, "personal", signer)?)
@@ -146,7 +146,7 @@ fn open_signed(root: &std::path::Path, keys: &Arc<KeyStore>) -> Result<Vault> {
     reason = "no logging crate (ruling P93); the owner's diagnostics read stderr"
 )]
 fn log_anchor_failure(e: &CoreError) {
-    eprintln!("hopline: vault anchor failed: {}", e.kind());
+    eprintln!("hopkeel: vault anchor failed: {}", e.kind());
 }
 
 impl AppState {
@@ -166,7 +166,7 @@ impl AppState {
         let passphrase = SecretString::from(passphrase);
         let _writer = guard(&self.key_file_lock);
         if self.app_status() != AppStatus::Setup {
-            return Err(AppError::new("Conflict", "Hopline is already set up"));
+            return Err(AppError::new("Conflict", "Hopkeel is already set up"));
         }
         check_new_passphrase(&passphrase)?;
         if device_name.trim().is_empty() {
@@ -199,7 +199,7 @@ impl AppState {
         let _writer = guard(&self.key_file_lock);
         let status = self.app_status();
         if !matches!(status, AppStatus::Locked | AppStatus::NeedsCode) {
-            return Err(AppError::new("Conflict", "Hopline is not locked"));
+            return Err(AppError::new("Conflict", "Hopkeel is not locked"));
         }
         let keys = KeyStore::unlock(&self.paths.keys, &passphrase)?;
         if status == AppStatus::NeedsCode {
@@ -657,7 +657,7 @@ pub async fn recent_hosts(state: State<'_, Arc<AppState>>) -> Result<Vec<String>
 mod tests {
     use super::*;
     use crate::state::test_support::*;
-    use hopline_core::store::{GitStore, VaultStore};
+    use hopkeel_core::store::{GitStore, VaultStore};
 
     #[tokio::test]
     async fn setup_then_unlock_roundtrip() {
@@ -770,7 +770,7 @@ mod tests {
         let (d, s) = unlocked().await;
         let key =
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIC8RUSxlzcvuUYzbvjLo/ZYp6kBW4u8nCfE9t4x9LBZD";
-        s.persist_host_keys(vec![hopline_core::model::KnownHostEntry {
+        s.persist_host_keys(vec![hopkeel_core::model::KnownHostEntry {
             id: EntityId::new(),
             slug: "h-example-2222".into(),
             host: "h.example".into(),
@@ -800,7 +800,7 @@ mod tests {
             head.lines().next(),
             Some("known_host: delete h-example-2222")
         );
-        assert!(matches!(hopline_core::change::extract(&head), Some(Ok(_))));
+        assert!(matches!(hopkeel_core::change::extract(&head), Some(Ok(_))));
         assert_eq!(
             s.delete_known_host(k.id.clone()).unwrap_err().kind,
             "NotFound"

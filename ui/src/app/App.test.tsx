@@ -50,7 +50,7 @@ it("shows an error with Retry when appStatus fails", async () => {
   render(<App />);
   await userEvent.click(await screen.findByRole("button", { name: "Retry" }));
   // The window is undecorated, so the gate screens carry the frame too.
-  expect(screen.getByRole("img", { name: "Hopline" })).toBeInTheDocument();
+  expect(screen.getByRole("img", { name: "Hopkeel" })).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Close window" })).toBeInTheDocument();
   expect(await screen.findByRole("button", { name: /unlock/i })).toBeInTheDocument();
 });

@@ -5,12 +5,12 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use hopline_core::crypto::{KeyStore, UnlockCode};
-use hopline_core::local::LocalShell;
-use hopline_core::model::EntityId;
-use hopline_core::ssh::known_hosts::KnownHosts;
-use hopline_core::ssh::{Connection, ConnectionPool, ShellChannel};
-use hopline_core::vault::Vault;
+use hopkeel_core::crypto::{KeyStore, UnlockCode};
+use hopkeel_core::local::LocalShell;
+use hopkeel_core::model::EntityId;
+use hopkeel_core::ssh::known_hosts::KnownHosts;
+use hopkeel_core::ssh::{Connection, ConnectionPool, ShellChannel};
+use hopkeel_core::vault::Vault;
 use serde::de::IntoDeserializer;
 use serde::Deserialize;
 
@@ -22,7 +22,7 @@ use crate::error::{AppError, Result};
 pub const PROMPT_TIMEOUT: Duration = Duration::from_secs(110);
 
 pub struct Paths {
-    /// Hopline's data directory; never transferred to or from (ruling 10).
+    /// Hopkeel's data directory; never transferred to or from (ruling 10).
     pub root: PathBuf,
     pub vault: PathBuf,
     pub keys: PathBuf,
@@ -126,7 +126,7 @@ impl Session {
 pub struct Prompts {
     pub waiting: HashMap<String, tokio::sync::oneshot::Sender<Answer>>,
     /// The code generator behind a waiting prompt's filled vault code, for `prompt_code`.
-    pub codes: HashMap<String, Arc<hopline_core::ssh::TotpFill>>,
+    pub codes: HashMap<String, Arc<hopkeel_core::ssh::TotpFill>>,
     pub open: bool,
     pub generation: u64,
 }
@@ -203,7 +203,7 @@ pub fn parse_id(s: &str) -> Result<EntityId> {
 }
 
 impl AppState {
-    /// Everything under `root` (`data_dir()/hopline` in the app); the known-hosts file and
+    /// Everything under `root` (`data_dir()/hopkeel` in the app); the known-hosts file and
     /// `.ssh` dir default to the user's own.
     pub fn new(root: PathBuf) -> Self {
         let ssh_dir = dirs::home_dir().unwrap_or_default().join(".ssh");

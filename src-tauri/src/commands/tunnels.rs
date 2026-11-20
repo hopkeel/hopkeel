@@ -3,8 +3,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use hopline_core::model::{EntityId, FolderPath, Tunnel, TunnelKind};
-use hopline_core::tunnel::{self, TunnelEvent, TunnelSpec};
+use hopkeel_core::model::{EntityId, FolderPath, Tunnel, TunnelKind};
+use hopkeel_core::tunnel::{self, TunnelEvent, TunnelSpec};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::ipc::Channel;

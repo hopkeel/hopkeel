@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use hopline_core::local::{detect_local_os, LocalShell, LocalSpec};
+use hopkeel_core::local::{detect_local_os, LocalShell, LocalSpec};
 use serde::Serialize;
 use specta::Type;
 use tauri::ipc::Channel;
@@ -135,7 +135,7 @@ pub fn passwd_shell(passwd: &str, user: &str) -> Option<String> {
 #[cfg(unix)]
 fn default_shells() -> Vec<Option<String>> {
     let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-    let user = hopline_core::import::ssh_config::os_user();
+    let user = hopkeel_core::import::ssh_config::os_user();
     vec![std::env::var("SHELL").ok(), passwd_shell(&passwd, &user)]
 }
 
@@ -258,7 +258,7 @@ impl AppState {
     /// at once the shells closed or locked moments ago that are still in their grace period.
     pub fn end_local_shells(&self) {
         self.end_open_local_shells();
-        hopline_core::local::kill_ending();
+        hopkeel_core::local::kill_ending();
     }
 
     fn end_open_local_shells(&self) {

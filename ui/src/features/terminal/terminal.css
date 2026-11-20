@@ -56,7 +56,7 @@
   padding: 6px;
 }
 .tv-search input {
-  /* #0f1216 in Hopline Dark, as before tokens. */
+  /* #0f1216 in Hopkeel Dark, as before tokens. */
   background: color-mix(in srgb, var(--term-surface) 36%, var(--term-bg));
   color: var(--text);
   border: 1px solid var(--border);

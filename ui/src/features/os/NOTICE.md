@@ -6,5 +6,5 @@ package is not a dependency.
 
 Logos are trademarks of their respective owners and are shown only to identify the operating system.
 
-Not in the pinned release, so Hopline's own family glyphs stand in: Windows. Network devices and Unknown also
-use Hopline's own glyphs.
+Not in the pinned release, so Hopkeel's own family glyphs stand in: Windows. Network devices and Unknown also
+use Hopkeel's own glyphs.

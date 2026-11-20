@@ -1,5 +1,5 @@
 export type ThemeChoice = "system" | "light" | "dark";
-const KEY = "hopline.theme";
+const KEY = "hopkeel.theme";
 const dark = typeof matchMedia === "function" ? matchMedia("(prefers-color-scheme: dark)") : null;
 let choice: ThemeChoice = "system";
 

@@ -180,7 +180,7 @@ it("has no title row or hide button, and renders nothing when closed", () => {
   expect(screen.queryByRole("heading", { name: "Details" })).toBeNull();
   expect(screen.queryByRole("button", { name: /hide details/i })).toBeNull();
   act(() => toggleRail());
-  expect(localStorage.getItem("hopline.rail.open")).toBe("0");
+  expect(localStorage.getItem("hopkeel.rail.open")).toBe("0");
   expect(container).toBeEmptyDOMElement();
 });
 
@@ -205,16 +205,16 @@ it("hints when no host is selected", () => {
   expect(screen.getByText("Select a host to see its details")).toBeInTheDocument();
 });
 
-it("migrates the old details key to hopline.rail.open once", async () => {
+it("migrates the old details key to hopkeel.rail.open once", async () => {
   // oxlint-disable-next-line eslint/no-useless-concat -- split on purpose, see the trailing comment
-  const OLD = "hopline.details" + ".open"; // split so the rename grep gate only sees the real read
+  const OLD = "hopkeel.details" + ".open"; // split so the rename grep gate only sees the real read
   const store = mem();
   store.setItem(OLD, "0");
   vi.stubGlobal("localStorage", store);
   vi.resetModules();
   const { useUi: fresh } = await import("../../state/ui");
   expect(fresh.getState().railOpen).toBe(false);
-  expect(store.getItem("hopline.rail.open")).toBe("0");
+  expect(store.getItem("hopkeel.rail.open")).toBe("0");
   expect(store.getItem(OLD)).toBeNull();
 });
 
@@ -225,7 +225,7 @@ it("collapse toggles aria-expanded, persists across a remount, and honours defau
   expect(toggleOf("Host")).toHaveAttribute("aria-expanded", "true");
   fireEvent.click(toggleOf("Host"));
   expect(toggleOf("Host")).toHaveAttribute("aria-expanded", "false");
-  expect(JSON.parse(localStorage.getItem("hopline.rail.cards") ?? "null").collapsed).toEqual({ "core.host": true });
+  expect(JSON.parse(localStorage.getItem("hopkeel.rail.cards") ?? "null").collapsed).toEqual({ "core.host": true });
   unmount();
   render(<Rail tabId="hosts" hostId="h1" />);
   expect(toggleOf("Host")).toHaveAttribute("aria-expanded", "false");
@@ -239,7 +239,7 @@ it("Alt+ArrowDown moves a card and persists", () => {
   expect(headers().slice(0, 2)).toEqual(["Host", "Login"]);
   fireEvent.keyDown(toggleOf("Host"), { key: "ArrowDown", altKey: true });
   expect(headers().slice(0, 2)).toEqual(["Login", "Host"]);
-  expect(JSON.parse(localStorage.getItem("hopline.rail.cards") ?? "null").order.slice(0, 2)).toEqual([
+  expect(JSON.parse(localStorage.getItem("hopkeel.rail.cards") ?? "null").order.slice(0, 2)).toEqual([
     "core.login",
     "core.host",
   ]);
@@ -261,7 +261,7 @@ it("card menu: provider line, extension settings only for provider cards, hide u
   ext();
   render(<Rail tabId="hosts" hostId="h1" />);
   menuOf("Host");
-  expect(screen.getByRole("menu")).toHaveTextContent("Built into Hopline");
+  expect(screen.getByRole("menu")).toHaveTextContent("Built into Hopkeel");
   expect(screen.getByRole("menuitem", { name: /Move up/ })).toHaveTextContent("Alt+↑");
   expect(screen.queryByRole("menuitem", { name: "Extension settings…" })).toBeNull();
   fireEvent.click(screen.getByRole("menuitem", { name: "Hide card" }));
@@ -302,9 +302,9 @@ it("checklist groups by provider; the group checkbox toggles all and is partiall
     .getAllByRole("group")
     .map((g) => g.getAttribute("aria-label"))
     .filter((n) => n !== "Show");
-  expect(groups).toEqual(["Built into Hopline", "Host Stats"]);
+  expect(groups).toEqual(["Built into Hopkeel", "Host Stats"]);
   expect(dlg).toHaveTextContent("7 of 7 shown");
-  const core = within(dlg).getByRole("checkbox", { name: "Built into Hopline" });
+  const core = within(dlg).getByRole("checkbox", { name: "Built into Hopkeel" });
   fireEvent.click(within(dlg).getByRole("checkbox", { name: "Tunnels" }));
   expect(core).toBePartiallyChecked();
   expect(dlg).toHaveTextContent("5 of 6");
@@ -397,7 +397,7 @@ it.each([
   ],
 ])("ignores bad stored card prefs: %s", async (_n, raw) => {
   const store = mem();
-  store.setItem("hopline.rail.cards", raw);
+  store.setItem("hopkeel.rail.cards", raw);
   vi.stubGlobal("localStorage", store);
   vi.resetModules();
   const { useRailPrefs: fresh } = await import("./prefs");

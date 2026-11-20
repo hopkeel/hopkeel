@@ -5,7 +5,7 @@ import { useHosts } from "../../state/hosts";
 import { type Inherited, hostName } from "./common";
 import "../rail/rail.css";
 
-const HOP_MIME = "application/x-hopline-hop";
+const HOP_MIME = "application/x-hopkeel-hop";
 const move = (v: readonly string[], from: number, to: number) => {
   const out = [...v];
   const [x] = out.splice(from, 1);

@@ -1,10 +1,10 @@
-// The pure lookup from a detected OS to its official mark (marks.ts), or to one of Hopline's own glyphs where the
+// The pure lookup from a detected OS to its official mark (marks.ts), or to one of Hopkeel's own glyphs where the
 // pinned release has none (Windows) and for network gear and unknown.
 import type { OsInfoDto } from "../../bindings";
 import type { MarkKey } from "./marks";
 
 export type OsInfo = OsInfoDto;
-/** `mark` is an official mark; the rest are Hopline's own fallbacks. `router` is drawn but no lookup reaches it yet. */
+/** `mark` is an official mark; the rest are Hopkeel's own fallbacks. `router` is drawn but no lookup reaches it yet. */
 export type Shape = "mark" | "window" | "router" | "unknown";
 export type Glyph = { readonly shape: Shape; readonly mark: MarkKey | null };
 

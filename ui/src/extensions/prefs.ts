@@ -3,7 +3,7 @@ import type { HostSummary } from "../bindings";
 import type { ExtensionPrefs, OptionValue, StoredPrefs, Where } from "./types";
 
 /** Device-local (ruling 5): only what the user changed, by extension id; the rest comes from the manifest. */
-const KEY = "hopline.extensions";
+const KEY = "hopkeel.extensions";
 export const DEFAULT_PREFS: ExtensionPrefs = { on: true, where: { mode: "all" }, options: {}, views: {}, answers: {} };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);

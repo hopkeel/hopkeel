@@ -126,13 +126,13 @@ fn main() {
     )]
     let root = dirs::data_dir()
         .expect("no data directory on this platform")
-        .join("hopline");
+        .join("hopkeel");
     let mut app_state = state::AppState::new(root);
-    if let Some(d) = hopline_core::crypto::KeyStore::default_dir() {
+    if let Some(d) = hopkeel_core::crypto::KeyStore::default_dir() {
         app_state.paths.keys = d;
     }
     if let Some(c) = dirs::cache_dir() {
-        app_state.paths.edit = c.join("hopline").join("edit");
+        app_state.paths.edit = c.join("hopkeel").join("edit");
     }
     // Before anything can start an edit: copies a crashed run left behind.
     commands::edit::sweep(&app_state.paths.edit);
@@ -151,7 +151,7 @@ fn main() {
         .manage(state.clone())
         .invoke_handler(builder.invoke_handler())
         .build(tauri::generate_context!())
-        .expect("error while building Hopline");
+        .expect("error while building Hopkeel");
     // Nothing is dropped at process exit, so local shells are ended here rather than left orphaned.
     app.run(move |_app, ev| {
         if let tauri::RunEvent::Exit = ev {

@@ -18,9 +18,9 @@ use std::time::{Duration, SystemTime};
 
 use tokio::sync::{mpsc, oneshot};
 
-use hopline_core::model::EntityId;
-use hopline_core::sftp::transfer::{self, CancellationToken};
-use hopline_core::sftp::{base_name, EntryKind};
+use hopkeel_core::model::EntityId;
+use hopkeel_core::sftp::transfer::{self, CancellationToken};
+use hopkeel_core::sftp::{base_name, EntryKind};
 use serde::Serialize;
 use specta::Type;
 use tauri::ipc::Channel;
@@ -218,7 +218,7 @@ const FLUSH_WAIT: Duration = Duration::from_secs(30);
 /// What the server's copy looked like: a change made there shows in either.
 type RSig = Option<(Option<i64>, u64)>;
 
-async fn rsig(o: &super::sftp::OpenSftp, path: &str) -> hopline_core::Result<RSig> {
+async fn rsig(o: &super::sftp::OpenSftp, path: &str) -> hopkeel_core::Result<RSig> {
     Ok(o.sftp.stat_followed(path).await?.map(|e| (e.mtime, e.size)))
 }
 
@@ -292,7 +292,7 @@ async fn sig(p: &Path) -> std::io::Result<Sig> {
     Ok((m.modified().ok(), m.len()))
 }
 
-/// A fresh 0700 folder in the edit root (itself 0700), which is never inside Hopline's data.
+/// A fresh 0700 folder in the edit root (itself 0700), which is never inside Hopkeel's data.
 fn make_dir(root: &Path, prot: &[PathBuf]) -> Result<PathBuf> {
     outside(prot, &resolve(root))?;
     let mk = |p: &Path| -> std::io::Result<()> {
@@ -960,7 +960,7 @@ mod tests {
         let o = s.open_sftp(&id).unwrap();
         let link = format!("{dir}/link.txt");
         // Constant names under our scratch folder.
-        let cmd = format!("ln -s f.txt {}", hopline_core::shell::quote(&link));
+        let cmd = format!("ln -s f.txt {}", hopkeel_core::shell::quote(&link));
         o.conn
             .exec_capture(&cmd, 1024, Duration::from_secs(30))
             .await
@@ -1168,7 +1168,7 @@ mod tests {
         let (dir, f) = remote_file(&s, &id, b"x").await;
         let o = s.open_sftp(&id).unwrap();
         // A sparse 51 MiB file: constant name under our scratch folder.
-        let cmd = format!("truncate -s 51M {}", hopline_core::shell::quote(&f));
+        let cmd = format!("truncate -s 51M {}", hopkeel_core::shell::quote(&f));
         o.conn
             .exec_capture(&cmd, 1024, Duration::from_secs(30))
             .await

@@ -17,7 +17,7 @@ export function RecoveryKeyScreen({ recoveryKey, onDone }: { recoveryKey: string
     const url = URL.createObjectURL(new Blob([recoveryKey + "\n"], { type: "text/plain" }));
     const a = document.createElement("a");
     a.href = url;
-    a.download = "hopline-recovery-key.txt";
+    a.download = "hopkeel-recovery-key.txt";
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000); // revoking at once can cancel the download
   };

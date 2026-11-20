@@ -33,8 +33,8 @@ it("the theme is a select of the five themes plus Default, and round-trips", asy
   const select = screen.getByRole("combobox", { name: "Theme" });
   expect([...select.querySelectorAll("option")].map((o) => o.textContent)).toEqual([
     "Default",
-    "Hopline Dark",
-    "Hopline Light",
+    "Hopkeel Dark",
+    "Hopkeel Light",
     "Dim",
     "High contrast dark",
     "High contrast light",

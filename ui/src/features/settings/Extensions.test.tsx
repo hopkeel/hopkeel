@@ -34,7 +34,7 @@ it("Extensions page renders declared options and Adds visibility", async () => {
   expect(within(list).getByRole("button", { name: /^Test Ext/ })).toHaveTextContent("Cards and a view for tests");
   expect(within(list).queryByRole("button", { name: /Install/ })).toBeNull();
   const p = page();
-  expect(p).toHaveTextContent("1.0.0 · Built into Hopline");
+  expect(p).toHaveTextContent("1.0.0 · Built into Hopkeel");
   expect(p).toHaveTextContent("Runs true on the host over your SSH session");
   expect(within(p).getByRole("switch", { name: "Enable Test Ext" })).toHaveAttribute("aria-checked", "true");
   const every = within(p).getByRole("combobox", { name: "Refresh every" });
@@ -88,10 +88,10 @@ it("Report a problem copies a plain-text report and says so", async () => {
   expect(copied).toHaveBeenCalledOnce();
   const text = copied.mock.calls[0]?.[0] ?? "";
   expect(text).toContain("Extension: Test Ext 1.0.0 (built in)");
-  expect(text).toContain(`Hopline: ${APP_VERSION}`);
+  expect(text).toContain(`Hopkeel: ${APP_VERSION}`);
   expect(text).toMatch(/^OS: /m);
   expect(await screen.findByRole("status")).toHaveTextContent(
-    "Copied. Paste it into a new issue on Hopline's project page.",
+    "Copied. Paste it into a new issue on Hopkeel's project page.",
   );
 });
 

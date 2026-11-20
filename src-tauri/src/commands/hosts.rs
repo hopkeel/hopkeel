@@ -3,12 +3,12 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use hopline_core::crypto::KeyStore;
-use hopline_core::model::{
+use hopkeel_core::crypto::KeyStore;
+use hopkeel_core::model::{
     AuthMethod, EntityId, EnvValue, FolderPath, FolderSettings, Host, Identity, Proxy, ProxyKind,
     TerminalPrefs,
 };
-use hopline_core::vault::Vault;
+use hopkeel_core::vault::Vault;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -16,7 +16,7 @@ use tauri::State;
 
 use crate::error::{AppError, Result};
 use crate::state::{blocking, parse_id, AppState};
-use hopline_core::export::ssh_config::{export_ssh_config as export_core, ExportNote};
+use hopkeel_core::export::ssh_config::{export_ssh_config as export_core, ExportNote};
 
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct HostSummary {
@@ -177,7 +177,7 @@ fn store_proxy(
     keys: &KeyStore,
     form: Option<ProxyForm>,
     old: Option<&Proxy>,
-) -> hopline_core::Result<(Option<Proxy>, Option<EntityId>)> {
+) -> hopkeel_core::Result<(Option<Proxy>, Option<EntityId>)> {
     let recipients = [keys.device_recipient(), keys.recovery_recipient()];
     let old_secret = old.and_then(|p| p.password);
     let new = match form {
@@ -278,7 +278,7 @@ fn check_env(env: &BTreeMap<String, EnvVar>) -> Result<()> {
     }
     let mut kept = std::collections::HashSet::new();
     for (k, v) in env {
-        hopline_core::model::check_env_name(k)?;
+        hopkeel_core::model::check_env_name(k)?;
         if v.value.as_ref().is_some_and(|x| x.len() > ENV_VALUE_MAX) {
             return Err(AppError::invalid(format!("{k} is longer than 32 KiB")));
         }
@@ -305,7 +305,7 @@ fn store_env(
     keys: &KeyStore,
     form: BTreeMap<String, EnvVar>,
     old: Option<&BTreeMap<String, EnvValue>>,
-) -> hopline_core::Result<(BTreeMap<String, EnvValue>, Vec<EntityId>)> {
+) -> hopkeel_core::Result<(BTreeMap<String, EnvValue>, Vec<EntityId>)> {
     let recipients = [keys.device_recipient(), keys.recovery_recipient()];
     let old_ids: Vec<EntityId> = old
         .into_iter()
@@ -336,14 +336,14 @@ fn store_env(
                     .copied()
                     .find(|o| o.to_string() == id)
                     .ok_or_else(|| {
-                        hopline_core::CoreError::InvalidInput(format!(
+                        hopkeel_core::CoreError::InvalidInput(format!(
                             "{k}: that sealed value is not stored here"
                         ))
                     })?;
                 EnvValue::Sealed { sealed: id }
             }
             _ => {
-                return Err(hopline_core::CoreError::InvalidInput(format!(
+                return Err(hopkeel_core::CoreError::InvalidInput(format!(
                     "{k} has no value"
                 )))
             }
@@ -526,7 +526,7 @@ fn chain(v: &Vault, id: EntityId, out: &mut Vec<EntityId>) {
 }
 
 impl AppState {
-    /// Writes the hosts as `ssh_config` to `path`: absolute, outside Hopline's data, not through a
+    /// Writes the hosts as `ssh_config` to `path`: absolute, outside Hopkeel's data, not through a
     /// symlink, replaced atomically (temp file beside it, then rename).
     pub fn export_ssh_config(
         &self,
@@ -851,7 +851,7 @@ impl AppState {
             .map(folder)
             .collect::<Result<Vec<_>>>()?;
         let target = folder(target)?;
-        hopline_core::vault::check_copy_items(&hosts, &folders)?;
+        hopkeel_core::vault::check_copy_items(&hosts, &folders)?;
         self.with(|u| {
             u.vault.copy_entries(&hosts, &folders, &target, &u.keys)?;
             Ok(())
@@ -1175,7 +1175,7 @@ pub async fn rename_folder(
 #[tauri::command]
 #[specta::specta]
 pub fn check_folder_name(name: String) -> Result<()> {
-    Ok(hopline_core::vault::paths::validate_new_segment(&name)?)
+    Ok(hopkeel_core::vault::paths::validate_new_segment(&name)?)
 }
 
 /// Whether a folder at `path` may be created now: core's whole new-folder rule (`Vault::check_new_folder`), so the
@@ -1608,9 +1608,9 @@ mod tests {
             .unwrap();
         let dialled: Vec<String> = s
             .with(|u| {
-                let log = hopline_core::ssh::ConnLog::new(|_| {});
+                let log = hopkeel_core::ssh::ConnLog::new(|_| {});
                 Ok(
-                    hopline_core::ssh::chain::build_hops(&u.vault, &u.keys, parse_id(&db)?, &log)?
+                    hopkeel_core::ssh::chain::build_hops(&u.vault, &u.keys, parse_id(&db)?, &log)?
                         .into_iter()
                         .map(|h| h.label)
                         .collect(),
@@ -1679,7 +1679,7 @@ mod tests {
         s.move_host(db.clone(), vec![]).unwrap();
         assert!(s.get_host(db.clone()).unwrap().folder.is_empty());
         let mut bad = host_form("x");
-        bad.identity = Some(hopline_core::model::EntityId::new().to_string());
+        bad.identity = Some(hopkeel_core::model::EntityId::new().to_string());
         assert_eq!(s.save_host(bad).unwrap_err().kind, "InvalidInput");
     }
 
@@ -1692,7 +1692,7 @@ mod tests {
         assert!(s.get_host(id).unwrap().no_identity);
         let mut both = host_form("x");
         both.no_identity = true;
-        both.identity = Some(hopline_core::model::EntityId::new().to_string());
+        both.identity = Some(hopkeel_core::model::EntityId::new().to_string());
         assert_eq!(s.save_host(both).unwrap_err().kind, "InvalidInput");
         let fs = FolderSettingsForm {
             no_identity: true,

@@ -1,4 +1,4 @@
-// The local terminal's device-local settings (in hopline.settings.v1): their shape and checks. The backend re-validates
+// The local terminal's device-local settings (in hopkeel.settings.v1): their shape and checks. The backend re-validates
 // all of it, so these checks only catch mistakes early and keep a damaged store from being sent.
 export const MAX_ARGS = 16;
 export const MAX_ARG_CHARS = 256;

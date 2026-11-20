@@ -50,7 +50,7 @@ export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void
           <p role="status">Two-step unlock was turned off by recovery. Turn it on again in Settings.</p>
           {twoStepOff.cleanupFailed && (
             <p role="alert" className="err">
-              Hopline could not remove the old two-step data. If the next unlock reports it as damaged, use your
+              Hopkeel could not remove the old two-step data. If the next unlock reports it as damaged, use your
               recovery key again.
             </p>
           )}

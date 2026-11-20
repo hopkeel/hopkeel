@@ -32,7 +32,7 @@ export function RotateKeyDialog({ k, onClose }: { k: KeySummary; onClose: () => 
           }}
         >
           <p className="dim">
-            Hopline makes a new key and installs it on the {hostCount(k.hosts)} that use {k.label}. Identities switch
+            Hopkeel makes a new key and installs it on the {hostCount(k.hosts)} that use {k.label}. Identities switch
             only after every host accepts the new key; then the old key is removed from them.
           </p>
           <label>

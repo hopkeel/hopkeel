@@ -121,7 +121,7 @@ export function TwoStepSetupPanel({
           <span aria-hidden="true">⚠</span>
           <span>
             The code key is stored on this device, sealed with your device key. It stops someone who has learned your
-            passphrase from unlocking Hopline at this computer. It does not protect against someone who copies this
+            passphrase from unlocking Hopkeel at this computer. It does not protect against someone who copies this
             device&apos;s files and also knows your passphrase.
           </span>
         </div>

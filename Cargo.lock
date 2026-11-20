@@ -2489,13 +2489,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "hopline"
+name = "hopkeel"
 version = "0.1.0"
 dependencies = [
  "arboard",
  "async-trait",
  "dirs 6.0.0",
- "hopline-core",
+ "hopkeel-core",
  "nix 0.28.0",
  "secrecy",
  "serde",
@@ -2515,7 +2515,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "hopline-core"
+name = "hopkeel-core"
 version = "0.1.0"
 dependencies = [
  "age",
@@ -2526,7 +2526,7 @@ dependencies = [
  "dirs 6.0.0",
  "git2",
  "hmac 0.12.1",
- "hopline-core",
+ "hopkeel-core",
  "nix 0.28.0",
  "portable-pty",
  "qrcode",

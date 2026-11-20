@@ -49,8 +49,8 @@ export type EditorTarget =
   | { kind: "folder"; folder: string[] }
   | { kind: "identity"; id: string | null };
 
-const RAIL_KEY = "hopline.rail.open";
-const OLD_KEY = "hopline.details.open";
+const RAIL_KEY = "hopkeel.rail.open";
+const OLD_KEY = "hopkeel.details.open";
 const readOpen = () => {
   try {
     let v = localStorage.getItem(RAIL_KEY);

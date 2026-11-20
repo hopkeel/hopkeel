@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/hopline-core", "src-tauri"]
+members = ["crates/hopkeel-core", "src-tauri"]
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

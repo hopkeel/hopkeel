@@ -171,8 +171,8 @@ it("the terminal theme picker persists, is keyboard operable and previews the re
   const radios = within(group).getAllByRole("radio");
   expect(radios.map((r) => r.querySelector(".set-tt-name")?.textContent)).toEqual([
     "Follow app theme",
-    "Hopline Dark",
-    "Hopline Light",
+    "Hopkeel Dark",
+    "Hopkeel Light",
     "Dim",
     "High contrast dark",
     "High contrast light",

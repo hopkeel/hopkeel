@@ -48,7 +48,7 @@ describe("osGlyph", () => {
     expect(osGlyph(os({ id: "x", id_like: ["nope"], kernel: "Linux" }))).toEqual(M("linux"));
   });
 
-  it("then uname for the rest; Windows has no mark in the pinned release and keeps Hopline's window", () => {
+  it("then uname for the rest; Windows has no mark in the pinned release and keeps Hopkeel's window", () => {
     expect(osGlyph(os({ kernel: "Darwin 23.5.0" }))).toEqual(M("apple"));
     expect(osGlyph(os({ kernel: "FreeBSD 14.1-RELEASE" }))).toEqual(M("freebsd"));
     expect(osGlyph(os({ kernel: "OpenBSD 7.5" }))).toEqual(M("openbsd"));

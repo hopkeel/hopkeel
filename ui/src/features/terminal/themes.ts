@@ -1,7 +1,7 @@
 import type { ITheme } from "@xterm/xterm";
 import type { CSSProperties } from "react";
 
-/** Hopline's own terminal themes (no third-party schemes). `follow` is a setting, not a theme. */
+/** Hopkeel's own terminal themes (no third-party schemes). `follow` is a setting, not a theme. */
 export type ThemeId = "dark" | "light" | "dim" | "hc-dark" | "hc-light";
 export type TermThemeSetting = ThemeId | "follow";
 export type AppScheme = "dark" | "light";
@@ -20,7 +20,7 @@ export type TermTheme = {
 export const THEMES: Readonly<Record<ThemeId, TermTheme>> = {
   // Today's terminal: background, foreground, cursor and sliders kept; frame tokens equal the dark app tokens it used.
   dark: {
-    name: "Hopline Dark",
+    name: "Hopkeel Dark",
     note: "",
     scheme: "dark",
     xterm: {
@@ -52,7 +52,7 @@ export const THEMES: Readonly<Record<ThemeId, TermTheme>> = {
     frame: { bg: "#0b0d10", fg: "#e6e8ec", dim: "#a3acba", line: "#232831", surface: "#161a20", accent: "#5eead4" },
   },
   light: {
-    name: "Hopline Light",
+    name: "Hopkeel Light",
     note: "",
     scheme: "light",
     xterm: {

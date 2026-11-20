@@ -1,4 +1,4 @@
-# Hopline
+# Hopkeel
 
 An open-source SSH client built with Tauri 2, a Rust core crate and a React/TypeScript UI.
 
@@ -34,13 +34,13 @@ An open-source SSH client built with Tauri 2, a Rust core crate and a React/Type
 ## What works (M2)
 
 > Status: M2 code is complete and tested headless on Linux. The items in
-> `docs/programmes/hopline/m2-closeout.md` still need a person at a desktop.
+> `docs/programmes/hopkeel/m2-closeout.md` still need a person at a desktop.
 
 - **Files.** A Files view in the side pane browses the session's host over SFTP. Uploads and
   downloads run in a transfer strip, land atomically through a part file, and resume. A name
   clash asks you before anything is overwritten. Drop files from the OS file manager on Linux.
 - **Edit in your editor.** Open a remote text file in your local editor and save to sync it back.
-  If the server's copy changed meanwhile, Hopline asks instead of overwriting it. Only plain-text
+  If the server's copy changed meanwhile, Hopkeel asks instead of overwriting it. Only plain-text
   types open this way; anything else is downloaded.
 - **Tunnels.** Local, remote and dynamic (SOCKS) forwards, saved per host and started from the
   host editor or the Tunnels tab, with live status and uptime.

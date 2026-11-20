@@ -282,9 +282,9 @@ it("persists the dragged width on pointer up, not on every move", () => {
   fireEvent.pointerDown(sep, { clientX: 500, pointerId: 1 });
   fireEvent.pointerMove(sep, { clientX: 400, pointerId: 1 });
   expect(sep.getAttribute("aria-valuenow")).toBe("740");
-  expect(localStorage.getItem("hopline.sidepane")).toBeNull();
+  expect(localStorage.getItem("hopkeel.sidepane")).toBeNull();
   fireEvent.pointerUp(sep, { pointerId: 1 });
-  expect(localStorage.getItem("hopline.sidepane")).toContain("740");
+  expect(localStorage.getItem("hopkeel.sidepane")).toContain("740");
 });
 
 it("drops a tab's pane state when its session closes", () => {
@@ -341,7 +341,7 @@ it("a cancelled drag still persists the width", () => {
   fireEvent.pointerDown(sep, { clientX: 500, pointerId: 1 });
   fireEvent.pointerMove(sep, { clientX: 400, pointerId: 1 });
   fireEvent.pointerCancel(sep, { pointerId: 1 });
-  expect(localStorage.getItem("hopline.sidepane")).toContain("740");
+  expect(localStorage.getItem("hopkeel.sidepane")).toContain("740");
 });
 
 it("re-measures room when the canvas width changes (rail toggled)", () => {

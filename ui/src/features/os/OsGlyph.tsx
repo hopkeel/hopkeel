@@ -1,4 +1,4 @@
-// OS identification: the official mark (marks.ts) as one filled path in currentColor, else Hopline's own drawing
+// OS identification: the official mark (marks.ts) as one filled path in currentColor, else Hopkeel's own drawing
 // (window for Windows, router, unknown): 24-unit grid, 1.6 stroke in currentColor.
 import type { ReactNode } from "react";
 import type { Status } from "../../app/tabInfo";

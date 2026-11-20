@@ -1,0 +1,58 @@
+[package]
+name = "hopkeel-core"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+
+[features]
+# Lets tests use a cheap scrypt work factor. Never enabled for dependents.
+test-kdf = []
+
+[dependencies]
+# 0.11, not 0.12: age 0.12 needs ml-kem 0.2 (kem =0.3.0-pre.0), russh >=0.60 needs ml-kem 0.3 (kem ^0.3);
+# both kem versions share one semver slot. Return to 0.12+ once age moves to ml-kem 0.3.
+age = "0.11.5"
+async-trait = "0.1"
+bytes = "1"
+# TOTP base32 (Task 31): already in the lock through russh.
+data-encoding = "2.11.1"
+base64ct = { version = "1", features = ["alloc"] }
+dirs = "6"
+hmac = "0.12"
+# The local terminal (Task 29): MIT, one pty API over openpty and ConPTY.
+portable-pty = "=0.9.0"
+# SFTP (Task 9): a client over any AsyncRead+AsyncWrite stream (a russh channel stream); no russh dependency of its own.
+# Pinned exactly: sftp/mod.rs classifies failures by its error text ("sender dropped", "session closed"); recheck on upgrade.
+russh-sftp = "=3.0.1"
+# ring instead of the default aws-lc-rs: no cmake/nasm needed on the Windows CI runner.
+russh = { version = "0.65.2", default-features = false, features = ["ring", "rsa", "flate2"] }
+# Two-step unlock setup (Task 32): the module matrix only; the UI draws it. No image or svg features.
+qrcode = { version = "=0.14.1", default-features = false }
+secrecy = "0.10"
+ssh-key = { version = "0.6", default-features = false, features = ["ecdsa", "ed25519", "encryption", "p256", "rsa", "rand_core", "std"] }
+zeroize = "1"
+git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
+serde = { version = "1.0.229", features = ["derive"] }
+sha1 = "0.10"
+# TOTP SHA-256/512 (Task 31): the 0.10 line already in the lock, paired with hmac 0.12.
+sha2 = "0.10.9"
+thiserror = "2"
+# "process": the extensions' local runner (local_exec.rs); a feature of tokio, no new crate.
+tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros", "io-util", "fs", "process"] }
+# CancellationToken for transfers (Task 9); already in the lock through russh-sftp.
+tokio-util = "=0.7.20"
+toml = "1.2.1"
+ulid = { version = "3.0.0", features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+# Safe killpg/kill for ending local shells. Already in the tree through portable-pty, so it adds no
+# crate (accepted under Task 29's one-new-dependency rule).
+nix = { version = "=0.28.0", default-features = false, features = ["signal", "process"] }
+
+[dev-dependencies]
+hopkeel-core = { path = ".", features = ["test-kdf"] }
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "process"] }
+
+[lints]
+workspace = true

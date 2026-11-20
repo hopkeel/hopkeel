@@ -18,7 +18,7 @@ export const GripIcon = () => (
   </svg>
 );
 
-const BUILT_IN = "Built into Hopline";
+const BUILT_IN = "Built into Hopkeel";
 const SEGS = [
   ["all", "All"],
   ["core", "Built-in"],

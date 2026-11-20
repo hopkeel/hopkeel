@@ -17,7 +17,7 @@ export function defineBoardExtensions() {
     id: "hoststats",
     name: "Host Stats",
     version: "0.9.3",
-    publisher: "Hopline",
+    publisher: "Hopkeel",
     blurb: "Disk usage and processes in the rail",
     permissions: ["Runs df, free and ps on the host over your SSH session"],
     options: [

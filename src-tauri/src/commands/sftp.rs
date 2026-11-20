@@ -6,10 +6,10 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hopline_core::model::EntityId;
-use hopline_core::sftp::transfer::{self, CancellationToken};
-use hopline_core::sftp::{EntryKind, RemoteEntry, Sftp};
-use hopline_core::ssh::Connection;
+use hopkeel_core::model::EntityId;
+use hopkeel_core::sftp::transfer::{self, CancellationToken};
+use hopkeel_core::sftp::{EntryKind, RemoteEntry, Sftp};
+use hopkeel_core::ssh::Connection;
 use serde::Serialize;
 use specta::Type;
 use tauri::ipc::Channel;
@@ -46,7 +46,7 @@ impl OpenSftp {
     /// Runs one file operation, unless a lock stops it first.
     pub(crate) async fn guarded<T>(
         &self,
-        f: impl Future<Output = hopline_core::Result<T>>,
+        f: impl Future<Output = hopkeel_core::Result<T>>,
     ) -> Result<T> {
         tokio::select! {
             r = f => Ok(r?),
@@ -61,9 +61,9 @@ impl OpenSftp {
     clippy::print_stderr,
     reason = "no logging crate in M2 (ruling P93); the owner's diagnostics read stderr"
 )]
-fn log_open_failure(conn: &Connection, e: &hopline_core::CoreError) {
+fn log_open_failure(conn: &Connection, e: &hopkeel_core::CoreError) {
     eprintln!(
-        "hopline: sftp open failed (server {}): {}",
+        "hopkeel: sftp open failed (server {}): {}",
         conn.server_id().unwrap_or("unknown"),
         e.kind()
     );
@@ -162,7 +162,7 @@ pub(crate) fn resolve(p: &Path) -> PathBuf {
     }
 }
 
-/// Hopline's data directory and its key store (which may live elsewhere), resolved.
+/// Hopkeel's data directory and its key store (which may live elsewhere), resolved.
 pub(crate) fn protected(p: &Paths) -> Arc<[PathBuf]> {
     [&p.root, &p.keys].into_iter().map(|d| resolve(d)).collect()
 }
@@ -185,7 +185,7 @@ fn within(a: &Path, b: &Path, fold: bool) -> bool {
     a.len() >= b.len() && a[..b.len()] == b[..]
 }
 
-/// Trust boundary (ruling 10): `p` (resolved) is neither inside Hopline's data nor a folder
+/// Trust boundary (ruling 10): `p` (resolved) is neither inside Hopkeel's data nor a folder
 /// holding it, so a compromised webview cannot move the key store or vault.
 pub(crate) fn outside(protected: &[PathBuf], p: &Path) -> Result<()> {
     if protected
@@ -193,7 +193,7 @@ pub(crate) fn outside(protected: &[PathBuf], p: &Path) -> Result<()> {
         .any(|d| within(p, d, FOLD_CASE) || within(d, p, FOLD_CASE))
     {
         return Err(AppError::invalid(format!(
-            "{} holds Hopline's own data and is never transferred",
+            "{} holds Hopkeel's own data and is never transferred",
             p.display()
         )));
     }
@@ -211,7 +211,7 @@ pub(crate) fn absolute(s: &str) -> Result<PathBuf> {
     Ok(p)
 }
 
-/// An upload source: absolute, existing, not a symlink, outside Hopline's data. Returns it
+/// An upload source: absolute, existing, not a symlink, outside Hopkeel's data. Returns it
 /// canonical, which is what gets opened.
 // shortcut: checked here, opened later by the transfer (a race could swap in a link); upgrade
 // to O_NOFOLLOW if other local processes become part of the threat model.
@@ -233,7 +233,7 @@ fn upload_source(protected: &[PathBuf], s: &str) -> Result<PathBuf> {
     Ok(c)
 }
 
-/// A download folder: absolute, an existing folder; each target in it outside Hopline's data.
+/// A download folder: absolute, an existing folder; each target in it outside Hopkeel's data.
 fn download_dir(protected: &[PathBuf], s: &str, remote: &[String]) -> Result<PathBuf> {
     let c = std::fs::canonicalize(absolute(s)?)
         .map_err(|_| AppError::invalid(format!("{s:?} does not exist")))?;
@@ -241,11 +241,11 @@ fn download_dir(protected: &[PathBuf], s: &str, remote: &[String]) -> Result<Pat
         return Err(AppError::invalid(format!("{s:?} is not a folder")));
     }
     for r in remote {
-        let name = transfer::safe_name(hopline_core::sftp::base_name(r))
+        let name = transfer::safe_name(hopkeel_core::sftp::base_name(r))
             .map_err(|_| AppError::invalid(format!("{r:?} does not name a file or folder")))?;
         outside(protected, &resolve(&c.join(name)))?;
     }
-    distinct(remote.iter().map(|r| hopline_core::sftp::base_name(r)))?;
+    distinct(remote.iter().map(|r| hopkeel_core::sftp::base_name(r)))?;
     Ok(c)
 }
 
@@ -760,18 +760,18 @@ pub(crate) mod tests {
     #[test]
     fn containment_compares_components_with_or_without_case() {
         let p = Path::new;
-        assert!(within(p("/d/hopline/device"), p("/d/hopline"), false));
-        assert!(within(p("/d/hopline"), p("/d/hopline"), false));
-        assert!(!within(p("/d/hopline-x"), p("/d/hopline"), false));
-        assert!(!within(p("/d"), p("/d/hopline"), false));
+        assert!(within(p("/d/hopkeel/device"), p("/d/hopkeel"), false));
+        assert!(within(p("/d/hopkeel"), p("/d/hopkeel"), false));
+        assert!(!within(p("/d/hopkeel-x"), p("/d/hopkeel"), false));
+        assert!(!within(p("/d"), p("/d/hopkeel"), false));
         // Case-sensitive file systems: another spelling is another folder.
-        assert!(!within(p("/D/HopLine/device"), p("/d/hopline"), false));
+        assert!(!within(p("/D/HopKeel/device"), p("/d/hopkeel"), false));
         // Case-insensitive ones (macOS, Windows): the same folder.
-        assert!(within(p("/D/HopLine/device"), p("/d/hopline"), true));
-        assert!(!within(p("/D/HopLine-x"), p("/d/hopline"), true));
-        let prot: Vec<PathBuf> = vec!["/d/hopline".into()];
+        assert!(within(p("/D/HopKeel/device"), p("/d/hopkeel"), true));
+        assert!(!within(p("/D/HopKeel-x"), p("/d/hopkeel"), true));
+        let prot: Vec<PathBuf> = vec!["/d/hopkeel".into()];
         assert!(outside(&prot, p("/d/other")).is_ok());
-        assert!(outside(&prot, p("/d/hopline/x")).is_err());
+        assert!(outside(&prot, p("/d/hopkeel/x")).is_err());
         assert!(
             outside(&prot, p("/d")).is_err(),
             "a folder holding the data"
@@ -815,7 +815,7 @@ pub(crate) mod tests {
             s.paths.keys.clone(),
             s.paths.vault.clone(),
             s.paths.root.clone(),
-            // A folder holding Hopline's data.
+            // A folder holding Hopkeel's data.
             d.path().parent().unwrap().to_path_buf(),
         ];
         #[cfg(unix)]
@@ -828,7 +828,7 @@ pub(crate) mod tests {
         for p in refused {
             let e = upload_err(&s, &p).await;
             assert_eq!(e.kind, "InvalidInput", "{p:?}");
-            assert!(e.message.contains("Hopline's own data"), "{p:?}: {e:?}");
+            assert!(e.message.contains("Hopkeel's own data"), "{p:?}: {e:?}");
         }
         // A symlink straight at the key file is refused as a symlink.
         #[cfg(unix)]
@@ -1735,7 +1735,7 @@ pub(crate) mod tests {
         for t in up(&s, &id, &[&a, &b], &dir, &usink).await {
             ends(&useen, &t, done()).await;
         }
-        let q = hopline_core::shell::quote(&dir);
+        let q = hopkeel_core::shell::quote(&dir);
         exec(&s, &h, &format!("cd {q} && ln -s a.bin l")).await;
         let back = tempfile::tempdir().unwrap();
         let seen: Seen = Arc::default();
@@ -1909,7 +1909,7 @@ pub(crate) mod tests {
             .conn;
         let cmd = format!(
             "cd {} && for d in $(seq 1 40); do mkdir $d && (cd $d && touch $(seq 1 100)); done",
-            hopline_core::shell::quote(&dir)
+            hopkeel_core::shell::quote(&dir)
         );
         conn.exec_capture(&cmd, 1024, std::time::Duration::from_secs(30))
             .await

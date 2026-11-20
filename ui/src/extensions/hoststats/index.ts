@@ -5,7 +5,7 @@ export const HOST_STATS: ExtensionManifest = {
   id: ID,
   name: "Host Stats",
   version: "1.0.0",
-  publisher: "Hopline",
+  publisher: "Hopkeel",
   blurb: "Disk, memory and top processes of the host, in the rail.",
   permissions: [
     "Runs one read-only command on the host over your SSH session: it reads /proc/meminfo and /proc/loadavg, runs df -kP and top (two samples a second apart), and prints the result. Process command lines are shown with argument values masked.",

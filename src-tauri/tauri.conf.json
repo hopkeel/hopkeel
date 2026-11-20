@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Hopline",
+  "productName": "Hopkeel",
   "version": "0.1.0",
-  "identifier": "dev.hopline.app",
+  "identifier": "dev.hopkeel.app",
   "build": {
     "beforeDevCommand": {
       "script": "bun run dev",
@@ -18,7 +18,7 @@
   "app": {
     "windows": [
       {
-        "title": "Hopline",
+        "title": "Hopkeel",
         "width": 1100,
         "height": 720,
         "minWidth": 720,

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Ports and what each does to SFTP; the ITs in crates/hopline-core/tests/it_ssh.rs name them.
+# Ports and what each does to SFTP; the ITs in crates/hopkeel-core/tests/it_ssh.rs name them.
 set -eu
 install -m 600 -o root /hostkeys/direct_ed25519 /etc/ssh/host_key
 mk() {

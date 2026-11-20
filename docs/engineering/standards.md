@@ -1,4 +1,4 @@
-# Hopline engineering standards
+# Hopkeel engineering standards
 
 This document is binding for every code change in this repository: features, fixes, refactors and
 reviews. Each rule has an ID, a one-line **why**, and how it is enforced. When a rule and the code
@@ -14,7 +14,7 @@ pick one.
 | `gate: lint` | `cd ui && bun run lint`: Oxlint with `ui/.oxlintrc.json`, run with `--deny-warnings` |
 | `gate: fmt` | `cargo fmt --check` and `bun run fmt:check` |
 | `gate: clippy` | `cargo clippy --all-targets -- -D warnings` |
-| `gate: bindings` | `cargo test -p hopline export_bindings && git diff --exit-code ui/src/bindings.ts` |
+| `gate: bindings` | `cargo test -p hopkeel export_bindings && git diff --exit-code ui/src/bindings.ts` |
 | `gate: deny` | `cargo deny check` and `cargo audit`, the CI `supply-chain` job |
 | `review` | No tool catches this. The reviewer checks it on every change. |
 
@@ -29,7 +29,7 @@ A change is not done until every gate below passes on it. Paste the output tails
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test --workspace
-cargo test -p hopline export_bindings && git diff --exit-code ui/src/bindings.ts
+cargo test -p hopkeel export_bindings && git diff --exit-code ui/src/bindings.ts
 
 # UI: always (run in ui/)
 bun install --frozen-lockfile
@@ -39,9 +39,9 @@ bun run check              # type check via `bun check`
 bun run test               # Vitest
 bun run build
 
-# SSH integration: when touching crates/hopline-core/src/ssh/**, src-tauri/src/commands/session.rs
+# SSH integration: when touching crates/hopkeel-core/src/ssh/**, src-tauri/src/commands/session.rs
 # or src-tauri/src/commands/prompt.rs
-scripts/it-up.sh && HOPLINE_IT=1 cargo test -p hopline-core --test it_ssh; scripts/it-down.sh
+scripts/it-up.sh && HOPKEEL_IT=1 cargo test -p hopkeel-core --test it_ssh; scripts/it-down.sh
 
 # Dependencies changed: also
 cargo deny check && cargo audit
@@ -250,7 +250,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 
 ## Rust (edition 2021)
 
-- **RS-01** Core functions return `hopline_core::Result<T>` with the `thiserror` `CoreError`. Add
+- **RS-01** Core functions return `hopkeel_core::Result<T>` with the `thiserror` `CoreError`. Add
   a variant when a caller needs to branch, rather than matching on a string.
   **Why:** a typed error maps 1:1 to an `AppError.kind`. `review`
 - **RS-02** Propagate errors with `?`, and add context by mapping into a variant that says what
@@ -270,10 +270,10 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   removing a temp file, a send to a receiver that may be gone, or a non-critical write. Add a
   comment where that is not obvious, as `record_recent` has.
   **Why:** a dropped error is a lost failure. `gate: clippy` (`unused_must_use`) + `review`
-- **RS-07** Every `pub` item in `hopline-core` has a `///` doc saying what it does, what it returns
+- **RS-07** Every `pub` item in `hopkeel-core` has a `///` doc saying what it does, what it returns
   and which errors or invariants matter. Modules have `//!`.
   **Why:** the core is the API that the app and future front ends build on. `review`
-- **RS-08** Plaintext secrets exist only inside `hopline-core`, in `secrecy` types (`SecretString`,
+- **RS-08** Plaintext secrets exist only inside `hopkeel-core`, in `secrecy` types (`SecretString`,
   `SecretSlice<u8>`). Call `expose_secret()` at the last moment, in the narrowest scope.
   **Why:** a secret should have one place to live and few places to leak. `review`
 - **RS-09** Zeroize every scratch buffer that held plaintext, and copy out at the exact size, as
@@ -306,7 +306,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   **Why:** a diff should show only meaning. `gate: fmt`, `gate: clippy`
 - **RS-17** Unit tests go in `#[cfg(test)] mod tests` at the bottom of the file. Integration tests
   go under `crates/*/tests/`. A test that needs the SSH fixture returns early with a skip notice
-  unless `HOPLINE_IT=1`.
+  unless `HOPKEEL_IT=1`.
   **Why:** `cargo test` stays hermetic, and CI runs the networked tests on purpose. `gate: test`
 - **RS-18** Where defaults pull in a heavy or unwanted backend (crypto, TLS, git, native build
   tooling), set `default-features = false` and list the features you need. Today that means
@@ -382,9 +382,9 @@ A suppression uses the directive syntax and always carries a reason after `--`:
     `SecretString` immediately (`prompt.rs`).
 
   Sealed env values are copied by the backend (`copy_env_value` writes from Rust and never returns
-  the value); Hopline never sends them to the webview (ruling P100: no Reveal; a sealed row stays
+  the value); Hopkeel never sends them to the webview (ruling P100: no Reveal; a sealed row stays
   masked and changes by typing a new value). The webview reads the clipboard only through the
-  browser's own API, during a user gesture; Hopline has no command that returns clipboard contents
+  browser's own API, during a user gesture; Hopkeel has no command that returns clipboard contents
   (ruling P123). Pasting clipboard text into a terminal is user input, whichever way it is pasted.
 
   **Why:** webview memory is not a place for secrets. `review`
@@ -406,7 +406,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   only from dev-dependencies, never by a dependent.
   **Why:** tests stay fast, and a weak KDF can never ship. `review`
 - **T-06** Run the SSH integration gate when touching `ssh/`, `session.rs` or `prompt.rs`.
-  **Why:** mocks don't speak SSH. `gate: test` (`HOPLINE_IT=1`)
+  **Why:** mocks don't speak SSH. `gate: test` (`HOPKEEL_IT=1`)
 - **T-07** No sleeping to wait for timing. Use `vi.useFakeTimers()` in the UI, and in Rust a polling
   helper with a timeout (`until(...)`).
   **Why:** sleeps are slow and flaky. `review`
@@ -423,7 +423,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   Home and End keys. `Tabs` (tablist) and `FolderTree` (tree) are the models.
   **Why:** users expect the platform's keyboard model. `review`
 - **A-04** Dialogs and menus use the Base UI primitives (`@base-ui/react`, pinned exactly): `Dialog`
-  and `Menu`, which handle the focus trap, Escape, arrow keys, typeahead and returning focus. Hopline
+  and `Menu`, which handle the focus trap, Escape, arrow keys, typeahead and returning focus. Hopkeel
   uses Base UI primitives with its own components and CSS, not a component kit: no styled library
   and no Tailwind. A dialog passes `modal={DIALOG_MODAL}` (`"trap-focus"`, `features/prompts/dialog.ts`)
   and renders a `.dlg-overlay` backdrop; `modal={true}` would put Base UI's own full-window backdrop
@@ -629,8 +629,8 @@ added `readonly` and `///` docs in the files it changed; the core files it touch
 | # | Where | Rule | Suggested fix |
 |---|---|---|---|
 | 26 | `ui/src/**` (`readonly` is rare) | TS-08 | Apply it to new code. Add `readonly` to props and store arrays as files are touched. |
-| 27 | `crates/hopline-core/src/lib.rs:1` (no `//!`), `error.rs:4` (`CoreError` undocumented); about 100 `pub` items without `///` (rough grep) | RS-07 | Add docs as files are touched. Consider `#![warn(missing_docs)]` on core once the count is low. |
-| 28 | `crates/hopline-core/src/**` (no `#[must_use]` anywhere) | RS-06 | Add it to pure constructors and query functions as they are touched. Clippy's `must_use_candidate` (pedantic) can list them. |
+| 27 | `crates/hopkeel-core/src/lib.rs:1` (no `//!`), `error.rs:4` (`CoreError` undocumented); about 100 `pub` items without `///` (rough grep) | RS-07 | Add docs as files are touched. Consider `#![warn(missing_docs)]` on core once the count is low. |
+| 28 | `crates/hopkeel-core/src/**` (no `#[must_use]` anywhere) | RS-06 | Add it to pure constructors and query functions as they are touched. Clippy's `must_use_candidate` (pedantic) can list them. |
 
 Index keys on static lists from one response (`ImportDialog.tsx`, `AuthPromptDialog.tsx`, the
 breadcrumb in `HostsTab.tsx`) comply with R-08.

@@ -178,7 +178,7 @@ const TOTP_RESULTS: Record<string, unknown> = {
 };
 
 // Task 32: the Security board's two-step views. The scan code is the real module matrix (from the core's qr_matrix)
-// for otpauth://totp/Hopline:workstation?secret=JBSWY3DPEHPK3PXPQ4XA&issuer=Hopline, so the shot can be decoded;
+// for otpauth://totp/Hopkeel:workstation?secret=JBSWY3DPEHPK3PXPQ4XA&issuer=Hopkeel, so the shot can be decoded;
 // unlock-code* starts at the one-time code step.
 const QR_ROWS = [
   "1111111001011010011000000110101111111",

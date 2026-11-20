@@ -75,7 +75,7 @@ it("drags a hop onto another to reorder", () => {
   render(<Harness start={["b", "j", "x"]} />);
   const data = new Map<string, string>();
   const dataTransfer = {
-    types: ["application/x-hopline-hop"],
+    types: ["application/x-hopkeel-hop"],
     setData: (k: string, v: string) => data.set(k, v),
     getData: (k: string) => data.get(k) ?? "",
     effectAllowed: "",

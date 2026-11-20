@@ -94,7 +94,7 @@ export function CodeScreen({
       <form className="card code-card" onSubmit={onSubmit} aria-labelledby="code-h">
         <GateMark busy={busy} />
         <h1 id="code-h">Enter your one-time code</h1>
-        <p>Passphrase accepted. Open your authenticator app and enter the 6-digit code for Hopline.</p>
+        <p>Passphrase accepted. Open your authenticator app and enter the 6-digit code for Hopkeel.</p>
         <CodeBoxes
           inputRef={input}
           label="One-time code"

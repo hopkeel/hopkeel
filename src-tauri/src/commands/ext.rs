@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use hopline_core::shell::quote;
+use hopkeel_core::shell::quote;
 use serde::Serialize;
 use specta::Type;
 use tauri::{AppHandle, State};
@@ -498,7 +498,7 @@ fn local_steps(
                 .is_some_and(|p| LOCAL_PROGRAMS.contains(&p.as_str()))
             {
                 return Err(AppError::invalid(
-                    "Hopline never runs sudo on this computer",
+                    "Hopkeel never runs sudo on this computer",
                 ));
             }
             Ok((mark, out, keep))
@@ -513,11 +513,11 @@ async fn run_local(
     ext: &str,
     command: &str,
     args: &[String],
-) -> Result<hopline_core::ssh::ExecOutput> {
+) -> Result<hopkeel_core::ssh::ExecOutput> {
     let steps = local_steps(ext, command, args)?;
     // The probe reads /proc: elsewhere (macOS) nothing is started; the card says it is not available.
     if !cfg!(target_os = "linux") && (ext, command) == ("hoststats", "probe") {
-        return Ok(hopline_core::ssh::ExecOutput {
+        return Ok(hopkeel_core::ssh::ExecOutput {
             output: Vec::new(),
             exit: Some(0),
             signal: None,
@@ -525,7 +525,7 @@ async fn run_local(
         });
     }
     let deadline = tokio::time::Instant::now() + row(ext, command)?.4;
-    let mut all = hopline_core::ssh::ExecOutput {
+    let mut all = hopkeel_core::ssh::ExecOutput {
         output: Vec::new(),
         exit: Some(0),
         signal: None,
@@ -538,7 +538,7 @@ async fn run_local(
         }
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
         let cap = OUTPUT_MAX.saturating_sub(all.output.len());
-        let o = hopline_core::local_exec::run(&argv, keep, cap, left).await?;
+        let o = hopkeel_core::local_exec::run(&argv, keep, cap, left).await?;
         all.output.extend(o.output);
         (all.exit, all.signal, all.truncated) = (o.exit, o.signal, o.truncated);
         if all.truncated {
@@ -554,7 +554,7 @@ async fn run_local(
     ext: &str,
     command: &str,
     args: &[String],
-) -> Result<hopline_core::ssh::ExecOutput> {
+) -> Result<hopkeel_core::ssh::ExecOutput> {
     local_steps(ext, command, args)?;
     Err(AppError::new(
         "Unsupported",
@@ -778,7 +778,7 @@ impl AppState {
         ext: &str,
         command: &str,
         args: &[String],
-    ) -> Result<(hopline_core::ssh::ExecOutput, Option<String>)> {
+    ) -> Result<(hopkeel_core::ssh::ExecOutput, Option<String>)> {
         let cmd = build(ext, command, args)?;
         if let RouteTarget::Session(id) = &route {
             if matches!(self.session_shell(id)?, Shell::Local(_)) {
@@ -794,7 +794,7 @@ impl AppState {
 
 /// `compose_files` must have run cleanly and list `path`. A failed read (sudo wants a password, the
 /// daemon refuses) says so rather than calling the file foreign; either way nothing runs.
-fn compose_check(o: &hopline_core::ssh::ExecOutput, path: &str) -> Result<()> {
+fn compose_check(o: &hopkeel_core::ssh::ExecOutput, path: &str) -> Result<()> {
     if o.exit != Some(0) {
         let how = o
             .exit
@@ -845,7 +845,7 @@ fn image_listed(out: &str, a: &str) -> bool {
 fn shown(
     ext: &str,
     command: &str,
-    o: hopline_core::ssh::ExecOutput,
+    o: hopkeel_core::ssh::ExecOutput,
     warning: Option<String>,
 ) -> ExecOutput {
     let stdout = String::from_utf8_lossy(&o.output).into_owned();
@@ -1206,7 +1206,7 @@ mod tests {
                 if first == "sudo -n docker" {
                     assert_eq!(
                         local_steps(ext, cmd, &args).unwrap_err().message,
-                        "Hopline never runs sudo on this computer"
+                        "Hopkeel never runs sudo on this computer"
                     );
                     continue;
                 }
@@ -1277,7 +1277,7 @@ mod tests {
     /// A failed `compose_files` read says it failed, not that the file is foreign.
     #[test]
     fn compose_check_names_a_failed_read() {
-        let o = |exit, out: &str| hopline_core::ssh::ExecOutput {
+        let o = |exit, out: &str| hopkeel_core::ssh::ExecOutput {
             output: out.as_bytes().to_vec(),
             exit,
             signal: None,
@@ -1516,7 +1516,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             (e.kind.as_str(), e.message.as_str()),
-            ("InvalidInput", "Hopline never runs sudo on this computer")
+            ("InvalidInput", "Hopkeel never runs sudo on this computer")
         );
     }
 

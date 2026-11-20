@@ -6,7 +6,7 @@ export const TEST_EXT: ExtensionManifest = {
   id: "tx",
   name: "Test Ext",
   version: "1.0.0",
-  publisher: "Hopline",
+  publisher: "Hopkeel",
   blurb: "Cards and a view for tests",
   permissions: ["Runs true on the host over your SSH session"],
   options: [

@@ -195,7 +195,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       const unregisterActions = registerTermActions(sessionId, {
         hasSelection: () => t.hasSelection(),
         copy,
-        // P123: the browser's own read, called inside the click (the user's gesture); Hopline has no command that
+        // P123: the browser's own read, called inside the click (the user's gesture); Hopkeel has no command that
         // returns the clipboard. Refused or missing: name the paste key and focus the terminal, never another path.
         paste: () => {
           const refused = () => {
@@ -313,7 +313,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           aria-label="Terminal"
           onContextMenu={(e) => {
             // A program that reports the mouse (a multiplexer, an editor) gets the right button from xterm: leave
-            // the click to it, so its own menu and Hopline's never both open. With xterm's force-selection modifier
+            // the click to it, so its own menu and Hopkeel's never both open. With xterm's force-selection modifier
             // (Shift; Option on macOS) the right-click opens our menu. The webview's native menu stays suppressed
             // (A-09); xterm sends the button on mousedown, not here.
             const mouse = !!term && term.modes.mouseTrackingMode !== "none";

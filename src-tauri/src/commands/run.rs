@@ -6,7 +6,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use hopline_core::model::EntityId;
+use hopkeel_core::model::EntityId;
 use serde::Serialize;
 use specta::Type;
 use tauri::ipc::Channel;
@@ -179,11 +179,11 @@ async fn run_one(
             output: String::from_utf8_lossy(&o.output).into_owned(),
             truncated: o.truncated,
         },
-        Err(hopline_core::CoreError::Timeout) => {
+        Err(hopkeel_core::CoreError::Timeout) => {
             RunState::Failed(format!("No result within {} s", TIMEOUT.as_secs()))
         }
         // "connection lost", "server refused exec": the reason alone reads best on the row.
-        Err(hopline_core::CoreError::Ssh(m)) => RunState::Failed(m),
+        Err(hopkeel_core::CoreError::Ssh(m)) => RunState::Failed(m),
         Err(e) => RunState::Failed(AppError::from(e).message),
     }
 }
@@ -450,7 +450,7 @@ pub(crate) mod tests {
             let tx = guard(&self.0).waiting.remove(&req.prompt_id);
             if let (PromptKind::HostKey { .. }, Some(tx)) = (&req.kind, tx) {
                 let _ = tx.send(Answer::HostKey(
-                    hopline_core::ssh::HostKeyDecision::AcceptAndSave,
+                    hopkeel_core::ssh::HostKeyDecision::AcceptAndSave,
                 ));
             }
         }

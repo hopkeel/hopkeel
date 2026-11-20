@@ -32,7 +32,7 @@ export function SetupScreen({ onDone }: { onDone: (recoveryKey: string) => void 
     <main className="gate">
       <form className="card" onSubmit={submit} aria-labelledby="setup-h">
         <GateMark busy={busy} />
-        <h1 id="setup-h">Set up Hopline</h1>
+        <h1 id="setup-h">Set up Hopkeel</h1>
         <p>
           Choose a passphrase. It protects the keys on this device and cannot be recovered without your recovery key.
         </p>

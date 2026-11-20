@@ -15,7 +15,7 @@ export function HostKeyDialog({ info, onChoose }: { info: HostKeyInfo; onChoose:
         <Dialog.Popup className="dlg" aria-label="Unknown host key" initialFocus={cancel}>
           <Dialog.Title>First connection to {info.hop}</Dialog.Title>
           <Dialog.Description>
-            Hopline hasn't seen this server before. Compare the fingerprint with one your admin gave you before trusting
+            Hopkeel hasn't seen this server before. Compare the fingerprint with one your admin gave you before trusting
             it.
           </Dialog.Description>
           <dl>
@@ -49,7 +49,7 @@ function ClearHint({ d }: { d: MismatchDetails }) {
   if (d.sources.includes("Revoked"))
     return (
       <p>
-        The presented key is marked <code>@revoked</code> in <code>~/.ssh/known_hosts</code>. Hopline never connects
+        The presented key is marked <code>@revoked</code> in <code>~/.ssh/known_hosts</code>. Hopkeel never connects
         with a revoked key.
       </p>
     );
@@ -58,7 +58,7 @@ function ClearHint({ d }: { d: MismatchDetails }) {
     <>
       {d.sources.includes("Vault") && (
         <p>
-          The old key is saved in Hopline. If the change is legitimate, delete it under Keychain › Known hosts, then
+          The old key is saved in Hopkeel. If the change is legitimate, delete it under Keychain › Known hosts, then
           reconnect.
         </p>
       )}

@@ -310,7 +310,7 @@ export function App() {
     body = (
       <main className="gate">
         <section className="card" role="alert">
-          <h1>Could not start Hopline</h1>
+          <h1>Could not start Hopkeel</h1>
           <p>The app could not read its state. Try again.</p>
           <button className="btn btn-primary" onClick={refresh}>
             <Icon name="refresh" />

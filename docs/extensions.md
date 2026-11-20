@@ -1,14 +1,14 @@
 # Built-in extensions
 
-Extensions are TypeScript modules compiled into Hopline (M2 ruling 4: no install from file, no
+Extensions are TypeScript modules compiled into Hopkeel (M2 ruling 4: no install from file, no
 update checks, no outside publishers). Each one calls `defineExtension(manifest)` from
 `ui/src/extensions/registry.ts`.
 
 ## Manifest (`ui/src/extensions/types.ts`)
 
-- `id`: `[a-z][a-z0-9-]{1,31}`. `name`, `version`, `publisher: "Hopline"`, `blurb` (one line).
+- `id`: `[a-z][a-z0-9-]{1,31}`. `name`, `version`, `publisher: "Hopkeel"`, `blurb` (one line).
 - `permissions`: plain sentences saying what it runs on the host and what it reads.
-- `options`: `select`, `boolean` or `percent` specs. Hopline draws them in Settings › Extensions;
+- `options`: `select`, `boolean` or `percent` specs. Hopkeel draws them in Settings › Extensions;
   an extension draws no settings UI. Read values with `useExtensionPrefs(id).options`. A stored
   value that no longer fits its spec falls back to the default.
 - `railCards`, `sideViews`: registered as `<id>.<local id>` with `provider` = `name`.
@@ -16,9 +16,9 @@ update checks, no outside publishers). Each one calls `defineExtension(manifest)
 ## Runtime rules
 
 - Prefs (on/off, where it runs, options, view visibility, "ask" answers) are device-local in
-  `localStorage` (`hopline.extensions`, ruling 5).
+  `localStorage` (`hopkeel.extensions`, ruling 5).
 - Off unregisters every card and view at once and aborts `extensionSignal(id)`. That signal is
-  the only stop: Hopline cannot halt extension code, so every timer, poll and request must honour
+  the only stop: Hopkeel cannot halt extension code, so every timer, poll and request must honour
   it. Turning the extension on again hands out a fresh one.
 - Manifest defaults: `defaultOn` (true), `defaultWhere` (all hosts) and `defaultHidden` on a rail
   card or side view (false). Only what the user changes is stored, and stored prefs win.
@@ -133,11 +133,11 @@ argv steps, with no shell. A `Choice` splits on its spaces; a `ContainerId` or `
 word, checked by its kind and never quoted (nothing parses it).
 
 - Programs: exactly `LOCAL_PROGRAMS` = `cat`, `df`, `top`, `docker`, `podman` (test
-  `local_runner_programs`). Hopline never runs sudo on this computer (P103): the `sudo -n docker`
+  `local_runner_programs`). Hopkeel never runs sudo on this computer (P103): the `sudo -n docker`
   option is refused by the backend, and the UI runs plain `docker` on the local tab, so a socket
   that refuses the user shows "Can't reach Docker: permission denied — add your user to the docker
   group". Open shell types `docker exec`, never sudo.
-- `hopline-core::local_exec` looks a bare name up in `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`,
+- `hopkeel-core::local_exec` looks a bare name up in `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`,
   `/usr/local/bin`, `/opt/homebrew/bin`, `/snap/bin`, and only then in `PATH`. It runs with stdin
   closed, `LC_ALL=C`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_INSERT_LIBRARIES` and `DYLD_LIBRARY_PATH` removed, in its own process group (killed
   when the run ends or its future is dropped), with the 4 MiB cap and the row's time limit. A

@@ -37,8 +37,8 @@ export type SavedTab = ({ kind: "host"; hostId: string } | { kind: "quick"; targ
 };
 export type SavedTabs = { tabs: SavedTab[]; active: number | null };
 
-export const SETTINGS_KEY = "hopline.settings.v1";
-export const TABS_KEY = "hopline.tabs.v1";
+export const SETTINGS_KEY = "hopkeel.settings.v1";
+export const TABS_KEY = "hopkeel.tabs.v1";
 const DEFAULTS: Settings = {
   restoreTabs: true,
   connectRestored: "lazy",

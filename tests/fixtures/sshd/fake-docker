@@ -1,5 +1,5 @@
 #!/bin/sh
-# Test fixture only: installed as /usr/local/bin/docker in the hopline-sshd image, never on a real host.
+# Test fixture only: installed as /usr/local/bin/docker in the hopkeel-sshd image, never on a real host.
 # It answers exactly the commands of the Docker extension's ext_exec rows with canned JSON (the boards' sample
 # data in real `docker --format '{{json .}}'` shapes), and appends each mutating call to /tmp/docker-calls as
 # one line of [arg] words, so a test can see where each argument began and ended.

@@ -78,7 +78,7 @@ export function ExtensionPage({ m, onReport }: { m: ExtensionManifest; onReport:
         <ExtIcon m={m} on={p.on} big />
         <div className="ext-title">
           <span className="ext-big">{m.name}</span>
-          <span className="ext-sub">{m.version} · Built into Hopline</span>
+          <span className="ext-sub">{m.version} · Built into Hopkeel</span>
         </div>
         <span className="ext-state">{p.on ? "On" : "Off"}</span>
         <button

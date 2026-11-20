@@ -7,7 +7,7 @@ export const DOCKER: ExtensionManifest = {
   id: ID,
   name: "Docker",
   version: "1.0.0",
-  publisher: "Hopline",
+  publisher: "Hopkeel",
   blurb: "Compose projects, containers, images, logs, clean up",
   permissions: [
     "Runs docker commands on the host over your SSH session: lists containers, their usage and disk use, and images, and runs the actions you choose (start, stop, restart, remove, compose up/restart/pull/down, remove an image, prune).",

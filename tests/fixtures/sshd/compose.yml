@@ -2,10 +2,10 @@
 # "Connection from <source-ip>" (LogLevel VERBOSE), e.g. bastion2's address on b2t for target.
 # `hostname` inside each container prints its service name.
 # Healthcheck probes come from 127.0.0.1 and run only during the first 30 s, then every 10 min.
-name: hopline-it
+name: hopkeel-it
 
 x-sshd: &sshd
-  image: hopline-sshd
+  image: hopkeel-sshd
   volumes:
     - ./hostkeys:/hostkeys:ro
     - ./keys:/keys:ro

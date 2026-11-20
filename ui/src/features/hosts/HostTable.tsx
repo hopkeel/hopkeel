@@ -39,9 +39,9 @@ type Props = {
 };
 
 /** Marks drags that carry host rows; anything else (a file from the OS) is external. */
-export const HOST_MIME = "application/x-hopline-hosts";
+export const HOST_MIME = "application/x-hopkeel-hosts";
 /** Marks drags that carry a folder (its path as JSON). */
-export const FOLDER_MIME = "application/x-hopline-folder";
+export const FOLDER_MIME = "application/x-hopkeel-folder";
 /** Blocks external drops at the document so a dropped file never navigates the webview. Only the Files drop zone,
  * and only while the pointer is over it, lets the drag through (the native handler then delivers the paths). */
 export function guardExternalDrops(doc: Document) {

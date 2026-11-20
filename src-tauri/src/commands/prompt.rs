@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use hopline_core::ssh::os_detect::clean;
-use hopline_core::ssh::{CodeFill, HostKeyDecision, KiQuestion, Prompter, TotpFill};
+use hopkeel_core::ssh::os_detect::clean;
+use hopkeel_core::ssh::{CodeFill, HostKeyDecision, KiQuestion, Prompter, TotpFill};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -132,7 +132,7 @@ impl UiPrompter {
     /// None on timeout, lock, or a dropped sender. `code`: the generator behind a filled vault
     /// code, reachable through `prompt_code` while the prompt waits.
     async fn ask(&self, kind: PromptKind, code: Option<Arc<TotpFill>>) -> Option<Answer> {
-        let prompt_id = hopline_core::model::EntityId::new().to_string();
+        let prompt_id = hopkeel_core::model::EntityId::new().to_string();
         let (tx, rx) = tokio::sync::oneshot::channel();
         {
             // Checked under the same lock `lock()` takes, so no prompt opens after a lock.
@@ -393,11 +393,11 @@ mod tests {
         let s = Arc::new(s);
         let rec = Arc::new(Recorder(Mutex::new(vec![])));
         let p = s.prompter(rec.clone());
-        let source = Arc::new(hopline_core::ssh::TotpFill {
-            secret: hopline_core::totp::TotpSecret::new(zeroize::Zeroizing::new(
+        let source = Arc::new(hopkeel_core::ssh::TotpFill {
+            secret: hopkeel_core::totp::TotpSecret::new(zeroize::Zeroizing::new(
                 b"12345678901234567890".to_vec(),
             )),
-            params: hopline_core::totp::TotpParams::default(),
+            params: hopkeel_core::totp::TotpParams::default(),
             auto_send: false,
         });
         let answer = {

@@ -136,7 +136,7 @@ it("the rail card refetches once at the period boundary, with one timer", async 
   expect(vi.getTimerCount()).toBe(1);
 });
 
-it("Copy writes the code and clears the clipboard after 30 s, unless Hopline copied since", async () => {
+it("Copy writes the code and clears the clipboard after 30 s, unless Hopkeel copied since", async () => {
   vi.useFakeTimers();
   totpCode.mockResolvedValue(code({ remaining: 30 }));
   render(<TotpCard hostId="h1" />);

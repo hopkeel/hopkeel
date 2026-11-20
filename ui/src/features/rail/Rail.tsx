@@ -12,7 +12,7 @@ import "./builtin";
 import "./rail.css";
 import { ItemMenu, useItemMenu, type ItemMenuState, type MenuItem } from "../../app/ItemMenu";
 
-const BUILT_IN = "Built into Hopline";
+const BUILT_IN = "Built into Hopkeel";
 
 type Drag = {
   id: string | null;

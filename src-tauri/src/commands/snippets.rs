@@ -1,7 +1,7 @@
 //! Snippets: saved command text, optionally with `{{name}}` placeholders the UI fills in.
 use std::sync::Arc;
 
-use hopline_core::model::Snippet;
+use hopkeel_core::model::Snippet;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
@@ -50,7 +50,7 @@ impl AppState {
             return Err(AppError::invalid("body must be 1 to 64 KiB"));
         }
         self.with(|u| {
-            let id = id.unwrap_or_else(hopline_core::model::EntityId::new);
+            let id = id.unwrap_or_else(hopkeel_core::model::EntityId::new);
             u.vault.put_snippet(Snippet {
                 id,
                 slug: String::new(),
