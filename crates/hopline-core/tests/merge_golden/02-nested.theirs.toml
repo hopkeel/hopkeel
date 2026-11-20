@@ -1,0 +1,4 @@
+[proxy]
+host = "p"
+port = 1081
+username = "u"

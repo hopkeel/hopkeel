@@ -8,6 +8,7 @@ pub mod keys_install;
 pub mod local;
 #[cfg(unix)]
 pub mod local_exec;
+pub mod merge;
 pub mod model;
 pub mod net;
 pub mod policy;
