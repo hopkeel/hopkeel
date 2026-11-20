@@ -1200,6 +1200,33 @@ mod team {
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         assert!(priya.has_host("Cache"));
         assert_eq!(priya.host("Db").port, Some(2200));
+        // The remote moves between the push's check and its send: PushFailed, retried next round.
+        priya.edit("Web", |h| h.port = Some(2));
+        let (proot, pw, prt) = (priya.root.clone(), w.clone(), rt.clone());
+        let fired = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        marco.remote = remote(&w, "marco", &rt).before_push(move || {
+            if !fired.swap(true, Ordering::SeqCst) {
+                let s = GitStore::open(&proot).unwrap();
+                let h = s.head().unwrap().unwrap();
+                let r = remote(&pw, "priya", &prt);
+                assert_eq!(r.push(&s, &h, None).unwrap(), PushOutcome::Pushed);
+            }
+        });
+        marco.edit("Db", |h| h.port = Some(2300));
+        let o = marco.sync();
+        assert_eq!(
+            o.state,
+            SyncState::PushFailed("remote ahead".into()),
+            "{o:?}"
+        );
+        assert_eq!(o.pushed, 0);
+        let o = marco.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 2),
+            "{o:?}"
+        );
+        assert_eq!(marco.host("Web").port, Some(2));
         // A stray local commit that is not this device's signed change is never pushed.
         let tip = marco.head();
         let mut g = GitStore::open(&marco.root).unwrap();
@@ -1207,11 +1234,15 @@ mod team {
         let o = marco.sync();
         assert_eq!(
             o.state,
-            SyncState::WaitingForReview { unverified: 1 },
+            SyncState::LocalChangesRefused {
+                count: 1,
+                reason: "Your local changes did not verify".into()
+            },
             "{o:?}"
         );
-        assert_eq!(o.unverified, vec![(stray, Reason::UnknownDevice)]);
+        assert!(o.unverified.is_empty(), "incoming is fine");
         assert_eq!((o.pushed, marco.remote_tip()), (0, Some(tip)));
+        assert_eq!(marco.head(), stray, "kept locally");
     }
 
     pub fn unverified_incoming_is_held_and_own_edits_wait(w: Where, rt: tokio::runtime::Handle) {
@@ -1385,35 +1416,46 @@ mod team {
         priya.vault.put_access(&[]).unwrap();
         let o = priya.sync();
         assert_eq!(o.pushed, 2, "{o:?}");
-        // Marco, not yet synced, edits on the old base; his sync applies the removal.
+        // Marco, not yet synced, edits on the old base. His sync applies the removal, but his
+        // own changes no longer verify: they stay local, nothing is pushed.
+        let tip = marco.remote_tip();
         marco.edit("Db", |h| h.port = Some(2002));
         let o = marco.sync();
         assert!(o.unverified.is_empty(), "{o:?}");
+        assert!(
+            matches!(&o.state, SyncState::LocalChangesRefused { count: 2, .. }),
+            "{o:?}"
+        );
+        assert_eq!((o.pushed, marco.remote_tip()), (0, tip.clone()));
         assert!(marco
             .vault
             .policy()
             .member(marco.dev.ks.person())
             .is_some_and(|m| m.devices.is_empty()));
-        // Priya's device holds his later change back: revocation wins.
-        let o = priya.sync();
-        assert!(
-            matches!(o.state, SyncState::WaitingForReview { .. }),
-            "{o:?}"
+        assert_eq!(
+            marco.host("Db").port,
+            Some(2002),
+            "his edit is kept locally"
         );
-        assert!(o
-            .unverified
-            .iter()
-            .any(|(_, r)| matches!(r, Reason::AccessChangedSince { .. } | Reason::UnknownDevice)));
+        assert!(marco.vault.read_only(), "membership is refreshed on reload");
+        assert!(matches!(
+            marco.vault.put_host(&prod(), host("More")),
+            Err(CoreError::ReadOnlyVault)
+        ));
+        // Priya is not held up by any of it.
+        let o = priya.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         assert_eq!(priya.host("Db").port, Some(2001));
-        // Marco's own sync now holds his change back too, and pushes nothing on top of it.
-        let tip = marco.remote_tip();
-        marco.edit("Db", |h| h.port = Some(2003));
+        // Later rounds keep refusing; new team changes are not merged into a removed device.
+        priya.vault.put_host(&prod(), host("After")).unwrap();
+        assert_eq!(priya.sync().pushed, 1);
         let o = marco.sync();
         assert!(
-            matches!(o.state, SyncState::WaitingForReview { .. }),
+            matches!(o.state, SyncState::LocalChangesRefused { .. }),
             "{o:?}"
         );
-        assert_eq!((o.pushed, marco.remote_tip()), (0, tip));
+        assert_eq!(o.pushed, 0);
+        assert!(!marco.has_host("After"));
         // Reopened, Marco's clone is read-only.
         let (v, err) = Vault::open_clone(&marco.root, Some(marco.dev.ks.clone())).unwrap();
         assert!(matches!(err, Some(CoreError::NotAMember)));

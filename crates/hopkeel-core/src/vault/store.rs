@@ -388,12 +388,10 @@ impl Vault {
     ) -> Result<(Vault, Option<CoreError>)> {
         GitStore::open(root)?;
         let mut v = Vault::open(root, signer)?;
-        let member = v.signer.as_ref().is_some_and(|s| {
-            v.policy
-                .device_by_key(&s.public_key())
-                .is_some_and(|(m, d)| m.id == s.person() && d.id == s.device())
-        });
-        if member {
+        if v.signer
+            .as_ref()
+            .is_some_and(|s| is_member(&v.policy, &**s))
+        {
             return Ok((v, None));
         }
         v.guard.read_only = true;
@@ -1389,6 +1387,13 @@ impl Vault {
         self.folders = f.folders;
         self.errors = f.errors;
         self.policy = f.policy;
+        // A vault with members (a team vault after a sync) follows this device's membership:
+        // removed means read-only, re-added means writable again (a newer format stays read-only).
+        if let Some(s) = &self.signer {
+            if !self.policy.members.is_empty() {
+                self.guard.read_only = f.guard.read_only || !is_member(&self.policy, &**s);
+            }
+        }
         Ok(())
     }
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
@@ -1724,6 +1729,12 @@ fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Does `p` list exactly this signer's person and device?
+fn is_member(p: &Policy, s: &dyn Signer) -> bool {
+    p.device_by_key(&s.public_key())
+        .is_some_and(|(m, d)| m.id == s.person() && d.id == s.device())
 }
 
 /// This person's members file as the anchor writes it: admin, with this device and the

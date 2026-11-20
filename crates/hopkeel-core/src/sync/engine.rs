@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use ssh_key::HashAlg;
 
 use super::{PushOutcome, SyncProvider, INCOMING};
-use crate::change::{extract, Signer};
+use crate::change::Signer;
 use crate::merge::{apply_resolution, merge3, Choice, FieldConflict, Merged};
 use crate::model::EntityId;
 use crate::policy::Tree;
@@ -40,6 +40,12 @@ pub enum SyncState {
     },
     Conflicts {
         paths: Vec<String>,
+    },
+    /// This device's own local changes do not verify under the trusted policy (access revoked or
+    /// narrowed): they stay local and are never pushed. `reason` is for the user.
+    LocalChangesRefused {
+        count: usize,
+        reason: String,
     },
     /// The remote no longer descends from the trusted head: nothing applied or pushed (M3-R11).
     HistoryRewritten,
@@ -226,6 +232,7 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
         }
         return first_push(v, p, trust);
     };
+    let read_only = v.read_only();
     let store = v.git_mut()?;
     if let Some(h) = &trust.trusted_head {
         if !store.is_ancestor(h, &tip)? {
@@ -254,7 +261,15 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
             Some(l) => !store.is_ancestor(t, l)? && !store.is_ancestor(l, t)?,
             None => false,
         };
-        if diverged {
+        if diverged && read_only {
+            // No longer a member: local changes cannot be merged or pushed; nothing is applied.
+            let count = store.range(Some(t), &head_of(&local)?)?.len();
+            out.applied.clear();
+            out.state = SyncState::LocalChangesRefused {
+                count,
+                reason: refused_reason(Some(&Reason::UnknownDevice)),
+            };
+        } else if diverged {
             out.conflicts = merge_in(v, t, signer, conflicts_dir)?;
         } else if !out.applied.is_empty() {
             store.fast_forward(t)?;
@@ -264,10 +279,13 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
         }
     }
     let mut push_failed = None;
-    if out.unverified.is_empty() && a.new_head.as_ref() == Some(&tip) && !v.read_only() {
-        match push_own(v, p, signer, &tip)? {
+    let refused = matches!(out.state, SyncState::LocalChangesRefused { .. });
+    if out.unverified.is_empty() && a.new_head.as_ref() == Some(&tip) && !refused {
+        match push_own(v, p, trust, &tip)? {
             Pushed::Count(n) => out.pushed = n,
-            Pushed::NotOwn(bad) => out.unverified = bad,
+            Pushed::Refused(count, reason) => {
+                out.state = SyncState::LocalChangesRefused { count, reason }
+            }
             Pushed::Failed(m) => push_failed = Some(m),
             Pushed::Offline(queued) => out.state = SyncState::Offline { queued },
         }
@@ -291,6 +309,12 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
         };
     }
     Ok(out)
+}
+
+fn head_of(local: &Option<ChangeId>) -> Result<ChangeId> {
+    local
+        .clone()
+        .ok_or_else(|| CoreError::Internal("diverged without a local head".into()))
 }
 
 /// Local changes the remote (as last fetched) does not have.
@@ -345,20 +369,38 @@ fn first_push<P: SyncProvider<Store = GitStore>>(
 
 enum Pushed {
     Count(usize),
-    /// Local changes on top of the trusted head that are not this device's: never pushed.
-    NotOwn(Vec<(ChangeId, Reason)>),
+    /// Local changes on top of the trusted head that do not verify under its policy: kept
+    /// local, never pushed.
+    Refused(usize, String),
     Failed(String),
     Offline(usize),
 }
 
-/// Push the local branch onto `remote` (the trusted head) when everything on top of it is this
-/// device's own signed change.
+/// What the user is told when their own local changes do not verify (names and paths only).
+fn refused_reason(r: Option<&Reason>) -> String {
+    match r {
+        Some(Reason::OutsideGrants { path, .. }) => {
+            format!("You no longer have write access to {path}")
+        }
+        Some(Reason::AccessChangedSince { .. }) => {
+            "Your access changed: you can no longer make these changes".into()
+        }
+        Some(Reason::UnknownDevice) => "This device is no longer a member of the vault".into(),
+        Some(Reason::PolicyByNonAdmin) => "Only an admin can change members and access".into(),
+        _ => "Your local changes did not verify".into(),
+    }
+}
+
+/// Push the local branch onto `remote` (the trusted head) when every change on top of it
+/// verifies under the trusted policy, exactly as every peer will judge it: `advance` on a copy
+/// of `trust` over HEAD must reach HEAD. A read-only vault pushes nothing.
 fn push_own<P: SyncProvider<Store = GitStore>>(
     v: &mut Vault,
     p: &P,
-    signer: &dyn Signer,
+    trust: &TrustState,
     remote: &ChangeId,
 ) -> Result<Pushed> {
+    let read_only = v.read_only();
     let store = v.git_mut()?;
     let Some(head) = store.head()? else {
         return Ok(Pushed::Count(0));
@@ -366,30 +408,24 @@ fn push_own<P: SyncProvider<Store = GitStore>>(
     if *remote == head || !store.is_ancestor(remote, &head)? {
         return Ok(Pushed::Count(0));
     }
-    let mine = store.range(Some(remote), &head)?;
-    let key = signer.public_key();
-    let mut bad = vec![];
-    for c in &mine {
-        let own = match extract(&store.message(c)?) {
-            Some(Ok(s)) => {
-                s.manifest.person == signer.person()
-                    && s.manifest.device == signer.device()
-                    && s.verify_signature(&key).is_ok()
-            }
-            _ => false,
-        };
-        if !own {
-            bad.push((c.clone(), Reason::UnknownDevice));
-        }
+    let mut t = trust.clone();
+    let a = advance(&*store, &mut t, &head)?;
+    if a.rewritten || a.new_head.as_ref() != Some(&head) {
+        let first = a.unverified.first().map(|(_, r)| r);
+        return Ok(Pushed::Refused(
+            a.unverified.len().max(1),
+            refused_reason(first),
+        ));
     }
-    if !bad.is_empty() {
-        return Ok(Pushed::NotOwn(bad));
+    if read_only {
+        return Ok(Pushed::Count(0));
     }
+    let n = store.range(Some(remote), &head)?.len();
     Ok(match p.push(store, &head, None) {
-        Ok(PushOutcome::Pushed) => Pushed::Count(mine.len()),
+        Ok(PushOutcome::Pushed) => Pushed::Count(n),
         Ok(PushOutcome::RemoteAhead) => Pushed::Failed("remote ahead".into()),
         Ok(PushOutcome::Rejected(m)) => Pushed::Failed(m),
-        Err(e) if offline(&e) => Pushed::Offline(mine.len()),
+        Err(e) if offline(&e) => Pushed::Offline(n),
         Err(e) => return Err(e),
     })
 }
