@@ -2,14 +2,28 @@
 //! core and written here, and never crosses to the webview, which gets only Ok or an error. 30 s
 //! after the latest copy (and at exit) the clipboard is cleared if it still holds that value
 //! (compared by SHA-256, so only a digest is kept), or if reading it fails (fail closed). Content
-//! that is not text (an image or a file the user copied since) is left alone.
+//! that is not text (an image or a file the user copied since) is left alone. The copy is marked
+//! secret (P102), so clipboard history tools that honour the mark skip it.
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+use arboard::SetExtApple as _;
+#[cfg(all(
+    unix,
+    not(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "android",
+        target_os = "emscripten"
+    ))
+))]
+use arboard::SetExtLinux as _;
+#[cfg(windows)]
+use arboard::SetExtWindows as _;
 use secrecy::{ExposeSecret, SecretString};
 use sha2::{Digest, Sha256};
-use tauri::{AppHandle, State};
-use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri::State;
 use zeroize::Zeroizing;
 
 use super::hosts::EnvOwner;
@@ -31,38 +45,61 @@ pub enum Read {
 
 /// The system clipboard, as far as copy-and-clear needs it; a fake in tests.
 pub trait Clip: Send + Sync {
-    fn write(&self, text: &str) -> Result<()>;
+    /// Writes `text` marked as secret, so clipboard history keeps no copy where the platform allows (P102).
+    fn write_secret(&self, text: &str) -> Result<()>;
     fn read(&self) -> Read;
     fn clear(&self);
 }
 
-/// The plugin reports every read error as text; arboard's "not available in the requested
-/// format" (also its empty clipboard) is the one that means "not text".
-fn classify(r: std::result::Result<String, String>) -> Read {
+/// arboard's "not available in the requested format" (also its empty clipboard) means "not text".
+fn classify(r: std::result::Result<String, arboard::Error>) -> Read {
     match r {
         Ok(t) => Read::Text(Zeroizing::new(t)),
-        Err(e) if e.contains("not available in the requested format") => Read::NotText,
+        Err(arboard::Error::ContentNotAvailable) => Read::NotText,
         Err(_) => Read::Failed,
     }
 }
 
-/// The Tauri clipboard plugin, called from Rust only (no webview permission).
-pub struct SystemClip(pub AppHandle);
+/// One clipboard for the app's lifetime: on X11 the copied text is served by arboard's owner, and
+/// dropping the last one right after a write could lose it. None until first used, or if it failed to open.
+static SYSTEM: Mutex<Option<arboard::Clipboard>> = Mutex::new(None);
+
+/// Runs `f` on the app's clipboard, opening it on first use.
+fn with_system<T>(
+    f: impl FnOnce(&mut arboard::Clipboard) -> std::result::Result<T, arboard::Error>,
+) -> std::result::Result<T, arboard::Error> {
+    let mut slot = guard(&SYSTEM);
+    if slot.is_none() {
+        *slot = Some(arboard::Clipboard::new()?);
+    }
+    match slot.as_mut() {
+        Some(c) => f(c),
+        None => Err(arboard::Error::ClipboardNotSupported),
+    }
+}
+
+/// The system clipboard through arboard, from Rust only (no webview permission).
+pub struct SystemClip;
 
 impl Clip for SystemClip {
-    fn write(&self, text: &str) -> Result<()> {
-        // RS-10: the plugin's write_text keeps its own copies of the text, which are not zeroized.
-        self.0
-            .clipboard()
-            .write_text(text)
-            .map_err(|_| AppError::new("Io", "couldn't write to the clipboard"))
+    fn write_secret(&self, text: &str) -> Result<()> {
+        // RS-10: arboard keeps its own copy of the text to serve it, which is not zeroized.
+        // Linux (X11 and Wayland): x-kde-passwordManagerHint=secret; Windows: kept out of clipboard
+        // history and the cloud clipboard; macOS: org.nspasteboard.ConcealedType.
+        with_system(|c| {
+            let set = c.set().exclude_from_history();
+            #[cfg(windows)]
+            let set = set.exclude_from_cloud();
+            set.text(text)
+        })
+        .map_err(|_| AppError::new("Io", "couldn't write to the clipboard"))
     }
     fn read(&self) -> Read {
-        classify(self.0.clipboard().read_text().map_err(|e| e.to_string()))
+        classify(with_system(|c| c.get_text()))
     }
     fn clear(&self) {
         // Best effort: a clipboard that refuses is left as it is.
-        let _ = self.0.clipboard().clear();
+        let _ = with_system(|c| c.clear());
     }
 }
 
@@ -154,7 +191,7 @@ impl AppState {
     ) -> Result<u64> {
         guard(pending).claim(Instant::now())?;
         let value: SecretString = self.sealed_env_value(owner, name)?;
-        clip.write(value.expose_secret())?;
+        clip.write_secret(value.expose_secret())?;
         Ok(guard(pending).record(fingerprint(value.expose_secret())))
     }
 }
@@ -164,12 +201,11 @@ impl AppState {
 #[tauri::command]
 #[specta::specta]
 pub async fn copy_env_value(
-    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     owner: EnvOwner,
     name: String,
 ) -> Result<()> {
-    let clip: Arc<dyn Clip> = Arc::new(SystemClip(app));
+    let clip: Arc<dyn Clip> = Arc::new(SystemClip);
     let c = clip.clone();
     let n = blocking(state.inner(), move |s| {
         s.copy_env_value(&*c, &PENDING, owner, name)
@@ -196,15 +232,25 @@ mod tests {
         Image,
         Empty,
     }
-    struct FakeClip(Mutex<Content>, std::sync::atomic::AtomicBool);
+    /// Content, whether reads fail, and whether the last write asked to be kept out of history.
+    struct FakeClip(
+        Mutex<Content>,
+        std::sync::atomic::AtomicBool,
+        std::sync::atomic::AtomicBool,
+    );
     impl Default for FakeClip {
         fn default() -> Self {
-            Self(Mutex::new(Content::Empty), Default::default())
+            Self(
+                Mutex::new(Content::Empty),
+                Default::default(),
+                Default::default(),
+            )
         }
     }
     impl Clip for FakeClip {
-        fn write(&self, text: &str) -> Result<()> {
+        fn write_secret(&self, text: &str) -> Result<()> {
             *self.0.lock().unwrap() = Content::Text(text.into());
+            self.2.store(true, std::sync::atomic::Ordering::Relaxed);
             Ok(())
         }
         fn read(&self) -> Read {
@@ -231,10 +277,11 @@ mod tests {
     fn clears_only_its_own_text_leaves_non_text_and_fails_closed_on_a_failed_read() {
         let clip = FakeClip::default();
         let fp = fingerprint("hunter2");
-        clip.write("something the user copied since").unwrap();
+        clip.write_secret("something the user copied since")
+            .unwrap();
         assert!(!clear_if_unchanged(&clip, &fp));
         assert_eq!(held(&clip), text("something the user copied since"));
-        clip.write("hunter2").unwrap();
+        clip.write_secret("hunter2").unwrap();
         assert!(clear_if_unchanged(&clip, &fp));
         assert_eq!(held(&clip), Content::Empty);
         // An image the user copied since is left alone.
@@ -242,7 +289,7 @@ mod tests {
         assert!(!clear_if_unchanged(&clip, &fp));
         assert_eq!(held(&clip), Content::Image);
         // A read that fails for another reason clears (fail closed).
-        clip.write("anything").unwrap();
+        clip.write_secret("anything").unwrap();
         clip.1.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(clear_if_unchanged(&clip, &fp));
         assert_eq!(held(&clip), Content::Empty);
@@ -251,19 +298,19 @@ mod tests {
     #[test]
     fn read_errors_are_classified() {
         assert!(matches!(classify(Ok("x".into())), Read::Text(_)));
-        let not_text = "The clipboard contents were not available in the requested format or the clipboard is empty.";
-        assert!(matches!(classify(Err(not_text.into())), Read::NotText));
-        let busy = "The native clipboard is not accessible due to being held by another party.";
-        assert!(matches!(classify(Err(busy.into())), Read::Failed));
+        let not_text = arboard::Error::ContentNotAvailable;
+        assert!(matches!(classify(Err(not_text)), Read::NotText));
+        let busy = arboard::Error::ClipboardOccupied;
+        assert!(matches!(classify(Err(busy)), Read::Failed));
     }
 
     #[test]
     fn a_later_copy_supersedes_the_earlier_timer_and_exit_clears() {
         let pending = Mutex::new(Pending::default());
         let clip = FakeClip::default();
-        clip.write("a").unwrap();
+        clip.write_secret("a").unwrap();
         let first = guard(&pending).record(fingerprint("a"));
-        clip.write("b").unwrap();
+        clip.write_secret("b").unwrap();
         let second = guard(&pending).record(fingerprint("b"));
         // The first copy's timer does nothing; the second clears 30 s after it.
         assert!(!on_timer(&clip, &pending, first));
@@ -271,7 +318,7 @@ mod tests {
         assert!(on_timer(&clip, &pending, second));
         assert_eq!(held(&clip), Content::Empty);
         // Exit with a copy still pending clears it.
-        clip.write("c").unwrap();
+        clip.write_secret("c").unwrap();
         guard(&pending).record(fingerprint("c"));
         on_exit(&clip, &pending);
         assert_eq!(held(&clip), Content::Empty);
@@ -330,6 +377,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(held(&clip), text("s3cret"));
+        // P102: marked secret, so clipboard history skips it.
+        assert!(clip.2.load(std::sync::atomic::Ordering::Relaxed));
         assert_eq!(guard(&pending).last, Some((n, fingerprint("s3cret"))));
         // A failed lookup still takes the slot, so probing names is rate limited too.
         guard(&pending).at = None;

@@ -4,6 +4,7 @@ import { errText } from "../../../state/hosts";
 import { type EnvRow, copyable, mergePaste, pasteNote, rowError } from "./envRows";
 import { envFileText, parseEnvText } from "./envText";
 import { copyText } from "../../../app/clipboard";
+import { InfoTip } from "../../../app/InfoTip";
 import { EnvPasteDialog } from "./EnvPasteDialog";
 import { EnvRowView } from "./EnvVarRow";
 import type { EnvEditor } from "./useEnvEditor";
@@ -26,6 +27,8 @@ export function EnvSection({
   const headId = useId();
   const { rows, setRows, setNote } = ed;
   const [pasting, setPasting] = useState(false);
+  // The note a sealed Copy set: it carries the secret-mark tip while it is still the note shown (P102).
+  const [secretNote, setSecretNote] = useState<string | null>(null);
   const own = new Set(rows.map((r) => r.name));
   const inh = inherited.filter((v) => !own.has(v.name));
   const patch = (id: string, p: Partial<EnvRow>) => setRows(rows.map((r) => (r.id === id ? { ...r, ...p } : r)));
@@ -36,7 +39,11 @@ export function EnvSection({
     copy(r: EnvRow) {
       if (!owner || !copyable(r)) return;
       commands.copyEnvValue(owner, r.name).then(
-        () => setNote(`Copied ${r.name} · clears in 30 s`),
+        () => {
+          const note = `Copied ${r.name} · clears in 30 s`;
+          setNote(note);
+          setSecretNote(note);
+        },
         (e: unknown) => setNote(errText(e)),
       );
     },
@@ -111,6 +118,11 @@ export function EnvSection({
       </div>
       <p role="status" className="env-note">
         {ed.note}
+        {ed.note !== "" && ed.note === secretNote && (
+          <InfoTip label="Marked as secret">
+            Marked as secret so clipboard history skips it. Tools that ignore that mark may still keep a copy.
+          </InfoTip>
+        )}
       </p>
       <div className="env-foot">
         <div className="env-acts">

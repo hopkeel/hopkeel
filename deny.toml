@@ -13,7 +13,7 @@ ignore = [
 [licenses]
 allow = ["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Unicode-3.0", "Zlib", "MPL-2.0", "CC0-1.0"]
 # Boost (BSL-1.0, permissive, OSI-approved) for the Windows clipboard crates under
-# tauri-plugin-clipboard-manager only (P100: sealed env values copied from Rust).
+# arboard only (P100/P102: sealed env values copied from Rust).
 exceptions = [
   { crate = "clipboard-win", allow = ["BSL-1.0"] },
   { crate = "error-code", allow = ["BSL-1.0"] },

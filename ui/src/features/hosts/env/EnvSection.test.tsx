@@ -114,6 +114,10 @@ it("a stored sealed value stays masked: no Reveal, Copy goes through the backend
   expect(commands.copyEnvValue).toHaveBeenCalledWith({ type: "Host", value: "h1" }, "PGPASSWORD");
   expect(copyText).not.toHaveBeenCalled();
   expect(await screen.findByText("Copied PGPASSWORD · clears in 30 s")).toBeInTheDocument();
+  // P102: the note says the copy was marked secret, and what that cannot promise.
+  expect(screen.getByRole("button", { name: "Marked as secret" })).toHaveAccessibleDescription(
+    "Marked as secret so clipboard history skips it. Tools that ignore that mark may still keep a copy.",
+  );
   expect(ed.saved()).toEqual({ env: PW });
   await userEvent.type(field, "new");
   expect(ed.saved()).toEqual({ env: { PGPASSWORD: { value: "new", sealed: true, keep: "s1", unseal: false } } });

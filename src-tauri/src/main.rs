@@ -147,18 +147,17 @@ fn main() {
     let app = app
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(state.clone())
         .invoke_handler(builder.invoke_handler())
         .build(tauri::generate_context!())
         .expect("error while building Hopline");
     // Nothing is dropped at process exit, so local shells are ended here rather than left orphaned.
-    app.run(move |app, ev| {
+    app.run(move |_app, ev| {
         if let tauri::RunEvent::Exit = ev {
             state.end_local_shells();
             state.stop_edits();
             // A sealed value copied in the last 30 s does not outlive the app.
-            env_clip::on_exit(&env_clip::SystemClip(app.clone()), &env_clip::PENDING);
+            env_clip::on_exit(&env_clip::SystemClip, &env_clip::PENDING);
         }
     });
 }
