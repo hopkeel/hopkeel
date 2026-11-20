@@ -163,6 +163,12 @@ it("+N closes (and frees the menu registry) when every tab fits again", async ()
   await frame();
   await vi.waitFor(() => expect(screen.queryByRole("menu", { name: "More tabs" })).toBeNull());
   expect(screen.queryByRole("button", { name: /more tabs$/ })).toBeNull();
+  // Narrowed again: "+N" comes back closed (without the fix its menu would still be open and show again).
+  room = 700;
+  act(() => resized.forEach((cb) => cb()));
+  await frame();
+  expect(more()).toHaveAttribute("aria-expanded", "false");
+  expect(screen.queryByRole("menu")).toBeNull();
   // The registry is free: a tab's right-click opens its menu at once.
   fireEvent.contextMenu(screen.getByRole("tab", { name: /host-1/ }));
   expect(await screen.findByRole("menu", { name: "Tab actions" })).toBeInTheDocument();
