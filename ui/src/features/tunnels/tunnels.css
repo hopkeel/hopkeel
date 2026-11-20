@@ -271,12 +271,6 @@
   color: var(--text);
   border-color: var(--selected-line);
 }
-.tun-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
-  gap: 12px;
-  align-items: end;
-}
 .tun-field {
   display: flex;
   flex-direction: column;
@@ -292,6 +286,35 @@
   border: 1px solid var(--border-soft);
   border-radius: 8px;
   color: var(--text);
+}
+.tun-lab {
+  white-space: nowrap;
+}
+.tun-q,
+.tun-hint {
+  color: var(--idle);
+}
+.tun-hint {
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tun-field input[aria-invalid="true"] {
+  border-color: var(--danger);
+}
+.tun-err {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--danger);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.tun-new-acts {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
 }
 .tun-new-foot {
   display: flex;

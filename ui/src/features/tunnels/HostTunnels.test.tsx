@@ -23,6 +23,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 import { HostTunnels } from "./HostTunnels";
+import { useTunnels } from "./store";
 
 it("HostTunnels shows inherited tunnel with dashed state", async () => {
   rows.current = [
@@ -44,17 +45,29 @@ it("HostTunnels shows inherited tunnel with dashed state", async () => {
   expect(within(inh).queryByRole("button", { name: /Delete/ })).toBeNull();
 });
 
-it("adds a local tunnel, then starts it", async () => {
+const addTunnel = async () => {
   rows.current = [];
   render(<HostTunnels hostId="h1" hostLabel="db-1" />);
   await userEvent.click(await screen.findByRole("button", { name: "Add tunnel" }));
+};
+const field = (name: string) => screen.getByRole("textbox", { name });
+const retype = async (name: string, text: string) => {
+  await userEvent.clear(field(name));
+  await userEvent.type(field(name), text);
+};
+
+it("adds a local tunnel from two host:port fields, then starts it", async () => {
+  await addTunnel();
   expect(screen.getByRole("radio", { name: "Local — reach a remote port here" })).toHaveAttribute(
     "aria-checked",
     "true",
   );
-  await userEvent.type(screen.getByLabelText("Local port"), "16379");
-  await userEvent.type(screen.getByLabelText("Target host (as seen from db-1)"), "127.0.0.1");
-  await userEvent.type(screen.getByLabelText("Target port"), "6379");
+  expect(field("Listen on · this computer")).toHaveValue("127.0.0.1:8080");
+  expect(field("Listen on · this computer")).toHaveAttribute("placeholder", "host:port");
+  await userEvent.type(field("Forward to · as seen from db-1"), "127.0.0.1:6379");
+  // Untouched, the listen port follows the target: 1 + its port.
+  expect(field("Listen on · this computer")).toHaveValue("127.0.0.1:16379");
+  expect(screen.getByText("Only this computer can connect")).toBeInTheDocument();
   await userEvent.click(screen.getByLabelText("Start when db-1 connects"));
   rows.current = [row({ id: "new1", bind_port: 16379, target_port: 6379 })];
   await userEvent.click(screen.getByRole("button", { name: "Save and start" }));
@@ -73,6 +86,47 @@ it("adds a local tunnel, then starts it", async () => {
   expect(commands.startTunnel).toHaveBeenCalledWith("new1", "h1", false, expect.anything());
 });
 
+it("remote: labelled by direction, IPv6 in brackets saved without them", async () => {
+  commands.saveTunnel.mockClear();
+  await addTunnel();
+  await userEvent.click(screen.getByRole("radio", { name: "Remote — expose a local port there" }));
+  await retype("Listen on · db-1", "[[::1]:8080");
+  await userEvent.type(field("Forward to · as seen from this computer"), "[[::1]:3000");
+  expect(screen.getByText("Only db-1 can connect")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Save and start" }));
+  expect(commands.saveTunnel).toHaveBeenCalledWith(
+    expect.objectContaining({
+      kind: "remote",
+      bind_addr: "::1",
+      bind_port: 8080,
+      target_host: "::1",
+      target_port: 3000,
+    }),
+  );
+});
+
+it("SOCKS shows only Listen on; port 0 is a hint, not an error", async () => {
+  await addTunnel();
+  await userEvent.click(screen.getByRole("radio", { name: "SOCKS proxy" }));
+  expect(field("Listen on · this computer")).toHaveValue("127.0.0.1:1080");
+  expect(screen.queryByRole("textbox", { name: /Forward to/ })).toBeNull();
+  await retype("Listen on · this computer", "127.0.0.1:0");
+  expect(field("Listen on · this computer")).toHaveAccessibleDescription("Port 0 picks a free port");
+});
+
+it("a listener on another address says who can connect and goes through the confirmation", async () => {
+  await addTunnel();
+  await userEvent.click(screen.getByRole("radio", { name: "SOCKS proxy" }));
+  await retype("Listen on · this computer", "0.0.0.0:1080");
+  expect(screen.getByText("Anyone who can reach this computer can connect")).toBeInTheDocument();
+  commands.startTunnel.mockClear();
+  rows.current = [row({ id: "new1", kind: "dynamic", bind_addr: "0.0.0.0", bind_port: 1080 })];
+  await userEvent.click(screen.getByRole("button", { name: "Save and start" }));
+  expect(commands.startTunnel).not.toHaveBeenCalled();
+  expect(useTunnels.getState().confirm).toMatchObject({ id: "new1", bind_addr: "0.0.0.0" });
+  useTunnels.setState({ confirm: null });
+});
+
 it("a running tunnel's note shows its uptime", async () => {
   const since = Math.floor(Date.now() / 1000) - (2 * 3600 + 14 * 60 + 5);
   rows.current = [row({ id: "u", label: "Postgres", state: "up", run_id: "r", up_since: since, down: 38e6 })];
@@ -80,20 +134,16 @@ it("a running tunnel's note shows its uptime", async () => {
   expect(await screen.findByText("Postgres · up 2h 14m · 38 MB")).toBeInTheDocument();
 });
 
-it("the form refuses a bad port with a sentence, not a parse error", async () => {
+it("the fields refuse a missing host or a bad port inline, and nothing is saved", async () => {
   commands.saveTunnel.mockClear();
-  rows.current = [];
-  render(<HostTunnels hostId="h1" hostLabel="db-1" />);
-  await userEvent.click(await screen.findByRole("button", { name: "Add tunnel" }));
-  await userEvent.type(screen.getByLabelText("Local port"), "70000");
-  await userEvent.type(screen.getByLabelText("Target host (as seen from db-1)"), "127.0.0.1");
-  await userEvent.type(screen.getByLabelText("Target port"), "6379");
+  await addTunnel();
+  await userEvent.type(field("Forward to · as seen from db-1"), "db.internal:70000");
   await userEvent.click(screen.getByRole("button", { name: "Save and start" }));
-  expect(screen.getByRole("alert")).toHaveTextContent("The listen port must be a whole number from 0 to 65535");
-  expect(commands.saveTunnel).not.toHaveBeenCalled();
-  await userEvent.clear(screen.getByLabelText("Local port"));
-  await userEvent.type(screen.getByLabelText("Local port"), "1.5");
-  await userEvent.click(screen.getByRole("button", { name: "Save and start" }));
+  const fwd = field("Forward to · as seen from db-1");
+  expect(fwd).toHaveAttribute("aria-invalid", "true");
+  expect(fwd).toHaveAccessibleDescription("Port must be 1–65535");
+  await retype("Listen on · this computer", ":15432");
+  expect(field("Listen on · this computer")).toHaveAccessibleDescription("Enter a host");
   expect(commands.saveTunnel).not.toHaveBeenCalled();
 });
 

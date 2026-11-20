@@ -1,7 +1,9 @@
-import { useState } from "react";
+import { useId, useState } from "react";
 import { commands, type TunnelKindDto } from "../../bindings";
+import { Icon } from "../../app/icons";
 import { errText } from "../../state/hosts";
-import { KIND_LABEL, startTunnel, useTunnels } from "./store";
+import { parseHostPort, type HostPort } from "./hostPort";
+import { KIND_LABEL, isLoopback, startTunnel, useTunnels } from "./store";
 
 /** Whose tunnels: a saved host's, or a folder's (inherited by every host below). */
 export type Owner = { hostId: string; hostLabel: string } | { folder: string[] };
@@ -12,49 +14,61 @@ const KINDS: readonly { kind: TunnelKindDto; text: string }[] = [
   { kind: "dynamic", text: "SOCKS proxy" },
 ];
 
-/** A whole number from `min` to 65535, else null. */
-export function parsePort(s: string, min: 0 | 1): number | null {
-  const t = s.trim();
-  if (!/^\d{1,5}$/.test(t)) return null;
-  const n = Number(t);
-  return n >= min && n <= 65535 ? n : null;
+/** A listen port for an untouched field: SOCKS 1080, Remote 8080, Local 1 + the target port (15432 for 5432), else
+ * 8080; one up while another saved tunnel listens there. */
+function suggestPort(kind: TunnelKindDto, target: HostPort, used: readonly number[]): number {
+  let p = kind === "dynamic" ? 1080 : kind === "local" && target.ok ? target.port + 10000 : 8080;
+  if (p > 65535 && target.ok) p = target.port;
+  while (used.includes(p) && p < 65535) p++;
+  return p;
 }
 
-/** Board 7's "New tunnel" panel. A host's tunnel is saved and started; a folder's is only saved. */
+/** Board M2TunnelFields' "New tunnel" panel. A host's tunnel is saved and started; a folder's is only saved. */
 export function TunnelForm(p: Owner & { onDone: () => void }) {
   const host = "hostId" in p ? p : null;
   const where = host ? host.hostLabel : "the host";
+  const used = useTunnels((s) => s.rows.map((r) => r.bind_port).join(","));
   const [kind, setKind] = useState<TunnelKindDto>("local");
-  const [bindPort, setBindPort] = useState("");
-  const [targetHost, setTargetHost] = useState("");
-  const [targetPort, setTargetPort] = useState("");
+  // null: untouched, so it shows (and saves) the suggestion.
+  const [listenText, setListen] = useState<string | null>(null);
+  const [forwardText, setForward] = useState("");
+  const [touched, setTouched] = useState<ReadonlySet<string>>(new Set());
+  const [tried, setTried] = useState(false);
   const [auto, setAuto] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const dynamic = kind === "dynamic";
+  const remote = kind === "remote";
+  const forward = parseHostPort(forwardText, 1);
+  const listenValue = listenText ?? `127.0.0.1:${suggestPort(kind, forward, used.split(",").map(Number))}`;
+  const listen = parseHostPort(listenValue, 0);
+  const shows = (f: string) => tried || touched.has(f);
+  const touch = (f: string) => setTouched(new Set([...touched, f]));
+  const listenSide = remote ? where : "this computer";
+  const who = !listen.ok
+    ? null
+    : isLoopback(listen.host)
+      ? `Only ${listenSide} can connect`
+      : `Anyone who can reach ${listenSide} can connect`;
 
   async function save() {
-    // Checked here so the user reads a sentence, never the backend's parse error.
-    const bind_port = parsePort(bindPort, 0);
-    const target_port = dynamic ? null : parsePort(targetPort, 1);
-    if (bind_port === null)
-      return setErr("The listen port must be a whole number from 0 to 65535 (0 picks a free one).");
-    if (!dynamic && !targetHost.trim()) return setErr("Enter the target host.");
-    if (!dynamic && target_port === null) return setErr("The target port must be a whole number from 1 to 65535.");
+    setTried(true);
+    if (!listen.ok || (!dynamic && !forward.ok)) return;
     try {
       const id = await commands.saveTunnel({
         id: null,
-        label: `${KIND_LABEL[kind]} ${bind_port}`,
+        label: `${KIND_LABEL[kind]} ${listen.port}`,
         kind,
-        bind_addr: "127.0.0.1",
-        bind_port,
-        target_host: dynamic ? null : targetHost.trim(),
-        target_port,
+        bind_addr: listen.host,
+        bind_port: listen.port,
+        target_host: forward.ok && !dynamic ? forward.host : null,
+        target_port: forward.ok && !dynamic ? forward.port : null,
         auto_start: auto,
         host_id: host?.hostId ?? null,
         folder: "folder" in p ? p.folder : null,
       });
       await useTunnels.getState().refresh();
       const r = host && useTunnels.getState().rows.find((x) => x.id === id && x.host_id === host.hostId);
+      // A listener off loopback asks first (PublicBindConfirm).
       if (r) await startTunnel(r);
       p.onDone();
     } catch (e) {
@@ -79,27 +93,43 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
           </button>
         ))}
       </div>
-      <div className="tun-fields">
-        <Field label={kind === "remote" ? `Port on ${where}` : "Local port"} value={bindPort} set={setBindPort} />
-        {!dynamic && (
-          <>
-            <Field
-              label={`Target host (as seen from ${kind === "remote" ? "this computer" : where})`}
-              value={targetHost}
-              set={setTargetHost}
-              text
-            />
-            <Field label="Target port" value={targetPort} set={setTargetPort} />
-          </>
-        )}
-      </div>
+      <HostPortField
+        label="Listen on"
+        side={listenSide}
+        value={listenValue}
+        set={setListen}
+        onBlur={() => touch("listen")}
+        error={shows("listen") && !listen.ok ? listen.error : null}
+        hint={
+          listen.ok && listen.port === 0
+            ? "Port 0 picks a free port"
+            : dynamic
+              ? "No Forward to: the proxy decides per request"
+              : remote
+                ? "The port opens on the server"
+                : "IPv6 in brackets: [::1]:8080"
+        }
+      />
+      {!dynamic && (
+        <HostPortField
+          label="Forward to"
+          side={`as seen from ${remote ? "this computer" : where}`}
+          value={forwardText}
+          set={setForward}
+          onBlur={() => touch("forward")}
+          error={shows("forward") && !forward.ok ? forward.error : null}
+          hint={`Reached from ${remote ? "this computer" : where}`}
+        />
+      )}
       <div className="tun-new-foot">
         <label className="tun-check">
           <input type="checkbox" checked={auto} onChange={(e) => setAuto(e.target.checked)} />
           {host ? `Start when ${host.hostLabel} connects` : "Start when a host connects"}
         </label>
         <span className="tun-grow" />
-        <span className="dim tun-small">Listens on localhost only</span>
+        {who && <span className="dim tun-small">{who}</span>}
+      </div>
+      <div className="tun-new-acts">
         <button type="button" className="btn btn-sm" onClick={p.onDone}>
           Cancel
         </button>
@@ -117,27 +147,47 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
   );
 }
 
-function Field({
-  label,
-  value,
-  set,
-  text,
-}: {
-  label: string;
-  value: string;
-  set: (v: string) => void;
-  text?: boolean;
-}) {
+/** One host:port field; the error, when there is one, replaces the hint. */
+function HostPortField(
+  p: Readonly<{
+    label: string;
+    side: string;
+    value: string;
+    set: (v: string) => void;
+    onBlur: () => void;
+    error: string | null;
+    hint: string;
+  }>,
+) {
+  const id = useId();
   return (
-    <label className="tun-field">
-      {label}
+    <div className="tun-field">
+      <label htmlFor={id} className="tun-lab">
+        {p.label} <span className="tun-q">· {p.side}</span>
+      </label>
       <input
+        id={id}
         className="mono"
-        inputMode={text ? undefined : "numeric"}
-        value={value}
-        onChange={(e) => set(e.target.value)}
+        placeholder="host:port"
+        spellCheck={false}
+        autoComplete="off"
+        value={p.value}
+        aria-invalid={p.error ? true : undefined}
+        aria-describedby={`${id}-d`}
+        onChange={(e) => p.set(e.target.value)}
+        onBlur={p.onBlur}
         onKeyDown={(e) => e.key === "Enter" && e.preventDefault()}
       />
-    </label>
+      {p.error ? (
+        <span id={`${id}-d`} className="tun-err">
+          <Icon name="alert" />
+          {p.error}
+        </span>
+      ) : (
+        <span id={`${id}-d`} className="tun-hint">
+          {p.hint}
+        </span>
+      )}
+    </div>
   );
 }
