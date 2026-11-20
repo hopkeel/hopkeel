@@ -78,6 +78,44 @@ const GLYPHS = {
       <path d="M2.5 2.5l11 11" />
     </>
   ),
+  // Remove a row inside an unsaved form (P89): nothing is lost until Save, so not rule 2's text.
+  remove: (
+    <>
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M5.5 8h5" />
+    </>
+  ),
+  // Reorder handle (P89): drag, or Alt+Up / Alt+Down.
+  grip: (
+    <g fill="currentColor" stroke="none">
+      <circle cx="6" cy="4" r="1.1" />
+      <circle cx="10" cy="4" r="1.1" />
+      <circle cx="6" cy="8" r="1.1" />
+      <circle cx="10" cy="8" r="1.1" />
+      <circle cx="6" cy="12" r="1.1" />
+      <circle cx="10" cy="12" r="1.1" />
+    </g>
+  ),
+  // More info (P89): opens a tooltip.
+  info: (
+    <>
+      <circle cx="8" cy="8" r="6" />
+      <path d="M8 7.2v3.6M8 5.1v.1" />
+    </>
+  ),
+  // Seal / unseal a value (P94), aria-pressed: open padlock while plain, filled closed padlock while sealed.
+  unlock: (
+    <>
+      <rect x="3" y="7" width="10" height="7" rx="1.5" />
+      <path d="M5.5 7V5a2.5 2.5 0 0 1 4.9-.7" />
+    </>
+  ),
+  lock: (
+    <>
+      <rect x="3" y="7" width="10" height="7" rx="1.5" fill="currentColor" />
+      <path d="M5.5 7V5a2.5 2.5 0 0 1 5 0v2" />
+    </>
+  ),
   // Decoration, not an A-08 action: a folder row in a host tree (P69).
   folder: <path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3a1 1 0 0 0-1 1z" />,
   // Decoration: a disclosure's chevron (points right; CSS turns it down when open).
@@ -86,6 +124,13 @@ const GLYPHS = {
   check: <path d="M3 8.5 6.5 12 13 4.5" />,
   cross: <path d="M4 4l8 8M12 4l-8 8" />,
   spinner: <path d="M8 2a6 6 0 1 1-6 6" />,
+  // Status: a field's inline error (with its text).
+  alert: (
+    <>
+      <circle cx="8" cy="8" r="6" />
+      <path d="M8 4.8v4M8 11.2v.1" />
+    </>
+  ),
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof GLYPHS;

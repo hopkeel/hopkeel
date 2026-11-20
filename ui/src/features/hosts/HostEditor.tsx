@@ -7,7 +7,6 @@ import {
   AgentForwardRow,
   DetectOsRow,
   EMPTY_TERM,
-  EnvRow,
   IdentitySelect,
   InheritRow,
   Flyover,
@@ -22,7 +21,7 @@ import {
   loadChain,
   nearest,
   normaliseIdentity,
-  parseEnv,
+  mergedEnv,
   same,
   termText,
   type Level,
@@ -30,6 +29,8 @@ import {
 } from "./common";
 import { ProxyRow, inheritedProxy } from "./ProxyRow";
 import { HostTunnels } from "../tunnels/HostTunnels";
+import { EnvSection } from "./env/EnvSection";
+import { useEnvEditor } from "./env/useEnvEditor";
 
 const blank = (folder: string[]): HostForm => ({
   id: null,
@@ -55,10 +56,6 @@ export const splitPath = (t: string) =>
     .split("/")
     .map((x) => x.trim())
     .filter(Boolean);
-const envLines = (e: Record<string, string>) =>
-  Object.entries(e)
-    .map(([k, v]) => `${k}=${v}`)
-    .join("\n");
 
 /** Host settings: own fields plus inheritable ones with their source. `hostId` null creates a host in `folder`.
  * `section` "tunnels" scrolls to the Tunnels section (the Tunnels tab's New tunnel). */
@@ -80,7 +77,8 @@ export function HostEditor({
   const tunnels = useRef<HTMLDivElement>(null);
   const [f, setF] = useState<HostForm | null>(null);
   const [chain, setChain] = useState<Level[]>([]);
-  const [env, setEnv] = useState("");
+  const env = useEnvEditor();
+  const resetEnv = env.reset;
   const [folderText, setFolderText] = useState("");
   const [err, setErr] = useState<string | null>(null);
   // The form as loaded; unsaved changes are any difference from it (chip and reset buttons included).
@@ -97,8 +95,8 @@ export function HostEditor({
         if (!live || !reloadLanded()) return;
         setF(h);
         setFolderText(h.folder.join("/"));
-        setEnv(envLines(h.env));
-        setInitial({ f: h, env: envLines(h.env), folderText: h.folder.join("/") });
+        resetEnv(h.env);
+        setInitial({ f: h, folderText: h.folder.join("/") });
         loadChain(h.folder).then(setChain, (e) => setErr(errText(e)));
       },
       (e) => {
@@ -110,12 +108,12 @@ export function HostEditor({
     return () => {
       live = false;
     };
-  }, [hostId, folder]);
+  }, [hostId, folder, resetEnv]);
   const loaded = f !== null;
   useEffect(() => {
     if (loaded && section === "tunnels") tunnels.current?.scrollIntoView?.({ block: "start" });
   }, [loaded, section]);
-  const dirty = f !== null && !same({ f, env, folderText }, initial);
+  const dirty = f !== null && (env.dirty || !same({ f, folderText }, initial));
   useEditorDirty(dirty ? f.label.trim() || "the new host" : null);
 
   if (!f)
@@ -142,11 +140,13 @@ export function HostEditor({
 
   async function save() {
     if (!f) return;
+    const vars = env.saved();
+    if ("error" in vars) return setErr(vars.error);
     const form = {
       ...normaliseIdentity(f, inhId),
       username: f.username?.trim() || null,
       folder: splitPath(folderText),
-      env: parseEnv(env),
+      env: vars.env,
       jump: f.jump && same(f.jump, inhJump?.value ?? []) ? null : f.jump,
       terminal: f.terminal && same(f.terminal, inhTerm?.value ?? EMPTY_TERM) ? null : f.terminal,
     };
@@ -260,13 +260,13 @@ export function HostEditor({
         </InheritRow>
         <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
 
-        <h3>Environment &amp; terminal</h3>
-        <EnvRow
-          env={env}
-          setEnv={setEnv}
-          chain={chain}
-          textareaLabel="Variables for this host, one KEY=value per line; merged over the folders' variables"
+        <EnvSection
+          ed={env}
+          owner={hostId ? { type: "Host", value: hostId } : null}
+          inherited={mergedEnv(chain)}
+          where="host"
         />
+        <h3>Terminal</h3>
         <InheritRow
           label="Terminal"
           own={f.terminal !== null}

@@ -8,6 +8,7 @@ import { IconButton } from "../../app/icons";
 import { Separator } from "../sidepane/Separator";
 import { THEMES, THEME_IDS, isThemeId } from "../terminal/themes";
 import { DIALOG_MODAL, OPEN_DIALOG } from "../prompts/dialog";
+import type { InheritedVar } from "./env/EnvSection";
 import "../prompts/prompts.css";
 import "../sidepane/sidepane.css";
 import "./hosts.css";
@@ -274,12 +275,13 @@ export function inheritedJump(chain: Level[], hostId: string | null): Inherited<
   return j && at >= 0 ? { ...j, value: j.value.slice(0, at) } : j;
 }
 
-/** Env merges per key, root first; returns each key's value and the folder it came from. */
-export function mergedEnv(chain: Level[]): Record<string, { value: string; from: string }> {
-  const out: Record<string, { value: string; from: string }> = {};
+/** Env merges per name, root first: each name's nearest value (null while sealed) and the folder it came from. */
+export function mergedEnv(chain: Level[]): InheritedVar[] {
+  const out = new Map<string, InheritedVar>();
   for (const l of chain)
-    for (const [k, v] of Object.entries(l.s.env ?? {})) out[k] = { value: v, from: levelName(l.path) };
-  return out;
+    for (const [name, v] of Object.entries(l.s.env ?? {}))
+      if (v) out.set(name, { name, value: v.value, sealed: v.sealed, from: levelName(l.path) });
+  return [...out.values()];
 }
 
 export const identityName = (id: string | null | undefined) => {
@@ -289,19 +291,6 @@ export const identityName = (id: string | null | undefined) => {
 };
 export const hostName = (id: string) => useHosts.getState().hosts.find((h) => h.id === id)?.label ?? "Unknown host";
 export const jumpText = (ids: string[]) => (ids.length ? ids.map(hostName).join(" › ") : "Direct");
-export const envText = (e: Record<string, string>) =>
-  Object.entries(e)
-    .map(([k, v]) => `${k}=${v}`)
-    .join(" · ") || "None";
-export const parseEnv = (t: string) =>
-  Object.fromEntries(
-    t
-      .split("\n")
-      .map((l) => l.trim())
-      .filter((l) => l.includes("="))
-      .map((l) => [l.slice(0, l.indexOf("=")).trim(), l.slice(l.indexOf("=") + 1)]),
-  );
-
 /** Deep equality for the JSON-shaped values a form field holds. */
 export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -315,18 +304,16 @@ export function InheritRow({
   inherited,
   children,
   reset,
-  plain,
 }: {
   label: string;
   own: boolean;
   inherited: Inherited<string>;
   children: ReactNode;
   reset?: () => void;
-  plain?: boolean;
 }) {
   const caption = own
     ? inherited
-      ? `${plain ? "adds to" : "overrides"} ${inherited.from}: ${inherited.value}`
+      ? `overrides ${inherited.from}: ${inherited.value}`
       : "set here"
     : inherited
       ? `from ${inherited.from}`
@@ -335,7 +322,7 @@ export function InheritRow({
     <div role="group" aria-label={label} className="irow" data-own={own}>
       <span className="irow-label">{label}</span>
       <div className="irow-value">
-        <div className="irow-edit" data-dim={!own && !plain}>
+        <div className="irow-edit" data-dim={!own}>
           {children}
         </div>
         <span className="irow-src">{caption}</span>
@@ -606,42 +593,6 @@ function ThemeSelect(
         {unknown && <option value={value}>Unknown (uses default)</option>}
       </select>
     </label>
-  );
-}
-
-/** Variables stay additive: inherited ones as a read-only list, this level's own below, merged on top. */
-export function EnvRow({
-  env,
-  setEnv,
-  chain,
-  textareaLabel,
-}: {
-  env: string;
-  setEnv: (v: string) => void;
-  chain: Level[];
-  textareaLabel: string;
-}) {
-  const inh = Object.entries(mergedEnv(chain));
-  const from = [...new Set(inh.map(([, x]) => x.from))].join(" + ");
-  return (
-    <InheritRow
-      label="Variables"
-      own={env.trim() !== ""}
-      plain
-      reset={() => setEnv("")}
-      inherited={inh.length ? { value: envText(Object.fromEntries(inh.map(([k, x]) => [k, x.value]))), from } : null}
-    >
-      {inh.length > 0 && (
-        <ul className="env-inh dim mono" aria-label="Inherited variables">
-          {inh.map(([k, x]) => (
-            <li key={k}>
-              {k}={x.value} (from {x.from})
-            </li>
-          ))}
-        </ul>
-      )}
-      <textarea aria-label={textareaLabel} rows={3} value={env} onChange={(e) => setEnv(e.target.value)} />
-    </InheritRow>
   );
 }
 

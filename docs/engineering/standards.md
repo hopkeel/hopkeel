@@ -501,6 +501,10 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | Settings | gear | icon |
   | Rename in place | pencil + dashed underline on the name | the name itself is the control |
   | Delete / remove / discard | — | text (rule 2) |
+  | Remove row in a form (env variable, route hop; nothing is lost until Save, P89) | circle-minus | icon, `aria-label` "Remove <name>" |
+  | Reorder handle | grip (six dots) | icon, `aria-label` "Reorder <name>"; drag, or Alt+↑ / Alt+↓ |
+  | More info | i in a circle | icon + tooltip (Base UI Tooltip, opens on hover and focus) |
+  | Seal / unseal a value (P94) | padlock: open, filled when sealed | icon, `aria-pressed`, `aria-label` "Seal <name>" / "Unseal <name>" |
   | Anything not listed | — | text (rule 4) |
 
   The circular arrow serves Refresh, Retry and Run again: on one surface pick **one** of those

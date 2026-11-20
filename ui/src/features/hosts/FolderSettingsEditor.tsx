@@ -6,7 +6,6 @@ import {
   AgentForwardRow,
   DetectOsRow,
   EMPTY_TERM,
-  EnvRow,
   IdentitySelect,
   InheritRow,
   Flyover,
@@ -22,7 +21,7 @@ import {
   loadChain,
   nearest,
   normaliseIdentity,
-  parseEnv,
+  mergedEnv,
   same,
   termText,
   type Level,
@@ -30,6 +29,8 @@ import {
 } from "./common";
 import { ProxyRow, inheritedProxy } from "./ProxyRow";
 import { HostTunnels } from "../tunnels/HostTunnels";
+import { EnvSection } from "./env/EnvSection";
+import { useEnvEditor } from "./env/useEnvEditor";
 
 const under = (f: string[], path: string[]) => path.length >= f.length && f.every((s, i) => path[i] === s);
 
@@ -48,7 +49,8 @@ export function FolderSettingsEditor({
   const hosts = useHosts((s) => s.hosts);
   const [chain, setChain] = useState<Level[]>([]);
   const [f, setF] = useState<FolderSettingsForm | null>(null);
-  const [env, setEnv] = useState("");
+  const env = useEnvEditor();
+  const resetEnv = env.reset;
   const [overriding, setOverriding] = useState<string[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [initial, setInitial] = useState<unknown>(null);
@@ -66,12 +68,9 @@ export function FolderSettingsEditor({
         if (!last) return;
         setChain(c.slice(0, -1));
         const own = last.s;
-        const ownEnv = Object.entries(own.env ?? {})
-          .map(([k, v]) => `${k}=${v}`)
-          .join("\n");
         setF(own);
-        setEnv(ownEnv);
-        setInitial({ f: own, env: ownEnv });
+        resetEnv(own.env);
+        setInitial({ f: own });
       },
       (e) => setErr(errText(e)),
     );
@@ -81,10 +80,10 @@ export function FolderSettingsEditor({
       (all) => setOverriding(all.filter((h) => h.identity || h.no_identity).map((h) => h.label)),
       () => setOverriding(null),
     );
-  }, [folder]);
+  }, [folder, resetEnv]);
 
   const name = levelName(folder);
-  useEditorDirty(f !== null && !same({ f, env }, initial) ? name : null);
+  useEditorDirty(f !== null && (env.dirty || !same({ f }, initial)) ? name : null);
   if (!f)
     return (
       <Flyover title={`Folder: ${name}`} onClose={onClose}>
@@ -108,9 +107,11 @@ export function FolderSettingsEditor({
 
   async function save() {
     if (!f) return;
+    const vars = env.saved();
+    if ("error" in vars) return setErr(vars.error);
     const form = {
       ...normaliseIdentity(f, inhId),
-      env: env.trim() ? parseEnv(env) : null,
+      env: Object.keys(vars.env).length ? vars.env : null,
       jump: f.jump && same(f.jump, inhJump?.value ?? []) ? null : f.jump,
       terminal: f.terminal && same(f.terminal, inhTerm?.value ?? EMPTY_TERM) ? null : f.terminal,
     };
@@ -173,13 +174,8 @@ export function FolderSettingsEditor({
             <JumpPicker value={f.jump ?? inhJump?.value ?? []} onChange={(jump) => set({ jump })} />
           </InheritRow>
           <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
-          <h3>Environment &amp; terminal</h3>
-          <EnvRow
-            env={env}
-            setEnv={setEnv}
-            chain={chain}
-            textareaLabel={`Variables for ${name}, one KEY=value per line; merged with the parent folders' variables`}
-          />
+          <EnvSection ed={env} owner={{ type: "Folder", value: folder }} inherited={mergedEnv(chain)} where="folder" />
+          <h3>Terminal</h3>
           <InheritRow
             label="Terminal"
             own={f.terminal !== null}
