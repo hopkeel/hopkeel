@@ -1118,7 +1118,44 @@ mod team {
     }
 
     pub fn two_members_concurrent_edits_merge_or_conflict(w: Where, rt: tokio::runtime::Handle) {
-        concurrent(&w, &rt);
+        let (mut priya, mut marco) = concurrent(&w, &rt);
+        // Marco re-edits the conflicted file before resolving, and it conflicts again: both of
+        // his local versions are kept.
+        let web = "hosts/prod/web.toml";
+        marco.edit("Web", |h| h.hostname = "marco-web-2.example.com".into());
+        priya.edit("Web", |h| h.hostname = "priya-web-2.example.com".into());
+        assert_eq!(priya.sync().pushed, 1);
+        let o = marco.sync();
+        assert_eq!(o.conflicts, vec![web.to_string()], "{o:?}");
+        assert_eq!(marco.host("Web").hostname, "priya-web-2.example.com");
+        let (mine, earlier) = saved_versions(&marco.conflicts, web);
+        assert!(mine.contains("marco-web-2.example.com"), "{mine}");
+        assert_eq!(earlier.len(), 1);
+        assert!(earlier[0].contains("marco-web.example.com"), "{earlier:?}");
+        let pending = pending_conflicts(&marco.conflicts).unwrap();
+        assert_eq!(pending.len(), 1);
+        let f = &pending[0].fields[0];
+        let s = |v: &Option<toml::Value>| v.as_ref().and_then(|v| v.as_str().map(str::to_owned));
+        assert_eq!(s(&f.mine).as_deref(), Some("marco-web-2.example.com"));
+        assert_eq!(s(&f.theirs).as_deref(), Some("priya-web-2.example.com"));
+    }
+
+    /// The newest saved local version and the earlier ones, from the conflict file.
+    fn saved_versions(dir: &Path, path: &str) -> (String, Vec<String>) {
+        let text = std::fs::read_to_string(dir.join(format!("{path}.toml"))).unwrap();
+        let t: toml::Table = text.parse().unwrap();
+        let dec = |v: &toml::Value| {
+            let b = data_encoding::BASE64
+                .decode(v.as_str().unwrap().as_bytes())
+                .unwrap();
+            String::from_utf8(b).unwrap()
+        };
+        let earlier = t
+            .get("earlier_mine")
+            .and_then(|e| e.as_array())
+            .map(|a| a.iter().map(|e| dec(&e["bytes"])).collect())
+            .unwrap_or_default();
+        (dec(&t["mine"]), earlier)
     }
 
     pub fn resolve_writes_choice_and_syncs(w: Where, rt: tokio::runtime::Handle) {

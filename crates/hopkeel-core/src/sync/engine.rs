@@ -463,6 +463,7 @@ fn merge_in(
                         base: b,
                         mine: m.clone(),
                         theirs: t.clone(),
+                        ..Saved::default()
                     },
                 )?;
                 conflicts.push(path.clone());
@@ -478,7 +479,10 @@ fn merge_in(
 }
 
 /// One conflicted file as kept on this device: each side's bytes (sealed blobs stay sealed),
-/// base64, absent when the file did not exist on that side.
+/// base64, absent when the file did not exist on that side. A saved local version is never
+/// replaced: when the file conflicts again after a local re-edit, the previous `mine` moves to
+/// `earlier_mine` (newest first, at most [`MAX_EARLIER`]; `earlier_dropped` counts older ones
+/// dropped).
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ConflictFile {
@@ -489,12 +493,34 @@ struct ConflictFile {
     mine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     theirs: Option<String>,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    earlier_dropped: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    earlier_mine: Vec<Earlier>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Earlier {
+    /// Absent: the local version had deleted the file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    bytes: Option<String>,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Earlier local versions kept per conflicted file.
+const MAX_EARLIER: usize = 5;
+
+#[derive(Default)]
 struct Saved {
     base: Option<Vec<u8>>,
     mine: Option<Vec<u8>>,
     theirs: Option<Vec<u8>>,
+    earlier: Vec<Option<Vec<u8>>>,
+    dropped: usize,
 }
 
 const B64: data_encoding::Encoding = data_encoding::BASE64;
@@ -543,25 +569,42 @@ fn load_conflict(dir: &Path, path: &str) -> Result<Saved> {
         base: dec(f.base)?,
         mine: dec(f.mine)?,
         theirs: dec(f.theirs)?,
+        earlier: f
+            .earlier_mine
+            .into_iter()
+            .map(|e| dec(e.bytes))
+            .collect::<Result<_>>()?,
+        dropped: f.earlier_dropped,
     })
 }
 
-/// Save a conflict (mode 0600). An unresolved earlier conflict on the same path keeps its base
-/// and mine when this round's mine is just the theirs it already took, so the local edit is
-/// never overwritten by the team's version.
+/// Save a conflict (mode 0600). An unresolved earlier conflict on the same path keeps every
+/// local version it saved: a different `mine` pushes the previous one onto `earlier_mine`.
 fn save_conflict(dir: &Path, path: &str, new: &Saved) -> Result<()> {
     let file = conflict_file(dir, path)?;
-    let (base, mine) = match load_conflict(dir, path) {
-        Ok(old) if old.theirs == new.mine => (old.base, old.mine),
-        Ok(_) | Err(CoreError::NotFound(_)) => (new.base.clone(), new.mine.clone()),
+    let (mut earlier, mut dropped) = match load_conflict(dir, path) {
+        Ok(old) => {
+            let mut e = old.earlier;
+            if old.mine != new.mine {
+                e.insert(0, old.mine);
+            }
+            (e, old.dropped)
+        }
+        Err(CoreError::NotFound(_)) => (vec![], 0),
         Err(e) => return Err(e),
     };
+    while earlier.len() > MAX_EARLIER {
+        earlier.pop();
+        dropped += 1;
+    }
     let enc = |b: &Option<Vec<u8>>| b.as_deref().map(|b| B64.encode(b));
     let f = ConflictFile {
         path: path.to_owned(),
-        base: enc(&base),
-        mine: enc(&mine),
+        base: enc(&new.base),
+        mine: enc(&new.mine),
         theirs: enc(&new.theirs),
+        earlier_dropped: dropped,
+        earlier_mine: earlier.iter().map(|b| Earlier { bytes: enc(b) }).collect(),
     };
     let text = toml::to_string(&f).map_err(|e| CoreError::Parse(e.to_string()))?;
     let parent = file
@@ -677,25 +720,21 @@ mod tests {
     }
 
     #[test]
-    fn a_second_conflict_on_a_path_keeps_the_unsynced_local_version() {
+    fn earlier_local_versions_are_bounded_and_the_drop_is_noted() {
         let d = tempfile::tempdir().unwrap();
         let p = "hosts/db.toml";
-        let first = Saved {
-            base: Some(b"b".to_vec()),
-            mine: Some(b"mine".to_vec()),
-            theirs: Some(b"t1".to_vec()),
-        };
-        save_conflict(d.path(), p, &first).unwrap();
-        // Next round: the branch holds t1 (theirs taken), the team moved on to t2.
-        let again = Saved {
-            base: Some(b"b".to_vec()),
-            mine: Some(b"t1".to_vec()),
-            theirs: Some(b"t2".to_vec()),
-        };
-        save_conflict(d.path(), p, &again).unwrap();
+        for i in 0..8u8 {
+            let s = Saved {
+                mine: Some(vec![b'0' + i]),
+                theirs: Some(b"t".to_vec()),
+                ..Saved::default()
+            };
+            save_conflict(d.path(), p, &s).unwrap();
+        }
         let s = load_conflict(d.path(), p).unwrap();
-        assert_eq!(s.mine.as_deref(), Some(&b"mine"[..]));
-        assert_eq!(s.base.as_deref(), Some(&b"b"[..]));
-        assert_eq!(s.theirs.as_deref(), Some(&b"t2"[..]));
+        assert_eq!(s.mine, Some(b"7".to_vec()));
+        let want: Vec<_> = (2..7u8).rev().map(|i| Some(vec![b'0' + i])).collect();
+        assert_eq!(s.earlier, want, "newest first, at most five");
+        assert_eq!(s.dropped, 2);
     }
 }
