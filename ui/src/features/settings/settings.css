@@ -262,7 +262,7 @@
 }
 /* Settings › Security. */
 .cp-dlg {
-  width: min(440px, calc(100vw - 32px));
+  --dlg-w: 440px; /* .dlg derives its width and centred left from it */
   padding: 22px;
   gap: 14px;
 }

@@ -1,5 +1,5 @@
 import { useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { claimMenu } from "../../app/menus";
+import { claimMenu, viaBackdrop } from "../../app/menus";
 import { useHosts } from "../../state/hosts";
 import { FOLDER_MIME } from "./HostTable";
 import { moveFolderTo, moveHostsTo, within } from "./moves";
@@ -182,6 +182,7 @@ export function FolderTree({
         onContextMenu={
           drop &&
           ((e: MouseEvent<HTMLElement>) => {
+            if (viaBackdrop(e)) return;
             const at = { path: drop, el: e.currentTarget, x: e.clientX, y: e.clientY, byKey: false };
             if (openMenu(at)) e.preventDefault();
           })
@@ -261,6 +262,7 @@ export function FolderTree({
       className="tree"
       aria-label="Folders"
       onContextMenu={(e) => {
+        if (viaBackdrop(e)) return;
         // The blank area pastes to the top level (P81); items open their own menu.
         if (e.target instanceof Element && e.target.closest('[role="treeitem"], button')) return;
         if (openMenu({ path: [], el: null, x: e.clientX, y: e.clientY, byKey: false })) e.preventDefault();

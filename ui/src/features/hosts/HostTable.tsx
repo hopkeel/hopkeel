@@ -1,7 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { HostSummary } from "../../bindings";
-import { claimMenu, menuReplaced } from "../../app/menus";
+import { claimMenu, menuReplaced, viaBackdrop } from "../../app/menus";
 import { OS_DROP_ATTR } from "../../app/platform";
 import { STATUS_LABEL } from "../../app/tabInfo";
 import { useHosts } from "../../state/hosts";
@@ -203,6 +203,7 @@ export function HostTable(p: Props) {
     },
     onKeyDown: (e: KeyboardEvent) => onKey(e, i),
     onContextMenu: (e: MouseEvent) => {
+      if (viaBackdrop(e)) return;
       e.preventDefault();
       claimMenu(closeMenu);
       setMenuAt({ x: e.clientX, y: e.clientY });

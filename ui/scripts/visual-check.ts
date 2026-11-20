@@ -42,6 +42,7 @@ const SCENES: [string, number, number, string?][] = [
   ["keys-menu", 1400, 820],
   ["clip-folder", 1400, 820],
   ["clip-host", 1400, 820],
+  ["clip-host-over-menu", 1400, 820],
   ["clip-blank", 1400, 820],
   ["clip-status", 1400, 820],
   ["clip-refused", 1400, 820],

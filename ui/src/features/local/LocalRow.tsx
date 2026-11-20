@@ -1,6 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { claimMenu, menuReplaced } from "../../app/menus";
+import { claimMenu, menuReplaced, viaBackdrop } from "../../app/menus";
 import { STATUS_LABEL } from "../../app/tabInfo";
 import { LOCAL_TITLE, useSessions } from "../../state/sessions";
 import { osGlyph, osName } from "../os/osGlyph";
@@ -107,6 +107,7 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
       }
     },
     onContextMenu: (e: MouseEvent) => {
+      if (viaBackdrop(e)) return;
       e.preventDefault();
       claimMenu(closeMenu);
       setMenu(true);

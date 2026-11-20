@@ -12,7 +12,7 @@ import { useBroadcast } from "../features/panes/Broadcast";
 import { useFocused } from "../features/panes/panes";
 import { isTabPinned, tabIds, useSessions } from "../state/sessions";
 import { tabOrder } from "../state/tabs";
-import { claimMenu } from "./menus";
+import { claimMenu, viaBackdrop } from "./menus";
 import { CLOSE_KEY, IS_MAC } from "./platform";
 import { RouteCard } from "./RouteCard";
 import { TabMenu, type TabMenuTarget } from "./TabMenu";
@@ -306,7 +306,7 @@ function Tab({
           if (e.button === 1) onClose?.();
         }}
         onContextMenu={(e) => {
-          if (!onMenu) return;
+          if (!onMenu || viaBackdrop(e)) return;
           e.preventDefault();
           onMenu();
         }}

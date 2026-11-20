@@ -275,6 +275,24 @@ function clip(scene: string): Scene {
           }
           if (scene === "clip-folder") when("[role=treeitem]", (f) => rightClick(f), folder("lab"));
           else if (scene === "clip-host") when(row("edge-switch"), (h) => rightClick(h));
+          else if (scene === "clip-host-over-menu")
+            // f2: with a row's ⋯ menu open, a right-click on another row goes where the pointer hit-tests (an open
+            // menu's backdrop, if any), then exactly one menu shows, at the pointer.
+            when<HTMLElement>(`${row("edge-switch")} .ibtn`, (more) => {
+              more.click();
+              when(".menu", () =>
+                when<HTMLElement>(row("prod-db-replica"), (other) => {
+                  const box = other.getBoundingClientRect();
+                  const [x, y] = [box.left + 60, box.top + box.height / 2];
+                  const hit = document.elementFromPoint(x, y) ?? other;
+                  hit.dispatchEvent(
+                    new PointerEvent("pointerdown", { bubbles: true, button: 2, clientX: x, clientY: y }),
+                  );
+                  rightClick(hit, x, y);
+                  requestAnimationFrame(() => when(".menu[data-open]", () => settled(ready)));
+                }),
+              );
+            });
           else
             when("nav.tree", (n) =>
               rightClick(n, n.getBoundingClientRect().left + 40, n.getBoundingClientRect().bottom - 120),

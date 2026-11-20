@@ -386,3 +386,27 @@ it("two menus are never open at once: a right-click closes the open ⋯ or tree 
   await waitFor(() => expect(menus()).toHaveLength(1));
   expect(menus()[0]).not.toHaveAttribute("aria-label", "Actions for folder prod");
 });
+
+it("a right-click that lands on an open menu's backdrop opens the menu of the row under the pointer", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  const db = await screen.findByRole("row", { name: /^db-1\b/ });
+  await press(db, "{Control>}x{/Control}");
+  await userEvent.click(screen.getByRole("button", { name: "Actions for db-1" }));
+  await screen.findByRole("menu");
+  const backdrop = document.querySelector("[role=presentation][data-base-ui-inert]");
+  expect(backdrop).not.toBeNull();
+  const web = screen.getByRole("row", { name: /^web\b/ });
+  // jsdom has no hit testing: the backdrop is on top, the web row below it.
+  document.elementsFromPoint = () => [backdrop as Element, web];
+  try {
+    fireEvent.contextMenu(backdrop as Element, { clientX: 300, clientY: 200 });
+    // db-1 is cut, so only web's menu offers Paste.
+    expect(await screen.findByRole("menuitem", { name: "Paste" })).toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.getAllByRole("menu").filter((m) => !m.hasAttribute("data-closed"))).toHaveLength(1),
+    );
+  } finally {
+    // @ts-expect-error -- jsdom has no elementsFromPoint; remove the stub so other tests see jsdom as it is
+    delete document.elementsFromPoint;
+  }
+});
