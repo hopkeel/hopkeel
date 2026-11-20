@@ -82,3 +82,31 @@ it("New host and Settings show their shortcuts", () => {
   expect(byId("host.new")?.shortcut).toBe("Ctrl+Shift+N");
   expect(byId("settings.open")?.shortcut).toBe("Ctrl+,");
 });
+
+it("the terminal text menu's Copy, Paste, Select all and Clear are in the palette for the focused terminal only", async () => {
+  const { registerTermActions } = await import("../terminal/termActions");
+  const titles = ["Copy terminal selection", "Paste into terminal", "Select all in terminal", "Clear terminal"];
+  const find = (t: string) => listCommands().find((c) => c.title === t);
+  useUi.setState({ active: "hosts" });
+  for (const t of titles) expect(find(t)).toBeUndefined();
+  const id = useSessions.getState().open({ quick: "a@b" });
+  let selected = false;
+  const did: string[] = [];
+  const off = registerTermActions(id, {
+    hasSelection: () => selected,
+    copy: () => did.push("copy"),
+    paste: () => did.push("paste"),
+    pasteSelection: () => did.push("pasteSelection"),
+    selectAll: () => did.push("selectAll"),
+    clear: () => did.push("clear"),
+    find: () => did.push("find"),
+  });
+  useUi.setState({ active: id });
+  expect(find("Copy terminal selection")?.disabled?.()).toBe(true);
+  expect(find("Copy terminal selection")?.note?.()).toBe("Select text first");
+  selected = true;
+  expect(find("Copy terminal selection")?.disabled?.()).toBe(false);
+  for (const t of titles) await find(t)?.run();
+  expect(did).toEqual(["copy", "paste", "selectAll", "clear"]);
+  off();
+});

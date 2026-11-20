@@ -363,6 +363,8 @@ const M2_SCENES = [
   // Task K: the palette over db-1's terminal.
   "palette",
   "palette-mid",
+  // Task T: the paste warning on edge-switch and prod-db, the terminal's text menu, Settings › Terminal.
+  ...["paste-ask", "paste-prod", "menu-term", "settings-terminal"],
   // Task E: the host editor's new sections, each at the 480 px and the 380 px flyover.
   ...[
     "ed-env-table",

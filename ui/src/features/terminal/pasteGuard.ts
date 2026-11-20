@@ -1,0 +1,80 @@
+// The multi-line paste warning (Task T): text with a line break would run as it lands, so it asks first. Every paste
+// into a terminal (keyboard, right-click, the menu, a broadcast) comes through `requestPaste`, which asks at most once.
+import { create } from "zustand";
+import { envTag } from "../../app/tabInfo";
+import { visible } from "../../app/remoteText";
+import { useHosts } from "../../state/hosts";
+import { useSessions } from "../../state/sessions";
+import { setSetting, useSettings } from "../../state/tabs";
+import { otherTargets, pasteInput } from "../panes/panes";
+
+/** A paste waiting for an answer: who it goes to and what to say. The text itself is held outside the store (SEC-01). */
+export type PasteAsk = {
+  /** Bumped per ask, so a replaced ask's dialog remounts. */
+  readonly id: number;
+  readonly from: string;
+  readonly n: number;
+  /** The source pane's title (its host's label). */
+  readonly label: string;
+  /** The source's saved host, which "Don't ask again" remembers; null for quick and local sessions. */
+  readonly hostId: string | null;
+  /** A target host is tagged PROD: no opt-out, and the dialog says so. */
+  readonly prod: boolean;
+  /** How many panes the paste reaches (more than one while broadcasting). */
+  readonly panes: number;
+};
+
+export const usePasteAsk = create<{ ask: PasteAsk | null }>(() => ({ ask: null }));
+let pending = "";
+let asks = 0;
+
+const lines = (text: string) => text.split(/\r\n|\r|\n/);
+/** Lines in `text`; a trailing line break ends the last line rather than starting another. */
+export function pasteLines(text: string): number {
+  const l = lines(text);
+  return l.length > 1 && l[l.length - 1] === "" ? l.length - 1 : l.length;
+}
+
+/** The pending paste for its dialog: the first five lines, then how many more, every control character visible. */
+export function pastePreview(): string {
+  const n = pasteLines(pending);
+  const head = lines(pending).slice(0, Math.min(n, 5)).map(visible);
+  return n > 5 ? [...head, `… ${n - 5} more`].join("\n") : head.join("\n");
+}
+
+/** Pastes `text` into `from` (and its broadcast targets), asking first when it holds a line break. */
+export function requestPaste(from: string, text: string) {
+  if (!text) return;
+  const { sessions } = useSessions.getState();
+  const { hosts } = useHosts.getState();
+  const hostOf = (id: string) => hosts.find((h) => h.id === sessions[id]?.hostId);
+  const targets = [from, ...otherTargets(from)];
+  const prod = targets.some((t) => envTag(hostOf(t)?.tags ?? []) === "PROD");
+  const { pasteAsk, pasteSkip } = useSettings.getState();
+  const optedOut = targets.every((t) => pasteSkip.includes(hostOf(t)?.id ?? ""));
+  if (!/[\r\n]/.test(text) || (!prod && (!pasteAsk || optedOut))) return pasteInput(from, text);
+  pending = text;
+  usePasteAsk.setState({
+    ask: {
+      id: ++asks,
+      from,
+      n: pasteLines(text),
+      label: sessions[from]?.title ?? "",
+      hostId: hostOf(from)?.id ?? null,
+      prod,
+      panes: targets.length,
+    },
+  });
+}
+
+/** The dialog's answer: paste or not, and whether to stop asking for the source's host. */
+export function answerPaste(paste: boolean, remember: boolean) {
+  const { ask } = usePasteAsk.getState();
+  const text = pending;
+  pending = "";
+  usePasteAsk.setState({ ask: null });
+  if (!ask || !paste) return;
+  const skip = useSettings.getState().pasteSkip;
+  if (remember && ask.hostId && !skip.includes(ask.hostId)) setSetting({ pasteSkip: [...skip, ask.hostId] });
+  pasteInput(ask.from, text);
+}

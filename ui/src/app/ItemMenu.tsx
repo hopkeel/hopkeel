@@ -32,9 +32,14 @@ export type MenuItem = {
 
 /** Where the open menu is anchored: the pointer (a right-click) or the focused element (Shift+F10, the Menu key). */
 type At = { x: number; y: number; el: HTMLElement | null; byKey: boolean };
-const asEl = (t: EventTarget) => (t instanceof HTMLElement ? t : null);
+const asEl = (t: EventTarget | null) => (t instanceof HTMLElement ? t : null);
+/** A key event as both React and the DOM give it (a terminal's key handler gets the DOM's). */
+type MenuKeyEvent = Pick<KeyboardEvent<Element>, "key" | "shiftKey" | "preventDefault"> & {
+  readonly target: EventTarget | null;
+};
 /** Shift+F10 or the Menu key: what opens a context menu from the keyboard (A-09). */
-export const isMenuKey = (e: KeyboardEvent<Element>) => e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+export const isMenuKey = (e: Pick<MenuKeyEvent, "key" | "shiftKey">) =>
+  e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
 
 /**
  * State for a surface's item menus, in the one-menu registry. A list keeps one of these for all its rows and names
@@ -92,7 +97,7 @@ export function useItemMenu() {
         show(id);
       },
     /** Shift+F10 or the Menu key on focused row `id`: opens its menu there; true when it did. */
-    onKey: (id: string, e: KeyboardEvent<Element>) => {
+    onKey: (id: string, e: MenuKeyEvent) => {
       if (!isMenuKey(e)) return false;
       e.preventDefault();
       // Through the trigger, so the menu opens as from the keyboard: its first item takes focus.

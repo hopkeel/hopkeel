@@ -16,6 +16,7 @@ import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
 import { clipActions, KEYS as CLIP_KEYS } from "../hosts/clipboard";
 import { browseFiles } from "../files/register";
 import { FILES_VIEW } from "../files/useSftp";
+import { termActions, type TermActions } from "../terminal/termActions";
 
 export type Command = {
   id: string;
@@ -316,6 +317,30 @@ registerCommand({
   disabled: () => !isSplit(),
   run: () => usePanes.setState({ picking: activeTab() }),
 });
+/** The focused pane's terminal on the active tab: its text menu's actions, also here so they are never menu-only (A-09). */
+const activeTerm = () => {
+  const tab = activeTab();
+  return tab ? termActions(focusedOf(tab) ?? tab) : undefined;
+};
+for (const [id, title, act] of [
+  ["copy", "Copy terminal selection", "copy"],
+  ["paste", "Paste into terminal", "paste"],
+  ["all", "Select all in terminal", "selectAll"],
+  ["clear", "Clear terminal", "clear"],
+] as const satisfies readonly (readonly [string, string, keyof TermActions])[])
+  registerCommand({
+    id: `term.${id}`,
+    title,
+    keywords: ["terminal", "clipboard", "text"],
+    hidden: () => !activeTerm(),
+    ...(id === "copy"
+      ? {
+          disabled: () => !activeTerm()?.hasSelection(),
+          note: () => (activeTerm()?.hasSelection() ? undefined : "Select text first"),
+        }
+      : {}),
+    run: () => activeTerm()?.[act](),
+  });
 registerCommand({
   id: "pane.focus",
   title: "Focus next pane",

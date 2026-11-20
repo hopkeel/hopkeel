@@ -7,6 +7,7 @@ import "./settings.css";
 import { Extensions } from "./Extensions";
 import { Security } from "./Security";
 import { Shortcuts } from "./Shortcuts";
+import { TerminalInput } from "./TerminalInput";
 import { TermThemePicker } from "./TermThemePicker";
 
 const SECTIONS = ["General", "Security", "Extensions", "About"] as const;
@@ -175,6 +176,7 @@ function General() {
             onClick={() => setSetting({ autoReconnect: !autoReconnect })}
           />
         </div>
+        <TerminalInput />
       </div>
       <LocalTerminalSettings />
       <Shortcuts />

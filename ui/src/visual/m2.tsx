@@ -10,6 +10,8 @@ import { addView, togglePane } from "../features/sidepane/useSidePane";
 import { setWhere } from "../extensions/prefs";
 import { useRuns, type HostRun } from "../features/snippets/runs";
 import { cancelReconnect } from "../state/reconnect";
+import { setSetting } from "../state/tabs";
+import { requestPaste } from "../features/terminal/pasteGuard";
 import { useSessions, type Session } from "../state/sessions";
 import { markEditorGone, requestEditor, useUi } from "../state/ui";
 
@@ -690,6 +692,51 @@ function disk(): Scene {
   return { focus: id, after: (ready) => when(".hs-disk .hs-bar", () => settled(ready)) };
 }
 
+// ── Task T: the multi-line paste warning (normal and PROD), the terminal's text menu, Settings › Terminal ───────────
+const PASTED = [
+  "cd /srv/app",
+  "git pull --ff-only",
+  "\x1b[31mnpm ci\x1b[0m",
+  "npm run build",
+  "systemctl restart app",
+  "journalctl -u app -n 50",
+  "curl -fsS localhost:8080/health",
+].join("\n");
+function terminal(scene: string): Scene {
+  if (scene === "settings-terminal") {
+    setSetting({ pasteSkip: ["h-edge", "h-staging"] });
+    return {
+      focus: null,
+      after: (ready) =>
+        tool("tool:settings", () =>
+          when(".set-skips", (list) => {
+            list.closest(".set-row")?.scrollIntoView({ block: "start" });
+            settled(ready);
+          }),
+        ),
+    };
+  }
+  const prod = scene === "paste-prod";
+  // edge-switch has no env tag (db-1 is tagged prod in this data).
+  const id = prod ? st().open({ hostId: "h-prod-db" }, "prod-db") : st().open({ hostId: "h-edge" }, "edge-switch");
+  up(id, prod ? ["bastion-eu", "db-jump", "prod-db"] : ["edge-switch"]);
+  st().markUp(id, "backend-term");
+  useUi.setState({ railOpen: false });
+  return {
+    focus: id,
+    after: (ready) =>
+      when<HTMLElement>(".tv-term .xterm", (t) => {
+        if (scene === "menu-term") {
+          const r = t.getBoundingClientRect();
+          rightClick(t, r.left + 120, r.top + 80);
+          return when(".menu[data-open]", () => settled(ready));
+        }
+        requestPaste(id, PASTED);
+        when(".paste-preview", () => settled(ready));
+      }),
+  };
+}
+
 /** The M2 scene for `scene`, or null for an older board's scene. */
 export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("tabs-overflow")) return tabsOverflow(scene);
@@ -705,10 +752,12 @@ export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("keys-")) return keys(scene);
   if (scene.startsWith("clip-")) return clip(scene);
   if (scene === "hosts-long") return longName();
+  if (scene === "menu-term") return terminal(scene);
   if (scene.startsWith("menu-")) return menus(scene);
   if (scene.startsWith("ed-")) return editors(scene);
   if (scene.startsWith("local-tab-")) return localTab(scene);
   if (scene.startsWith("images-")) return images(scene);
   if (scene.startsWith("disk-")) return disk();
+  if (["paste-ask", "paste-prod", "menu-term", "settings-terminal"].includes(scene)) return terminal(scene);
   return null;
 }

@@ -119,6 +119,13 @@ const SCENES: [string, number, number, string?][] = [
   ["palette", 1367, 769],
   ["palette", 860, 700],
   ["palette-mid", 1400, 820],
+  // Task T: the multi-line paste warning (normal, PROD; P92 at an odd size too), the text menu, Settings › Terminal.
+  ["paste-ask", 1400, 820],
+  ["paste-prod", 1400, 820],
+  ["paste-ask", 1367, 769],
+  ["paste-prod", 1367, 769],
+  ["menu-term", 1400, 820],
+  ["settings-terminal", 1400, 820],
 ];
 
 /** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */

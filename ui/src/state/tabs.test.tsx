@@ -187,6 +187,11 @@ it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
     programTitles: true,
     detectOs: true,
     autoReconnect: false,
+    pasteAsk: true,
+    pasteSkip: [],
+    copyOnSelect: false,
+    rightClickPaste: false,
+    ligatures: false,
   };
   expect(readSettings()).toEqual(defaults);
   localStorage.setItem(
@@ -204,6 +209,17 @@ it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
   expect(readSettings().detectOs).toBe(false);
   localStorage.setItem(SETTINGS_KEY, JSON.stringify({ termTheme: "hc-light" }));
   expect(readSettings().termTheme).toBe("hc-light");
+  // Task T: the terminal input settings; the per-host paste opt-outs keep only ids.
+  localStorage.setItem(
+    SETTINGS_KEY,
+    JSON.stringify({ pasteAsk: false, pasteSkip: ["h1", 2, null], copyOnSelect: true, rightClickPaste: "on" }),
+  );
+  expect(readSettings()).toMatchObject({
+    pasteAsk: false,
+    pasteSkip: ["h1"],
+    copyOnSelect: true,
+    rightClickPaste: false,
+  });
 });
 
 it("local tabs save as kind local, restore lazily as This device, and nothing starts before selection", () => {

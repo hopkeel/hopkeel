@@ -21,6 +21,16 @@ export type Settings = {
   detectOs: boolean;
   /** Reconnect (2 s, 4 s … 30 s, six tries) when a connection drops; never after a clean exit or a refused login. */
   autoReconnect: boolean;
+  /** Ask before pasting text with a line break into a terminal (a PROD host always asks). */
+  pasteAsk: boolean;
+  /** Saved host ids whose multi-line pastes no longer ask ("Don't ask again for this host"). */
+  pasteSkip: readonly string[];
+  /** Copy a terminal selection as the mouse button is released. */
+  copyOnSelect: boolean;
+  /** Right-click in a terminal pastes; Shift+right-click opens the terminal's menu. */
+  rightClickPaste: boolean;
+  /** Join character sequences such as => into one glyph (the font's ligatures). */
+  ligatures: boolean;
 };
 export type SavedTab = ({ kind: "host"; hostId: string } | { kind: "quick"; target: string } | { kind: "local" }) & {
   pinned: boolean;
@@ -37,6 +47,11 @@ const DEFAULTS: Settings = {
   programTitles: true,
   detectOs: true,
   autoReconnect: false,
+  pasteAsk: true,
+  pasteSkip: [],
+  copyOnSelect: false,
+  rightClickPaste: false,
+  ligatures: false,
 };
 const EMPTY: SavedTabs = { tabs: [], active: null };
 
@@ -58,6 +73,11 @@ export function readSettings(): Settings {
       programTitles: typeof p.programTitles === "boolean" ? p.programTitles : DEFAULTS.programTitles,
       detectOs: typeof p.detectOs === "boolean" ? p.detectOs : DEFAULTS.detectOs,
       autoReconnect: typeof p.autoReconnect === "boolean" ? p.autoReconnect : DEFAULTS.autoReconnect,
+      pasteAsk: typeof p.pasteAsk === "boolean" ? p.pasteAsk : DEFAULTS.pasteAsk,
+      pasteSkip: Array.isArray(p.pasteSkip) ? p.pasteSkip.filter((x): x is string => typeof x === "string") : [],
+      copyOnSelect: typeof p.copyOnSelect === "boolean" ? p.copyOnSelect : DEFAULTS.copyOnSelect,
+      rightClickPaste: typeof p.rightClickPaste === "boolean" ? p.rightClickPaste : DEFAULTS.rightClickPaste,
+      ligatures: typeof p.ligatures === "boolean" ? p.ligatures : DEFAULTS.ligatures,
     };
   } catch {
     return DEFAULTS;
@@ -78,6 +98,11 @@ export function setSetting(patch: Partial<Settings>) {
         programTitles: s.programTitles,
         detectOs: s.detectOs,
         autoReconnect: s.autoReconnect,
+        pasteAsk: s.pasteAsk,
+        pasteSkip: s.pasteSkip,
+        copyOnSelect: s.copyOnSelect,
+        rightClickPaste: s.rightClickPaste,
+        ligatures: s.ligatures,
       }),
     );
   } catch {

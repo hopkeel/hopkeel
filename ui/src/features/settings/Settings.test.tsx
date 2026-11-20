@@ -8,6 +8,25 @@ import { useLocalInfo } from "../local/local";
 import * as theme from "../../theme/theme";
 import { THEMES } from "../terminal/themes";
 import { Settings } from "./Settings";
+import { useHosts } from "../../state/hosts";
+import type { HostSummary } from "../../bindings";
+
+const HOST: HostSummary = {
+  id: "",
+  label: "",
+  folder: [],
+  hostname: "10.0.0.1",
+  port: 22,
+  tags: [],
+  chain_labels: [],
+  chain_ids: [],
+  totp: false,
+  startup_snippet: null,
+  username: null,
+  identity: null,
+  auth: null,
+  terminal: null,
+};
 
 beforeEach(() => {
   localStorage.clear();
@@ -19,6 +38,11 @@ beforeEach(() => {
     programTitles: true,
     detectOs: true,
     autoReconnect: false,
+    pasteAsk: true,
+    pasteSkip: [],
+    copyOnSelect: false,
+    rightClickPaste: false,
+    ligatures: false,
   });
   theme.setTheme("system");
 });
@@ -38,6 +62,11 @@ it("the restore switch and the connect radio persist on this device", async () =
     programTitles: true,
     detectOs: true,
     autoReconnect: false,
+    pasteAsk: true,
+    pasteSkip: [],
+    copyOnSelect: false,
+    rightClickPaste: false,
+    ligatures: false,
   });
   expect(screen.getByRole("radio", { name: /When I open the tab/ })).toBeChecked();
   await userEvent.click(screen.getByRole("radio", { name: /All at once after unlock/ }));
@@ -49,8 +78,37 @@ it("the restore switch and the connect radio persist on this device", async () =
     programTitles: true,
     detectOs: true,
     autoReconnect: false,
+    pasteAsk: true,
+    pasteSkip: [],
+    copyOnSelect: false,
+    rightClickPaste: false,
+    ligatures: false,
   });
   expect(screen.getByText(/never written to the vault/)).toBeInTheDocument();
+});
+
+it("Settings › Terminal: the paste, copy, right-click and ligature switches persist, and opt-outs can be removed", async () => {
+  useHosts.setState({ hosts: [{ ...HOST, id: "h1", label: "db" }] });
+  useSettings.setState({ pasteSkip: ["h1", "gone"] });
+  render(<Settings />);
+  const sw = (name: string) => screen.getByRole("switch", { name });
+  expect(sw("Ask before pasting multiple lines")).toHaveAttribute("aria-checked", "true");
+  for (const name of ["Copy selected text automatically", "Right-click pastes", "Font ligatures"])
+    expect(sw(name)).toHaveAttribute("aria-checked", "false");
+  await userEvent.click(sw("Ask before pasting multiple lines"));
+  await userEvent.click(sw("Copy selected text automatically"));
+  await userEvent.click(sw("Right-click pastes"));
+  await userEvent.click(sw("Font ligatures"));
+  expect(stored()).toMatchObject({ pasteAsk: false, copyOnSelect: true, rightClickPaste: true, ligatures: true });
+  // The hosts that no longer ask, by label; a deleted host's entry still shows, so it can be removed.
+  const list = screen.getByRole("list", { name: "Hosts that paste without asking" });
+  expect(
+    within(list)
+      .getAllByRole("listitem")
+      .map((li) => li.firstChild?.textContent),
+  ).toEqual(["db", "Deleted host"]);
+  await userEvent.click(within(list).getByRole("button", { name: "Remove db" }));
+  expect(stored()).toMatchObject({ pasteSkip: ["gone"] });
 });
 
 it("the program titles switch is on by default and persists", async () => {

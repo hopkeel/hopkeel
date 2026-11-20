@@ -723,3 +723,26 @@
   font: 12px var(--font-mono);
   color: var(--text-dim);
 }
+
+/* Settings › Terminal: the hosts whose multi-line pastes no longer ask, each with Remove. */
+.set-skips {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: 4px 0 0;
+  padding: 0;
+  list-style: none;
+}
+.set-skips li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+}
+/* Character sequences shown as typed: the UI font would join => into an arrow. */
+.set-note code {
+  font-feature-settings:
+    "calt" 0,
+    "liga" 0;
+}

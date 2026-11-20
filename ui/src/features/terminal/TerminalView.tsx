@@ -7,6 +7,9 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { copyText, readText } from "../../app/clipboard";
+import { ItemMenu, isMenuKey, useItemMenu } from "../../app/ItemMenu";
+import { useSettings } from "../../state/tabs";
 import { useSessions } from "../../state/sessions";
 import { ConnectLayer } from "../connect/ConnectLayer";
 import { IS_MAC } from "../../app/platform";
@@ -25,12 +28,15 @@ import {
   holdUserInput,
   markComposed,
   markUserInput,
-  pasteInput,
   registerPaster,
   releaseUserInput,
   type Edge,
 } from "../panes/panes";
 import { IdleCard } from "./IdleCard";
+import { useLigatures } from "./ligatures";
+import { requestPaste } from "./pasteGuard";
+import { registerTermActions, termActions } from "./termActions";
+import { termMenuItems } from "./TermMenu";
 import "./terminal.css";
 import { termOptions } from "./termOptions";
 import { THEMES, termFrame } from "./themes";
@@ -56,6 +62,15 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   // How many of the session's warnings the user has dismissed; a later warning shows again.
   const [seenWarnings, setSeenWarnings] = useState(0);
   const refit = useRef(() => {});
+  // Reloads the WebGL renderer (ligatures change how its glyphs are drawn); a no-op once the terminal is gone.
+  const reloadGl = useRef(() => {});
+  const tab = useSessions((x) => x.sessions[sessionId]?.tab ?? null);
+  const menu = useItemMenu();
+  // Shift+F10 / the Menu key, from xterm's key handler (set up once per terminal): opens this render's menu.
+  const menuKey = useRef((_e: globalThis.KeyboardEvent) => {});
+  useEffect(() => {
+    menuKey.current = (e) => void menu.onKey("", e);
+  });
   const railOpen = useRailShown();
   // The panel changes the terminal's width; fit after that commit rather than wait for the observer.
   useEffect(() => {
@@ -82,25 +97,33 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       t.unicode.activeVersion = "11";
       // shortcut: links are not opened in M1 (no opener plugin/capability yet); revisit with the opener plugin and a confirm.
       let toastTimer: ReturnType<typeof setTimeout> | undefined;
-      t.loadAddon(
-        new WebLinksAddon(() => {
-          setToast("Opening links arrives later");
-          clearTimeout(toastTimer);
-          toastTimer = setTimeout(() => setToast(null), 2500);
-        }),
-      );
+      const flash = (text: string) => {
+        setToast(text);
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => setToast(null), 2500);
+      };
+      t.loadAddon(new WebLinksAddon(() => flash("Opening links arrives later")));
       t.open(el);
-      try {
-        const gl = new WebglAddon();
-        // Continue on the DOM renderer, painted now rather than on the next dirty row.
-        gl.onContextLoss(() => {
-          gl.dispose();
-          t.refresh(0, t.rows - 1);
-        });
-        t.loadAddon(gl);
-      } catch {
-        /* no WebGL: DOM renderer */
-      }
+      let gl: WebglAddon | null = null;
+      const loadGl = () => {
+        gl?.dispose();
+        gl = null;
+        try {
+          const g = new WebglAddon();
+          // Continue on the DOM renderer, painted now rather than on the next dirty row.
+          g.onContextLoss(() => {
+            g.dispose();
+            if (gl === g) gl = null;
+            t.refresh(0, t.rows - 1);
+          });
+          t.loadAddon(g);
+          gl = g;
+        } catch {
+          /* no WebGL: DOM renderer */
+        }
+      };
+      loadGl();
+      reloadGl.current = loadGl;
       t.attachCustomKeyEventHandler((e) => {
         // Cmd+F on macOS, Ctrl+Shift+F elsewhere: plain Ctrl+F must reach the shell.
         const wantFind = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
@@ -124,6 +147,11 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
             return false;
           }
         }
+        // Shift+F10 or the Menu key opens the terminal's text menu at the cursor (A-09); its keyup goes nowhere either.
+        if (isMenuKey(e)) {
+          if (e.type === "keydown") menuKey.current(e);
+          return false;
+        }
         if (e.type === "keydown" && wantFind && e.key.toLowerCase() === "f") {
           setSearching(true);
           return false;
@@ -141,8 +169,32 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
         const text = e.clipboardData?.getData("text/plain") ?? "";
         e.preventDefault();
         e.stopPropagation();
-        if (text) pasteInput(sessionId, text);
+        requestPaste(sessionId, text);
       };
+      const copy = () => void copyText(t.getSelection()).catch(() => flash("Copy failed"));
+      const unregisterActions = registerTermActions(sessionId, {
+        hasSelection: () => t.hasSelection(),
+        copy,
+        paste: () =>
+          void readText().then(
+            (text) => requestPaste(sessionId, text),
+            () => flash("Couldn't read the clipboard"),
+          ),
+        pasteSelection: () => requestPaste(sessionId, t.getSelection()),
+        selectAll: () => t.selectAll(),
+        clear: () => t.clear(),
+        find: () => setSearching(true),
+      });
+      // Copy-on-select: a drag that began in this terminal copies its selection as the button is released, wherever
+      // that is. The plain clipboard (copyText), never marked secret: terminal text is not a vault secret.
+      let selecting = false;
+      const onDown = (e: MouseEvent) => void (selecting = e.button === 0);
+      const onUp = () => {
+        if (selecting && useSettings.getState().copyOnSelect && t.hasSelection()) copy();
+        selecting = false;
+      };
+      el.addEventListener("mousedown", onDown, true);
+      window.addEventListener("mouseup", onUp);
       // Text input (emoji picker, dictation): held from the capture phase until after xterm's own listener on its
       // textarea (listeners on one target run in registration order; microtasks run between them).
       const onInput = () => holdUserInput(sessionId);
@@ -174,6 +226,10 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       setTerm(t);
       return () => {
         unregisterPaster();
+        unregisterActions();
+        el.removeEventListener("mousedown", onDown, true);
+        window.removeEventListener("mouseup", onUp);
+        reloadGl.current = () => {};
         releaseUserInput(sessionId);
         el.removeEventListener("paste", onPaste, true);
         el.removeEventListener("input", onInput, true);
@@ -211,6 +267,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   }, [term, sessionId]);
 
   useSession(sessionId, term);
+  useLigatures(term, reloadGl);
   const themeId = useTermTheme(sessionId, term);
   if (!s) return null;
   // Reconnect clears the session's warnings; start counting again (adjusted during render).
@@ -220,7 +277,25 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   return (
     <div className="tv canvas" data-term-scheme={THEMES[themeId].scheme} style={termFrame(themeId)}>
       <div className="tv-body">
-        <div ref={host} className="tv-term" role="region" aria-label="Terminal" />
+        {/* Right-click: the text menu, or with "Right-click pastes" a paste (Shift+right-click still opens the menu). */}
+        {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- right-click is a pointer shortcut; Shift+F10 and the Menu key open the same menu from xterm's key handler */}
+        <div
+          ref={host}
+          className="tv-term"
+          role="region"
+          aria-label="Terminal"
+          onContextMenu={(e) => {
+            if (useSettings.getState().rightClickPaste && !e.shiftKey) {
+              e.preventDefault();
+              termActions(sessionId)?.paste();
+            } else menu.onContextMenu()(e);
+          }}
+        />
+        <ItemMenu
+          m={menu}
+          items={menu.openFor !== null ? termMenuItems(sessionId, tab) : []}
+          menuLabel="Terminal actions"
+        />
         {/* Top-right corner: search and session warnings, stacked; it lets clicks through to the terminal. */}
         <div className="tv-corner">
           {searching && (

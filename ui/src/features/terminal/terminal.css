@@ -174,3 +174,28 @@
   font: 11px var(--font-ui);
   opacity: 0.7;
 }
+
+/* The multi-line paste warning (Task T): the PROD line, the text as it will land (the dialog's pre, full width and
+   scrolling when long), and the per-host opt-out as a checkbox beside its text (outranks prompts.css's .dlg label). */
+.paste-prod {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dlg .paste-preview {
+  align-self: stretch;
+  max-height: 140px;
+  overflow: auto;
+  line-height: 18px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.dlg .paste-skip {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.dlg .paste-skip input {
+  height: auto;
+  padding: 0;
+}

@@ -15,6 +15,7 @@ import { guardExternalDrops } from "../features/hosts/HostTable";
 import { OPEN_DIALOG } from "../features/prompts/dialog";
 import { PromptHost } from "../features/prompts/PromptHost";
 import { BroadcastDialog } from "../features/panes/Broadcast";
+import { PasteDialog } from "../features/terminal/PasteDialog";
 import { PaneTree } from "../features/panes/PaneTree";
 import { RecoverScreen } from "../features/unlock/RecoverScreen";
 import { RecoveryKeyScreen } from "../features/unlock/RecoveryKeyScreen";
@@ -233,6 +234,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       <TunnelHost />
       <CloseConfirm onClose={closeNow} />
       <BroadcastDialog />
+      <PasteDialog />
     </div>
   );
 }

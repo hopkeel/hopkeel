@@ -17,3 +17,10 @@ export async function copyText(text: string, clearAfterMs?: number): Promise<voi
     if (copies === mine) navigator.clipboard.writeText("").catch(() => {});
   }, clearAfterMs);
 }
+
+/** The clipboard's text, for a paste that has no paste event (a menu item, a right-click). The webview may refuse
+ * or ask the user first; the caller says so when it rejects. */
+export async function readText(): Promise<string> {
+  if (!navigator.clipboard?.readText) throw new Error("clipboard unavailable");
+  return navigator.clipboard.readText();
+}

@@ -30,5 +30,7 @@ export default defineConfig({
     setupFiles: ["./src/test-setup.ts"],
     // The motion tests read stylesheets as text (?raw); imported stylesheets stay unprocessed in tests.
     css: { include: [/\.css\?raw$/] },
+    // The ligatures addon's `main` names a file it does not ship; the browser build takes its `module`, so do tests.
+    alias: { "@xterm/addon-ligatures": "@xterm/addon-ligatures/lib/addon-ligatures.mjs" },
   },
 });

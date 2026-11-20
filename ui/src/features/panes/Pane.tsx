@@ -2,18 +2,12 @@ import { useState, type CSSProperties, type DragEvent } from "react";
 import { PanelBoundary } from "../../app/PanelBoundary";
 import { useSessions } from "../../state/sessions";
 import { TerminalView } from "../terminal/TerminalView";
-import { closePane, edgeAt, focusPane, focusedOf, movePane, neighbor, treeFor, type Edge } from "./panes";
+import { closePane, edgeAt, focusPane, focusedOf, movePane, paneMoves, type Edge } from "./panes";
 import { Icon } from "../../app/icons";
-import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
+import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 
 /** Drag payload: the dragged pane's session id. */
 export const PANE_MIME = "application/x-hopline-pane";
-const MOVES: [Edge, string][] = [
-  ["left", "Move left"],
-  ["right", "Move right"],
-  ["top", "Move up"],
-  ["bottom", "Move down"],
-];
 
 type Props = {
   tabId: string;
@@ -81,13 +75,8 @@ export function Pane({ tabId, sessionId, style, split, focused, broadcast }: Pro
 
 function PaneHead({ tabId, sessionId, title }: { tabId: string; sessionId: string; title: string }) {
   const menu = useItemMenu();
-  // Read while the menu is open (opening re-renders), so it is current without subscribing every header to the tree.
-  // A move with no pane on that side is left out (A-09); a split pane always has a neighbour.
-  const t = menu.openFor !== null ? treeFor(tabId) : null;
-  const items: MenuItem[] = MOVES.flatMap(([e, label]) => {
-    const to = t ? neighbor(t, sessionId, e) : null;
-    return to ? [{ id: e, label, onClick: () => movePane(tabId, sessionId, to, e) }] : [];
-  });
+  // Read while the menu is open (opening re-renders); a split pane always has a neighbour.
+  const items = menu.openFor !== null ? paneMoves(tabId, sessionId) : [];
   return (
     // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- the header's right-click is a pointer shortcut for its ⋯ menu; Shift+F10 on its buttons opens it
     <div className="pane-head" onContextMenu={menu.onContextMenu()} onKeyDown={(e) => void menu.onKey("", e)}>

@@ -551,7 +551,11 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   - **One list.** A surface's ⋯ menu and its context menu render from one item list
     (`ui/src/app/ItemMenu.tsx`: `useItemMenu` + `ItemMenu`, through the one-menu registry); never a
     second array of the same items.
-  - **Terminal.** Copy, Paste, Select all, Clear, Find… only; the shell's own keys still win (A-06).
+  - **Terminal.** Copy, Paste, Paste selection (only with a selection), Select all, Clear, Find…, then the tab's
+    Split right / Split down / Broadcast… and the pane's Move items (P97). With Settings › Terminal › "Right-click
+    pastes" on, right-click pastes and Shift+right-click opens the menu. The shell's own keys still win (A-06): only
+    Shift+F10 and the Menu key open it from the keyboard, and a hint shows only a key that works there (⌘C / ⌘V on
+    macOS, the find key). Copy, Paste, Select all and Clear are also palette commands.
 
   **Why:** owner asked for right-click everywhere it is intuitive; one item list per surface keeps
   the ⋯ menu, context menu and palette in step. Owner, 2026-11-19. `review`

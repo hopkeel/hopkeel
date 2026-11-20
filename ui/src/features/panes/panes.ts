@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { tabSessions, useSessions, type Target } from "../../state/sessions";
 import { useUi } from "../../state/ui";
+import type { MenuItem } from "../../app/ItemMenu";
 
 export type PaneNode =
   | { kind: "leaf"; sessionId: string }
@@ -245,6 +246,22 @@ export function focusNeighbor(sessionId: string, edge: Edge): boolean {
   return true;
 }
 
+const MOVES: readonly [Edge, string][] = [
+  ["left", "Move left"],
+  ["right", "Move right"],
+  ["top", "Move up"],
+  ["bottom", "Move down"],
+];
+/** A pane's Move items, for its header's ⋯ menu and its terminal's menu; a move with no pane on that side is left
+ * out (A-09). Read when a menu opens, so it is current without subscribing to the tree. */
+export function paneMoves(tabId: string, sessionId: string): MenuItem[] {
+  const t = treeFor(tabId);
+  return MOVES.flatMap(([e, label]) => {
+    const to = t ? neighbor(t, sessionId, e) : null;
+    return to ? [{ id: e, label, onClick: () => movePane(tabId, sessionId, to, e) }] : [];
+  });
+}
+
 /** Each pane's xterm paste (its own bracketed-paste mode), registered by TerminalView. */
 const pasters = new Map<string, (text: string) => void>();
 export function registerPaster(id: string, paste: (text: string) => void) {
@@ -261,7 +278,7 @@ export function pasteInput(from: string, text: string) {
   for (const t of otherTargets(from)) pasters.get(t)?.(text);
 }
 /** The tab's other broadcast targets whose session is up, when `from` is a target; else none. */
-function otherTargets(from: string): string[] {
+export function otherTargets(from: string): string[] {
   const { sessions } = useSessions.getState();
   const tab = sessions[from]?.tab;
   const targets = (tab && usePanes.getState().broadcast[tab]) || [];
