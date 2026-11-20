@@ -72,11 +72,13 @@
   animation: none;
 }
 
+/* Centred by margins, not translate(-50%): a transform's half-pixel offset blurs text in WebKitGTK. The 8% bottom
+   inset lifts the centre to 46%. */
 .co-center {
   position: absolute;
-  left: 50%;
-  top: 46%;
-  transform: translate(-50%, -50%);
+  inset: 0 0 8%;
+  margin: auto;
+  height: fit-content;
   width: min(900px, calc(100% - 48px));
   display: flex;
   flex-direction: column;

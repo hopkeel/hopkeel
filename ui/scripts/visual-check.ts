@@ -57,10 +57,7 @@ const ACCEPTED: [RegExp, string][] = [
   [/^WRAP: td\.mono\.ht-route /, "a route wraps at its hop separators when the flyover narrows the list"],
 ];
 /** Real findings another task owns: printed, not failing until that task lands; then delete the entry. */
-const EXPECTED: [RegExp, string][] = [
-  // Task B owns the fix (prompts.css .dlg centring with translate(-50%, -50%) and the connect overlay).
-  [/^FRACTIONAL: div(#\S+)?\.(dlg|co-center)\b/, "Task B: off-pixel dialog/overlay boxes blur text in WebKitGTK"],
-];
+const EXPECTED: [RegExp, string][] = [];
 
 /** The selftest fixture's must-fire and must-not-fire findings. */
 const MUST = [

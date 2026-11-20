@@ -290,8 +290,11 @@
 .set-toast:not(:empty) {
   position: fixed;
   bottom: 24px;
-  left: 50%;
-  transform: translateX(-50%);
+  /* Centred by margins: translateX(-50%) blurs text on half pixels in WebKitGTK. */
+  left: 0;
+  right: 0;
+  margin-inline: auto;
+  width: fit-content;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: 8px;

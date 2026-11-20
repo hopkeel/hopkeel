@@ -484,7 +484,7 @@ textarea {
 
 /* Editors */
 .dlg-wide {
-  width: min(860px, calc(100vw - 32px));
+  --dlg-w: 860px;
 }
 .editor {
   display: flex;

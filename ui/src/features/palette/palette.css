@@ -1,8 +1,8 @@
 .palette {
   position: fixed;
-  top: 18%;
-  left: 50%;
-  transform: translateX(-50%);
+  /* Whole pixels, no transform (see .dlg in prompts.css). */
+  top: round(down, 18%, 1px);
+  left: max(16px, round(down, calc(50% - 280px), 1px));
   width: min(560px, calc(100vw - 32px));
   box-sizing: border-box;
   background: var(--surface);

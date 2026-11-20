@@ -4,14 +4,17 @@
   top: 40px; /* leaves the title bar usable for dragging and the window buttons */
   background: rgba(0, 0, 0, 0.55);
 }
+/* Placed on whole pixels with no transform: a translate(-50%) centre lands on half pixels and WebKitGTK blurs the
+   text. The top is fixed, not centred on the dialog's height, which can be fractional. */
 .dlg {
+  --dlg-w: 540px;
+  --dlg-top: max(56px, round(down, 14vh, 1px)); /* 56 px: clear of the 40 px title bar */
   position: fixed;
   z-index: 21; /* over the title bar (z-index 20) when a tall dialog reaches it */
-  top: 50%;
-  left: 50%;
-  transform: translate(-50%, -50%);
-  width: min(540px, calc(100vw - 32px));
-  max-height: 90vh;
+  top: var(--dlg-top);
+  left: max(16px, round(down, calc(50% - var(--dlg-w) / 2), 1px));
+  width: min(var(--dlg-w), calc(100vw - 32px));
+  max-height: calc(100vh - var(--dlg-top) - 16px);
   overflow: auto;
   box-sizing: border-box;
   background: var(--surface);
