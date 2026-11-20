@@ -366,7 +366,8 @@ export function App() {
     body = (
       <>
         <Shell onOpenPalette={() => setPalette(true)} />
-        {palette && <CommandPalette onClose={() => setPalette(false)} />}
+        {/* Mounted closed too, so its close can play (it shrinks back into the pill). */}
+        <CommandPalette open={palette} onClose={() => setPalette(false)} />
         <WorkingOverlay />
       </>
     );

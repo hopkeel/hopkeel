@@ -333,6 +333,9 @@ const M2_SCENES = [
   "local-tab-docker",
   "local-tab-docker-missing",
   "local-tab-docker-denied",
+  // Task K: the palette over db-1's terminal.
+  "palette",
+  "palette-mid",
   // Task E: the host editor's new sections, each at the 480 px and the 380 px flyover.
   ...[
     "ed-env-table",
@@ -388,6 +391,7 @@ const ED_PROD = {
 };
 const M2_RESULTS: Record<string, unknown> = {
   list_hosts: SCENE === "hosts-long" ? [...HOSTS, DB1, LONG] : ED ? [...HOSTS, DB1, BASTION, JUMP_DB] : [...HOSTS, DB1],
+  list_snippets: [], // the palette lists snippets
   get_host: {
     ...(TOTP_RESULTS.get_host as object),
     id: "h-db-1",

@@ -1,6 +1,8 @@
+/* Whole pixels, no transform at rest (see .dlg in prompts.css). The inline style places it under the title-bar pill
+   (place.ts); these are the fallback when there is no pill to measure. */
 .palette {
   position: fixed;
-  /* Whole pixels, no transform (see .dlg in prompts.css). */
+  z-index: 21; /* over the title bar, where it starts as the pill */
   top: round(down, 18%, 1px);
   left: max(16px, round(down, calc(50% - 280px), 1px));
   width: min(560px, calc(100vw - 32px));
@@ -62,4 +64,55 @@
 .pal-item[aria-disabled="true"] {
   color: var(--text-dim);
   cursor: default;
+}
+
+/* Motion (board M2PaletteMotion, P90): the box grows out of the pill (its rect relative to the box, --pal-*, from
+   place.ts) by a translate and a clip, in 180 ms, and shrinks back in 120 ms. Its content fades in over the last
+   100 ms and out over the first 60. At rest: no transform. The resting clip reaches past the box so its shadow shows;
+   without --pal-* (no pill) the start is the box itself, so only the content fades. Reduced motion: a 100 ms fade. */
+.palette {
+  --pal-dx: 0px;
+  --pal-dy: 0px;
+  --pal-pw: 100%;
+  --pal-ph: 100%;
+}
+.palette > * {
+  transition: opacity 100ms linear 80ms;
+}
+.palette:is([data-starting-style], [data-ending-style]) > * {
+  opacity: 0;
+}
+.palette[data-ending-style] > * {
+  transition: opacity 60ms linear;
+}
+.pal-overlay[data-ending-style] {
+  transition-duration: var(--motion-fast);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .palette {
+    clip-path: inset(-64px -64px -96px -64px round 14px);
+    transition:
+      transform var(--motion-base) var(--ease-out),
+      clip-path var(--motion-base) var(--ease-out);
+  }
+  .palette:is([data-starting-style], [data-ending-style]) {
+    transform: translate(var(--pal-dx), var(--pal-dy));
+    clip-path: inset(0 calc(100% - var(--pal-pw)) calc(100% - var(--pal-ph)) 0 round 14px);
+  }
+  .palette[data-ending-style] {
+    transition-duration: var(--motion-fast);
+    transition-timing-function: var(--ease-in);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .palette {
+    transition: opacity var(--motion-base) linear;
+  }
+  .palette:is([data-starting-style], [data-ending-style]) {
+    opacity: 0;
+  }
+}
+/* The note (why it is greyed, or what it acts on) sits right after the label; the shortcut stays at the end. */
+.pal-item .dim {
+  flex: 1;
 }

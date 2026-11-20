@@ -605,12 +605,42 @@ function settingsKeys(): Scene {
   };
 }
 
+// ── Task K: the palette grown out of the title-bar pill, over db-1's terminal (Browse files names it); at rest, and
+// (palette-mid) caught mid-growth by the runner ──────────────────────────────────────────────────────────────────
+function palette(scene: string): Scene {
+  const id = st().open({ hostId: "h-db-1" }, "db-1");
+  up(id, ["bastion-eu", "db-1"]);
+  // Two frames after opening, every finite animation is held at the board's 90 ms frame.
+  const hold = (ready: () => void) =>
+    settled(() => {
+      for (const a of document.getAnimations())
+        if (a.effect?.getTiming().iterations !== Infinity) {
+          a.pause();
+          a.currentTime = 90;
+        }
+      ready();
+    });
+  return {
+    focus: id,
+    after: (ready) =>
+      when(".cmd-pill", () => {
+        press(document.body, "k", true);
+        if (scene === "palette-mid") return when(".palette", () => hold(ready));
+        when<HTMLInputElement>(".palette input", (input) => {
+          type(input, "browse");
+          settled(ready);
+        });
+      }),
+  };
+}
+
 /** The M2 scene for `scene`, or null for an older board's scene. */
 export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("tabs-overflow")) return tabsOverflow(scene);
   if (scene === "fields") return fields();
   if (scene === "toasts") return toasts();
   if (scene === "settings-keys") return settingsKeys();
+  if (scene === "palette" || scene === "palette-mid") return palette(scene);
   if (scene.startsWith("flyover-")) return flyover(scene);
   if (/^connect-(lost|retry|gaveup)(-split|-stacked)?$/.test(scene)) return connect(scene);
   if (scene.startsWith("xfer")) return transfers(scene);

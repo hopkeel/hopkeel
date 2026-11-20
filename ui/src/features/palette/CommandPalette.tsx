@@ -1,5 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
+import { useReducedMotion } from "../../theme/reducedMotion";
+import { placePalette } from "./place";
 import { useHosts } from "../../state/hosts";
 import { hasTab, useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
@@ -142,7 +144,54 @@ export function buildItems(
   return items.slice(0, CAP).sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section));
 }
 
-export function CommandPalette({ onClose }: { onClose: () => void }) {
+/**
+ * The command palette. It stays mounted closed so Base UI can play its close: it grows out of the title-bar pill and
+ * shrinks back into it (motion in palette.css). Each opening starts afresh (the popup's state unmounts with it).
+ */
+export function CommandPalette({ open = true, onClose }: { open?: boolean; onClose: () => void }) {
+  return (
+    <Dialog.Root open={open} modal={DIALOG_MODAL} onOpenChange={(o) => !o && onClose()}>
+      <Dialog.Portal>
+        <Dialog.Backdrop className="dlg-overlay pal-overlay" />
+        <PalettePopup onClose={onClose} />
+      </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+/** The pill's rect and the window width, read as the palette opens and when the window resizes. */
+const measure = () => ({
+  pill: document.querySelector(".cmd-pill")?.getBoundingClientRect() ?? null,
+  windowWidth: window.innerWidth,
+});
+
+/** Where the palette rests and grows from, as inline style (null style: the stylesheet's place, no growth). */
+function usePlacement() {
+  const reduced = useReducedMotion();
+  const [at, setAt] = useState(measure);
+  useEffect(() => {
+    const onResize = () => setAt(measure());
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+  const place = placePalette(at.pill, at.windowWidth, reduced);
+  if (!place) return undefined;
+  const { left, top, width, grow } = place;
+  return {
+    left,
+    top,
+    width,
+    ...(grow && {
+      "--pal-dx": `${grow.dx}px`,
+      "--pal-dy": `${grow.dy}px`,
+      "--pal-pw": `${grow.w}px`,
+      "--pal-ph": `${grow.h}px`,
+    }),
+  } as CSSProperties; // custom properties are not in CSSProperties' keys
+}
+
+function PalettePopup({ onClose }: { onClose: () => void }) {
+  const style = usePlacement();
   const hosts = useHosts((s) => s.hosts);
   const snippets = useSnippets((s) => s.snippets);
   const refreshSnippets = useSnippets((s) => s.refresh);
@@ -176,72 +225,68 @@ export function CommandPalette({ onClose }: { onClose: () => void }) {
   }
 
   return (
-    <Dialog.Root open modal={DIALOG_MODAL} onOpenChange={(o) => !o && onClose()}>
-      <Dialog.Portal>
-        <Dialog.Backdrop className="dlg-overlay" />
-        <Dialog.Popup
-          className="palette"
-          // A command may have opened a dialog or focused a terminal: once the palette is gone, restore the opener
-          // only if focus fell to body. Base UI asks for the target before removal, so the check is deferred.
-          finalFocus={() => {
-            clearTimeout(restore.current);
-            restore.current = setTimeout(() => {
-              if (opener.current?.isConnected && document.activeElement === document.body) opener.current.focus();
-            });
-            return false;
-          }}
-        >
-          <Dialog.Title className="sr">Command palette</Dialog.Title>
-          <input
-            role="combobox"
-            aria-expanded="true"
-            aria-controls="palette-list"
-            aria-autocomplete="list"
-            aria-label="Search hosts and actions or enter user@host"
-            aria-activedescendant={items[cur] ? `pal-${items[cur].id}` : undefined}
-            placeholder="Search hosts and actions, or type user@host:port"
-            value={query}
-            autoFocus
-            onChange={(e) => {
-              setQuery(e.target.value);
-              setAt(0);
-            }}
-            onKeyDown={onKey}
-          />
-          <div id="palette-list" role="listbox" aria-label="Results">
-            {(["Quick connect", "Hosts", "Actions"] as const).map((sec) => {
-              const rows = items.map((it, i) => ({ it, i })).filter((r) => r.it.section === sec);
-              return (
-                rows.length > 0 && (
-                  <div key={sec} role="group" aria-labelledby={`pal-h-${sec}`}>
-                    <div className="pal-head" id={`pal-h-${sec}`} role="presentation">
-                      {sec}
-                    </div>
-                    {rows.map(({ it, i }) => (
-                      // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus -- combobox pattern: focus stays in the input, which drives the options via aria-activedescendant
-                      <div
-                        key={it.id}
-                        role="option"
-                        id={`pal-${it.id}`}
-                        aria-selected={i === cur}
-                        aria-disabled={it.disabled || undefined}
-                        className="pal-item"
-                        onMouseMove={() => setAt(i)}
-                        onClick={() => run(it)}
-                      >
-                        <span>{it.label}</span>
-                        {it.note && <span className="dim">{it.note}</span>}
-                        {it.shortcut && <kbd>{it.shortcut}</kbd>}
-                      </div>
-                    ))}
+    <Dialog.Popup
+      className="palette"
+      style={style}
+      // A command may have opened a dialog or focused a terminal: once the palette is gone, restore the opener
+      // only if focus fell to body. Base UI asks for the target before removal, so the check is deferred.
+      finalFocus={() => {
+        clearTimeout(restore.current);
+        restore.current = setTimeout(() => {
+          if (opener.current?.isConnected && document.activeElement === document.body) opener.current.focus();
+        });
+        return false;
+      }}
+    >
+      <Dialog.Title className="sr">Command palette</Dialog.Title>
+      <input
+        role="combobox"
+        aria-expanded="true"
+        aria-controls="palette-list"
+        aria-autocomplete="list"
+        aria-label="Search hosts and actions or enter user@host"
+        aria-activedescendant={items[cur] ? `pal-${items[cur].id}` : undefined}
+        placeholder="Search hosts and actions, or type user@host:port"
+        value={query}
+        autoFocus
+        onChange={(e) => {
+          setQuery(e.target.value);
+          setAt(0);
+        }}
+        onKeyDown={onKey}
+      />
+      <div id="palette-list" role="listbox" aria-label="Results">
+        {(["Quick connect", "Hosts", "Actions"] as const).map((sec) => {
+          const rows = items.map((it, i) => ({ it, i })).filter((r) => r.it.section === sec);
+          return (
+            rows.length > 0 && (
+              <div key={sec} role="group" aria-labelledby={`pal-h-${sec}`}>
+                <div className="pal-head" id={`pal-h-${sec}`} role="presentation">
+                  {sec}
+                </div>
+                {rows.map(({ it, i }) => (
+                  // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus -- combobox pattern: focus stays in the input, which drives the options via aria-activedescendant
+                  <div
+                    key={it.id}
+                    role="option"
+                    id={`pal-${it.id}`}
+                    aria-selected={i === cur}
+                    aria-disabled={it.disabled || undefined}
+                    className="pal-item"
+                    onMouseMove={() => setAt(i)}
+                    onClick={() => run(it)}
+                  >
+                    <span>{it.label}</span>
+                    {it.note && <span className="dim">{it.note}</span>}
+                    {it.shortcut && <kbd>{it.shortcut}</kbd>}
                   </div>
-                )
-              );
-            })}
-            {!items.length && <p className="pal-empty">No matches</p>}
-          </div>
-        </Dialog.Popup>
-      </Dialog.Portal>
-    </Dialog.Root>
+                ))}
+              </div>
+            )
+          );
+        })}
+        {!items.length && <p className="pal-empty">No matches</p>}
+      </div>
+    </Dialog.Popup>
   );
 }

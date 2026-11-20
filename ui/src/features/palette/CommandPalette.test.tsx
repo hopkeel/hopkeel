@@ -148,3 +148,34 @@ it("Enter during IME composition does not run", async () => {
   fireEvent.keyDown(input, { key: "Enter", isComposing: true });
   expect(Object.keys(useSessions.getState().sessions)).toHaveLength(0);
 });
+
+it("opens at the title-bar pill: whole-pixel place under it and the pill's rect to grow from; reduced motion fades", async () => {
+  const rect = { left: 960, top: 6, width: 250, height: 28, right: 1210, bottom: 34, x: 960, y: 6 };
+  const spy = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    return {
+      ...(this.classList.contains("cmd-pill") ? rect : { left: 0, top: 0, width: 0, height: 0 }),
+      toJSON: () => ({}),
+    } as DOMRect; // only the fields placePalette reads
+  });
+  vi.stubGlobal("innerWidth", 1400);
+  await openPalette();
+  const box = screen.getByRole("dialog", { name: "Command palette" });
+  expect(box.style).toMatchObject({ left: "805px", top: "40px", width: "560px" });
+  expect(box.style.getPropertyValue("--pal-dx")).toBe("155px");
+  expect(box.style.getPropertyValue("--pal-dy")).toBe("-34px");
+  expect(box.style.getPropertyValue("--pal-pw")).toBe("250px");
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull());
+  // Reduced motion: the same place, nothing to grow from.
+  vi.stubGlobal("matchMedia", (q: string) => ({
+    matches: q.includes("reduce"),
+    addEventListener: () => {},
+    removeEventListener: () => {},
+  }));
+  await userEvent.keyboard("{Control>}k{/Control}");
+  const again = await screen.findByRole("dialog", { name: "Command palette" });
+  expect(again.style.left).toBe("805px");
+  expect(again.style.getPropertyValue("--pal-dx")).toBe("");
+  spy.mockRestore();
+  vi.unstubAllGlobals();
+});

@@ -103,11 +103,15 @@ const SCENES: [string, number, number, string?][] = [
       [`${s}-380`, 1400, 820, hover],
     ];
   }),
-  // Task K: the shortcut list.
+  // Task K: the shortcut list; the palette at rest under the pill (wide, odd and narrow windows) and mid-growth.
   ["settings-keys", 1400, 820],
+  ["palette", 1400, 820],
+  ["palette", 1367, 769],
+  ["palette", 860, 700],
+  ["palette-mid", 1400, 820],
 ];
 
-/** Scenes captured mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it only binds at rest). */
+/** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */
 const MID = new Set(["palette-mid"]);
 /** At rest: no finite animation or transition still running (spinners and pulses loop forever, so they are left out). */
 const SETTLED =
@@ -334,12 +338,8 @@ async function main(): Promise<number> {
     }
     await sleep(600); // the docker poll settles
     let resting = true;
-    if (MID.has(scene)) {
-      // A frame mid-transition (the board's 90 ms): every finite animation paused there. FRACTIONAL is exempt below.
-      await evaluate(
-        "document.getAnimations().forEach((a) => { if (a.effect?.getTiming().iterations !== Infinity) { a.pause(); a.currentTime = 90; } })",
-      );
-    } else resting = await until(SETTLED, 3000);
+    // A mid-transition scene holds its own frame (paused animations); FRACTIONAL is exempt for it below.
+    if (!MID.has(scene)) resting = await until(SETTLED, 3000);
     // The checker's root is #root by default; portaled dialogs and menus live beside it, so check the whole body.
     // An open modal marks the rest of the page aria-hidden, which the checker reads as decoration and skips: unmark
     // what holds controls (decoration never does; no visual change) so the page under a dialog is checked too.
