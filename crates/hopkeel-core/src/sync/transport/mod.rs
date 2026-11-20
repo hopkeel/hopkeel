@@ -19,6 +19,9 @@ pub use ssh::dial_strict;
 use crate::ssh::Connection;
 use crate::{CoreError, Result};
 
+/// A read or write that makes no progress for this long fails (both transports).
+pub const IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
 const SSH_PREFIX: &str = "hopkeel-ssh";
 const HTTPS_PREFIX: &str = "hopkeel-https";
 
@@ -91,6 +94,11 @@ fn has_control(s: &str) -> bool {
         })
 }
 
+/// Userinfo holding a password: a `:`, literal or percent-encoded.
+fn has_password(user: &str) -> bool {
+    user.contains(':') || user.to_ascii_lowercase().contains("%3a")
+}
+
 /// Splits `user@rest` on the last `@`; an empty user is refused.
 fn user_at(s: &str) -> Result<(Option<String>, &str)> {
     match s.rsplit_once('@') {
@@ -115,7 +123,7 @@ impl RemoteUrl {
                 "https" => {
                     let (user, hp) = user_at(auth)?;
                     // Credentials never live in the URL (and never in an error).
-                    if user.as_deref().is_some_and(|u| u.contains(':')) {
+                    if user.as_deref().is_some_and(has_password) {
                         return Err(bad("https URLs must not carry a password"));
                     }
                     let (host, _) = host_port(hp)?;
@@ -126,6 +134,9 @@ impl RemoteUrl {
                 }
                 "ssh" => {
                     let (user, hp) = user_at(auth)?;
+                    if user.as_deref().is_some_and(has_password) {
+                        return Err(bad("ssh URLs must not carry a password"));
+                    }
                     let (host, port) = host_port(hp)?;
                     if path.len() < 2 {
                         return Err(bad("no repository path"));
@@ -142,13 +153,27 @@ impl RemoteUrl {
             };
         }
         // scp-style `[user@]host:path`: a colon before any slash, and not a Windows drive (`C:\`).
-        let drive =
-            s.len() >= 2 && s.as_bytes()[1] == b':' && s.as_bytes()[0].is_ascii_alphabetic();
+        let b = s.as_bytes();
+        let drive = b.len() >= 3
+            && b[0].is_ascii_alphabetic()
+            && b[1] == b':'
+            && matches!(b[2], b'\\' | b'/');
         match s.split_once(':') {
             Some((auth, path)) if !auth.contains(['/', '\\']) && !drive => {
                 let (user, host) = user_at(auth)?;
                 if host.is_empty() || path.is_empty() {
                     return Err(bad("expected [user@]host:path"));
+                }
+                // `user:pass@host:path` splits at the first colon; refuse rather than guess.
+                let first = path.split('/').next().unwrap_or("");
+                if user.as_deref().is_some_and(has_password)
+                    || (user.is_none() && first.contains('@'))
+                {
+                    return Err(bad("ssh URLs must not carry a password"));
+                }
+                // git-upload-pack would read it as an option.
+                if path.starts_with('-') {
+                    return Err(bad("repository path must not start with '-'"));
                 }
                 Ok(RemoteUrl::Ssh {
                     user,
@@ -242,6 +267,8 @@ struct Entry {
     agent: OnceLock<std::result::Result<ureq::Agent, String>>,
     /// Credentials `git credential fill` gave for this call.
     helper: Mutex<Option<https::Filled>>,
+    /// The `git` binary the credential helper runs through (tests substitute a stub).
+    git: String,
 }
 
 impl Entry {
@@ -284,7 +311,11 @@ impl Drop for CtxGuard {
 
 /// Register `ctx` for one call; returns the URL to give libgit2.
 pub fn with_ctx(ctx: impl Into<Arc<TransportCtx>>) -> (String, CtxGuard) {
-    let ctx = ctx.into();
+    register(ctx.into(), "git".into())
+}
+
+/// `with_ctx` with the `git` binary for the credential helper.
+fn register(ctx: Arc<TransportCtx>, git: String) -> (String, CtxGuard) {
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
     let url = match &ctx.url {
         RemoteUrl::Local(p) => p.display().to_string(),
@@ -301,6 +332,7 @@ pub fn with_ctx(ctx: impl Into<Arc<TransportCtx>>) -> (String, CtxGuard) {
         failure: Mutex::new(None),
         agent: OnceLock::new(),
         helper: Mutex::new(None),
+        git,
     });
     CTXS.lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -365,6 +397,12 @@ mod tests {
             ssh(Some("git"), "example.com", 22, "team/vault.git")
         );
         assert_eq!(ok("host:~/v.git"), ssh(None, "host", 22, "~/v.git"));
+        // A one-letter host is not a Windows drive.
+        assert_eq!(ok("h:v.git"), ssh(None, "h", 22, "v.git"));
+        assert_eq!(
+            ok("C:/vaults/v.git"),
+            RemoteUrl::Local("C:/vaults/v.git".into())
+        );
         assert_eq!(
             ok("ssh://git@example.com:2222/srv/vault.git"),
             ssh(Some("git"), "example.com", 2222, "/srv/vault.git")
@@ -427,6 +465,14 @@ mod tests {
             "https://h/v%0D.git",
             "https://h/v%00",
             "https://h/v%7f",
+            // Passwords in ssh URLs, and an encoded `:` in https userinfo.
+            "ssh://u:p@h/v.git",
+            "u:p@h:v.git",
+            "https://u%3Ap@h/v.git",
+            "https://u%3ap@h/v.git",
+            // A repo path that git-upload-pack would read as an option.
+            "h:-oProxyCommand=x",
+            "git@h:--upload-pack=x",
         ] {
             assert!(
                 matches!(RemoteUrl::parse(bad), Err(CoreError::InvalidInput(_))),

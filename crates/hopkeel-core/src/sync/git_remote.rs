@@ -1,4 +1,5 @@
 //! [`SyncProvider`] over git: libgit2 with the Hopkeel transports, or its local transport.
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -18,9 +19,19 @@ const FETCHED: &str = "refs/hopkeel/fetched/";
 /// The one file in a `push_ref` payload commit (ruling S5).
 const DATA: &str = "data";
 
+/// One fetch may bring in at most this many bytes; above it the fetch is aborted.
+pub const MAX_FETCH_BYTES: u64 = 512 << 20;
+/// `fetch_refs` refuses a prefix holding more refs than this.
+pub const MAX_REFS: usize = 64;
+/// A `push_ref` payload is at most this big; larger ones are never pushed or returned.
+pub const MAX_REF_BYTES: usize = 64 << 10;
+
 /// A git remote reached through [`TransportCtx`].
 pub struct GitRemote {
     ctx: Arc<TransportCtx>,
+    max_fetch: u64,
+    /// Runs between a push's check of the remote and its send (tests move the remote there).
+    before_push: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 /// A throwaway bare repo for remote operations that have no store; removed on drop.
@@ -49,10 +60,29 @@ fn remote_tip(remote: &Remote<'_>, name: &str) -> Result<Option<Oid>> {
         .map(|h| h.oid()))
 }
 
-fn fetch_opts() -> FetchOptions<'static> {
+/// No tags, and aborted once more than `cap` bytes have come in (`over` is then set).
+fn fetch_opts(cap: u64, over: &Cell<bool>) -> FetchOptions<'_> {
+    let mut cb = RemoteCallbacks::new();
+    cb.transfer_progress(move |p| {
+        let ok = (p.received_bytes() as u64) <= cap;
+        if !ok {
+            over.set(true);
+        }
+        ok
+    });
     let mut o = FetchOptions::new();
     o.download_tags(AutotagOption::None);
+    o.remote_callbacks(cb);
     o
+}
+
+/// The error for a fetch the byte cap stopped, or `e`.
+fn capped(over: &Cell<bool>, cap: u64, e: git2::Error) -> CoreError {
+    if over.get() {
+        CoreError::Remote(format!("the fetch exceeds {} MiB", cap >> 20))
+    } else {
+        e.into()
+    }
 }
 
 /// `name` must be a valid ref under `refs/hopkeel/`, and not one Hopkeel keeps for itself.
@@ -78,32 +108,50 @@ fn payload(repo: &Repository, id: Oid) -> Option<Vec<u8>> {
         return None;
     }
     let blob = repo.find_blob(tree.get_name(DATA)?.id()).ok()?;
-    Some(blob.content().to_vec())
+    (blob.size() <= MAX_REF_BYTES).then(|| blob.content().to_vec())
 }
 
 /// `rejected` text from the server that means "fetch first".
 fn behind(msg: &str) -> bool {
-    ["fast-forward", "fastforward", "fetch first", "stale"]
-        .iter()
-        .any(|m| msg.contains(m))
+    [
+        "fast-forward",
+        "fastforward",
+        "fetch first",
+        "stale",
+        "cannot lock ref",
+        "but expected",
+    ]
+    .iter()
+    .any(|m| msg.contains(m))
 }
 
 impl GitRemote {
     pub fn new(ctx: TransportCtx) -> GitRemote {
-        GitRemote { ctx: Arc::new(ctx) }
+        GitRemote {
+            ctx: Arc::new(ctx),
+            max_fetch: MAX_FETCH_BYTES,
+            before_push: None,
+        }
+    }
+
+    /// Run `f` between a push's check of the remote and its send. For tests only.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn before_push(mut self, f: impl Fn() + Send + Sync + 'static) -> GitRemote {
+        self.before_push = Some(Box::new(f));
+        self
     }
 
     /// Run `f` with the libgit2 URL for this remote. A typed failure the transport recorded
-    /// (401, TLS, redirect) wins over libgit2's flattened text.
+    /// (401, TLS, redirect, timeout) wins over libgit2's flattened text.
     fn call<T>(&self, f: impl FnOnce(&str) -> Result<T>) -> Result<T> {
         register_transports()?;
         let (url, guard) = with_ctx(self.ctx.clone());
         f(&url).map_err(|e| guard.take_failure().unwrap_or(e))
     }
 
-    /// Push `specs` from `repo`; the server's per-ref refusal, if any.
-    fn push_specs(repo: &Repository, url: &str, specs: &[String]) -> Result<Option<String>> {
-        let mut remote = repo.remote_anonymous(url)?;
+    /// Push `specs` over `remote` (connected or not); the server's per-ref refusal, if any.
+    fn push_on(remote: &mut Remote<'_>, specs: &[String]) -> Result<Option<String>> {
         let mut rejected = None;
         {
             let mut cb = RemoteCallbacks::new();
@@ -125,6 +173,13 @@ impl GitRemote {
         }
         Ok(rejected)
     }
+
+    /// The remote's `main` as advertised now, over a fresh connection.
+    fn main_now(url: &str) -> Result<Option<Oid>> {
+        let mut remote = Remote::create_detached(url)?;
+        remote.connect(Direction::Fetch)?;
+        remote_tip(&remote, MAIN)
+    }
 }
 
 impl SyncProvider for GitRemote {
@@ -133,11 +188,14 @@ impl SyncProvider for GitRemote {
     fn fetch(&self, s: &mut GitStore) -> Result<Option<ChangeId>> {
         let tip = self.call(|url| {
             let mut remote = s.repo().remote_anonymous(url)?;
-            remote.fetch(
-                &[format!("+{MAIN}:{INCOMING}")],
-                Some(&mut fetch_opts()),
-                None,
-            )?;
+            let over = Cell::new(false);
+            remote
+                .fetch(
+                    &[format!("+{MAIN}:{INCOMING}")],
+                    Some(&mut fetch_opts(self.max_fetch, &over)),
+                    None,
+                )
+                .map_err(|e| capped(&over, self.max_fetch, e))?;
             // The advertised refs stay readable after the fetch disconnects.
             remote_tip(&remote, MAIN)
         })?;
@@ -159,12 +217,13 @@ impl SyncProvider for GitRemote {
         let repo = s.repo();
         let head = Oid::from_str(&head.0)?;
         self.call(|url| {
+            // One connection for the check and the push: libgit2 sends the advertised id as the
+            // old value, so receive-pack refuses if `main` moved in between (compare-and-swap).
+            // A local-path remote is the exception: libgit2's local transport writes the ref
+            // without comparing.
             let mut remote = repo.remote_anonymous(url)?;
             remote.connect(Direction::Push)?;
             let tip = remote_tip(&remote, MAIN)?;
-            remote.disconnect()?;
-            // shortcut: the lease is checked, then the push sent; libgit2 has no atomic lease, so
-            // a write landing in between is overwritten. Upgrade if the window ever matters.
             let force = match force_with_lease {
                 Some(lease) => {
                     if tip.map(|t| t.to_string()).as_deref() != Some(lease.0.as_str()) {
@@ -185,14 +244,25 @@ impl SyncProvider for GitRemote {
                     false
                 }
             };
+            if let Some(f) = &self.before_push {
+                f();
+            }
             let spec = format!("{}{head}:{MAIN}", if force { "+" } else { "" });
-            match Self::push_specs(repo, url, &[spec]) {
+            match Self::push_on(&mut remote, &[spec]) {
                 Err(CoreError::Store(m)) | Err(CoreError::Conflict(m)) if behind(&m) => {
                     Ok(PushOutcome::RemoteAhead)
                 }
                 Err(e) => Err(e),
                 Ok(Some(m)) if behind(&m) => Ok(PushOutcome::RemoteAhead),
-                Ok(Some(m)) => Ok(PushOutcome::Rejected(m)),
+                // receive-pack reports a lost compare-and-swap only as "failed to update ref":
+                // the remote having moved since the check is what tells it apart.
+                Ok(Some(m)) => {
+                    if Self::main_now(url)? != tip {
+                        Ok(PushOutcome::RemoteAhead)
+                    } else {
+                        Ok(PushOutcome::Rejected(m))
+                    }
+                }
                 Ok(None) => Ok(PushOutcome::Pushed),
             }
         })
@@ -209,15 +279,17 @@ impl SyncProvider for GitRemote {
     }
 
     fn is_empty(&self) -> Result<bool> {
-        self.call(|url| {
-            let mut remote = Remote::create_detached(url)?;
-            remote.connect(Direction::Fetch)?;
-            Ok(remote_tip(&remote, MAIN)?.is_none())
-        })
+        self.call(|url| Ok(Self::main_now(url)?.is_none()))
     }
 
     fn push_ref(&self, s: &GitStore, name: &str, bytes: &[u8]) -> Result<()> {
         check_ref(name)?;
+        if bytes.len() > MAX_REF_BYTES {
+            return Err(CoreError::InvalidInput(format!(
+                "ref payload over {} KiB",
+                MAX_REF_BYTES >> 10
+            )));
+        }
         let repo = s.repo();
         let blob = repo.blob(bytes)?;
         let mut tb = repo.treebuilder(None)?;
@@ -226,7 +298,8 @@ impl SyncProvider for GitRemote {
         let sig = Signature::now("Hopkeel", "hopkeel@localhost")?;
         // Unsigned for now (ruling S5 allows it until a signer is wired in).
         let id = repo.commit(None, &sig, &sig, "hopkeel ref", &tree, &[])?;
-        match self.call(|url| Self::push_specs(repo, url, &[format!("+{id}:{name}")]))? {
+        let spec = format!("+{id}:{name}");
+        match self.call(|url| Self::push_on(&mut repo.remote_anonymous(url)?, &[spec]))? {
             Some(m) => Err(CoreError::Conflict(format!("remote refused {name}: {m}"))),
             None => Ok(()),
         }
@@ -242,14 +315,25 @@ impl SyncProvider for GitRemote {
         let repo = s.repo();
         let heads = self.call(|url| {
             let mut remote = repo.remote_anonymous(url)?;
-            let spec = format!("+{prefix}*:{FETCHED}*");
-            remote.fetch(&[spec], Some(&mut fetch_opts()), None)?;
-            Ok(remote
+            remote.connect(Direction::Fetch)?;
+            let heads: Vec<_> = remote
                 .list()?
                 .iter()
                 .filter(|h| h.name().starts_with(prefix))
                 .map(|h| (h.name().to_owned(), h.oid()))
-                .collect::<Vec<_>>())
+                .collect();
+            // Counted before anything is downloaded.
+            if heads.len() > MAX_REFS {
+                return Err(CoreError::Remote(format!(
+                    "more than {MAX_REFS} refs under {prefix}"
+                )));
+            }
+            let spec = format!("+{prefix}*:{FETCHED}*");
+            let over = Cell::new(false);
+            remote
+                .fetch(&[spec], Some(&mut fetch_opts(self.max_fetch, &over)), None)
+                .map_err(|e| capped(&over, self.max_fetch, e))?;
+            Ok(heads)
         })?;
         let mut out: Vec<_> = heads
             .into_iter()
@@ -270,7 +354,8 @@ impl SyncProvider for GitRemote {
     fn delete_ref(&self, name: &str) -> Result<()> {
         check_ref(name)?;
         let (_scratch, repo) = Scratch::new()?;
-        match self.call(|url| Self::push_specs(&repo, url, &[format!(":{name}")]))? {
+        let spec = format!(":{name}");
+        match self.call(|url| Self::push_on(&mut repo.remote_anonymous(url)?, &[spec]))? {
             Some(m) => Err(CoreError::Conflict(format!(
                 "remote refused deleting {name}: {m}"
             ))),
@@ -282,6 +367,102 @@ impl SyncProvider for GitRemote {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sync::transport::RemoteUrl;
+
+    /// A bare local remote and a provider for it.
+    fn local() -> (tempfile::TempDir, Repository, GitRemote) {
+        let tmp = tempfile::tempdir().unwrap();
+        let bare = Repository::init_opts(
+            tmp.path().join("r.git"),
+            git2::RepositoryInitOptions::new()
+                .bare(true)
+                .initial_head("main"),
+        )
+        .unwrap();
+        let r = GitRemote::new(TransportCtx {
+            url: RemoteUrl::Local(tmp.path().join("r.git")),
+            ssh: None,
+            https: None,
+            rt: tokio::runtime::Handle::current(),
+        });
+        (tmp, bare, r)
+    }
+
+    /// A parentless one-file commit in `repo` at `name`.
+    fn put(repo: &Repository, name: &str, file: &str, data: &[u8]) -> Oid {
+        let blob = repo.blob(data).unwrap();
+        let mut tb = repo.treebuilder(None).unwrap();
+        tb.insert(file, blob, 0o100_644).unwrap();
+        let tree = repo.find_tree(tb.write().unwrap()).unwrap();
+        let sig = Signature::now("t", "t@t").unwrap();
+        let id = repo.commit(None, &sig, &sig, "t", &tree, &[]).unwrap();
+        repo.reference(name, id, true, "t").unwrap();
+        id
+    }
+
+    /// Incompressible bytes.
+    fn noise(n: usize) -> Vec<u8> {
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        (0..n)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_fetch_over_the_byte_cap_is_refused() {
+        let (tmp, bare, mut r) = local();
+        put(&bare, MAIN, "big", &noise(200_000));
+        r.max_fetch = 50_000;
+        let mut s = GitStore::init(&tmp.path().join("s")).unwrap();
+        let e = r.fetch(&mut s).unwrap_err();
+        assert!(
+            matches!(&e, CoreError::Remote(m) if m.contains("exceeds")),
+            "{e}"
+        );
+        assert_eq!(s.get_ref(INCOMING).unwrap(), None);
+        r.max_fetch = MAX_FETCH_BYTES;
+        assert!(r.fetch(&mut s).unwrap().is_some());
+    }
+
+    #[tokio::test]
+    async fn fetch_refs_caps_payload_size_and_ref_count() {
+        let (tmp, bare, r) = local();
+        let mut s = GitStore::init(&tmp.path().join("s")).unwrap();
+        let p = "refs/hopkeel/pairing/a/";
+        put(&bare, &format!("{p}small"), DATA, b"ok");
+        put(
+            &bare,
+            &format!("{p}big"),
+            DATA,
+            &vec![b'x'; MAX_REF_BYTES + 1],
+        );
+        // An oversized payload is left out, like any other non-payload.
+        assert_eq!(
+            r.fetch_refs(&mut s, p).unwrap(),
+            vec![(format!("{p}small"), b"ok".to_vec())]
+        );
+        // And never pushed.
+        let e = r.push_ref(&s, &format!("{p}x"), &vec![0; MAX_REF_BYTES + 1]);
+        assert!(matches!(e, Err(CoreError::InvalidInput(_))), "{e:?}");
+        assert!(r
+            .push_ref(&s, &format!("{p}x"), &vec![0; MAX_REF_BYTES])
+            .is_ok());
+        // More refs than the cap under one prefix: refused before anything is fetched.
+        let q = "refs/hopkeel/pairing/b/";
+        for i in 0..=MAX_REFS {
+            put(&bare, &format!("{q}{i:03}"), DATA, b"r");
+        }
+        let e = r.fetch_refs(&mut s, q).unwrap_err();
+        assert!(
+            matches!(&e, CoreError::Remote(m) if m.contains("more than")),
+            "{e}"
+        );
+    }
 
     #[test]
     fn only_hopkeel_refs_are_accepted() {

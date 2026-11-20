@@ -12,7 +12,7 @@ use git2::transport::{Service, SmartSubtransport, SmartSubtransportStream};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
 
-use super::{lookup, Credential, Entry, RemoteUrl};
+use super::{lookup, Credential, Entry, RemoteUrl, IDLE_TIMEOUT};
 use crate::{CoreError, Result};
 
 const MAX_REDIRECTS: usize = 3;
@@ -66,7 +66,7 @@ fn follow(from: &str, location: &str) -> Result<String> {
     }
 }
 
-fn agent(ca_pem: Option<&str>) -> std::result::Result<ureq::Agent, String> {
+fn agent(ca_pem: Option<&str>, idle: Duration) -> std::result::Result<ureq::Agent, String> {
     use ureq::tls::{parse_pem, PemItem, RootCerts, TlsConfig, TlsProvider};
     let roots = match ca_pem {
         Some(pem) => {
@@ -96,6 +96,8 @@ fn agent(ca_pem: Option<&str>) -> std::result::Result<ureq::Agent, String> {
         .user_agent("git/2.0 (hopkeel)")
         .timeout_connect(Some(Duration::from_secs(15)))
         .timeout_recv_response(Some(Duration::from_secs(120)))
+        .timeout_per_read(Some(idle))
+        .timeout_per_write(Some(idle))
         .build()
         .into())
 }
@@ -117,6 +119,8 @@ fn git_credential(git: &str, op: &str, input: &str) -> Result<Zeroizing<String>>
         .args(["credential", op])
         // A GUI app has no terminal: fail instead of prompting on one.
         .env("GIT_TERMINAL_PROMPT", "0")
+        // Outside any repository: a repo's own `credential.helper` must never run.
+        .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
@@ -203,7 +207,7 @@ impl Entry {
                     let user = split_user(url).1;
                     let fields: Vec<(&str, &str)> =
                         user.iter().map(|u| ("username", u.as_str())).collect();
-                    let out = git_credential("git", "fill", &describe(url, &fields)?)?;
+                    let out = git_credential(&self.git, "fill", &describe(url, &fields)?)?;
                     let field = |k: &str| {
                         out.lines()
                             .find_map(|l| l.strip_prefix(k).map(str::to_owned))
@@ -214,6 +218,13 @@ impl Entry {
                             reason: "git credential helper gave no credentials".into(),
                         });
                     };
+                    // Goes into a header and back to the helper: no control characters.
+                    if user.contains(char::is_control) || pass.contains(char::is_control) {
+                        return Err(CoreError::AuthFailed {
+                            hop: self.host(),
+                            reason: "git credential helper gave a malformed credential".into(),
+                        });
+                    }
                     *f = Some(Filled {
                         user,
                         pass: SecretString::from(pass),
@@ -243,7 +254,7 @@ impl Entry {
         // Best effort: a helper that cannot store or forget must not fail the sync; input that
         // `describe` refuses is simply not sent.
         if let Ok(input) = describe(url, &fields) {
-            let _ = git_credential("git", if ok { "approve" } else { "reject" }, &input);
+            let _ = git_credential(&self.git, if ok { "approve" } else { "reject" }, &input);
         }
         if ok {
             filled.approved = true;
@@ -251,6 +262,14 @@ impl Entry {
             *f = None;
         }
     }
+}
+
+/// ureq reports a body timeout as an `io::Error` wrapping its own `Timeout`.
+fn timed_out(e: &std::io::Error) -> bool {
+    e.kind() == std::io::ErrorKind::TimedOut
+        || e.get_ref()
+            .and_then(|i| i.downcast_ref::<ureq::Error>())
+            .is_some_and(|u| matches!(u, ureq::Error::Timeout(_)))
 }
 
 struct Stream {
@@ -276,12 +295,16 @@ impl Stream {
                         .https
                         .as_ref()
                         .and_then(|h| h.ca_pem.as_deref()),
+                    IDLE_TIMEOUT,
                 )
             })
             .as_ref()
             .map_err(|e| CoreError::Remote(e.clone()))?;
         let auth = self.entry.authorization()?;
-        let remote = |e: ureq::Error| CoreError::Remote(e.to_string());
+        let remote = |e: ureq::Error| match e {
+            ureq::Error::Timeout(_) => CoreError::Timeout,
+            e => CoreError::Remote(e.to_string()),
+        };
         let mut url = self.url.clone();
         for _ in 0..=MAX_REDIRECTS {
             let r = match self.post {
@@ -363,7 +386,11 @@ impl Read for Stream {
                 }
             },
         };
-        resp.read(buf)
+        resp.read(buf).inspect_err(|e| {
+            if timed_out(e) {
+                self.entry.fail(CoreError::Timeout);
+            }
+        })
     }
 }
 
@@ -508,5 +535,237 @@ mod tests {
             matches!(&e, CoreError::Unavailable(m) if m == "git credential helper not found"),
             "{e}"
         );
+    }
+}
+
+/// A local TLS server (the Gitea fixture's certificate, `localhost`) for the transport tests.
+#[cfg(test)]
+mod server_tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::mpsc::{channel, Receiver};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    use git2::transport::{Service, SmartSubtransport};
+
+    use super::super::{register, Credential, HttpsCtx, RemoteUrl, TransportCtx};
+    use super::*;
+
+    fn ca_dir() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/gitea/ca")
+    }
+
+    fn ca_pem() -> String {
+        std::fs::read_to_string(ca_dir().join("ca.pem")).unwrap()
+    }
+
+    /// Answers each connection's request with `reply(request)` (raw bytes; `None` stalls after
+    /// sending nothing more). Requests are reported on the channel.
+    fn serve(
+        reply: impl Fn(&str) -> Vec<u8> + Send + 'static,
+        stall_after: bool,
+    ) -> (u16, Receiver<String>) {
+        use rustls::pki_types::pem::PemObject;
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+        let certs: Vec<_> = CertificateDer::pem_file_iter(ca_dir().join("server.pem"))
+            .unwrap()
+            .map(|c| c.unwrap())
+            .collect();
+        let key = PrivateKeyDer::from_pem_file(ca_dir().join("server.key")).unwrap();
+        let cfg = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::ring::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(certs, key)
+            .unwrap(),
+        );
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            for tcp in l.incoming() {
+                let Ok(tcp) = tcp else { return };
+                let mut s = rustls::StreamOwned::new(
+                    rustls::ServerConnection::new(cfg.clone()).unwrap(),
+                    tcp,
+                );
+                let mut req = vec![];
+                let mut b = [0u8; 1];
+                while !req.ends_with(b"\r\n\r\n") {
+                    match s.read(&mut b) {
+                        Ok(1) => req.push(b[0]),
+                        _ => break,
+                    }
+                }
+                let req = String::from_utf8_lossy(&req).into_owned();
+                let out = reply(&req);
+                let _ = tx.send(req);
+                let _ = s.write_all(&out);
+                let _ = s.flush();
+                if stall_after {
+                    std::thread::sleep(Duration::from_secs(10));
+                }
+            }
+        });
+        (port, rx)
+    }
+
+    #[test]
+    fn a_stalled_body_times_out() {
+        let (port, _rx) = serve(
+            |_| b"HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nx".to_vec(),
+            true,
+        );
+        let a = agent(Some(&ca_pem()), Duration::from_millis(300)).unwrap();
+        let r = a
+            .get(&format!("https://localhost:{port}/x"))
+            .call()
+            .unwrap();
+        let mut body = r.into_body().into_reader();
+        let mut buf = vec![];
+        let t = Instant::now();
+        let e = body.read_to_end(&mut buf).unwrap_err();
+        assert!(timed_out(&e), "{e}");
+        assert!(t.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A stand-in for `git` that logs each `credential <op>` and its input, and answers `fill`
+    /// with `fill_out`.
+    #[cfg(unix)]
+    fn stub_git(dir: &std::path::Path, fill_out: &str) -> (String, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let log = dir.join("log");
+        let out = dir.join("fill.out");
+        std::fs::write(&out, fill_out).unwrap();
+        let script = dir.join("git");
+        std::fs::write(
+            &script,
+            format!(
+                "#!/bin/sh\necho \"op=$2 cwd=$(pwd)\" >> '{l}'\ncat >> '{l}'\n[ \"$2\" = fill ] && cat '{o}'\nexit 0\n",
+                l = log.display(),
+                o = out.display()
+            ),
+        )
+        .unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        (script.display().to_string(), log)
+    }
+
+    /// One `info/refs` GET through the subtransport, with the helper stub as `git`.
+    #[cfg(unix)]
+    fn ls_with_helper(
+        status: &str,
+        fill_out: &str,
+    ) -> (
+        std::io::Result<usize>,
+        Option<CoreError>,
+        String,
+        Vec<String>,
+    ) {
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let (git, log) = stub_git(tmp.path(), fill_out);
+        let reply = format!(
+            "HTTP/1.1 {status}\r\nContent-Type: application/x-git-upload-pack-advertisement\r\nContent-Length: 4\r\n\r\n0000"
+        );
+        let (port, rx) = serve(move |_| reply.clone().into_bytes(), false);
+        let (url, guard) = register(
+            TransportCtx {
+                url: RemoteUrl::parse(&format!("https://priya@localhost:{port}/team/v.git"))
+                    .unwrap(),
+                ssh: None,
+                https: Some(HttpsCtx {
+                    ca_pem: Some(ca_pem()),
+                    cred: Credential::Helper,
+                }),
+                rt: rt.handle().clone(),
+            }
+            .into(),
+            git,
+        );
+        let mut s = Sub.action(&url, Service::UploadPackLs).unwrap();
+        let mut buf = [0u8; 16];
+        let r = s.read(&mut buf);
+        drop(s);
+        let log = std::fs::read_to_string(log).unwrap_or_default();
+        (r, guard.take_failure(), log, rx.try_iter().collect())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_fills_before_the_request_and_approves_on_success() {
+        let (r, fail, log, reqs) = ls_with_helper("200 OK", "username=u\npassword=p\n");
+        assert_eq!(r.unwrap(), 4);
+        assert!(fail.is_none());
+        let fill = log.find("op=fill").unwrap();
+        let approve = log.find("op=approve").unwrap();
+        assert!(fill < approve, "{log}");
+        assert!(!log.contains("op=reject"), "{log}");
+        // Fill described the remote (with the URL's user); approve echoed the credentials.
+        assert!(log.contains("protocol=https\nhost=localhost:"), "{log}");
+        assert!(log.contains("path=team/v.git\nusername=priya\n\n"), "{log}");
+        assert!(log.contains("username=u\npassword=p\n\n"), "{log}");
+        // Never run inside a repository whose config could name a helper.
+        let tmp = std::env::temp_dir();
+        assert!(
+            log.contains(&format!(
+                "cwd={}",
+                tmp.display().to_string().trim_end_matches('/')
+            )),
+            "{log}"
+        );
+        assert_eq!(reqs.len(), 1);
+        assert!(
+            reqs[0].contains("authorization: Basic dTpw\r\n")
+                || reqs[0].contains("Authorization: Basic dTpw\r\n"),
+            "{}",
+            reqs[0]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_rejects_on_401() {
+        let (r, fail, log, _) = ls_with_helper("401 Unauthorized", "username=u\npassword=bad\n");
+        assert!(r.is_err());
+        assert!(
+            matches!(fail, Some(CoreError::AuthFailed { .. })),
+            "{fail:?}"
+        );
+        assert!(
+            log.contains("op=fill") && log.contains("op=reject"),
+            "{log}"
+        );
+        assert!(!log.contains("op=approve"), "{log}");
+        assert!(log.contains("username=u\npassword=bad\n\n"), "{log}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn helper_output_with_a_bad_field_is_refused_before_any_request() {
+        for out in [
+            "username=u\rx\npassword=p\n",
+            "username=u\npassword=p\0q\n",
+            "username=u\n",
+        ] {
+            let (r, fail, log, reqs) = ls_with_helper("200 OK", out);
+            assert!(r.is_err(), "{out:?}");
+            assert!(
+                matches!(
+                    fail,
+                    Some(CoreError::AuthFailed { .. } | CoreError::InvalidInput(_))
+                ),
+                "{out:?}: {fail:?}"
+            );
+            assert!(reqs.is_empty(), "{out:?}: no request sent");
+            assert!(!log.contains("op=approve"), "{log}");
+        }
     }
 }

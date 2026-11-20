@@ -16,7 +16,7 @@ use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
 use hopkeel_core::sync::transport::{dial_strict, Credential, HttpsCtx, RemoteUrl, TransportCtx};
 use hopkeel_core::sync::{GitRemote, PushOutcome, SyncProvider, INCOMING};
 use hopkeel_core::CoreError;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use ssh_key::PublicKey;
 
 #[expect(
@@ -31,8 +31,9 @@ fn enabled() -> bool {
     on
 }
 
-/// The ssh tests share the fixture's bare remotes.
+/// The ssh tests share the fixture's bare remotes; the pushing Gitea tests share priya/vault.
 static SSH: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+static GITEA_REPO: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn fixtures() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures")
@@ -192,6 +193,83 @@ fn exercise(a: &GitRemote, b: &GitRemote, big: Option<usize>) {
     ));
     // main is untouched by all of it.
     assert_eq!(b.fetch(&mut sb).unwrap(), Some(h2));
+}
+
+/// Another member moves `main` between this push's check and its send: the push must come back
+/// `RemoteAhead` and the other member's change must survive (the lease is a compare-and-swap).
+fn lease_race(make: impl Fn() -> GitRemote) {
+    let tmp = tempfile::tempdir().unwrap();
+    let (da, db, dc) = (
+        tmp.path().join("a"),
+        tmp.path().join("b"),
+        tmp.path().join("c"),
+    );
+    let mut sa = make().clone_into(&da).unwrap();
+    let lease = sa.get_ref(INCOMING).unwrap();
+    let ha = write_commit(&mut sa, &da, "mine", b"overwrite");
+    let won = Arc::new(std::sync::Mutex::new(None));
+    let (b, w) = (make(), won.clone());
+    let a = make().before_push(move || {
+        let mut sb = b.clone_into(&db).unwrap();
+        let tb = sb.get_ref(INCOMING).unwrap();
+        let hb = write_commit(
+            &mut sb,
+            &db,
+            "theirs",
+            EntityId::new().to_string().as_bytes(),
+        );
+        assert_eq!(b.push(&sb, &hb, tb.as_ref()).unwrap(), PushOutcome::Pushed);
+        *w.lock().unwrap() = Some(hb);
+    });
+    assert_eq!(
+        a.push(&sa, &ha, lease.as_ref()).unwrap(),
+        PushOutcome::RemoteAhead
+    );
+    let theirs = won.lock().unwrap().clone();
+    assert!(theirs.is_some());
+    let sc = make().clone_into(&dc).unwrap();
+    assert_eq!(sc.get_ref(INCOMING).unwrap(), theirs);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lease_is_compare_and_swap_over_ssh() {
+    if !enabled() {
+        return;
+    }
+    let _l = SSH.lock().await;
+    let c = ssh_conn().await;
+    let rt = tokio::runtime::Handle::current();
+    blocking(move || {
+        lease_race(|| {
+            GitRemote::new(TransportCtx {
+                url: RemoteUrl::parse("ssh://git@127.0.0.1:2201/home/git/vault.git").unwrap(),
+                ssh: Some(c.clone()),
+                https: None,
+                rt: rt.clone(),
+            })
+        })
+    })
+    .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn lease_is_compare_and_swap_over_https() {
+    if !enabled() {
+        return;
+    }
+    let _l = GITEA_REPO.lock().await;
+    let (tok, ca) = (token("priya"), ca_pem());
+    blocking(move || {
+        lease_race(|| {
+            https(
+                GITEA,
+                "priya",
+                SecretString::from(tok.expose_secret().to_string()),
+                Some(ca.clone()),
+            )
+        })
+    })
+    .await;
 }
 
 #[expect(clippy::print_stderr, reason = "timings for the developer")]
@@ -380,6 +458,7 @@ async fn https_clone_push_fetch_via_gitea_with_fixture_ca() {
     if !enabled() {
         return;
     }
+    let _l = GITEA_REPO.lock().await;
     let priya = https(GITEA, "priya", token("priya"), Some(ca_pem()));
     let marco = https(GITEA, "marco", token("marco"), Some(ca_pem()));
     blocking(move || exercise(&priya, &marco, Some(1 << 20))).await;

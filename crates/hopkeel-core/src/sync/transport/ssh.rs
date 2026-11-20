@@ -3,33 +3,35 @@
 //! each read and write bridges to the connection's runtime with `Handle::block_on`.
 use std::io::{Read, Write};
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use git2::transport::{Service, SmartSubtransport, SmartSubtransportStream};
-use russh::client::Msg;
-use russh::ChannelStream;
 use secrecy::SecretString;
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::runtime::Handle;
 
-use super::{lookup, RemoteUrl};
+use super::{lookup, Entry, RemoteUrl, IDLE_TIMEOUT};
 use crate::ssh::known_hosts::KnownHosts;
 use crate::ssh::{Connection, Hop, HostKeyDecision, KiQuestion, Prompter, Transport};
 use crate::{CoreError, Result};
 
 pub(super) struct Sub;
 
-struct Stream {
+struct Stream<S> {
     /// Always `Some` until dropped.
-    s: Option<ChannelStream<Msg>>,
+    s: Option<S>,
     rt: Handle,
+    /// A read or write making no progress this long fails (`IDLE_TIMEOUT`).
+    idle: Duration,
+    entry: Arc<Entry>,
 }
 
 fn gone() -> std::io::Error {
     std::io::Error::other("hopkeel-ssh: stream closed")
 }
 
-impl Drop for Stream {
+impl<S> Drop for Stream<S> {
     fn drop(&mut self) {
         // russh closes the channel from its drop with `tokio::spawn`, which needs a runtime
         // context; libgit2 may free the stream on a thread without one.
@@ -38,21 +40,41 @@ impl Drop for Stream {
     }
 }
 
-impl Read for Stream {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let s = self.s.as_mut().ok_or_else(gone)?;
-        self.rt.block_on(s.read(buf))
+/// Run one I/O step on the connection's runtime, bounded by the idle timeout.
+fn bounded<T>(
+    rt: &Handle,
+    idle: Duration,
+    entry: &Entry,
+    step: impl std::future::Future<Output = std::io::Result<T>>,
+) -> std::io::Result<T> {
+    // The timer is made inside block_on: the calling thread may have no runtime context.
+    match rt.block_on(async { tokio::time::timeout(idle, step).await }) {
+        Ok(r) => r,
+        Err(_) => {
+            entry.fail(CoreError::Timeout);
+            Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "hopkeel-ssh: the server stopped responding",
+            ))
+        }
     }
 }
 
-impl Write for Stream {
+impl<S: AsyncRead + AsyncWrite + Unpin> Read for Stream<S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let s = self.s.as_mut().ok_or_else(gone)?;
+        bounded(&self.rt, self.idle, &self.entry, s.read(buf))
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> Write for Stream<S> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         let s = self.s.as_mut().ok_or_else(gone)?;
-        self.rt.block_on(s.write(buf))
+        bounded(&self.rt, self.idle, &self.entry, s.write(buf))
     }
     fn flush(&mut self) -> std::io::Result<()> {
         let s = self.s.as_mut().ok_or_else(gone)?;
-        self.rt.block_on(s.flush())
+        bounded(&self.rt, self.idle, &self.entry, s.flush())
     }
 }
 
@@ -72,7 +94,7 @@ impl SmartSubtransport for Sub {
         action: Service,
     ) -> std::result::Result<Box<dyn SmartSubtransportStream>, git2::Error> {
         let entry = lookup(url)?;
-        let ctx = &entry.ctx;
+        let ctx = entry.ctx.clone();
         let RemoteUrl::Ssh { path, .. } = &ctx.url else {
             return Err(err("hopkeel-ssh: not an ssh remote"));
         };
@@ -98,6 +120,8 @@ impl SmartSubtransport for Sub {
         Ok(Box::new(Stream {
             s: Some(ch.into_stream()),
             rt: rt.clone(),
+            idle: IDLE_TIMEOUT,
+            entry: entry.clone(),
         }))
     }
 
@@ -147,5 +171,45 @@ mod tests {
     fn quote_makes_one_shell_word() {
         assert_eq!(quote("/srv/v.git"), "'/srv/v.git'");
         assert_eq!(quote("a'b; rm -rf ~"), r"'a'\''b; rm -rf ~'");
+    }
+}
+
+#[cfg(test)]
+mod stall_tests {
+    use std::time::{Duration, Instant};
+
+    use super::super::{with_ctx, TransportCtx};
+    use super::*;
+
+    #[test]
+    fn a_stalled_server_times_out_and_is_recorded() {
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let (ours, mut theirs) = tokio::io::duplex(64);
+        // One byte, then silence (the peer stays open).
+        rt.block_on(theirs.write_all(b"x")).unwrap();
+        let (_url, guard) = with_ctx(TransportCtx {
+            url: RemoteUrl::parse("git@h:v.git").unwrap(),
+            ssh: None,
+            https: None,
+            rt: rt.handle().clone(),
+        });
+        let mut s = Stream {
+            s: Some(ours),
+            rt: rt.handle().clone(),
+            idle: Duration::from_millis(200),
+            entry: guard.entry.clone(),
+        };
+        let mut buf = [0u8; 8];
+        assert_eq!(s.read(&mut buf).unwrap(), 1);
+        let t = Instant::now();
+        let e = s.read(&mut buf).unwrap_err();
+        assert_eq!(e.kind(), std::io::ErrorKind::TimedOut);
+        assert!(t.elapsed() < Duration::from_secs(5));
+        assert!(matches!(guard.take_failure(), Some(CoreError::Timeout)));
+        drop(s);
+        drop(theirs);
     }
 }
