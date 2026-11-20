@@ -720,11 +720,22 @@ fn merge_dropping_incoming_policy_change_is_unverified() {
     assert!(
         matches!(
             reason_of(&a, &m),
-            Some(Reason::PolicyByNonAdmin | Reason::AccessChangedSince { .. })
+            Some(
+                Reason::PolicyByNonAdmin
+                    | Reason::AccessChangedSince { .. }
+                    | Reason::UntrustedParent
+            )
         ),
         "{a:?}"
     );
-    assert_ne!(a.new_head.as_ref(), Some(&m));
+    // The stale side goes to review and the head is the revocation.
+    assert_eq!(
+        reason_of(&a, &stg),
+        Some(Reason::AccessChangedSince {
+            person: "Staging".into()
+        })
+    );
+    assert_eq!(a.new_head.as_ref(), Some(&revoke));
 }
 
 fn stale_setup(w: &W) -> (ChangeId, ChangeId, ChangeId) {
@@ -1170,4 +1181,220 @@ fn grant_and_its_use_on_one_side_merge_with_unrelated_work() {
     let a = w.adv(&mut t, &m);
     assert!(a.unverified.is_empty(), "{a:?}");
     assert_eq!(t.trusted_head, Some(m));
+}
+
+// --- Fix round 1 ---
+
+#[test]
+fn endorsed_merge_rolling_back_a_revocation_is_refused() {
+    let w = W::new();
+    // The admin revokes the staging editor; trust moves to the revocation.
+    let r = w.change(
+        &w.admin,
+        &w.team,
+        &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
+    );
+    let mut t = w.trust.clone();
+    assert_eq!(w.adv(&mut t, &r).new_head.as_ref(), Some(&r));
+    // An unsigned merge whose tree is the old base, and an endorsement with an empty file list
+    // (U's diff against its first parent is empty).
+    let u = w.raw(&[&w.team, &r], &[], "Merge branch");
+    let e = w.endorse(&w.staging, &u, &u);
+    let a = w.adv(&mut t, &e);
+    assert_eq!(t.trusted_head.as_ref(), Some(&r), "{a:?}");
+    assert!(reason_of(&a, &e).is_some(), "{a:?}");
+    assert_eq!(
+        w.read(t.trusted_head.as_ref().unwrap(), ACCESS),
+        w.read(&r, ACCESS)
+    );
+    // Same with an admin's prod host address change rolled back, endorsed by someone who may
+    // not write prod/ (the prod editor could: it is within their grants).
+    let addr = w.change(&w.admin, &r, &[(WEB, Some(edited_web(&w, &r, "10.0.0.9")))]);
+    assert_eq!(w.adv(&mut t, &addr).new_head.as_ref(), Some(&addr));
+    let u2 = w.raw(&[&r, &addr], &[], "Merge branch");
+    let e2 = w.endorse(&w.staging, &u2, &u2);
+    let a = w.adv(&mut t, &e2);
+    assert_eq!(t.trusted_head.as_ref(), Some(&addr), "{a:?}");
+    assert!(reason_of(&a, &e2).is_some(), "{a:?}");
+}
+
+#[test]
+fn honest_endorsed_web_merge_verifies() {
+    let w = W::new();
+    // Two prod edits on branches, merged on a forge without a manifest; the prod editor endorses.
+    let b1 = w.change(
+        &w.prod,
+        &w.team,
+        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
+    );
+    let b2 = w.change(
+        &w.prod,
+        &w.team,
+        &[(
+            "hosts/prod/db.toml",
+            Some(host("db", "db.example.com", None)),
+        )],
+    );
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &b1);
+    let u = w.raw(
+        &[&b1, &b2],
+        &[("hosts/prod/db.toml", w.read(&b2, "hosts/prod/db.toml"))],
+        "Merge pull request #1",
+    );
+    let e = w.endorse(&w.prod, &u, &u);
+    let a = w.adv(&mut t, &e);
+    assert!(a.unverified.is_empty(), "{a:?}");
+    assert_eq!(t.trusted_head, Some(e));
+    // The staging editor may endorse that merge too: every path is merge3's clean result.
+    let e3 = w.endorse(&w.staging, &u, &u);
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &b1);
+    let a = w.adv(&mut t, &e3);
+    assert!(a.unverified.is_empty(), "{a:?}");
+}
+
+#[test]
+fn endorse_after_revocation_of_its_signer_goes_to_review() {
+    let w = W::new();
+    let u = w.raw(
+        &[&w.team],
+        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
+        "host: edit (no manifest)",
+    );
+    // Meanwhile an admin revokes the prod editor and trust moves there.
+    let r = w.change(
+        &w.admin,
+        &w.team,
+        &[(ACCESS, Some(access(&[(&w.staging, "staging/")])))],
+    );
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &r);
+    let e = w.endorse(&w.prod, &u, &u);
+    let m = w.merge(&w.admin, &r, &e, &[(WEB, w.read(&e, WEB))]);
+    let a = w.adv(&mut t, &m);
+    assert_eq!(
+        reason_of(&a, &e),
+        Some(Reason::AccessChangedSince {
+            person: "Prod".into()
+        }),
+        "{a:?}"
+    );
+    assert!(reason_of(&a, &u).is_some(), "{a:?}");
+    assert_eq!(t.trusted_head.as_ref(), Some(&r));
+}
+
+#[test]
+fn head_check_follows_the_changes_own_line_not_a_sibling() {
+    // Branch A: an admin grants the staging editor prod/, who then edits the prod host. Branch B:
+    // unrelated prod work plus a sync merge. Made in either order, so the walk interleaves.
+    for (a_first, flip) in [(true, false), (false, false), (true, true), (false, true)] {
+        let w = W::new();
+        let grant = access(&[
+            (&w.prod, "prod/"),
+            (&w.staging, "staging/"),
+            (&w.staging, "prod/"),
+        ]);
+        let g = w.change(&w.admin, &w.team, &[(ACCESS, Some(grant.clone()))]);
+        let d1 = |w: &W| {
+            w.change(
+                &w.prod,
+                &w.team,
+                &[(
+                    "hosts/prod/db.toml",
+                    Some(host("db", "db.example.com", None)),
+                )],
+            )
+        };
+        let x = |w: &W| w.change(&w.staging, &g, &[(WEB, Some(edited_web(w, &g, "web2")))]);
+        let (d1, x) = if a_first {
+            let x = x(&w);
+            (d1(&w), x)
+        } else {
+            let d1 = d1(&w);
+            (d1, x(&w))
+        };
+        // A sync merge on branch B.
+        let d2 = w.change(
+            &w.prod,
+            &w.team,
+            &[(
+                "hosts/prod/cache.toml",
+                Some(host("cache", "cache.example.com", None)),
+            )],
+        );
+        let b = w.merge(
+            &w.prod,
+            &d1,
+            &d2,
+            &[(
+                "hosts/prod/cache.toml",
+                w.read(&d2, "hosts/prod/cache.toml"),
+            )],
+        );
+        let m = if flip {
+            w.merge(
+                &w.admin,
+                &x,
+                &b,
+                &[
+                    ("hosts/prod/db.toml", w.read(&b, "hosts/prod/db.toml")),
+                    ("hosts/prod/cache.toml", w.read(&b, "hosts/prod/cache.toml")),
+                ],
+            )
+        } else {
+            w.merge(
+                &w.admin,
+                &b,
+                &x,
+                &[(ACCESS, w.read(&x, ACCESS)), (WEB, w.read(&x, WEB))],
+            )
+        };
+        let mut t = w.trust.clone();
+        let a = w.adv(&mut t, &m);
+        assert!(
+            a.unverified.is_empty(),
+            "a_first={a_first} flip={flip} {a:?}"
+        );
+        assert!(a.verified.contains(&g) && a.verified.contains(&x));
+        assert_eq!(t.trusted_head, Some(m), "a_first={a_first} flip={flip}");
+    }
+}
+
+#[test]
+fn a_sibling_trusted_later_in_the_walk_is_not_the_head_a_change_is_applied_onto() {
+    // The walk meets the grant, then unrelated prod work, then the edit using the grant (the
+    // first parent's side is walked first). The sibling must not be the policy the edit is
+    // judged under.
+    let w = W::new();
+    let grant = access(&[
+        (&w.prod, "prod/"),
+        (&w.staging, "staging/"),
+        (&w.staging, "prod/"),
+    ]);
+    let g = w.change(&w.admin, &w.team, &[(ACCESS, Some(grant))]);
+    let x = w.change(&w.staging, &g, &[(WEB, Some(edited_web(&w, &g, "web2")))]);
+    let d = w.change(
+        &w.prod,
+        &w.team,
+        &[(
+            "hosts/prod/db.toml",
+            Some(host("db", "db.example.com", None)),
+        )],
+    );
+    let stranger = person("Stranger", "stranger");
+    let sb = w.merge(
+        &stranger,
+        &g,
+        &d,
+        &[("hosts/prod/db.toml", w.read(&d, "hosts/prod/db.toml"))],
+    );
+    let m = w.merge(&w.admin, &sb, &x, &[(WEB, w.read(&x, WEB))]);
+    let order = w.store.range(Some(&w.team), &m).unwrap();
+    let pos = |c: &ChangeId| order.iter().position(|o| o == c).unwrap();
+    assert!(pos(&g) < pos(&d) && pos(&d) < pos(&x), "walk order G, D, X");
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &m);
+    assert!(a.verified.contains(&x), "{a:?}");
+    assert_eq!(reason_of(&a, &sb), Some(Reason::UnknownDevice));
 }

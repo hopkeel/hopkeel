@@ -200,6 +200,67 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
         policies: RefCell::default(),
     };
     let judge = Judge::new(store, Some(trust.vault));
+    // Side changes a merge in range shows to be stale against the other side (revocation wins):
+    // never trusted in this pass, whatever order the walk meets them in.
+    let mut demoted: HashMap<ChangeId, Reason> = HashMap::new();
+    let (head, endorsed, verdicts) = loop {
+        walk.trusted.borrow_mut().clear();
+        let pass = fixpoint(&walk, &judge, trust, &range, &descends, &demoted)?;
+        let mut more = false;
+        for c in &range {
+            if let [p1, p2] = store.parents(c)?.as_slice() {
+                if !(walk.is_trusted(p1) && walk.is_trusted(p2)) {
+                    continue;
+                }
+                let is_trusted = |x: &ChangeId| walk.is_trusted(x);
+                let policy_at = |x: &ChangeId| walk.policy_at(x);
+                for (x, r) in judge.side_failures(p1, p2, &policy_at, &is_trusted, false)? {
+                    if walk.in_range.contains(&x) && !demoted.contains_key(&x) {
+                        demoted.insert(x, r);
+                        more = true;
+                    }
+                }
+            }
+        }
+        if !more {
+            break pass;
+        }
+    };
+    let mut out = Advance {
+        new_head: head.map(|i| range[i].clone()).or(h0),
+        ..Advance::default()
+    };
+    for c in &range {
+        let v = verdicts.get(c);
+        if walk.is_trusted(c) {
+            // History made trusted by its anchor, and changes trusted only by acceptance, are not listed.
+            if matches!(v, Some(Verdict::Verified { .. })) || endorsed.contains(c) {
+                out.verified.push(c.clone());
+            }
+        } else {
+            let r = match v {
+                Some(Verdict::Unverified(r)) => r.clone(),
+                _ => Reason::UntrustedParent,
+            };
+            out.unverified.push((c.clone(), r));
+        }
+    }
+    trust.trusted_head = out.new_head.clone();
+    Ok(out)
+}
+
+type Pass = (Option<usize>, HashSet<ChangeId>, HashMap<ChangeId, Verdict>);
+
+/// One fixpoint over `range`: (index of the new head, endorsed changes, verdicts).
+fn fixpoint(
+    walk: &Walk<'_>,
+    judge: &Judge<'_>,
+    trust: &TrustState,
+    range: &[ChangeId],
+    descends: &[bool],
+    demoted: &HashMap<ChangeId, Reason>,
+) -> Result<Pass> {
+    let store = walk.store;
     let mut endorsed: HashSet<ChangeId> = HashSet::new();
     let mut verdicts: HashMap<ChangeId, Verdict> = HashMap::new();
     // Index into `range` of the current head (None: still `h0`).
@@ -210,8 +271,20 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
             if walk.is_trusted(c) {
                 continue;
             }
-            let cur_head = head.map(|i| range[i].clone()).or_else(|| h0.clone());
-            let v = judge_one(&walk, &judge, trust, c, cur_head.as_ref())?;
+            // The head it is applied onto: the newest trusted change on its own line since the
+            // old head (a sibling's revocation is the side rule's at the merge).
+            let mut cur_head = walk.h0.clone();
+            for j in (0..i).rev() {
+                let r = &range[j];
+                if descends[j] && walk.is_trusted(r) && store.is_ancestor(r, c)? {
+                    cur_head = Some(r.clone());
+                    break;
+                }
+            }
+            let v = match demoted.get(c) {
+                Some(r) => Verdict::Unverified(r.clone()),
+                None => judge_one(walk, judge, trust, c, cur_head.as_ref())?,
+            };
             let signed = extract(&store.message(c)?).and_then(|s| s.ok());
             let kind = signed.as_ref().map(|s| s.manifest.kind);
             if matches!(v, Verdict::Verified { .. }) && kind == Some(Kind::Endorse) {
@@ -240,27 +313,7 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
             break;
         }
     }
-    let mut out = Advance {
-        new_head: head.map(|i| range[i].clone()).or(h0),
-        ..Advance::default()
-    };
-    for c in &range {
-        let v = verdicts.get(c);
-        if walk.is_trusted(c) {
-            // History made trusted by its anchor, and changes trusted only by acceptance, are not listed.
-            if matches!(v, Some(Verdict::Verified { .. })) || endorsed.contains(c) {
-                out.verified.push(c.clone());
-            }
-        } else {
-            let r = match v {
-                Some(Verdict::Unverified(r)) => r.clone(),
-                _ => Reason::UntrustedParent,
-            };
-            out.unverified.push((c.clone(), r));
-        }
-    }
-    trust.trusted_head = out.new_head.clone();
-    Ok(out)
+    Ok((head, endorsed, verdicts))
 }
 
 /// `c`'s verdict in this pass: the plain verdict, then the anchor pin or the current head's

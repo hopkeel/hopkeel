@@ -356,12 +356,22 @@ impl<'a> Judge<'a> {
                 if !store.is_ancestor(&u, parent).unwrap_or(false) {
                     return Ok(Verdict::Unverified(Reason::ManifestMismatch));
                 }
-                let p = self.hold(policy_at(&u)?);
-                check!(Self::signer(&p, &signed));
                 let up = store.parents(&u)?;
                 check!(self.files_match(&signed, up.first(), &u)?);
-                let paths: Vec<String> = self.diff(up.first(), &u)?.into_keys().collect();
-                check!(self.writes(&p, &signed, &paths, up.first(), &u)?);
+                match up.as_slice() {
+                    // A merge (a forge's pull request merge) is judged as a merge (M3-R9), its
+                    // signer being the endorser.
+                    [p1, p2] => {
+                        check!(self.merge_writes(&signed, p1, p2, &u, policy_at, trusted, side)?);
+                    }
+                    [_, _, ..] => return Ok(Verdict::Unverified(Reason::ManifestMismatch)),
+                    _ => {
+                        let p = self.hold(policy_at(&u)?);
+                        check!(Self::signer(&p, &signed));
+                        let paths: Vec<String> = self.diff(up.first(), &u)?.into_keys().collect();
+                        check!(self.writes(&p, &signed, &paths, up.first(), &u)?);
+                    }
+                }
                 Ok(ok)
             }
             Kind::Merge => {
@@ -369,35 +379,63 @@ impl<'a> Judge<'a> {
                 if !trusted(p1) || !trusted(p2) {
                     return Ok(Verdict::Unverified(Reason::UntrustedParent));
                 }
-                let pol1 = self.hold(policy_at(p1)?);
-                let pol2 = self.hold(policy_at(p2)?);
-                check!(Self::signer(&pol1, &signed));
-                check!(Self::signer(&pol2, &signed));
                 check!(self.files_match(&signed, Some(p1), id)?);
-                let Some(base) = store.merge_base(p1, p2)? else {
-                    return Ok(Verdict::Unverified(Reason::ManifestMismatch));
-                };
-                let mut covered = BTreeSet::new();
-                covered.extend(store.changed_paths(Some(&base), p1)?);
-                covered.extend(store.changed_paths(Some(&base), p2)?);
-                covered.extend(store.changed_paths(Some(p1), id)?);
-                let mut written = vec![];
-                for path in covered {
-                    let r = |c: &ChangeId| store.read_at(c, &path);
-                    let (b, x, y, out) = (r(&base)?, r(p1)?, r(p2)?, r(id)?);
-                    let clean = merge3(&path, b.as_deref(), x.as_deref(), y.as_deref());
-                    if clean != Merged::Clean(out) {
-                        written.push(path);
-                    }
-                }
-                check!(self.writes(&pol1, &signed, &written, Some(p1), id)?);
-                check!(self.writes(&pol2, &signed, &written, Some(p2), id)?);
-                if side {
-                    check!(self.sides(p1, p2, policy_at, trusted)?);
-                }
+                check!(self.merge_writes(&signed, p1, p2, id, policy_at, trusted, side)?);
                 Ok(ok)
             }
         }
+    }
+
+    /// M3-R9 for `result` merging `p1` and `p2`, signed by `s`: every path that differs base->p1,
+    /// base->p2 or p1->result must equal `merge3`'s clean result or be one the signer may write
+    /// under both parents' policies (before = that parent); then the side rule.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one merge check shared by merge and endorse"
+    )]
+    fn merge_writes(
+        &self,
+        s: &Signed,
+        p1: &ChangeId,
+        p2: &ChangeId,
+        result: &ChangeId,
+        policy_at: &PolicyAt<'_>,
+        trusted: &dyn Fn(&ChangeId) -> bool,
+        side: bool,
+    ) -> Result<Check<()>> {
+        let store = self.store;
+        let pol1 = self.hold(policy_at(p1)?);
+        let pol2 = self.hold(policy_at(p2)?);
+        for p in [&pol1, &pol2] {
+            if let Err(r) = Self::signer(p, s) {
+                return Ok(Err(r));
+            }
+        }
+        let Some(base) = store.merge_base(p1, p2)? else {
+            return Ok(Err(Reason::ManifestMismatch));
+        };
+        let mut covered = BTreeSet::new();
+        covered.extend(store.changed_paths(Some(&base), p1)?);
+        covered.extend(store.changed_paths(Some(&base), p2)?);
+        covered.extend(store.changed_paths(Some(p1), result)?);
+        let mut written = vec![];
+        for path in covered {
+            let r = |c: &ChangeId| store.read_at(c, &path);
+            let (b, x, y, out) = (r(&base)?, r(p1)?, r(p2)?, r(result)?);
+            let clean = merge3(&path, b.as_deref(), x.as_deref(), y.as_deref());
+            if clean != Merged::Clean(out) {
+                written.push(path);
+            }
+        }
+        for (p, before) in [(&pol1, p1), (&pol2, p2)] {
+            if let Err(r) = self.writes(p, s, &written, Some(before), result)? {
+                return Ok(Err(r));
+            }
+        }
+        if side {
+            return self.sides(p1, p2, policy_at, trusted);
+        }
+        Ok(Ok(()))
     }
 
     /// Every change on one side of a merge that verified under its own policy must also pass
@@ -411,6 +449,25 @@ impl<'a> Judge<'a> {
         policy_at: &PolicyAt<'_>,
         trusted: &dyn Fn(&ChangeId) -> bool,
     ) -> Result<Check<()>> {
+        Ok(
+            match self.side_failures(p1, p2, policy_at, trusted, true)?.pop() {
+                Some((_, r)) => Err(r),
+                None => Ok(()),
+            },
+        )
+    }
+
+    /// The side changes of a merge of `p1` and `p2` that fail the side rule, each with its
+    /// `AccessChangedSince`; with `first_only`, stops at the first.
+    pub(crate) fn side_failures(
+        &self,
+        p1: &ChangeId,
+        p2: &ChangeId,
+        policy_at: &PolicyAt<'_>,
+        trusted: &dyn Fn(&ChangeId) -> bool,
+        first_only: bool,
+    ) -> Result<Vec<(ChangeId, Reason)>> {
+        let mut out = vec![];
         for (tip, other) in [(p1, p2), (p2, p1)] {
             for x in self.store.range(Some(other), tip)? {
                 let own = self.verdict(&x, policy_at, trusted, false)?;
@@ -429,11 +486,14 @@ impl<'a> Judge<'a> {
                         Some(p) => name_of(&*policy_at(&p)?, person),
                         None => person.to_string(),
                     };
-                    return Ok(Err(Reason::AccessChangedSince { person: name }));
+                    out.push((x, Reason::AccessChangedSince { person: name }));
+                    if first_only {
+                        return Ok(out);
+                    }
                 }
             }
         }
-        Ok(Ok(()))
+        Ok(out)
     }
 
     /// The policy `a` would have after merging `b`: `a`'s tree with every `.hopline/` file
