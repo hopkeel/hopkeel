@@ -136,11 +136,11 @@ it("a host row shows how many of its tunnels run", () => {
 });
 
 it("an open ⋯ menu elsewhere (a file row's) closes when a host row's context menu opens: one menu, at the pointer", async () => {
-  const { RowMenu } = await import("../files/RowMenu");
+  const { FileList } = await import("../files/FileList");
   const file = { name: "f.txt", path: "/f.txt", kind: { type: "File" }, size: 1, mtime: null, mode: 0o644 } as const;
   render(
     <>
-      <RowMenu entry={file} onAction={noop} />
+      <FileList entries={[file]} focusRef={{ current: false }} onOpen={noop} onUp={noop} onAction={noop} />
       <HostTable {...props} onOpen={noop} />
     </>,
   );

@@ -294,3 +294,57 @@ it("shows why SFTP is unavailable as help text, with server text made visible", 
   expect(note).toHaveClass("fv-help");
   expect(note.textContent).not.toMatch(/ssh error/);
 });
+
+// A-09: a row's right-click and Shift+F10 open its ⋯ menu's items; the blank area offers the toolbar's.
+const menuNames = (m: HTMLElement) =>
+  within(m)
+    .getAllByRole("menuitem")
+    .map((i) => i.textContent);
+it("a file row's context menu has its ⋯ menu's items, selects the row first, and opens from Shift+F10", async () => {
+  await view();
+  const row = screen.getByRole("row", { name: "deploy.log" });
+  await userEvent.click(within(row).getByRole("button", { name: "Actions for deploy.log" }));
+  const dots = menuNames(await screen.findByRole("menu"));
+  expect(dots).toEqual(["Download", "Edit", "Rename…F2", "Copy path", "Permissions…", "Delete…Del"]);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  fireEvent.contextMenu(row);
+  expect(menuNames(await screen.findByRole("menu"))).toEqual(dots);
+  expect(row).toHaveAttribute("aria-selected", "true");
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  // A folder row: Edit is left out.
+  fireEvent.contextMenu(screen.getByRole("row", { name: "2026-11-18" }));
+  expect(menuNames(await screen.findByRole("menu"))).toEqual([
+    "Download",
+    "Rename…F2",
+    "Copy path",
+    "Permissions…",
+    "Delete…Del",
+  ]);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  row.focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  expect(menuNames(await screen.findByRole("menu"))).toEqual(dots);
+});
+
+it("inside a multi-selection, the row's context menu deletes all of it", async () => {
+  await view();
+  const row = screen.getByRole("row", { name: "deploy.log" });
+  fireEvent.keyDown(row, { key: "a", ctrlKey: true });
+  fireEvent.contextMenu(row);
+  await userEvent.click(await screen.findByRole("menuitem", { name: /^Delete 4 items…/ }));
+  expect(await screen.findByRole("dialog")).toHaveTextContent("Delete 4 items?");
+});
+
+it("the blank area's context menu offers Upload…, New folder… and Show hidden files; never on a row", async () => {
+  await view();
+  const body = document.querySelector<HTMLElement>(".fv-body");
+  if (!body) throw new Error("no list body");
+  fireEvent.contextMenu(body);
+  const menu = await screen.findByRole("menu", { name: "Folder actions" });
+  expect(menuNames(menu)).toEqual(["Upload…", "New folder…", "Show hidden files"]);
+  await userEvent.click(within(menu).getByRole("menuitem", { name: "New folder…" }));
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+});

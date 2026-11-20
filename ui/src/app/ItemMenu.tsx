@@ -95,7 +95,8 @@ export function useItemMenu() {
       const t = triggers.current[id];
       if (t) t.click();
       else {
-        setAt({ x: 0, y: 0, el: asEl(e.currentTarget), byKey: true });
+        // At the focused element: the row itself, or the row's own button that took the keys.
+        setAt({ x: 0, y: 0, el: asEl(e.target), byKey: true });
         show(id);
       }
       return true;

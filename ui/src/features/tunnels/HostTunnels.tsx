@@ -5,7 +5,8 @@ import { errText } from "../../state/hosts";
 import { remoteText } from "../../app/remoteText";
 import { Confirm } from "../hosts/common";
 import "./tunnels.css";
-import { StartStop, stateText } from "./StartStop";
+import { StartStop, startStopItem, stateText } from "./StartStop";
+import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { bytes, KIND_LABEL, rowKey, specText, uptime, useTunnels } from "./store";
 import { useNowSecs } from "./useNow";
 import { TunnelForm, type Owner } from "./TunnelForm";
@@ -30,6 +31,8 @@ export function HostTunnels(owner: Owner) {
   const [err, setErr] = useState<string | null>(null);
   const [asking, setAsking] = useState<TunnelDto | null>(null);
   useEffect(() => void useTunnels.getState().refresh(), []);
+  // Each row's buttons as its context menu (A-09); Shift+F10 from a button opens it.
+  const menu = useItemMenu();
   /** Null when deleted, else why not (the Confirm shows it). */
   const del = async (r: TunnelDto): Promise<string | null> => {
     let why: string | null = null;
@@ -71,8 +74,20 @@ export function HostTunnels(owner: Owner) {
                   ? `${r.label} · ${r.up_since ? uptime(r.up_since, now) : "up"} · ${bytes(r.up + r.down)}`
                   : r.label));
             const dot = inherited && r.state === "stopped" ? "inherited" : r.state;
+            const items: MenuItem[] = [
+              ...(host ? [startStopItem(r)] : []),
+              ...(inherited ? [] : [{ id: "delete", label: "Delete…", danger: true, onClick: () => setAsking(r) }]),
+            ];
+            const k = rowKey(r);
             return (
-              <div role="listitem" key={rowKey(r)} className="tun-item">
+              // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- the right-click is a pointer shortcut for the row's own buttons, which take Shift+F10
+              <div
+                role="listitem"
+                key={k}
+                className="tun-item"
+                onContextMenu={items.length ? menu.onContextMenu(k) : undefined}
+                onKeyDown={items.length ? (ev) => void menu.onKey(k, ev) : undefined}
+              >
                 {/* A-08 status cell: shape plus its text. */}
                 <span className="tun-state" data-state={r.state}>
                   <span className="tun-dot" data-dot={dot} aria-hidden="true" />
@@ -100,6 +115,9 @@ export function HostTunnels(owner: Owner) {
                     </button>
                   )}
                 </span>
+                {items.length > 0 && (
+                  <ItemMenu m={menu} id={k} items={items} menuLabel={`Actions for tunnel ${r.label}`} />
+                )}
               </div>
             );
           })}

@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { TransferEvent } from "../../bindings";
@@ -455,4 +455,25 @@ it("a stalled transfer's speed disappears after about 3 s without progress", () 
   expect(detail()).not.toHaveTextContent("/s");
   clock.mockRestore();
   vi.useRealTimers();
+});
+
+it("a transfer row's context menu has its buttons' actions; Shift+F10 on a button opens it (A-09)", async () => {
+  render(<Transfers tabId="t1" ask />);
+  put(ev("a", { type: "Running", data: { done: 1, total: 2 } }, "app.js"));
+  put(ev("f", { type: "Failed", data: "refused" }, "f.js"));
+  const row = (id: string) => document.querySelector<HTMLElement>(`[data-row="${id}"]`) ?? document.body;
+  const names = () =>
+    within(screen.getByRole("menu"))
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent);
+  fireEvent.contextMenu(row("a"));
+  await screen.findByRole("menu", { name: "Actions for ↑ app.js" });
+  expect(names()).toEqual(["Pause", "Cancel"]);
+  await userEvent.keyboard("{Escape}");
+  screen.getByRole("button", { name: "Retry f.js" }).focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  await screen.findByRole("menu", { name: "Actions for ↑ f.js" });
+  expect(names()).toEqual(["Retry", "Cancel"]);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Retry" }));
+  expect(commands.transferResume).toHaveBeenCalledWith("f");
 });

@@ -150,9 +150,6 @@
 .fv-more[data-popup-open] {
   opacity: 1;
 }
-.fv-danger {
-  color: var(--danger);
-}
 .fv-chmod {
   border-collapse: collapse;
 }

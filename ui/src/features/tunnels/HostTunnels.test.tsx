@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { row } from "./testRows";
@@ -107,4 +107,29 @@ it("delete asks first, says a running tunnel stops, and shows a remote error esc
   expect(commands.deleteTunnel).not.toHaveBeenCalled();
   await userEvent.click(within(dlg).getByRole("button", { name: "Delete" }));
   expect(commands.deleteTunnel).toHaveBeenCalledWith("own");
+});
+
+it("a tunnel row's context menu has its buttons' actions; an inherited row has no Delete (A-09)", async () => {
+  rows.current = [
+    row({ id: "own", label: "Postgres", state: "up", run_id: "r1" }),
+    row({ id: "inh", label: "metrics", folder: ["prod"] }),
+  ];
+  render(<HostTunnels hostId="h1" hostLabel="db-1" />);
+  await screen.findByText("Stopped, inherited");
+  const item = (name: string) =>
+    screen.getByText(name, { exact: false, selector: ".tun-note" }).closest("[role=listitem]");
+  const own = item("Postgres") ?? document.body;
+  const names = () =>
+    within(screen.getByRole("menu"))
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent);
+  fireEvent.contextMenu(own);
+  await screen.findByRole("menu", { name: "Actions for tunnel Postgres" });
+  expect(names()).toEqual(["Stop", "Delete…"]);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
+  expect(await screen.findByRole("dialog", { name: "Delete tunnel Postgres?" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.contextMenu(item("metrics") ?? document.body);
+  await screen.findByRole("menu", { name: "Actions for tunnel metrics" });
+  expect(names()).toEqual(["Start"]);
 });

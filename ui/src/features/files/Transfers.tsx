@@ -15,6 +15,7 @@ import {
 } from "./useSftp";
 import { remoteText } from "../../app/remoteText";
 import { Icon, IconButton, type IconName } from "../../app/icons";
+import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 
 type Action = Parameters<typeof transferAction>[1];
 type State = Row["state"]["type"];
@@ -86,8 +87,23 @@ function TransferRow({ r }: { r: Row }) {
   const known = r.state.type !== "Queued" && r.state.type !== "Conflict";
   const failed = r.state.type === "Failed";
   const text = failed ? remoteText(detail(r, now)) : detail(r, now);
+  // A failed row's Resume is shown as Retry (same action).
+  const verb = (a: Action) => (a === "Resume" && failed ? "Retry" : a);
+  // The row's buttons, as its context menu (A-09); a row with none (skipped, cancelled) has no menu.
+  const menu = useItemMenu();
+  const items: MenuItem[] = ACTIONS[r.state.type].map((a) => ({
+    id: a,
+    label: verb(a),
+    onClick: () => void transferAction(r, a),
+  }));
   return (
-    <div className="fv-trow" data-row={r.id}>
+    // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- the right-click is a pointer shortcut for the row's own buttons, which take Shift+F10
+    <div
+      className="fv-trow"
+      data-row={r.id}
+      onContextMenu={items.length ? menu.onContextMenu() : undefined}
+      onKeyDown={items.length ? (e) => void menu.onKey("", e) : undefined}
+    >
       <span className="fv-tlabel">{label}</span>
       <div
         role="progressbar"
@@ -101,19 +117,17 @@ function TransferRow({ r }: { r: Row }) {
         <div style={{ width: `${known ? p : 100}%` }} data-state={r.state.type} />
       </div>
       <span className="fv-tacts">
-        {ACTIONS[r.state.type].map((a) => {
-          // A failed row's Resume is shown as Retry (same action); always visible.
-          const retry = a === "Resume" && failed;
-          return (
-            <IconButton
-              key={a}
-              icon={retry ? "refresh" : ICONS[a]}
-              label={`${retry ? "Retry" : a} ${name}`}
-              onClick={() => void transferAction(r, a)}
-            />
-          );
-        })}
+        {/* Retry stays visible on a failed row. */}
+        {ACTIONS[r.state.type].map((a) => (
+          <IconButton
+            key={a}
+            icon={verb(a) === "Retry" ? "refresh" : ICONS[a]}
+            label={`${verb(a)} ${name}`}
+            onClick={() => void transferAction(r, a)}
+          />
+        ))}
       </span>
+      {items.length > 0 && <ItemMenu m={menu} items={items} menuLabel={`Actions for ${label}`} variant="card" />}
       {/* A failure mounts a new alert node (keyed), so it is announced; a role flip often is not (B-M6). */}
       {failed ? (
         <span key="failed" className="fv-tdetail err" role="alert" title={text}>

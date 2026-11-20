@@ -229,6 +229,21 @@
 .rcard-mi[data-highlighted] {
   background: var(--line);
 }
+.rcard-mi.danger {
+  color: var(--danger);
+}
+.rcard-mi[data-disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+/* A greyed item's reason sits under its label (P88). */
+.rcard-mi:has(.menu-note) {
+  flex-wrap: wrap;
+}
+.rcard-mi .menu-note {
+  flex-basis: 100%;
+  margin-top: 0;
+}
 .rcard-mi kbd {
   font: 11px var(--font-mono);
   color: var(--text-dim);

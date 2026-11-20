@@ -3,6 +3,7 @@ import type { RemoteEntryDto } from "../../bindings";
 import { bytes } from "../tunnels/store";
 import { RowMenu, type RowAction } from "./RowMenu";
 import { remoteText } from "../../app/remoteText";
+import { useItemMenu } from "../../app/ItemMenu";
 
 const isDir = (e: RemoteEntryDto) => e.kind.type === "Dir";
 /** Dirs first, then by name; dotfiles only with Show hidden; the filter matches names, ignoring case. */
@@ -43,6 +44,8 @@ export function FileList({ entries, focusRef, onOpen, onUp, onAction }: Props) {
   const [focus, setFocus] = useState(0);
   const rows = useRef<(HTMLElement | null)[]>([]);
   const grid = useRef<HTMLDivElement>(null);
+  // One item list per row renders its ⋯ menu and its context menu (A-09).
+  const menu = useItemMenu();
   const at = Math.min(focus, Math.max(0, entries.length - 1));
   // Navigating remounts the list and a delete removes the focused row: either drops focus to the page. If the list had
   // it, take it back (the row at the same place, else the grid) so the keys keep working; never on a hidden tab.
@@ -70,6 +73,7 @@ export function FileList({ entries, focusRef, onOpen, onUp, onAction }: Props) {
     else if (k === "Backspace") onUp();
     else if ((ev.ctrlKey || ev.metaKey) && k.toLowerCase() === "a") setSel(new Set(entries.map((e) => e.path)));
     else if (!cur) return;
+    else if (menu.onKey(cur.path, ev)) return;
     else if (k === "Enter") onOpen(cur);
     else if (k === "F2") onAction("rename", [cur]);
     else if (k === "Delete") onAction("delete", picked(cur));
@@ -114,6 +118,14 @@ export function FileList({ entries, focusRef, onOpen, onUp, onAction }: Props) {
           className="fv-row"
           onClick={(ev) => onClick(ev, i, e)}
           onDoubleClick={() => onOpen(e)}
+          onContextMenu={(ev) => {
+            // A-09: a row outside the selection is selected alone first; inside it, the menu acts on all of it.
+            if (!sel.has(e.path)) {
+              setFocus(i);
+              setSel(new Set([e.path]));
+            }
+            menu.onContextMenu(e.path)(ev);
+          }}
         >
           <span role="gridcell" className="fv-name">
             <span className="fv-mark" data-dir={isDir(e) || undefined} aria-hidden="true" />
@@ -124,7 +136,12 @@ export function FileList({ entries, focusRef, onOpen, onUp, onAction }: Props) {
           </span>
           <span role="gridcell" className="fv-mod">
             {modified(e.mtime)}
-            <RowMenu entry={e} onAction={(a) => onAction(a, a === "delete" ? picked(e) : [e])} />
+            <RowMenu
+              m={menu}
+              entry={e}
+              count={picked(e).length}
+              onAction={(a) => onAction(a, a === "delete" ? picked(e) : [e])}
+            />
           </span>
         </div>
       ))}

@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import { row } from "./testRows";
@@ -80,4 +80,24 @@ it("a list that fails to load says so", async () => {
   commands.listTunnels.mockRejectedValueOnce({ kind: "Locked", message: "the vault is locked", details: null });
   render(<TunnelsTab />);
   expect(await screen.findByRole("alert")).toHaveTextContent("Tunnels could not be loaded: the vault is locked");
+});
+
+it("a tunnel row's context menu offers its button's verb, from a right-click or Shift+F10 on the button (A-09)", async () => {
+  rows.current = [row({ id: "a", label: "pg", state: "up", run_id: "r1" }), row({ id: "b", label: "web" })];
+  render(<TunnelsTab />);
+  // The listing loads after the store's previous rows: right-click the row once both show.
+  await screen.findByRole("button", { name: "Start web" });
+  const stop = screen.getByRole("button", { name: "Stop pg" });
+  fireEvent.contextMenu(stop.closest("tr") ?? stop);
+  const menu = await screen.findByRole("menu", { name: "Actions for tunnel pg" });
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent),
+  ).toEqual(["Stop"]);
+  await userEvent.keyboard("{Escape}");
+  screen.getByRole("button", { name: "Start web" }).focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Start" }));
+  expect(commands.startTunnel).toHaveBeenCalled();
 });

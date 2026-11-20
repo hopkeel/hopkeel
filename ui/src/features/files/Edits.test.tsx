@@ -76,9 +76,11 @@ it("Edit opens the file, shows when each change is saved or fails, and Stop ends
   await waitFor(() => expect(screen.queryByText("Editing app.conf")).toBeNull());
 });
 
-it("Edit is only for files", async () => {
+it("Edit is only for files: a folder's menu leaves it out (A-09)", async () => {
   render(<FilesView {...ctx} maximized={false} />);
-  expect(await edit("logs")).toHaveAttribute("aria-disabled", "true");
+  await userEvent.click(await screen.findByRole("button", { name: "Actions for logs" }));
+  await screen.findByRole("menuitem", { name: "Download" });
+  expect(screen.queryByRole("menuitem", { name: "Edit" })).toBeNull();
 });
 
 it("a refused edit says why and leaves no row", async () => {

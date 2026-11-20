@@ -4,7 +4,8 @@ import { useHosts } from "../../state/hosts";
 import { openEditor } from "../../state/ui";
 import { Modal } from "../hosts/common";
 import "./tunnels.css";
-import { StartStop, stateText } from "./StartStop";
+import { StartStop, startStopItem, stateText } from "./StartStop";
+import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 import { bytes, isLive, KIND_LABEL, rowKey, specText, useTunnels } from "./store";
 import type { TunnelDto } from "../../bindings";
 import { remoteText } from "../../app/remoteText";
@@ -86,8 +87,10 @@ function TunnelRow({ r, failed }: { r: TunnelDto; failed?: string }) {
   const err = raw ? remoteText(raw) : null;
   const note = err ?? `${r.label} · ${r.auto_start ? `auto with ${r.through_host ?? ""}` : "manual"}`;
   const moving = r.state === "up" || r.up + r.down > 0;
+  // The row's button as its context menu (A-09); Shift+F10 from the button opens it.
+  const menu = useItemMenu();
   return (
-    <tr>
+    <tr onContextMenu={menu.onContextMenu()} onKeyDown={(e) => void menu.onKey("", e)}>
       <td>
         <span className="tun-state" data-state={r.state}>
           <span className="tun-dot" data-dot={r.state} aria-hidden="true" />
@@ -108,6 +111,7 @@ function TunnelRow({ r, failed }: { r: TunnelDto; failed?: string }) {
       <td className="dim tun-traffic">{moving ? `↓ ${bytes(r.down)} ↑ ${bytes(r.up)}` : "—"}</td>
       <td className="tun-act">
         <StartStop r={r} row />
+        <ItemMenu m={menu} items={[startStopItem(r)]} menuLabel={`Actions for tunnel ${r.label}`} />
       </td>
     </tr>
   );

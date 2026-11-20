@@ -15,6 +15,7 @@ import { Transfers } from "./Transfers";
 import { useOsDrop } from "./useOsDrop";
 import { parentOf, setFiles, useListing, useSftpSession, useTabFiles } from "./useSftp";
 import { useFocused } from "../panes/panes";
+import { ItemMenu, isMenuKey, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import "./files.css";
 
 export const NO_DROP_HINT = "Drop isn't available on this platform yet — use Upload";
@@ -48,6 +49,21 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
   const listFocus = useRef(false);
   const ops = useFileOps(tabId, id, path, who);
   useOsDrop(zone, ops.upload);
+  // The blank area's context menu: the toolbar's actions (A-09). No Paste: Files has no clipboard of its own yet.
+  const blank = useItemMenu();
+  const blankItems: MenuItem[] = [
+    ...(id && path
+      ? [
+          { id: "upload", label: "Upload…", onClick: ops.pickUpload },
+          { id: "mkdir", label: "New folder…", onClick: () => setDialog({ kind: "mkdir" }) },
+        ]
+      : []),
+    {
+      id: "hidden",
+      label: hidden ? "Hide hidden files" : "Show hidden files",
+      onClick: () => setFiles(tabId, { hidden: !hidden }),
+    },
+  ];
   const go = (p: string) => setFiles(tabId, { path: p, filter: "" });
   const open = (e: RemoteEntryDto) => {
     // A socket or device: nothing to open or download (as in the ⋯ menu).
@@ -109,7 +125,25 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
           {session.error ?? listing?.error}
         </p>
       )}
-      <div className="fv-body">
+      {/* oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- the blank area's menu is a pointer shortcut; the grid takes Shift+F10 when it holds focus, and every item is on the toolbar */}
+      <div
+        className="fv-body"
+        onContextMenu={(e) => {
+          // A row opened its own menu already (or the event came through an open menu's backdrop).
+          if (e.defaultPrevented) return;
+          blank.onContextMenu()(e);
+        }}
+        onKeyDown={(e) => {
+          // Shift+F10 on the grid itself (an empty folder); a row's own keys were handled by the list.
+          if (
+            !e.defaultPrevented &&
+            e.target instanceof HTMLElement &&
+            e.target.getAttribute("role") === "grid" &&
+            isMenuKey(e)
+          )
+            blank.onKey("", e);
+        }}
+      >
         {listing?.entries ? (
           <FileList
             key={path}
@@ -123,6 +157,7 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
           !session.error && !listing?.error && <p className="sp-empty">Loading…</p>
         )}
       </div>
+      <ItemMenu m={blank} items={blankItems} menuLabel="Folder actions" variant="card" />
       <Edits tabId={tabId} />
       <Transfers tabId={tabId} ask={active && showing} />
       <FileDialogs dialog={dialog} ops={ops} onClose={() => setDialog(null)} />
