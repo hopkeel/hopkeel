@@ -166,6 +166,14 @@
         <span><button role="tab" style="width: 60px">Other two</button></span>
         <div class="bar-actions" style="display: flex; margin-left: 100px"><button>Pill</button></div>
       </header>
+      <!-- The strip before Task O: it scrolled sideways with a hidden scrollbar, cutting the last tab in view. -->
+      <header class="titlebar" style="position: absolute; left: 700px; top: 160px; width: 400px; display: flex">
+        <div role="tablist" style="display: flex; width: 100px; overflow-x: auto; overflow-y: hidden">
+          <button role="tab" style="flex-shrink: 0; width: 60px">One tab</button
+          ><button role="tab" style="flex-shrink: 0; width: 60px">Scrolled strip</button>
+        </div>
+        <div class="bar-actions" style="display: flex; margin-left: 100px"><button>Pill</button></div>
+      </header>
     </div>
   </body>
 </html>

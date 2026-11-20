@@ -26,7 +26,14 @@ it("stops at the first tab that does not fit, never skipping ahead to a narrower
   expect(fitTabs(ids, { ...w, b: 300 }, 400, 40, "a")).toEqual(["b", "c", "d", "e"]);
 });
 
-it("unmeasured (no room, or a width missing) shows everything", () => {
+it("unmeasured (no room, or no width at all) shows everything", () => {
   expect(fitTabs(ids, w, 0, 40, "a")).toEqual([]);
-  expect(fitTabs(ids, { hosts: 100 }, 150, 40, "a")).toEqual([]);
+  expect(fitTabs(ids, {}, 400, 40, "a")).toEqual([]);
+});
+
+it("a tab opened this frame (not measured yet) counts as the widest tab: the strip stays collapsed", () => {
+  const { e: _, ...unmeasured } = w;
+  // 400 - 40 = 360: e (224, active) leaves room for Hosts alone.
+  expect(fitTabs(ids, unmeasured, 400, 40, "e")).toEqual(["a", "b", "c", "d"]);
+  expect(fitTabs(ids, unmeasured, 400, 40, "a")).toEqual(["c", "d", "e"]);
 });

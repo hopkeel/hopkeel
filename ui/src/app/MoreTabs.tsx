@@ -1,5 +1,5 @@
 import { Menu } from "@base-ui/react/menu";
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { useMenu, viaBackdrop } from "./menus";
 import { TabFace, useSessionView, type TabFaceProps } from "./tabView";
 
@@ -21,7 +21,13 @@ export function MoreTabs({
   const chosen = useRef<string | null>(null);
   const menu = useMenu();
   const n = hidden.length;
-  if (n === 0) return null;
+  // Every tab fits again (the window widened, tabs closed) while the menu is open: close it and free the registry.
+  const { open, onOpenChange } = menu.root;
+  const empty = n === 0;
+  useEffect(() => {
+    if (empty && open) onOpenChange(false);
+  }, [empty, open, onOpenChange]);
+  if (empty) return null;
   const say = `${n} more tabs`;
   return (
     // A right-click on the open menu's backdrop reaches here through the portal: hand it to what is under the pointer.

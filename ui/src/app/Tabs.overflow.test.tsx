@@ -4,6 +4,8 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 vi.mock("../features/terminal/TerminalView", () => ({ TerminalView: () => null }));
 vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => null }));
+import { host } from "../extensions/testManifest";
+import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
 import { setActive, useUi } from "../state/ui";
 import { Shell } from "./App";
@@ -13,6 +15,8 @@ let room = 0;
 const offset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
 const client = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
 let ids: string[] = [];
+// The strip's ResizeObserver: a test calls it as a window resize would.
+let resized: (() => void)[] = [];
 beforeEach(() => {
   room = 700;
   Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
@@ -32,10 +36,17 @@ beforeEach(() => {
   vi.stubGlobal(
     "ResizeObserver",
     class {
-      observe() {}
+      cb: () => void;
+      constructor(cb: () => void) {
+        this.cb = cb;
+      }
+      observe(el: Element) {
+        if (el.classList.contains("tabstrip")) resized.push(this.cb);
+      }
       disconnect() {}
     },
   );
+  resized = [];
   useSessions.setState({ sessions: {} });
   const s = useSessions.getState();
   ids = Array.from({ length: 10 }, (_, i) => s.open({ quick: `u@h${i}` }, `host-${i}`));
@@ -125,4 +136,71 @@ it("one menu at a time: a right-click on a tab closes +N and opens the tab's men
   screen.getByRole("tab", { name: /host-9/ }).focus();
   await userEvent.keyboard("{Shift>}{F10}{/Shift}");
   expect(await screen.findByRole("menu", { name: "Tab actions" })).toBeInTheDocument();
+});
+
+it("opening a tab into a full strip keeps +N from the first render: the new tab counts as the widest until measured", async () => {
+  render(<Shell />);
+  await frame();
+  let added = "";
+  act(() => {
+    added = useSessions.getState().open({ quick: "u@new" }, "new-tab");
+  });
+  // Same render, no frame yet: still collapsed, and the new (active) tab is in the strip.
+  expect(more()).toBeInTheDocument();
+  expect(over(added)).toBe(false);
+  expect(ids.filter(over).length).toBeGreaterThan(0);
+  await frame();
+  expect(more()).toHaveTextContent("+6");
+});
+
+it("+N closes (and frees the menu registry) when every tab fits again", async () => {
+  render(<Shell />);
+  await frame();
+  await userEvent.click(more());
+  await screen.findByRole("menu", { name: "More tabs" });
+  room = 2000;
+  act(() => resized.forEach((cb) => cb()));
+  await frame();
+  await vi.waitFor(() => expect(screen.queryByRole("menu", { name: "More tabs" })).toBeNull());
+  expect(screen.queryByRole("button", { name: /more tabs$/ })).toBeNull();
+  // The registry is free: a tab's right-click opens its menu at once.
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /host-1/ }));
+  expect(await screen.findByRole("menu", { name: "Tab actions" })).toBeInTheDocument();
+});
+
+it("a +N row shows the tab's env tag", async () => {
+  useHosts.setState({ hosts: [host({ id: "h-p", label: "prod-db", tags: ["prod"] })] });
+  useSessions.setState({ sessions: {} });
+  const s = useSessions.getState();
+  ids = [0, 1, 2, 3].map((i) => s.open({ quick: `u@h${i}` }, `host-${i}`));
+  ids.push(s.open({ hostId: "h-p" }, "prod-db"));
+  [5, 6, 7, 8, 9].forEach((i) => ids.push(s.open({ quick: `u@h${i}` }, `host-${i}`)));
+  render(<Shell />);
+  await frame();
+  await userEvent.click(more());
+  const row = within(await screen.findByRole("menu", { name: "More tabs" })).getByRole("menuitem", { name: /prod-db/ });
+  expect(row.querySelector(".env")).toHaveTextContent("PROD");
+  useHosts.setState({ hosts: [] });
+});
+
+it("tabs in +N are never a Tab stop, nor their ×", async () => {
+  render(<Shell />);
+  await frame();
+  const seen: Element[] = [];
+  for (let i = 0; i < 40; i++) {
+    await userEvent.tab();
+    if (document.activeElement) seen.push(document.activeElement);
+  }
+  expect(seen.some((el) => el.closest("[data-over]"))).toBe(false);
+  expect(seen).toContain(more());
+});
+
+it("Shift+F10 on a tab's × opens that tab's menu; Ctrl+Tab leaves an open menu alone", async () => {
+  render(<Shell />);
+  await frame();
+  screen.getByRole("button", { name: "Close host-9" }).focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  expect(await screen.findByRole("menu", { name: "Tab actions" })).toBeInTheDocument();
+  fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+  expect(useUi.getState().active).toBe(ids[9]);
 });

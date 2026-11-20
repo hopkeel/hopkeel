@@ -98,6 +98,7 @@ const MUST = [
   'TABSTRIP: button[role=tab] "Too close"',
   'TABSTRIP: button[role=tab] "Clipped tab"',
   'TABSTRIP: button[role=tab] "Squeezed"',
+  'TABSTRIP: button[role=tab] "Scrolled strip"',
 ];
 const MUST_NOT = [
   'OVERLAP: button "Row"',

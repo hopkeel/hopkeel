@@ -1,14 +1,18 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 
 /** The "+N" slot's width before it has been drawn once (its margin included; "+99" at 12.5 px). */
 const MORE_GUESS = 44;
 /** Flex gap between tabs in the strip (app.css .tablist). */
 const GAP = 2;
+/** A tab not measured yet (opened this frame): the widest a tab gets (.tab max-width 190, its × 32, the gap). */
+const TAB_MAX = 190 + 32 + GAP;
 
 /**
  * Which tabs collapse into "+N": `ids` in strip order (Hosts first), `widths` each tab's footprint by id, `room` the
  * width they may use, `more` the "+N" slot's footprint. Fills from the left and stops at the first tab that does not
- * fit; the first tab always stays, and a hidden `active` tab takes the last visible slot. Unmeasured: none hidden.
+ * fit; the first tab always stays, and a hidden `active` tab takes the last visible slot. A tab not measured yet counts as
+ * the widest a tab gets, so opening one into a full strip never shows every tab for a frame. Nothing measured yet
+ * (or no room known): none hidden.
  */
 export function fitTabs(
   ids: readonly string[],
@@ -17,8 +21,8 @@ export function fitTabs(
   more: number,
   active: string,
 ): string[] {
-  const w = (id: string) => widths[id] ?? 0;
-  if (room <= 0 || ids.some((id) => w(id) <= 0)) return [];
+  if (room <= 0 || !ids.some((id) => (widths[id] ?? 0) > 0)) return [];
+  const w = (id: string) => widths[id] || TAB_MAX;
   if (ids.reduce((sum, id) => sum + w(id), 0) <= room) return [];
   const budget = room - more;
   const shown: string[] = [];
@@ -52,7 +56,8 @@ const same = (a: Measure, b: Measure) =>
 export function useTabOverflow(order: readonly string[], active: string) {
   const strip = useRef<HTMLDivElement>(null);
   const [m, setM] = useState<Measure>({ room: 0, more: 0, widths: {} });
-  useEffect(() => {
+  // A layout effect: the first measure lands before the first paint.
+  useLayoutEffect(() => {
     const el = strip.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     let frame = 0;
@@ -82,14 +87,16 @@ export function useTabOverflow(order: readonly string[], active: string) {
     };
     const ro = new ResizeObserver(schedule);
     ro.observe(el);
-    // Tabs opened, closed, pinned or renamed: observe the new ones (observing one twice is a no-op) and measure again.
+    // Tabs opened, closed, pinned, renamed or moved into "+N", and "+N"'s count: observe the new boxes (observing one
+    // twice is a no-op) and measure again.
     const watch = () => {
-      el.querySelectorAll(".tab-wrap").forEach((w) => ro.observe(w));
+      el.querySelectorAll(".tab-wrap, .tov").forEach((w) => ro.observe(w));
       schedule();
     };
     const mo = new MutationObserver(watch);
-    mo.observe(el, { childList: true, subtree: true });
-    watch();
+    mo.observe(el, { childList: true, subtree: true, characterData: true, attributeFilter: ["data-over"] });
+    el.querySelectorAll(".tab-wrap, .tov").forEach((w) => ro.observe(w));
+    measure();
     return () => {
       mo.disconnect();
       ro.disconnect();

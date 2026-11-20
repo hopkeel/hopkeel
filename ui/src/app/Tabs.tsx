@@ -103,7 +103,9 @@ export function Tabs({
     if (!list.current) return;
     const tabs = [...list.current.querySelectorAll<HTMLElement>('.tab-wrap:not([data-over]) [role="tab"]')];
     const i = tabs.findIndex((x) => x === document.activeElement);
-    const focused = tabs[i]?.dataset.tab;
+    // The tab, or its ×, has focus: the menu keys open that tab's menu.
+    const wrap = document.activeElement?.closest(".tab-wrap");
+    const focused = wrap?.querySelector<HTMLElement>('[role="tab"]')?.dataset.tab;
     if ((e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) && focused && ids.includes(focused)) {
       e.preventDefault();
       openMenu(focused, true);
@@ -250,9 +252,10 @@ function Tab({
           if (e.button === 1) onClose?.();
         }}
         onContextMenu={(e) => {
-          if (!onMenu || viaBackdrop(e)) return;
+          if (viaBackdrop(e)) return;
+          // Hosts and tool tabs have no menu, nor the browser's.
           e.preventDefault();
-          onMenu();
+          onMenu?.();
         }}
         onMouseEnter={(e) => onPeek?.(e.currentTarget.parentElement)}
         onMouseLeave={onUnpeek}
@@ -268,6 +271,8 @@ function Tab({
           shortcut={CLOSE_KEY}
           bar
           className="tab-x"
+          // In "+N" it is out of sight; never a Tab stop.
+          tabIndex={over ? -1 : undefined}
           onClick={onClose}
         />
       )}

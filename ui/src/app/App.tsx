@@ -129,9 +129,10 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
         e.preventDefault();
         if (!document.querySelector(OPEN_DIALOG) && !inFlyover(e)) closeTab(current);
       } else if (isNextTabShortcut(e)) {
-        // Every tab in strip order, the ones in "+N" too; not under a modal.
+        // Every tab in strip order, the ones in "+N" too. Not under a modal, in the editor flyover or an open menu:
+        // the key is theirs there (left alone, not swallowed).
+        if (document.querySelector(`${OPEN_DIALOG}, [role="menu"]`) || inFlyover(e)) return;
         e.preventDefault();
-        if (document.querySelector(OPEN_DIALOG)) return;
         const all = useSessions.getState().sessions;
         const open = tabOrder(all);
         const pinned = open.filter((id) => isTabPinned(all, id));
