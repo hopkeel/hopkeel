@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { answerAsk, readExtPrefs, setWhere, useExtStore } from "../../extensions/prefs";
@@ -209,4 +209,22 @@ it("a default-hidden card's Visible box is unticked on first run, and ticking it
   await userEvent.click(box);
   expect(inRail()).toBe(true);
   expect(box).toBeChecked();
+});
+
+it("an extension row's right-click and Shift+F10 open its ⋯ menu's items (A-09)", async () => {
+  render(<Extensions />);
+  const list = screen.getByRole("region", { name: "Installed extensions" });
+  const names = () =>
+    within(screen.getByRole("menu"))
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent);
+  const pick = within(list).getByRole("button", { name: /^Test Ext/ });
+  fireEvent.contextMenu(pick);
+  await screen.findByRole("menu");
+  expect(names()).toEqual(["Turn off", "Report a problem…"]);
+  await userEvent.keyboard("{Escape}");
+  pick.focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  await screen.findByRole("menu");
+  expect(names()).toEqual(["Turn off", "Report a problem…"]);
 });

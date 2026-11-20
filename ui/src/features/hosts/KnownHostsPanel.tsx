@@ -2,12 +2,15 @@ import { useCallback, useEffect, useState } from "react";
 import { commands, type KnownHostSummary } from "../../bindings";
 import { errText } from "../../state/hosts";
 import { Confirm } from "./common";
+import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 
 /** Host keys saved in the vault ("Trust and save"), with a confirmed Delete. */
 export function KnownHostsPanel() {
   const [list, setList] = useState<KnownHostSummary[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [del, setDel] = useState<KnownHostSummary | null>(null);
+  // A row's Delete button as its context menu (A-09); Shift+F10 from the button opens it.
+  const menu = useItemMenu();
   const load = useCallback(
     () =>
       commands.listKnownHosts().then(
@@ -43,7 +46,12 @@ export function KnownHostsPanel() {
         </thead>
         <tbody>
           {list?.map((k) => (
-            <tr key={k.id} aria-label={addr(k)}>
+            <tr
+              key={k.id}
+              aria-label={addr(k)}
+              onContextMenu={menu.onContextMenu(k.id)}
+              onKeyDown={(e) => void menu.onKey(k.id, e)}
+            >
               <td>
                 <b>{k.host}</b>
               </td>
@@ -54,6 +62,12 @@ export function KnownHostsPanel() {
                 <button className="btn btn-sm btn-danger" onClick={() => setDel(k)}>
                   Delete
                 </button>
+                <ItemMenu
+                  m={menu}
+                  id={k.id}
+                  items={[{ id: "delete", label: "Delete…", danger: true, onClick: () => setDel(k) }]}
+                  menuLabel={`Actions for ${addr(k)}`}
+                />
               </td>
             </tr>
           ))}

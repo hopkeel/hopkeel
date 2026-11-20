@@ -1,11 +1,10 @@
-import { Menu } from "@base-ui/react/menu";
 import { useState, type CSSProperties, type DragEvent } from "react";
 import { PanelBoundary } from "../../app/PanelBoundary";
 import { useSessions } from "../../state/sessions";
 import { TerminalView } from "../terminal/TerminalView";
 import { closePane, edgeAt, focusPane, focusedOf, movePane, neighbor, treeFor, type Edge } from "./panes";
 import { Icon } from "../../app/icons";
-import { useMenu } from "../../app/menus";
+import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 
 /** Drag payload: the dragged pane's session id. */
 export const PANE_MIME = "application/x-hopline-pane";
@@ -81,14 +80,17 @@ export function Pane({ tabId, sessionId, style, split, focused, broadcast }: Pro
 }
 
 function PaneHead({ tabId, sessionId, title }: { tabId: string; sessionId: string; title: string }) {
-  // Read when the menu opens, so it is current without subscribing every header to the tree.
-  const [next, setNext] = useState<Partial<Record<Edge, string>>>({});
-  const menu = useMenu(() => {
-    const t = treeFor(tabId);
-    if (t) setNext(Object.fromEntries(MOVES.map(([e]) => [e, neighbor(t, sessionId, e) ?? undefined])));
+  const menu = useItemMenu();
+  // Read while the menu is open (opening re-renders), so it is current without subscribing every header to the tree.
+  // A move with no pane on that side is left out (A-09); a split pane always has a neighbour.
+  const t = menu.openFor !== null ? treeFor(tabId) : null;
+  const items: MenuItem[] = MOVES.flatMap(([e, label]) => {
+    const to = t ? neighbor(t, sessionId, e) : null;
+    return to ? [{ id: e, label, onClick: () => movePane(tabId, sessionId, to, e) }] : [];
   });
   return (
-    <div className="pane-head">
+    // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- the header's right-click is a pointer shortcut for its ⋯ menu; Shift+F10 on its buttons opens it
+    <div className="pane-head" onContextMenu={menu.onContextMenu()} onKeyDown={(e) => void menu.onKey("", e)}>
       <span
         className="pane-grip"
         draggable
@@ -100,30 +102,14 @@ function PaneHead({ tabId, sessionId, title }: { tabId: string; sessionId: strin
       >
         {title}
       </span>
-      <Menu.Root {...menu.root}>
-        <Menu.Trigger className="pane-btn" aria-label={`Pane actions for ${title}`} title={`Pane actions for ${title}`}>
-          <Icon name="more" />
-        </Menu.Trigger>
-        <Menu.Portal>
-          <Menu.Positioner className="rcard-menu-pos" align="end" sideOffset={3} collisionPadding={4}>
-            <Menu.Popup finalFocus={menu.finalFocus} className="rcard-menu">
-              {MOVES.map(([e, label]) => (
-                <Menu.Item
-                  key={e}
-                  className="rcard-mi"
-                  disabled={!next[e]}
-                  onClick={() => {
-                    const to = next[e];
-                    if (to) movePane(tabId, sessionId, to, e);
-                  }}
-                >
-                  {label}
-                </Menu.Item>
-              ))}
-            </Menu.Popup>
-          </Menu.Positioner>
-        </Menu.Portal>
-      </Menu.Root>
+      <ItemMenu
+        m={menu}
+        items={items}
+        label={`Pane actions for ${title}`}
+        variant="card"
+        triggerClass="pane-btn"
+        collisionPadding={4}
+      />
       <button
         className="pane-btn"
         aria-label={`Close pane ${title}`}

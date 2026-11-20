@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
@@ -38,4 +38,23 @@ it("teaches the feature when empty, saves a snippet, and shows a refused delete"
   expect(deleteSnippet).not.toHaveBeenCalled();
   await userEvent.click(within(dlg).getByRole("button", { name: "Delete" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("startup snippet of host web");
+});
+
+it("a snippet's context menu offers Edit and Delete…, which asks first (A-09)", async () => {
+  fake.store = [
+    { id: "a", label: "Alpha", body: "a" },
+    { id: "b", label: "Beta", body: "b" },
+  ];
+  render(<SnippetsTab />);
+  fireEvent.contextMenu(await screen.findByRole("button", { name: "Beta" }));
+  const menu = await screen.findByRole("menu", { name: "Actions for snippet Beta" });
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent),
+  ).toEqual(["Edit", "Delete…"]);
+  await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete…" }));
+  expect(await screen.findByRole("dialog", { name: "Delete snippet Beta?" })).toBeInTheDocument();
+  // Behind the dialog, the editor shows the snippet the menu was for.
+  expect(document.querySelector("form.editor h2")).toHaveTextContent("Beta");
 });

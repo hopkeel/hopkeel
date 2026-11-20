@@ -421,3 +421,28 @@ it("the Tunnels card lists the host's tunnels and its summary follows the runnin
   expect(sum()).toBe("2");
   act(() => useTunnels.setState({ rows: [] }));
 });
+
+it("a card header's right-click and Shift+F10 open its ⋯ menu's items (A-09)", async () => {
+  set({});
+  ext();
+  render(<Rail tabId="hosts" hostId="h1" />);
+  menuOf("Disk usage");
+  const names = () =>
+    within(screen.getByRole("menu"))
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent);
+  const dots = names();
+  expect(dots).toEqual(["Move upAlt+↑", "Move downAlt+↓", "Hide card", "Extension settings…"]);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  const toggle = screen.getByRole("button", { name: /^Disk usage/ });
+  fireEvent.contextMenu(toggle);
+  await screen.findByRole("menu");
+  expect(names()).toEqual(dots);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  toggle.focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  await screen.findByRole("menu");
+  expect(names()).toEqual(dots);
+});

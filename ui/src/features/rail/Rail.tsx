@@ -1,4 +1,3 @@
-import { Menu } from "@base-ui/react/menu";
 import { useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { PanelBoundary } from "../../app/PanelBoundary";
 import { useHosts } from "../../state/hosts";
@@ -8,11 +7,10 @@ import { Checklist, GripIcon } from "./Checklist";
 import type { RailCard, RailCardCtx } from "./cards";
 import { runningByHost, useTunnels } from "../tunnels/store";
 import { isCollapsed, isHidden, moveBy, moveCard, orderedCards, setCollapsed, setHidden, useRailPrefs } from "./prefs";
-import { Icon } from "../../app/icons";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the built-in rail cards on load
 import "./builtin";
 import "./rail.css";
-import { useMenu } from "../../app/menus";
+import { ItemMenu, useItemMenu, type ItemMenuState, type MenuItem } from "../../app/ItemMenu";
 
 const BUILT_IN = "Built into Hopline";
 
@@ -23,43 +21,34 @@ type Drag = {
   setDrop: (d: { id: string; after: boolean } | null) => void;
 };
 
-function CardMenu({ card, onMove }: { card: RailCard; onMove: (dir: -1 | 1) => void }) {
-  const menu = useMenu();
+/** A card's actions, for its ⋯ menu and its header's context menu alike. */
+const cardItems = (card: RailCard, onMove: (dir: -1 | 1) => void): MenuItem[] => [
+  { id: "up", label: "Move up", kbd: "Alt+↑", keys: "Alt+ArrowUp", onClick: () => onMove(-1) },
+  { id: "down", label: "Move down", kbd: "Alt+↓", keys: "Alt+ArrowDown", onClick: () => onMove(1) },
+  { id: "hide", label: "Hide card", onClick: () => setHidden([card.id], true) },
+  ...(card.provider
+    ? [
+        {
+          id: "ext",
+          label: "Extension settings…",
+          onClick: () => openExtensionSettings(card.id.split(".")[0]),
+        },
+      ]
+    : []),
+];
+
+function CardMenu({ m, card, onMove }: { m: ItemMenuState; card: RailCard; onMove: (dir: -1 | 1) => void }) {
   return (
-    <Menu.Root {...menu.root}>
-      <Menu.Trigger
-        className="rcard-more"
-        aria-label={`Actions for ${card.title} card`}
-        title={`Actions for ${card.title} card`}
-      >
-        <Icon name="more" />
-      </Menu.Trigger>
-      <Menu.Portal>
-        {/* 3px under the ⋯ button, right edge 2px inside it, as on the board. */}
-        <Menu.Positioner className="rcard-menu-pos" align="end" sideOffset={3} alignOffset={2} collisionPadding={0}>
-          <Menu.Popup finalFocus={menu.finalFocus} className="rcard-menu">
-            <div className="rcard-menu-label">
-              {card.provider ? `Provided by ${card.provider} (extension)` : BUILT_IN}
-            </div>
-            <Menu.Separator className="rcard-menu-sep" />
-            <Menu.Item className="rcard-mi" onClick={() => onMove(-1)}>
-              Move up<kbd>Alt+↑</kbd>
-            </Menu.Item>
-            <Menu.Item className="rcard-mi" onClick={() => onMove(1)}>
-              Move down<kbd>Alt+↓</kbd>
-            </Menu.Item>
-            <Menu.Item className="rcard-mi" onClick={() => setHidden([card.id], true)}>
-              Hide card
-            </Menu.Item>
-            {card.provider && (
-              <Menu.Item className="rcard-mi" onClick={() => openExtensionSettings(card.id.split(".")[0])}>
-                Extension settings…
-              </Menu.Item>
-            )}
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+    // 3px under the ⋯ button, right edge 2px inside it, as on the board.
+    <ItemMenu
+      m={m}
+      items={cardItems(card, onMove)}
+      label={`Actions for ${card.title} card`}
+      variant="card"
+      triggerClass="rcard-more"
+      heading={card.provider ? `Provided by ${card.provider} (extension)` : BUILT_IN}
+      alignOffset={2}
+    />
   );
 }
 
@@ -84,6 +73,7 @@ function CardView({
   const toggle = useRef<HTMLButtonElement>(null);
   const raf = useRef(0);
   const uid = useId();
+  const menu = useItemMenu();
   // A card with only a summary to show (a direct route) is just its header.
   const empty = !hasBody(body);
   const sum = card.summaryWhenCollapsed && !collapsed && !empty ? null : card.summary?.(ctx);
@@ -123,7 +113,8 @@ function CardView({
         setDragId(null);
       }}
     >
-      <div className="rcard-head">
+      {/* oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- the header's right-click is a pointer shortcut for its ⋯ menu; Shift+F10 on the toggle opens it */}
+      <div className="rcard-head" onContextMenu={menu.onContextMenu()} onKeyDown={(e) => void menu.onKey("", e)}>
         <span
           className="rcard-grip"
           draggable
@@ -170,7 +161,7 @@ function CardView({
           </button>
         </h3>
         {action && <span className="rcard-sum rcard-act">{action}</span>}
-        <CardMenu card={card} onMove={(dir) => move(dir, false)} />
+        <CardMenu m={menu} card={card} onMove={(dir) => move(dir, false)} />
       </div>
       {!empty && (
         <div id={`${uid}-b`} className="rcard-body" hidden={collapsed}>

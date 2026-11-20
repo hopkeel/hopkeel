@@ -6,6 +6,7 @@ import { KeysPanel } from "./KeysPanel";
 import { KnownHostsPanel } from "./KnownHostsPanel";
 import "./hosts.css";
 import { Icon } from "../../app/icons";
+import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 
 const SUBS = ["Identities", "Keys", "Known hosts"] as const;
 const slug = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
@@ -16,6 +17,8 @@ export function Keychain() {
   const keys = useHosts((s) => s.keys);
   const refresh = useHosts((s) => s.refresh);
   const [sub, setSub] = useState<(typeof SUBS)[number]>("Identities");
+  // An identity's context menu: its click, as a menu (A-09).
+  const menu = useItemMenu();
   // The identity open in the flyover, if any, is the current one in the list.
   const selId = useUi((s) => (s.editor?.kind === "identity" ? s.editor.id : undefined));
   const list = useRef<HTMLDivElement>(null);
@@ -85,6 +88,8 @@ export function Keychain() {
                   className="kc-item"
                   aria-current={selId === i.id || undefined}
                   onClick={() => requestEditor({ kind: "identity", id: i.id })}
+                  onContextMenu={menu.onContextMenu(i.id)}
+                  onKeyDown={(e) => void menu.onKey(i.id, e)}
                 >
                   <span className="avatar" aria-hidden="true">
                     {i.label.slice(0, 1).toUpperCase()}
@@ -97,6 +102,12 @@ export function Keychain() {
                     </span>
                   </span>
                 </button>
+                <ItemMenu
+                  m={menu}
+                  id={i.id}
+                  items={[{ id: "edit", label: "Edit", onClick: () => requestEditor({ kind: "identity", id: i.id }) }]}
+                  menuLabel={`Actions for identity ${i.label}`}
+                />
               </li>
             ))}
           </ul>

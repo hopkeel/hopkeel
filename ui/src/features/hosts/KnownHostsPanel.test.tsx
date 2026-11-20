@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 
@@ -22,4 +22,22 @@ it("lists saved host keys and deletes one after confirming", async () => {
   await userEvent.click(await screen.findByRole("button", { name: "Forget key" }));
   expect(deleteKnownHost).toHaveBeenCalledWith("kh1");
   expect(await screen.findByText(/No saved host keys/)).toBeInTheDocument();
+});
+
+it("a known host's context menu offers Delete…, from a right-click or Shift+F10 on its button (A-09)", async () => {
+  rows.splice(0, rows.length, { id: "kh2", host: "k.example", port: 22, key_type: "ssh-ed25519", fingerprint: "x" });
+  render(<KnownHostsPanel />);
+  const row = await screen.findByRole("row", { name: "k.example" });
+  fireEvent.contextMenu(row);
+  const menu = await screen.findByRole("menu", { name: "Actions for k.example" });
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent),
+  ).toEqual(["Delete…"]);
+  await userEvent.keyboard("{Escape}");
+  within(row).getByRole("button", { name: "Delete" }).focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+  expect(await screen.findByRole("button", { name: "Forget key" })).toBeInTheDocument();
 });

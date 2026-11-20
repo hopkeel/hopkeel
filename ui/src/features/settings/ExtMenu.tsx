@@ -1,12 +1,10 @@
-import { Menu } from "@base-ui/react/menu";
 import { copyText } from "../../app/clipboard";
 import { prefsOf, useExtStore } from "../../extensions/prefs";
 import { useLocalInfo } from "../local/local";
 import { osName } from "../os/osGlyph";
 import { setExtensionOn } from "../../extensions/registry";
 import type { ExtensionManifest } from "../../extensions/types";
-import { Icon } from "../../app/icons";
-import { useMenu } from "../../app/menus";
+import { ItemMenu, useItemMenu, type ItemMenuState } from "../../app/ItemMenu";
 
 export const useOn = (id: string) => useExtStore((s) => prefsOf(s, id).on);
 
@@ -33,45 +31,41 @@ export const problemReport = (m: ExtensionManifest) => {
   ].join("\n");
 };
 
-/** ⋯ for an extension: Turn on/off (list rows only) and Report a problem…; built-ins have no Uninstall. */
+/** ⋯ for an extension: Turn on/off (list rows only) and Report a problem…; built-ins have no Uninstall. `m` (the menu)
+ * is the row's own when its right-click opens the same menu. */
 export function ExtMenu({
   m,
   flip,
+  menu: shared,
   onReport,
 }: {
   m: ExtensionManifest;
   flip?: boolean;
+  menu?: ItemMenuState;
   onReport: (note: string) => void;
 }) {
   const on = useOn(m.id);
-  const menu = useMenu();
+  const own = useItemMenu();
+  const items = [
+    ...(flip ? [{ id: "flip", label: on ? "Turn off" : "Turn on", onClick: () => setExtensionOn(m.id, !on) }] : []),
+    {
+      id: "report",
+      label: "Report a problem…",
+      onClick: () =>
+        void copyText(problemReport(m)).then(
+          () => onReport(REPORT_COPIED),
+          () => onReport("Could not copy the report."),
+        ),
+    },
+  ];
   return (
-    <Menu.Root {...menu.root}>
-      <Menu.Trigger className="ext-more" aria-label={`More for ${m.name}`} title={`More for ${m.name}`}>
-        <Icon name="more" />
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner className="rcard-menu-pos" align="end" sideOffset={4} collisionPadding={0}>
-          <Menu.Popup finalFocus={menu.finalFocus} className="rcard-menu ext-menu">
-            {flip && (
-              <Menu.Item className="rcard-mi" onClick={() => setExtensionOn(m.id, !on)}>
-                {on ? "Turn off" : "Turn on"}
-              </Menu.Item>
-            )}
-            <Menu.Item
-              className="rcard-mi"
-              onClick={() =>
-                void copyText(problemReport(m)).then(
-                  () => onReport(REPORT_COPIED),
-                  () => onReport("Could not copy the report."),
-                )
-              }
-            >
-              Report a problem…
-            </Menu.Item>
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+    <ItemMenu
+      m={shared ?? own}
+      items={items}
+      label={`More for ${m.name}`}
+      variant="card"
+      triggerClass="ext-more"
+      popupClass="ext-menu"
+    />
   );
 }

@@ -4,19 +4,23 @@ import { errText } from "../../state/hosts";
 import { useSnippets } from "../../state/snippets";
 import { Confirm } from "../hosts/common";
 
-/** Create, edit or delete a snippet. `snippet` null is a new one; the parent keys this by snippet id. */
+/** Create, edit or delete a snippet. `snippet` null is a new one; the parent keys this by snippet id. `asking`: the
+ * delete confirm is open (the list's context menu opens it too). */
 export function SnippetEditor({
   snippet,
   onDone,
+  asking,
+  setAsking,
 }: {
   snippet: SnippetDto | null;
   onDone: (id: string | null) => void;
+  asking: boolean;
+  setAsking: (asking: boolean) => void;
 }) {
   const refresh = useSnippets((s) => s.refresh);
   const [label, setLabel] = useState(snippet?.label ?? "");
   const [body, setBody] = useState(snippet?.body ?? "");
   const [err, setErr] = useState<string | null>(null);
-  const [asking, setAsking] = useState(false);
   async function run(f: () => Promise<string | null>) {
     setErr(null);
     try {

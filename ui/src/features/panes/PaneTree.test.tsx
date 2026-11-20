@@ -201,3 +201,14 @@ it("Close pane in the tab menu moves focus into the pane that takes over", async
   expect(useSessions.getState().sessions[b]).toBeUndefined();
   await vi.waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: `input ${a}` })));
 });
+
+it("a pane header's right-click opens its ⋯ menu's moves, leaving out the sides with no pane (A-09)", async () => {
+  const a = useSessions.getState().open({ hostId: "h1" }, "web");
+  splitPane(a, "row", { hostId: "h2" }, "db");
+  render(<PaneTree tabId={a} />);
+  const head = screen.getByRole("group", { name: "web" }).querySelector(".pane-head");
+  if (!head) throw new Error("no pane header");
+  fireEvent.contextMenu(head);
+  const items = await screen.findAllByRole("menuitem");
+  expect(items.map((i) => i.textContent)).toEqual(["Move right"]);
+});

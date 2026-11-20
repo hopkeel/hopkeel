@@ -4,12 +4,21 @@ import type { ExtensionManifest } from "../../extensions/types";
 import { useUi } from "../../state/ui";
 import { ExtensionPage } from "./ExtensionPage";
 import { ExtIcon, ExtMenu, useOn } from "./ExtMenu";
+import { useItemMenu } from "../../app/ItemMenu";
 
 type RowProps = { m: ExtensionManifest; selected: boolean; onPick: () => void; onReport: (note: string) => void };
 function Row({ m, selected, onPick, onReport }: RowProps) {
   const on = useOn(m.id);
+  // The row's right-click (and Shift+F10 on it) opens its ⋯ menu (A-09).
+  const menu = useItemMenu();
   return (
-    <div className="ext-row" data-selected={selected || undefined}>
+    // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- the right-click is a pointer shortcut for the row's ⋯ menu; Shift+F10 on the row's button opens it
+    <div
+      className="ext-row"
+      data-selected={selected || undefined}
+      onContextMenu={menu.onContextMenu()}
+      onKeyDown={(e) => void menu.onKey("", e)}
+    >
       <button className="ext-pick" aria-pressed={selected} onClick={onPick}>
         <ExtIcon m={m} on={on} />
         <span className="ext-text">
@@ -21,7 +30,7 @@ function Row({ m, selected, onPick, onReport }: RowProps) {
           <span className="ext-blurb">{m.blurb}</span>
         </span>
       </button>
-      <ExtMenu m={m} flip onReport={onReport} />
+      <ExtMenu m={m} flip menu={menu} onReport={onReport} />
     </div>
   );
 }
