@@ -143,6 +143,12 @@ mod tests {
         fn public_key(&self) -> ssh_key::PublicKey {
             self.0.public_key().clone()
         }
+        fn device_name(&self) -> &str {
+            "test"
+        }
+        fn age_recipient(&self) -> age::x25519::Recipient {
+            age::x25519::Identity::generate().to_public()
+        }
         fn sign(&self, namespace: &str, msg: &[u8]) -> Result<ssh_key::SshSig> {
             Ok(self.0.sign(namespace, HashAlg::Sha512, msg).unwrap())
         }

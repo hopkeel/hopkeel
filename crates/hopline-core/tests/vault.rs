@@ -1745,6 +1745,7 @@ mod signed {
     use super::*;
     use hopline_core::change::{extract, Kind, Signed, Signer};
     use hopline_core::crypto::KeyStore;
+    use hopline_core::policy::{creator_of, readers_of, Grant, Level, Member, Role};
     use hopline_core::store::ChangeId;
     use secrecy::SecretString;
     use sha2::{Digest, Sha256};
@@ -1903,6 +1904,21 @@ mod signed {
             dev["ssh"].as_str(),
             Some(ks.signing_public_key().to_openssh().unwrap().as_str())
         );
+        // The typed member: named after the device, with the device's age recipient.
+        assert_eq!(member["name"].as_str(), Some("laptop"));
+        assert_eq!(dev["name"].as_str(), Some("laptop"));
+        assert_eq!(
+            dev["age"].as_str(),
+            Some(ks.device_recipient().to_string().as_str())
+        );
+        let (who, device) = v
+            .policy()
+            .device_by_key(&ks.signing_public_key())
+            .expect("the anchoring device is in the policy");
+        assert_eq!(
+            (who.id, who.role, device.id),
+            (ks.person(), Role::Admin, ks.device_id())
+        );
         // No commit before the anchor carries a manifest: it is genesis.
         for c in s.range(None, &before).unwrap() {
             assert!(extract(&s.message(&c).unwrap()).is_none());
@@ -2027,7 +2043,10 @@ mod signed {
             .unwrap();
         fs::write(
             d.path().join(".hopline/access.toml"),
-            "[[grant]]\nperson = \"x\"\narea = \"prod/\"\nlevel = \"viewer\"\n",
+            format!(
+                "[[grant]]\nperson = \"{}\"\narea = \"prod/\"\nlevel = \"viewer\"\n",
+                EntityId::new()
+            ),
         )
         .unwrap();
         let v2 = Vault::open(d.path(), None).unwrap();
@@ -2095,5 +2114,126 @@ mod signed {
         assert!(repo
             .extract_signature(&git2::Oid::from_str(&first.0).unwrap(), None)
             .is_err());
+    }
+
+    #[test]
+    fn provisional_member_file_still_loads() {
+        // The shape Task 2's first anchor wrote: no names, no age key.
+        let (d, _kd, ks, _v, _h) = m2_vault_reopened();
+        let rel = format!(".hopline/members/{}.toml", ks.person());
+        fs::create_dir_all(d.path().join(".hopline/members")).unwrap();
+        fs::write(
+            d.path().join(&rel),
+            format!(
+                "id = \"{}\"\nrole = \"admin\"\nrecovery = \"{}\"\n\n[[device]]\nid = \"{}\"\nssh = \"{}\"\nadded = 1\nadded_by = \"{}\"\n",
+                ks.person(),
+                ks.recovery_recipient(),
+                ks.device_id(),
+                ks.signing_public_key().to_openssh().unwrap(),
+                ks.device_id()
+            ),
+        )
+        .unwrap();
+        let v = Vault::open(d.path(), signer(&ks)).unwrap();
+        assert!(v.load_errors().is_empty(), "{:?}", v.load_errors());
+        let m = v.policy().member(ks.person()).unwrap();
+        assert_eq!((m.role, m.name.as_str()), (Role::Admin, ""));
+        assert_eq!(m.devices[0].age, "");
+    }
+
+    #[test]
+    fn bad_member_file_is_a_load_error_not_a_failure() {
+        let (d, _kd, ks, mut v, _h) = m2_vault_reopened();
+        v.anchor_if_needed(&ks.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        fs::write(d.path().join(".hopline/members/broken.toml"), "id = [").unwrap();
+        fs::write(d.path().join(".hopline/access.toml"), "nonsense = 1\n").unwrap();
+        let v = Vault::open(d.path(), signer(&ks)).unwrap();
+        let bad: BTreeSet<_> = v.load_errors().iter().map(|e| e.path.clone()).collect();
+        assert_eq!(
+            bad,
+            BTreeSet::from([
+                PathBuf::from(".hopline/members/broken.toml"),
+                PathBuf::from(".hopline/access.toml")
+            ])
+        );
+        assert!(v.policy().member(ks.person()).is_some());
+        assert!(v.policy().grants.is_empty());
+        assert_eq!(v.hosts().count(), 1);
+    }
+
+    #[test]
+    fn put_members_and_access_are_typed_commits() {
+        let (d, _kd, ks, mut v, _h) = m2_vault_reopened();
+        v.anchor_if_needed(&ks.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        let mut bob = v.policy().member(ks.person()).unwrap().clone();
+        bob.id = EntityId::new();
+        bob.slug = "bob".into();
+        bob.name = "Bob".into();
+        bob.role = Role::Member;
+        bob.devices.clear();
+        v.put_members(&bob).unwrap();
+        let grants = vec![Grant {
+            person: bob.id,
+            area: "prod/".into(),
+            level: Level::Editor,
+        }];
+        v.put_access(&grants).unwrap();
+        assert_eq!(v.policy().level(bob.id, "prod/databases/"), Level::Editor);
+        let s = v.store().unwrap();
+        let head = s.head().unwrap().unwrap();
+        assert!(s
+            .message(&head)
+            .unwrap()
+            .starts_with("access: update grants"));
+        let back = Vault::open(d.path(), None).unwrap();
+        assert_eq!(back.policy(), v.policy());
+        assert_eq!(back.policy().member(bob.id), Some(&bob));
+        assert_eq!(back.policy().grants, grants);
+        let bad = Member {
+            slug: "../x".into(),
+            ..bob
+        };
+        assert!(v.put_members(&bad).is_err());
+    }
+
+    #[test]
+    fn creator_of_names_who_added_a_secret() {
+        let (_d, _kd, ks, mut v, _h) = m2_vault_reopened();
+        v.anchor_if_needed(&ks.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        let (id, _) = v
+            .put_secret(SecretString::from("x"), &[ks.device_recipient()])
+            .unwrap();
+        let path = format!("secrets/{id}.age");
+        let s = v.store().unwrap();
+        let head = s.head().unwrap().unwrap();
+        let creator = creator_of(v.policy(), s, &head, &path).unwrap();
+        assert_eq!(creator, Some(ks.person()));
+        // Nothing references it: the creator (also the only admin) gets it, device and recovery.
+        let got: BTreeSet<String> = readers_of(v.policy(), id, &v, creator)
+            .unwrap()
+            .iter()
+            .map(ToString::to_string)
+            .collect();
+        let want = BTreeSet::from([
+            ks.device_recipient().to_string(),
+            ks.recovery_recipient().to_string(),
+        ]);
+        assert_eq!(got, want);
+        // At the same change through the store's tree, too.
+        assert_eq!(
+            readers_of(v.policy(), id, &(s, &head), None).unwrap().len(),
+            2
+        );
+        // A path no change added has no creator.
+        assert_eq!(
+            creator_of(v.policy(), s, &head, "secrets/none.age").unwrap(),
+            None
+        );
     }
 }

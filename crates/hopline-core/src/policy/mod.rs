@@ -1,0 +1,54 @@
+//! Who is in a team vault and what each person may do (M3-R6, M3-R7), and who may read each
+//! secret (spec §6.4). Pure over [`Tree`]: no filesystem access here, so the verifier can
+//! evaluate the policy at any change id.
+
+mod access;
+mod recipients;
+mod refs;
+mod write;
+
+use std::collections::BTreeMap;
+
+pub(crate) use access::access_toml;
+pub use access::{Device, Grant, Level, Member, Policy, Role};
+pub use recipients::{creator_of, readers_of};
+pub use write::may_write;
+
+use crate::store::{ChangeId, VaultStore};
+use crate::Result;
+
+pub const META_FILE: &str = ".hopline/vault.toml";
+pub const MEMBERS_DIR: &str = ".hopline/members";
+pub const ACCESS_FILE: &str = ".hopline/access.toml";
+
+/// A vault's files at one point: a change, or the working tree. Paths are vault-relative and
+/// `/`-separated.
+pub trait Tree {
+    /// The file's bytes; None if it does not exist.
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>>;
+    /// Every file path.
+    fn list(&self) -> Result<Vec<String>>;
+}
+
+/// The tree as of one change.
+impl Tree for (&dyn VaultStore, &ChangeId) {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        self.0.read_at(self.1, path)
+    }
+    fn list(&self) -> Result<Vec<String>> {
+        self.0.list_at(self.1)
+    }
+}
+
+/// An in-memory tree (path → bytes).
+impl Tree for BTreeMap<String, Vec<u8>> {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self.get(path).cloned())
+    }
+    fn list(&self) -> Result<Vec<String>> {
+        Ok(self.keys().cloned().collect())
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod fixture;

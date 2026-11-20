@@ -11,11 +11,12 @@ use serde::{Deserialize, Serialize};
 use super::paths::*;
 use crate::change::{embed, extract, FileHash, Kind, Manifest, Signed, Signer};
 use crate::model::*;
+use crate::policy::{
+    Device, Grant, Member, Policy, Role, Tree, ACCESS_FILE, MEMBERS_DIR, META_FILE,
+};
 use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
-const META_FILE: &str = ".hopline/vault.toml";
-const MEMBERS_DIR: &str = ".hopline/members";
 const GITIGNORE: &str = ".gitignore";
 const FORMAT_VERSION: &str = "1.0";
 const SUPPORTED_MAJOR: u64 = 1;
@@ -262,6 +263,8 @@ pub struct Vault {
     known_hosts: Store<KnownHostEntry>,
     views: Store<View>,
     pub(super) folders: BTreeMap<FolderPath, FolderSettings>,
+    /// Members and grants as of the working tree.
+    policy: Policy,
 }
 
 fn flat<T: Entity>(s: &Store<T>) -> impl Iterator<Item = &T> {
@@ -337,7 +340,7 @@ impl Vault {
             }
             Err(e) => return Err(e),
         };
-        Ok(Vault {
+        let mut v = Vault {
             repo,
             guard: Guard {
                 root: root.into(),
@@ -355,7 +358,62 @@ impl Vault {
             batch: None,
             signer,
             meta,
-        })
+            policy: Policy::default(),
+        };
+        v.refresh_policy();
+        Ok(v)
+    }
+
+    /// Members and grants as of the working tree; files that did not load are in `load_errors`.
+    pub fn policy(&self) -> &Policy {
+        &self.policy
+    }
+
+    /// Re-read members and access from the working tree. Never fails: a problem becomes a load
+    /// error, replacing the previous policy load's errors.
+    fn refresh_policy(&mut self) {
+        let mine = |e: &LoadError| {
+            e.path == Path::new(ACCESS_FILE) || e.path.parent() == Some(Path::new(MEMBERS_DIR))
+        };
+        self.errors.retain(|e| !mine(e));
+        match Policy::load(self) {
+            Ok(mut p) => {
+                self.errors.append(&mut p.errors);
+                self.policy = p;
+            }
+            Err(e) => {
+                self.policy = Policy::default();
+                self.errors.push(LoadError {
+                    path: PathBuf::from(ACCESS_FILE),
+                    reason: format!("could not read members and access: {e}"),
+                });
+            }
+        }
+    }
+
+    /// Write `.hopline/members/<slug>.toml` and commit it.
+    pub fn put_members(&mut self, m: &Member) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        validate_segment(&m.slug)?;
+        let rel = PathBuf::from(MEMBERS_DIR).join(format!("{}.toml", m.slug));
+        let verb = if self.guard.occupied(&rel) {
+            "update"
+        } else {
+            "add"
+        };
+        self.guard.write(&rel, m.to_toml()?)?;
+        self.refresh_policy();
+        self.commit("member", verb, vec![rel], Some(m.slug.clone()))
+    }
+
+    /// Replace `.hopline/access.toml` with `grants` and commit it.
+    pub fn put_access(&mut self, grants: &[Grant]) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let rel = PathBuf::from(ACCESS_FILE);
+        self.guard
+            .write(&rel, crate::policy::access_toml(grants)?)?;
+        self.refresh_policy();
+        self.commit("access", "update", vec![rel], Some("grants".into()))
     }
 
     pub fn id(&self) -> EntityId {
@@ -625,7 +683,7 @@ impl Vault {
             }
         }
         let rel = PathBuf::from(MEMBERS_DIR).join(format!("{}.toml", signer.person()));
-        let body = self_admin_member(&*signer, recovery)?;
+        let body = self_admin_member(&*signer, recovery)?.to_toml()?;
         let prior = match self.guard.read(&rel) {
             Ok(b) => Some(b),
             Err(CoreError::NotFound(_)) => None,
@@ -653,6 +711,7 @@ impl Vault {
                 None => self.guard.remove(&rel),
             };
         }
+        self.refresh_policy();
         res.map(Some)
     }
 
@@ -1227,6 +1286,7 @@ impl Vault {
         self.views = f.views;
         self.folders = f.folders;
         self.errors = f.errors;
+        self.policy = f.policy;
         Ok(())
     }
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {
@@ -1564,42 +1624,66 @@ fn now() -> i64 {
         .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// This person's members file as the anchor writes it: admin, this device, the recovery
-/// recipient. Task 3 replaces it with the typed `Member` (which adds the names and age keys).
+/// This person's members file as the anchor writes it: admin, with this device and the
+/// recovery recipient. The person is first named after the device; members can be renamed.
 pub(crate) fn self_admin_member(
     signer: &dyn Signer,
     recovery: &age::x25519::Recipient,
-) -> Result<String> {
-    #[derive(Serialize)]
-    struct Device {
-        id: EntityId,
-        ssh: String,
-        added: i64,
-        added_by: EntityId,
-    }
-    #[derive(Serialize)]
-    struct Member {
-        id: EntityId,
-        role: &'static str,
-        recovery: String,
-        device: [Device; 1],
-    }
+) -> Result<Member> {
     let ssh = signer
         .public_key()
         .to_openssh()
         .map_err(|e| CoreError::Crypto(e.to_string()))?;
-    toml::to_string(&Member {
+    Ok(Member {
         id: signer.person(),
-        role: "admin",
+        slug: signer.person().to_string(),
+        name: signer.device_name().to_owned(),
+        role: Role::Admin,
         recovery: recovery.to_string(),
-        device: [Device {
+        devices: vec![Device {
             id: signer.device(),
+            name: signer.device_name().to_owned(),
+            age: signer.age_recipient().to_string(),
             ssh,
             added: now(),
-            added_by: signer.device(),
+            added_by: Some(signer.device()),
         }],
     })
-    .map_err(|e| CoreError::Parse(e.to_string()))
+}
+
+/// The working tree as a policy [`Tree`]: every file under the root except `.git`, symlinks
+/// never followed.
+impl Tree for Vault {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        match self.guard.read(Path::new(path)) {
+            Ok(b) => Ok(Some(b)),
+            Err(CoreError::NotFound(_)) => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+    fn list(&self) -> Result<Vec<String>> {
+        fn walk_all(root: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
+            for e in fs::read_dir(root.join(rel))? {
+                let e = e?;
+                let name = e.file_name().to_string_lossy().into_owned();
+                let r = if rel.is_empty() {
+                    name
+                } else {
+                    format!("{rel}/{name}")
+                };
+                let t = e.file_type()?;
+                if t.is_dir() && r != ".git" {
+                    walk_all(root, &r, out)?;
+                } else if t.is_file() {
+                    out.push(r);
+                }
+            }
+            Ok(())
+        }
+        let mut out = vec![];
+        walk_all(&self.guard.root, "", &mut out)?;
+        Ok(out)
+    }
 }
 
 /// Create the repo for a vault that has none: `.gitignore` plus an initial commit.

@@ -604,6 +604,12 @@ impl crate::change::Signer for KeyStore {
     fn public_key(&self) -> ssh_key::PublicKey {
         self.signing_public_key()
     }
+    fn device_name(&self) -> &str {
+        &self.name
+    }
+    fn age_recipient(&self) -> age::x25519::Recipient {
+        self.device_recipient()
+    }
     fn sign(&self, namespace: &str, msg: &[u8]) -> Result<ssh_key::SshSig> {
         self.ssh
             .sign(namespace, ssh_key::HashAlg::Sha512, msg)

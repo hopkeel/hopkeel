@@ -13,6 +13,10 @@ pub trait Signer {
     fn person(&self) -> EntityId;
     fn device(&self) -> EntityId;
     fn public_key(&self) -> ssh_key::PublicKey;
+    /// The device's name, as its members-file entry carries it.
+    fn device_name(&self) -> &str;
+    /// The device's age recipient: secrets are sealed to it.
+    fn age_recipient(&self) -> age::x25519::Recipient;
     /// An sshsig over `msg` in `namespace`.
     fn sign(&self, namespace: &str, msg: &[u8]) -> Result<ssh_key::SshSig>;
 }

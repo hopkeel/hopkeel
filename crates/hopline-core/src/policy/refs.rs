@@ -1,0 +1,184 @@
+//! What references what: hosts and folder settings (the referrers) reach identities, keys,
+//! secrets, `known_hosts` entries and, through `jump`, other hosts.
+
+use std::collections::{HashMap, HashSet};
+
+use super::access::Policy;
+use super::Tree;
+use crate::model::*;
+use crate::vault::paths::{FOLDER_SETTINGS_FILE, HOSTS_DIR, IDENTITIES_DIR, KEYS_DIR};
+use crate::Result;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) enum Node {
+    Host(EntityId),
+    Identity(EntityId),
+    Key(EntityId),
+    Secret(EntityId),
+    /// A `known_hosts` entry by lowercased address and port.
+    Known(String, u16),
+}
+
+/// The entities of one tree that references run through. Files that do not parse are skipped.
+pub(super) struct Index {
+    /// Folder segments (under `hosts/`) and the host.
+    hosts: Vec<(Vec<String>, Host)>,
+    folders: Vec<(Vec<String>, FolderSettings)>,
+    identities: HashMap<EntityId, Identity>,
+    keys: HashMap<EntityId, SshKey>,
+}
+
+pub(super) fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
+    toml::from_str(std::str::from_utf8(bytes).ok()?).ok()
+}
+
+/// The area of host folder `segs`: `"prod/databases/"`. None (admins only) for the root and for
+/// a top-level folder named `snippets` or `views`, whose area names belong to those kinds.
+pub(super) fn host_area(segs: &[String]) -> Option<String> {
+    match segs.first().map(String::as_str) {
+        None | Some("snippets" | "views") => None,
+        Some(_) => Some(format!("{}/", segs.join("/"))),
+    }
+}
+
+/// The areas a change to folder `segs`'s settings reaches: the folder and every area below it
+/// with a rule of its own, since those inherit the settings. None: admins only.
+pub(super) fn folder_areas(p: &Policy, segs: &[String]) -> Option<Vec<String>> {
+    let area = host_area(segs)?;
+    let mut out = p.areas_below(&area);
+    out.insert(0, area);
+    Some(out)
+}
+
+impl Index {
+    pub(super) fn of(tree: &dyn Tree) -> Result<Index> {
+        let mut idx = Index {
+            hosts: vec![],
+            folders: vec![],
+            identities: HashMap::new(),
+            keys: HashMap::new(),
+        };
+        for path in tree.list()? {
+            let Some((dir, rest)) = path.split_once('/') else {
+                continue;
+            };
+            if !rest.ends_with(".toml") || ![HOSTS_DIR, IDENTITIES_DIR, KEYS_DIR].contains(&dir) {
+                continue;
+            }
+            let Some(bytes) = tree.read(&path)? else {
+                continue;
+            };
+            let mut segs: Vec<String> = rest.split('/').map(str::to_owned).collect();
+            let file = segs.pop().unwrap_or_default();
+            match dir {
+                HOSTS_DIR if file == FOLDER_SETTINGS_FILE => {
+                    idx.folders.extend(parse(&bytes).map(|f| (segs, f)));
+                }
+                HOSTS_DIR => idx.hosts.extend(parse(&bytes).map(|h| (segs, h))),
+                IDENTITIES_DIR => {
+                    if let Some(i) = parse::<Identity>(&bytes) {
+                        idx.identities.insert(i.id, i);
+                    }
+                }
+                _ => {
+                    if let Some(k) = parse::<SshKey>(&bytes) {
+                        idx.keys.insert(k.id, k);
+                    }
+                }
+            }
+        }
+        Ok(idx)
+    }
+
+    pub(super) fn host_folder(&self, id: EntityId) -> Option<&[String]> {
+        self.hosts
+            .iter()
+            .find(|(_, h)| h.id == id)
+            .map(|(f, _)| f.as_slice())
+    }
+
+    /// What `n` points at directly.
+    fn next(&self, n: &Node) -> Vec<Node> {
+        match n {
+            Node::Host(id) => self
+                .hosts
+                .iter()
+                .filter(|(_, h)| h.id == *id)
+                .flat_map(|(_, h)| {
+                    let mut out = settings(h.identity, h.jump.as_deref(), h.secret_ids());
+                    out.push(Node::Known(
+                        h.hostname.to_ascii_lowercase(),
+                        h.port.unwrap_or(22),
+                    ));
+                    out
+                })
+                .collect(),
+            Node::Identity(id) => self.identities.get(id).map_or_else(Vec::new, |i| {
+                let auth = match i.auth {
+                    AuthMethod::Password { secret } => Some(Node::Secret(secret)),
+                    AuthMethod::Key { key } => Some(Node::Key(key)),
+                    _ => None,
+                };
+                auth.into_iter()
+                    .chain(i.totp.as_ref().map(|t| Node::Secret(t.secret)))
+                    .collect()
+            }),
+            Node::Key(id) => self.keys.get(id).map_or_else(Vec::new, |k| {
+                std::iter::once(k.secret)
+                    .chain(k.passphrase)
+                    .map(Node::Secret)
+                    .collect()
+            }),
+            Node::Secret(_) | Node::Known(..) => vec![],
+        }
+    }
+
+    /// Everything reachable from `start`, `jump` cycles included.
+    fn reach(&self, start: Vec<Node>) -> HashSet<Node> {
+        let mut seen = HashSet::new();
+        let mut todo = start;
+        while let Some(n) = todo.pop() {
+            if seen.insert(n.clone()) {
+                todo.extend(self.next(&n));
+            }
+        }
+        seen
+    }
+
+    /// For every referrer that reaches any of `targets`, the areas it sits in (None: admins
+    /// only). A host's area is its folder's; a folder's settings reach the areas `folder_areas`
+    /// lists.
+    // shortcut: one walk per referrer (quadratic in hosts with jumps); index reverse edges if vaults grow large.
+    pub(super) fn referrers(
+        &self,
+        p: &Policy,
+        targets: &HashSet<Node>,
+    ) -> Vec<Option<Vec<String>>> {
+        let hits = |start: Vec<Node>| !self.reach(start).is_disjoint(targets);
+        let hosts = self
+            .hosts
+            .iter()
+            .filter(|(_, h)| hits(vec![Node::Host(h.id)]))
+            .map(|(f, _)| host_area(f).map(|a| vec![a]));
+        let folders = self
+            .folders
+            .iter()
+            .filter(|(_, s)| hits(settings(s.identity, s.jump.as_deref(), s.secret_ids())))
+            .map(|(f, _)| folder_areas(p, f));
+        hosts.chain(folders).collect()
+    }
+}
+
+/// The references a host or folder settings file makes itself (not its address).
+fn settings(
+    identity: Option<EntityId>,
+    jump: Option<&[EntityId]>,
+    secrets: Vec<EntityId>,
+) -> Vec<Node> {
+    identity
+        .map(Node::Identity)
+        .into_iter()
+        .chain(jump.unwrap_or_default().iter().copied().map(Node::Host))
+        .chain(secrets.into_iter().map(Node::Secret))
+        .collect()
+}

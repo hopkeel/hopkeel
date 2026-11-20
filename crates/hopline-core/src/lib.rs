@@ -10,6 +10,7 @@ pub mod local;
 pub mod local_exec;
 pub mod model;
 pub mod net;
+pub mod policy;
 pub mod sftp;
 pub mod shell;
 pub mod ssh;
