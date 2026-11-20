@@ -25,5 +25,10 @@ export default defineConfig({
     rollupOptions: { input: "index.html" }, // only the app; visual.html is the dev-only harness
   },
   server: { port: 1420, strictPort: true },
-  test: { environment: "jsdom", setupFiles: ["./src/test-setup.ts"] },
+  test: {
+    environment: "jsdom",
+    setupFiles: ["./src/test-setup.ts"],
+    // The motion tests read these two as text (?raw); every other stylesheet stays unprocessed in tests.
+    css: { include: [/src\/theme\/(motion|tokens)\.css/] },
+  },
 });

@@ -530,6 +530,7 @@
   flex: 1;
   min-height: 0;
   display: flex;
+  overflow: clip; /* the flyover slides in from beyond the right edge (motion.css) without scrolling the window */
 }
 .panels {
   flex: 1;

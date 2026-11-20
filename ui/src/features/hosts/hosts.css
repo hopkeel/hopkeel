@@ -142,7 +142,7 @@ textarea {
   justify-content: center;
   color: var(--text-dim);
   font-size: 10px;
-  transition: transform var(--t-fast) var(--ease);
+  transition: transform var(--motion-fast) var(--ease-out);
 }
 .caret[data-open="true"] {
   transform: rotate(90deg);

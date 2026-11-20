@@ -85,7 +85,7 @@
 .dk-chev {
   flex-shrink: 0;
   color: var(--text-dim);
-  transition: transform var(--t-fast) var(--ease);
+  transition: transform var(--motion-fast) var(--ease-out);
 }
 .dk-grp[aria-expanded="true"] .dk-chev {
   transform: rotate(90deg);

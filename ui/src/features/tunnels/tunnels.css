@@ -51,7 +51,7 @@
 }
 .tun-start,
 .tun-stop {
-  transition: background-color 120ms;
+  transition: background-color var(--motion-fast);
 }
 .tun-note {
   font-size: 12px;

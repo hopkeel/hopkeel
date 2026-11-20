@@ -11,7 +11,7 @@
   color: var(--text);
 }
 .co[data-leaving] {
-  animation: co-out 0.5s var(--ease) 0.3s forwards;
+  animation: co-out 0.5s var(--ease-out) 0.3s forwards;
 }
 @keyframes co-out {
   to {
@@ -201,7 +201,7 @@
   stroke-dashoffset: 1;
 }
 .co-link[data-state="connecting"] .co-draw {
-  animation: co-draw 0.9s var(--ease) forwards;
+  animation: co-draw 0.9s var(--ease-out) forwards;
 }
 .co-link:is([data-state="auth"], [data-state="up"], [data-state="failed"]) .co-draw {
   stroke-dashoffset: 0;
@@ -227,7 +227,7 @@
   fill: var(--term-bg);
   stroke: var(--accent);
   stroke-width: 2;
-  transition: fill var(--t-fast) var(--ease);
+  transition: fill var(--motion-fast) var(--ease-out);
 }
 .co-node[data-state="up"] .co-dot {
   fill: var(--accent);

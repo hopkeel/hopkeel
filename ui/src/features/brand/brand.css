@@ -60,5 +60,5 @@
   box-shadow: var(--shadow-pop);
   color: var(--text-dim);
   font-size: 13px;
-  animation: fade-in var(--t) var(--ease);
+  animation: fade-in var(--motion-base) var(--ease-out);
 }

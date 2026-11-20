@@ -271,7 +271,7 @@
   outline-offset: -2px;
 }
 .fv-disc-i {
-  transition: transform var(--t-fast) var(--ease);
+  transition: transform var(--motion-fast) var(--ease-out);
 }
 .fv-disc[aria-expanded="true"] .fv-disc-i {
   transform: rotate(90deg);
@@ -293,7 +293,7 @@
 .fv-bar > div {
   height: 100%;
   background: var(--accent);
-  transition: width var(--t) var(--ease);
+  transition: width var(--motion-base) var(--ease-out);
 }
 /* Indeterminate (no total yet): a full striped track; the bar's aria-valuenow is absent. */
 .fv-bar[data-ind="true"] > div {

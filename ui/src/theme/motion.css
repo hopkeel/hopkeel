@@ -1,10 +1,10 @@
-:root {
-  --ease: cubic-bezier(.2,.8,.2,1);
-  --t-fast: 120ms;
-  --t: 180ms;
-  --t-slow: 240ms;
-}
+/* App motion (P90, board M2Motion). Durations and easings are the tokens in tokens.css: things enter with --ease-out
+   and leave with --ease-in. At rest nothing is moved or scaled (transform: none), so text stays on whole pixels and
+   WebKitGTK keeps it sharp (P92). Base UI marks a popup's first frame [data-starting-style] and its exit
+   [data-ending-style] and waits for the transition before unmounting. Movement is only declared under
+   no-preference; reduced motion keeps opacity and colour changes, at most 100 ms. */
 
+/* Hover and selection backgrounds: tabs, list rows, controls (fast). */
 button,
 a,
 input,
@@ -12,50 +12,97 @@ select,
 textarea,
 [role="tab"],
 [role="treeitem"],
-[role="row"] {
+[role="row"],
+[role="option"],
+.tab-wrap,
+.tile,
+.fv-row,
+.dk-crow {
   transition:
-    background-color var(--t-fast) var(--ease),
-    border-color var(--t-fast) var(--ease),
-    color var(--t-fast) var(--ease),
-    opacity var(--t-fast) var(--ease),
-    transform var(--t-fast) var(--ease);
+    background-color var(--motion-fast) var(--ease-out),
+    border-color var(--motion-fast) var(--ease-out),
+    color var(--motion-fast) var(--ease-out),
+    opacity var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out);
 }
 
-@keyframes pop-in {
-  from {
-    opacity: 0;
-    transform: translateY(4px) scale(0.98);
-  }
-}
-@keyframes pop-out {
-  to {
-    opacity: 0;
-    transform: translateY(4px) scale(0.98);
-  }
-}
 @keyframes fade-in {
   from {
     opacity: 0;
   }
 }
-[data-open]:is([role="dialog"], [role="menu"]) {
-  animation: pop-in var(--t) var(--ease);
+
+/* Menus, popovers, tooltips: fade + 4 px rise (fast). The popup moves, never its positioner. */
+:is([role="menu"], [role="tooltip"]) {
+  transition:
+    opacity var(--motion-fast) var(--ease-out),
+    transform var(--motion-fast) var(--ease-out);
 }
-[data-closed]:is([role="dialog"], [role="menu"]) {
-  animation: pop-out var(--t) var(--ease) forwards;
+/* Dialogs: fade + scale .98 → 1 (base), ending at exactly transform: none. */
+.dlg {
+  transition:
+    opacity var(--motion-base) var(--ease-out),
+    transform var(--motion-base) var(--ease-out);
+}
+.dlg-overlay {
+  transition: opacity var(--motion-base) var(--ease-out);
+}
+:is([role="menu"], [role="tooltip"], .dlg, .dlg-overlay):is([data-starting-style], [data-ending-style]) {
+  opacity: 0;
+}
+:is([role="menu"], [role="tooltip"], .dlg, .dlg-overlay)[data-ending-style] {
+  transition-timing-function: var(--ease-in);
+}
+
+@keyframes rise-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+@keyframes slide-in-right {
+  from {
+    transform: translateX(100%);
+  }
+}
+@keyframes open-width {
+  from {
+    width: 0;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :is([role="menu"], [role="tooltip"]):is([data-starting-style], [data-ending-style]) {
+    transform: translateY(4px);
+  }
+  .dlg:is([data-starting-style], [data-ending-style]) {
+    transform: scale(0.98);
+  }
+  /* The editor flyover slides in from the right (base); .work clips it while it travels. */
+  .flyover {
+    animation: slide-in-right var(--motion-base) var(--ease-out);
+  }
+  /* Toasts and notifications slide up (base). */
+  .toast:not(:empty) {
+    animation: rise-in var(--motion-base) var(--ease-out);
+  }
+  /* The side pane eases open from nothing to its width (base). A drag then follows the pointer: no transition. */
+  .sp {
+    animation: open-width var(--motion-base) var(--ease-out);
+  }
 }
 
 /* Tab content and Hosts folder switches. Never applied to the terminal canvas. */
 .fade-in,
 #panel-hosts:not([hidden]) {
-  animation: fade-in var(--t) var(--ease);
+  animation: fade-in var(--motion-base) var(--ease-out);
 }
 
 /* Selection bar and tree expand: put the content in one child with overflow hidden. */
 .reveal {
   display: grid;
   grid-template-rows: 0fr;
-  transition: grid-template-rows var(--t) var(--ease);
+  transition: grid-template-rows var(--motion-base) var(--ease-out);
 }
 .reveal[data-open="true"] {
   grid-template-rows: 1fr;
@@ -66,7 +113,7 @@ textarea,
 }
 
 .drop-target {
-  transition: background-color var(--t-fast) var(--ease);
+  transition: background-color var(--motion-fast) var(--ease-out);
 }
 .drop-target[data-over="true"] {
   background: color-mix(in srgb, var(--accent) 18%, transparent);
@@ -74,14 +121,21 @@ textarea,
 
 @media (prefers-reduced-motion: reduce) {
   :root {
-    --t-fast: 0ms;
-    --t: 0ms;
-    --t-slow: 0ms;
+    --motion-fast: 100ms;
+    --motion-base: 100ms;
+    --motion-slow: 100ms;
   }
+  /* Nothing moves: only opacity and colours still ease, at the tokens' 100 ms. Keyframe motion stays off as in M1
+     (LogoMotion and the connecting animation carry their own reduced designs). */
   *,
   *::before,
   *::after {
     animation-duration: 0ms !important;
-    transition-duration: 0ms !important;
+    transition-property: opacity, color, background-color, border-color !important;
+    transition-delay: 0ms !important;
+  }
+  /* What slides or grows with motion fades in instead. */
+  :is(.flyover, .toast:not(:empty), .sp) {
+    animation: fade-in var(--motion-fast) linear !important;
   }
 }

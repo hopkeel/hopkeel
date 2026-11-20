@@ -11,6 +11,6 @@
   transform-origin: left;
   background: var(--accent);
   transition:
-    transform var(--t) var(--ease),
-    background-color var(--t) var(--ease);
+    transform var(--motion-base) var(--ease-out),
+    background-color var(--motion-base) var(--ease-out);
 }

@@ -3,6 +3,13 @@
   --z-menu: 30;
   /* Text inputs, selects and comboboxes: one height, so a native select is never taller than the input beside it. */
   --field-h: 30px;
+  /* Motion (P90; theme/motion.css applies it): fast for hover, small popovers and rows; base for dialogs, the
+     flyover, panes and toasts; slow for rare, large moves. Enter with --ease-out, leave with --ease-in. */
+  --motion-fast: 120ms;
+  --motion-base: 180ms;
+  --motion-slow: 240ms;
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --ease-in: ease-in;
 }
 
 /* A terminal frame (and its active tab) takes the token set of its terminal theme's scheme via data-term-scheme,
