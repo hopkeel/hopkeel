@@ -3326,6 +3326,248 @@ async fn dropped_sftp_sessions_free_their_channels() {
     }
 }
 
+// ---- SFTP that cannot start (fixture `oddsftp`, `ubuntu`) ----
+
+use hopline_core::sftp::start::SftpFailure;
+
+/// `user` (password = user name) on an `oddsftp` / `ubuntu` port; they share direct's host key.
+fn odd_hop(host: &str, port: u16, user: &str) -> Hop {
+    Hop {
+        label: format!("odd{port}"),
+        host: host.into(),
+        port,
+        username: user.into(),
+        auth: ResolvedAuth::Password(secret(user)),
+        ..hop(ResolvedAuth::Password(secret(user)))
+    }
+}
+
+async fn odd_conn(port: u16, user: &str) -> Arc<Connection> {
+    let (c, _) = within(Connection::connect(
+        odd_hop("127.0.0.1", port, user),
+        &known_with(vec![pin("127.0.0.1", port, &host_pub("direct"))]),
+        Scripted::new(),
+        Transport::Tcp,
+    ))
+    .await
+    .unwrap_or_else(|e| panic!("connect to {port} as {user}: {e}"));
+    Arc::new(c)
+}
+
+/// Opens SFTP on `c` and returns why it failed and how long that took.
+async fn sftp_failure(c: &Arc<Connection>) -> (SftpFailure, Duration) {
+    let t = std::time::Instant::now();
+    match within(c.open_sftp()).await {
+        Err(CoreError::SftpUnavailable { reason }) => (reason, t.elapsed()),
+        Err(e) => panic!("not SftpUnavailable: {} {e}", e.kind()),
+        Ok(_) => panic!("SFTP opened"),
+    }
+}
+
+#[tokio::test]
+async fn sftp_no_subsystem_is_named_at_once() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (r, took) = sftp_failure(&odd_conn(2231, "test").await).await;
+    assert_eq!(r, SftpFailure::NoSubsystem { server: None });
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+#[tokio::test]
+async fn sftp_missing_server_program_closes_at_start() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (r, took) = sftp_failure(&odd_conn(2232, "test").await).await;
+    assert!(
+        matches!(r, SftpFailure::ClosedAtStart { server: None, exit: Some(n) } if n != 0),
+        "{r:?}"
+    );
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+/// The owner's case: the subsystem is accepted, then it exits 1 with no output and closes.
+#[tokio::test]
+async fn sftp_accepted_then_exit_carries_the_status() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (r, took) = sftp_failure(&odd_conn(2236, "test").await).await;
+    assert_eq!(
+        r,
+        SftpFailure::ClosedAtStart {
+            server: None,
+            exit: Some(1)
+        }
+    );
+    assert_eq!(
+        r.to_string(),
+        "The server closed SFTP as soon as it started (exit status 1). Its sftp-server program may be missing (check the `Subsystem sftp` path), or a ForceCommand may block SFTP."
+    );
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+#[tokio::test]
+async fn sftp_chatty_login_shell_is_quoted() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (r, _) = sftp_failure(&odd_conn(2233, "chatty").await).await;
+    assert_eq!(
+        r,
+        SftpFailure::ShellPrinted {
+            line: "Welcome to chatty".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn sftp_force_command_output_is_quoted() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (r, _) = sftp_failure(&odd_conn(2234, "test").await).await;
+    assert_eq!(
+        r,
+        SftpFailure::ShellPrinted {
+            line: "forced-command-output".into()
+        }
+    );
+}
+
+#[tokio::test]
+async fn sftp_refused_channel_names_max_sessions() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = odd_conn(2235, "test").await;
+    let _sh = shell(&c).await;
+    let (r, _) = sftp_failure(&c).await;
+    assert_eq!(r, SftpFailure::ChannelRefused);
+}
+
+/// The external sftp-server behind a quiet shell works, and keeps working past many packets.
+#[tokio::test]
+async fn sftp_external_server_with_quiet_shell_opens() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = odd_conn(2233, "test").await;
+    let s = within(c.open_sftp()).await.unwrap();
+    assert_eq!(s.home().await.unwrap(), "/home/test");
+    let dir = format!("/home/test/it-{}", EntityId::new());
+    s.mkdir(&dir).await.unwrap();
+    let data = random(MIB8);
+    put(&s, &format!("{dir}/f"), &data).await;
+    assert!(get(&s, &format!("{dir}/f")).await == data);
+    done(&s, &dir).await;
+}
+
+/// Stock Ubuntu 24.04 (external `/usr/lib/openssh/sftp-server`, bash): opens beside a shell.
+#[tokio::test]
+async fn sftp_stock_ubuntu_opens_beside_a_shell() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let c = odd_conn(2241, "test").await;
+    let _sh = shell(&c).await;
+    let s = within(c.open_sftp()).await.unwrap();
+    assert_eq!(s.home().await.unwrap(), "/home/test");
+    assert!(
+        c.server_id()
+            .is_some_and(|b| b.starts_with("SSH-2.0-OpenSSH_")),
+        "{:?}",
+        c.server_id()
+    );
+}
+
+/// Ubuntu with a `Subsystem sftp` path that does not exist: the message the owner should see.
+#[tokio::test]
+async fn sftp_ubuntu_missing_server_program_closes_at_start() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let (r, took) = sftp_failure(&odd_conn(2242, "test").await).await;
+    let SftpFailure::ClosedAtStart {
+        server: None,
+        exit: Some(n),
+    } = r
+    else {
+        panic!("{r:?}")
+    };
+    assert_eq!(
+        r.to_string(),
+        format!("The server closed SFTP as soon as it started (exit status {n}). Its sftp-server program may be missing (check the `Subsystem sftp` path), or a ForceCommand may block SFTP.")
+    );
+    assert!(took < Duration::from_secs(2), "{took:?}");
+}
+
+/// Over a jump host: the target's SFTP opens, and its failure is classified the same way.
+#[tokio::test]
+async fn sftp_over_a_jump_route() {
+    let Some(_slot) = shared_route().await else {
+        return;
+    };
+    let known = known_with(vec![
+        pin("127.0.0.1", 2202, &host_pub("bastion1")),
+        pin("oddsftp", 2233, &host_pub("direct")),
+    ]);
+    for (user, ok) in [("test", true), ("chatty", false)] {
+        let pool = ConnectionPool::new();
+        let hops = vec![
+            key_hop("bastion1", "127.0.0.1", 2202),
+            odd_hop("oddsftp", 2233, user),
+        ];
+        let (c, _) = connect_route(&pool, hops, &known, Scripted::new()).await;
+        let c = c.unwrap();
+        let r = within(c.open_sftp()).await;
+        if ok {
+            assert_eq!(r.unwrap().home().await.unwrap(), "/home/test");
+        } else {
+            assert!(
+                matches!(&r, Err(CoreError::SftpUnavailable { reason: SftpFailure::ShellPrinted { line } }) if line == "Welcome to chatty"),
+                "{:?}",
+                r.err()
+            );
+        }
+    }
+}
+
+/// SFTP on a connection that has ended is `Lost`, not a server fault.
+#[tokio::test]
+async fn sftp_on_a_closed_connection_is_lost() {
+    let Some(_slot) = gate().await else {
+        return;
+    };
+    let relay = Relay::start().await;
+    let (c, s) = relay.sftp().await;
+    (relay.cutter())();
+    within(c.closed()).await;
+    let e = within(s.home()).await.unwrap_err();
+    assert!(
+        matches!(
+            e,
+            CoreError::SftpUnavailable {
+                reason: SftpFailure::Lost
+            }
+        ),
+        "{} {e}",
+        e.kind()
+    );
+    let e = within(c.open_sftp()).await.err().unwrap();
+    assert!(
+        matches!(
+            e,
+            CoreError::SftpUnavailable {
+                reason: SftpFailure::Lost
+            }
+        ),
+        "{} {e}",
+        e.kind()
+    );
+}
+
 /// A TCP relay to `direct` that a test can cut: a real connection drop, not a cancel.
 struct Relay {
     port: u16,

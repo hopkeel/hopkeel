@@ -281,3 +281,16 @@ it("a change with the session gone says so instead of closing as done", async ()
   expect(await result.current.chmod(ENTRIES[0] as RemoteEntryDto, 0o600)).toBe(CLOSED);
   expect(commands.sftpMkdir).not.toHaveBeenCalled();
 });
+
+it("shows why SFTP is unavailable as help text, with server text made visible", async () => {
+  commands.sftpOpen.mockRejectedValue({
+    kind: "SftpUnavailable",
+    message: 'Your shell prints text when it starts ("hi\u001b[31m there‮"), which breaks SFTP.',
+    details: null,
+  });
+  render(<FilesView {...ctx} maximized={false} />);
+  const note = await screen.findByRole("alert");
+  expect(note).toHaveTextContent('Your shell prints text when it starts ("hi there\\u202e"), which breaks SFTP.');
+  expect(note).toHaveClass("fv-help");
+  expect(note.textContent).not.toMatch(/ssh error/);
+});

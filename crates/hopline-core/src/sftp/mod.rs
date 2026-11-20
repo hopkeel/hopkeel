@@ -1,9 +1,11 @@
 //! SFTP over the `sftp` subsystem of a session channel. Remote paths are UTF-8 strings handed to
 //! the SFTP protocol as they are; nothing here goes through a shell.
+pub mod start;
 pub mod transfer;
 
 use std::sync::Arc;
 
+use russh::ChannelMsg;
 use russh_sftp::client::error::Error as SftpError;
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::{FileAttributes, StatusCode};
@@ -67,6 +69,10 @@ impl From<SftpError> for CoreError {
                 CoreError::NotFound(s.error_message)
             }
             SftpError::Timeout => CoreError::Timeout,
+            // russh-sftp's read loop ended: the channel or the connection under it is gone.
+            SftpError::UnexpectedBehavior(m) if m == "sender dropped" || m == "session closed" => {
+                start::SftpFailure::Lost.into()
+            }
             e => CoreError::Ssh(format!("sftp: {e}")),
         }
     }
@@ -116,13 +122,44 @@ impl Connection {
     /// Opens the `sftp` subsystem on a new session channel.
     pub async fn open_sftp(self: &Arc<Self>) -> Result<Sftp> {
         let open = async {
-            let ch = self.handle.channel_open_session().await?;
+            let mut ch = match self.handle.channel_open_session().await {
+                Err(russh::Error::ChannelOpenFailure(_)) => {
+                    return Err(start::SftpFailure::ChannelRefused.into())
+                }
+                r => r?,
+            };
             ch.request_subsystem(true, "sftp").await?;
-            Ok::<_, CoreError>(SftpSession::new(ch.into_stream()).await?)
+            // russh only sends the request: the reply is ours to wait for.
+            let mut exit = None;
+            loop {
+                match ch.wait().await {
+                    Some(ChannelMsg::Success) => break,
+                    Some(ChannelMsg::Failure) => {
+                        let server = start::software(self.server_id());
+                        return Err(start::SftpFailure::NoSubsystem { server }.into());
+                    }
+                    None | Some(ChannelMsg::Eof | ChannelMsg::Close) => {
+                        let server = start::software(self.server_id());
+                        return Err(start::SftpFailure::ClosedAtStart { server, exit }.into());
+                    }
+                    Some(ChannelMsg::ExitStatus { exit_status }) => exit = Some(exit_status),
+                    Some(_) => {}
+                }
+            }
+            let (stream, seen) = start::stream(ch);
+            SftpSession::new(stream).await.map_err(|e| {
+                let seen = seen.lock().map(|s| s.clone()).unwrap_or_default();
+                start::classify(e, &seen, self.is_closed(), self.server_id())
+            })
         };
         let s = tokio::time::timeout(crate::ssh::CONNECT_TIMEOUT, open)
             .await
-            .map_err(|_| CoreError::Timeout)??;
+            .unwrap_or(Err(CoreError::Timeout))
+            // Whatever the channel showed, a connection that has ended is the cause.
+            .map_err(|e| match self.is_closed() {
+                true => start::SftpFailure::Lost.into(),
+                false => e,
+            })?;
         Ok(Sftp {
             s,
             _conn: self.clone(),

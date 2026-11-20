@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { create } from "zustand";
 import { commands, type RemoteEntryDto, type RouteTarget, type SftpOpened, type TransferEvent } from "../../bindings";
 import { isAppError } from "../../app/guards";
+import { remoteText } from "../../app/remoteText";
 import { errText } from "../../state/hosts";
 import { tabIds, useSessions } from "../../state/sessions";
 
@@ -188,7 +189,14 @@ export async function transferAction(r: Row, a: keyof typeof ACTIONS | "Dismiss"
   }
 }
 
-type Session = { key: string; opened: SftpOpened | null; error: string | null };
+type Problem = { error: string; help: boolean };
+/** SftpUnavailable says why SFTP can't work and what to do: help text, with any quoted server text made visible. */
+const problem = (e: unknown): Problem =>
+  isAppError(e) && e.kind === "SftpUnavailable"
+    ? { error: remoteText(e.message), help: true }
+    : { error: errText(e), help: false };
+
+type Session = { key: string; opened: SftpOpened | null; error: string | null; help?: boolean };
 /** The view's SFTP session: opened per route, closed on unmount or when the route changes (a reconnect reopens). */
 export function useSftpSession(tabId: string, hostId: string | null, route: RouteTarget | null) {
   const s = route?.Session ?? null;
@@ -210,7 +218,7 @@ export function useSftpSession(tabId: string, hostId: string | null, route: Rout
         if (!was?.path || was.host !== hostId) setFiles(tabId, { path: o.home, host: hostId, filter: "" });
         setSt({ key: `${s ?? ""}|${h ?? ""}`, opened: o, error: null });
       },
-      (e: unknown) => live && setSt({ key: `${s ?? ""}|${h ?? ""}`, opened: null, error: errText(e) }),
+      (e: unknown) => live && setSt({ key: `${s ?? ""}|${h ?? ""}`, opened: null, ...problem(e) }),
     );
     return () => {
       live = false;
@@ -230,7 +238,7 @@ export function useListing(id: string | null, path: string | null, rev: number) 
     let live = true;
     commands.sftpList(id, path).then(
       (entries) => live && setSt({ id, path, rev, entries, error: null }),
-      (e: unknown) => live && setSt({ id, path, rev, entries: null, error: errText(e) }),
+      (e: unknown) => live && setSt({ id, path, rev, entries: null, error: problem(e).error }),
     );
     return () => void (live = false);
   }, [id, path, rev]);

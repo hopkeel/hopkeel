@@ -17,7 +17,8 @@ use tokio::time::Instant;
 use super::agent_fwd::{pipe, AgentFwd};
 use super::auth::{authenticate, Hop, HostKeyDecision, Prompter};
 use super::known_hosts::{fingerprint, randomart, HostKeyStatus, KnownHosts};
-use super::log::ConnLog;
+use super::log::{ConnLog, MAX_CHARS};
+use super::os_detect::clean;
 use crate::error::{CoreError, Result};
 use crate::model::{EntityId, KnownHostEntry};
 use crate::vault::paths::slugify;
@@ -54,7 +55,12 @@ pub struct Connection {
     alive: watch::Receiver<()>,
     pub(crate) agent: Arc<AgentFwd>,
     pub(crate) forwards: Forwards,
+    /// The server's SSH version banner, set at the first key exchange.
+    server_id: ServerId,
 }
+
+/// Sanitised, capped server banner (`SSH-2.0-OpenSSH_9.6p1 …`): untrusted text.
+type ServerId = Arc<std::sync::OnceLock<String>>;
 
 /// Remote forwards of one session, by the port the server listens on; each entry feeds the
 /// `forwarded-tcpip` channels of its tunnel. A channel for a port not in here is refused.
@@ -81,6 +87,7 @@ pub(crate) struct Client {
     _alive: watch::Sender<()>,
     agent: Arc<AgentFwd>,
     forwards: Forwards,
+    server_id: ServerId,
 }
 
 impl Client {
@@ -220,8 +227,10 @@ impl client::Handler for Client {
         &mut self,
         _shared_secret: Option<&[u8]>,
         names: &russh::Names,
-        _session: &mut client::Session,
+        session: &mut client::Session,
     ) -> std::result::Result<(), CoreError> {
+        let id = String::from_utf8_lossy(session.remote_sshid());
+        let _ = self.server_id.set(clean(&id, MAX_CHARS));
         if let Some(l) = self.log.take() {
             l.info(format!(
                 "kex {} · cipher {}",
@@ -315,6 +324,11 @@ impl Connection {
     /// `user@host:port` of the server: identifies it across connections.
     pub fn endpoint(&self) -> &str {
         &self.endpoint
+    }
+
+    /// The server's SSH version banner, sanitised and capped; None before the key exchange.
+    pub fn server_id(&self) -> Option<&str> {
+        self.server_id.get().map(String::as_str)
     }
 
     /// True once the session has ended (set before its channels are torn down).
@@ -443,6 +457,7 @@ impl Connection {
             log: log.clone(),
         });
         let forwards = Forwards::default();
+        let server_id = ServerId::default();
         let handler = Client {
             hop: hop.label.clone(),
             host: hop.host.clone(),
@@ -455,6 +470,7 @@ impl Connection {
             _alive: alive_tx,
             agent: agent.clone(),
             forwards: forwards.clone(),
+            server_id: server_id.clone(),
         };
         let mut handle = match transport {
             Transport::Tcp => {
@@ -480,6 +496,7 @@ impl Connection {
             alive,
             agent,
             forwards,
+            server_id,
         })
     }
 }

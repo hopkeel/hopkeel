@@ -69,6 +69,11 @@
 .fv-warn {
   color: var(--notice-text);
 }
+/* Why SFTP can't work here and what to change: guidance, read in full, not an error flash. */
+.fv-help {
+  color: var(--text);
+  line-height: 1.45;
+}
 /* The list keeps a header and three rows however many transfers sit under it (P86: an open Done group squeezed it to
    nothing); the transfer lists scroll instead. */
 .fv-body {

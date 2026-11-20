@@ -56,6 +56,37 @@ services:
       timeout: 2s
       retries: 3
 
+  # Servers that break SFTP the ways real ones do (one sshd per port; see its entrypoint.sh).
+  # On `front` too, so bastion1 can reach it as a jump target.
+  oddsftp:
+    build: ../oddsftp
+    hostname: oddsftp
+    volumes: ["./hostkeys:/hostkeys:ro"]
+    ports: ["127.0.0.1:2231-2236:2231-2236"]
+    networks: [front]
+    healthcheck:
+      test: ["CMD-SHELL", "for p in 2231 2232 2233 2234 2235 2236; do nc -z 127.0.0.1 $$p || exit 1; done"]
+      start_period: 30s
+      start_interval: 1s
+      interval: 10m
+      timeout: 2s
+      retries: 3
+
+  # Stock Ubuntu 24.04 OpenSSH (external sftp-server), and the same with a missing sftp-server.
+  ubuntu:
+    build: ../ubuntu
+    hostname: ubuntu
+    volumes: ["./hostkeys:/hostkeys:ro", "./keys:/keys:ro"]
+    ports: ["127.0.0.1:2241-2242:2241-2242"]
+    networks: [front]
+    healthcheck:
+      test: ["CMD", "bash", "-c", "</dev/tcp/127.0.0.1/2241 && </dev/tcp/127.0.0.1/2242"]
+      start_period: 60s
+      start_interval: 1s
+      interval: 10m
+      timeout: 2s
+      retries: 3
+
 networks:
   front:
   b12:

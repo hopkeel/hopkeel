@@ -105,7 +105,7 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
         </p>
       )}
       {(session.error ?? listing?.error) && (
-        <p role="alert" className="fv-note err">
+        <p role="alert" className={session.help ? "fv-note fv-help" : "fv-note err"}>
           {session.error ?? listing?.error}
         </p>
       )}

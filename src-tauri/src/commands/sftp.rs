@@ -55,6 +55,21 @@ impl OpenSftp {
     }
 }
 
+/// One stderr line per failed SFTP start: the error kind, its message (already sanitised, never
+/// secret) and the server's banner, so a report can name the server software.
+#[expect(
+    clippy::print_stderr,
+    reason = "no logging crate yet (standards RS-14); the owner's diagnostics read stderr"
+)]
+fn log_open_failure(conn: &Connection, e: &hopline_core::CoreError) {
+    eprintln!(
+        "hopline: sftp open failed on {} (server {}): {}: {e}",
+        conn.label(),
+        conn.server_id().unwrap_or("unknown"),
+        e.kind()
+    );
+}
+
 pub type SftpSessions = std::sync::Mutex<HashMap<String, OpenSftp>>;
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -302,7 +317,11 @@ impl AppState {
                 .map(|h| h.to_string()),
         };
         let routed = self.route(emitter, route.clone()).await?;
-        let sftp = routed.conn.open_sftp().await?;
+        let sftp = routed
+            .conn
+            .open_sftp()
+            .await
+            .inspect_err(|e| log_open_failure(&routed.conn, e))?;
         let o = OpenSftp {
             sftp: Arc::new(sftp),
             slots: self.slots_for(&routed.conn),
@@ -976,6 +995,64 @@ pub(crate) mod tests {
             pending: s.prompts.clone(),
             host_key_prompts: Default::default(),
         })
+    }
+
+    /// Stock Ubuntu 24.04 (fixture `ubuntu`, 2241): Files opens from a terminal tab (Session
+    /// route) and from the host (Host route) while that tab is open.
+    #[tokio::test]
+    async fn live_ubuntu_sftp_opens_on_session_and_host_routes() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let h = direct_host_at(&s, 2241).await;
+        let tab = s
+            .connect(
+                auto(&s),
+                Some(h.clone()),
+                None,
+                80,
+                24,
+                false,
+                Arc::new(|_| {}),
+                Arc::new(|_| {}),
+            )
+            .await
+            .unwrap();
+        let a = s
+            .sftp_open(auto(&s), RouteTarget::Session(tab))
+            .await
+            .unwrap();
+        let b = s.sftp_open(auto(&s), RouteTarget::Host(h)).await.unwrap();
+        assert_eq!(
+            (a.home.as_str(), b.home.as_str()),
+            ("/home/test", "/home/test")
+        );
+    }
+
+    /// Ubuntu with a missing sftp-server (2242): the UI gets the help text, not "ssh error".
+    #[tokio::test]
+    async fn live_missing_sftp_server_is_sftp_unavailable() {
+        if !live() {
+            return;
+        }
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let h = direct_host_at(&s, 2242).await;
+        let e = s
+            .sftp_open(auto(&s), RouteTarget::Host(h))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "SftpUnavailable");
+        assert!(
+            e.message.starts_with("The server closed SFTP as soon as it started (exit status ")
+                && e.message.ends_with(
+                    "). Its sftp-server program may be missing (check the `Subsystem sftp` path), or a ForceCommand may block SFTP."
+                ),
+            "{}",
+            e.message
+        );
     }
 
     /// An SFTP session on host `h` (`direct`, or a relay to it).

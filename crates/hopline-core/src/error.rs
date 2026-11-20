@@ -54,6 +54,12 @@ pub enum CoreError {
     Proxy(String),
     #[error("timed out")]
     Timeout,
+    /// SFTP could not start or stopped; the reason's text is help for the user, quoting server
+    /// text only sanitised and capped.
+    #[error("{reason}")]
+    SftpUnavailable {
+        reason: crate::sftp::start::SftpFailure,
+    },
     /// Unparseable or undecryptable private key; the reason never holds key bytes.
     #[error("invalid key: {0}")]
     InvalidKey(String),
@@ -87,6 +93,7 @@ impl CoreError {
             CoreError::Ssh(_) => "Ssh",
             CoreError::Proxy(_) => "Proxy",
             CoreError::Timeout => "Timeout",
+            CoreError::SftpUnavailable { .. } => "SftpUnavailable",
             CoreError::InvalidKey(_) => "InvalidKey",
             CoreError::Internal(_) => "Internal",
         }
