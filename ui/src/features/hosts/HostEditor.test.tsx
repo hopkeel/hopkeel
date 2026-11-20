@@ -86,6 +86,22 @@ it("editing an inherited field saves an own value; the reset arrow returns it to
   expect(saved().terminal).toBeNull();
 });
 
+it("saves variables in the EnvVar shape, and refuses Save while a name is invalid", async () => {
+  await open();
+  vi.mocked(commands.saveHost).mockClear();
+  await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Name, row 1" }), "9X");
+  await save();
+  expect(commands.saveHost).not.toHaveBeenCalled();
+  expect(screen.getByText(/^Fix the variables marked in Environment/)).toHaveAttribute("role", "alert");
+  await userEvent.clear(screen.getByRole("textbox", { name: "Name, row 1" }));
+  await userEvent.type(screen.getByRole("textbox", { name: "Name, row 1" }), "API_TOKEN");
+  await userEvent.type(screen.getByRole("textbox", { name: "Value of API_TOKEN" }), "t0k");
+  await userEvent.click(screen.getByRole("button", { name: "Seal API_TOKEN" }));
+  await save();
+  expect(saved().env).toEqual({ API_TOKEN: { value: "t0k", sealed: true, keep: null } });
+});
+
 it("choosing an identity, None, or Inherit sets or resets identity", async () => {
   await open();
   const sel = screen.getByRole("combobox", { name: "Identity for this host" });

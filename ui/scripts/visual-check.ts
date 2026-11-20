@@ -327,6 +327,8 @@ async function main(): Promise<number> {
     const shot = await send("Page.captureScreenshot", { format: "png" });
     const png = join(OUT, width === 1400 && height === 820 ? `${scene}.png` : `${scene}@${width}x${height}.png`);
     await Bun.write(png, Buffer.from(String(shot.data), "base64"));
+    // The real pointer must not stay over the next scene.
+    if (hover?.startsWith("pointer:")) await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
     const crashed = Number(await evaluate("document.querySelectorAll('.panel-error').length"));
     const lines = [
       ...(ready ? [] : ["NOT READY: the scene never set data-visual-ready"]),

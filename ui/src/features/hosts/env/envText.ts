@@ -65,7 +65,7 @@ const quote = (v: string) =>
     ? `"${v.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r")}"`
     : v;
 
-/** Rows as .env text; a sealed row shows the mark, never a value. */
+/** Rows as .env text; a sealed row shows the mark, never its value (stored or typed). */
 export function formatEnvText(rows: readonly { name: string; value: string | null; sealed: boolean }[]): string {
-  return rows.map((r) => `${r.name}=${r.sealed && r.value === null ? SEALED_MARK : quote(r.value ?? "")}`).join("\n");
+  return rows.map((r) => `${r.name}=${r.sealed ? SEALED_MARK : quote(r.value ?? "")}`).join("\n");
 }

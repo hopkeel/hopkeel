@@ -56,6 +56,22 @@ it("pasting lines into a Name cell adds one row each and seals what looks secret
   });
 });
 
+it("Source view masks an unsaved sealed value too, and keeps it on the way back", async () => {
+  render(<Harness env={{}} />);
+  await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
+  fireEvent.paste(screen.getByRole("textbox", { name: "Name, row 1" }), {
+    clipboardData: { getData: () => "A=1\nPGPASSWORD=pw" },
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Source" }));
+  expect(screen.getByRole("textbox", { name: "Environment variables as .env text" })).toHaveValue(
+    "A=1\nPGPASSWORD=•••• (sealed)",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Table" }));
+  expect(ed.saved()).toEqual({
+    env: { A: { value: "1", sealed: false, keep: null }, PGPASSWORD: { value: "pw", sealed: true, keep: null } },
+  });
+});
+
 it("reveals and copies a stored sealed value through core, and unseals it", async () => {
   render(<Harness env={PW} />);
   await userEvent.click(screen.getByRole("button", { name: "Reveal PGPASSWORD" }));
