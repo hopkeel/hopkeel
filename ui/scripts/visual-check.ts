@@ -49,6 +49,7 @@ const SCENES: [string, number, number, string?][] = [
   ["status-run", 1400, 820],
   ["status-keys", 1400, 820],
   ["docker-logs", 1400, 820],
+  ["fields", 1400, 820],
 ];
 
 /** Findings looked at and kept on purpose (Task V report): printed, but they do not fail the run. */
@@ -72,10 +73,12 @@ const MUST = [
   'HSCROLL: div "Sideways"',
   'SQUEEZED: div "squeezed list"',
   'FRACTIONAL: div[role=dialog] "frac dialog"',
+  'FIELDH: select "tall pick"',
 ];
 const MUST_NOT = [
   'OVERLAP: button "Row"',
   'FRACTIONAL: div[role=dialog] "whole dialog"',
+  'FIELDH: select "even pick"',
   'CLIP: span "ellipsis',
   'CLIP: button "Scrolls"',
 ];

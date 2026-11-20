@@ -73,6 +73,11 @@
   font: inherit;
   padding: 6px 8px;
 }
+:is(.hosts-tab, .keychain, .dlg, .flyover) :is(input:not([type="checkbox"]):not([type="radio"]), select) {
+  box-sizing: border-box;
+  height: var(--field-h);
+  padding-block: 0;
+}
 textarea {
   font-family: var(--font-mono);
   font-size: 12px;

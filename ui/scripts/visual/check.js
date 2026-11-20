@@ -373,6 +373,25 @@
       }
     });
 
+    // 4d. Field heights: text inputs and selects side by side in a row are one height (a native select is
+    // otherwise taller than an input).
+    var fields = all.filter(function (el) {
+      return (
+        el.matches("select, input:not([type=checkbox]):not([type=radio]):not([type=range]):not([type=color])") &&
+        !el.closest(".xterm")
+      );
+    });
+    fields.forEach(function (a, i) {
+      var ra = a.getBoundingClientRect();
+      fields.slice(i + 1).forEach(function (b) {
+        var rb = b.getBoundingClientRect();
+        var sameRow = Math.abs(ra.top + ra.height / 2 - (rb.top + rb.height / 2)) < 4;
+        var apart = ra.right <= rb.left || rb.right <= ra.left;
+        if (sameRow && apart && Math.abs(ra.height - rb.height) > 0.5)
+          add("FIELDH", b, ra.height.toFixed(1) + "px " + name(a) + " beside " + rb.height.toFixed(1) + "px");
+      });
+    });
+
     // 5. Title bar: vertical centres and class clashes
     [].forEach.call(root.querySelectorAll(".ht-bar"), function (bar) {
       function c(el) {

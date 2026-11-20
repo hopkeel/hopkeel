@@ -67,8 +67,9 @@
   justify-content: flex-end;
   flex-wrap: wrap;
 }
-.dlg input {
-  height: 36px;
+.dlg :is(input, select) {
+  box-sizing: border-box;
+  height: var(--field-h);
   padding: 0 10px;
   background: var(--ground);
   color: var(--text);

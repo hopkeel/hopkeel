@@ -1,6 +1,8 @@
 /* Menus and popovers stack over everything: the title bar (20), dialogs (21) and their backdrops. */
 :root {
   --z-menu: 30;
+  /* Text inputs, selects and comboboxes: one height, so a native select is never taller than the input beside it. */
+  --field-h: 30px;
 }
 
 /* A terminal frame (and its active tab) takes the token set of its terminal theme's scheme via data-term-scheme,

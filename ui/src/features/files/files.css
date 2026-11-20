@@ -165,7 +165,7 @@
 .fv-chmod th[scope="row"] {
   text-align: left;
 }
-/* Outranks prompts.css's `.dlg label` (a column) and `.dlg input` (a 36 px text field): a checkbox beside its text. */
+/* Outranks prompts.css's `.dlg label` (a column) and `.dlg :is(input, select)` (a field-height text field): a checkbox beside its text. */
 .dlg .fv-check {
   display: flex;
   flex-direction: row;

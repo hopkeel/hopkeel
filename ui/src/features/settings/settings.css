@@ -632,7 +632,7 @@
 }
 .ext-inp {
   box-sizing: border-box;
-  height: 30px;
+  height: var(--field-h);
   padding: 0 10px;
   background: var(--input-bg);
   color: var(--text);

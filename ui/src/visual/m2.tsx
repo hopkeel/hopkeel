@@ -319,7 +319,47 @@ function longName(): Scene {
 }
 
 /** The M2 scene for `scene`, or null for an older board's scene. */
+// ── Fields (f3): inputs and selects side by side under each screen's own field rules ───────────────────────────
+function fields(): Scene {
+  // Each row: the wrapper classes a screen puts around its fields, then an input, a select and an input.
+  const rows: [string, string][] = [
+    ["flyover", "editor"],
+    ["dlg", "editor"],
+    ["tun-new", "tun-field"],
+    ["set-page", "ext-field"],
+  ];
+  return {
+    focus: null,
+    after: (ready) => {
+      const form = document.createElement("form");
+      form.setAttribute("aria-label", "Field heights");
+      form.style.cssText =
+        "position:fixed;left:24px;top:64px;z-index:5;display:flex;flex-direction:column;gap:12px;padding:16px;" +
+        "background:var(--surface);border:1px solid var(--border)";
+      for (const [outer, inner] of rows) {
+        const wrap = document.createElement("div");
+        wrap.className = outer;
+        wrap.style.cssText = "position:static;display:block;width:auto;height:auto;inset:auto;transform:none";
+        const row = document.createElement("div");
+        row.className = inner;
+        row.style.cssText = "display:flex;flex-direction:row;gap:8px;align-items:center";
+        const cls = inner === "ext-field" ? "ext-inp" : "";
+        const input = (v: string) => Object.assign(document.createElement("input"), { value: v, className: cls });
+        const select = document.createElement("select");
+        select.className = cls;
+        select.append(Object.assign(document.createElement("option"), { textContent: `${outer} select` }));
+        row.append(input("host"), select, input("22"));
+        wrap.append(row);
+        form.append(wrap);
+      }
+      document.body.append(form);
+      settled(ready);
+    },
+  };
+}
+
 export function m2Scene(scene: string): Scene | null {
+  if (scene === "fields") return fields();
   if (scene.startsWith("flyover-")) return flyover(scene);
   if (/^connect-(lost|retry|gaveup)(-split)?$/.test(scene)) return connect(scene);
   if (scene.startsWith("xfer")) return transfers(scene);
