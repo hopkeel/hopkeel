@@ -1,0 +1,30 @@
+import { useEffect, useState } from "react";
+import { commands } from "../../bindings";
+import { errText } from "../../state/hosts";
+
+const PAUSE_MS = 250;
+
+/**
+ * Why core would refuse these folder names (its strict new-name rule, `check_folder_name`), asked as the user types:
+ * after a pause, for the latest names only. Null while allowed, unknown or empty. The rules stay in core.
+ */
+export function useFolderNameCheck(names: readonly string[]): string | null {
+  const key = names.join("/");
+  const [res, setRes] = useState<{ key: string; why: string | null } | null>(null);
+  useEffect(() => {
+    const segs = key ? key.split("/") : [];
+    if (segs.length === 0) return;
+    let live = true;
+    const t = setTimeout(() => {
+      Promise.all(segs.map((s) => commands.checkFolderName(s))).then(
+        () => live && setRes({ key, why: null }),
+        (e: unknown) => live && setRes({ key, why: errText(e) }),
+      );
+    }, PAUSE_MS);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [key]);
+  return res?.key === key ? res.why : null;
+}

@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import type { MenuItem } from "../../app/ItemMenu";
 import { clipItems, pasteShown, type HostClipboard } from "./clipboard";
+import { useFolderNameCheck } from "./useFolderNameCheck";
 
 /** What the folder tree's menu can do; the Hosts tab owns the dialogs and the editor. */
 export type FolderActions = {
@@ -57,6 +58,10 @@ export function FolderNameInput({
   onDone: () => void;
 }) {
   const [err, setErr] = useState<string | null>(null);
+  const [text, setText] = useState(name);
+  const t = text.trim();
+  const why = useFolderNameCheck(t && t !== name && !/[/\\]/.test(t) ? [t] : []);
+  const shown = err ?? why;
   // Enter then blur (or a blur as the field goes away) must not save twice.
   const busy = useRef(false);
   const finish = () => {
@@ -82,8 +87,12 @@ export function FolderNameInput({
         defaultValue={name}
         // oxlint-disable-next-line jsx-a11y/no-autofocus -- the user just chose Rename (menu or F2)
         autoFocus
-        aria-invalid={err ? true : undefined}
-        aria-describedby={err ? "ti-rename-err" : undefined}
+        aria-invalid={shown ? true : undefined}
+        aria-describedby={shown ? "ti-rename-err" : undefined}
+        onChange={(e) => {
+          setText(e.currentTarget.value);
+          setErr(null);
+        }}
         onFocus={(e) => e.currentTarget.select()}
         onClick={(e) => e.stopPropagation()}
         onKeyDown={(e) => {
@@ -98,9 +107,9 @@ export function FolderNameInput({
         }}
         onBlur={(e) => void save(e.currentTarget.value)}
       />
-      {err && (
+      {shown && (
         <span id="ti-rename-err" role="alert" className="err rn-err">
-          {err}
+          {shown}
         </span>
       )}
     </span>

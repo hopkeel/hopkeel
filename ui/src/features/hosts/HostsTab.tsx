@@ -11,6 +11,7 @@ import { FolderTree, selKey, type Sel } from "./FolderTree";
 import { renameFolderTo, within } from "./moves";
 import { useClipActions, useHostClipboard } from "./clipboard";
 import { splitPath } from "./HostEditor";
+import { useFolderNameCheck } from "./useFolderNameCheck";
 import { HostTable } from "./HostTable";
 import { ExportDialog } from "./ExportDialog";
 import { ImportDialog } from "./ImportDialog";
@@ -35,23 +36,29 @@ function Ask({
   title,
   label,
   action,
+  folderName,
   onSubmit,
   onClose,
 }: {
   title: string;
   label: string;
   action: string;
+  /** A folder name (`a/b` nests): core's reason for refusing one shows as the user types. */
+  folderName?: boolean;
   onSubmit: (v: string) => Promise<string | null>;
   onClose: () => void;
 }) {
   const [v, setV] = useState("");
   const [err, setErr] = useState<string | null>(null);
+  const why = useFolderNameCheck(folderName ? splitPath(v) : []);
+  const shown = err ?? why;
   return (
     <Modal title={title} onClose={onClose}>
       <form
         className="editor"
         onSubmit={async (e) => {
           e.preventDefault();
+          if (why) return setErr(why);
           const r = await onSubmit(v.trim());
           if (r) setErr(r);
           else onClose();
@@ -59,11 +66,20 @@ function Ask({
       >
         <label>
           {label}
-          <input autoFocus value={v} onChange={(e) => setV(e.target.value)} />
+          <input
+            autoFocus
+            value={v}
+            aria-invalid={shown ? true : undefined}
+            aria-describedby={shown ? "ask-err" : undefined}
+            onChange={(e) => {
+              setV(e.target.value);
+              setErr(null);
+            }}
+          />
         </label>
-        {err && (
-          <p role="alert" className="err">
-            {err}
+        {shown && (
+          <p id="ask-err" role="alert" className="err">
+            {shown}
           </p>
         )}
         <div className="dlg-actions">
@@ -398,6 +414,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       {dlg?.k === "newfolder" && (
         <Ask
           title="New folder"
+          folderName
           label={`Name, inside ${dlg.parent.join("/") || vault?.name || "the vault"}`}
           action="Create"
           onClose={() => setDlg(null)}

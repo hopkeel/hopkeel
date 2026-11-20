@@ -51,6 +51,15 @@ vi.mock("../../bindings", () => ({
     moveHost: vi.fn(async () => null),
     moveFolder: vi.fn(async () => null),
     renameFolder: vi.fn(async () => null),
+    checkFolderName: vi.fn(async (n: string) =>
+      n === "aux"
+        ? Promise.reject({
+            kind: "InvalidInput",
+            message: 'The folder name "aux" is a name Windows reserves.',
+            details: null,
+          })
+        : null,
+    ),
     deleteFolder: vi.fn(async () => null),
     deleteHost: vi.fn(async () => null),
     deleteHosts: vi.fn(async () => null),
@@ -458,6 +467,23 @@ it("New folder… from a folder's menu creates inside that folder, not the open 
   expect(screen.getByLabelText("Name, inside staging")).toBeInTheDocument();
   await userEvent.type(screen.getByLabelText("Name, inside staging"), "eu{Enter}");
   expect(await screen.findByRole("treeitem", { name: /^eu\b/ })).toHaveAttribute("aria-level", "3");
+});
+
+it("New folder… and inline rename show core's reason for a refused name as you type", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  fireEvent.contextMenu(tree("staging"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "New folder…" }));
+  await userEvent.type(screen.getByLabelText("Name, inside staging"), "aux");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Windows reserves");
+  expect(screen.getByLabelText("Name, inside staging")).toHaveAttribute("aria-invalid", "true");
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await press(tree("staging"), "{F2}");
+  const input = await screen.findByRole("textbox", { name: "Folder name" });
+  await userEvent.clear(input);
+  await userEvent.type(input, "aux");
+  expect(await screen.findByRole("alert")).toHaveTextContent("Windows reserves");
+  expect(commands.checkFolderName).toHaveBeenCalledWith("aux");
 });
 
 it("Rename (menu or F2) renames the folder in place; Esc cancels", async () => {
