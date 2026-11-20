@@ -1734,3 +1734,111 @@ fn endorse_chains_do_not_launder_trust() {
     let head = t.trusted_head.clone().unwrap();
     assert_ne!(w.read(&head, APP), w.read(&u, APP));
 }
+
+// --- Fix round 4 ---
+
+/// `who` appends a grant for `extra` to the access file at `at`.
+fn edit_access(w: &W, at: &ChangeId, who: &Person, extra: &str) -> ChangeId {
+    let mut b = w.read(at, ACCESS).unwrap();
+    b.extend(
+        format!(
+            "[[grant]]\nperson = \"{}\"\narea = \"{extra}\"\nlevel = \"editor\"\n\n",
+            w.prod.ks.person()
+        )
+        .into_bytes(),
+    );
+    w.change(who, at, &[(ACCESS, Some(b))])
+}
+
+#[test]
+fn non_admin_clean_merge_of_a_policy_change_is_not_a_policy_change() {
+    for flip in [false, true] {
+        let w = W::new();
+        let q = access_edit(&w, "x/");
+        let e1 = w.change(
+            &w.staging,
+            &w.team,
+            &[(APP, Some(edited_app(&w, &w.team, "s1")))],
+        );
+        // staging (non-admin) merges the admin change into its own line, cleanly.
+        let m = w.merge(&w.staging, &e1, &q, &[(ACCESS, w.read(&q, ACCESS))]);
+        let p2 = edit_access(&w, &q, &w.admin, "z/");
+        let j = if flip {
+            w.raw(&[&m, &p2], &[], "j")
+        } else {
+            w.raw(&[&p2, &m], &[], "j")
+        };
+        let mut t = w.trust.clone();
+        let a = w.adv(&mut t, &j);
+        assert!(a.verified.contains(&m), "flip={flip}");
+        assert_eq!(t.trusted_head.as_ref(), Some(&p2), "flip={flip}");
+        assert!(t.pending_policy.is_empty(), "flip={flip}");
+        // A later tip on the admin line alone is not a rewrite.
+        let a = w.adv(&mut t, &p2);
+        assert!(!a.rewritten, "flip={flip}");
+    }
+}
+
+#[test]
+fn demoted_pending_policy_change_stops_binding_the_tip() {
+    let w = W::new();
+    let t2 = w.change(
+        &w.admin,
+        &w.team,
+        &[(
+            &member_path(&w.prod),
+            Some(member_toml(&w.prod, Role::Admin)),
+        )],
+    );
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &t2);
+    let r = edit_access(&w, &t2, &w.prod, "r/");
+    let p2 = edit_access(&w, &t2, &w.admin, "p/");
+    let j = w.raw(&[&r, &p2], &[], "j");
+    w.adv(&mut t, &j);
+    assert!(t.pending_policy.contains(&r) && t.pending_policy.contains(&p2));
+    // An admin demotes prod concurrently with R: R loses its trust.
+    let x = w.change(
+        &w.admin,
+        &t2,
+        &[(
+            &member_path(&w.prod),
+            Some(member_toml(&w.prod, Role::Member)),
+        )],
+    );
+    let k = w.raw(&[&r, &x], &[], "k");
+    let jk = w.raw(&[&j, &k], &[], "jk");
+    let a = w.adv(&mut t, &jk);
+    assert!(!a.verified.contains(&r));
+    assert!(!t.pending_policy.contains(&r));
+    let n = w.merge(
+        &w.admin,
+        &p2,
+        &x,
+        &[
+            (ACCESS, w.read(&p2, ACCESS)),
+            (&member_path(&w.prod), w.read(&x, &member_path(&w.prod))),
+        ],
+    );
+    let tip = w.raw(&[&jk, &n], &[], "tip");
+    w.adv(&mut t, &tip);
+    assert_eq!(t.trusted_head.as_ref(), Some(&n));
+    assert!(t.pending_policy.is_empty());
+    // Later work on the admin line drops the raw joins and R: not a rewrite.
+    let z = edit_access(&w, &n, &w.admin, "zz/");
+    let a = w.adv(&mut t, &z);
+    assert!(!a.rewritten);
+    assert_eq!(t.trusted_head.as_ref(), Some(&z));
+}
+
+#[test]
+fn pending_policy_lookup_errors_propagate_and_missing_objects_rewrite() {
+    let w = W::new();
+    let c = access_edit(&w, "x/");
+    let mut t = w.trust.clone();
+    t.pending_policy = vec![ChangeId("ab".repeat(20))];
+    assert!(w.adv(&mut t, &c).rewritten);
+    let mut t = w.trust.clone();
+    t.pending_policy = vec![ChangeId("not an id".into())];
+    assert!(advance(&w.store, &mut t, &c).is_err());
+}

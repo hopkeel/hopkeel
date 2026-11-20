@@ -317,7 +317,15 @@ impl VaultStore for GitStore {
 
     fn is_ancestor(&self, a: &ChangeId, b: &ChangeId) -> Result<bool> {
         let (a, b) = (oid(a)?, oid(b)?);
-        Ok(a == b || self.repo.graph_descendant_of(b, a)?)
+        if a == b {
+            return Ok(true);
+        }
+        // libgit2 reports a missing commit here as a generic error: look it up to say NotFound.
+        self.repo.graph_descendant_of(b, a).or_else(|e| {
+            self.repo.find_commit(a)?;
+            self.repo.find_commit(b)?;
+            Err(e.into())
+        })
     }
 
     fn range(&self, from: Option<&ChangeId>, to: &ChangeId) -> Result<Vec<ChangeId>> {

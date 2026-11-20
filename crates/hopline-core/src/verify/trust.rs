@@ -192,7 +192,10 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
     let h0 = trust.trusted_head.clone();
     let mut kept = true;
     for p in &trust.pending_policy {
-        kept &= store.is_ancestor(p, tip).unwrap_or(false);
+        kept &= match store.is_ancestor(p, tip) {
+            Err(CoreError::NotFound(_)) => false,
+            r => r?,
+        };
     }
     if let Some(h) = &h0 {
         if !kept || !store.is_ancestor(h, tip)? {
@@ -270,12 +273,16 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
     for (i, c) in range.iter().enumerate() {
         if descends[i] && walk.is_trusted(c) {
             trusted_desc.push(i);
-            let first = store.parents(c)?.into_iter().next();
-            if store
-                .changed_paths(first.as_ref(), c)?
-                .iter()
-                .any(|p| super::is_policy_path(p))
-            {
+            // Against every parent: a merge that only carries one side's policy change is not one.
+            let ps = store.parents(c)?;
+            let mut every = true;
+            for q in ps.iter().map(Some).chain(ps.is_empty().then_some(None)) {
+                every &= store
+                    .changed_paths(q, c)?
+                    .iter()
+                    .any(|p| super::is_policy_path(p));
+            }
+            if every {
                 policy.push(i);
             }
         }
@@ -316,7 +323,8 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
             Some(h) => store.is_ancestor(&p, h)?,
             None => false,
         };
-        if !held && !still.contains(&p) {
+        // One no longer trusted (demoted since) binds nothing.
+        if !held && walk.is_trusted(&p) && !still.contains(&p) {
             still.push(p);
         }
     }
