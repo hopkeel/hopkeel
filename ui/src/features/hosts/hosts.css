@@ -316,9 +316,15 @@ textarea {
   gap: 8px;
   font-weight: 500;
 }
-/* A host name is one token: with the flyover open the list narrows, and the route wraps at its hops instead. */
+/* A host name is one token: it never breaks at its hyphens, and a long one ends in an ellipsis (its title shows it). */
 .ht-list .ht-name {
   white-space: nowrap;
+}
+.ht-list .ht-label {
+  flex: none; /* never squeezed below the name, only capped */
+  max-width: 220px;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .tag {
   display: inline-block;

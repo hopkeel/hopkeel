@@ -1,0 +1,121 @@
+<!doctype html>
+<!-- Selftest fixture for check.js (bun scripts/visual-check.ts --selftest): every check must fire on its marked box,
+     and the "on purpose" boxes must not. -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>check.js selftest</title>
+    <style>
+      body {
+        margin: 0;
+      }
+      .ht-bar {
+        display: flex;
+        align-items: flex-end;
+        height: 40px;
+      }
+      .ht-acts {
+        display: flex;
+        align-items: center;
+        align-self: stretch;
+      }
+      .ht-btn {
+        width: 30px;
+        height: 30px;
+      }
+      .ht-pill {
+        width: 100px;
+        height: 28px;
+      }
+      .on {
+        margin-bottom: 12px;
+      }
+    </style>
+  </head>
+  <body data-vqa-root>
+    <div style="width: 400px; height: 300px; position: relative">
+      <header class="ht-bar">
+        <span class="ht-w"><button role="tab" style="height: 34px">A</button></span
+        ><span class="ht-w on"><button role="tab" style="height: 34px">B</button></span
+        ><span class="ht-w"><button role="tab" style="height: 34px">C</button></span>
+        <div class="ht-acts"><button class="ht-pill">Search</button><button class="ht-btn">x</button></div>
+      </header>
+      <button style="width: 60px">Change passphrase</button>
+      <div style="width: 50px; white-space: nowrap">overflowing text here</div>
+      <div>
+        <button style="position: absolute; left: 10px; top: 200px; width: 50px">One</button
+        ><button style="position: absolute; left: 30px; top: 200px; width: 50px">Two</button>
+      </div>
+      <div style="position: absolute; left: 150px; top: 100px; width: 200px">
+        <button style="width: 200px; height: 40px">Row</button
+        ><button style="position: absolute; right: 2px; top: 2px; width: 20px; height: 20px">x</button>
+      </div>
+      <span style="position: absolute; left: 150px; top: 160px; width: 30px; display: block">482 913</span>
+      <div style="position: absolute; left: 380px; top: 250px; width: 80px">outside</div>
+      <div style="position: absolute; left: 200px; top: 220px; width: 60px; height: 24px; overflow: hidden">
+        <button style="width: 100px; height: 20px">Cut</button>
+      </div>
+      <div
+        style="
+          position: absolute;
+          left: 200px;
+          top: 250px;
+          width: 60px;
+          height: 24px;
+          overflow: hidden;
+          white-space: nowrap;
+          text-overflow: ellipsis;
+        "
+      >
+        <span>ellipsis on purpose</span>
+      </div>
+      <div
+        style="
+          position: absolute;
+          left: 280px;
+          top: 220px;
+          width: 60px;
+          height: 24px;
+          overflow-x: auto;
+          overflow-y: hidden;
+        "
+      >
+        <button style="width: 100px; height: 20px">Scrolls</button>
+      </div>
+      <div style="position: absolute; left: 280px; top: 250px; width: 60px; height: 30px; overflow-y: auto">
+        <button style="width: 100px; height: 20px">Sideways</button>
+      </div>
+      <div
+        style="
+          position: absolute;
+          left: 10px;
+          top: 120px;
+          width: 80px;
+          height: 40px;
+          display: flex;
+          flex-direction: column;
+        "
+      >
+        <div style="flex: 1; min-height: 0; overflow: auto"><p style="height: 60px; margin: 0">squeezed list</p></div>
+        <div style="flex: none; height: 40px">tall</div>
+      </div>
+      <div
+        style="
+          position: absolute;
+          left: 100px;
+          top: 250px;
+          width: 50px;
+          height: 20px;
+          overflow: hidden;
+          white-space: nowrap;
+        "
+      >
+        bare text cut
+      </div>
+      <div role="dialog" style="position: absolute; left: 10px; top: 270px; width: 80px; transform: translateX(0.5px)">
+        frac dialog
+      </div>
+      <div role="dialog" style="position: absolute; left: 100px; top: 280px; width: 80px">whole dialog</div>
+    </div>
+  </body>
+</html>

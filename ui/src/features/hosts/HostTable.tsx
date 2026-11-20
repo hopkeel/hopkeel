@@ -351,11 +351,14 @@ export function HostTable(p: Props) {
                 <td>
                   <span className="ht-name">
                     {dot(h)}
-                    {h.label}
+                    {/* A long name ends in an ellipsis; the title shows it whole. */}
+                    <span className="ht-label" title={h.label}>
+                      {h.label}
+                    </span>
                     {tunnels(h)}
                   </span>
                 </td>
-                <td className="mono">{route(h)}</td>
+                <td className="mono ht-route">{route(h)}</td>
                 <td className="dim">{osText(h)}</td>
                 <td>{tags(h)}</td>
                 <td className="ht-act">{actions(h)}</td>

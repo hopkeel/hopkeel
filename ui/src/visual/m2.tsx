@@ -146,7 +146,10 @@ function transfers(scene: string): Scene {
   t("x3", "node_modules.tar.gz", { type: "Running", data: { done: 18_400_000, total: 52_000_000 } });
   t("x3", "node_modules.tar.gz", { type: "Paused" });
   t("x4", "logs/access.log.gz", { type: "Queued" }, "Down");
-  t("x5", "current", { type: "Conflict", data: { name: "current", existing_size: 10, existing_mtime: null } });
+  // A conflict asks at once (a modal over the strip), so only "xfer" has one; the strip scenes queue a row instead.
+  if (scene === "xfer")
+    t("x5", "current", { type: "Conflict", data: { name: "current", existing_size: 10, existing_mtime: null } });
+  else t("x5", "backups/db-dump.sql.gz", { type: "Queued" }, "Down");
   t("x6", "config/app.toml", { type: "Failed", data: "Permission denied: /srv/app/releases/config/app.toml" });
   const done = (xid: string, label: string, skipped: string[] = []) =>
     t(xid, label, { type: "Done", data: { skipped } });
@@ -162,16 +165,6 @@ function transfers(scene: string): Scene {
         // A second sample a moment later gives the running rows their speed.
         setTimeout(() => {
           run(503_000, 1_240_000);
-          // The conflict asks at once (a modal); the strip scenes set it aside to show the rows under it.
-          if (scene !== "xfer")
-            when(
-              ".dlg",
-              (d) => {
-                (d.closest("[data-base-ui-portal], body > div") ?? d).setAttribute("style", "display:none");
-                for (const o of document.querySelectorAll(".dlg-overlay")) o.setAttribute("style", "display:none");
-              },
-              text("deploy@prod-db: /srv/app/releases/current"),
-            );
           if (scene === "xfer-strip") when<HTMLButtonElement>(".fv-disc", (b) => b.click());
           if (scene === "xfer-cancel") when<HTMLButtonElement>(".fv-thead .btn", (b) => b.click());
           settled(ready);
@@ -320,6 +313,11 @@ function runTab(): Scene {
   return { focus: null, after: (ready) => tool("tool:run", () => when(".status-cell", () => settled(ready))) };
 }
 
+// ── Hosts: an 80-character host name ──────────────────────────────────────────────────────────────────────
+function longName(): Scene {
+  return { focus: null, after: (ready) => when('[role=row][aria-label^="analytics-warehouse"]', () => settled(ready)) };
+}
+
 /** The M2 scene for `scene`, or null for an older board's scene. */
 export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("flyover-")) return flyover(scene);
@@ -329,5 +327,6 @@ export function m2Scene(scene: string): Scene | null {
   if (scene === "status-run") return runTab();
   if (scene.startsWith("keys-")) return keys(scene);
   if (scene.startsWith("clip-")) return clip(scene);
+  if (scene === "hosts-long") return longName();
   return null;
 }

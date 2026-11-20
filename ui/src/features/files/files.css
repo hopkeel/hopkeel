@@ -70,7 +70,7 @@
   color: var(--notice-text);
 }
 /* The list keeps a header and three rows however many transfers sit under it (P86: an open Done group squeezed it to
-   nothing); the transfers block scrolls instead. */
+   nothing); the transfer lists scroll instead. */
 .fv-body {
   flex: 1;
   min-height: 112px;
@@ -207,8 +207,11 @@
   align-items: center;
   column-gap: 12px;
 }
-/* About six rows, then the list scrolls. */
+/* About six rows, then the list scrolls; short of room, the lists shrink (to one row each) before the block does, so
+   the header (counts, aggregate, Cancel all…) stays in view. */
 .fv-tlist {
+  flex: 0 1 auto;
+  min-height: 46px;
   display: flex;
   flex-direction: column;
   gap: 4px;

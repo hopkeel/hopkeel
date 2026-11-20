@@ -290,7 +290,41 @@ const RESULTS: Record<string, unknown> = {
 
 // Task V: the M2 screens' scenes (visual/m2.tsx). db-1 is the flyover's host; Keys has three keys, two identities.
 const SCENE = new URLSearchParams(location.search).get("s") ?? "";
-const M2 = /^(flyover|xfer|keys|clip|status)/.test(SCENE);
+// The scenes that get this data, by name (connect-* and docker-logs need none of it).
+const M2_SCENES = [
+  "flyover-new",
+  "flyover-new-min",
+  "flyover-tunnels",
+  "flyover-gone",
+  "flyover-discard",
+  "xfer",
+  "xfer-strip",
+  "xfer-done",
+  "xfer-cancel",
+  "keys-rename",
+  "keys-rename-hover",
+  "keys-rename-edit",
+  "keys-rename-error",
+  "keys-menu",
+  "clip-folder",
+  "clip-host",
+  "clip-blank",
+  "clip-status",
+  "clip-refused",
+  "hosts-long",
+  "status-run",
+  "status-keys",
+];
+const M2 = M2_SCENES.includes(SCENE);
+// hosts-long: a pathological 80-character label (ellipsis in the list, whole in its title).
+const LONG = host({
+  id: "h-long",
+  label: "analytics-warehouse-replica-eu-west-1b-postgres-16-readonly-standby-for-reports-2",
+  hostname: "10.0.9.40",
+  folder: ["prod", "databases"],
+  tags: ["postgres"],
+  chain_labels: ["bastion-eu"],
+});
 const DB1 = host({
   id: "h-db-1",
   label: "db-1",
@@ -301,7 +335,7 @@ const DB1 = host({
   username: "deploy",
 });
 const M2_RESULTS: Record<string, unknown> = {
-  list_hosts: [...HOSTS, DB1],
+  list_hosts: SCENE === "hosts-long" ? [...HOSTS, DB1, LONG] : [...HOSTS, DB1],
   get_host: {
     ...(TOTP_RESULTS.get_host as object),
     id: "h-db-1",
