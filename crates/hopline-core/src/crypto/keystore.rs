@@ -45,6 +45,10 @@ const RECOVERY_FILE: &str = "recovery.pub";
 #[derive(Serialize, Deserialize)]
 struct PubFile {
     device_id: EntityId,
+    /// The person this device belongs to; absent in key stores made before M3, which fall
+    /// back to `derived_person` until the next write of this file (recover) persists it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    person_id: Option<EntityId>,
     name: String,
     age_recipient: String,
     ssh_public_key: String,
@@ -81,6 +85,7 @@ impl std::fmt::Debug for RecoveryKey {
 
 pub struct KeyStore {
     id: EntityId,
+    person: EntityId,
     name: String,
     identity: Identity,
     ssh: ssh_key::PrivateKey,
@@ -219,7 +224,25 @@ pub(super) fn remove_leftovers(dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn fresh(name: &str, passphrase: &SecretString, log_n: Option<u8>) -> Result<Fresh> {
+/// The person id of a key store made before M3 (no `person_id`): derived from its recovery
+/// recipient, which recovery keeps, so it is stable until the id is persisted.
+fn derived_person(recovery: &Recipient) -> EntityId {
+    use sha2::Digest;
+    let h = sha2::Sha256::new()
+        .chain_update(b"hopline-person\0")
+        .chain_update(recovery.to_string())
+        .finalize();
+    let mut b = [0u8; 16];
+    b.copy_from_slice(&h[..16]);
+    EntityId::from_bytes(b)
+}
+
+fn fresh(
+    name: &str,
+    person: EntityId,
+    passphrase: &SecretString,
+    log_n: Option<u8>,
+) -> Result<Fresh> {
     let identity = Identity::generate();
     let ssh = ssh_key::PrivateKey::random(&mut OsRng, Algorithm::Ed25519).map_err(crypto)?;
     let id = EntityId::new();
@@ -237,6 +260,7 @@ fn fresh(name: &str, passphrase: &SecretString, log_n: Option<u8>) -> Result<Fre
 
     let pub_toml = toml::to_string(&PubFile {
         device_id: id,
+        person_id: Some(person),
         name: name.to_owned(),
         age_recipient: identity.to_public().to_string(),
         ssh_public_key: ssh.public_key().to_openssh().map_err(crypto)?,
@@ -300,7 +324,8 @@ impl KeyStore {
         std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
         b.create(dir)?;
 
-        let f = fresh(name, passphrase, log_n)?;
+        let person = EntityId::new();
+        let f = fresh(name, person, passphrase, log_n)?;
         let recovery = RecoveryKey(Identity::generate());
         let rec_pub = recovery.recipient();
 
@@ -333,6 +358,7 @@ impl KeyStore {
         Ok((
             KeyStore {
                 id: f.id,
+                person,
                 name: name.to_owned(),
                 identity: f.identity,
                 ssh: f.ssh,
@@ -394,6 +420,7 @@ impl KeyStore {
             .map_err(|_| damaged("bad recovery.pub"))?;
         let ks = KeyStore {
             id: p.device_id,
+            person: p.person_id.unwrap_or_else(|| derived_person(&recovery)),
             name: p.name,
             identity,
             ssh,
@@ -496,15 +523,20 @@ impl KeyStore {
         if stored.to_string() != rk.recipient().to_string() {
             return Err(CoreError::WrongRecoveryKey);
         }
+        let old = fs::read_to_string(dir.join(PUB_FILE))
+            .ok()
+            .and_then(|s| toml::from_str::<PubFile>(&s).ok());
+        // The person stays: the id on record, else the pre-M3 derived one, now persisted.
+        let person = old
+            .as_ref()
+            .and_then(|p| p.person_id)
+            .unwrap_or_else(|| derived_person(&stored));
         let name = match device_name {
             Some(n) => n.to_owned(),
-            None => fs::read_to_string(dir.join(PUB_FILE))
-                .ok()
-                .and_then(|s| toml::from_str::<PubFile>(&s).ok())
-                .map_or_else(|| "recovered device".to_owned(), |p| p.name),
+            None => old.map_or_else(|| "recovered device".to_owned(), |p| p.name),
         };
 
-        let f = fresh(&name, new_passphrase, log_n)?;
+        let f = fresh(&name, person, new_passphrase, log_n)?;
         let (new_age, new_pub) = (tmp_for(dir, DEVICE_FILE), tmp_for(dir, PUB_FILE));
         let res = (|| -> std::io::Result<()> {
             write_tmp(&new_age, &f.device_age)?;
@@ -532,6 +564,7 @@ impl KeyStore {
         res?;
         Ok(KeyStore {
             id: f.id,
+            person,
             name,
             identity: f.identity,
             ssh: f.ssh,
@@ -560,19 +593,10 @@ impl KeyStore {
     }
 }
 
-/// The device's Ed25519 key signs changes. The person id is derived from the recovery
-/// recipient, which belongs to the person and survives device recovery, so no new field is
-/// stored and unlock still never writes.
+/// The device's Ed25519 key signs changes, for the person in `device.pub.toml`.
 impl crate::change::Signer for KeyStore {
     fn person(&self) -> EntityId {
-        use sha2::Digest;
-        let h = sha2::Sha256::new()
-            .chain_update(b"hopline-person\0")
-            .chain_update(self.recovery.to_string())
-            .finalize();
-        let mut b = [0u8; 16];
-        b.copy_from_slice(&h[..16]);
-        EntityId::from_bytes(b)
+        self.person
     }
     fn device(&self) -> EntityId {
         self.id

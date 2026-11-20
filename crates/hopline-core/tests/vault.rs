@@ -1943,6 +1943,68 @@ mod signed {
     }
 
     #[test]
+    fn manifest_lists_only_paths_the_commit_really_changes() {
+        let (_d, _kd, ks, mut v, h) = m2_vault_reopened();
+        v.anchor_if_needed(&ks.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        let same = v.host(h.id).unwrap().clone();
+        let to = [ks.device_recipient()];
+        v.batch(
+            |_| "mixed".to_string(),
+            |v| {
+                v.put_identity(identity("New"))?;
+                // Rewritten with identical bytes: requested, but not changed.
+                v.put_host(&folder(&["prod"]), same.clone())?;
+                // Created then removed inside the batch: in neither tree.
+                let (sid, _) = v.put_secret(SecretString::from("x"), &to)?;
+                v.delete_secret(sid)
+            },
+        )
+        .unwrap();
+        let s = v.store().unwrap();
+        let head = s.head().unwrap().unwrap();
+        let parent = s.parents(&head).unwrap().remove(0);
+        let mut changed = s.changed_paths(Some(&parent), &head).unwrap();
+        changed.sort();
+        let listed: Vec<String> = manifest_of(&v, &head)
+            .manifest
+            .files
+            .iter()
+            .map(|f| f.path.clone())
+            .collect();
+        assert_eq!(listed, changed);
+        assert_eq!(listed, vec!["identities/new.toml".to_string()]);
+    }
+
+    #[test]
+    fn anchor_failure_is_reported_and_leaves_no_stray_member_file() {
+        let (d, _kd, ks, _v, _h) = m2_vault_reopened();
+        // A held index lock makes the anchor commit fail after the members file is written.
+        let lock = d.path().join(".git/index.lock");
+        fs::write(&lock, "").unwrap();
+        let mut v = Vault::open(d.path(), signer(&ks)).unwrap();
+        let before = v.store().unwrap().head().unwrap();
+        let err = v.anchor_or_report(&ks.recovery_recipient());
+        assert!(err.is_some());
+        let errs = v.load_errors();
+        assert_eq!(errs.len(), 1, "{errs:?}");
+        assert!(errs[0].reason.contains("anchor"), "{errs:?}");
+        assert_eq!(v.store().unwrap().head().unwrap(), before, "no commit");
+        assert!(!d
+            .path()
+            .join(".hopline/members")
+            .join(format!("{}.toml", ks.person()))
+            .exists());
+        // Retried at the next open, once the cause is gone.
+        fs::remove_file(&lock).unwrap();
+        let mut v = Vault::open(d.path(), signer(&ks)).unwrap();
+        assert!(v.anchor_or_report(&ks.recovery_recipient()).is_none());
+        assert!(v.load_errors().is_empty());
+        assert_ne!(v.store().unwrap().head().unwrap(), before);
+    }
+
+    #[test]
     fn new_vault_with_signer_has_a_plain_genesis_then_an_anchor() {
         let d = TempDir::new().unwrap();
         let (_kd, ks) = keys();

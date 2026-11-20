@@ -537,7 +537,7 @@ impl Vault {
         };
         let files = match files {
             Some(f) => f,
-            None => self.hash_paths(paths)?,
+            None => self.changed_files(paths)?,
         };
         let repo = self.repo.as_mut().ok_or(CoreError::ReadOnlyVault)?;
         let manifest = Manifest {
@@ -562,17 +562,29 @@ impl Vault {
         repo.commit(paths, &embed(&summary, &signed), Some(&gpgsig))
     }
 
-    /// `paths` as `/`-separated manifest entries, sorted and deduplicated, with the sha256 of
-    /// each file's current bytes (None: gone, so the commit deletes it).
-    fn hash_paths(&self, paths: &[PathBuf]) -> Result<Vec<FileHash>> {
+    /// The manifest entries for committing `paths`: `/`-separated, sorted and deduplicated, with
+    /// the sha256 of each file's current bytes (None: gone, so the commit deletes it). Only paths
+    /// whose content differs from HEAD's are kept, so the list equals the commit's real diff
+    /// against its first parent (a same-bytes rewrite, or a file created and removed again
+    /// inside a batch, is dropped).
+    fn changed_files(&self, paths: &[PathBuf]) -> Result<Vec<FileHash>> {
+        let repo = self.repo.as_deref().ok_or(CoreError::ReadOnlyVault)?;
+        let head = repo.head()?;
         let mut out = BTreeMap::new();
         for p in paths {
+            let path = p.to_string_lossy().replace('\\', "/");
             let sha256 = match self.guard.read(p) {
                 Ok(b) => Some(sha256_hex(&b)),
                 Err(CoreError::NotFound(_)) => None,
                 Err(e) => return Err(e),
             };
-            out.insert(p.to_string_lossy().replace('\\', "/"), sha256);
+            let was = match &head {
+                Some(h) => repo.read_at(h, &path)?.map(|b| sha256_hex(&b)),
+                None => None,
+            };
+            if was != sha256 {
+                out.insert(path, sha256);
+            }
         }
         Ok(out
             .into_iter()
@@ -614,6 +626,11 @@ impl Vault {
         }
         let rel = PathBuf::from(MEMBERS_DIR).join(format!("{}.toml", signer.person()));
         let body = self_admin_member(&*signer, recovery)?;
+        let prior = match self.guard.read(&rel) {
+            Ok(b) => Some(b),
+            Err(CoreError::NotFound(_)) => None,
+            Err(e) => return Err(e),
+        };
         self.guard.write(&rel, &body)?;
         files.insert(
             rel.to_string_lossy().replace('\\', "/"),
@@ -623,8 +640,32 @@ impl Vault {
             .into_iter()
             .map(|(path, sha256)| FileHash { path, sha256 })
             .collect();
-        self.record(Kind::Anchor, &[rel], Some(files), "vault: anchor")
-            .map(Some)
+        let res = self.record(
+            Kind::Anchor,
+            std::slice::from_ref(&rel),
+            Some(files),
+            "vault: anchor",
+        );
+        if res.is_err() {
+            // Best-effort cleanup: no stray members file outside a commit; the anchor is retried.
+            let _ = match prior {
+                Some(b) => self.guard.write(&rel, b),
+                None => self.guard.remove(&rel),
+            };
+        }
+        res.map(Some)
+    }
+
+    /// `anchor_if_needed` for a vault being opened, which must never fail to open over it: a
+    /// failure is listed in `load_errors` (the UI shows those) and returned for the caller to
+    /// log. It is retried at the next open.
+    pub fn anchor_or_report(&mut self, recovery: &age::x25519::Recipient) -> Option<CoreError> {
+        let e = self.anchor_if_needed(recovery).err()?;
+        self.errors.push(LoadError {
+            path: PathBuf::from(MEMBERS_DIR),
+            reason: format!("could not anchor this vault (retried at next unlock): {e}"),
+        });
+        Some(e)
     }
 
     /// Seal `value` to `recipients` (personal vault: device + recovery) into `secrets/<id>.age`.

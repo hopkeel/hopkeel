@@ -460,3 +460,78 @@ fn change_passphrase_keeps_recover_backup_and_removes_stale_temps() {
         "the three key files and the backup"
     );
 }
+
+/// The person id an old key store (no `person_id` in `device.pub.toml`) falls back to.
+fn derived_person(recovery: &age::x25519::Recipient) -> String {
+    use sha2::{Digest, Sha256};
+    let h = Sha256::new()
+        .chain_update(b"hopline-person\0")
+        .chain_update(recovery.to_string())
+        .finalize();
+    ulid::Ulid::from_bytes(h[..16].try_into().unwrap()).to_string()
+}
+
+#[test]
+fn person_id_is_stored_and_survives_a_new_recovery_recipient_and_recovery() {
+    use hopline_core::change::Signer;
+    let d = TempDir::new().unwrap();
+    let (ks, rk) = new_store(&d);
+    let p = ks.person();
+    let pub_toml = fs::read_to_string(d.path().join("device.pub.toml")).unwrap();
+    assert!(
+        pub_toml.contains(&format!("person_id = \"{p}\"")),
+        "{pub_toml}"
+    );
+    // Recovery-key rotation (simulated: a new recovery recipient) keeps the person.
+    let rotated = age::x25519::Identity::generate();
+    fs::write(
+        d.path().join("recovery.pub"),
+        rotated.to_public().to_string(),
+    )
+    .unwrap();
+    assert_eq!(
+        KeyStore::unlock(d.path(), &pass("hunter2"))
+            .unwrap()
+            .person(),
+        p
+    );
+    // Device recovery keeps it too, and still writes it.
+    let d2 = TempDir::new().unwrap();
+    let (ks2, rk2) = new_store(&d2);
+    let rec =
+        KeyStore::recover_with_work_factor(d2.path(), rk2.display(), &pass("n"), None, WF).unwrap();
+    assert_eq!(rec.person(), ks2.person());
+    assert_ne!(rec.device(), ks2.device());
+    let unlocked = KeyStore::unlock(d2.path(), &pass("n")).unwrap();
+    assert_eq!(unlocked.person(), ks2.person());
+    drop(rk);
+}
+
+#[test]
+fn old_key_store_without_person_id_derives_it_and_recover_persists_it() {
+    use hopline_core::change::Signer;
+    let d = TempDir::new().unwrap();
+    let (ks, rk) = new_store(&d);
+    let path = d.path().join("device.pub.toml");
+    let old: String = fs::read_to_string(&path)
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("person_id"))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    fs::write(&path, &old).unwrap();
+    let want = derived_person(&ks.recovery_recipient());
+    let u = KeyStore::unlock(d.path(), &pass("hunter2")).unwrap();
+    assert_eq!(u.person().to_string(), want);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        old,
+        "unlock never writes"
+    );
+    let rec =
+        KeyStore::recover_with_work_factor(d.path(), rk.display(), &pass("n"), None, WF).unwrap();
+    assert_eq!(rec.person().to_string(), want);
+    assert!(fs::read_to_string(&path)
+        .unwrap()
+        .contains(&format!("person_id = \"{want}\"")));
+}

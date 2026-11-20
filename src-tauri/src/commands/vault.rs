@@ -133,9 +133,20 @@ fn open_or_create(
 /// Opens the personal vault signing with `keys`, anchoring it the first time (M3-R5).
 fn open_signed(root: &std::path::Path, keys: &Arc<KeyStore>) -> Result<Vault> {
     let mut vault = open_or_create(root, Some(keys.clone()))?;
-    // An existing vault must never fail to open over the anchor; it is retried at the next unlock.
-    let _ = vault.anchor_if_needed(&keys.recovery_recipient());
+    // Never fails the open: a failure shows in the vault's load errors and is retried next unlock.
+    if let Some(e) = vault.anchor_or_report(&keys.recovery_recipient()) {
+        log_anchor_failure(&e);
+    }
     Ok(vault)
+}
+
+/// One stderr line per failed anchor, the error kind only (ruling P93, RS-14).
+#[expect(
+    clippy::print_stderr,
+    reason = "no logging crate (ruling P93); the owner's diagnostics read stderr"
+)]
+fn log_anchor_failure(e: &CoreError) {
+    eprintln!("hopline: vault anchor failed: {}", e.kind());
 }
 
 impl AppState {
