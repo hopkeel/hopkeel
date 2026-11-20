@@ -61,7 +61,9 @@ An extension runs nothing on a host except through
 
 - Rows `docker.*` in `ext.rs`; the first argument is always the Docker command option (`docker`,
   `sudo -n docker`, `podman`). `ps` keeps stderr (its parser skips non-JSON lines): exit 127, or
-  "command not found" (sudo exits 1), shows "No Docker on this host"; any other failure shows its cause.
+  "command not found" (sudo exits 1), shows "Docker isn't installed"; "permission denied" (the daemon
+  socket refused this user) shows "Can't reach Docker: permission denied — add your user to the docker
+  group"; any other failure shows its cause.
 - Compose project actions run `compose -p <project> -f <file>` and only when the project has exactly
   one compose file that passes the AbsPath rule (several files would drop the override). The project
   name is passed as a `ContainerId` argument: compose project names follow the same rule
@@ -96,3 +98,17 @@ An extension runs nothing on a host except through
   command line and mount path is shown through `remoteText()`.
 - It runs only on an SSH session that is up; the local terminal is never probed. It polls only while
   a card is showing and its tab is active, every 15 s or 1 min (option).
+
+## On the local tab (Task L)
+
+On the "This device" tab, `ext_exec` gets the local tab's own session id and the backend runs the
+row's local form (`LOCAL` in `ext.rs`) on this computer instead of over SSH: the same allow-list as
+argv steps, with no shell. A `Choice` splits on its spaces; a `ContainerId` or `AbsPath` stays one
+word, checked by its kind and never quoted (nothing parses it). `hopline-core::local_exec` runs each
+program by its bare name (looked up in `PATH`, then `/usr/local/bin`, `/opt/homebrew/bin`,
+`/snap/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) with stdin closed, `LC_ALL=C`, its own
+process group, the 4 MiB cap and the row's time limit; a missing program is exit 127. The programs
+it can start are exactly `cat`, `df`, `top`, `docker`, `sudo` and `podman` (test
+`local_runner_programs`). An extension that is on runs on the local tab whatever its "where it runs"
+rule, which scopes saved hosts. Windows has no local runner yet: the cards say "Not available on
+this computer yet".

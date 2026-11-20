@@ -1132,7 +1132,15 @@ mod tests {
             .await
             .unwrap();
         match o.exit {
-            Some(0) => assert!(o.stdout.lines().all(|l| l.starts_with('{')), "{}", o.stdout),
+            // The UI skips lines that are not JSON (a CLI warning on stderr); the rest must parse.
+            Some(0) => assert!(
+                o.stdout
+                    .lines()
+                    .filter(|l| l.starts_with('{'))
+                    .all(|l| serde_json::from_str::<serde_json::Value>(l).is_ok()),
+                "{}",
+                o.stdout
+            ),
             Some(127) => assert_eq!(o.stdout, "docker: command not found\n"),
             _ => assert!(!o.stdout.trim().is_empty(), "a refusal says why"),
         }

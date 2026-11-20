@@ -9,8 +9,9 @@ export type HostStats = {
   procs: Proc[];
 };
 
-/** Mounts that are never a disk to watch: kernel and runtime filesystems. */
-const PSEUDO = /^\/(proc|sys|dev|run)(\/|$)/;
+/** Mounts that are never a disk to watch: kernel and runtime filesystems, and snap packages (read-only images,
+ * always 100%, under /snap or /var/lib/snapd/snap). */
+const PSEUDO = /^\/(proc|sys|dev|run|snap|var\/lib\/snapd\/snap)(\/|$)/;
 
 const ORDER = ["mem", "df", "load", "ps"];
 /** Each marker opens its section once, in this order; a later repeat (or one out of order) is just a line of

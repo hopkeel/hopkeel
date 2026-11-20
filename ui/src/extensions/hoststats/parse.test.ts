@@ -17,6 +17,15 @@ it("parses busybox df and meminfo", () => {
   expect(s?.load).toEqual([5.13, 7.67, 7.15]);
 });
 
+it("snap images (read-only, always 100%) are not disks to watch (Task L: Ubuntu desktops)", () => {
+  const out = `@@mem\nMemTotal: 1000 kB\nMemAvailable: 500 kB\n@@df\nFilesystem 1024-blocks Used Available Capacity Mounted on
+/dev/nvme0n1p2 959786032 685796688 225152560 76% /
+/dev/loop3 75776 75776 0 100% /snap/core22/1612
+/dev/loop5 512 512 0 100% /var/lib/snapd/snap/bare/5
+/dev/loop9 1048576 524288 524288 50% /mnt/image\n@@load\n@@ps\n`;
+  expect(parseProbe(out)?.disks.map((d) => d.mount)).toEqual(["/", "/mnt/image"]);
+});
+
 it("busybox: reads the last top sample, ordered by CPU; only the probe's own lines are dropped", () => {
   const s = parseProbe(busy);
   expect(s?.procs.map((p) => [p.pid, p.cpu, p.cmd])).toEqual([
