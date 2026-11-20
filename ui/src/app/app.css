@@ -634,3 +634,8 @@ body:has([role="dialog"][data-open]) :is(.tablist, .tov, .new-tab, .bar-actions)
   font-size: 12px;
   font-weight: 400;
 }
+
+/* ItemMenu's wrapper: catches a right-click on its open menu's backdrop, takes no box of its own. */
+.item-menu {
+  display: contents;
+}

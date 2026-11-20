@@ -61,6 +61,8 @@ export function useItemMenu() {
     key,
     openFor,
     at,
+    /** Whether another row of this list holds the menu now (its close must leave focus in that one). */
+    replacedBy: (id: string) => cur.current !== null && cur.current !== id,
     /** Row `id`'s ⋯ trigger, if it has one. */
     trigger: (id: string) => triggers.current[id] ?? null,
     /** The ref for row `id`'s ⋯ trigger. */
@@ -163,74 +165,78 @@ export function ItemMenu({
       ? undefined
       : (at?.el ?? undefined);
   return (
-    <Menu.Root
-      open={open}
-      onOpenChange={m.onOpenChange(id)}
-      // Opened from the keyboard with no trigger to press: start on the first enabled item, as a trigger's menu does.
-      onOpenChangeComplete={(o) => {
-        if (o && at?.byKey && !label)
-          popup.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus();
-      }}
-    >
-      {label && (
-        <Menu.Trigger
-          ref={m.triggerRef(id)}
-          className={triggerClass ?? "ibtn"}
-          aria-label={label}
-          title={label}
-          onClick={stopClick ? (e) => e.stopPropagation() : undefined}
-        >
-          <Icon name="more" />
-        </Menu.Trigger>
-      )}
-      <Menu.Portal>
-        <Menu.Positioner
-          className={v.pos}
-          anchor={anchor}
-          side="bottom"
-          align={pointer || !label ? "start" : "end"}
-          sideOffset={pointer ? 2 : v.side}
-          alignOffset={pointer ? 0 : alignOffset}
-          collisionPadding={pointer ? 4 : collisionPadding}
-        >
-          <Menu.Popup
-            ref={popup}
-            className={popupClass ? `${v.popup} ${popupClass}` : v.popup}
-            aria-label={label ? undefined : menuLabel}
-            // Back to the trigger, else to the row the menu opened on, unless another menu replaced it.
-            finalFocus={() => (menuReplaced(m.key) ? false : (m.trigger(id) ?? at?.el ?? true))}
+    // A right-click on the open menu's backdrop bubbles here through the portal, wherever the menu sits in the tree:
+    // hand it to what is under the pointer (`viaBackdrop`). `display: contents` keeps the wrapper out of layout.
+    <span className="item-menu" onContextMenu={(e) => void viaBackdrop(e)}>
+      <Menu.Root
+        open={open}
+        onOpenChange={m.onOpenChange(id)}
+        // Opened from the keyboard with no trigger to press: start on the first enabled item, as a trigger's menu does.
+        onOpenChangeComplete={(o) => {
+          if (o && at?.byKey && !label)
+            popup.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus();
+        }}
+      >
+        {label && (
+          <Menu.Trigger
+            ref={m.triggerRef(id)}
+            className={triggerClass ?? "ibtn"}
+            aria-label={label}
+            title={label}
+            onClick={stopClick ? (e) => e.stopPropagation() : undefined}
           >
-            {heading && (
-              <>
-                <div className="rcard-menu-label">{heading}</div>
-                <Menu.Separator className={v.sep} />
-              </>
-            )}
-            {items.map((it) => (
-              <Fragment key={it.id}>
-                {it.sep && <Menu.Separator className={v.sep} />}
-                <Menu.Item
-                  className={[v.item, itemClass, it.danger && "danger"].filter(Boolean).join(" ")}
-                  disabled={!!it.disabled}
-                  aria-label={it.disabled ? it.label : undefined}
-                  aria-describedby={it.disabled ? `${uid}-${it.id}` : undefined}
-                  aria-keyshortcuts={it.keys}
-                  onClick={it.onClick}
-                >
-                  {it.label}
-                  {it.kbd && <kbd aria-hidden="true">{it.kbd}</kbd>}
-                  {it.disabled && (
-                    <span id={`${uid}-${it.id}`} className="menu-note dim small">
-                      {it.disabled}
-                    </span>
-                  )}
-                </Menu.Item>
-              </Fragment>
-            ))}
-            {children}
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+            <Icon name="more" />
+          </Menu.Trigger>
+        )}
+        <Menu.Portal>
+          <Menu.Positioner
+            className={v.pos}
+            anchor={anchor}
+            side="bottom"
+            align={pointer || !label ? "start" : "end"}
+            sideOffset={pointer ? 2 : v.side}
+            alignOffset={pointer ? 0 : alignOffset}
+            collisionPadding={pointer ? 4 : collisionPadding}
+          >
+            <Menu.Popup
+              ref={popup}
+              className={popupClass ? `${v.popup} ${popupClass}` : v.popup}
+              aria-label={label ? undefined : menuLabel}
+              // Back to the trigger, else to the row the menu opened on, unless another menu replaced it.
+              finalFocus={() => (menuReplaced(m.key) || m.replacedBy(id) ? false : (m.trigger(id) ?? at?.el ?? true))}
+            >
+              {heading && (
+                <>
+                  <div className="rcard-menu-label">{heading}</div>
+                  <Menu.Separator className={v.sep} />
+                </>
+              )}
+              {items.map((it) => (
+                <Fragment key={it.id}>
+                  {it.sep && <Menu.Separator className={v.sep} />}
+                  <Menu.Item
+                    className={[v.item, itemClass, it.danger && "danger"].filter(Boolean).join(" ")}
+                    disabled={!!it.disabled}
+                    aria-label={it.disabled ? it.label : undefined}
+                    aria-describedby={it.disabled ? `${uid}-${it.id}` : undefined}
+                    aria-keyshortcuts={it.keys}
+                    onClick={it.onClick}
+                  >
+                    {it.label}
+                    {it.kbd && <kbd aria-hidden="true">{it.kbd}</kbd>}
+                    {it.disabled && (
+                      <span id={`${uid}-${it.id}`} className="menu-note dim small">
+                        {it.disabled}
+                      </span>
+                    )}
+                  </Menu.Item>
+                </Fragment>
+              ))}
+              {children}
+            </Menu.Popup>
+          </Menu.Positioner>
+        </Menu.Portal>
+      </Menu.Root>
+    </span>
   );
 }

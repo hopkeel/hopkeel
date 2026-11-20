@@ -4,6 +4,7 @@ import { bytes } from "../tunnels/store";
 import { RowMenu, type RowAction } from "./RowMenu";
 import { remoteText } from "../../app/remoteText";
 import { useItemMenu } from "../../app/ItemMenu";
+import { viaBackdrop } from "../../app/menus";
 
 const isDir = (e: RemoteEntryDto) => e.kind.type === "Dir";
 /** Dirs first, then by name; dotfiles only with Show hidden; the filter matches names, ignoring case. */
@@ -119,6 +120,7 @@ export function FileList({ entries, focusRef, onOpen, onUp, onAction }: Props) {
           onClick={(ev) => onClick(ev, i, e)}
           onDoubleClick={() => onOpen(e)}
           onContextMenu={(ev) => {
+            if (viaBackdrop(ev)) return;
             // A-09: a row outside the selection is selected alone first; inside it, the menu acts on all of it.
             if (!sel.has(e.path)) {
               setFocus(i);

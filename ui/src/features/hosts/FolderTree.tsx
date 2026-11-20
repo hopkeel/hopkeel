@@ -179,7 +179,8 @@ export function FolderTree({
         aria-level={opts.level ?? 1}
         tabIndex={tabStop === k ? 0 : -1}
         className={`ti${opts.drop ? " drop-target" : ""}`}
-        draggable={n ? true : undefined}
+        // Not while its name is being edited: the field's text selection must not start a drag.
+        draggable={n && renaming !== k ? true : undefined}
         onDragStart={
           n &&
           ((e: DragEvent) => {
