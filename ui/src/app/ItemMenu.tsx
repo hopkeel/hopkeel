@@ -152,6 +152,7 @@ export function ItemMenu({
   itemClass,
   heading,
   alignOffset,
+  align,
   collisionPadding = 0,
   stopClick,
   trigger,
@@ -173,6 +174,8 @@ export function ItemMenu({
   /** A line above the items (the rail card's provider). */
   heading?: string;
   alignOffset?: number;
+  /** The menu's edge against its trigger's: end by default (a ⋯ at a row's end); start for a text button at the left. */
+  align?: "start" | "end";
   collisionPadding?: number;
   /** The trigger's click stays off the row (rows select on click). */
   stopClick?: boolean;
@@ -223,7 +226,7 @@ export function ItemMenu({
             className={v.pos}
             anchor={anchor}
             side="bottom"
-            align={pointer || !label ? "start" : "end"}
+            align={pointer || !label ? "start" : (align ?? "end")}
             sideOffset={pointer ? 2 : v.side}
             alignOffset={pointer ? 0 : alignOffset}
             collisionPadding={pointer ? 4 : collisionPadding}

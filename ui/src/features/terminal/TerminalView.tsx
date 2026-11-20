@@ -299,8 +299,9 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           aria-label="Terminal"
           onContextMenu={(e) => {
             // A program that reports the mouse (a multiplexer, an editor) gets the right button from xterm: leave
-            // the click to it, so its own menu and Hopline's never both open. Shift+right-click is still ours.
-            if (term && term.modes.mouseTrackingMode !== "none" && !e.shiftKey) return;
+            // the click to it, so its own menu and Hopline's never both open. Shift+right-click is still ours. The
+            // webview's native menu stays suppressed (A-09); xterm sends the button on mousedown, not here.
+            if (term && term.modes.mouseTrackingMode !== "none" && !e.shiftKey) return e.preventDefault();
             if (useSettings.getState().rightClickPaste && !e.shiftKey) {
               e.preventDefault();
               termActions(sessionId)?.paste();

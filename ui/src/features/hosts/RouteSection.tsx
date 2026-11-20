@@ -162,6 +162,7 @@ export function RouteSection({
               triggerClass="btn btn-sm"
               variant="card"
               popupClass="route-menu"
+              align="start"
             />
           ) : (
             <button type="button" className="btn btn-sm" disabled aria-describedby={`${headId}-none`}>

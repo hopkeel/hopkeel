@@ -258,7 +258,8 @@ it("while the program reports the mouse, right-click is the program's; Shift+rig
     setSetting({ rightClickPaste: paste });
     const e = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
     act(() => void el.dispatchEvent(e));
-    expect(e.defaultPrevented).toBe(false);
+    // No native menu either (A-09).
+    expect(e.defaultPrevented).toBe(true);
     expect(screen.queryByRole("menu")).toBeNull();
     expect(clip.readText).toHaveBeenCalledTimes(reads);
   }

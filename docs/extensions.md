@@ -94,8 +94,11 @@ An extension runs nothing on a host except through
 - Remove… is greyed, with the reason as visible text (P88), only on the last tag of an image a
   container (running or stopped) uses. Copy ID copies the short id.
 - Remove unused images… (the Images tab) and Clean up › Remove unused images… both preview
-  `image prune -a -f`: each unused image once, counted by id with its tags joined, and the space it
-  frees from `system df`'s reclaimable figure, else "up to" the sizes summed.
+  `image prune -a -f`: each unused image once, counted by id (the Images tab names it by one tag,
+  Clean up joins its tags), and the Images tab gives the space it frees from `system df`'s
+  reclaimable figure, else "up to" the sizes summed.
+- podman: the image list's field names (`Id`, `Containers`) are unverified against a real podman.
+  An image the parser cannot read is never listed, so its removal is refused (fails closed).
 
 ## Host Stats (`ui/src/extensions/hoststats/`)
 

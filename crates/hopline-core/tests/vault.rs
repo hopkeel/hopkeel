@@ -1541,6 +1541,29 @@ mod copy {
         assert!(v.get_secret(nf, &ks).is_ok());
     }
 
+    /// Duplicate (the UI's copy of one host into its own folder): a sealed variable is re-sealed, and
+    /// the copy is named "<label> (copy)".
+    #[test]
+    fn duplicating_a_host_with_a_sealed_variable_reseals_it_beside_the_original() {
+        let (d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        let mut h = host("db");
+        let sid = seal(&mut v, &ks, "pg-pass");
+        h.env.insert("PGPASSWORD".into(), sealed(sid));
+        v.put_host(&folder(&["prod"]), h.clone()).unwrap();
+        v.copy_entries(&[h.id], &[], &folder(&["prod"]), &ks)
+            .unwrap();
+        let v = Vault::open(d.path()).unwrap();
+        let c = at(&v, &folder(&["prod"]))
+            .into_iter()
+            .find(|x| x.id != h.id)
+            .unwrap();
+        assert_eq!(c.label, "db (copy)");
+        let nid = c.env["PGPASSWORD"].sealed_id().unwrap();
+        assert_ne!(nid, sid);
+        assert_eq!(v.get_secret(nid, &ks).unwrap().expose_secret(), "pg-pass");
+    }
+
     #[test]
     fn delete_folder_refuses_the_top_level_and_a_missing_folder() {
         let (d, mut v) = new_vault();
