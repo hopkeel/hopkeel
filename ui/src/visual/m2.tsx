@@ -398,17 +398,16 @@ function toasts(): Scene {
   };
 }
 
-// ── Tab overflow (Task O): 14 session tabs in the real title bar, the active one late; +N holds the rest ───────────
+// ── Tab overflow (Task O): 14 session tabs in the real title bar, the active one late; +N holds the rest, among them
+// the PROD and STG hosts, one running a program (their rows show the env tag and program) ───────────────────────────
 function tabsOverflow(scene: string): Scene {
-  const hosts: [string, string][] = [
-    ["h-prod-db", "prod-db"],
-    ["h-staging", "staging-web"],
-    ["h-replica", "db-replica"],
-    ["h-edge", "edge-switch"],
-  ];
-  const ids = hosts.map(([hostId, label]) => st().open({ hostId }, label));
-  for (let i = 1; i <= 10; i++) ids.push(st().open({ quick: `deploy@web-${i}` }, `web-${String(i).padStart(2, "0")}`));
+  const web = (i: number) => st().open({ quick: `deploy@web-${i}` }, `web-${String(i).padStart(2, "0")}`);
+  const ids = [1, 2, 3, 4, 5, 6, 7].map(web);
+  const stg = st().open({ hostId: "h-staging" }, "staging-web");
+  ids.push(stg, st().open({ hostId: "h-replica" }, "db-replica"), st().open({ hostId: "h-edge" }, "edge-switch"));
+  ids.push(web(8), web(9), st().open({ hostId: "h-prod-db" }, "prod-db"), web(10));
   ids.forEach((id) => up(id, ["bastion-eu"]));
+  st().setOscTitle(stg, "tail -f /var/log/nginx/access.log");
   st().setPinned(ids[0] ?? "", true);
   const focus = ids[11] ?? null;
   return {

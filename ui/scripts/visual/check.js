@@ -466,6 +466,18 @@
           return a.getBoundingClientRect().left;
         }),
       );
+      // The active tab squeezed (its name cut, under its max-width) while a tab other than Hosts could have given way.
+      var tabs = [].filter.call(bar.querySelectorAll("[role=tab]"), vis);
+      tabs.forEach(function (t) {
+        var nm = t.querySelector(".tab-name");
+        var room = parseFloat(getComputedStyle(t).maxWidth) - t.getBoundingClientRect().width;
+        var others = tabs.filter(function (o) {
+          return o !== t && o.dataset.tab !== "hosts";
+        });
+        if (t.getAttribute("aria-selected") === "true" && nm && nm.scrollWidth > nm.clientWidth + 1 && room > 1)
+          if (others.length)
+            add("TABSTRIP", t, "active tab squeezed (name cut) while " + others.length + " other tabs show");
+      });
       [].filter.call(bar.querySelectorAll("[role=tab], .tov-more, .new-tab"), vis).forEach(function (el) {
         var r = el.getBoundingClientRect(),
           c = clipRect(el);

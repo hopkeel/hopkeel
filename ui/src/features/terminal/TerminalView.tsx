@@ -9,7 +9,13 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useSessions } from "../../state/sessions";
 import { ConnectLayer } from "../connect/ConnectLayer";
 import { IS_MAC } from "../../app/platform";
-import { isCloseTabShortcut, isRailShortcut, isHostsShortcut, isPaletteShortcut } from "../../app/Tabs";
+import {
+  isCloseTabShortcut,
+  isRailShortcut,
+  isHostsShortcut,
+  isNextTabShortcut,
+  isPaletteShortcut,
+} from "../../app/Tabs";
 import { useHosts } from "../../state/hosts";
 import { useRailShown } from "../../state/ui";
 import {
@@ -96,7 +102,13 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       t.attachCustomKeyEventHandler((e) => {
         // Cmd+F on macOS, Ctrl+Shift+F elsewhere: plain Ctrl+F must reach the shell.
         const wantFind = IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && e.shiftKey;
-        if (isHostsShortcut(e) || isPaletteShortcut(e, true) || isRailShortcut(e) || isCloseTabShortcut(e, true))
+        if (
+          isHostsShortcut(e) ||
+          isPaletteShortcut(e, true) ||
+          isRailShortcut(e) ||
+          isCloseTabShortcut(e, true) ||
+          isNextTabShortcut(e)
+        )
           return false; // let the app handle it
         // Alt+arrow moves to the next pane of a split tab, unless a full-screen program (alternate screen) has the keys.
         const edge = ARROW_EDGE[e.key];

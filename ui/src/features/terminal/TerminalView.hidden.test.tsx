@@ -413,6 +413,8 @@ it("marks keys, paste, text input and IME commits as the user's input (what broa
   // An app shortcut does not reach the terminal and is not marked.
   keyHandlers[0]?.(new KeyboardEvent("keydown", { key: "k", ctrlKey: true, shiftKey: true }));
   expect(isUserInput(id, "k")).toBe(false);
+  // Ctrl+Tab switches tabs (the ones in "+N" too): the app's, never a Tab sent to the shell.
+  expect(keyHandlers[0]?.(new KeyboardEvent("keydown", { key: "Tab", ctrlKey: true }))).toBe(false);
   // Paste and text input go through real xterm listeners: see panes/paste.test.tsx.
   region.dispatchEvent(new CompositionEvent("compositionend", { data: "日本", bubbles: true }));
   await settle();

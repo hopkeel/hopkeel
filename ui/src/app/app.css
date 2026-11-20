@@ -67,8 +67,12 @@
 .tablist > [data-over] .tab-x {
   visibility: hidden;
 }
-/* Only Hosts, the active tab and "+N" left, and still too wide: the active tab gives way with an ellipsis. */
-.tabstrip:not([data-measuring]) .tab-wrap[data-active="true"],
+/* Only Hosts, the active tab and "+N" left, and still too wide: the active tab's name gives way with an ellipsis,
+   down to its mark and its ×. */
+.tabstrip:not([data-measuring]) .tab-wrap[data-active="true"] {
+  flex-shrink: 1;
+  min-width: 72px;
+}
 .tabstrip:not([data-measuring]) .tab-wrap[data-active="true"] .tab {
   flex-shrink: 1;
   min-width: 0;
@@ -167,6 +171,7 @@
 /* A-08 title-bar spec: a 30 px hit target with a 16 px icon (the button's own box, so nothing overhangs the tab). */
 .tab-x {
   position: relative;
+  flex-shrink: 0;
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -471,6 +476,16 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   font: 11px var(--font-mono);
+}
+/* A narrow window (down to its 720 px minimum): the pill drops its key hint (still in aria-keyshortcuts and the
+   palette) so Hosts, the active tab and "+N" keep room. */
+@media (max-width: 899px) {
+  .cmd-pill {
+    width: 170px;
+  }
+  .cmd-pill kbd {
+    display: none;
+  }
 }
 .wc-group {
   display: flex;

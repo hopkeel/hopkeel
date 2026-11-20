@@ -68,6 +68,8 @@ const SCENES: [string, number, number, string?][] = [
   ["tabs-overflow", 1367, 769],
   ["tabs-overflow", 1024, 700],
   ["tabs-overflow", 900, 700],
+  ["tabs-overflow", 720, 700],
+  ["tabs-overflow-menu", 1367, 769],
 ];
 
 /** Findings looked at and kept on purpose (Task V report): printed, but they do not fail the run. */
@@ -95,6 +97,7 @@ const MUST = [
   'UNREACHABLE: button "Cut off"',
   'TABSTRIP: button[role=tab] "Too close"',
   'TABSTRIP: button[role=tab] "Clipped tab"',
+  'TABSTRIP: button[role=tab] "Squeezed"',
 ];
 const MUST_NOT = [
   'OVERLAP: button "Row"',
@@ -104,6 +107,7 @@ const MUST_NOT = [
   'CLIP: span "ellipsis',
   'CLIP: button "Scrolls"',
   'TABSTRIP: button[role=tab] "Clear"',
+  'TABSTRIP: button[role=tab] "At max"',
 ];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
