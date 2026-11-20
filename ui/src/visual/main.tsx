@@ -1,4 +1,5 @@
-// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local|tunnels|tunnels-editor|sidepane|sidepane-max|files|files-transfers|files-attention|split`): the real app on a mocked backend, driven into the
+// Dev-only visual harness (`/visual.html?s=terminal|colour|direct|hosts|states|identity|restore|settings|os|os-hosts|os-legend|connect|connect-fail|connect-log|logo|local|local-hosts|local-settings|security|security-on|unlock-code|totp|totp-editor|totp-prompt|titles|titles-local|tunnels|tunnels-editor|sidepane|sidepane-max|files|files-transfers|files-attention|split`, and the
+// M2 scenes in visual/m2.tsx plus docker-logs): the real app on a mocked backend, driven into the
 // states the mockup boards show. Not part of `vite build`.
 // oxlint-disable-next-line import/no-unassigned-import -- installs the IPC mock before the app module runs
 import "./ipc";
@@ -23,6 +24,7 @@ import { TABS_KEY } from "../state/tabs";
 import { openEditor, setActive, useUi } from "../state/ui";
 import { defineBoardExtensions } from "./extensions";
 import { setWhere } from "../extensions/prefs";
+import { m2Scene } from "./m2";
 
 // A stand-in extension card so the card menu shows its provider line and "Extension settings…" (M2 content).
 registerRailCard({
@@ -45,7 +47,10 @@ const up = (id: string, labels: string[]) => {
 const scenario = new URLSearchParams(location.search).get("s") ?? "terminal";
 const s = useSessions.getState();
 let focus: string | null = null;
-if (scenario === "states") {
+// Task V: the M2 screens (visual/m2.tsx) go first, so their names never fall into an older prefix branch.
+const m2 = m2Scene(scenario);
+if (m2) focus = m2.focus;
+else if (scenario === "states") {
   // ChromeStates board: connecting, up (active), failed at hop 2, closed.
   s.open({ hostId: "h-staging" }, "staging-web");
   focus = s.open({ hostId: "h-prod-db" }, "prod-db");
@@ -356,7 +361,15 @@ const pickWorker = () => {
   if (!row) return void requestAnimationFrame(pickWorker);
   row.click();
   row.blur();
-  ready();
+  if (scenario !== "docker-logs") return ready();
+  // Task V: the Logs tab, whose Refresh sits beside the card's text Restart (P77).
+  const logs = () => {
+    const tab = [...document.querySelectorAll<HTMLElement>('[role="tab"]')].find((t) => t.textContent === "Logs");
+    if (!tab) return void requestAnimationFrame(logs);
+    tab.click();
+    requestAnimationFrame(ready);
+  };
+  logs();
 };
 const settle = () => {
   if (scenario === "unlock-code") {
@@ -367,7 +380,8 @@ const settle = () => {
   if (!tab) return void requestAnimationFrame(settle);
   tab.click();
   tab.blur();
-  if (scenario === "identity") openIdentity();
+  if (m2?.after) m2.after(ready);
+  else if (scenario === "identity") openIdentity();
   else if (scenario === "restore") restored();
   else if (scenario === "settings") openSettings();
   else if (scenario.startsWith("security")) openSecurity();

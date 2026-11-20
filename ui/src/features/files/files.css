@@ -69,9 +69,11 @@
 .fv-warn {
   color: var(--notice-text);
 }
+/* The list keeps a header and three rows however many transfers sit under it (P86: an open Done group squeezed it to
+   nothing); the transfers block scrolls instead. */
 .fv-body {
   flex: 1;
-  min-height: 0;
+  min-height: 112px;
   overflow: auto;
 }
 .fv-row {
@@ -158,15 +160,23 @@
 .fv-chmod th[scope="row"] {
   text-align: left;
 }
-.fv-check {
+/* Outranks prompts.css's `.dlg label` (a column) and `.dlg input` (a 36 px text field): a checkbox beside its text. */
+.dlg .fv-check {
   display: flex;
+  flex-direction: row;
   align-items: center;
   gap: 8px;
+}
+.dlg .fv-check input {
+  height: auto;
+  padding: 0;
 }
 .fv-transfers {
   display: flex;
   flex-direction: column;
-  flex: none;
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
   gap: 8px;
   padding: 12px;
   background: var(--bar);

@@ -193,10 +193,15 @@
   border-radius: 12px;
   overflow: hidden;
 }
+/* The list lives in the editor flyover (380 px up): state over kind, the spec over when, actions on the right. */
 .tun-item {
   display: grid;
-  grid-template-columns: auto 84px minmax(0, 1fr) 150px auto;
-  gap: 14px;
+  /* A fixed first column, so every row's spec starts at the same x ("Stopped, inherited" wraps in it). */
+  grid-template-columns: 96px minmax(0, 1fr) auto;
+  grid-template-areas:
+    "state main act"
+    "kind when act";
+  gap: 4px 14px;
   align-items: center;
   padding: 14px 16px;
   background: var(--bar);
@@ -204,8 +209,19 @@
 .tun-item + .tun-item {
   border-top: 1px solid var(--line);
 }
+.tun-item .tun-state {
+  grid-area: state;
+}
+.tun-item .tun-kind {
+  grid-area: kind;
+  justify-self: start;
+}
 .tun-main {
+  grid-area: main;
   min-width: 0;
+}
+.tun-item .tun-act {
+  grid-area: act;
 }
 .tun-spec-text {
   white-space: nowrap;
@@ -213,6 +229,7 @@
   text-overflow: ellipsis;
 }
 .tun-when {
+  grid-area: when;
   font-size: 12px;
 }
 .tun-item .tun-act {

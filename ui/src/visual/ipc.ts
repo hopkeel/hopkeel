@@ -288,6 +288,70 @@ const RESULTS: Record<string, unknown> = {
   "plugin:window|is_maximized": false,
 };
 
+// Task V: the M2 screens' scenes (visual/m2.tsx). db-1 is the flyover's host; Keys has three keys, two identities.
+const SCENE = new URLSearchParams(location.search).get("s") ?? "";
+const M2 = /^(flyover|xfer|keys|clip|status)/.test(SCENE);
+const DB1 = host({
+  id: "h-db-1",
+  label: "db-1",
+  hostname: "10.0.4.21",
+  folder: ["prod", "databases"],
+  tags: ["postgres", "prod"],
+  chain_labels: ["bastion-eu"],
+  username: "deploy",
+});
+const M2_RESULTS: Record<string, unknown> = {
+  list_hosts: [...HOSTS, DB1],
+  get_host: {
+    ...(TOTP_RESULTS.get_host as object),
+    id: "h-db-1",
+    label: "db-1",
+    hostname: "10.0.4.21",
+    tags: ["postgres", "prod"],
+  },
+  get_folder_settings: {
+    identity: null,
+    no_identity: false,
+    proxy: null,
+    no_proxy: false,
+    jump: null,
+    env: null,
+    startup_snippet: null,
+    terminal: null,
+  },
+  list_tunnels: TUNNELS.map((t) => ({ ...t, host_id: "h-db-1", through_host: "db-1" })),
+  list_identities: [
+    { id: "i-deploy", label: "deploy-ed25519", username: "deploy", auth_type: "key" },
+    { id: "i-ops", label: "ops-admin", username: "ops", auth_type: "key" },
+  ],
+  list_keys: [
+    {
+      id: "k-ops",
+      label: "ops-2024",
+      key_type: "ssh-ed25519",
+      fingerprint: "SHA256:q3VxR8mJp2kY7fLwT9nB4cZs1aHd6uEo0gNi5vXy9fPa",
+      has_passphrase: true,
+      vault: "v1",
+      used_by: ["i-deploy", "i-ops"],
+      hosts: 3,
+      created: "2024-03-02",
+    },
+    {
+      id: "k-legacy",
+      label: "legacy-rsa-4096-from-the-old-build-laptop",
+      key_type: "ssh-rsa",
+      fingerprint: "SHA256:Lk2mW8xQe4rT1yUi9oPa3sDf6gHj7kLz0xCv5bNm2a7Rq",
+      has_passphrase: false,
+      vault: "v1",
+      used_by: [],
+      hosts: 0,
+      created: "2021-06-14",
+    },
+  ],
+  public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHq3VxR8mJp2kY7fLwT9nB4cZs1aHd6uEo0gNi5vXy9 ops-2024",
+};
+const keyStep = (host_id: string, step: unknown) => ({ type: "Step", data: { host_id, step } });
+
 mockWindows("main");
 mockIPC(
   (cmd, args) => {
@@ -298,6 +362,20 @@ mockIPC(
       return `backend-${next++}`;
     }
     if (cmd === "passphrase_age_days") return 12;
+    if (M2 && cmd === "rename_key")
+      return Promise.reject({ kind: "Conflict", message: "A key named deploy-ed25519 already exists", details: null });
+    if (M2 && cmd === "install_key") {
+      // Key steps: one host still going, one done, one failed; never Finished, so the table stays live.
+      const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
+      const ch = a.onEvent;
+      if (ch instanceof Channel) {
+        ch.onmessage(keyStep("h-prod-db", { type: "Verifying" }));
+        ch.onmessage(keyStep("h-replica", { type: "Added" }));
+        ch.onmessage(keyStep("h-staging", { type: "Failed", data: "Permission denied (publickey,password)" }));
+      }
+      return "run-1";
+    }
+    if (M2 && cmd in M2_RESULTS) return M2_RESULTS[cmd];
     if (cmd === "ext_exec") {
       // Task 16: the Docker rows answer with the fixture's fake docker output.
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};

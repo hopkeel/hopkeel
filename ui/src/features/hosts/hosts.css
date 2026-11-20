@@ -316,6 +316,10 @@ textarea {
   gap: 8px;
   font-weight: 500;
 }
+/* A host name is one token: with the flyover open the list narrows, and the route wraps at its hops instead. */
+.ht-list .ht-name {
+  white-space: nowrap;
+}
 .tag {
   display: inline-block;
   margin-right: 6px;
@@ -765,4 +769,12 @@ textarea {
 /* A cut host or folder stays dimmed until it is pasted or Esc cancels (A-07: it also carries an aria-description). */
 [data-cut="true"] {
   opacity: 0.5;
+}
+/* Keys: the fingerprint is a hash, so it breaks anywhere and the short cells (Protection, Age) keep one line. */
+.keys-split .ht-list td.mono {
+  overflow-wrap: anywhere;
+}
+.keys-split .ht-list td:nth-child(3),
+.keys-split .ht-list td:nth-child(5) {
+  white-space: nowrap;
 }

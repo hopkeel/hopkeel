@@ -1,0 +1,333 @@
+// Task V (P86): harness scenes for every new M2 screen, checked by scripts/visual-check.ts. Each scene sets up its
+// store state before the shell paints, then `after` drives the real UI (clicks, keys, menus) once its tab is shown
+// and calls `ready`. Dev-only, like the rest of src/visual.
+import type { ChainProgressDto, RunState, TransferEvent } from "../bindings";
+import { applyTransfer } from "../features/files/useSftp";
+import { splitPane } from "../features/panes/panes";
+import { addView, togglePane } from "../features/sidepane/useSidePane";
+import { useRuns, type HostRun } from "../features/snippets/runs";
+import { cancelReconnect } from "../state/reconnect";
+import { useSessions, type Session } from "../state/sessions";
+import { markEditorGone, requestEditor, useUi } from "../state/ui";
+
+type Scene = { focus: string | null; after?: (ready: () => void) => void };
+
+const st = () => useSessions.getState();
+const up = (id: string, labels: string[]) =>
+  labels.forEach((label, hop_index) =>
+    st().applyEvent(id, { type: "Progress", data: { hop_index, label, state: { type: "Up" } } }),
+  );
+const hop = (id: string, hop_index: number, label: string, state: ChainProgressDto["state"]) =>
+  st().applyEvent(id, { type: "Progress", data: { hop_index, label, state } });
+
+/** Runs `then` with the first element matching `sel` (and `pick`), once it exists. */
+function when<T extends Element>(sel: string, then: (el: T) => void, pick: (el: T) => boolean = () => true): void {
+  const el = [...document.querySelectorAll<T>(sel)].find(pick);
+  if (el) return then(el);
+  else requestAnimationFrame(() => when(sel, then, pick));
+}
+const text = (t: string) => (el: Element) => (el.textContent ?? "").trim().startsWith(t);
+/** Types into a React-controlled input. */
+function type(input: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+const press = (el: Element, key: string, ctrlKey = false) =>
+  el.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true, cancelable: true }));
+function rightClick(el: Element, x?: number, y?: number) {
+  const r = el.getBoundingClientRect();
+  const at = { clientX: x ?? r.left + 20, clientY: y ?? r.top + r.height / 2 };
+  el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, ...at }));
+}
+/** Opens a tool tab, retrying until the shell shows it (its opener mounts in an effect), as main.tsx's openSettings. */
+function tool(id: "tool:keychain" | "tool:run", then: () => void): void {
+  if (document.getElementById(`tab-${id}`)) return then();
+  useUi.getState().openTool(id);
+  requestAnimationFrame(() => tool(id, then));
+}
+/** A frame later, then ready: lets the last state change paint. */
+const settled = (ready: () => void) => requestAnimationFrame(() => requestAnimationFrame(ready));
+
+// ── Flyover ────────────────────────────────────────────────────────────────────────────────────────────────────
+function flyover(scene: string): Scene {
+  if (scene === "flyover-new-min") useUi.setState({ flyoverWidth: 380 });
+  if (scene === "flyover-new" || scene === "flyover-new-min")
+    return {
+      focus: null,
+      after: (ready) => (requestEditor({ kind: "host", id: null, folder: [] }), when(".flyover", () => settled(ready))),
+    };
+  // Edit db-1 over its own terminal; at Tunnels, or dirtied (the label typed over) for the banner and the discard ask.
+  const id = st().open({ hostId: "h-db-1" }, "db-1");
+  up(id, ["bastion-eu", "db-1"]);
+  useUi.setState({ railOpen: false });
+  const tunnels = scene === "flyover-tunnels";
+  return {
+    focus: id,
+    after: (ready) => {
+      requestEditor({ kind: "host", id: "h-db-1", folder: [], ...(tunnels ? { section: "tunnels" as const } : {}) });
+      if (tunnels) return when(".tun-item", () => settled(ready));
+      when<HTMLInputElement>(
+        ".flyover input",
+        (input) => {
+          type(input, "db-1-primary");
+          requestAnimationFrame(() => {
+            if (scene === "flyover-gone") markEditorGone("This host was moved to prod/archive");
+            else requestEditor(null); // dirty: asks Discard your changes…?
+            settled(ready);
+          });
+        },
+        (el) => el.type === "text" && el.value === "db-1",
+      );
+    },
+  };
+}
+
+// ── Connect: lost, reconnecting, gave up; alone or beside a live pane ─────────────────────────────────────────
+function connect(scene: string): Scene {
+  useUi.setState({ railOpen: false });
+  const id = st().open({ hostId: "h-prod-db" }, "prod-db");
+  up(id, ["bastion-eu", "db-jump", "prod-db"]);
+  st().markUp(id, "b1");
+  if (scene.endsWith("-split")) {
+    const sib = splitPane(id, "row", { hostId: "h-staging" }, "staging-web");
+    up(sib, ["jump-stg", "staging-web"]);
+    st().markUp(sib, "b2");
+  }
+  const mode = scene.replace(/^connect-/, "").replace(/-split$/, "");
+  return {
+    focus: id,
+    after: (ready) => {
+      // db-jump (hop 1) drops; the scheduled try is replaced by a fixed one so the shot does not race the timer.
+      st().applyEvent(id, { type: "Closed", data: { reason: "hop db-jump disconnected", hop: 1 } });
+      cancelReconnect(id);
+      if (mode === "lost") st().setRetry(id, { n: 3, at: Date.now() + 8000 });
+      else if (mode === "retry") {
+        st().reconnect(id); // manual: the run is cancelled, then the try number is set back for the shot
+        st().setRetry(id, { n: 3, at: Date.now() });
+        hop(id, 0, "bastion-eu", { type: "Up" });
+        hop(id, 1, "db-jump", { type: "Authenticating" });
+      } else {
+        useSessions.setState((s) => {
+          const x = s.sessions[id] as Session;
+          const progress = [
+            { hop_index: 0, label: "bastion-eu", state: { type: "Up" } },
+            { hop_index: 1, label: "db-jump", state: { type: "Failed", data: "connection refused (10.0.1.4:22)" } },
+          ] as const;
+          const gave = { ...x, progress: [...progress], error: { kind: "Io", message: "connection refused" } };
+          return { sessions: { ...s.sessions, [id]: { ...gave, attempt: 6, retry: { n: 6, at: 0 } } as Session } };
+        });
+      }
+      when(".co[data-mode]", () => settled(ready));
+    },
+  };
+}
+
+// ── Files: the transfer strip with every row state ────────────────────────────────────────────────────────────
+function transfers(scene: string): Scene {
+  useUi.setState({ railOpen: false });
+  const id = st().open({ hostId: "h-prod-db" }, "prod-db");
+  up(id, ["bastion-eu", "db-jump", "prod-db"]);
+  const ctx = { tabId: id, hostId: "h-prod-db", backendId: null, route: null };
+  togglePane(ctx);
+  addView(ctx, "core.files");
+  const t = (xid: string, label: string, state: TransferEvent["state"], dir: "Up" | "Down" = "Up") =>
+    applyTransfer(
+      id,
+      xid === "x6" ? "b2" : "b1",
+      { id: xid, label, dir, state },
+      "/srv/app/releases",
+      "deploy@prod-db",
+    );
+  const run = (done1: number, done2: number) => {
+    t("x1", "app.4f1c.js", { type: "Running", data: { done: done1, total: 812_000 } });
+    t("x2", "assets/ (38 files)", { type: "Running", data: { done: done2, total: 6_200_000 } });
+  };
+  run(203_000, 640_000);
+  t("x3", "node_modules.tar.gz", { type: "Running", data: { done: 18_400_000, total: 52_000_000 } });
+  t("x3", "node_modules.tar.gz", { type: "Paused" });
+  t("x4", "logs/access.log.gz", { type: "Queued" }, "Down");
+  t("x5", "current", { type: "Conflict", data: { name: "current", existing_size: 10, existing_mtime: null } });
+  t("x6", "config/app.toml", { type: "Failed", data: "Permission denied: /srv/app/releases/config/app.toml" });
+  const done = (xid: string, label: string, skipped: string[] = []) =>
+    t(xid, label, { type: "Done", data: { skipped } });
+  done("x7", "deploy.sh");
+  done("x8", "release-notes.md");
+  done("x9", "static/ (212 files)", ["static/latest: a symlink, not followed", "static/run/app.sock: a special file"]);
+  done("x10", "favicon.ico");
+  done("x11", "robots.txt");
+  return {
+    focus: id,
+    after: (ready) =>
+      when(".fv-transfers", () => {
+        // A second sample a moment later gives the running rows their speed.
+        setTimeout(() => {
+          run(503_000, 1_240_000);
+          // The conflict asks at once (a modal); the strip scenes set it aside to show the rows under it.
+          if (scene !== "xfer")
+            when(
+              ".dlg",
+              (d) => {
+                (d.closest("[data-base-ui-portal], body > div") ?? d).setAttribute("style", "display:none");
+                for (const o of document.querySelectorAll(".dlg-overlay")) o.setAttribute("style", "display:none");
+              },
+              text("deploy@prod-db: /srv/app/releases/current"),
+            );
+          if (scene === "xfer-strip") when<HTMLButtonElement>(".fv-disc", (b) => b.click());
+          if (scene === "xfer-cancel") when<HTMLButtonElement>(".fv-thead .btn", (b) => b.click());
+          settled(ready);
+        }, 400);
+      }),
+  };
+}
+
+// ── Keychain › Keys: inline rename, the ⋯ menu, key steps ─────────────────────────────────────────────────────
+/** Keychain › Keys with ops-2024's detail open. */
+const openKey = (then: () => void) =>
+  tool("tool:keychain", () =>
+    when<HTMLElement>("#kc-keys", (tab) => {
+      tab.click();
+      when<HTMLElement>('tr[aria-label="ops-2024"]', (row) => {
+        row.click();
+        when(".rn", then);
+      });
+    }),
+  );
+
+function keys(scene: string): Scene {
+  return {
+    focus: null,
+    after: (ready) =>
+      openKey(() => {
+        if (scene === "keys-rename" || scene === "keys-rename-hover") return settled(ready);
+        if (scene === "keys-menu")
+          return when<HTMLButtonElement>('[aria-label="More actions for key ops-2024"]', (b) => {
+            b.click();
+            when(".menu", () => settled(ready));
+          });
+        when<HTMLButtonElement>(".rn", (rn) => rn.click());
+        when<HTMLInputElement>(".rn-in", (input) => {
+          if (scene === "keys-rename-edit") return settled(ready);
+          type(input, "deploy-ed25519");
+          press(input, "Enter");
+          return when(".rn-err", () => settled(ready));
+        });
+      }),
+  };
+}
+
+/** Install on hosts…: one host still going, one done, one failed (the mocked install_key's steps). */
+function keySteps(): Scene {
+  return {
+    focus: null,
+    after: (ready) =>
+      openKey(() =>
+        when<HTMLButtonElement>(
+          ".detail .btn",
+          (b) => {
+            b.click();
+            when(".key-hosts input", () => {
+              [...document.querySelectorAll<HTMLInputElement>(".key-hosts input")]
+                .slice(0, 3)
+                .forEach((x) => x.click());
+              when<HTMLButtonElement>(
+                ".dlg .btn-primary",
+                (go) => {
+                  go.click();
+                  when(".status-cell", () => settled(ready));
+                },
+                (go) => !go.disabled,
+              );
+            });
+          },
+          text("Install on hosts"),
+        ),
+      ),
+  };
+}
+
+// ── Hosts: Cut (dimmed) and the menus that offer Paste; the copied line; a refused paste ─────────────────────
+function clip(scene: string): Scene {
+  const row = (label: string) => `[role=row][aria-label^="${label},"]`;
+  // A tree item's text is its chevron (▾), its name and its count.
+  const folder = (name: string) => (el: Element) => (el.textContent ?? "").replace(/^\W+|\d+$/g, "").trim() === name;
+  return {
+    focus: null,
+    after: (ready) =>
+      when<HTMLElement>(row("prod-db-replica"), (r) => {
+        if (scene === "clip-refused")
+          return when<HTMLElement>(
+            "[role=treeitem]",
+            (prod) => {
+              press(prod, "x", true);
+              // A frame later: the folder's handler must see the cut.
+              requestAnimationFrame(() =>
+                when<HTMLElement>(
+                  "[role=treeitem]",
+                  (db) => {
+                    press(db, "v", true);
+                    when("[role=alert]", () => settled(ready));
+                  },
+                  folder("databases"),
+                ),
+              );
+            },
+            folder("prod"),
+          );
+        r.click();
+        press(r, scene === "clip-status" ? "c" : "x", true);
+        requestAnimationFrame(() => {
+          if (scene === "clip-status") {
+            settled(ready);
+            return;
+          }
+          if (scene === "clip-folder") when("[role=treeitem]", (f) => rightClick(f), folder("lab"));
+          else if (scene === "clip-host") when(row("edge-switch"), (h) => rightClick(h));
+          else
+            when("nav.tree", (n) =>
+              rightClick(n, n.getBoundingClientRect().left + 40, n.getBoundingClientRect().bottom - 120),
+            );
+          when(".menu", () => settled(ready));
+        });
+      }),
+  };
+}
+
+// ── The Run tab's status cells ────────────────────────────────────────────────────────────────────────────────
+function runTab(): Scene {
+  const h = (hostId: string, label: string, state: RunState): HostRun => ({ hostId, label, state, warning: null });
+  useRuns.setState({
+    runs: [
+      {
+        key: 1,
+        runId: "r1",
+        command: "sudo systemctl restart app && journalctl -u app -n 20 --no-pager",
+        error: null,
+        hosts: [
+          h("h-prod-db", "prod-db", { type: "Running", data: { warning: null } }),
+          h("h-replica", "prod-db-replica", {
+            type: "Done",
+            data: { exit: 0, signal: null, output: "ok\n", truncated: false },
+          }),
+          h("h-staging", "staging-web", { type: "Failed", data: "connection refused (10.2.0.8:22)" }),
+          h("h-edge", "edge-switch", {
+            type: "Done",
+            data: { exit: 3, signal: null, output: "unit app.service not found\n", truncated: false },
+          }),
+        ],
+      },
+    ],
+  });
+  return { focus: null, after: (ready) => tool("tool:run", () => when(".status-cell", () => settled(ready))) };
+}
+
+/** The M2 scene for `scene`, or null for an older board's scene. */
+export function m2Scene(scene: string): Scene | null {
+  if (scene.startsWith("flyover-")) return flyover(scene);
+  if (/^connect-(lost|retry|gaveup)(-split)?$/.test(scene)) return connect(scene);
+  if (scene.startsWith("xfer")) return transfers(scene);
+  if (scene === "status-keys") return keySteps();
+  if (scene === "status-run") return runTab();
+  if (scene.startsWith("keys-")) return keys(scene);
+  if (scene.startsWith("clip-")) return clip(scene);
+  return null;
+}
