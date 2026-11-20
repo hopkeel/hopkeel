@@ -471,6 +471,76 @@ function menus(scene: string): Scene {
   };
 }
 
+// ── Task E: the host editor's Environment, Route, Tunnels and one-time-code note, at 480 and 380 px ─────────────
+function click(sel: string, pick: (el: HTMLElement) => boolean, then: () => void) {
+  when<HTMLElement>(sel, (el) => (el.click(), requestAnimationFrame(then)), pick);
+}
+const named = (label: string) => (el: Element) => el.getAttribute("aria-label") === label;
+function editors(scene: string): Scene {
+  useUi.setState({ railOpen: false, flyoverWidth: scene.endsWith("-380") ? 380 : 480 });
+  const id = st().open({ hostId: "h-db-1" }, "db-1");
+  up(id, ["bastion-eu", "db-1"]);
+  const what = scene.replace(/^ed-/, "").replace(/-380$/, "");
+  /** Scrolls `sel` to the top of the flyover, then a frame later is ready. */
+  const show = (sel: string, ready: () => void) =>
+    when(sel, (el) => (el.scrollIntoView({ block: "start" }), settled(ready)));
+  const tunnel = (kind: string, fill: [string, string][], ready: () => void, save = false) =>
+    click(".btn", text("Add tunnel"), () => {
+      click("[role=radio]", text(kind), () => {
+        fill.forEach(([label, v]) =>
+          when<HTMLInputElement>(
+            ".tun-field input",
+            (i) => type(i, v),
+            (i) => i.closest(".tun-field")?.textContent?.startsWith(label) ?? false,
+          ),
+        );
+        requestAnimationFrame(() => {
+          if (save) when<HTMLElement>(".tun-new .btn", (b) => b.click(), text("Save and start"));
+          show(".tun-new", ready);
+        });
+      });
+    });
+  return {
+    focus: id,
+    after: (ready) => {
+      requestEditor({ kind: "host", id: "h-db-1", folder: [] });
+      if (what === "env-table") return when(".env-mask", () => show(".env-sec", ready));
+      if (what === "env-source")
+        return when(".env-mask", () => click(".env-head .seg button", text("Source"), () => show(".env-sec", ready)));
+      if (what === "env-paste")
+        return click(".env-foot .btn", text("Add variable"), () =>
+          when<HTMLInputElement>(
+            ".env-row input",
+            (i) => {
+              const data = new DataTransfer();
+              data.setData("text/plain", "PGDATABASE=app\nPGUSER=readonly\nPGPASSWORD=hunter2\nPGSSLMODE=require");
+              i.dispatchEvent(new ClipboardEvent("paste", { clipboardData: data, bubbles: true, cancelable: true }));
+              when(".env-note:not(:empty)", () => show(".env-sec", ready));
+            },
+            named("Name, row 2"),
+          ),
+        );
+      if (what === "route-steps") return when(".route-grip", () => show(".route", ready));
+      if (what === "route-inherited")
+        return when(".route-steps[data-inh=true] .route-step", () => show(".route", ready));
+      if (what === "tunnel-local") return tunnel("Local", [["Forward to", "db.internal:5432"]], ready);
+      if (what === "tunnel-remote")
+        return tunnel(
+          "Remote",
+          [
+            ["Listen on", "127.0.0.1:8080"],
+            ["Forward to", "[::1]:3000"],
+          ],
+          ready,
+        );
+      if (what === "tunnel-socks") return tunnel("SOCKS", [], ready);
+      if (what === "tunnel-error") return tunnel("Local", [["Forward to", "db.internal:70000"]], ready, true);
+      // totp-tip: the runner moves a real pointer over the info button, which opens its tooltip.
+      when<HTMLButtonElement>(".info-tip", (b) => (b.scrollIntoView({ block: "center" }), settled(ready)));
+    },
+  };
+}
+
 /** The M2 scene for `scene`, or null for an older board's scene. */
 export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("tabs-overflow")) return tabsOverflow(scene);
@@ -485,5 +555,6 @@ export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("clip-")) return clip(scene);
   if (scene === "hosts-long") return longName();
   if (scene.startsWith("menu-")) return menus(scene);
+  if (scene.startsWith("ed-")) return editors(scene);
   return null;
 }

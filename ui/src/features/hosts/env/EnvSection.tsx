@@ -78,7 +78,7 @@ export function EnvSection({
   };
 
   return (
-    <section className="env" aria-labelledby={headId}>
+    <section className="env-sec" aria-labelledby={headId}>
       <div className="env-head">
         <h3 id={headId}>Environment</h3>
         <div className="seg" role="group" aria-label="Show variables as">
@@ -103,7 +103,7 @@ export function EnvSection({
                 {v.name}
               </span>
               <span role="cell" className="env-text">
-                {v.sealed ? "••••••••" : v.value}
+                {v.sealed ? "••••" : v.value}
               </span>
               <span role="cell" className="env-from">
                 from {v.from}
@@ -134,6 +134,7 @@ export function EnvSection({
             </p>
           )}
           <textarea
+            className="mono"
             aria-label="Environment variables as .env text"
             spellCheck={false}
             value={ed.source}

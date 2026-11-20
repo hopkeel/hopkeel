@@ -322,6 +322,19 @@ const M2_SCENES = [
   "menu-key",
   "menu-file",
   "menu-card",
+  // Task E: the host editor's new sections, each at the 480 px and the 380 px flyover.
+  ...[
+    "ed-env-table",
+    "ed-env-source",
+    "ed-env-paste",
+    "ed-route-steps",
+    "ed-route-inherited",
+    "ed-tunnel-local",
+    "ed-tunnel-remote",
+    "ed-tunnel-socks",
+    "ed-tunnel-error",
+    "ed-totp-tip",
+  ].flatMap((s) => [s, `${s}-380`]),
 ];
 const M2 = M2_SCENES.includes(SCENE);
 // hosts-long: a pathological 80-character label (ellipsis in the list, whole in its title).
@@ -344,14 +357,33 @@ const DB1 = host({
   chain_ids: [],
   username: "deploy",
 });
+// Task E: db-1's jump hosts, its own variables (one sealed), and prod's inherited ones.
+const ED = SCENE.startsWith("ed-");
+const BASTION = host({ id: "h-bastion", label: "bastion-eu", hostname: "203.0.113.10", username: "deploy" });
+const JUMP_DB = host({ id: "h-jump-db", label: "jump-db", hostname: "10.0.2.5", username: "deploy" });
+const plain = (value: string) => ({ value, sealed: false, keep: null });
+const ED_ENV = SCENE.startsWith("ed-env-paste")
+  ? { PGHOST: plain("127.0.0.1") }
+  : {
+      PGDATABASE: plain("app"),
+      PGHOST: plain("127.0.0.1"),
+      PGPASSWORD: { value: null, sealed: true, keep: "s-pg" },
+      PGSSLMODE: plain("require"),
+      PGUSER: plain("readonly"),
+    };
+const ED_PROD = {
+  env: { LANG: plain("en_US.UTF-8"), TZ: plain("Europe/Berlin") },
+  jump: SCENE.startsWith("ed-route-inherited") ? [BASTION.id, JUMP_DB.id] : null,
+};
 const M2_RESULTS: Record<string, unknown> = {
-  list_hosts: SCENE === "hosts-long" ? [...HOSTS, DB1, LONG] : [...HOSTS, DB1],
+  list_hosts: SCENE === "hosts-long" ? [...HOSTS, DB1, LONG] : ED ? [...HOSTS, DB1, BASTION, JUMP_DB] : [...HOSTS, DB1],
   get_host: {
     ...(TOTP_RESULTS.get_host as object),
     id: "h-db-1",
     label: "db-1",
     hostname: "10.0.4.21",
     tags: ["postgres", "prod"],
+    ...(ED ? { env: ED_ENV, jump: SCENE.startsWith("ed-route-steps") ? [BASTION.id, JUMP_DB.id] : null } : {}),
   },
   get_folder_settings: {
     identity: null,
@@ -418,6 +450,11 @@ mockIPC(
         ch.onmessage(keyStep("h-staging", { type: "Failed", data: "Permission denied (publickey,password)" }));
       }
       return "run-1";
+    }
+    if (ED && cmd === "get_folder_settings") {
+      const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
+      const prod = Array.isArray(a.folder) && a.folder.length === 1 && a.folder[0] === "prod";
+      return { ...(M2_RESULTS.get_folder_settings as object), ...(prod ? ED_PROD : {}) };
     }
     if (M2 && cmd in M2_RESULTS) return M2_RESULTS[cmd];
     if (cmd === "ext_exec") {

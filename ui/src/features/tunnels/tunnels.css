@@ -230,7 +230,11 @@
 }
 .tun-when {
   grid-area: when;
+  min-width: 0;
   font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .tun-item .tun-act {
   display: flex;
@@ -286,6 +290,9 @@
   border: 1px solid var(--border-soft);
   border-radius: 8px;
   color: var(--text);
+}
+.flyover .tun-new .tun-field input.mono {
+  font: 13px var(--font-mono);
 }
 .tun-lab {
   white-space: nowrap;

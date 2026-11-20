@@ -18,7 +18,8 @@ const SELFTEST = join(import.meta.dir, "visual/selftest.html");
 const CHROME = process.env.CHROME ?? "/usr/bin/google-chrome";
 const SEND_MS = 15_000;
 
-/** Scene name (the `?s=` value), window size, and an element to hold in :hover (forced through DevTools). */
+/** Scene name (the `?s=` value), window size, and an element to hold in :hover (forced through DevTools), or with
+ * `pointer:` an element to move a real pointer over (script hover: a tooltip). */
 const SCENES: [string, number, number, string?][] = [
   ["flyover-new", 1400, 820],
   ["flyover-new-min", 1400, 820],
@@ -77,6 +78,25 @@ const SCENES: [string, number, number, string?][] = [
   ["menu-file", 1400, 820],
   ["menu-card", 1400, 820],
   ["menu-host", 1367, 769],
+  // Task E: the host editor's Environment, Route, Tunnels and one-time-code note, at 480 and 380 px flyovers.
+  ...[
+    "ed-env-table",
+    "ed-env-source",
+    "ed-env-paste",
+    "ed-route-steps",
+    "ed-route-inherited",
+    "ed-tunnel-local",
+    "ed-tunnel-remote",
+    "ed-tunnel-socks",
+    "ed-tunnel-error",
+    "ed-totp-tip",
+  ].flatMap((s): [string, number, number, string?][] => {
+    const hover = s === "ed-totp-tip" ? "pointer:.info-tip" : undefined;
+    return [
+      [s, 1400, 820, hover],
+      [`${s}-380`, 1400, 820, hover],
+    ];
+  }),
 ];
 
 /** Findings looked at and kept on purpose (Task V report): printed, but they do not fail the run. */
@@ -281,7 +301,14 @@ async function main(): Promise<number> {
     await send("Page.navigate", { url: `${base}visual.html?s=${scene}` });
     thrown = [];
     const ready = await until("document.documentElement.dataset.visualReady === '1'", 20_000);
-    if (hover) {
+    if (hover?.startsWith("pointer:")) {
+      // A real (trusted) pointer over the element, for UI that opens on hover in script (a tooltip), not only CSS.
+      const sel = JSON.stringify(hover.slice("pointer:".length));
+      const at = await evaluate(
+        `(() => { const r = document.querySelector(${sel})?.getBoundingClientRect(); return r ? [r.left + r.width / 2, r.top + r.height / 2] : null; })()`,
+      );
+      if (Array.isArray(at)) await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at[0], y: at[1] });
+    } else if (hover) {
       const { root } = (await send("DOM.getDocument")) as { root: { nodeId: number } };
       const q = (await send("DOM.querySelector", { nodeId: root.nodeId, selector: hover })) as { nodeId: number };
       if (q.nodeId) await send("CSS.forcePseudoState", { nodeId: q.nodeId, forcedPseudoClasses: ["hover"] });

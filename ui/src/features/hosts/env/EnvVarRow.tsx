@@ -68,7 +68,7 @@ export function VarRowView({
             valueInput(shown)
           ) : (
             <span className="env-mask" role="img" aria-label={`${valueLabel}, sealed`}>
-              ••••••••
+              ••••
             </span>
           )}
           {r.sealed && (
