@@ -1,4 +1,4 @@
-// Auto-seal on paste and Source→Table (P94): a name that reads like a secret, or a URL carrying credentials.
+// Auto-seal on paste (P94): a name that reads like a secret, or a URL carrying credentials.
 const WORDS = new Set([
   "PASSWORD",
   "PASSWD",

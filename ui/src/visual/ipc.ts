@@ -325,7 +325,7 @@ const M2_SCENES = [
   // Task E: the host editor's new sections, each at the 480 px and the 380 px flyover.
   ...[
     "ed-env-table",
-    "ed-env-source",
+    "ed-env-dialog",
     "ed-env-paste",
     "ed-route-steps",
     "ed-route-inherited",

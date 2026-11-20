@@ -81,7 +81,7 @@ const SCENES: [string, number, number, string?][] = [
   // Task E: the host editor's Environment, Route, Tunnels and one-time-code note, at 480 and 380 px flyovers.
   ...[
     "ed-env-table",
-    "ed-env-source",
+    "ed-env-dialog",
     "ed-env-paste",
     "ed-route-steps",
     "ed-route-inherited",

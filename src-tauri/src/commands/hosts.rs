@@ -218,6 +218,9 @@ pub struct EnvVar {
     pub value: Option<String>,
     pub sealed: bool,
     pub keep: Option<String>,
+    /// Set only from the editor's Unseal toggle: without it, a plain value for a variable that is
+    /// sealed now is sealed again, never written plain (P100 defence in depth).
+    pub unseal: bool,
 }
 
 impl std::fmt::Debug for EnvVar {
@@ -225,6 +228,7 @@ impl std::fmt::Debug for EnvVar {
         f.debug_struct("EnvVar")
             .field("sealed", &self.sealed)
             .field("keep", &self.keep)
+            .field("unseal", &self.unseal)
             .finish_non_exhaustive()
     }
 }
@@ -236,11 +240,13 @@ impl EnvVar {
                 value: Some(s.clone()),
                 sealed: false,
                 keep: None,
+                unseal: false,
             },
             EnvValue::Sealed { sealed } => Self {
                 value: None,
                 sealed: true,
                 keep: Some(sealed.to_string()),
+                unseal: false,
             },
         }
     }
@@ -296,20 +302,31 @@ fn store_env(
     old: Option<&BTreeMap<String, EnvValue>>,
 ) -> hopline_core::Result<(BTreeMap<String, EnvValue>, Vec<EntityId>)> {
     let recipients = [keys.device_recipient(), keys.recovery_recipient()];
-    let old: Vec<EntityId> = old
+    let old_ids: Vec<EntityId> = old
         .into_iter()
         .flat_map(|e| e.values().filter_map(EnvValue::sealed_id))
         .collect();
+    // Sealed now: the name is, or the row keeps one of the stored secrets (a rename).
+    let sealed_now = |k: &str, keep: &Option<String>| {
+        old.and_then(|e| e.get(k))
+            .and_then(EnvValue::sealed_id)
+            .is_some()
+            || old_ids
+                .iter()
+                .any(|id| keep.as_deref() == Some(id.to_string().as_str()))
+    };
     let mut out = BTreeMap::new();
     for (k, var) in form {
-        let value = match (var.sealed, var.value, var.keep) {
+        // Defence in depth (P100): only the Unseal toggle turns a sealed variable plain.
+        let seal = var.sealed || (!var.unseal && sealed_now(&k, &var.keep));
+        let value = match (seal, var.value, var.keep) {
             (false, Some(s), _) => EnvValue::Plain(s),
             // Wrapped at once; the IPC layer's own copy of the request is outside our reach.
             (true, Some(s), _) => EnvValue::Sealed {
                 sealed: v.put_secret(SecretString::from(s), &recipients)?.0,
             },
             (true, None, Some(id)) => {
-                let id = old
+                let id = old_ids
                     .iter()
                     .copied()
                     .find(|o| o.to_string() == id)
@@ -329,7 +346,7 @@ fn store_env(
         out.insert(k, value);
     }
     let used: Vec<EntityId> = out.values().filter_map(EnvValue::sealed_id).collect();
-    let stale = old.into_iter().filter(|o| !used.contains(o)).collect();
+    let stale = old_ids.into_iter().filter(|o| !used.contains(o)).collect();
     Ok((out, stale))
 }
 
@@ -1741,6 +1758,7 @@ mod tests {
             value: Some(v.into()),
             sealed: false,
             keep: None,
+            unseal: false,
         }
     }
     fn seal_new(v: &str) -> EnvVar {
@@ -1748,6 +1766,7 @@ mod tests {
             value: Some(v.into()),
             sealed: true,
             keep: None,
+            unseal: false,
         }
     }
     fn keep(id: &str) -> EnvVar {
@@ -1755,6 +1774,7 @@ mod tests {
             value: None,
             sealed: true,
             keep: Some(id.into()),
+            unseal: false,
         }
     }
 
@@ -1826,8 +1846,23 @@ mod tests {
         };
         assert!(gone(&sec));
 
-        // Unsealed: stored as plain text, the secret deleted.
-        f.env = BTreeMap::from([("PGPASSWORD".into(), plain("next"))]);
+        // A plain value for a sealed name without the Unseal flag is sealed again, never written plain.
+        f.env = BTreeMap::from([("PGPASSWORD".into(), plain("plain-but-sealed"))]);
+        s.save_host(f.clone()).unwrap();
+        let sec3 = s.get_host(id.clone()).unwrap().env["PGPASSWORD"].clone();
+        assert!(sec3.sealed && sec3.value.is_none(), "stays sealed");
+        let file = walkdir_find(d.path(), "hosts")
+            .unwrap()
+            .join("prod/db.toml");
+        let text = std::fs::read_to_string(file).unwrap();
+        assert!(!text.contains("plain-but-sealed"), "{text}");
+        assert!(gone(&sec2));
+        let sec2 = sec3.keep.unwrap();
+
+        // Unsealed (the explicit flag): stored as plain text, the secret deleted.
+        let mut unsealed = plain("next");
+        unsealed.unseal = true;
+        f.env = BTreeMap::from([("PGPASSWORD".into(), unsealed)]);
         s.save_host(f.clone()).unwrap();
         assert!(gone(&sec2));
         assert_eq!(
@@ -1852,6 +1887,7 @@ mod tests {
             value: None,
             sealed: false,
             keep: None,
+            unseal: false,
         };
         assert_eq!(bad(BTreeMap::from([("A".into(), none)])), "InvalidInput");
         let id = EntityId::new().to_string();

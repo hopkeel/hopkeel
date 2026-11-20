@@ -1,120 +1,89 @@
-// The Environment table's rows: loaded from and saved to the form, checked, and merged with parsed .env text.
+// The Environment table's rows: loaded from and saved to the form, checked, and merged with pasted .env text.
 import type { EnvVar } from "../../../bindings";
 import { looksSecret } from "./looksSecret";
-import { type EnvEntry, NAME_RE, NAME_RULE, SEALED_MARK, lineName, parseEnvText } from "./envText";
+import { type EnvEntry, NAME_RE, NAME_RULE } from "./envText";
 
 /**
- * `value` null: a stored sealed value (`keep`) not replaced. `saved`: the name it was loaded under (the backend copies
- * a sealed value by it). A `bad` row is a line Source view couldn't read.
+ * One variable. `value` null: a stored sealed value (`keep`) not replaced. `saved`: the name it was loaded under (the
+ * backend copies a sealed value by it). `unseal`: set only by the Unseal toggle, so core lets it turn plain (P100).
  */
-export type EnvRow =
-  | {
-      id: string;
-      kind: "var";
-      name: string;
-      value: string | null;
-      sealed: boolean;
-      keep: string | null;
-      saved?: string;
-    }
-  | {
-      id: string;
-      kind: "bad";
-      text: string;
-      reason: string;
-      /** The sealed state of the row this line replaced (same name), carried to the row it is fixed into. */
-      was?: { sealed: boolean; keep: string | null };
-    };
-export type VarRow = Extract<EnvRow, { kind: "var" }>;
+export type EnvRow = {
+  id: string;
+  name: string;
+  value: string | null;
+  sealed: boolean;
+  keep: string | null;
+  saved?: string;
+  unseal?: boolean;
+};
 
 let seq = 0;
 export const rowId = () => `env-${++seq}`;
-export const emptyRow = (): VarRow => ({ id: rowId(), kind: "var", name: "", value: "", sealed: false, keep: null });
+export const emptyRow = (): EnvRow => ({ id: rowId(), name: "", value: "", sealed: false, keep: null });
 
 export const fromForm = (env: Partial<Record<string, EnvVar>> | null): EnvRow[] =>
   Object.entries(env ?? {}).flatMap(([name, x]) =>
-    x ? [{ id: rowId(), kind: "var" as const, name, value: x.value, sealed: x.sealed, keep: x.keep, saved: name }] : [],
+    x ? [{ id: rowId(), name, value: x.value, sealed: x.sealed, keep: x.keep, saved: name }] : [],
   );
 
 /** A sealed row whose stored value the backend can copy: saved, unchanged and under its saved name. */
-export const copyable = (r: VarRow) => r.sealed && r.value === null && r.keep !== null && r.saved === r.name;
+export const copyable = (r: EnvRow) => r.sealed && r.value === null && r.keep !== null && r.saved === r.name;
 
-const blank = (r: VarRow) => r.name === "" && r.value === "" && !r.keep;
+const blank = (r: EnvRow) => r.name === "" && r.value === "" && !r.keep;
 
 /** The rows as the save form; a fully empty row is left out. Call only when no row has an error. */
 export function toForm(rows: readonly EnvRow[]): Record<string, EnvVar> {
   const out: Record<string, EnvVar> = {};
   for (const r of rows)
-    if (r.kind === "var" && !blank(r)) out[r.name] = { value: r.value, sealed: r.sealed, keep: r.keep };
+    if (!blank(r))
+      out[r.name] = { value: r.value, sealed: r.sealed, keep: r.keep, unseal: !r.sealed && r.unseal === true };
   return out;
 }
 
 /** Why `row` can't be saved, or null. */
 export function rowError(row: EnvRow, rows: readonly EnvRow[]): string | null {
-  if (row.kind === "bad") return row.reason;
   if (blank(row)) return null;
   if (row.name === "") return "Enter a name";
   if (!NAME_RE.test(row.name)) return NAME_RULE;
   // Sealed with nothing to seal, or unsealed from a stored secret with nothing typed: saving would lose it.
   if (row.value === "" && (row.sealed ? !row.keep : !!row.keep)) return "Enter a value or remove the variable";
-  const first = rows.find((r) => r.kind === "var" && r.name === row.name);
+  const first = rows.find((r) => r.name === row.name);
   return first && first.id !== row.id ? `${row.name} is already set above` : null;
 }
 
-export type Merged = { rows: EnvRow[]; added: number; updated: number; sealed: number };
+export type BadLine = { line: number; text: string; reason: string };
+export type Merged = { rows: EnvRow[]; added: number; updated: number; sealed: number; bad: BadLine[] };
 
 /**
- * Parsed text into the rows. `into`: a paste (`into` is the id of the row pasted into, filled when empty); rows keep
- * their place, a known name gets the new value. `replace`: Source → Table, the text is the whole list, and a row's
- * state (sealed, kept secret) carries over by name. A new value is sealed when its row was, or it looks secret.
+ * Pasted .env text into the rows. A known name gets the new value in place; a new one fills the empty row `into` (a
+ * paste into a blank cell) or is appended. A new value is sealed when its row was, or it looks secret. Unreadable
+ * lines are not added; they come back in `bad`.
  */
-export function mergeParsed(
-  rows: readonly EnvRow[],
-  entries: readonly EnvEntry[],
-  how: { into: string } | { replace: true },
-): Merged {
-  const old = new Map(rows.flatMap((r) => (r.kind === "var" ? [[r.name, r] as const] : [])));
-  const out: EnvRow[] = "replace" in how ? [] : [...rows];
-  let added = 0;
-  let updated = 0;
-  let sealed = 0;
+export function mergePaste(rows: readonly EnvRow[], entries: readonly EnvEntry[], into?: string): Merged {
+  const out: EnvRow[] = [...rows];
+  const m: Merged = { rows: out, added: 0, updated: 0, sealed: 0, bad: [] };
   for (const e of entries) {
     if (e.kind === "bad") {
-      const prev = old.get(lineName(e.text) ?? "");
-      out.push({ id: rowId(), ...e, ...(prev ? { was: { sealed: prev.sealed, keep: prev.keep } } : {}) });
+      m.bad.push({ line: e.line, text: e.text, reason: e.reason });
       continue;
     }
-    const prev = old.get(e.name);
-    if (e.value === SEALED_MARK) {
-      if (prev?.sealed) out.push(prev);
-      else out.push({ id: rowId(), kind: "bad", text: `${e.name}=${e.value}`, reason: "No sealed value to keep" });
-      continue;
-    }
-    if (prev && prev.value === e.value) {
-      if ("replace" in how) out.push(prev);
-      continue;
-    }
+    const at = out.findIndex((r) => r.name === e.name);
+    const prev = out[at];
+    if (prev && prev.value === e.value) continue;
     const seal = (prev?.sealed ?? false) || looksSecret(e.name, e.value);
-    if (seal && !prev?.sealed) sealed++;
-    const row: VarRow = {
-      id: prev?.id ?? rowId(),
-      kind: "var",
-      name: e.name,
-      value: e.value,
-      sealed: seal,
-      keep: prev?.keep ?? null,
-    };
-    if ("replace" in how) {
-      out.push(row);
+    if (seal && !prev?.sealed) m.sealed++;
+    if (prev) {
+      out[at] = { ...prev, value: e.value, sealed: seal, unseal: seal ? false : prev.unseal };
+      m.updated++;
       continue;
     }
-    const target = out.findIndex((r) => r.kind === "var" && (prev ? r.id === prev.id : r.id === how.into && blank(r)));
-    if (prev) updated++;
-    else added++;
-    if (target >= 0) out[target] = prev ? row : { ...row, id: how.into };
+    const row: EnvRow = { id: rowId(), name: e.name, value: e.value, sealed: seal, keep: null };
+    const empty = out.findIndex((r) => r.id === into && blank(r));
+    if (empty >= 0) out[empty] = { ...row, id: into ?? row.id };
     else out.push(row);
+    m.added++;
   }
-  return { rows: out, added, updated, sealed };
+  return m;
 }
 
 const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -131,17 +100,8 @@ export const pasteNote = (m: Merged) =>
     .filter(Boolean)
     .join(" · ");
 
-/** An unreadable row edited into `text`: a variable when it now reads as one (sealed when the row it replaced was, or
- * when it looks secret; the mark keeps that row's stored secret), else still unreadable with the new reason. */
-export function fixBad(r: Extract<EnvRow, { kind: "bad" }>, text: string): EnvRow {
-  const [e, ...more] = parseEnvText(text);
-  if (e?.kind !== "var" || more.length > 0)
-    return { ...r, text, reason: e?.kind === "bad" ? e.reason : "Not NAME=value" };
-  const was = r.was;
-  if (e.value === SEALED_MARK)
-    return was?.sealed && was.keep
-      ? { id: r.id, kind: "var", name: e.name, value: null, sealed: true, keep: was.keep }
-      : { ...r, text, reason: "No sealed value to keep" };
-  const sealed = (was?.sealed ?? false) || looksSecret(e.name, e.value);
-  return { id: r.id, kind: "var", name: e.name, value: e.value, sealed, keep: was?.keep ?? null };
-}
+/** The Paste .env… dialog's preview: "Adds 5 · updates 1 · seals 2". */
+export const previewText = (m: Merged) =>
+  [m.added && `Adds ${m.added}`, m.updated && `updates ${m.updated}`, m.sealed && `seals ${m.sealed}`]
+    .filter(Boolean)
+    .join(" · ") || "Nothing to add yet";

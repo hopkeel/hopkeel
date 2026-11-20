@@ -505,9 +505,18 @@ function editors(scene: string): Scene {
     after: (ready) => {
       requestEditor({ kind: "host", id: "h-db-1", folder: [] });
       if (what === "env-table") return when(".env-sv input", () => show(".env-sec", ready));
-      if (what === "env-source")
+      if (what === "env-dialog")
         return when(".env-sv input", () =>
-          click(".env-head .seg button", text("Source"), () => show(".env-sec", ready)),
+          click(".env-foot .btn", text("Paste .env"), () =>
+            when<HTMLTextAreaElement>(".env-paste textarea", (t) => {
+              Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set?.call(
+                t,
+                "PGHOST=10.0.4.21\nPGPORT=5433\nAPI_TOKEN=t0k\nexport LOG_LEVEL=debug\n9BAD=x",
+              );
+              t.dispatchEvent(new Event("input", { bubbles: true }));
+              when(".env-badlines", () => settled(ready));
+            }),
+          ),
         );
       if (what === "env-paste")
         return click(".env-foot .btn", text("Add variable"), () =>

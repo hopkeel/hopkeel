@@ -1,12 +1,12 @@
 import { useId, type ClipboardEvent } from "react";
 import { Icon, IconButton } from "../../../app/icons";
-import { type EnvRow, type VarRow, copyable, fixBad } from "./envRows";
+import { type EnvRow, copyable } from "./envRows";
 
 type Act = {
-  patch: (id: string, p: Partial<VarRow>) => void;
+  patch: (id: string, p: Partial<EnvRow>) => void;
   remove: (id: string) => void;
-  copy: (r: VarRow) => void;
-  seal: (r: VarRow) => void;
+  copy: (r: EnvRow) => void;
+  seal: (r: EnvRow) => void;
   paste: (id: string, e: ClipboardEvent<HTMLInputElement>) => void;
 };
 
@@ -21,12 +21,12 @@ function RowError({ id, text }: Readonly<{ id: string; text: string | null }>) {
 }
 
 /** One own variable: Name, Value (masked while sealed: type a new one to replace it), Seal toggle, Remove. */
-export function VarRowView({
+export function EnvRowView({
   row: r,
   n,
   error,
   act,
-}: Readonly<{ row: VarRow; n: number; error: string | null; act: Act }>) {
+}: Readonly<{ row: EnvRow; n: number; error: string | null; act: Act }>) {
   const errId = useId();
   const who = r.name || `row ${n}`;
   const valueLabel = r.name ? `Value of ${r.name}` : `Value, row ${n}`;
@@ -78,46 +78,6 @@ export function VarRowView({
         </span>
       </div>
       <RowError id={errId} text={error} />
-    </>
-  );
-}
-
-/** A line Source view couldn't read: kept and marked until fixed or removed. */
-export function BadRow({
-  row: r,
-  n,
-  rows,
-  setRows,
-  remove,
-}: Readonly<{
-  row: Extract<EnvRow, { kind: "bad" }>;
-  n: number;
-  rows: readonly EnvRow[];
-  setRows: (r: EnvRow[]) => void;
-  remove: (id: string) => void;
-}>) {
-  const errId = useId();
-  const edit = (text: string) => setRows(rows.map((x) => (x.id === r.id ? fixBad(r, text) : x)));
-  return (
-    <>
-      <div role="row" className="env-row env-bad">
-        <span className="env-dot" aria-hidden="true" />
-        <span role="cell" className="env-span">
-          <input
-            className="mono"
-            aria-label={`Unreadable line ${n}`}
-            spellCheck={false}
-            value={r.text}
-            aria-invalid="true"
-            aria-describedby={errId}
-            onChange={(e) => edit(e.target.value)}
-          />
-        </span>
-        <span role="cell">
-          <IconButton icon="remove" label={`Remove line ${n}`} onClick={() => remove(r.id)} />
-        </span>
-      </div>
-      <RowError id={errId} text={r.reason} />
     </>
   );
 }

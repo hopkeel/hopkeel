@@ -249,6 +249,11 @@ export type EnvVar = {
 	value: string | null,
 	sealed: boolean,
 	keep: string | null,
+	/**
+	 *  Set only from the editor's Unseal toggle: without it, a plain value for a variable that is
+	 *  sealed now is sealed again, never written plain (P100 defence in depth).
+	 */
+	unseal: boolean,
 };
 
 /**

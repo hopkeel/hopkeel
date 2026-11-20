@@ -99,7 +99,7 @@ it("saves variables in the EnvVar shape, and refuses Save while a name is invali
   await userEvent.type(screen.getByRole("textbox", { name: "Value of API_TOKEN" }), "t0k");
   await userEvent.click(screen.getByRole("button", { name: "Seal API_TOKEN" }));
   await save();
-  expect(saved().env).toEqual({ API_TOKEN: { value: "t0k", sealed: true, keep: null } });
+  expect(saved().env).toEqual({ API_TOKEN: { value: "t0k", sealed: true, keep: null, unseal: false } });
 });
 
 it("choosing an identity, None, or Inherit sets or resets identity", async () => {
