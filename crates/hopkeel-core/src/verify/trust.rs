@@ -341,9 +341,11 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
     // A pending policy change still in range that lost its trust without being demoted here (its
     // support, such as an endorse of an ancestor on a sibling line, was left out of this tip) is
     // a rewritten history: it must keep binding, so the head holds and nothing is applied
-    // (M3-R8, M3-R11).
+    // (M3-R8, M3-R11). One whose own endorse is in range and demoted in this pass lapsed
+    // honestly: it counts as demoted and is pruned below (`dropped`).
     for p in &trust.pending_policy {
-        if walk.in_range.contains(p) && !walk.is_trusted(p) && !demoted.contains_key(p) {
+        let lapsed = demoted.contains_key(p) || of(p).iter().any(|e| demoted.contains_key(e));
+        if walk.in_range.contains(p) && !walk.is_trusted(p) && !lapsed {
             return Ok(Advance {
                 new_head: trust.trusted_head.clone(),
                 rewritten: true,

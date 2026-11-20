@@ -2062,3 +2062,66 @@ fn a_pending_revocation_with_its_endorse_still_binds_without_rewrite() {
         assert!(t.pending_policy.contains(&p));
     }
 }
+
+/// A pending policy change trusted only by an endorse whose signer is demoted on a concurrent
+/// line: once a merge in range joins them, the endorse lapses (side rule) and the pending change
+/// is dropped, not held as rewritten forever.
+#[test]
+fn a_pending_change_whose_endorse_lapses_in_range_is_dropped_not_held() {
+    let w = W::new();
+    let sm = member_path(&w.staging);
+    let t2 = w.change(
+        &w.admin,
+        &w.team,
+        &[(&sm, Some(member_toml(&w.staging, Role::Admin)))],
+    );
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &t2);
+    assert_eq!(t.trusted_head.as_ref(), Some(&t2));
+    // A forge edit of access, endorsed by staging (an admin now); a concurrent admin policy
+    // change keeps it pending.
+    let mut acc = w.read(&t2, ACCESS).unwrap();
+    acc.extend(
+        format!(
+            "[[grant]]\nperson = \"{}\"\narea = \"u/\"\nlevel = \"editor\"\n\n",
+            w.prod.ks.person()
+        )
+        .into_bytes(),
+    );
+    let u = w.raw(&[&t2], &[(ACCESS, Some(acc))], "web edit");
+    let e = w.endorse(&w.staging, &u, &u);
+    let p2 = w.change(
+        &w.admin,
+        &t2,
+        &[(
+            &member_path(&w.prod),
+            Some(member_toml(&w.prod, Role::Admin)),
+        )],
+    );
+    let j = w.raw(&[&e, &p2], &[], "j");
+    let a = w.adv(&mut t, &j);
+    assert!(!a.rewritten && t.pending_policy.contains(&u), "{a:?}");
+    // The admin demotes staging concurrently; an admin merge joins that with the endorse.
+    let x = w.change(
+        &w.admin,
+        &t2,
+        &[(&sm, Some(member_toml(&w.staging, Role::Member)))],
+    );
+    let m = w.merge(
+        &w.admin,
+        &e,
+        &x,
+        &[
+            (ACCESS, w.merged(ACCESS, &e, &x)),
+            (&sm, w.merged(&sm, &e, &x)),
+        ],
+    );
+    let tip = w.raw(&[&j, &m], &[], "tip");
+    let a = w.adv(&mut t, &tip);
+    assert!(!a.rewritten, "an honest lapse is not a rewrite: {a:?}");
+    assert!(reason_of(&a, &e).is_some(), "the endorse lapsed: {a:?}");
+    assert!(!t.pending_policy.contains(&u), "{:?}", t.pending_policy);
+    // Later honest tips keep advancing.
+    let z = w.raw(&[&tip], &[("junk.txt", Some(b"z".to_vec()))], "z");
+    assert!(!w.adv(&mut t, &z).rewritten);
+}
