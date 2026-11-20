@@ -2,6 +2,7 @@ import type { MenuItem } from "../../app/ItemMenu";
 import { IS_MAC } from "../../app/platform";
 import { keyOf } from "../../app/shortcuts";
 import { ONE_PANE, paneMoves, splitPane, usePanes } from "../panes/panes";
+import { useSessions } from "../../state/sessions";
 import { termActions } from "./termActions";
 
 /** Shown only where the key works today: macOS's ⌘C / ⌘V reach the webview's own copy and paste (A-06). */
@@ -18,12 +19,14 @@ export function termMenuItems(sessionId: string, tab: string | null): MenuItem[]
   const a = termActions(sessionId);
   if (!a) return [];
   const sel = a.hasSelection();
+  // An idle or closed terminal drops input: Paste is left out there (A-09: only where it works).
+  const up = useSessions.getState().sessions[sessionId]?.state === "up";
   const split = !!tab && usePanes.getState().trees[tab]?.kind === "split";
   const moves = tab ? paneMoves(tab, sessionId) : [];
   return [
     { id: "copy", label: "Copy", onClick: a.copy, ...COPY_KEY, ...(sel ? {} : { disabled: "Select text first." }) },
-    { id: "paste", label: "Paste", onClick: a.paste, ...PASTE_KEY },
-    ...(sel ? [{ id: "paste-sel", label: "Paste selection", onClick: a.pasteSelection }] : []),
+    ...(up ? [{ id: "paste", label: "Paste", onClick: a.paste, ...PASTE_KEY }] : []),
+    ...(up && sel ? [{ id: "paste-sel", label: "Paste selection", onClick: a.pasteSelection }] : []),
     { id: "all", label: "Select all", onClick: a.selectAll },
     { id: "clear", label: "Clear", onClick: a.clear, sep: true },
     { id: "find", label: "Find…", onClick: a.find, ...FIND_KEY },

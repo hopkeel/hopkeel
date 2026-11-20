@@ -65,6 +65,8 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   const refit = useRef(() => {});
   // Reloads the WebGL renderer (ligatures change how its glyphs are drawn); a no-op once the terminal is gone.
   const reloadGl = useRef(() => {});
+  // Stable, and reads the loader at call time, so the ligatures effect never reads a ref's `.current` itself (R-02).
+  const [reloadLigatures] = useState(() => () => reloadGl.current());
   const tab = useSessions((x) => x.sessions[sessionId]?.tab ?? null);
   // A closing text menu gives focus back to the terminal, unless an item moved it on (the find bar, the paste dialog).
   const menu = useItemMenu(() =>
@@ -277,7 +279,7 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   }, [term, sessionId]);
 
   useSession(sessionId, term);
-  useLigatures(term, reloadGl);
+  useLigatures(term, reloadLigatures);
   const themeId = useTermTheme(sessionId, term);
   if (!s) return null;
   // Reconnect clears the session's warnings; start counting again (adjusted during render).
@@ -287,7 +289,8 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   return (
     <div className="tv canvas" data-term-scheme={THEMES[themeId].scheme} style={termFrame(themeId)}>
       <div className="tv-body">
-        {/* Right-click: the text menu, or with "Right-click pastes" a paste (Shift+right-click still opens the menu). */}
+        {/* Right-click: the text menu, or with "Right-click pastes" a paste (Shift+right-click still opens the menu);
+            the program's own while it reports the mouse. */}
         {/* oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- right-click is a pointer shortcut; Shift+F10 and the Menu key open the same menu from xterm's key handler */}
         <div
           ref={host}
@@ -295,6 +298,9 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           role="region"
           aria-label="Terminal"
           onContextMenu={(e) => {
+            // A program that reports the mouse (a multiplexer, an editor) gets the right button from xterm: leave
+            // the click to it, so its own menu and Hopline's never both open. Shift+right-click is still ours.
+            if (term && term.modes.mouseTrackingMode !== "none" && !e.shiftKey) return;
             if (useSettings.getState().rightClickPaste && !e.shiftKey) {
               e.preventDefault();
               termActions(sessionId)?.paste();

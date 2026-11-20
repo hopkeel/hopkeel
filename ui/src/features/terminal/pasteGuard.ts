@@ -6,7 +6,7 @@ import { visible } from "../../app/remoteText";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { setSetting, useSettings } from "../../state/tabs";
-import { otherTargets, pasteInput } from "../panes/panes";
+import { otherTargets, pasteTo } from "../panes/panes";
 
 /** A paste waiting for an answer: who it goes to and what to say. The text itself is held outside the store (SEC-01). */
 export type PasteAsk = {
@@ -26,6 +26,8 @@ export type PasteAsk = {
 
 export const usePasteAsk = create<{ ask: PasteAsk | null }>(() => ({ ask: null }));
 let pending = "";
+// The panes the ask named: the answer pastes into these (those still up), never into one that came up meanwhile.
+let pendingTo: readonly string[] = [];
 let asks = 0;
 
 const lines = (text: string) => text.split(/\r\n|\r|\n/);
@@ -53,16 +55,18 @@ export function pastePreview(): string {
 
 /** Pastes `text` into `from` (and its broadcast targets), asking first when it holds a line break. */
 export function requestPaste(from: string, text: string) {
-  if (!text) return;
   const { sessions } = useSessions.getState();
+  // A terminal that is not up drops input: no ask, and no broadcast to panes the user isn't looking at.
+  if (!text || sessions[from]?.state !== "up") return;
   const { hosts } = useHosts.getState();
   const hostOf = (id: string) => hosts.find((h) => h.id === sessions[id]?.hostId);
   const targets = [from, ...otherTargets(from)];
   const prod = targets.some((t) => envTag(hostOf(t)?.tags ?? []) === "PROD");
   const { pasteAsk, pasteSkip } = useSettings.getState();
   const optedOut = targets.every((t) => pasteSkip.includes(hostOf(t)?.id ?? ""));
-  if (!/[\r\n]/.test(text) || (!prod && (!pasteAsk || optedOut))) return pasteInput(from, text);
+  if (!/[\r\n]/.test(text) || (!prod && (!pasteAsk || optedOut))) return pasteTo(targets, text);
   pending = text;
+  pendingTo = targets;
   usePasteAsk.setState({
     ask: {
       id: ++asks,
@@ -80,12 +84,14 @@ export function requestPaste(from: string, text: string) {
 export function answerPaste(paste: boolean, remember: boolean) {
   const { ask } = usePasteAsk.getState();
   const text = pending;
+  const to = pendingTo;
   pending = "";
+  pendingTo = [];
   usePasteAsk.setState({ ask: null });
   if (!ask || !paste) return;
   const skip = useSettings.getState().pasteSkip;
   if (remember && ask.hostId && !skip.includes(ask.hostId)) setSetting({ pasteSkip: [...skip, ask.hostId] });
-  pasteInput(ask.from, text);
+  pasteTo(to, text);
 }
 
 // The source pane went (pane or tab closed, lock): its ask goes too, and the held text with it.

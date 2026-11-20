@@ -16,7 +16,14 @@ function Ask({ ask }: Readonly<{ ask: PasteAsk }>) {
   const lines = `${ask.n} ${ask.n === 1 ? "line" : "lines"}`;
   const into = ask.panes > 1 ? `${ask.panes} panes` : ask.label;
   return (
-    <Modal title={`Paste ${lines} into ${into}?`} onClose={() => answerPaste(false, false)}>
+    <Modal
+      title={`Paste ${lines} into ${into}?`}
+      onClose={() => answerPaste(false, false)}
+      // Back to the source terminal: the ask may have opened from the palette, which is gone by now.
+      finalFocus={() =>
+        document.querySelector<HTMLElement>(`[data-pane="${CSS.escape(ask.from)}"] .xterm-helper-textarea`) ?? true
+      }
+    >
       {ask.prod && (
         <p className="paste-prod">
           <span className="env" data-env="PROD">

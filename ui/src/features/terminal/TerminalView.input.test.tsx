@@ -13,12 +13,16 @@ const term = vi.hoisted(() => ({
   selectedAll: 0,
   addons: [] as string[],
   disposed: [] as string[],
+  mouse: "none",
 }));
 vi.mock("@xterm/xterm", () => ({
   Terminal: class {
     unicode = { activeVersion: "" };
     options: Record<string, unknown> = {};
     buffer = { active: { type: "normal" } };
+    get modes() {
+      return { mouseTrackingMode: term.mouse };
+    }
     cols = 80;
     rows = 24;
     element: HTMLElement | undefined;
@@ -102,6 +106,7 @@ import { usePasteAsk } from "./pasteGuard";
 const settle = () => act(() => new Promise((r) => setTimeout(r, 0)));
 async function view() {
   const id = useSessions.getState().open({ quick: "u@a" });
+  useSessions.getState().markUp(id, `back-${id}`);
   const r = render(<TerminalView sessionId={id} />);
   await settle();
   const el = r.container.querySelector(".tv-term");
@@ -116,7 +121,16 @@ const key = (init: KeyboardEventInit) => {
 const menuItems = () => screen.getAllByRole("menuitem").map((m) => m.textContent);
 
 beforeEach(() => {
-  Object.assign(term, { keys: [], selection: "", pasted: [], cleared: 0, selectedAll: 0, addons: [], disposed: [] });
+  Object.assign(term, {
+    keys: [],
+    selection: "",
+    pasted: [],
+    cleared: 0,
+    selectedAll: 0,
+    addons: [],
+    disposed: [],
+    mouse: "none",
+  });
   clip.copyText.mockClear();
   clip.readText.mockReset();
   useSessions.setState({ sessions: {} });
@@ -234,6 +248,36 @@ it("with Right-click pastes on, right-click pastes and Shift+right-click opens t
     el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, shiftKey: true }));
   });
   expect(await screen.findByRole("menu", { name: "Terminal actions" })).toBeInTheDocument();
+});
+
+it("while the program reports the mouse, right-click is the program's; Shift+right-click opens the menu", async () => {
+  const { el } = await view();
+  term.mouse = "vt200";
+  const reads = clip.readText.mock.calls.length;
+  for (const paste of [false, true]) {
+    setSetting({ rightClickPaste: paste });
+    const e = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2 });
+    act(() => void el.dispatchEvent(e));
+    expect(e.defaultPrevented).toBe(false);
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(clip.readText).toHaveBeenCalledTimes(reads);
+  }
+  act(() => {
+    el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, shiftKey: true }));
+  });
+  expect(await screen.findByRole("menu", { name: "Terminal actions" })).toBeInTheDocument();
+  setSetting({ rightClickPaste: false });
+});
+
+it("a terminal that is not up offers no Paste in its menu", async () => {
+  const { id, el } = await view();
+  act(() => useSessions.getState().fail(id, { kind: "Io", message: "gone", details: null } as never));
+  term.selection = "x";
+  await userEvent.pointer({ keys: "[MouseRight]", target: el });
+  const items = menuItems();
+  expect(items).toContain("Copy");
+  expect(items).not.toContain("Paste");
+  expect(items).not.toContain("Paste selection");
 });
 
 it("a refused clipboard read says so", async () => {

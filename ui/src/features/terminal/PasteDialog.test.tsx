@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it } from "vitest";
+import { beforeEach, expect, it, vi } from "vitest";
 import type { HostSummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
@@ -29,6 +29,7 @@ const pasted: string[] = [];
 const open = (hostId: string, label: string) => {
   const id = useSessions.getState().open({ hostId }, label);
   registerPaster(id, (t) => pasted.push(t));
+  useSessions.getState().markUp(id, `back-${id}`);
   return id;
 };
 
@@ -73,4 +74,20 @@ it("a PROD host shows its badge and says so, with no opt-out", () => {
   expect(screen.getByText("PROD")).toBeInTheDocument();
   expect(screen.getByText("This host is tagged PROD.")).toBeInTheDocument();
   expect(screen.queryByRole("checkbox")).toBeNull();
+});
+
+it("focus goes back to the source pane's terminal, whoever had it when the ask opened (the palette, gone by then)", async () => {
+  const id = open("h1", "db");
+  const pane = document.createElement("div");
+  pane.dataset.pane = id;
+  pane.innerHTML = '<textarea class="xterm-helper-textarea"></textarea>';
+  const palette = document.createElement("input");
+  document.body.append(pane, palette);
+  palette.focus();
+  render(<PasteDialog />);
+  act(() => requestPaste(id, "a\nb"));
+  palette.remove();
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  await vi.waitFor(() => expect(pane.querySelector("textarea")).toHaveFocus());
+  pane.remove();
 });

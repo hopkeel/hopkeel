@@ -18,18 +18,21 @@ export function Modal({
   title,
   onClose,
   wide,
+  finalFocus,
   children,
 }: {
   title: string;
   onClose: () => void;
   wide?: boolean;
+  /** Where focus goes on close, when the element that opened it may be gone (Base UI's default). */
+  finalFocus?: () => HTMLElement | boolean;
   children: ReactNode;
 }) {
   return (
     <Dialog.Root open modal={DIALOG_MODAL} onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Backdrop className="dlg-overlay" />
-        <Dialog.Popup className={wide ? "dlg dlg-wide" : "dlg"}>
+        <Dialog.Popup className={wide ? "dlg dlg-wide" : "dlg"} finalFocus={finalFocus}>
           <Dialog.Title>{title}</Dialog.Title>
           {children}
         </Dialog.Popup>

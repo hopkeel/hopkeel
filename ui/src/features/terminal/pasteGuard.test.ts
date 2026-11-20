@@ -27,6 +27,7 @@ const pasted: [string, string][] = [];
 const open = (hostId: string, label: string) => {
   const id = useSessions.getState().open({ hostId }, label);
   registerPaster(id, (t) => pasted.push([id, t]));
+  useSessions.getState().markUp(id, `back-${id}`);
   return id;
 };
 
@@ -137,6 +138,42 @@ it("a broadcast paste asks once, for every target, and then reaches each of them
     [a, "x\ny"],
     [b, "x\ny"],
   ]);
+});
+
+it("the paste goes to the targets it asked about: a target that comes up meanwhile gets nothing", () => {
+  const a = open("h1", "db");
+  const b = splitPane(a, "row", { hostId: "hp" }, "prod-db");
+  registerPaster(b, (t) => pasted.push([b, t]));
+  usePanes.getState().setBroadcast(a, [a, b]);
+  // prod-db is still connecting: the ask names web-1's pane only, with no PROD line.
+  requestPaste(a, "x\ny");
+  expect(usePasteAsk.getState().ask).toMatchObject({ panes: 1, prod: false });
+  useSessions.getState().markUp(b, "back-b");
+  answerPaste(true, false);
+  expect(pasted).toEqual([[a, "x\ny"]]);
+});
+
+it("a target that dropped while asking is skipped", () => {
+  const a = open("h1", "db");
+  const b = splitPane(a, "row", { hostId: "h2" }, "web");
+  registerPaster(b, (t) => pasted.push([b, t]));
+  useSessions.getState().markUp(b, "back-b");
+  usePanes.getState().setBroadcast(a, [a, b]);
+  requestPaste(a, "x\ny");
+  expect(usePasteAsk.getState().ask).toMatchObject({ panes: 2 });
+  useSessions.getState().fail(b, { kind: "Io", message: "gone", details: null } as never);
+  answerPaste(true, false);
+  expect(pasted).toEqual([[a, "x\ny"]]);
+});
+
+it("a terminal that is not up takes no paste and asks nothing", () => {
+  const id = useSessions.getState().open({ hostId: "h1" }, "db");
+  const paste = vi.fn();
+  registerPaster(id, paste);
+  requestPaste(id, "a\nb");
+  requestPaste(id, "ls");
+  expect(usePasteAsk.getState().ask).toBeNull();
+  expect(paste).not.toHaveBeenCalled();
 });
 
 it("a second paste while one is asking replaces it", () => {

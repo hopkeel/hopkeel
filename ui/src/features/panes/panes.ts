@@ -277,8 +277,12 @@ export function registerPaster(id: string, paste: (text: string) => void) {
  * pane's brackets reach a shell that did not ask for them. Each terminal's paste then writes to its own backend.
  */
 export function pasteInput(from: string, text: string) {
-  pasters.get(from)?.(text);
-  for (const t of otherTargets(from)) pasters.get(t)?.(text);
+  pasteTo([from, ...otherTargets(from)], text);
+}
+/** Pastes into exactly `ids`, those still up: a paste the user agreed to reaches only the panes it named. */
+export function pasteTo(ids: readonly string[], text: string) {
+  const { sessions } = useSessions.getState();
+  for (const id of ids) if (sessions[id]?.state === "up") pasters.get(id)?.(text);
 }
 /** The tab's other broadcast targets whose session is up, when `from` is a target; else none. */
 export function otherTargets(from: string): string[] {

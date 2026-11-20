@@ -322,6 +322,10 @@ const activeTerm = () => {
   const tab = activeTab();
   return tab ? termActions(focusedOf(tab) ?? tab) : undefined;
 };
+const activeUp = () => {
+  const tab = activeTab();
+  return !!tab && useSessions.getState().sessions[focusedOf(tab) ?? tab]?.state === "up";
+};
 for (const [id, title, act] of [
   ["copy", "Copy terminal selection", "copy"],
   ["paste", "Paste into terminal", "paste"],
@@ -332,7 +336,8 @@ for (const [id, title, act] of [
     id: `term.${id}`,
     title,
     keywords: ["terminal", "clipboard", "text"],
-    hidden: () => !activeTerm(),
+    // Paste only into a terminal that is up: an idle or closed one drops input.
+    hidden: () => !activeTerm() || (id === "paste" && !activeUp()),
     ...(id === "copy"
       ? {
           disabled: () => !activeTerm()?.hasSelection(),

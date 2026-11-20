@@ -556,7 +556,9 @@ A suppression uses the directive syntax and always carries a reason after `--`:
     second array of the same items.
   - **Terminal.** Copy, Paste, Paste selection (only with a selection), Select all, Clear, Find…, then the tab's
     Split right / Split down / Broadcast… and the pane's Move items (P97). With Settings › Terminal › "Right-click
-    pastes" on, right-click pastes and Shift+right-click opens the menu. The shell's own keys still win (A-06): only
+    pastes" on, right-click pastes and Shift+right-click opens the menu. While the program in the terminal reports
+    the mouse, a plain right-click is the program's (no menu, no paste) and Shift+right-click opens the menu, so the
+    program's pointer wins as its keys do. The shell's own keys still win (A-06): only
     Shift+F10 and the Menu key open it from the keyboard, and a hint shows only a key that works there (⌘C / ⌘V on
     macOS, the find key). Copy, Paste, Select all and Clear are also palette commands.
 

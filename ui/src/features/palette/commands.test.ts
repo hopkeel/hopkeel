@@ -102,6 +102,9 @@ it("the terminal text menu's Copy, Paste, Select all and Clear are in the palett
     find: () => did.push("find"),
   });
   useUi.setState({ active: id });
+  // Still connecting: a paste would be dropped, so it is not offered.
+  expect(find("Paste into terminal")).toBeUndefined();
+  useSessions.getState().markUp(id, "back-1");
   expect(find("Copy terminal selection")?.disabled?.()).toBe(true);
   expect(find("Copy terminal selection")?.note?.()).toBe("Select text first");
   selected = true;
