@@ -392,6 +392,29 @@
       });
     });
 
+    // 4e. Unreachable controls: a button cut off by an ancestor that clips (overflow hidden or clip) with no scroller
+    // between them, so it can be neither seen nor scrolled to (an overlay's actions in a short split pane).
+    all
+      .filter(function (el) {
+        return el.matches("button,[role=button],a[href]") && !el.closest(".xterm");
+      })
+      .forEach(function (el) {
+        var r = el.getBoundingClientRect();
+        for (var p = el.parentElement; p && p !== document.body; p = p.parentElement) {
+          var cs = getComputedStyle(p);
+          var scrolls =
+            (/auto|scroll/.test(cs.overflowY) && p.scrollHeight > p.clientHeight + 1) ||
+            (/auto|scroll/.test(cs.overflowX) && p.scrollWidth > p.clientWidth + 1);
+          if (scrolls) return;
+          if (/hidden|clip/.test(cs.overflowY + cs.overflowX)) {
+            var b = p.getBoundingClientRect();
+            if (r.bottom > b.bottom + 1 || r.top < b.top - 1 || r.right > b.right + 1 || r.left < b.left - 1)
+              add("UNREACHABLE", el, "cut off by " + name(p).slice(0, 60) + " with nothing to scroll");
+            return;
+          }
+        }
+      });
+
     // 5. Title bar: vertical centres and class clashes
     [].forEach.call(root.querySelectorAll(".ht-bar"), function (bar) {
       function c(el) {

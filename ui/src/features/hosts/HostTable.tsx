@@ -1,5 +1,5 @@
 import { Menu } from "@base-ui/react/menu";
-import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { HostSummary } from "../../bindings";
 import { claimMenu, menuReplaced, releaseMenu, viaBackdrop } from "../../app/menus";
 import { OS_DROP_ATTR } from "../../app/platform";
@@ -75,6 +75,8 @@ export function HostTable(p: Props) {
   // Where a right-click opened the row menu; null when ⋯ (or the keyboard) opened it at the trigger.
   const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
   const closeMenu = () => setMenuFor(null);
+  // R-05: unmounted while its menu is open, it gives the menu registry back.
+  useEffect(() => (menuFor ? () => releaseMenu(`host:${menuFor}`) : undefined), [menuFor]);
   const anchor = useRef(0);
   const rows = useRef<(HTMLElement | null)[]>([]);
   const triggers = useRef<Record<string, HTMLButtonElement | null>>({});

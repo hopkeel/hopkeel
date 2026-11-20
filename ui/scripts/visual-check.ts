@@ -31,6 +31,9 @@ const SCENES: [string, number, number, string?][] = [
   ["connect-lost-split", 1400, 820],
   ["connect-retry-split", 1400, 820],
   ["connect-gaveup-split", 1400, 820],
+  // A stacked split's ~250 px pane: the overlay's actions are in view or scroll into it.
+  ["connect-lost-stacked", 1400, 600],
+  ["connect-gaveup-stacked", 1400, 600],
   ["xfer", 1400, 820],
   ["xfer-strip", 1400, 820],
   ["xfer-done", 1400, 820],
@@ -83,11 +86,13 @@ const MUST = [
   'SQUEEZED: div "squeezed list"',
   'FRACTIONAL: div[role=dialog] "frac dialog"',
   'FIELDH: select "tall pick"',
+  'UNREACHABLE: button "Cut off"',
 ];
 const MUST_NOT = [
   'OVERLAP: button "Row"',
   'FRACTIONAL: div[role=dialog] "whole dialog"',
   'FIELDH: select "even pick"',
+  'UNREACHABLE: button "Scrolled to"',
   'CLIP: span "ellipsis',
   'CLIP: button "Scrolls"',
 ];

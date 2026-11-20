@@ -77,6 +77,8 @@ export function Tabs({
   const [menu, setMenu] = useState<TabMenuTarget | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = () => setMenuOpen(false);
+  // R-05: unmounted while its menu is open, it gives the menu registry back.
+  useEffect(() => (menuOpen ? () => releaseMenu("tabs") : undefined), [menuOpen]);
   const list = useRef<HTMLDivElement>(null);
   const [peek, setPeek] = useState<Peek | null>(null);
   // Fixed position from the tab's rect: the scrolling tablist would clip an absolute child.

@@ -39,6 +39,8 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
   const state = useLocalState();
   const [menu, setMenu] = useState(false);
   const closeMenu = () => setMenu(false);
+  // R-05: unmounted while its menu is open, it gives the menu registry back.
+  useEffect(() => (menu ? () => releaseMenu("local") : undefined), [menu]);
   const trigger = useRef<HTMLButtonElement>(null);
   // A failed fetch at startup is retried when the row comes back on screen.
   useEffect(loadLocalInfo, []);

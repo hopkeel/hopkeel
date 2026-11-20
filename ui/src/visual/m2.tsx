@@ -88,12 +88,13 @@ function connect(scene: string): Scene {
   const id = st().open({ hostId: "h-prod-db" }, "prod-db");
   up(id, ["bastion-eu", "db-jump", "prod-db"]);
   st().markUp(id, "b1");
-  if (scene.endsWith("-split")) {
-    const sib = splitPane(id, "row", { hostId: "h-staging" }, "staging-web");
+  if (scene.endsWith("-split") || scene.endsWith("-stacked")) {
+    const dir = scene.endsWith("-stacked") ? "column" : "row";
+    const sib = splitPane(id, dir, { hostId: "h-staging" }, "staging-web");
     up(sib, ["jump-stg", "staging-web"]);
     st().markUp(sib, "b2");
   }
-  const mode = scene.replace(/^connect-/, "").replace(/-split$/, "");
+  const mode = scene.replace(/^connect-/, "").replace(/-(split|stacked)$/, "");
   return {
     focus: id,
     after: (ready) => {
@@ -402,7 +403,7 @@ export function m2Scene(scene: string): Scene | null {
   if (scene === "fields") return fields();
   if (scene === "toasts") return toasts();
   if (scene.startsWith("flyover-")) return flyover(scene);
-  if (/^connect-(lost|retry|gaveup)(-split)?$/.test(scene)) return connect(scene);
+  if (/^connect-(lost|retry|gaveup)(-split|-stacked)?$/.test(scene)) return connect(scene);
   if (scene.startsWith("xfer")) return transfers(scene);
   if (scene === "status-keys") return keySteps();
   if (scene === "status-run") return runTab();

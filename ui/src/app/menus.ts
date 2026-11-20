@@ -1,4 +1,4 @@
-import { useId, useState, type MouseEvent } from "react";
+import { useEffect, useId, useState, type MouseEvent } from "react";
 
 // The open menu: its key and how to close it.
 let current: { key: string; close: () => void } | null = null;
@@ -28,6 +28,8 @@ export const menuReplaced = (key: string) => current !== null && current.key !==
 export function useMenu(onOpen?: () => void) {
   const key = useId();
   const [open, setOpen] = useState(false);
+  // R-05: a menu unmounted while open (its row deleted, its tab closed) gives the registry back.
+  useEffect(() => () => releaseMenu(key), [key]);
   const onOpenChange = (o: boolean) => {
     if (o) {
       claimMenu(key, () => setOpen(false));

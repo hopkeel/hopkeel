@@ -1,4 +1,12 @@
-import { useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
 import { claimMenu, releaseMenu, viaBackdrop } from "../../app/menus";
 import { useHosts } from "../../state/hosts";
 import { FOLDER_MIME } from "./HostTable";
@@ -85,6 +93,8 @@ export function FolderTree({
   const [menuAt, setMenuAt] = useState<TreeMenuAt | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const closeMenu = () => setMenuOpen(false);
+  // R-05: unmounted while its menu is open, it gives the menu registry back.
+  useEffect(() => (menuOpen ? () => releaseMenu("tree") : undefined), [menuOpen]);
   /** Opens the menu for `path` if it has anything to offer there; true when it did. */
   const openMenu = (at: TreeMenuAt) => {
     if (!clip || !treeMenuHasItems(clip, at.path)) return false;

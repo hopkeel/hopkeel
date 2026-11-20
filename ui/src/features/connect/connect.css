@@ -6,6 +6,7 @@
   inset: 0;
   z-index: 2;
   overflow: hidden;
+  container-type: size; /* a short pane drops the route drawing (below) */
   background: var(--term-bg);
   color: var(--text);
 }
@@ -75,10 +76,15 @@
 /* Whole pixels at any size (P92), as .dlg: a known width centred with round(), a rounded fixed top. Centring on
    the content's height (translate or margins) lands on half pixels and WebKitGTK blurs the text. */
 .co-center {
+  /* 20% of the pane, less when it is short (a stacked split): its actions stay in view where they can. */
+  --co-top: round(down, clamp(12px, (100% - 300px) / 2, 20%), 1px);
   position: absolute;
-  top: max(24px, round(down, 20%, 1px));
+  top: var(--co-top);
   left: round(down, calc(50% - min(450px, 50% - 24px)), 1px);
   width: min(900px, calc(100% - 48px));
+  /* Too short for all of it: it scrolls inside the pane (the overlay itself clips), as .dlg does. */
+  max-height: calc(100% - var(--co-top) - 16px);
+  overflow: auto;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -88,6 +94,12 @@
   width: 100%;
   height: auto;
   overflow: visible;
+}
+/* A short pane (a stacked split): the hop list still says which hop failed, and the actions stay in view. */
+@container (max-height: 360px) {
+  .co-route {
+    display: none;
+  }
 }
 .co-text {
   display: flex;
@@ -105,10 +117,9 @@
   margin: 0;
   color: var(--text-dim);
 }
-/* Below the text, out of the centred block, so the route sits where the board draws it. */
+/* Below the text, in the block: the block is no longer centred on its height (P92), and in flow the actions scroll
+   with it in a short pane. */
 .co-actions {
-  position: absolute;
-  top: calc(100% + 20px);
   display: flex;
   gap: 8px;
 }
