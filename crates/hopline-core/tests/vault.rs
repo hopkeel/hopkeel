@@ -1743,10 +1743,12 @@ fn delete_hosts_ignores_duplicates_and_makes_one_commit() {
 
 mod signed {
     use super::*;
+    use hopline_core::change::{embed, FileHash, Manifest};
     use hopline_core::change::{extract, Kind, Signed, Signer};
     use hopline_core::crypto::KeyStore;
-    use hopline_core::policy::{creator_of, readers_of, Grant, Level, Member, Role};
+    use hopline_core::policy::{creator_of, readers_of, Device, Grant, Level, Member, Role};
     use hopline_core::store::ChangeId;
+    use hopline_core::store::{GitStore, VaultStore};
     use secrecy::SecretString;
     use sha2::{Digest, Sha256};
     use std::collections::BTreeSet;
@@ -2258,5 +2260,115 @@ mod signed {
             creator_of(v.policy(), s, &merge, &path).unwrap(),
             Some(ks.person())
         );
+    }
+
+    /// Commit `path` as it is on disk, with a manifest signed by `who`; `tamper` edits the
+    /// manifest before it is signed.
+    fn signed_commit(
+        store: &mut GitStore,
+        root: &Path,
+        vault: EntityId,
+        who: &KeyStore,
+        path: &str,
+        tamper: fn(&mut Manifest),
+    ) -> ChangeId {
+        let mut m = Manifest {
+            format: 1,
+            kind: Kind::Change,
+            vault,
+            person: who.person(),
+            device: who.device_id(),
+            time: 1,
+            summary: "s".into(),
+            parents: store.head().unwrap().into_iter().map(|c| c.0).collect(),
+            files: vec![FileHash {
+                path: path.into(),
+                sha256: fs::read(root.join(path)).ok().map(|b| hex(&b)),
+            }],
+            endorses: None,
+        };
+        tamper(&mut m);
+        let signed = Signed::sign(m, who).unwrap();
+        store
+            .commit(&[PathBuf::from(path)], &embed("s", &signed), None)
+            .unwrap()
+    }
+
+    #[test]
+    fn creator_is_the_oldest_signed_change_bound_to_its_commit() {
+        let d = TempDir::new().unwrap();
+        let (_k1, alice) = keys();
+        let (_k2, mallory) = keys();
+        let mut v = Vault::create(d.path(), "team", signer(&alice)).unwrap();
+        v.anchor_if_needed(&alice.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        v.put_members(&Member {
+            id: mallory.person(),
+            slug: "mallory".into(),
+            name: "Mallory".into(),
+            role: Role::Member,
+            recovery: mallory.recovery_recipient().to_string(),
+            devices: vec![Device {
+                id: mallory.device_id(),
+                name: "m".into(),
+                age: mallory.device_recipient().to_string(),
+                ssh: mallory.signing_public_key().to_openssh().unwrap(),
+                added: 1,
+                added_by: None,
+            }],
+        })
+        .unwrap();
+        let (id, _) = v
+            .put_secret(SecretString::from("x"), &[alice.device_recipient()])
+            .unwrap();
+        let (policy, vid) = (v.policy().clone(), v.id());
+        let alices = v.store().unwrap().head().unwrap().unwrap();
+        let alices_message = v.store().unwrap().message(&alices).unwrap();
+        drop(v);
+        let mut store = GitStore::open(d.path()).unwrap();
+
+        // Mallory deletes Alice's unreferenced secret and re-adds the same ciphertext.
+        let path = format!("secrets/{id}.age");
+        let bytes = fs::read(d.path().join(&path)).unwrap();
+        fs::remove_file(d.path().join(&path)).unwrap();
+        signed_commit(&mut store, d.path(), vid, &mallory, &path, |_| {});
+        fs::write(d.path().join(&path), &bytes).unwrap();
+        let head = signed_commit(&mut store, d.path(), vid, &mallory, &path, |_| {});
+        assert_eq!(
+            creator_of(&policy, &store, &head, &path).unwrap(),
+            Some(alice.person())
+        );
+
+        // Manifests not bound to their commit are not attributed: wrong parents, wrong hash,
+        // or Alice's manifest copied onto another commit.
+        let tampers: [fn(&mut Manifest); 2] = [
+            |m| m.parents.clear(),
+            |m| m.files[0].sha256 = Some("00".repeat(32)),
+        ];
+        for tamper in tampers {
+            let p = format!("secrets/{}.age", EntityId::new());
+            fs::write(d.path().join(&p), b"y").unwrap();
+            let head = signed_commit(&mut store, d.path(), vid, &alice, &p, tamper);
+            assert_eq!(creator_of(&policy, &store, &head, &p).unwrap(), None);
+        }
+        let p = format!("secrets/{}.age", EntityId::new());
+        fs::write(d.path().join(&p), b"z").unwrap();
+        let head = store
+            .commit(&[PathBuf::from(&p)], &alices_message, None)
+            .unwrap();
+        assert_eq!(creator_of(&policy, &store, &head, &p).unwrap(), None);
+
+        // A manifest that does not parse is an error, not silence.
+        let p = format!("secrets/{}.age", EntityId::new());
+        fs::write(d.path().join(&p), b"w").unwrap();
+        let head = store
+            .commit(
+                &[PathBuf::from(&p)],
+                "x\n\n-----BEGIN HOPLINE CHANGE-----\nnot toml [\n-----END HOPLINE CHANGE-----\n",
+                None,
+            )
+            .unwrap();
+        assert!(creator_of(&policy, &store, &head, &p).is_err());
     }
 }

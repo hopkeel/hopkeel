@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use sha2::Digest;
+
 use super::access::{Level, Policy, Role};
 use super::refs::{Index, Node};
 use super::Tree;
@@ -56,31 +58,43 @@ pub fn readers_of(
     Ok(out.into_values().collect())
 }
 
-/// The person whose signed change most recently added `path` as of `at`: the newest change in
-/// which the file appears and none of its parents has it. None when that change carries no
-/// manifest, or one whose signature does not verify against the device `p` lists for it.
+/// The person who first added `path` as of `at`: the OLDEST change in which the file appears
+/// while no parent has it and that carries a manifest bound to that change (listing `path` with
+/// the change's own sha256 of it, and the change's own parents). Unsigned or unbound changes
+/// are skipped, so deleting and re-adding a file, or copying a manifest onto another change,
+/// never makes someone its creator. None when no such change exists or its signature does not
+/// verify against the device `p` lists for it; a manifest that does not parse is an error.
 pub fn creator_of(
     p: &Policy,
     store: &dyn VaultStore,
     at: &ChangeId,
     path: &str,
 ) -> Result<Option<EntityId>> {
-    for c in store.range(None, at)?.iter().rev() {
-        if store.read_at(c, path)?.is_none() {
+    for c in store.range(None, at)? {
+        let Some(bytes) = store.read_at(&c, path)? else {
             continue;
-        }
-        // Added here only if no parent had it: a merge that brings it in is not its creator.
+        };
+        let parents = store.parents(&c)?;
         let mut existed = false;
-        for parent in store.parents(c)? {
-            existed |= store.read_at(&parent, path)?.is_some();
+        for parent in &parents {
+            existed |= store.read_at(parent, path)?.is_some();
         }
         if existed {
             continue;
         }
-        let Some(Ok(signed)) = extract(&store.message(c)?) else {
-            return Ok(None);
+        let signed = match extract(&store.message(&c)?) {
+            None => continue,
+            Some(s) => s?,
         };
         let m = &signed.manifest;
+        let sha = data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(&bytes));
+        let bound = m.parents.iter().eq(parents.iter().map(|x| &x.0))
+            && m.files
+                .iter()
+                .any(|f| f.path == path && f.sha256.as_deref() == Some(sha.as_str()));
+        if !bound {
+            continue;
+        }
         let verified = p
             .member(m.person)
             .and_then(|x| x.devices.iter().find(|d| d.id == m.device))

@@ -207,11 +207,12 @@ impl Policy {
 
     /// Every area a grant names that lies strictly below `area`.
     pub(super) fn areas_below(&self, area: &str) -> Vec<String> {
+        let area = normalise(area);
         let mut out: Vec<String> = self
             .grants
             .iter()
             .map(|g| normalise(&g.area))
-            .filter(|a| a.len() > area.len() && a.starts_with(area))
+            .filter(|a| a.len() > area.len() && a.starts_with(&area))
             .collect();
         out.sort();
         out.dedup();
@@ -223,9 +224,11 @@ pub(super) fn same_key(ssh: &str, key: &ssh_key::PublicKey) -> bool {
     ssh_key::PublicKey::from_openssh(ssh).is_ok_and(|k| k.key_data() == key.key_data())
 }
 
-/// `"prod"` and `"prod/"` are the same area; `""` is the root.
-fn normalise(area: &str) -> String {
-    let a = area.trim_end_matches('/');
+/// `"prod"`, `"prod/"` and `"Prod/"` are the same area (case-folded, as a case-insensitive
+/// checkout would put them in one directory); `""` is the root.
+pub(super) fn normalise(area: &str) -> String {
+    let a = area.trim_end_matches('/').to_lowercase();
+    let a = a.as_str();
     if a.is_empty() {
         String::new()
     } else {

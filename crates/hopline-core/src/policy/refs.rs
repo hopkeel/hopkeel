@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use super::access::Policy;
+use super::access::{normalise, Policy};
 use super::Tree;
 use crate::model::*;
 use crate::vault::paths::{FOLDER_SETTINGS_FILE, HOSTS_DIR, IDENTITIES_DIR, KEYS_DIR};
@@ -35,9 +35,9 @@ pub(super) fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Option<T> {
 /// The area of host folder `segs`: `"prod/databases/"`. None (admins only) for the root and for
 /// a top-level folder named `snippets` or `views`, whose area names belong to those kinds.
 pub(super) fn host_area(segs: &[String]) -> Option<String> {
-    match segs.first().map(String::as_str) {
+    match segs.first().map(|s| s.to_lowercase()).as_deref() {
         None | Some("snippets" | "views") => None,
-        Some(_) => Some(format!("{}/", segs.join("/"))),
+        Some(_) => Some(normalise(&segs.join("/"))),
     }
 }
 
@@ -109,37 +109,27 @@ impl Index {
                 .hosts
                 .iter()
                 .filter(|(_, h)| h.id == *id)
-                .flat_map(|(_, h)| {
-                    let mut out = settings(h.identity, h.jump.as_deref(), h.secret_ids());
-                    out.push(Node::Known(
-                        h.hostname.to_ascii_lowercase(),
-                        h.port.unwrap_or(22),
-                    ));
-                    out
-                })
+                .flat_map(|(_, h)| host_refs(h))
                 .collect(),
-            Node::Identity(id) => self.identities.get(id).map_or_else(Vec::new, |i| {
-                let auth = match i.auth {
-                    AuthMethod::Password { secret } => Some(Node::Secret(secret)),
-                    AuthMethod::Key { key } => Some(Node::Key(key)),
-                    _ => None,
-                };
-                auth.into_iter()
-                    .chain(i.totp.as_ref().map(|t| Node::Secret(t.secret)))
-                    .collect()
-            }),
-            Node::Key(id) => self.keys.get(id).map_or_else(Vec::new, |k| {
-                std::iter::once(k.secret)
-                    .chain(k.passphrase)
-                    .map(Node::Secret)
-                    .collect()
-            }),
+            Node::Identity(id) => self.identities.get(id).map_or_else(Vec::new, identity_refs),
+            Node::Key(id) => self.keys.get(id).map_or_else(Vec::new, key_refs),
             Node::Secret(_) | Node::Known(..) => vec![],
         }
     }
 
+    /// Whether this tree holds the host, identity or key `n` (secrets and `known_hosts` are not
+    /// indexed: false).
+    pub(super) fn has(&self, n: &Node) -> bool {
+        match n {
+            Node::Host(id) => self.hosts.iter().any(|(_, h)| h.id == *id),
+            Node::Identity(id) => self.identities.contains_key(id),
+            Node::Key(id) => self.keys.contains_key(id),
+            Node::Secret(_) | Node::Known(..) => false,
+        }
+    }
+
     /// Everything reachable from `start`, `jump` cycles included.
-    fn reach(&self, start: Vec<Node>) -> HashSet<Node> {
+    pub(super) fn reach(&self, start: Vec<Node>) -> HashSet<Node> {
         let mut seen = HashSet::new();
         let mut todo = start;
         while let Some(n) = todo.pop() {
@@ -174,8 +164,36 @@ impl Index {
     }
 }
 
+/// What a host file references itself: its settings and its address (for `known_hosts`).
+pub(super) fn host_refs(h: &Host) -> Vec<Node> {
+    let mut out = settings(h.identity, h.jump.as_deref(), h.secret_ids());
+    out.push(Node::Known(
+        h.hostname.to_ascii_lowercase(),
+        h.port.unwrap_or(22),
+    ));
+    out
+}
+
+pub(super) fn identity_refs(i: &Identity) -> Vec<Node> {
+    let auth = match i.auth {
+        AuthMethod::Password { secret } => Some(Node::Secret(secret)),
+        AuthMethod::Key { key } => Some(Node::Key(key)),
+        _ => None,
+    };
+    auth.into_iter()
+        .chain(i.totp.as_ref().map(|t| Node::Secret(t.secret)))
+        .collect()
+}
+
+pub(super) fn key_refs(k: &SshKey) -> Vec<Node> {
+    std::iter::once(k.secret)
+        .chain(k.passphrase)
+        .map(Node::Secret)
+        .collect()
+}
+
 /// The references a host or folder settings file makes itself (not its address).
-fn settings(
+pub(super) fn settings(
     identity: Option<EntityId>,
     jump: Option<&[EntityId]>,
     secrets: Vec<EntityId>,

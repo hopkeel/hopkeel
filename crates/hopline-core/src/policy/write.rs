@@ -2,15 +2,20 @@
 
 use std::collections::HashSet;
 
+use serde::Deserialize;
+
 use super::access::{same_key, Device, Level, Member, Policy, Role};
-use super::refs::{folder_areas, host_area, parse, Index, Node};
+use super::refs::{
+    folder_areas, host_area, host_refs, identity_refs, key_refs, parse, settings, Index, Node,
+};
 use super::{Tree, MEMBERS_DIR};
 use crate::model::*;
 use crate::vault::paths::*;
 use crate::Result;
 
 /// Whether `signer` (signing with `signer_device`) may change `path` from its `before` content
-/// to its `after` content; a deletion is a write of the path. The full M3-R7 rule:
+/// to its `after` content; a deletion is a write of the path. Admins (by `p`, not by the
+/// `signer` argument) may write anything. For everyone else, the full M3-R7 rule:
 /// - `hosts/<folder>/…` needs editor on the folder; its `_folder.toml` also needs editor on
 ///   every area below with a rule of its own (they inherit the settings). The root folder, and a
 ///   top-level folder named `snippets` or `views`, are admins only.
@@ -20,8 +25,17 @@ use crate::Result;
 /// - `identities/`, `keys/`, `known_hosts/`, `secrets/` need editor on the area of every host
 ///   or folder settings that reach the file, before and after; a file nothing reaches needs any
 ///   editor grant.
-/// - `.hopline/members/<x>.toml`: admins, or the person in it changing only their devices,
-///   signed by one of their existing devices. Everything else needs admin.
+/// - `.hopline/members/<x>.toml`: the person in it changing only their devices, signed by one
+///   of their existing devices. Everything else needs admin.
+///
+/// On top of that, for a non-admin:
+/// - What a host, folder settings, identity or key file newly reaches (through every reference,
+///   jumps included) must pass the test a direct edit of each newly reached file would face,
+///   ignoring this file's own old references; a newly reached jump host needs editor on its
+///   folder. Something not in the tree before is free to reference.
+/// - An entity id the file carries that another file of its kind already carries: that file
+///   must also be writable by the signer (the loader drops every file of a duplicated id).
+/// - A path that equals another existing path but for case is refused.
 pub fn may_write(
     p: &Policy,
     signer: &Member,
@@ -30,23 +44,43 @@ pub fn may_write(
     before: &dyn Tree,
     after: &dyn Tree,
 ) -> Result<bool> {
-    if signer.role == Role::Admin {
+    check(p, signer, signer_device, path, before, after, true)
+}
+
+fn check(
+    p: &Policy,
+    signer: &Member,
+    signer_device: &Device,
+    path: &str,
+    before: &dyn Tree,
+    after: &dyn Tree,
+    dups: bool,
+) -> Result<bool> {
+    if p.member(signer.id).is_some_and(|m| m.role == Role::Admin) {
         return Ok(true);
     }
-    let editor = |area: &str| p.level(signer.id, area) == Level::Editor;
-    let all_editor =
-        |areas: Option<Vec<String>>| areas.is_some_and(|a| a.iter().all(|a| editor(a)));
+    let rule = Rule { p, who: signer.id };
     let Some((top, rest)) = path.split_once('/') else {
         return Ok(false);
     };
     let mut segs: Vec<String> = rest.split('/').map(str::to_owned).collect();
     let file = segs.pop().unwrap_or_default();
-    Ok(match top {
-        HOSTS_DIR if file == FOLDER_SETTINGS_FILE => all_editor(folder_areas(p, &segs)),
-        HOSTS_DIR => host_area(&segs).is_some_and(|a| editor(&a)),
+    if after.read(path)?.is_some() {
+        let folded = path.to_lowercase();
+        if after
+            .list()?
+            .iter()
+            .any(|q| q != path && q.to_lowercase() == folded)
+        {
+            return Ok(false);
+        }
+    }
+    let base = match top {
+        HOSTS_DIR if file == FOLDER_SETTINGS_FILE => rule.all_editor(folder_areas(p, &segs)),
+        HOSTS_DIR => host_area(&segs).is_some_and(|a| rule.editor(&a)),
         SNIPPETS_DIR | VIEWS_DIR => {
             let dir = path.rsplit_once('/').map_or("", |(d, _)| d);
-            editor(&format!("{dir}/"))
+            rule.editor(&format!("{dir}/"))
         }
         TUNNELS_DIR => {
             let mut ok = true;
@@ -60,7 +94,7 @@ pub fn may_write(
                     (None, Some(f)) => folder_areas(p, f.segments()),
                     (None, None) => None,
                 };
-                ok &= all_editor(areas);
+                ok &= rule.all_editor(areas);
             }
             ok
         }
@@ -73,21 +107,189 @@ pub fn may_write(
             for t in [before, after] {
                 for areas in Index::of(t)?.referrers(p, &targets) {
                     reached = true;
-                    if !all_editor(areas) {
+                    if !rule.all_editor(areas) {
                         return Ok(false);
                     }
                 }
             }
-            reached
-                || p.grants
-                    .iter()
-                    .any(|g| g.person == signer.id && g.level == Level::Editor)
+            reached || rule.any_editor()
         }
         ".hopline" if path.starts_with(&format!("{MEMBERS_DIR}/")) => {
             own_devices_only(p, signer, signer_device, path, before, after)?
         }
         _ => false,
-    })
+    };
+    Ok(base
+        && new_reach_ok(&rule, top, &file, path, before, after)?
+        && (!dups || ids_ok(p, signer, signer_device, top, &file, path, before, after)?))
+}
+
+/// The signer's levels.
+struct Rule<'a> {
+    p: &'a Policy,
+    who: EntityId,
+}
+
+impl Rule<'_> {
+    fn editor(&self, area: &str) -> bool {
+        self.p.level(self.who, area) == Level::Editor
+    }
+    /// Editor on every area; None (admins only) is never.
+    fn all_editor(&self, areas: Option<Vec<String>>) -> bool {
+        areas.is_some_and(|a| a.iter().all(|a| self.editor(a)))
+    }
+    fn any_editor(&self) -> bool {
+        self.p
+            .grants
+            .iter()
+            .any(|g| g.person == self.who && g.level == Level::Editor)
+    }
+}
+
+/// What a file references itself, from its content.
+fn direct_refs(top: &str, file: &str, bytes: &[u8]) -> Vec<Node> {
+    let refs = match top {
+        HOSTS_DIR if file == FOLDER_SETTINGS_FILE => parse::<FolderSettings>(bytes)
+            .map(|s| settings(s.identity, s.jump.as_deref(), s.secret_ids())),
+        HOSTS_DIR => parse::<Host>(bytes).as_ref().map(host_refs),
+        IDENTITIES_DIR => parse::<Identity>(bytes).as_ref().map(identity_refs),
+        KEYS_DIR => parse::<SshKey>(bytes).as_ref().map(key_refs),
+        _ => None,
+    };
+    refs.unwrap_or_default()
+}
+
+/// The before tree without one file: who else references a node.
+struct Without<'a> {
+    tree: &'a dyn Tree,
+    path: &'a str,
+}
+
+impl Tree for Without<'_> {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        if path == self.path {
+            return Ok(None);
+        }
+        self.tree.read(path)
+    }
+    fn list(&self) -> Result<Vec<String>> {
+        let mut all = self.tree.list()?;
+        all.retain(|p| p != self.path);
+        Ok(all)
+    }
+}
+
+/// Everything the file reaches after the change that it did not reach before must pass the
+/// test a direct edit of it would face (other referrers in the before tree, this file aside); a
+/// newly reached jump host needs editor on its folder. Nodes new to the tree are free.
+fn new_reach_ok(
+    rule: &Rule<'_>,
+    top: &str,
+    file: &str,
+    path: &str,
+    before: &dyn Tree,
+    after: &dyn Tree,
+) -> Result<bool> {
+    let refs = |t: &dyn Tree| -> Result<Vec<Node>> {
+        Ok(t.read(path)?
+            .map(|b| direct_refs(top, file, &b))
+            .unwrap_or_default())
+    };
+    let now = refs(after)?;
+    if now.is_empty() {
+        return Ok(true);
+    }
+    let old = Index::of(before)?;
+    let had = old.reach(refs(before)?);
+    let new: Vec<Node> = Index::of(after)?
+        .reach(now)
+        .into_iter()
+        .filter(|n| !had.contains(n))
+        .collect();
+    if new.is_empty() {
+        return Ok(true);
+    }
+    let others = Index::of(&Without { tree: before, path })?;
+    for n in new {
+        let ok = match &n {
+            Node::Host(h) => !old.has(&n) || rule.all_editor(old.host_areas(*h)),
+            _ => {
+                let referrers = others.referrers(rule.p, &HashSet::from([n.clone()]));
+                if referrers.is_empty() {
+                    let existed = match &n {
+                        Node::Secret(id) => {
+                            before.read(&format!("{SECRETS_DIR}/{id}.age"))?.is_some()
+                        }
+                        _ => old.has(&n),
+                    };
+                    !existed || rule.any_editor()
+                } else {
+                    referrers.into_iter().all(|a| rule.all_editor(a))
+                }
+            }
+        };
+        if !ok {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+#[derive(Deserialize)]
+struct IdOnly {
+    id: EntityId,
+}
+
+/// Every other file of this kind carrying the same id must be one the signer may write too.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "it re-enters `check` for the other file, which needs the whole context"
+)]
+fn ids_ok(
+    p: &Policy,
+    signer: &Member,
+    device: &Device,
+    top: &str,
+    file: &str,
+    path: &str,
+    before: &dyn Tree,
+    after: &dyn Tree,
+) -> Result<bool> {
+    let kinds = [
+        HOSTS_DIR,
+        TUNNELS_DIR,
+        SNIPPETS_DIR,
+        VIEWS_DIR,
+        IDENTITIES_DIR,
+        KEYS_DIR,
+        KNOWN_HOSTS_DIR,
+    ];
+    if !kinds.contains(&top) || file == FOLDER_SETTINGS_FILE {
+        return Ok(true);
+    }
+    let id_of = |q: &str| -> Result<Option<EntityId>> {
+        Ok(after
+            .read(q)?
+            .and_then(|b| parse::<IdOnly>(&b))
+            .map(|x| x.id))
+    };
+    let Some(id) = id_of(path)? else {
+        return Ok(true);
+    };
+    let prefix = format!("{top}/");
+    for q in after.list()? {
+        let same_kind = q.starts_with(&prefix)
+            && q.ends_with(".toml")
+            && !q.ends_with(&format!("/{FOLDER_SETTINGS_FILE}"));
+        if q != path
+            && same_kind
+            && id_of(&q)? == Some(id)
+            && !check(p, signer, device, &q, before, after, false)?
+        {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// The node a derived file stands for, from its content (a secret: from its file name).
@@ -214,7 +416,13 @@ mod tests {
             level: Level::Editor,
         });
         let dup = w.tree["hosts/prod/web.toml"].clone();
-        assert!(may(&w, &w.staging, "hosts/aaa/web.toml", Some(dup.clone())));
+        assert!(!may(
+            &w,
+            &w.staging,
+            "hosts/aaa/web.toml",
+            Some(dup.clone())
+        ));
+        // Even if one is already there (written before the rule, or by an admin):
         w.tree.insert("hosts/aaa/web.toml".into(), dup);
         let path = "tunnels/web-db.toml";
         assert!(!may(&w, &w.staging, path, Some(touched(&w, path))));
@@ -223,6 +431,205 @@ mod tests {
         w.tree.remove("hosts/aaa/web.toml");
         w.tree.remove("hosts/prod/web.toml");
         assert!(!may(&w, &w.prod, path, Some(touched(&w, path))));
+    }
+
+    fn host_at(w: &World, path: &str) -> Host {
+        parse(&w.tree[path]).unwrap()
+    }
+
+    fn ser<T: serde::Serialize>(v: &T) -> Option<Vec<u8>> {
+        Some(toml::to_string(v).unwrap().into_bytes())
+    }
+
+    #[test]
+    fn host_cannot_newly_reference_entities_of_unwritable_areas() {
+        let w = World::new();
+        let app = "hosts/staging/app.toml";
+        let web = host_at(&w, "hosts/prod/web.toml");
+        let with = |f: &dyn Fn(&mut Host)| {
+            let mut h = host_at(&w, app);
+            f(&mut h);
+            ser(&h)
+        };
+        // Prod's identity, a prod secret, a jump through a prod host: each refused.
+        assert!(!may(
+            &w,
+            &w.staging,
+            app,
+            with(&|h| h.identity = Some(w.identity_prod))
+        ));
+        let prod_secret = w.prod_key_secret;
+        assert!(!may(
+            &w,
+            &w.staging,
+            app,
+            with(&|h| {
+                h.env.insert(
+                    "K".into(),
+                    EnvValue::Sealed {
+                        sealed: prod_secret,
+                    },
+                );
+            })
+        ));
+        assert!(!may(
+            &w,
+            &w.staging,
+            app,
+            with(&|h| h.jump = Some(vec![web.id]))
+        ));
+        // A new staging host doing the same.
+        let mut new = host_at(&w, app);
+        new.id = EntityId::new();
+        new.slug = "new".into();
+        new.identity = Some(w.identity_prod);
+        assert!(!may(&w, &w.staging, "hosts/staging/new.toml", ser(&new)));
+        // The same through folder settings.
+        let folder = "hosts/staging/_folder.toml";
+        let settings = |f: &dyn Fn(&mut FolderSettings)| {
+            let mut s = FolderSettings::default();
+            f(&mut s);
+            ser(&s)
+        };
+        assert!(!may(
+            &w,
+            &w.staging,
+            folder,
+            settings(&|s| s.identity = Some(w.identity_prod))
+        ));
+        assert!(!may(
+            &w,
+            &w.staging,
+            folder,
+            settings(&|s| s.jump = Some(vec![web.id]))
+        ));
+        // An identity newly pointing at prod's key.
+        let mut stg: Identity = parse(&w.tree["identities/stg.toml"]).unwrap();
+        stg.auth = AuthMethod::Key {
+            key: parse::<SshKey>(&w.tree["keys/prod-key.toml"]).unwrap().id,
+        };
+        assert!(!may(&w, &w.staging, "identities/stg.toml", ser(&stg)));
+
+        // Honest staging edits stay allowed: staging's own secret, a brand-new secret, a new
+        // host on staging's identity, folder settings using staging's identity.
+        let stg_secret = w.stg_secret;
+        assert!(may(
+            &w,
+            &w.staging,
+            app,
+            with(&|h| {
+                h.env
+                    .insert("A".into(), EnvValue::Sealed { sealed: stg_secret });
+                h.env.insert(
+                    "B".into(),
+                    EnvValue::Sealed {
+                        sealed: EntityId::new(),
+                    },
+                );
+            })
+        ));
+        let mut new = host_at(&w, app);
+        new.id = EntityId::new();
+        new.slug = "new".into();
+        assert!(may(&w, &w.staging, "hosts/staging/new.toml", ser(&new)));
+        let stg_id = host_at(&w, app).identity;
+        assert!(may(
+            &w,
+            &w.staging,
+            folder,
+            settings(&|s| s.identity = stg_id)
+        ));
+        // The prod editor may point a prod host at prod's things.
+        let mut web2 = web.clone();
+        web2.env.insert(
+            "K".into(),
+            EnvValue::Sealed {
+                sealed: w.prod_key_secret,
+            },
+        );
+        assert!(may(&w, &w.prod, "hosts/prod/web.toml", ser(&web2)));
+    }
+
+    #[test]
+    fn duplicate_ids_across_areas_are_refused() {
+        let w = World::new();
+        let web = host_at(&w, "hosts/prod/web.toml");
+        let mut copy = host_at(&w, "hosts/staging/app.toml");
+        copy.id = web.id;
+        assert!(!may(&w, &w.staging, "hosts/staging/app.toml", ser(&copy)));
+        copy.slug = "x".into();
+        assert!(!may(&w, &w.staging, "hosts/staging/x.toml", ser(&copy)));
+        // A staging tunnel reusing prod's tunnel id.
+        let mut t: Tunnel = parse(&w.tree["tunnels/web-db.toml"]).unwrap();
+        t.slug = "mine".into();
+        t.host = Some(host_at(&w, "hosts/staging/app.toml").id);
+        assert!(!may(&w, &w.staging, "tunnels/mine.toml", ser(&t)));
+        t.id = EntityId::new();
+        assert!(may(&w, &w.staging, "tunnels/mine.toml", ser(&t)));
+        // A snippet reusing an id is fine within an area the signer edits.
+        let snip = Snippet {
+            id: EntityId::new(),
+            slug: "a".into(),
+            label: "a".into(),
+            body: "ls".into(),
+        };
+        let mut ws = World::new();
+        ws.tree
+            .insert("snippets/a.toml".into(), ser(&snip).unwrap());
+        let b = Snippet {
+            slug: "b".into(),
+            ..snip.clone()
+        };
+        assert!(may(&ws, &ws.snippets, "snippets/b.toml", ser(&b)));
+        assert!(!may(&ws, &ws.staging, "snippets/b.toml", ser(&b)));
+    }
+
+    #[test]
+    fn case_variant_paths_cannot_escape_a_restrictive_child_rule() {
+        let w = World::new();
+        assert_eq!(w.policy.level(w.prod.id, "prod/Databases/"), Level::Viewer);
+        assert_eq!(w.policy.level(w.prod.id, "PROD/"), Level::Editor);
+        assert!(!may(
+            &w,
+            &w.prod,
+            "hosts/prod/Databases/pg.toml",
+            Some(b"x".to_vec())
+        ));
+        assert!(!may(
+            &w,
+            &w.prod,
+            "hosts/prod/databases/pg.toml",
+            Some(b"x".to_vec())
+        ));
+        // The databases rule also counts as a restricted child of `PROD/`'s settings.
+        assert!(!may(
+            &w,
+            &w.prod,
+            "hosts/Prod/_folder.toml",
+            Some(b"".to_vec())
+        ));
+        // A top-level `Snippets` host folder is admins only, as `snippets` is.
+        assert!(!may(
+            &w,
+            &w.snippets,
+            "hosts/Snippets/a.toml",
+            Some(b"x".to_vec())
+        ));
+        // A path that differs from an existing one only in case is refused.
+        let stg = w.tree["identities/stg.toml"].clone();
+        assert!(!may(
+            &w,
+            &w.staging,
+            "identities/STG.toml",
+            Some(stg.clone())
+        ));
+        assert!(!may(
+            &w,
+            &w.staging,
+            "hosts/staging/App.toml",
+            Some(w.tree["hosts/staging/app.toml"].clone())
+        ));
+        assert!(may(&w, &w.staging, "identities/stg.toml", Some(stg)));
     }
 
     #[test]
