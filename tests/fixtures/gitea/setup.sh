@@ -22,6 +22,10 @@ fi
 
 dc=(docker compose -f "$here/compose.yml")
 gitea() { "${dc[@]}" exec -T -u git gitea gitea "$@"; }
+# Already provisioned (it-up.sh run twice without it-down.sh): nothing to do.
+if gitea admin user list | grep -qw priya && [ -s "$here/state/priya.token" ]; then
+  exit 0
+fi
 mkdir -p "$here/state"
 for u in priya marco; do
   gitea admin user create --username "$u" --password "$u-it-password" --email "$u@example.invalid" \

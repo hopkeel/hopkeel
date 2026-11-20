@@ -77,6 +77,20 @@ fn host_port(auth: &str) -> Result<(String, Option<u16>)> {
     Ok((host.to_owned(), port))
 }
 
+/// Any control character, literal or percent-encoded (`%00`–`%1F`, `%7F`). A line break in a
+/// URL could inject fields into `git credential` input (CVE-2020-5260 class).
+fn has_control(s: &str) -> bool {
+    let b = s.as_bytes();
+    s.chars().any(char::is_control)
+        || b.windows(3).any(|w| {
+            w[0] == b'%'
+                && matches!(
+                    (w[1].to_ascii_uppercase(), w[2].to_ascii_uppercase()),
+                    (b'0' | b'1', b'0'..=b'9' | b'A'..=b'F') | (b'7', b'F')
+                )
+        })
+}
+
 /// Splits `user@rest` on the last `@`; an empty user is refused.
 fn user_at(s: &str) -> Result<(Option<String>, &str)> {
     match s.rsplit_once('@') {
@@ -91,6 +105,9 @@ impl RemoteUrl {
         let s = s.trim();
         if s.is_empty() {
             return Err(bad("empty"));
+        }
+        if has_control(s) {
+            return Err(bad("control characters are not allowed"));
         }
         if let Some((scheme, rest)) = s.split_once("://") {
             let (auth, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
@@ -306,7 +323,7 @@ fn lookup(url: &str) -> std::result::Result<Arc<Entry>, git2::Error> {
         .ok_or_else(gone)
 }
 
-/// Install the two transports; idempotent. Call at start-up and before any remote operation.
+/// Install the two transports; idempotent. `GitRemote` calls it before every remote operation.
 pub fn register_transports() -> Result<()> {
     hopkeel_git_transport::register_once(|| {
         vec![
@@ -397,6 +414,19 @@ mod tests {
             "ftp://example.com/v",
             "@host:v",
             "host:",
+            // Control characters anywhere (CVE-2020-5260 class: a newline could inject
+            // `host=` into the credential helper's input), literal or percent-encoded.
+            "https://h/v\n.git",
+            "https://h/v.git\nhost=evil.example",
+            "https://u\r@h/v.git",
+            "https://h/v\0.git",
+            "git@h:v\n.git",
+            "ssh://h/v\t.git",
+            "/srv/v\n.git",
+            "https://h/v%0ahost=evil.example",
+            "https://h/v%0D.git",
+            "https://h/v%00",
+            "https://h/v%7f",
         ] {
             assert!(
                 matches!(RemoteUrl::parse(bad), Err(CoreError::InvalidInput(_))),

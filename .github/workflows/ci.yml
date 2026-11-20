@@ -65,9 +65,14 @@ jobs:
       - name: SSH integration tests
         if: hashFiles('crates/hopkeel-core/tests/it_ssh.rs') != ''
         run: HOPKEEL_IT=1 cargo test -p hopkeel-core --test it_ssh
+      - name: Sync integration tests
+        if: hashFiles('crates/hopkeel-core/tests/it_sync.rs') != ''
+        run: HOPKEEL_IT=1 cargo test -p hopkeel-core --test it_sync
       - name: Dump fixture logs
         if: failure()
-        run: docker compose -f tests/fixtures/sshd/compose.yml logs
+        run: |
+          docker compose -f tests/fixtures/sshd/compose.yml logs
+          docker compose -f tests/fixtures/gitea/compose.yml logs
       - name: Tear down
         if: always()
         run: scripts/it-down.sh

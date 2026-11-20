@@ -19,10 +19,10 @@ pub fn register_once(make: impl FnOnce() -> Vec<(&'static str, Factory)>) -> Res
                 reason = "git2 offers no safe way to install a custom transport (RS-04 exception)"
             )]
             // SAFETY: git2 requires registration to be externally synchronised with transport
-            // creation. This runs once (OnceLock is built on std::sync::Once), and Hopkeel calls
-            // it at start-up and before every remote operation it makes, so it completes before
-            // any Hopkeel transport is created; nothing else in the process registers transports.
-            // The factory is Send + Sync + 'static and owns no borrowed data.
+            // creation. This runs once per process (OnceLock is built on std::sync::Once), and
+            // hopkeel-core's GitRemote calls it before every remote operation, so it completes
+            // before any Hopkeel transport is created; nothing else in the process registers
+            // transports. The factory is Send + Sync + 'static and owns no borrowed data.
             unsafe { git2::transport::register(prefix, factory) }
                 .map_err(|e| e.message().to_owned())?;
         }

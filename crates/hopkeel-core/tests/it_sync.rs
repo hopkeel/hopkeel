@@ -1,5 +1,5 @@
-//! Sync transports end to end (M3 Task 6): local bare remotes always; the sshd and Gitea
-//! fixtures (`scripts/it-up.sh`) only when `HOPKEEL_IT=1`.
+//! Sync transports end to end (M3 Task 6): local bare remotes, the sshd and Gitea fixtures
+//! (`scripts/it-up.sh`) and a local redirecting listener. Skipped unless `HOPKEEL_IT=1`.
 // Marks the whole file as test code, so clippy.toml's allow-unwrap/expect-in-tests covers the helpers too.
 #![cfg(test)]
 use std::io::{Read, Write};
@@ -201,6 +201,9 @@ fn report(s: &str) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn bare_remote_clone_push_fetch_over_local_path() {
+    if !enabled() {
+        return;
+    }
     let tmp = tempfile::tempdir().unwrap();
     let bare = tmp.path().join("remote.git");
     git2::Repository::init_opts(
@@ -476,6 +479,9 @@ fn redirector(
 
 #[tokio::test(flavor = "multi_thread")]
 async fn https_cross_host_redirect_is_refused() {
+    if !enabled() {
+        return;
+    }
     // Needs no fixture container, only the checked-in CA.
     let elsewhere = TcpListener::bind("127.0.0.1:0").unwrap();
     let eport = elsewhere.local_addr().unwrap().port();

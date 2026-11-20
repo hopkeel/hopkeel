@@ -43,6 +43,9 @@ bun run build
 # or src-tauri/src/commands/prompt.rs
 scripts/it-up.sh && HOPKEEL_IT=1 cargo test -p hopkeel-core --test it_ssh; scripts/it-down.sh
 
+# Sync integration: when touching crates/hopkeel-core/src/sync/** or crates/hopkeel-git-transport
+scripts/it-up.sh && HOPKEEL_IT=1 cargo test -p hopkeel-core --test it_sync; scripts/it-down.sh
+
 # Dependencies changed: also
 cargo deny check && cargo audit
 bun audit                  # in ui/

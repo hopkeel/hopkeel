@@ -111,9 +111,9 @@ fn split_user(url: &str) -> (String, Option<String>) {
     }
 }
 
-/// Runs `git credential <op>` with `input`. `git` missing is `Unavailable`.
-fn git_credential(op: &str, input: &str) -> Result<Zeroizing<String>> {
-    let mut child = Command::new("git")
+/// Runs `<git> credential <op>` with `input`. `git` missing is `Unavailable`.
+fn git_credential(git: &str, op: &str, input: &str) -> Result<Zeroizing<String>> {
+    let mut child = Command::new(git)
         .args(["credential", op])
         // A GUI app has no terminal: fail instead of prompting on one.
         .env("GIT_TERMINAL_PROMPT", "0")
@@ -144,15 +144,25 @@ fn git_credential(op: &str, input: &str) -> Result<Zeroizing<String>> {
     Ok(text)
 }
 
-/// The helper's description of this remote (`protocol`, `host`, `path`), plus `extra` lines.
-fn describe(url: &str, extra: &str) -> Zeroizing<String> {
+/// The helper's input for this remote (`protocol`, `host`, `path`) plus `fields`. Any value
+/// holding a line break or NUL is refused, as git itself does: it could inject `host=` and draw
+/// out another host's credential (CVE-2020-5260 class). The error never echoes the value.
+fn describe(url: &str, fields: &[(&str, &str)]) -> Result<Zeroizing<String>> {
     let rest = url.split_once("://").map_or(url, |(_, r)| r);
     let (auth, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
     let host = auth.rsplit_once('@').map_or(auth, |(_, h)| h);
-    Zeroizing::new(format!(
-        "protocol=https\nhost={host}\npath={}\n{extra}\n",
-        path.trim_start_matches('/')
-    ))
+    let path = path.trim_start_matches('/');
+    let mut out = Zeroizing::new(String::from("protocol=https\n"));
+    for (k, v) in [("host", host), ("path", path)].iter().chain(fields) {
+        if v.contains(['\n', '\r', '\0']) {
+            return Err(CoreError::InvalidInput(format!(
+                "credential {k} holds a line break or NUL"
+            )));
+        }
+        out.push_str(&format!("{k}={v}\n"));
+    }
+    out.push('\n');
+    Ok(out)
 }
 
 impl Entry {
@@ -190,11 +200,10 @@ impl Entry {
                 let mut f = self.helper.lock().unwrap_or_else(|e| e.into_inner());
                 if f.is_none() {
                     let url = self.https_url()?;
-                    let user = split_user(url)
-                        .1
-                        .map(|u| format!("username={u}\n"))
-                        .unwrap_or_default();
-                    let out = git_credential("fill", &describe(url, &user))?;
+                    let user = split_user(url).1;
+                    let fields: Vec<(&str, &str)> =
+                        user.iter().map(|u| ("username", u.as_str())).collect();
+                    let out = git_credential("git", "fill", &describe(url, &fields)?)?;
                     let field = |k: &str| {
                         out.lines()
                             .find_map(|l| l.strip_prefix(k).map(str::to_owned))
@@ -227,16 +236,15 @@ impl Entry {
         if ok && filled.approved {
             return;
         }
-        let creds = Zeroizing::new(format!(
-            "username={}\npassword={}\n",
-            filled.user,
-            filled.pass.expose_secret()
-        ));
-        // Best effort: a helper that cannot store or forget must not fail the sync.
-        let _ = git_credential(
-            if ok { "approve" } else { "reject" },
-            &describe(url, &creds),
-        );
+        let fields = [
+            ("username", filled.user.as_str()),
+            ("password", filled.pass.expose_secret()),
+        ];
+        // Best effort: a helper that cannot store or forget must not fail the sync; input that
+        // `describe` refuses is simply not sent.
+        if let Ok(input) = describe(url, &fields) {
+            let _ = git_credential("git", if ok { "approve" } else { "reject" }, &input);
+        }
         if ok {
             filled.approved = true;
         } else {
@@ -466,8 +474,39 @@ mod tests {
         );
         assert_eq!(split_user("https://h/a@b"), ("https://h/a@b".into(), None));
         assert_eq!(
-            &*describe("https://priya@h:3443/team/v.git", "username=priya\n"),
+            &*describe("https://priya@h:3443/team/v.git", &[("username", "priya")]).unwrap(),
             "protocol=https\nhost=h:3443\npath=team/v.git\nusername=priya\n\n"
+        );
+    }
+
+    #[test]
+    fn credential_input_refuses_line_breaks_and_nul() {
+        for (url, fields) in [
+            (
+                "https://h/v.git",
+                vec![("username", "a\nhost=evil.example")],
+            ),
+            (
+                "https://h/v.git",
+                vec![("username", "a"), ("password", "p\rq")],
+            ),
+            ("https://h/v.git", vec![("password", "p\0")]),
+            ("https://h/v\nhost=evil.example", vec![]),
+            // The userinfo never reaches the input by itself (it comes in as the username field).
+            ("https://h\nhost=evil.example/v.git", vec![]),
+        ] {
+            let e = describe(url, &fields).unwrap_err();
+            assert!(matches!(e, CoreError::InvalidInput(_)), "{url:?}: {e}");
+            assert!(!e.to_string().contains("evil"), "no field text echoed: {e}");
+        }
+    }
+
+    #[test]
+    fn missing_git_is_unavailable() {
+        let e = git_credential("hopkeel-no-such-git-binary", "fill", "").unwrap_err();
+        assert!(
+            matches!(&e, CoreError::Unavailable(m) if m == "git credential helper not found"),
+            "{e}"
         );
     }
 }

@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use git2::{
-    AutotagOption, Direction, FetchOptions, Oid, PushOptions, Reference, Remote, RemoteCallbacks,
-    Repository, Signature,
+    AutotagOption, Direction, ErrorCode, FetchOptions, Oid, PushOptions, Reference, Remote,
+    RemoteCallbacks, Repository, Signature,
 };
 
 use super::transport::{register_transports, with_ctx, TransportCtx};
@@ -115,7 +115,13 @@ impl GitRemote {
             });
             let mut po = PushOptions::new();
             po.remote_callbacks(cb);
-            remote.push(specs, Some(&mut po))?;
+            match remote.push(specs, Some(&mut po)) {
+                // libgit2's own fast-forward check, whatever its wording.
+                Err(e) if e.code() == ErrorCode::NotFastForward => {
+                    return Err(CoreError::Conflict("non-fast-forward".into()))
+                }
+                r => r?,
+            }
         }
         Ok(rejected)
     }
