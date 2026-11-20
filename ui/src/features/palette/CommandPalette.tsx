@@ -153,7 +153,7 @@ export function CommandPalette({ open = true, onClose }: { open?: boolean; onClo
     <Dialog.Root open={open} modal={DIALOG_MODAL} onOpenChange={(o) => !o && onClose()}>
       <Dialog.Portal>
         <Dialog.Backdrop className="dlg-overlay pal-overlay" />
-        <PalettePopup onClose={onClose} />
+        <PalettePopup open={open} onClose={onClose} />
       </Dialog.Portal>
     </Dialog.Root>
   );
@@ -190,7 +190,7 @@ function usePlacement() {
   } as CSSProperties; // custom properties are not in CSSProperties' keys
 }
 
-function PalettePopup({ onClose }: { onClose: () => void }) {
+function PalettePopup({ open, onClose }: { open: boolean; onClose: () => void }) {
   const style = usePlacement();
   const hosts = useHosts((s) => s.hosts);
   const snippets = useSnippets((s) => s.snippets);
@@ -210,7 +210,8 @@ function PalettePopup({ onClose }: { onClose: () => void }) {
   }, [cur, items]);
 
   function run(i: Item | undefined) {
-    if (!i || i.disabled) return;
+    // Closing (it shrinks back into the pill): a second click or Enter must not run anything again.
+    if (!open || !i || i.disabled) return;
     onClose();
     void i.run();
   }

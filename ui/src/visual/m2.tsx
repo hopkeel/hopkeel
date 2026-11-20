@@ -610,6 +610,7 @@ function settingsKeys(): Scene {
 function palette(scene: string): Scene {
   const id = st().open({ hostId: "h-db-1" }, "db-1");
   up(id, ["bastion-eu", "db-1"]);
+  st().markUp(id, "backend-palette"); // up with a route, so Browse files can act on it
   // Two frames after opening, every finite animation is held at the board's 90 ms frame.
   const hold = (ready: () => void) =>
     settled(() => {

@@ -86,8 +86,9 @@ textarea,
   .toast:not(:empty) {
     animation: rise-in var(--motion-base) var(--ease-out);
   }
-  /* The side pane eases open from nothing to its width (base). A drag then follows the pointer: no transition. */
-  .sp {
+  /* The side pane eases open from nothing to its width (base), once (SidePane clears data-opening). A drag then
+     follows the pointer: no transition. */
+  .sp[data-opening] {
     animation: open-width var(--motion-base) var(--ease-out);
   }
 }
@@ -135,7 +136,7 @@ textarea,
     transition-delay: 0ms !important;
   }
   /* What slides or grows with motion fades in instead. */
-  :is(.flyover, .toast:not(:empty), .sp) {
+  :is(.flyover, .toast:not(:empty), .sp[data-opening]) {
     animation: fade-in var(--motion-fast) linear !important;
   }
 }

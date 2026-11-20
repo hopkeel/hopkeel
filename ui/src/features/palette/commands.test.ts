@@ -61,6 +61,10 @@ it("Browse files for this host is greyed with a reason on a Local tab, and names
   expect(cmd?.note?.()).toBe("Open or select a host first");
   const ssh = useSessions.getState().open({ hostId: "h1" }, "prod-db");
   useUi.setState({ active: ssh });
+  // Still connecting: Files has no route yet, so the pane would open empty.
+  expect(cmd?.disabled?.()).toBe(true);
+  expect(cmd?.note?.()).toBe("Connect to this host first");
+  useSessions.getState().markUp(ssh, "b1");
   expect(cmd?.disabled?.()).toBe(false);
   expect(cmd?.note?.()).toBe("prod-db");
   // On Hosts it browses the one selected host.

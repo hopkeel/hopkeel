@@ -405,3 +405,14 @@ it("a subtitle component that throws leaves an empty subtitle; the view, pane an
   expect(crashed).not.toHaveBeenCalled();
   vi.restoreAllMocks();
 });
+
+it("eases open once: the opening mark goes when its own animation ends, not a child's", () => {
+  open();
+  const views = screen.getByRole("region", { name: "Views" });
+  expect(views).toHaveAttribute("data-opening");
+  const end = (el: Element) => act(() => void el.dispatchEvent(new Event("animationend", { bubbles: true })));
+  end(views.firstElementChild as Element); // a child's animation bubbles up: ignored
+  expect(views).toHaveAttribute("data-opening");
+  end(views);
+  expect(views).not.toHaveAttribute("data-opening");
+});

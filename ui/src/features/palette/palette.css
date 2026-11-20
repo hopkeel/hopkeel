@@ -85,6 +85,9 @@
 .palette[data-ending-style] > * {
   transition: opacity 60ms linear;
 }
+.palette[data-ending-style] {
+  pointer-events: none; /* shrinking back into the pill: no second pick */
+}
 .pal-overlay[data-ending-style] {
   transition-duration: var(--motion-fast);
 }

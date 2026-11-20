@@ -250,7 +250,8 @@ registerCommand({
   },
 });
 
-/** What Browse files acts on: the active tab's SSH session, or on Hosts its one selected host. Never a local tab. */
+/** What Browse files acts on: the active tab's SSH session once it is up ("down" before: Files has no route yet, so
+ * the pane would open empty), or on Hosts its one selected host. Never a local tab. */
 const browseTarget = () => {
   const { active } = useUi.getState();
   if (active === "hosts") {
@@ -259,22 +260,29 @@ const browseTarget = () => {
     return host ? ({ kind: "host", host } as const) : null;
   }
   const s = useSessions.getState().sessions[routePaneOf(active) ?? ""];
-  return s && !s.target.local ? ({ kind: "tab", ctx: sideCtxFor(active, s), title: s.title } as const) : null;
+  if (!s || s.target.local) return null;
+  const ctx = sideCtxFor(active, s);
+  return ctx.route ? ({ kind: "tab", ctx, title: s.title } as const) : ({ kind: "down" } as const);
 };
 registerCommand({
   id: "files.browse",
   title: "Browse files for this host",
   keywords: ["sftp", "files", "side pane", "upload", "download"],
   shortcut: keyOf("Browse files for this host"),
-  disabled: () => !browseTarget(),
+  disabled: () => {
+    const t = browseTarget();
+    return !t || t.kind === "down";
+  },
   note: () => {
     const t = browseTarget();
-    return !t ? "Open or select a host first" : t.kind === "host" ? t.host.label : t.title;
+    if (!t) return "Open or select a host first";
+    if (t.kind === "down") return "Connect to this host first";
+    return t.kind === "host" ? t.host.label : t.title;
   },
   run: () => {
     const t = browseTarget();
     if (t?.kind === "host") browseFiles(t.host.id, t.host.label);
-    else if (t) addView(t.ctx, FILES_VIEW);
+    else if (t?.kind === "tab") addView(t.ctx, FILES_VIEW);
   },
 });
 

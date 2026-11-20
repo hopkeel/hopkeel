@@ -91,6 +91,7 @@ it("no shortcut fires inside the editor flyover or under an open dialog", async 
 it("Ctrl+Shift+E shows Files beside the active host session, and does nothing on a Local tab", async () => {
   const local = useSessions.getState().open({ local: true }, "This device");
   const ssh = useSessions.getState().open({ hostId: "h1" }, "prod-db");
+  useSessions.getState().markUp(ssh, "b1");
   useUi.setState({ active: local });
   render(<Shell />);
   await userEvent.click(screen.getAllByLabelText("Terminal input")[0] as HTMLElement);
