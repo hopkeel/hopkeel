@@ -74,7 +74,9 @@ export function readSettings(): Settings {
       detectOs: typeof p.detectOs === "boolean" ? p.detectOs : DEFAULTS.detectOs,
       autoReconnect: typeof p.autoReconnect === "boolean" ? p.autoReconnect : DEFAULTS.autoReconnect,
       pasteAsk: typeof p.pasteAsk === "boolean" ? p.pasteAsk : DEFAULTS.pasteAsk,
-      pasteSkip: Array.isArray(p.pasteSkip) ? p.pasteSkip.filter((x): x is string => typeof x === "string") : [],
+      pasteSkip: Array.isArray(p.pasteSkip)
+        ? [...new Set(p.pasteSkip.filter((x): x is string => typeof x === "string"))]
+        : [],
       copyOnSelect: typeof p.copyOnSelect === "boolean" ? p.copyOnSelect : DEFAULTS.copyOnSelect,
       rightClickPaste: typeof p.rightClickPaste === "boolean" ? p.rightClickPaste : DEFAULTS.rightClickPaste,
       ligatures: typeof p.ligatures === "boolean" ? p.ligatures : DEFAULTS.ligatures,

@@ -385,6 +385,8 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   (ruling P100: no Reveal; a sealed row stays masked and changes by typing a new value).
   Residual risk, accepted: where the platform allows, the webview could read the clipboard after a copy; Copy is a
   click on the editor's Copy button, and copy_env_value refuses calls closer than 500 ms apart.
+  Pasted clipboard text is user input bound for the terminal; `read_clipboard_text` (P119: menu, right-click and
+  palette Paste) never returns a pending sealed copy.
 
   **Why:** webview memory is not a place for secrets. `review`
 

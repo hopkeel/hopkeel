@@ -35,11 +35,20 @@ export function pasteLines(text: string): number {
   return l.length > 1 && l[l.length - 1] === "" ? l.length - 1 : l.length;
 }
 
-/** The pending paste for its dialog: the first five lines, then how many more, every control character visible. */
+const CAP = 300;
+/** One line as shown: control characters visible, cut at 300 characters (code points) with an ellipsis. */
+const shown = (line: string) => {
+  const cps = [...visible(line)];
+  return cps.length > CAP ? `${cps.slice(0, CAP).join("")}…` : cps.join("");
+};
+/** The pending paste for its dialog: the first five lines, then how many more, every control character visible; a
+ * trailing line break shows as ⏎, since it runs the last line as it lands. */
 export function pastePreview(): string {
   const n = pasteLines(pending);
-  const head = lines(pending).slice(0, Math.min(n, 5)).map(visible);
-  return n > 5 ? [...head, `… ${n - 5} more`].join("\n") : head.join("\n");
+  const head = lines(pending).slice(0, Math.min(n, 5)).map(shown);
+  const out = n > 5 ? [...head, `… ${n - 5} more`] : head;
+  const runs = /[\r\n]$/.test(pending) && out.length > 0;
+  return runs ? `${out.join("\n")} ⏎` : out.join("\n");
 }
 
 /** Pastes `text` into `from` (and its broadcast targets), asking first when it holds a line break. */

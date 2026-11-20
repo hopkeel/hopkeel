@@ -7,16 +7,12 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-#[cfg(any(target_os = "macos", target_os = "ios"))]
+// The same cfgs arboard 3.7.0 exports these traits under.
+#[cfg(target_os = "macos")]
 use arboard::SetExtApple as _;
 #[cfg(all(
     unix,
-    not(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "android",
-        target_os = "emscripten"
-    ))
+    not(any(target_os = "macos", target_os = "android", target_os = "emscripten"))
 ))]
 use arboard::SetExtLinux as _;
 #[cfg(windows)]
@@ -115,6 +111,8 @@ pub struct Pending {
     n: u64,
     last: Option<(u64, Fingerprint)>,
     at: Option<Instant>,
+    /// The last paste read (P119), rate limited like copies but in its own slot.
+    read_at: Option<Instant>,
 }
 
 /// The app's one pending copy.
@@ -122,6 +120,7 @@ pub static PENDING: Mutex<Pending> = Mutex::new(Pending {
     n: 0,
     last: None,
     at: None,
+    read_at: None,
 });
 
 impl Pending {
@@ -132,6 +131,17 @@ impl Pending {
             return Err(AppError::invalid("copy again in a moment"));
         }
         self.at = Some(now);
+        Ok(())
+    }
+    /// Takes the slot for a paste read at `now`, as `claim` does for copies.
+    fn claim_read(&mut self, now: Instant) -> Result<()> {
+        if self
+            .read_at
+            .is_some_and(|at| now.duration_since(at) < MIN_GAP)
+        {
+            return Err(AppError::invalid("paste again in a moment"));
+        }
+        self.read_at = Some(now);
         Ok(())
     }
     /// Records a copy's fingerprint; returns its number for its timer.
@@ -180,6 +190,26 @@ pub fn on_exit(clip: &dyn Clip, pending: &Mutex<Pending>) {
     }
 }
 
+/// The clipboard's text for a terminal paste the user asked for (P119): rate limited like a copy,
+/// and never a sealed value copied in the last 30 s (matched by fingerprint), so a sealed copy
+/// cannot be read back into the webview. No text on the clipboard reads as empty.
+pub fn read_for_paste(clip: &dyn Clip, pending: &Mutex<Pending>, now: Instant) -> Result<String> {
+    let sealed = {
+        let mut p = guard(pending);
+        p.claim_read(now)?;
+        p.last.map(|(_, fp)| fp)
+    };
+    match clip.read() {
+        Read::Text(t) if sealed.is_some_and(|fp| fingerprint(&t) == fp) => Err(AppError::new(
+            "SealedValue",
+            "The clipboard holds a sealed value, so it isn't pasted here.",
+        )),
+        Read::Text(t) => Ok(t.as_str().to_owned()),
+        Read::NotText => Ok(String::new()),
+        Read::Failed => Err(AppError::new("Io", "couldn't read the clipboard")),
+    }
+}
+
 impl AppState {
     /// Writes `owner`'s sealed variable `name` to `clip`; returns the copy's number for its timer.
     pub fn copy_env_value(
@@ -216,6 +246,16 @@ pub async fn copy_env_value(
         let _ = tauri::async_runtime::spawn_blocking(move || on_timer(&*clip, &PENDING, n)).await;
     });
     Ok(())
+}
+
+/// Reads the clipboard's text for a terminal paste (menu, right-click, palette). Called only from
+/// a user's action; refuses a pending sealed copy (P119).
+#[tauri::command]
+#[specta::specta]
+pub async fn read_clipboard_text() -> Result<String> {
+    tauri::async_runtime::spawn_blocking(|| read_for_paste(&SystemClip, &PENDING, Instant::now()))
+        .await
+        .map_err(|_| AppError::new("Io", "couldn't read the clipboard"))?
 }
 
 #[cfg(test)]
@@ -322,6 +362,55 @@ mod tests {
         guard(&pending).record(fingerprint("c"));
         on_exit(&clip, &pending);
         assert_eq!(held(&clip), Content::Empty);
+    }
+
+    #[test]
+    fn a_paste_reads_text_but_never_a_pending_sealed_copy() {
+        let pending = Mutex::new(Pending::default());
+        let clip = FakeClip::default();
+        let t0 = Instant::now();
+        clip.write_secret("ls -la").unwrap();
+        assert_eq!(read_for_paste(&clip, &pending, t0).unwrap(), "ls -la");
+        // A sealed value copied and not yet cleared is refused, by its fingerprint.
+        clip.write_secret("s3cret").unwrap();
+        guard(&pending).record(fingerprint("s3cret"));
+        let refused = read_for_paste(&clip, &pending, t0 + MIN_GAP).unwrap_err();
+        assert_eq!(refused.kind, "SealedValue");
+        assert!(!refused.message.contains("s3cret"));
+        // Something else the user copied since reads normally; no text reads as empty.
+        clip.write_secret("echo hi").unwrap();
+        assert_eq!(
+            read_for_paste(&clip, &pending, t0 + MIN_GAP * 2).unwrap(),
+            "echo hi"
+        );
+        *clip.0.lock().unwrap() = Content::Image;
+        assert_eq!(
+            read_for_paste(&clip, &pending, t0 + MIN_GAP * 3).unwrap(),
+            ""
+        );
+        // A read that fails is an error, not empty text.
+        clip.1.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            read_for_paste(&clip, &pending, t0 + MIN_GAP * 4)
+                .unwrap_err()
+                .kind,
+            "Io"
+        );
+    }
+
+    #[test]
+    fn paste_reads_closer_than_the_gap_are_refused() {
+        let pending = Mutex::new(Pending::default());
+        let clip = FakeClip::default();
+        clip.write_secret("x").unwrap();
+        let t0 = Instant::now();
+        assert!(read_for_paste(&clip, &pending, t0).is_ok());
+        let fast = read_for_paste(&clip, &pending, t0 + MIN_GAP / 2).unwrap_err();
+        assert_eq!(fast.kind, "InvalidInput");
+        assert!(read_for_paste(&clip, &pending, t0 + MIN_GAP).is_ok());
+        // Its own slot: a copy just before does not block a paste.
+        assert!(guard(&pending).claim(t0 + MIN_GAP).is_ok());
+        assert!(read_for_paste(&clip, &pending, t0 + MIN_GAP * 2).is_ok());
     }
 
     #[test]

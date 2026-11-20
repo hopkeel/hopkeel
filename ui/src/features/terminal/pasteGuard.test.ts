@@ -80,6 +80,22 @@ it("the preview shows the first five lines, then how many more, with control cha
   expect(pastePreview()).toBe("1\n2\n3\n4\n5\\x1b[31m\n… 2 more");
 });
 
+it("a trailing line break shows as ⏎, so a one-line paste visibly runs", () => {
+  const id = open("h1", "db");
+  requestPaste(id, "rm -rf build\n");
+  expect(pastePreview()).toBe("rm -rf build ⏎");
+  requestPaste(id, "1\n2\n3\n4\n5\n6\n");
+  expect(pastePreview()).toBe("1\n2\n3\n4\n5\n… 1 more ⏎");
+  requestPaste(id, "a\nb");
+  expect(pastePreview()).toBe("a\nb");
+});
+
+it("a long line is cut at 300 characters with an ellipsis", () => {
+  const id = open("h1", "db");
+  requestPaste(id, `${"x".repeat(400)}\nshort`);
+  expect(pastePreview()).toBe(`${"x".repeat(300)}…\nshort`);
+});
+
 it("Don't ask again is remembered for that host only", () => {
   const a = open("h1", "db");
   const b = open("h2", "web");

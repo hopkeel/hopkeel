@@ -88,7 +88,7 @@ it("the restore switch and the connect radio persist on this device", async () =
 });
 
 it("Settings › Terminal: the paste, copy, right-click and ligature switches persist, and opt-outs can be removed", async () => {
-  useHosts.setState({ hosts: [{ ...HOST, id: "h1", label: "db" }] });
+  useHosts.setState({ hosts: [{ ...HOST, id: "h1", label: "db" }], loaded: true });
   useSettings.setState({ pasteSkip: ["h1", "gone"] });
   render(<Settings />);
   const sw = (name: string) => screen.getByRole("switch", { name });
@@ -109,6 +109,19 @@ it("Settings › Terminal: the paste, copy, right-click and ligature switches pe
   ).toEqual(["db", "Deleted host"]);
   await userEvent.click(within(list).getByRole("button", { name: "Remove db" }));
   expect(stored()).toMatchObject({ pasteSkip: ["gone"] });
+});
+
+it("before the host list loads (vault locked), an opt-out shows as an unknown host, not a deleted one", () => {
+  useHosts.setState({ hosts: [], loaded: false });
+  useSettings.setState({ pasteSkip: ["h1"] });
+  render(<Settings />);
+  const list = screen.getByRole("list", { name: "Hosts that paste without asking" });
+  expect(within(list).getByText("Unknown host (vault locked)")).toBeInTheDocument();
+});
+
+it("the font ligatures note says Windows may ask about installed fonts", () => {
+  render(<Settings />);
+  expect(screen.getByText(/Windows may ask once for permission to read installed fonts\./)).toBeInTheDocument();
 });
 
 it("the program titles switch is on by default and persists", async () => {

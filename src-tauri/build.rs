@@ -33,6 +33,7 @@ const COMMANDS: &[&str] = &[
     "rename_folder",
     "check_folder_name",
     "copy_env_value",
+    "read_clipboard_text",
     "delete_hosts",
     "delete_folder",
     "copy_entries",

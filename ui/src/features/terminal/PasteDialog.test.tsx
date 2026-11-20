@@ -45,7 +45,7 @@ it("asks with the line count, a preview, and Don't ask again for this host", asy
   render(<PasteDialog />);
   act(() => requestPaste(id, "a\nb\nc\nd\ne\nf\ng\n"));
   const dlg = screen.getByRole("dialog", { name: "Paste 7 lines into db?" });
-  expect(dlg.querySelector("pre")?.textContent).toBe("a\nb\nc\nd\ne\n… 2 more");
+  expect(dlg.querySelector("pre")?.textContent).toBe("a\nb\nc\nd\ne\n… 2 more ⏎");
   expect(screen.queryByText("This host is tagged PROD.")).toBeNull();
   await userEvent.click(screen.getByRole("checkbox", { name: "Don't ask again for this host" }));
   await userEvent.click(screen.getByRole("button", { name: "Paste 7 lines" }));

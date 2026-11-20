@@ -34,12 +34,14 @@ export type MenuItem = {
 type At = { x: number; y: number; el: HTMLElement | null; byKey: boolean };
 const asEl = (t: EventTarget | null) => (t instanceof HTMLElement ? t : null);
 /** A key event as both React and the DOM give it (a terminal's key handler gets the DOM's). */
-type MenuKeyEvent = Pick<KeyboardEvent<Element>, "key" | "shiftKey" | "preventDefault"> & {
+type Mods = "shiftKey" | "ctrlKey" | "altKey" | "metaKey";
+type MenuKeyEvent = Pick<KeyboardEvent<Element>, "key" | Mods | "preventDefault"> & {
   readonly target: EventTarget | null;
 };
-/** Shift+F10 or the Menu key: what opens a context menu from the keyboard (A-09). */
-export const isMenuKey = (e: Pick<MenuKeyEvent, "key" | "shiftKey">) =>
-  e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+/** Exactly Shift+F10 or the bare Menu key: what opens a context menu from the keyboard (A-09). Any other modifier
+ * leaves the key alone, so a terminal's shell still gets it (A-06). */
+export const isMenuKey = (e: Pick<MenuKeyEvent, "key" | Mods>) =>
+  !e.ctrlKey && !e.altKey && !e.metaKey && (e.key === "ContextMenu" ? !e.shiftKey : e.shiftKey && e.key === "F10");
 
 /**
  * State for a surface's item menus, in the one-menu registry. A list keeps one of these for all its rows and names

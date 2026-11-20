@@ -48,6 +48,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hosts::rename_folder,
             hosts::check_folder_name,
             env_clip::copy_env_value,
+            env_clip::read_clipboard_text,
             hosts::delete_hosts,
             hosts::delete_folder,
             hosts::copy_entries,

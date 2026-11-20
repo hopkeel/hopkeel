@@ -23,7 +23,8 @@ const ROWS: readonly [Flag, string, ReactNode][] = [
     "ligatures",
     "Font ligatures",
     <>
-      Draws sequences such as <code>=&gt;</code> and <code>!=</code> as one symbol where the font has one.
+      Draws sequences such as <code>=&gt;</code> and <code>!=</code> as one symbol where the font has one. Windows may
+      ask once for permission to read installed fonts.
     </>,
   ],
 ];
@@ -61,11 +62,14 @@ function Row({ flag, label, note }: Readonly<{ flag: Flag; label: string; note: 
 function PasteSkips() {
   const skip = useSettings((s) => s.pasteSkip);
   const hosts = useHosts((s) => s.hosts);
+  const loaded = useHosts((s) => s.loaded);
   if (!skip.length) return null;
   return (
     <ul className="set-skips" aria-label="Hosts that paste without asking">
       {skip.map((id) => {
-        const label = hosts.find((h) => h.id === id)?.label ?? "Deleted host";
+        // Missing from a loaded list: deleted. Before it loads (the vault locked), nothing is known yet.
+        const label =
+          hosts.find((h) => h.id === id)?.label ?? (loaded ? "Deleted host" : "Unknown host (vault locked)");
         return (
           <li key={id}>
             <span>{label}</span>

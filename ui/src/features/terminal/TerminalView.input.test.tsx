@@ -89,7 +89,9 @@ vi.mock("@xterm/addon-ligatures", () => ({
 }));
 vi.mock("./useSession", () => ({ useSession: () => {} }));
 const clip = vi.hoisted(() => ({ copyText: vi.fn(async (_t: string) => {}), readText: vi.fn(async () => "") }));
-vi.mock("../../app/clipboard", () => clip);
+vi.mock("../../app/clipboard", () => ({ copyText: clip.copyText }));
+// P119: a paste with no paste event reads the clipboard through the backend.
+vi.mock("../../bindings", () => ({ commands: { readClipboardText: clip.readText } }));
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { setSetting } from "../../state/tabs";
@@ -190,6 +192,16 @@ it("right-click opens the text menu; Copy is greyed with its reason until there 
   expect(usePasteAsk.getState().ask).toMatchObject({ n: 2 });
 });
 
+it("the menu's items are taken as it opens, not on each render", async () => {
+  const { id, el } = await view();
+  await userEvent.pointer({ keys: "[MouseRight]", target: el });
+  expect(screen.getByRole("menuitem", { name: "Copy" })).toHaveAttribute("aria-disabled", "true");
+  term.selection = "x";
+  act(() => useSessions.getState().setOscTitle(id, "vim"));
+  expect(screen.getByRole("menuitem", { name: "Copy" })).toHaveAttribute("aria-disabled", "true");
+  expect(screen.queryByRole("menuitem", { name: "Paste selection" })).toBeNull();
+});
+
 it("the menu's items act on the terminal", async () => {
   const { el } = await view();
   term.selection = "x";
@@ -226,10 +238,24 @@ it("with Right-click pastes on, right-click pastes and Shift+right-click opens t
 
 it("a refused clipboard read says so", async () => {
   const { el } = await view();
-  clip.readText.mockRejectedValue(new Error("denied"));
+  clip.readText.mockRejectedValue({ kind: "Io", message: "couldn't read the clipboard" });
   await userEvent.pointer({ keys: "[MouseRight]", target: el });
   await userEvent.click(screen.getByRole("menuitem", { name: "Paste" }));
   expect(await screen.findByText("Couldn't read the clipboard")).toBeInTheDocument();
+});
+
+it("menu Paste reads through read_clipboard_text, and a sealed value is refused with its own words", async () => {
+  const { el } = await view();
+  clip.readText.mockRejectedValue({
+    kind: "SealedValue",
+    message: "The clipboard holds a sealed value, so it isn't pasted here.",
+    details: null,
+  });
+  await userEvent.pointer({ keys: "[MouseRight]", target: el });
+  await userEvent.click(screen.getByRole("menuitem", { name: "Paste" }));
+  expect(clip.readText).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText("The clipboard holds a sealed value, so it isn't pasted here.")).toBeInTheDocument();
+  expect(term.pasted).toEqual([]);
 });
 
 it("Shift+F10 and the Menu key open the menu from the terminal and stay out of the shell; Ctrl+F still reaches it", async () => {
@@ -242,6 +268,15 @@ it("Shift+F10 and the Menu key open the menu from the terminal and stay out of t
   expect(key({ key: "ContextMenu" }).passed).toBe(false);
   expect(await screen.findByRole("menu", { name: "Terminal actions" })).toBeInTheDocument();
   expect(key({ key: "F10" }).passed).toBe(true);
+  // Exactly Shift+F10 or the bare Menu key (A-06): with another modifier the key is the shell's.
+  for (const k of [
+    { key: "F10", shiftKey: true, ctrlKey: true },
+    { key: "F10", shiftKey: true, altKey: true },
+    { key: "F10", shiftKey: true, metaKey: true },
+    { key: "ContextMenu", ctrlKey: true },
+    { key: "ContextMenu", shiftKey: true },
+  ])
+    expect(key(k).passed).toBe(true);
   expect(key({ key: "f", ctrlKey: true }).passed).toBe(true);
 });
 

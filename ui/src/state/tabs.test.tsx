@@ -212,7 +212,7 @@ it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
   // Task T: the terminal input settings; the per-host paste opt-outs keep only ids.
   localStorage.setItem(
     SETTINGS_KEY,
-    JSON.stringify({ pasteAsk: false, pasteSkip: ["h1", 2, null], copyOnSelect: true, rightClickPaste: "on" }),
+    JSON.stringify({ pasteAsk: false, pasteSkip: ["h1", 2, null, "h1"], copyOnSelect: true, rightClickPaste: "on" }),
   );
   expect(readSettings()).toMatchObject({
     pasteAsk: false,
