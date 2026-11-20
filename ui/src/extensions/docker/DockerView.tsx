@@ -68,7 +68,7 @@ function DockerView(ctx: Ctx) {
   const list = (
     <Groups groups={groups} usage={snap.usage} d={d} max={ctx.maximized} sel={sel} onPick={setSel} details={details} />
   );
-  const bar = <DockerBar tab={tab} onTab={setTab} images={snap.images} cs={snap.containers} d={d} />;
+  const bar = <DockerBar tab={tab} onTab={setTab} images={snap.images} cs={snap.containers} df={snap.df} d={d} />;
   const images =
     tab === "images" &&
     (snap.images ? (

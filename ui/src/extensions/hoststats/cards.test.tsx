@@ -93,7 +93,8 @@ it("disk card: a ring for the fullest mount, then a bar for each of up to 5 moun
   rail();
   const ring = await screen.findByRole("img", { name: "Fullest mount 96% used" });
   expect(ring.querySelector("[data-level]")).toHaveAttribute("data-level", "crit");
-  expect(screen.getByText("96.0 GB of 100.0 GB used")).toBeInTheDocument();
+  expect(screen.getByText("96 GB of 100 GB used")).toBeInTheDocument();
+  expect(ring.querySelector("text")).toHaveAttribute("y", "40");
   expect(screen.getByText("Above 80%")).toBeInTheDocument();
   expect(screen.getByText("96%", { selector: ".rcard-sum" })).toHaveAttribute("data-tone", "danger");
   const bars = screen.getAllByRole("progressbar");
@@ -106,7 +107,8 @@ it("disk card: a ring for the fullest mount, then a bar for each of up to 5 moun
   ]);
   expect(bars[0]).toHaveAttribute("aria-valuenow", "96");
   expect(bars.map((b) => b.firstElementChild?.getAttribute("data-level"))).toEqual(["crit", "ok", "ok", "ok", "ok"]);
-  expect(screen.getByText("45.0 GB of 100.0 GB")).toBeInTheDocument();
+  // P118: Main.dc.html's "412 / 500 GB", whole GB from 10 up.
+  expect(screen.getByText("45 / 100 GB")).toBeInTheDocument();
 });
 
 it("disk card: one mount below the warn level is plain", async () => {
@@ -124,7 +126,10 @@ it("processes is hidden by default and shows when ticked", async () => {
   expect(screen.queryByText("Processes")).toBeNull();
   act(() => setHidden(["hoststats.processes"], false));
   expect(await screen.findByText("Processes")).toBeInTheDocument();
-  expect(screen.getByText("node server.js --port 80")).toBeInTheDocument();
+  // P118: the program as the key, "41% cpu" as the value, the masked command line as the title.
+  const row = screen.getByText("41% cpu").closest(".kv");
+  expect(row).toHaveTextContent(/^node41% cpu$/);
+  expect(row).toHaveAttribute("title", "node server.js --port 80");
 });
 
 it("no refresh while tab hidden", async () => {
@@ -225,4 +230,20 @@ it("a probe still in flight makes the next tick skip", async () => {
   await waitFor(() => expect(exec).toHaveBeenCalledTimes(1));
   await act(() => vi.advanceTimersByTimeAsync(130_000));
   expect(exec).toHaveBeenCalledTimes(1);
+});
+
+it("disk sizes: one decimal below 10, MB under 1 GB (P118)", async () => {
+  exec.mockResolvedValue(
+    out(
+      busybox.replace(
+        /@@df\n[^@]*/,
+        "@@df\nFilesystem 1024-blocks Used Available Capacity Mounted on\n" +
+          "/dev/sda1 1048576 209715 838861 20% /boot\n/dev/sdb1 997376 303104 694272 30% /efi\n",
+      ),
+    ),
+  );
+  rail();
+  expect(await screen.findByText("0.2 / 1 GB")).toBeInTheDocument();
+  expect(screen.getByText("296 / 974 MB")).toBeInTheDocument();
+  expect(screen.getByText("296 MB of 974 MB used")).toBeInTheDocument();
 });

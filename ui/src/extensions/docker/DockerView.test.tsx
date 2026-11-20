@@ -58,6 +58,7 @@ beforeEach(() => {
   defineExtension(DOCKER);
 });
 afterEach(() => {
+  READS.images = images;
   forgetExtensions();
   vi.useRealTimers();
 });
@@ -472,7 +473,9 @@ it("Images: Containers | Images; the table lists each image with who uses it (P1
       .map((h) => h.textContent),
   ).toEqual(["REPOSITORY:TAG", "SIZE", "CREATED", "USED BY", ""]);
   expect(rows[1]).toHaveTextContent(/^ghcr.io\/acme\/api:1.42.0412 MB4 days agoapp-api-1, app-migrate-1$/);
-  expect(rows[3]).toHaveTextContent("<none> · 7d1e0f3a9b2c612 MB3 weeks agoNot used");
+  expect(rows[4]).toHaveTextContent("<none> · 7d1e0f3a9b2c612 MB3 weeks agoNot used");
+  // A digest-only image: its repository, then a dim <none>.
+  expect(rows[7]).toHaveTextContent("quay.io/acme/job <none>88 MB2 months agoNot used");
   expect(screen.getByRole("button", { name: "Containers", pressed: false })).toBeInTheDocument();
 });
 
@@ -497,23 +500,43 @@ it("Images: an image in use has Remove greyed with why; ⋯ and right-click are 
   expect(calls("image_rm")).toEqual([]);
 });
 
-it("Images: Remove… confirms with the size and id, runs image rm on the id, then reads the list again", async () => {
+/** Opens row n's Remove… confirm by right-click. */
+const removeRow = async (t: HTMLElement, n: number) => {
+  fireEvent.contextMenu(within(t).getAllByRole("row")[n]!);
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Remove…" }));
+  return screen.findByRole("dialog");
+};
+
+it("Images (P117): Remove… on a tag that shares its image removes only that tag, by ref", async () => {
   const t = await imagesTab();
   const before = calls("images").length;
-  fireEvent.contextMenu(within(t).getAllByRole("row")[2]!);
-  await userEvent.click(await screen.findByRole("menuitem", { name: "Remove…" }));
-  const dlg = await screen.findByRole("dialog", { name: "Remove image ghcr.io/acme/api:1.41.2?" });
-  expect(dlg).toHaveTextContent("398 MB · ID 3c1f8e0a7b92. No container uses it.");
-  await userEvent.click(within(dlg).getByRole("button", { name: "Remove image" }));
-  await waitFor(() => expect(calls("image_rm")).toEqual([["docker", "3c1f8e0a7b92"]]));
+  const dlg = await removeRow(t, 2);
+  expect(dlg).toHaveAccessibleName("Remove tag ghcr.io/acme/api:1.41.2?");
+  expect(dlg).toHaveTextContent("The image stays while 1 other tag uses it.");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Remove tag" }));
+  await waitFor(() => expect(calls("image_rm")).toEqual([["docker", "ghcr.io/acme/api:1.41.2"]]));
   await waitFor(() => expect(calls("images").length).toBeGreaterThan(before));
 });
 
-it("Images: Remove unused images… previews what goes and the space it frees, then prunes images only", async () => {
+it("Images (P117): the last tag removes the image by its ref; a dangling image goes by id", async () => {
+  const t = await imagesTab();
+  let dlg = await removeRow(t, 5);
+  expect(dlg).toHaveAccessibleName("Remove image redis:7.4-alpine (41.2 MB)?");
+  expect(dlg).toHaveTextContent("ID 9f0e1d2c3b4a. No container uses it.");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Remove image" }));
+  await waitFor(() => expect(calls("image_rm")).toEqual([["docker", "redis:7.4-alpine"]]));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  dlg = await removeRow(t, 4);
+  expect(dlg).toHaveAccessibleName("Remove image <none> · 7d1e0f3a9b2c (612 MB)?");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Remove image" }));
+  await waitFor(() => expect(calls("image_rm")).toContainEqual(["docker", "7d1e0f3a9b2c"]));
+});
+
+it("Images: Remove unused images… lists each unused image once and the space system df says it frees", async () => {
   await imagesTab();
   await userEvent.click(screen.getByRole("button", { name: "Remove unused images…" }));
   const dlg = await screen.findByRole("dialog", { name: "Remove unused images?" });
-  expect(dlg).toHaveTextContent("Removes 4 images not used by any container · frees 1.1 GB");
+  expect(dlg).toHaveTextContent("Removes 5 images not used by any container · frees 1.9 GB");
   const list = within(dlg).getByRole("list", { name: "Images to remove" });
   expect(
     within(list)
@@ -524,10 +547,21 @@ it("Images: Remove unused images… previews what goes and the space it frees, t
     "<none> · 7d1e0f3a9b2c612 MB",
     "redis:7.4-alpine41.2 MB",
     "containrrr/watchtower:latest15.6 MB",
+    "quay.io/acme/job88 MB",
   ]);
   expect(calls("prune")).toEqual([]);
-  await userEvent.click(within(dlg).getByRole("button", { name: "Remove 4 images" }));
+  await userEvent.click(within(dlg).getByRole("button", { name: "Remove 5 images" }));
   await waitFor(() => expect(calls("prune")).toEqual([["docker", "image prune -a -f"]]));
+});
+
+it("Images: without system df the prune preview says frees up to the summed sizes", async () => {
+  exec.mockImplementation((r: unknown, e: string, command: string) =>
+    command === "system_df" ? Promise.resolve(out("")) : answer(r, e, command),
+  );
+  await imagesTab();
+  await userEvent.click(screen.getByRole("button", { name: "Remove unused images…" }));
+  const dlg = await screen.findByRole("dialog", { name: "Remove unused images?" });
+  expect(dlg).toHaveTextContent("Removes 5 images not used by any container · frees up to 1.2 GB");
 });
 
 it("Images: none at all is an empty state; a failed list says so and the containers still show", async () => {
@@ -536,7 +570,6 @@ it("Images: none at all is an empty state; a failed list says so and the contain
   await screen.findByText("app-api-1");
   await userEvent.click(screen.getByRole("button", { name: "Images", pressed: false }));
   expect(await screen.findByText("No images")).toBeInTheDocument();
-  READS.images = images;
 });
 
 it("Images: a list that fails to read leaves the containers and says so", async () => {
@@ -553,5 +586,5 @@ it("the Containers card counts images", async () => {
   act(() => setHidden(["docker.containers"], false));
   const s = Object.values(useSessions.getState().sessions)[0]!;
   render(<Rail tabId="s1" hostId="h1" session={s} />);
-  expect(await screen.findByText("5 images")).toBeInTheDocument();
+  expect(await screen.findByText("7 images")).toBeInTheDocument();
 });

@@ -28,6 +28,9 @@ pub enum ArgKind {
     ContainerId,
     /// An absolute path of at most 4096 bytes with no control character, then quoted.
     AbsPath,
+    /// An image id or `repository:tag` reference (P117): starts with a letter or digit (never `-`),
+    /// then only `[A-Za-z0-9_.:/@-]`, at most 255 bytes; then quoted.
+    ImageRef,
     /// Exactly one of these values, put in verbatim: they come from this table, never from the caller,
     /// so one may be several words ("up -d").
     Choice(&'static [&'static str]),
@@ -92,18 +95,25 @@ pub static ALLOWED: &[Row] = &[
         "{0} system df -v --format '{{json .}}' 2>/dev/null",
         READ,
     ),
-    // Images (ruling P104): one JSON line each. Short ids, so each passes the ContainerId rule
-    // `image_rm` checks; the `sha256:` of `--no-trunc` would not.
+    // Images (ruling P104): one JSON line each, with its digest (a container started by
+    // `repo@digest` names it so). Short ids: the `sha256:` of `--no-trunc` would fail ImageRef.
     (
         "docker",
         "images",
         DOCKER,
-        "{0} image ls --format '{{json .}}' 2>/dev/null",
+        "{0} image ls --digests --format '{{json .}}' 2>/dev/null",
         READ,
     ),
-    // No `-f`: the daemon refuses an image a container still uses. `ext_exec` runs it only for an
-    // id that `images` lists now (`image_listed`).
-    ("docker", "image_rm", DOCKER_ID, "{0} image rm {1}", LONG),
+    // A tag by its `repository:tag` (P117: only that tag goes while others remain), a dangling image
+    // by id. No `-f`: the daemon refuses an image a container still uses. `ext_exec` runs it only
+    // for an id or tag that `images` lists now (`image_listed`).
+    (
+        "docker",
+        "image_rm",
+        &[ArgKind::Choice(DOCKER_CMDS), ArgKind::ImageRef],
+        "{0} image rm {1}",
+        LONG,
+    ),
     // Projected in Rust before it leaves (ruling P55): see `project_inspect`.
     (
         "docker",
@@ -205,6 +215,13 @@ fn container_id(a: &str) -> bool {
         && cs.all(|c| c.is_ascii_alphanumeric() || "_.-".contains(c))
 }
 
+fn image_ref(a: &str) -> bool {
+    a.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && a.len() <= 255
+        && a.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "_.:/@-".contains(c))
+}
+
 fn abs_path(a: &str) -> bool {
     a.starts_with('/') && a.len() <= PATH_MAX && !a.chars().any(char::is_control)
 }
@@ -224,9 +241,11 @@ fn check(kind: ArgKind, a: &str) -> Result<()> {
     let need = match kind {
         ArgKind::ContainerId if container_id(a) => return Ok(()),
         ArgKind::AbsPath if abs_path(a) => return Ok(()),
+        ArgKind::ImageRef if image_ref(a) => return Ok(()),
         ArgKind::Choice(list) if list.contains(&a) => return Ok(()),
         ArgKind::ContainerId => "a container name or id",
         ArgKind::AbsPath => "an absolute path",
+        ArgKind::ImageRef => "an image id or reference",
         ArgKind::Choice(_) => "one of the listed choices",
     };
     Err(AppError::invalid(format!("an argument is not {need}")))
@@ -375,7 +394,11 @@ pub static LOCAL: &[(&str, &str, &[Step])] = &[
     (
         "docker",
         "images",
-        &[("", &["{0}", "image", "ls", "--format", "{{json .}}"], false)],
+        &[(
+            "",
+            &["{0}", "image", "ls", "--digests", "--format", "{{json .}}"],
+            false,
+        )],
     ),
     (
         "docker",
@@ -778,19 +801,28 @@ fn compose_file_listed(out: &str, path: &str) -> bool {
     !path.is_empty() && out.lines().flat_map(|l| l.split(',')).any(|f| f == path)
 }
 
-/// Whether `id` is exactly the `ID` of one line of `images`' output (podman says `Id`).
-fn image_listed(out: &str, id: &str) -> bool {
-    !id.is_empty()
+/// Whether `a` is exactly the `ID` (podman: `Id`) of one line of `images`' output, or exactly its
+/// `Repository:Tag` when neither is `<none>`.
+fn image_listed(out: &str, a: &str) -> bool {
+    let s = |v: &serde_json::Value, k: &str| {
+        v.get(k)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_owned)
+    };
+    !a.is_empty()
         && out
             .lines()
             .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
             .any(|v| {
-                ["ID", "Id"].iter().any(|k| {
-                    v.get(k)
-                        .and_then(serde_json::Value::as_str)
-                        .map(|x| x.trim_start_matches("sha256:"))
-                        == Some(id)
-                })
+                let id = s(&v, "ID").or_else(|| s(&v, "Id"));
+                let tag = match (s(&v, "Repository"), s(&v, "Tag")) {
+                    (Some(r), Some(t)) if r != "<none>" && t != "<none>" => {
+                        Some(format!("{r}:{t}"))
+                    }
+                    _ => None,
+                };
+                id.as_deref().map(|x| x.trim_start_matches("sha256:")) == Some(a)
+                    || tag.as_deref() == Some(a)
             })
 }
 
@@ -943,6 +975,7 @@ mod tests {
                 .map(|k| match k {
                     ArgKind::ContainerId => "a".into(),
                     ArgKind::AbsPath => "/a".into(),
+                    ArgKind::ImageRef => "a:1".into(),
                     ArgKind::Choice(l) => l[0].into(),
                 })
                 .collect();
@@ -991,16 +1024,24 @@ mod tests {
         );
         assert_eq!(
             b("images", &["sudo -n docker"]).unwrap(),
-            "sudo -n docker image ls --format '{{json .}}' 2>/dev/null"
+            "sudo -n docker image ls --digests --format '{{json .}}' 2>/dev/null"
         );
         assert_eq!(
             b("image_rm", &["podman", "3c1f8e0a7b92"]).unwrap(),
             "podman image rm '3c1f8e0a7b92'"
         );
+        // P117: a tag goes by its reference.
+        assert_eq!(
+            b("image_rm", &["docker", "ghcr.io:5000/acme/api:1.41.2"]).unwrap(),
+            "docker image rm 'ghcr.io:5000/acme/api:1.41.2'"
+        );
         for bad in [
             b("image_rm", &["docker", "-f"]),
-            b("image_rm", &["docker", "sha256:3c1f8e0a7b92"]),
+            b("image_rm", &["docker", ":latest"]),
             b("image_rm", &["docker", "a b"]),
+            b("image_rm", &["docker", "-ghcr.io/a:1"]),
+            b("image_rm", &["docker", "a:1;id"]),
+            b("image_rm", &["docker", "a$(id)"]),
             b("ps", &["sh -c id"]),
             b("container_action", &["docker", "kill", "web"]),
             b("container_action", &["docker", "rm", "-f"]),
@@ -1017,15 +1058,27 @@ mod tests {
         }
     }
 
-    /// P104: `image_rm` runs only for an id that is exactly one listed image's `ID` (podman: `Id`).
+    /// P104/P117: `image_rm` runs only for an id that is exactly one listed image's `ID` (podman: `Id`),
+    /// or a reference that is exactly one listed `Repository:Tag` (never a `<none>` one).
     #[test]
-    fn image_listed_is_an_exact_id_match() {
+    fn image_listed_is_an_exact_id_or_tag_match() {
         let out = "WARNING: junk\n\
             {\"Containers\":\"N/A\",\"ID\":\"3c1f8e0a7b92\",\"Repository\":\"ghcr.io/acme/api\",\"Tag\":\"1.41.2\"}\n\
-            {\"Id\":\"sha256:7d1e0f3a9b2c\",\"Repository\":\"<none>\"}\n";
+            {\"Id\":\"sha256:7d1e0f3a9b2c\",\"Repository\":\"<none>\",\"Tag\":\"<none>\"}\n\
+            {\"ID\":\"1b2c3d4e5f60\",\"Repository\":\"quay.io/acme/job\",\"Tag\":\"<none>\"}\n";
         assert!(image_listed(out, "3c1f8e0a7b92"));
         assert!(image_listed(out, "7d1e0f3a9b2c"));
-        for no in ["3c1f8e0a7b9", "ghcr.io/acme/api", "1.41.2", "", "WARNING"] {
+        assert!(image_listed(out, "ghcr.io/acme/api:1.41.2"));
+        for no in [
+            "3c1f8e0a7b9",
+            "ghcr.io/acme/api",
+            "ghcr.io/acme/api:1.41",
+            "1.41.2",
+            "<none>:<none>",
+            "quay.io/acme/job:<none>",
+            "",
+            "WARNING",
+        ] {
             assert!(!image_listed(out, no), "{no}");
         }
     }
@@ -1131,6 +1184,7 @@ mod tests {
                         ArgKind::Choice(l) => l[0].to_owned(),
                         ArgKind::ContainerId => "a".into(),
                         ArgKind::AbsPath => "/a".into(),
+                        ArgKind::ImageRef => "a:1".into(),
                     })
                     .collect();
                 // P103: the sudo choice is refused locally, before anything runs.
@@ -1826,6 +1880,28 @@ mod tests {
             .await;
         assert_eq!(o.exit, Some(0), "{}", o.stdout);
         assert!(f.calls().await.contains("[image][rm][3c1f8e0a7b92]\n"));
+        // P117: a listed tag goes by its reference; a tag the list does not show is refused.
+        let o = f
+            .run("docker", "image_rm", &["docker", "ghcr.io/acme/api:stable"])
+            .await;
+        assert_eq!(o.exit, Some(0), "{}", o.stdout);
+        assert!(f
+            .calls()
+            .await
+            .contains("[image][rm][ghcr.io/acme/api:stable]\n"));
+        let gone = format!("ghcr.io/acme/api:f{}", std::process::id());
+        let e =
+            f.s.ext_exec(
+                f.auto.clone(),
+                RouteTarget::Host(f.host.clone()),
+                "docker".into(),
+                "image_rm".into(),
+                vec!["docker".into(), gone.clone()],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
+        assert!(!f.calls().await.contains(&gone));
     }
 
     /// Live, ruling P40: System clean up is the container, image and builder prunes in that order.

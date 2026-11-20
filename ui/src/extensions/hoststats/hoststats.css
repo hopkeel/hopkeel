@@ -82,3 +82,10 @@
   stroke: var(--danger);
   background: var(--danger);
 }
+
+/* Processes: the program name keeps to its 72 px key column. */
+.hs-procs dt {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

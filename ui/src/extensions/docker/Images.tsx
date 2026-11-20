@@ -3,20 +3,21 @@ import { copyText } from "../../app/clipboard";
 import { ItemMenu, useItemMenu, type ItemMenuState, type MenuItem } from "../../app/ItemMenu";
 import { Confirm, Modal } from "../../features/hosts/common";
 import { place } from "../session";
-import { unusedOf, usedBy, usersOf, type Image } from "./images";
-import { fmtSize, type Container } from "./parse";
+import { otherTags, unusedOf, usedBy, usersOf, type Image } from "./images";
+import { fmtSize, type Container, type Df } from "./parse";
 import type { DockerCtx } from "./ui";
 
-/** "<none> · 7d1e0f3a9b2c" for a dangling image, else its ref: how menus and dialogs name it. */
-const label = (i: Image) => i.ref ?? `<none> · ${i.id}`;
+/** How menus and dialogs name a row: its shown name, with the id for a dangling image ("<none> · 7d1e0f3a9b2c"). */
+const label = (i: Image) => (i.repo ? i.name : `${i.name} · ${i.id}`);
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 /** A row's key and menu id: one image id may carry several tags, one row each. */
 const rowId = (i: Image) => `${i.id} ${i.name}`;
 
-/** An image's actions (Copy ID, Remove…): its ⋯ and its row's right-click render this one list (A-09). */
-function imageItems(i: Image, cs: readonly Container[], d: DockerCtx, onRemove: () => void): MenuItem[] {
-  const n = usedBy(i, cs);
-  return [
+/** An image's actions (Copy ID, Remove…): its ⋯ and its row's right-click render this one list (A-09). Removing a
+ * tag that other tags share only untags (P117), so only the last tag of an image in use is greyed. */
+function imageItems(i: Image, all: readonly Image[], cs: readonly Container[], d: DockerCtx, onRemove: () => void) {
+  const n = otherTags(i, all).length && i.ref ? 0 : usedBy(i, all, cs);
+  const items: MenuItem[] = [
     { id: "copy", label: "Copy ID", onClick: () => void copyText(i.id).catch(() => d.say("Copy failed")) },
     {
       id: "rm",
@@ -27,24 +28,27 @@ function imageItems(i: Image, cs: readonly Container[], d: DockerCtx, onRemove: 
       onClick: onRemove,
     },
   ];
+  return items;
 }
 
 function Row({
   i,
+  all,
   cs,
   d,
   m,
   onRemove,
 }: {
   i: Image;
+  all: readonly Image[];
   cs: readonly Container[];
   d: DockerCtx;
   m: ItemMenuState;
   onRemove: () => void;
 }) {
   const id = rowId(i);
-  const users = usersOf(i, cs);
-  const n = usedBy(i, cs);
+  const users = usersOf(i, all, cs);
+  const n = usedBy(i, all, cs);
   return (
     // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- the row's right-click is a pointer shortcut for its ⋯, which the keys reach
     <div
@@ -56,6 +60,10 @@ function Row({
       <span role="cell" className="dk-iname">
         {i.ref ? (
           i.name
+        ) : i.repo ? (
+          <>
+            {i.name} <span className="dk-dim">&lt;none&gt;</span>
+          </>
         ) : (
           <>
             {i.name} <span className="dk-dim">· {i.id}</span>
@@ -75,7 +83,7 @@ function Row({
         <ItemMenu
           m={m}
           id={id}
-          items={imageItems(i, cs, d, onRemove)}
+          items={imageItems(i, all, cs, d, onRemove)}
           label={`More actions for ${label(i)}`}
           variant="card"
           triggerClass="ibtn dk-ib"
@@ -103,44 +111,78 @@ export function ImagesTable({ images, cs, d }: { images: readonly Image[]; cs: r
           <span role="columnheader" aria-label="Actions" />
         </div>
         {images.map((i) => (
-          <Row key={rowId(i)} i={i} cs={cs} d={d} m={m} onRemove={() => setRm(i)} />
+          <Row key={rowId(i)} i={i} all={images} cs={cs} d={d} m={m} onRemove={() => setRm(i)} />
         ))}
       </div>
-      {rm && (
-        <Confirm
-          title={`Remove image ${label(rm)}?`}
-          body={`${rm.size} · ID ${rm.id}. No container uses it.`}
-          action="Remove image"
-          onConfirm={() => d.run("image_rm", [rm.id])}
-          onClose={() => setRm(null)}
-        />
-      )}
+      {rm && <RemoveImage i={rm} all={images} cs={cs} d={d} onClose={() => setRm(null)} />}
     </>
   );
 }
 
-/** Remove unused images…: lists what `image prune -a -f` removes now, and the space that frees (their sizes summed). */
+/** Remove…'s confirm (P117): a tag other tags share goes alone, by its ref; the last tag goes by its ref and takes the
+ * image; an untagged image goes by id. Never `-f`. */
+function RemoveImage({
+  i,
+  all,
+  cs,
+  d,
+  onClose,
+}: {
+  i: Image;
+  all: readonly Image[];
+  cs: readonly Container[];
+  d: DockerCtx;
+  onClose: () => void;
+}) {
+  const others = i.ref ? otherTags(i, all).length : 0;
+  const n = usedBy(i, all, cs);
+  const run = () => d.run("image_rm", [i.ref ?? i.id]);
+  if (others)
+    return (
+      <Confirm
+        title={`Remove tag ${i.name}?`}
+        body={`The image stays while ${others} other ${others === 1 ? "tag uses" : "tags use"} it.`}
+        action="Remove tag"
+        onConfirm={run}
+        onClose={onClose}
+      />
+    );
+  return (
+    <Confirm
+      title={`Remove image ${label(i)} (${i.size})?`}
+      body={`ID ${i.id}. ${n ? `Used by ${plural(n, "container")}.` : "No container uses it."}`}
+      action="Remove image"
+      onConfirm={run}
+      onClose={onClose}
+    />
+  );
+}
+
+/** Remove unused images…: each image `image prune -a -f` removes now, once, and the space that frees: system df's
+ * reclaimable figure, else "up to" their sizes summed (shared layers make the sum an upper bound). */
 export function PruneImages({
   images,
   cs,
+  df,
   d,
   onClose,
 }: {
   images: readonly Image[];
   cs: readonly Container[];
+  df: Df | null;
   d: DockerCtx;
   onClose: () => void;
 }) {
   const unused = unusedOf(images, cs);
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const freed = unused.reduce((s, i) => s + i.bytes, 0);
+  const freed = df ? fmtSize(df.images.reclaim) : `up to ${fmtSize(unused.reduce((s, i) => s + i.bytes, 0))}`;
   return (
     <Modal title="Remove unused images?" onClose={onClose}>
       {unused.length ? (
         <>
           <p>
-            Removes {plural(unused.length, "image")} not used by any container · frees {fmtSize(freed)}
+            Removes {plural(unused.length, "image")} not used by any container · frees {freed}
           </p>
           <ul className="dk-preview" aria-label="Images to remove">
             {unused.map((i) => (
@@ -187,12 +229,14 @@ export function DockerBar({
   onTab,
   images,
   cs,
+  df,
   d,
 }: {
   tab: DockerTab;
   onTab: (t: DockerTab) => void;
   images: readonly Image[] | null;
   cs: readonly Container[];
+  df: Df | null;
   d: DockerCtx;
 }) {
   const [prune, setPrune] = useState(false);
@@ -212,7 +256,7 @@ export function DockerBar({
           Remove unused images…
         </button>
       )}
-      {prune && images && <PruneImages images={images} cs={cs} d={d} onClose={() => setPrune(false)} />}
+      {prune && images && <PruneImages images={images} cs={cs} df={df} d={d} onClose={() => setPrune(false)} />}
     </div>
   );
 }

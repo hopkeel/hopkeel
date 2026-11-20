@@ -79,6 +79,13 @@ function usePolling(s: Session, every: unknown) {
   }, [active, key, every]);
 }
 
+/** Main.dc.html's disk sizes (P118): GB when the total is at least 1 GB, else MB; whole from 10 up, one decimal
+ * below ("0.2 / 1 GB", "412 / 500 GB"). */
+const disk = (usedKb: number, totalKb: number) => {
+  const [unit, div] = totalKb >= 1 << 20 ? ["GB", 1 << 20] : ["MB", 1 << 10];
+  const n = (kb: number) => (kb / div >= 10 ? String(Math.round(kb / div)) : String(Number((kb / div).toFixed(1))));
+  return { pair: `${n(usedKb)} / ${n(totalKb)} ${unit}`, of: `${n(usedKb)} ${unit} of ${n(totalKb)} ${unit} used` };
+};
 const gb = (kb: number) => (kb >= 1 << 20 ? `${(kb / (1 << 20)).toFixed(1)} GB` : `${Math.round(kb / 1024)} MB`);
 
 type Options = Record<string, unknown>;
@@ -109,13 +116,13 @@ function Stat({
 }
 
 /** A key/value line as the rail's own cards draw it: a dim key, then the value (mono when asked). */
-const Row = ({ k, mono, children }: { k: ReactNode; mono?: boolean; children: ReactNode }) => (
-  <div className="kv">
+const Row = ({ k, mono, title, children }: { k: ReactNode; mono?: boolean; title?: string; children: ReactNode }) => (
+  <div className="kv" title={title}>
     <dt>{k}</dt>
     <dd className={mono ? "mono" : undefined}>{children}</dd>
   </div>
 );
-const rows = (r: ReactNode[]) => (r.length ? <dl className="kvs">{r}</dl> : null);
+const rows = (r: ReactNode[], cls = "") => (r.length ? <dl className={`kvs ${cls}`.trim()}>{r}</dl> : null);
 
 const stats = (s: Session | undefined) => results.get(keyOf(s) ?? "")?.stats ?? null;
 /** Up, so the card shows: polling (an SSH or local tab), or the Windows local tab's note. */
@@ -127,7 +134,8 @@ export const levelOf = (pct: number, warn: unknown): Level =>
   pct >= 95 ? "crit" : pct >= Number(warn) ? "warn" : "ok";
 /** The "Warn at disk use" option's spec (index.ts declares it). */
 export const WARN = { default: 80, min: 50, max: 99 } as const;
-/** The warn setting outside React (the header summary is a plain function), checked as the option is. */
+/** The warn setting outside React (the header summary is a plain function): what `optionValues` gives the body for
+ * this percent option (registry.ts `valid`), read straight from the store. */
 const warnNow = () => {
   const v = useExtStore.getState()[ID]?.options?.warn;
   return typeof v === "number" && v >= WARN.min && v <= WARN.max ? v : WARN.default;
@@ -154,15 +162,13 @@ function Disks({ disks, warn }: { disks: readonly Disk[]; warn: unknown }) {
             strokeDasharray={`${((C * Math.min(top.pct, 100)) / 100).toFixed(1)} ${C.toFixed(1)}`}
             transform="rotate(-90 36 36)"
           />
-          <text className="hs-pct" x="36" y="41" textAnchor="middle">
+          <text className="hs-pct" x="36" y="40" textAnchor="middle">
             {top.pct}%
           </text>
         </svg>
         <div className="hs-side">
           <span className="mono">{top.mount}</span>
-          <span className="dim">
-            {gb(top.usedKb)} of {gb(top.totalKb)} used
-          </span>
+          <span className="dim">{disk(top.usedKb, top.totalKb).of}</span>
           {lv !== "ok" && <span className="hs-above">Above {Number(warn)}%</span>}
         </div>
       </div>
@@ -170,9 +176,7 @@ function Disks({ disks, warn }: { disks: readonly Disk[]; warn: unknown }) {
         <div key={d.mount} className="hs-mount">
           <div className="hs-mline">
             <span className="mono">{d.mount}</span>
-            <span className="dim">
-              {gb(d.usedKb)} of {gb(d.totalKb)}
-            </span>
+            <span className="dim">{disk(d.usedKb, d.totalKb).pair}</span>
           </div>
           <div
             className="hs-bar"
@@ -240,6 +244,12 @@ export const memoryCard: ExtRailCard = {
     ),
 };
 
+/** A command line's program: its first word without the path ("node"); a kernel thread ("[kworker/0:1]") whole. */
+const program = (cmd: string) => {
+  const w = cmd.split(" ")[0] ?? "";
+  return w.startsWith("[") ? w : (w.split("/").pop() ?? w);
+};
+
 export const processesCard: ExtRailCard = {
   id: "processes",
   title: "Processes",
@@ -254,10 +264,12 @@ export const processesCard: ExtRailCard = {
         body={(s) =>
           rows(
             s.procs.map((p) => (
-              <Row key={p.pid} k={`${p.cpu}%`} mono>
-                {p.cmd}
+              // P118 (Main.dc.html): the program, its CPU; the masked command line (P51) as the row's title.
+              <Row key={p.pid} k={program(p.cmd)} mono title={p.cmd}>
+                {p.cpu}% cpu
               </Row>
             )),
+            "hs-procs",
           )
         }
       />
