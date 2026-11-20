@@ -22,6 +22,7 @@ const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "host
   port: 22,
   tags: [],
   chain_labels: [],
+  chain_ids: [],
   totp: false,
   startup_snippet: null,
   username: null,
@@ -40,6 +41,7 @@ export const HOSTS: HostSummary[] = [
     // "prod" gives the tab its PROD chip, as on the boards.
     tags: ["postgres", "eu-west", "prod"],
     chain_labels: ["bastion-eu", "db-jump"],
+    chain_ids: [],
     username: "deploy",
     identity: "prod-deploy",
     auth: "key",
@@ -50,6 +52,7 @@ export const HOSTS: HostSummary[] = [
     hostname: "10.0.4.13",
     folder: ["prod", "databases"],
     chain_labels: ["bastion-eu", "db-jump"],
+    chain_ids: [],
     username: "deploy",
   }),
   host({ id: "h-staging", label: "staging-web", hostname: "10.2.0.8", folder: ["prod", "web"], tags: ["staging"] }),
@@ -329,6 +332,7 @@ const LONG = host({
   folder: ["prod", "databases"],
   tags: ["postgres"],
   chain_labels: ["bastion-eu"],
+  chain_ids: [],
 });
 const DB1 = host({
   id: "h-db-1",
@@ -337,6 +341,7 @@ const DB1 = host({
   folder: ["prod", "databases"],
   tags: ["postgres", "prod"],
   chain_labels: ["bastion-eu"],
+  chain_ids: [],
   username: "deploy",
 });
 const M2_RESULTS: Record<string, unknown> = {

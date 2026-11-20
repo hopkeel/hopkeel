@@ -47,11 +47,22 @@ pub fn validate_slug(slug: &str) -> Result<()> {
 }
 
 /// OS-independent: vaults are synced across platforms, so reject anything that
-/// could act as a separator, drive prefix or traversal on any of them.
-/// Also refused: control characters, leading or trailing whitespace, a trailing dot, names over
-/// 128 characters, and the names Windows reserves (CON, PRN, AUX, NUL, COM1–9, LPT1–9, with or
-/// without an extension, any case).
+/// could act as a separator, drive prefix or traversal on any of them. This is what every folder
+/// name must pass, also one already on disk (loading must not fail on an old vault's folders);
+/// a name the user gives now must also pass `validate_new_segment`.
 pub(crate) fn validate_segment(seg: &str) -> Result<()> {
+    if seg.is_empty() || seg == "." || seg == ".." || seg.contains(['/', '\\', ':', '\0']) {
+        return Err(CoreError::Parse(format!("invalid folder name: {seg:?}")));
+    }
+    Ok(())
+}
+
+/// A folder name given now (new folder, rename, paste target, import): besides `validate_segment`,
+/// no control characters, no leading or trailing whitespace, no trailing dot, at most 128
+/// characters, and none of the names Windows reserves (CON, PRN, AUX, NUL, COM1–9, LPT1–9, with or
+/// without an extension, any case), so the vault syncs to every platform.
+pub fn validate_new_segment(seg: &str) -> Result<()> {
+    validate_segment(seg)?;
     let stem = seg
         .split('.')
         .next()
@@ -62,19 +73,22 @@ pub(crate) fn validate_segment(seg: &str) -> Result<()> {
             && stem.len() == 4
             && stem.as_bytes()[3].is_ascii_digit()
             && stem.as_bytes()[3] != b'0');
-    if seg.is_empty()
-        || seg == "."
-        || seg == ".."
-        || seg.contains(['/', '\\', ':'])
-        || seg.chars().any(char::is_control)
-        || seg.trim() != seg
-        || seg.ends_with('.')
-        || seg.chars().count() > 128
-        || reserved
-    {
-        return Err(CoreError::Parse(format!("invalid folder name: {seg:?}")));
-    }
-    Ok(())
+    let why = if seg.chars().any(char::is_control) {
+        "has a control character"
+    } else if seg.trim() != seg {
+        "starts or ends with a space"
+    } else if seg.ends_with('.') {
+        "ends with a dot"
+    } else if seg.chars().count() > 128 {
+        "is longer than 128 characters"
+    } else if reserved {
+        "is a name Windows reserves"
+    } else {
+        return Ok(());
+    };
+    Err(CoreError::InvalidInput(format!(
+        "The folder name {seg:?} {why}; choose another name."
+    )))
 }
 
 /// Lowercase ASCII `[a-z0-9-]`, dashes collapsed and trimmed, max 64, fallback "host".
@@ -130,15 +144,15 @@ mod tests {
 
     #[test]
     fn folder_new_validates() {
+        for bad in ["", ".", "..", "a/b", "a\\b", "c:", "a\0b"] {
+            assert!(FolderPath::new(vec![bad.into()]).is_err(), "{bad:?}");
+        }
+        // Names an old vault may hold on disk still load.
+        for old in ["aux", "old.", " a", &"a".repeat(129)] {
+            assert!(FolderPath::new(vec![old.into()]).is_ok(), "{old:?}");
+        }
         let long = "a".repeat(129);
         for bad in [
-            "",
-            ".",
-            "..",
-            "a/b",
-            "a\\b",
-            "c:",
-            "a\0b",
             "a\nb",
             "a\u{7f}",
             " a",
@@ -154,12 +168,28 @@ mod tests {
             "com1",
             "LPT9",
             "lpt3.log",
+            "",
+            "a/b",
         ] {
-            assert!(FolderPath::new(vec![bad.into()]).is_err(), "{bad:?}");
+            assert!(validate_new_segment(bad).is_err(), "{bad:?}");
         }
-        for good in ["prod", "a b", "db (copy)", ".hidden", "COM0", "COM10", "console", "CONx", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"] {
-            assert!(FolderPath::new(vec![good.into()]).is_ok(), "{good:?}");
+        let max = "a".repeat(128);
+        for good in [
+            "prod",
+            "a b",
+            "db (copy)",
+            ".hidden",
+            "COM0",
+            "COM10",
+            "console",
+            "CONx",
+            max.as_str(),
+        ] {
+            assert!(validate_new_segment(good).is_ok(), "{good:?}");
         }
+        assert!(
+            matches!(validate_new_segment("aux"), Err(CoreError::InvalidInput(m)) if m.contains("Windows reserves"))
+        );
         assert!(FolderPath::root().segments().is_empty());
     }
 

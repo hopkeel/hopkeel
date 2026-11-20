@@ -109,6 +109,16 @@ export function useItemMenu() {
 }
 export type ItemMenuState = ReturnType<typeof useItemMenu>;
 
+/** Why a greyed item is greyed: visible text under its label, inside the item, which names it with
+ * `aria-describedby={id}` (P88; WebKit shows no tooltip on a disabled item). Every menu uses this one markup. */
+export function MenuNote({ id, children }: { id: string; children: ReactNode }) {
+  return (
+    <span id={id} className="menu-note dim small">
+      {children}
+    </span>
+  );
+}
+
 const VARIANTS = {
   menu: { pos: "menu-pos", popup: "menu", item: "menu-item", sep: "menu-sep", side: 4 },
   card: { pos: "rcard-menu-pos", popup: "rcard-menu", item: "rcard-mi", sep: "rcard-menu-sep", side: 3 },
@@ -233,11 +243,7 @@ export function ItemMenu({
                     {it.label}
                     {it.extra}
                     {it.kbd && <kbd aria-hidden="true">{it.kbd}</kbd>}
-                    {it.disabled && (
-                      <span id={`${uid}-${it.id}`} className="menu-note dim small">
-                        {it.disabled}
-                      </span>
-                    )}
+                    {it.disabled && <MenuNote id={`${uid}-${it.id}`}>{it.disabled}</MenuNote>}
                   </Menu.Item>
                 </Fragment>
               ))}

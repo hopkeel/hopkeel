@@ -1101,6 +1101,29 @@ mod failing_moves {
         intact(d.path(), &a, &b);
         assert_eq!(v.hosts().count(), 2);
     }
+
+    #[test]
+    fn failure_part_way_through_a_hosts_delete_restores_every_file() {
+        let (d, mut v) = new_vault();
+        if !enforced(d.path()) {
+            return;
+        }
+        let (a, b) = two(&mut v);
+        // a.toml (hosts/prod) goes first, then b.toml in the locked hosts/prod/db fails.
+        let locked = d.path().join("hosts/prod/db");
+        chmod(&locked, 0o555);
+        let before = commits(d.path());
+        let r = v.delete_hosts(&[b.id, a.id]);
+        chmod(&locked, 0o755);
+        assert!(r.is_err(), "{r:?}");
+        assert_eq!(commits(d.path()), before);
+        assert!(
+            d.path().join("hosts/prod/a.toml").exists(),
+            "a was restored"
+        );
+        intact(d.path(), &a, &b);
+        assert_eq!(v.hosts().count(), 2);
+    }
 }
 
 #[test]
@@ -1509,4 +1532,65 @@ fn rename_folder_changing_only_case_goes_through_a_temporary_name_in_one_commit(
         vec![std::ffi::OsString::from("DB")],
         "no temporary folder left"
     );
+}
+
+/// An old vault's folders named `aux` or `old.` (written before the new-name rules): they load, and their parent
+/// can still be moved and deleted.
+#[test]
+fn folders_with_names_now_refused_still_load_move_and_delete() {
+    let (d, mut v) = new_vault();
+    v.put_host(&folder(&["p", "x"]), host("A")).unwrap();
+    v.put_host(&folder(&["p", "y"]), host("B")).unwrap();
+    fs::rename(d.path().join("hosts/p/x"), d.path().join("hosts/p/aux")).unwrap();
+    fs::rename(d.path().join("hosts/p/y"), d.path().join("hosts/p/old.")).unwrap();
+    let mut v = Vault::open(d.path()).unwrap();
+    assert!(v.load_errors().is_empty(), "{:?}", v.load_errors());
+    let mut at: Vec<_> = v.hosts().map(|(f, _)| f.clone()).collect();
+    at.sort();
+    assert_eq!(at, vec![folder(&["p", "aux"]), folder(&["p", "old."])]);
+    // Adding a host to the existing aux folder is fine: the name is not new.
+    v.put_host(&folder(&["p", "aux"]), host("C")).unwrap();
+    v.move_folder(&folder(&["p"]), &folder(&["q"])).unwrap();
+    assert!(d.path().join("hosts/q/p/aux").exists() && d.path().join("hosts/q/p/old.").exists());
+    v.delete_folder(&folder(&["q"])).unwrap();
+    assert_eq!(Vault::open(d.path()).unwrap().hosts().count(), 0);
+}
+
+#[test]
+fn a_new_folder_or_a_rename_to_a_reserved_name_is_refused_with_why() {
+    let (d, mut v) = new_vault();
+    v.put_host(&folder(&["prod"]), host("A")).unwrap();
+    let before = commits(d.path());
+    let says = |r: Result<Vec<PathBuf>, CoreError>| match r {
+        Err(CoreError::InvalidInput(m)) => {
+            assert!(m.contains("\"aux\" is a name Windows reserves"), "{m}")
+        }
+        r => panic!("{r:?}"),
+    };
+    says(v.put_host(&folder(&["aux"]), host("B")));
+    says(v.put_host(&folder(&["prod", "aux"]), host("B")));
+    says(v.rename_folder(&folder(&["prod"]), "aux"));
+    says(v.put_folder_settings(&folder(&["aux"]), env_settings("K", "1")));
+    match v.rename_folder(&folder(&["prod"]), "live ") {
+        Err(CoreError::InvalidInput(m)) => assert!(m.contains("space"), "{m}"),
+        r => panic!("{r:?}"),
+    }
+    assert_eq!(commits(d.path()), before);
+}
+
+#[test]
+fn delete_hosts_ignores_duplicates_and_makes_one_commit() {
+    let (d, mut v) = new_vault();
+    let (a, b, c) = (host("A"), host("B"), host("C"));
+    for h in [&a, &b, &c] {
+        v.put_host(&folder(&["prod"]), h.clone()).unwrap();
+    }
+    v.put_tunnel(tunnel("pg", Some(a.id), None)).unwrap();
+    let (n, _) = commits(d.path());
+    v.delete_hosts(&[a.id, b.id, a.id]).unwrap();
+    let (n2, msg) = commits(d.path());
+    assert_eq!((n2, msg.as_str()), (n + 1, "host: delete 2 hosts"));
+    let v = Vault::open(d.path()).unwrap();
+    assert_eq!(v.hosts().map(|(_, h)| h.id).collect::<Vec<_>>(), vec![c.id]);
+    assert_eq!(v.tunnels().count(), 0);
 }

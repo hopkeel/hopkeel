@@ -78,6 +78,7 @@ function host(id: string, label: string): HostSummary {
     port: 22,
     tags: [],
     chain_labels: [],
+    chain_ids: [],
     totp: false,
     startup_snippet: null,
     username: null,

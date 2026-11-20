@@ -35,6 +35,7 @@ export const host = (p: Partial<HostSummary> = {}): HostSummary => ({
   port: 22,
   tags: ["docker"],
   chain_labels: [],
+  chain_ids: [],
   totp: false,
   startup_snippet: null,
   username: null,

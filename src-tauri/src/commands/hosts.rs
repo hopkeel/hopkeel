@@ -28,6 +28,8 @@ pub struct HostSummary {
     pub tags: Vec<String>,
     /// Jump hosts in connection order, first hop first.
     pub chain_labels: Vec<String>,
+    /// The same jump hosts' ids (labels need not be unique).
+    pub chain_ids: Vec<String>,
     /// The host's own username, else the resolved identity's.
     pub username: Option<String>,
     /// Label of the resolved identity; `None` when there is none or `no_identity` applies.
@@ -479,6 +481,11 @@ impl AppState {
                             .iter()
                             .filter_map(|j| v.host(*j).map(|j| j.label.clone()))
                             .collect(),
+                        chain_ids: jumps
+                            .iter()
+                            .filter(|j| v.host(**j).is_some())
+                            .map(|j| j.to_string())
+                            .collect(),
                         username: h
                             .username
                             .clone()
@@ -601,7 +608,8 @@ impl AppState {
         self.delete_hosts(vec![id])
     }
 
-    /// Deletes hosts, each with the secrets only it uses and its own tunnels, as one commit.
+    /// Deletes hosts (duplicates ignored), each with its secrets and its own tunnels, as one
+    /// commit, all or nothing (see `Vault::delete_hosts`).
     pub fn delete_hosts(&self, ids: Vec<String>) -> Result<()> {
         if ids.is_empty() || ids.len() > COPY_MAX_ITEMS {
             return Err(AppError::invalid(format!(
@@ -613,47 +621,7 @@ impl AppState {
             .map(|s| parse_id(s))
             .collect::<Result<Vec<_>>>()?;
         let res = self.with(|u| {
-            let slugs: Vec<String> = ids
-                .iter()
-                .filter_map(|id| u.vault.host(*id).map(|h| h.slug.clone()))
-                .collect();
-            let msg = match slugs.as_slice() {
-                [one] => format!("host: delete {one}"),
-                _ => format!("host: delete {} hosts", ids.len()),
-            };
-            u.vault.batch(
-                |_| msg,
-                |v| {
-                    for &id in &ids {
-                        let Some(h) = v.host(id) else {
-                            // Not found: the store says so.
-                            v.delete_host(id)?;
-                            continue;
-                        };
-                        // The host and the secrets only it uses.
-                        let secrets: Vec<EntityId> = h
-                            .totp
-                            .iter()
-                            .map(|t| t.secret)
-                            .chain(h.proxy.iter().filter_map(|p| p.password))
-                            .collect();
-                        // Its own tunnels go with it.
-                        let tunnels: Vec<EntityId> = v
-                            .tunnels()
-                            .filter(|t| t.host == Some(id))
-                            .map(|t| t.id)
-                            .collect();
-                        v.delete_host(id)?;
-                        for s in secrets {
-                            v.delete_secret(s)?;
-                        }
-                        for t in tunnels {
-                            v.delete_tunnel(t)?;
-                        }
-                    }
-                    Ok(())
-                },
-            )?;
+            u.vault.delete_hosts(&ids)?;
             Ok(())
         });
         // Also after a failure: part of it may have been written.
@@ -1468,6 +1436,7 @@ mod tests {
         let list = s.list_hosts().unwrap();
         let row = list.iter().find(|h| h.id == db).unwrap();
         assert_eq!(row.chain_labels, vec!["bastion".to_string()]);
+        assert_eq!(row.chain_ids.len(), 1);
         assert_eq!(row.folder, vec!["prod".to_string()]);
         assert_eq!(row.port, 22);
         assert_eq!(

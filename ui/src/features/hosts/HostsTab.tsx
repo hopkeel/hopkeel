@@ -87,12 +87,9 @@ const connectedHosts = (sessions: Sessions) => hostsIn(sessions, "up");
 
 /** The delete-folder confirm: what goes, and (as a host delete warns) the hosts outside it that jump through it. */
 function deleteFolderBody(hosts: readonly HostSummary[], path: string[]) {
-  const inside = hosts.filter((h) => within(h.folder, path));
-  // shortcut: a summary names its jump hosts by label only, so a same-named host elsewhere counts too; upgrade
-  // when HostSummary carries jump ids.
-  const names = new Set(inside.map((h) => h.label));
-  const jumpers = hosts.filter((h) => !within(h.folder, path) && h.chain_labels.some((l) => names.has(l))).length;
-  const n = inside.length;
+  const inside = new Set(hosts.filter((h) => within(h.folder, path)).map((h) => h.id));
+  const jumpers = hosts.filter((h) => !inside.has(h.id) && h.chain_ids.some((j) => inside.has(j))).length;
+  const n = inside.size;
   const gone = `${n ? `Its ${n} ${n === 1 ? "host" : "hosts"}, the` : "The"} folders inside it, their folder settings and tunnels are removed from the vault.`;
   if (!jumpers) return gone;
   return jumpers === 1

@@ -14,6 +14,7 @@ vi.mock("../../bindings", () => ({
         port: 22,
         tags: [],
         chain_labels: [],
+        chain_ids: [],
         username: "root",
         identity: null,
         auth: null,
@@ -27,6 +28,7 @@ vi.mock("../../bindings", () => ({
         port: 22,
         tags: [],
         chain_labels: [],
+        chain_ids: [],
         username: null,
         identity: null,
         auth: null,
@@ -533,17 +535,23 @@ it("a host row's context menu has the ⋯ menu's items; Delete… asks, and Del 
   await waitFor(() => expect(commands.deleteHosts).toHaveBeenCalledWith(["h1", "h2"]));
 });
 
-it("the delete-folder confirm warns about the hosts outside it that jump through it, with the count", async () => {
+it("the delete-folder confirm counts the hosts outside it that really jump through it (by id, not label)", async () => {
   const base = await commands.listHosts();
-  const via = (id: string) =>
-    ({ ...base[0], id, label: id, folder: ["prod"], chain_labels: ["web"] }) as (typeof base)[number];
-  vi.mocked(commands.listHosts).mockResolvedValue([...base, via("api"), via("cache")]);
+  const row = (id: string, label: string, folder: string[], chain_ids: string[]) =>
+    ({ ...base[0], id, label, folder, chain_labels: [], chain_ids }) as (typeof base)[number];
+  // Two hosts named "web": h2 in staging, w2 in prod. api jumps through h2, cache through w2 (same label).
+  vi.mocked(commands.listHosts).mockResolvedValue([
+    ...base,
+    row("w2", "web", ["prod"], []),
+    row("api", "api", ["prod"], ["h2"]),
+    row("cache", "cache", ["prod"], ["w2"]),
+  ]);
   try {
     render(<HostsTab onOpenTool={() => {}} />);
     await screen.findByRole("row", { name: /^db-1\b/ });
     await press(tree("staging"), "{Delete}");
     expect(await screen.findByRole("dialog", { name: "Delete folder staging?" })).toHaveTextContent(
-      "2 hosts outside this folder jump through hosts in it; they will fail to connect.",
+      "1 host outside this folder jumps through a host in it; it will fail to connect.",
     );
   } finally {
     vi.mocked(commands.listHosts).mockResolvedValue(base);

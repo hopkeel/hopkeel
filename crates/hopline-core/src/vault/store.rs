@@ -584,7 +584,22 @@ impl Vault {
         self.commit("secrets", "reseal", paths, Some(format!("({n})")))
     }
 
+    /// Each segment of `f` that names no folder yet is a new name, so it must pass
+    /// `validate_new_segment`; folders already in the vault keep whatever names they have.
+    fn check_new_folder(&self, f: &FolderPath) -> Result<()> {
+        let segs = f.segments();
+        for i in 0..segs.len() {
+            let pre = &segs[..=i];
+            let exists = self.hosts().any(|(g, _)| g.segments().starts_with(pre))
+                || self.folders.keys().any(|g| g.segments().starts_with(pre));
+            if !exists {
+                validate_new_segment(&segs[i])?;
+            }
+        }
+        Ok(())
+    }
     pub fn put_host(&mut self, folder: &FolderPath, h: Host) -> Result<Vec<PathBuf>> {
+        self.check_new_folder(folder)?;
         check_identity_choice(h.identity, h.no_identity)?;
         check_proxy_choice(&h.proxy, h.no_proxy)?;
         let old = self.hosts.path_of(h.id);
@@ -592,6 +607,7 @@ impl Vault {
         self.committed("host", old, p)
     }
     pub fn move_host(&mut self, id: EntityId, folder: &FolderPath) -> Result<Vec<PathBuf>> {
+        self.check_new_folder(folder)?;
         let h = self
             .host(id)
             .cloned()
@@ -625,6 +641,7 @@ impl Vault {
             .segments()
             .last()
             .ok_or_else(|| CoreError::Conflict("the top level cannot be moved".into()))?;
+        self.check_new_folder(to_parent)?;
         if to_parent.segments().starts_with(from.segments()) {
             return Err(CoreError::Conflict(format!(
                 "{} is inside {}",
@@ -648,6 +665,7 @@ impl Vault {
         if &to == from {
             return Ok(vec![]);
         }
+        validate_new_segment(name)?;
         let old = from.segments().last().map(|n| n.to_lowercase());
         if old != Some(name.to_lowercase()) {
             return self.relocate_folder(from, &to, "rename");
@@ -1087,7 +1105,6 @@ impl Vault {
             })
             .map(|t| t.id)
             .collect();
-        // Every file the delete removes, read first: a failure part way writes them all back.
         let mut files: Vec<PathBuf> = ids
             .iter()
             .filter_map(|id| self.hosts.path_of(*id))
@@ -1099,6 +1116,94 @@ impl Vault {
                 .map(|s| PathBuf::from(SECRETS_DIR).join(format!("{s}.age"))),
         );
         files.extend(tunnels.iter().filter_map(|t| self.tunnels.path_of(*t)));
+        let label = folder_label(f);
+        self.remove_or_restore(files, format!("folder: delete {label}"), |v| {
+            for id in ids {
+                v.delete_host(id)?;
+            }
+            for g in &folders {
+                let rel = folder_settings_file(g);
+                v.guard.remove(&rel)?;
+                v.folders.remove(g);
+                v.commit("folder", "delete", vec![rel], None)?;
+            }
+            for s in secrets {
+                v.delete_secret(s)?;
+            }
+            for t in tunnels {
+                v.delete_tunnel(t)?;
+            }
+            prune_empty_dirs(&v.guard.root.join(&dir));
+            Ok(())
+        })
+    }
+    /// Deletes hosts (duplicates ignored), each with the secrets it names and its own tunnels, as
+    /// one commit, all or nothing: a failure part way writes every removed file back.
+    pub fn delete_hosts(&mut self, ids: &[EntityId]) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let mut ids = ids.to_vec();
+        ids.sort();
+        ids.dedup();
+        let hosts: Vec<Host> = ids
+            .iter()
+            .map(|id| {
+                self.host(*id)
+                    .cloned()
+                    .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))
+            })
+            .collect::<Result<_>>()?;
+        // In path order, so a failure part way is deterministic.
+        ids.sort_by_key(|id| self.hosts.path_of(*id));
+        let secrets: Vec<EntityId> = hosts
+            .iter()
+            .flat_map(|h| {
+                [
+                    h.totp.as_ref().map(|t| t.secret),
+                    h.proxy.as_ref().and_then(|p| p.password),
+                ]
+            })
+            .flatten()
+            .collect();
+        let tunnels: Vec<EntityId> = self
+            .tunnels()
+            .filter(|t| t.host.is_some_and(|h| ids.contains(&h)))
+            .map(|t| t.id)
+            .collect();
+        let mut files: Vec<PathBuf> = ids
+            .iter()
+            .filter_map(|id| self.hosts.path_of(*id))
+            .collect();
+        files.extend(
+            secrets
+                .iter()
+                .map(|s| PathBuf::from(SECRETS_DIR).join(format!("{s}.age"))),
+        );
+        files.extend(tunnels.iter().filter_map(|t| self.tunnels.path_of(*t)));
+        let msg = match hosts.as_slice() {
+            [one] => format!("host: delete {}", one.slug),
+            _ => format!("host: delete {} hosts", hosts.len()),
+        };
+        self.remove_or_restore(files, msg, |v| {
+            for id in ids {
+                v.delete_host(id)?;
+            }
+            for s in secrets {
+                v.delete_secret(s)?;
+            }
+            for t in tunnels {
+                v.delete_tunnel(t)?;
+            }
+            Ok(())
+        })
+    }
+    /// Runs `remove` as one commit (`msg`), all or nothing: every file in `files` is read first,
+    /// and if a step fails they are all written back and the vault is reloaded.
+    fn remove_or_restore(
+        &mut self,
+        files: Vec<PathBuf>,
+        msg: String,
+        remove: impl FnOnce(&mut Vault) -> Result<()>,
+    ) -> Result<Vec<PathBuf>> {
         let mut saved = vec![];
         for rel in files {
             match self.guard.read(&rel) {
@@ -1108,29 +1213,10 @@ impl Vault {
                 Err(e) => return Err(e),
             }
         }
-        let label = folder_label(f);
         self.batch(
-            |_| format!("folder: delete {label}"),
+            |_| msg,
             |v| {
-                let res = (|| -> Result<()> {
-                    for id in ids {
-                        v.delete_host(id)?;
-                    }
-                    for g in &folders {
-                        let rel = folder_settings_file(g);
-                        v.guard.remove(&rel)?;
-                        v.folders.remove(g);
-                        v.commit("folder", "delete", vec![rel], None)?;
-                    }
-                    for s in secrets {
-                        v.delete_secret(s)?;
-                    }
-                    for t in tunnels {
-                        v.delete_tunnel(t)?;
-                    }
-                    Ok(())
-                })();
-                if let Err(e) = res {
+                if let Err(e) = remove(v) {
                     let stuck: Vec<_> = saved
                         .iter()
                         .filter_map(|(p, b)| v.guard.write(p, b).err().map(|_| p.display().to_string()))
@@ -1145,7 +1231,6 @@ impl Vault {
                         stuck.join(", ")
                     )));
                 }
-                prune_empty_dirs(&v.guard.root.join(&dir));
                 Ok(v.batch.clone().unwrap_or_default())
             },
         )
@@ -1155,6 +1240,7 @@ impl Vault {
         f: &FolderPath,
         s: FolderSettings,
     ) -> Result<Vec<PathBuf>> {
+        self.check_new_folder(f)?;
         check_identity_choice(s.identity, s.no_identity)?;
         check_proxy_choice(&s.proxy, s.no_proxy)?;
         self.guard.writable()?;

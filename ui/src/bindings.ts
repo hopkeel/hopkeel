@@ -319,6 +319,8 @@ export type HostSummary = {
 	tags: string[],
 	/**  Jump hosts in connection order, first hop first. */
 	chain_labels: string[],
+	/**  The same jump hosts' ids (labels need not be unique). */
+	chain_ids: string[],
 	/**  The host's own username, else the resolved identity's. */
 	username: string | null,
 	/**  Label of the resolved identity; `None` when there is none or `no_identity` applies. */

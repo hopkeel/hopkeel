@@ -21,6 +21,7 @@ const base: HostSummary = {
   port: 22,
   tags: ["web"],
   chain_labels: [],
+  chain_ids: [],
   totp: false,
   startup_snippet: null,
   username: null,

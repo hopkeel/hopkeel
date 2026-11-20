@@ -5,6 +5,7 @@ import { closePane, focusedOf, splitPane, usePanes } from "../features/panes/pan
 import { useSessions } from "../state/sessions";
 import { setActive } from "../state/ui";
 import { CLOSE_KEY } from "./platform";
+import { MenuNote } from "./ItemMenu";
 
 /** The session tab whose menu is (or was last) open, and whether the keyboard opened it. */
 export type TabMenuTarget = { id: string; byKey: boolean };
@@ -44,11 +45,7 @@ export function TabMenu({
     reason
       ? {
           props: { disabled: true, "aria-label": label, "aria-describedby": `${uid}-${key}` },
-          note: (
-            <span id={`${uid}-${key}`} className="menu-note dim small">
-              {reason}
-            </span>
-          ),
+          note: <MenuNote id={`${uid}-${key}`}>{reason}</MenuNote>,
         }
       : { props: { disabled: false }, note: null };
   const ONE_PANE = "The tab has one pane; split it first.";
