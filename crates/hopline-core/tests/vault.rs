@@ -1090,3 +1090,206 @@ fn move_folder_to_the_top_level_and_prunes_empty_dirs() {
     assert!(d.path().join("hosts/b/c/x.toml").exists());
     assert!(!d.path().join("hosts/a/b").exists());
 }
+
+mod copy {
+    use super::*;
+    use hopline_core::crypto::KeyStore;
+    use secrecy::{ExposeSecret, SecretString};
+
+    fn keys(d: &TempDir) -> KeyStore {
+        let dir = d.path().join("keys");
+        KeyStore::create_with_work_factor(&dir, &SecretString::from("pw".to_string()), "t", 10)
+            .unwrap()
+            .0
+    }
+
+    fn seal(v: &mut Vault, ks: &KeyStore, s: &str) -> EntityId {
+        let to = [ks.device_recipient(), ks.recovery_recipient()];
+        v.put_secret(SecretString::from(s.to_string()), &to)
+            .unwrap()
+            .0
+    }
+
+    fn proxy(password: EntityId) -> Proxy {
+        Proxy {
+            kind: ProxyKind::Socks5,
+            host: "p".into(),
+            port: 1080,
+            username: Some("u".into()),
+            password: Some(password),
+        }
+    }
+
+    fn at(v: &Vault, f: &FolderPath) -> Vec<Host> {
+        let mut hs: Vec<_> = v
+            .hosts()
+            .filter(|(g, _)| *g == f)
+            .map(|(_, h)| h.clone())
+            .collect();
+        hs.sort_by(|a, b| a.label.cmp(&b.label));
+        hs
+    }
+
+    #[test]
+    fn copies_a_host_with_new_ids_and_resealed_secrets_in_one_commit() {
+        let (d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        let mut h = host("Web");
+        let mut t = totp(true);
+        t.secret = seal(&mut v, &ks, "JBSWY3DP");
+        h.totp = Some(t);
+        h.proxy = Some(proxy(seal(&mut v, &ks, "proxy-pw")));
+        v.put_host(&folder(&["prod"]), h.clone()).unwrap();
+        v.put_tunnel(tunnel("pg", Some(h.id), None)).unwrap();
+        let (n, _) = commits(d.path());
+        v.copy_entries(&[h.id], &[], &folder(&["staging"]), &ks)
+            .unwrap();
+        let (n2, msg) = commits(d.path());
+        assert_eq!((n2, msg.as_str()), (n + 1, "copy: 1 item → staging"));
+        let v = Vault::open(d.path()).unwrap();
+        assert!(v.load_errors().is_empty(), "{:?}", v.load_errors());
+        let c = at(&v, &folder(&["staging"])).pop().unwrap();
+        assert_ne!(c.id, h.id);
+        assert_eq!(
+            (c.label.as_str(), c.hostname.as_str()),
+            ("Web", "Web.example.com")
+        );
+        let (old_t, new_t) = (h.totp.unwrap().secret, c.totp.unwrap().secret);
+        assert_ne!(old_t, new_t);
+        assert_eq!(
+            v.get_secret(new_t, &ks).unwrap().expose_secret(),
+            "JBSWY3DP"
+        );
+        let new_p = c.proxy.unwrap().password.unwrap();
+        assert_ne!(Some(new_p), h.proxy.unwrap().password);
+        assert_eq!(
+            v.get_secret(new_p, &ks).unwrap().expose_secret(),
+            "proxy-pw"
+        );
+        let copied: Vec<_> = v.tunnels().filter(|t| t.host == Some(c.id)).collect();
+        assert_eq!(copied.len(), 1);
+        assert!(!copied[0].auto_start);
+        assert_eq!(v.tunnels().count(), 2);
+    }
+
+    #[test]
+    fn name_clashes_get_copy_suffixes() {
+        let (d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        let h = host("Web");
+        v.put_host(&folder(&["prod"]), h.clone()).unwrap();
+        v.put_host(&folder(&["prod", "db"]), host("Pg")).unwrap();
+        for _ in 0..2 {
+            v.copy_entries(&[h.id], &[folder(&["prod", "db"])], &folder(&["prod"]), &ks)
+                .unwrap();
+        }
+        let v = Vault::open(d.path()).unwrap();
+        let labels: Vec<_> = at(&v, &folder(&["prod"]))
+            .into_iter()
+            .map(|h| h.label)
+            .collect();
+        assert_eq!(labels, ["Web", "Web (copy 2)", "Web (copy)"]);
+        for f in ["db (copy)", "db (copy 2)"] {
+            assert_eq!(at(&v, &folder(&["prod", f])).len(), 1, "{f}");
+        }
+    }
+
+    #[test]
+    fn copies_a_folder_with_nested_folders_settings_tunnels_and_secrets() {
+        let (d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        let (a, b) = (host("A"), host("B"));
+        v.put_host(&folder(&["prod"]), a.clone()).unwrap();
+        v.put_host(&folder(&["prod", "db"]), b.clone()).unwrap();
+        let mut s = env_settings("K", "1");
+        s.proxy = Some(proxy(seal(&mut v, &ks, "folder-pw")));
+        set_folder(&mut v, &["prod", "db"], s.clone());
+        v.put_tunnel(tunnel("metrics", None, Some(folder(&["prod", "db"]))))
+            .unwrap();
+        v.put_tunnel(tunnel("pg", Some(b.id), None)).unwrap();
+        v.copy_entries(&[], &[folder(&["prod"])], &folder(&["infra"]), &ks)
+            .unwrap();
+        let v = Vault::open(d.path()).unwrap();
+        assert_eq!(at(&v, &folder(&["infra", "prod"]))[0].label, "A");
+        let nb = at(&v, &folder(&["infra", "prod", "db"])).pop().unwrap();
+        assert_ne!(nb.id, b.id);
+        let ns = v
+            .folder_settings(&folder(&["infra", "prod", "db"]))
+            .unwrap();
+        assert_eq!(ns.env, s.env);
+        let np = ns.proxy.as_ref().unwrap().password.unwrap();
+        assert_ne!(Some(np), s.proxy.unwrap().password);
+        assert_eq!(v.get_secret(np, &ks).unwrap().expose_secret(), "folder-pw");
+        assert!(v
+            .tunnels()
+            .any(|t| t.folder == Some(folder(&["infra", "prod", "db"]))));
+        assert!(v.tunnels().any(|t| t.host == Some(nb.id)));
+        // The originals are untouched.
+        assert_eq!(at(&v, &folder(&["prod", "db"]))[0].id, b.id);
+        assert_eq!(v.tunnels().count(), 4);
+    }
+
+    #[test]
+    fn refuses_into_itself_or_a_descendant() {
+        let (d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        v.put_host(&folder(&["prod", "db"]), host("A")).unwrap();
+        let before = commits(d.path());
+        for to in [folder(&["prod"]), folder(&["prod", "db"])] {
+            assert!(matches!(
+                v.copy_entries(&[], &[folder(&["prod"])], &to, &ks),
+                Err(CoreError::Conflict(_))
+            ));
+        }
+        assert!(matches!(
+            v.copy_entries(&[], &[folder(&["nope"])], &FolderPath::root(), &ks),
+            Err(CoreError::NotFound(_))
+        ));
+        assert_eq!(commits(d.path()), before);
+    }
+
+    #[test]
+    fn a_failure_part_way_writes_and_commits_nothing() {
+        let (d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        let a = host("A");
+        let mut b = host("B");
+        // A secret id with no file: decrypting it fails after A is planned.
+        b.totp = Some(totp(true));
+        v.put_host(&FolderPath::root(), a.clone()).unwrap();
+        v.put_host(&FolderPath::root(), b.clone()).unwrap();
+        let before = commits(d.path());
+        assert!(v
+            .copy_entries(&[a.id, b.id], &[], &folder(&["x"]), &ks)
+            .is_err());
+        assert_eq!(commits(d.path()), before);
+        assert!(!d.path().join("hosts/x").exists());
+        assert_eq!(v.hosts().count(), 2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_write_failure_removes_what_was_written() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        let a = host("A");
+        v.put_host(&folder(&["p"]), a.clone()).unwrap();
+        v.put_host(&folder(&["p", "q"]), host("B")).unwrap();
+        let blocked = d.path().join("hosts/x/p/q");
+        fs::create_dir_all(&blocked).unwrap();
+        fs::set_permissions(&blocked, fs::Permissions::from_mode(0o555)).unwrap();
+        if fs::write(blocked.join("probe"), b"").is_ok() {
+            return; // root: permissions are not enforced
+        }
+        let before = commits(d.path());
+        let r = v.copy_entries(&[], &[folder(&["p"])], &folder(&["x"]), &ks);
+        // The undo prunes empty directories, this one included.
+        let _ = fs::set_permissions(&blocked, fs::Permissions::from_mode(0o755));
+        assert!(r.is_err());
+        assert_eq!(commits(d.path()), before);
+        assert!(!d.path().join("hosts/x/p/a.toml").exists());
+        assert_eq!(v.hosts().count(), 2);
+        assert_eq!(Vault::open(d.path()).unwrap().hosts().count(), 2);
+    }
+}

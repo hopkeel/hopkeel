@@ -30,6 +30,7 @@ const COMMANDS: &[&str] = &[
     "export_ssh_config",
     "move_host",
     "move_folder",
+    "copy_entries",
     "get_folder_settings",
     "save_folder_settings",
     "list_identities",

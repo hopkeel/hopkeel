@@ -45,6 +45,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hosts::export_ssh_config,
             hosts::move_host,
             hosts::move_folder,
+            hosts::copy_entries,
             hosts::get_folder_settings,
             hosts::save_folder_settings,
             hosts::list_identities,

@@ -73,6 +73,7 @@ impl From<ExportNote> for ExportNoteDto {
 }
 
 const EXPORT_MAX_HOSTS: usize = 1000;
+const COPY_MAX_ITEMS: usize = 1000;
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
 pub struct TerminalForm {
@@ -661,6 +662,35 @@ impl AppState {
         Ok(())
     }
 
+    /// Copies hosts and folders into `target` (see `Vault::copy_entries`); secrets are re-sealed
+    /// in core and never leave it.
+    pub fn copy_entries(
+        &self,
+        hosts: Vec<String>,
+        folders: Vec<Vec<String>>,
+        target: Vec<String>,
+    ) -> Result<()> {
+        let n = hosts.len() + folders.len();
+        if n == 0 || n > COPY_MAX_ITEMS {
+            return Err(AppError::invalid(format!(
+                "copy 1 to {COPY_MAX_ITEMS} items at a time"
+            )));
+        }
+        let hosts = hosts
+            .iter()
+            .map(|h| parse_id(h))
+            .collect::<Result<Vec<_>>>()?;
+        let folders = folders
+            .into_iter()
+            .map(folder)
+            .collect::<Result<Vec<_>>>()?;
+        let target = folder(target)?;
+        self.with(|u| {
+            u.vault.copy_entries(&hosts, &folders, &target, &u.keys)?;
+            Ok(())
+        })
+    }
+
     pub fn get_folder_settings(&self, path: Vec<String>) -> Result<FolderSettingsForm> {
         let path = folder(path)?;
         self.with(|u| {
@@ -929,6 +959,21 @@ pub async fn move_folder(
     blocking(state.inner(), move |s| s.move_folder(from, to_parent)).await
 }
 
+/// Cut / Copy / Paste's Copy: duplicates `hosts` and `folders` into `target` as one commit.
+#[tauri::command]
+#[specta::specta]
+pub async fn copy_entries(
+    state: State<'_, Arc<AppState>>,
+    hosts: Vec<String>,
+    folders: Vec<Vec<String>>,
+    target: Vec<String>,
+) -> Result<()> {
+    blocking(state.inner(), move |s| {
+        s.copy_entries(hosts, folders, target)
+    })
+    .await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn get_folder_settings(
@@ -1000,6 +1045,36 @@ mod tests {
             proxy: None,
             no_proxy: false,
         }
+    }
+
+    #[tokio::test]
+    async fn copy_entries_validates_and_copies() {
+        let (_d, s) = unlocked().await;
+        let id = s.save_host(host_form("web")).unwrap();
+        let kind = |r: Result<()>| r.unwrap_err().kind;
+        assert_eq!(kind(s.copy_entries(vec![], vec![], vec![])), "InvalidInput");
+        assert_eq!(
+            kind(s.copy_entries(vec!["nope".into()], vec![], vec![])),
+            "InvalidInput"
+        );
+        assert_eq!(
+            kind(s.copy_entries(vec![], vec![vec!["..".into()]], vec![])),
+            "InvalidInput"
+        );
+        assert_eq!(
+            kind(s.copy_entries(vec![], vec![vec!["prod".into()]], vec!["prod".into()])),
+            "Conflict"
+        );
+        s.copy_entries(vec![id.clone()], vec![], vec!["prod".into()])
+            .unwrap();
+        let mut labels: Vec<_> = s
+            .list_hosts()
+            .unwrap()
+            .into_iter()
+            .map(|h| h.label)
+            .collect();
+        labels.sort();
+        assert_eq!(labels, ["web", "web (copy)"]);
     }
 
     /// I3: the OS-probe override round-trips through the host and folder forms.

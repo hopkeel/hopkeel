@@ -46,6 +46,8 @@ export const commands = {
 	exportSshConfig: (hostIds: string[], path: string, options?: InvokeOptions) => __TAURI_INVOKE<ExportReportDto>("export_ssh_config", { hostIds, path }, options),
 	moveHost: (id: string, folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_host", { id, folder }, options),
 	moveFolder: (from: string[], toParent: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_folder", { from, toParent }, options),
+	/**  Cut / Copy / Paste's Copy: duplicates `hosts` and `folders` into `target` as one commit. */
+	copyEntries: (hosts: string[], folders: string[][], target: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("copy_entries", { hosts, folders, target }, options),
 	getFolderSettings: (folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<FolderSettingsForm>("get_folder_settings", { folder }, options),
 	saveFolderSettings: (folder: string[], form: FolderSettingsForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_folder_settings", { folder, form }, options),
 	listIdentities: (options?: InvokeOptions) => __TAURI_INVOKE<IdentitySummary[]>("list_identities", undefined, options),
