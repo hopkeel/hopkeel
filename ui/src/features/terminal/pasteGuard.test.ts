@@ -132,3 +132,12 @@ it("a second paste while one is asking replaces it", () => {
   answerPaste(true, false);
   expect(paste.mock.calls).toEqual([["c\nd"]]);
 });
+
+it("closing the source pane (or locking) drops its ask and the text it held", () => {
+  const id = open("h1", "db");
+  requestPaste(id, "a\nb");
+  useSessions.getState().close(id);
+  expect(usePasteAsk.getState().ask).toBeNull();
+  expect(pastePreview()).toBe("");
+  expect(pasted).toEqual([]);
+});

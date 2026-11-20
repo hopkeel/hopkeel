@@ -78,3 +78,9 @@ export function answerPaste(paste: boolean, remember: boolean) {
   if (remember && ask.hostId && !skip.includes(ask.hostId)) setSetting({ pasteSkip: [...skip, ask.hostId] });
   pasteInput(ask.from, text);
 }
+
+// The source pane went (pane or tab closed, lock): its ask goes too, and the held text with it.
+useSessions.subscribe((st) => {
+  const { ask } = usePasteAsk.getState();
+  if (ask && !(ask.from in st.sessions)) answerPaste(false, false);
+});

@@ -256,3 +256,21 @@ it("ligatures load only while the setting is on, are disposed when it goes off, 
   expect(term.disposed).toEqual(["WebglAddon", "LigaturesAddon", "WebglAddon"]);
   expect(term.addons.filter((a) => a === "WebglAddon")).toHaveLength(3);
 });
+
+it("closing the menu gives focus back to the terminal, unless an item moved it (Find…, the paste dialog)", async () => {
+  const { el } = await view();
+  const ta = el.querySelector("textarea");
+  if (!ta) throw new Error("no textarea");
+  ta.focus();
+  await userEvent.pointer({ keys: "[MouseRight]", target: el });
+  await screen.findByRole("menu", { name: "Terminal actions" });
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(document.activeElement).toBe(ta));
+  await userEvent.pointer({ keys: "[MouseRight]", target: el });
+  await userEvent.click(screen.getByRole("menuitem", { name: "Select all" }));
+  await waitFor(() => expect(document.activeElement).toBe(ta));
+  await userEvent.pointer({ keys: "[MouseRight]", target: el });
+  await userEvent.click(screen.getByRole("menuitem", { name: "Find…" }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Search terminal" }));
+});

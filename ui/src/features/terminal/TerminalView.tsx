@@ -65,7 +65,10 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   // Reloads the WebGL renderer (ligatures change how its glyphs are drawn); a no-op once the terminal is gone.
   const reloadGl = useRef(() => {});
   const tab = useSessions((x) => x.sessions[sessionId]?.tab ?? null);
-  const menu = useItemMenu();
+  // A closing text menu gives focus back to the terminal, unless an item moved it on (the find bar, the paste dialog).
+  const menu = useItemMenu(() =>
+    document.activeElement?.closest('[role="dialog"], .tv-search') ? false : (term?.textarea ?? false),
+  );
   // Shift+F10 / the Menu key, from xterm's key handler (set up once per terminal): opens this render's menu.
   const menuKey = useRef((_e: globalThis.KeyboardEvent) => {});
   useEffect(() => {

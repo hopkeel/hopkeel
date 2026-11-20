@@ -47,7 +47,11 @@ export const isMenuKey = (e: Pick<MenuKeyEvent, "key" | "shiftKey">) =>
  * the row (or card, or blank area) and call `onKey(id, e)` from its keydown; with a ⋯ trigger the keys press it,
  * without one the menu opens at the row.
  */
-export function useItemMenu() {
+export function useItemMenu(
+  /** Where focus goes when the menu closes, when the surface knows better than the row it opened on (a terminal's
+   * hidden input); false leaves focus where an item put it. */
+  back?: () => HTMLElement | false,
+) {
   const key = useId();
   const [openFor, setOpenFor] = useState<string | null>(null);
   const [at, setAt] = useState<At | null>(null);
@@ -68,6 +72,7 @@ export function useItemMenu() {
     key,
     openFor,
     at,
+    back,
     /** Whether another row of this list holds the menu now (its close must leave focus in that one). */
     replacedBy: (id: string) => cur.current !== null && cur.current !== id,
     /** Row `id`'s ⋯ trigger, if it has one. */
@@ -226,7 +231,9 @@ export function ItemMenu({
               className={popupClass ? `${v.popup} ${popupClass}` : v.popup}
               aria-label={label ? undefined : menuLabel}
               // Back to the trigger, else to the row the menu opened on, unless another menu replaced it.
-              finalFocus={() => (menuReplaced(m.key) || m.replacedBy(id) ? false : (m.trigger(id) ?? at?.el ?? true))}
+              finalFocus={() =>
+                menuReplaced(m.key) || m.replacedBy(id) ? false : m.back ? m.back() : (m.trigger(id) ?? at?.el ?? true)
+              }
             >
               {heading && (
                 <>
