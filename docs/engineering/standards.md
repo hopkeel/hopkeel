@@ -465,9 +465,9 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 
   **Every icon-only button** has an `aria-label` that is the verb (A-02): on a toolbar or header
   the bare verb (`Pause all transfers`, `Refresh`); repeated per row, the verb plus the row's object
-  (`Pause app.js`, `Restart web-1`), so names stay unique in a list (ruling P64). A text button
+  (`Pause app.js`, `Retry app.js`), so names stay unique in a list (ruling P64). A text button
   whose visible word is a bare verb on a row (`Stop`, `Restart`) gets the same object in its
-  `aria-label`. It has a tooltip with the same words plus its shortcut, and a 28 × 28 px hit
+  `aria-label`. Every icon-only button has a tooltip with the same words plus its shortcut, and a 28 × 28 px hit
   target (30 in the title bar). **Icons:** inline
   stroke SVG, `currentColor`, 14 px in buttons (16 in the title bar), stroke 1.3–1.5,
   `aria-hidden="true"` (the button carries the name). On one surface, a glyph means one verb; a second verb that would
