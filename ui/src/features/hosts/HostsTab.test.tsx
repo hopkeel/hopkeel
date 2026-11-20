@@ -333,3 +333,10 @@ it("a lock, or the marked host leaving the vault, clears the clipboard", async (
     vi.mocked(commands.listHosts).mockResolvedValue(base);
   }
 });
+
+it("Ctrl+V on an item that is not a folder (Recent) pastes to the top level", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await press(await screen.findByRole("row", { name: /^db-1\b/ }), "{Control>}x{/Control}");
+  await press(tree("Recent"), "{Control>}v{/Control}");
+  await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", []));
+});

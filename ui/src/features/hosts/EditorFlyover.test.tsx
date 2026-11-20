@@ -369,3 +369,19 @@ it("a clean reload clears its pending reason", async () => {
   await userEvent.type(screen.getByLabelText("Name"), "x");
   expect(screen.queryByRole("alert")).toBeNull();
 });
+
+it("a drop onto the folder the host is already in moves nothing and leaves a dirty editor alone", async () => {
+  // The refresh after the drop keeps the list as it is (else the editor would see its host deleted).
+  const refresh = useHosts.getState().refresh;
+  useHosts.setState({ hosts: [prodHost], loaded: true, refresh: async () => {} });
+  vi.mocked(commands.moveHost).mockClear();
+  render(<EditorFlyover />);
+  editHost();
+  await userEvent.type(await screen.findByLabelText("Name"), "x");
+  useHosts.setState({ dragging: ["h1"] });
+  await act(() => dropOn(["prod"]));
+  expect(commands.moveHost).not.toHaveBeenCalled();
+  expect(screen.queryByText(/was moved/)).toBeNull();
+  expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+  useHosts.setState({ refresh });
+});

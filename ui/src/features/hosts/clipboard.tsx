@@ -129,9 +129,8 @@ export function useHostClipboard({
       if (r.msg) msgs.push(r.msg);
       if (r.to) follow([...f], r.to);
     }
-    const moving = clip.hosts.filter((id) => !same(hosts.find((h) => h.id === id)?.folder ?? [], to));
-    if (moving.length) {
-      const r = await moveHostsTo(moving, to);
+    if (clip.hosts.length) {
+      const r = await moveHostsTo([...clip.hosts], to);
       if (r) msgs.push(r);
     }
     onError(msgs.join(" ") || null);

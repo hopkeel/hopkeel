@@ -82,9 +82,13 @@ function folderPayload(raw: string): string[] | null {
   }
 }
 
-/** Moves hosts into `target` (a drop or a Cut-paste); an editor open on one of them follows it (P83). */
-export const moveHostsTo = (ids: string[], target: string[]) =>
-  bulk(ids, (id) => commands.moveHost(id, target).then(() => editorHostMoved(id, target)));
+/** Moves hosts into `target` (a drop or a Cut-paste); an editor open on one of them follows it (P83). A host already
+ * there is left alone, so its editor is not told it moved. */
+export function moveHostsTo(ids: string[], target: string[]) {
+  const { hosts } = useHosts.getState();
+  const moving = ids.filter((id) => hosts.find((h) => h.id === id)?.folder.join("/") !== target.join("/"));
+  return bulk(moving, (id) => commands.moveHost(id, target).then(() => editorHostMoved(id, target)));
+}
 
 /** Moves the dragged host rows into `target`. */
 export async function dropOn(target: string[]) {
@@ -246,6 +250,10 @@ export function FolderTree({
             if (key === "v") void clip.paste(drop);
             // The top level itself can't be cut or copied.
             else if (drop.length) (key === "x" ? clip.cut : clip.copy)(marked);
+          } else if (clip && key === "v") {
+            // Not a folder (Recent, Connected, a view): nothing to paste into, so the top level (P81).
+            e.preventDefault();
+            void clip.paste([]);
           } else if (e.key === "Escape" && clip?.clip && !menuOpen) {
             // (An open menu takes Esc for itself.)
             e.preventDefault();
