@@ -145,44 +145,65 @@ const warnNow = () => {
 
 const R = 28;
 const C = 2 * Math.PI * R;
-/** The fullest mount as a 72 px ring, its path and use beside it; then up to 5 mounts with a bar each. */
+/** All shown mounts as one 72 px ring, a segment each sized by its share of the total space, with the total use beside
+ * it; then up to 5 mounts with a bar each. A mount keeps one colour (`--hs-c0..4`, by mount name so it does not move
+ * when fullness reorders the list) on its segment and bar; at the warn level an amber or red arc rings its segment and
+ * its bar is outlined the same. */
 function Disks({ disks, warn }: { disks: readonly Disk[]; warn: unknown }) {
   const top = disks[0];
   if (!top) return null;
+  const shown = disks.slice(0, 5);
+  const byName = shown.map((d) => d.mount).sort();
+  const colour = (d: Disk) => byName.indexOf(d.mount);
+  const totalKb = shown.reduce((n, d) => n + d.totalKb, 0);
+  const usedKb = shown.reduce((n, d) => n + d.usedKb, 0);
+  const pct = Math.round((100 * usedKb) / totalKb);
   const lv = levelOf(top.pct, warn);
+  const lens = shown.map((d) => (C * Math.min(d.usedKb, d.totalKb)) / totalKb);
+  // pathLength = C, so the outer warning arc takes the same dash numbers as its segment.
+  const seg = (i: number) => ({
+    cx: 36,
+    cy: 36,
+    pathLength: C,
+    strokeDasharray: `${(lens[i] ?? 0).toFixed(1)} ${C.toFixed(1)}`,
+    strokeDashoffset: (-lens.slice(0, i).reduce((a, b) => a + b, 0)).toFixed(1),
+    transform: "rotate(-90 36 36)",
+  });
   return (
     <div className="hs-disk">
       <div className="hs-top">
-        <svg width="72" height="72" viewBox="0 0 72 72" role="img" aria-label={`Fullest mount ${top.pct}% used`}>
+        <svg width="72" height="72" viewBox="0 0 72 72" role="img" aria-label={`All disks ${pct}% used`}>
           <circle className="hs-track" cx="36" cy="36" r={R} />
-          <circle
-            className="hs-arc"
-            data-level={lv}
-            cx="36"
-            cy="36"
-            r={R}
-            strokeDasharray={`${((C * Math.min(top.pct, 100)) / 100).toFixed(1)} ${C.toFixed(1)}`}
-            transform="rotate(-90 36 36)"
-          />
+          {shown.map((d, i) => (
+            <circle key={d.mount} className="hs-arc" data-c={colour(d)} r={R} {...seg(i)} />
+          ))}
+          {shown.map(
+            (d, i) =>
+              levelOf(d.pct, warn) !== "ok" && (
+                <circle key={d.mount} className="hs-flag" data-level={levelOf(d.pct, warn)} r={34} {...seg(i)} />
+              ),
+          )}
           <text className="hs-pct" x="36" y="40" textAnchor="middle">
-            {top.pct}%
+            {pct}%
           </text>
         </svg>
         <div className="hs-side">
-          <span className="mono">{top.mount}</span>
-          <span className="dim">{disk(top.usedKb, top.totalKb).of}</span>
+          <span>{shown.length > 1 ? `${shown.length} disks` : <span className="mono">{top.mount}</span>}</span>
+          <span className="dim">{disk(usedKb, totalKb).of}</span>
           {lv !== "ok" && (
             <span className="hs-above" data-level={lv}>
-              Above {Number(warn)}%
+              <span className="mono">{top.mount}</span> above {Number(warn)}%
             </span>
           )}
         </div>
       </div>
-      {disks.slice(0, 5).map((d) => (
+      {shown.map((d) => (
         <div key={d.mount} className="hs-mount">
           <div className="hs-mline">
             <span className="mono">{d.mount}</span>
-            <span className="dim">{disk(d.usedKb, d.totalKb).pair}</span>
+            <span className="dim" data-level={levelOf(d.pct, warn)}>
+              {disk(d.usedKb, d.totalKb).pair}
+            </span>
           </div>
           <div
             className="hs-bar"
@@ -191,8 +212,9 @@ function Disks({ disks, warn }: { disks: readonly Disk[]; warn: unknown }) {
             aria-valuemin={0}
             aria-valuemax={100}
             aria-valuenow={d.pct}
+            data-level={levelOf(d.pct, warn)}
           >
-            <div data-level={levelOf(d.pct, warn)} style={{ width: `${Math.min(d.pct, 100)}%` }} />
+            <div data-c={colour(d)} data-level={levelOf(d.pct, warn)} style={{ width: `${Math.min(d.pct, 100)}%` }} />
           </div>
         </div>
       ))}

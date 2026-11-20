@@ -112,10 +112,14 @@ An extension runs nothing on a host except through
 - Pseudo filesystems (`/proc`, `/sys`, `/dev`, `/run`) and snap package images (`/snap`,
   `/var/lib/snapd/snap`), empty ones and, inside a container, the host disk's bind mounts are left
   out of the disk card.
-- The disk card (P105, P118) draws a ring for the fullest mount, with "U GB of T GB used", and a
-  bar per mount labelled "U / T GB" (up to five). The "Warn at disk use" option (default 80 %) turns
-  the ring and "Above N%" amber (each bar by its own mount's use); 95 % or more turns them red, and
-  the card's header summary takes the same tone.
+- The disk card (P105, P118) draws one ring for the mounts it shows (up to five): the total use in
+  the middle, "U GB of T GB used" beside it, and a segment per mount sized by that mount's used
+  space over the total. Below, a bar per mount labelled "U / T GB". A mount keeps one colour on its
+  segment and its bar, given by mount name so it stays put when fullness reorders the list. The
+  "Warn at disk use" option (default 80 %) puts an amber arc outside a mount's segment, an amber
+  outline on its bar, and turns its "U / T GB" amber; 95 % or more makes them red. The fullest
+  mount past the level also gets a "<mount> above N%" line, and the card's header summary takes
+  its tone.
 - Process command lines are masked with `maskArgs` (ruling P51) after the probe filter, and every
   command line and mount path is shown through `remoteText()`.
 - It runs on an SSH session that is up, or on the This device tab (see below). It polls only while

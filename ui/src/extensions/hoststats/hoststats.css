@@ -1,5 +1,11 @@
-/* The Disk usage card (P105; Main.dc.html ext.disk, M2HostStats): a ring for the fullest mount, a bar per mount. */
+/* The Disk usage card (P105; Main.dc.html ext.disk, M2HostStats): one ring for all shown mounts, a segment per mount,
+ * and a bar per mount in its segment's colour. Hues stay clear of --warning and --danger, which mark levels. */
 .hs-disk {
+  --hs-c0: var(--accent);
+  --hs-c1: #1fb5a3;
+  --hs-c2: #9b6cf0;
+  --hs-c3: #d65db1;
+  --hs-c4: #7cb342;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -20,9 +26,47 @@
 .hs-track {
   stroke: var(--line);
 }
-.hs-arc {
-  stroke: var(--accent);
-  stroke-linecap: round;
+.hs-arc[data-c="0"],
+.hs-bar > [data-c="0"] {
+  stroke: var(--hs-c0);
+  background: var(--hs-c0);
+}
+.hs-arc[data-c="1"],
+.hs-bar > [data-c="1"] {
+  stroke: var(--hs-c1);
+  background: var(--hs-c1);
+}
+.hs-arc[data-c="2"],
+.hs-bar > [data-c="2"] {
+  stroke: var(--hs-c2);
+  background: var(--hs-c2);
+}
+.hs-arc[data-c="3"],
+.hs-bar > [data-c="3"] {
+  stroke: var(--hs-c3);
+  background: var(--hs-c3);
+}
+.hs-arc[data-c="4"],
+.hs-bar > [data-c="4"] {
+  stroke: var(--hs-c4);
+  background: var(--hs-c4);
+}
+/* A mount at the warn level: an arc outside its segment and an outline on its bar, amber, or red at 95 % or more. */
+.hs-flag {
+  fill: none;
+  stroke-width: 3px;
+  stroke: var(--warning);
+}
+.hs-flag[data-level="crit"] {
+  stroke: var(--danger);
+}
+.hs-bar[data-level="warn"] {
+  outline: 2px solid var(--warning);
+  outline-offset: 1px;
+}
+.hs-bar[data-level="crit"] {
+  outline: 2px solid var(--danger);
+  outline-offset: 1px;
 }
 .hs-pct {
   fill: var(--text);
@@ -41,8 +85,12 @@
   color: var(--warning);
   font-size: 12px;
 }
-/* Red with the ring at 95 % or more. */
-.hs-above[data-level="crit"] {
+/* A mount's own level shows on its size text and the "above" line: amber at the warn setting, red at 95 % or more. */
+.hs-mline [data-level="warn"] {
+  color: var(--warning);
+}
+.hs-above[data-level="crit"],
+.hs-mline [data-level="crit"] {
   color: var(--danger);
 }
 .hs-mount {
@@ -74,17 +122,6 @@
 .hs-bar > div {
   height: 100%;
   border-radius: 3px;
-  background: var(--accent);
-}
-.hs-arc[data-level="warn"],
-.hs-bar > [data-level="warn"] {
-  stroke: var(--warning);
-  background: var(--warning);
-}
-.hs-arc[data-level="crit"],
-.hs-bar > [data-level="crit"] {
-  stroke: var(--danger);
-  background: var(--danger);
 }
 
 /* Processes: the program name keeps to its 72 px key column. */

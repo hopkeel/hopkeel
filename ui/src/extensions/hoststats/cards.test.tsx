@@ -65,10 +65,10 @@ it("disk card summarises the fullest mount and warns at the threshold", async ()
   expect(await screen.findByText("73%", { selector: ".rcard-sum" })).toBeInTheDocument();
   expect(exec).toHaveBeenCalledWith({ Session: "b1" }, "hoststats", "probe", []);
   expect(screen.getByText("73%", { selector: ".rcard-sum" })).not.toHaveAttribute("data-tone");
-  expect(screen.queryByText(/^Above /)).toBeNull();
+  expect(screen.queryByText(/ above /)).toBeNull();
   act(() => setOption("hoststats", "warn", 70));
   // A text cue, not colour alone.
-  expect(await screen.findByText("Above 70%")).toBeInTheDocument();
+  expect(await screen.findByText(/above 70%$/)).toHaveTextContent("/ above 70%");
   expect(screen.getByText("73%", { selector: ".rcard-sum" })).toHaveAttribute("data-tone", "warn");
 });
 
@@ -81,7 +81,7 @@ const probe = (mounts: [string, number][]) =>
       .join("\n")}\n`,
   );
 
-it("disk card: a ring for the fullest mount, then a bar for each of up to 5 mounts (P105)", async () => {
+it("disk card: one ring for the shown mounts, a segment each, then a bar each in the same colour (P105)", async () => {
   exec.mockResolvedValue(
     out(
       probe([
@@ -95,12 +95,27 @@ it("disk card: a ring for the fullest mount, then a bar for each of up to 5 moun
     ),
   );
   rail();
-  const ring = await screen.findByRole("img", { name: "Fullest mount 96% used" });
-  expect(ring.querySelector("[data-level]")).toHaveAttribute("data-level", "crit");
-  expect(screen.getByText("96 GB of 100 GB used")).toBeInTheDocument();
+  // The five shown mounts: 179 GB of 500 GB; /c (the sixth) is left out of both ring and bars.
+  const ring = await screen.findByRole("img", { name: "All disks 36% used" });
+  expect(screen.getByText("5 disks")).toBeInTheDocument();
+  expect(screen.getByText("179 GB of 500 GB used")).toBeInTheDocument();
   expect(ring.querySelector("text")).toHaveAttribute("y", "40");
-  // Red with the ring, not amber.
-  expect(screen.getByText("Above 80%")).toHaveAttribute("data-level", "crit");
+  const arcs = [...ring.querySelectorAll(".hs-arc")];
+  // Colours go by mount name (/, /a, /b, /boot, /srv), not fullness, so they stay put when the order changes.
+  expect(arcs.map((a) => a.getAttribute("data-c"))).toEqual(["4", "0", "3", "1", "2"]);
+  // Each segment starts where the one before it ends: /srv is 96/500 of the circle.
+  const C = 2 * Math.PI * 28;
+  expect(arcs[0]).toHaveAttribute("stroke-dashoffset", "0.0");
+  expect(arcs[1]).toHaveAttribute("stroke-dashoffset", (-(C * 96) / 500).toFixed(1));
+  // A mount past the warn level is ringed outside its segment, not only named in text.
+  const flags = [...ring.querySelectorAll(".hs-flag")];
+  expect(flags).toHaveLength(1);
+  expect(flags[0]).toHaveAttribute("data-level", "crit");
+  expect(flags[0]).toHaveAttribute("stroke-dashoffset", "0.0");
+  expect(flags[0]).toHaveAttribute("stroke-dasharray", arcs[0]?.getAttribute("stroke-dasharray"));
+  // Red for the fullest mount at 95 % or more, named so the total ring is not mistaken for it.
+  expect(screen.getByText(/above 80%$/)).toHaveAttribute("data-level", "crit");
+  expect(screen.getByText(/above 80%$/)).toHaveTextContent("/srv above 80%");
   expect(screen.getByText("96%", { selector: ".rcard-sum" })).toHaveAttribute("data-tone", "danger");
   const bars = screen.getAllByRole("progressbar");
   expect(bars.map((b) => b.getAttribute("aria-label"))).toEqual([
@@ -111,7 +126,10 @@ it("disk card: a ring for the fullest mount, then a bar for each of up to 5 moun
     "/b disk usage",
   ]);
   expect(bars[0]).toHaveAttribute("aria-valuenow", "96");
+  expect(bars.map((b) => b.firstElementChild?.getAttribute("data-c"))).toEqual(["4", "0", "3", "1", "2"]);
+  expect(bars.map((b) => b.getAttribute("data-level"))).toEqual(["crit", "ok", "ok", "ok", "ok"]);
   expect(bars.map((b) => b.firstElementChild?.getAttribute("data-level"))).toEqual(["crit", "ok", "ok", "ok", "ok"]);
+  expect(screen.getByText("96 / 100 GB")).toHaveAttribute("data-level", "crit");
   // P118: Main.dc.html's "412 / 500 GB", whole GB from 10 up.
   expect(screen.getByText("45 / 100 GB")).toBeInTheDocument();
 });
@@ -119,10 +137,11 @@ it("disk card: a ring for the fullest mount, then a bar for each of up to 5 moun
 it("disk card: one mount below the warn level is plain", async () => {
   exec.mockResolvedValue(out(probe([["/", 41]])));
   rail();
-  const ring = await screen.findByRole("img", { name: "Fullest mount 41% used" });
-  expect(ring.querySelector("[data-level]")).toHaveAttribute("data-level", "ok");
+  const ring = await screen.findByRole("img", { name: "All disks 41% used" });
+  expect(ring.querySelectorAll(".hs-arc")).toHaveLength(1);
+  expect(ring.querySelectorAll(".hs-flag")).toHaveLength(0);
   expect(screen.getAllByRole("progressbar")).toHaveLength(1);
-  expect(screen.queryByText(/^Above /)).toBeNull();
+  expect(screen.queryByText(/ above /)).toBeNull();
 });
 
 it("processes is hidden by default and shows when ticked", async () => {
@@ -261,5 +280,6 @@ it("disk sizes: one decimal below 10, MB under 1 GB (P118)", async () => {
   rail();
   expect(await screen.findByText("0.2 / 1 GB")).toBeInTheDocument();
   expect(screen.getByText("296 / 974 MB")).toBeInTheDocument();
-  expect(screen.getByText("296 MB of 974 MB used")).toBeInTheDocument();
+  // The ring sums both mounts: 512819 of 2045952 KB.
+  expect(screen.getByText("0.5 GB of 2 GB used")).toBeInTheDocument();
 });
