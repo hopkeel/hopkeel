@@ -1,0 +1,24 @@
+[package]
+name = "hopkeel-git-transport"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "The workspace's one sanctioned unsafe call (standards RS-04): registering libgit2 transports."
+
+[dependencies]
+# Same pin and features as hopkeel-core, so both share one libgit2.
+git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
+
+# The workspace lints, except `unsafe_code` is `deny` (not `forbid`) so the one
+# `#[expect(unsafe_code)]` in lib.rs can exist. Keep in step with the root Cargo.toml.
+[lints.rust]
+unsafe_code = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "warn"
+dbg_macro = "deny"
+todo = "deny"
+print_stdout = "warn"
+print_stderr = "warn"

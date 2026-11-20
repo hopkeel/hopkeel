@@ -17,4 +17,7 @@ allow = ["Apache-2.0", "Apache-2.0 WITH LLVM-exception", "MIT", "BSD-2-Clause", 
 exceptions = [
   { crate = "clipboard-win", allow = ["BSL-1.0"] },
   { crate = "error-code", allow = ["BSL-1.0"] },
+  # Mozilla's root set (CDLA-Permissive-2.0, permissive). rustls-platform-verifier (M3 Task 6)
+  # depends on it for wasm32 only, which Hopkeel never builds; cargo deny checks every target.
+  { crate = "webpki-root-certs", allow = ["CDLA-Permissive-2.0"] },
 ]

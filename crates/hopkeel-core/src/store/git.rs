@@ -106,6 +106,11 @@ impl GitStore {
         })
     }
 
+    /// The repository itself, for the sync transports (`crate::sync`).
+    pub(crate) fn repo(&self) -> &Repository {
+        &self.repo
+    }
+
     fn workdir(&self) -> Result<&Path> {
         self.repo
             .workdir()

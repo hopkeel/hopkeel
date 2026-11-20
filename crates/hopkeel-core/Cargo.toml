@@ -32,6 +32,14 @@ secrecy = "0.10"
 ssh-key = { version = "0.6", default-features = false, features = ["ecdsa", "ed25519", "encryption", "p256", "rsa", "rand_core", "std"] }
 zeroize = "1"
 git2 = { version = "0.21.0", default-features = false, features = ["vendored-libgit2"] }
+# Registers the M3-R1 hopkeel-ssh / hopkeel-https transports: the one sanctioned unsafe call (RS-04).
+hopkeel-git-transport = { path = "../hopkeel-git-transport" }
+# hopkeel-https (M3-R1): HTTP over rustls with the ring provider, never aws-lc-rs (Windows CI). No
+# default features: those pull webpki-roots; trust is the OS store or the vault's own CA.
+ureq = { version = "=3.5.2", default-features = false, features = ["rustls-no-provider", "platform-verifier"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+# The OS trust store behind ureq's platform-verifier feature; listed to pin it exactly.
+rustls-platform-verifier = "=0.7.1"
 serde = { version = "1.0.229", features = ["derive"] }
 sha1 = "0.10"
 # TOTP SHA-256/512 (Task 31): the 0.10 line already in the lock, paired with hmac 0.12.

@@ -263,6 +263,9 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   `gate: clippy` (`unwrap_used`, `expect_used`)
 - **RS-04** `unsafe` is forbidden.
   **Why:** nothing here needs it, and memory safety is the point of the core. `gate: clippy` (`unsafe_code = "forbid"`)
+  The single sanctioned exception is `crates/hopkeel-git-transport`: one `#[expect(unsafe_code)]` around
+  `git2::transport::register` (git2 has no safe way to install the M3-R1 transports), behind a safe
+  `register_once`. That crate sets `unsafe_code = "deny"`; every other crate keeps `forbid`.
 - **RS-05** Suppress a lint only with `#[expect(lint, reason = "…")]`, never a bare `#[allow]`.
   **Why:** an `expect` fails once the suppression stops being needed. `review`
 - **RS-06** Put `#[must_use]` on pure functions and builders whose result is the point, and on

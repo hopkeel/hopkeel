@@ -16,6 +16,7 @@ pub mod sftp;
 pub mod shell;
 pub mod ssh;
 pub mod store;
+pub mod sync;
 pub mod totp;
 pub mod tunnel;
 pub mod vault;
