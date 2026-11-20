@@ -54,10 +54,11 @@ export function pastePreview(): string {
   return runs ? `${out.join("\n")} ⏎` : out.join("\n");
 }
 
-// A line break, or any other C0 control but Tab (P121): ^O runs the line in readline, an embedded ESC[201~ ends
-// bracketed paste early, ESC starts a key sequence. Such text asks first, even on one line.
+// A line break, any other C0 control but Tab, DEL, or a C1 control (P121; U+009B is a one-byte CSI): ^O runs the
+// line in readline, an embedded ESC[201~ ends bracketed paste early, ESC starts a key sequence. Such text asks first,
+// even on one line.
 // oxlint-disable-next-line no-control-regex -- matching control characters is the point
-const RUNS = /[\x00-\x08\x0a-\x1f]/;
+const RUNS = /[\x00-\x08\x0a-\x1f\x7f-\x9f]/;
 
 /** Pastes `text` into `from` (and its broadcast targets), asking first when it holds a line break. */
 export function requestPaste(from: string, text: string) {

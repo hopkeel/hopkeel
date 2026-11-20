@@ -78,6 +78,13 @@ it("P121: a control character other than Tab asks first, even on one line; the p
   expect(usePasteAsk.getState().ask).toMatchObject({ n: 1 });
   expect(pastePreview()).toContain("\\x1b[201~");
   answerPaste(false, false);
+  // DEL and the C1 controls (U+009B is a one-byte CSI) ask too, shown escaped.
+  for (const c of ["\x7f", "\x9b"]) {
+    requestPaste(id, `ls${c}`);
+    expect(usePasteAsk.getState().ask).toMatchObject({ n: 1 });
+    expect(pastePreview()).not.toContain(c);
+    answerPaste(false, false);
+  }
   // A Tab, and a plain line, paste at once.
   requestPaste(id, "a\tb");
   requestPaste(id, "ls -la");
