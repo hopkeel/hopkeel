@@ -248,19 +248,21 @@ function KeyMenu({
       <Menu.Portal>
         <Menu.Positioner className="menu-pos" align="end" sideOffset={4}>
           <Menu.Popup className="menu">
+            {/* A disabled item's reason is visible text inside it (P88): named by aria-label, described by the note. */}
             <Menu.Item
               className="menu-item"
               disabled={k.hosts === 0}
+              aria-label="Rotate…"
               aria-describedby={k.hosts === 0 ? `nohosts-${k.id}` : undefined}
               onClick={onRotate}
             >
               Rotate…
+              {k.hosts === 0 && (
+                <span id={`nohosts-${k.id}`} className="menu-note dim small">
+                  No host signs in with this key, so there is nothing to rotate.
+                </span>
+              )}
             </Menu.Item>
-            {k.hosts === 0 && (
-              <p id={`nohosts-${k.id}`} className="menu-note dim small">
-                No host signs in with this key, so there is nothing to rotate.
-              </p>
-            )}
             <Menu.Item className="menu-item" onClick={onPassphrase}>
               Change passphrase…
             </Menu.Item>
@@ -268,16 +270,17 @@ function KeyMenu({
             <Menu.Item
               className="menu-item danger"
               disabled={usedBy.length > 0}
+              aria-label="Delete"
               aria-describedby={usedBy.length ? `inuse-${k.id}` : undefined}
               onClick={onDelete}
             >
               Delete
+              {usedBy.length > 0 && (
+                <span id={`inuse-${k.id}`} className="menu-note dim small">
+                  {inUse}
+                </span>
+              )}
             </Menu.Item>
-            {usedBy.length > 0 && (
-              <p id={`inuse-${k.id}`} className="menu-note dim small">
-                {inUse}
-              </p>
-            )}
           </Menu.Popup>
         </Menu.Positioner>
       </Menu.Portal>

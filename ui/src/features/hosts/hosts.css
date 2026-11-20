@@ -389,10 +389,12 @@ textarea {
   font: inherit;
   color: var(--text-dim);
 }
-/* Why the item above is disabled. */
+/* Why a disabled item is disabled: visible text under its label, inside the item (P88). */
 .menu-note {
+  display: block;
   max-width: 260px;
-  margin: 0 10px 6px;
+  margin-top: 2px;
+  white-space: normal;
 }
 .menu-sep {
   height: 1px;

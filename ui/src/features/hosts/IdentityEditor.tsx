@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type AuthType, type KeyType, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useHosts } from "../../state/hosts";
-import { markEditorGone, reloadLanded, useUi } from "../../state/ui";
+import { markEditorGone, reloadFailed, reloadLanded, useUi } from "../../state/ui";
 import { Flyover, isKeyType, pickFile, same, useEditorDirty } from "./common";
 
 const METHODS: [AuthType, string, string][] = [
@@ -101,7 +101,11 @@ export function IdentityEditor({
           keyType: "ed25519",
         });
       },
-      (e) => live && setErr(errText(e)),
+      (e) => {
+        if (!live) return;
+        reloadFailed();
+        setErr(errText(e));
+      },
     );
     return () => {
       live = false;

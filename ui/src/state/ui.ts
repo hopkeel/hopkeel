@@ -139,6 +139,8 @@ export const reloadLanded = () => {
   if (editorReloading !== null) useUi.setState({ editorReloading: null });
   return true;
 };
+/** An editor's load failed: whatever reload it was for is over (the editor shows the error). */
+export const reloadFailed = () => useUi.setState({ editorReloading: null });
 /** Host `id` moved to folder `to` (dragged or pasted): an editor open on it would save the old folder back (P83). */
 export const editorHostMoved = (id: string, to: readonly string[]) => {
   const t = useUi.getState().editor;

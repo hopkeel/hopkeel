@@ -36,11 +36,14 @@ it("KeysPanel delete disabled with reason while in use", async () => {
   await userEvent.click(screen.getByRole("row", { name: /ops-2020/ }));
   await userEvent.click(screen.getByRole("button", { name: "More actions for key ops-2020" }));
   const menu = await screen.findByRole("menu");
-  expect(
-    within(menu)
-      .getAllByRole("menuitem")
-      .map((i) => i.textContent),
-  ).toEqual(["Rotate…", "Change passphrase…", "Delete"]);
+  const items = within(menu).getAllByRole("menuitem");
+  expect(items.map((i) => i.getAttribute("aria-label") ?? i.textContent)).toEqual([
+    "Rotate…",
+    "Change passphrase…",
+    "Delete",
+  ]);
+  // Only menu items and a separator sit in the menu (ARIA); each reason is inside its item.
+  expect([...menu.children].every((c) => ["menuitem", "separator"].includes(c.getAttribute("role") ?? ""))).toBe(true);
   const del = within(menu).getByRole("menuitem", { name: "Delete" });
   expect(del).toHaveAttribute("aria-disabled", "true");
   expect(del).toHaveAccessibleDescription("Can't delete while identity ops uses it.");

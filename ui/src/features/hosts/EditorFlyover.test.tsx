@@ -385,3 +385,21 @@ it("a drop onto the folder the host is already in moves nothing and leaves a dir
   expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
   useHosts.setState({ refresh });
 });
+
+it("a reload that fails clears its pending reason, so a later edit is not taken for a race", async () => {
+  render(<EditorFlyover />);
+  editHost();
+  await screen.findByLabelText("Name");
+  vi.mocked(commands.getHost).mockRejectedValueOnce({ kind: "Io", message: "disk gone", details: null });
+  act(() => markEditorGone("This host was moved to staging", { kind: "host", id: "h1", folder: [] }));
+  await waitFor(() => expect(useUi.getState().editorReloading).toBeNull());
+});
+
+it("an identity reload that fails clears its pending reason too", async () => {
+  render(<EditorFlyover />);
+  act(() => requestEditor({ kind: "identity", id: "i1" }));
+  await screen.findByRole("dialog", { name: "Edit ops" });
+  vi.mocked(commands.getIdentity).mockRejectedValueOnce({ kind: "Io", message: "disk gone", details: null });
+  act(() => markEditorGone("This identity's key was rotated", { kind: "identity", id: "i1" }));
+  await waitFor(() => expect(useUi.getState().editorReloading).toBeNull());
+});

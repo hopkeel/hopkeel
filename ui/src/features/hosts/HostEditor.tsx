@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useHosts } from "../../state/hosts";
-import { reloadLanded } from "../../state/ui";
+import { reloadFailed, reloadLanded } from "../../state/ui";
 import {
   AgentForwardRow,
   DetectOsRow,
@@ -101,7 +101,11 @@ export function HostEditor({
         setInitial({ f: h, env: envLines(h.env), folderText: h.folder.join("/") });
         loadChain(h.folder).then(setChain, (e) => setErr(errText(e)));
       },
-      (e) => live && setErr(errText(e)),
+      (e) => {
+        if (!live) return;
+        reloadFailed();
+        setErr(errText(e));
+      },
     );
     return () => {
       live = false;
