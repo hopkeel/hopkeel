@@ -9,7 +9,21 @@ import { parseViewQuery } from "./viewQuery";
  * Moves folder `from` (hosts, settings and tunnels with it) under `toParent`. Returns a notice: the error,
  * or that a saved view still names the old path (views are not rewritten); null on a quiet success.
  */
-export async function moveFolderTo(from: string[], toParent: string[]): Promise<{ msg: string | null; to?: string[] }> {
+export function moveFolderTo(from: string[], toParent: string[]): Promise<{ msg: string | null; to?: string[] }> {
+  return relocate(from, [...toParent, ...from.slice(-1)], () => commands.moveFolder(from, toParent), "Moved");
+}
+
+/** Renames folder `from` to `name` in its parent, as `moveFolderTo` moves it (same notices). */
+export function renameFolderTo(from: string[], name: string): Promise<{ msg: string | null; to?: string[] }> {
+  return relocate(from, [...from.slice(0, -1), name], () => commands.renameFolder(from, name), "Renamed");
+}
+
+async function relocate(
+  from: string[],
+  to: string[],
+  call: () => Promise<unknown>,
+  done: string,
+): Promise<{ msg: string | null; to?: string[] }> {
   const old = from.join("/").toLowerCase();
   const named = useHosts
     .getState()
@@ -18,11 +32,10 @@ export async function moveFolderTo(from: string[], toParent: string[]): Promise<
         (t) => t.k === "folder" && (t.v.toLowerCase() === old || t.v.toLowerCase().startsWith(`${old}/`)),
       ),
     );
-  const to = [...toParent, ...from.slice(-1)];
   try {
-    await commands.moveFolder(from, toParent);
+    await call();
   } catch (e) {
-    // NotFound: nothing is stored in the folder yet (it only exists in the tab), so the move is a rename here.
+    // NotFound: nothing is stored in the folder yet (it only exists in the tab), so the move happens only here.
     if (isAppError(e) && e.kind === "NotFound") {
       editorFolderMoved(from, to);
       return { msg: null, to };
@@ -35,7 +48,7 @@ export async function moveFolderTo(from: string[], toParent: string[]): Promise<
   editorFolderMoved(from, to);
   await useHosts.getState().refresh();
   const msg = named.length
-    ? `Moved. ${named.map((v) => v.label).join(", ")} still filters on ${from.join("/")}.`
+    ? `${done}. ${named.map((v) => v.label).join(", ")} still filters on ${from.join("/")}.`
     : null;
   return { msg, to };
 }

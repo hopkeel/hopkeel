@@ -1,19 +1,12 @@
-import {
-  useEffect,
-  useRef,
-  useState,
-  type DragEvent,
-  type KeyboardEvent,
-  type MouseEvent,
-  type ReactNode,
-} from "react";
-import { claimMenu, releaseMenu, viaBackdrop } from "../../app/menus";
+import { useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { viaBackdrop } from "../../app/menus";
+import { ItemMenu, isMenuKey, useItemMenu } from "../../app/ItemMenu";
 import { useHosts } from "../../state/hosts";
 import { FOLDER_MIME } from "./HostTable";
 import { moveFolderTo, moveHostsTo, within } from "./moves";
 import { Icon } from "../../app/icons";
 import { CUT_DESC, clipKey, type HostClipboard } from "./clipboard";
-import { TreeMenu, treeMenuHasItems, type TreeMenuAt } from "./TreeMenu";
+import { FolderNameInput, treeItems, type FolderActions } from "./TreeMenu";
 
 export type Sel =
   { kind: "recent" } | { kind: "connected" } | { kind: "view"; id: string } | { kind: "folder"; path: string[] };
@@ -67,8 +60,13 @@ type Props = {
   onError: (e: string | null) => void;
   /** After a folder moved, so the caller can follow it. */
   onFolderMoved?: (from: string[], to: string[]) => void;
-  /** Cut / Copy / Paste of folders (menu and Cmd/Ctrl+X/C/V); without it the tree has no menu. */
+  /** Cut / Copy / Paste of folders (menu and Cmd/Ctrl+X/C/V). */
   clip?: HostClipboard;
+  /** The folder menu's actions (and F2, Del on a folder); without them the tree has no menu. */
+  actions?: Omit<FolderActions, "onRename"> & {
+    /** Resolves null on success, else the error to show in the name field. */
+    onRename: (path: string[], name: string) => Promise<string | null>;
+  };
 };
 
 export function FolderTree({
@@ -81,6 +79,7 @@ export function FolderTree({
   onError,
   onFolderMoved,
   clip,
+  actions,
 }: Props) {
   const hosts = useHosts((s) => s.hosts);
   const views = useHosts((s) => s.views);
@@ -90,19 +89,24 @@ export function FolderTree({
   // Not readable during dragover (the payload is protected then), so kept here.
   const [dragFolder, setDragFolder] = useState<string[] | null>(null);
   const tree = useRef<HTMLUListElement>(null);
-  const [menuAt, setMenuAt] = useState<TreeMenuAt | null>(null);
-  const [menuOpen, setMenuOpen] = useState(false);
-  const closeMenu = () => setMenuOpen(false);
-  // R-05: unmounted while its menu is open, it gives the menu registry back.
-  useEffect(() => (menuOpen ? () => releaseMenu("tree") : undefined), [menuOpen]);
-  /** Opens the menu for `path` if it has anything to offer there; true when it did. */
-  const openMenu = (at: TreeMenuAt) => {
-    if (!clip || !treeMenuHasItems(clip, at.path)) return false;
-    claimMenu("tree", closeMenu);
-    setMenuAt(at);
-    setMenuOpen(true);
-    return true;
-  };
+  // One menu for the tree: the folder it opened on (`[]`: All hosts or the blank area).
+  const menu = useItemMenu();
+  const [menuPath, setMenuPath] = useState<string[]>([]);
+  // The folder being renamed in place, and the one to focus once its renamed item shows.
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [focusKey, setFocusKey] = useState<string | null>(null);
+  // Focus goes back to the renamed folder once its item (under the new path) is in the tree.
+  const refocus = (k: string) =>
+    k === focusKey
+      ? (el: HTMLElement | null) => {
+          if (!el) return;
+          el.focus();
+          setFocusKey(null);
+        }
+      : undefined;
+  const act: FolderActions | null = actions
+    ? { ...actions, onRename: (path) => setRenaming(selKey({ kind: "folder", path })) }
+    : null;
   const folders = buildTree([...hosts.map((h) => h.folder), ...extraFolders]);
   const current = selKey(sel);
   // The selected item is the tab stop unless it is gone or collapsed away; then the first item is.
@@ -189,13 +193,15 @@ export function FolderTree({
         data-cut={cut || undefined}
         // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- ARIA 1.3 aria-description (ruling P23); the rule's table predates it
         aria-description={cut ? CUT_DESC : undefined}
+        ref={refocus(k)}
         onContextMenu={
-          drop &&
-          ((e: MouseEvent<HTMLElement>) => {
-            if (viaBackdrop(e)) return;
-            const at = { path: drop, el: e.currentTarget, x: e.clientX, y: e.clientY, byKey: false };
-            if (openMenu(at)) e.preventDefault();
-          })
+          drop && act
+            ? (e: MouseEvent<HTMLElement>) => {
+                if (viaBackdrop(e)) return;
+                setMenuPath(drop);
+                menu.onContextMenu()(e);
+              }
+            : undefined
         }
         style={{ paddingLeft: 10 + ((opts.level ?? 1) - 1) * 14 }}
         onClick={() => onSelect(s)}
@@ -205,9 +211,15 @@ export function FolderTree({
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             onSelect(s);
-          } else if (drop && clip && (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10"))) {
-            const at = { path: drop, el: e.currentTarget, x: 0, y: 0, byKey: true };
-            if (openMenu(at)) e.preventDefault();
+          } else if (drop && act && isMenuKey(e)) {
+            setMenuPath(drop);
+            menu.onKey("", e);
+          } else if (n && act && e.key === "F2") {
+            e.preventDefault();
+            act.onRename(n.path);
+          } else if (n && act && e.key === "Delete") {
+            e.preventDefault();
+            act.onDelete(n.path);
           } else if (drop && clip && key) {
             e.preventDefault();
             const marked = { hosts: [], folders: [drop] };
@@ -218,7 +230,7 @@ export function FolderTree({
             // Not a folder (Recent, Connected, a view): nothing to paste into, so the top level (P81).
             e.preventDefault();
             void clip.paste([]);
-          } else if (e.key === "Escape" && clip?.clip && !menuOpen) {
+          } else if (e.key === "Escape" && clip?.clip && menu.openFor === null) {
             // (An open menu takes Esc for itself.)
             e.preventDefault();
             clip.clear();
@@ -245,7 +257,22 @@ export function FolderTree({
           <span className="caret" aria-hidden="true" />
         )}
         {n && <Icon name="folder" className="ti-folder" />}
-        <span className="ti-label">{label}</span>
+        {n && actions && renaming === k ? (
+          <FolderNameInput
+            name={n.name}
+            onSave={async (name) => {
+              const e = await actions.onRename(n.path, name);
+              if (!e) setFocusKey(selKey({ kind: "folder", path: [...n.path.slice(0, -1), name] }));
+              return e;
+            }}
+            onDone={() => {
+              setRenaming(null);
+              setFocusKey((f) => f ?? k);
+            }}
+          />
+        ) : (
+          <span className="ti-label">{label}</span>
+        )}
         {opts.count !== undefined && <span className="count">{opts.count}</span>}
       </div>
     );
@@ -275,7 +302,9 @@ export function FolderTree({
         if (viaBackdrop(e)) return;
         // The blank area pastes to the top level (P81); items open their own menu.
         if (e.target instanceof Element && e.target.closest('[role="treeitem"], button')) return;
-        if (openMenu({ path: [], el: null, x: e.clientX, y: e.clientY, byKey: false })) e.preventDefault();
+        if (!act) return;
+        setMenuPath([]);
+        menu.onContextMenu()(e);
       }}
     >
       <ul role="tree" aria-label="Hosts and folders" ref={tree} onKeyDown={onKey}>
@@ -306,15 +335,11 @@ export function FolderTree({
         <li role="none">{item({ kind: "folder", path: [] }, "All hosts", { count: hosts.length, drop: [] })}</li>
         {renderNodes(folders, 2)}
       </ul>
-      {clip && (
-        <TreeMenu
-          at={menuAt}
-          open={menuOpen}
-          onOpenChange={(o) => {
-            if (!o) releaseMenu("tree");
-            setMenuOpen(o);
-          }}
-          clip={clip}
+      {act && (
+        <ItemMenu
+          m={menu}
+          items={treeItems(menuPath, act, clip)}
+          menuLabel={menuPath.length ? `Actions for folder ${menuPath.join("/")}` : "Folder actions"}
         />
       )}
       <div className="tree-foot">

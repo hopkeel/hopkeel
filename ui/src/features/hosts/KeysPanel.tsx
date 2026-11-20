@@ -1,4 +1,3 @@
-import { Menu } from "@base-ui/react/menu";
 import { useEffect, useState } from "react";
 import { copyText } from "../../app/clipboard";
 import { commands, type ImportReportDto, type KeySummary, type KeyType } from "../../bindings";
@@ -7,9 +6,9 @@ import { Confirm, Modal, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
 import { InstallKeyDialog } from "./InstallKeyDialog";
 import { RotateKeyDialog } from "./RotateKeyDialog";
-import { Icon, IconButton } from "../../app/icons";
+import { IconButton } from "../../app/icons";
 import { InlineRename } from "../../app/InlineRename";
-import { useMenu } from "../../app/menus";
+import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 
 const DAY = 86_400_000;
 function age(created: string, now = Date.now()) {
@@ -22,6 +21,33 @@ function age(created: string, now = Date.now()) {
   return { text, old: days > 730 };
 }
 
+type KeyDialog = "rotate" | "install" | "pass" | "delete";
+
+/** A key's actions, for the detail's ⋯ menu and the key row's context menu alike; a greyed item says why (P88). */
+function keyItems(k: KeySummary, usedBy: readonly string[], open: (d: KeyDialog) => void): MenuItem[] {
+  const inUse =
+    usedBy.length === 1
+      ? `Can't delete while identity ${usedBy[0]} uses it.`
+      : `Can't delete while identities ${usedBy.join(", ")} use it.`;
+  return [
+    {
+      id: "rotate",
+      label: "Rotate…",
+      disabled: k.hosts === 0 ? "No host signs in with this key, so there is nothing to rotate." : undefined,
+      onClick: () => open("rotate"),
+    },
+    { id: "pass", label: "Change passphrase…", onClick: () => open("pass") },
+    {
+      id: "delete",
+      label: "Delete…",
+      danger: true,
+      sep: true,
+      disabled: usedBy.length ? inUse : undefined,
+      onClick: () => open("delete"),
+    },
+  ];
+}
+
 /** Keychain › Keys: table, detail pane, generate and import. Private keys never reach the UI. */
 export function KeysPanel() {
   const keys = useHosts((s) => s.keys);
@@ -30,9 +56,16 @@ export function KeysPanel() {
   const [dialog, setDialog] = useState<"generate" | "import" | null>(null);
   const [report, setReport] = useState<ImportReportDto | null>(null);
   const [err, setErr] = useState<string | null>(null);
+  // A key's dialogs, opened from its detail or its row's context menu.
+  const [dlg, setDlg] = useState<{ d: KeyDialog; id: string } | null>(null);
+  const menu = useItemMenu();
   const sel = keys.find((k) => k.id === selId) ?? null;
   const usedBy = (k: KeySummary) =>
     k.used_by.map((id) => identities.find((i) => i.id === id)?.label ?? "unknown identity");
+  const opener = (id: string) => (d: KeyDialog) => setDlg({ d, id });
+  const menuKey = keys.find((k) => k.id === menu.openFor);
+  const dlgKey = keys.find((k) => k.id === dlg?.id);
+  const closeDlg = () => setDlg(null);
 
   async function importDir() {
     setErr(null);
@@ -85,8 +118,14 @@ export function KeysPanel() {
                     aria-selected={k.id === selId}
                     tabIndex={0}
                     onClick={() => setSelId(k.id)}
+                    onContextMenu={(e) => {
+                      // A-09: the row right-clicked is selected first.
+                      setSelId(k.id);
+                      menu.onContextMenu(k.id)(e);
+                    }}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter" || e.key === " ") {
+                      if (menu.onKey(k.id, e)) setSelId(k.id);
+                      else if (e.key === "Enter" || e.key === " ") {
                         e.preventDefault();
                         setSelId(k.id);
                       }
@@ -114,8 +153,32 @@ export function KeysPanel() {
             exported.
           </p>
         </div>
-        {sel && <KeyDetail key={sel.id} k={sel} usedBy={usedBy(sel)} onDeleted={() => setSelId(null)} />}
+        {sel && <KeyDetail key={sel.id} k={sel} usedBy={usedBy(sel)} onDialog={opener(sel.id)} />}
       </div>
+      {menuKey && (
+        <ItemMenu
+          m={menu}
+          id={menuKey.id}
+          items={keyItems(menuKey, usedBy(menuKey), opener(menuKey.id))}
+          menuLabel={`Actions for key ${menuKey.label}`}
+        />
+      )}
+      {dlgKey && dlg?.d === "pass" && <PassphraseDialog k={dlgKey} onClose={closeDlg} />}
+      {dlgKey && dlg?.d === "install" && <InstallKeyDialog k={dlgKey} onClose={closeDlg} />}
+      {dlgKey && dlg?.d === "rotate" && <RotateKeyDialog k={dlgKey} onClose={closeDlg} />}
+      {dlgKey && dlg?.d === "delete" && (
+        <Confirm
+          title={`Delete ${dlgKey.label}?`}
+          body="The private key is removed from the vault. Servers that only trust this key will refuse you."
+          action="Delete key"
+          onClose={closeDlg}
+          onConfirm={async () => {
+            const e = await mutate(() => commands.deleteKey(dlgKey.id));
+            if (!e && selId === dlgKey.id) setSelId(null);
+            return e;
+          }}
+        />
+      )}
       {dialog && <NewKeyDialog mode={dialog} onClose={() => setDialog(null)} onCreated={setSelId} />}
       {report && (
         <Modal title="Imported from ~/.ssh" onClose={() => setReport(null)}>
@@ -131,13 +194,11 @@ export function KeysPanel() {
   );
 }
 
-function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; onDeleted: () => void }) {
+function KeyDetail({ k, usedBy, onDialog }: { k: KeySummary; usedBy: string[]; onDialog: (d: KeyDialog) => void }) {
   const [pub, setPub] = useState("");
   const [note, setNote] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  const [pass, setPass] = useState(false);
-  const [confirm, setConfirm] = useState(false);
-  const [hostsDialog, setHostsDialog] = useState<"install" | "rotate" | null>(null);
+  const menu = useItemMenu();
   const a = age(k.created);
   useEffect(() => {
     commands.publicKey(k.id).then(setPub, (e) => setErr(errText(e)));
@@ -162,13 +223,8 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
         <h3>
           <InlineRename name={k.label} kind="key" onSave={(next) => mutate(() => commands.renameKey(k.id, next))} />
         </h3>
-        <KeyMenu
-          k={k}
-          usedBy={usedBy}
-          onRotate={() => setHostsDialog("rotate")}
-          onPassphrase={() => setPass(true)}
-          onDelete={() => setConfirm(true)}
-        />
+        {/* The detail header's ⋯ (A-08 More actions): the same list as the key row's context menu. */}
+        <ItemMenu m={menu} items={keyItems(k, usedBy, onDialog)} label={`More actions for key ${k.label}`} />
       </div>
       <p className="dim">
         {k.key_type} · created {k.created}
@@ -190,7 +246,7 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
       <h4>Used by</h4>
       <p>{usedBy.length ? usedBy.map((u) => `Identity ${u}`).join(", ") : <span className="dim">Nothing yet</span>}</p>
       <div className="row">
-        <button className="btn btn-sm" onClick={() => setHostsDialog("install")}>
+        <button className="btn btn-sm" onClick={() => onDialog("install")}>
           Install on hosts…
         </button>
       </div>
@@ -199,94 +255,7 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
           {err}
         </p>
       )}
-      {pass && <PassphraseDialog k={k} onClose={() => setPass(false)} />}
-      {hostsDialog === "install" && <InstallKeyDialog k={k} onClose={() => setHostsDialog(null)} />}
-      {hostsDialog === "rotate" && <RotateKeyDialog k={k} onClose={() => setHostsDialog(null)} />}
-      {confirm && (
-        <Confirm
-          title={`Delete ${k.label}?`}
-          body="The private key is removed from the vault. Servers that only trust this key will refuse you."
-          action="Delete key"
-          onClose={() => setConfirm(false)}
-          onConfirm={async () => {
-            const e = await mutate(() => commands.deleteKey(k.id));
-            if (!e) onDeleted();
-            return e;
-          }}
-        />
-      )}
     </section>
-  );
-}
-
-/** The detail header's ⋯ (A-08 More actions): Rotate…, Change passphrase…, Delete; a disabled item says why under it. */
-function KeyMenu({
-  k,
-  usedBy,
-  onRotate,
-  onPassphrase,
-  onDelete,
-}: {
-  k: KeySummary;
-  usedBy: readonly string[];
-  onRotate: () => void;
-  onPassphrase: () => void;
-  onDelete: () => void;
-}) {
-  const inUse =
-    usedBy.length === 1
-      ? `Can't delete while identity ${usedBy[0]} uses it.`
-      : `Can't delete while identities ${usedBy.join(", ")} use it.`;
-  const menu = useMenu();
-  return (
-    <Menu.Root {...menu.root}>
-      <Menu.Trigger
-        className="ibtn"
-        aria-label={`More actions for key ${k.label}`}
-        title={`More actions for key ${k.label}`}
-      >
-        <Icon name="more" />
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner className="menu-pos" align="end" sideOffset={4}>
-          <Menu.Popup finalFocus={menu.finalFocus} className="menu">
-            {/* A disabled item's reason is visible text inside it (P88): named by aria-label, described by the note. */}
-            <Menu.Item
-              className="menu-item"
-              disabled={k.hosts === 0}
-              aria-label="Rotate…"
-              aria-describedby={k.hosts === 0 ? `nohosts-${k.id}` : undefined}
-              onClick={onRotate}
-            >
-              Rotate…
-              {k.hosts === 0 && (
-                <span id={`nohosts-${k.id}`} className="menu-note dim small">
-                  No host signs in with this key, so there is nothing to rotate.
-                </span>
-              )}
-            </Menu.Item>
-            <Menu.Item className="menu-item" onClick={onPassphrase}>
-              Change passphrase…
-            </Menu.Item>
-            <Menu.Separator className="menu-sep" />
-            <Menu.Item
-              className="menu-item danger"
-              disabled={usedBy.length > 0}
-              aria-label="Delete"
-              aria-describedby={usedBy.length ? `inuse-${k.id}` : undefined}
-              onClick={onDelete}
-            >
-              Delete
-              {usedBy.length > 0 && (
-                <span id={`inuse-${k.id}`} className="menu-note dim small">
-                  {inUse}
-                </span>
-              )}
-            </Menu.Item>
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
   );
 }
 

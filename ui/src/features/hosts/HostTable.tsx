@@ -1,7 +1,7 @@
-import { Menu } from "@base-ui/react/menu";
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { HostSummary } from "../../bindings";
-import { claimMenu, menuReplaced, releaseMenu, viaBackdrop } from "../../app/menus";
+import { viaBackdrop } from "../../app/menus";
+import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { OS_DROP_ATTR } from "../../app/platform";
 import { STATUS_LABEL } from "../../app/tabInfo";
 import { useHosts } from "../../state/hosts";
@@ -14,7 +14,7 @@ import { useShallow } from "zustand/shallow";
 import { runningByHost, useTunnels } from "../tunnels/store";
 import { openRunDialog } from "../snippets/runs";
 import { Icon, IconButton } from "../../app/icons";
-import { CUT_DESC, ClipItems, clipKey, pasteShown, type HostClipboard } from "./clipboard";
+import { CUT_DESC, clipItems, clipKey, pasteShown, type HostClipboard } from "./clipboard";
 
 type Props = {
   hosts: HostSummary[];
@@ -25,7 +25,8 @@ type Props = {
   onOpen: (id: string) => void;
   onEdit: (id: string) => void;
   onDuplicate: (id: string) => void;
-  onDelete: (id: string) => void;
+  /** The hosts to delete: the selection when the row is in it, else the row. */
+  onDelete: (ids: string[]) => void;
   onAddTag: (ids: string[]) => void;
   onExport: (ids: string[]) => void;
   /** Show the built-in "This device" row above the hosts (focus index -1). */
@@ -71,15 +72,10 @@ export function HostTable(p: Props) {
   const [focus, setFocus] = useState(0);
   /** The last row clicked or arrowed to; drives the details panel when nothing is selected. */
   const [current, setCurrent] = useState<string | null>(null);
-  const [menuFor, setMenuFor] = useState<string | null>(null);
-  // Where a right-click opened the row menu; null when ⋯ (or the keyboard) opened it at the trigger.
-  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
-  const closeMenu = () => setMenuFor(null);
-  // R-05: unmounted while its menu is open, it gives the menu registry back.
-  useEffect(() => (menuFor ? () => releaseMenu(`host:${menuFor}`) : undefined), [menuFor]);
+  // One item list per row renders both its ⋯ menu and its context menu (A-09).
+  const menu = useItemMenu();
   const anchor = useRef(0);
   const rows = useRef<(HTMLElement | null)[]>([]);
-  const triggers = useRef<Record<string, HTMLButtonElement | null>>({});
   const localRow = useRef<HTMLElement | null>(null);
   const first = p.local ? -1 : 0;
 
@@ -129,7 +125,7 @@ export function HostTable(p: Props) {
   function onKey(e: KeyboardEvent, i: number) {
     if (e.target !== e.currentTarget) return; // keys inside the row's own controls
     const id = hosts[i]?.id;
-    if (id === undefined) return;
+    if (id === undefined || menu.onKey(id, e)) return;
     const to = {
       ArrowDown: i + 1,
       ArrowRight: i + 1,
@@ -151,20 +147,19 @@ export function HostTable(p: Props) {
       const h = hosts[i];
       if (ck === "v") void p.clip.paste(h?.folder ?? []);
       else (ck === "x" ? p.clip.cut : p.clip.copy)({ hosts: picked(id), folders: [] });
-    } else if (e.key === "Escape" && p.clip?.clip && menuFor === null) {
+    } else if (e.key === "Escape" && p.clip?.clip && menu.openFor === null) {
       e.preventDefault();
       p.clip.clear();
     } else if (e.key === "Enter") {
       e.preventDefault();
       p.onOpen(id);
+    } else if (e.key === "Delete") {
+      e.preventDefault();
+      p.onDelete(picked(id));
     } else if (e.key === " ") {
       e.preventDefault();
       anchor.current = i;
       select(toggled(id), current);
-    } else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
-      e.preventDefault();
-      // Through the trigger, so the menu opens as from the keyboard: its first item takes focus.
-      triggers.current[id]?.click();
     }
   }
 
@@ -204,12 +199,12 @@ export function HostTable(p: Props) {
       if (!(e.target instanceof Element && e.target.closest("input, button"))) p.onOpen(h.id);
     },
     onKeyDown: (e: KeyboardEvent) => onKey(e, i),
-    onContextMenu: (e: MouseEvent) => {
+    onContextMenu: (e: MouseEvent<HTMLElement>) => {
       if (viaBackdrop(e)) return;
-      e.preventDefault();
-      claimMenu(`host:${h.id}`, closeMenu);
-      setMenuAt({ x: e.clientX, y: e.clientY });
-      setMenuFor(h.id);
+      // A-09: the row right-clicked becomes the current row first, as a click makes it.
+      setFocus(i);
+      select(sel, h.id);
+      menu.onContextMenu(h.id)(e);
     },
     onDragStart: (e: React.DragEvent) => onDragStart(e, h.id),
     onDragEnd: () => useHosts.setState({ dragging: [] }),
@@ -255,72 +250,38 @@ export function HostTable(p: Props) {
         #{t}
       </span>
     ));
+  /** The row's actions, for its ⋯ menu and its context menu alike. */
+  const items = (h: HostSummary): MenuItem[] => {
+    const many = sel.has(h.id) && sel.size > 1;
+    const clip = p.clip;
+    return [
+      { id: "connect", label: "Connect", kbd: "Enter", keys: "Enter", onClick: () => p.onOpen(h.id) },
+      { id: "edit", label: "Edit", onClick: () => p.onEdit(h.id) },
+      { id: "duplicate", label: "Duplicate", onClick: () => p.onDuplicate(h.id) },
+      ...(clip
+        ? clipItems({
+            what: many ? `${sel.size} hosts` : undefined,
+            onCut: () => clip.cut({ hosts: picked(h.id), folders: [] }),
+            onCopy: () => clip.copy({ hosts: picked(h.id), folders: [] }),
+            onPaste: pasteShown(clip.clip, { folder: h.folder, host: h.id })
+              ? () => void clip.paste(h.folder)
+              : undefined,
+          })
+        : []),
+      { id: "files", label: "Browse files", onClick: () => browseFiles(h.id, h.label) },
+      {
+        id: "delete",
+        label: many ? `Delete ${sel.size} hosts…` : "Delete…",
+        kbd: "Del",
+        keys: "Delete",
+        danger: true,
+        sep: true,
+        onClick: () => p.onDelete(picked(h.id)),
+      },
+    ];
+  };
   const actions = (h: HostSummary) => (
-    <Menu.Root
-      open={menuFor === h.id}
-      onOpenChange={(o) => {
-        if (o) {
-          claimMenu(`host:${h.id}`, closeMenu);
-          setMenuAt(null);
-        } else releaseMenu(`host:${h.id}`);
-        setMenuFor(o ? h.id : null);
-      }}
-    >
-      <Menu.Trigger
-        ref={(el: HTMLButtonElement | null) => {
-          triggers.current[h.id] = el;
-        }}
-        className="ibtn"
-        aria-label={`Actions for ${h.label}`}
-        title={`Actions for ${h.label}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <Icon name="more" />
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner
-          className="menu-pos"
-          anchor={menuAt ? { getBoundingClientRect: () => new DOMRect(menuAt.x, menuAt.y, 0, 0) } : undefined}
-          align={menuAt ? "start" : "end"}
-          sideOffset={menuAt ? 2 : 4}
-          collisionPadding={menuAt ? 4 : 0}
-        >
-          {/* Back to ⋯ on close, also when the row's context menu opened it. */}
-          <Menu.Popup
-            className="menu"
-            finalFocus={() => (menuReplaced(`host:${h.id}`) ? false : (triggers.current[h.id] ?? true))}
-          >
-            <Menu.Item className="menu-item" onClick={() => p.onOpen(h.id)}>
-              Connect
-            </Menu.Item>
-            <Menu.Item className="menu-item" onClick={() => p.onEdit(h.id)}>
-              Edit
-            </Menu.Item>
-            <Menu.Item className="menu-item" onClick={() => p.onDuplicate(h.id)}>
-              Duplicate
-            </Menu.Item>
-            {p.clip && (
-              <ClipItems
-                className="menu-item"
-                what={sel.has(h.id) && sel.size > 1 ? `${sel.size} hosts` : undefined}
-                onCut={() => p.clip?.cut({ hosts: picked(h.id), folders: [] })}
-                onCopy={() => p.clip?.copy({ hosts: picked(h.id), folders: [] })}
-                onPaste={
-                  pasteShown(p.clip.clip, { folder: h.folder, host: h.id }) ? () => p.clip?.paste(h.folder) : undefined
-                }
-              />
-            )}
-            <Menu.Item className="menu-item" onClick={() => browseFiles(h.id, h.label)}>
-              Browse files
-            </Menu.Item>
-            <Menu.Separator className="menu-sep" />
-            <Menu.Item className="menu-item danger" onClick={() => p.onDelete(h.id)}>
-              Delete
-            </Menu.Item>
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+    <ItemMenu m={menu} id={h.id} items={items(h)} label={`Actions for ${h.label}`} stopClick />
   );
 
   return (

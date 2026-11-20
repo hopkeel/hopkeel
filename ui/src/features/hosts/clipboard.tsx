@@ -1,7 +1,7 @@
-import { Menu } from "@base-ui/react/menu";
 import { useEffect, useState, type KeyboardEvent } from "react";
 import { commands, type HostSummary } from "../../bindings";
 import { isAppError } from "../../app/guards";
+import type { MenuItem } from "../../app/ItemMenu";
 import { IS_MAC } from "../../app/platform";
 import { errText, useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
@@ -152,43 +152,26 @@ export function useHostClipboard({
 }
 export type HostClipboard = ReturnType<typeof useHostClipboard>;
 
-/** Cut, Copy and (where it can work) Paste, for a row's or a folder's menu. `what` names a multi-selection. */
-export function ClipItems({
-  className,
+/** Cut, Copy and (where it can work) Paste, for a row's or a folder's item list. `what` names a multi-selection. */
+export function clipItems({
   what,
   onCut,
   onCopy,
   onPaste,
 }: {
-  className: string;
   what?: string;
   onCut?: () => void;
   onCopy?: () => void;
   /** Left out when Paste can't work here. */
   onPaste?: () => void;
-}) {
-  return (
-    <>
-      {onCut && (
-        <Menu.Item className={className} onClick={onCut} aria-keyshortcuts={`${ARIA_MOD}+X`}>
-          {what ? `Cut ${what}` : "Cut"}
-          <kbd aria-hidden="true">{KEYS.x}</kbd>
-        </Menu.Item>
-      )}
-      {onCopy && (
-        <Menu.Item className={className} onClick={onCopy} aria-keyshortcuts={`${ARIA_MOD}+C`}>
-          {what ? `Copy ${what}` : "Copy"}
-          <kbd aria-hidden="true">{KEYS.c}</kbd>
-        </Menu.Item>
-      )}
-      {onPaste && (
-        <Menu.Item className={className} onClick={onPaste} aria-keyshortcuts={`${ARIA_MOD}+V`}>
-          Paste
-          <kbd aria-hidden="true">{KEYS.v}</kbd>
-        </Menu.Item>
-      )}
-    </>
-  );
+}): MenuItem[] {
+  const item = (id: "x" | "c" | "v", label: string, onClick?: () => void): MenuItem[] =>
+    onClick ? [{ id: `clip-${id}`, label, onClick, kbd: KEYS[id], keys: `${ARIA_MOD}+${id.toUpperCase()}` }] : [];
+  return [
+    ...item("x", what ? `Cut ${what}` : "Cut", onCut),
+    ...item("c", what ? `Copy ${what}` : "Copy", onCopy),
+    ...item("v", "Paste", onPaste),
+  ];
 }
 
 /** The palette's Cut, Copy and Paste (P87): what each would do on the Hosts tab right now; absent when it can't. */

@@ -74,7 +74,7 @@ it("This device is the first row in both views, with its OS, route local and no 
     if (view === "list") expect(within(localRow()).getByText("Ubuntu 24.04 LTS")).toBeInTheDocument();
     await userEvent.click(within(localRow()).getByRole("button", { name: "Actions for This device" }));
     const items = (await screen.findAllByRole("menuitem")).map((m) => m.textContent);
-    expect(items).toEqual(["Open", "Open in new tab", "Local terminal settings…"]);
+    expect(items).toEqual(["OpenEnter", "Open in new tab", "Local terminal settings…"]);
     await userEvent.keyboard("{Escape}");
     await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
     unmount();

@@ -1,0 +1,235 @@
+import { Menu } from "@base-ui/react/menu";
+import {
+  Fragment,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+import { claimMenu, menuReplaced, releaseMenu, viaBackdrop } from "./menus";
+import { Icon } from "./icons";
+
+/** One action in a surface's item list: its ⋯ menu and its context menu render from the same list (A-09). */
+export type MenuItem = {
+  readonly id: string;
+  readonly label: string;
+  readonly onClick: () => void;
+  /** The shortcut shown on the right ("Del", "Ctrl+X"). */
+  readonly kbd?: string;
+  /** `aria-keyshortcuts` for it ("Delete", "Control+X"). */
+  readonly keys?: string;
+  readonly danger?: boolean;
+  /** Greyed out, with this reason as visible text under the label (P88). Prefer leaving the item out (A-09). */
+  readonly disabled?: string;
+  /** A separator above this item. */
+  readonly sep?: boolean;
+};
+
+/** Where the open menu is anchored: the pointer (a right-click) or the focused element (Shift+F10, the Menu key). */
+type At = { x: number; y: number; el: HTMLElement | null; byKey: boolean };
+const asEl = (t: EventTarget) => (t instanceof HTMLElement ? t : null);
+/** Shift+F10 or the Menu key: what opens a context menu from the keyboard (A-09). */
+export const isMenuKey = (e: KeyboardEvent<Element>) => e.key === "ContextMenu" || (e.shiftKey && e.key === "F10");
+
+/**
+ * State for a surface's item menus, in the one-menu registry. A list keeps one of these for all its rows and names
+ * the row by `id` (one row's menu open at a time); a single surface leaves `id` out. Spread `onContextMenu(id)` on
+ * the row (or card, or blank area) and call `onKey(id, e)` from its keydown; with a ⋯ trigger the keys press it,
+ * without one the menu opens at the row.
+ */
+export function useItemMenu() {
+  const key = useId();
+  const [openFor, setOpenFor] = useState<string | null>(null);
+  const [at, setAt] = useState<At | null>(null);
+  const triggers = useRef<Record<string, HTMLButtonElement | null>>({});
+  // R-05: a surface unmounted while its menu is open gives the registry back.
+  useEffect(() => () => releaseMenu(key), [key]);
+  // The open row, for a close that arrives after another row's menu opened.
+  const cur = useRef<string | null>(null);
+  const set = (id: string | null) => {
+    cur.current = id;
+    setOpenFor(id);
+  };
+  const show = (id: string) => {
+    claimMenu(key, () => set(null));
+    set(id);
+  };
+  return {
+    key,
+    openFor,
+    at,
+    /** Row `id`'s ⋯ trigger, if it has one. */
+    trigger: (id: string) => triggers.current[id] ?? null,
+    /** The ref for row `id`'s ⋯ trigger. */
+    triggerRef: (id: string) => (el: HTMLButtonElement | null) => {
+      triggers.current[id] = el;
+    },
+    /** Base UI's own open/close of row `id`'s menu (the ⋯ trigger, Esc, an item, an outside press). */
+    onOpenChange: (id: string) => (o: boolean) => {
+      if (o) {
+        setAt(null);
+        return show(id);
+      }
+      // Only this row's own menu: a close that lands after another row's menu opened leaves that one alone.
+      if (cur.current !== id) return;
+      releaseMenu(key);
+      set(null);
+    },
+    /** A right-click on row `id`: opens its menu at the pointer (whole pixels). */
+    onContextMenu:
+      (id = "") =>
+      (e: MouseEvent<Element>) => {
+        if (viaBackdrop(e)) return;
+        e.preventDefault();
+        setAt({ x: Math.round(e.clientX), y: Math.round(e.clientY), el: asEl(e.currentTarget), byKey: false });
+        show(id);
+      },
+    /** Shift+F10 or the Menu key on focused row `id`: opens its menu there; true when it did. */
+    onKey: (id: string, e: KeyboardEvent<Element>) => {
+      if (!isMenuKey(e)) return false;
+      e.preventDefault();
+      // Through the trigger, so the menu opens as from the keyboard: its first item takes focus.
+      const t = triggers.current[id];
+      if (t) t.click();
+      else {
+        setAt({ x: 0, y: 0, el: asEl(e.currentTarget), byKey: true });
+        show(id);
+      }
+      return true;
+    },
+  };
+}
+export type ItemMenuState = ReturnType<typeof useItemMenu>;
+
+const VARIANTS = {
+  menu: { pos: "menu-pos", popup: "menu", item: "menu-item", sep: "menu-sep", side: 4 },
+  card: { pos: "rcard-menu-pos", popup: "rcard-menu", item: "rcard-mi", sep: "rcard-menu-sep", side: 3 },
+} as const;
+
+/**
+ * A surface's menu, from its item list. With `label`, a ⋯ trigger opens it under itself; a right-click opens the same
+ * menu at the pointer, and the keys at the trigger (or at the row, without one).
+ */
+export function ItemMenu({
+  m,
+  id = "",
+  items,
+  label,
+  menuLabel,
+  variant = "menu",
+  triggerClass,
+  popupClass,
+  itemClass,
+  heading,
+  alignOffset,
+  collisionPadding = 0,
+  stopClick,
+  children,
+}: {
+  m: ItemMenuState;
+  /** Which row of the list this menu belongs to. */
+  id?: string;
+  items: readonly MenuItem[];
+  /** The ⋯ trigger's name ("Actions for db-1"); without it the menu has no trigger. */
+  label?: string;
+  /** The popup's name when there is no trigger to name it. */
+  menuLabel?: string;
+  variant?: keyof typeof VARIANTS;
+  triggerClass?: string;
+  popupClass?: string;
+  itemClass?: string;
+  /** A line above the items (the rail card's provider). */
+  heading?: string;
+  alignOffset?: number;
+  collisionPadding?: number;
+  /** The trigger's click stays off the row (rows select on click). */
+  stopClick?: boolean;
+  /** After the items (a footer). */
+  children?: ReactNode;
+}) {
+  const v = VARIANTS[variant];
+  const uid = useId();
+  const popup = useRef<HTMLDivElement>(null);
+  const open = m.openFor === id;
+  const { at } = m;
+  const pointer = at && !at.byKey;
+  const anchor = pointer
+    ? { getBoundingClientRect: () => new DOMRect(at.x, at.y, 0, 0) }
+    : label
+      ? undefined
+      : (at?.el ?? undefined);
+  return (
+    <Menu.Root
+      open={open}
+      onOpenChange={m.onOpenChange(id)}
+      // Opened from the keyboard with no trigger to press: start on the first enabled item, as a trigger's menu does.
+      onOpenChangeComplete={(o) => {
+        if (o && at?.byKey && !label)
+          popup.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus();
+      }}
+    >
+      {label && (
+        <Menu.Trigger
+          ref={m.triggerRef(id)}
+          className={triggerClass ?? "ibtn"}
+          aria-label={label}
+          title={label}
+          onClick={stopClick ? (e) => e.stopPropagation() : undefined}
+        >
+          <Icon name="more" />
+        </Menu.Trigger>
+      )}
+      <Menu.Portal>
+        <Menu.Positioner
+          className={v.pos}
+          anchor={anchor}
+          side="bottom"
+          align={pointer || !label ? "start" : "end"}
+          sideOffset={pointer ? 2 : v.side}
+          alignOffset={pointer ? 0 : alignOffset}
+          collisionPadding={pointer ? 4 : collisionPadding}
+        >
+          <Menu.Popup
+            ref={popup}
+            className={popupClass ? `${v.popup} ${popupClass}` : v.popup}
+            aria-label={label ? undefined : menuLabel}
+            // Back to the trigger, else to the row the menu opened on, unless another menu replaced it.
+            finalFocus={() => (menuReplaced(m.key) ? false : (m.trigger(id) ?? at?.el ?? true))}
+          >
+            {heading && (
+              <>
+                <div className="rcard-menu-label">{heading}</div>
+                <Menu.Separator className={v.sep} />
+              </>
+            )}
+            {items.map((it) => (
+              <Fragment key={it.id}>
+                {it.sep && <Menu.Separator className={v.sep} />}
+                <Menu.Item
+                  className={[v.item, itemClass, it.danger && "danger"].filter(Boolean).join(" ")}
+                  disabled={!!it.disabled}
+                  aria-label={it.disabled ? it.label : undefined}
+                  aria-describedby={it.disabled ? `${uid}-${it.id}` : undefined}
+                  aria-keyshortcuts={it.keys}
+                  onClick={it.onClick}
+                >
+                  {it.label}
+                  {it.kbd && <kbd aria-hidden="true">{it.kbd}</kbd>}
+                  {it.disabled && (
+                    <span id={`${uid}-${it.id}`} className="menu-note dim small">
+                      {it.disabled}
+                    </span>
+                  )}
+                </Menu.Item>
+              </Fragment>
+            ))}
+            {children}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
+  );
+}

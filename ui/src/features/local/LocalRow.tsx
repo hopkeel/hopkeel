@@ -1,12 +1,10 @@
-import { Menu } from "@base-ui/react/menu";
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
-import { claimMenu, menuReplaced, releaseMenu, viaBackdrop } from "../../app/menus";
+import { useEffect, type KeyboardEvent, type MouseEvent } from "react";
+import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { STATUS_LABEL } from "../../app/tabInfo";
 import { LOCAL_TITLE, useSessions } from "../../state/sessions";
 import { osGlyph, osName } from "../os/osGlyph";
 import { OsMark } from "../os/OsGlyph";
 import { loadLocalInfo, openLocal, openLocalSettings, useLocalInfo } from "./local";
-import { Icon } from "../../app/icons";
 
 /** What the Route column says for this device. */
 export const LOCAL_ROUTE = "local";
@@ -37,53 +35,19 @@ const useLocalState = () =>
 export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
   const os = useLocalInfo((s) => s.info?.os ?? null);
   const state = useLocalState();
-  const [menu, setMenu] = useState(false);
-  const closeMenu = () => setMenu(false);
-  // R-05: unmounted while its menu is open, it gives the menu registry back.
-  useEffect(() => (menu ? () => releaseMenu("local") : undefined), [menu]);
-  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useItemMenu();
   // A failed fetch at startup is retried when the row comes back on screen.
   useEffect(loadLocalInfo, []);
   const name = os ? osName(os) : "Not detected yet";
   const mark = (
     <OsMark glyph={osGlyph(os)} label={state ? `${name}, ${STATUS_LABEL[state].toLowerCase()}` : name} state={state} />
   );
-  const actions = (
-    <Menu.Root
-      open={menu}
-      onOpenChange={(o) => {
-        if (o) claimMenu("local", closeMenu);
-        else releaseMenu("local");
-        setMenu(o);
-      }}
-    >
-      <Menu.Trigger
-        ref={trigger}
-        className="ibtn"
-        aria-label={`Actions for ${LOCAL_TITLE}`}
-        title={`Actions for ${LOCAL_TITLE}`}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <Icon name="more" />
-      </Menu.Trigger>
-      <Menu.Portal>
-        <Menu.Positioner className="menu-pos" align="end" sideOffset={4} collisionPadding={0}>
-          <Menu.Popup className="menu" finalFocus={() => (menuReplaced("local") ? false : (trigger.current ?? true))}>
-            <Menu.Item className="menu-item" onClick={() => openLocal()}>
-              Open
-            </Menu.Item>
-            <Menu.Item className="menu-item" onClick={() => openLocal(true)}>
-              Open in new tab
-            </Menu.Item>
-            <Menu.Separator className="menu-sep" />
-            <Menu.Item className="menu-item" onClick={openLocalSettings}>
-              Local terminal settings…
-            </Menu.Item>
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
-  );
+  const items: MenuItem[] = [
+    { id: "open", label: "Open", kbd: "Enter", keys: "Enter", onClick: () => openLocal() },
+    { id: "new-tab", label: "Open in new tab", onClick: () => openLocal(true) },
+    { id: "settings", label: "Local terminal settings…", sep: true, onClick: openLocalSettings },
+  ];
+  const actions = <ItemMenu m={menu} items={items} label={`Actions for ${LOCAL_TITLE}`} stopClick />;
   const row = {
     role: "row",
     ref: rowRef,
@@ -97,24 +61,16 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
       if (t instanceof Element && e.currentTarget.contains(t) && !t.closest("button")) openLocal();
     },
     onKeyDown: (e: KeyboardEvent<HTMLElement>) => {
-      if (e.target !== e.currentTarget) return;
+      if (e.target !== e.currentTarget || menu.onKey("", e)) return;
       if (e.key === "ArrowDown" || e.key === "ArrowRight" || e.key === "End") {
         e.preventDefault();
         onNavigate(e.key === "End" ? "last" : "first");
       } else if (e.key === "Enter") {
         e.preventDefault();
         openLocal();
-      } else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
-        e.preventDefault();
-        trigger.current?.click();
       }
     },
-    onContextMenu: (e: MouseEvent) => {
-      if (viaBackdrop(e)) return;
-      e.preventDefault();
-      claimMenu("local", closeMenu);
-      setMenu(true);
-    },
+    onContextMenu: menu.onContextMenu(),
   };
   return view === "list" ? (
     <tr {...row}>

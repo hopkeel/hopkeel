@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -40,11 +40,11 @@ it("KeysPanel delete disabled with reason while in use", async () => {
   expect(items.map((i) => i.getAttribute("aria-label") ?? i.textContent)).toEqual([
     "Rotate…",
     "Change passphrase…",
-    "Delete",
+    "Delete…",
   ]);
   // Only menu items and a separator sit in the menu (ARIA); each reason is inside its item.
   expect([...menu.children].every((c) => ["menuitem", "separator"].includes(c.getAttribute("role") ?? ""))).toBe(true);
-  const del = within(menu).getByRole("menuitem", { name: "Delete" });
+  const del = within(menu).getByRole("menuitem", { name: "Delete…" });
   expect(del).toHaveAttribute("aria-disabled", "true");
   expect(del).toHaveAccessibleDescription("Can't delete while identity ops uses it.");
   expect(within(menu).getByRole("menuitem", { name: "Rotate…" })).not.toHaveAttribute("aria-disabled", "true");
@@ -61,7 +61,7 @@ it("Delete is enabled when no identity uses the key, and keeps its confirm", asy
   expect(within(menu).getByRole("menuitem", { name: "Rotate…" })).toHaveAccessibleDescription(
     "No host signs in with this key, so there is nothing to rotate.",
   );
-  await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete" }));
+  await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete…" }));
   const dlg = await screen.findByRole("dialog", { name: "Delete ops-2020?" });
   expect(commands.deleteKey).not.toHaveBeenCalled();
   await userEvent.click(within(dlg).getByRole("button", { name: "Delete key" }));
@@ -157,4 +157,31 @@ it("Change passphrase… (in the ⋯ menu) opens a dialog", async () => {
   await userEvent.click(within(dlg).getByRole("button", { name: "Change passphrase" }));
   expect(commands.changeKeyPassphrase).toHaveBeenCalledWith("k1", null, "pw");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("a key row's context menu (right-click or Shift+F10) has the ⋯ menu's items and selects the row", async () => {
+  vi.mocked(commands.deleteKey).mockResolvedValue(null);
+  await openKey();
+  await userEvent.click(screen.getByRole("button", { name: "More actions for key ops-2020" }));
+  const names = (m: HTMLElement) =>
+    within(m)
+      .getAllByRole("menuitem")
+      .map((i) => i.getAttribute("aria-label") ?? i.textContent);
+  const dots = names(await screen.findByRole("menu"));
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  const row = screen.getByRole("row", { name: /ops-2020/ });
+  fireEvent.contextMenu(row);
+  expect(names(await screen.findByRole("menu", { name: "Actions for key ops-2020" }))).toEqual(dots);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  row.focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  const menu = await screen.findByRole("menu", { name: "Actions for key ops-2020" });
+  await waitFor(() => expect(within(menu).getAllByRole("menuitem")[1]).toHaveFocus());
+  await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete…" }));
+  await userEvent.click(
+    within(await screen.findByRole("dialog", { name: "Delete ops-2020?" })).getByRole("button", { name: "Delete key" }),
+  );
+  expect(commands.deleteKey).toHaveBeenCalledWith("k1");
 });

@@ -48,6 +48,9 @@ vi.mock("../../bindings", () => ({
     })),
     moveHost: vi.fn(async () => null),
     moveFolder: vi.fn(async () => null),
+    renameFolder: vi.fn(async () => null),
+    deleteFolder: vi.fn(async () => null),
+    deleteHost: vi.fn(async () => null),
     copyEntries: vi.fn(async () => null),
     exportSshConfig: vi.fn(async () => ({
       written: 2,
@@ -203,34 +206,58 @@ it("a folder's menu has Cut and Copy; Paste appears only once something is marke
   render(<HostsTab onOpenTool={() => {}} />);
   await screen.findByRole("row", { name: /^db-1\b/ });
   fireEvent.contextMenu(tree("staging"));
-  expect(await menuItems()).toEqual(["CutCtrl+X", "CopyCtrl+C"]);
+  expect(await menuItems()).toEqual([
+    "New folder…",
+    "RenameF2",
+    "CutCtrl+X",
+    "CopyCtrl+C",
+    "Folder settings…",
+    "Delete…Del",
+  ]);
   const cut = screen.getByRole("menuitem", { name: "Cut" });
   expect(cut).toHaveAttribute("aria-keyshortcuts", "Control+X");
   await userEvent.click(cut);
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   expect(tree("staging")).toHaveAttribute("data-cut", "true");
-  // The blank tree area offers nothing until something is marked; now it offers Paste (to the top level).
+  // Never Paste on the cut folder itself.
   fireEvent.contextMenu(tree("staging"));
-  expect(await menuItems()).toEqual(["CutCtrl+X", "CopyCtrl+C"]);
+  expect(await menuItems()).toEqual([
+    "New folder…",
+    "RenameF2",
+    "CutCtrl+X",
+    "CopyCtrl+C",
+    "Folder settings…",
+    "Delete…Del",
+  ]);
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   fireEvent.contextMenu(tree("prod"));
-  expect(await menuItems()).toEqual(["CutCtrl+X", "CopyCtrl+C", "PasteCtrl+V"]);
+  expect(await menuItems()).toEqual([
+    "New folder…",
+    "RenameF2",
+    "CutCtrl+X",
+    "CopyCtrl+C",
+    "PasteCtrl+V",
+    "Folder settings…",
+    "Delete…Del",
+  ]);
   await userEvent.click(screen.getByRole("menuitem", { name: "Paste" }));
   await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["staging"], ["prod"]));
   // Cut-paste clears the clipboard.
   await waitFor(() => expect(tree("staging")).not.toHaveAttribute("data-cut"));
 });
 
-it("the blank tree area offers Paste (to the top level) only while something is marked", async () => {
+it("the blank tree area offers New folder…, and Paste (to the top level) only while something is marked", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   const row = await screen.findByRole("row", { name: /^db-1\b/ });
   const blank = screen.getByRole("navigation", { name: "Folders" });
   fireEvent.contextMenu(blank);
-  expect(screen.queryByRole("menu")).toBeNull();
+  expect(await menuItems()).toEqual(["New folder…"]);
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   await press(row, "{Control>}x{/Control}");
   fireEvent.contextMenu(blank);
-  expect(await menuItems()).toEqual(["PasteCtrl+V"]);
+  expect(await menuItems()).toEqual(["New folder…", "PasteCtrl+V"]);
   await userEvent.click(screen.getByRole("menuitem", { name: "Paste" }));
   await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", []));
 });
@@ -409,4 +436,94 @@ it("a right-click that lands on an open menu's backdrop opens the menu of the ro
     // @ts-expect-error -- jsdom has no elementsFromPoint; remove the stub so other tests see jsdom as it is
     delete document.elementsFromPoint;
   }
+});
+
+// A-09: the folder menu (New folder…, Rename, Folder settings…, Delete…) and the host row menu, by mouse and keys.
+it("a folder's menu opens from Shift+F10 at the focused folder, its first item focused", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  await press(tree("staging"), "{Shift>}{F10}{/Shift}");
+  const menu = await screen.findByRole("menu", { name: "Actions for folder staging" });
+  await waitFor(() => expect(within(menu).getByRole("menuitem", { name: "New folder…" })).toHaveFocus());
+});
+
+it("New folder… from a folder's menu creates inside that folder, not the open one", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  fireEvent.contextMenu(tree("staging"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "New folder…" }));
+  expect(screen.getByLabelText("Name, inside staging")).toBeInTheDocument();
+  await userEvent.type(screen.getByLabelText("Name, inside staging"), "eu{Enter}");
+  expect(await screen.findByRole("treeitem", { name: /^eu\b/ })).toHaveAttribute("aria-level", "3");
+});
+
+it("Rename (menu or F2) renames the folder in place; Esc cancels", async () => {
+  vi.mocked(commands.renameFolder).mockClear();
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  await press(tree("staging"), "{F2}");
+  const input = await screen.findByRole("textbox", { name: "Folder name" });
+  await userEvent.keyboard("{Escape}");
+  expect(input).not.toBeInTheDocument();
+  expect(tree("staging")).toHaveFocus();
+  expect(commands.renameFolder).not.toHaveBeenCalled();
+  fireEvent.contextMenu(tree("staging"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+  await userEvent.clear(await screen.findByRole("textbox", { name: "Folder name" }));
+  await userEvent.keyboard("a/b{Enter}");
+  expect(screen.getByRole("alert")).toHaveTextContent("A folder name can't contain / or \\.");
+  await userEvent.clear(screen.getByRole("textbox", { name: "Folder name" }));
+  await userEvent.keyboard("stage{Enter}");
+  await waitFor(() => expect(commands.renameFolder).toHaveBeenCalledWith(["staging"], "stage"));
+});
+
+it("Delete… (menu or Del) asks first, then deletes the folder", async () => {
+  vi.mocked(commands.deleteFolder).mockClear();
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  await press(tree("staging"), "{Delete}");
+  expect(await screen.findByRole("dialog", { name: "Delete folder staging?" })).toHaveTextContent(
+    "Its 1 host, the folders inside it, their folder settings and tunnels are removed from the vault.",
+  );
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(commands.deleteFolder).not.toHaveBeenCalled();
+  fireEvent.contextMenu(tree("staging"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Delete folder" }));
+  await waitFor(() => expect(commands.deleteFolder).toHaveBeenCalledWith(["staging"]));
+});
+
+it("Folder settings… opens the folder's editor", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  fireEvent.contextMenu(tree("prod"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Folder settings…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "folder", folder: ["prod"] });
+  act(() => showEditor(null));
+});
+
+it("a host row's context menu has the ⋯ menu's items; Delete… asks, and Del deletes the selection", async () => {
+  vi.mocked(commands.deleteHost).mockClear();
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await screen.findByRole("treeitem", { name: /^All hosts/ }));
+  const web = await screen.findByRole("row", { name: /^web\b/ });
+  await userEvent.click(within(web).getByRole("button", { name: "Actions for web" }));
+  const dots = await menuItems();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  fireEvent.contextMenu(web);
+  expect(await menuItems()).toEqual(dots);
+  expect(dots).toEqual(["ConnectEnter", "Edit", "Duplicate", "CutCtrl+X", "CopyCtrl+C", "Browse files", "Delete…Del"]);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
+  expect(await screen.findByRole("dialog", { name: "Delete web?" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select db-1" }));
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select web" }));
+  fireEvent.contextMenu(web);
+  expect(await screen.findByRole("menuitem", { name: "Delete 2 hosts…" })).toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await press(web, "{Delete}");
+  await userEvent.click(await screen.findByRole("button", { name: "Delete 2 hosts" }));
+  await waitFor(() => expect(commands.deleteHost).toHaveBeenCalledTimes(2));
 });

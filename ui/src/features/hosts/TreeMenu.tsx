@@ -1,67 +1,108 @@
-import { Menu } from "@base-ui/react/menu";
-import { useRef } from "react";
-import { menuReplaced } from "../../app/menus";
-import { ClipItems, pasteShown, type HostClipboard } from "./clipboard";
+import { useRef, useState } from "react";
+import type { MenuItem } from "../../app/ItemMenu";
+import { clipItems, pasteShown, type HostClipboard } from "./clipboard";
 
-/** Where the folder tree's menu opened: a folder (`[]`: All hosts or the blank area, the top level), at an element
- * (the keyboard) or the pointer. */
-export type TreeMenuAt = { path: string[]; el: HTMLElement | null; x: number; y: number; byKey: boolean };
+/** What the folder tree's menu can do; the Hosts tab owns the dialogs and the editor. */
+export type FolderActions = {
+  onNewFolder: (parent: string[]) => void;
+  /** Starts renaming the folder in place. */
+  onRename: (path: string[]) => void;
+  onSettings: (path: string[]) => void;
+  onDelete: (path: string[]) => void;
+};
 
-/** Whether the tree menu has anything to offer at `path`: a folder always (Cut, Copy); the top level only a Paste. */
-export const treeMenuHasItems = (clip: HostClipboard, path: readonly string[]) =>
-  path.length > 0 || pasteShown(clip.clip, { folder: path });
-
-/** The folder tree's context menu: Cut and Copy on a folder, and Paste wherever a paste could work (P81). */
-export function TreeMenu({
-  at,
-  open,
-  onOpenChange,
-  clip,
-}: {
-  at: TreeMenuAt | null;
-  open: boolean;
-  onOpenChange: (open: boolean) => void;
-  clip: HostClipboard;
-}) {
-  const popup = useRef<HTMLDivElement>(null);
-  const path = at?.path ?? [];
+/**
+ * The folder tree's item list at `path` (`[]`: All hosts or the blank area, the top level): New folder… inside it,
+ * Rename, Cut, Copy, Folder settings… and Delete… on a folder, and Paste wherever a paste could work (P81).
+ */
+export function treeItems(path: string[], act: FolderActions, clip?: HostClipboard): MenuItem[] {
+  const folder = path.length > 0;
   const sel = { hosts: [], folders: [path] };
-  const rect = () => new DOMRect(at?.x ?? 0, at?.y ?? 0, 0, 0);
+  return [
+    { id: "new", label: "New folder…", onClick: () => act.onNewFolder(path) },
+    ...(folder ? [{ id: "rename", label: "Rename", kbd: "F2", keys: "F2", onClick: () => act.onRename(path) }] : []),
+    ...(clip
+      ? clipItems({
+          onCut: folder ? () => clip.cut(sel) : undefined,
+          onCopy: folder ? () => clip.copy(sel) : undefined,
+          onPaste: pasteShown(clip.clip, { folder: path }) ? () => void clip.paste(path) : undefined,
+        })
+      : []),
+    ...(folder
+      ? [
+          { id: "settings", label: "Folder settings…", onClick: () => act.onSettings(path) },
+          {
+            id: "delete",
+            label: "Delete…",
+            kbd: "Del",
+            keys: "Delete",
+            danger: true,
+            sep: true,
+            onClick: () => act.onDelete(path),
+          },
+        ]
+      : []),
+  ];
+}
+
+/** Renames a tree folder in place: Enter or a blur saves, Esc cancels; an error keeps the field open. */
+export function FolderNameInput({
+  name,
+  onSave,
+  onDone,
+}: {
+  name: string;
+  /** Resolves null on success, else the error to show. */
+  onSave: (next: string) => Promise<string | null>;
+  onDone: () => void;
+}) {
+  const [err, setErr] = useState<string | null>(null);
+  // Enter then blur (or a blur as the field goes away) must not save twice.
+  const busy = useRef(false);
+  const finish = () => {
+    busy.current = true;
+    onDone();
+  };
+  async function save(raw: string) {
+    if (busy.current) return;
+    const next = raw.trim();
+    if (!next || next === name) return finish();
+    if (/[/\\]/.test(next)) return setErr("A folder name can't contain / or \\.");
+    busy.current = true;
+    const e = await onSave(next);
+    busy.current = false;
+    if (e) setErr(e);
+    else finish();
+  }
   return (
-    <Menu.Root
-      open={open}
-      onOpenChange={onOpenChange}
-      // Opened from the keyboard (no trigger to press): start on the first item, as a trigger's menu does.
-      onOpenChangeComplete={(o) => {
-        if (o && at?.byKey) popup.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
-      }}
-    >
-      <Menu.Portal>
-        <Menu.Positioner
-          className="menu-pos"
-          anchor={() => (at?.byKey && at.el ? at.el : { getBoundingClientRect: rect })}
-          side="bottom"
-          align="start"
-          sideOffset={2}
-          collisionPadding={4}
-        >
-          <Menu.Popup
-            ref={popup}
-            className="menu"
-            aria-label={path.length ? `Actions for folder ${path.join("/")}` : "Folder actions"}
-            finalFocus={() => (menuReplaced("tree") ? false : (at?.el ?? true))}
-          >
-            {at && (
-              <ClipItems
-                className="menu-item"
-                onCut={path.length ? () => clip.cut(sel) : undefined}
-                onCopy={path.length ? () => clip.copy(sel) : undefined}
-                onPaste={pasteShown(clip.clip, { folder: path }) ? () => clip.paste(path) : undefined}
-              />
-            )}
-          </Menu.Popup>
-        </Menu.Positioner>
-      </Menu.Portal>
-    </Menu.Root>
+    <span className="rn-edit ti-rename">
+      <input
+        className="rn-in"
+        aria-label="Folder name"
+        defaultValue={name}
+        // oxlint-disable-next-line jsx-a11y/no-autofocus -- the user just chose Rename (menu or F2)
+        autoFocus
+        aria-invalid={err ? true : undefined}
+        aria-describedby={err ? "ti-rename-err" : undefined}
+        onFocus={(e) => e.currentTarget.select()}
+        onClick={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          e.stopPropagation();
+          if (e.key === "Enter") {
+            e.preventDefault();
+            void save(e.currentTarget.value);
+          } else if (e.key === "Escape") {
+            e.preventDefault();
+            finish();
+          }
+        }}
+        onBlur={(e) => void save(e.currentTarget.value)}
+      />
+      {err && (
+        <span id="ti-rename-err" role="alert" className="err rn-err">
+          {err}
+        </span>
+      )}
+    </span>
   );
 }

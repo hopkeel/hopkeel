@@ -165,6 +165,13 @@ export const editorFolderMoved = (from: readonly string[], to: readonly string[]
   const folder = t.id ? [...t.folder] : [...to, ...t.folder.slice(from.length)];
   markEditorGone("This host's folder was moved", { ...t, folder });
 };
+/** Folder `path` was deleted: a folder editor on or inside it, or a new host's editor there, is gone. A saved host's
+ * editor follows its host's own delete. */
+export const editorFolderDeleted = (path: readonly string[]) => {
+  const t = useUi.getState().editor;
+  if (t?.kind === "folder" && under(t.folder, path)) markEditorGone("This folder was deleted");
+  else if (t?.kind === "host" && !t.id && under(t.folder, path)) markEditorGone("This host's folder was deleted");
+};
 export const setFlyoverWidth = (flyoverWidth: number) => useUi.setState({ flyoverWidth });
 export const toggleRail = () => {
   // The flyover hides the rail; a toggle now would flip the saved choice unseen.

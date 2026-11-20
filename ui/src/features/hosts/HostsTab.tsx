@@ -3,11 +3,12 @@ import { useShallow } from "zustand/shallow";
 import { commands, type ViewForm } from "../../bindings";
 import { bulk, mutate, useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
-import { onOpenEditor, requestEditor } from "../../state/ui";
+import { editorFolderDeleted, onOpenEditor, requestEditor } from "../../state/ui";
+import { isAppError } from "../../app/guards";
 import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
 import { FolderTree, selKey, type Sel } from "./FolderTree";
-import { within } from "./moves";
+import { renameFolderTo, within } from "./moves";
 import { useClipActions, useHostClipboard } from "./clipboard";
 import { splitPath } from "./HostEditor";
 import { HostTable } from "./HostTable";
@@ -25,8 +26,9 @@ type Dlg =
   | { k: "import" }
   | { k: "export"; ids: string[] }
   | { k: "tag"; ids: string[] }
-  | { k: "delete"; id: string }
-  | { k: "newfolder" };
+  | { k: "delete"; ids: string[] }
+  | { k: "newfolder"; parent: string[] }
+  | { k: "delfolder"; path: string[] };
 
 /** One text field and a submit; for Add tag and New folder. */
 function Ask({
@@ -82,6 +84,9 @@ const hostsIn = (sessions: Sessions, state: "up" | "connecting") =>
   Object.values(sessions).flatMap((s) => (s.state === state && s.hostId ? [s.hostId] : []));
 /** Ids of hosts with a live session. */
 const connectedHosts = (sessions: Sessions) => hostsIn(sessions, "up");
+
+const deleteFolderBody = (n: number) =>
+  `${n ? `Its ${n} ${n === 1 ? "host" : "hosts"}, the` : "The"} folders inside it, their folder settings and tunnels are removed from the vault.`;
 
 // Stable so the editors, which reload when `folder` changes, do not reload on every render.
 const ROOT: string[] = [];
@@ -235,6 +240,18 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         onError={setNotice}
         onFolderMoved={follow}
         clip={clip}
+        actions={{
+          onNewFolder: (parent) => setDlg({ k: "newfolder", parent }),
+          onSettings: (folder) => requestEditor({ kind: "folder", folder }),
+          onDelete: (folder) => setDlg({ k: "delfolder", path: folder }),
+          onRename: async (from, name) => {
+            const r = await renameFolderTo(from, name);
+            if (!r.to) return r.msg;
+            follow(from, r.to);
+            setNotice(r.msg);
+            return null;
+          },
+        }}
       />
       <main className="hosts-main canvas fade-in" key={selKey(sel)} aria-label="Hosts list">
         <LoadErrorsBanner />
@@ -287,7 +304,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
             <button className="btn btn-sm" onClick={() => setDlg({ k: "import" })}>
               Import
             </button>
-            <IconButton icon="add" label="New folder" onClick={() => setDlg({ k: "newfolder" })} />
+            <IconButton icon="add" label="New folder" onClick={() => setDlg({ k: "newfolder", parent: path })} />
             <button
               className="btn btn-sm btn-primary"
               onClick={() => requestEditor({ kind: "host", id: null, folder: path })}
@@ -329,7 +346,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           clip={clip}
           onAddTag={(ids) => setDlg({ k: "tag", ids })}
           onExport={(ids) => setDlg({ k: "export", ids })}
-          onDelete={(id) => setDlg({ k: "delete", id })}
+          onDelete={(ids) => setDlg({ k: "delete", ids })}
         />
         <p className="hint dim small">
           Double-click or Enter to connect · drag rows onto a folder to move them · right-click or ⋯ for more
@@ -372,12 +389,12 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       {dlg?.k === "newfolder" && (
         <Ask
           title="New folder"
-          label={`Name, inside ${path.join("/") || vault?.name || "the vault"}`}
+          label={`Name, inside ${dlg.parent.join("/") || vault?.name || "the vault"}`}
           action="Create"
           onClose={() => setDlg(null)}
           onSubmit={async (v) => {
-            const p = path.concat(splitPath(v));
-            if (p.length === path.length) return "Enter a name.";
+            const p = dlg.parent.concat(splitPath(v));
+            if (p.length === dlg.parent.length) return "Enter a name.";
             // Client-side until a host or folder settings are saved in it.
             setExtraFolders((x) => [...x, p]);
             setSel({ kind: "folder", path: p });
@@ -385,13 +402,45 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           }}
         />
       )}
+      {dlg?.k === "delfolder" && (
+        <Confirm
+          title={`Delete folder ${dlg.path.join("/")}?`}
+          body={deleteFolderBody(hosts.filter((h) => within(h.folder, dlg.path)).length)}
+          action="Delete folder"
+          onClose={() => setDlg(null)}
+          onConfirm={async () => {
+            const gone = dlg.path;
+            const e = await mutate(() =>
+              commands.deleteFolder(gone).catch((x: unknown) => {
+                // A folder that exists only in this tab has nothing stored to delete.
+                if (!(isAppError(x) && x.kind === "NotFound")) throw x;
+              }),
+            );
+            if (e) return e;
+            editorFolderDeleted(gone);
+            setExtraFolders((xs) => xs.filter((x) => !within(x, gone)));
+            setSel((s) =>
+              s.kind === "folder" && within(s.path, gone) ? { kind: "folder", path: gone.slice(0, -1) } : s,
+            );
+            return null;
+          }}
+        />
+      )}
       {dlg?.k === "delete" && (
         <Confirm
-          title={`Delete ${hosts.find((h) => h.id === dlg.id)?.label ?? "host"}?`}
-          body="The host is removed from the vault. Hosts that jump through it will fail to connect."
-          action="Delete host"
+          title={
+            dlg.ids.length === 1
+              ? `Delete ${hosts.find((h) => h.id === dlg.ids[0])?.label ?? "host"}?`
+              : `Delete ${dlg.ids.length} hosts?`
+          }
+          body={
+            dlg.ids.length === 1
+              ? "The host is removed from the vault. Hosts that jump through it will fail to connect."
+              : "The hosts are removed from the vault. Hosts that jump through them will fail to connect."
+          }
+          action={dlg.ids.length === 1 ? "Delete host" : `Delete ${dlg.ids.length} hosts`}
           onClose={() => setDlg(null)}
-          onConfirm={() => mutate(() => commands.deleteHost(dlg.id))}
+          onConfirm={() => bulk(dlg.ids, (id) => commands.deleteHost(id))}
         />
       )}
     </div>
