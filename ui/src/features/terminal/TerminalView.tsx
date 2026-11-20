@@ -1,5 +1,6 @@
 import { FitAddon } from "@xterm/addon-fit";
 import { SearchAddon } from "@xterm/addon-search";
+import { useEntered } from "../../theme/useEntered";
 import { Unicode11Addon } from "@xterm/addon-unicode11";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { WebglAddon } from "@xterm/addon-webgl";
@@ -256,14 +257,21 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
             )}
           </div>
         </div>
-        {toast && (
-          <div className="tv-toast toast" role="status">
-            {toast}
-          </div>
-        )}
+        {toast && <TvToast text={toast} />}
         {s.state === "idle" && <IdleCard sessionId={sessionId} />}
         <ConnectLayer id={sessionId} s={s} />
       </div>
+    </div>
+  );
+}
+
+/** The terminal's status toast (copied, pasted): it rises in once, not again when its hidden tab is shown. */
+function TvToast({ text }: { text: string }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const entered = useEntered(ref);
+  return (
+    <div ref={ref} className="tv-toast toast" role="status" data-entered={entered || undefined}>
+      {text}
     </div>
   );
 }

@@ -406,13 +406,10 @@ it("a subtitle component that throws leaves an empty subtitle; the view, pane an
   vi.restoreAllMocks();
 });
 
-it("eases open once: the opening mark goes when its own animation ends, not a child's", () => {
+it("eases open once: marked entered when its own opening ends or is cancelled (its tab hidden mid-way)", () => {
   open();
   const views = screen.getByRole("region", { name: "Views" });
-  expect(views).toHaveAttribute("data-opening");
-  const end = (el: Element) => act(() => void el.dispatchEvent(new Event("animationend", { bubbles: true })));
-  end(views.firstElementChild as Element); // a child's animation bubbles up: ignored
-  expect(views).toHaveAttribute("data-opening");
-  end(views);
-  expect(views).not.toHaveAttribute("data-opening");
+  expect(views).not.toHaveAttribute("data-entered");
+  act(() => void views.dispatchEvent(new Event("animationcancel", { bubbles: true })));
+  expect(views).toHaveAttribute("data-entered");
 });

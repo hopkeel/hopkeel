@@ -1,5 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEntered } from "../../theme/useEntered";
 import { OPEN_DIALOG } from "../prompts/dialog";
 import { Region } from "./Region";
 import { Separator } from "./Separator";
@@ -82,13 +83,7 @@ function OpenPane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string }) {
   // Room for the pane and canvas: what the two share (the rail and window size change it), plus the separator.
   const [room, setRoom] = useState<number | null>(null);
   // Eases open once, as it mounts (motion.css); a hidden tab shown again must not replay it.
-  const [opening, setOpening] = useState(true);
-  useEffect(() => {
-    const el = section.current;
-    const done = (e: Event) => e.target === el && setOpening(false);
-    el?.addEventListener("animationend", done);
-    return () => el?.removeEventListener("animationend", done);
-  }, []);
+  const entered = useEntered(section);
   useEffect(() => {
     const el = section.current;
     const row = el?.parentElement;
@@ -153,7 +148,7 @@ function OpenPane({ ctx, tabTitle }: { ctx: SideViewCtx; tabTitle: string }) {
         aria-label="Views"
         className="sp"
         data-max={!!max || undefined}
-        data-opening={opening || undefined}
+        data-entered={entered || undefined}
         style={max ? undefined : { width }}
         onKeyDown={onKeyDown}
       >

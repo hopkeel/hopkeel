@@ -102,3 +102,14 @@ it("Ctrl+Shift+E shows Files beside the active host session, and does nothing on
   await userEvent.keyboard("{Control>}{Shift>}E{/Shift}{/Control}");
   expect(useSidePane.getState().tabs[ssh]).toMatchObject({ open: true, regions: [{ viewId: "core.files" }] });
 });
+
+it("no shortcut fires while a menu is open: its keys are the menu's", async () => {
+  render(<Shell />);
+  const menu = document.createElement("div");
+  menu.setAttribute("role", "menu");
+  menu.setAttribute("data-open", "");
+  document.body.append(menu);
+  await userEvent.keyboard("{Control>},{/Control}");
+  expect(screen.queryByRole("tab", { name: /Settings/ })).toBeNull();
+  menu.remove();
+});

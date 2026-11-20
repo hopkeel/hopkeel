@@ -21,3 +21,17 @@ it("reduced motion: every token is at most 100 ms, and movement is only declared
   const still = motion.replace(/@media \(prefers-reduced-motion: no-preference\) \{[\s\S]*?\n\}/, "");
   expect(still.replace(/@keyframes[\s\S]*?\n\}/g, "")).not.toMatch(/^\s*transform:/m);
 });
+
+it("every transition in the app is timed by a token, so reduced motion caps it at 100 ms", () => {
+  const sheets = import.meta.glob<string>("../**/*.css", { query: "?raw", import: "default", eager: true });
+  const literal = Object.entries(sheets).flatMap(([file, css]) =>
+    [...css.matchAll(/transition(?:-duration)?:([^;]*);/g)]
+      .filter(([, value]) =>
+        [...(value ?? "").matchAll(/(\d*\.?\d+)(ms|s)\b/g)].some(
+          ([, n, u]) => Number(n) * (u === "s" ? 1000 : 1) > 100,
+        ),
+      )
+      .map(([decl]) => `${file}: ${decl}`),
+  );
+  expect(literal).toEqual([]);
+});

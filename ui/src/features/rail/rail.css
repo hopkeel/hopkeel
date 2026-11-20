@@ -85,7 +85,7 @@
   flex: none;
   color: var(--text-dim);
   transform: rotate(90deg);
-  transition: transform 160ms ease;
+  transition: transform var(--motion-fast) var(--ease-out);
 }
 .rcard-toggle[aria-expanded="false"] .rcard-chev {
   transform: none;

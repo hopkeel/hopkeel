@@ -143,9 +143,9 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
         if (next) selectTab(next);
       } else if (isNewHostShortcut(e) || isSettingsShortcut(e) || isBrowseFilesShortcut(e)) {
         // The palette's own commands, so key and palette share one disabled rule (a no-op when greyed there). Never
-        // under a modal or typed in the editor flyover; swallowed either way so the webview cannot act on it.
+        // under a modal, an open menu or typed in the editor flyover; swallowed either way so the webview cannot act.
         e.preventDefault();
-        if (document.querySelector(OPEN_DIALOG) || inFlyover(e)) return;
+        if (document.querySelector(`${OPEN_DIALOG}, [role="menu"][data-open]`) || inFlyover(e)) return;
         runCommand(isNewHostShortcut(e) ? "host.new" : isSettingsShortcut(e) ? "settings.open" : "files.browse");
       } else if (isHostsShortcut(e)) {
         e.preventDefault();

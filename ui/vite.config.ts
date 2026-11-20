@@ -28,7 +28,7 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     setupFiles: ["./src/test-setup.ts"],
-    // The motion tests read these two as text (?raw); every other stylesheet stays unprocessed in tests.
-    css: { include: [/src\/theme\/(motion|tokens)\.css/] },
+    // The motion tests read stylesheets as text (?raw); imported stylesheets stay unprocessed in tests.
+    css: { include: [/\.css\?raw$/] },
   },
 });

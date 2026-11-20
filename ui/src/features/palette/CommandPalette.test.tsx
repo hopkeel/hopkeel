@@ -179,3 +179,20 @@ it("opens at the title-bar pill: whole-pixel place under it and the pill's rect 
   spy.mockRestore();
   vi.unstubAllGlobals();
 });
+
+it("a pick while the palette is closing does nothing: one Enter connects once, a second Enter or click is ignored", async () => {
+  const input = await openPalette();
+  await userEvent.type(input, "db-1");
+  // Hold the close mid-way, as a real 120 ms shrink does: Base UI waits for this animation before unmounting.
+  const hold = { finished: new Promise(() => {}), effect: { getTiming: () => ({ duration: 120, iterations: 1 }) } };
+  // jsdom has no Web Animations; give popups this one (only the fields Base UI reads).
+  Object.defineProperty(Element.prototype, "getAnimations", { configurable: true, value: () => [hold] });
+  await userEvent.keyboard("{Enter}");
+  expect(Object.keys(useSessions.getState().sessions)).toHaveLength(1);
+  const box = screen.getByRole("dialog", { hidden: true });
+  expect(box).toHaveAttribute("data-ending-style");
+  await userEvent.keyboard("{Enter}");
+  fireEvent.click(screen.getAllByRole("option", { hidden: true })[0] as HTMLElement);
+  expect(Object.keys(useSessions.getState().sessions)).toHaveLength(1);
+  Reflect.deleteProperty(Element.prototype, "getAnimations");
+});
