@@ -91,10 +91,13 @@ function TransferRow({ r }: { r: Row }) {
   const verb = (a: Action) => (a === "Resume" && failed ? "Retry" : a);
   // The row's buttons, as its context menu (A-09); a row with none (skipped, cancelled) has no menu.
   const menu = useItemMenu();
-  const items: MenuItem[] = ACTIONS[r.state.type].map((a) => ({
+  // Cancel deletes the partial file (P76): destructive, so last, after a separator (A-09).
+  const items: MenuItem[] = ACTIONS[r.state.type].map((a, i) => ({
     id: a,
     label: verb(a),
     onClick: () => void transferAction(r, a),
+    danger: a === "Cancel",
+    sep: a === "Cancel" && i > 0,
   }));
   return (
     // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- the right-click is a pointer shortcut for the row's own buttons, which take Shift+F10

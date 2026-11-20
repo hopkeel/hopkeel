@@ -27,7 +27,7 @@ export function parseHostPort(text: string, min: 0 | 1): HostPort {
   }
   if (/\s/.test(host)) return { ok: false, error: "No spaces in the host" };
   const port = /^\d{1,5}$/.test(rest) ? Number(rest) : -1;
-  if (port < min || port > 65535) return { ok: false, error: PORT_ERROR };
+  if (port < min || port > 65535) return { ok: false, error: min === 1 ? PORT_ERROR : `Port must be ${min}–65535` };
   return { ok: true, host, port };
 }
 

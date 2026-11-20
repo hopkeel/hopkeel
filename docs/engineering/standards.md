@@ -376,18 +376,22 @@ A suppression uses the directive syntax and always carries a reason after `--`:
 - **TB-08** A type the UI needs that is not in a command signature is registered with `.typ::<T>()`
   or `.constant()`. It is never re-declared in TypeScript.
   **Why:** there is one source of truth. `gate: bindings`
-- **TB-09** Secrets never cross to the webview. There are two deliberate exceptions:
+- **TB-09** Secrets never cross to the webview unasked. There are three deliberate exceptions:
   - the recovery key, returned once by `setup` and held only in component state, never a store;
   - answers and passphrases the user types, which go *to* the backend and are wrapped in
-    `SecretString` immediately (`prompt.rs`).
+    `SecretString` immediately (`prompt.rs`);
+  - clipboard text that `read_clipboard_text` returns for a terminal paste (menu, right-click,
+    palette). It can be a sealed value the user just copied (P120): pasting clipboard text into a
+    terminal is user input, whichever way it is pasted.
 
-  Sealed env values are copied by the backend (copy_env_value); they never cross to the webview
-  (ruling P100: no Reveal; a sealed row stays masked and changes by typing a new value).
-  Residual risk, accepted: where the platform allows, the webview could read the clipboard after a copy; Copy is a
-  click on the editor's Copy button, and copy_env_value refuses calls closer than 500 ms apart.
-  Pasting clipboard text into a terminal is user input, whichever way it is pasted (keyboard, menu, right-click).
-  Hopline never puts a sealed value in the webview on its own; copy_env_value writes from Rust and never returns
-  the value (P120).
+  Sealed env values are copied by the backend (`copy_env_value` writes from Rust and never returns
+  the value); Hopline never sends them to the webview unasked (ruling P100: no Reveal; a sealed row
+  stays masked and changes by typing a new value).
+  Residual risk, accepted (P120): the backend cannot tell a user's click from a script call. A
+  compromised webview could call `copy_env_value` and then `read_clipboard_text` and read every
+  sealed value of a host, one per 500 ms: both commands refuse calls closer than 500 ms apart
+  (`claim`, `claim_read`), and that rate limit is the only gate. The platform's own clipboard APIs
+  are a further path where the webview allows them.
 
   **Why:** webview memory is not a place for secrets. `review`
 
@@ -534,8 +538,8 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   - **Opening.** Right-click, the `ContextMenu` key, and Shift+F10 all open it, at the pointer for a
     right-click and at the focused item for the keys. Right-clicking an unselected row selects it
     first; right-clicking inside a multi-selection acts on the whole selection and says so
-    (`Delete 3 hosts…`). Use Base UI `Menu` (A-04), as `HostTable`, `LocalRow` and `Tabs` do;
-    never the browser's native menu, which stays suppressed except in text inputs.
+    (`Delete 3 hosts…`). Render it through `ItemMenu` (Base UI `Menu`, A-04); never the browser's
+    native menu, which stays suppressed except in text inputs.
   - **Contents.** Same items, same order and same labels as the row's ⋯ menu where one exists, so
     one list of actions serves both. Order: open/primary action first, then edit actions
     (Rename, Duplicate), then clipboard (Cut, Copy, Paste), then the rest, then a separator and

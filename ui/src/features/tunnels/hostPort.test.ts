@@ -26,6 +26,8 @@ describe("parseHostPort", () => {
 
   it("allows port 0 where asked (pick a free port)", () => {
     expect(parseHostPort("127.0.0.1:0", 0)).toEqual({ ok: true, host: "127.0.0.1", port: 0 });
+    // And then says so when the port is out of range.
+    expect(parseHostPort("127.0.0.1:70000", 0)).toEqual({ ok: false, error: "Port must be 0–65535" });
   });
 });
 

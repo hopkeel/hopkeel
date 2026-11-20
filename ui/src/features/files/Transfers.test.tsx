@@ -469,6 +469,9 @@ it("a transfer row's context menu has its buttons' actions; Shift+F10 on a butto
   fireEvent.contextMenu(row("a"));
   await screen.findByRole("menu", { name: "Actions for ↑ app.js" });
   expect(names()).toEqual(["Pause", "Cancel"]);
+  // Cancel deletes the partial file: marked destructive, after a separator.
+  expect(screen.getByRole("menuitem", { name: "Cancel" })).toHaveClass("danger");
+  expect(within(screen.getByRole("menu")).getAllByRole("separator")).toHaveLength(1);
   await userEvent.keyboard("{Escape}");
   screen.getByRole("button", { name: "Retry f.js" }).focus();
   await userEvent.keyboard("{Shift>}{F10}{/Shift}");

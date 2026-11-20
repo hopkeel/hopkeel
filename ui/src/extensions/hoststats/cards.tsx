@@ -169,7 +169,11 @@ function Disks({ disks, warn }: { disks: readonly Disk[]; warn: unknown }) {
         <div className="hs-side">
           <span className="mono">{top.mount}</span>
           <span className="dim">{disk(top.usedKb, top.totalKb).of}</span>
-          {lv !== "ok" && <span className="hs-above">Above {Number(warn)}%</span>}
+          {lv !== "ok" && (
+            <span className="hs-above" data-level={lv}>
+              Above {Number(warn)}%
+            </span>
+          )}
         </div>
       </div>
       {disks.slice(0, 5).map((d) => (

@@ -28,6 +28,9 @@ function useWho(tabId: string, hostId: string | null) {
 }
 const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types && [...e.dataTransfer.types].includes("Files");
 
+/** SFTP help names config lines and packages in `backticks`: shown as code, not as literal backticks. */
+const withCode = (t: string) => t.split("`").map((part, i) => (i % 2 ? <code key={i}>{part}</code> : part));
+
 /** The SFTP browser for the tab's route (`core.files`): one session while mounted, the folder listed on demand. */
 export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
   const { tabId, hostId, route } = ctx;
@@ -122,7 +125,7 @@ export function FilesView(ctx: SideViewCtx & { maximized: boolean }) {
       )}
       {(session.error ?? listing?.error) && (
         <p role="alert" className={session.help ? "fv-note fv-help" : "fv-note err"}>
-          {session.error ?? listing?.error}
+          {session.help && session.error ? withCode(session.error) : (session.error ?? listing?.error)}
         </p>
       )}
       {/* oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- the blank area's menu is a pointer shortcut; the grid takes Shift+F10 when it holds focus, and every item is on the toolbar */}

@@ -10,8 +10,9 @@ import type { DockerCtx } from "./ui";
 /** How menus and dialogs name a row: its shown name, with the id for a dangling image ("<none> · 7d1e0f3a9b2c"). */
 const label = (i: Image) => (i.repo ? i.name : `${i.name} · ${i.id}`);
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
-/** A row's key and menu id: one image id may carry several tags, one row each. */
-const rowId = (i: Image) => `${i.id} ${i.name}`;
+/** A row's key and menu id: one image id may carry several tags, one row each, and with `--digests` one name may
+ * show twice (two digests of one repository). */
+const rowId = (i: Image) => `${i.id} ${i.name} ${i.digest ?? ""}`;
 
 /** An image's actions (Copy ID, Remove…): its ⋯ and its row's right-click render this one list (A-09). Removing a
  * tag that other tags share only untags (P117), so only the last tag of an image in use is greyed. */

@@ -439,13 +439,13 @@ it("the local tab never runs sudo: the sudo option runs plain docker there, and 
   expect(opened.map((s) => s.initialInput)).toEqual(["docker exec -it 'a71e09c4d2f8' sh\n"]);
 });
 
-it("ask mode asks for This device on the local tab, then runs there", async () => {
+it("ask mode asks for this computer on the local tab, then runs there", async () => {
   setWhere("docker", { mode: "ask" });
   localTab();
   const v = listSideViews().find((x) => x.id === "docker.containers");
   const ctx = { tabId: "L", hostId: null, backendId: "b9", route: null, local: true };
   render(<>{v?.render({ ...ctx, maximized: false })}</>);
-  expect(screen.getByText("Run Docker on This device?")).toBeInTheDocument();
+  expect(screen.getByText("Run Docker on this computer?")).toBeInTheDocument();
   expect(exec).not.toHaveBeenCalled();
 });
 

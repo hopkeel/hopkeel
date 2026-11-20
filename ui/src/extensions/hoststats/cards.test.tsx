@@ -95,7 +95,8 @@ it("disk card: a ring for the fullest mount, then a bar for each of up to 5 moun
   expect(ring.querySelector("[data-level]")).toHaveAttribute("data-level", "crit");
   expect(screen.getByText("96 GB of 100 GB used")).toBeInTheDocument();
   expect(ring.querySelector("text")).toHaveAttribute("y", "40");
-  expect(screen.getByText("Above 80%")).toBeInTheDocument();
+  // Red with the ring, not amber.
+  expect(screen.getByText("Above 80%")).toHaveAttribute("data-level", "crit");
   expect(screen.getByText("96%", { selector: ".rcard-sum" })).toHaveAttribute("data-tone", "danger");
   const bars = screen.getAllByRole("progressbar");
   expect(bars.map((b) => b.getAttribute("aria-label"))).toEqual([

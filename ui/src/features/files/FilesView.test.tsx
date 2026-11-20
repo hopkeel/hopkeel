@@ -295,6 +295,18 @@ it("shows why SFTP is unavailable as help text, with server text made visible", 
   expect(note.textContent).not.toMatch(/ssh error/);
 });
 
+it("help text shows a `config line` as code, not with literal backticks", async () => {
+  commands.sftpOpen.mockRejectedValue({
+    kind: "SftpUnavailable",
+    message: "Ask its admin to add `Subsystem sftp internal-sftp` to sshd_config.",
+    details: null,
+  });
+  render(<FilesView {...ctx} maximized={false} />);
+  const note = await screen.findByRole("alert");
+  expect(note).toHaveTextContent("Ask its admin to add Subsystem sftp internal-sftp to sshd_config.");
+  expect(note.querySelector("code")).toHaveTextContent("Subsystem sftp internal-sftp");
+});
+
 // A-09: a row's right-click and Shift+F10 open its ⋯ menu's items; the blank area offers the toolbar's.
 const menuNames = (m: HTMLElement) =>
   within(m)

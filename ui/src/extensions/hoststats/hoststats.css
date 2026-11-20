@@ -41,6 +41,10 @@
   color: var(--warning);
   font-size: 12px;
 }
+/* Red with the ring at 95 % or more. */
+.hs-above[data-level="crit"] {
+  color: var(--danger);
+}
 .hs-mount {
   display: flex;
   flex-direction: column;

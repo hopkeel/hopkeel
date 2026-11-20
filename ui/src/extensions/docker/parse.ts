@@ -234,13 +234,18 @@ export function previewItems(out: string, kind: PruneKind): Item[] {
     const u = users(i);
     return cascade && u.length === Number(str(i.Containers)) && u.every((c) => STOPPED.includes(str(c.State)));
   };
-  const images = (cascade = false) =>
-    rows
-      .filter((i) => unused(i, cascade))
-      .map((i) => ({
-        name: str(i.Repository) && str(i.Repository) !== "<none>" ? `${str(i.Repository)}:${str(i.Tag)}` : str(i.ID),
-        size: str(i.Size),
-      }));
+  /** One item per image id (a multi-tag image has a row per tag), its tags joined: the Images tab counts by id too. */
+  const images = (cascade = false) => {
+    const byId = new Map<string, Item>();
+    for (const i of rows.filter((r) => unused(r, cascade))) {
+      const name =
+        str(i.Repository) && str(i.Repository) !== "<none>" ? `${str(i.Repository)}:${str(i.Tag)}` : str(i.ID);
+      const id = hex(str(i.ID)) || name;
+      const had = byId.get(id);
+      byId.set(id, had ? { ...had, name: `${had.name}, ${name}` } : { name, size: str(i.Size) });
+    }
+    return [...byId.values()];
+  };
   const containers = () =>
     cs.filter((c) => STOPPED.includes(str(c.State))).map((c) => ({ name: str(c.Names), size: str(c.Size) }));
   const cache = () =>

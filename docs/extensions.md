@@ -83,6 +83,20 @@ An extension runs nothing on a host except through
 - Logs live only in component state and are shown through `remoteText()`.
 - Compose up, Down and every clean up ask before running.
 
+### Images (P104, P117)
+
+- `images` lists `image ls --digests` (one row per tag, plus digest rows). `image_rm` removes one
+  row: a tagged row by its `repository:tag`, which only untags while the image has other tags; an
+  untagged row by its id. There is no `-f`, so the daemon still refuses the last tag of an image a
+  container uses.
+- The backend runs `image_rm` only for an id or `repository:tag` that a fresh `images` read on the
+  same route lists now (`image_listed`, TB-05), never for a name the page made up.
+- Remove… is greyed, with the reason as visible text (P88), only on the last tag of an image a
+  container (running or stopped) uses. Copy ID copies the short id.
+- Remove unused images… (the Images tab) and Clean up › Remove unused images… both preview
+  `image prune -a -f`: each unused image once, counted by id with its tags joined, and the space it
+  frees from `system df`'s reclaimable figure, else "up to" the sizes summed.
+
 ## Host Stats (`ui/src/extensions/hoststats/`)
 
 - One row, `hoststats.probe`, read-only: `/proc/meminfo`, `df -kP`, `/proc/loadavg`, then `top`
@@ -92,11 +106,16 @@ An extension runs nothing on a host except through
 - `top` takes two samples one second apart (ruling P39); the parser reads the second block, the
   CPU use over that second. Fewer than two blocks (cut off), or all-zero CPU, gives no process list.
   The probe's own `sh -c` and `top` lines are filtered out; a user's own `sh`, `top` or `vim` stay.
-- Pseudo filesystems (`/proc`, `/sys`, `/dev`, `/run`), empty ones and, inside a container, the
-  host disk's bind mounts are left out of the disk card.
+- Pseudo filesystems (`/proc`, `/sys`, `/dev`, `/run`) and snap package images (`/snap`,
+  `/var/lib/snapd/snap`), empty ones and, inside a container, the host disk's bind mounts are left
+  out of the disk card.
+- The disk card (P105, P118) draws a ring for the fullest mount, with "U GB of T GB used", and a
+  bar per mount labelled "U / T GB" (up to five). The "Warn at disk use" option (default 80 %) turns
+  the ring and "Above N%" amber (each bar by its own mount's use); 95 % or more turns them red, and
+  the card's header summary takes the same tone.
 - Process command lines are masked with `maskArgs` (ruling P51) after the probe filter, and every
   command line and mount path is shown through `remoteText()`.
-- It runs only on an SSH session that is up; the local terminal is never probed. It polls only while
+- It runs on an SSH session that is up, or on the This device tab (see below). It polls only while
   a card is showing and its tab is active, every 15 s or 1 min (option).
 
 ## On the local tab (Task L)
@@ -113,19 +132,21 @@ word, checked by its kind and never quoted (nothing parses it).
   group". Open shell types `docker exec`, never sudo.
 - `hopline-core::local_exec` looks a bare name up in `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`,
   `/usr/local/bin`, `/opt/homebrew/bin`, `/snap/bin`, and only then in `PATH`. It runs with stdin
-  closed, `LC_ALL=C`, `LD_PRELOAD` and `LD_LIBRARY_PATH` removed, in its own process group (killed
+  closed, `LC_ALL=C`, `LD_PRELOAD`, `LD_LIBRARY_PATH`, `DYLD_INSERT_LIBRARIES` and `DYLD_LIBRARY_PATH` removed, in its own process group (killed
   when the run ends or its future is dropped), with the 4 MiB cap and the row's time limit. A
   missing program is exit 127; one that cannot be run (EACCES) is exit 126, "permission denied".
   `DOCKER_*` variables are inherited on purpose, so the cards see what the user's own `docker` sees.
 - The Host Stats probe reads `/proc`: off Linux (macOS) nothing is started and the cards say "Not
   available on this computer". Windows has no local runner yet: "Not available on this computer
   yet".
-- "Where it runs" scopes saved hosts: on the local tab `all` and `match` run, and `ask` asks once for
-  "This device" (answer key `this-device`).
+- "Where it runs" scopes saved hosts: on the local tab `all` and `match` run, and `ask` asks once ("Run
+  Docker on this computer?", answer key `this-device`).
 
 ## Compose file check (local and remote)
 
 Before `compose_action`, the backend runs the `compose_files` row (`<docker> ps -a --filter
 label=com.docker.compose.project=<p> --format '{{.Label "com.docker.compose.project.config_files"}}'`)
 on the same route, splits its lines on commas, and refuses the action (`InvalidInput`) unless the
-`-f` path is exactly one of those files. Compose never reads a file the project does not name.
+`-f` path is exactly one of those files. A read that fails (sudo wants a password, the daemon
+refuses) is refused too, saying the project's compose files could not be read. Compose never reads
+a file the project does not name.

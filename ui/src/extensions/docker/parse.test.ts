@@ -117,7 +117,8 @@ it("prune preview lists exactly what each prune removes", () => {
     "mount / from exec /bin/sh -c npm ci",
   ]);
   expect(previewItems("junk", "image")).toEqual([]);
-  // A two-tag image used only by a stopped container under its second tag: both tags go (matched by image id).
+  // A two-tag image used only by a stopped container under its second tag: it goes (matched by image id), listed
+  // once with both tags, as the Images tab counts it (by id).
   const tags = JSON.stringify({
     Images: [
       { Containers: "1", ID: "sha256:abcd", Repository: "acme/tool", Tag: "1.0", Size: "50MB" },
@@ -125,8 +126,18 @@ it("prune preview lists exactly what each prune removes", () => {
     ],
     Containers: [{ Names: "tool-run", Image: "acme/tool:stable", State: "exited", Size: "1MB" }],
   });
-  expect(previewItems(tags, "system").map((i) => i.name)).toEqual(["tool-run", "acme/tool:1.0", "acme/tool:stable"]);
+  expect(previewItems(tags, "system").map((i) => i.name)).toEqual(["tool-run", "acme/tool:1.0, acme/tool:stable"]);
   expect(previewItems(tags, "image")).toEqual([]);
+  // An unused two-tag image is one image to remove, of its size once.
+  const unusedTags = JSON.stringify({
+    Images: [
+      { Containers: "0", ID: "sha256:3c1f", Repository: "ghcr.io/acme/api", Tag: "1.41.2", Size: "398MB" },
+      { Containers: "0", ID: "sha256:3c1f", Repository: "ghcr.io/acme/api", Tag: "stable", Size: "398MB" },
+    ],
+  });
+  expect(previewItems(unusedTags, "image")).toEqual([
+    { name: "ghcr.io/acme/api:1.41.2, ghcr.io/acme/api:stable", size: "398MB" },
+  ]);
 });
 
 it("inspect: the backend's projection (P55) is shown as is, env as names, remote text escaped", () => {

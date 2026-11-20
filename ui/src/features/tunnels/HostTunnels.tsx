@@ -110,7 +110,7 @@ export function HostTunnels(owner: Owner) {
                       aria-label={`Delete tunnel ${r.label}`}
                       onClick={() => setAsking(r)}
                     >
-                      Delete
+                      Delete…
                     </button>
                   )}
                 </span>
