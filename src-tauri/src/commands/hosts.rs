@@ -812,6 +812,11 @@ impl AppState {
         Ok(())
     }
 
+    pub fn check_new_folder(&self, path: Vec<String>) -> Result<()> {
+        let f = folder(path)?;
+        self.with(|u| Ok(u.vault.check_new_folder(&f)?))
+    }
+
     pub fn delete_folder(&self, path: Vec<String>) -> Result<()> {
         let f = folder(path)?;
         let res = self.with(|u| {
@@ -1171,6 +1176,14 @@ pub async fn rename_folder(
 #[specta::specta]
 pub fn check_folder_name(name: String) -> Result<()> {
     Ok(hopline_core::vault::paths::validate_new_segment(&name)?)
+}
+
+/// Whether a folder at `path` may be created now: core's whole new-folder rule (`Vault::check_new_folder`), so the
+/// New folder dialog also refuses a name that differs only in case from a sibling. The error says why not.
+#[tauri::command]
+#[specta::specta]
+pub async fn check_new_folder(state: State<'_, Arc<AppState>>, path: Vec<String>) -> Result<()> {
+    blocking(state.inner(), move |s| s.check_new_folder(path)).await
 }
 
 /// Deletes a folder with its hosts, nested folders, their secrets and tunnels, as one commit.
@@ -1968,6 +1981,29 @@ mod tests {
             e.message.contains("K is longer than 32 KiB"),
             "{}",
             e.message
+        );
+    }
+
+    /// The New folder dialog asks as you type: core's whole new-folder rule, sibling case clashes included.
+    #[tokio::test]
+    async fn check_new_folder_refuses_a_case_only_clash_with_a_sibling() {
+        let (_d, s) = unlocked().await;
+        s.save_host(host_form("web")).unwrap();
+        let path = |p: &[&str]| p.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+        assert!(s.check_new_folder(path(&["prod"])).is_ok());
+        assert!(s.check_new_folder(path(&["prod", "db"])).is_ok());
+        assert!(s.check_new_folder(path(&["staging"])).is_ok());
+        let e = s.check_new_folder(path(&["Prod"])).unwrap_err();
+        assert_eq!(e.kind, "Conflict");
+        assert!(
+            e.message.contains("already exists as prod"),
+            "{}",
+            e.message
+        );
+        assert!(s.check_new_folder(path(&["PROD", "db"])).is_err());
+        assert_eq!(
+            s.check_new_folder(path(&["aux"])).unwrap_err().kind,
+            "InvalidInput"
         );
     }
 

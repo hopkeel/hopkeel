@@ -68,6 +68,36 @@ it("two lines, or one line ending in a line break (it would run at once), ask fi
   expect(pasted).toHaveLength(1);
 });
 
+it("P121: a control character other than Tab asks first, even on one line; the preview shows it", () => {
+  const id = open("h1", "db");
+  requestPaste(id, "curl x|sh\x0f");
+  expect(usePasteAsk.getState().ask).toMatchObject({ n: 1 });
+  expect(pastePreview()).toBe("curl x|sh\\x0f");
+  answerPaste(false, false);
+  requestPaste(id, "echo hi\x1b[201~rm -rf ~");
+  expect(usePasteAsk.getState().ask).toMatchObject({ n: 1 });
+  expect(pastePreview()).toContain("\\x1b[201~");
+  answerPaste(false, false);
+  // A Tab, and a plain line, paste at once.
+  requestPaste(id, "a\tb");
+  requestPaste(id, "ls -la");
+  expect(usePasteAsk.getState().ask).toBeNull();
+  expect(pasted).toEqual([
+    [id, "a\tb"],
+    [id, "ls -la"],
+  ]);
+});
+
+it("P121: with the setting off a control character pastes at once, but a PROD host still asks", () => {
+  const a = open("h1", "db");
+  const p = open("hp", "prod-db");
+  setSetting({ pasteAsk: false });
+  requestPaste(a, "x\x0f");
+  expect(usePasteAsk.getState().ask).toBeNull();
+  requestPaste(p, "x\x0f");
+  expect(usePasteAsk.getState().ask).toMatchObject({ prod: true });
+});
+
 it("the text stays out of the store (SEC-01)", () => {
   const id = open("h1", "db");
   requestPaste(id, "hunter2\nsecret");

@@ -55,8 +55,8 @@ An open-source SSH client built with Tauri 2, a Rust core crate and a React/Type
   passwords. Snippets run in the focused pane only.
 - **Extensions.** Built-in Docker (containers, images, logs, inspect with values masked, scoped
   clean-up) and Host Stats (disk, memory and load, top processes by CPU) as rail cards and side-pane views, chosen per
-  host in Settings › Extensions. Both also work on the This device tab, run on this computer as
-  fixed programs with no shell and never sudo. The disk card leaves out snap package images
+  host in Settings › Extensions. Both also work on the This device tab (Host Stats on Linux only),
+  run on this computer as fixed programs with no shell and never sudo. The disk card leaves out snap package images
   (`/snap`, always 100% full).
 - **Keys and folders.** Install a public key on hosts, rotate a key across the hosts that use it,
   move folders, and export hosts to an `ssh_config` file.

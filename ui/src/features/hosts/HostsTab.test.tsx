@@ -60,6 +60,17 @@ vi.mock("../../bindings", () => ({
           })
         : null,
     ),
+    checkNewFolder: vi.fn(async (p: string[]) =>
+      p.join("/") === "staging/Prod"
+        ? Promise.reject({ kind: "Conflict", message: "staging/Prod already exists as staging/prod", details: null })
+        : p.includes("aux")
+          ? Promise.reject({
+              kind: "InvalidInput",
+              message: 'The folder name "aux" is a name Windows reserves.',
+              details: null,
+            })
+          : null,
+    ),
     deleteFolder: vi.fn(async () => null),
     deleteHost: vi.fn(async () => null),
     deleteHosts: vi.fn(async () => null),
@@ -663,4 +674,14 @@ it("a right-click on Recent, Connected or a view gets no native menu", async () 
   expect(fireEvent.contextMenu(screen.getByRole("treeitem", { name: /^Recent/ }))).toBe(false);
   expect(fireEvent.contextMenu(screen.getByRole("treeitem", { name: /^Connected/ }))).toBe(false);
   expect(fireEvent.contextMenu(screen.getByRole("button", { name: "New view" }))).toBe(false);
+});
+
+it("New folder… refuses a name that differs only in case from a sibling as you type (core's check)", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  fireEvent.contextMenu(tree("staging"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "New folder…" }));
+  await userEvent.type(screen.getByLabelText("Name, inside staging"), "Prod");
+  expect(await screen.findByRole("alert")).toHaveTextContent("staging/Prod already exists as staging/prod");
+  expect(commands.checkNewFolder).toHaveBeenCalledWith(["staging", "Prod"]);
 });

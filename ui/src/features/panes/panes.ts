@@ -271,15 +271,8 @@ export function registerPaster(id: string, paste: (text: string) => void) {
   pasters.set(id, paste);
   return () => void (pasters.get(id) === paste && pasters.delete(id));
 }
-/**
- * The user pasted `text` into `from` (P33): it is pasted into `from`'s own terminal and, while broadcast is on and
- * `from` is a target, into every other up target's terminal, so each applies its own bracketed-paste mode and no
- * pane's brackets reach a shell that did not ask for them. Each terminal's paste then writes to its own backend.
- */
-export function pasteInput(from: string, text: string) {
-  pasteTo([from, ...otherTargets(from)], text);
-}
-/** Pastes into exactly `ids`, those still up: a paste the user agreed to reaches only the panes it named. */
+/** Pastes into exactly `ids`, those still up, each through its own terminal (its own bracketed-paste mode): a paste
+ * the user agreed to reaches only the panes it named. */
 export function pasteTo(ids: readonly string[], text: string) {
   const { sessions } = useSessions.getState();
   for (const id of ids) if (sessions[id]?.state === "up") pasters.get(id)?.(text);

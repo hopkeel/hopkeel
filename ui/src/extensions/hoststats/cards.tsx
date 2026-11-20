@@ -8,7 +8,8 @@ import { useExtStore, useExtVersion } from "../prefs";
 import { errText } from "../../state/hosts";
 import { parseProbe, type Disk, type HostStats } from "./parse";
 import "./hoststats.css";
-import { LOCAL_NOT_YET, notYetHere, place, runKey } from "../session";
+import { IS_MAC, IS_WINDOWS } from "../../app/platform";
+import { place, runKey } from "../session";
 
 export const ID = "hoststats";
 type Entry = { stats: HostStats | null; error?: string };
@@ -57,7 +58,9 @@ async function probe(key: string, ms: number, sig: AbortSignal) {
   useExtVersion.setState((v) => ({ version: v.version + 1 }));
 }
 
-const keyOf = runKey;
+/** P122: the probe reads /proc, so on a macOS or Windows local tab Host Stats shows no card and runs nothing. */
+const unsupported = (s: Session | undefined) => !!s?.target.local && (IS_MAC || IS_WINDOWS);
+const keyOf = (s: Session | undefined) => (unsupported(s) ? null : runKey(s));
 
 /** Polls while this card is on screen (mounted by the rail) and its tab is the active one. */
 function usePolling(s: Session, every: unknown) {
@@ -102,7 +105,6 @@ function Stat({
   const { options } = useExtensionPrefs(ID);
   usePolling(session, options.every);
   useExtVersion((v) => v.version);
-  if (notYetHere(session)) return <p className="dim">{LOCAL_NOT_YET}</p>;
   const e = results.get(keyOf(session) ?? "");
   if (!e) return <p className="dim">Reading…</p>;
   if (e.error)
@@ -125,8 +127,8 @@ const Row = ({ k, mono, title, children }: { k: ReactNode; mono?: boolean; title
 const rows = (r: ReactNode[], cls = "") => (r.length ? <dl className={`kvs ${cls}`.trim()}>{r}</dl> : null);
 
 const stats = (s: Session | undefined) => results.get(keyOf(s) ?? "")?.stats ?? null;
-/** Up, so the card shows: polling (an SSH or local tab), or the Windows local tab's note. */
-const live = (s: Session | undefined): s is Session => keyOf(s) !== null || (notYetHere(s) && s?.state === "up");
+/** Up, so the card shows and polls: an SSH tab, or the local tab on Linux (P122). */
+const live = (s: Session | undefined): s is Session => keyOf(s) !== null;
 
 export type Level = "ok" | "warn" | "crit";
 /** A mount's level (P105): amber at or above the card's warn setting, red at 95% or more. */

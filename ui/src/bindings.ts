@@ -51,6 +51,11 @@ export const commands = {
 	/**  Whether `name` is allowed for a new or renamed folder (core's strict rule); the error says why not. */
 	checkFolderName: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("check_folder_name", { name }, options),
 	/**
+	 *  Whether a folder at `path` may be created now: core's whole new-folder rule (`Vault::check_new_folder`), so the
+	 *  New folder dialog also refuses a name that differs only in case from a sibling. The error says why not.
+	 */
+	checkNewFolder: (path: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("check_new_folder", { path }, options),
+	/**
 	 *  Copies a saved sealed variable to the system clipboard; it clears 30 s after the latest copy
 	 *  if unchanged. The value never reaches the webview (P100).
 	 */

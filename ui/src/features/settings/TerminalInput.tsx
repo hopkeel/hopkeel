@@ -7,7 +7,7 @@ const ROWS: readonly [Flag, string, ReactNode][] = [
   [
     "pasteAsk",
     "Ask before pasting multiple lines",
-    "Text with a line break runs as soon as it lands. A host tagged PROD always asks.",
+    "Text with a line break or a control character (other than Tab) can run as soon as it lands. A host tagged PROD always asks.",
   ],
   [
     "copyOnSelect",

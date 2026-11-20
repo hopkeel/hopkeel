@@ -1,5 +1,6 @@
-// The multi-line paste warning (Task T): text with a line break would run as it lands, so it asks first. Every paste
-// into a terminal (keyboard, right-click, the menu, a broadcast) comes through `requestPaste`, which asks at most once.
+// The paste warning (Task T, P121): text with a line break or another control character could run as it lands, so
+// it asks first. Every paste into a terminal (keyboard, right-click, the menu, a broadcast) comes through
+// `requestPaste`, which asks at most once.
 import { create } from "zustand";
 import { envTag } from "../../app/tabInfo";
 import { visible } from "../../app/remoteText";
@@ -53,6 +54,11 @@ export function pastePreview(): string {
   return runs ? `${out.join("\n")} ⏎` : out.join("\n");
 }
 
+// A line break, or any other C0 control but Tab (P121): ^O runs the line in readline, an embedded ESC[201~ ends
+// bracketed paste early, ESC starts a key sequence. Such text asks first, even on one line.
+// oxlint-disable-next-line no-control-regex -- matching control characters is the point
+const RUNS = /[\x00-\x08\x0a-\x1f]/;
+
 /** Pastes `text` into `from` (and its broadcast targets), asking first when it holds a line break. */
 export function requestPaste(from: string, text: string) {
   const { sessions } = useSessions.getState();
@@ -64,7 +70,7 @@ export function requestPaste(from: string, text: string) {
   const prod = targets.some((t) => envTag(hostOf(t)?.tags ?? []) === "PROD");
   const { pasteAsk, pasteSkip } = useSettings.getState();
   const optedOut = targets.every((t) => pasteSkip.includes(hostOf(t)?.id ?? ""));
-  if (!/[\r\n]/.test(text) || (!prod && (!pasteAsk || optedOut))) return pasteTo(targets, text);
+  if (!RUNS.test(text) || (!prod && (!pasteAsk || optedOut))) return pasteTo(targets, text);
   pending = text;
   pendingTo = targets;
   usePasteAsk.setState({

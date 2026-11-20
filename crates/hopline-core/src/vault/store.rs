@@ -587,7 +587,7 @@ impl Vault {
     /// Each segment of `f` that names no folder yet is a new name, so it must pass
     /// `validate_new_segment` and must not differ only in case from a folder that exists; folders
     /// already in the vault keep whatever names they have.
-    fn check_new_folder(&self, f: &FolderPath) -> Result<()> {
+    pub fn check_new_folder(&self, f: &FolderPath) -> Result<()> {
         let segs = f.segments();
         for i in 0..segs.len() {
             let pre = &segs[..=i];

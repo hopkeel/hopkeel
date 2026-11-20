@@ -181,7 +181,7 @@ export function Tabs({
           setMenuOpen(o);
         }}
         pinned={pinned}
-        order={[...pinned, ...tools, ...rest]}
+        order={order}
         onClose={onClose}
       />
       {peek && !menuOpen && ids.includes(peek.id) && (

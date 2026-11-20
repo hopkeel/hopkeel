@@ -139,9 +139,9 @@ word, checked by its kind and never quoted (nothing parses it).
   when the run ends or its future is dropped), with the 4 MiB cap and the row's time limit. A
   missing program is exit 127; one that cannot be run (EACCES) is exit 126, "permission denied".
   `DOCKER_*` variables are inherited on purpose, so the cards see what the user's own `docker` sees.
-- The Host Stats probe reads `/proc`: off Linux (macOS) nothing is started and the cards say "Not
-  available on this computer". Windows has no local runner yet: "Not available on this computer
-  yet".
+- The Host Stats probe reads `/proc`, so on macOS and Windows the local tab shows no Host Stats
+  card and nothing polls (P122); Linux runs it. Docker on a Windows local tab says "Not available on
+  this computer yet" (no local runner there).
 - "Where it runs" scopes saved hosts: on the local tab `all` and `match` run, and `ask` asks once ("Run
   Docker on this computer?", answer key `this-device`).
 

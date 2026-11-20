@@ -36,21 +36,21 @@ function Ask({
   title,
   label,
   action,
-  folderName,
+  folderIn,
   onSubmit,
   onClose,
 }: {
   title: string;
   label: string;
   action: string;
-  /** A folder name (`a/b` nests): core's reason for refusing one shows as the user types. */
-  folderName?: boolean;
+  /** The parent of a new folder (`a/b` nests): core's reason for refusing it shows as the user types. */
+  folderIn?: readonly string[];
   onSubmit: (v: string) => Promise<string | null>;
   onClose: () => void;
 }) {
   const [v, setV] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  const why = useFolderNameCheck(folderName ? splitPath(v) : []);
+  const why = useFolderNameCheck(folderIn ? splitPath(v) : [], folderIn);
   const shown = err ?? why;
   return (
     <Modal title={title} onClose={onClose}>
@@ -412,7 +412,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       {dlg?.k === "newfolder" && (
         <Ask
           title="New folder"
-          folderName
+          folderIn={dlg.parent}
           label={`Name, inside ${dlg.parent.join("/") || vault?.name || "the vault"}`}
           action="Create"
           onClose={() => setDlg(null)}

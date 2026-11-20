@@ -14,11 +14,14 @@ import { resetStats } from "./cards";
 import { HOST_STATS } from "./index";
 
 const exec = vi.hoisted(() => vi.fn());
-const win = vi.hoisted(() => ({ on: false }));
+const win = vi.hoisted(() => ({ on: false, mac: false }));
 vi.mock("../../app/platform", async (orig: () => Promise<Record<string, unknown>>) => ({
   ...(await orig()),
   get IS_WINDOWS() {
     return win.on;
+  },
+  get IS_MAC() {
+    return win.mac;
   },
 }));
 vi.mock("../../bindings", async (orig: () => Promise<Record<string, unknown>>) => ({
@@ -39,6 +42,7 @@ const session = (p: Partial<Session> = {}): Session => {
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   win.on = false;
+  win.mac = false;
   resetStats();
   exec.mockReset().mockResolvedValue(out(busybox));
   localStorage.clear();
@@ -216,12 +220,23 @@ it("names this computer on the local tab", async () => {
   expect((await screen.findAllByText("Not available on this computer")).length).toBeGreaterThan(0);
 });
 
-it("Windows: the local tab says not yet and runs nothing", async () => {
-  win.on = true;
+it.each([
+  ["macOS", "mac"],
+  ["Windows", "on"],
+] as const)("P122, %s: the local tab shows no Host Stats card and polls nothing", async (_os, flag) => {
+  win[flag] = true;
+  setHidden(["hoststats.processes"], false);
   render(<Rail tabId="s1" hostId={null} session={localSession()} />);
-  expect((await screen.findAllByText("Not available on this computer yet")).length).toBeGreaterThan(0);
   await act(() => vi.advanceTimersByTimeAsync(65_000));
+  for (const t of ["Disk usage", "Memory", "Processes"]) expect(screen.queryByText(t)).toBeNull();
+  expect(screen.queryByText(/Not available on this computer/)).toBeNull();
   expect(exec).not.toHaveBeenCalled();
+});
+
+it("P122: a saved host's cards on macOS are unchanged", async () => {
+  win.mac = true;
+  rail();
+  expect(await screen.findByText("73%", { selector: ".rcard-sum" })).toBeInTheDocument();
 });
 
 it("a probe still in flight makes the next tick skip", async () => {

@@ -71,6 +71,8 @@ fn refused(prog: &str, keep_stderr: bool, code: u32, why: &str) -> ExecOutput {
 struct Group(Option<i32>);
 
 impl Drop for Group {
+    // After wait() on the normal path: killing before it would SIGKILL a program that closed its pipes but has not
+    // exited (losing its exit status); a reaped leader's pgid is free only once no group member is left.
     fn drop(&mut self) {
         if let Some(p) = self.0 {
             let _ = killpg(Pid::from_raw(p), Signal::SIGKILL);

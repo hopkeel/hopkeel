@@ -92,6 +92,13 @@ vi.mock("@xterm/addon-ligatures", () => ({
   },
 }));
 vi.mock("./useSession", () => ({ useSession: () => {} }));
+const mac = vi.hoisted(() => ({ on: false }));
+vi.mock("../../app/platform", async (orig: () => Promise<Record<string, unknown>>) => ({
+  ...(await orig()),
+  get IS_MAC() {
+    return mac.on;
+  },
+}));
 const clip = vi.hoisted(() => ({ copyText: vi.fn(async (_t: string) => {}), readText: vi.fn(async () => "") }));
 vi.mock("../../app/clipboard", () => ({ copyText: clip.copyText }));
 // P119: a paste with no paste event reads the clipboard through the backend.
@@ -279,6 +286,24 @@ it("a terminal that is not up offers no Paste in its menu", async () => {
   expect(items).toContain("Copy");
   expect(items).not.toContain("Paste");
   expect(items).not.toContain("Paste selection");
+});
+
+it("macOS: under mouse reporting Option+right-click opens the menu, as Option forces selection there", async () => {
+  mac.on = true;
+  try {
+    const { el } = await view();
+    term.mouse = "vt200";
+    const click = (init: MouseEventInit) => {
+      const e = new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, ...init });
+      act(() => void el.dispatchEvent(e));
+    };
+    click({ shiftKey: true });
+    expect(screen.queryByRole("menu")).toBeNull();
+    click({ altKey: true });
+    expect(await screen.findByRole("menu", { name: "Terminal actions" })).toBeInTheDocument();
+  } finally {
+    mac.on = false;
+  }
 });
 
 it("a refused clipboard read says so", async () => {

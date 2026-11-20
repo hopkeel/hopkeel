@@ -98,7 +98,15 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       const el = host.current;
       if (!el) return () => {};
       const theme = THEMES[currentTermTheme(sessionId)].xterm;
-      const t = new Terminal({ ...opts, theme, allowProposedApi: true, cursorBlink: true });
+      // On macOS Option forces selection under mouse reporting (Shift elsewhere, xterm's default); the right-click
+      // check below uses the same modifier.
+      const t = new Terminal({
+        ...opts,
+        theme,
+        allowProposedApi: true,
+        cursorBlink: true,
+        macOptionClickForcesSelection: true,
+      });
       const fit = new FitAddon();
       const find = new SearchAddon();
       search.current = find;
@@ -299,10 +307,12 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           aria-label="Terminal"
           onContextMenu={(e) => {
             // A program that reports the mouse (a multiplexer, an editor) gets the right button from xterm: leave
-            // the click to it, so its own menu and Hopline's never both open. Shift+right-click is still ours. The
-            // webview's native menu stays suppressed (A-09); xterm sends the button on mousedown, not here.
-            if (term && term.modes.mouseTrackingMode !== "none" && !e.shiftKey) return e.preventDefault();
-            if (useSettings.getState().rightClickPaste && !e.shiftKey) {
+            // the click to it, so its own menu and Hopline's never both open. With xterm's force-selection modifier
+            // (Shift; Option on macOS) the right-click opens our menu. The webview's native menu stays suppressed
+            // (A-09); xterm sends the button on mousedown, not here.
+            const mouse = !!term && term.modes.mouseTrackingMode !== "none";
+            if (mouse && !(IS_MAC ? e.altKey : e.shiftKey)) return e.preventDefault();
+            if (!mouse && useSettings.getState().rightClickPaste && !e.shiftKey) {
               e.preventDefault();
               termActions(sessionId)?.paste();
             } else {
