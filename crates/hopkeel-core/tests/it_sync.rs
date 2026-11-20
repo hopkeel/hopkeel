@@ -424,6 +424,22 @@ async fn ssh_clone_push_fetch_via_sshd_fixture() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ssh_connection_to_another_port_than_the_url_is_refused() {
+    if !enabled() {
+        return;
+    }
+    let _l = SSH.lock().await;
+    let c = ssh_conn().await;
+    let r = GitRemote::new(ctx(
+        "ssh://git@127.0.0.1:2202/home/git/vault.git",
+        Some(c),
+        None,
+    ));
+    let e = blocking(move || r.is_empty()).await.unwrap_err();
+    assert!(matches!(e, CoreError::InvalidInput(_)), "{e:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn two_concurrent_ssh_fetches_use_their_own_context() {
     if !enabled() {
         return;
@@ -1108,6 +1124,16 @@ mod team {
     pub fn resolve_writes_choice_and_syncs(w: Where, rt: tokio::runtime::Handle) {
         let (mut priya, mut marco) = concurrent(&w, &rt);
         let path = "hosts/prod/web.toml";
+        // Pending conflicts stay the state in later rounds, until resolved.
+        let o = marco.sync();
+        assert_eq!(
+            o.state,
+            SyncState::Conflicts {
+                paths: vec![path.into()]
+            },
+            "{o:?}"
+        );
+        assert!(o.conflicts.is_empty(), "none new this round");
         // A whole-file choice is refused for a field conflict; a missing choice too.
         assert!(resolve(&mut marco.vault, &marco.conflicts, path, &[]).is_err());
         resolve(

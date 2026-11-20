@@ -338,13 +338,12 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
         }
     }
     let of = |p: &ChangeId| endorses.get(p).map_or(&[][..], Vec::as_slice);
-    // A pending policy change still in range that lost its trust without being demoted here,
-    // directly or through its own endorse (its support, such as an endorse of an ancestor on a
-    // sibling line, was left out of this tip), is a rewritten history: it must keep binding, so
-    // the head holds and nothing is applied (M3-R8, M3-R11).
+    // A pending policy change still in range that lost its trust without being demoted here (its
+    // support, such as an endorse of an ancestor on a sibling line, was left out of this tip) is
+    // a rewritten history: it must keep binding, so the head holds and nothing is applied
+    // (M3-R8, M3-R11).
     for p in &trust.pending_policy {
-        let lapsed = demoted.contains_key(p) || of(p).iter().any(|e| demoted.contains_key(e));
-        if walk.in_range.contains(p) && !walk.is_trusted(p) && !lapsed {
+        if walk.in_range.contains(p) && !walk.is_trusted(p) && !demoted.contains_key(p) {
             return Ok(Advance {
                 new_head: trust.trusted_head.clone(),
                 rewritten: true,

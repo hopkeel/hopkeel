@@ -54,6 +54,7 @@ pub struct SyncOutcome {
     pub applied: Vec<ChangeId>,
     pub unverified: Vec<(ChangeId, Reason)>,
     /// Paths that conflicted in this round (theirs kept; mine saved under `conflicts_dir`).
+    /// `SyncState::Conflicts` lists every conflict still pending, from any round.
     pub conflicts: Vec<String>,
     pub pushed: usize,
 }
@@ -272,16 +273,19 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
         }
     }
     if out.state == SyncState::UpToDate {
+        // Conflicts stay the state until resolved, not only in the round that made them.
+        let pending: Vec<String> = pending_conflicts(conflicts_dir)?
+            .into_iter()
+            .map(|c| c.path)
+            .collect();
         out.state = if !out.unverified.is_empty() {
             SyncState::WaitingForReview {
                 unverified: out.unverified.len(),
             }
         } else if let Some(m) = push_failed {
             SyncState::PushFailed(m)
-        } else if !out.conflicts.is_empty() {
-            SyncState::Conflicts {
-                paths: out.conflicts.clone(),
-            }
+        } else if !pending.is_empty() {
+            SyncState::Conflicts { paths: pending }
         } else {
             SyncState::UpToDate
         };

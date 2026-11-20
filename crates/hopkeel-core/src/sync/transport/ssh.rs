@@ -122,9 +122,10 @@ impl SmartSubtransport for Sub {
         };
         // A connection to another server than the URL names would send the vault there.
         if !same_server(conn.endpoint(), host, *port) {
-            return Err(err(
-                "hopkeel-ssh: the connection is not to the remote's host",
-            ));
+            let why = "the ssh connection is not to the remote's host and port";
+            // Typed, so the sync engine reports it instead of taking it for "offline".
+            entry.fail(CoreError::InvalidInput(why.into()));
+            return Err(err(why));
         }
         // git2 reuses the stream for UploadPack/ReceivePack after the matching *Ls action.
         let cmd = match action {
