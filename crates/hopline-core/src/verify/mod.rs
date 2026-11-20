@@ -91,7 +91,7 @@ pub(crate) fn sha256_hex(b: &[u8]) -> String {
 }
 
 /// Under the vault's own metadata directory (members, access, vault settings).
-fn is_policy_path(p: &str) -> bool {
+pub(crate) fn is_policy_path(p: &str) -> bool {
     p.starts_with(".hopline/")
 }
 
@@ -362,11 +362,19 @@ impl<'a> Judge<'a> {
                     // A merge (a forge's pull request merge) is judged as a merge (M3-R9), its
                     // signer being the endorser.
                     [p1, p2] => {
+                        if !trusted(p1) || !trusted(p2) {
+                            return Ok(Verdict::Unverified(Reason::UntrustedParent));
+                        }
                         check!(self.merge_writes(&signed, p1, p2, &u, policy_at, trusted, side)?);
                     }
                     [_, _, ..] => return Ok(Verdict::Unverified(Reason::ManifestMismatch)),
                     _ => {
-                        let p = self.hold(policy_at(&u)?);
+                        // U's nearest trusted ancestor, through its parent: U itself may already
+                        // be trusted (by this very endorsement) when it is judged again.
+                        let p = match up.first() {
+                            Some(p0) => self.hold(policy_at(p0)?),
+                            None => self.hold(Rc::new(Policy::default())),
+                        };
                         check!(Self::signer(&p, &signed));
                         let paths: Vec<String> = self.diff(up.first(), &u)?.into_keys().collect();
                         check!(self.writes(&p, &signed, &paths, up.first(), &u)?);

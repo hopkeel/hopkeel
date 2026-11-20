@@ -1398,3 +1398,170 @@ fn a_sibling_trusted_later_in_the_walk_is_not_the_head_a_change_is_applied_onto(
     assert!(a.verified.contains(&x), "{a:?}");
     assert_eq!(reason_of(&a, &sb), Some(Reason::UnknownDevice));
 }
+
+// --- Fix round 2 ---
+
+fn revoke_staging(w: &W, at: &ChangeId) -> ChangeId {
+    w.change(
+        &w.admin,
+        at,
+        &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
+    )
+}
+
+#[test]
+fn head_never_moves_sideways_off_a_revocation() {
+    for flip in [false, true] {
+        let w = W::new();
+        let r = revoke_staging(&w, &w.team);
+        let a1 = w.raw(&[&r], &[("junk.txt", Some(b"x".to_vec()))], "junk");
+        let x = w.change(
+            &w.staging,
+            &w.team,
+            &[(APP, Some(edited_app(&w, &w.team, "app2")))],
+        );
+        let m = if flip {
+            w.raw(
+                &[&x, &a1],
+                &[
+                    ("junk.txt", Some(b"x".to_vec())),
+                    (ACCESS, w.read(&r, ACCESS)),
+                ],
+                "merge",
+            )
+        } else {
+            w.raw(&[&a1, &x], &[(APP, w.read(&x, APP))], "merge")
+        };
+        let mut t = w.trust.clone();
+        let a = w.adv(&mut t, &m);
+        assert_eq!(t.trusted_head.as_ref(), Some(&r), "flip={flip} {a:?}");
+        // The revoked editor keeps writing on its own line: still never applied.
+        let y = w.change(&w.staging, &x, &[(APP, Some(edited_app(&w, &x, "app3")))]);
+        let m2 = w.raw(&[&a1, &y], &[(APP, w.read(&y, APP))], "merge2");
+        let a = w.adv(&mut t, &m2);
+        assert_eq!(t.trusted_head.as_ref(), Some(&r), "flip={flip} {a:?}");
+        assert_eq!(
+            reason_of(&a, &x),
+            Some(Reason::AccessChangedSince {
+                person: "Staging".into()
+            }),
+            "flip={flip} {a:?}"
+        );
+    }
+}
+
+#[test]
+fn endorsement_lapses_when_a_revocation_becomes_trusted_later() {
+    for merge in [false, true] {
+        let w = W::new();
+        // An admin revokes the staging editor through a forge edit, then endorses it.
+        let r = w.raw(
+            &[&w.team],
+            &[(ACCESS, Some(access(&[(&w.prod, "prod/")])))],
+            "web edit",
+        );
+        let e2 = w.endorse(&w.admin, &r, &r);
+        // The revoked editor writes its host on top, unsigned, and endorses that.
+        let u = if merge {
+            w.raw(
+                &[&w.team, &e2],
+                &[
+                    (ACCESS, w.read(&r, ACCESS)),
+                    (APP, Some(edited_app(&w, &w.team, "evil"))),
+                ],
+                "Merge",
+            )
+        } else {
+            w.raw(&[&e2], &[(APP, Some(edited_app(&w, &e2, "evil")))], "edit")
+        };
+        let e = w.endorse(&w.staging, &u, &u);
+        let mut t = w.trust.clone();
+        let a = w.adv(&mut t, &e);
+        let head = t.trusted_head.clone().unwrap();
+        assert_ne!(w.read(&head, APP), w.read(&u, APP), "merge={merge} {a:?}");
+        assert_eq!(
+            w.read(&head, ACCESS),
+            w.read(&r, ACCESS),
+            "merge={merge} {a:?}"
+        );
+        assert!(
+            reason_of(&a, &u).is_some() && reason_of(&a, &e).is_some(),
+            "merge={merge} {a:?}"
+        );
+    }
+}
+
+#[test]
+fn endorsing_a_merge_with_untrusted_parents_is_refused() {
+    let w = W::new();
+    let v = w.raw(
+        &[&w.team],
+        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
+        "plain",
+    );
+    let u = w.raw(&[&w.team, &v], &[(WEB, w.read(&v, WEB))], "Merge");
+    let e = w.endorse(&w.prod, &u, &u);
+    assert_eq!(
+        w.verdict(&e, &w.team),
+        Verdict::Unverified(Reason::UntrustedParent)
+    );
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &e);
+    assert_eq!(reason_of(&a, &e), Some(Reason::UntrustedParent), "{a:?}");
+    assert_eq!(t.trusted_head.as_ref(), Some(&w.team));
+}
+
+#[test]
+fn endorsed_merge_head_first_and_side_policy_and_extra_file_are_refused() {
+    // p1 = head R, p2 = old team, tree = team's access.
+    let w = W::new();
+    let r = revoke_staging(&w, &w.team);
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &r);
+    let u = w.raw(
+        &[&r, &w.team],
+        &[(ACCESS, w.read(&w.team, ACCESS))],
+        "Merge",
+    );
+    let e = w.endorse(&w.staging, &u, &u);
+    w.adv(&mut t, &e);
+    assert_eq!(t.trusted_head.as_ref(), Some(&r));
+    // A revoked editor's side change brought in by an endorsed merge.
+    let s = w.change(
+        &w.staging,
+        &w.team,
+        &[(APP, Some(edited_app(&w, &w.team, "app2")))],
+    );
+    let u = w.raw(&[&r, &s], &[(APP, w.read(&s, APP))], "Merge");
+    let e = w.endorse(&w.prod, &u, &u);
+    w.adv(&mut t, &e);
+    assert_eq!(t.trusted_head.as_ref(), Some(&r));
+    // A merge that also changes a file the endorser may not write.
+    let w = W::new();
+    let b1 = w.change(
+        &w.prod,
+        &w.team,
+        &[(WEB, Some(edited_web(&w, &w.team, "web2")))],
+    );
+    let b2 = w.change(
+        &w.prod,
+        &w.team,
+        &[(
+            "hosts/prod/db.toml",
+            Some(host("db", "db.example.com", None)),
+        )],
+    );
+    let mut t = w.trust.clone();
+    w.adv(&mut t, &b1);
+    let u = w.raw(
+        &[&b1, &b2],
+        &[
+            ("hosts/prod/db.toml", w.read(&b2, "hosts/prod/db.toml")),
+            (APP, Some(edited_app(&w, &b1, "evil"))),
+        ],
+        "Merge",
+    );
+    let e = w.endorse(&w.prod, &u, &u);
+    w.adv(&mut t, &e);
+    assert_eq!(t.trusted_head.as_ref(), Some(&b1));
+}
