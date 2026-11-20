@@ -379,6 +379,21 @@ textarea {
 .menu-item.danger {
   color: var(--danger);
 }
+.menu-item[data-disabled] {
+  opacity: 0.55;
+  cursor: default;
+}
+.menu-item kbd {
+  margin-left: 24px;
+  float: right;
+  font: inherit;
+  color: var(--text-dim);
+}
+/* Why the item above is disabled. */
+.menu-note {
+  max-width: 260px;
+  margin: 0 10px 6px;
+}
 .menu-sep {
   height: 1px;
   margin: 4px 0;
@@ -735,6 +750,12 @@ textarea {
 .key-acts {
   flex-wrap: nowrap;
 }
-.key-rotate {
-  width: 100%;
+.key-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.key-head h3 {
+  flex: 1;
+  min-width: 0;
 }

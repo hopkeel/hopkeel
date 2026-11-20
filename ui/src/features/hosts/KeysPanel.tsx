@@ -1,3 +1,4 @@
+import { Menu } from "@base-ui/react/menu";
 import { useEffect, useState } from "react";
 import { copyText } from "../../app/clipboard";
 import { commands, type ImportReportDto, type KeySummary, type KeyType } from "../../bindings";
@@ -6,7 +7,7 @@ import { Confirm, Modal, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
 import { InstallKeyDialog } from "./InstallKeyDialog";
 import { RotateKeyDialog } from "./RotateKeyDialog";
-import { IconButton } from "../../app/icons";
+import { Icon, IconButton } from "../../app/icons";
 import { InlineRename } from "../../app/InlineRename";
 
 const DAY = 86_400_000;
@@ -156,9 +157,18 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
   };
   return (
     <section className="detail" aria-label={`Key ${k.label}`}>
-      <h3>
-        <InlineRename name={k.label} kind="key" onSave={(next) => mutate(() => commands.renameKey(k.id, next))} />
-      </h3>
+      <div className="key-head">
+        <h3>
+          <InlineRename name={k.label} kind="key" onSave={(next) => mutate(() => commands.renameKey(k.id, next))} />
+        </h3>
+        <KeyMenu
+          k={k}
+          usedBy={usedBy}
+          onRotate={() => setHostsDialog("rotate")}
+          onPassphrase={() => setPass(true)}
+          onDelete={() => setConfirm(true)}
+        />
+      </div>
       <p className="dim">
         {k.key_type} · created {k.created}
       </p>
@@ -183,37 +193,6 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
           Install on hosts…
         </button>
       </div>
-      <button
-        className="btn btn-primary key-rotate"
-        disabled={k.hosts === 0}
-        aria-describedby={k.hosts === 0 ? `nohosts-${k.id}` : undefined}
-        onClick={() => setHostsDialog("rotate")}
-      >
-        Rotate…
-      </button>
-      {k.hosts === 0 && (
-        <p id={`nohosts-${k.id}`} className="dim small">
-          No host signs in with this key, so there is nothing to rotate.
-        </p>
-      )}
-      <div className="row key-acts">
-        <button className="btn btn-sm" onClick={() => setPass(true)}>
-          Change passphrase…
-        </button>
-        <button
-          className="btn btn-sm btn-danger"
-          disabled={usedBy.length > 0}
-          aria-describedby={usedBy.length ? `inuse-${k.id}` : undefined}
-          onClick={() => setConfirm(true)}
-        >
-          Delete
-        </button>
-      </div>
-      {usedBy.length > 0 && (
-        <p id={`inuse-${k.id}`} className="dim small">
-          Can't delete while an identity uses it.
-        </p>
-      )}
       {err && (
         <p role="alert" className="err">
           {err}
@@ -236,6 +215,73 @@ function KeyDetail({ k, usedBy, onDeleted }: { k: KeySummary; usedBy: string[]; 
         />
       )}
     </section>
+  );
+}
+
+/** The detail header's ⋯ (A-08 More actions): Rotate…, Change passphrase…, Delete; a disabled item says why under it. */
+function KeyMenu({
+  k,
+  usedBy,
+  onRotate,
+  onPassphrase,
+  onDelete,
+}: {
+  k: KeySummary;
+  usedBy: readonly string[];
+  onRotate: () => void;
+  onPassphrase: () => void;
+  onDelete: () => void;
+}) {
+  const inUse =
+    usedBy.length === 1
+      ? `Can't delete while identity ${usedBy[0]} uses it.`
+      : `Can't delete while identities ${usedBy.join(", ")} use it.`;
+  return (
+    <Menu.Root>
+      <Menu.Trigger
+        className="ibtn"
+        aria-label={`More actions for key ${k.label}`}
+        title={`More actions for key ${k.label}`}
+      >
+        <Icon name="more" />
+      </Menu.Trigger>
+      <Menu.Portal>
+        <Menu.Positioner className="menu-pos" align="end" sideOffset={4}>
+          <Menu.Popup className="menu">
+            <Menu.Item
+              className="menu-item"
+              disabled={k.hosts === 0}
+              aria-describedby={k.hosts === 0 ? `nohosts-${k.id}` : undefined}
+              onClick={onRotate}
+            >
+              Rotate…
+            </Menu.Item>
+            {k.hosts === 0 && (
+              <p id={`nohosts-${k.id}`} className="menu-note dim small">
+                No host signs in with this key, so there is nothing to rotate.
+              </p>
+            )}
+            <Menu.Item className="menu-item" onClick={onPassphrase}>
+              Change passphrase…
+            </Menu.Item>
+            <Menu.Separator className="menu-sep" />
+            <Menu.Item
+              className="menu-item danger"
+              disabled={usedBy.length > 0}
+              aria-describedby={usedBy.length ? `inuse-${k.id}` : undefined}
+              onClick={onDelete}
+            >
+              Delete
+            </Menu.Item>
+            {usedBy.length > 0 && (
+              <p id={`inuse-${k.id}`} className="menu-note dim small">
+                {inUse}
+              </p>
+            )}
+          </Menu.Popup>
+        </Menu.Positioner>
+      </Menu.Portal>
+    </Menu.Root>
   );
 }
 

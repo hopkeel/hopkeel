@@ -34,9 +34,35 @@ it("KeysPanel delete disabled with reason while in use", async () => {
   });
   render(<KeysPanel />);
   await userEvent.click(screen.getByRole("row", { name: /ops-2020/ }));
-  expect(screen.getByRole("button", { name: "Delete" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Rotate…" })).toBeEnabled();
-  expect(screen.getByText("Can't delete while an identity uses it.")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "More actions for key ops-2020" }));
+  const menu = await screen.findByRole("menu");
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent),
+  ).toEqual(["Rotate…", "Change passphrase…", "Delete"]);
+  const del = within(menu).getByRole("menuitem", { name: "Delete" });
+  expect(del).toHaveAttribute("aria-disabled", "true");
+  expect(del).toHaveAccessibleDescription("Can't delete while identity ops uses it.");
+  expect(within(menu).getByRole("menuitem", { name: "Rotate…" })).not.toHaveAttribute("aria-disabled", "true");
+  // The old bottom action block is gone.
+  expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Rotate…" })).toBeNull();
+});
+
+it("Delete is enabled when no identity uses the key, and keeps its confirm", async () => {
+  vi.mocked(commands.deleteKey).mockResolvedValue(null);
+  await openKey();
+  await userEvent.click(screen.getByRole("button", { name: "More actions for key ops-2020" }));
+  const menu = await screen.findByRole("menu");
+  expect(within(menu).getByRole("menuitem", { name: "Rotate…" })).toHaveAccessibleDescription(
+    "No host signs in with this key, so there is nothing to rotate.",
+  );
+  await userEvent.click(within(menu).getByRole("menuitem", { name: "Delete" }));
+  const dlg = await screen.findByRole("dialog", { name: "Delete ops-2020?" });
+  expect(commands.deleteKey).not.toHaveBeenCalled();
+  await userEvent.click(within(dlg).getByRole("button", { name: "Delete key" }));
+  expect(commands.deleteKey).toHaveBeenCalledWith("k1");
 });
 
 const k1: KeySummary = {
@@ -119,11 +145,10 @@ it("a refused rename keeps the input and shows the error inline", async () => {
   expect(within(detail).getByRole("textbox", { name: "Key name" })).toHaveValue("dup");
 });
 
-it("Change passphrase… opens a dialog; the key-actions row does not wrap", async () => {
+it("Change passphrase… (in the ⋯ menu) opens a dialog", async () => {
   const detail = await openKey();
-  const change = within(detail).getByRole("button", { name: "Change passphrase…" });
-  expect(change.parentElement).toHaveClass("key-acts");
-  await userEvent.click(change);
+  await userEvent.click(within(detail).getByRole("button", { name: "More actions for key ops-2020" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Change passphrase…" }));
   const dlg = await screen.findByRole("dialog", { name: "Change passphrase of ops-2020" });
   await userEvent.type(within(dlg).getByLabelText("New passphrase (blank removes it)"), "pw");
   await userEvent.click(within(dlg).getByRole("button", { name: "Change passphrase" }));
