@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useHosts } from "../../state/hosts";
+import { reloadLanded } from "../../state/ui";
 import {
   AgentForwardRow,
   DetectOsRow,
@@ -90,16 +91,21 @@ export function HostEditor({
   // `folder` must be referentially stable (the caller passes state or a constant), or this reloads the form; a new
   // `folder` array is how a clean editor reloads when its host changed under it (`markEditorGone`).
   useEffect(() => {
+    let live = true;
     (hostId ? commands.getHost(hostId) : Promise.resolve(blank(folder))).then(
       (h) => {
+        if (!live || !reloadLanded()) return;
         setF(h);
         setFolderText(h.folder.join("/"));
         setEnv(envLines(h.env));
         setInitial({ f: h, env: envLines(h.env), folderText: h.folder.join("/") });
         loadChain(h.folder).then(setChain, (e) => setErr(errText(e)));
       },
-      (e) => setErr(errText(e)),
+      (e) => live && setErr(errText(e)),
     );
+    return () => {
+      live = false;
+    };
   }, [hostId, folder]);
   const loaded = f !== null;
   useEffect(() => {

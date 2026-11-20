@@ -30,6 +30,7 @@ const { fixed } = vi.hoisted(() => {
     getHost: vi.fn(async () => host),
     getFolderSettings: vi.fn(async () => empty),
     saveHost: vi.fn(async () => "h1"),
+    moveHost: vi.fn(async () => null),
     saveFolderSettings: vi.fn(async () => null),
     getIdentity: vi.fn(async () => ({
       id: "i1",
@@ -51,7 +52,16 @@ vi.mock("../../bindings", () => ({
 }));
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
-import { editorFolderMoved, requestEditor, showEditor, toggleRail, useRailShown, useUi } from "../../state/ui";
+import {
+  editorFolderMoved,
+  markEditorGone,
+  requestEditor,
+  showEditor,
+  toggleRail,
+  useRailShown,
+  useUi,
+} from "../../state/ui";
+import { dropOn } from "./FolderTree";
 import { EditorFlyover } from "./EditorFlyover";
 import { recheckEditorKey } from "./IdentityEditor";
 
@@ -295,4 +305,67 @@ it("a rotation that switched nothing leaves the identity editor alone", async ()
   await act(() => recheckEditorKey());
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.getByRole("button", { name: "Save" })).toBeInTheDocument();
+});
+
+// P83: a host moved by drag (or Cut / Paste) under its open editor.
+it("a clean host editor left open while its host is dragged to another folder saves into the new folder", async () => {
+  useHosts.setState({ hosts: [prodHost], loaded: true });
+  render(<EditorFlyover />);
+  editHost();
+  await screen.findByLabelText("Name");
+  const h = await commands.getHost("h1");
+  vi.mocked(commands.getHost).mockResolvedValue({ ...h, folder: ["staging"] });
+  // The refresh after the move still lists the host (else the editor would see it deleted).
+  const refresh = useHosts.getState().refresh;
+  useHosts.setState({
+    refresh: async () => useHosts.setState({ hosts: [{ id: "h1", folder: ["staging"] } as never] }),
+  });
+  useHosts.setState({ dragging: ["h1"] });
+  await act(() => dropOn(["staging"]));
+  expect(commands.moveHost).toHaveBeenCalledWith("h1", ["staging"]);
+  await waitFor(() => expect(screen.getByLabelText("Folder")).toHaveValue("staging"));
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  await waitFor(() =>
+    expect(commands.saveHost).toHaveBeenLastCalledWith(expect.objectContaining({ folder: ["staging"] })),
+  );
+  vi.mocked(commands.getHost).mockResolvedValue(h);
+  useHosts.setState({ refresh });
+});
+
+it("a dirty host editor left open while its host is dragged away says where it went and cannot save", async () => {
+  useHosts.setState({ hosts: [prodHost], loaded: true });
+  render(<EditorFlyover />);
+  editHost();
+  await userEvent.type(await screen.findByLabelText("Name"), "x");
+  useHosts.setState({ dragging: ["h1"] });
+  await act(() => dropOn(["staging"]));
+  expect(screen.getByRole("alert")).toHaveTextContent("This host was moved to staging");
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Close" })).toBeInTheDocument();
+});
+
+// P84: the in-place reload races an edit.
+it("a reload that lands after the editor became dirty is ignored; the editor is gone instead", async () => {
+  render(<EditorFlyover />);
+  editHost();
+  const name = await screen.findByLabelText("Name");
+  const h = await commands.getHost("h1");
+  let land: (v: typeof h) => void = () => {};
+  vi.mocked(commands.getHost).mockReturnValueOnce(new Promise((r) => (land = r)));
+  act(() => markEditorGone("This host was moved to staging", { kind: "host", id: "h1", folder: [] }));
+  await userEvent.type(name, "x");
+  await act(async () => land({ ...h, label: "renamed", folder: ["staging"] }));
+  expect(screen.getByRole("alert")).toHaveTextContent("This host was moved to staging");
+  expect(screen.getByLabelText("Name")).toHaveValue("db-1x");
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+});
+
+it("a clean reload clears its pending reason", async () => {
+  render(<EditorFlyover />);
+  editHost();
+  await screen.findByLabelText("Name");
+  act(() => markEditorGone("This host was moved to staging", { kind: "host", id: "h1", folder: [] }));
+  await waitFor(() => expect(useUi.getState().editorReloading).toBeNull());
+  await userEvent.type(screen.getByLabelText("Name"), "x");
+  expect(screen.queryByRole("alert")).toBeNull();
 });

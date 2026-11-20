@@ -33,6 +33,8 @@ type Store = {
   /** Why the open editor's entity changed under it (deleted, its folder moved, its key rotated) while it had unsaved
    * changes; it can then only close. */
   editorGone: string | null;
+  /** Why a clean editor is reloading in place (the reload branch of `markEditorGone`); null when it is not. */
+  editorReloading: string | null;
   /** The open identity editor's key as it loaded (null: none), to spot a rotation under it. */
   editorKey: string | null;
   /** The control that asked for the open editor; focus goes back to it on close. */
@@ -79,6 +81,7 @@ export const useUi = create<Store>(() => ({
   editorDirty: null,
   discardAsk: null,
   editorGone: null,
+  editorReloading: null,
   editorKey: null,
   editorInvoker: null,
   flyoverWidth: 480,
@@ -110,6 +113,7 @@ export const showEditor = (next: EditorTarget | null) =>
     editorDirty: null,
     discardAsk: null,
     editorGone: null,
+    editorReloading: null,
   }));
 /**
  * The one rule for an editor whose entity changed under it (deleted, its folder moved, its identity's key rotated):
@@ -119,8 +123,29 @@ export const showEditor = (next: EditorTarget | null) =>
  */
 export const markEditorGone = (why: string, reload?: EditorTarget) => {
   if (useUi.getState().editorDirty !== null) useUi.setState({ editorGone: why, discardAsk: null });
-  else if (reload) useUi.setState({ editor: { ...reload } });
+  else if (reload) useUi.setState({ editor: { ...reload }, editorReloading: why });
   else showEditor(null);
+};
+/**
+ * An editor's load landed. False when it must be ignored: the editor reloads in place and became dirty while the
+ * fetch was in flight (P84), so it is gone instead, with the reason the reload was for.
+ */
+export const reloadLanded = () => {
+  const { editorReloading, editorDirty } = useUi.getState();
+  if (editorReloading !== null && editorDirty !== null) {
+    useUi.setState({ editorGone: editorReloading, editorReloading: null, discardAsk: null });
+    return false;
+  }
+  if (editorReloading !== null) useUi.setState({ editorReloading: null });
+  return true;
+};
+/** Host `id` moved to folder `to` (dragged or pasted): an editor open on it would save the old folder back (P83). */
+export const editorHostMoved = (id: string, to: readonly string[]) => {
+  const t = useUi.getState().editor;
+  if (t?.kind !== "host" || t.id !== id) return;
+  const where = to.join("/") || (useHosts.getState().vault?.name ?? "the top level");
+  // A new `folder` array reloads the clean editor, which reads the host's folder again.
+  markEditorGone(`This host was moved to ${where}`, { ...t, folder: [...t.folder] });
 };
 const under = (p: readonly string[], base: readonly string[]) => base.every((x, i) => p[i] === x);
 /**
@@ -166,6 +191,7 @@ export const resetOnLock = () =>
     editorDirty: null,
     discardAsk: null,
     editorGone: null,
+    editorReloading: null,
     editorKey: null,
   }));
 export const setActive = (active: string) => useUi.setState({ active });

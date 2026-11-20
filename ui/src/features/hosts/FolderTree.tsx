@@ -5,7 +5,7 @@ import { moveFolderPrefs } from "../../extensions/prefs";
 import { bulk, errText, useHosts } from "../../state/hosts";
 import { FOLDER_MIME } from "./HostTable";
 import { parseViewQuery } from "./viewQuery";
-import { editorFolderMoved } from "../../state/ui";
+import { editorFolderMoved, editorHostMoved } from "../../state/ui";
 import { Icon } from "../../app/icons";
 
 export type Sel =
@@ -80,11 +80,15 @@ function folderPayload(raw: string): string[] | null {
   }
 }
 
+/** Moves hosts into `target` (a drop or a Cut-paste); an editor open on one of them follows it (P83). */
+export const moveHostsTo = (ids: string[], target: string[]) =>
+  bulk(ids, (id) => commands.moveHost(id, target).then(() => editorHostMoved(id, target)));
+
 /** Moves the dragged host rows into `target`. */
 export async function dropOn(target: string[]) {
   const { dragging } = useHosts.getState();
   useHosts.setState({ dragging: [] });
-  return dragging.length ? bulk(dragging, (id) => commands.moveHost(id, target)) : null;
+  return dragging.length ? moveHostsTo(dragging, target) : null;
 }
 
 type Props = {
