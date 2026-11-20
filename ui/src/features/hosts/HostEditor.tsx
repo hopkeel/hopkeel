@@ -10,13 +10,11 @@ import {
   IdentitySelect,
   InheritRow,
   Flyover,
-  JumpPicker,
   TerminalEditor,
   fromIdentityChoice,
   identityChoice,
   inheritedIdentity,
   inheritedIdentityRow,
-  jumpText,
   inheritedJump,
   loadChain,
   nearest,
@@ -30,6 +28,7 @@ import {
 import { ProxyRow, inheritedProxy } from "./ProxyRow";
 import { HostTunnels } from "../tunnels/HostTunnels";
 import { EnvSection } from "./env/EnvSection";
+import { RouteSection } from "./RouteSection";
 import { useEnvEditor } from "./env/useEnvEditor";
 
 const blank = (folder: string[]): HostForm => ({
@@ -249,15 +248,13 @@ export function HostEditor({
         </InheritRow>
         <TotpField target={totpTarget} />
 
-        <h3>Route</h3>
-        <InheritRow
-          label="Jump through"
-          own={f.jump !== null}
-          inherited={inhJump && { value: jumpText(inhJump.value), from: inhJump.from }}
-          reset={() => set({ jump: null })}
-        >
-          <JumpPicker value={f.jump ?? inhJump?.value ?? []} exclude={f.id} onChange={(jump) => set({ jump })} />
-        </InheritRow>
+        <RouteSection
+          value={f.jump}
+          inherited={inhJump}
+          exclude={f.id}
+          dest={{ label: f.label || "new host", address: `${f.hostname || "address"}:${f.port ?? 22}` }}
+          onChange={(jump) => set({ jump })}
+        />
         <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
 
         <EnvSection

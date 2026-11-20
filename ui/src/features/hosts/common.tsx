@@ -290,7 +290,6 @@ export const identityName = (id: string | null | undefined) => {
   return i ? `${i.label} (${i.auth_type.replace("_", "-")})` : "Unknown identity";
 };
 export const hostName = (id: string) => useHosts.getState().hosts.find((h) => h.id === id)?.label ?? "Unknown host";
-export const jumpText = (ids: string[]) => (ids.length ? ids.map(hostName).join(" › ") : "Direct");
 /** Deep equality for the JSON-shaped values a form field holds. */
 export const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
 
@@ -392,51 +391,6 @@ export function normaliseIdentity<T extends { identity: string | null; no_identi
 /** The inherited identity as a caption/option value. */
 export const inheritedIdentityRow = (inh: Inherited<string | null>): Inherited<string> =>
   inh && { value: identityName(inh.value), from: inh.from };
-
-/** Ordered jump hosts: chips with remove, plus a select to append. */
-export function JumpPicker({
-  value,
-  onChange,
-  exclude,
-}: {
-  value: string[];
-  onChange: (v: string[]) => void;
-  exclude?: string | null;
-}) {
-  const hosts = useHosts((s) => s.hosts);
-  return (
-    <div className="jump">
-      {value.length === 0 && <span className="dim">Direct</span>}
-      {value.map((id, i) => (
-        <span key={id + i} className="chip">
-          {hostName(id)}
-          <button
-            type="button"
-            className="chip-x"
-            aria-label={`Remove ${hostName(id)} from route`}
-            onClick={() => onChange(value.filter((_, j) => j !== i))}
-          >
-            Remove
-          </button>
-        </span>
-      ))}
-      <select
-        aria-label="Add jump host"
-        value=""
-        onChange={(e) => e.target.value && onChange([...value, e.target.value])}
-      >
-        <option value="">Add hop…</option>
-        {hosts
-          .filter((h) => h.id !== exclude && !value.includes(h.id))
-          .map((h) => (
-            <option key={h.id} value={h.id}>
-              {h.label}
-            </option>
-          ))}
-      </select>
-    </div>
-  );
-}
 
 const KEY_TYPES: Record<KeyType, true> = { ed25519: true, rsa4096: true, ecdsa256: true };
 /** A `<select>` value that names a key type the backend can generate. */

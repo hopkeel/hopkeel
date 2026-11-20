@@ -9,14 +9,12 @@ import {
   IdentitySelect,
   InheritRow,
   Flyover,
-  JumpPicker,
   TerminalEditor,
   fromIdentityChoice,
   identityChoice,
   identityName,
   inheritedIdentity,
   inheritedIdentityRow,
-  jumpText,
   levelName,
   loadChain,
   nearest,
@@ -30,6 +28,7 @@ import {
 import { ProxyRow, inheritedProxy } from "./ProxyRow";
 import { HostTunnels } from "../tunnels/HostTunnels";
 import { EnvSection } from "./env/EnvSection";
+import { RouteSection } from "./RouteSection";
 import { useEnvEditor } from "./env/useEnvEditor";
 
 const under = (f: string[], path: string[]) => path.length >= f.length && f.every((s, i) => path[i] === s);
@@ -164,15 +163,12 @@ export function FolderSettingsEditor({
             />
           </InheritRow>
           <TotpField target={totpTarget} />
-          <h3>Route</h3>
-          <InheritRow
-            label="Jump through"
-            own={f.jump !== null}
-            inherited={inhJump && { value: jumpText(inhJump.value), from: inhJump.from }}
-            reset={() => set({ jump: null })}
-          >
-            <JumpPicker value={f.jump ?? inhJump?.value ?? []} onChange={(jump) => set({ jump })} />
-          </InheritRow>
+          <RouteSection
+            value={f.jump}
+            inherited={inhJump}
+            dest={{ label: `each host in ${name}`, address: "its own address" }}
+            onChange={(jump) => set({ jump })}
+          />
           <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
           <EnvSection ed={env} owner={{ type: "Folder", value: folder }} inherited={mergedEnv(chain)} where="folder" />
           <h3>Terminal</h3>

@@ -557,32 +557,6 @@ textarea {
 .irow[data-own="true"] .irow-src {
   color: var(--accent-text);
 }
-.jump {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  align-items: center;
-}
-.chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  padding: 2px 4px 2px 8px;
-  border: 1px solid var(--border);
-  border-radius: 12px;
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-.chip-x {
-  background: none;
-  border: 0;
-  color: var(--text-dim);
-  cursor: pointer;
-  padding: 0 4px;
-  font: inherit;
-  font-size: 11px;
-  white-space: nowrap;
-}
 .term-ed {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
@@ -786,4 +760,116 @@ textarea {
 .keys-split .ht-list td:nth-child(3),
 .keys-split .ht-list td:nth-child(5) {
   white-space: nowrap;
+}
+
+/* Route section (Task E, e3; board M2RouteStepper): numbered hops joined by a line, then this host. */
+.route {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.route-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.editor .route-head h3 {
+  margin: 0;
+  flex-grow: 1;
+}
+.route-n {
+  color: var(--accent-text);
+  font-size: 12px;
+}
+.route-steps {
+  list-style: none;
+  margin: 0;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.route-step {
+  position: relative;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr) 28px 28px;
+  gap: 10px;
+  align-items: center;
+  height: 52px;
+  box-sizing: border-box;
+  padding: 0 0 0 4px;
+}
+.route-step:not(:last-child)::after {
+  content: "";
+  position: absolute;
+  left: 15px;
+  top: 38px;
+  width: 2px;
+  height: 28px;
+  background: var(--accent);
+}
+.route-num {
+  width: 24px;
+  height: 24px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent);
+  color: var(--on-accent);
+  font: 600 12px var(--font-ui);
+}
+.route-dest {
+  grid-template-columns: 24px minmax(0, 1fr);
+}
+.route-dest .route-num {
+  background: var(--input-bg);
+  border: 2px solid var(--accent);
+  color: var(--accent-text);
+}
+.route-name {
+  min-width: 0;
+}
+.route-host {
+  font: 13px var(--font-mono);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.route-sub {
+  margin-top: 2px;
+  font-size: 12px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.route-grip {
+  cursor: grab;
+}
+.route-steps[data-inh="true"] .route-step {
+  grid-template-columns: 24px minmax(0, 1fr);
+}
+.route-steps[data-inh="true"] .route-step:not(.route-dest) .route-num {
+  background: transparent;
+  border: 1.5px dashed var(--text-dim);
+  color: var(--text-dim);
+}
+.route-steps[data-inh="true"] .route-step:not(:last-child)::after {
+  width: 0;
+  background: none;
+  border-left: 2px dashed var(--border);
+}
+.route-steps[data-inh="true"] .route-step:not(.route-dest) .route-host {
+  color: var(--text-dim);
+}
+.route-add {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 0 8px 38px;
+}
+.route-menu {
+  max-height: 260px;
+  overflow-y: auto;
 }

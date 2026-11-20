@@ -159,8 +159,10 @@ it("a jump route equal to the inherited one saves as inherited", async () => {
     { id: "b1", label: "bastion" },
     { id: "b2", label: "other" },
   ] as never[]);
-  await userEvent.selectOptions(screen.getByLabelText("Add jump host"), "b2");
-  await userEvent.click(screen.getByRole("button", { name: "Remove other from route" }));
+  await userEvent.click(screen.getByRole("button", { name: "Override" }));
+  await userEvent.click(screen.getByRole("button", { name: "Add jump host…" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "other" }));
+  await userEvent.click(screen.getByRole("button", { name: "Remove other" }));
   await save();
   expect(saved().jump).toBeNull();
 });
