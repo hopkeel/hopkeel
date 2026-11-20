@@ -748,11 +748,7 @@ impl AppState {
                     &args[..2],
                 )
                 .await?;
-            if !compose_file_listed(&String::from_utf8_lossy(&o.output), &args[2]) {
-                return Err(AppError::invalid(
-                    "that compose file is not one of this project's files",
-                ));
-            }
+            compose_check(&o, &args[2])?;
         }
         if (ext.as_str(), command.as_str()) == ("docker", "image_rm") {
             // Only an image the list shows now (TB-05): never a name or a ref the page made up.
@@ -794,6 +790,25 @@ impl AppState {
         let o = routed.conn.exec_run(&cmd, OUTPUT_MAX, limit).await?;
         Ok((o, routed.warning))
     }
+}
+
+/// `compose_files` must have run cleanly and list `path`. A failed read (sudo wants a password, the
+/// daemon refuses) says so rather than calling the file foreign; either way nothing runs.
+fn compose_check(o: &hopline_core::ssh::ExecOutput, path: &str) -> Result<()> {
+    if o.exit != Some(0) {
+        let how = o
+            .exit
+            .map_or("it was stopped".to_owned(), |c| format!("exit {c}"));
+        return Err(AppError::invalid(format!(
+            "could not read this project's compose files ({how})"
+        )));
+    }
+    if !compose_file_listed(&String::from_utf8_lossy(&o.output), path) {
+        return Err(AppError::invalid(
+            "that compose file is not one of this project's files",
+        ));
+    }
+    Ok(())
 }
 
 /// Whether `path` is exactly one entry of `compose_files`' output (lines of comma-separated files).
@@ -1259,6 +1274,28 @@ mod tests {
         assert!(!compose_file_listed("", "/srv/app/compose.yaml"));
     }
 
+    /// A failed `compose_files` read says it failed, not that the file is foreign.
+    #[test]
+    fn compose_check_names_a_failed_read() {
+        let o = |exit, out: &str| hopline_core::ssh::ExecOutput {
+            output: out.as_bytes().to_vec(),
+            exit,
+            signal: None,
+            truncated: false,
+        };
+        let path = "/srv/app/compose.yaml";
+        assert!(compose_check(&o(Some(0), "/srv/app/compose.yaml\n"), path).is_ok());
+        let e = compose_check(&o(Some(0), "/x.yaml\n"), path).unwrap_err();
+        assert!(
+            e.message.contains("not one of this project's files"),
+            "{e:?}"
+        );
+        for exit in [Some(1), None] {
+            let e = compose_check(&o(exit, "sudo: a password is required\n"), path).unwrap_err();
+            assert!(e.message.contains("could not read"), "{e:?}");
+        }
+    }
+
     #[test]
     fn local_rows_build_argv() {
         let v = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
@@ -1416,6 +1453,10 @@ mod tests {
     /// reachable (exit 0), missing (127), or refused (non-zero with the daemon's reason).
     #[tokio::test]
     async fn local_session_docker_ps_answers() {
+        // It runs this machine's real Docker (and can wait on a hung daemon), so only with the live tests.
+        if !live() {
+            return;
+        }
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
         let id = local_session(&s).await;

@@ -22,6 +22,7 @@ hmac = "0.12"
 # The local terminal (Task 29): MIT, one pty API over openpty and ConPTY.
 portable-pty = "=0.9.0"
 # SFTP (Task 9): a client over any AsyncRead+AsyncWrite stream (a russh channel stream); no russh dependency of its own.
+# Pinned exactly: sftp/mod.rs classifies failures by its error text ("sender dropped", "session closed"); recheck on upgrade.
 russh-sftp = "=3.0.1"
 # ring instead of the default aws-lc-rs: no cmake/nasm needed on the Windows CI runner.
 russh = { version = "0.65.2", default-features = false, features = ["ring", "rsa", "flate2"] }

@@ -267,8 +267,10 @@ pub enum EnvOwner {
 }
 
 const ENV_MAX: usize = 256;
+/// Bytes in one value: each is sent with `set_env` on every connect (TB-06).
+const ENV_VALUE_MAX: usize = 32 * 1024;
 
-/// TB-06: names follow the shell rule, a plain variable has a value, a sealed one a value or a
+/// TB-06: names follow the shell rule, a value is at most 32 KiB, a plain variable has a value, a sealed one a value or a
 /// `keep`, and no `keep` appears twice. Whether `keep` is this owner's is checked in `store_env`.
 fn check_env(env: &BTreeMap<String, EnvVar>) -> Result<()> {
     if env.len() > ENV_MAX {
@@ -277,6 +279,9 @@ fn check_env(env: &BTreeMap<String, EnvVar>) -> Result<()> {
     let mut kept = std::collections::HashSet::new();
     for (k, v) in env {
         hopline_core::model::check_env_name(k)?;
+        if v.value.as_ref().is_some_and(|x| x.len() > ENV_VALUE_MAX) {
+            return Err(AppError::invalid(format!("{k} is longer than 32 KiB")));
+        }
         match (v.sealed, &v.value, &v.keep) {
             (false, None, _) => {
                 return Err(AppError::invalid(format!("{k} needs a value")));
@@ -1946,6 +1951,24 @@ mod tests {
         assert!(s
             .with(|u| Ok(u.vault.get_secret(parse_id(&sec)?, &u.keys).is_err()))
             .unwrap());
+    }
+
+    #[test]
+    fn env_values_are_capped_at_32_kib() {
+        let var = |n: usize| EnvVar {
+            value: Some("x".repeat(n)),
+            sealed: false,
+            keep: None,
+            unseal: false,
+        };
+        let one = |v| BTreeMap::from([("K".to_owned(), v)]);
+        assert!(check_env(&one(var(ENV_VALUE_MAX))).is_ok());
+        let e = check_env(&one(var(ENV_VALUE_MAX + 1))).unwrap_err();
+        assert!(
+            e.message.contains("K is longer than 32 KiB"),
+            "{}",
+            e.message
+        );
     }
 
     #[test]

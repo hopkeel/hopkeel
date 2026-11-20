@@ -87,6 +87,8 @@ fn command(path: &Path, prog: &str, args: &[String]) -> Command {
         .env("LC_ALL", "C")
         .env_remove("LD_PRELOAD")
         .env_remove("LD_LIBRARY_PATH")
+        .env_remove("DYLD_INSERT_LIBRARIES")
+        .env_remove("DYLD_LIBRARY_PATH")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

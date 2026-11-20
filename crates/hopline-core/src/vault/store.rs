@@ -585,7 +585,8 @@ impl Vault {
     }
 
     /// Each segment of `f` that names no folder yet is a new name, so it must pass
-    /// `validate_new_segment`; folders already in the vault keep whatever names they have.
+    /// `validate_new_segment` and must not differ only in case from a folder that exists; folders
+    /// already in the vault keep whatever names they have.
     fn check_new_folder(&self, f: &FolderPath) -> Result<()> {
         let segs = f.segments();
         for i in 0..segs.len() {
@@ -594,6 +595,17 @@ impl Vault {
                 || self.folders.keys().any(|g| g.segments().starts_with(pre));
             if !exists {
                 validate_new_segment(&segs[i])?;
+                // On a case-insensitive file system `Prod` and `prod` are one folder.
+                let p = FolderPath::new(pre.to_vec())?;
+                let mut all = self.hosts().map(|(g, _)| g).chain(self.folders.keys());
+                if let Some(g) = all.find(|g| under_any_case(g, &p)) {
+                    let have = FolderPath::new(g.segments()[..=i].to_vec())?;
+                    return Err(CoreError::Conflict(format!(
+                        "{} already exists as {}",
+                        folder_label(&p),
+                        folder_label(&have)
+                    )));
+                }
             }
         }
         Ok(())
@@ -1058,8 +1070,8 @@ impl Vault {
     /// Deletes folder `f` with everything in it as one commit: its hosts, nested folders' settings,
     /// the secrets those name (TOTP keys, proxy passwords), the hosts' own tunnels and the folders'
     /// tunnels. Conflict for the top level or when a file under `f` did not load (it would be left
-    /// behind); not found if `f` holds no host or settings. As for every batch, a failure part way
-    /// leaves what was already removed uncommitted.
+    /// behind); not found if `f` holds no host or settings. All or nothing: a failure part way writes
+    /// every removed file back.
     pub fn delete_folder(&mut self, f: &FolderPath) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
         if f.segments().is_empty() {
@@ -1331,7 +1343,7 @@ fn under_any_case(f: &FolderPath, base: &FolderPath) -> bool {
         && f.segments()
             .iter()
             .zip(base.segments())
-            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+            .all(|(a, b)| a == b || a.to_lowercase() == b.to_lowercase())
 }
 
 /// Refuses a copy list that names an item twice, or an item inside a listed folder: each would be

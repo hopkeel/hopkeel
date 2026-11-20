@@ -59,7 +59,7 @@ pub(crate) fn validate_segment(seg: &str) -> Result<()> {
 
 /// A folder name given now (new folder, rename, paste target, import): besides `validate_segment`,
 /// no control characters, no leading or trailing whitespace, no trailing dot, at most 128
-/// characters, and none of the names Windows reserves (CON, PRN, AUX, NUL, COM1–9, LPT1–9, with or
+/// characters, none of `< > " | ? *`, and none of the names Windows reserves (CON, PRN, AUX, NUL, COM1–9, LPT1–9, with or
 /// without an extension, any case), so the vault syncs to every platform.
 pub fn validate_new_segment(seg: &str) -> Result<()> {
     validate_segment(seg)?;
@@ -79,6 +79,8 @@ pub fn validate_new_segment(seg: &str) -> Result<()> {
         "starts or ends with a space"
     } else if seg.ends_with('.') {
         "ends with a dot"
+    } else if seg.contains(['<', '>', '"', '|', '?', '*']) {
+        "has a character Windows does not allow (< > \" | ? *)"
     } else if seg.chars().count() > 128 {
         "is longer than 128 characters"
     } else if reserved {
@@ -168,6 +170,12 @@ mod tests {
             "com1",
             "LPT9",
             "lpt3.log",
+            "what?",
+            "a|b",
+            "a<b",
+            "a>b",
+            "a\"b",
+            "a*",
             "",
             "a/b",
         ] {

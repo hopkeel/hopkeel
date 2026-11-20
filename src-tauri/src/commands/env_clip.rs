@@ -27,6 +27,8 @@ use crate::error::{AppError, Result};
 use crate::state::{blocking, guard, AppState};
 
 pub const CLEAR_AFTER: Duration = Duration::from_secs(30);
+/// The wait before trying a failed clear again.
+const RETRY_AFTER: Duration = Duration::from_secs(5);
 /// Copies come from a click on Copy; anything faster is refused, so a script can't pump values out.
 pub const MIN_GAP: Duration = Duration::from_millis(500);
 
@@ -200,6 +202,11 @@ pub fn on_timer(clip: &dyn Clip, pending: &Mutex<Pending>, n: u64) -> bool {
     clear_pending(clip, pending, Some(n))
 }
 
+/// Whether copy `n` is still the latest and not yet cleared (its timer's clear failed).
+fn still_ours(pending: &Mutex<Pending>, n: u64) -> bool {
+    guard(pending).last.is_some_and(|(m, _)| m == n)
+}
+
 /// At exit (RunEvent::Exit): clear a copy whose timer has not fired yet.
 pub fn on_exit(clip: &dyn Clip, pending: &Mutex<Pending>) {
     clear_pending(clip, pending, None);
@@ -249,8 +256,22 @@ pub async fn copy_env_value(
     })
     .await?;
     tauri::async_runtime::spawn(async move {
-        tokio::time::sleep(CLEAR_AFTER).await;
-        let _ = tauri::async_runtime::spawn_blocking(move || on_timer(&*clip, &PENDING, n)).await;
+        // A clear that fails (clipboard busy) is tried again a few times, then at exit.
+        let mut wait = CLEAR_AFTER;
+        for _ in 0..4 {
+            tokio::time::sleep(wait).await;
+            let c = clip.clone();
+            let again = tauri::async_runtime::spawn_blocking(move || {
+                on_timer(&*c, &PENDING, n);
+                still_ours(&PENDING, n)
+            })
+            .await
+            .unwrap_or(false);
+            if !again {
+                break;
+            }
+            wait = RETRY_AFTER;
+        }
     });
     Ok(())
 }
@@ -423,11 +444,15 @@ mod tests {
         assert!(!on_timer(&clip, &pending, n));
         assert_eq!(held(&clip), text("s3cret"));
         assert_eq!(guard(&pending).last, Some((n, fingerprint("s3cret"))));
+        // The timer tries again while the copy is still ours to clear.
+        assert!(still_ours(&pending, n));
+        assert!(!still_ours(&pending, n + 1));
         // The clipboard frees up; exit clears it.
         clip.3.store(false, std::sync::atomic::Ordering::Relaxed);
         on_exit(&clip, &pending);
         assert_eq!(held(&clip), Content::Empty);
         assert_eq!(guard(&pending).last, None);
+        assert!(!still_ours(&pending, n));
         // At exit too, a failed clear keeps it.
         clip.write_secret("again").unwrap();
         let m = guard(&pending).record(fingerprint("again"));

@@ -973,6 +973,30 @@ fn move_onto_a_folder_differing_only_in_case_is_conflict() {
 }
 
 #[test]
+fn a_new_folder_differing_only_in_case_from_a_sibling_is_conflict() {
+    let (d, mut v) = new_vault();
+    let a = host("A");
+    v.put_host(&folder(&["prod"]), a.clone()).unwrap();
+    v.put_host(&folder(&["été"]), host("E")).unwrap();
+    v.put_host(&folder(&["dev"]), host("D")).unwrap();
+    let before = commits(d.path());
+    let clash = |r: Result<Vec<PathBuf>, CoreError>| match r {
+        Err(CoreError::Conflict(m)) => assert!(m.contains("already exists"), "{m}"),
+        r => panic!("{r:?}"),
+    };
+    clash(v.put_host(&folder(&["Prod"]), host("B")));
+    clash(v.put_host(&folder(&["PROD", "web"]), host("B")));
+    clash(v.move_host(a.id, &folder(&["Dev"])));
+    clash(v.put_folder_settings(&folder(&["Prod"]), env_settings("K", "1")));
+    // Case folding is Unicode, not ASCII only.
+    clash(v.put_host(&folder(&["Été"]), host("B")));
+    clash(v.rename_folder(&folder(&["dev"]), "ÉTÉ"));
+    assert_eq!(commits(d.path()), before);
+    // A folder that exists in exact case is not new.
+    v.put_host(&folder(&["prod"]), host("C")).unwrap();
+}
+
+#[test]
 fn inheritance_follows_folder() {
     let (_d, mut v) = new_vault();
     let h = host("A");

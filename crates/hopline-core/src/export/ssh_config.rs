@@ -390,6 +390,15 @@ mod tests {
             self.v.put_host(&f, h).unwrap();
             id
         }
+        /// A folder name an old vault may hold but a new folder may not take (`*`, `"`): written
+        /// under another name, renamed on disk, then reloaded.
+        fn add_old(&mut self, f: &str, h: Host) -> EntityId {
+            let id = self.add(&["old"], h);
+            let root = self.dir.path().join("vault");
+            std::fs::rename(root.join("hosts/old"), root.join("hosts").join(f)).unwrap();
+            self.v = Vault::open(&root).unwrap();
+            id
+        }
         fn slug(&self, id: EntityId) -> String {
             self.v.host(id).unwrap().slug.clone()
         }
@@ -533,7 +542,7 @@ mod tests {
         let mut e = env();
         let mut ids = vec![];
         for (i, f) in ["Prod *", "a,b", "!x", "***"].iter().enumerate() {
-            ids.push(e.add(&[f], host("web", &format!("h{i}.example.com"))));
+            ids.push(e.add_old(f, host("web", &format!("h{i}.example.com"))));
         }
         let mut h = host("app", "app.example.com");
         h.jump = Some(vec![ids[1], ids[2]]);
@@ -554,7 +563,7 @@ mod tests {
         );
         assert!(!rep.text.contains("Host *"));
         // A quote in a folder name only matters when the name is derived from it.
-        let solo = e.add(&["say \"hi\""], host("solo", "s.example.com"));
+        let solo = e.add_old("say \"hi\"", host("solo", "s.example.com"));
         let rep = export_ssh_config(&e.v, &[solo]).unwrap();
         assert_eq!(rep.written, 1, "{:?}", rep.skipped);
         let dup = e.add(&["say \"hi\""], host("web", "d.example.com"));

@@ -168,6 +168,7 @@ pub enum EnvValue {
 }
 
 impl EnvValue {
+    /// The secret id of a sealed value; `None` for a plain one.
     pub fn sealed_id(&self) -> Option<EntityId> {
         match self {
             Self::Plain(_) => None,
