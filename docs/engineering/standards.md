@@ -536,7 +536,12 @@ A suppression uses the directive syntax and always carries a reason after `--`:
     where the item stays hoverable.
   - **Clipboard.** Where items can be moved or duplicated (hosts, folders, snippets, files), Cut,
     Copy and Paste work file-explorer style, with Cmd/Ctrl+X/C/V, instead of a "Move to…" dialog.
-    A cut item looks dimmed until it is pasted or Esc cancels.
+    A cut item looks dimmed until it is pasted or Esc cancels. A pasted copy gets new ids and its own
+    re-sealed secrets, but its jump hosts, identity and snippets still point at the originals (shared
+    references, not copies).
+  - **One list.** A surface's ⋯ menu and its context menu render from one item list
+    (`ui/src/app/ItemMenu.tsx`: `useItemMenu` + `ItemMenu`, through the one-menu registry); never a
+    second array of the same items.
   - **Terminal.** Copy, Paste, Select all, Clear, Find… only; the shell's own keys still win (A-06).
 
   **Why:** owner asked for right-click everywhere it is intuitive; one item list per surface keeps

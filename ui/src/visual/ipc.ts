@@ -314,6 +314,11 @@ const M2_SCENES = [
   "hosts-long",
   "status-run",
   "status-keys",
+  "menu-host",
+  "menu-folder",
+  "menu-key",
+  "menu-file",
+  "menu-card",
 ];
 const M2 = M2_SCENES.includes(SCENE);
 // hosts-long: a pathological 80-character label (ellipsis in the list, whole in its title).

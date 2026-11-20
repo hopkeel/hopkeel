@@ -70,6 +70,13 @@ const SCENES: [string, number, number, string?][] = [
   ["tabs-overflow", 900, 700],
   ["tabs-overflow", 720, 700],
   ["tabs-overflow-menu", 1367, 769],
+  // Task M (A-09): a right-click's context menu on each kind of surface, at the pointer, on whole pixels.
+  ["menu-host", 1400, 820],
+  ["menu-folder", 1400, 820],
+  ["menu-key", 1400, 820],
+  ["menu-file", 1400, 820],
+  ["menu-card", 1400, 820],
+  ["menu-host", 1367, 769],
 ];
 
 /** Findings looked at and kept on purpose (Task V report): printed, but they do not fail the run. */

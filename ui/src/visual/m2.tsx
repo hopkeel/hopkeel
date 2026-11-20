@@ -420,6 +420,57 @@ function tabsOverflow(scene: string): Scene {
   };
 }
 
+// ── A-09 (Task M): a right-click's context menu on a host row, a folder, a key row, a Files row and a rail card ─────
+function menus(scene: string): Scene {
+  const open = (
+    sel: string,
+    then: (el: HTMLElement) => void = (el) => rightClick(el),
+    pick?: (el: HTMLElement) => boolean,
+  ) => when<HTMLElement>(sel, then, pick);
+  const shown = (ready: () => void, sel = ".menu") => when(`${sel}[data-open]`, () => settled(ready));
+  if (scene === "menu-file") {
+    useUi.setState({ railOpen: false });
+    const id = st().open({ hostId: "h-prod-db" }, "prod-db");
+    up(id, ["bastion-eu", "db-jump", "prod-db"]);
+    const ctx = { tabId: id, hostId: "h-prod-db", backendId: null, route: null };
+    togglePane(ctx);
+    addView(ctx, "core.files");
+    return {
+      focus: id,
+      after: (ready) =>
+        open(
+          ".fv-row:not(.fv-headrow)",
+          (r) => (rightClick(r, r.getBoundingClientRect().left + 60), shown(ready, ".rcard-menu")),
+        ),
+    };
+  }
+  if (scene === "menu-key")
+    return {
+      focus: null,
+      after: (ready) =>
+        openKey(() =>
+          open('tr[aria-label="ops-2024"]', (r) => (rightClick(r, r.getBoundingClientRect().left + 80), shown(ready))),
+        ),
+    };
+  const row = '[role=row][aria-label^="prod-db-replica,"]';
+  return {
+    focus: null,
+    after: (ready) =>
+      open(row, (r) => {
+        if (scene === "menu-host") return (rightClick(r, r.getBoundingClientRect().left + 120), shown(ready));
+        if (scene === "menu-folder")
+          return open(
+            "[role=treeitem]",
+            (f) => (rightClick(f), shown(ready)),
+            (el) => (el.textContent ?? "").replace(/^\W+|\d+$/g, "").trim() === "lab",
+          );
+        // menu-card: the row's host fills the rail; its Host card's header takes the right-click.
+        r.click();
+        open(".rcard-head", (h) => (rightClick(h, h.getBoundingClientRect().left + 40), shown(ready, ".rcard-menu")));
+      }),
+  };
+}
+
 /** The M2 scene for `scene`, or null for an older board's scene. */
 export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("tabs-overflow")) return tabsOverflow(scene);
@@ -433,5 +484,6 @@ export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("keys-")) return keys(scene);
   if (scene.startsWith("clip-")) return clip(scene);
   if (scene === "hosts-long") return longName();
+  if (scene.startsWith("menu-")) return menus(scene);
   return null;
 }
