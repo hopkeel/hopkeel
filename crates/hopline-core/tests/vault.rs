@@ -2235,5 +2235,28 @@ mod signed {
             creator_of(v.policy(), s, &head, "secrets/none.age").unwrap(),
             None
         );
+
+        // An unsigned merge whose first parent lacks the secret (a pull) is not its creator.
+        let repo = git2::Repository::open(_d.path()).unwrap();
+        let added = repo
+            .find_commit(git2::Oid::from_str(&head.0).unwrap())
+            .unwrap();
+        let before = added.parent(0).unwrap();
+        let sig = git2::Signature::now("t", "t@t").unwrap();
+        let merge = repo
+            .commit(
+                None,
+                &sig,
+                &sig,
+                "merge",
+                &added.tree().unwrap(),
+                &[&before, &added],
+            )
+            .unwrap();
+        let merge = ChangeId(merge.to_string());
+        assert_eq!(
+            creator_of(v.policy(), s, &merge, &path).unwrap(),
+            Some(ks.person())
+        );
     }
 }

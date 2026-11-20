@@ -56,10 +56,7 @@ pub fn may_write(
                     return Ok(false);
                 };
                 let areas = match (tunnel.host, tunnel.folder) {
-                    (Some(h), _) => Index::of(t)?
-                        .host_folder(h)
-                        .and_then(host_area)
-                        .map(|a| vec![a]),
+                    (Some(h), _) => Index::of(t)?.host_areas(h),
                     (None, Some(f)) => folder_areas(p, f.segments()),
                     (None, None) => None,
                 };
@@ -150,7 +147,7 @@ fn own_devices_only(
 mod tests {
     use super::*;
     use crate::policy::fixture::*;
-    use crate::policy::{Role, ACCESS_FILE, MEMBERS_DIR, META_FILE};
+    use crate::policy::{Grant, Role, ACCESS_FILE, MEMBERS_DIR, META_FILE};
 
     /// May `who` change `path` from the world's tree to `after` (None: delete it)?
     fn may(w: &World, who: &Member, path: &str, after: Option<Vec<u8>>) -> bool {
@@ -205,6 +202,27 @@ mod tests {
             "keys/prod-key.toml",
             Some(touched(&w, "keys/prod-key.toml"))
         ));
+    }
+
+    #[test]
+    fn a_duplicated_host_id_does_not_hand_over_its_tunnels() {
+        let mut w = World::new();
+        // An editor on `aaa/` (sorts before `prod/`) adds a host reusing prod web's id.
+        w.policy.grants.push(Grant {
+            person: w.staging.id,
+            area: "aaa/".into(),
+            level: Level::Editor,
+        });
+        let dup = w.tree["hosts/prod/web.toml"].clone();
+        assert!(may(&w, &w.staging, "hosts/aaa/web.toml", Some(dup.clone())));
+        w.tree.insert("hosts/aaa/web.toml".into(), dup);
+        let path = "tunnels/web-db.toml";
+        assert!(!may(&w, &w.staging, path, Some(touched(&w, path))));
+        assert!(!may(&w, &w.staging, path, None));
+        // A tunnel whose host is nowhere is admins only.
+        w.tree.remove("hosts/aaa/web.toml");
+        w.tree.remove("hosts/prod/web.toml");
+        assert!(!may(&w, &w.prod, path, Some(touched(&w, path))));
     }
 
     #[test]

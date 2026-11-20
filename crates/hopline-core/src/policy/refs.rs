@@ -90,11 +90,16 @@ impl Index {
         Ok(idx)
     }
 
-    pub(super) fn host_folder(&self, id: EntityId) -> Option<&[String]> {
-        self.hosts
+    /// The areas of every host file carrying `id` (a duplicated id may sit in several folders);
+    /// None when there is none or any of them is admins only.
+    pub(super) fn host_areas(&self, id: EntityId) -> Option<Vec<String>> {
+        let areas: Option<Vec<String>> = self
+            .hosts
             .iter()
-            .find(|(_, h)| h.id == id)
-            .map(|(f, _)| f.as_slice())
+            .filter(|(_, h)| h.id == id)
+            .map(|(f, _)| host_area(f))
+            .collect();
+        areas.filter(|a| !a.is_empty())
     }
 
     /// What `n` points at directly.

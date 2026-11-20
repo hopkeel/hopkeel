@@ -57,7 +57,7 @@ pub fn readers_of(
 }
 
 /// The person whose signed change most recently added `path` as of `at`: the newest change in
-/// which the file appears (absent from its first parent). None when that change carries no
+/// which the file appears and none of its parents has it. None when that change carries no
 /// manifest, or one whose signature does not verify against the device `p` lists for it.
 pub fn creator_of(
     p: &Policy,
@@ -69,10 +69,11 @@ pub fn creator_of(
         if store.read_at(c, path)?.is_none() {
             continue;
         }
-        let existed = match store.parents(c)?.first() {
-            Some(parent) => store.read_at(parent, path)?.is_some(),
-            None => false,
-        };
+        // Added here only if no parent had it: a merge that brings it in is not its creator.
+        let mut existed = false;
+        for parent in store.parents(c)? {
+            existed |= store.read_at(&parent, path)?.is_some();
+        }
         if existed {
             continue;
         }
