@@ -1,0 +1,119 @@
+import type { ReactNode } from "react";
+import { useLocalInfo } from "../features/local/local";
+import { useHostOs } from "../features/os/osCache";
+import { osGlyph, osName } from "../features/os/osGlyph";
+import { OsMark } from "../features/os/OsGlyph";
+import { conflictCount, useFiles } from "../features/files/useSftp";
+import type { ThemeId } from "../features/terminal/themes";
+import { useTermTheme } from "../features/terminal/useTermTheme";
+import { useHosts } from "../state/hosts";
+import { useBroadcast } from "../features/panes/Broadcast";
+import { useFocused } from "../features/panes/panes";
+import { isTabPinned, useSessions } from "../state/sessions";
+import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle } from "./tabInfo";
+
+/** What a tab shows, for its tab in the strip and its row in the "+N" menu. */
+export type TabFaceProps = {
+  label: string;
+  /** What the session is running, after the label in dim text; it truncates before the label does. */
+  program?: string | null;
+  lead?: ReactNode;
+  env?: "PROD" | "STG" | null;
+  /** Broadcast input is on in this tab: a "Broadcast" tag in the attention amber. */
+  broadcast?: boolean;
+  /** A background tab waits on the user (P23: a transfer conflict): an amber dot and a description. */
+  attention?: boolean;
+};
+
+/** Lead mark, label, program, env tag and the Broadcast / attention marks: the inside of a tab. */
+export function TabFace({ label, program, lead, env, broadcast, attention }: Readonly<TabFaceProps>) {
+  return (
+    <>
+      {lead}
+      <span className="tab-name">{label}</span>
+      {program && <span className="tab-prog">· {program}</span>}
+      {env && (
+        <span className="env" data-env={env}>
+          {env}
+        </span>
+      )}
+      {broadcast && <span className="env tab-bc">Broadcast</span>}
+      {attention && <span className="tab-attn" aria-hidden="true" />}
+    </>
+  );
+}
+
+export type SessionView = TabFaceProps & {
+  pinned: boolean;
+  /** Accessible name: the content alone would run words together (status dot + title + env). */
+  name: string;
+  termTheme?: ThemeId;
+};
+
+/**
+ * A session tab's face: its focused pane's session and its host's env tag. A pinned tab shows a pin and stays compact
+ * (no program). A known OS replaces the status dot with its glyph, the state riding on it as a badge; unknown keeps
+ * the plain dot. `active` silences the attention mark. Null once the session is gone.
+ */
+export function useSessionView(id: string, active: boolean): SessionView | null {
+  // A split tab shows its focused pane; attention and pinned belong to the tab.
+  const sid = useFocused(id) ?? id;
+  const s = useSessions((x) => x.sessions[sid]);
+  const pinned = useSessions((x) => isTabPinned(x.sessions, id));
+  const broadcast = useBroadcast(id).length > 0;
+  const waiting = useFiles((x) => conflictCount(x.rows, id) > 0);
+  const program = useProgramTitle(sid);
+  const termTheme = useTermTheme(sid, null);
+  const hostId = s?.hostId;
+  const env = useHosts((h) => {
+    const host = hostId ? h.hosts.find((x) => x.id === hostId) : undefined;
+    return host ? envTag(host.tags) : null;
+  });
+  const cached = useHostOs(hostId);
+  const localOs = useLocalInfo((x) => x.info?.os ?? null);
+  if (!s) return null;
+  const st = sessionStatus(s);
+  const os = s.target.local ? localOs : (s.os ?? cached ?? null);
+  const glyph = osGlyph(os);
+  const osText = os && glyph.shape !== "unknown" ? osName(os) : null;
+  const state = STATUS_LABEL[st];
+  return {
+    pinned,
+    termTheme,
+    attention: waiting && !active,
+    label: s.title,
+    // A pinned tab stays compact: its program shows on hover (the route card) and in its name only.
+    program: pinned ? null : program,
+    lead: (
+      <>
+        {pinned && <PinIcon />}
+        {osText ? (
+          <OsMark glyph={glyph} label={`${osText}, ${state.toLowerCase()}`} state={st} />
+        ) : (
+          <span className="dot" role="img" aria-label={state} data-state={st} />
+        )}
+      </>
+    ),
+    env,
+    broadcast,
+    name:
+      osText || program
+        ? [pinned && "Pinned", s.title, program, osText, state.toLowerCase(), env].filter(Boolean).join(", ") +
+          (broadcast ? ", broadcast on" : "")
+        : [pinned && "Pinned", state, s.title, env, broadcast && "Broadcast"].filter(Boolean).join(" "),
+  };
+}
+
+const PinIcon = () => (
+  <svg className="tab-pin" width="12" height="12" viewBox="0 0 12 12" role="img" aria-label="Pinned">
+    <path
+      // A vertical push-pin: flat head bar, tapered body flaring to a collar, needle; caps stay >= 1px inside the box.
+      d="M3.5 1.6h5M4.5 1.6v2.9l-2 2h7l-2-2v-2.9M6 6.5v3.9"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinejoin="round"
+      strokeLinecap="round"
+    />
+  </svg>
+);

@@ -493,6 +493,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | Search | magnifier | icon (title-bar search is the pill) |
   | Filter | funnel | icon |
   | More actions | ⋯ | icon, opens a menu (menu items are text) |
+  | Tabs that do not fit (title bar) | — | text `+N` (rule 4), `aria-label` "N more tabs", opens a menu of those tabs |
   | Maximize / restore a region | ⤢ / ⤡ | icon |
   | View toggle (list / grid) | rows / grid | icon, `aria-pressed` |
   | Show / hide hidden items | eye / eye with slash | icon, aria-pressed |

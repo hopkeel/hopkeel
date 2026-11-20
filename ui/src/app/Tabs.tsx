@@ -1,22 +1,15 @@
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { useShallow } from "zustand/shallow";
-import { useLocalInfo } from "../features/local/local";
-import { useHostOs } from "../features/os/osCache";
-import { osGlyph, osName } from "../features/os/osGlyph";
-import { OsMark } from "../features/os/OsGlyph";
-import { conflictCount, useFiles } from "../features/files/useSftp";
 import { THEMES, termFrame, type ThemeId } from "../features/terminal/themes";
-import { useTermTheme } from "../features/terminal/useTermTheme";
-import { useHosts } from "../state/hosts";
-import { useBroadcast } from "../features/panes/Broadcast";
-import { useFocused } from "../features/panes/panes";
 import { isTabPinned, tabIds, useSessions } from "../state/sessions";
 import { tabOrder } from "../state/tabs";
 import { claimMenu, releaseMenu, viaBackdrop } from "./menus";
 import { CLOSE_KEY, IS_MAC } from "./platform";
 import { RouteCard } from "./RouteCard";
 import { TabMenu, type TabMenuTarget } from "./TabMenu";
-import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle } from "./tabInfo";
+import { MoreTabs } from "./MoreTabs";
+import { useTabOverflow } from "./tabFit";
+import { TabFace, useSessionView, type TabFaceProps } from "./tabView";
 import "./app.css";
 import { Icon, IconButton } from "./icons";
 
@@ -34,6 +27,10 @@ export const isToolId = (id: string): id is ToolId => Object.prototype.hasOwnPro
 /** Cmd+1 on macOS, Ctrl+1 elsewhere. */
 export const isHostsShortcut = (e: globalThis.KeyboardEvent) =>
   e.key === "1" && (IS_MAC ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey);
+
+/** Ctrl+Tab (Ctrl+Shift+Tab back) on every platform, as in browsers. */
+export const isNextTabShortcut = (e: globalThis.KeyboardEvent) =>
+  e.key === "Tab" && e.ctrlKey && !e.metaKey && !e.altKey;
 
 /** Cmd+I on macOS, Ctrl+Alt+I elsewhere (Ctrl+Shift+I opens the webview devtools). */
 export const isRailShortcut = (e: globalThis.KeyboardEvent) =>
@@ -73,6 +70,10 @@ export function Tabs({
   const ids = useSessions(useShallow((s) => tabOrder(s.sessions)));
   const pinned = useSessions(useShallow((s) => tabIds(s.sessions).filter((id) => isTabPinned(s.sessions, id))));
   const rest = ids.slice(pinned.length);
+  const order = [HOSTS, ...pinned, ...tools, ...rest];
+  // Tabs that do not fit before the title-bar actions sit in "+N", mounted but out of the strip.
+  const { strip, hidden } = useTabOverflow(order, active);
+  const over = (id: string) => hidden.includes(id);
   // The tab whose context menu is (or was last) open; kept after closing so focus can return to it.
   const [menu, setMenu] = useState<TabMenuTarget | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
@@ -100,7 +101,7 @@ export function Tabs({
 
   function onKey(e: KeyboardEvent) {
     if (!list.current) return;
-    const tabs = [...list.current.querySelectorAll<HTMLElement>('[role="tab"]')];
+    const tabs = [...list.current.querySelectorAll<HTMLElement>('.tab-wrap:not([data-over]) [role="tab"]')];
     const i = tabs.findIndex((x) => x === document.activeElement);
     const focused = tabs[i]?.dataset.tab;
     if ((e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) && focused && ids.includes(focused)) {
@@ -125,7 +126,13 @@ export function Tabs({
     setMenuOpen(true);
   }
   // A tab's own click (and Enter/Space, which click it) activates; arrows select through onKey above.
-  const common = (id: string) => ({ id, active: active === id, onSelect: onActivate, onClose: () => onClose(id) });
+  const common = (id: string) => ({
+    id,
+    active: active === id,
+    over: over(id),
+    onSelect: onActivate,
+    onClose: () => onClose(id),
+  });
   const session = (id: string) => (
     <SessionTab
       key={id}
@@ -136,34 +143,24 @@ export function Tabs({
       onMenu={() => openMenu(id)}
     />
   );
+  const lastPinned = pinned[pinned.length - 1];
   return (
-    <>
+    <div className="tabstrip" ref={strip} data-tauri-drag-region>
       {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- roving tabindex: each tab is focusable, the tablist itself is not (APG tabs) */}
-      <div
-        className="tablist"
-        role="tablist"
-        aria-label="Tabs"
-        ref={list}
-        onKeyDown={onKey}
-        onScroll={hide}
-        // The strip's scrollbar is hidden (it would not fit the 40px bar), so a vertical wheel scrolls it sideways.
-        onWheel={(e) => {
-          if (list.current) list.current.scrollLeft += e.deltaY;
-        }}
-      >
+      <div className="tablist" role="tablist" aria-label="Tabs" ref={list} onKeyDown={onKey}>
         <Tab {...common(HOSTS)} onClose={undefined} label="Hosts" lead={<HomeIcon />} />
         {pinned.map(session)}
-        {pinned.length > 0 && <span className="tab-divider" aria-hidden="true" />}
+        {lastPinned && <span className="tab-divider" aria-hidden="true" data-over={over(lastPinned) || undefined} />}
         {tools.map((id) => (
-          <Tab
-            key={id}
-            {...common(id)}
-            label={TOOLS[id]}
-            lead={id === "tool:settings" ? <Icon name="settings" /> : undefined}
-          />
+          <Tab key={id} {...common(id)} label={TOOLS[id]} lead={toolIcon(id)} />
         ))}
         {rest.map(session)}
       </div>
+      <MoreTabs
+        hidden={hidden}
+        tool={(id) => (isToolId(id) ? { label: TOOLS[id], lead: toolIcon(id) } : null)}
+        onActivate={onActivate}
+      />
       <IconButton icon="add" label="New tab" bar className="new-tab" onClick={onNew} />
       <TabMenu
         menu={menu}
@@ -179,27 +176,22 @@ export function Tabs({
       {peek && !menuOpen && ids.includes(peek.id) && (
         <RouteCard id={`route-${peek.id}`} tabId={peek.id} top={peek.top} left={peek.left} />
       )}
-    </>
+    </div>
   );
 }
 
-type TabProps = {
+const toolIcon = (id: ToolId) => (id === "tool:settings" ? <Icon name="settings" /> : undefined);
+
+type TabProps = TabFaceProps & {
   id: string;
-  label: string;
-  /** What the session is running, after the label in dim text; it truncates before the label does. */
-  program?: string | null;
   active: boolean;
-  lead?: ReactNode;
-  env?: "PROD" | "STG" | null;
+  /** In "+N": kept mounted (and measured) but out of the strip. */
+  over?: boolean;
   /** Accessible name when the content alone would run words together (status dot + title + env). */
   name?: string;
   /** A session tab's terminal theme: while active, the tab takes its frame and merges into the terminal. */
   termTheme?: ThemeId;
   describedBy?: string;
-  /** Broadcast input is on in this tab: a "Broadcast" tag in the attention amber. */
-  broadcast?: boolean;
-  /** A background tab waits on the user (P23: a transfer conflict): an amber dot and a description. */
-  attention?: boolean;
   onSelect: (id: string) => void;
   onClose?: () => void;
   onPeek?: (el: Element | null) => void;
@@ -207,89 +199,36 @@ type TabProps = {
   onMenu?: () => void;
 };
 
-/**
- * A session's tab: selects only its focused pane's session and its host's env tag. A pinned tab shows a pin and has no ×.
- * A broadcasting tab shows a "Broadcast" tag.
- * A known OS replaces the status dot with its glyph, the state riding on it as a badge; unknown keeps the plain dot.
- */
+/** A session's tab (tabView's useSessionView): a pinned tab shows a pin and has no ×. */
 function SessionTab({
   onClose,
   ...p
 }: Readonly<Omit<TabProps, "label" | "program" | "lead" | "env" | "name" | "termTheme" | "attention" | "broadcast">>) {
-  // A split tab shows its focused pane; attention and pinned belong to the tab.
-  const sid = useFocused(p.id) ?? p.id;
-  const s = useSessions((x) => x.sessions[sid]);
-  const pinned = useSessions((x) => isTabPinned(x.sessions, p.id));
-  const broadcast = useBroadcast(p.id).length > 0;
-  const waiting = useFiles((x) => conflictCount(x.rows, p.id) > 0);
-  const program = useProgramTitle(sid);
-  const termTheme = useTermTheme(sid, null);
-  const hostId = s?.hostId;
-  const env = useHosts((h) => {
-    const host = hostId ? h.hosts.find((x) => x.id === hostId) : undefined;
-    return host ? envTag(host.tags) : null;
-  });
-  const cached = useHostOs(hostId);
-  const localOs = useLocalInfo((x) => x.info?.os ?? null);
-  if (!s) return null;
-  const st = sessionStatus(s);
-  const os = s.target.local ? localOs : (s.os ?? cached ?? null);
-  const glyph = osGlyph(os);
-  const osText = os && glyph.shape !== "unknown" ? osName(os) : null;
-  const state = STATUS_LABEL[st];
-  return (
-    <Tab
-      {...p}
-      onClose={pinned ? undefined : onClose}
-      termTheme={termTheme}
-      attention={waiting && !p.active}
-      label={s.title}
-      // A pinned tab stays compact: its program shows on hover (the route card) and in its name only.
-      program={pinned ? null : program}
-      lead={
-        <>
-          {pinned && <PinIcon />}
-          {osText ? (
-            <OsMark glyph={glyph} label={`${osText}, ${state.toLowerCase()}`} state={st} />
-          ) : (
-            <span className="dot" role="img" aria-label={state} data-state={st} />
-          )}
-        </>
-      }
-      env={env}
-      broadcast={broadcast}
-      name={
-        osText || program
-          ? [pinned && "Pinned", s.title, program, osText, state.toLowerCase(), env].filter(Boolean).join(", ") +
-            (broadcast ? ", broadcast on" : "")
-          : [pinned && "Pinned", state, s.title, env, broadcast && "Broadcast"].filter(Boolean).join(" ")
-      }
-    />
-  );
+  const v = useSessionView(p.id, p.active);
+  if (!v) return null;
+  const { pinned, ...face } = v;
+  return <Tab {...p} {...face} onClose={pinned ? undefined : onClose} />;
 }
 
 function Tab({
   id,
-  label,
-  program,
   active,
-  lead,
-  env,
+  over,
   name,
   termTheme,
   describedBy,
-  attention,
-  broadcast,
   onSelect,
   onClose,
   onPeek,
   onUnpeek,
   onMenu,
+  ...face
 }: Readonly<TabProps>) {
   return (
     <span
       className="tab-wrap"
       data-active={active}
+      data-over={over || undefined}
       // Inactive terminal tabs keep the app's tab style; only the active one takes the terminal's token set.
       data-term-scheme={active && termTheme ? THEMES[termTheme].scheme : undefined}
       style={termTheme && termFrame(termTheme)}
@@ -303,7 +242,7 @@ function Tab({
         aria-label={name}
         aria-describedby={describedBy}
         // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- ARIA 1.3 aria-description (ruling P23); the rule's table predates it
-        aria-description={attention ? "Waiting for your answer" : undefined}
+        aria-description={face.attention ? "Waiting for your answer" : undefined}
         tabIndex={active ? 0 : -1}
         className="tab"
         onClick={() => onSelect(id)}
@@ -320,21 +259,12 @@ function Tab({
         onFocus={(e) => onPeek?.(e.currentTarget.parentElement)}
         onBlur={onUnpeek}
       >
-        {lead}
-        <span className="tab-name">{label}</span>
-        {program && <span className="tab-prog">· {program}</span>}
-        {env && (
-          <span className="env" data-env={env}>
-            {env}
-          </span>
-        )}
-        {broadcast && <span className="env tab-bc">Broadcast</span>}
-        {attention && <span className="tab-attn" aria-hidden="true" />}
+        <TabFace {...face} />
       </button>
       {onClose && (
         <IconButton
           icon="close"
-          label={`Close ${label}`}
+          label={`Close ${face.label}`}
           shortcut={CLOSE_KEY}
           bar
           className="tab-x"
@@ -348,19 +278,5 @@ function Tab({
 const HomeIcon = () => (
   <svg width="14" height="14" viewBox="0 0 14 14" aria-hidden="true">
     <path d="M2 6.5 7 2.5l5 4V12H2z" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" />
-  </svg>
-);
-
-const PinIcon = () => (
-  <svg className="tab-pin" width="12" height="12" viewBox="0 0 12 12" role="img" aria-label="Pinned">
-    <path
-      // A vertical push-pin: flat head bar, tapered body flaring to a collar, needle; caps stay >= 1px inside the box.
-      d="M3.5 1.6h5M4.5 1.6v2.9l-2 2h7l-2-2v-2.9M6 6.5v3.9"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.2"
-      strokeLinejoin="round"
-      strokeLinecap="round"
-    />
   </svg>
 );

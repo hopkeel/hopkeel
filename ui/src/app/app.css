@@ -4,7 +4,8 @@
   flex-direction: column;
   background: var(--ground);
 }
-/* Title bar: 40px, tabs sit on its bottom edge. Only the tab strip scrolls; the pill and window buttons never move off. */
+/* Title bar: 40px, tabs sit on its bottom edge. The tab strip takes the room the pill and window buttons leave, less
+   24 px; tabs that do not fit collapse into "+N" (tabFit.ts). Nothing scrolls. */
 /* An open dialog sets body pointer-events: none (below); the frame stays usable (drag, window buttons)
    while the tabs and actions do not, so nothing closes a session under a prompt. */
 .titlebar {
@@ -34,17 +35,43 @@
   height: 34px;
   flex-shrink: 0;
 }
+/* Tabs, "+N" and New tab. A zero basis: its width is the bar's free room, never its content's, so measuring it
+   cannot feed back into the fit. Its empty end is drag region. */
+.tabstrip {
+  display: flex;
+  align-items: flex-end;
+  align-self: stretch;
+  flex: 1 1 0;
+  gap: 2px;
+  min-width: 0;
+}
+/* The strip has the free room, so the fill is only the 24 px gap before the actions. */
+.tabstrip + .bar-fill {
+  flex: 0 0 24px;
+}
 .tablist {
   display: flex;
   align-items: flex-end;
   gap: 2px;
   min-width: 0;
-  overflow-x: auto;
-  overflow-y: hidden;
-  scrollbar-width: none;
+  overflow: hidden;
 }
-.tablist::-webkit-scrollbar {
-  display: none;
+/* In "+N": mounted and measured (a title change can bring it back), out of flow and unseen. */
+.tablist > [data-over] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+.tablist > [data-over] .tab-x {
+  visibility: hidden;
+}
+/* Only Hosts, the active tab and "+N" left, and still too wide: the active tab gives way with an ellipsis. */
+.tabstrip:not([data-measuring]) .tab-wrap[data-active="true"],
+.tabstrip:not([data-measuring]) .tab-wrap[data-active="true"] .tab {
+  flex-shrink: 1;
+  min-width: 0;
 }
 .tab-wrap {
   --osg-cut: var(--bar);
@@ -346,6 +373,46 @@
 .new-tab {
   margin: 0 0 2px 4px;
 }
+/* "+N": the tabs that do not fit, as text (A-08 rule 4); board ChromeStates "Overflow · +N". */
+.tov {
+  display: flex;
+  align-self: flex-end;
+  flex-shrink: 0;
+  margin: 0 0 3px 2px;
+}
+.tov-more {
+  box-sizing: border-box;
+  height: 28px;
+  min-width: 30px;
+  padding: 0 9px;
+  background: transparent;
+  color: var(--text-dim);
+  border: 1px solid transparent;
+  border-radius: 7px;
+  font: 500 12.5px var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.tov-more:hover,
+.tov-more[aria-expanded="true"] {
+  border-color: var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+.tov-more:focus-visible {
+  outline-offset: -2px;
+}
+/* A hidden tab's row: its tab's face, left to right, the program and tags after the label. */
+.tov-menu {
+  width: auto;
+  min-width: 230px;
+  max-width: 360px;
+}
+.tov-mi {
+  justify-content: flex-start;
+  gap: 7px;
+  white-space: nowrap;
+}
 /* P23: a transfer waits on a conflict answer. Amber as the PROD chip (board palette). */
 .attn-pill {
   flex-shrink: 0;
@@ -374,7 +441,7 @@
   align-self: stretch;
   min-width: 8px;
 }
-/* Never shrinks: the tab strip gives way (and scrolls) first; the window's minWidth keeps all of this on screen. */
+/* Never shrinks: the tab strip gives way (into "+N") first; the window's minWidth keeps all of this on screen. */
 .bar-actions {
   display: flex;
   align-items: center;
@@ -462,7 +529,7 @@ body:has([role="dialog"][data-open]) {
 body:has([role="dialog"][data-open]) :is([role="dialog"][data-open], .dlg-overlay) {
   pointer-events: auto;
 }
-body:has([role="dialog"][data-open]) :is(.tablist, .new-tab, .bar-actions) {
+body:has([role="dialog"][data-open]) :is(.tablist, .tov, .new-tab, .bar-actions) {
   pointer-events: none;
 }
 /* PanelBoundary's fallback: one panel (a tab, the rail, the prompt host) failed to render. */

@@ -1,0 +1,128 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+
+vi.mock("../features/terminal/TerminalView", () => ({ TerminalView: () => null }));
+vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => null }));
+import { useSessions } from "../state/sessions";
+import { setActive, useUi } from "../state/ui";
+import { Shell } from "./App";
+
+// jsdom has no layout: every tab is 100 px wide (+2 gap), New tab 30, "+N" 34; the strip is `room` px.
+let room = 0;
+const offset = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
+const client = Object.getOwnPropertyDescriptor(Element.prototype, "clientWidth");
+let ids: string[] = [];
+beforeEach(() => {
+  room = 700;
+  Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
+    configurable: true,
+    get(this: HTMLElement) {
+      if (this.classList.contains("tab-wrap")) return 100;
+      if (this.classList.contains("new-tab")) return 30;
+      return this.classList.contains("tov") ? 34 : 0;
+    },
+  });
+  Object.defineProperty(Element.prototype, "clientWidth", {
+    configurable: true,
+    get(this: Element) {
+      return this.classList.contains("tabstrip") ? room : 0;
+    },
+  });
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      observe() {}
+      disconnect() {}
+    },
+  );
+  useSessions.setState({ sessions: {} });
+  const s = useSessions.getState();
+  ids = Array.from({ length: 10 }, (_, i) => s.open({ quick: `u@h${i}` }, `host-${i}`));
+});
+afterEach(() => {
+  if (offset) Object.defineProperty(HTMLElement.prototype, "offsetWidth", offset);
+  if (client) Object.defineProperty(Element.prototype, "clientWidth", client);
+  vi.unstubAllGlobals();
+});
+
+const frame = () => act(() => new Promise((r) => requestAnimationFrame(() => r(undefined))));
+const over = (id: string) => document.getElementById(`tab-${id}`)?.parentElement?.hasAttribute("data-over");
+const more = () => screen.getByRole("button", { name: /more tabs$/ });
+
+it("with more tabs than room, the right ones collapse into +N; the active one stays visible", async () => {
+  // 700 - 30 (New tab) = 670 of room, less +N: Hosts and four tabs at 102 each, then the active one.
+  render(<Shell />);
+  await frame();
+  const active = ids[9] ?? "";
+  expect(useUi.getState().active).toBe(active);
+  expect(over(active)).toBe(false);
+  const hidden = ids.filter(over);
+  expect(hidden).toEqual(ids.slice(4, 9));
+  expect(more()).toHaveTextContent("+5");
+  expect(more()).toHaveAttribute("aria-label", "5 more tabs");
+  expect(more()).toHaveAttribute("title", "5 more tabs");
+  expect(more()).toHaveAttribute("aria-haspopup", "menu");
+});
+
+it("everything fits: no +N", async () => {
+  room = 2000;
+  render(<Shell />);
+  await frame();
+  expect(screen.queryByRole("button", { name: /more tabs$/ })).toBeNull();
+  expect(ids.some(over)).toBe(false);
+});
+
+it("+N lists the hidden tabs in order; choosing one activates it and brings it into view", async () => {
+  render(<Shell />);
+  await frame();
+  await userEvent.click(more());
+  const menu = await screen.findByRole("menu", { name: "More tabs" });
+  const rows = within(menu).getAllByRole("menuitem");
+  expect(rows.map((r) => r.textContent)).toEqual(["host-4", "host-5", "host-6", "host-7", "host-8"]);
+  await userEvent.click(rows[1] as HTMLElement); // as: getAllByRole found five
+  expect(useUi.getState().active).toBe(ids[5]);
+  await frame();
+  expect(over(ids[5] ?? "")).toBe(false);
+  expect(over(ids[9] ?? "")).toBe(true);
+});
+
+it("Ctrl+Tab cycles through every tab, hidden ones included; Ctrl+Shift+Tab goes back", async () => {
+  act(() => setActive(ids[4] ?? ""));
+  render(<Shell />);
+  await frame();
+  expect(over(ids[5] ?? "")).toBe(true);
+  fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+  expect(useUi.getState().active).toBe(ids[5]);
+  fireEvent.keyDown(window, { key: "Tab", ctrlKey: true, shiftKey: true });
+  fireEvent.keyDown(window, { key: "Tab", ctrlKey: true, shiftKey: true });
+  expect(useUi.getState().active).toBe(ids[3]);
+  act(() => setActive(ids[9] ?? ""));
+  fireEvent.keyDown(window, { key: "Tab", ctrlKey: true });
+  expect(useUi.getState().active).toBe("hosts");
+});
+
+it("arrow keys skip the hidden tabs", async () => {
+  act(() => setActive(ids[4] ?? ""));
+  render(<Shell />);
+  await frame();
+  screen.getByRole("tab", { name: /host-4/ }).focus();
+  // host-5 to host-9 are in +N: the next tab in the strip is Hosts again.
+  await userEvent.keyboard("{ArrowRight}");
+  expect(screen.getByRole("tab", { name: /Hosts/ })).toHaveFocus();
+});
+
+it("one menu at a time: a right-click on a tab closes +N and opens the tab's menu; Shift+F10 opens it too", async () => {
+  render(<Shell />);
+  await frame();
+  await userEvent.click(more());
+  await screen.findByRole("menu", { name: "More tabs" });
+  fireEvent.contextMenu(screen.getByRole("tab", { name: /host-1/ }));
+  await vi.waitFor(() => expect(screen.queryByRole("menu", { name: "More tabs" })).toBeNull());
+  expect(await screen.findByRole("menu", { name: "Tab actions" })).toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await vi.waitFor(() => expect(screen.queryByRole("menu", { name: "Tab actions" })).toBeNull());
+  screen.getByRole("tab", { name: /host-9/ }).focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  expect(await screen.findByRole("menu", { name: "Tab actions" })).toBeInTheDocument();
+});

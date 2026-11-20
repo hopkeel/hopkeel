@@ -156,7 +156,7 @@
     }
     inter.forEach(function (el) {
       put(el.parentElement, el);
-      var bar = el.closest(".ht-bar");
+      var bar = el.closest(".ht-bar, .titlebar");
       if (bar) put(bar, el);
     });
     var seen = new Set();
@@ -454,6 +454,25 @@
       tabs.forEach(function (t) {
         var h = t.getBoundingClientRect().height;
         if (Math.abs(h - th) > 1) add("TITLEBAR", t, "tab height " + h + "px, others " + th + "px");
+      });
+    });
+    // 5b. The app's title bar: tabs, "+N" and New tab end 24 px before the actions (pill, buttons), and the strip
+    // never cuts a tab off (the active one gives way with an ellipsis instead).
+    [].forEach.call(root.querySelectorAll(".titlebar"), function (bar) {
+      var acts = [].filter.call(bar.querySelectorAll(".bar-actions > *"), vis);
+      var edge = Math.min.apply(
+        null,
+        acts.map(function (a) {
+          return a.getBoundingClientRect().left;
+        }),
+      );
+      [].filter.call(bar.querySelectorAll("[role=tab], .tov-more, .new-tab"), vis).forEach(function (el) {
+        var r = el.getBoundingClientRect(),
+          c = clipRect(el);
+        if (acts.length && r.right > edge - 24 + 0.5)
+          add("TABSTRIP", el, "ends " + (edge - r.right).toFixed(1) + "px before the title-bar actions, 24 needed");
+        if (c.right - c.left < r.width - 1)
+          add("TABSTRIP", el, "cut off: " + Math.round(c.right - c.left) + " of " + Math.round(r.width) + "px shown");
       });
     });
     // class clash: a board rule without "ht-" in its selector that matches a title-bar element carrying an ht-* class

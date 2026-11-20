@@ -398,8 +398,32 @@ function toasts(): Scene {
   };
 }
 
+// ── Tab overflow (Task O): 14 session tabs in the real title bar, the active one late; +N holds the rest ───────────
+function tabsOverflow(scene: string): Scene {
+  const hosts: [string, string][] = [
+    ["h-prod-db", "prod-db"],
+    ["h-staging", "staging-web"],
+    ["h-replica", "db-replica"],
+    ["h-edge", "edge-switch"],
+  ];
+  const ids = hosts.map(([hostId, label]) => st().open({ hostId }, label));
+  for (let i = 1; i <= 10; i++) ids.push(st().open({ quick: `deploy@web-${i}` }, `web-${String(i).padStart(2, "0")}`));
+  ids.forEach((id) => up(id, ["bastion-eu"]));
+  st().setPinned(ids[0] ?? "", true);
+  const focus = ids[11] ?? null;
+  return {
+    focus,
+    after: (ready) =>
+      when<HTMLButtonElement>(".tov-more", (more) => {
+        if (scene === "tabs-overflow-menu") more.click();
+        when(scene === "tabs-overflow-menu" ? ".tov-menu" : ".tov-more", () => settled(ready));
+      }),
+  };
+}
+
 /** The M2 scene for `scene`, or null for an older board's scene. */
 export function m2Scene(scene: string): Scene | null {
+  if (scene.startsWith("tabs-overflow")) return tabsOverflow(scene);
   if (scene === "fields") return fields();
   if (scene === "toasts") return toasts();
   if (scene.startsWith("flyover-")) return flyover(scene);

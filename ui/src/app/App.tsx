@@ -31,7 +31,7 @@ import { Icon } from "./icons";
 import "../state/reconnect";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the built-in side views (core.files)
 import "../features/files/register";
-import { activateTab, restoreTabs, selectTab } from "../state/tabs";
+import { activateTab, restoreTabs, selectTab, tabOrder } from "../state/tabs";
 import { onOpenEditor, requestEditor, setActive, toggleRail, useUi } from "../state/ui";
 import {
   HOSTS,
@@ -40,6 +40,7 @@ import {
   isCloseTabShortcut,
   isRailShortcut,
   isHostsShortcut,
+  isNextTabShortcut,
   isPaletteShortcut,
   type ToolId,
 } from "./Tabs";
@@ -127,6 +128,16 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
         // the shortcut is still swallowed so the webview cannot act on it.
         e.preventDefault();
         if (!document.querySelector(OPEN_DIALOG) && !inFlyover(e)) closeTab(current);
+      } else if (isNextTabShortcut(e)) {
+        // Every tab in strip order, the ones in "+N" too; not under a modal.
+        e.preventDefault();
+        if (document.querySelector(OPEN_DIALOG)) return;
+        const all = useSessions.getState().sessions;
+        const open = tabOrder(all);
+        const pinned = open.filter((id) => isTabPinned(all, id));
+        const order = [HOSTS, ...pinned, ...tools, ...open.slice(pinned.length)];
+        const next = order[(order.indexOf(current) + (e.shiftKey ? -1 : 1) + order.length) % order.length];
+        if (next) selectTab(next);
       } else if (isHostsShortcut(e)) {
         e.preventDefault();
         setActive(HOSTS);
@@ -138,7 +149,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
     // Capture phase so a focused terminal cannot swallow it.
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [closeTab, current]);
+  }, [closeTab, current, tools]);
 
   return (
     <div className="shell">

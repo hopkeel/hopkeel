@@ -62,6 +62,12 @@ const SCENES: [string, number, number, string?][] = [
   ["connect-retry-split", 1367, 769],
   ["toasts", 1367, 769],
   ["toasts", 1401, 821],
+  // Task O: the real title bar with 14 tabs, the active one late: +N, never under the pill (TABSTRIP).
+  ["tabs-overflow", 1400, 820],
+  ["tabs-overflow-menu", 1400, 820],
+  ["tabs-overflow", 1367, 769],
+  ["tabs-overflow", 1024, 700],
+  ["tabs-overflow", 900, 700],
 ];
 
 /** Findings looked at and kept on purpose (Task V report): printed, but they do not fail the run. */
@@ -87,6 +93,8 @@ const MUST = [
   'FRACTIONAL: div[role=dialog] "frac dialog"',
   'FIELDH: select "tall pick"',
   'UNREACHABLE: button "Cut off"',
+  'TABSTRIP: button[role=tab] "Too close"',
+  'TABSTRIP: button[role=tab] "Clipped tab"',
 ];
 const MUST_NOT = [
   'OVERLAP: button "Row"',
@@ -95,6 +103,7 @@ const MUST_NOT = [
   'UNREACHABLE: button "Scrolled to"',
   'CLIP: span "ellipsis',
   'CLIP: button "Scrolls"',
+  'TABSTRIP: button[role=tab] "Clear"',
 ];
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
