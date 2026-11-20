@@ -17,6 +17,10 @@ const CHECK = readFileSync(join(import.meta.dir, "visual/check.js"), "utf8");
 const SELFTEST = join(import.meta.dir, "visual/selftest.html");
 const CHROME = process.env.CHROME ?? "/usr/bin/google-chrome";
 const SEND_MS = 15_000;
+/** Vite and Chrome must each be up within this, or the run fails saying which (it never hangs). */
+const START_MS = 60_000;
+/** How long a scene may keep moving before NOT AT REST names what still moves. */
+const REST_MS = 10_000;
 
 /** Scene name (the `?s=` value), window size, and an element to hold in :hover (forced through DevTools), or with
  * `pointer:` an element to move a real pointer over (script hover: a tooltip). */
@@ -130,9 +134,38 @@ const SCENES: [string, number, number, string?][] = [
 
 /** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */
 const MID = new Set(["palette-mid"]);
-/** At rest: no finite animation or transition still running (spinners and pulses loop forever, so they are left out). */
-const SETTLED =
-  "document.getAnimations().every((a) => a.playState !== 'running' || a.effect?.getTiming().iterations === Infinity)";
+/**
+ * In the page: waits until no finite animation or transition runs (spinners and pulses loop forever, so they are left
+ * out), re-checking on every transitionend, animationend, their cancels and each animation's finish (an element
+ * removed mid-transition fires no end), up to `ms`. Resolves to the elements still moving: empty means at rest.
+ */
+const atRest = (ms: number) => `(async () => {
+  const moving = () => document.getAnimations().filter(
+    (a) => a.playState === "running" && a.effect?.getTiming().iterations !== Infinity);
+  const name = (a) => {
+    const t = a.effect?.target;
+    if (!(t instanceof Element)) return "an animation with no element";
+    const cls = typeof t.className === "string" && t.className.trim() ? "." + t.className.trim().split(/\\s+/).join(".") : "";
+    return (t.localName + (t.id ? "#" + t.id : "") + cls).slice(0, 80) + (a.effect.pseudoElement ?? "");
+  };
+  const events = ["transitionend", "transitioncancel", "animationend", "animationcancel"];
+  const end = Date.now() + ${ms};
+  for (let m = moving(); m.length; m = moving()) {
+    const left = end - Date.now();
+    if (left <= 0) return [...new Set(m.map(name))];
+    await new Promise((res) => {
+      const done = () => {
+        clearTimeout(timer);
+        events.forEach((e) => document.removeEventListener(e, done, true));
+        res();
+      };
+      const timer = setTimeout(done, left);
+      events.forEach((e) => document.addEventListener(e, done, true));
+      m.forEach((a) => a.finished.then(done, done));
+    });
+  }
+  return [];
+})()`;
 
 /** Findings looked at and kept on purpose (Task V report): printed, but they do not fail the run. */
 const ACCEPTED: [RegExp, string][] = [
@@ -189,6 +222,13 @@ let chrome: ReturnType<typeof Bun.spawn> | null = null;
 let ws: WebSocket | null = null;
 let profile: string | null = null;
 let cleaned = false;
+/** Each scene with findings and its finding lines: printed again at the end, and on a crash part-way. */
+const failures: [string, string[]][] = [];
+function printFailures() {
+  if (!failures.length) return;
+  console.log(`scenes with findings (${failures.length}):`);
+  for (const [scene, lines] of failures) console.log(`  ${scene}\n${lines.map((l) => `    ${l}`).join("\n")}`);
+}
 async function cleanup() {
   if (cleaned) return;
   cleaned = true;
@@ -228,10 +268,14 @@ async function main(): Promise<number> {
 
   let base = "";
   if (!selftest) {
-    vite = await createServer({ root: UI, logLevel: "error", server: { port: 1430, strictPort: false } });
-    await vite.listen();
+    // One deadline for create and listen together.
+    const start = async () => {
+      vite = await createServer({ root: UI, logLevel: "error", server: { port: 1430, strictPort: false } });
+      await vite.listen();
+    };
+    await withTimeout(start(), START_MS, "Vite dev server start");
     ownSignals();
-    base = vite.resolvedUrls?.local[0] ?? "http://localhost:1430/";
+    base = vite?.resolvedUrls?.local[0] ?? "http://localhost:1430/";
   }
 
   profile = mkdtempSync(join(tmpdir(), "hopline-vqa-"));
@@ -247,7 +291,7 @@ async function main(): Promise<number> {
     stderr: "ignore",
   });
   let port = "";
-  for (let i = 0; i < 150 && !port; i++) {
+  for (const end = Date.now() + START_MS; Date.now() < end && !port;) {
     await sleep(100);
     try {
       port = readFileSync(join(profile, "DevToolsActivePort"), "utf8").split("\n")[0] ?? "";
@@ -255,7 +299,7 @@ async function main(): Promise<number> {
       // not written yet
     }
   }
-  if (!port) throw new Error(`Chrome (${CHROME}) did not open its DevTools port within 15 s`);
+  if (!port) throw new Error(`Chrome (${CHROME}) did not open its DevTools port within ${START_MS / 1000} s`);
   const list = await withTimeout(fetch(`http://127.0.0.1:${port}/json/list`), SEND_MS, "DevTools target list");
   const targets = (await list.json()) as { type: string; webSocketDebuggerUrl: string }[];
   const page = targets.find((t) => t.type === "page");
@@ -322,8 +366,18 @@ async function main(): Promise<number> {
     for (const k of missing) console.log(`selftest FAIL: no ${k}`);
     for (const k of extra) console.log(`selftest FAIL: flagged ${k}`);
     if (missing.length || extra.length) console.log(res.map((l) => `  ${l}`).join("\n"));
-    else console.log("selftest OK");
-    return missing.length || extra.length ? 1 : 0;
+    // The at-rest wait names what still moves, and comes back empty once it stops.
+    await evaluate(
+      "document.body.insertAdjacentHTML('beforeend', '<div id=\"vqa-busy\"></div>');" +
+        "document.getElementById('vqa-busy').animate([{ opacity: 1 }, { opacity: 0.5 }], 60000)",
+    );
+    const busy = (await evaluate(atRest(300))) as string[];
+    await evaluate("document.getAnimations().forEach((a) => a.cancel())");
+    const still = (await evaluate(atRest(300))) as string[];
+    const restOk = busy.join() === "div#vqa-busy" && still.length === 0;
+    if (!restOk) console.log(`selftest FAIL: at-rest wait gave ${JSON.stringify(busy)} then ${JSON.stringify(still)}`);
+    if (!missing.length && !extra.length && restOk) console.log("selftest OK");
+    return missing.length || extra.length || !restOk ? 1 : 0;
   }
 
   // Warm-up: Vite's first load optimizes dependencies and may reload the page, which can outlast a scene's wait.
@@ -354,9 +408,9 @@ async function main(): Promise<number> {
       if (q.nodeId) await send("CSS.forcePseudoState", { nodeId: q.nodeId, forcedPseudoClasses: ["hover"] });
     }
     await sleep(600); // the docker poll settles
-    let resting = true;
     // A mid-transition scene holds its own frame (paused animations); FRACTIONAL is exempt for it below.
-    if (!MID.has(scene)) resting = await until(SETTLED, 3000);
+    const rest = MID.has(scene) ? [] : await evaluate(atRest(REST_MS));
+    const moving = Array.isArray(rest) ? rest.map(String) : ["the at-rest check gave no answer"];
     // The checker's root is #root by default; portaled dialogs and menus live beside it, so check the whole body.
     // An open modal marks the rest of the page aria-hidden, which the checker reads as decoration and skips: unmark
     // what holds controls (decoration never does; no visual change) so the page under a dialog is checked too.
@@ -375,7 +429,7 @@ async function main(): Promise<number> {
     const crashed = Number(await evaluate("document.querySelectorAll('.panel-error').length"));
     const lines = [
       ...(ready ? [] : ["NOT READY: the scene never set data-visual-ready"]),
-      ...(resting ? [] : ["NOT AT REST: a transition or animation was still running after 3 s"]),
+      ...(moving.length ? [`NOT AT REST: still moving after ${REST_MS / 1000} s: ${moving.join(", ")}`] : []),
       ...thrown.map((t) => `THROWN: ${t}`),
       ...(crashed ? [`CRASHED: ${crashed} panel error boundary shown`] : []),
       ...res
@@ -388,12 +442,16 @@ async function main(): Promise<number> {
           return ok ? `accepted (${ok}): ${l}` : owed ? `expected (${owed}): ${l}` : l;
         }),
     ];
-    if (!lines.every((l) => l.startsWith("accepted ") || l.startsWith("expected "))) failed++;
+    if (!lines.every((l) => l.startsWith("accepted ") || l.startsWith("expected "))) {
+      failed++;
+      failures.push([`${scene} (${width}x${height})`, lines]);
+    }
     console.log(
       `== ${scene} (${width}x${height})\n${(lines.length ? lines : ["CLEAN"]).map((l) => `  ${l}`).join("\n")}`,
     );
     console.log(`  png: ${png}`);
   }
+  printFailures();
   console.log(failed ? `${failed} of ${scenes.length} scenes have findings` : `all ${scenes.length} scenes clean`);
   return failed ? 1 : 0;
 }
@@ -403,6 +461,7 @@ try {
   code = await main();
 } catch (e) {
   console.error(`visual-check: ${e instanceof Error ? e.message : String(e)}`);
+  printFailures();
 } finally {
   await cleanup();
 }
