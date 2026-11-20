@@ -53,6 +53,7 @@ const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "host
   tags: [],
   chain_labels: [],
   chain_ids: [],
+  vault_id: "v",
   totp: false,
   startup_snippet: null,
   username: null,
@@ -72,6 +73,7 @@ export const HOSTS: HostSummary[] = [
     tags: ["postgres", "eu-west", "prod"],
     chain_labels: ["bastion-eu", "db-jump"],
     chain_ids: [],
+    vault_id: "v",
     username: "deploy",
     identity: "prod-deploy",
     auth: "key",
@@ -83,6 +85,7 @@ export const HOSTS: HostSummary[] = [
     folder: ["prod", "databases"],
     chain_labels: ["bastion-eu", "db-jump"],
     chain_ids: [],
+    vault_id: "v",
     username: "deploy",
   }),
   host({ id: "h-staging", label: "staging-web", hostname: "10.2.0.8", folder: ["prod", "web"], tags: ["staging"] }),
@@ -234,6 +237,7 @@ let next = 0;
 const enc = new TextEncoder();
 // Board 8's rows, through the harness's hosts.
 const tunnel = (t: Partial<TunnelDto> & Pick<TunnelDto, "id" | "label">): TunnelDto => ({
+  vault_id: "v",
   kind: "local",
   bind_addr: "127.0.0.1",
   bind_port: 15432,
@@ -389,6 +393,7 @@ const LONG = host({
   tags: ["postgres"],
   chain_labels: ["bastion-eu"],
   chain_ids: [],
+  vault_id: "v",
 });
 const DB1 = host({
   id: "h-db-1",
@@ -398,6 +403,7 @@ const DB1 = host({
   tags: ["postgres", "prod"],
   chain_labels: ["bastion-eu"],
   chain_ids: [],
+  vault_id: "v",
   username: "deploy",
 });
 // Task E: db-1's jump hosts, its own variables (one sealed), and prod's inherited ones.

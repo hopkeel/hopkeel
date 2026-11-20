@@ -9,6 +9,7 @@ const h = (id: string) => ({
   tags: [],
   chain_labels: [],
   chain_ids: [],
+  vault_id: "v",
   totp: false,
   startup_snippet: null,
   username: null,
@@ -53,7 +54,7 @@ it("refresh: a stale refresh never overwrites a newer one", async () => {
 it("refresh: one failing command keeps last good values and shows the error", async () => {
   useHosts.setState({ hosts: [h("kept")] });
   vi.mocked(commands.listHosts).mockRejectedValueOnce({ kind: "Io", message: "disk gone", details: null });
-  vi.mocked(commands.listViews).mockResolvedValueOnce([{ id: "w", label: "W", query: "" }]);
+  vi.mocked(commands.listViews).mockResolvedValueOnce([{ id: "w", label: "W", query: "", vault_id: "v" }]);
   await useHosts.getState().refresh();
   const s = useHosts.getState();
   expect(s.hosts.map((x) => x.id)).toEqual(["kept"]);

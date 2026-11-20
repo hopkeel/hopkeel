@@ -7,10 +7,11 @@ use std::time::Duration;
 
 use hopkeel_core::crypto::{KeyStore, UnlockCode};
 use hopkeel_core::local::LocalShell;
-use hopkeel_core::model::EntityId;
+use hopkeel_core::model::{EntityId, Host, Identity, Snippet, SshKey, Tunnel, View};
 use hopkeel_core::ssh::known_hosts::KnownHosts;
 use hopkeel_core::ssh::{Connection, ConnectionPool, ShellChannel};
-use hopkeel_core::vault::Vault;
+use hopkeel_core::vault::{find_unique, Vault};
+use hopkeel_core::verify::TrustState;
 use serde::de::IntoDeserializer;
 use serde::Deserialize;
 
@@ -36,9 +37,142 @@ pub struct Paths {
 }
 
 pub struct Unlocked {
-    /// Shared with the vault, which signs every commit with it.
+    /// Shared with the vaults, which sign every commit with it.
     pub keys: Arc<KeyStore>,
+    pub vaults: Vaults,
+}
+
+#[expect(dead_code, reason = "team vaults are opened from Task 10")]
+/// One open vault with what the app knows about where it came from.
+pub struct OpenVault {
     pub vault: Vault,
+    /// Sync trust for a team vault; None for the personal one.
+    pub trust: Option<TrustState>,
+    pub path: PathBuf,
+}
+
+/// The open vaults in opening order: personal first, then team vaults in registry order (M3-R12).
+/// Entity ids are global; `add` is the only way in, and it refuses ids an earlier vault holds, so no
+/// lookup can ever be ambiguous.
+pub struct Vaults {
+    personal: OpenVault,
+    teams: Vec<OpenVault>,
+}
+
+macro_rules! find {
+    ($name:ident, $get:ident, $t:ty) => {
+        /// `(owning vault, entity)`; `Conflict` if an id is in more than one vault (M3-R12).
+        pub fn $name(&self, id: EntityId) -> Result<Option<(EntityId, &$t)>> {
+            Ok(find_unique(self.iter().map(|o| &o.vault), |v| v.$get(id))?)
+        }
+    };
+}
+
+#[expect(dead_code, reason = "team vaults are opened from Task 10")]
+impl Vaults {
+    pub fn new(personal: OpenVault) -> Self {
+        Self {
+            personal,
+            teams: vec![],
+        }
+    }
+
+    /// Adds a vault opened after the others. An id an earlier vault holds is refused as a load error in this one.
+    pub fn add(&mut self, mut v: OpenVault) -> Result<()> {
+        let id = v.vault.id();
+        if self.iter().any(|o| o.vault.id() == id) {
+            return Err(AppError::new("Conflict", "that vault is already open"));
+        }
+        let earlier: Vec<&Vault> = self.iter().map(|o| &o.vault).collect();
+        v.vault.refuse_taken_ids(&earlier);
+        self.teams.push(v);
+        Ok(())
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &OpenVault> {
+        std::iter::once(&self.personal).chain(&self.teams)
+    }
+
+    pub fn get(&self, id: EntityId) -> Option<&OpenVault> {
+        self.iter().find(|o| o.vault.id() == id)
+    }
+
+    pub fn get_mut(&mut self, id: EntityId) -> Option<&mut OpenVault> {
+        std::iter::once(&mut self.personal)
+            .chain(&mut self.teams)
+            .find(|o| o.vault.id() == id)
+    }
+
+    pub fn personal(&self) -> &Vault {
+        &self.personal.vault
+    }
+
+    pub fn personal_mut(&mut self) -> &mut Vault {
+        &mut self.personal.vault
+    }
+
+    /// A vault by the id the UI sent.
+    pub fn vault(&self, id: EntityId) -> Result<&Vault> {
+        self.get(id)
+            .map(|o| &o.vault)
+            .ok_or_else(|| AppError::invalid("unknown vault"))
+    }
+
+    pub fn vault_mut(&mut self, id: EntityId) -> Result<&mut Vault> {
+        self.get_mut(id)
+            .map(|o| &mut o.vault)
+            .ok_or_else(|| AppError::invalid("unknown vault"))
+    }
+
+    find!(find_host, host, Host);
+    find!(find_identity, identity, Identity);
+    find!(find_key, key, SshKey);
+    find!(find_snippet, snippet, Snippet);
+    find!(find_tunnel, tunnel, Tunnel);
+    find!(find_view, view, View);
+
+    /// The vault holding the entity `id`, of any kind (`NotFound` if none, `Conflict` if several).
+    pub fn owner(&self, id: EntityId) -> Result<EntityId> {
+        let mut hits = self
+            .iter()
+            .filter(|o| o.vault.holds(id))
+            .map(|o| o.vault.id());
+        match (hits.next(), hits.next()) {
+            (Some(v), None) => Ok(v),
+            (None, _) => Err(AppError::not_found("entity")),
+            _ => Err(AppError::new(
+                "Conflict",
+                "an id is used by more than one vault",
+            )),
+        }
+    }
+
+    /// The one vault holding all of `ids` (`NotFound` if one is nowhere, invalid if they span vaults).
+    pub fn single_owner(&self, ids: &[EntityId]) -> Result<EntityId> {
+        let mut owner = None;
+        for id in ids {
+            let v = self.owner(*id)?;
+            if owner.is_some_and(|o| o != v) {
+                return Err(AppError::invalid("those items are in different vaults"));
+            }
+            owner = Some(v);
+        }
+        owner.ok_or_else(|| AppError::invalid("nothing selected"))
+    }
+
+    /// The vault that holds `id`, to change it.
+    pub fn of_mut(&mut self, id: EntityId) -> Result<&mut Vault> {
+        let v = self.owner(id)?;
+        self.vault_mut(v)
+    }
+
+    /// The vault holding host `id`.
+    pub fn of_host(&self, id: EntityId) -> Result<&Vault> {
+        let (v, _) = self
+            .find_host(id)?
+            .ok_or_else(|| AppError::not_found("host"))?;
+        self.vault(v)
+    }
 }
 
 /// Passphrase accepted, two-step on: waiting for the one-time code. The vault is not open.
@@ -249,7 +383,7 @@ impl AppState {
     /// The vault's pins plus a fresh read of the user's known_hosts file, built per connect
     /// so setup and unlock never depend on that file and edits to it apply at once.
     pub fn known_hosts(&self) -> Result<KnownHosts> {
-        let entries = self.with(|u| Ok(u.vault.known_hosts().cloned().collect()))?;
+        let entries = self.with(|u| Ok(u.vaults.personal().known_hosts().cloned().collect()))?;
         Ok(KnownHosts::new(entries, self.paths.known_hosts.clone())?)
     }
 }
@@ -290,6 +424,30 @@ pub mod test_support {
         }
     }
 
+    /// Test forms are built without a state; this fills in the vault a new item goes in.
+    pub trait InVault: Sized {
+        fn in_vault(self, s: &AppState) -> Self;
+    }
+    macro_rules! in_vault {
+        ($($t:ty),*) => {$(impl InVault for $t {
+            fn in_vault(mut self, s: &AppState) -> Self {
+                self.vault_id = pid(s);
+                self
+            }
+        })*};
+    }
+    in_vault!(
+        crate::commands::hosts::HostForm,
+        crate::commands::hosts::IdentityForm,
+        crate::commands::snippets::SnippetForm,
+        crate::commands::tunnels::TunnelForm
+    );
+
+    /// The personal vault's id, for the forms that create things.
+    pub fn pid(s: &AppState) -> Option<String> {
+        s.with(|u| Ok(u.vaults.personal().id().to_string())).ok()
+    }
+
     /// A state rooted in a temp dir with no reach into the user's home.
     pub fn state() -> (tempfile::TempDir, AppState) {
         let d = tempfile::tempdir().unwrap();
@@ -305,5 +463,173 @@ pub mod test_support {
         s.setup("correct horse battery".into(), "test".into())
             .unwrap();
         (d, s)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use crate::commands::hosts::HostForm;
+    use hopkeel_core::model::FolderPath;
+    use hopkeel_core::model::Host;
+
+    fn host_form(label: &str, vault_id: Option<String>) -> HostForm {
+        HostForm {
+            vault_id,
+            id: None,
+            label: label.into(),
+            hostname: format!("{label}.example.com"),
+            port: None,
+            username: None,
+            folder: vec![],
+            identity: None,
+            no_identity: false,
+            jump: None,
+            env: Default::default(),
+            startup_snippet: None,
+            tags: vec![],
+            terminal: None,
+            detect_os: None,
+            agent_forward: None,
+            proxy: None,
+            no_proxy: false,
+        }
+    }
+
+    /// A second, personal-style vault holding a copy of host `h` (same id).
+    fn second_vault(h: Option<&Host>) -> (tempfile::TempDir, OpenVault) {
+        let d = tempfile::tempdir().unwrap();
+        let mut v = Vault::create(d.path(), "team", None).unwrap();
+        if let Some(h) = h {
+            v.put_host(&FolderPath::root(), h.clone()).unwrap();
+        }
+        // Reopened, as a vault arriving from disk is.
+        let vault = Vault::open(d.path(), None).unwrap();
+        let ov = OpenVault {
+            vault,
+            trust: None,
+            path: d.path().to_path_buf(),
+        };
+        (d, ov)
+    }
+
+    async fn with_host() -> (tempfile::TempDir, AppState, EntityId, Host) {
+        let (d, s) = unlocked().await;
+        let id = parse_id(&s.save_host(host_form("mine", pid(&s))).unwrap()).unwrap();
+        let h = s
+            .with(|u| Ok(u.vaults.find_host(id)?.map(|(_, h)| h.clone())))
+            .unwrap()
+            .unwrap();
+        (d, s, id, h)
+    }
+
+    #[tokio::test]
+    async fn vaults_find_entity_across_vaults() {
+        let (_d, s, id, h) = with_host().await;
+        let (_d2, mut other) = second_vault(None);
+        let other_host = Host {
+            id: EntityId::new(),
+            label: "theirs".into(),
+            ..h
+        };
+        other
+            .vault
+            .put_host(&FolderPath::root(), other_host.clone())
+            .unwrap();
+        let (tid, pid_) = s
+            .with(|u| {
+                let tid = other.vault.id();
+                u.vaults.add(other)?;
+                Ok((tid, u.vaults.personal().id()))
+            })
+            .unwrap();
+        s.with(|u| {
+            assert_eq!(u.vaults.find_host(id)?.unwrap().0, pid_);
+            assert_eq!(u.vaults.find_host(other_host.id)?.unwrap().0, tid);
+            assert!(u.vaults.find_host(EntityId::new())?.is_none());
+            assert_eq!(u.vaults.owner(other_host.id)?, tid);
+            Ok(())
+        })
+        .unwrap();
+        // The list shows both, each with its vault.
+        let rows = s.list_hosts().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows
+            .iter()
+            .any(|r| r.id == other_host.id.to_string() && r.vault_id == tid.to_string()));
+    }
+
+    #[tokio::test]
+    async fn create_takes_vault_id() {
+        let (_d, s, id, _h) = with_host().await;
+        let e = s.save_host(host_form("x", None)).unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
+        let e = s
+            .save_host(host_form("x", Some(EntityId::new().to_string())))
+            .unwrap_err();
+        assert_eq!(e.kind, "InvalidInput", "unknown vault");
+        // An edit finds its vault by the host's id; the form's vault_id is ignored.
+        let mut f = s.get_host(id.to_string()).unwrap();
+        f.label = "renamed".into();
+        s.save_host(f).unwrap();
+        assert_eq!(s.list_hosts().unwrap()[0].label, "renamed");
+    }
+
+    #[tokio::test]
+    async fn duplicate_id_in_later_vault_is_a_load_error_and_never_shadows() {
+        let (_d, s, id, h) = with_host().await;
+        let (_d2, team) = second_vault(Some(&h));
+        let (_d3, team2) = second_vault(Some(&h));
+        s.with(|u| {
+            u.vaults.add(team)?;
+            u.vaults.add(team2)?;
+            // Personal wins; each later vault lists the refusal and holds no copy.
+            assert_eq!(u.vaults.find_host(id)?.unwrap().0, u.vaults.personal().id());
+            for o in u.vaults.iter().skip(1) {
+                assert!(o.vault.host(id).is_none());
+                assert_eq!(
+                    o.vault.load_errors().last().unwrap().reason,
+                    "team: id already used by personal — not loaded"
+                );
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.list_hosts().unwrap().len(), 1);
+        // A team vault opened first wins over a later one.
+        let (_d4, s2) = unlocked().await;
+        let (_d5, a) = second_vault(Some(&h));
+        let (_d6, b) = second_vault(Some(&h));
+        let (aid, bid) = (a.vault.id(), b.vault.id());
+        s2.with(|u| {
+            u.vaults.add(a)?;
+            u.vaults.add(b)?;
+            assert_eq!(u.vaults.find_host(id)?.unwrap().0, aid);
+            assert!(u.vaults.vault(bid)?.host(id).is_none());
+            assert!(u
+                .vaults
+                .vault(bid)?
+                .load_errors()
+                .last()
+                .is_some_and(|e| e.reason == "team: id already used by team — not loaded"));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn find_returns_conflict_on_duplicate_ids() {
+        let (_d, s, id, h) = with_host().await;
+        let (_d2, dup) = second_vault(Some(&h));
+        s.with(|u| {
+            // Around `add`, as only a bug could: two vaults now hold the id.
+            u.vaults.teams.push(dup);
+            assert_eq!(u.vaults.find_host(id).err().unwrap().kind, "Conflict");
+            assert_eq!(u.vaults.owner(id).err().unwrap().kind, "Conflict");
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.get_host(id.to_string()).unwrap_err().kind, "Conflict");
     }
 }

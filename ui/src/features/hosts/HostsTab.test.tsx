@@ -15,6 +15,7 @@ vi.mock("../../bindings", () => ({
         tags: [],
         chain_labels: [],
         chain_ids: [],
+        vault_id: "v",
         username: "root",
         identity: null,
         auth: null,
@@ -29,6 +30,7 @@ vi.mock("../../bindings", () => ({
         tags: [],
         chain_labels: [],
         chain_ids: [],
+        vault_id: "v",
         username: null,
         identity: null,
         auth: null,
@@ -652,7 +654,9 @@ it("a rename saved by a click elsewhere leaves focus where the user clicked", as
 });
 
 it("a cut folder pasted elsewhere reports its note as a status, not an error", async () => {
-  vi.mocked(commands.listViews).mockResolvedValue([{ id: "v1", label: "Prod view", query: "folder:prod" }]);
+  vi.mocked(commands.listViews).mockResolvedValue([
+    { id: "v1", label: "Prod view", query: "folder:prod", vault_id: "v" },
+  ]);
   try {
     render(<HostsTab onOpenTool={() => {}} />);
     await screen.findByRole("row", { name: /^db-1\b/ });

@@ -404,6 +404,7 @@ mod tests {
         let (_d, s) = unlocked().await;
         let id = s
             .save_host(HostForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "db".into(),
                 hostname: "db.example.com".into(),

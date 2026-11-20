@@ -13,6 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinHandle;
 
 use super::session::{AppEmitter, Sink};
+use crate::commands::hosts::create_vault;
 use crate::error::{AppError, Result};
 use crate::state::{blocking, guard, parse_id, AppState, Emitter, RouteTarget};
 
@@ -86,6 +87,7 @@ pub struct TunnelStatus {
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct TunnelDto {
     pub id: String,
+    pub vault_id: String,
     pub label: String,
     pub kind: TunnelKindDto,
     pub bind_addr: String,
@@ -115,6 +117,8 @@ pub struct TunnelDto {
 #[derive(Debug, Clone, Deserialize, Type)]
 pub struct TunnelForm {
     pub id: Option<String>,
+    /// The vault a new tunnel goes in; required without `id`, ignored with it.
+    pub vault_id: Option<String>,
     pub label: String,
     pub kind: TunnelKindDto,
     pub bind_addr: String,
@@ -226,7 +230,9 @@ impl TunnelManager {
 
 /// Whether tunnel `t` still applies to host `h` (its own, or its folder's with `h` below).
 fn applies(u: &crate::state::Unlocked, t: EntityId, h: EntityId) -> bool {
-    u.vault.tunnels_for_host(h).iter().any(|(x, _)| x.id == t)
+    u.vaults
+        .of_host(h)
+        .is_ok_and(|v| v.tunnels_for_host(h).iter().any(|(x, _)| x.id == t))
 }
 
 fn check_addr(what: &str, s: &str) -> Result<()> {
@@ -284,17 +290,20 @@ impl AppState {
         let rows = self.with(|u| {
             let mut rows = vec![];
             let mut seen = std::collections::HashSet::new();
-            for (_, h) in u.vault.hosts() {
-                for (t, inherited) in u.vault.tunnels_for_host(h.id) {
-                    seen.insert(t.id);
-                    rows.push((t, inherited, Some((h.id, h.label.clone()))));
+            for o in u.vaults.iter() {
+                let v = &o.vault;
+                for (_, h) in v.hosts() {
+                    for (t, inherited) in v.tunnels_for_host(h.id) {
+                        seen.insert(t.id);
+                        rows.push((v.id(), t, inherited, Some((h.id, h.label.clone()))));
+                    }
                 }
-            }
-            // A folder's tunnel with no host below still shows in its folder's settings.
-            for t in u.vault.tunnels() {
-                if !seen.contains(&t.id) {
-                    if let Some(f) = &t.folder {
-                        rows.push((t.clone(), Some(f.clone()), None));
+                // A folder's tunnel with no host below still shows in its folder's settings.
+                for t in v.tunnels() {
+                    if !seen.contains(&t.id) {
+                        if let Some(f) = &t.folder {
+                            rows.push((v.id(), t.clone(), Some(f.clone()), None));
+                        }
                     }
                 }
             }
@@ -302,13 +311,14 @@ impl AppState {
         })?;
         Ok(rows
             .into_iter()
-            .map(|(t, folder, host)| {
+            .map(|(vault, t, folder, host)| {
                 let run = host
                     .as_ref()
                     .and_then(|(h, _)| self.tunnels.status(&(t.id, *h)));
                 let run = run.as_ref();
                 TunnelDto {
                     id: t.id.to_string(),
+                    vault_id: vault.to_string(),
                     label: t.label,
                     kind: t.kind.into(),
                     bind_addr: t.bind_addr,
@@ -344,12 +354,20 @@ impl AppState {
             return Err(AppError::invalid("give either host_id or folder"));
         }
         let (id, moved) = self.with(|u| {
+            let vid = match id {
+                Some(id) => u.vaults.owner(id)?,
+                None => create_vault(form.vault_id.as_deref())?,
+            };
+            // A tunnel's host is in the tunnel's own vault.
             if let Some(h) = host {
-                u.vault.host(h).ok_or_else(|| AppError::not_found("host"))?;
+                u.vaults
+                    .vault(vid)?
+                    .host(h)
+                    .ok_or_else(|| AppError::not_found("host"))?;
             }
             let id = id.unwrap_or_else(EntityId::new);
             // A running forward keeps its old listener: a changed forward stops it (I4).
-            let moved = u.vault.tunnel(id).is_some_and(|t| {
+            let moved = u.vaults.vault(vid)?.tunnel(id).is_some_and(|t| {
                 (
                     t.kind,
                     &t.bind_addr,
@@ -364,7 +382,7 @@ impl AppState {
                     form.target_port,
                 )
             });
-            u.vault.put_tunnel(Tunnel {
+            u.vaults.vault_mut(vid)?.put_tunnel(Tunnel {
                 id,
                 slug: String::new(),
                 label: form.label.trim().to_owned(),
@@ -392,7 +410,7 @@ impl AppState {
         let id = parse_id(&id)?;
         blocking(self, move |s| {
             s.with(|u| {
-                u.vault.delete_tunnel(id)?;
+                u.vaults.of_mut(id)?.delete_tunnel(id)?;
                 Ok(())
             })
         })
@@ -416,10 +434,10 @@ impl AppState {
         let id = parse_id(&id)?;
         let host = host_id.as_deref().map(parse_id).transpose()?;
         let (t, host) = self.with(|u| {
-            let t = u
-                .vault
-                .tunnel(id)
-                .cloned()
+            let (vid, t) = u
+                .vaults
+                .find_tunnel(id)?
+                .map(|(v, t)| (v, t.clone()))
                 .ok_or_else(|| AppError::not_found("tunnel"))?;
             let host = match (t.host, host) {
                 (Some(h), None) => h,
@@ -429,7 +447,13 @@ impl AppState {
                 }
                 (None, None) => return Err(AppError::invalid("a folder's tunnel needs a host")),
                 (None, Some(g)) => {
-                    if !u.vault.tunnels_for_host(g).iter().any(|(x, _)| x.id == id) {
+                    if !u
+                        .vaults
+                        .vault(vid)?
+                        .tunnels_for_host(g)
+                        .iter()
+                        .any(|(x, _)| x.id == id)
+                    {
                         return Err(AppError::invalid("the host is not in the tunnel's folder"));
                     }
                     g
@@ -535,7 +559,7 @@ impl AppState {
     /// A host came up in a tab: start its `auto_start` tunnels (own and inherited) that are not
     /// running. Never a public bind: that needs the UI's confirmation, so it shows as an error.
     pub fn auto_start(self: &Arc<Self>, emitter: Arc<dyn Emitter>, host: EntityId) {
-        let Ok(list) = self.with(|u| Ok(u.vault.tunnels_for_host(host))) else {
+        let Ok(list) = self.with(|u| Ok(u.vaults.of_host(host)?.tunnels_for_host(host))) else {
             return;
         };
         for (t, _) in list.into_iter().filter(|(t, _)| t.auto_start) {
@@ -760,6 +784,7 @@ pub(crate) mod tests {
 
     pub(crate) fn host_at(s: &AppState, folder: &[&str], port: u16) -> String {
         s.save_host(HostForm {
+            vault_id: pid(s),
             id: None,
             label: format!("h{port}"),
             hostname: "127.0.0.1".into(),
@@ -783,6 +808,7 @@ pub(crate) mod tests {
 
     pub(crate) fn form(host: Option<&str>, folder: Option<&[&str]>) -> TunnelForm {
         TunnelForm {
+            vault_id: None,
             id: None,
             label: "pg".into(),
             kind: TunnelKindDto::Local,
@@ -805,46 +831,49 @@ pub(crate) mod tests {
         let (_d, s) = unlocked().await;
         let h = host_at(&s, &[], 22);
         let bad = |f: TunnelForm| s.save_tunnel(f).unwrap_err().kind;
-        assert_eq!(bad(form(None, None)), "InvalidInput");
-        assert_eq!(bad(form(Some(&h), Some(&["prod"]))), "InvalidInput");
+        assert_eq!(bad(form(None, None).in_vault(&s)), "InvalidInput");
+        assert_eq!(
+            bad(form(Some(&h), Some(&["prod"])).in_vault(&s)),
+            "InvalidInput"
+        );
         assert_eq!(
             bad(TunnelForm {
                 target_port: Some(0),
-                ..form(Some(&h), None)
+                ..form(Some(&h), None).in_vault(&s)
             }),
             "InvalidInput"
         );
         assert_eq!(
             bad(TunnelForm {
                 target_host: None,
-                ..form(Some(&h), None)
+                ..form(Some(&h), None).in_vault(&s)
             }),
             "InvalidInput"
         );
         assert_eq!(
             bad(TunnelForm {
                 kind: TunnelKindDto::Dynamic,
-                ..form(Some(&h), None)
+                ..form(Some(&h), None).in_vault(&s)
             }),
             "InvalidInput"
         );
         assert_eq!(
             bad(TunnelForm {
                 bind_addr: "a b".into(),
-                ..form(Some(&h), None)
+                ..form(Some(&h), None).in_vault(&s)
             }),
             "InvalidInput"
         );
-        assert_eq!(bad(form(None, Some(&[".."]))), "InvalidInput");
+        assert_eq!(bad(form(None, Some(&[".."])).in_vault(&s)), "InvalidInput");
         assert_eq!(
-            bad(form(Some(&EntityId::new().to_string()), None)),
+            bad(form(Some(&EntityId::new().to_string()), None).in_vault(&s)),
             "NotFound"
         );
         s.save_tunnel(TunnelForm {
             kind: TunnelKindDto::Dynamic,
             target_host: None,
             target_port: None,
-            ..form(Some(&h), None)
+            ..form(Some(&h), None).in_vault(&s)
         })
         .unwrap();
     }
@@ -855,8 +884,11 @@ pub(crate) mod tests {
         let a = host_at(&s, &["prod"], 1);
         let b = host_at(&s, &["prod", "db"], 2);
         host_at(&s, &["staging"], 3);
-        let ft = s.save_tunnel(form(None, Some(&["prod"]))).unwrap();
-        s.save_tunnel(form(None, Some(&["empty"]))).unwrap();
+        let ft = s
+            .save_tunnel(form(None, Some(&["prod"])).in_vault(&s))
+            .unwrap();
+        s.save_tunnel(form(None, Some(&["empty"])).in_vault(&s))
+            .unwrap();
         let rows = s.list_tunnels().unwrap();
         let mut hosts: Vec<_> = rows
             .iter()
@@ -896,7 +928,7 @@ pub(crate) mod tests {
                     bind_addr: "0.0.0.0".into(),
                     target_host: (!dynamic).then(|| "127.0.0.1".into()),
                     target_port: (!dynamic).then_some(22),
-                    ..form(Some(&h), None)
+                    ..form(Some(&h), None).in_vault(&s)
                 })
                 .unwrap();
             let (_seen, sink) = recorder();
@@ -912,7 +944,9 @@ pub(crate) mod tests {
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
         let other = host_at(&s, &["staging"], 1);
-        let id = s.save_tunnel(form(None, Some(&["prod"]))).unwrap();
+        let id = s
+            .save_tunnel(form(None, Some(&["prod"])).in_vault(&s))
+            .unwrap();
         let (_seen, sink) = recorder();
         let e = s
             .start_tunnel(rec(), id.clone(), None, false, sink.clone())
@@ -937,12 +971,12 @@ pub(crate) mod tests {
             s.start_tunnel(rec(), id.to_owned(), None, false, sink)
                 .unwrap()
         };
-        let id = s.save_tunnel(form(Some(&a), None)).unwrap();
+        let id = s.save_tunnel(form(Some(&a), None).in_vault(&s)).unwrap();
         start(&id);
         let same = TunnelForm {
             id: Some(id.clone()),
             label: "renamed".into(),
-            ..form(Some(&a), None)
+            ..form(Some(&a), None).in_vault(&s)
         };
         s.save_tunnel(same.clone()).unwrap();
         assert_eq!(guard(&s.tunnels.runs).len(), 1, "a rename keeps it running");
@@ -973,7 +1007,7 @@ pub(crate) mod tests {
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
         let h = host_at(&s, &[], port);
-        let id = s.save_tunnel(form(Some(&h), None)).unwrap();
+        let id = s.save_tunnel(form(Some(&h), None).in_vault(&s)).unwrap();
         let (seen, sink) = recorder();
         let run = s
             .start_tunnel(rec(), id.clone(), None, false, sink.clone())
@@ -1006,7 +1040,7 @@ pub(crate) mod tests {
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
         let h = direct_host(&s).await;
-        let id = s.save_tunnel(form(Some(&h), None)).unwrap();
+        let id = s.save_tunnel(form(Some(&h), None).in_vault(&s)).unwrap();
         let auto = Arc::new(AutoAnswer {
             pending: s.prompts.clone(),
             host_key_prompts: Default::default(),
@@ -1049,7 +1083,7 @@ pub(crate) mod tests {
         let h = direct_host(&s).await;
         s.save_tunnel(TunnelForm {
             auto_start: true,
-            ..form(Some(&h), None)
+            ..form(Some(&h), None).in_vault(&s)
         })
         .unwrap();
         let auto = Arc::new(AutoAnswer {
@@ -1125,14 +1159,18 @@ mod owner_tests {
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
         let h = host_at(&s, &[], port);
-        let id = s.save_tunnel(form(Some(&h), None)).unwrap();
+        let id = s.save_tunnel(form(Some(&h), None).in_vault(&s)).unwrap();
         let (seen, sink) = recorder();
         s.start_tunnel(rec_seen(&seen), id, None, false, sink)
             .unwrap();
         s.delete_host(h).unwrap();
         assert!(guard(&s.tunnels.runs).is_empty());
         until("stopped", || stopped(&seen)).await;
-        assert_eq!(s.with(|u| Ok(u.vault.tunnels().count())).unwrap(), 0);
+        assert_eq!(
+            s.with(|u| Ok(u.vaults.personal().tunnels().count()))
+                .unwrap(),
+            0
+        );
     }
 
     #[tokio::test]
@@ -1141,7 +1179,9 @@ mod owner_tests {
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
         let h = host_at(&s, &["prod"], port);
-        let id = s.save_tunnel(form(None, Some(&["prod"]))).unwrap();
+        let id = s
+            .save_tunnel(form(None, Some(&["prod"])).in_vault(&s))
+            .unwrap();
         let (seen, sink) = recorder();
         s.start_tunnel(rec_seen(&seen), id, Some(h.clone()), false, sink)
             .unwrap();
@@ -1156,7 +1196,9 @@ mod owner_tests {
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
         let h = host_at(&s, &["prod"], port);
-        let id = s.save_tunnel(form(None, Some(&["prod"]))).unwrap();
+        let id = s
+            .save_tunnel(form(None, Some(&["prod"])).in_vault(&s))
+            .unwrap();
         let (seen, sink) = recorder();
         s.start_tunnel(rec_seen(&seen), id, Some(h), false, sink)
             .unwrap();
@@ -1189,7 +1231,7 @@ mod owner_tests {
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
         let h = host_at(&s, &[], 1);
-        let id = s.save_tunnel(form(Some(&h), None)).unwrap();
+        let id = s.save_tunnel(form(Some(&h), None).in_vault(&s)).unwrap();
         let (seen, sink) = recorder();
         s.start_tunnel(rec_seen(&seen), id.clone(), None, false, sink)
             .unwrap();

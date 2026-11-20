@@ -22,7 +22,7 @@ it("New identity from the palette switches an open Keychain back to a new identi
 
 it("an identity's context menu offers Edit, which opens its editor (A-09)", async () => {
   useHosts.setState({
-    identities: [{ id: "i1", label: "ops", username: "root", auth_type: "agent" }],
+    identities: [{ id: "i1", label: "ops", username: "root", auth_type: "agent", vault_id: "v" }],
     refresh: async () => {},
   });
   render(<Keychain />);

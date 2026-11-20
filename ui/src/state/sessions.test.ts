@@ -12,6 +12,7 @@ const HOST_ROW: HostSummary = {
   tags: [],
   chain_labels: [],
   chain_ids: [],
+  vault_id: "v",
   totp: false,
   startup_snippet: null,
   username: null,

@@ -29,7 +29,12 @@ export function ViewEditor({
   async function save() {
     let id: string | null = null;
     const e = await mutate(async () => {
-      id = await commands.saveView({ id: view?.id ?? null, label, query });
+      id = await commands.saveView({
+        id: view?.id ?? null,
+        vault_id: view?.vault_id ?? vault?.id ?? null,
+        label,
+        query,
+      });
     });
     if (e) {
       setErr(e);

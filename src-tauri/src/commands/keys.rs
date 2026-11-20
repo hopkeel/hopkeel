@@ -44,6 +44,7 @@ use hopkeel_core::keys::{self, KeyKind, NewKey};
 use hopkeel_core::keys_install::{self, InstallOutcome};
 use hopkeel_core::model::{AuthMethod, EntityId, SshKey};
 use hopkeel_core::ssh::known_hosts::fingerprint;
+use hopkeel_core::vault::Vault;
 use hopkeel_core::CoreError;
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -76,8 +77,7 @@ pub struct KeySummary {
     pub key_type: String,
     pub fingerprint: String,
     pub has_passphrase: bool,
-    /// Vault id.
-    pub vault: String,
+    pub vault_id: String,
     /// Identity ids that use this key.
     pub used_by: Vec<String>,
     /// Hosts whose resolved identity uses this key: what a rotation installs on.
@@ -90,19 +90,21 @@ fn secret(s: Option<String>) -> Option<SecretString> {
     s.filter(|s| !s.is_empty()).map(SecretString::from)
 }
 
-fn summary(u: &Unlocked, k: &SshKey) -> KeySummary {
-    KeySummary {
+/// `vid` is the vault holding `k`.
+fn summary(u: &Unlocked, vid: EntityId, k: &SshKey) -> Result<KeySummary> {
+    let v = u.vaults.vault(vid)?;
+    Ok(KeySummary {
         id: k.id.to_string(),
         label: k.label.clone(),
         key_type: k.key_type.clone(),
         fingerprint: ssh_key_fingerprint(&k.public_key),
         // Recorded when the key was stored: listing never decrypts.
         has_passphrase: k.encrypted || k.passphrase.is_some(),
-        vault: u.vault.id().to_string(),
-        used_by: used_by(u, k.id),
-        hosts: u32::try_from(keys::hosts_using_key(&u.vault, k.id).len()).unwrap_or(u32::MAX),
+        vault_id: vid.to_string(),
+        used_by: used_by(v, k.id),
+        hosts: u32::try_from(keys::hosts_using_key(v, k.id).len()).unwrap_or(u32::MAX),
         created: k.created.clone(),
-    }
+    })
 }
 
 fn ssh_key_fingerprint(line: &str) -> String {
@@ -111,33 +113,37 @@ fn ssh_key_fingerprint(line: &str) -> String {
         .unwrap_or_else(|_| "<unparseable key>".into())
 }
 
-fn used_by(u: &Unlocked, id: EntityId) -> Vec<String> {
-    u.vault
-        .identities()
+fn used_by(v: &Vault, id: EntityId) -> Vec<String> {
+    v.identities()
         .filter(|i| i.auth == AuthMethod::Key { key: id })
         .map(|i| i.id.to_string())
         .collect()
 }
 
-/// M1 has one vault: the personal one.
-fn check_vault(u: &Unlocked, vault_id: &str) -> Result<()> {
-    if vault_id == u.vault.id().to_string() {
-        Ok(())
-    } else {
-        Err(AppError::invalid("unknown vault"))
-    }
+/// The open vault the UI named for a new key.
+fn check_vault(u: &Unlocked, vault_id: &str) -> Result<EntityId> {
+    let id = parse_id(vault_id)?;
+    u.vaults.vault(id)?;
+    Ok(id)
 }
 
-fn key(u: &Unlocked, id: EntityId) -> Result<SshKey> {
-    u.vault
-        .key(id)
-        .cloned()
+/// The key and the vault holding it.
+fn key(u: &Unlocked, id: EntityId) -> Result<(EntityId, SshKey)> {
+    u.vaults
+        .find_key(id)?
+        .map(|(v, k)| (v, k.clone()))
         .ok_or_else(|| AppError::not_found("key"))
 }
 
 impl AppState {
     pub fn list_keys(&self) -> Result<Vec<KeySummary>> {
-        self.with(|u| Ok(u.vault.keys().map(|k| summary(u, k)).collect()))
+        self.with(|u| {
+            u.vaults
+                .iter()
+                .flat_map(|o| o.vault.keys().map(move |k| (o.vault.id(), k)))
+                .map(|(v, k)| summary(u, v, k))
+                .collect()
+        })
     }
 
     pub fn generate_key(
@@ -153,9 +159,9 @@ impl AppState {
         // Outside the state lock: RSA-4096 generation takes seconds.
         let new = keys::generate(kind, &label, passphrase)?;
         self.with(|u| {
-            check_vault(u, &vault_id)?;
-            let k = keys::add_key(&mut u.vault, &u.keys, &label, new)?;
-            Ok(summary(u, &k))
+            let vid = check_vault(u, &vault_id)?;
+            let k = keys::add_key(u.vaults.vault_mut(vid)?, &u.keys, &label, new)?;
+            summary(u, vid, &k)
         })
     }
 
@@ -177,31 +183,34 @@ impl AppState {
         };
         let passphrase = secret(passphrase);
         self.with(|u| {
-            check_vault(u, &vault_id)?;
-            let k = keys::import_key(&mut u.vault, &u.keys, &label, text, passphrase)?;
-            Ok(summary(u, &k))
+            let vid = check_vault(u, &vault_id)?;
+            let k = keys::import_key(u.vaults.vault_mut(vid)?, &u.keys, &label, text, passphrase)?;
+            summary(u, vid, &k)
         })
     }
 
     pub fn import_ssh_dir(&self) -> Result<ImportReportDto> {
         self.with(|u| {
-            Ok(ssh_config::import_ssh_dir(&self.paths.ssh_dir, &mut u.vault, &u.keys)?.into())
+            Ok(
+                ssh_config::import_ssh_dir(&self.paths.ssh_dir, u.vaults.personal_mut(), &u.keys)?
+                    .into(),
+            )
         })
     }
 
     pub fn public_key(&self, id: String) -> Result<String> {
         let id = parse_id(&id)?;
-        self.with(|u| Ok(key(u, id)?.public_key))
+        self.with(|u| Ok(key(u, id)?.1.public_key))
     }
 
     pub fn rename_key(&self, id: String, label: String) -> Result<KeySummary> {
         let id = parse_id(&id)?;
         self.with(|u| {
-            let mut k = key(u, id)?;
+            let (vid, mut k) = key(u, id)?;
             k.label = label;
             k.slug = String::new();
-            u.vault.put_key(k)?;
-            Ok(summary(u, &key(u, id)?))
+            u.vaults.vault_mut(vid)?.put_key(k)?;
+            summary(u, vid, &key(u, id)?.1)
         })
     }
 
@@ -215,8 +224,9 @@ impl AppState {
         let id = parse_id(&id)?;
         let (old, new) = (secret(old), secret(new));
         self.with(|u| {
-            let k = keys::change_passphrase(&mut u.vault, &u.keys, id, old, new)?;
-            Ok(summary(u, &k))
+            let vid = u.vaults.owner(id)?;
+            let k = keys::change_passphrase(u.vaults.vault_mut(vid)?, &u.keys, id, old, new)?;
+            summary(u, vid, &k)
         })
     }
 
@@ -224,14 +234,14 @@ impl AppState {
     pub fn delete_key(&self, id: String) -> Result<()> {
         let id = parse_id(&id)?;
         self.with(|u| {
-            let k = key(u, id)?;
-            if !used_by(u, id).is_empty() {
+            let (vid, k) = key(u, id)?;
+            if !used_by(u.vaults.vault(vid)?, id).is_empty() {
                 return Err(AppError::new(
                     "KeyInUse",
                     "an identity uses this key; change it first",
                 ));
             }
-            u.vault.batch(
+            u.vaults.vault_mut(vid)?.batch(
                 |_: &()| format!("key: delete {}", k.slug),
                 |v| {
                     v.delete_key(id)?;
@@ -420,7 +430,7 @@ impl AppState {
     ) -> Result<String> {
         let id = parse_id(&key_id)?;
         let hosts = check_hosts(host_ids)?;
-        let line = self.with(|u| Ok(key(u, id)?.public_key))?;
+        let line = self.with(|u| Ok(key(u, id)?.1.public_key))?;
         let line: Arc<str> = keys_install::canonical(&line)?.into();
         let (run_id, stop) = self.start_run()?;
         let state = self.clone();
@@ -472,12 +482,13 @@ impl AppState {
             )));
         }
         let (old_line, hosts) = self.with(|u| {
-            let k = key(u, old)?;
-            let hosts = keys::hosts_using_key(&u.vault, old);
+            let (vid, k) = key(u, old)?;
+            let v = u.vaults.vault(vid)?;
+            let hosts = keys::hosts_using_key(v, old);
             let broken: Vec<String> = hosts
                 .iter()
-                .filter(|h| u.vault.resolve_host(**h).is_err())
-                .filter_map(|h| u.vault.host(*h).map(|x| x.label.clone()))
+                .filter(|h| v.resolve_host(**h).is_err())
+                .filter_map(|h| v.host(*h).map(|x| x.label.clone()))
                 .collect();
             if !broken.is_empty() {
                 return Err(AppError::new(
@@ -573,8 +584,9 @@ impl AppState {
             let new = NewKey::clone(&new);
             blocking(self, move |s| {
                 s.with(|u| {
+                    let vid = u.vaults.owner(old)?;
                     Ok(keys::rotate_commit(
-                        &mut u.vault,
+                        u.vaults.vault_mut(vid)?,
                         &u.keys,
                         old,
                         &label,
@@ -841,7 +853,8 @@ mod tests {
     }
 
     fn vault_id(s: &AppState) -> String {
-        s.with(|u| Ok(u.vault.id().to_string())).unwrap()
+        s.with(|u| Ok(u.vaults.personal().id().to_string()))
+            .unwrap()
     }
 
     #[tokio::test]
@@ -852,6 +865,7 @@ mod tests {
             .unwrap();
         let ident = s
             .save_identity(IdentityForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "Deploy".into(),
                 username: "deploy".into(),
@@ -863,6 +877,7 @@ mod tests {
         assert_eq!(s.list_keys().unwrap()[0].used_by, vec![ident.clone()]);
         assert_eq!(s.delete_key(k.id.clone()).unwrap_err().kind, "KeyInUse");
         s.save_identity(IdentityForm {
+            vault_id: pid(&s),
             id: Some(ident),
             label: "Deploy".into(),
             username: "deploy".into(),
@@ -1093,6 +1108,7 @@ mod tests {
 
     fn key_identity(s: &AppState, label: &str, user: &str, key: &str) -> String {
         s.save_identity(IdentityForm {
+            vault_id: pid(s),
             id: None,
             label: label.into(),
             username: user.into(),
@@ -1201,6 +1217,7 @@ mod tests {
         let new = key_of(&s, &ident);
         assert_ne!(new, old.id);
         let edit = |key: &str| IdentityForm {
+            vault_id: pid(&s),
             id: Some(ident.clone()),
             label: "ops".into(),
             username: "ops".into(),
@@ -1234,7 +1251,7 @@ mod tests {
             }
         });
         let h = s
-            .save_host(form("silent", "127.0.0.1", port, ident, None))
+            .save_host(form("silent", "127.0.0.1", port, ident, None).in_vault(s))
             .unwrap();
         (h, hold)
     }
@@ -1346,28 +1363,18 @@ mod tests {
         let test = s.get_host(direct).unwrap().identity.unwrap();
         let fixture = key_of(&s, &test);
         let b1 = s
-            .save_host(form("bastion1", "127.0.0.1", 2202, &test, None))
+            .save_host(form("bastion1", "127.0.0.1", 2202, &test, None).in_vault(&s))
             .unwrap();
         let b2 = s
-            .save_host(form(
-                "bastion2",
-                "bastion2",
-                22,
-                &test,
-                Some(vec![b1.clone()]),
-            ))
+            .save_host(form("bastion2", "bastion2", 22, &test, Some(vec![b1.clone()])).in_vault(&s))
             .unwrap();
         let kf = key_identity(&s, "keys/fixture", "keys", &fixture);
         let admin = vec![
-            s.save_host(form("keys@direct", "127.0.0.1", 2201, &kf, None))
+            s.save_host(form("keys@direct", "127.0.0.1", 2201, &kf, None).in_vault(&s))
                 .unwrap(),
-            s.save_host(form(
-                "keys@target",
-                "target",
-                22,
-                &kf,
-                Some(vec![b1, b2.clone()]),
-            ))
+            s.save_host(
+                form("keys@target", "target", 22, &kf, Some(vec![b1, b2.clone()])).in_vault(&s),
+            )
             .unwrap(),
         ];
         let text = ed25519(None);
@@ -1438,17 +1445,20 @@ mod tests {
         let s = &l.s;
         let ident = key_identity(s, "keys/throwaway", "keys", &l.key);
         let on_direct = s
-            .save_host(form("t@direct", "127.0.0.1", 2201, &ident, None))
+            .save_host(form("t@direct", "127.0.0.1", 2201, &ident, None).in_vault(s))
             .unwrap();
         let b1 = s.get_host(l.b2.clone()).unwrap().jump.unwrap()[0].clone();
         let on_target = s
-            .save_host(form(
-                "t@target",
-                "target",
-                22,
-                &ident,
-                Some(vec![b1, l.b2.clone()]),
-            ))
+            .save_host(
+                form(
+                    "t@target",
+                    "target",
+                    22,
+                    &ident,
+                    Some(vec![b1, l.b2.clone()]),
+                )
+                .in_vault(s),
+            )
             .unwrap();
         let old_pub = keys_install::canonical(&s.public_key(l.key.clone()).unwrap()).unwrap();
         let (seen, sink) = recorder();
@@ -1504,10 +1514,10 @@ mod tests {
         let s = &l.s;
         let ident = key_identity(s, "keys/throwaway", "keys", &l.key);
         let on_direct = s
-            .save_host(form("t@direct", "127.0.0.1", 2201, &ident, None))
+            .save_host(form("t@direct", "127.0.0.1", 2201, &ident, None).in_vault(s))
             .unwrap();
         let closed = s
-            .save_host(form("closed", "127.0.0.1", 1, &ident, None))
+            .save_host(form("closed", "127.0.0.1", 1, &ident, None).in_vault(s))
             .unwrap();
         let keys_before = s.list_keys().unwrap().len();
         let file_before = exec(&l, &l.admin[0], "cat .ssh/authorized_keys").await;
@@ -1548,10 +1558,12 @@ mod tests {
             .generate_key("old".into(), None, None, vault_id(&s))
             .unwrap();
         let ident = key_identity(&s, "ops", "ops", &old.id);
-        let gone = s.save_host(form("gone", "gone", 22, &ident, None)).unwrap();
-        s.save_host(form("web", "web", 22, &ident, Some(vec![gone.clone()])))
+        let gone = s
+            .save_host(form("gone", "gone", 22, &ident, None).in_vault(&s))
             .unwrap();
-        s.with(|u| Ok(u.vault.delete_host(parse_id(&gone)?)?))
+        s.save_host(form("web", "web", 22, &ident, Some(vec![gone.clone()])).in_vault(&s))
+            .unwrap();
+        s.with(|u| Ok(u.vaults.personal_mut().delete_host(parse_id(&gone)?)?))
             .unwrap();
         let (seen, sink) = recorder();
         let e = s
@@ -1586,7 +1598,7 @@ mod tests {
         let s = &l.s;
         let ident = key_identity(s, "keys/throwaway", "keys", &l.key);
         let on_direct = s
-            .save_host(form("t@direct", "127.0.0.1", 2201, &ident, None))
+            .save_host(form("t@direct", "127.0.0.1", 2201, &ident, None).in_vault(s))
             .unwrap();
         let old_pub = keys_install::canonical(&s.public_key(l.key.clone()).unwrap()).unwrap();
         // The plain line still lets the old key in; the restricted one must stop the rotation.
@@ -1625,7 +1637,7 @@ mod tests {
         let s = &l.s;
         let ident = key_identity(s, "keys/throwaway", "keys", &l.key);
         let on_direct = s
-            .save_host(form("t@direct", "127.0.0.1", 2201, &ident, None))
+            .save_host(form("t@direct", "127.0.0.1", 2201, &ident, None).in_vault(s))
             .unwrap();
         let file = exec(&l, &l.admin[0], "cat .ssh/authorized_keys").await;
         let keys_before = s.list_keys().unwrap().len();
@@ -1668,7 +1680,7 @@ mod tests {
         let s = &l.s;
         let ident = key_identity(s, "keys/throwaway", "keys", &l.key);
         let on_direct = s
-            .save_host(form("t@direct", "127.0.0.1", 2201, &ident, None))
+            .save_host(form("t@direct", "127.0.0.1", 2201, &ident, None).in_vault(s))
             .unwrap();
         let old_pub = keys_install::canonical(&s.public_key(l.key.clone()).unwrap()).unwrap();
         let (parked, resume) = park(s, "after_commit");

@@ -464,6 +464,7 @@ pub(crate) mod tests {
         jump: Option<Vec<String>>,
     ) -> HostForm {
         HostForm {
+            vault_id: None,
             id: None,
             label: label.into(),
             hostname: hostname.into(),
@@ -499,25 +500,17 @@ pub(crate) mod tests {
         let direct = direct_host(&s).await;
         let ident = key_identity(&s, &direct);
         let b1 = s
-            .save_host(form("bastion1", "127.0.0.1", 2202, &ident, None))
+            .save_host(form("bastion1", "127.0.0.1", 2202, &ident, None).in_vault(&s))
             .unwrap();
         let b2 = s
-            .save_host(form(
-                "bastion2",
-                "bastion2",
-                22,
-                &ident,
-                Some(vec![b1.clone()]),
-            ))
+            .save_host(
+                form("bastion2", "bastion2", 22, &ident, Some(vec![b1.clone()])).in_vault(&s),
+            )
             .unwrap();
         let target = s
-            .save_host(form(
-                "target",
-                "target",
-                22,
-                &ident,
-                Some(vec![b1.clone(), b2]),
-            ))
+            .save_host(
+                form("target", "target", 22, &ident, Some(vec![b1.clone(), b2])).in_vault(&s),
+            )
             .unwrap();
         let auto = Arc::new(AutoAnswer {
             pending: s.prompts.clone(),
@@ -553,10 +546,11 @@ pub(crate) mod tests {
         let direct = direct_host(&s).await;
         let ident = key_identity(&s, &direct);
         let closed = s
-            .save_host(form("closed", "127.0.0.1", 1, &ident, None))
+            .save_host(form("closed", "127.0.0.1", 1, &ident, None).in_vault(&s))
             .unwrap();
         let wrong = s
             .save_identity(IdentityForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "Wrong".into(),
                 username: "test".into(),
@@ -566,7 +560,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         let rejected = s
-            .save_host(form("rejected", "127.0.0.1", 2202, &wrong, None))
+            .save_host(form("rejected", "127.0.0.1", 2202, &wrong, None).in_vault(&s))
             .unwrap();
         let (seen, sink) = recorder();
         s.run_on_hosts(

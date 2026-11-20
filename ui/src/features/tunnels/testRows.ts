@@ -3,6 +3,7 @@ import type { TunnelDto } from "../../bindings";
 /** A row as `list_tunnels` returns it; tests override what they need. */
 export const row = (p: Partial<TunnelDto> & Pick<TunnelDto, "id">): TunnelDto => ({
   label: "pg",
+  vault_id: "v",
   kind: "local",
   bind_addr: "127.0.0.1",
   bind_port: 15432,

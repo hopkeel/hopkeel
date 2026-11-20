@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { commands, type SnippetDto } from "../../bindings";
-import { errText } from "../../state/hosts";
+import { errText, useHosts } from "../../state/hosts";
 import { useSnippets } from "../../state/snippets";
 import { Confirm } from "../hosts/common";
 
@@ -18,6 +18,7 @@ export function SnippetEditor({
   setAsking: (asking: boolean) => void;
 }) {
   const refresh = useSnippets((s) => s.refresh);
+  const personal = useHosts((s) => s.vault?.id ?? null);
   const [label, setLabel] = useState(snippet?.label ?? "");
   const [body, setBody] = useState(snippet?.body ?? "");
   const [err, setErr] = useState<string | null>(null);
@@ -37,7 +38,9 @@ export function SnippetEditor({
       aria-label={snippet ? `Edit snippet ${snippet.label}` : "New snippet"}
       onSubmit={(e) => {
         e.preventDefault();
-        void run(() => commands.saveSnippet({ id: snippet?.id ?? null, label, body }));
+        void run(() =>
+          commands.saveSnippet({ id: snippet?.id ?? null, vault_id: snippet?.vault_id ?? personal, label, body }),
+        );
       }}
     >
       <h2>{snippet ? snippet.label : "New snippet"}</h2>

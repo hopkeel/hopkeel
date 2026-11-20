@@ -79,6 +79,7 @@ function host(id: string, label: string): HostSummary {
     tags: [],
     chain_labels: [],
     chain_ids: [],
+    vault_id: "v",
     totp: false,
     startup_snippet: null,
     username: null,

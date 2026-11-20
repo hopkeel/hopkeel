@@ -310,6 +310,8 @@ export type HopStateDto = { type: "Connecting" } | { type: "Authenticating" } | 
 
 export type HostForm = {
 	id: string | null,
+	/**  The vault a new host goes in; required without `id`, ignored with it. */
+	vault_id: string | null,
 	label: string,
 	hostname: string,
 	port: number | null,
@@ -343,6 +345,7 @@ export type HostStep = {
 
 export type HostSummary = {
 	id: string,
+	vault_id: string,
 	label: string,
 	folder: string[],
 	hostname: string,
@@ -379,6 +382,8 @@ export type IdentityForm = {
 	auth_type: AuthType,
 	password: string | null,
 	key_id: string | null,
+	/**  The vault a new identity goes in; required without `id`, ignored with it. */
+	vault_id: string | null,
 };
 
 export type IdentitySummary = {
@@ -386,6 +391,7 @@ export type IdentitySummary = {
 	label: string,
 	username: string,
 	auth_type: AuthType,
+	vault_id: string,
 };
 
 /**  What the editor loads: flags only, never the secret. */
@@ -447,8 +453,7 @@ export type KeySummary = {
 	key_type: string,
 	fingerprint: string,
 	has_passphrase: boolean,
-	/**  Vault id. */
-	vault: string,
+	vault_id: string,
 	/**  Identity ids that use this key. */
 	used_by: string[],
 	/**  Hosts whose resolved identity uses this key: what a rotation installs on. */
@@ -673,12 +678,15 @@ export type SftpOpened = {
 
 export type SnippetDto = {
 	id: string,
+	vault_id: string,
 	label: string,
 	body: string,
 };
 
 export type SnippetForm = {
 	id: string | null,
+	/**  The vault a new snippet goes in; required without `id`, ignored with it. */
+	vault_id: string | null,
 	label: string,
 	body: string,
 };
@@ -753,6 +761,7 @@ export type TransferState = { type: "Queued" } | { type: "Running"; data: {
 /**  One row per (tunnel, host it applies to); a folder tunnel with no host below has `host_id` None. */
 export type TunnelDto = {
 	id: string,
+	vault_id: string,
 	label: string,
 	kind: TunnelKindDto,
 	bind_addr: string,
@@ -778,6 +787,8 @@ export type TunnelDto = {
 /**  Exactly one of `host_id` and `folder`. */
 export type TunnelForm = {
 	id: string | null,
+	/**  The vault a new tunnel goes in; required without `id`, ignored with it. */
+	vault_id: string | null,
 	label: string,
 	kind: TunnelKindDto,
 	bind_addr: string,
@@ -837,6 +848,8 @@ export type VaultInfo = {
 
 export type ViewForm = {
 	id: string | null,
+	/**  The vault a new view goes in; required without `id`, ignored with it. */
+	vault_id: string | null,
 	label: string,
 	query: string,
 };

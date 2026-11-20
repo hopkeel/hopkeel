@@ -17,6 +17,7 @@ const h = (id: string, chain: string[] = []): HostSummary => ({
   tags: ["pg"],
   chain_labels: chain,
   chain_ids: [],
+  vault_id: "v",
   totp: false,
   startup_snippet: null,
   username: null,

@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 
+use crate::commands::hosts::create_vault;
 use crate::error::{AppError, Result};
 use crate::state::{blocking, parse_id, AppState};
 
@@ -15,6 +16,7 @@ const BODY_MAX: usize = 64 * 1024;
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct SnippetDto {
     pub id: String,
+    pub vault_id: String,
     pub label: String,
     pub body: String,
 }
@@ -22,6 +24,8 @@ pub struct SnippetDto {
 #[derive(Debug, Clone, Deserialize, Type)]
 pub struct SnippetForm {
     pub id: Option<String>,
+    /// The vault a new snippet goes in; required without `id`, ignored with it.
+    pub vault_id: Option<String>,
     pub label: String,
     pub body: String,
 }
@@ -29,10 +33,12 @@ pub struct SnippetForm {
 impl AppState {
     pub fn list_snippets(&self) -> Result<Vec<SnippetDto>> {
         self.with(|u| {
-            Ok(u.vault
-                .snippets()
-                .map(|s| SnippetDto {
+            Ok(u.vaults
+                .iter()
+                .flat_map(|o| o.vault.snippets().map(move |s| (o.vault.id(), s)))
+                .map(|(v, s)| SnippetDto {
                     id: s.id.to_string(),
+                    vault_id: v.to_string(),
                     label: s.label.clone(),
                     body: s.body.clone(),
                 })
@@ -50,8 +56,14 @@ impl AppState {
             return Err(AppError::invalid("body must be 1 to 64 KiB"));
         }
         self.with(|u| {
-            let id = id.unwrap_or_else(hopkeel_core::model::EntityId::new);
-            u.vault.put_snippet(Snippet {
+            let (vid, id) = match id {
+                Some(id) => (u.vaults.owner(id)?, id),
+                None => (
+                    create_vault(form.vault_id.as_deref())?,
+                    hopkeel_core::model::EntityId::new(),
+                ),
+            };
+            u.vaults.vault_mut(vid)?.put_snippet(Snippet {
                 id,
                 slug: String::new(),
                 label,
@@ -64,7 +76,7 @@ impl AppState {
     pub fn delete_snippet(&self, id: String) -> Result<()> {
         let id = parse_id(&id)?;
         self.with(|u| {
-            u.vault.delete_snippet(id)?;
+            u.vaults.of_mut(id)?.delete_snippet(id)?;
             Ok(())
         })
     }
@@ -98,6 +110,7 @@ mod tests {
 
     fn form(label: &str, body: &str) -> SnippetForm {
         SnippetForm {
+            vault_id: None,
             id: None,
             label: label.into(),
             body: body.into(),
@@ -108,29 +121,31 @@ mod tests {
     async fn save_validates_and_roundtrips() {
         let (_d, s) = unlocked().await;
         assert_eq!(
-            s.save_snippet(form("", "ls")).unwrap_err().kind,
-            "InvalidInput"
-        );
-        assert_eq!(
-            s.save_snippet(form(&"a".repeat(81), "ls"))
+            s.save_snippet(form("", "ls").in_vault(&s))
                 .unwrap_err()
                 .kind,
             "InvalidInput"
         );
         assert_eq!(
-            s.save_snippet(form("a", "")).unwrap_err().kind,
+            s.save_snippet(form(&"a".repeat(81), "ls").in_vault(&s))
+                .unwrap_err()
+                .kind,
             "InvalidInput"
         );
         assert_eq!(
-            s.save_snippet(form("a", &"x".repeat(64 * 1024 + 1)))
+            s.save_snippet(form("a", "").in_vault(&s)).unwrap_err().kind,
+            "InvalidInput"
+        );
+        assert_eq!(
+            s.save_snippet(form("a", &"x".repeat(64 * 1024 + 1)).in_vault(&s))
                 .unwrap_err()
                 .kind,
             "InvalidInput"
         );
         let id = s
-            .save_snippet(form("Tail", "tail -f {{file:/var/log/syslog}}"))
+            .save_snippet(form("Tail", "tail -f {{file:/var/log/syslog}}").in_vault(&s))
             .unwrap();
-        let mut edit = form("Tail log", "tail -n 5 x");
+        let mut edit = form("Tail log", "tail -n 5 x").in_vault(&s);
         edit.id = Some(id.clone());
         assert_eq!(s.save_snippet(edit).unwrap(), id);
         let l = s.list_snippets().unwrap();
@@ -140,9 +155,12 @@ mod tests {
     #[tokio::test]
     async fn delete_snippet_refused_while_used_as_startup() {
         let (_d, s) = unlocked().await;
-        let id = s.save_snippet(form("Hello", "echo hi")).unwrap();
+        let id = s
+            .save_snippet(form("Hello", "echo hi").in_vault(&s))
+            .unwrap();
         let host = s
             .save_host(HostForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "web".into(),
                 hostname: "web.example.com".into(),

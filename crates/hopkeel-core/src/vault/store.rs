@@ -269,6 +269,39 @@ pub struct Vault {
     team: bool,
 }
 
+fn refuse_in<T: Entity>(
+    s: &mut Store<T>,
+    taken: &dyn Fn(EntityId) -> Option<String>,
+    vault: &str,
+    errs: &mut Vec<LoadError>,
+) {
+    for (f, t) in std::mem::take(&mut s.items) {
+        match taken(t.id()) {
+            Some(by) => errs.push(LoadError {
+                path: s.rel(&f, t.slug()),
+                reason: format!("{vault}: id already used by {by} — not loaded"),
+            }),
+            None => s.items.push((f, t)),
+        }
+    }
+}
+
+/// The one vault among `vaults` for which `f` finds an entity: `Ok(None)` if none, and
+/// `CoreError::Conflict` if more than one does (M3-R12); it never picks.
+pub fn find_unique<'a, T>(
+    vaults: impl IntoIterator<Item = &'a Vault>,
+    f: impl Fn(&'a Vault) -> Option<&'a T>,
+) -> Result<Option<(EntityId, &'a T)>> {
+    let mut hits = vaults.into_iter().filter_map(|v| f(v).map(|t| (v.id(), t)));
+    let first = hits.next();
+    if hits.next().is_some() {
+        return Err(CoreError::Conflict(
+            "an id is used by more than one vault".into(),
+        ));
+    }
+    Ok(first)
+}
+
 fn flat<T: Entity>(s: &Store<T>) -> impl Iterator<Item = &T> {
     s.items.iter().map(|(_, t)| t)
 }
@@ -556,6 +589,37 @@ impl Vault {
     pub fn store(&self) -> Option<&dyn VaultStore> {
         self.repo.as_ref().map(|r| r as &dyn VaultStore)
     }
+    /// Whether any entity here has `id`.
+    pub fn holds(&self, id: EntityId) -> bool {
+        self.hosts.get(id).is_some()
+            || self.identities.get(id).is_some()
+            || self.keys.get(id).is_some()
+            || self.snippets.get(id).is_some()
+            || self.tunnels.get(id).is_some()
+            || self.known_hosts.get(id).is_some()
+            || self.views.get(id).is_some()
+    }
+
+    /// M3-R12: unloads every entity whose id an `earlier`-opened vault already holds, listing each in
+    /// `load_errors`. The file stays on disk; the earlier vault's entity is never shadowed.
+    pub fn refuse_taken_ids(&mut self, earlier: &[&Vault]) {
+        let taken = |id: EntityId| {
+            earlier
+                .iter()
+                .find(|v| v.holds(id))
+                .map(|v| v.name().to_owned())
+        };
+        let me = self.meta.name.clone();
+        let errs = &mut self.errors;
+        refuse_in(&mut self.hosts, &taken, &me, errs);
+        refuse_in(&mut self.identities, &taken, &me, errs);
+        refuse_in(&mut self.keys, &taken, &me, errs);
+        refuse_in(&mut self.snippets, &taken, &me, errs);
+        refuse_in(&mut self.tunnels, &taken, &me, errs);
+        refuse_in(&mut self.known_hosts, &taken, &me, errs);
+        refuse_in(&mut self.views, &taken, &me, errs);
+    }
+
     pub fn load_errors(&self) -> &[LoadError] {
         &self.errors
     }
@@ -610,6 +674,9 @@ impl Vault {
     }
     pub fn known_hosts(&self) -> impl Iterator<Item = &KnownHostEntry> {
         flat(&self.known_hosts)
+    }
+    pub fn view(&self, id: EntityId) -> Option<&View> {
+        self.views.get(id)
     }
     pub fn views(&self) -> impl Iterator<Item = &View> {
         flat(&self.views)

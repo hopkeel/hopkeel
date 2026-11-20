@@ -38,7 +38,7 @@ const key: KeySummary = {
   key_type: "ssh-ed25519",
   fingerprint: "SHA256:abc",
   has_passphrase: false,
-  vault: "v",
+  vault_id: "v",
   used_by: ["i1"],
   hosts: 2,
   created: "2020-01-01",

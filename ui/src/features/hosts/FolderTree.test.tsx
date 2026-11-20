@@ -22,6 +22,7 @@ const h = (id: string, folder: string[]) => ({
   tags: [],
   chain_labels: [],
   chain_ids: [],
+  vault_id: "v",
   totp: false,
   startup_snippet: null,
   username: null,
@@ -110,7 +111,7 @@ it("a malformed folder payload is ignored", () => {
 });
 
 it("a view that filters on the old path is named in the notice", async () => {
-  useHosts.setState({ views: [{ id: "v1", label: "Prod only", query: "folder:prod #x" }] });
+  useHosts.setState({ views: [{ id: "v1", label: "Prod only", query: "folder:prod #x", vault_id: "v" }] });
   const onError = vi.fn();
   render(<FolderTree {...props} onError={onError} sel={{ kind: "folder", path: [] }} />);
   const dataTransfer = dragged(["prod"]);
@@ -175,7 +176,7 @@ it("only the Files drop zone lets an OS drag through, and only while over it", (
 });
 
 it("folder rows show the folder glyph (P69); saved views and All hosts do not", () => {
-  useHosts.setState({ views: [{ id: "v1", label: "Prod boxes", query: "tag:prod" }] });
+  useHosts.setState({ views: [{ id: "v1", label: "Prod boxes", query: "tag:prod", vault_id: "v" }] });
   render(<FolderTree {...props} sel={{ kind: "folder", path: [] }} />);
   for (const name of [/^prod/, /^db/, /^staging/]) {
     const svg = screen.getByRole("treeitem", { name }).querySelector("svg.ti-folder");

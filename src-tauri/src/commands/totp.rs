@@ -153,15 +153,24 @@ fn write_own(v: &mut Vault, t: &Target, totp: Option<TotpConfig>) -> hopkeel_cor
     Ok(())
 }
 
+/// The vault a target lives in; folder settings are the personal vault's.
+fn owner(u: &crate::state::Unlocked, t: &Target) -> Result<hopkeel_core::model::EntityId> {
+    match t {
+        Target::Host(id) | Target::Identity(id) => u.vaults.owner(*id),
+        Target::Folder(_) => Ok(u.vaults.personal().id()),
+    }
+}
+
 impl AppState {
     /// The current code for what `target` resolves, or `None` when nothing sets one.
     pub fn totp_code(&self, t: TotpTarget) -> Result<Option<TotpCode>> {
         let t = target(t)?;
         self.with(|u| {
-            let Some((from, c)) = resolved(&u.vault, &t)? else {
+            let vid = owner(u, &t)?;
+            let Some((from, c)) = resolved(u.vaults.vault(vid)?, &t)? else {
                 return Ok(None);
             };
-            let key = u.vault.get_secret(c.secret, &u.keys)?;
+            let key = u.vaults.vault(vid)?.get_secret(c.secret, &u.keys)?;
             let secret = TotpSecret::from_base32(key.expose_secret()).map_err(|_| {
                 AppError::new("Crypto", "the stored one-time-code key is unreadable")
             })?;
@@ -192,9 +201,10 @@ impl AppState {
         let parsed =
             totp::parse(input.expose_secret()).map_err(|e| AppError::invalid(e.to_string()))?;
         self.with(|u| {
-            let old = own(&u.vault, &t)?;
+            let vid = owner(u, &t)?;
+            let old = own(u.vaults.vault(vid)?, &t)?;
             let recipients = [u.keys.device_recipient(), u.keys.recovery_recipient()];
-            u.vault.batch(
+            u.vaults.vault_mut(vid)?.batch(
                 |_| "totp: set one-time code".to_string(),
                 |v| {
                     let (secret, _) = v.put_secret(parsed.secret.to_base32(), &recipients)?;
@@ -219,11 +229,12 @@ impl AppState {
     pub fn set_totp_options(&self, t: TotpTarget, autofill: bool, auto_send: bool) -> Result<()> {
         let t = target(t)?;
         self.with(|u| {
-            let mut c =
-                own(&u.vault, &t)?.ok_or_else(|| AppError::not_found("one-time code set here"))?;
+            let vid = owner(u, &t)?;
+            let mut c = own(u.vaults.vault(vid)?, &t)?
+                .ok_or_else(|| AppError::not_found("one-time code set here"))?;
             c.autofill = autofill;
             c.auto_send = auto_send;
-            Ok(write_own(&mut u.vault, &t, Some(c))?)
+            Ok(write_own(u.vaults.vault_mut(vid)?, &t, Some(c))?)
         })
     }
 
@@ -231,10 +242,11 @@ impl AppState {
     pub fn remove_totp(&self, t: TotpTarget) -> Result<()> {
         let t = target(t)?;
         self.with(|u| {
-            let Some(old) = own(&u.vault, &t)? else {
+            let vid = owner(u, &t)?;
+            let Some(old) = own(u.vaults.vault(vid)?, &t)? else {
                 return Ok(());
             };
-            u.vault.batch(
+            u.vaults.vault_mut(vid)?.batch(
                 |_| "totp: remove one-time code".to_string(),
                 |v| {
                     write_own(v, &t, None)?;
@@ -298,6 +310,7 @@ mod tests {
 
     fn host_form(folder: &[&str]) -> HostForm {
         HostForm {
+            vault_id: None,
             id: None,
             label: "db".into(),
             hostname: "db.example.com".into(),
@@ -327,7 +340,7 @@ mod tests {
     #[tokio::test]
     async fn set_code_resolves_survives_form_saves_and_never_echoes_the_key() {
         let (_d, s) = unlocked().await;
-        let id = s.save_host(host_form(&["prod"])).unwrap();
+        let id = s.save_host(host_form(&["prod"]).in_vault(&s)).unwrap();
         let host = || TotpTarget::Host(id.clone());
         assert!(s.totp_code(host()).unwrap().is_none());
 
@@ -393,6 +406,7 @@ mod tests {
         let (_d, s) = unlocked().await;
         let iid = s
             .save_identity(IdentityForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "me".into(),
                 username: "me".into(),
@@ -403,7 +417,7 @@ mod tests {
             .unwrap();
         let ident = || TotpTarget::Identity(iid.clone());
         s.set_totp(ident(), KEY.into()).unwrap();
-        let mut f = host_form(&[]);
+        let mut f = host_form(&[]).in_vault(&s);
         f.identity = Some(iid.clone());
         let hid = s.save_host(f).unwrap();
         assert_eq!(
@@ -412,6 +426,7 @@ mod tests {
         );
         // Saving the identity form keeps the code.
         s.save_identity(IdentityForm {
+            vault_id: pid(&s),
             id: Some(iid.clone()),
             label: "me".into(),
             username: "me2".into(),

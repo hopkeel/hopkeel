@@ -136,6 +136,7 @@ export function IdentityEditor({
       await commands.saveIdentity(
         {
           id: identityId,
+          vault_id: vault?.id ?? null,
           label,
           username,
           auth_type: auth,

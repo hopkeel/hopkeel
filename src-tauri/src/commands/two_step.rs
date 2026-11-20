@@ -599,7 +599,10 @@ mod tests {
         let sid = s
             .with(|u| {
                 let to = [u.keys.device_recipient(), u.keys.recovery_recipient()];
-                Ok(u.vault.put_secret("s3cret".to_owned().into(), &to)?.0)
+                Ok(u.vaults
+                    .personal_mut()
+                    .put_secret("s3cret".to_owned().into(), &to)?
+                    .0)
             })
             .unwrap();
         let _code = enable(&s);
@@ -620,7 +623,9 @@ mod tests {
         s.recover(rk, "another passphrase".into(), String::new())
             .unwrap();
         assert_eq!(s.app_status(), AppStatus::Unlocked);
-        let plain = s.with(|u| Ok(u.vault.get_secret(sid, &u.keys)?)).unwrap();
+        let plain = s
+            .with(|u| Ok(u.vaults.personal().get_secret(sid, &u.keys)?))
+            .unwrap();
         assert_eq!(plain.expose_secret(), "s3cret");
     }
 
@@ -643,7 +648,10 @@ mod tests {
         let sid = s
             .with(|u| {
                 let to = [u.keys.device_recipient(), u.keys.recovery_recipient()];
-                Ok(u.vault.put_secret("s3cret".to_owned().into(), &to)?.0)
+                Ok(u.vaults
+                    .personal_mut()
+                    .put_secret("s3cret".to_owned().into(), &to)?
+                    .0)
             })
             .unwrap();
         s.lock().await.unwrap();
@@ -666,7 +674,9 @@ mod tests {
         assert!(r.two_step_cleanup_failed);
         assert_eq!(s.app_status(), AppStatus::Unlocked);
         // The vault was still re-sealed to the new device key.
-        let plain = s.with(|u| Ok(u.vault.get_secret(sid, &u.keys)?)).unwrap();
+        let plain = s
+            .with(|u| Ok(u.vaults.personal().get_secret(sid, &u.keys)?))
+            .unwrap();
         assert_eq!(plain.expose_secret(), "s3cret");
     }
 

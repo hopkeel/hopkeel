@@ -53,8 +53,8 @@ import { HostEditor } from "./HostEditor";
 
 const open = async (hosts: never[] = []) => {
   const ids: IdentitySummary[] = [
-    { id: "i1", label: "ops", username: "ops", auth_type: "key" as const },
-    { id: "i2", label: "dev", username: "dev", auth_type: "key" as const },
+    { id: "i1", label: "ops", username: "ops", auth_type: "key" as const, vault_id: "v" },
+    { id: "i2", label: "dev", username: "dev", auth_type: "key" as const, vault_id: "v" },
   ];
   const orig = vi.mocked(commands.listIdentities).getMockImplementation(); // saving refreshes the store from this
   vi.mocked(commands.listIdentities).mockResolvedValue(ids);

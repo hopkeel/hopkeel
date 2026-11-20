@@ -23,14 +23,16 @@ vi.mock("../../bindings", () => ({
   },
 }));
 import { SnippetsTab } from "./SnippetsTab";
+import { useHosts } from "../../state/hosts";
 
 it("teaches the feature when empty, saves a snippet, and shows a refused delete", async () => {
+  useHosts.setState({ vault: { id: "v", name: "personal" } });
   render(<SnippetsTab />);
   expect(await screen.findByText(/Save a command once/)).toBeInTheDocument();
   await userEvent.type(screen.getByLabelText("Name"), "Hello");
   await userEvent.type(screen.getByLabelText("Text"), "echo hi");
   await userEvent.click(screen.getByRole("button", { name: "Create snippet" }));
-  expect(saveSnippet).toHaveBeenCalledWith({ id: null, label: "Hello", body: "echo hi" });
+  expect(saveSnippet).toHaveBeenCalledWith({ id: null, vault_id: "v", label: "Hello", body: "echo hi" });
   expect(await screen.findByRole("button", { name: "Hello" })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Delete" }));
   // Asked first (ui-a M4).

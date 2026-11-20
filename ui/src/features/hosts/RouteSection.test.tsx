@@ -17,6 +17,7 @@ const h = (id: string, label: string, hostname: string): HostSummary =>
     tags: [],
     chain_labels: [],
     chain_ids: [],
+    vault_id: "v",
   }) as never;
 
 beforeEach(() => {

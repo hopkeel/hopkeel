@@ -51,6 +51,7 @@ it("IdentityEditor saves the none type with no secret fields", async () => {
     expect(commands.saveIdentity).toHaveBeenLastCalledWith(
       {
         id: null,
+        vault_id: "v",
         label: "Lab",
         username: "open",
         auth_type: "none",

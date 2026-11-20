@@ -17,7 +17,7 @@ use tauri::State;
 use zeroize::Zeroizing;
 
 use crate::error::{AppError, Result};
-use crate::state::{blocking, guard, parse_id, AppState, Unlocked};
+use crate::state::{blocking, guard, parse_id, AppState, OpenVault, Unlocked, Vaults};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub enum AppStatus {
@@ -52,6 +52,8 @@ impl Serialize for RecoveryText {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct ViewForm {
     pub id: Option<String>,
+    /// The vault a new view goes in; required without `id`, ignored with it.
+    pub vault_id: Option<String>,
     pub label: String,
     pub query: String,
 }
@@ -182,7 +184,14 @@ impl AppState {
         let (keys, recovery) = created?;
         let keys = Arc::new(keys);
         let vault = open_signed(&self.paths.vault, &keys)?;
-        *guard(&self.inner) = Some(Unlocked { keys, vault });
+        *guard(&self.inner) = Some(Unlocked {
+            keys,
+            vaults: Vaults::new(OpenVault {
+                vault,
+                trust: None,
+                path: self.paths.vault.clone(),
+            }),
+        });
         guard(&self.prompts).open = true;
         let text = recovery.display();
         Ok(RecoveryText(Zeroizing::new(
@@ -222,7 +231,14 @@ impl AppState {
     pub(crate) fn open_unlocked(&self, keys: KeyStore) -> Result<()> {
         let keys = Arc::new(keys);
         let vault = open_signed(&self.paths.vault, &keys)?;
-        *guard(&self.inner) = Some(Unlocked { keys, vault });
+        *guard(&self.inner) = Some(Unlocked {
+            keys,
+            vaults: Vaults::new(OpenVault {
+                vault,
+                trust: None,
+                path: self.paths.vault.clone(),
+            }),
+        });
         guard(&self.prompts).open = true;
         Ok(())
     }
@@ -290,7 +306,14 @@ impl AppState {
             rk.identity(),
             &[keys.device_recipient(), keys.recovery_recipient()],
         )?;
-        *guard(&self.inner) = Some(Unlocked { keys, vault });
+        *guard(&self.inner) = Some(Unlocked {
+            keys,
+            vaults: Vaults::new(OpenVault {
+                vault,
+                trust: None,
+                path: self.paths.vault.clone(),
+            }),
+        });
         guard(&self.prompts).open = true;
         Ok(Recovered {
             two_step_turned_off: two_step_was_on,
@@ -397,17 +420,17 @@ impl AppState {
     pub fn vault_info(&self) -> Result<VaultInfo> {
         self.with(|u| {
             Ok(VaultInfo {
-                id: u.vault.id().to_string(),
-                name: u.vault.name().to_owned(),
+                id: u.vaults.personal().id().to_string(),
+                name: u.vaults.personal().name().to_owned(),
             })
         })
     }
 
     pub fn vault_load_errors(&self) -> Result<Vec<LoadErrorDto>> {
         self.with(|u| {
-            Ok(u.vault
-                .load_errors()
+            Ok(u.vaults
                 .iter()
+                .flat_map(|o| o.vault.load_errors())
                 .map(|e| LoadErrorDto {
                     path: e.path.display().to_string(),
                     reason: e.reason.clone(),
@@ -418,12 +441,15 @@ impl AppState {
 
     pub fn import_ssh_config(&self, path: Option<String>) -> Result<ImportReportDto> {
         let path = path.map_or_else(|| self.paths.ssh_dir.join("config"), PathBuf::from);
-        self.with(|u| Ok(ssh_config::import_ssh_config(&path, &mut u.vault, &u.keys)?.into()))
+        self.with(|u| {
+            Ok(ssh_config::import_ssh_config(&path, u.vaults.personal_mut(), &u.keys)?.into())
+        })
     }
 
     pub fn list_known_hosts(&self) -> Result<Vec<KnownHostSummary>> {
         self.with(|u| {
-            Ok(u.vault
+            Ok(u.vaults
+                .personal()
                 .known_hosts()
                 .map(|e| KnownHostSummary {
                     id: e.id.to_string(),
@@ -442,7 +468,7 @@ impl AppState {
     pub fn delete_known_host(&self, id: String) -> Result<()> {
         let id = parse_id(&id)?;
         self.with(|u| {
-            u.vault.delete_known_host(id)?;
+            u.vaults.of_mut(id)?.delete_known_host(id)?;
             Ok(())
         })?;
         *guard(&self.pool) = Arc::new(ConnectionPool::new());
@@ -451,10 +477,12 @@ impl AppState {
 
     pub fn list_views(&self) -> Result<Vec<ViewForm>> {
         self.with(|u| {
-            Ok(u.vault
-                .views()
-                .map(|v| ViewForm {
+            Ok(u.vaults
+                .iter()
+                .flat_map(|o| o.vault.views().map(move |v| (o.vault.id(), v)))
+                .map(|(vid, v)| ViewForm {
                     id: Some(v.id.to_string()),
+                    vault_id: Some(vid.to_string()),
                     label: v.label.clone(),
                     query: v.query.clone(),
                 })
@@ -465,8 +493,14 @@ impl AppState {
     pub fn save_view(&self, view: ViewForm) -> Result<String> {
         let id = view.id.as_deref().map(parse_id).transpose()?;
         self.with(|u| {
-            let id = id.unwrap_or_else(EntityId::new);
-            u.vault.put_view(View {
+            let (vid, id) = match id {
+                Some(id) => (u.vaults.owner(id)?, id),
+                None => (
+                    crate::commands::hosts::create_vault(view.vault_id.as_deref())?,
+                    EntityId::new(),
+                ),
+            };
+            u.vaults.vault_mut(vid)?.put_view(View {
                 id,
                 slug: String::new(),
                 label: view.label,
@@ -479,7 +513,7 @@ impl AppState {
     pub fn delete_view(&self, id: String) -> Result<()> {
         let id = parse_id(&id)?;
         self.with(|u| {
-            u.vault.delete_view(id)?;
+            u.vaults.of_mut(id)?.delete_view(id)?;
             Ok(())
         })
     }
@@ -818,7 +852,10 @@ mod tests {
         let sid = s
             .with(|u| {
                 let to = [u.keys.device_recipient(), u.keys.recovery_recipient()];
-                Ok(u.vault.put_secret("s3cret".to_owned().into(), &to)?.0)
+                Ok(u.vaults
+                    .personal_mut()
+                    .put_secret("s3cret".to_owned().into(), &to)?
+                    .0)
             })
             .unwrap();
         let e = s
@@ -857,7 +894,13 @@ mod tests {
         );
         s.unlock("new passphrase!".into()).unwrap();
         let got = s
-            .with(|u| Ok(u.vault.get_secret(sid, &u.keys)?.expose_secret().to_owned()))
+            .with(|u| {
+                Ok(u.vaults
+                    .personal()
+                    .get_secret(sid, &u.keys)?
+                    .expose_secret()
+                    .to_owned())
+            })
             .unwrap();
         assert_eq!(got, "s3cret");
     }
@@ -870,7 +913,10 @@ mod tests {
         let sid = s
             .with(|u| {
                 let to = [u.keys.device_recipient(), u.keys.recovery_recipient()];
-                Ok(u.vault.put_secret("s3cret".to_owned().into(), &to)?.0)
+                Ok(u.vaults
+                    .personal_mut()
+                    .put_secret("s3cret".to_owned().into(), &to)?
+                    .0)
             })
             .unwrap();
         let new = "a brand new passphrase";
@@ -896,7 +942,13 @@ mod tests {
         );
         s.unlock(new.into()).unwrap();
         let got = s
-            .with(|u| Ok(u.vault.get_secret(sid, &u.keys)?.expose_secret().to_owned()))
+            .with(|u| {
+                Ok(u.vaults
+                    .personal()
+                    .get_secret(sid, &u.keys)?
+                    .expose_secret()
+                    .to_owned())
+            })
             .unwrap();
         assert_eq!(got, "s3cret", "same device key");
         s.lock().await.unwrap();
@@ -952,6 +1004,7 @@ mod tests {
         let (_d, s) = unlocked().await;
         let id = s
             .save_view(ViewForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "Prod".into(),
                 query: "tag:prod".into(),

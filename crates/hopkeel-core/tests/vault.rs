@@ -2473,3 +2473,46 @@ mod signed {
         assert_eq!(creator_of(&policy, &store, &head, &g).unwrap(), None);
     }
 }
+
+// M3-R12: ids are unique across open vaults.
+#[test]
+fn refuse_taken_ids_drops_a_duplicate_and_never_shadows() {
+    let (_da, mut a) = new_vault();
+    let (db, mut b) = new_vault();
+    let h = host("mine");
+    a.put_host(&FolderPath::root(), h.clone()).unwrap();
+    b.put_host(&FolderPath::root(), h.clone()).unwrap();
+    let other = host("other");
+    b.put_host(&FolderPath::root(), other.clone()).unwrap();
+    drop(b);
+    let mut b = Vault::open(db.path(), None).unwrap();
+    assert!(b.host(h.id).is_some());
+    b.refuse_taken_ids(&[&a]);
+    assert!(
+        b.host(h.id).is_none(),
+        "the later vault's copy is not loaded"
+    );
+    assert!(b.host(other.id).is_some(), "other entities stay");
+    assert!(a.host(h.id).is_some());
+    let reason = &b.load_errors().last().unwrap().reason;
+    assert_eq!(
+        reason,
+        &format!("test: id already used by {} — not loaded", a.name())
+    );
+}
+
+#[test]
+fn find_unique_reports_conflict_on_two_vaults() {
+    use hopkeel_core::vault::find_unique;
+    let (_da, mut a) = new_vault();
+    let (_db, mut b) = new_vault();
+    let h = host("mine");
+    a.put_host(&FolderPath::root(), h.clone()).unwrap();
+    let one = find_unique([&a, &b], |v| v.host(h.id)).unwrap();
+    assert_eq!(one.unwrap().0, a.id());
+    b.put_host(&FolderPath::root(), h.clone()).unwrap();
+    assert!(matches!(
+        find_unique([&a, &b], |v| v.host(h.id)),
+        Err(CoreError::Conflict(_))
+    ));
+}

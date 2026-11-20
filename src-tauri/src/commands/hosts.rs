@@ -21,6 +21,7 @@ use hopkeel_core::export::ssh_config::{export_ssh_config as export_core, ExportN
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct HostSummary {
     pub id: String,
+    pub vault_id: String,
     pub label: String,
     pub folder: Vec<String>,
     pub hostname: String,
@@ -358,6 +359,8 @@ fn store_env(
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct HostForm {
     pub id: Option<String>,
+    /// The vault a new host goes in; required without `id`, ignored with it.
+    pub vault_id: Option<String>,
     pub label: String,
     pub hostname: String,
     pub port: Option<u16>,
@@ -417,6 +420,7 @@ pub struct IdentitySummary {
     pub label: String,
     pub username: String,
     pub auth_type: AuthType,
+    pub vault_id: String,
 }
 
 /// Input only. `password` is sealed on receipt and never sent back; on an existing
@@ -429,6 +433,8 @@ pub struct IdentityForm {
     pub auth_type: AuthType,
     pub password: Option<String>,
     pub key_id: Option<String>,
+    /// The vault a new identity goes in; required without `id`, ignored with it.
+    pub vault_id: Option<String>,
 }
 
 /// What the editor loads: flags only, never the secret.
@@ -471,6 +477,11 @@ fn strs(v: &Option<Vec<EntityId>>) -> Option<Vec<String>> {
 }
 
 /// References must exist, or the host would fail to resolve later.
+/// The vault a new entity goes in: the UI must name it.
+pub(crate) fn create_vault(vault_id: Option<&str>) -> Result<EntityId> {
+    parse_id(vault_id.ok_or_else(|| AppError::invalid("a new item needs a vault_id"))?)
+}
+
 fn check_refs(
     v: &Vault,
     identity: Option<EntityId>,
@@ -560,10 +571,17 @@ impl AppState {
             &crate::commands::sftp::resolve(&target),
         )?;
         let rep = self.with(|u| {
-            if !ids.iter().any(|i| u.vault.host(*i).is_some()) {
+            let mut found = vec![];
+            for i in &ids {
+                if u.vaults.find_host(*i)?.is_some() {
+                    found.push(*i);
+                }
+            }
+            if found.is_empty() {
                 return Err(AppError::invalid("no hosts selected"));
             }
-            Ok(export_core(&u.vault, &ids)?)
+            let v = u.vaults.single_owner(&found)?;
+            Ok(export_core(u.vaults.vault(v)?, &ids)?)
         })?;
         if rep.written == 0 {
             let why: Vec<String> = rep
@@ -601,9 +619,10 @@ impl AppState {
 
     pub fn list_hosts(&self) -> Result<Vec<HostSummary>> {
         self.with(|u| {
-            let v = &u.vault;
-            Ok(v.hosts()
-                .map(|(f, h)| {
+            Ok(u.vaults
+                .iter()
+                .flat_map(|o| o.vault.hosts().map(move |(f, h)| (&o.vault, f, h)))
+                .map(|(v, f, h)| {
                     let mut jumps = vec![];
                     chain(v, h.id, &mut jumps);
                     // An unresolvable host (dangling ref) lists without login details.
@@ -617,6 +636,7 @@ impl AppState {
                     let ident = r.and_then(|r| r.identity);
                     HostSummary {
                         id: h.id.to_string(),
+                        vault_id: v.id().to_string(),
                         label: h.label.clone(),
                         folder: f.segments().to_vec(),
                         hostname: h.hostname.clone(),
@@ -649,13 +669,14 @@ impl AppState {
     pub fn get_host(&self, id: String) -> Result<HostForm> {
         let id = parse_id(&id)?;
         self.with(|u| {
-            let (f, h) = u
-                .vault
+            let v = u.vaults.of_host(id)?;
+            let (f, h) = v
                 .hosts()
                 .find(|(_, h)| h.id == id)
                 .ok_or_else(|| AppError::not_found("host"))?;
             Ok(HostForm {
                 id: Some(h.id.to_string()),
+                vault_id: Some(v.id().to_string()),
                 label: h.label.clone(),
                 hostname: h.hostname.clone(),
                 port: h.port,
@@ -678,6 +699,7 @@ impl AppState {
 
     pub fn save_host(&self, form: HostForm) -> Result<String> {
         let id = opt_id(form.id)?;
+        let vault_id = form.vault_id;
         let identity = opt_id(form.identity)?;
         if identity.is_some() && form.no_identity {
             return Err(AppError::invalid("choose an identity or none, not both"));
@@ -703,17 +725,24 @@ impl AppState {
         self.with(|u| {
             // An edit of a host deleted meanwhile (a stale editor) must not re-create it; checked
             // first, so that is the error even when its refs went with it.
-            if id.is_some_and(|id| u.vault.host(id).is_none()) {
-                return Err(AppError::not_found("this host was deleted"));
-            }
-            check_refs(&u.vault, identity, &jump, startup_snippet)?;
+            // A new host goes where the form says; an existing one stays in the vault that holds it.
+            let vid = match id {
+                Some(id) => u
+                    .vaults
+                    .find_host(id)?
+                    .map(|(v, _)| v)
+                    .ok_or_else(|| AppError::not_found("this host was deleted"))?,
+                None => create_vault(vault_id.as_deref())?,
+            };
+            check_refs(u.vaults.vault(vid)?, identity, &jump, startup_snippet)?;
             let id = id.unwrap_or_else(EntityId::new);
+            let old = u.vaults.vault(vid)?.host(id);
             // The form never carries the one-time-code config; it has its own commands.
-            let totp = u.vault.host(id).and_then(|h| h.totp.clone());
-            let old_proxy = u.vault.host(id).and_then(|h| h.proxy.clone());
-            let old_env = u.vault.host(id).map(|h| h.env.clone());
+            let totp = old.and_then(|h| h.totp.clone());
+            let old_proxy = old.and_then(|h| h.proxy.clone());
+            let old_env = old.map(|h| h.env.clone());
             let label = form.label.clone();
-            u.vault.batch(
+            u.vaults.vault_mut(vid)?.batch(
                 |_| format!("host: save {label}"),
                 |v| {
                     let (proxy, stale) = store_proxy(v, &u.keys, form.proxy, old_proxy.as_ref())?;
@@ -769,7 +798,8 @@ impl AppState {
             .map(|s| parse_id(s))
             .collect::<Result<Vec<_>>>()?;
         let res = self.with(|u| {
-            u.vault.delete_hosts(&ids)?;
+            let v = u.vaults.single_owner(&ids)?;
+            u.vaults.vault_mut(v)?.delete_hosts(&ids)?;
             Ok(())
         });
         // Also after a failure: part of it may have been written.
@@ -781,7 +811,7 @@ impl AppState {
         let id = parse_id(&id)?;
         let to = folder(to)?;
         self.with(|u| {
-            u.vault.move_host(id, &to)?;
+            u.vaults.of_mut(id)?.move_host(id, &to)?;
             Ok(())
         })?;
         // Out of a folder: that folder's tunnels no longer run through it.
@@ -792,7 +822,7 @@ impl AppState {
     pub fn move_folder(&self, from: Vec<String>, to_parent: Vec<String>) -> Result<()> {
         let (from, to_parent) = (folder(from)?, folder(to_parent)?);
         self.with(|u| {
-            u.vault.move_folder(&from, &to_parent)?;
+            u.vaults.personal_mut().move_folder(&from, &to_parent)?;
             Ok(())
         })?;
         // Hosts moved together with their folder: its tunnels' runs still apply.
@@ -805,7 +835,7 @@ impl AppState {
         // The new name is one folder name: no separators, not empty.
         folder(vec![name.clone()])?;
         self.with(|u| {
-            u.vault.rename_folder(&from, &name)?;
+            u.vaults.personal_mut().rename_folder(&from, &name)?;
             Ok(())
         })?;
         self.prune_tunnel_runs();
@@ -814,13 +844,13 @@ impl AppState {
 
     pub fn check_new_folder(&self, path: Vec<String>) -> Result<()> {
         let f = folder(path)?;
-        self.with(|u| Ok(u.vault.check_new_folder(&f)?))
+        self.with(|u| Ok(u.vaults.personal().check_new_folder(&f)?))
     }
 
     pub fn delete_folder(&self, path: Vec<String>) -> Result<()> {
         let f = folder(path)?;
         let res = self.with(|u| {
-            u.vault.delete_folder(&f)?;
+            u.vaults.personal_mut().delete_folder(&f)?;
             Ok(())
         });
         // Also after a failure: part of it may have been written.
@@ -853,7 +883,9 @@ impl AppState {
         let target = folder(target)?;
         hopkeel_core::vault::check_copy_items(&hosts, &folders)?;
         self.with(|u| {
-            u.vault.copy_entries(&hosts, &folders, &target, &u.keys)?;
+            u.vaults
+                .personal_mut()
+                .copy_entries(&hosts, &folders, &target, &u.keys)?;
             Ok(())
         })
     }
@@ -861,7 +893,12 @@ impl AppState {
     pub fn get_folder_settings(&self, path: Vec<String>) -> Result<FolderSettingsForm> {
         let path = folder(path)?;
         self.with(|u| {
-            let s = u.vault.folder_settings(&path).cloned().unwrap_or_default();
+            let s = u
+                .vaults
+                .personal()
+                .folder_settings(&path)
+                .cloned()
+                .unwrap_or_default();
             Ok(FolderSettingsForm {
                 identity: s.identity.map(|i| i.to_string()),
                 no_identity: s.no_identity,
@@ -888,11 +925,23 @@ impl AppState {
         check_proxy(&form.proxy, form.no_proxy)?;
         form.env.as_ref().map(check_env).transpose()?;
         self.with(|u| {
-            check_refs(&u.vault, identity, &jump, startup_snippet)?;
-            let totp = u.vault.folder_settings(&path).and_then(|s| s.totp.clone());
-            let old_proxy = u.vault.folder_settings(&path).and_then(|s| s.proxy.clone());
-            let old_env = u.vault.folder_settings(&path).and_then(|s| s.env.clone());
-            u.vault.batch(
+            check_refs(u.vaults.personal(), identity, &jump, startup_snippet)?;
+            let totp = u
+                .vaults
+                .personal()
+                .folder_settings(&path)
+                .and_then(|s| s.totp.clone());
+            let old_proxy = u
+                .vaults
+                .personal()
+                .folder_settings(&path)
+                .and_then(|s| s.proxy.clone());
+            let old_env = u
+                .vaults
+                .personal()
+                .folder_settings(&path)
+                .and_then(|s| s.env.clone());
+            u.vaults.personal_mut().batch(
                 |_| "folder: settings".to_string(),
                 |v| {
                     let (proxy, stale) = store_proxy(v, &u.keys, form.proxy, old_proxy.as_ref())?;
@@ -936,23 +985,34 @@ impl AppState {
         };
         self.with(|u| {
             let env = match &owner {
-                Owner::Host(h) => u.vault.host(*h).map(|h| &h.env),
-                Owner::Folder(f) => u.vault.folder_settings(f).and_then(|s| s.env.as_ref()),
+                Owner::Host(h) => u.vaults.find_host(*h)?.map(|(_, h)| &h.env),
+                Owner::Folder(f) => u
+                    .vaults
+                    .personal()
+                    .folder_settings(f)
+                    .and_then(|s| s.env.as_ref()),
             };
             let id = env
                 .and_then(|e| e.get(&name))
                 .and_then(EnvValue::sealed_id)
                 .ok_or_else(|| AppError::not_found("no saved sealed value by that name"))?;
-            Ok(u.vault.get_secret(id, &u.keys)?)
+            // The sealed value lives in the vault that holds the host (folder settings: personal).
+            let v = match &owner {
+                Owner::Host(h) => u.vaults.of_host(*h)?,
+                Owner::Folder(_) => u.vaults.personal(),
+            };
+            Ok(v.get_secret(id, &u.keys)?)
         })
     }
 
     pub fn list_identities(&self) -> Result<Vec<IdentitySummary>> {
         self.with(|u| {
-            Ok(u.vault
-                .identities()
-                .map(|i| IdentitySummary {
+            Ok(u.vaults
+                .iter()
+                .flat_map(|o| o.vault.identities().map(move |i| (&o.vault, i)))
+                .map(|(v, i)| IdentitySummary {
                     id: i.id.to_string(),
+                    vault_id: v.id().to_string(),
                     label: i.label.clone(),
                     username: i.username.clone(),
                     auth_type: auth_type(&i.auth),
@@ -964,9 +1024,9 @@ impl AppState {
     pub fn get_identity(&self, id: String) -> Result<IdentityView> {
         let id = parse_id(&id)?;
         self.with(|u| {
-            let i = u
-                .vault
-                .identity(id)
+            let (_, i) = u
+                .vaults
+                .find_identity(id)?
                 .ok_or_else(|| AppError::not_found("identity"))?;
             Ok(IdentityView {
                 id: i.id.to_string(),
@@ -1008,6 +1068,7 @@ impl AppState {
             auth_type,
             password,
             key_id,
+            vault_id,
         } = form;
         // Wrapped at once; the IPC layer's own copy of the request is outside our reach.
         let password = password.filter(|p| !p.is_empty()).map(SecretString::from);
@@ -1018,10 +1079,17 @@ impl AppState {
             return Err(AppError::invalid("label and username are required"));
         }
         self.with(|u| {
-            if id.is_some_and(|i| u.vault.identity(i).is_none()) {
-                return Err(AppError::not_found("this identity was deleted"));
-            }
-            let old = id.and_then(|i| u.vault.identity(i)).map(|i| i.auth.clone());
+            let vid = match id {
+                Some(i) => u
+                    .vaults
+                    .find_identity(i)?
+                    .map(|(v, _)| v)
+                    .ok_or_else(|| AppError::not_found("this identity was deleted"))?,
+                None => create_vault(vault_id.as_deref())?,
+            };
+            let old = id
+                .and_then(|i| u.vaults.vault(vid).ok()?.identity(i))
+                .map(|i| i.auth.clone());
             let stored_key = match &old {
                 Some(AuthMethod::Key { key }) => Some(*key),
                 _ => None,
@@ -1036,12 +1104,12 @@ impl AppState {
                     "This identity's key was rotated; reopen it",
                 ));
             }
-            let totp = id.and_then(|i| u.vault.identity(i)?.totp.clone());
+            let totp = id.and_then(|i| u.vaults.vault(vid).ok()?.identity(i)?.totp.clone());
             let old_secret = match old {
                 Some(AuthMethod::Password { secret }) => Some(secret),
                 _ => None,
             };
-            if auth_type == AuthType::Key && key_id.is_none_or(|k| u.vault.key(k).is_none()) {
+            if auth_type == AuthType::Key && key_id.is_none_or(|k| u.vaults.vault(vid).is_ok_and(|v| v.key(k).is_none())) {
                 return Err(AppError::invalid("choose an existing key"));
             }
             if auth_type == AuthType::Password && password.is_none() && old_secret.is_none() {
@@ -1050,7 +1118,7 @@ impl AppState {
             let recipients = [u.keys.device_recipient(), u.keys.recovery_recipient()];
             let id = id.unwrap_or_else(EntityId::new);
             let verb = if old.is_some() { "update" } else { "add" };
-            u.vault.batch(
+            u.vaults.vault_mut(vid)?.batch(
                 |slug: &String| format!("identity: {verb} {slug}"),
                 |v| {
                     let auth = match auth_type {
@@ -1261,6 +1329,7 @@ mod tests {
 
     fn host_form(label: &str) -> HostForm {
         HostForm {
+            vault_id: None,
             id: None,
             label: label.into(),
             hostname: format!("{label}.example.com"),
@@ -1284,7 +1353,7 @@ mod tests {
     #[tokio::test]
     async fn copy_entries_validates_and_copies() {
         let (_d, s) = unlocked().await;
-        let id = s.save_host(host_form("web")).unwrap();
+        let id = s.save_host(host_form("web").in_vault(&s)).unwrap();
         let kind = |r: Result<()>| r.unwrap_err().kind;
         assert_eq!(kind(s.copy_entries(vec![], vec![], vec![])), "InvalidInput");
         assert_eq!(
@@ -1331,7 +1400,7 @@ mod tests {
     #[tokio::test]
     async fn detect_os_override_roundtrips() {
         let (_d, s) = unlocked().await;
-        let mut f = host_form("probe");
+        let mut f = host_form("probe").in_vault(&s);
         f.detect_os = Some(false);
         let id = s.save_host(f).unwrap();
         assert_eq!(s.get_host(id).unwrap().detect_os, Some(false));
@@ -1352,7 +1421,7 @@ mod tests {
     #[tokio::test]
     async fn export_ssh_config_writes_file_and_validates() {
         let (d, s) = unlocked().await;
-        let id = s.save_host(host_form("web")).unwrap();
+        let id = s.save_host(host_form("web").in_vault(&s)).unwrap();
         let out = tempfile::tempdir().unwrap();
         let f = out.path().join("config");
         let r = s
@@ -1398,7 +1467,7 @@ mod tests {
     #[tokio::test]
     async fn export_with_every_host_skipped_errors_and_leaves_the_target() {
         let (_d, s) = unlocked().await;
-        let mut f = host_form("bad");
+        let mut f = host_form("bad").in_vault(&s);
         f.hostname = "x.example.com\nProxyCommand evil".into();
         let id = s.save_host(f).unwrap();
         let out = tempfile::tempdir().unwrap();
@@ -1423,28 +1492,31 @@ mod tests {
         assert_eq!(s.list_identities().unwrap_err().kind, "Locked");
         assert_eq!(s.list_keys().unwrap_err().kind, "Locked");
         assert_eq!(s.list_views().unwrap_err().kind, "Locked");
-        assert_eq!(s.save_host(host_form("a")).unwrap_err().kind, "Locked");
+        assert_eq!(
+            s.save_host(host_form("a").in_vault(&s)).unwrap_err().kind,
+            "Locked"
+        );
     }
 
     #[tokio::test]
     async fn saving_a_deleted_host_is_not_found_and_never_recreates_it() {
         let (_d, s) = unlocked().await;
-        let id = s.save_host(host_form("db-1")).unwrap();
+        let id = s.save_host(host_form("db-1").in_vault(&s)).unwrap();
         s.delete_host(id.clone()).unwrap();
-        let mut f = host_form("db-1");
+        let mut f = host_form("db-1").in_vault(&s);
         f.id = Some(id);
         assert_eq!(s.save_host(f).unwrap_err().kind, "NotFound");
         assert!(s.list_hosts().unwrap().is_empty());
         // A new host (no id) still saves.
-        s.save_host(host_form("db-2")).unwrap();
+        s.save_host(host_form("db-2").in_vault(&s)).unwrap();
     }
 
     #[tokio::test]
     async fn delete_hosts_removes_the_selection_in_one_commit() {
         let (d, s) = unlocked().await;
-        let a = s.save_host(host_form("a")).unwrap();
-        let b = s.save_host(host_form("b")).unwrap();
-        s.save_host(host_form("c")).unwrap();
+        let a = s.save_host(host_form("a").in_vault(&s)).unwrap();
+        let b = s.save_host(host_form("b").in_vault(&s)).unwrap();
+        s.save_host(host_form("c").in_vault(&s)).unwrap();
         let commits = || {
             let out = std::process::Command::new("git")
                 .args(["rev-list", "--count", "HEAD"])
@@ -1471,9 +1543,9 @@ mod tests {
     #[tokio::test]
     async fn saving_a_deleted_host_reports_the_host_before_its_refs() {
         let (_d, s) = unlocked().await;
-        let id = s.save_host(host_form("db-1")).unwrap();
+        let id = s.save_host(host_form("db-1").in_vault(&s)).unwrap();
         s.delete_host(id.clone()).unwrap();
-        let mut f = host_form("db-1");
+        let mut f = host_form("db-1").in_vault(&s);
         f.id = Some(id);
         f.identity = Some(EntityId::new().to_string());
         assert_eq!(s.save_host(f).unwrap_err().kind, "NotFound");
@@ -1481,6 +1553,7 @@ mod tests {
 
     fn pw_identity(id: Option<String>) -> IdentityForm {
         IdentityForm {
+            vault_id: None,
             id,
             label: "Deploy".into(),
             username: "deploy".into(),
@@ -1495,15 +1568,18 @@ mod tests {
     #[tokio::test]
     async fn saving_a_deleted_identity_is_not_found_and_never_recreates_it() {
         let (_d, s) = unlocked().await;
-        let id = s.save_identity(pw_identity(None)).unwrap();
+        let id = s.save_identity(pw_identity(None).in_vault(&s)).unwrap();
         let eid = parse_id(&id).unwrap();
-        s.with(|u| Ok(u.vault.delete_identity(eid)?)).unwrap();
+        s.with(|u| Ok(u.vaults.personal_mut().delete_identity(eid)?))
+            .unwrap();
         assert_eq!(
-            s.save_identity(pw_identity(Some(id))).unwrap_err().kind,
+            s.save_identity(pw_identity(Some(id)).in_vault(&s))
+                .unwrap_err()
+                .kind,
             "NotFound"
         );
         assert!(s.list_identities().unwrap().is_empty());
-        s.save_identity(pw_identity(None)).unwrap();
+        s.save_identity(pw_identity(None).in_vault(&s)).unwrap();
     }
 
     #[tokio::test]
@@ -1512,6 +1588,7 @@ mod tests {
         let secret = "s3cr3t-Pa55w0rd";
         let id = s
             .save_identity(IdentityForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "Deploy".into(),
                 username: "deploy".into(),
@@ -1533,6 +1610,7 @@ mod tests {
         }
         // Saving again without a password keeps the stored one.
         s.save_identity(IdentityForm {
+            vault_id: pid(&s),
             id: Some(id.clone()),
             label: "Deploy".into(),
             username: "deploy2".into(),
@@ -1548,6 +1626,7 @@ mod tests {
     async fn none_identity_drops_password_secret_and_host_username_roundtrips() {
         let (_d, s) = unlocked().await;
         let form = |auth_type, password: Option<&str>, id| IdentityForm {
+            vault_id: pid(&s),
             id,
             label: "Dev".into(),
             username: "dev".into(),
@@ -1570,7 +1649,7 @@ mod tests {
         let v = s.get_identity(id).unwrap();
         assert!(!v.has_password && v.auth_type == AuthType::None);
 
-        let mut f = host_form("pi");
+        let mut f = host_form("pi").in_vault(&s);
         f.username = Some("  admin ".into());
         let hid = s.save_host(f.clone()).unwrap();
         assert_eq!(s.get_host(hid).unwrap().username.as_deref(), Some("admin"));
@@ -1590,14 +1669,14 @@ mod tests {
             username: Some("u".into()),
             ..host_form(l)
         };
-        let a = s.save_host(host_form("a")).unwrap();
-        let mut f = host_form("b");
+        let a = s.save_host(host_form("a").in_vault(&s)).unwrap();
+        let mut f = host_form("b").in_vault(&s);
         f.jump = Some(vec![a.clone()]);
         let b = s.save_host(f).unwrap();
-        let mut f = host_form("c");
+        let mut f = host_form("c").in_vault(&s);
         f.jump = Some(vec![b.clone(), a.clone()]);
         let c = s.save_host(f).unwrap();
-        let mut f = host_form("db");
+        let mut f = host_form("db").in_vault(&s);
         f.jump = Some(vec![c, b]);
         let db = s.save_host(f).unwrap();
         let row = s
@@ -1609,12 +1688,15 @@ mod tests {
         let dialled: Vec<String> = s
             .with(|u| {
                 let log = hopkeel_core::ssh::ConnLog::new(|_| {});
-                Ok(
-                    hopkeel_core::ssh::chain::build_hops(&u.vault, &u.keys, parse_id(&db)?, &log)?
-                        .into_iter()
-                        .map(|h| h.label)
-                        .collect(),
-                )
+                Ok(hopkeel_core::ssh::chain::build_hops(
+                    u.vaults.personal(),
+                    &u.keys,
+                    parse_id(&db)?,
+                    &log,
+                )?
+                .into_iter()
+                .map(|h| h.label)
+                .collect())
             })
             .unwrap();
         assert_eq!(dialled, ["a", "b", "c", "db"]);
@@ -1624,8 +1706,8 @@ mod tests {
     #[tokio::test]
     async fn hosts_list_with_chain() {
         let (_d, s) = unlocked().await;
-        let bastion = s.save_host(host_form("bastion")).unwrap();
-        let mut f = host_form("db");
+        let bastion = s.save_host(host_form("bastion").in_vault(&s)).unwrap();
+        let mut f = host_form("db").in_vault(&s);
         f.jump = Some(vec![bastion.clone()]);
         let db = s.save_host(f).unwrap();
         let list = s.list_hosts().unwrap();
@@ -1640,6 +1722,7 @@ mod tests {
         );
         let ident = s
             .save_identity(IdentityForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "Dev".into(),
                 username: "dev".into(),
@@ -1648,7 +1731,7 @@ mod tests {
                 key_id: None,
             })
             .unwrap();
-        let mut f = host_form("app");
+        let mut f = host_form("app").in_vault(&s);
         f.identity = Some(ident);
         let app = s.save_host(f.clone()).unwrap();
         let find = |id: &str| {
@@ -1678,7 +1761,7 @@ mod tests {
         assert_eq!(s.get_host(db.clone()).unwrap().jump, Some(vec![bastion]));
         s.move_host(db.clone(), vec![]).unwrap();
         assert!(s.get_host(db.clone()).unwrap().folder.is_empty());
-        let mut bad = host_form("x");
+        let mut bad = host_form("x").in_vault(&s);
         bad.identity = Some(hopkeel_core::model::EntityId::new().to_string());
         assert_eq!(s.save_host(bad).unwrap_err().kind, "InvalidInput");
     }
@@ -1686,11 +1769,11 @@ mod tests {
     #[tokio::test]
     async fn no_identity_roundtrips_and_excludes_identity() {
         let (_d, s) = unlocked().await;
-        let mut f = host_form("db");
+        let mut f = host_form("db").in_vault(&s);
         f.no_identity = true;
         let id = s.save_host(f).unwrap();
         assert!(s.get_host(id).unwrap().no_identity);
-        let mut both = host_form("x");
+        let mut both = host_form("x").in_vault(&s);
         both.no_identity = true;
         both.identity = Some(hopkeel_core::model::EntityId::new().to_string());
         assert_eq!(s.save_host(both).unwrap_err().kind, "InvalidInput");
@@ -1724,12 +1807,16 @@ mod tests {
         let (_d, s) = unlocked().await;
         let secret_of = |id: &str| {
             s.with(|u| {
-                let h = u.vault.host(parse_id(id)?).and_then(|h| h.proxy.clone());
+                let h = u
+                    .vaults
+                    .personal()
+                    .host(parse_id(id)?)
+                    .and_then(|h| h.proxy.clone());
                 Ok(h.and_then(|p| p.password))
             })
             .unwrap()
         };
-        let mut f = host_form("px");
+        let mut f = host_form("px").in_vault(&s);
         f.proxy = Some(proxy_form(Some("hunter2"), false));
         let id = s.save_host(f.clone()).unwrap();
         let back = s.get_host(id.clone()).unwrap();
@@ -1738,7 +1825,8 @@ mod tests {
         let sec = secret_of(&id).unwrap();
         let read = |sec| {
             s.with(|u| {
-                Ok(u.vault
+                Ok(u.vaults
+                    .personal()
                     .get_secret(sec, &u.keys)
                     .unwrap()
                     .expose_secret()
@@ -1761,13 +1849,13 @@ mod tests {
         assert_ne!(sec2, sec);
         assert_eq!(read(sec2), "other");
         assert!(s
-            .with(|u| Ok(u.vault.get_secret(sec, &u.keys).is_err()))
+            .with(|u| Ok(u.vaults.personal().get_secret(sec, &u.keys).is_err()))
             .unwrap());
 
         // Deleting the host takes the secret with it.
         s.delete_host(id).unwrap();
         assert!(s
-            .with(|u| Ok(u.vault.get_secret(sec2, &u.keys).is_err()))
+            .with(|u| Ok(u.vaults.personal().get_secret(sec2, &u.keys).is_err()))
             .unwrap());
     }
 
@@ -1801,7 +1889,7 @@ mod tests {
     #[tokio::test]
     async fn sealed_env_is_sealed_kept_renamed_and_cleaned_up() {
         let (d, s) = unlocked().await;
-        let mut f = host_form("db");
+        let mut f = host_form("db").in_vault(&s);
         f.env = BTreeMap::from([
             ("LANG".into(), plain("C")),
             ("DB_PASSWORD".into(), seal_new("s3cret-value")),
@@ -1834,14 +1922,14 @@ mod tests {
         let back = s.get_host(id.clone()).unwrap().env;
         assert_eq!(back.keys().collect::<Vec<_>>(), ["PGPASSWORD"]);
         assert_eq!(back["PGPASSWORD"].keep.as_deref(), Some(sec.as_str()));
-        let other = s.save_host(host_form("other")).unwrap();
+        let other = s.save_host(host_form("other").in_vault(&s)).unwrap();
         assert_eq!(
             read(EnvOwner::Host(other.clone()), "PGPASSWORD")
                 .unwrap_err()
                 .kind,
             "NotFound"
         );
-        let mut g = host_form("other");
+        let mut g = host_form("other").in_vault(&s);
         g.id = Some(other);
         g.env = BTreeMap::from([("X".into(), keep(&sec))]);
         assert_eq!(s.save_host(g).unwrap_err().kind, "InvalidInput");
@@ -1859,8 +1947,13 @@ mod tests {
             "next"
         );
         let gone = |i: &str| {
-            s.with(|u| Ok(u.vault.get_secret(parse_id(i)?, &u.keys).is_err()))
-                .unwrap()
+            s.with(|u| {
+                Ok(u.vaults
+                    .personal()
+                    .get_secret(parse_id(i)?, &u.keys)
+                    .is_err())
+            })
+            .unwrap()
         };
         assert!(gone(&sec));
 
@@ -1893,7 +1986,7 @@ mod tests {
     async fn env_is_validated() {
         let (_d, s) = unlocked().await;
         let bad = |env: BTreeMap<String, EnvVar>| {
-            let mut f = host_form("v");
+            let mut f = host_form("v").in_vault(&s);
             f.env = env;
             s.save_host(f).unwrap_err().kind
         };
@@ -1962,7 +2055,11 @@ mod tests {
             "NotFound"
         );
         assert!(s
-            .with(|u| Ok(u.vault.get_secret(parse_id(&sec)?, &u.keys).is_err()))
+            .with(|u| Ok(u
+                .vaults
+                .personal()
+                .get_secret(parse_id(&sec)?, &u.keys)
+                .is_err()))
             .unwrap());
     }
 
@@ -1988,7 +2085,7 @@ mod tests {
     #[tokio::test]
     async fn check_new_folder_refuses_a_case_only_clash_with_a_sibling() {
         let (_d, s) = unlocked().await;
-        s.save_host(host_form("web")).unwrap();
+        s.save_host(host_form("web").in_vault(&s)).unwrap();
         let path = |p: &[&str]| p.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
         assert!(s.check_new_folder(path(&["prod"])).is_ok());
         assert!(s.check_new_folder(path(&["prod", "db"])).is_ok());
@@ -2040,7 +2137,7 @@ mod tests {
                 .kind,
             "InvalidInput"
         );
-        let mut bad = host_form("bad");
+        let mut bad = host_form("bad").in_vault(&s);
         bad.proxy = Some(ProxyForm {
             port: 0,
             ..proxy_form(None, false)
@@ -2053,12 +2150,13 @@ mod tests {
     async fn failed_save_keeps_the_old_proxy_secret() {
         use secrecy::ExposeSecret;
         let (d, s) = unlocked().await;
-        let mut f = host_form("keep");
+        let mut f = host_form("keep").in_vault(&s);
         f.proxy = Some(proxy_form(Some("hunter2"), false));
         let id = s.save_host(f.clone()).unwrap();
         let sec = s
             .with(|u| {
-                Ok(u.vault
+                Ok(u.vaults
+                    .personal()
                     .host(parse_id(&id)?)
                     .unwrap()
                     .proxy
@@ -2077,7 +2175,8 @@ mod tests {
         assert!(s.save_host(f).is_err());
         let still = s
             .with(|u| {
-                Ok(u.vault
+                Ok(u.vaults
+                    .personal()
                     .get_secret(sec, &u.keys)
                     .unwrap()
                     .expose_secret()
@@ -2105,7 +2204,7 @@ mod tests {
     #[tokio::test]
     async fn proxy_username_needs_password_and_no_colon() {
         let (_d, s) = unlocked().await;
-        let mut f = host_form("u");
+        let mut f = host_form("u").in_vault(&s);
         f.proxy = Some(proxy_form(None, false));
         assert_eq!(s.save_host(f.clone()).unwrap_err().kind, "InvalidInput");
         f.proxy = Some(ProxyForm {

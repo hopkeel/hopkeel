@@ -34,6 +34,8 @@ import { useEnvEditor } from "./env/useEnvEditor";
 
 const blank = (folder: string[]): HostForm => ({
   id: null,
+  // A new host goes in the personal vault until the editor offers a choice.
+  vault_id: useHosts.getState().vault?.id ?? null,
   label: "",
   hostname: "",
   port: null,

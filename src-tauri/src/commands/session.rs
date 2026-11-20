@@ -460,7 +460,8 @@ impl AppState {
         }
         self.with(|u| {
             let mut seen: Vec<(String, u16)> = u
-                .vault
+                .vaults
+                .personal()
                 .known_hosts()
                 .map(|e| (e.host.to_ascii_lowercase(), e.port))
                 .collect();
@@ -481,7 +482,7 @@ impl AppState {
                 .iter()
                 .map(|e| format!("{}:{}", e.host, e.port))
                 .collect();
-            u.vault.batch(
+            u.vaults.personal_mut().batch(
                 |_: &()| format!("known_host: add {}", names.join(", ")),
                 |v| {
                     fresh
@@ -554,8 +555,9 @@ impl AppState {
     fn prepare(&self, target: &Target, log: &ConnLog) -> Result<Prepared> {
         let (hops, terminal, env, detect_os, agent_forward) = self.with(|u| match target {
             Target::Host(id) => {
-                let r = u.vault.resolve_host(*id)?;
-                let hops = build_hops(&u.vault, &u.keys, *id, log)?;
+                let vault = u.vaults.of_host(*id)?;
+                let r = vault.resolve_host(*id)?;
+                let hops = build_hops(vault, &u.keys, *id, log)?;
                 // Sealed values are opened here and set like plain ones (P94); never logged.
                 let mut env = BTreeMap::new();
                 for (k, v) in r.env {
@@ -563,7 +565,7 @@ impl AppState {
                         EnvValue::Plain(s) => {
                             env.insert(k, SecretString::from(s));
                         }
-                        EnvValue::Sealed { sealed } => match u.vault.get_secret(sealed, &u.keys) {
+                        EnvValue::Sealed { sealed } => match vault.get_secret(sealed, &u.keys) {
                             Ok(s) => {
                                 env.insert(k, s);
                             }
@@ -1021,7 +1023,9 @@ pub(crate) mod tests {
         .unwrap();
         s.persist_host_keys(vec![entry("a.example.com", 22, "K1")])
             .unwrap();
-        let n = s.with(|u| Ok(u.vault.known_hosts().count())).unwrap();
+        let n = s
+            .with(|u| Ok(u.vaults.personal().known_hosts().count()))
+            .unwrap();
         assert_eq!(n, 2);
     }
 
@@ -1127,12 +1131,15 @@ pub(crate) mod tests {
         }
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
-        let vid = s.with(|u| Ok(u.vault.id().to_string())).unwrap();
+        let vid = s
+            .with(|u| Ok(u.vaults.personal().id().to_string()))
+            .unwrap();
         let key = s
             .import_key("fixture".into(), None, Some(fixture_key()), None, vid)
             .unwrap();
         let ident = s
             .save_identity(crate::commands::hosts::IdentityForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "Test".into(),
                 username: "test".into(),
@@ -1143,6 +1150,7 @@ pub(crate) mod tests {
             .unwrap();
         let host = s
             .save_host(crate::commands::hosts::HostForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "direct".into(),
                 hostname: "127.0.0.1".into(),
@@ -1187,7 +1195,8 @@ pub(crate) mod tests {
         );
         let saved: Vec<(String, u16)> = s
             .with(|u| {
-                Ok(u.vault
+                Ok(u.vaults
+                    .personal()
                     .known_hosts()
                     .map(|e| (e.host.clone(), e.port))
                     .collect())
@@ -1259,12 +1268,15 @@ pub(crate) mod tests {
         }
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
-        let vid = s.with(|u| Ok(u.vault.id().to_string())).unwrap();
+        let vid = s
+            .with(|u| Ok(u.vaults.personal().id().to_string()))
+            .unwrap();
         let key = s
             .import_key("fixture".into(), None, Some(fixture_key()), None, vid)
             .unwrap();
         let ident = s
             .save_identity(crate::commands::hosts::IdentityForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "Test".into(),
                 username: "test".into(),
@@ -1283,6 +1295,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let mut form = crate::commands::hosts::HostForm {
+            vault_id: pid(&s),
             id: None,
             label: "audited".into(),
             hostname: "127.0.0.1".into(),
@@ -1387,12 +1400,15 @@ pub(crate) mod tests {
         use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
-        let vid = s.with(|u| Ok(u.vault.id().to_string())).unwrap();
+        let vid = s
+            .with(|u| Ok(u.vaults.personal().id().to_string()))
+            .unwrap();
         let key = s
             .import_key("fixture".into(), None, Some(fixture_key()), None, vid)
             .unwrap();
         let ident = s
             .save_identity(crate::commands::hosts::IdentityForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "Test".into(),
                 username: "test".into(),
@@ -1403,6 +1419,7 @@ pub(crate) mod tests {
             .unwrap();
         let host = s
             .save_host(crate::commands::hosts::HostForm {
+                vault_id: pid(&s),
                 id: None,
                 label: "direct".into(),
                 hostname: "127.0.0.1".into(),
@@ -1548,7 +1565,9 @@ pub(crate) mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst),
             1
         );
-        let n = s.with(|u| Ok(u.vault.known_hosts().count())).unwrap();
+        let n = s
+            .with(|u| Ok(u.vaults.personal().known_hosts().count()))
+            .unwrap();
         assert_eq!(n, 1);
         s.session_close(id).await.unwrap();
     }
@@ -1692,6 +1711,7 @@ pub(crate) mod tests {
 
     fn host_in(folder: &[&str], label: &str, terminal: Option<TerminalForm>) -> HostForm {
         HostForm {
+            vault_id: None,
             id: None,
             label: label.into(),
             hostname: "127.0.0.1".into(),
@@ -1754,10 +1774,16 @@ pub(crate) mod tests {
             ..Default::default()
         };
         let cases = [
-            (host_in(&["prod"], "a", None), Some(outer)),
-            (host_in(&["prod", "db"], "b", None), Some(inner)),
-            (host_in(&["prod", "db"], "c", Some(own.clone())), Some(own)),
-            (host_in(&[], "d", None), None),
+            (host_in(&["prod"], "a", None).in_vault(&s), Some(outer)),
+            (
+                host_in(&["prod", "db"], "b", None).in_vault(&s),
+                Some(inner),
+            ),
+            (
+                host_in(&["prod", "db"], "c", Some(own.clone())).in_vault(&s),
+                Some(own),
+            ),
+            (host_in(&[], "d", None).in_vault(&s), None),
         ];
         for (form, want) in cases {
             let label = form.label.clone();
@@ -1780,13 +1806,22 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn unreadable_totp_key_warns_and_connects_without_autofill() {
         let (_d, s) = unlocked().await;
-        let id = s.save_host(host_in(&[], "a", None)).unwrap();
+        let id = s.save_host(host_in(&[], "a", None).in_vault(&s)).unwrap();
         let target = crate::commands::totp::TotpTarget::Host(id.clone());
         s.set_totp(target, "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ".into())
             .unwrap();
         let id = parse_id(&id).unwrap();
         let secret = s
-            .with(|u| Ok(u.vault.host(id).unwrap().totp.clone().unwrap().secret))
+            .with(|u| {
+                Ok(u.vaults
+                    .personal()
+                    .host(id)
+                    .unwrap()
+                    .totp
+                    .clone()
+                    .unwrap()
+                    .secret)
+            })
             .unwrap();
         let file = s.paths.vault.join("secrets").join(format!("{secret}.age"));
         let readable = s.prepare(&Target::Host(id), &ConnLog::off()).unwrap();
@@ -2063,7 +2098,11 @@ pub(crate) mod tests {
             pool.take_new_host_keys().is_empty(),
             "nothing left for a later dial"
         );
-        assert_eq!(s.with(|u| Ok(u.vault.known_hosts().count())).unwrap(), 1);
+        assert_eq!(
+            s.with(|u| Ok(u.vaults.personal().known_hosts().count()))
+                .unwrap(),
+            1
+        );
     }
 
     /// Task R fix 1: Cancel while the host-key prompt is open closes it for good: no later
@@ -2112,7 +2151,11 @@ pub(crate) mod tests {
         assert_eq!(guard(&rec.0).len(), 1, "no prompt after Cancel");
         assert!(guard(&s.prompts).waiting.is_empty());
         assert!(pool.take_new_host_keys().is_empty());
-        assert_eq!(s.with(|u| Ok(u.vault.known_hosts().count())).unwrap(), 0);
+        assert_eq!(
+            s.with(|u| Ok(u.vaults.personal().known_hosts().count()))
+                .unwrap(),
+            0
+        );
         assert_eq!(pool.live_count(), base);
     }
 
@@ -2256,12 +2299,15 @@ pub(crate) mod tests {
     /// `direct_host` reached at `port` (a relay to the fixture). Adds the fixture key, so call
     /// it once per state.
     pub(crate) async fn direct_host_at(s: &Arc<AppState>, port: u16) -> String {
-        let vid = s.with(|u| Ok(u.vault.id().to_string())).unwrap();
+        let vid = s
+            .with(|u| Ok(u.vaults.personal().id().to_string()))
+            .unwrap();
         let key = s
             .import_key("fixture".into(), None, Some(fixture_key()), None, vid)
             .unwrap();
         let ident = s
             .save_identity(crate::commands::hosts::IdentityForm {
+                vault_id: pid(s),
                 id: None,
                 label: "Test".into(),
                 username: "test".into(),
@@ -2271,6 +2317,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         s.save_host(HostForm {
+            vault_id: pid(s),
             id: None,
             label: "direct".into(),
             hostname: "127.0.0.1".into(),

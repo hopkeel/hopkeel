@@ -17,7 +17,7 @@ import { KeysPanel } from "./KeysPanel";
 it("KeysPanel delete disabled with reason while in use", async () => {
   useHosts.setState({
     vault: { id: "v", name: "personal" },
-    identities: [{ id: "i1", label: "ops", username: "ops", auth_type: "key" }],
+    identities: [{ id: "i1", label: "ops", username: "ops", auth_type: "key", vault_id: "v" }],
     keys: [
       {
         id: "k1",
@@ -25,7 +25,7 @@ it("KeysPanel delete disabled with reason while in use", async () => {
         key_type: "ssh-ed25519",
         fingerprint: "SHA256:abc",
         has_passphrase: false,
-        vault: "v",
+        vault_id: "v",
         used_by: ["i1"],
         hosts: 2,
         created: "2020-01-01",
@@ -74,7 +74,7 @@ const k1: KeySummary = {
   key_type: "ssh-ed25519",
   fingerprint: "SHA256:abc",
   has_passphrase: false,
-  vault: "v",
+  vault_id: "v",
   used_by: [],
   hosts: 0,
   created: "2020-01-01",

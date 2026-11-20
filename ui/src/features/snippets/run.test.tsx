@@ -4,7 +4,7 @@ import { beforeEach, expect, it, vi } from "vitest";
 
 const { sessionWrite, listSnippets } = vi.hoisted(() => ({
   sessionWrite: vi.fn(async (_id: string, _b: number[]) => {}),
-  listSnippets: vi.fn(async () => [] as { id: string; label: string; body: string }[]),
+  listSnippets: vi.fn(async () => [] as { id: string; label: string; body: string; vault_id: string }[]),
 }));
 vi.mock("../../bindings", () => ({ commands: { sessionWrite, listSnippets } }));
 import { useSessions, type Session } from "../../state/sessions";
@@ -23,7 +23,7 @@ beforeEach(() => {
 
 it("Run snippet with vars opens FillDialog then writes filled text", async () => {
   render(<FillHost />);
-  act(() => runInActive({ id: "s", label: "Tail", body: "tail -n {{n:50}} {{file}}" }));
+  act(() => runInActive({ id: "s", label: "Tail", body: "tail -n {{n:50}} {{file}}", vault_id: "v" }));
   expect(sessionWrite).not.toHaveBeenCalled();
   await userEvent.type(await screen.findByLabelText("file"), "/var/log/x");
   await userEvent.click(screen.getByRole("button", { name: "Run" }));
@@ -33,19 +33,19 @@ it("Run snippet with vars opens FillDialog then writes filled text", async () =>
 });
 
 it("a snippet without vars is written at once, and not when no terminal is active", () => {
-  runInActive({ id: "s", label: "Hi", body: "echo hi\n" });
+  runInActive({ id: "s", label: "Hi", body: "echo hi\n", vault_id: "v" });
   expect(text(sessionWrite.mock.calls[0])).toBe("echo hi\n");
   useUi.setState({ active: "hosts" });
-  runInActive({ id: "s", label: "Hi", body: "echo hi" });
+  runInActive({ id: "s", label: "Hi", body: "echo hi", vault_id: "v" });
   expect(sessionWrite).toHaveBeenCalledTimes(1);
 });
 
 it("startup writes defaults without asking, and asks when a var has no default", async () => {
   render(<FillHost />);
-  listSnippets.mockResolvedValueOnce([{ id: "s", label: "A", body: "cd {{d:/srv}}" }]);
+  listSnippets.mockResolvedValueOnce([{ id: "s", label: "A", body: "cd {{d:/srv}}", vault_id: "v" }]);
   await runStartup("s", "b1");
   expect(text(sessionWrite.mock.calls[0])).toBe("cd /srv");
-  listSnippets.mockResolvedValueOnce([{ id: "s", label: "A", body: "cd {{d}}" }]);
+  listSnippets.mockResolvedValueOnce([{ id: "s", label: "A", body: "cd {{d}}", vault_id: "v" }]);
   await runStartup("s", "b1");
   expect(await screen.findByRole("dialog")).toBeInTheDocument();
   expect(sessionWrite).toHaveBeenCalledTimes(1);
@@ -53,9 +53,9 @@ it("startup writes defaults without asking, and asks when a var has no default",
 
 it("startup is dropped when the attempt is no longer live", async () => {
   render(<FillHost />);
-  listSnippets.mockResolvedValueOnce([{ id: "s", label: "A", body: "cd /srv" }]);
+  listSnippets.mockResolvedValueOnce([{ id: "s", label: "A", body: "cd /srv", vault_id: "v" }]);
   await runStartup("s", "b1", () => false);
-  listSnippets.mockResolvedValueOnce([{ id: "s", label: "A", body: "cd {{d}}" }]);
+  listSnippets.mockResolvedValueOnce([{ id: "s", label: "A", body: "cd {{d}}", vault_id: "v" }]);
   await runStartup("s", "b1", () => false);
   expect(sessionWrite).not.toHaveBeenCalled();
   expect(screen.queryByRole("dialog")).toBeNull();
@@ -64,8 +64,8 @@ it("startup is dropped when the attempt is no longer live", async () => {
 it("two fill requests are shown one at a time, in order", async () => {
   render(<FillHost />);
   act(() => {
-    runSnippet({ id: "a", label: "First", body: "a {{x}}" }, "b1");
-    runSnippet({ id: "b", label: "Second", body: "b {{y}}" }, "b2");
+    runSnippet({ id: "a", label: "First", body: "a {{x}}", vault_id: "v" }, "b1");
+    runSnippet({ id: "b", label: "Second", body: "b {{y}}", vault_id: "v" }, "b2");
   });
   expect(await screen.findByRole("dialog", { name: "First" })).toBeInTheDocument();
   expect(screen.queryByRole("dialog", { name: "Second" })).toBeNull();

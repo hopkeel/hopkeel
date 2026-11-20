@@ -11,6 +11,7 @@ const h = (id: string, tags: string[], folder: string[] = ["prod"], label = id):
   tags,
   chain_labels: [],
   chain_ids: [],
+  vault_id: "v",
   totp: false,
   startup_snippet: null,
   username: null,

@@ -24,6 +24,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 import { HostTunnels } from "./HostTunnels";
 import { useTunnels } from "./store";
+import { useHosts } from "../../state/hosts";
 
 it("HostTunnels shows inherited tunnel with dashed state", async () => {
   rows.current = [
@@ -57,6 +58,7 @@ const retype = async (name: string, text: string) => {
 };
 
 it("adds a local tunnel from two host:port fields, then starts it", async () => {
+  useHosts.setState({ vault: { id: "v", name: "personal" } });
   await addTunnel();
   expect(screen.getByRole("radio", { name: "Local — reach a remote port here" })).toHaveAttribute(
     "aria-checked",
@@ -73,6 +75,7 @@ it("adds a local tunnel from two host:port fields, then starts it", async () => 
   await userEvent.click(screen.getByRole("button", { name: "Save and start" }));
   expect(commands.saveTunnel).toHaveBeenCalledWith({
     id: null,
+    vault_id: "v",
     label: "Local 16379",
     kind: "local",
     bind_addr: "127.0.0.1",

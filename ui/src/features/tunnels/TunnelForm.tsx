@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { commands, type TunnelKindDto } from "../../bindings";
 import { Icon } from "../../app/icons";
-import { errText } from "../../state/hosts";
+import { errText, useHosts } from "../../state/hosts";
 import { parseHostPort, type HostPort } from "./hostPort";
 import { KIND_LABEL, isLoopback, startTunnel, useTunnels } from "./store";
 
@@ -56,6 +56,8 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
     try {
       const id = await commands.saveTunnel({
         id: null,
+        // A new tunnel goes in the personal vault until the form offers a choice.
+        vault_id: useHosts.getState().vault?.id ?? null,
         label: `${KIND_LABEL[kind]} ${listen.port}`,
         kind,
         bind_addr: listen.host,
