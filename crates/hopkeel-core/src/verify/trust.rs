@@ -226,9 +226,19 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
     // changes a merge in range shows to be stale against the other side (revocation wins, in any
     // walk order), and endorses whose verdict lapsed once more history became trusted.
     let mut demoted: HashMap<ChangeId, Reason> = HashMap::new();
+    // Endorses judged Verified at some point of this advance: only these ever vouched.
+    let mut vouched: HashSet<ChangeId> = HashSet::new();
     let (endorsed, verdicts) = loop {
         walk.trusted.borrow_mut().clear();
-        let (endorsed, verdicts) = fixpoint(&walk, &judge, trust, &range, &descends, &demoted)?;
+        let (endorsed, verdicts) = fixpoint(
+            &walk,
+            &judge,
+            trust,
+            &range,
+            &descends,
+            &demoted,
+            &mut vouched,
+        )?;
         let mut more = false;
         let is_trusted = |x: &ChangeId| walk.is_trusted(x);
         let policy_at = |x: &ChangeId| walk.policy_at(x);
@@ -253,7 +263,7 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
                 continue;
             };
             if let Some(Verdict::Unverified(r)) = verdicts.get(e) {
-                if endorsed.contains(&u) && !demoted.contains_key(e) {
+                if endorsed.contains(&u) && vouched.contains(e) && !demoted.contains_key(e) {
                     demoted.insert(e.clone(), r.clone());
                     more = true;
                 }
@@ -341,10 +351,15 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
     // A pending policy change still in range that lost its trust without being demoted here (its
     // support, such as an endorse of an ancestor on a sibling line, was left out of this tip) is
     // a rewritten history: it must keep binding, so the head holds and nothing is applied
-    // (M3-R8, M3-R11). One whose own endorse is in range and demoted in this pass lapsed
-    // honestly: it counts as demoted and is pruned below (`dropped`).
+    // (M3-R8, M3-R11). One whose binding endorse (already pending, so it vouched for it before)
+    // is demoted in this pass lapsed honestly: it counts as demoted and is pruned below.
     for p in &trust.pending_policy {
-        let lapsed = demoted.contains_key(p) || of(p).iter().any(|e| demoted.contains_key(e));
+        let mut lapsed = demoted.contains_key(p);
+        for b in &trust.pending_policy {
+            if demoted.contains_key(b) && binding_endorse(store, b)?.as_ref() == Some(p) {
+                lapsed = true;
+            }
+        }
         if walk.in_range.contains(p) && !walk.is_trusted(p) && !lapsed {
             return Ok(Advance {
                 new_head: trust.trusted_head.clone(),
@@ -424,6 +439,7 @@ fn fixpoint(
     range: &[ChangeId],
     descends: &[bool],
     demoted: &HashMap<ChangeId, Reason>,
+    vouched: &mut HashSet<ChangeId>,
 ) -> Result<Pass> {
     let store = walk.store;
     let mut endorsed: HashSet<ChangeId> = HashSet::new();
@@ -442,6 +458,7 @@ fn fixpoint(
             let signed = extract(&store.message(c)?).and_then(|s| s.ok());
             let kind = signed.as_ref().map(|s| s.manifest.kind);
             if matches!(v, Verdict::Verified { .. }) && kind == Some(Kind::Endorse) {
+                vouched.insert(c.clone());
                 let u = signed.as_ref().and_then(|s| s.manifest.endorses.clone());
                 progress |= u.is_some_and(|u| endorsed.insert(ChangeId(u)));
             }

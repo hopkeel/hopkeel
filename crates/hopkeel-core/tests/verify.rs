@@ -2125,3 +2125,48 @@ fn a_pending_change_whose_endorse_lapses_in_range_is_dropped_not_held() {
     let z = w.raw(&[&tip], &[("junk.txt", Some(b"z".to_vec()))], "z");
     assert!(!w.adv(&mut t, &z).rewritten);
 }
+
+/// A pending forge revocation U2 (endorsed by admin E2) built on u, which is trusted only
+/// by a sibling endorse e. The tip omits e (the known attack) and adds junk endorses so that an
+/// endorse of U2 and of E2 is "demoted in range".
+#[test]
+fn junk_endorses_never_prune_a_pending_revocation() {
+    for junk in [false, true] {
+        let w = W::new();
+        let u = w.raw(
+            &[&w.team],
+            &[(APP, Some(edited_app(&w, &w.team, "u")))],
+            "u",
+        );
+        let e = w.endorse(&w.admin, &u, &u);
+        let u2 = w.raw(
+            &[&u],
+            &[(ACCESS, Some(access(&[(&w.staging, "staging/")])))],
+            "u2 forge revocation",
+        );
+        let e2 = w.endorse(&w.admin, &u2, &u2);
+        let p2 = promote_staging(&w);
+        let j = w.raw(&[&e, &e2, &p2], &[], "j");
+        let mut t = w.trust.clone();
+        let a = w.adv(&mut t, &j);
+        assert!(!a.rewritten);
+        assert_eq!(t.trusted_head.as_ref(), Some(&w.team), "{a:?}");
+        assert!(t.pending_policy.contains(&u2), "{:?}", t.pending_policy);
+        // Attack: revoked prod writes on p2; tip omits e.
+        let x = w.change(&w.prod, &p2, &[(WEB, Some(edited_web(&w, &p2, "evil")))]);
+        let tip = if junk {
+            let v = w.endorse(&w.prod, &e2, &e2); // member endorse of a no-path endorse: Verified
+            let jj = w.endorse(&w.prod, &x, &u2); // names U2, wrong parent: Unverified
+            let jj2 = w.endorse(&w.prod, &jj, &e2); // names E2, wrong parent: Unverified
+            w.raw(&[&v, &jj2], &[], "tip")
+        } else {
+            w.raw(&[&e2, &x], &[], "tip")
+        };
+        let a = w.adv(&mut t, &tip);
+        assert!(
+            a.rewritten,
+            "junk={junk}: revocation pruned, head={:?} x={x:?}",
+            t.trusted_head
+        );
+    }
+}
