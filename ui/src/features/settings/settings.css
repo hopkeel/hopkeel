@@ -697,3 +697,29 @@
 .ext-note:empty {
   display: none;
 }
+/* Settings › General › Keyboard shortcuts. */
+.set-keys-note {
+  margin: 0 0 8px;
+}
+.set-keys {
+  width: 100%;
+  border-collapse: collapse;
+}
+.set-keys th,
+.set-keys td {
+  height: 36px;
+  padding: 0 12px 0 0;
+  border-top: 1px solid var(--line);
+  text-align: left;
+  font-weight: 400;
+}
+.set-keys thead th {
+  height: 28px;
+  border-top: 0;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.set-keys kbd {
+  font: 12px var(--font-mono);
+  color: var(--text-dim);
+}

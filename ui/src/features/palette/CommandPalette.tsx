@@ -105,6 +105,7 @@ export function buildItems(
         label: c.title,
         shortcut: c.shortcut,
         disabled: c.disabled?.(),
+        note: c.note?.(),
         run: c.run,
       },
     }),

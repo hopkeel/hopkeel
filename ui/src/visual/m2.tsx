@@ -42,7 +42,7 @@ function rightClick(el: Element, x?: number, y?: number) {
   el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, ...at }));
 }
 /** Opens a tool tab, retrying until the shell shows it (its opener mounts in an effect), as main.tsx's openSettings. */
-function tool(id: "tool:keychain" | "tool:run", then: () => void): void {
+function tool(id: "tool:keychain" | "tool:run" | "tool:settings", then: () => void): void {
   if (document.getElementById(`tab-${id}`)) return then();
   useUi.getState().openTool(id);
   requestAnimationFrame(() => tool(id, then));
@@ -590,11 +590,27 @@ function localTab(scene: string): Scene {
   };
 }
 
+// ── Task K: Settings › General's keyboard shortcuts, the page scrolled (not the window) to the list ─────────────────
+function settingsKeys(): Scene {
+  return {
+    focus: null,
+    after: (ready) =>
+      tool("tool:settings", () =>
+        when(".set-keys", (t) => {
+          const page = t.closest(".set-page");
+          if (page) page.scrollTop = page.scrollHeight;
+          settled(ready);
+        }),
+      ),
+  };
+}
+
 /** The M2 scene for `scene`, or null for an older board's scene. */
 export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("tabs-overflow")) return tabsOverflow(scene);
   if (scene === "fields") return fields();
   if (scene === "toasts") return toasts();
+  if (scene === "settings-keys") return settingsKeys();
   if (scene.startsWith("flyover-")) return flyover(scene);
   if (/^connect-(lost|retry|gaveup)(-split|-stacked)?$/.test(scene)) return connect(scene);
   if (scene.startsWith("xfer")) return transfers(scene);

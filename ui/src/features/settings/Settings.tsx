@@ -6,6 +6,7 @@ import { getTheme, onTheme, setTheme, type ThemeChoice } from "../../theme/theme
 import "./settings.css";
 import { Extensions } from "./Extensions";
 import { Security } from "./Security";
+import { Shortcuts } from "./Shortcuts";
 import { TermThemePicker } from "./TermThemePicker";
 
 const SECTIONS = ["General", "Security", "Extensions", "About"] as const;
@@ -16,7 +17,7 @@ const THEMES: readonly [ThemeChoice, string][] = [
   ["dark", "Dark"],
 ];
 
-/** Settings tool tab: General (startup, restored tabs, theme, terminal theme, local terminal), Security (passphrase), Extensions and About. */
+/** Settings tool tab: General (startup, restored tabs, theme, terminal theme, local terminal, keyboard shortcuts), Security (passphrase), Extensions and About. */
 export function Settings() {
   const [section, setSection] = useState<Section>("General");
   // Another view asked for a section (Local terminal, Change passphrase): show its page first (adjusted during render).
@@ -176,6 +177,7 @@ function General() {
         </div>
       </div>
       <LocalTerminalSettings />
+      <Shortcuts />
       <p className="set-foot">
         These settings are kept on this device only. Your open tabs are never written to the vault, and no passwords are
         stored with them.

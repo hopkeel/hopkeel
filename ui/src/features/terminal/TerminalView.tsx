@@ -16,6 +16,7 @@ import {
   isNextTabShortcut,
   isPaletteShortcut,
 } from "../../app/Tabs";
+import { isBrowseFilesShortcut, isNewHostShortcut, isSettingsShortcut } from "../../app/shortcuts";
 import { useHosts } from "../../state/hosts";
 import { useRailShown } from "../../state/ui";
 import {
@@ -107,7 +108,10 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           isPaletteShortcut(e, true) ||
           isRailShortcut(e) ||
           isCloseTabShortcut(e, true) ||
-          isNextTabShortcut(e)
+          isNextTabShortcut(e) ||
+          isNewHostShortcut(e) ||
+          isSettingsShortcut(e) ||
+          isBrowseFilesShortcut(e)
         )
           return false; // let the app handle it
         // Alt+arrow moves to the next pane of a split tab, unless a full-screen program (alternate screen) has the keys.

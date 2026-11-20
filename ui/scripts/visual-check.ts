@@ -103,6 +103,8 @@ const SCENES: [string, number, number, string?][] = [
       [`${s}-380`, 1400, 820, hover],
     ];
   }),
+  // Task K: the shortcut list.
+  ["settings-keys", 1400, 820],
 ];
 
 /** Scenes captured mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it only binds at rest). */

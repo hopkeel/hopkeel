@@ -1,4 +1,4 @@
-import { IS_MAC } from "../../app/platform";
+import { keyOf } from "../../app/shortcuts";
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { copyCode } from "../totp/useTotpCode";
@@ -14,6 +14,8 @@ import { listSideViews, type SideViewCtx } from "../sidepane/views";
 import { addView, sideCtxFor, togglePane } from "../sidepane/useSidePane";
 import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
 import { clipActions, KEYS as CLIP_KEYS } from "../hosts/clipboard";
+import { browseFiles } from "../files/register";
+import { FILES_VIEW } from "../files/useSftp";
 
 export type Command = {
   id: string;
@@ -23,6 +25,8 @@ export type Command = {
   run: () => void | Promise<unknown>;
   /** Shown but not runnable while this returns true. */
   disabled?: () => boolean;
+  /** Dim text after the title: why it is greyed out (P88), or what it will act on. */
+  note?: () => string | undefined;
   /** Left out of the list while this returns true (it can't work here, A-09). */
   hidden?: () => boolean;
 };
@@ -45,6 +49,11 @@ const viewCommands = (): Command[] =>
       if (ctx) addView(ctx, v.id);
     },
   }));
+/** Runs a registered command by id, unless it is greyed out or left out here (app shortcuts come through this). */
+export const runCommand = (id: string) => {
+  const c = registry.get(id);
+  if (c && !c.disabled?.() && !c.hidden?.()) void c.run();
+};
 export const listCommands = () => [...registry.values(), ...viewCommands()].filter((c) => !c.hidden?.());
 
 /** Opens the rail if needed, then the Cards… checklist of the active tab, if that tab has a rail (Hosts or a session). */
@@ -61,13 +70,14 @@ registerCommand({
   id: "host.new",
   title: "New host",
   keywords: ["add", "create", "server"],
+  shortcut: keyOf("New host"),
   run: () => openEditor("host"),
 });
 registerCommand({
   id: "editor.focus",
   title: "Focus the editor",
   keywords: ["flyover", "host", "identity", "folder", "switch"],
-  shortcut: "F6",
+  shortcut: keyOf("Focus the editor"),
   disabled: () => useUi.getState().editor === null,
   // After the palette has closed and handed focus back.
   run: () => void requestAnimationFrame(() => document.querySelector<HTMLElement>(".flyover")?.focus()),
@@ -177,7 +187,7 @@ registerCommand({
   id: "tab.close",
   title: "Close tab",
   keywords: ["session", "disconnect"],
-  shortcut: IS_MAC ? "⌘W" : "Ctrl+W",
+  shortcut: keyOf("Close tab"),
   run: () => {
     const { active, closeTab } = useUi.getState();
     closeTab(active);
@@ -187,14 +197,15 @@ registerCommand({
 registerCommand({
   id: "settings.open",
   title: "Settings",
-  keywords: ["preferences", "options", "general", "restore", "tabs", "about"],
+  keywords: ["preferences", "options", "general", "restore", "tabs", "about", "shortcuts", "keyboard"],
+  shortcut: keyOf("Settings"),
   run: () => useUi.getState().openTool("tool:settings"),
 });
 registerCommand({
   id: "rail.toggle",
   title: "Toggle rail",
   keywords: ["sidebar", "info", "host"],
-  shortcut: IS_MAC ? "⌘I" : "Ctrl+Alt+I",
+  shortcut: keyOf("Toggle rail"),
   run: toggleRail,
 });
 registerCommand({
@@ -239,6 +250,34 @@ registerCommand({
   },
 });
 
+/** What Browse files acts on: the active tab's SSH session, or on Hosts its one selected host. Never a local tab. */
+const browseTarget = () => {
+  const { active } = useUi.getState();
+  if (active === "hosts") {
+    const { selected } = useRuns.getState();
+    const host = selected.length === 1 ? useHosts.getState().hosts.find((h) => h.id === selected[0]) : undefined;
+    return host ? ({ kind: "host", host } as const) : null;
+  }
+  const s = useSessions.getState().sessions[routePaneOf(active) ?? ""];
+  return s && !s.target.local ? ({ kind: "tab", ctx: sideCtxFor(active, s), title: s.title } as const) : null;
+};
+registerCommand({
+  id: "files.browse",
+  title: "Browse files for this host",
+  keywords: ["sftp", "files", "side pane", "upload", "download"],
+  shortcut: keyOf("Browse files for this host"),
+  disabled: () => !browseTarget(),
+  note: () => {
+    const t = browseTarget();
+    return !t ? "Open or select a host first" : t.kind === "host" ? t.host.label : t.title;
+  },
+  run: () => {
+    const t = browseTarget();
+    if (t?.kind === "host") browseFiles(t.host.id, t.host.label);
+    else if (t) addView(t.ctx, FILES_VIEW);
+  },
+});
+
 /** The active tab, when it is a terminal tab. */
 const activeTab = () => {
   const { active } = useUi.getState();
@@ -274,7 +313,7 @@ registerCommand({
   title: "Focus next pane",
   keywords: ["pane", "split", "move", "switch"],
   // Inside a split tab's terminal, Alt+arrow moves to the pane on that side.
-  shortcut: "Alt+←↑→↓",
+  shortcut: keyOf("Focus next pane"),
   disabled: () => !isSplit(),
   run: () => {
     const tab = activeTab();

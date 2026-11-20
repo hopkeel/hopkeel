@@ -10,6 +10,7 @@ import type { HostSummary } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
+import { useRuns } from "../snippets/runs";
 import { listCommands } from "./commands";
 
 it("Lock vault resets the active tab and the open checklist, so no id outlives its session", async () => {
@@ -49,4 +50,31 @@ it("Copy one-time code copies the active tab's host code and is disabled without
   useHosts.setState({ hosts: [{ ...host, totp: false }] });
   expect(cmd?.disabled?.()).toBe(true);
   vi.unstubAllGlobals();
+});
+
+it("Browse files for this host is greyed with a reason on a Local tab, and names the host it will browse", () => {
+  const cmd = listCommands().find((c) => c.id === "files.browse");
+  expect(cmd?.shortcut).toBe("Ctrl+Shift+E");
+  const local = useSessions.getState().open({ local: true }, "This device");
+  useUi.setState({ active: local });
+  expect(cmd?.disabled?.()).toBe(true);
+  expect(cmd?.note?.()).toBe("Open or select a host first");
+  const ssh = useSessions.getState().open({ hostId: "h1" }, "prod-db");
+  useUi.setState({ active: ssh });
+  expect(cmd?.disabled?.()).toBe(false);
+  expect(cmd?.note?.()).toBe("prod-db");
+  // On Hosts it browses the one selected host.
+  useHosts.setState({ hosts: [{ id: "h1", label: "prod-db" } as HostSummary] }); // only the fields the command reads
+  useUi.setState({ active: "hosts" });
+  useRuns.setState({ selected: [] });
+  expect(cmd?.disabled?.()).toBe(true);
+  useRuns.setState({ selected: ["h1"] });
+  expect(cmd?.note?.()).toBe("prod-db");
+  useRuns.setState({ selected: [] });
+});
+
+it("New host and Settings show their shortcuts", () => {
+  const byId = (id: string) => listCommands().find((c) => c.id === id);
+  expect(byId("host.new")?.shortcut).toBe("Ctrl+Shift+N");
+  expect(byId("settings.open")?.shortcut).toBe("Ctrl+,");
 });

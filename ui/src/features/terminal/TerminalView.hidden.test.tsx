@@ -416,6 +416,15 @@ it("marks keys, paste, text input and IME commits as the user's input (what broa
   expect(isUserInput(id, "k")).toBe(false);
   // Ctrl+Tab switches tabs (the ones in "+N" too): the app's, never a Tab sent to the shell.
   expect(keyHandlers[0]?.(new KeyboardEvent("keydown", { key: "Tab", ctrlKey: true }))).toBe(false);
+  // New host, Settings and Browse files are the app's (A-06); plain Ctrl+N and Ctrl+E stay the shell's.
+  for (const [key, shiftKey] of [
+    ["N", true],
+    [",", false],
+    ["E", true],
+  ] as const)
+    expect(keyHandlers[0]?.(new KeyboardEvent("keydown", { key, ctrlKey: true, shiftKey }))).toBe(false);
+  expect(keyHandlers[0]?.(new KeyboardEvent("keydown", { key: "n", ctrlKey: true }))).toBe(true);
+  expect(keyHandlers[0]?.(new KeyboardEvent("keydown", { key: "e", ctrlKey: true }))).toBe(true);
   // Paste and text input go through real xterm listeners: see panes/paste.test.tsx.
   region.dispatchEvent(new CompositionEvent("compositionend", { data: "日本", bubbles: true }));
   await settle();

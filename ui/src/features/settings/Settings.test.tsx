@@ -175,3 +175,14 @@ it("a request for the Local terminal section shows General and focuses its shell
   expect(screen.getByRole("textbox", { name: "Shell" })).toHaveFocus();
   expect(useUi.getState().settingsFocus).toBeNull();
 });
+
+it("General lists the keyboard shortcuts for both platforms", () => {
+  render(<Settings />);
+  const table = screen.getByRole("table", { name: "Keyboard shortcuts" });
+  const row = (action: string) =>
+    within(table).getByRole("rowheader", { name: action }).closest("tr")?.textContent?.replace(action, "");
+  expect(row("New host")).toBe("Ctrl+Shift+N⌘⇧N");
+  expect(row("Settings")).toBe("Ctrl+,⌘,");
+  expect(row("Browse files for this host")).toBe("Ctrl+Shift+E⌘⇧E");
+  expect(row("Search or connect")).toBe("Ctrl+K⌘K");
+});

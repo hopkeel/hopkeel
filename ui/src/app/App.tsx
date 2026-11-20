@@ -46,6 +46,8 @@ import {
 } from "./Tabs";
 import { WorkingOverlay } from "../features/brand/WorkingOverlay";
 import { PanelBoundary } from "./PanelBoundary";
+import { isBrowseFilesShortcut, isNewHostShortcut, isSettingsShortcut } from "./shortcuts";
+import { runCommand } from "../features/palette/commands";
 import { BarActions, TitleBar } from "./TitleBar";
 import "./app.css";
 import "../features/unlock/unlock.css";
@@ -139,6 +141,12 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
         const order = [HOSTS, ...pinned, ...tools, ...open.slice(pinned.length)];
         const next = order[(order.indexOf(current) + (e.shiftKey ? -1 : 1) + order.length) % order.length];
         if (next) selectTab(next);
+      } else if (isNewHostShortcut(e) || isSettingsShortcut(e) || isBrowseFilesShortcut(e)) {
+        // The palette's own commands, so key and palette share one disabled rule (a no-op when greyed there). Never
+        // under a modal or typed in the editor flyover; swallowed either way so the webview cannot act on it.
+        e.preventDefault();
+        if (document.querySelector(OPEN_DIALOG) || inFlyover(e)) return;
+        runCommand(isNewHostShortcut(e) ? "host.new" : isSettingsShortcut(e) ? "settings.open" : "files.browse");
       } else if (isHostsShortcut(e)) {
         e.preventDefault();
         setActive(HOSTS);
