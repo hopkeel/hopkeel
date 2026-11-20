@@ -141,7 +141,17 @@ fn exercise(a: &GitRemote, b: &GitRemote, big: Option<usize>) {
     let t = Instant::now();
     assert_eq!(b.fetch(&mut sb).unwrap(), Some(h2.clone()));
     let fetched = t.elapsed();
-    assert_eq!(sb.read_at(&h2, "g").unwrap(), Some(data));
+    // Read through git: a big payload is over the vault-file cap `read_at` enforces.
+    let got = git2::Repository::open(&db).unwrap();
+    let blob = got
+        .find_commit(git2::Oid::from_str(&h2.0).unwrap())
+        .unwrap()
+        .tree()
+        .unwrap()
+        .get_name("g")
+        .unwrap()
+        .id();
+    assert_eq!(got.find_blob(blob).unwrap().content(), &data[..]);
     if let Some(n) = big {
         // Logged to watch for the one-off 12 s fetch seen in the Step 0 spike.
         report(&format!("{n} B push {pushed:?}, fetch {fetched:?}"));
@@ -634,3 +644,824 @@ async fn https_cross_host_redirect_is_refused() {
     // The other host was never contacted.
     assert!(elsewhere.accept().is_err());
 }
+
+// ---------------------------------------------------------------------------------------------
+// Task 7: the sync engine with two members, Priya (admin, creator) and Marco (editor on prod/).
+// Every scenario runs on a fresh local bare remote (always) and on the Gitea fixture over TLS
+// (with HOPKEEL_IT=1), where the remote is first reset to the new vault with a leased push.
+
+mod team {
+    use super::*;
+    use hopkeel_core::change::{embed, FileHash, Kind, Manifest, Signed, Signer};
+    use hopkeel_core::crypto::KeyStore;
+    use hopkeel_core::merge::Choice;
+    use hopkeel_core::model::{FolderPath, Host};
+    use hopkeel_core::policy::{Device, Grant, Level, Member, Role};
+    use hopkeel_core::sync::{
+        checkout_trusted, clone_remote, creator_trust, pending_conflicts, resolve, sync,
+        SyncOutcome, SyncState,
+    };
+    use hopkeel_core::vault::Vault;
+    use hopkeel_core::verify::{accept, Reason, TrustState};
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeMap;
+    use tempfile::TempDir;
+
+    #[derive(Clone)]
+    pub enum Where {
+        Bare(PathBuf),
+        Gitea,
+    }
+
+    pub fn remote(w: &Where, user: &str, rt: &tokio::runtime::Handle) -> GitRemote {
+        match w {
+            Where::Bare(p) => GitRemote::new(TransportCtx {
+                url: RemoteUrl::parse(p.to_str().unwrap()).unwrap(),
+                ssh: None,
+                https: None,
+                rt: rt.clone(),
+            }),
+            Where::Gitea => GitRemote::new(TransportCtx {
+                url: RemoteUrl::parse(GITEA).unwrap(),
+                ssh: None,
+                https: Some(HttpsCtx {
+                    ca_pem: Some(ca_pem()),
+                    cred: Credential::Token {
+                        user: user.into(),
+                        token: token(user),
+                    },
+                }),
+                rt: rt.clone(),
+            }),
+        }
+    }
+
+    pub fn bare(tmp: &TempDir) -> Where {
+        let p = tmp.path().join("remote.git");
+        git2::Repository::init_opts(
+            &p,
+            git2::RepositoryInitOptions::new()
+                .bare(true)
+                .initial_head("main"),
+        )
+        .unwrap();
+        Where::Bare(p)
+    }
+
+    pub struct Dev {
+        _kd: TempDir,
+        pub ks: Arc<KeyStore>,
+    }
+
+    pub fn dev(name: &str) -> Dev {
+        let kd = TempDir::new().unwrap();
+        let (ks, _rk) =
+            KeyStore::create_with_work_factor(kd.path(), &SecretString::from("p"), name, 1)
+                .unwrap();
+        Dev {
+            _kd: kd,
+            ks: Arc::new(ks),
+        }
+    }
+
+    pub struct Peer {
+        pub dev: Dev,
+        _dir: TempDir,
+        pub root: PathBuf,
+        pub conflicts: PathBuf,
+        pub vault: Vault,
+        pub trust: TrustState,
+        pub remote: GitRemote,
+    }
+
+    impl Peer {
+        pub fn sync(&mut self) -> SyncOutcome {
+            sync(
+                &mut self.vault,
+                &self.remote,
+                &mut self.trust,
+                &*self.dev.ks,
+                &self.conflicts,
+            )
+            .unwrap()
+        }
+        pub fn head(&self) -> ChangeId {
+            self.vault.store().unwrap().head().unwrap().unwrap()
+        }
+        pub fn host(&self, label: &str) -> Host {
+            self.vault
+                .hosts()
+                .map(|(_, h)| h)
+                .find(|h| h.label == label)
+                .cloned()
+                .unwrap_or_else(|| panic!("no host {label}"))
+        }
+        pub fn has_host(&self, label: &str) -> bool {
+            self.vault.hosts().any(|(_, h)| h.label == label)
+        }
+        pub fn edit(&mut self, label: &str, f: impl FnOnce(&mut Host)) {
+            let mut h = self.host(label);
+            f(&mut h);
+            self.vault.put_host(&prod(), h).unwrap();
+        }
+        /// The remote's main, read through a scratch clone.
+        pub fn remote_tip(&self) -> Option<ChangeId> {
+            let d = TempDir::new().unwrap();
+            self.remote
+                .clone_into(&d.path().join("c"))
+                .unwrap()
+                .get_ref(INCOMING)
+                .unwrap()
+        }
+    }
+
+    pub fn prod() -> FolderPath {
+        FolderPath::new(vec!["prod".into()]).unwrap()
+    }
+
+    pub fn host(label: &str) -> Host {
+        Host {
+            detect_os: None,
+            agent_forward: None,
+            totp: None,
+            id: EntityId::new(),
+            slug: String::new(),
+            label: label.into(),
+            hostname: format!("{}.example.com", label.to_lowercase()),
+            port: None,
+            username: None,
+            identity: None,
+            no_identity: false,
+            proxy: None,
+            no_proxy: false,
+            jump: None,
+            env: BTreeMap::new(),
+            startup_snippet: None,
+            tags: vec![],
+            terminal: None,
+        }
+    }
+
+    /// Priya creates the team vault with hosts Db and Web in prod/ and publishes it.
+    pub fn create(w: &Where, rt: &tokio::runtime::Handle) -> Peer {
+        let d = dev("priya-laptop");
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("vault");
+        let mut vault =
+            Vault::create_team(&root, "team", d.ks.clone(), &d.ks.recovery_recipient()).unwrap();
+        vault.put_host(&prod(), host("Db")).unwrap();
+        vault.put_host(&prod(), host("Web")).unwrap();
+        let trust = creator_trust(vault.id(), &*d.ks);
+        let r = remote(w, "priya", rt);
+        let mut p = Peer {
+            dev: d,
+            conflicts: dir.path().join("conflicts"),
+            _dir: dir,
+            root,
+            vault,
+            trust,
+            remote: r,
+        };
+        if p.remote.is_empty().unwrap() {
+            // The creator's first push to an empty remote.
+            let o = p.sync();
+            assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+            assert!(o.pushed > 0);
+        } else {
+            // Gitea keeps history across tests: reset it to this vault (an admin's leased push).
+            let mut s = GitStore::open(&p.root).unwrap();
+            let old = p.remote.fetch(&mut s).unwrap().unwrap();
+            let head = s.head().unwrap().unwrap();
+            assert_eq!(
+                p.remote.push(&s, &head, Some(&old)).unwrap(),
+                PushOutcome::Pushed
+            );
+        }
+        // The trusted head now comes from the remote.
+        let o = p.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert_eq!(p.trust.trusted_head, Some(p.head()));
+        p
+    }
+
+    pub fn member_of(ks: &KeyStore, by: &KeyStore) -> Member {
+        Member {
+            id: ks.person(),
+            slug: ks.person().to_string(),
+            name: ks.device_name().to_owned(),
+            role: Role::Member,
+            recovery: ks.recovery_recipient().to_string(),
+            devices: vec![Device {
+                id: ks.device(),
+                name: ks.device_name().to_owned(),
+                age: ks.age_recipient().to_string(),
+                ssh: ks.public_key().to_openssh().unwrap(),
+                added: 1,
+                added_by: Some(by.device()),
+            }],
+        }
+    }
+
+    /// Priya adds `d` as an editor on prod/ and pushes.
+    pub fn add_member(priya: &mut Peer, d: &Dev) {
+        priya
+            .vault
+            .put_members(&member_of(&d.ks, &priya.dev.ks))
+            .unwrap();
+        priya
+            .vault
+            .put_access(&[Grant {
+                person: d.ks.person(),
+                area: "prod/".into(),
+                level: Level::Editor,
+            }])
+            .unwrap();
+        let o = priya.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 2),
+            "{o:?}"
+        );
+    }
+
+    /// Clone as `d`, trusting on first use every admin the clone shows, and open the vault.
+    pub fn join(
+        w: &Where,
+        user: &str,
+        d: Dev,
+        rt: &tokio::runtime::Handle,
+    ) -> (Peer, Option<CoreError>) {
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("vault");
+        let r = remote(w, user, rt);
+        let mut c = clone_remote(&r, &root, Some(&d.ks.public_key())).unwrap();
+        let mut trust = TrustState::new(c.vault);
+        trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
+        let o = checkout_trusted(&mut c.store, &mut trust).unwrap();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert_eq!(trust.trusted_head.as_ref(), Some(&c.tip));
+        drop(c);
+        let (vault, err) = Vault::open_clone(&root, Some(d.ks.clone())).unwrap();
+        (
+            Peer {
+                dev: d,
+                conflicts: dir.path().join("conflicts"),
+                _dir: dir,
+                root,
+                vault,
+                trust,
+                remote: r,
+            },
+            err,
+        )
+    }
+
+    /// Priya and Marco, both up to date.
+    pub fn team(w: &Where, rt: &tokio::runtime::Handle) -> (Peer, Peer) {
+        let mut priya = create(w, rt);
+        let m = dev("marco-laptop");
+        add_member(&mut priya, &m);
+        let (marco, err) = join(w, "marco", m, rt);
+        assert!(err.is_none(), "{err:?}");
+        assert!(!marco.vault.read_only());
+        (priya, marco)
+    }
+
+    /// An outside change (a forge web edit: no manifest) on top of the remote's main.
+    pub fn outside_edit(w: &Where, rt: &tokio::runtime::Handle) -> ChangeId {
+        outside(w, rt, "hosts/prod/web.toml", |t| {
+            String::from_utf8(t.unwrap())
+                .unwrap()
+                .replace("web.example.com", "forge.example.com")
+                .into_bytes()
+        })
+    }
+
+    /// An unsigned commit on top of the remote's main writing `rel` as `f(old bytes)`.
+    pub fn outside(
+        w: &Where,
+        rt: &tokio::runtime::Handle,
+        rel: &str,
+        f: impl FnOnce(Option<Vec<u8>>) -> Vec<u8>,
+    ) -> ChangeId {
+        let d = TempDir::new().unwrap();
+        let root = d.path().join("c");
+        let r = remote(w, "priya", rt);
+        let mut s = r.clone_into(&root).unwrap();
+        let tip = s.get_ref(INCOMING).unwrap().unwrap();
+        s.fast_forward(&tip).unwrap();
+        let old = std::fs::read(root.join(rel)).ok();
+        std::fs::write(root.join(rel), f(old)).unwrap();
+        let u = s.commit(&[PathBuf::from(rel)], "web edit", None).unwrap();
+        assert_eq!(r.push(&s, &u, None).unwrap(), PushOutcome::Pushed);
+        u
+    }
+
+    /// `p` endorses `u` with a signed endorse change on top of its branch (Task 16 makes these
+    /// in the app; here the commit is built by hand).
+    pub fn endorse(p: &Peer, u: &ChangeId) {
+        let repo = git2::Repository::open(&p.root).unwrap();
+        let uc = repo
+            .find_commit(git2::Oid::from_str(&u.0).unwrap())
+            .unwrap();
+        let parent_tree = uc.parent(0).unwrap().tree().unwrap();
+        let diff = repo
+            .diff_tree_to_tree(Some(&parent_tree), Some(&uc.tree().unwrap()), None)
+            .unwrap();
+        let files = diff
+            .deltas()
+            .map(|d| {
+                let path = d.new_file().path().unwrap().to_string_lossy().into_owned();
+                let blob = repo.find_blob(d.new_file().id()).unwrap();
+                FileHash {
+                    path,
+                    sha256: Some(hex(blob.content())),
+                }
+            })
+            .collect();
+        let head = repo.head().unwrap().peel_to_commit().unwrap();
+        let m = Manifest {
+            format: 1,
+            kind: Kind::Endorse,
+            vault: p.vault.id(),
+            person: p.dev.ks.person(),
+            device: p.dev.ks.device(),
+            time: 1,
+            summary: "endorse web edit".into(),
+            parents: vec![head.id().to_string()],
+            files,
+            endorses: Some(u.0.clone()),
+        };
+        let s = Signed::sign(m, &*p.dev.ks).unwrap();
+        let sig = git2::Signature::now("t", "t@localhost").unwrap();
+        repo.commit(
+            Some("HEAD"),
+            &sig,
+            &sig,
+            &embed("endorse web edit", &s),
+            &head.tree().unwrap(),
+            &[&head],
+        )
+        .unwrap();
+    }
+
+    fn hex(b: &[u8]) -> String {
+        Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect()
+    }
+
+    fn no_markers(root: &Path) {
+        for e in walkdir(root) {
+            let t = std::fs::read(&e).unwrap();
+            let t = String::from_utf8_lossy(&t);
+            assert!(!t.contains("<<<<<<<") && !t.contains(">>>>>>>"), "{e:?}");
+        }
+    }
+
+    fn walkdir(root: &Path) -> Vec<PathBuf> {
+        let mut out = vec![];
+        for e in std::fs::read_dir(root).unwrap() {
+            let p = e.unwrap().path();
+            if p.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            if p.is_dir() {
+                out.extend(walkdir(&p));
+            } else {
+                out.push(p);
+            }
+        }
+        out
+    }
+
+    // --- scenarios ---
+
+    /// Concurrent edits: separate fields merge; one field edited on both sides is a conflict
+    /// that keeps the team's version (theirs), saves mine, and Priya's device verifies the merge.
+    /// Returns the pair with Marco holding one conflict on Web's hostname.
+    pub fn concurrent(w: &Where, rt: &tokio::runtime::Handle) -> (Peer, Peer) {
+        let (mut priya, mut marco) = team(w, rt);
+        priya.edit("Db", |h| h.port = Some(2222));
+        priya.edit("Web", |h| h.hostname = "priya-web.example.com".into());
+        marco.edit("Db", |h| h.username = Some("marco".into()));
+        marco.edit("Web", |h| h.hostname = "marco-web.example.com".into());
+        let p_edits = priya.vault.store().unwrap().head().unwrap().unwrap();
+        let o = priya.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 2),
+            "{o:?}"
+        );
+
+        let o = marco.sync();
+        let web = "hosts/prod/web.toml".to_string();
+        assert_eq!(
+            o.state,
+            SyncState::Conflicts {
+                paths: vec![web.clone()]
+            },
+            "{o:?}"
+        );
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert!(o.applied.contains(&p_edits));
+        assert_eq!(o.conflicts, vec![web.clone()]);
+        assert_eq!(o.pushed, 3, "two edits and the merge");
+        let db = marco.host("Db");
+        assert_eq!(
+            (db.port, db.username.as_deref()),
+            (Some(2222), Some("marco"))
+        );
+        assert_eq!(
+            marco.host("Web").hostname,
+            "priya-web.example.com",
+            "theirs kept"
+        );
+        no_markers(&marco.root);
+        let pending = pending_conflicts(&marco.conflicts).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].path, web);
+        assert_eq!(pending[0].fields.len(), 1);
+        assert_eq!(pending[0].fields[0].key_path, vec!["hostname".to_string()]);
+
+        // Priya's device verifies Marco's merge (it is what merge3 gives, plus his own path).
+        let marco_head = marco.head();
+        let o = priya.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert!(o.applied.contains(&marco_head));
+        assert_eq!(priya.head(), marco_head);
+        let db = priya.host("Db");
+        assert_eq!(
+            (db.port, db.username.as_deref()),
+            (Some(2222), Some("marco"))
+        );
+        assert_eq!(priya.host("Web").hostname, "priya-web.example.com");
+        (priya, marco)
+    }
+
+    pub fn two_members_concurrent_edits_merge_or_conflict(w: Where, rt: tokio::runtime::Handle) {
+        concurrent(&w, &rt);
+    }
+
+    pub fn resolve_writes_choice_and_syncs(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = concurrent(&w, &rt);
+        let path = "hosts/prod/web.toml";
+        // A whole-file choice is refused for a field conflict; a missing choice too.
+        assert!(resolve(&mut marco.vault, &marco.conflicts, path, &[]).is_err());
+        resolve(
+            &mut marco.vault,
+            &marco.conflicts,
+            path,
+            &[(vec!["hostname".into()], Choice::Mine)],
+        )
+        .unwrap();
+        assert!(pending_conflicts(&marco.conflicts).unwrap().is_empty());
+        assert_eq!(marco.host("Web").hostname, "marco-web.example.com");
+        let o = marco.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 1),
+            "{o:?}"
+        );
+        let o = priya.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(o.unverified.is_empty());
+        assert_eq!(priya.host("Web").hostname, "marco-web.example.com");
+        // Resolving again: nothing is pending.
+        assert!(matches!(
+            resolve(&mut marco.vault, &marco.conflicts, path, &[]),
+            Err(CoreError::NotFound(_))
+        ));
+    }
+
+    pub fn offline_edits_queue_and_push_later(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let online = std::mem::replace(
+            &mut marco.remote,
+            match &w {
+                Where::Bare(p) => remote(&Where::Bare(p.with_extension("gone")), "marco", &rt),
+                // Nothing listens on the discard port.
+                Where::Gitea => GitRemote::new(TransportCtx {
+                    url: RemoteUrl::parse("https://127.0.0.1:9/priya/vault.git").unwrap(),
+                    ssh: None,
+                    https: Some(HttpsCtx {
+                        ca_pem: Some(ca_pem()),
+                        cred: Credential::Token {
+                            user: "marco".into(),
+                            token: token("marco"),
+                        },
+                    }),
+                    rt: rt.clone(),
+                }),
+            },
+        );
+        marco.vault.put_host(&prod(), host("Cache")).unwrap();
+        marco.edit("Db", |h| h.port = Some(2200));
+        let o = marco.sync();
+        assert_eq!(o.state, SyncState::Offline { queued: 2 }, "{o:?}");
+        let o = marco.sync();
+        assert_eq!(o.state, SyncState::Offline { queued: 2 }, "{o:?}");
+        marco.remote = online;
+        let o = marco.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 2),
+            "{o:?}"
+        );
+        let o = priya.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(priya.has_host("Cache"));
+        assert_eq!(priya.host("Db").port, Some(2200));
+        // A stray local commit that is not this device's signed change is never pushed.
+        let tip = marco.head();
+        let mut g = GitStore::open(&marco.root).unwrap();
+        let stray = write_commit(&mut g, &marco.root, "stray.txt", b"x");
+        let o = marco.sync();
+        assert_eq!(
+            o.state,
+            SyncState::WaitingForReview { unverified: 1 },
+            "{o:?}"
+        );
+        assert_eq!(o.unverified, vec![(stray, Reason::UnknownDevice)]);
+        assert_eq!((o.pushed, marco.remote_tip()), (0, Some(tip)));
+    }
+
+    pub fn unverified_incoming_is_held_and_own_edits_wait(w: Where, rt: tokio::runtime::Handle) {
+        let (_priya, mut marco) = team(&w, &rt);
+        let u = outside_edit(&w, &rt);
+        let before = marco.head();
+        let o = marco.sync();
+        assert_eq!(
+            o.state,
+            SyncState::WaitingForReview { unverified: 1 },
+            "{o:?}"
+        );
+        assert_eq!(o.unverified, vec![(u.clone(), Reason::NoManifest)]);
+        assert!(o.applied.is_empty());
+        assert_eq!(marco.head(), before);
+        assert_eq!(marco.host("Web").hostname, "web.example.com", "not applied");
+        // Own edits wait: never pushed on top of what is not verified.
+        marco.edit("Db", |h| h.port = Some(2201));
+        let o = marco.sync();
+        assert_eq!(
+            o.state,
+            SyncState::WaitingForReview { unverified: 1 },
+            "{o:?}"
+        );
+        assert_eq!(o.pushed, 0);
+        assert_eq!(marco.remote_tip(), Some(u));
+        assert_eq!(marco.host("Db").port, Some(2201), "the local edit is kept");
+        // A file over the size cap is refused from its header, before anything inflates it.
+        let big = outside(&w, &rt, "hosts/prod/big.toml", |_| {
+            vec![b' '; (4 << 20) + 1]
+        });
+        let o = marco.sync();
+        assert_eq!(
+            o.state,
+            SyncState::WaitingForReview { unverified: 1 },
+            "{o:?}"
+        );
+        assert_eq!(o.unverified, vec![(big, Reason::ManifestMismatch)]);
+        assert!(!marco.root.join("hosts/prod/big.toml").exists());
+    }
+
+    pub fn accept_for_me_then_push_keeps_others_unverified_until_endorse(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let u = outside_edit(&w, &rt);
+        priya.edit("Db", |h| h.port = Some(2022));
+        let o = priya.sync();
+        assert_eq!(
+            o.state,
+            SyncState::WaitingForReview { unverified: 1 },
+            "{o:?}"
+        );
+        accept(&mut priya.trust, &u);
+        let o = priya.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(o.applied.contains(&u));
+        assert_eq!(
+            o.pushed, 2,
+            "her edit and the merge onto the accepted change"
+        );
+        assert_eq!(priya.host("Web").hostname, "forge.example.com");
+
+        // Marco did not accept it: U and the merge built on it stay unverified for him; her edit
+        // (on the trusted base) verifies and is applied.
+        let o = marco.sync();
+        assert_eq!(
+            o.state,
+            SyncState::WaitingForReview { unverified: 2 },
+            "{o:?}"
+        );
+        assert!(o.unverified.contains(&(u.clone(), Reason::NoManifest)));
+        assert!(o
+            .unverified
+            .contains(&(priya.head(), Reason::UntrustedParent)));
+        assert_eq!(marco.host("Web").hostname, "web.example.com");
+        assert_eq!(marco.host("Db").port, Some(2022));
+
+        // Priya endorses it: now Marco verifies all of it.
+        endorse(&priya, &u);
+        let o = priya.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 1),
+            "{o:?}"
+        );
+        let o = marco.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(o.unverified.is_empty());
+        assert!(o.applied.contains(&u));
+        assert_eq!(marco.host("Web").hostname, "forge.example.com");
+        assert_eq!(marco.host("Db").port, Some(2022));
+    }
+
+    pub fn rewritten_remote_history_is_not_applied(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let old = marco.head();
+        priya.vault.put_host(&prod(), host("Later")).unwrap();
+        let o = priya.sync();
+        assert_eq!(o.pushed, 1, "{o:?}");
+        let o = marco.sync();
+        assert!(marco.has_host("Later"), "{o:?}");
+        let trusted = marco.trust.clone();
+        // The remote is force-pushed back to an older state.
+        let mut s = GitStore::open(&priya.root).unwrap();
+        let tip = priya.remote.fetch(&mut s).unwrap().unwrap();
+        assert_eq!(
+            priya.remote.push(&s, &old, Some(&tip)).unwrap(),
+            PushOutcome::Pushed
+        );
+        marco.edit("Db", |h| h.port = Some(9));
+        let head = marco.head();
+        let o = marco.sync();
+        assert_eq!(o.state, SyncState::HistoryRewritten, "{o:?}");
+        assert!(o.applied.is_empty() && o.pushed == 0);
+        assert_eq!(marco.head(), head);
+        assert!(marco.has_host("Later"), "nothing rolled back");
+        assert_eq!(marco.trust, trusted, "trust unchanged");
+        assert_eq!(marco.remote_tip(), Some(old.clone()), "nothing pushed");
+        // A remote that lost its main is rewritten, not a first push.
+        if let Where::Bare(p) = &w {
+            let r = git2::Repository::open_bare(p).unwrap();
+            r.find_reference("refs/heads/main")
+                .unwrap()
+                .delete()
+                .unwrap();
+            let o = marco.sync();
+            assert_eq!(o.state, SyncState::HistoryRewritten, "{o:?}");
+            assert!(marco.remote.is_empty().unwrap(), "nothing pushed");
+            r.reference(
+                "refs/heads/main",
+                git2::Oid::from_str(&old.0).unwrap(),
+                false,
+                "t",
+            )
+            .unwrap();
+        }
+        // An unrelated history is rewritten too.
+        let d = TempDir::new().unwrap();
+        let mut u = GitStore::init(d.path()).unwrap();
+        let x = write_commit(&mut u, d.path(), "vault.toml", b"id = 'x'\n");
+        assert_eq!(
+            priya.remote.push(&u, &x, Some(&old)).unwrap(),
+            PushOutcome::Pushed
+        );
+        let o = marco.sync();
+        assert_eq!(o.state, SyncState::HistoryRewritten, "{o:?}");
+        assert_eq!(marco.head(), head);
+        // So is an emptied remote (here: one with no main any more is not reachable as such on
+        // every transport, so the unrelated case stands for it). Restore for Gitea's next user.
+        assert_eq!(
+            priya.remote.push(&u, &x, Some(&x)).unwrap(),
+            PushOutcome::Pushed
+        );
+    }
+
+    pub fn member_added_then_removed_round_trip(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        marco.edit("Db", |h| h.port = Some(2001));
+        let o = marco.sync();
+        assert_eq!(o.pushed, 1, "{o:?}");
+        let o = priya.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert_eq!(priya.host("Db").port, Some(2001));
+
+        // Priya removes Marco's device and grant.
+        let mut m = member_of(&marco.dev.ks, &priya.dev.ks);
+        m.devices.clear();
+        priya.vault.put_members(&m).unwrap();
+        priya.vault.put_access(&[]).unwrap();
+        let o = priya.sync();
+        assert_eq!(o.pushed, 2, "{o:?}");
+        // Marco, not yet synced, edits on the old base; his sync applies the removal.
+        marco.edit("Db", |h| h.port = Some(2002));
+        let o = marco.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert!(marco
+            .vault
+            .policy()
+            .member(marco.dev.ks.person())
+            .is_some_and(|m| m.devices.is_empty()));
+        // Priya's device holds his later change back: revocation wins.
+        let o = priya.sync();
+        assert!(
+            matches!(o.state, SyncState::WaitingForReview { .. }),
+            "{o:?}"
+        );
+        assert!(o
+            .unverified
+            .iter()
+            .any(|(_, r)| matches!(r, Reason::AccessChangedSince { .. } | Reason::UnknownDevice)));
+        assert_eq!(priya.host("Db").port, Some(2001));
+        // Marco's own sync now holds his change back too, and pushes nothing on top of it.
+        let tip = marco.remote_tip();
+        marco.edit("Db", |h| h.port = Some(2003));
+        let o = marco.sync();
+        assert!(
+            matches!(o.state, SyncState::WaitingForReview { .. }),
+            "{o:?}"
+        );
+        assert_eq!((o.pushed, marco.remote_tip()), (0, tip));
+        // Reopened, Marco's clone is read-only.
+        let (v, err) = Vault::open_clone(&marco.root, Some(marco.dev.ks.clone())).unwrap();
+        assert!(matches!(err, Some(CoreError::NotAMember)));
+        assert!(v.read_only());
+    }
+
+    pub fn clone_by_non_member_is_read_only(w: Where, rt: tokio::runtime::Handle) {
+        let _priya = create(&w, &rt);
+        let (mut ana, err) = join(&w, "marco", dev("ana-laptop"), &rt);
+        assert!(matches!(err, Some(CoreError::NotAMember)), "{err:?}");
+        assert!(ana.vault.read_only());
+        assert!(ana.has_host("Db"));
+        assert!(matches!(
+            ana.vault.put_host(&prod(), host("Mine")),
+            Err(CoreError::ReadOnlyVault)
+        ));
+        // A read-only clone still syncs down and pushes nothing.
+        let o = ana.sync();
+        assert_eq!((o.state, o.pushed), (SyncState::UpToDate, 0));
+    }
+}
+
+macro_rules! scenario {
+    ($name:ident, $gitea:ident) => {
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $name() {
+            let tmp = tempfile::tempdir().unwrap();
+            let w = team::bare(&tmp);
+            let rt = tokio::runtime::Handle::current();
+            blocking(move || team::$name(w, rt)).await;
+            drop(tmp);
+        }
+
+        #[tokio::test(flavor = "multi_thread")]
+        async fn $gitea() {
+            if !enabled() {
+                return;
+            }
+            let _l = GITEA_REPO.lock().await;
+            let rt = tokio::runtime::Handle::current();
+            blocking(move || team::$name(team::Where::Gitea, rt)).await;
+        }
+    };
+}
+
+scenario!(
+    two_members_concurrent_edits_merge_or_conflict,
+    two_members_concurrent_edits_merge_or_conflict_on_gitea
+);
+scenario!(
+    offline_edits_queue_and_push_later,
+    offline_edits_queue_and_push_later_on_gitea
+);
+scenario!(
+    unverified_incoming_is_held_and_own_edits_wait,
+    unverified_incoming_is_held_and_own_edits_wait_on_gitea
+);
+scenario!(
+    accept_for_me_then_push_keeps_others_unverified_until_endorse,
+    accept_for_me_then_push_keeps_others_unverified_until_endorse_on_gitea
+);
+scenario!(
+    rewritten_remote_history_is_not_applied,
+    rewritten_remote_history_is_not_applied_on_gitea
+);
+scenario!(
+    member_added_then_removed_round_trip,
+    member_added_then_removed_round_trip_on_gitea
+);
+scenario!(
+    resolve_writes_choice_and_syncs,
+    resolve_writes_choice_and_syncs_on_gitea
+);
+scenario!(
+    clone_by_non_member_is_read_only,
+    clone_by_non_member_is_read_only_on_gitea
+);

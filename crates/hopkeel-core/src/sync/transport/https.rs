@@ -30,6 +30,22 @@ pub(super) struct Filled {
 
 /// `https://host[:port]` (lower-cased host, explicit port) and the rest of the URL; `None` for
 /// anything but an https URL. Userinfo is dropped.
+/// The network did not get us to the server (no route, refused, reset): retried as offline.
+fn unreachable(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind as K;
+    matches!(
+        e.kind(),
+        K::ConnectionRefused
+            | K::ConnectionReset
+            | K::ConnectionAborted
+            | K::NotConnected
+            | K::HostUnreachable
+            | K::NetworkUnreachable
+            | K::AddrNotAvailable
+            | K::NetworkDown
+    )
+}
+
 fn origin(url: &str) -> Option<(String, &str)> {
     let rest = url
         .get(..8)?
@@ -301,8 +317,14 @@ impl Stream {
             .as_ref()
             .map_err(|e| CoreError::Remote(e.clone()))?;
         let auth = self.entry.authorization()?;
+        // Not reaching the server at all is `Io` (the sync engine's "offline"); anything the
+        // server or TLS said (a bad certificate is an io error too) stays `Remote`.
         let remote = |e: ureq::Error| match e {
             ureq::Error::Timeout(_) => CoreError::Timeout,
+            ureq::Error::Io(e) if unreachable(&e) => CoreError::Io(e),
+            ureq::Error::HostNotFound | ureq::Error::ConnectionFailed => {
+                CoreError::Io(std::io::Error::other(e.to_string()))
+            }
             e => CoreError::Remote(e.to_string()),
         };
         let mut url = self.url.clone();

@@ -248,7 +248,7 @@ impl<T: Entity> Store<T> {
 pub struct Vault {
     guard: Guard,
     /// None only for a read-only vault that has no repo.
-    repo: Option<Box<dyn VaultStore>>,
+    repo: Option<GitStore>,
     meta: Meta,
     errors: Vec<LoadError>,
     /// Some while inside `batch`: paths changed so far, committed once at the end.
@@ -329,13 +329,13 @@ impl Vault {
         let hosts = load(root, HOSTS_DIR, true, &mut errors, &mut folders);
         let mut none = BTreeMap::new();
         let read_only = major > SUPPORTED_MAJOR;
-        let repo: Option<Box<dyn VaultStore>> = match GitStore::open(root) {
-            Ok(r) => Some(Box::new(r)),
+        let repo = match GitStore::open(root) {
+            Ok(r) => Some(r),
             Err(CoreError::NotFound(_)) => {
                 if read_only {
                     None
                 } else {
-                    Some(Box::new(init_repo(root, &meta.name)?))
+                    Some(init_repo(root, &meta.name)?)
                 }
             }
             Err(e) => return Err(e),
@@ -362,6 +362,107 @@ impl Vault {
         };
         v.refresh_policy();
         Ok(v)
+    }
+
+    /// A new team vault at `root`: the plain "vault: create" commit, then the signed anchor (so the
+    /// anchor is genesis, M3-R5) making this person its admin with this device and `recovery`.
+    /// No grants yet.
+    pub fn create_team(
+        root: &Path,
+        name: &str,
+        signer: Arc<dyn Signer + Send + Sync>,
+        recovery: &age::x25519::Recipient,
+    ) -> Result<Vault> {
+        let mut v = Vault::create(root, name, Some(signer))?;
+        v.anchor_if_needed(recovery)?
+            .ok_or_else(|| CoreError::Internal("the new team vault was not anchored".into()))?;
+        Ok(v)
+    }
+
+    /// Open a cloned team vault (its trusted head already checked out). Never anchors and never
+    /// makes a repo. When the tree's members do not list `signer`'s device (or there is no
+    /// signer) the vault opens read-only and `CoreError::NotAMember` comes back beside it.
+    pub fn open_clone(
+        root: &Path,
+        signer: Option<Arc<dyn Signer + Send + Sync>>,
+    ) -> Result<(Vault, Option<CoreError>)> {
+        GitStore::open(root)?;
+        let mut v = Vault::open(root, signer)?;
+        let member = v.signer.as_ref().is_some_and(|s| {
+            v.policy
+                .device_by_key(&s.public_key())
+                .is_some_and(|(m, d)| m.id == s.person() && d.id == s.device())
+        });
+        if member {
+            return Ok((v, None));
+        }
+        v.guard.read_only = true;
+        Ok((v, Some(CoreError::NotAMember)))
+    }
+
+    /// The git store, for the sync engine; `ReadOnlyVault` when there is none.
+    pub(crate) fn git_mut(&mut self) -> Result<&mut GitStore> {
+        self.repo.as_mut().ok_or(CoreError::ReadOnlyVault)
+    }
+
+    /// Merge `theirs` into HEAD as a signed `merge` change (parents HEAD, `theirs`). `files` holds
+    /// every path where the result differs from HEAD (`None`: deleted), written verbatim.
+    pub(crate) fn commit_merge(
+        &mut self,
+        theirs: &ChangeId,
+        files: &BTreeMap<String, Option<Vec<u8>>>,
+        signer: &dyn Signer,
+        summary: &str,
+    ) -> Result<ChangeId> {
+        self.guard.writable()?;
+        let repo = self.repo.as_mut().ok_or(CoreError::ReadOnlyVault)?;
+        let head = repo
+            .head()?
+            .ok_or_else(|| CoreError::Conflict("nothing to merge into".into()))?;
+        let manifest = Manifest {
+            format: 1,
+            kind: Kind::Merge,
+            vault: self.meta.id,
+            person: signer.person(),
+            device: signer.device(),
+            time: now(),
+            summary: summary.to_owned(),
+            parents: vec![head.0, theirs.0.clone()],
+            files: files
+                .iter()
+                .map(|(path, b)| FileHash {
+                    path: path.clone(),
+                    sha256: b.as_deref().map(sha256_hex),
+                })
+                .collect(),
+            endorses: None,
+        };
+        let signed = Signed::sign(manifest, signer)?;
+        let gpgsig = |buf: &[u8]| -> Result<String> {
+            signer
+                .sign("git", buf)?
+                .to_pem(ssh_key::LineEnding::LF)
+                .map_err(|e| CoreError::Crypto(e.to_string()))
+        };
+        repo.commit_merge(theirs, files, &embed(summary, &signed), Some(&gpgsig))
+    }
+
+    /// Write (`Some`) or delete one vault file as a normal change, then reload.
+    pub(crate) fn put_file(
+        &mut self,
+        rel: &str,
+        bytes: Option<&[u8]>,
+        summary: &str,
+    ) -> Result<ChangeId> {
+        self.guard.writable()?;
+        let path = PathBuf::from(rel);
+        match bytes {
+            Some(b) => self.guard.write(&path, b)?,
+            None => self.guard.remove(&path)?,
+        }
+        let id = self.record(Kind::Change, &[path], None, summary)?;
+        self.reload()?;
+        Ok(id)
     }
 
     /// Members and grants as of the working tree; files that did not load are in `load_errors`.
@@ -427,7 +528,7 @@ impl Vault {
     }
     /// The history store; None only for a read-only vault that has no repo.
     pub fn store(&self) -> Option<&dyn VaultStore> {
-        self.repo.as_deref()
+        self.repo.as_ref().map(|r| r as &dyn VaultStore)
     }
     pub fn load_errors(&self) -> &[LoadError] {
         &self.errors
@@ -626,7 +727,7 @@ impl Vault {
     /// against its first parent (a same-bytes rewrite, or a file created and removed again
     /// inside a batch, is dropped).
     fn changed_files(&self, paths: &[PathBuf]) -> Result<Vec<FileHash>> {
-        let repo = self.repo.as_deref().ok_or(CoreError::ReadOnlyVault)?;
+        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
         let head = repo.head()?;
         let mut out = BTreeMap::new();
         for p in paths {
@@ -665,7 +766,7 @@ impl Vault {
         if self.guard.read_only {
             return Ok(None);
         }
-        let Some(repo) = self.repo.as_deref() else {
+        let Some(repo) = self.repo.as_ref() else {
             return Ok(None);
         };
         let mut files = BTreeMap::new();
@@ -1274,8 +1375,9 @@ impl Vault {
             },
         )
     }
-    /// Re-reads every entity from disk (after a move that touched files outside the usual puts).
-    fn reload(&mut self) -> Result<()> {
+    /// Re-reads every entity from disk (after a move that touched files outside the usual puts,
+    /// or a sync that moved the working tree).
+    pub(crate) fn reload(&mut self) -> Result<()> {
         let f = Vault::open(&self.guard.root, None)?;
         self.hosts = f.hosts;
         self.identities = f.identities;

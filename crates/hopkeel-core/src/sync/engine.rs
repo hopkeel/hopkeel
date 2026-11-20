@@ -1,0 +1,661 @@
+//! The sync engine (M3-R3, M3-R10, M3-R11): fetch, verify, move the local branch only to trusted
+//! changes plus this device's own, and push only what holds nothing untrusted.
+//!
+//! The local branch is the trusted state. It moves to [`Advance::new_head`] and never to anything
+//! else that was fetched: trusted changes on a sibling line the head does not contain stay in
+//! `range(trusted_head, tip)` and are applied once a trusted change joins them (the remote tip
+//! itself becoming trusted). A push happens only when the remote tip is the trusted head, so a
+//! pushed branch always contains every change the remote holds and never drops one.
+
+use std::collections::BTreeMap;
+use std::path::{Component, Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use ssh_key::HashAlg;
+
+use super::{PushOutcome, SyncProvider, INCOMING};
+use crate::change::{extract, Signer};
+use crate::merge::{apply_resolution, merge3, Choice, FieldConflict, Merged};
+use crate::model::EntityId;
+use crate::policy::Tree;
+use crate::store::{ChangeId, GitStore, VaultStore};
+use crate::vault::Vault;
+use crate::verify::{advance, first_use, FirstUse, Reason, TrustState};
+use crate::{CoreError, Result};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncState {
+    UpToDate,
+    /// The remote could not be reached; `queued` local changes wait.
+    Offline {
+        queued: usize,
+    },
+    Behind {
+        incoming: usize,
+    },
+    PushFailed(String),
+    /// Incoming changes are not verified: nothing past them is applied, own changes wait.
+    WaitingForReview {
+        unverified: usize,
+    },
+    Conflicts {
+        paths: Vec<String>,
+    },
+    /// The remote no longer descends from the trusted head: nothing applied or pushed (M3-R11).
+    HistoryRewritten,
+    LocalOnly,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[must_use]
+pub struct SyncOutcome {
+    pub state: SyncState,
+    /// Changes the local branch gained, oldest first.
+    pub applied: Vec<ChangeId>,
+    pub unverified: Vec<(ChangeId, Reason)>,
+    /// Paths that conflicted in this round (theirs kept; mine saved under `conflicts_dir`).
+    pub conflicts: Vec<String>,
+    pub pushed: usize,
+}
+
+impl SyncOutcome {
+    fn new(state: SyncState) -> Self {
+        SyncOutcome {
+            state,
+            applied: vec![],
+            unverified: vec![],
+            conflicts: vec![],
+            pushed: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct PendingConflict {
+    pub path: String,
+    /// Empty for a file that conflicts as a whole (`.age`, `.hopkeel/`, delete against edit).
+    pub fields: Vec<FieldConflict>,
+    pub auto: Vec<Vec<String>>,
+}
+
+/// Errors that mean "not reachable now", retried next round. Authentication, host-key, TLS and
+/// protocol failures are returned to the caller instead.
+fn offline(e: &CoreError) -> bool {
+    matches!(
+        e,
+        CoreError::Io(_)
+            | CoreError::Timeout
+            | CoreError::Ssh(_)
+            | CoreError::Store(_)
+            | CoreError::NotFound(_)
+    )
+}
+
+/// The trust state of the device that created a team vault: its own admin key pinned, nothing
+/// trusted yet. Its first sync to an empty remote pushes the vault; its trusted head then comes
+/// from the remote like everyone else's.
+pub fn creator_trust(vault: EntityId, signer: &dyn Signer) -> TrustState {
+    let mut t = TrustState::new(vault);
+    t.admins = vec![signer.public_key().fingerprint(HashAlg::Sha256).to_string()];
+    t
+}
+
+/// A fresh clone: the store with the remote's `main` in `refs/hopkeel/incoming`, nothing checked
+/// out, and what to show for trust on first use.
+pub struct Cloned {
+    pub store: GitStore,
+    pub tip: ChangeId,
+    pub vault: EntityId,
+    pub first_use: FirstUse,
+}
+
+/// Clone `p` into `dir` and read what trust on first use needs. Nothing reaches the working tree:
+/// the caller shows `first_use`, pins the admins it accepts into a [`TrustState`] for `vault`, and
+/// calls [`checkout_trusted`].
+pub fn clone_remote<P: SyncProvider<Store = GitStore>>(
+    p: &P,
+    dir: &Path,
+    me: Option<&ssh_key::PublicKey>,
+) -> Result<Cloned> {
+    let store = p.clone_into(dir)?;
+    let tip = store
+        .get_ref(INCOMING)?
+        .ok_or_else(|| CoreError::NotFound("the remote has no vault yet".into()))?;
+    if let Some(path) = oversized_in(&store, None, &tip)? {
+        return Err(CoreError::InvalidInput(format!(
+            "the remote holds a file too large for a vault: {path:?}"
+        )));
+    }
+    let meta = store
+        .read_at(&tip, crate::policy::META_FILE)?
+        .ok_or_else(|| CoreError::Parse("the remote has no vault.toml".into()))?;
+    let vault = vault_id(&meta)?;
+    let first_use = first_use(&store, &tip, me)?;
+    Ok(Cloned {
+        store,
+        tip,
+        vault,
+        first_use,
+    })
+}
+
+fn vault_id(meta: &[u8]) -> Result<EntityId> {
+    #[derive(Deserialize)]
+    struct Meta {
+        id: EntityId,
+    }
+    let text = std::str::from_utf8(meta)
+        .map_err(|_| CoreError::Parse("vault.toml is not UTF-8".into()))?;
+    let m: Meta = toml::from_str(text)?;
+    Ok(m.id)
+}
+
+/// The first checkout of a clone: verify the fetched history under `trust` (admins pinned) and
+/// check out the trusted head, never the fetched tip. `NotFound` when nothing is trusted.
+pub fn checkout_trusted(store: &mut GitStore, trust: &mut TrustState) -> Result<SyncOutcome> {
+    let tip = store
+        .get_ref(INCOMING)?
+        .ok_or_else(|| CoreError::NotFound("nothing fetched".into()))?;
+    if let Some(path) = oversized_in(store, trust.trusted_head.as_ref(), &tip)? {
+        return Err(CoreError::InvalidInput(format!(
+            "the remote holds a file too large for a vault: {path:?}"
+        )));
+    }
+    let a = advance(&*store, trust, &tip)?;
+    if a.rewritten {
+        return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
+    }
+    let head = a
+        .new_head
+        .ok_or_else(|| CoreError::NotFound("nothing in the remote's history is trusted".into()))?;
+    let applied = store.range(store.head()?.as_ref(), &head)?;
+    store.fast_forward(&head)?;
+    let state = if a.unverified.is_empty() {
+        SyncState::UpToDate
+    } else {
+        SyncState::WaitingForReview {
+            unverified: a.unverified.len(),
+        }
+    };
+    Ok(SyncOutcome {
+        applied,
+        unverified: a.unverified,
+        ..SyncOutcome::new(state)
+    })
+}
+
+/// The first change in `range(from, to)` that adds a file over the size cap, with the path.
+fn oversized_in(
+    store: &GitStore,
+    from: Option<&ChangeId>,
+    to: &ChangeId,
+) -> Result<Option<String>> {
+    for c in store.range(from, to)? {
+        if let Some(path) = store.oversized(&c)? {
+            return Ok(Some(path));
+        }
+    }
+    Ok(None)
+}
+
+/// One sync round: fetch; [`advance`] once; fast-forward to the trusted head or merge it in with
+/// `merge3` per path (a conflicted path takes theirs, mine is kept under `conflicts_dir`, M3-R10);
+/// reload the vault; push only when the remote tip is the trusted head and every local change on
+/// top of it is this device's own. `trust` is updated (the caller saves it).
+pub fn sync<P: SyncProvider<Store = GitStore>>(
+    v: &mut Vault,
+    p: &P,
+    trust: &mut TrustState,
+    signer: &dyn Signer,
+    conflicts_dir: &Path,
+) -> Result<SyncOutcome> {
+    let seen = v.git_mut()?.get_ref(INCOMING)?;
+    let fetched = match p.fetch(v.git_mut()?) {
+        Ok(t) => t,
+        Err(e) if offline(&e) => {
+            let queued = queued(v.git_mut()?, seen.as_ref())?;
+            return Ok(SyncOutcome::new(SyncState::Offline { queued }));
+        }
+        Err(e) => return Err(e),
+    };
+    let Some(tip) = fetched else {
+        // A remote that lost everything we trusted is a rewrite, not a first push.
+        if trust.trusted_head.is_some() {
+            return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
+        }
+        return first_push(v, p, trust);
+    };
+    let store = v.git_mut()?;
+    if let Some(h) = &trust.trusted_head {
+        if !store.is_ancestor(h, &tip)? {
+            return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
+        }
+    }
+    // Checked from object headers before anything inflates an incoming file.
+    for c in store.range(trust.trusted_head.as_ref(), &tip)? {
+        if store.oversized(&c)?.is_some() {
+            return Ok(SyncOutcome {
+                unverified: vec![(c, Reason::ManifestMismatch)],
+                ..SyncOutcome::new(SyncState::WaitingForReview { unverified: 1 })
+            });
+        }
+    }
+    let a = advance(&*store, trust, &tip)?;
+    if a.rewritten {
+        return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
+    }
+    let mut out = SyncOutcome::new(SyncState::UpToDate);
+    out.unverified = a.unverified;
+    if let Some(t) = &a.new_head {
+        let local = store.head()?;
+        out.applied = store.range(local.as_ref(), t)?;
+        let diverged = match &local {
+            Some(l) => !store.is_ancestor(t, l)? && !store.is_ancestor(l, t)?,
+            None => false,
+        };
+        if diverged {
+            out.conflicts = merge_in(v, t, signer, conflicts_dir)?;
+        } else if !out.applied.is_empty() {
+            store.fast_forward(t)?;
+        }
+        if !out.applied.is_empty() {
+            v.reload()?;
+        }
+    }
+    let mut push_failed = None;
+    if out.unverified.is_empty() && a.new_head.as_ref() == Some(&tip) && !v.read_only() {
+        match push_own(v, p, signer, &tip)? {
+            Pushed::Count(n) => out.pushed = n,
+            Pushed::NotOwn(bad) => out.unverified = bad,
+            Pushed::Failed(m) => push_failed = Some(m),
+            Pushed::Offline(queued) => out.state = SyncState::Offline { queued },
+        }
+    }
+    if out.state == SyncState::UpToDate {
+        out.state = if !out.unverified.is_empty() {
+            SyncState::WaitingForReview {
+                unverified: out.unverified.len(),
+            }
+        } else if let Some(m) = push_failed {
+            SyncState::PushFailed(m)
+        } else if !out.conflicts.is_empty() {
+            SyncState::Conflicts {
+                paths: out.conflicts.clone(),
+            }
+        } else {
+            SyncState::UpToDate
+        };
+    }
+    Ok(out)
+}
+
+/// Local changes the remote (as last fetched) does not have.
+fn queued(store: &GitStore, seen: Option<&ChangeId>) -> Result<usize> {
+    Ok(match store.head()? {
+        Some(h) => store.range(seen, &h)?.len(),
+        None => 0,
+    })
+}
+
+/// The remote is empty and nothing is trusted yet: the creator's first push. The local history
+/// must be trusted under `trust` (its anchor signed by a pinned admin, every change after it
+/// verified) before it goes out. `trust` itself is left alone: the trusted head comes from the
+/// remote at the next round.
+fn first_push<P: SyncProvider<Store = GitStore>>(
+    v: &mut Vault,
+    p: &P,
+    trust: &TrustState,
+) -> Result<SyncOutcome> {
+    let read_only = v.read_only();
+    let store = v.git_mut()?;
+    let Some(head) = store.head()? else {
+        return Ok(SyncOutcome::new(SyncState::UpToDate));
+    };
+    let mut t = trust.clone();
+    let a = advance(&*store, &mut t, &head)?;
+    if a.new_head.as_ref() != Some(&head) || !a.unverified.is_empty() {
+        return Ok(SyncOutcome {
+            unverified: a.unverified.clone(),
+            ..SyncOutcome::new(SyncState::WaitingForReview {
+                unverified: a.unverified.len().max(1),
+            })
+        });
+    }
+    if read_only {
+        return Ok(SyncOutcome::new(SyncState::UpToDate));
+    }
+    let n = store.range(None, &head)?.len();
+    Ok(match p.push(store, &head, None) {
+        Ok(PushOutcome::Pushed) => SyncOutcome {
+            pushed: n,
+            ..SyncOutcome::new(SyncState::UpToDate)
+        },
+        Ok(PushOutcome::RemoteAhead) => {
+            SyncOutcome::new(SyncState::PushFailed("remote ahead".into()))
+        }
+        Ok(PushOutcome::Rejected(m)) => SyncOutcome::new(SyncState::PushFailed(m)),
+        Err(e) if offline(&e) => SyncOutcome::new(SyncState::Offline { queued: n }),
+        Err(e) => return Err(e),
+    })
+}
+
+enum Pushed {
+    Count(usize),
+    /// Local changes on top of the trusted head that are not this device's: never pushed.
+    NotOwn(Vec<(ChangeId, Reason)>),
+    Failed(String),
+    Offline(usize),
+}
+
+/// Push the local branch onto `remote` (the trusted head) when everything on top of it is this
+/// device's own signed change.
+fn push_own<P: SyncProvider<Store = GitStore>>(
+    v: &mut Vault,
+    p: &P,
+    signer: &dyn Signer,
+    remote: &ChangeId,
+) -> Result<Pushed> {
+    let store = v.git_mut()?;
+    let Some(head) = store.head()? else {
+        return Ok(Pushed::Count(0));
+    };
+    if *remote == head || !store.is_ancestor(remote, &head)? {
+        return Ok(Pushed::Count(0));
+    }
+    let mine = store.range(Some(remote), &head)?;
+    let key = signer.public_key();
+    let mut bad = vec![];
+    for c in &mine {
+        let own = match extract(&store.message(c)?) {
+            Some(Ok(s)) => {
+                s.manifest.person == signer.person()
+                    && s.manifest.device == signer.device()
+                    && s.verify_signature(&key).is_ok()
+            }
+            _ => false,
+        };
+        if !own {
+            bad.push((c.clone(), Reason::UnknownDevice));
+        }
+    }
+    if !bad.is_empty() {
+        return Ok(Pushed::NotOwn(bad));
+    }
+    Ok(match p.push(store, &head, None) {
+        Ok(PushOutcome::Pushed) => Pushed::Count(mine.len()),
+        Ok(PushOutcome::RemoteAhead) => Pushed::Failed("remote ahead".into()),
+        Ok(PushOutcome::Rejected(m)) => Pushed::Failed(m),
+        Err(e) if offline(&e) => Pushed::Offline(mine.len()),
+        Err(e) => return Err(e),
+    })
+}
+
+/// Merge the trusted head `theirs` into the local branch as a signed merge change, exactly as
+/// the verifier recomputes it: `merge3(path, base, HEAD's, theirs)` over every path `theirs`
+/// changed since the merge base, written verbatim. A conflicted path takes theirs; base, mine and
+/// theirs are saved under `conflicts_dir` first. Returns the conflicted paths.
+fn merge_in(
+    v: &mut Vault,
+    theirs: &ChangeId,
+    signer: &dyn Signer,
+    conflicts_dir: &Path,
+) -> Result<Vec<String>> {
+    let store = v.git_mut()?;
+    let head = store
+        .head()?
+        .ok_or_else(|| CoreError::Conflict("nothing to merge into".into()))?;
+    let base = store
+        .merge_base(&head, theirs)?
+        .ok_or_else(|| CoreError::Conflict("the remote's history is unrelated".into()))?;
+    let mut files = BTreeMap::new();
+    let mut conflicts = vec![];
+    for path in store.changed_paths(Some(&base), theirs)? {
+        let b = store.read_at(&base, &path)?;
+        let m = store.read_at(&head, &path)?;
+        let t = store.read_at(theirs, &path)?;
+        let result = match merge3(&path, b.as_deref(), m.as_deref(), t.as_deref()) {
+            Merged::Clean(x) => x,
+            Merged::Conflict { .. } => {
+                save_conflict(
+                    conflicts_dir,
+                    &path,
+                    &Saved {
+                        base: b,
+                        mine: m.clone(),
+                        theirs: t.clone(),
+                    },
+                )?;
+                conflicts.push(path.clone());
+                t
+            }
+        };
+        if result != m {
+            files.insert(path, result);
+        }
+    }
+    v.commit_merge(theirs, &files, signer, "vault: merge")?;
+    Ok(conflicts)
+}
+
+/// One conflicted file as kept on this device: each side's bytes (sealed blobs stay sealed),
+/// base64, absent when the file did not exist on that side.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ConflictFile {
+    path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    base: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mine: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    theirs: Option<String>,
+}
+
+struct Saved {
+    base: Option<Vec<u8>>,
+    mine: Option<Vec<u8>>,
+    theirs: Option<Vec<u8>>,
+}
+
+const B64: data_encoding::Encoding = data_encoding::BASE64;
+
+/// A vault path that can be joined under `conflicts_dir`: plain relative segments only.
+fn check_rel(path: &str) -> Result<()> {
+    let ok = !path.is_empty()
+        && !path.contains(['\\', ':'])
+        && Path::new(path)
+            .components()
+            .all(|c| matches!(c, Component::Normal(_)));
+    if ok {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidInput(format!("bad vault path {path:?}")))
+    }
+}
+
+fn conflict_file(dir: &Path, path: &str) -> Result<PathBuf> {
+    check_rel(path)?;
+    Ok(dir.join(format!("{path}.toml")))
+}
+
+fn load_conflict(dir: &Path, path: &str) -> Result<Saved> {
+    let text = match std::fs::read_to_string(conflict_file(dir, path)?) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err(CoreError::NotFound(format!("no conflict for {path}")))
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let f: ConflictFile = toml::from_str(&text)?;
+    if f.path != path {
+        return Err(CoreError::Parse(format!(
+            "conflict file for {path} names another path"
+        )));
+    }
+    let dec = |s: Option<String>| -> Result<Option<Vec<u8>>> {
+        s.map(|s| {
+            B64.decode(s.as_bytes())
+                .map_err(|_| CoreError::Parse(format!("conflict file for {path} is damaged")))
+        })
+        .transpose()
+    };
+    Ok(Saved {
+        base: dec(f.base)?,
+        mine: dec(f.mine)?,
+        theirs: dec(f.theirs)?,
+    })
+}
+
+/// Save a conflict (mode 0600). An unresolved earlier conflict on the same path keeps its base
+/// and mine when this round's mine is just the theirs it already took, so the local edit is
+/// never overwritten by the team's version.
+fn save_conflict(dir: &Path, path: &str, new: &Saved) -> Result<()> {
+    let file = conflict_file(dir, path)?;
+    let (base, mine) = match load_conflict(dir, path) {
+        Ok(old) if old.theirs == new.mine => (old.base, old.mine),
+        Ok(_) | Err(CoreError::NotFound(_)) => (new.base.clone(), new.mine.clone()),
+        Err(e) => return Err(e),
+    };
+    let enc = |b: &Option<Vec<u8>>| b.as_deref().map(|b| B64.encode(b));
+    let f = ConflictFile {
+        path: path.to_owned(),
+        base: enc(&base),
+        mine: enc(&mine),
+        theirs: enc(&new.theirs),
+    };
+    let text = toml::to_string(&f).map_err(|e| CoreError::Parse(e.to_string()))?;
+    let parent = file
+        .parent()
+        .ok_or_else(|| CoreError::InvalidInput(format!("bad vault path {path:?}")))?;
+    let name = file
+        .file_name()
+        .ok_or_else(|| CoreError::InvalidInput(format!("bad vault path {path:?}")))?
+        .to_string_lossy()
+        .into_owned();
+    std::fs::create_dir_all(parent)?;
+    crate::crypto::replace(parent, &name, text.as_bytes(), |a, b| std::fs::rename(a, b))?;
+    Ok(())
+}
+
+/// Every conflict kept under `conflicts_dir`, by path, with the fields to choose (none for a
+/// whole-file conflict) and the fields that merged on their own.
+pub fn pending_conflicts(conflicts_dir: &Path) -> Result<Vec<PendingConflict>> {
+    fn walk(root: &Path, rel: &str, out: &mut Vec<String>) -> Result<()> {
+        let dir = root.join(rel);
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        for e in entries {
+            let e = e?;
+            let name = e.file_name().to_string_lossy().into_owned();
+            let r = if rel.is_empty() {
+                name.clone()
+            } else {
+                format!("{rel}/{name}")
+            };
+            let t = e.file_type()?;
+            if t.is_dir() {
+                walk(root, &r, out)?;
+            } else if let (true, Some(p)) = (t.is_file(), r.strip_suffix(".toml")) {
+                out.push(p.to_owned());
+            }
+        }
+        Ok(())
+    }
+    let mut paths = vec![];
+    walk(conflicts_dir, "", &mut paths)?;
+    paths.sort();
+    let mut out = vec![];
+    for path in paths {
+        let s = load_conflict(conflicts_dir, &path)?;
+        if let Merged::Conflict { fields, auto, .. } = merge3(
+            &path,
+            s.base.as_deref(),
+            s.mine.as_deref(),
+            s.theirs.as_deref(),
+        ) {
+            out.push(PendingConflict { path, fields, auto });
+        }
+    }
+    Ok(out)
+}
+
+/// Resolve the conflict on `path` and commit the result as a normal change. Theirs is the file as
+/// it is now (the team's version, kept in sync since). A field conflict takes `choices` per key
+/// path; a whole-file conflict takes one choice, `Mine` or `Theirs`, at the empty key path. The
+/// saved conflict is removed once the change is made.
+pub fn resolve(
+    v: &mut Vault,
+    conflicts_dir: &Path,
+    path: &str,
+    choices: &[(Vec<String>, Choice)],
+) -> Result<ChangeId> {
+    let s = load_conflict(conflicts_dir, path)?;
+    let theirs = Tree::read(&*v, path)?;
+    let (b, m, t) = (s.base.as_deref(), s.mine.as_deref(), theirs.as_deref());
+    let bytes = match merge3(path, b, m, t) {
+        Merged::Clean(x) => x,
+        Merged::Conflict {
+            whole_file: true, ..
+        } => match choices {
+            [(k, Choice::Mine)] if k.is_empty() => s.mine.clone(),
+            [(k, Choice::Theirs)] if k.is_empty() => theirs.clone(),
+            _ => {
+                return Err(CoreError::InvalidInput(format!(
+                    "{path} conflicts as a whole file: choose mine or theirs"
+                )))
+            }
+        },
+        Merged::Conflict { .. } => Some(apply_resolution(path, b, m, t, choices)?),
+    };
+    let id = v.put_file(path, bytes.as_deref(), &format!("conflict: resolve {path}"))?;
+    let file = conflict_file(conflicts_dir, path)?;
+    std::fs::remove_file(&file)?;
+    // Best effort: empty folders left by the removed file.
+    let mut dir = file.parent();
+    while let Some(d) = dir.filter(|d| *d != conflicts_dir) {
+        if std::fs::remove_dir(d).is_err() {
+            break;
+        }
+        dir = d.parent();
+    }
+    Ok(id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn conflict_paths_stay_under_the_conflicts_dir() {
+        for bad in ["", "../x", "/etc/passwd", "a/../../b", "a\\b", "c:x", "./a"] {
+            assert!(check_rel(bad).is_err(), "{bad:?}");
+        }
+        assert!(check_rel("hosts/prod/db-1.toml").is_ok());
+    }
+
+    #[test]
+    fn a_second_conflict_on_a_path_keeps_the_unsynced_local_version() {
+        let d = tempfile::tempdir().unwrap();
+        let p = "hosts/db.toml";
+        let first = Saved {
+            base: Some(b"b".to_vec()),
+            mine: Some(b"mine".to_vec()),
+            theirs: Some(b"t1".to_vec()),
+        };
+        save_conflict(d.path(), p, &first).unwrap();
+        // Next round: the branch holds t1 (theirs taken), the team moved on to t2.
+        let again = Saved {
+            base: Some(b"b".to_vec()),
+            mine: Some(b"t1".to_vec()),
+            theirs: Some(b"t2".to_vec()),
+        };
+        save_conflict(d.path(), p, &again).unwrap();
+        let s = load_conflict(d.path(), p).unwrap();
+        assert_eq!(s.mine.as_deref(), Some(&b"mine"[..]));
+        assert_eq!(s.base.as_deref(), Some(&b"b"[..]));
+        assert_eq!(s.theirs.as_deref(), Some(&b"t2"[..]));
+    }
+}

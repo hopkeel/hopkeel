@@ -10,6 +10,9 @@ use crate::Result;
 
 pub use git::GitStore;
 
+/// The largest file a vault holds (small TOML or age blobs); bigger ones are refused unread.
+pub const MAX_FILE_BYTES: usize = 4 << 20;
+
 /// Signs a commit: given the commit object's bytes, returns the armored signature git stores
 /// in the `gpgsig` header.
 pub type GpgSig<'a> = Option<&'a dyn Fn(&[u8]) -> Result<String>>;
@@ -45,7 +48,8 @@ pub trait VaultStore: Send {
     /// Commit time, seconds since the epoch.
     fn time(&self, id: &ChangeId) -> Result<i64>;
 
-    /// The file's bytes as of `id`; None if it did not exist then.
+    /// The file's bytes as of `id`; None if it did not exist then. A file over
+    /// [`MAX_FILE_BYTES`] is `InvalidInput`, never read.
     fn read_at(&self, id: &ChangeId, path: &str) -> Result<Option<Vec<u8>>>;
     /// Paths that differ between `from` and `to`; with `from: None`, every path in `to`.
     fn changed_paths(&self, from: Option<&ChangeId>, to: &ChangeId) -> Result<Vec<String>>;
@@ -59,7 +63,8 @@ pub trait VaultStore: Send {
     /// first, parents before children. `from: None` starts at the root.
     fn range(&self, from: Option<&ChangeId>, to: &ChangeId) -> Result<Vec<ChangeId>>;
 
-    /// Move HEAD, the working tree and the index to `to`. Refuses unless HEAD is an ancestor.
+    /// Move HEAD, the working tree and the index to `to`. Refuses unless HEAD is an ancestor; an
+    /// unborn HEAD (a fresh clone) checks `to` out as the first commit.
     fn fast_forward(&mut self, to: &ChangeId) -> Result<()>;
 
     /// Named pointers (git: full ref names such as `refs/hopkeel/x`).

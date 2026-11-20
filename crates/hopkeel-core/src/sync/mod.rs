@@ -1,10 +1,15 @@
 //! Syncing a vault's history with a remote (M3). [`SyncProvider`] is the engine's view of a
 //! remote; [`GitRemote`] is the git one, over the transports in [`transport`].
+pub mod engine;
 mod git_remote;
 pub mod transport;
 
 use std::path::Path;
 
+pub use engine::{
+    checkout_trusted, clone_remote, creator_trust, pending_conflicts, resolve, sync, Cloned,
+    PendingConflict, SyncOutcome, SyncState,
+};
 pub use git_remote::GitRemote;
 
 use crate::store::{ChangeId, VaultStore};

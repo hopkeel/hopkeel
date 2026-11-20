@@ -83,6 +83,21 @@ fn quote(path: &str) -> String {
     format!("'{}'", path.replace('\'', r"'\''"))
 }
 
+/// Does `endpoint` (`user@host:port`, as the connection spells it) name `host:port`? Hosts compare
+/// without case and IPv6 brackets.
+fn same_server(endpoint: &str, host: &str, port: u16) -> bool {
+    let at = endpoint.rsplit_once('@').map_or(endpoint, |(_, a)| a);
+    let Some((h, p)) = at.rsplit_once(':') else {
+        return false;
+    };
+    let bare = |s: &str| {
+        s.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase()
+    };
+    p.parse::<u16>() == Ok(port) && bare(h) == bare(host)
+}
+
 fn err(e: impl std::fmt::Display) -> git2::Error {
     git2::Error::from_str(&e.to_string())
 }
@@ -95,13 +110,22 @@ impl SmartSubtransport for Sub {
     ) -> std::result::Result<Box<dyn SmartSubtransportStream>, git2::Error> {
         let entry = lookup(url)?;
         let ctx = entry.ctx.clone();
-        let RemoteUrl::Ssh { path, .. } = &ctx.url else {
+        let RemoteUrl::Ssh {
+            host, port, path, ..
+        } = &ctx.url
+        else {
             return Err(err("hopkeel-ssh: not an ssh remote"));
         };
         // Core never dials on its own: the app's route code owns host keys and identities.
         let Some(conn) = &ctx.ssh else {
             return Err(err("hopkeel-ssh: no ssh connection for this remote"));
         };
+        // A connection to another server than the URL names would send the vault there.
+        if !same_server(conn.endpoint(), host, *port) {
+            return Err(err(
+                "hopkeel-ssh: the connection is not to the remote's host",
+            ));
+        }
         // git2 reuses the stream for UploadPack/ReceivePack after the matching *Ls action.
         let cmd = match action {
             Service::UploadPackLs | Service::UploadPack => "git-upload-pack",
@@ -166,6 +190,17 @@ pub async fn dial_strict(hop: Hop, known: &KnownHosts) -> Result<Connection> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_connection_must_reach_the_remotes_host_and_port() {
+        assert!(same_server("git@Example.org:22", "example.org", 22));
+        assert!(same_server("git@::1:2201", "::1", 2201));
+        assert!(same_server("git@[::1]:2201", "::1", 2201));
+        assert!(!same_server("git@example.org:2222", "example.org", 22));
+        assert!(!same_server("git@evil.org:22", "example.org", 22));
+        assert!(!same_server("git@example.org", "example.org", 22));
+        assert!(!same_server("git@a@example.org.evil:22", "example.org", 22));
+    }
 
     #[test]
     fn quote_makes_one_shell_word() {

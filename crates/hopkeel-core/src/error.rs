@@ -71,6 +71,9 @@ pub enum CoreError {
     /// Never carries credentials.
     #[error("remote error: {0}")]
     Remote(String),
+    /// This device is not listed in the team vault's members: it is open read-only.
+    #[error("this device is not a member of the vault")]
+    NotAMember,
     /// A background task failed (panicked or was cancelled); the text says what it was doing.
     #[error("internal error: {0}")]
     Internal(String),
@@ -105,6 +108,7 @@ impl CoreError {
             CoreError::InvalidKey(_) => "InvalidKey",
             CoreError::Unavailable(_) => "Unavailable",
             CoreError::Remote(_) => "Remote",
+            CoreError::NotAMember => "NotAMember",
             CoreError::Internal(_) => "Internal",
         }
     }

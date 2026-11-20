@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use git2::{ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Sort};
 
-use super::{ChangeId, GpgSig, VaultStore};
+use super::{ChangeId, GpgSig, VaultStore, MAX_FILE_BYTES};
 use crate::{CoreError, Result};
 
 /// A git-not-found stays `NotFound` so callers can tell "no repo / no object" from a failure.
@@ -104,6 +104,31 @@ impl GitStore {
                 [] as [&Path; 0],
             )?,
         })
+    }
+
+    fn object_size(&self, id: Oid) -> Result<usize> {
+        Ok(self.repo.odb()?.read_header(id)?.0)
+    }
+
+    /// The first file over [`MAX_FILE_BYTES`] that `id` adds or changes against its first parent
+    /// (every file, for a root), checked from object headers without inflating anything.
+    pub fn oversized(&self, id: &ChangeId) -> Result<Option<String>> {
+        let c = self.repo.find_commit(oid(id)?)?;
+        let old = match c.parent_ids().next() {
+            Some(p) => Some(self.repo.find_commit(p)?.tree()?),
+            None => None,
+        };
+        let diff = self
+            .repo
+            .diff_tree_to_tree(old.as_ref(), Some(&c.tree()?), None)?;
+        for d in diff.deltas().filter(|d| d.status() != git2::Delta::Deleted) {
+            let f = d.new_file();
+            if f.mode() != git2::FileMode::Tree && self.object_size(f.id())? > MAX_FILE_BYTES {
+                let path = f.path().map(|p| p.to_string_lossy().into_owned());
+                return Ok(Some(path.unwrap_or_default()));
+            }
+        }
+        Ok(None)
     }
 
     /// The repository itself, for the sync transports (`crate::sync`).
@@ -282,7 +307,16 @@ impl VaultStore for GitStore {
     fn read_at(&self, id: &ChangeId, path: &str) -> Result<Option<Vec<u8>>> {
         let tree = self.tree_at(id)?;
         match tree.get_path(Path::new(path)) {
-            Ok(e) => Ok(Some(self.repo.find_blob(e.id())?.content().to_vec())),
+            Ok(e) => {
+                // Sized from the object header before anything is inflated: a hostile remote's
+                // compression bomb is refused, never loaded.
+                if self.object_size(e.id())? > MAX_FILE_BYTES {
+                    return Err(CoreError::InvalidInput(format!(
+                        "{path:?} is larger than a vault file may be"
+                    )));
+                }
+                Ok(Some(self.repo.find_blob(e.id())?.content().to_vec()))
+            }
             Err(e) if e.code() == ErrorCode::NotFound => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -344,22 +378,22 @@ impl VaultStore for GitStore {
     }
 
     fn fast_forward(&mut self, to: &ChangeId) -> Result<()> {
-        let head = self
-            .head()?
-            .ok_or_else(|| CoreError::Conflict("no commits to fast-forward from".into()))?;
-        if !self.is_ancestor(&head, to)? {
-            return Err(CoreError::Conflict(
-                "cannot fast-forward: HEAD is not an ancestor".into(),
-            ));
+        // An unborn HEAD (a fresh clone) is the first checkout: the whole tree is checked.
+        let head = self.head()?;
+        if let Some(h) = &head {
+            if !self.is_ancestor(h, to)? {
+                return Err(CoreError::Conflict(
+                    "cannot fast-forward: HEAD is not an ancestor".into(),
+                ));
+            }
         }
         let commit = self.repo.find_commit(oid(to)?)?;
+        let old = head.as_ref().map(|h| self.tree_at(h)).transpose()?;
         // Vault files are regular files: never materialise a symlink or submodule, or
         // anything under a `.git` name, from a tree that may have come from a remote.
-        let diff = self.repo.diff_tree_to_tree(
-            Some(&self.tree_at(&head)?),
-            Some(&commit.tree()?),
-            None,
-        )?;
+        let diff = self
+            .repo
+            .diff_tree_to_tree(old.as_ref(), Some(&commit.tree()?), None)?;
         for d in diff.deltas().filter(|d| d.status() != git2::Delta::Deleted) {
             let f = d.new_file();
             let path = f
@@ -378,9 +412,22 @@ impl VaultStore for GitStore {
             commit.as_object(),
             Some(git2::build::CheckoutBuilder::new().safe()),
         )?;
-        self.repo
-            .head()?
-            .set_target(commit.id(), "hopkeel: fast-forward")?;
+        match head {
+            Some(_) => {
+                self.repo
+                    .head()?
+                    .set_target(commit.id(), "hopkeel: fast-forward")?;
+            }
+            None => {
+                let head_ref = self.repo.find_reference("HEAD")?;
+                let branch = head_ref
+                    .symbolic_target()?
+                    .ok_or_else(|| CoreError::Store("HEAD is not a branch".into()))?
+                    .to_owned();
+                self.repo
+                    .reference(&branch, commit.id(), false, "hopkeel: first checkout")?;
+            }
+        }
         Ok(())
     }
 
@@ -701,6 +748,57 @@ mod tests {
                 "{what}: nothing materialised"
             );
         }
+    }
+
+    #[test]
+    fn first_checkout_from_an_unborn_head_checks_the_whole_tree() {
+        let d = TempDir::new().unwrap();
+        let mut s = GitStore::init(d.path()).unwrap();
+        let t = mk(&s, files(&s, &[("a", "1"), ("b", "2")]), &[], 10);
+        s.fast_forward(&t).unwrap();
+        assert_eq!(s.head().unwrap(), Some(t));
+        assert_eq!(fs::read_to_string(d.path().join("b")).unwrap(), "2");
+
+        let d = TempDir::new().unwrap();
+        let mut s = GitStore::init(d.path()).unwrap();
+        let id = blob(&s, "payload");
+        let t = mk(&s, raw_tree(&s, &[("120000", "evil", id)]), &[], 10);
+        assert!(matches!(
+            s.fast_forward(&t),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert_eq!(s.head().unwrap(), None);
+        assert!(d.path().join("evil").symlink_metadata().is_err());
+    }
+
+    #[test]
+    fn oversized_files_are_refused_from_the_header_without_inflating() {
+        let d = TempDir::new().unwrap();
+        let s = GitStore::init(d.path()).unwrap();
+        // Zeros compress to almost nothing: only the header shows the size.
+        let big = s.repo.blob(&vec![0u8; MAX_FILE_BYTES + 1]).unwrap();
+        let ok = blob(&s, "small");
+        let t = mk(
+            &s,
+            raw_tree(&s, &[("100644", "big", big), ("100644", "ok", ok)]),
+            &[],
+            10,
+        );
+        assert!(matches!(
+            s.read_at(&t, "big"),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert_eq!(s.read_at(&t, "ok").unwrap(), Some(b"small".to_vec()));
+        assert_eq!(s.oversized(&t).unwrap(), Some("big".to_string()));
+        let t2 = mk(
+            &s,
+            raw_tree(&s, &[("100644", "big", big), ("100644", "ok", big)]),
+            &[&t],
+            11,
+        );
+        assert_eq!(s.oversized(&t2).unwrap(), Some("ok".to_string()));
+        let t3 = mk(&s, raw_tree(&s, &[("100644", "ok", ok)]), &[&t], 12);
+        assert_eq!(s.oversized(&t3).unwrap(), None, "a deletion adds nothing");
     }
 
     #[test]
