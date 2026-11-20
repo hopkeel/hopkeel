@@ -30,6 +30,57 @@ fn cid(o: Oid) -> ChangeId {
     ChangeId(o.to_string())
 }
 
+/// Vault paths are plain relative `/`-separated names: no `.`/`..`/absolute parts, and
+/// nothing that git or a filesystem could read as its own `.git` directory (case, NTFS
+/// short names and trailing dots/spaces, ignorable unicode as HFS+ folds them, streams).
+fn check_path(p: &str) -> Result<()> {
+    let bad = || CoreError::InvalidInput(format!("bad vault path {p:?}"));
+    if p.is_empty() || p.contains(['\\', ':']) {
+        return Err(bad());
+    }
+    for c in Path::new(p).components() {
+        let Component::Normal(n) = c else {
+            return Err(bad());
+        };
+        let n: String = n
+            .to_string_lossy()
+            .chars()
+            .filter(|c| {
+                !matches!(*c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}')
+            })
+            .collect::<String>()
+            .to_lowercase();
+        let n = n.trim_end_matches(['.', ' ']);
+        let short = n
+            .strip_prefix("git~")
+            .is_some_and(|d| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit()));
+        if n == ".git" || short {
+            return Err(bad());
+        }
+    }
+    Ok(())
+}
+
+/// Refuse when `rel` or any existing directory above it (below `root`) is a symlink, so a
+/// write or delete can never be redirected out of the vault.
+fn no_symlinks(root: &Path, rel: &str) -> Result<()> {
+    let mut cur = root.to_owned();
+    for c in Path::new(rel).components() {
+        cur.push(c);
+        match cur.symlink_metadata() {
+            Ok(m) if m.file_type().is_symlink() => {
+                return Err(CoreError::InvalidInput(format!(
+                    "{rel:?} passes through a symlink"
+                )))
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
+            Err(e) => return Err(e.into()),
+            Ok(_) => {}
+        }
+    }
+    Ok(())
+}
+
 fn ignore_not_found(r: std::result::Result<(), git2::Error>) -> Result<()> {
     match r {
         Err(e) if e.code() != ErrorCode::NotFound => Err(e.into()),
@@ -163,15 +214,12 @@ impl VaultStore for GitStore {
         message: &str,
     ) -> Result<ChangeId> {
         let theirs = self.repo.find_commit(oid(theirs)?)?;
-        // The paths may come from a remote: nothing may leave the vault dir.
-        if let Some(bad) = files.keys().find(|p| {
-            !Path::new(p)
-                .components()
-                .all(|c| matches!(c, Component::Normal(_)))
-        }) {
-            return Err(CoreError::InvalidInput(format!("bad vault path {bad:?}")));
-        }
         let root = self.workdir()?.to_owned();
+        // The paths may come from a remote: check all of them before writing any.
+        for p in files.keys() {
+            check_path(p)?;
+            no_symlinks(&root, p)?;
+        }
         for (p, bytes) in files {
             let abs = root.join(p);
             match bytes {
@@ -271,6 +319,26 @@ impl VaultStore for GitStore {
             ));
         }
         let commit = self.repo.find_commit(oid(to)?)?;
+        // Vault files are regular files: never materialise a symlink or submodule, or
+        // anything under a `.git` name, from a tree that may have come from a remote.
+        let diff = self.repo.diff_tree_to_tree(
+            Some(&self.tree_at(&head)?),
+            Some(&commit.tree()?),
+            None,
+        )?;
+        for d in diff.deltas().filter(|d| d.status() != git2::Delta::Deleted) {
+            let f = d.new_file();
+            let path = f
+                .path()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            check_path(&path)?;
+            if matches!(f.mode(), git2::FileMode::Link | git2::FileMode::Commit) {
+                return Err(CoreError::InvalidInput(format!(
+                    "refusing {path:?}: not a regular file"
+                )));
+            }
+        }
         // Safe checkout: refuses to overwrite local edits rather than losing them.
         self.repo.checkout_tree(
             commit.as_object(),
@@ -385,6 +453,220 @@ mod tests {
             s.commit_merge(&m, &bad, "x"),
             Err(CoreError::InvalidInput(_))
         ));
+    }
+
+    /// Write a tree object straight into the odb, so tests can build entries git2's builders
+    /// refuse (`.git` names) or that the store must refuse (symlinks, gitlinks).
+    /// `entries` are (mode, name, oid); nested paths are built by the caller.
+    fn raw_tree(s: &GitStore, entries: &[(&str, &str, Oid)]) -> Oid {
+        let mut sorted = entries.to_vec();
+        sorted.sort_by_key(|e| e.1.to_owned());
+        let mut bytes = vec![];
+        for (mode, name, id) in sorted {
+            bytes.extend_from_slice(format!("{mode} {name}\0").as_bytes());
+            bytes.extend_from_slice(id.as_bytes());
+        }
+        s.repo
+            .odb()
+            .unwrap()
+            .write(git2::ObjectType::Tree, &bytes)
+            .unwrap()
+    }
+
+    fn blob(s: &GitStore, text: &str) -> Oid {
+        s.repo.blob(text.as_bytes()).unwrap()
+    }
+
+    /// A commit with the given tree and parents and an explicit time; HEAD is not moved.
+    fn mk(s: &GitStore, tree: Oid, parents: &[&ChangeId], time: i64) -> ChangeId {
+        let sig = Signature::new("t", "t@localhost", &git2::Time::new(time, 0)).unwrap();
+        let tree = s.repo.find_tree(tree).unwrap();
+        let ps: Vec<_> = parents
+            .iter()
+            .map(|p| s.repo.find_commit(oid(p).unwrap()).unwrap())
+            .collect();
+        let ps: Vec<_> = ps.iter().collect();
+        cid(s.repo.commit(None, &sig, &sig, "m", &tree, &ps).unwrap())
+    }
+
+    /// Flat tree of regular files.
+    fn files(s: &GitStore, names: &[(&str, &str)]) -> Oid {
+        let e: Vec<_> = names
+            .iter()
+            .map(|(n, t)| ("100644", *n, blob(s, t)))
+            .collect();
+        raw_tree(s, &e)
+    }
+
+    /// Branchy graph whose timestamps contradict its topology: parents are NEWER than children.
+    ///   c1(t=3000) -> c2(t=1000, drops b) --\
+    ///            \-> s1(t=2000, adds side) --> m(t=500, merge, tree {a, side})
+    fn branchy() -> (TempDir, GitStore, [ChangeId; 4]) {
+        let d = TempDir::new().unwrap();
+        let s = GitStore::init(d.path()).unwrap();
+        let c1 = mk(&s, files(&s, &[("a", "1"), ("b", "1")]), &[], 3000);
+        let c2 = mk(&s, files(&s, &[("a", "1")]), &[&c1], 1000);
+        let s1 = mk(
+            &s,
+            files(&s, &[("a", "1"), ("b", "1"), ("side", "x")]),
+            &[&c1],
+            2000,
+        );
+        let m = mk(
+            &s,
+            files(&s, &[("a", "1"), ("side", "x")]),
+            &[&c2, &s1],
+            500,
+        );
+        (d, s, [c1, c2, s1, m])
+    }
+
+    fn pos(v: &[ChangeId], id: &ChangeId) -> usize {
+        v.iter().position(|x| x == id).unwrap()
+    }
+
+    #[test]
+    fn range_over_a_merge_is_topological_not_chronological() {
+        let (_d, s, [c1, c2, s1, m]) = branchy();
+        let all = s.range(None, &m).unwrap();
+        assert_eq!(all.len(), 4);
+        assert_eq!(all[0], c1, "the root comes first");
+        assert_eq!(all[3], m, "the merge comes last");
+        assert!(pos(&all, &c1) < pos(&all, &c2) && pos(&all, &c1) < pos(&all, &s1));
+        assert!(pos(&all, &c2) < pos(&all, &m) && pos(&all, &s1) < pos(&all, &m));
+        // `from` hides everything reachable from it, including via the other parent.
+        assert_eq!(s.range(Some(&c2), &m).unwrap(), vec![s1.clone(), m.clone()]);
+        assert_eq!(s.range(Some(&s1), &m).unwrap(), vec![c2.clone(), m.clone()]);
+        assert_eq!(s.range(Some(&c1), &m).unwrap().len(), 3);
+        assert!(s.range(Some(&m), &m).unwrap().is_empty());
+    }
+
+    #[test]
+    fn changed_paths_sees_deletions_and_crosses_merges() {
+        let (_d, s, [c1, c2, s1, m]) = branchy();
+        assert_eq!(
+            s.changed_paths(Some(&c1), &c2).unwrap(),
+            vec!["b"],
+            "deletion"
+        );
+        assert_eq!(s.changed_paths(Some(&c2), &m).unwrap(), vec!["side"]);
+        assert_eq!(s.changed_paths(Some(&s1), &m).unwrap(), vec!["b"]);
+        assert_eq!(s.changed_paths(Some(&c1), &m).unwrap(), vec!["b", "side"]);
+        assert_eq!(s.changed_paths(None, &m).unwrap(), vec!["a", "side"]);
+    }
+
+    #[test]
+    fn read_at_and_parents_across_a_merge() {
+        let (_d, s, [c1, c2, s1, m]) = branchy();
+        assert_eq!(s.parents(&m).unwrap(), vec![c2.clone(), s1.clone()]);
+        assert_eq!(s.read_at(&m, "side").unwrap(), Some(b"x".to_vec()));
+        assert_eq!(s.read_at(&m, "b").unwrap(), None);
+        assert_eq!(s.read_at(&s1, "b").unwrap(), Some(b"1".to_vec()));
+        assert_eq!(s.read_at(&c2, "side").unwrap(), None);
+        assert_eq!(s.merge_base(&c2, &s1).unwrap(), Some(c1));
+        assert!(s.is_ancestor(&s1, &m).unwrap() && !s.is_ancestor(&m, &s1).unwrap());
+    }
+
+    #[test]
+    fn merge_base_of_unrelated_histories_is_none() {
+        let d = TempDir::new().unwrap();
+        let s = GitStore::init(d.path()).unwrap();
+        let x = mk(&s, files(&s, &[("a", "1")]), &[], 1);
+        let y = mk(&s, files(&s, &[("b", "1")]), &[], 2);
+        assert_eq!(s.merge_base(&x, &y).unwrap(), None);
+        assert!(!s.is_ancestor(&x, &y).unwrap());
+    }
+
+    #[test]
+    fn commit_merge_refuses_git_dir_and_odd_paths() {
+        let (d, mut s, _c1, _c2, s1) = diverged();
+        for bad in [
+            ".git/hooks/pre-commit",
+            ".git/config",
+            ".GIT/config",
+            "a/.git/x",
+            "git~1/x",
+            "GIT~2/x",
+            ".git./x",
+            ".git /x",
+            ".g\u{200c}it/x",
+            ".git::$INDEX_ALLOCATION/x",
+            "a\\b",
+            "",
+            "/abs",
+            "../up",
+        ] {
+            let f = BTreeMap::from([(bad.to_string(), Some(b"x".to_vec()))]);
+            assert!(
+                matches!(
+                    s.commit_merge(&s1, &f, "m"),
+                    Err(CoreError::InvalidInput(_))
+                ),
+                "{bad:?}"
+            );
+        }
+        assert!(!d.path().join(".git/hooks/pre-commit").exists());
+        assert!(!d.path().join(".git/config.bak").exists());
+        // A legitimate dot-prefixed name still works.
+        let ok = BTreeMap::from([(".hopline/x".to_string(), Some(b"x".to_vec()))]);
+        s.commit_merge(&s1, &ok, "m").unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn commit_merge_never_follows_symlinks() {
+        use std::os::unix::fs::symlink;
+        let (d, mut s, _c1, _c2, s1) = diverged();
+        let out = TempDir::new().unwrap();
+        fs::write(out.path().join("target"), "keep").unwrap();
+        symlink(out.path(), d.path().join("link")).unwrap();
+        symlink(out.path().join("target"), d.path().join("f")).unwrap();
+        for (path, bytes) in [
+            ("link/x", Some(b"pwn".to_vec())),
+            ("link/target", None),
+            ("f", Some(b"pwn".to_vec())),
+            ("f", None),
+        ] {
+            let f = BTreeMap::from([(path.to_string(), bytes)]);
+            assert!(s.commit_merge(&s1, &f, "m").is_err(), "{path}");
+        }
+        assert!(!out.path().join("x").exists());
+        assert_eq!(
+            fs::read_to_string(out.path().join("target")).unwrap(),
+            "keep"
+        );
+    }
+
+    #[test]
+    fn fast_forward_refuses_symlinks_gitlinks_and_git_paths() {
+        for (what, mode, name, nested_git) in [
+            ("symlink", "120000", "evil", false),
+            ("gitlink", "160000", "sub", false),
+            ("dotgit", "100644", "config", true),
+        ] {
+            let d = TempDir::new().unwrap();
+            let mut s = GitStore::init(d.path()).unwrap();
+            let c1 = s.commit(&[put(&d, "a", "1")], "c1").unwrap();
+            let id = blob(&s, "payload");
+            let leaf = raw_tree(&s, &[(mode, name, id)]);
+            let top = if nested_git {
+                raw_tree(
+                    &s,
+                    &[("100644", "a", blob(&s, "1")), ("40000", ".git", leaf)],
+                )
+            } else {
+                raw_tree(&s, &[("100644", "a", blob(&s, "1")), (mode, name, id)])
+            };
+            let t = mk(&s, top, &[&c1], 10);
+            let e = s.fast_forward(&t).unwrap_err();
+            assert!(matches!(e, CoreError::InvalidInput(_)), "{what}: {e:?}");
+            assert!(e.to_string().contains(name), "{what}: names the path: {e}");
+            assert_eq!(s.head().unwrap(), Some(c1), "{what}: head untouched");
+            assert!(
+                !d.path().join(name).exists(),
+                "{what}: nothing materialised"
+            );
+        }
     }
 
     #[test]
