@@ -1,10 +1,14 @@
 //! Runs one fixed program on this computer for an extension's local runner (Unix only). The caller
 //! passes argv words from its own table: there is no shell, so no word is ever parsed. Stdin is
-//! closed, `LC_ALL=C` keeps tool output in the format the parsers read, stdout and stderr are read
-//! together up to a cap, and a time limit applies. The result is `exec_run`'s `ExecOutput`, with
-//! the same contract: a cut output has `exit: None` and `truncated`; passing the limit is `Timeout`.
+//! closed, `LC_ALL=C` keeps tool output in the format the parsers read, the loader variables are
+//! removed, stdout and stderr are read together up to a cap, and a time limit applies. The result
+//! is `exec_run`'s `ExecOutput`, with the same contract: a cut output has `exit: None` and
+//! `truncated`; passing the limit is `Timeout`. The program runs in its own process group, which
+//! is killed whenever the run ends or its future is dropped, so nothing it started outlives it.
+//! Other variables (`DOCKER_HOST`, `DOCKER_CONTEXT`, …) are inherited on purpose: the cards then
+//! see what the user's own `docker` sees.
 use std::os::unix::process::ExitStatusExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -16,23 +20,30 @@ use tokio::process::Command;
 use crate::error::{CoreError, Result};
 use crate::ssh::ExecOutput;
 
-/// Tried after `PATH`: an app started from a desktop launcher often has a short `PATH` that misses
-/// these (`/usr/local/bin`, Homebrew, snap).
-const EXTRA_DIRS: &[&str] = &[
-    "/usr/local/bin",
-    "/opt/homebrew/bin",
-    "/snap/bin",
+/// Searched before `PATH`, so a writable `PATH` entry cannot shadow a system program. The last
+/// three also cover a desktop launch whose short `PATH` misses them (Homebrew, snap).
+const TRUSTED_DIRS: &[&str] = &[
     "/usr/bin",
     "/bin",
     "/usr/sbin",
     "/sbin",
+    "/usr/local/bin",
+    "/opt/homebrew/bin",
+    "/snap/bin",
 ];
 
-/// `prog` (a bare name) in `PATH`, then in `EXTRA_DIRS`; relative `PATH` entries are skipped.
-async fn find(prog: &str) -> Option<PathBuf> {
+/// Where a bare program name is looked for: `TRUSTED_DIRS`, then absolute `PATH` entries.
+fn search_dirs() -> Vec<PathBuf> {
     let path = std::env::var_os("PATH").unwrap_or_default();
-    let dirs = std::env::split_paths(&path).chain(EXTRA_DIRS.iter().map(PathBuf::from));
-    for d in dirs.filter(|d| d.is_absolute()) {
+    TRUSTED_DIRS
+        .iter()
+        .map(PathBuf::from)
+        .chain(std::env::split_paths(&path).filter(|d| d.is_absolute()))
+        .collect()
+}
+
+async fn find(prog: &str) -> Option<PathBuf> {
+    for d in search_dirs() {
         let p = d.join(prog);
         if tokio::fs::metadata(&p).await.is_ok_and(|m| m.is_file()) {
             return Some(p);
@@ -41,26 +52,47 @@ async fn find(prog: &str) -> Option<PathBuf> {
     None
 }
 
-/// What a shell gives for a program it cannot find: exit 127 and, where stderr is kept, its line.
-fn missing(prog: &str, keep_stderr: bool) -> ExecOutput {
+/// What a shell gives for a program it cannot start: `code` and, where stderr is kept, its line.
+fn refused(prog: &str, keep_stderr: bool, code: u32, why: &str) -> ExecOutput {
     ExecOutput {
         output: if keep_stderr {
-            format!("{prog}: command not found\n").into_bytes()
+            format!("{prog}: {why}\n").into_bytes()
         } else {
             Vec::new()
         },
-        exit: Some(127),
+        exit: Some(code),
         signal: None,
         truncated: false,
     }
 }
 
-/// Ends the program's process group: TERM, which `sudo` passes on to the program it runs; the
-/// direct child then gets KILL when it is dropped (`kill_on_drop`).
-fn stop(pid: Option<u32>) {
-    if let Some(p) = pid.and_then(|p| i32::try_from(p).ok()) {
-        let _ = killpg(Pid::from_raw(p), Signal::SIGTERM);
+/// Kills the program's process group when dropped: at the end of a run, on cap or timeout, or when
+/// the caller drops the future mid-run.
+struct Group(Option<i32>);
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if let Some(p) = self.0 {
+            let _ = killpg(Pid::from_raw(p), Signal::SIGKILL);
+        }
     }
+}
+
+/// The command for `path`, shown as `prog` (arg0 is the bare name, so the program shows as
+/// `top -b …`: the Host Stats parser drops its own probe by that).
+fn command(path: &Path, prog: &str, args: &[String]) -> Command {
+    let mut cmd = Command::new(path);
+    cmd.arg0(prog)
+        .args(args)
+        .env("LC_ALL", "C")
+        .env_remove("LD_PRELOAD")
+        .env_remove("LD_LIBRARY_PATH")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .process_group(0);
+    cmd
 }
 
 /// Runs `argv` (`argv[0]` a bare program name, never a path) and returns its output: stdout and,
@@ -80,25 +112,28 @@ pub async fn run(
         ));
     }
     let Some(path) = find(prog).await else {
-        return Ok(missing(prog, keep_stderr));
+        return Ok(refused(prog, keep_stderr, 127, "command not found"));
     };
-    let mut cmd = Command::new(path);
-    // arg0 is the bare name, so the program shows as `top -b …` (the Host Stats parser drops its own probe by that).
-    cmd.arg0(prog)
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true)
-        .process_group(0);
-    let mut child = match cmd.spawn() {
+    run_at(&path, prog, args, keep_stderr, max, limit).await
+}
+
+async fn run_at(
+    path: &Path,
+    prog: &str,
+    args: &[String],
+    keep_stderr: bool,
+    max: usize,
+    limit: Duration,
+) -> Result<ExecOutput> {
+    let mut child = match command(path, prog, args).spawn() {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(missing(prog, keep_stderr))
+            return Ok(refused(prog, keep_stderr, 127, "command not found"))
         }
-        r => r?,
+        // EACCES and the like: there but not runnable by this user, as a shell reports it.
+        Err(_) => return Ok(refused(prog, keep_stderr, 126, "permission denied")),
+        Ok(c) => c,
     };
-    let pid = child.id();
+    let _group = Group(child.id().and_then(|p| i32::try_from(p).ok()));
     let (Some(mut out), Some(mut err)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(CoreError::Internal("local command pipes missing".into()));
     };
@@ -139,17 +174,9 @@ pub async fn run(
             truncated: false,
         })
     };
-    match tokio::time::timeout(limit, read).await {
-        Ok(Ok(o)) if !o.truncated => Ok(o),
-        Ok(r) => {
-            stop(pid);
-            r
-        }
-        Err(_) => {
-            stop(pid);
-            Err(CoreError::Timeout)
-        }
-    }
+    tokio::time::timeout(limit, read)
+        .await
+        .unwrap_or(Err(CoreError::Timeout))
 }
 
 #[cfg(test)]
@@ -229,6 +256,74 @@ mod tests {
         .await;
         assert!(matches!(r, Err(CoreError::Timeout)));
         assert!(at.elapsed() < Duration::from_secs(5));
+    }
+
+    /// Fixed system directories come before `PATH`, so a writable `PATH` entry cannot shadow them.
+    #[test]
+    fn trusted_dirs_first() {
+        let d = search_dirs();
+        assert_eq!(
+            &d[..4],
+            ["/usr/bin", "/bin", "/usr/sbin", "/sbin"].map(PathBuf::from)
+        );
+        let path_at = TRUSTED_DIRS.len();
+        assert!(d[..path_at]
+            .iter()
+            .all(|p| TRUSTED_DIRS.contains(&p.to_str().unwrap())));
+    }
+
+    #[test]
+    fn loader_variables_are_removed() {
+        let cmd = command(Path::new("/bin/true"), "true", &[]);
+        let envs: Vec<_> = cmd.as_std().get_envs().collect();
+        for k in ["LD_PRELOAD", "LD_LIBRARY_PATH"] {
+            assert!(envs.contains(&(std::ffi::OsStr::new(k), None)), "{k}");
+        }
+        assert!(envs.contains(&(
+            std::ffi::OsStr::new("LC_ALL"),
+            Some(std::ffi::OsStr::new("C"))
+        )));
+    }
+
+    /// A program that is there but may not be run reads as "permission denied", not an error.
+    #[tokio::test]
+    async fn not_executable_is_permission_denied() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("docker");
+        std::fs::write(&p, "#!/bin/sh\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let o = run_at(&p, "docker", &[], true, 100, T).await.unwrap();
+        assert_eq!(o.exit, Some(126));
+        assert_eq!(o.output, b"docker: permission denied\n");
+    }
+
+    /// Dropping the future mid-run (a cancelled poll) ends the whole group, a background grandchild too.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn dropping_the_run_kills_the_group() {
+        let d = tempfile::tempdir().unwrap();
+        let pidf = d.path().join("pid");
+        let script = format!("sleep 30 & echo $! > '{}'; wait", pidf.display());
+        let words = argv(&["sh", "-c", &script]);
+        let fut = run(&words, false, 100, T);
+        let _ = tokio::time::timeout(Duration::from_millis(500), fut).await;
+        let pid: i32 = std::fs::read_to_string(&pidf)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let mut gone = false;
+        for _ in 0..100 {
+            // Gone, or a zombie waiting for init to reap it.
+            let st = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap_or_default();
+            if st.is_empty() || st.split(") ").nth(1).is_some_and(|r| r.starts_with('Z')) {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(gone, "the grandchild outlived the dropped run");
     }
 
     #[tokio::test]

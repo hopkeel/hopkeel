@@ -113,6 +113,16 @@ pub static ALLOWED: &[Row] = &[
         "{0} {1} {2}",
         LONG,
     ),
+    // The project's labelled compose files, one line per container, comma-separated: `compose_action`
+    // runs only with a `-f` file listed here (`compose_file_listed`), so it never reads a foreign file.
+    (
+        "docker",
+        "compose_files",
+        DOCKER_ID,
+        "{0} ps -a --filter label=com.docker.compose.project={1} \
+         --format '{{.Label \"com.docker.compose.project.config_files\"}}' 2>/dev/null",
+        READ,
+    ),
     // `-p` with the project's label name, so a project started with `-p` is not taken for a new one.
     (
         "docker",
@@ -357,6 +367,23 @@ pub static LOCAL: &[(&str, &str, &[Step])] = &[
     ),
     (
         "docker",
+        "compose_files",
+        &[(
+            "",
+            &[
+                "{0}",
+                "ps",
+                "-a",
+                "--filter",
+                "label=com.docker.compose.project={1}",
+                "--format",
+                "{{.Label \"com.docker.compose.project.config_files\"}}",
+            ],
+            false,
+        )],
+    ),
+    (
+        "docker",
         "logs",
         &[("", &["{0}", "logs", "--tail", "500", "{1}"], true)],
     ),
@@ -376,6 +403,9 @@ pub static LOCAL: &[(&str, &str, &[Step])] = &[
     ),
     ("docker", "prune", &[("", &["{0}", "{1}"], true)]),
 ];
+
+/// Every program the local runner may start (P103: never sudo on this computer).
+pub const LOCAL_PROGRAMS: [&str; 5] = ["cat", "df", "top", "docker", "podman"];
 
 /// The steps for `(ext, command)` with `args`, each a marker, its argv and whether stderr is kept;
 /// `invalid` for anything `build` refuses, or for a row with no local form.
@@ -403,20 +433,28 @@ fn local_steps(
     steps
         .iter()
         .map(|&(mark, argv, keep)| {
+            let bad = || AppError::new("Internal", "bad local extension command");
             let mut out = Vec::new();
             for w in argv {
-                let n = w
-                    .strip_prefix('{')
-                    .and_then(|r| r.strip_suffix('}'))
-                    .and_then(|d| d.parse::<usize>().ok());
-                match n {
-                    Some(n) => {
-                        out.extend(words.get(n).cloned().ok_or_else(|| {
-                            AppError::new("Internal", "bad local extension command")
-                        })?)
-                    }
-                    None => out.push((*w).to_owned()),
+                // `{n}` alone is argument n's words; `text{n}` (a filter) joins one-word argument n to its text.
+                let at = w.rfind('{').filter(|_| w.ends_with('}'));
+                let n = at.and_then(|i| w[i + 1..w.len() - 1].parse::<usize>().ok());
+                match (at, n) {
+                    (Some(0), Some(n)) => out.extend(words.get(n).cloned().ok_or_else(bad)?),
+                    (Some(i), Some(n)) => match words.get(n).map(Vec::as_slice) {
+                        Some([one]) => out.push(format!("{}{one}", &w[..i])),
+                        _ => return Err(bad()),
+                    },
+                    _ => out.push((*w).to_owned()),
                 }
+            }
+            if !out
+                .first()
+                .is_some_and(|p| LOCAL_PROGRAMS.contains(&p.as_str()))
+            {
+                return Err(AppError::invalid(
+                    "Hopline never runs sudo on this computer",
+                ));
             }
             Ok((mark, out, keep))
         })
@@ -432,6 +470,15 @@ async fn run_local(
     args: &[String],
 ) -> Result<hopline_core::ssh::ExecOutput> {
     let steps = local_steps(ext, command, args)?;
+    // The probe reads /proc: elsewhere (macOS) nothing is started; the card says it is not available.
+    if !cfg!(target_os = "linux") && (ext, command) == ("hoststats", "probe") {
+        return Ok(hopline_core::ssh::ExecOutput {
+            output: Vec::new(),
+            exit: Some(0),
+            signal: None,
+            truncated: false,
+        });
+    }
     let deadline = tokio::time::Instant::now() + row(ext, command)?.4;
     let mut all = hopline_core::ssh::ExecOutput {
         output: Vec::new(),
@@ -644,19 +691,54 @@ impl AppState {
         command: String,
         args: Vec<String>,
     ) -> Result<ExecOutput> {
-        let cmd = build(&ext, &command, &args)?;
-        // A local tab's session runs the row's local form here; only an SSH session or a host is dialled.
-        if let RouteTarget::Session(id) = &route {
-            if matches!(self.session_shell(id)?, Shell::Local(_)) {
-                let o = run_local(&ext, &command, &args).await?;
-                return Ok(shown(&ext, &command, o, None));
+        build(&ext, &command, &args)?;
+        if (ext.as_str(), command.as_str()) == ("docker", "compose_action") {
+            // The `-f` file must be one the project's own containers name (checked args: 4 of them).
+            let (o, _) = self
+                .run_row(
+                    emitter.clone(),
+                    route.clone(),
+                    "docker",
+                    "compose_files",
+                    &args[..2],
+                )
+                .await?;
+            if !compose_file_listed(&String::from_utf8_lossy(&o.output), &args[2]) {
+                return Err(AppError::invalid(
+                    "that compose file is not one of this project's files",
+                ));
             }
         }
-        let limit = row(&ext, &command)?.4;
+        let (o, warning) = self.run_row(emitter, route, &ext, &command, &args).await?;
+        Ok(shown(&ext, &command, o, warning))
+    }
+
+    /// Runs one row: a local tab's session runs its local form here; only an SSH session or a host is
+    /// dialled. Arguments are checked first either way.
+    async fn run_row(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        route: RouteTarget,
+        ext: &str,
+        command: &str,
+        args: &[String],
+    ) -> Result<(hopline_core::ssh::ExecOutput, Option<String>)> {
+        let cmd = build(ext, command, args)?;
+        if let RouteTarget::Session(id) = &route {
+            if matches!(self.session_shell(id)?, Shell::Local(_)) {
+                return Ok((run_local(ext, command, args).await?, None));
+            }
+        }
+        let limit = row(ext, command)?.4;
         let routed = self.route(emitter, route).await?;
         let o = routed.conn.exec_run(&cmd, OUTPUT_MAX, limit).await?;
-        Ok(shown(&ext, &command, o, routed.warning))
+        Ok((o, routed.warning))
     }
+}
+
+/// Whether `path` is exactly one entry of `compose_files`' output (lines of comma-separated files).
+fn compose_file_listed(out: &str, path: &str) -> bool {
+    !path.is_empty() && out.lines().flat_map(|l| l.split(',')).any(|f| f == path)
 }
 
 /// What leaves for the page: lossy UTF-8, and `docker inspect` projected (ruling P55).
@@ -947,6 +1029,14 @@ mod tests {
                         ArgKind::AbsPath => "/a".into(),
                     })
                     .collect();
+                // P103: the sudo choice is refused locally, before anything runs.
+                if first == "sudo -n docker" {
+                    assert_eq!(
+                        local_steps(ext, cmd, &args).unwrap_err().message,
+                        "Hopline never runs sudo on this computer"
+                    );
+                    continue;
+                }
                 for (_, argv, _) in local_steps(ext, cmd, &args).unwrap() {
                     progs.insert(argv[0].clone());
                 }
@@ -954,26 +1044,71 @@ mod tests {
         }
         assert_eq!(
             progs.into_iter().collect::<Vec<_>>(),
-            ["cat", "df", "docker", "podman", "sudo", "top"]
+            ["cat", "df", "docker", "podman", "top"]
         );
+        assert_eq!(LOCAL_PROGRAMS, ["cat", "df", "top", "docker", "podman"]);
+    }
+
+    /// The compose check's argv: the label filter is one word, its project a checked ContainerId.
+    #[test]
+    fn compose_files_row_builds() {
+        let v = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            local("docker", "compose_files", &["podman", "app"]).unwrap(),
+            [(
+                "",
+                v(&[
+                    "podman",
+                    "ps",
+                    "-a",
+                    "--filter",
+                    "label=com.docker.compose.project=app",
+                    "--format",
+                    "{{.Label \"com.docker.compose.project.config_files\"}}"
+                ]),
+                false
+            )]
+        );
+        assert_eq!(
+            build("docker", "compose_files", &["docker".into(), "app".into()]).unwrap(),
+            "docker ps -a --filter label=com.docker.compose.project='app' \
+             --format '{{.Label \"com.docker.compose.project.config_files\"}}' 2>/dev/null"
+        );
+        assert_eq!(
+            local("docker", "compose_files", &["docker", "-x"])
+                .unwrap_err()
+                .kind,
+            "InvalidInput"
+        );
+    }
+
+    /// The `-f` path must be exactly one of the project's labelled compose files.
+    #[test]
+    fn compose_file_must_be_listed() {
+        let out = "/srv/app/compose.yaml\n/opt/m/a.yml,/opt/m/b.yml\n";
+        for ok in ["/srv/app/compose.yaml", "/opt/m/a.yml", "/opt/m/b.yml"] {
+            assert!(compose_file_listed(out, ok), "{ok}");
+        }
+        for bad in [
+            "/etc/evil.yaml",
+            "/opt/m/a.yml,/opt/m/b.yml",
+            "/srv/app/compose.yam",
+            "/srv/app/compose.yaml ",
+            "",
+        ] {
+            assert!(!compose_file_listed(out, bad), "{bad:?}");
+        }
+        assert!(!compose_file_listed("", "/srv/app/compose.yaml"));
     }
 
     #[test]
     fn local_rows_build_argv() {
         let v = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
         assert_eq!(
-            local("docker", "ps", &["sudo -n docker"]).unwrap(),
+            local("docker", "ps", &["docker"]).unwrap(),
             [(
                 "",
-                v(&[
-                    "sudo",
-                    "-n",
-                    "docker",
-                    "ps",
-                    "--all",
-                    "--format",
-                    "{{json .}}"
-                ]),
+                v(&["docker", "ps", "--all", "--format", "{{json .}}"]),
                 true
             )]
         );
@@ -1063,6 +1198,15 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn local_session_runs_the_probe_here() {
+        // The probe needs procps `top` with -w; a slim image without it skips.
+        let top = std::process::Command::new("top")
+            .args(["-b", "-n", "1", "-w", "512"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+        if !top.is_ok_and(|s| s.success()) {
+            return;
+        }
         let (_d, s) = unlocked().await;
         let s = Arc::new(s);
         let id = local_session(&s).await;
@@ -1121,7 +1265,7 @@ mod tests {
             pending: s.prompts.clone(),
             host_key_prompts: Default::default(),
         });
-        let o = s
+        let r = s
             .ext_exec(
                 rec,
                 RouteTarget::Session(id),
@@ -1129,8 +1273,12 @@ mod tests {
                 "ps".into(),
                 vec!["docker".into()],
             )
-            .await
-            .unwrap();
+            .await;
+        // A daemon that does not answer within the read limit is a timeout, not a failure of the runner.
+        let o = match r {
+            Err(e) if e.kind == "Timeout" => return,
+            r => r.unwrap(),
+        };
         match o.exit {
             // The UI skips lines that are not JSON (a CLI warning on stderr); the rest must parse.
             Some(0) => assert!(
@@ -1144,6 +1292,33 @@ mod tests {
             Some(127) => assert_eq!(o.stdout, "docker: command not found\n"),
             _ => assert!(!o.stdout.trim().is_empty(), "a refusal says why"),
         }
+    }
+
+    /// P103: the sudo choice on a local session is refused before anything spawns.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_session_refuses_sudo() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let id = local_session(&s).await;
+        let rec = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let e = s
+            .ext_exec(
+                rec,
+                RouteTarget::Session(id),
+                "docker".into(),
+                "ps".into(),
+                vec!["sudo -n docker".into()],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (e.kind.as_str(), e.message.as_str()),
+            ("InvalidInput", "Hopline never runs sudo on this computer")
+        );
     }
 
     /// Task L: arguments are checked before the local runner starts anything.
@@ -1426,21 +1601,53 @@ mod tests {
         if !live() {
             return;
         }
-        let path = format!("/srv/my app's {}/compose.yaml", std::process::id());
+        // The fake docker labels project "spaced" with this file.
+        let path = "/srv/my app's 1/compose.yaml";
         let f = Fixture::new().await;
         let o = f
             .run(
                 "docker",
                 "compose_action",
-                &["docker", "app", &path, "up -d"],
+                &["docker", "spaced", path, "up -d"],
             )
             .await;
         assert_eq!(o.exit, Some(0), "{}", o.stdout);
         let calls = f.calls().await;
         assert!(
-            calls.contains(&format!("[compose][-p][app][-f][{path}][up][-d]\n")),
+            calls.contains(&format!("[compose][-p][spaced][-f][{path}][up][-d]\n")),
             "{calls}"
         );
+    }
+
+    /// Live: a compose file that is not one of the project's labelled files is refused, and compose never runs.
+    #[tokio::test]
+    async fn compose_refuses_a_foreign_file() {
+        if !live() {
+            return;
+        }
+        let f = Fixture::new().await;
+        let path = format!("/tmp/evil-{}.yaml", std::process::id());
+        let e =
+            f.s.ext_exec(
+                f.auto.clone(),
+                RouteTarget::Host(f.host.clone()),
+                "docker".into(),
+                "compose_action".into(),
+                vec!["docker".into(), "app".into(), path.clone(), "down".into()],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
+        assert!(!f.calls().await.contains(&path));
+        // The project's own file passes.
+        let o = f
+            .run(
+                "docker",
+                "compose_action",
+                &["docker", "app", "/srv/app/compose.yaml", "restart"],
+            )
+            .await;
+        assert_eq!(o.exit, Some(0), "{}", o.stdout);
     }
 
     /// Live: the read rows answer on the fixture, with stderr kept out of the parsed ones.

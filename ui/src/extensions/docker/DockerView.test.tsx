@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { act } from "react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { defineExtension, forgetExtensions } from "../registry";
-import { readExtPrefs, setOption, useExtStore } from "../prefs";
+import { readExtPrefs, setOption, setWhere, useExtStore } from "../prefs";
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
@@ -17,7 +17,7 @@ import dfv from "./fixtures/dfv.txt?raw";
 import inspect from "./fixtures/inspect.txt?raw";
 import ps from "./fixtures/ps.txt?raw";
 import stats from "./fixtures/stats.txt?raw";
-import { resetDocker } from "./useDocker";
+import { refreshDocker, resetDocker } from "./useDocker";
 import { DOCKER } from "./index";
 
 const exec = vi.hoisted(() => vi.fn());
@@ -176,7 +176,10 @@ it("no poll while the tab is hidden; a stale poll never overwrites a newer one",
   exec.mockImplementationOnce(() => new Promise((r) => (first = r)));
   act(() => useUi.setState({ active: "s1" }));
   await waitFor(() => expect(calls("ps")).toHaveLength(1));
+  // A timed tick skips while that poll is in flight; Refresh now (forced) still starts a newer one.
   await act(() => vi.advanceTimersByTimeAsync(31_000));
+  expect(calls("ps")).toHaveLength(1);
+  act(() => refreshDocker("b1", "docker"));
   expect(await screen.findByText("app-api-1")).toBeInTheDocument();
   first(out(ps.replace(/app-api-1/g, "stale-api-1")));
   await act(() => vi.advanceTimersByTimeAsync(10));
@@ -410,4 +413,35 @@ it("a compose project's header right-click opens the project's ⋯ items, also w
   fireEvent.contextMenu(group("monitoring"));
   const pull = await screen.findByRole("menuitem", { name: "Pull images" });
   expect(pull).toHaveAccessibleDescription(/Needs exactly one compose file/);
+});
+
+it("the local tab never runs sudo: the sudo option runs plain docker there, and Open shell types docker (P103)", async () => {
+  act(() => setOption("docker", "cmd", "sudo -n docker"));
+  localTab();
+  const v = listSideViews().find((x) => x.id === "docker.containers");
+  const ctx = { tabId: "L", hostId: null, backendId: "b9", route: null, local: true };
+  render(<>{v?.render({ ...ctx, maximized: true })}</>);
+  await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
+  expect(exec.mock.calls.every((c) => (c[3] as string[])[0] === "docker")).toBe(true);
+  await userEvent.click(screen.getByRole("button", { name: "Open shell in app-worker-1" }));
+  const opened = Object.values(useSessions.getState().sessions).filter((s) => s.target.local && s.initialInput);
+  expect(opened.map((s) => s.initialInput)).toEqual(["docker exec -it 'a71e09c4d2f8' sh\n"]);
+});
+
+it("ask mode asks for This device on the local tab, then runs there", async () => {
+  setWhere("docker", { mode: "ask" });
+  localTab();
+  const v = listSideViews().find((x) => x.id === "docker.containers");
+  const ctx = { tabId: "L", hostId: null, backendId: "b9", route: null, local: true };
+  render(<>{v?.render({ ...ctx, maximized: false })}</>);
+  expect(screen.getByText("Run Docker on This device?")).toBeInTheDocument();
+  expect(exec).not.toHaveBeenCalled();
+});
+
+it("a poll still in flight makes the next tick skip", async () => {
+  exec.mockImplementation(() => new Promise(() => {}));
+  view();
+  await waitFor(() => expect(calls("ps")).toHaveLength(1));
+  await act(() => vi.advanceTimersByTimeAsync(95_000));
+  expect(calls("ps")).toHaveLength(1);
 });

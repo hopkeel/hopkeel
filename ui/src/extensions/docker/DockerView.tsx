@@ -21,9 +21,9 @@ function DockerView(ctx: Ctx) {
   const key = keyOf(ctx);
   // Kept mounted but hidden while another region is maximized (R-19): no polling then.
   const max = useMaxView(ctx);
-  const snap = useDocker(key, ctx.tabId, max === null || max === VIEW_ID);
+  const snap = useDocker(key, ctx.tabId, max === null || max === VIEW_ID, !!ctx.local);
   const { options } = useExtensionPrefs(ID);
-  const prefix = prefixOf(options.cmd);
+  const prefix = prefixOf(options.cmd, !!ctx.local);
   const [sel, setSel] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   if (!key) return null;

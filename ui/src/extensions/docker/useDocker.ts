@@ -21,12 +21,15 @@ const results = new Map<string, Snapshot>();
 const startedAt = new Map<string, { at: number; prefix: string }>();
 /** Polls started per session: a result is kept only if no later poll has started since (R-07). */
 const seq = new Map<string, number>();
+/** Polls still running per session: a timed tick then skips, so a slow daemon never piles calls up. */
+const inflight = new Map<string, number>();
 
 /** Test seam. */
 export const resetDocker = () => {
   results.clear();
   startedAt.clear();
   seq.clear();
+  inflight.clear();
 };
 
 const prune = () => {
@@ -37,17 +40,19 @@ const prune = () => {
 const route = (key: string): RouteTarget => ({ Session: key });
 const exec = (key: string, command: string, args: string[]) => commands.extExec(route(key), ID, command, args);
 
-/** The Docker command option, checked against the rows' list (a stored value outside it falls back to docker). */
+/** The Docker command option, checked against the rows' list (a stored value outside it falls back to docker).
+ * On the local tab sudo is never used (P103): "sudo -n docker" runs plain docker there. */
 // Widened only to call includes with an unknown.
-export const prefixOf = (v: unknown): string =>
-  (DOCKER_CMDS as readonly unknown[]).includes(v) ? String(v) : "docker";
+export const prefixOf = (v: unknown, local = false): string =>
+  (DOCKER_CMDS as readonly unknown[]).includes(v) && !(local && v === "sudo -n docker") ? String(v) : "docker";
 
 async function poll(key: string, prefix: string, ms: number, sig: AbortSignal, force = false) {
   const last = startedAt.get(key);
-  if (!force && last && last.prefix === prefix && Date.now() - last.at < ms / 2) return;
+  if (!force && (inflight.get(key) || (last && last.prefix === prefix && Date.now() - last.at < ms / 2))) return;
   startedAt.set(key, { at: Date.now(), prefix });
   const mine = (seq.get(key) ?? 0) + 1;
   seq.set(key, mine);
+  inflight.set(key, (inflight.get(key) ?? 0) + 1);
   let snap: Snapshot;
   try {
     const ps = await exec(key, "ps", [prefix]);
@@ -58,6 +63,8 @@ async function poll(key: string, prefix: string, ms: number, sig: AbortSignal, f
     }
   } catch (err) {
     snap = { kind: "error", message: errText(err) };
+  } finally {
+    inflight.set(key, (inflight.get(key) ?? 1) - 1);
   }
   if (sig.aborted || seq.get(key) !== mine) return;
   prune();
@@ -66,11 +73,11 @@ async function poll(key: string, prefix: string, ms: number, sig: AbortSignal, f
 }
 
 /** This host's snapshot (re-renders on each poll), polling while `shown` (mounted and not hidden by another
- * maximized region) and `tabId` is the active tab. */
-export function useDocker(key: string | null, tabId: string, shown = true): Snapshot | undefined {
+ * maximized region) and `tabId` is the active tab. `local`: the local tab (no sudo there). */
+export function useDocker(key: string | null, tabId: string, shown = true, local = false): Snapshot | undefined {
   const { options } = useExtensionPrefs(ID);
   const active = useUi((u) => u.active === tabId);
-  const prefix = prefixOf(options.cmd);
+  const prefix = prefixOf(options.cmd, local);
   const every = options.every;
   useEffect(() => {
     const sig = extensionSignal(ID);

@@ -5,7 +5,7 @@ import { DENIED, MISSING, snapshotOf, useDocker } from "./useDocker";
 
 /** Running, stopped and unhealthy counts; polls like the view (shared, so the two never double up). */
 function Body({ session }: { session: Session }) {
-  const snap = useDocker(keyOf(session), session.tab);
+  const snap = useDocker(keyOf(session), session.tab, true, !!session.target.local);
   if (!snap) return <p className="dim">Reading…</p>;
   if (snap.kind === "missing") return <p className="dim">{MISSING}</p>;
   if (snap.kind === "denied")

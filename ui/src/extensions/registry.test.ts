@@ -2,7 +2,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { listRailCards } from "../features/rail/cards";
 import { availableViews, listSideViews } from "../features/sidepane/views";
 import { useHosts } from "../state/hosts";
-import { answerAsk, extensionRunsOn, readExtPrefs, setWhere, useExtStore } from "./prefs";
+import { LOCAL_ANSWER, answerAsk, extensionRunsOn, readExtPrefs, setWhere, useExtStore } from "./prefs";
 import { defineExtension, extensionSignal, forgetExtensions, setExtensionOn, setViewVisible } from "./registry";
 import { listRailCards as cards } from "../features/rail/cards";
 import { isHidden, setHidden, useRailPrefs } from "../features/rail/prefs";
@@ -129,16 +129,23 @@ it("manifest defaults apply on first run and a user change overrides them", () =
   expect(useRailPrefs.getState().hidden).toEqual({});
 });
 
-it("the local tab runs every extension that is on, whatever its where, and none that is off (Task L)", () => {
+it("the local tab: match and all run, ask asks once for This device, off never runs (Task L)", () => {
   defineExtension(TEST_EXT);
-  const wheres: Where[] = [{ mode: "match", tags: ["#docker"], folders: [] }, { mode: "ask" }, { mode: "all" }];
+  const wheres: Where[] = [{ mode: "match", tags: ["#docker"], folders: [] }, { mode: "all" }];
   for (const w of wheres) {
     setWhere("tx", w);
     expect(extensionRunsOn("tx", null, true)).toBe(true);
   }
-  // Quick connect has no host either, but is not this computer.
   setWhere("tx", { mode: "ask" });
+  expect(extensionRunsOn("tx", null, true)).toBe("ask");
+  // Quick connect has no host either, but is not this computer.
   expect(extensionRunsOn("tx", null)).toBe(false);
+  answerAsk("tx", LOCAL_ANSWER, false);
+  expect(extensionRunsOn("tx", null, true)).toBe(false);
+  answerAsk("tx", LOCAL_ANSWER, true);
+  expect(extensionRunsOn("tx", null, true)).toBe(true);
+  // A host's answer is its own.
+  expect(extensionRunsOn("tx", host())).toBe("ask");
   setExtensionOn("tx", false);
   expect(extensionRunsOn("tx", null, true)).toBe(false);
 });

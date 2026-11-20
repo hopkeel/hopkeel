@@ -104,11 +104,28 @@ An extension runs nothing on a host except through
 On the "This device" tab, `ext_exec` gets the local tab's own session id and the backend runs the
 row's local form (`LOCAL` in `ext.rs`) on this computer instead of over SSH: the same allow-list as
 argv steps, with no shell. A `Choice` splits on its spaces; a `ContainerId` or `AbsPath` stays one
-word, checked by its kind and never quoted (nothing parses it). `hopline-core::local_exec` runs each
-program by its bare name (looked up in `PATH`, then `/usr/local/bin`, `/opt/homebrew/bin`,
-`/snap/bin`, `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`) with stdin closed, `LC_ALL=C`, its own
-process group, the 4 MiB cap and the row's time limit; a missing program is exit 127. The programs
-it can start are exactly `cat`, `df`, `top`, `docker`, `sudo` and `podman` (test
-`local_runner_programs`). An extension that is on runs on the local tab whatever its "where it runs"
-rule, which scopes saved hosts. Windows has no local runner yet: the cards say "Not available on
-this computer yet".
+word, checked by its kind and never quoted (nothing parses it).
+
+- Programs: exactly `LOCAL_PROGRAMS` = `cat`, `df`, `top`, `docker`, `podman` (test
+  `local_runner_programs`). Hopline never runs sudo on this computer (P103): the `sudo -n docker`
+  option is refused by the backend, and the UI runs plain `docker` on the local tab, so a socket
+  that refuses the user shows "Can't reach Docker: permission denied — add your user to the docker
+  group". Open shell types `docker exec`, never sudo.
+- `hopline-core::local_exec` looks a bare name up in `/usr/bin`, `/bin`, `/usr/sbin`, `/sbin`,
+  `/usr/local/bin`, `/opt/homebrew/bin`, `/snap/bin`, and only then in `PATH`. It runs with stdin
+  closed, `LC_ALL=C`, `LD_PRELOAD` and `LD_LIBRARY_PATH` removed, in its own process group (killed
+  when the run ends or its future is dropped), with the 4 MiB cap and the row's time limit. A
+  missing program is exit 127; one that cannot be run (EACCES) is exit 126, "permission denied".
+  `DOCKER_*` variables are inherited on purpose, so the cards see what the user's own `docker` sees.
+- The Host Stats probe reads `/proc`: off Linux (macOS) nothing is started and the cards say "Not
+  available on this computer". Windows has no local runner yet: "Not available on this computer
+  yet".
+- "Where it runs" scopes saved hosts: on the local tab `all` and `match` run, and `ask` asks once for
+  "This device" (answer key `this-device`).
+
+## Compose file check (local and remote)
+
+Before `compose_action`, the backend runs the `compose_files` row (`<docker> ps -a --filter
+label=com.docker.compose.project=<p> --format '{{.Label "com.docker.compose.project.config_files"}}'`)
+on the same route, splits its lines on commas, and refuses the action (`InvalidInput`) unless the
+`-f` path is exactly one of those files. Compose never reads a file the project does not name.

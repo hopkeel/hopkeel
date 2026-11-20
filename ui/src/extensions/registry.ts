@@ -3,8 +3,9 @@ import type { HostSummary } from "../bindings";
 import { registerRailCard, unregisterRailCard, type RailCard } from "../features/rail/cards";
 import { registerSideView, unregisterSideView, type SideView, type SideViewCtx } from "../features/sidepane/views";
 import { useHosts } from "../state/hosts";
+import { LOCAL_TITLE } from "../state/sessions";
 import { AskPrompt } from "./AskPrompt";
-import { DEFAULT_PREFS, extensionRunsOn, prefsOf, savePrefs, setDefaults, useExtStore } from "./prefs";
+import { DEFAULT_PREFS, LOCAL_ANSWER, extensionRunsOn, prefsOf, savePrefs, setDefaults, useExtStore } from "./prefs";
 import type {
   ExtRailCard,
   ExtSideView,
@@ -31,7 +32,10 @@ const gate = (
   body: () => ReturnType<RailCard["render"]>,
 ) => {
   const r = extensionRunsOn(m.id, host, local);
-  if (r === "ask") return host ? createElement(AskPrompt, { ext: m.id, name: m.name, host }) : null;
+  if (r === "ask") {
+    const [label, answer] = local ? [LOCAL_TITLE, LOCAL_ANSWER] : host ? [host.label, host.id] : [null, null];
+    return label && answer ? createElement(AskPrompt, { ext: m.id, name: m.name, label, answer }) : null;
+  }
   return r ? body() : null;
 };
 

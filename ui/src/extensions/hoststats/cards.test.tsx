@@ -124,18 +124,17 @@ it("a probe error is announced as status", async () => {
   expect(await screen.findAllByRole("status")).not.toHaveLength(0);
 });
 
-it("an older probe response never overwrites a newer one", async () => {
+it("a slow probe is never overtaken: the next tick waits for it, then probes again", async () => {
   let first: (v: unknown) => void = () => {};
   exec.mockReturnValueOnce(new Promise((r) => (first = r)));
   rail();
   await waitFor(() => expect(exec).toHaveBeenCalledTimes(1));
-  // The next interval's probe answers first (73%), then the stale first one arrives (a different disk).
   await act(() => vi.advanceTimersByTimeAsync(61_000));
+  expect(exec).toHaveBeenCalledTimes(1);
+  first(out(busybox));
   expect(await screen.findByText("73%", { selector: ".rcard-sum" })).toBeInTheDocument();
-  first(out(busybox.replace("73%", "99%")));
-  await act(() => vi.advanceTimersByTimeAsync(10));
-  expect(screen.getByText("73%", { selector: ".rcard-sum" })).toBeInTheDocument();
-  expect(screen.queryByText("99%", { selector: ".rcard-sum" })).toBeNull();
+  await act(() => vi.advanceTimersByTimeAsync(61_000));
+  expect(exec).toHaveBeenCalledTimes(2);
 });
 
 /** The local tab ("This device"): no host, up on backend "b9". */
@@ -165,4 +164,13 @@ it("Windows: the local tab says not yet and runs nothing", async () => {
   expect((await screen.findAllByText("Not available on this computer yet")).length).toBeGreaterThan(0);
   await act(() => vi.advanceTimersByTimeAsync(65_000));
   expect(exec).not.toHaveBeenCalled();
+});
+
+it("a probe still in flight makes the next tick skip", async () => {
+  exec.mockImplementation(() => new Promise(() => {}));
+  useUi.setState({ active: "s1" });
+  rail();
+  await waitFor(() => expect(exec).toHaveBeenCalledTimes(1));
+  await act(() => vi.advanceTimersByTimeAsync(130_000));
+  expect(exec).toHaveBeenCalledTimes(1);
 });

@@ -72,6 +72,8 @@ const current = (id: string) => prefsOf(useExtStore.getState(), id);
 export const setWhere = (id: string, w: Where) => savePrefs(id, { where: w });
 export const setOption = (id: string, key: string, v: OptionValue) =>
   savePrefs(id, { options: { ...current(id).options, [key]: v } });
+/** The "ask" answer key for the local tab (This device); host answers are keyed by host id. */
+export const LOCAL_ANSWER = "this-device";
 export const answerAsk = (id: string, hostId: string, allow: boolean) =>
   savePrefs(id, { answers: { ...current(id).answers, [hostId]: allow } });
 /** "Forget N host answers": every host asks again. */
@@ -85,8 +87,8 @@ const bare = (s: string) => s.trim().replace(/^[#/]+|\/+$/g, "");
 export function extensionRunsOn(id: string, host: HostSummary | null, local = false): boolean | "ask" {
   const p = current(id);
   if (!p.on) return false;
-  if (local) return true;
   const w = p.where;
+  if (local) return w.mode === "ask" ? (p.answers[LOCAL_ANSWER] ?? "ask") : true;
   if (w.mode === "all") return true;
   if (!host) return false;
   if (w.mode === "ask") return p.answers[host.id] ?? "ask";

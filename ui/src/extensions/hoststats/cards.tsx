@@ -16,12 +16,15 @@ const results = new Map<string, Entry>();
 const startedAt = new Map<string, number>();
 /** Probes started per session: a response is kept only if no later probe has started since (R-07). */
 const seq = new Map<string, number>();
+/** Sessions with a probe still running: a tick then skips, so a slow host never piles calls up. */
+const inflight = new Set<string>();
 
 /** Test seam: forgets every result. */
 export const resetStats = () => {
   results.clear();
   startedAt.clear();
   seq.clear();
+  inflight.clear();
 };
 
 /** Keeps only the sessions that still exist, so closed ones leave nothing behind. */
@@ -33,15 +36,18 @@ function prune() {
 /** One probe per session per interval, shared by the three cards: a sibling that just ran makes this a no-op. */
 async function probe(key: string, ms: number, sig: AbortSignal) {
   const last = startedAt.get(key);
-  if (last !== undefined && Date.now() - last < ms / 2) return;
+  if (inflight.has(key) || (last !== undefined && Date.now() - last < ms / 2)) return;
   startedAt.set(key, Date.now());
   const mine = (seq.get(key) ?? 0) + 1;
   seq.set(key, mine);
+  inflight.add(key);
   let e: Entry;
   try {
     e = { stats: parseProbe((await commands.extExec({ Session: key }, ID, "probe", [])).stdout) };
   } catch (err) {
     e = { stats: null, error: errText(err) };
+  } finally {
+    inflight.delete(key);
   }
   if (sig.aborted || seq.get(key) !== mine) return;
   prune();

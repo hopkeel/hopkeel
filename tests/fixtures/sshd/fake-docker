@@ -22,6 +22,14 @@ case "$*" in
 {"Command":"\"/watchtower\"","CreatedAt":"2026-10-09 08:00:00 +0000 UTC","ID":"7f6e5d4c3b2a","Image":"containrrr/watchtower:1.7.1","Labels":"","LocalVolumes":"0","Mounts":"/var/run/docker.sock","Names":"watchtower","Networks":"bridge","Ports":"","RunningFor":"6 weeks ago","Size":"0B","State":"running","Status":"Up 6 weeks"}
 EOF
   ;;
+"ps -a --filter label=com.docker.compose.project="*" --format {{.Label \"com.docker.compose.project.config_files\"}}")
+  # compose_action's check: each container's config_files label, one line per container.
+  case "$4" in
+  label=com.docker.compose.project=app) printf '%s\n' /srv/app/compose.yaml /srv/app/compose.yaml /srv/app/compose.yaml ;;
+  label=com.docker.compose.project=monitoring) echo /opt/monitoring/docker-compose.yml,/opt/monitoring/docker-compose.override.yml ;;
+  label=com.docker.compose.project=spaced) echo "/srv/my app's 1/compose.yaml" ;;
+  esac
+  ;;
 "stats --no-stream --format {{json .}}")
   cat <<'EOF'
 {"BlockIO":"0B / 0B","CPUPerc":"6.10%","Container":"3f9c1a2b7e04","ID":"3f9c1a2b7e04","MemPerc":"5.20%","MemUsage":"412MiB / 7.6GiB","Name":"app-api-1","NetIO":"1.2GB / 800MB","PIDs":"11"}
