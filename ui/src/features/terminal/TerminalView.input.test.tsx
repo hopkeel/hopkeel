@@ -244,18 +244,13 @@ it("a refused clipboard read says so", async () => {
   expect(await screen.findByText("Couldn't read the clipboard")).toBeInTheDocument();
 });
 
-it("menu Paste reads through read_clipboard_text, and a sealed value is refused with its own words", async () => {
+it("menu Paste reads through read_clipboard_text, a sealed copy included (P120)", async () => {
   const { el } = await view();
-  clip.readText.mockRejectedValue({
-    kind: "SealedValue",
-    message: "The clipboard holds a sealed value, so it isn't pasted here.",
-    details: null,
-  });
+  clip.readText.mockResolvedValue("s3cret");
   await userEvent.pointer({ keys: "[MouseRight]", target: el });
   await userEvent.click(screen.getByRole("menuitem", { name: "Paste" }));
   expect(clip.readText).toHaveBeenCalledTimes(1);
-  expect(await screen.findByText("The clipboard holds a sealed value, so it isn't pasted here.")).toBeInTheDocument();
-  expect(term.pasted).toEqual([]);
+  await waitFor(() => expect(term.pasted).toEqual(["s3cret"]));
 });
 
 it("Shift+F10 and the Menu key open the menu from the terminal and stay out of the shell; Ctrl+F still reaches it", async () => {

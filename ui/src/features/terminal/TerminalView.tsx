@@ -8,7 +8,6 @@ import { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { copyText } from "../../app/clipboard";
-import { toAppError } from "../../app/guards";
 import { commands } from "../../bindings";
 import { ItemMenu, isMenuKey, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { useSettings } from "../../state/tabs";
@@ -185,14 +184,11 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
       const unregisterActions = registerTermActions(sessionId, {
         hasSelection: () => t.hasSelection(),
         copy,
-        // P119: through the backend, which refuses a pending sealed copy; the keyboard's paste event needs no read.
+        // P119/P120: read in Rust (the webview may refuse); the keyboard's paste event needs no read.
         paste: () =>
           void commands.readClipboardText().then(
             (text) => requestPaste(sessionId, text),
-            (e: unknown) => {
-              const err = toAppError(e);
-              flash(err.kind === "SealedValue" ? err.message : "Couldn't read the clipboard");
-            },
+            () => flash("Couldn't read the clipboard"),
           ),
         pasteSelection: () => requestPaste(sessionId, t.getSelection()),
         selectAll: () => t.selectAll(),

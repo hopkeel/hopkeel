@@ -44,7 +44,8 @@ pub trait Clip: Send + Sync {
     /// Writes `text` marked as secret, so clipboard history keeps no copy where the platform allows (P102).
     fn write_secret(&self, text: &str) -> Result<()>;
     fn read(&self) -> Read;
-    fn clear(&self);
+    /// Empties the clipboard; false when it refused.
+    fn clear(&self) -> bool;
 }
 
 /// arboard's "not available in the requested format" (also its empty clipboard) means "not text".
@@ -93,9 +94,8 @@ impl Clip for SystemClip {
     fn read(&self) -> Read {
         classify(with_system(|c| c.get_text()))
     }
-    fn clear(&self) {
-        // Best effort: a clipboard that refuses is left as it is.
-        let _ = with_system(|c| c.clear());
+    fn clear(&self) -> bool {
+        with_system(|c| c.clear()).is_ok()
     }
 }
 
@@ -150,60 +150,67 @@ impl Pending {
         self.last = Some((self.n, copied));
         self.n
     }
-    /// For copy `n`'s timer: its fingerprint, unless a later copy superseded it or it was cleared.
-    fn due(&mut self, n: u64) -> Option<Fingerprint> {
-        match self.last {
-            Some((m, fp)) if m == n => {
-                self.last = None;
-                Some(fp)
-            }
-            _ => None,
-        }
-    }
+}
+
+/// What a clear found.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Cleared {
+    /// It held our copy (or could not be read: fail closed), and is now empty.
+    Yes,
+    /// Other text, or content that is not text: left alone.
+    NotOurs,
+    /// It held our copy, but clearing failed: still ours to clear.
+    Failed,
 }
 
 /// Clears the clipboard if it still holds the text `copied` fingerprints, or if reading it failed
-/// (fail closed); other text or non-text content is left alone. True when it cleared.
-pub fn clear_if_unchanged(clip: &dyn Clip, copied: &Fingerprint) -> bool {
+/// (fail closed); other text or non-text content is left alone.
+pub fn clear_if_unchanged(clip: &dyn Clip, copied: &Fingerprint) -> Cleared {
     let ours = match clip.read() {
         Read::Text(t) => fingerprint(&t) == *copied,
         Read::NotText => false,
         Read::Failed => true,
     };
-    if ours {
-        clip.clear();
+    match (ours, ours && clip.clear()) {
+        (false, _) => Cleared::NotOurs,
+        (true, true) => Cleared::Yes,
+        (true, false) => Cleared::Failed,
     }
-    ours
+}
+
+/// Clears `pending`'s copy if it is copy `n` (any copy, for `None`), under the lock, so a copy made
+/// meanwhile waits; a clear that fails keeps the fingerprint for the next try (exit).
+fn clear_pending(clip: &dyn Clip, pending: &Mutex<Pending>, n: Option<u64>) -> bool {
+    let mut p = guard(pending);
+    let Some((m, fp)) = p.last else { return false };
+    if n.is_some_and(|n| n != m) {
+        return false;
+    }
+    match clear_if_unchanged(clip, &fp) {
+        Cleared::Failed => false,
+        done => {
+            p.last = None;
+            done == Cleared::Yes
+        }
+    }
 }
 
 /// Copy `n`'s timer fired: clear if it is still the latest copy.
 pub fn on_timer(clip: &dyn Clip, pending: &Mutex<Pending>, n: u64) -> bool {
-    let due = guard(pending).due(n);
-    due.is_some_and(|fp| clear_if_unchanged(clip, &fp))
+    clear_pending(clip, pending, Some(n))
 }
 
 /// At exit (RunEvent::Exit): clear a copy whose timer has not fired yet.
 pub fn on_exit(clip: &dyn Clip, pending: &Mutex<Pending>) {
-    let last = guard(pending).last.take();
-    if let Some((_, fp)) = last {
-        clear_if_unchanged(clip, &fp);
-    }
+    clear_pending(clip, pending, None);
 }
 
-/// The clipboard's text for a terminal paste the user asked for (P119): rate limited like a copy,
-/// and never a sealed value copied in the last 30 s (matched by fingerprint), so a sealed copy
-/// cannot be read back into the webview. No text on the clipboard reads as empty.
+/// The clipboard's text for a terminal paste the user asked for (P119, P120): rate limited like a
+/// copy. Pasted text is the user's input whichever way it is pasted, a sealed copy included (a
+/// password at a prompt). No text on the clipboard reads as empty.
 pub fn read_for_paste(clip: &dyn Clip, pending: &Mutex<Pending>, now: Instant) -> Result<String> {
-    let sealed = {
-        let mut p = guard(pending);
-        p.claim_read(now)?;
-        p.last.map(|(_, fp)| fp)
-    };
+    guard(pending).claim_read(now)?;
     match clip.read() {
-        Read::Text(t) if sealed.is_some_and(|fp| fingerprint(&t) == fp) => Err(AppError::new(
-            "SealedValue",
-            "The clipboard holds a sealed value, so it isn't pasted here.",
-        )),
         Read::Text(t) => Ok(t.as_str().to_owned()),
         Read::NotText => Ok(String::new()),
         Read::Failed => Err(AppError::new("Io", "couldn't read the clipboard")),
@@ -249,7 +256,7 @@ pub async fn copy_env_value(
 }
 
 /// Reads the clipboard's text for a terminal paste (menu, right-click, palette). Called only from
-/// a user's action; refuses a pending sealed copy (P119).
+/// a user's action (P119, P120).
 #[tauri::command]
 #[specta::specta]
 pub async fn read_clipboard_text() -> Result<String> {
@@ -272,9 +279,11 @@ mod tests {
         Image,
         Empty,
     }
-    /// Content, whether reads fail, and whether the last write asked to be kept out of history.
+    /// Content, whether reads fail, whether the last write asked to be kept out of history, and
+    /// whether clears fail.
     struct FakeClip(
         Mutex<Content>,
+        std::sync::atomic::AtomicBool,
         std::sync::atomic::AtomicBool,
         std::sync::atomic::AtomicBool,
     );
@@ -282,6 +291,7 @@ mod tests {
         fn default() -> Self {
             Self(
                 Mutex::new(Content::Empty),
+                Default::default(),
                 Default::default(),
                 Default::default(),
             )
@@ -302,8 +312,12 @@ mod tests {
                 Content::Image | Content::Empty => Read::NotText,
             }
         }
-        fn clear(&self) {
+        fn clear(&self) -> bool {
+            if self.3.load(std::sync::atomic::Ordering::Relaxed) {
+                return false;
+            }
             *self.0.lock().unwrap() = Content::Empty;
+            true
         }
     }
     fn held(c: &FakeClip) -> Content {
@@ -319,19 +333,19 @@ mod tests {
         let fp = fingerprint("hunter2");
         clip.write_secret("something the user copied since")
             .unwrap();
-        assert!(!clear_if_unchanged(&clip, &fp));
+        assert_eq!(clear_if_unchanged(&clip, &fp), Cleared::NotOurs);
         assert_eq!(held(&clip), text("something the user copied since"));
         clip.write_secret("hunter2").unwrap();
-        assert!(clear_if_unchanged(&clip, &fp));
+        assert_eq!(clear_if_unchanged(&clip, &fp), Cleared::Yes);
         assert_eq!(held(&clip), Content::Empty);
         // An image the user copied since is left alone.
         *clip.0.lock().unwrap() = Content::Image;
-        assert!(!clear_if_unchanged(&clip, &fp));
+        assert_eq!(clear_if_unchanged(&clip, &fp), Cleared::NotOurs);
         assert_eq!(held(&clip), Content::Image);
         // A read that fails for another reason clears (fail closed).
         clip.write_secret("anything").unwrap();
         clip.1.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(clear_if_unchanged(&clip, &fp));
+        assert_eq!(clear_if_unchanged(&clip, &fp), Cleared::Yes);
         assert_eq!(held(&clip), Content::Empty);
     }
 
@@ -365,18 +379,19 @@ mod tests {
     }
 
     #[test]
-    fn a_paste_reads_text_but_never_a_pending_sealed_copy() {
+    fn a_paste_reads_the_clipboards_text() {
         let pending = Mutex::new(Pending::default());
         let clip = FakeClip::default();
         let t0 = Instant::now();
         clip.write_secret("ls -la").unwrap();
         assert_eq!(read_for_paste(&clip, &pending, t0).unwrap(), "ls -la");
-        // A sealed value copied and not yet cleared is refused, by its fingerprint.
+        // P120: a sealed value copied moments ago pastes like any text (a password at a prompt).
         clip.write_secret("s3cret").unwrap();
         guard(&pending).record(fingerprint("s3cret"));
-        let refused = read_for_paste(&clip, &pending, t0 + MIN_GAP).unwrap_err();
-        assert_eq!(refused.kind, "SealedValue");
-        assert!(!refused.message.contains("s3cret"));
+        assert_eq!(
+            read_for_paste(&clip, &pending, t0 + MIN_GAP).unwrap(),
+            "s3cret"
+        );
         // Something else the user copied since reads normally; no text reads as empty.
         clip.write_secret("echo hi").unwrap();
         assert_eq!(
@@ -396,6 +411,29 @@ mod tests {
                 .kind,
             "Io"
         );
+    }
+
+    #[test]
+    fn a_clear_that_fails_keeps_the_fingerprint_so_a_later_clear_still_runs() {
+        let pending = Mutex::new(Pending::default());
+        let clip = FakeClip::default();
+        clip.write_secret("s3cret").unwrap();
+        let n = guard(&pending).record(fingerprint("s3cret"));
+        clip.3.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(!on_timer(&clip, &pending, n));
+        assert_eq!(held(&clip), text("s3cret"));
+        assert_eq!(guard(&pending).last, Some((n, fingerprint("s3cret"))));
+        // The clipboard frees up; exit clears it.
+        clip.3.store(false, std::sync::atomic::Ordering::Relaxed);
+        on_exit(&clip, &pending);
+        assert_eq!(held(&clip), Content::Empty);
+        assert_eq!(guard(&pending).last, None);
+        // At exit too, a failed clear keeps it.
+        clip.write_secret("again").unwrap();
+        let m = guard(&pending).record(fingerprint("again"));
+        clip.3.store(true, std::sync::atomic::Ordering::Relaxed);
+        on_exit(&clip, &pending);
+        assert_eq!(guard(&pending).last, Some((m, fingerprint("again"))));
     }
 
     #[test]
