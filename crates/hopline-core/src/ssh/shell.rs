@@ -6,6 +6,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use russh::client::Msg;
 use russh::{ChannelMsg, ChannelReadHalf, ChannelWriteHalf};
+use secrecy::{ExposeSecret, SecretString};
 use tokio::sync::mpsc;
 
 use super::connection::Connection;
@@ -16,7 +17,8 @@ pub struct PtyRequest {
     pub cols: u16,
     pub rows: u16,
     pub term: String,
-    pub env: BTreeMap<String, String>,
+    /// Plain and unsealed variables alike: a sealed value is a secret here (P94), and `Debug` redacts them all.
+    pub env: BTreeMap<String, SecretString>,
     /// Ask the server to open agent channels back to us (the resolved host's `agent_forward`).
     pub agent_forward: bool,
 }
@@ -75,7 +77,7 @@ impl Connection {
         }
         // No reply wanted: servers commonly refuse env vars, which is fine.
         for (k, v) in &pty.env {
-            ch.set_env(false, k, v).await?;
+            ch.set_env(false, k, v.expose_secret()).await?;
         }
         ch.request_shell(true).await?;
         // Wait for the pty and shell replies, keeping anything else that arrives first.

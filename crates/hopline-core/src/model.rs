@@ -134,7 +134,7 @@ pub struct Host {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<Vec<EntityId>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, EnvValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_snippet: Option<EntityId>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -158,6 +158,104 @@ pub struct Host {
     pub no_proxy: bool,
 }
 
+/// An environment variable's value (P94): plain text in the host or folder file, or sealed in
+/// `secrets/<id>.age` like a password, written as `NAME = { sealed = "<id>" }`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum EnvValue {
+    Plain(String),
+    Sealed { sealed: EntityId },
+}
+
+impl EnvValue {
+    pub fn sealed_id(&self) -> Option<EntityId> {
+        match self {
+            Self::Plain(_) => None,
+            Self::Sealed { sealed } => Some(*sealed),
+        }
+    }
+}
+
+impl From<&str> for EnvValue {
+    fn from(s: &str) -> Self {
+        Self::Plain(s.to_owned())
+    }
+}
+
+/// `[A-Za-z_][A-Za-z0-9_]*`: a name a shell can export. Checked on save only, so a vault written
+/// before the rule still loads.
+pub fn check_env_name(name: &str) -> Result<()> {
+    let mut cs = name.chars();
+    let ok = cs
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && cs.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    if ok {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidInput(format!(
+            "{name:?} is not a variable name: use letters, digits and _, not starting with a digit"
+        )))
+    }
+}
+
+fn remap_env<'a>(env: impl IntoIterator<Item = &'a mut EnvValue>, f: &impl Fn(&mut EntityId)) {
+    for v in env {
+        if let EnvValue::Sealed { sealed } = v {
+            f(sealed);
+        }
+    }
+}
+
+impl Host {
+    /// Every sealed secret this host names: its one-time-code key, proxy password and sealed variables.
+    pub fn secret_ids(&self) -> Vec<EntityId> {
+        self.totp
+            .as_ref()
+            .map(|t| t.secret)
+            .into_iter()
+            .chain(self.proxy.as_ref().and_then(|p| p.password))
+            .chain(self.env.values().filter_map(EnvValue::sealed_id))
+            .collect()
+    }
+
+    /// Rewrites every secret id `secret_ids` lists.
+    pub fn remap_secrets(&mut self, f: impl Fn(&mut EntityId)) {
+        self.totp.iter_mut().for_each(|t| f(&mut t.secret));
+        self.proxy
+            .iter_mut()
+            .for_each(|p| p.password.iter_mut().for_each(&f));
+        remap_env(self.env.values_mut(), &f);
+    }
+}
+
+impl FolderSettings {
+    /// Every sealed secret these settings name: one-time-code key, proxy password, sealed variables.
+    pub fn secret_ids(&self) -> Vec<EntityId> {
+        self.totp
+            .as_ref()
+            .map(|t| t.secret)
+            .into_iter()
+            .chain(self.proxy.as_ref().and_then(|p| p.password))
+            .chain(
+                self.env
+                    .iter()
+                    .flat_map(|e| e.values())
+                    .filter_map(EnvValue::sealed_id),
+            )
+            .collect()
+    }
+
+    /// Rewrites every secret id `secret_ids` lists.
+    pub fn remap_secrets(&mut self, f: impl Fn(&mut EntityId)) {
+        self.totp.iter_mut().for_each(|t| f(&mut t.secret));
+        self.proxy
+            .iter_mut()
+            .for_each(|p| p.password.iter_mut().for_each(&f));
+        remap_env(self.env.iter_mut().flat_map(|e| e.values_mut()), &f);
+    }
+}
+
 /// Stored as `hosts/<folder>/_folder.toml`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -170,7 +268,7 @@ pub struct FolderSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub jump: Option<Vec<EntityId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub env: Option<BTreeMap<String, String>>,
+    pub env: Option<BTreeMap<String, EnvValue>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_snippet: Option<EntityId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -723,5 +821,50 @@ mod tests {
             .totp
             .unwrap();
         assert!(t.autofill && !t.auto_send);
+    }
+
+    #[test]
+    fn sealed_env_value_is_an_id_in_the_file() {
+        let mut h = host();
+        let id = EntityId::new();
+        h.env
+            .insert("DB_PASSWORD".into(), EnvValue::Sealed { sealed: id });
+        let s = toml::to_string(&h).unwrap();
+        assert!(
+            s.contains(&format!("[env.DB_PASSWORD]\nsealed = \"{id}\"")),
+            "{s}"
+        );
+        assert!(s.contains("LANG = \"C\""), "{s}");
+        assert_eq!(toml::from_str::<Host>(&s).unwrap(), h);
+        assert_eq!(h.secret_ids(), vec![id]);
+        let bad = s.replace(
+            &format!("sealed = \"{id}\""),
+            &format!("sealed = \"{id}\"\nextra = 1"),
+        );
+        assert!(toml::from_str::<Host>(&bad).is_err(), "{bad}");
+    }
+
+    #[test]
+    fn remap_secrets_reaches_sealed_env() {
+        let mut h = host();
+        let (a, b) = (EntityId::new(), EntityId::new());
+        h.env.insert("TOKEN".into(), EnvValue::Sealed { sealed: a });
+        h.remap_secrets(|id| {
+            if *id == a {
+                *id = b;
+            }
+        });
+        assert_eq!(h.env["TOKEN"], EnvValue::Sealed { sealed: b });
+        assert_eq!(h.env["LANG"], EnvValue::from("C"));
+    }
+
+    #[test]
+    fn env_names() {
+        for ok in ["A", "_x", "DB_PASSWORD", "a1_"] {
+            assert!(check_env_name(ok).is_ok(), "{ok}");
+        }
+        for bad in ["", "1A", "A-B", "A B", "É", "A=B"] {
+            assert!(check_env_name(bad).is_err(), "{bad}");
+        }
     }
 }

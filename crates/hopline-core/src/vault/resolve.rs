@@ -12,7 +12,8 @@ pub struct ResolvedHost {
     pub jump: Vec<EntityId>,
     /// Host, then the nearest folder that sets one; `no_proxy` stops the walk. Dials the route's first hop.
     pub proxy: Option<Proxy>,
-    pub env: BTreeMap<String, String>,
+    /// Merged per name, root first, the host last; sealed values are still sealed.
+    pub env: BTreeMap<String, EnvValue>,
     pub startup_snippet: Option<EntityId>,
     /// Nearest-wins as a whole; fields are not merged.
     pub terminal: Option<TerminalPrefs>,

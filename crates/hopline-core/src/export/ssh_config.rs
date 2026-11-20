@@ -238,6 +238,19 @@ fn block(v: &Vault, id: EntityId) -> std::result::Result<Block, ExportNote> {
         }
         _ => None,
     };
+    // Variables are not exported; sealed ones are named so nobody expects them in the file (P94).
+    let sealed: Vec<&str> = r
+        .env
+        .iter()
+        .filter(|(_, v)| v.sealed_id().is_some())
+        .map(|(k, _)| k.as_str())
+        .collect();
+    if !sealed.is_empty() {
+        warnings.push(format!(
+            "Sealed variables not exported: {}",
+            sealed.join(", ")
+        ));
+    }
     let tunnels = v.tunnels_for_host(id);
     let mut fields: Vec<&str> = vec![&h.slug, &h.hostname];
     fields.extend(user.as_deref());
@@ -733,6 +746,24 @@ mod tests {
         assert!(!rep.text.contains("PROXYUSER-7f3a"));
         assert!(!rep.text.contains(&secret.to_string()));
         assert_eq!(rep.warnings.len(), 1);
+    }
+
+    #[test]
+    fn sealed_variables_are_skipped_with_a_note() {
+        let mut e = env();
+        let secret = EntityId::new();
+        let mut h = host("s", "s.example.com");
+        h.env
+            .insert("DB_PASSWORD".into(), EnvValue::Sealed { sealed: secret });
+        let id = e.add(&[], h);
+        let rep = export_ssh_config(&e.v, &[id]).unwrap();
+        assert!(!rep.text.contains(&secret.to_string()));
+        assert!(!rep.text.contains("DB_PASSWORD"));
+        assert_eq!(rep.warnings.len(), 1);
+        assert_eq!(
+            rep.warnings[0].message,
+            "Sealed variables not exported: DB_PASSWORD"
+        );
     }
 
     #[test]

@@ -957,12 +957,14 @@ impl Vault {
             Ok(())
         };
         for (_, h, _) in &new_hosts {
-            want(h.totp.as_ref().map(|t| t.secret))?;
-            want(h.proxy.as_ref().and_then(|p| p.password))?;
+            h.secret_ids()
+                .into_iter()
+                .try_for_each(|id| want(Some(id)))?;
         }
         for (_, s) in &new_settings {
-            want(s.totp.as_ref().map(|t| t.secret))?;
-            want(s.proxy.as_ref().and_then(|p| p.password))?;
+            s.secret_ids()
+                .into_iter()
+                .try_for_each(|id| want(Some(id)))?;
         }
         let recipients = [ks.device_recipient(), ks.recovery_recipient()];
         let n = folders.len() + hosts.len();
@@ -989,14 +991,12 @@ impl Vault {
                     for (f, mut h, old) in new_hosts {
                         h.id = EntityId::new();
                         h.slug = String::new();
-                        h.totp.iter_mut().for_each(|t| remap(&mut t.secret));
-                        h.proxy.iter_mut().for_each(|p| p.password.iter_mut().for_each(remap));
+                        h.remap_secrets(remap);
                         ids.insert(old, h.id);
                         v.put_host(&f, h)?;
                     }
                     for (f, mut s) in new_settings {
-                        s.totp.iter_mut().for_each(|t| remap(&mut t.secret));
-                        s.proxy.iter_mut().for_each(|p| p.password.iter_mut().for_each(remap));
+                        s.remap_secrets(remap);
                         v.put_folder_settings(&f, s)?;
                     }
                     for mut t in new_tunnels {
@@ -1083,19 +1083,8 @@ impl Vault {
         ids.sort_by_key(|id| self.hosts.path_of(*id));
         let secrets: Vec<EntityId> = hosts
             .iter()
-            .flat_map(|h| {
-                [
-                    h.totp.as_ref().map(|t| t.secret),
-                    h.proxy.as_ref().and_then(|p| p.password),
-                ]
-            })
-            .chain(settings.iter().flat_map(|(_, s)| {
-                [
-                    s.totp.as_ref().map(|t| t.secret),
-                    s.proxy.as_ref().and_then(|p| p.password),
-                ]
-            }))
-            .flatten()
+            .flat_map(|h| h.secret_ids())
+            .chain(settings.iter().flat_map(|(_, s)| s.secret_ids()))
             .collect();
         let folders: Vec<FolderPath> = settings.iter().map(|(g, _)| (*g).clone()).collect();
         let tunnels: Vec<EntityId> = self
@@ -1154,16 +1143,7 @@ impl Vault {
             .collect::<Result<_>>()?;
         // In path order, so a failure part way is deterministic.
         ids.sort_by_key(|id| self.hosts.path_of(*id));
-        let secrets: Vec<EntityId> = hosts
-            .iter()
-            .flat_map(|h| {
-                [
-                    h.totp.as_ref().map(|t| t.secret),
-                    h.proxy.as_ref().and_then(|p| p.password),
-                ]
-            })
-            .flatten()
-            .collect();
+        let secrets: Vec<EntityId> = hosts.iter().flat_map(Host::secret_ids).collect();
         let tunnels: Vec<EntityId> = self
             .tunnels()
             .filter(|t| t.host.is_some_and(|h| ids.contains(&h)))

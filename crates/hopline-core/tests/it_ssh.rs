@@ -305,7 +305,7 @@ async fn shell(c: &Connection) -> ShellChannel {
         cols: 80,
         rows: 24,
         term: "xterm-256color".into(),
-        env: [("LANG".to_string(), "C.UTF-8".to_string())].into(),
+        env: [("LANG".to_string(), "C.UTF-8".to_string().into())].into(),
         agent_forward: false,
     }))
     .await

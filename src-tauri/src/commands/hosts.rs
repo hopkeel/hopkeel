@@ -5,11 +5,11 @@ use std::sync::Arc;
 
 use hopline_core::crypto::KeyStore;
 use hopline_core::model::{
-    AuthMethod, EntityId, FolderPath, FolderSettings, Host, Identity, Proxy, ProxyKind,
+    AuthMethod, EntityId, EnvValue, FolderPath, FolderSettings, Host, Identity, Proxy, ProxyKind,
     TerminalPrefs,
 };
 use hopline_core::vault::Vault;
-use secrecy::SecretString;
+use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
@@ -210,6 +210,129 @@ fn store_proxy(
     Ok((new, old_secret.filter(|s| Some(*s) != kept)))
 }
 
+/// One variable in an editor. Plain: `value` is the text. Sealed (P94): `value` is sealed on save,
+/// or with no `value` the stored secret `keep` names stays (it follows the row through a rename);
+/// on load a sealed variable has no `value`, only `keep`. No derived Debug: it can hold a secret.
+#[derive(Clone, Serialize, Deserialize, Type)]
+pub struct EnvVar {
+    pub value: Option<String>,
+    pub sealed: bool,
+    pub keep: Option<String>,
+}
+
+impl std::fmt::Debug for EnvVar {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("EnvVar")
+            .field("sealed", &self.sealed)
+            .field("keep", &self.keep)
+            .finish_non_exhaustive()
+    }
+}
+
+impl EnvVar {
+    fn load(v: &EnvValue) -> Self {
+        match v {
+            EnvValue::Plain(s) => Self {
+                value: Some(s.clone()),
+                sealed: false,
+                keep: None,
+            },
+            EnvValue::Sealed { sealed } => Self {
+                value: None,
+                sealed: true,
+                keep: Some(sealed.to_string()),
+            },
+        }
+    }
+}
+
+fn load_env(e: &BTreeMap<String, EnvValue>) -> BTreeMap<String, EnvVar> {
+    e.iter()
+        .map(|(k, v)| (k.clone(), EnvVar::load(v)))
+        .collect()
+}
+
+/// Whose variables: a host's own, or a folder's (root is empty).
+#[derive(Debug, Clone, Deserialize, Type)]
+#[serde(tag = "type", content = "value")]
+pub enum EnvOwner {
+    Host(String),
+    Folder(Vec<String>),
+}
+
+const ENV_MAX: usize = 256;
+
+/// TB-06: names follow the shell rule, a plain variable has a value, a sealed one a value or a
+/// `keep`, and no `keep` appears twice. Whether `keep` is this owner's is checked in `store_env`.
+fn check_env(env: &BTreeMap<String, EnvVar>) -> Result<()> {
+    if env.len() > ENV_MAX {
+        return Err(AppError::invalid(format!("at most {ENV_MAX} variables")));
+    }
+    let mut kept = std::collections::HashSet::new();
+    for (k, v) in env {
+        hopline_core::model::check_env_name(k)?;
+        match (v.sealed, &v.value, &v.keep) {
+            (false, None, _) => {
+                return Err(AppError::invalid(format!("{k} needs a value")));
+            }
+            (true, None, None) => {
+                return Err(AppError::invalid(format!("{k} has no sealed value")));
+            }
+            (true, None, Some(id)) if !kept.insert(id.clone()) => {
+                return Err(AppError::invalid("a sealed value is kept twice"));
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// The form's variables for storage: new sealed values are sealed, kept ones must be among `old`'s.
+/// Returns them with the old secrets no longer used, to delete after the write.
+fn store_env(
+    v: &mut Vault,
+    keys: &KeyStore,
+    form: BTreeMap<String, EnvVar>,
+    old: Option<&BTreeMap<String, EnvValue>>,
+) -> hopline_core::Result<(BTreeMap<String, EnvValue>, Vec<EntityId>)> {
+    let recipients = [keys.device_recipient(), keys.recovery_recipient()];
+    let old: Vec<EntityId> = old
+        .into_iter()
+        .flat_map(|e| e.values().filter_map(EnvValue::sealed_id))
+        .collect();
+    let mut out = BTreeMap::new();
+    for (k, var) in form {
+        let value = match (var.sealed, var.value, var.keep) {
+            (false, Some(s), _) => EnvValue::Plain(s),
+            // Wrapped at once; the IPC layer's own copy of the request is outside our reach.
+            (true, Some(s), _) => EnvValue::Sealed {
+                sealed: v.put_secret(SecretString::from(s), &recipients)?.0,
+            },
+            (true, None, Some(id)) => {
+                let id = old
+                    .iter()
+                    .copied()
+                    .find(|o| o.to_string() == id)
+                    .ok_or_else(|| {
+                        hopline_core::CoreError::InvalidInput(format!(
+                            "{k}: that sealed value is not stored here"
+                        ))
+                    })?;
+                EnvValue::Sealed { sealed: id }
+            }
+            _ => {
+                return Err(hopline_core::CoreError::InvalidInput(format!(
+                    "{k} has no value"
+                )))
+            }
+        };
+        out.insert(k, value);
+    }
+    let used: Vec<EntityId> = out.values().filter_map(EnvValue::sealed_id).collect();
+    let stale = old.into_iter().filter(|o| !used.contains(o)).collect();
+    Ok((out, stale))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 pub struct HostForm {
     pub id: Option<String>,
@@ -223,7 +346,7 @@ pub struct HostForm {
     /// Sign in with the username only; excludes `identity`.
     pub no_identity: bool,
     pub jump: Option<Vec<String>>,
-    pub env: BTreeMap<String, String>,
+    pub env: BTreeMap<String, EnvVar>,
     pub startup_snippet: Option<String>,
     pub tags: Vec<String>,
     pub terminal: Option<TerminalForm>,
@@ -243,7 +366,7 @@ pub struct FolderSettingsForm {
     /// Sign in with the username only; excludes `identity`.
     pub no_identity: bool,
     pub jump: Option<Vec<String>>,
-    pub env: Option<BTreeMap<String, String>>,
+    pub env: Option<BTreeMap<String, EnvVar>>,
     pub startup_snippet: Option<String>,
     pub terminal: Option<TerminalForm>,
     /// Run the read-only OS probe on connect: `None` inherits (nearest folder, then Settings).
@@ -519,7 +642,7 @@ impl AppState {
                 identity: h.identity.map(|i| i.to_string()),
                 no_identity: h.no_identity,
                 jump: strs(&h.jump),
-                env: h.env.clone(),
+                env: load_env(&h.env),
                 startup_snippet: h.startup_snippet.map(|i| i.to_string()),
                 tags: h.tags.clone(),
                 terminal: h.terminal.clone().map(Into::into),
@@ -554,6 +677,7 @@ impl AppState {
             return Err(AppError::invalid("label and hostname are required"));
         }
         check_proxy(&form.proxy, form.no_proxy)?;
+        check_env(&form.env)?;
         self.with(|u| {
             // An edit of a host deleted meanwhile (a stale editor) must not re-create it; checked
             // first, so that is the error even when its refs went with it.
@@ -565,11 +689,13 @@ impl AppState {
             // The form never carries the one-time-code config; it has its own commands.
             let totp = u.vault.host(id).and_then(|h| h.totp.clone());
             let old_proxy = u.vault.host(id).and_then(|h| h.proxy.clone());
+            let old_env = u.vault.host(id).map(|h| h.env.clone());
             let label = form.label.clone();
             u.vault.batch(
                 |_| format!("host: save {label}"),
                 |v| {
                     let (proxy, stale) = store_proxy(v, &u.keys, form.proxy, old_proxy.as_ref())?;
+                    let (env, stale_env) = store_env(v, &u.keys, form.env, old_env.as_ref())?;
                     v.put_host(
                         &folder,
                         Host {
@@ -585,7 +711,7 @@ impl AppState {
                             proxy,
                             no_proxy: form.no_proxy,
                             jump,
-                            env: form.env,
+                            env,
                             startup_snippet,
                             tags: form.tags,
                             terminal: form.terminal.map(Into::into),
@@ -593,7 +719,7 @@ impl AppState {
                             agent_forward: form.agent_forward,
                         },
                     )?;
-                    if let Some(s) = stale {
+                    for s in stale.into_iter().chain(stale_env) {
                         v.delete_secret(s)?;
                     }
                     Ok(())
@@ -713,7 +839,7 @@ impl AppState {
                 identity: s.identity.map(|i| i.to_string()),
                 no_identity: s.no_identity,
                 jump: strs(&s.jump),
-                env: s.env,
+                env: s.env.as_ref().map(load_env),
                 startup_snippet: s.startup_snippet.map(|i| i.to_string()),
                 terminal: s.terminal.map(Into::into),
                 detect_os: s.detect_os,
@@ -733,14 +859,18 @@ impl AppState {
         let jump = ids(form.jump)?;
         let startup_snippet = opt_id(form.startup_snippet)?;
         check_proxy(&form.proxy, form.no_proxy)?;
+        form.env.as_ref().map(check_env).transpose()?;
         self.with(|u| {
             check_refs(&u.vault, identity, &jump, startup_snippet)?;
             let totp = u.vault.folder_settings(&path).and_then(|s| s.totp.clone());
             let old_proxy = u.vault.folder_settings(&path).and_then(|s| s.proxy.clone());
+            let old_env = u.vault.folder_settings(&path).and_then(|s| s.env.clone());
             u.vault.batch(
                 |_| "folder: settings".to_string(),
                 |v| {
                     let (proxy, stale) = store_proxy(v, &u.keys, form.proxy, old_proxy.as_ref())?;
+                    let (env, stale_env) =
+                        store_env(v, &u.keys, form.env.unwrap_or_default(), old_env.as_ref())?;
                     v.put_folder_settings(
                         &path,
                         FolderSettings {
@@ -750,20 +880,43 @@ impl AppState {
                             proxy,
                             no_proxy: form.no_proxy,
                             jump,
-                            env: form.env,
+                            env: (!env.is_empty()).then_some(env),
                             startup_snippet,
                             terminal: form.terminal.map(Into::into),
                             detect_os: form.detect_os,
                             agent_forward: form.agent_forward,
                         },
                     )?;
-                    if let Some(s) = stale {
+                    for s in stale.into_iter().chain(stale_env) {
                         v.delete_secret(s)?;
                     }
                     Ok(())
                 },
             )?;
             Ok(())
+        })
+    }
+
+    /// The plain text of one sealed variable `owner` sets itself (P94: Reveal and Copy).
+    pub fn reveal_env_value(&self, owner: EnvOwner, id: String) -> Result<String> {
+        enum Owner {
+            Host(EntityId),
+            Folder(FolderPath),
+        }
+        let id = parse_id(&id)?;
+        let owner = match owner {
+            EnvOwner::Host(h) => Owner::Host(parse_id(&h)?),
+            EnvOwner::Folder(f) => Owner::Folder(folder(f)?),
+        };
+        self.with(|u| {
+            let env = match &owner {
+                Owner::Host(h) => u.vault.host(*h).map(|h| &h.env),
+                Owner::Folder(f) => u.vault.folder_settings(f).and_then(|s| s.env.as_ref()),
+            };
+            if !env.is_some_and(|e| e.values().any(|v| v.sealed_id() == Some(id))) {
+                return Err(AppError::not_found("sealed value"));
+            }
+            Ok(u.vault.get_secret(id, &u.keys)?.expose_secret().to_string())
         })
     }
 
@@ -989,6 +1142,24 @@ pub async fn rename_folder(
     name: String,
 ) -> Result<()> {
     blocking(state.inner(), move |s| s.rename_folder(from, name)).await
+}
+
+/// The plain text of a sealed variable the host or folder sets itself (P94: Reveal and Copy).
+#[tauri::command]
+#[specta::specta]
+pub async fn reveal_env_value(
+    state: State<'_, Arc<AppState>>,
+    owner: EnvOwner,
+    id: String,
+) -> Result<String> {
+    blocking(state.inner(), move |s| s.reveal_env_value(owner, id)).await
+}
+
+/// Whether `name` is allowed for a new or renamed folder (core's strict rule); the error says why not.
+#[tauri::command]
+#[specta::specta]
+pub fn check_folder_name(name: String) -> Result<()> {
+    Ok(hopline_core::vault::paths::validate_new_segment(&name)?)
 }
 
 /// Deletes a folder with its hosts, nested folders, their secrets and tunnels, as one commit.
@@ -1574,6 +1745,183 @@ mod tests {
         assert!(s
             .with(|u| Ok(u.vault.get_secret(sec2, &u.keys).is_err()))
             .unwrap());
+    }
+
+    fn plain(v: &str) -> EnvVar {
+        EnvVar {
+            value: Some(v.into()),
+            sealed: false,
+            keep: None,
+        }
+    }
+    fn seal_new(v: &str) -> EnvVar {
+        EnvVar {
+            value: Some(v.into()),
+            sealed: true,
+            keep: None,
+        }
+    }
+    fn keep(id: &str) -> EnvVar {
+        EnvVar {
+            value: None,
+            sealed: true,
+            keep: Some(id.into()),
+        }
+    }
+
+    /// P94: a sealed variable is sealed on save, comes back as an id only, survives a rename,
+    /// is revealed only for its owner, and its secret goes when replaced, unsealed or removed.
+    #[tokio::test]
+    async fn sealed_env_is_sealed_kept_renamed_and_cleaned_up() {
+        let (d, s) = unlocked().await;
+        let mut f = host_form("db");
+        f.env = BTreeMap::from([
+            ("LANG".into(), plain("C")),
+            ("DB_PASSWORD".into(), seal_new("s3cret-value")),
+        ]);
+        let id = s.save_host(f.clone()).unwrap();
+        let back = s.get_host(id.clone()).unwrap().env;
+        assert_eq!(back["LANG"].value.as_deref(), Some("C"));
+        let pw = &back["DB_PASSWORD"];
+        assert!(pw.sealed && pw.value.is_none());
+        let sec = pw.keep.clone().unwrap();
+        let reveal = |o: EnvOwner, i: &str| s.reveal_env_value(o, i.into());
+        assert_eq!(
+            reveal(EnvOwner::Host(id.clone()), &sec).unwrap(),
+            "s3cret-value"
+        );
+        let file = walkdir_find(d.path(), "hosts")
+            .unwrap()
+            .join("prod/db.toml");
+        let text = std::fs::read_to_string(file).unwrap();
+        assert!(!text.contains("s3cret"), "{text}");
+
+        // Renamed with its keep: same secret. Another host can't reveal or keep it.
+        f.id = Some(id.clone());
+        f.env = BTreeMap::from([("PGPASSWORD".into(), keep(&sec))]);
+        s.save_host(f.clone()).unwrap();
+        let back = s.get_host(id.clone()).unwrap().env;
+        assert_eq!(back.keys().collect::<Vec<_>>(), ["PGPASSWORD"]);
+        assert_eq!(back["PGPASSWORD"].keep.as_deref(), Some(sec.as_str()));
+        let other = s.save_host(host_form("other")).unwrap();
+        assert_eq!(
+            reveal(EnvOwner::Host(other.clone()), &sec)
+                .unwrap_err()
+                .kind,
+            "NotFound"
+        );
+        let mut g = host_form("other");
+        g.id = Some(other);
+        g.env = BTreeMap::from([("X".into(), keep(&sec))]);
+        assert_eq!(s.save_host(g).unwrap_err().kind, "InvalidInput");
+
+        // Replaced: a new secret, the old one deleted.
+        f.env = BTreeMap::from([("PGPASSWORD".into(), seal_new("next"))]);
+        s.save_host(f.clone()).unwrap();
+        let sec2 = s.get_host(id.clone()).unwrap().env["PGPASSWORD"]
+            .keep
+            .clone()
+            .unwrap();
+        assert_ne!(sec2, sec);
+        assert_eq!(
+            reveal(EnvOwner::Host(id.clone()), &sec).unwrap_err().kind,
+            "NotFound"
+        );
+        let gone = |i: &str| {
+            s.with(|u| Ok(u.vault.get_secret(parse_id(i)?, &u.keys).is_err()))
+                .unwrap()
+        };
+        assert!(gone(&sec));
+
+        // Unsealed: stored as plain text, the secret deleted.
+        f.env = BTreeMap::from([("PGPASSWORD".into(), plain("next"))]);
+        s.save_host(f.clone()).unwrap();
+        assert!(gone(&sec2));
+        assert_eq!(
+            s.get_host(id).unwrap().env["PGPASSWORD"].value.as_deref(),
+            Some("next")
+        );
+    }
+
+    #[tokio::test]
+    async fn env_is_validated() {
+        let (_d, s) = unlocked().await;
+        let bad = |env: BTreeMap<String, EnvVar>| {
+            let mut f = host_form("v");
+            f.env = env;
+            s.save_host(f).unwrap_err().kind
+        };
+        assert_eq!(
+            bad(BTreeMap::from([("1X".into(), plain("a"))])),
+            "InvalidInput"
+        );
+        let none = EnvVar {
+            value: None,
+            sealed: false,
+            keep: None,
+        };
+        assert_eq!(bad(BTreeMap::from([("A".into(), none)])), "InvalidInput");
+        let id = EntityId::new().to_string();
+        assert_eq!(
+            bad(BTreeMap::from([
+                ("A".into(), keep(&id)),
+                ("B".into(), keep(&id))
+            ])),
+            "InvalidInput"
+        );
+        assert_eq!(
+            bad(BTreeMap::from([("A".into(), keep(&id))])),
+            "InvalidInput"
+        );
+    }
+
+    #[tokio::test]
+    async fn folder_sealed_env_roundtrips_and_reveals() {
+        let (_d, s) = unlocked().await;
+        let fs = FolderSettingsForm {
+            env: Some(BTreeMap::from([("API_KEY".into(), seal_new("k-123"))])),
+            ..Default::default()
+        };
+        s.save_folder_settings(vec!["prod".into()], fs).unwrap();
+        let got = s
+            .get_folder_settings(vec!["prod".into()])
+            .unwrap()
+            .env
+            .unwrap();
+        let sec = got["API_KEY"].keep.clone().unwrap();
+        assert!(got["API_KEY"].value.is_none());
+        assert_eq!(
+            s.reveal_env_value(EnvOwner::Folder(vec!["prod".into()]), sec.clone())
+                .unwrap(),
+            "k-123"
+        );
+        // Emptied: no env table and the secret deleted.
+        let empty = FolderSettingsForm {
+            env: Some(BTreeMap::new()),
+            ..Default::default()
+        };
+        s.save_folder_settings(vec!["prod".into()], empty).unwrap();
+        assert!(s
+            .get_folder_settings(vec!["prod".into()])
+            .unwrap()
+            .env
+            .is_none());
+        assert_eq!(
+            s.reveal_env_value(EnvOwner::Folder(vec!["prod".into()]), sec)
+                .unwrap_err()
+                .kind,
+            "NotFound"
+        );
+    }
+
+    #[test]
+    fn check_folder_name_uses_the_strict_rule() {
+        assert!(check_folder_name("prod".into()).is_ok());
+        let e = check_folder_name("aux".into()).unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
+        assert!(e.message.contains("Windows reserves"), "{}", e.message);
+        assert!(check_folder_name("a/b".into()).is_err());
+        assert!(check_folder_name("name.".into()).is_err());
     }
 
     #[tokio::test]

@@ -48,6 +48,10 @@ export const commands = {
 	moveFolder: (from: string[], toParent: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_folder", { from, toParent }, options),
 	/**  Renames folder `from` to `name` in its parent (hosts, settings and tunnels with it). */
 	renameFolder: (from: string[], name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_folder", { from, name }, options),
+	/**  Whether `name` is allowed for a new or renamed folder (core's strict rule); the error says why not. */
+	checkFolderName: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("check_folder_name", { name }, options),
+	/**  The plain text of a sealed variable the host or folder sets itself (P94: Reveal and Copy). */
+	revealEnvValue: (owner: EnvOwner, id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("reveal_env_value", { owner, id }, options),
 	/**  Deletes hosts (the selection), with their own secrets and tunnels, as one commit. */
 	deleteHosts: (ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_hosts", { ids }, options),
 	/**  Deletes a folder with its hosts, nested folders, their secrets and tunnels, as one commit. */
@@ -230,6 +234,20 @@ export type EntryKindDto = { type: "File" } | { type: "Dir" } |
 	to_dir: boolean,
 } } | { type: "Other" };
 
+/**  Whose variables: a host's own, or a folder's (root is empty). */
+export type EnvOwner = { type: "Host"; value: string } | { type: "Folder"; value: string[] };
+
+/**
+ *  One variable in an editor. Plain: `value` is the text. Sealed (P94): `value` is sealed on save,
+ *  or with no `value` the stored secret `keep` names stays (it follows the row through a rename);
+ *  on load a sealed variable has no `value`, only `keep`. No derived Debug: it can hold a secret.
+ */
+export type EnvVar = {
+	value: string | null,
+	sealed: boolean,
+	keep: string | null,
+};
+
 /**
  *  How an extension command ended. `stdout` is lossy UTF-8 of stdout and stderr together, at most
  *  4 MiB (untrusted remote text); `exit` is `None` when it was killed or its output cut.
@@ -264,7 +282,7 @@ export type FolderSettingsForm = {
 	/**  Sign in with the username only; excludes `identity`. */
 	no_identity: boolean,
 	jump: string[] | null,
-	env: { [key in string]: string } | null,
+	env: { [key in string]: EnvVar } | null,
 	startup_snippet: string | null,
 	terminal: TerminalForm | null,
 	/**  Run the read-only OS probe on connect: `None` inherits (nearest folder, then Settings). */
@@ -289,7 +307,7 @@ export type HostForm = {
 	/**  Sign in with the username only; excludes `identity`. */
 	no_identity: boolean,
 	jump: string[] | null,
-	env: { [key in string]: string },
+	env: { [key in string]: EnvVar },
 	startup_snippet: string | null,
 	tags: string[],
 	terminal: TerminalForm | null,

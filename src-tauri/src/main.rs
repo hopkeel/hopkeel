@@ -46,6 +46,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             hosts::move_host,
             hosts::move_folder,
             hosts::rename_folder,
+            hosts::check_folder_name,
+            hosts::reveal_env_value,
             hosts::delete_hosts,
             hosts::delete_folder,
             hosts::copy_entries,

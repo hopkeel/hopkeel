@@ -131,9 +131,9 @@ fn host_overrides_folder_jump() {
 #[test]
 fn env_merges_child_wins() {
     let (_d, mut v) = new_vault();
-    let env = |kv: &[(&str, &str)]| -> BTreeMap<String, String> {
+    let env = |kv: &[(&str, &str)]| -> BTreeMap<String, EnvValue> {
         kv.iter()
-            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .map(|(k, v)| (k.to_string(), (*v).into()))
             .collect()
     };
     set_folder(
@@ -892,7 +892,7 @@ fn commits(d: &Path) -> (usize, String) {
 
 fn env_settings(k: &str, val: &str) -> FolderSettings {
     FolderSettings {
-        env: Some(BTreeMap::from([(k.to_string(), val.to_string())])),
+        env: Some(BTreeMap::from([(k.to_string(), val.into())])),
         ..Default::default()
     }
 }
@@ -986,9 +986,9 @@ fn inheritance_follows_folder() {
     v.move_folder(&folder(&["p1", "s"]), &folder(&["p2"]))
         .unwrap();
     let after = env(&v);
-    assert_eq!(after.get("S").map(String::as_str), Some("x"));
-    assert_eq!(before.get("P").map(String::as_str), Some("one"));
-    assert_eq!(after.get("P").map(String::as_str), Some("two"));
+    assert_eq!(after.get("S"), Some(&"x".into()));
+    assert_eq!(before.get("P"), Some(&"one".into()));
+    assert_eq!(after.get("P"), Some(&"two".into()));
     // Equal parent chains: resolves the same.
     set_folder(&mut v, &["p3"], env_settings("P", "two"));
     let before = env(&v);
@@ -1418,6 +1418,103 @@ mod copy {
         for pw in [b.proxy.unwrap().password, s.proxy.unwrap().password] {
             assert!(v.get_secret(pw.unwrap(), &ks).is_err());
         }
+    }
+
+    fn sealed(id: EntityId) -> EnvValue {
+        EnvValue::Sealed { sealed: id }
+    }
+
+    #[test]
+    fn sealed_env_value_round_trips_and_stays_out_of_the_host_file() {
+        let (d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        let mut h = host("Db");
+        let id = seal(&mut v, &ks, "hunter2-sealed");
+        h.env.insert("DB_PASSWORD".into(), sealed(id));
+        h.env.insert("LANG".into(), "C".into());
+        v.put_host(&folder(&["prod"]), h.clone()).unwrap();
+        let v = Vault::open(d.path()).unwrap();
+        assert_eq!(v.host(h.id).unwrap().env, h.env);
+        assert_eq!(
+            v.get_secret(id, &ks).unwrap().expose_secret(),
+            "hunter2-sealed"
+        );
+        let file = fs::read_to_string(d.path().join("hosts/prod/db.toml")).unwrap();
+        assert!(!file.contains("hunter2"), "{file}");
+        assert!(file.contains(&id.to_string()), "{file}");
+    }
+
+    #[test]
+    fn env_resolves_per_name_sealed_or_plain_nearest_wins() {
+        let (_d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        let (x, y) = (seal(&mut v, &ks, "x"), seal(&mut v, &ks, "y"));
+        set_folder(
+            &mut v,
+            &["prod"],
+            FolderSettings {
+                env: Some(BTreeMap::from([
+                    ("X".to_string(), "folder".into()),
+                    ("Y".to_string(), sealed(y)),
+                ])),
+                ..Default::default()
+            },
+        );
+        let mut h = host("H");
+        h.env = BTreeMap::from([
+            ("X".to_string(), sealed(x)),
+            ("Y".to_string(), "host".into()),
+        ]);
+        v.put_host(&folder(&["prod"]), h.clone()).unwrap();
+        let env = v.resolve_host(h.id).unwrap().env;
+        assert_eq!(env["X"], sealed(x));
+        assert_eq!(env["Y"], EnvValue::from("host"));
+    }
+
+    #[test]
+    fn copy_reseals_env_values_and_deletes_remove_them() {
+        let (d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        let mut h = host("Web");
+        let hid = seal(&mut v, &ks, "host-token");
+        h.env.insert("TOKEN".into(), sealed(hid));
+        v.put_host(&folder(&["prod"]), h.clone()).unwrap();
+        let fid = seal(&mut v, &ks, "folder-token");
+        set_folder(
+            &mut v,
+            &["prod"],
+            FolderSettings {
+                env: Some(BTreeMap::from([("API_KEY".to_string(), sealed(fid))])),
+                ..Default::default()
+            },
+        );
+        v.copy_entries(&[], &[folder(&["prod"])], &folder(&["infra"]), &ks)
+            .unwrap();
+        let mut v = Vault::open(d.path()).unwrap();
+        let c = at(&v, &folder(&["infra", "prod"])).pop().unwrap();
+        let nh = c.env["TOKEN"].sealed_id().unwrap();
+        assert_ne!(nh, hid);
+        assert_eq!(v.get_secret(nh, &ks).unwrap().expose_secret(), "host-token");
+        let nf = v
+            .folder_settings(&folder(&["infra", "prod"]))
+            .unwrap()
+            .env
+            .as_ref()
+            .unwrap()["API_KEY"]
+            .sealed_id()
+            .unwrap();
+        assert_ne!(nf, fid);
+        assert_eq!(
+            v.get_secret(nf, &ks).unwrap().expose_secret(),
+            "folder-token"
+        );
+
+        v.delete_hosts(&[c.id]).unwrap();
+        assert!(v.get_secret(nh, &ks).is_err());
+        assert!(v.get_secret(hid, &ks).is_ok());
+        v.delete_folder(&folder(&["prod"])).unwrap();
+        assert!(v.get_secret(hid, &ks).is_err() && v.get_secret(fid, &ks).is_err());
+        assert!(v.get_secret(nf, &ks).is_ok());
     }
 
     #[test]

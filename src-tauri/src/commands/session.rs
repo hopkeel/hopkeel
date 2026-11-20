@@ -4,7 +4,7 @@ use std::future::Future;
 use std::sync::{Arc, Mutex};
 
 use hopline_core::model::KnownHostEntry;
-use hopline_core::model::TerminalPrefs;
+use hopline_core::model::{EnvValue, TerminalPrefs};
 use hopline_core::ssh::chain::build_hops;
 use hopline_core::ssh::known_hosts::KnownHosts;
 use hopline_core::ssh::os_detect::OsInfo;
@@ -13,6 +13,7 @@ use hopline_core::ssh::{
     PtyRequest, ResolvedAuth, ShellEvent,
 };
 use hopline_core::CoreError;
+use secrecy::SecretString;
 use serde::Serialize;
 use specta::Type;
 use tauri::ipc::Channel;
@@ -298,7 +299,7 @@ enum Target {
 struct Prepared {
     hops: Vec<Hop>,
     terminal: Option<TerminalPrefs>,
-    env: BTreeMap<String, String>,
+    env: BTreeMap<String, SecretString>,
     known: KnownHosts,
     /// The host's or a folder's OS-probe override; `None` leaves it to the app setting.
     detect_os: Option<bool>,
@@ -555,7 +556,24 @@ impl AppState {
             Target::Host(id) => {
                 let r = u.vault.resolve_host(*id)?;
                 let hops = build_hops(&u.vault, &u.keys, *id, log)?;
-                Ok((hops, r.terminal, r.env, r.detect_os, r.agent_forward))
+                // Sealed values are opened here and set like plain ones (P94); never logged.
+                let mut env = BTreeMap::new();
+                for (k, v) in r.env {
+                    match v {
+                        EnvValue::Plain(s) => {
+                            env.insert(k, SecretString::from(s));
+                        }
+                        EnvValue::Sealed { sealed } => match u.vault.get_secret(sealed, &u.keys) {
+                            Ok(s) => {
+                                env.insert(k, s);
+                            }
+                            Err(_) => log.for_hop(hops.len().saturating_sub(1)).warn(format!(
+                                "variable {k} not set: its sealed value can't be read"
+                            )),
+                        },
+                    }
+                }
+                Ok((hops, r.terminal, env, r.detect_os, r.agent_forward))
             }
             Target::Quick(user, host, port) => Ok((
                 vec![quick_hop(user, host, *port)],
