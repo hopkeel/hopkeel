@@ -1,14 +1,21 @@
-/* The Disk usage card (P105; Main.dc.html ext.disk, M2HostStats): one ring for all shown mounts, a segment per mount,
+/* The Disk usage card (P125, superseding P105; Main.dc.html ext.disk, M2HostStats): one ring for all shown mounts, a segment per mount,
  * and a bar per mount in its segment's colour. Hues stay clear of --warning and --danger, which mark levels. */
 .hs-disk {
   --hs-c0: var(--accent);
-  --hs-c1: #1fb5a3;
-  --hs-c2: #9b6cf0;
-  --hs-c3: #d65db1;
-  --hs-c4: #7cb342;
+  --hs-c1: #60a5fa;
+  --hs-c2: #a78bfa;
+  --hs-c3: #e879f9;
+  --hs-c4: #a3e635;
   display: flex;
   flex-direction: column;
   gap: 12px;
+}
+/* Indicator fills >= 3:1 on the light ground and surface, as tokens.css asks. */
+:root[data-theme="light"] .hs-disk {
+  --hs-c1: #2563eb;
+  --hs-c2: #7c3aed;
+  --hs-c3: #c026d3;
+  --hs-c4: #4d7c0f;
 }
 .hs-top {
   display: flex;
