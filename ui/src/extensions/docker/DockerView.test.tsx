@@ -15,6 +15,7 @@ import { host } from "../testManifest";
 import df from "./fixtures/df.txt?raw";
 import dfv from "./fixtures/dfv.txt?raw";
 import inspect from "./fixtures/inspect.txt?raw";
+import images from "./fixtures/images.txt?raw";
 import ps from "./fixtures/ps.txt?raw";
 import stats from "./fixtures/stats.txt?raw";
 import { refreshDocker, resetDocker } from "./useDocker";
@@ -27,7 +28,15 @@ vi.mock("../../bindings", async (orig: () => Promise<Record<string, unknown>>) =
 }));
 
 const out = (stdout: string, exit: number | null = 0) => ({ stdout, exit, truncated: false, warning: null });
-const READS: Record<string, string> = { ps, stats, system_df: df, df_verbose: dfv, inspect, logs: "line one\n" };
+const READS: Record<string, string> = {
+  ps,
+  stats,
+  system_df: df,
+  df_verbose: dfv,
+  inspect,
+  images,
+  logs: "line one\n",
+};
 const answer = (_r: unknown, _e: string, command: string) => Promise.resolve(out(READS[command] ?? ""));
 /** The calls of one row, as [command, args]. */
 const calls = (command: string) => exec.mock.calls.filter((c) => c[2] === command).map((c) => c[3] as string[]);
@@ -422,6 +431,7 @@ it("the local tab never runs sudo: the sudo option runs plain docker there, and 
   const ctx = { tabId: "L", hostId: null, backendId: "b9", route: null, local: true };
   render(<>{v?.render({ ...ctx, maximized: true })}</>);
   await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
+  expect(calls("images")).not.toHaveLength(0);
   expect(exec.mock.calls.every((c) => (c[3] as string[])[0] === "docker")).toBe(true);
   await userEvent.click(screen.getByRole("button", { name: "Open shell in app-worker-1" }));
   const opened = Object.values(useSessions.getState().sessions).filter((s) => s.target.local && s.initialInput);
@@ -444,4 +454,104 @@ it("a poll still in flight makes the next tick skip", async () => {
   await waitFor(() => expect(calls("ps")).toHaveLength(1));
   await act(() => vi.advanceTimersByTimeAsync(95_000));
   expect(calls("ps")).toHaveLength(1);
+});
+
+const imagesTab = async (max = false) => {
+  view(max);
+  await screen.findByText("app-api-1");
+  await userEvent.click(screen.getByRole("button", { name: "Images", pressed: false }));
+  return screen.getByRole("table", { name: "Images on this host" });
+};
+
+it("Images: Containers | Images; the table lists each image with who uses it (P104)", async () => {
+  const t = await imagesTab();
+  const rows = within(t).getAllByRole("row");
+  expect(
+    within(rows[0]!)
+      .getAllByRole("columnheader")
+      .map((h) => h.textContent),
+  ).toEqual(["REPOSITORY:TAG", "SIZE", "CREATED", "USED BY", ""]);
+  expect(rows[1]).toHaveTextContent(/^ghcr.io\/acme\/api:1.42.0412 MB4 days agoapp-api-1, app-migrate-1$/);
+  expect(rows[3]).toHaveTextContent("<none> · 7d1e0f3a9b2c612 MB3 weeks agoNot used");
+  expect(screen.getByRole("button", { name: "Containers", pressed: false })).toBeInTheDocument();
+});
+
+it("Images: an image in use has Remove greyed with why; ⋯ and right-click are the same list", async () => {
+  const t = await imagesTab();
+  await userEvent.click(within(t).getByRole("button", { name: "More actions for ghcr.io/acme/api:1.42.0" }));
+  await screen.findByRole("menu");
+  const dots = menuNames();
+  expect(dots).toEqual(["Copy ID", "Remove…"]);
+  const rm = screen.getByRole("menuitem", { name: "Remove…" });
+  expect(rm).toHaveAttribute("aria-disabled", "true");
+  expect(rm).toHaveAccessibleDescription("Used by 2 containers — remove them first");
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() =>
+    expect(screen.queryAllByRole("menu").filter((m) => !m.hasAttribute("data-closed"))).toHaveLength(0),
+  );
+  fireEvent.contextMenu(within(t).getAllByRole("row")[1]!);
+  await screen.findByRole("menu", { name: /ghcr.io\/acme\/api:1.42.0$/ });
+  expect(menuNames()).toEqual(dots);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Remove…" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(calls("image_rm")).toEqual([]);
+});
+
+it("Images: Remove… confirms with the size and id, runs image rm on the id, then reads the list again", async () => {
+  const t = await imagesTab();
+  const before = calls("images").length;
+  fireEvent.contextMenu(within(t).getAllByRole("row")[2]!);
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Remove…" }));
+  const dlg = await screen.findByRole("dialog", { name: "Remove image ghcr.io/acme/api:1.41.2?" });
+  expect(dlg).toHaveTextContent("398 MB · ID 3c1f8e0a7b92. No container uses it.");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Remove image" }));
+  await waitFor(() => expect(calls("image_rm")).toEqual([["docker", "3c1f8e0a7b92"]]));
+  await waitFor(() => expect(calls("images").length).toBeGreaterThan(before));
+});
+
+it("Images: Remove unused images… previews what goes and the space it frees, then prunes images only", async () => {
+  await imagesTab();
+  await userEvent.click(screen.getByRole("button", { name: "Remove unused images…" }));
+  const dlg = await screen.findByRole("dialog", { name: "Remove unused images?" });
+  expect(dlg).toHaveTextContent("Removes 4 images not used by any container · frees 1.1 GB");
+  const list = within(dlg).getByRole("list", { name: "Images to remove" });
+  expect(
+    within(list)
+      .getAllByRole("listitem")
+      .map((l) => l.textContent),
+  ).toEqual([
+    "ghcr.io/acme/api:1.41.2398 MB",
+    "<none> · 7d1e0f3a9b2c612 MB",
+    "redis:7.4-alpine41.2 MB",
+    "containrrr/watchtower:latest15.6 MB",
+  ]);
+  expect(calls("prune")).toEqual([]);
+  await userEvent.click(within(dlg).getByRole("button", { name: "Remove 4 images" }));
+  await waitFor(() => expect(calls("prune")).toEqual([["docker", "image prune -a -f"]]));
+});
+
+it("Images: none at all is an empty state; a failed list says so and the containers still show", async () => {
+  READS.images = "";
+  view();
+  await screen.findByText("app-api-1");
+  await userEvent.click(screen.getByRole("button", { name: "Images", pressed: false }));
+  expect(await screen.findByText("No images")).toBeInTheDocument();
+  READS.images = images;
+});
+
+it("Images: a list that fails to read leaves the containers and says so", async () => {
+  exec.mockImplementation((r: unknown, e: string, command: string) =>
+    command === "images" ? Promise.resolve(out("boom", 1)) : answer(r, e, command),
+  );
+  view();
+  await screen.findByText("app-api-1");
+  await userEvent.click(screen.getByRole("button", { name: "Images", pressed: false }));
+  expect(await screen.findByText("Could not list the images")).toBeInTheDocument();
+});
+
+it("the Containers card counts images", async () => {
+  act(() => setHidden(["docker.containers"], false));
+  const s = Object.values(useSessions.getState().sessions)[0]!;
+  render(<Rail tabId="s1" hostId="h1" session={s} />);
+  expect(await screen.findByText("5 images")).toBeInTheDocument();
 });

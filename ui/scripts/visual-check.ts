@@ -55,6 +55,16 @@ const SCENES: [string, number, number, string?][] = [
   ["status-keys", 1400, 820],
   ["docker-logs", 1400, 820],
   ["fields", 1400, 820],
+  // Task D: Docker images (P104) and the Disk usage card (P105).
+  ["images-remote", 1400, 820],
+  ["images-local", 1400, 820],
+  ["images-rm", 1400, 820],
+  ["images-prune", 1400, 820],
+  ["images-empty", 1400, 820],
+  ...["ok", "warn", "crit"].flatMap((l): [string, number, number][] => [
+    [`disk-${l}-1`, 1400, 820],
+    [`disk-${l}-5`, 1400, 820],
+  ]),
   ["toasts", 1400, 820],
   // P92: overlays stay on whole pixels at an odd window size too (FRACTIONAL at more than one size).
   ["flyover-discard", 1367, 769],

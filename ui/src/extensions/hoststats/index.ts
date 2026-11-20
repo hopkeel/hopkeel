@@ -1,5 +1,5 @@
 import type { ExtensionManifest } from "../types";
-import { diskCard, ID, memoryCard, processesCard } from "./cards";
+import { diskCard, ID, memoryCard, processesCard, WARN } from "./cards";
 
 export const HOST_STATS: ExtensionManifest = {
   id: ID,
@@ -23,7 +23,7 @@ export const HOST_STATS: ExtensionManifest = {
       ],
       default: "60",
     },
-    { key: "warn", label: "Warn at disk use", kind: "percent", default: 80, min: 50, max: 99 },
+    { key: "warn", label: "Warn at disk use", kind: "percent", ...WARN },
   ],
   railCards: [diskCard, memoryCard, processesCard],
 };

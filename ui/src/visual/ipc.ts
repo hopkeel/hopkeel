@@ -3,6 +3,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { HostSummary, LocalInfo, RemoteEntryDto, TunnelDto } from "../bindings";
 import df from "../extensions/docker/fixtures/df.txt?raw";
+import images from "../extensions/docker/fixtures/images.txt?raw";
 import dfv from "../extensions/docker/fixtures/dfv.txt?raw";
 import inspect from "../extensions/docker/fixtures/inspect.txt?raw";
 import ps from "../extensions/docker/fixtures/ps.txt?raw";
@@ -16,8 +17,31 @@ const DOCKER_OUT: Record<string, string> = {
   system_df: df,
   df_verbose: dfv,
   inspect,
+  images,
   logs: "10:01:58  INFO  job queue=emails picked=24 ok=24 failed=0\n10:02:03  WARN  thumbs: source image too large\n",
 };
+
+/** Task D: the probe with its df section swapped for the scene's mounts (disk-<level>-<count>), the fullest at the
+ * scene's level: 41% normal, 86% warn, 97% critical; the others below it. */
+function diskProbe(scene: string): string {
+  const [, level, count] = scene.split("-");
+  const top = level === "crit" ? 97 : level === "warn" ? 86 : 41;
+  const mounts: [string, number, number][] = [
+    ["/var/lib/postgresql", top, 524288000],
+    ["/", 45, 41943040],
+    ["/boot", 23, 1048576],
+    ["/home", 12, 209715200],
+    ["/srv/backups/nightly", 8, 1073741824],
+  ].slice(0, Number(count)) as [string, number, number][];
+  const rows = mounts.map(
+    ([m, p, kb], i) =>
+      `/dev/sd${"abcde"[i]}1 ${kb} ${Math.round((kb * p) / 100)} ${kb - Math.round((kb * p) / 100)} ${p}% ${m}`,
+  );
+  return probe.replace(
+    /@@df\n[^@]*/,
+    `@@df\nFilesystem 1024-blocks Used Available Capacity Mounted on\n${rows.join("\n")}\n`,
+  );
+}
 
 const DOCKER_DENIED =
   "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: " +
@@ -333,6 +357,9 @@ const M2_SCENES = [
   "local-tab-docker",
   "local-tab-docker-missing",
   "local-tab-docker-denied",
+  // Task D: Docker images and the Disk usage card.
+  ...["images-remote", "images-local", "images-rm", "images-prune", "images-empty"],
+  ...["ok", "warn", "crit"].flatMap((l) => [`disk-${l}-1`, `disk-${l}-5`]),
   // Task K: the palette over db-1's terminal.
   "palette",
   "palette-mid",
@@ -477,6 +504,10 @@ mockIPC(
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       const stdout = typeof a.command === "string" ? (DOCKER_OUT[a.command] ?? "") : "";
       // Task L: this computer without Docker (the runner's missing program), and with its socket refused.
+      if (a.command === "images" && SCENE === "images-empty")
+        return { stdout: "", exit: 0, truncated: false, warning: null };
+      if (a.command === "probe" && SCENE.startsWith("disk-"))
+        return { stdout: diskProbe(SCENE), exit: 0, truncated: false, warning: null };
       if (a.command === "ps" && SCENE === "local-tab-docker-missing")
         return { stdout: "docker: command not found\n", exit: 127, truncated: false, warning: null };
       if (a.command === "ps" && SCENE === "local-tab-docker-denied")

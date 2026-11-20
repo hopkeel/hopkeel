@@ -17,6 +17,8 @@ export type RailCard = {
   /** Short text in the header, shown even when collapsed. A node (an extension's ask prompt) shows beside the
    * header only while the card is collapsed or has no body. */
   summary?: (ctx: RailCardCtx) => ReactNode;
+  /** The text summary's colour when it is a warning (the disk card past its warn level, P105); plain otherwise. */
+  summaryTone?: (ctx: RailCardCtx) => "warn" | "danger" | null;
   /** Show the summary only while collapsed (it repeats a body row). */
   summaryWhenCollapsed?: boolean;
   /** Returning null hides the card, unless it has a summary: then it shows as its header alone. */

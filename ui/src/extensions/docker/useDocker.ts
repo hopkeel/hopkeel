@@ -7,14 +7,16 @@ import { useExtVersion } from "../prefs";
 import { extensionSignal, useExtensionPrefs } from "../registry";
 import { DOCKER_CMDS, parseDf, parsePs, parseStats, type Container, type Df, type Usage } from "./parse";
 import { remoteText } from "../../app/remoteText";
+import { parseImages, type Image } from "./images";
 
 export const ID = "docker";
-/** One host's last poll: no Docker (ps exited 127), its socket refused, an error, or its containers, usage and disk use. */
+/** One host's last poll: no Docker (ps exited 127), its socket refused, an error, or its containers, usage, disk use
+ * and images (null when the image list could not be read: the containers still show). */
 export type Snapshot =
   | { kind: "missing" }
   | { kind: "denied" }
   | { kind: "error"; message: string }
-  | { kind: "ok"; containers: Container[]; usage: Map<string, Usage>; df: Df | null };
+  | { kind: "ok"; containers: Container[]; usage: Map<string, Usage>; df: Df | null; images: Image[] | null };
 
 /** Latest poll by backend session id (container lists and sizes only: inspect, env and logs stay in component state). */
 const results = new Map<string, Snapshot>();
@@ -58,8 +60,18 @@ async function poll(key: string, prefix: string, ms: number, sig: AbortSignal, f
     const ps = await exec(key, "ps", [prefix]);
     if (ps.exit !== 0) snap = psFailed(ps, prefix);
     else {
-      const [st, df] = await Promise.all([exec(key, "stats", [prefix]), exec(key, "system_df", [prefix])]);
-      snap = { kind: "ok", containers: parsePs(ps.stdout), usage: parseStats(st.stdout), df: parseDf(df.stdout) };
+      const [st, df, im] = await Promise.all([
+        exec(key, "stats", [prefix]),
+        exec(key, "system_df", [prefix]),
+        exec(key, "images", [prefix]).catch(() => null),
+      ]);
+      snap = {
+        kind: "ok",
+        containers: parsePs(ps.stdout),
+        usage: parseStats(st.stdout),
+        df: parseDf(df.stdout),
+        images: im?.exit === 0 ? parseImages(im.stdout) : null,
+      };
     }
   } catch (err) {
     snap = { kind: "error", message: errText(err) };

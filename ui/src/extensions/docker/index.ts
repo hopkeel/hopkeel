@@ -8,9 +8,9 @@ export const DOCKER: ExtensionManifest = {
   name: "Docker",
   version: "1.0.0",
   publisher: "Hopline",
-  blurb: "Compose projects, containers, logs, clean up",
+  blurb: "Compose projects, containers, images, logs, clean up",
   permissions: [
-    "Runs docker commands on the host over your SSH session: lists containers, their usage and disk use, and runs the actions you choose (start, stop, restart, remove, compose up/restart/pull/down, prune).",
+    "Runs docker commands on the host over your SSH session: lists containers, their usage and disk use, and images, and runs the actions you choose (start, stop, restart, remove, compose up/restart/pull/down, remove an image, prune).",
     "Reads container logs (the last 500 lines) and environment (values hidden until you reveal one).",
     "On the This device tab the same docker commands run on this computer, as fixed programs with no shell and never with sudo (not yet on Windows).",
     "Runs only while the Docker view or its card is showing and its tab is the active one.",

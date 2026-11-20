@@ -7,6 +7,7 @@ import { splitPane } from "../features/panes/panes";
 import { unregisterRailCard } from "../features/rail/cards";
 import { setHidden } from "../features/rail/prefs";
 import { addView, togglePane } from "../features/sidepane/useSidePane";
+import { setWhere } from "../extensions/prefs";
 import { useRuns, type HostRun } from "../features/snippets/runs";
 import { cancelReconnect } from "../state/reconnect";
 import { useSessions, type Session } from "../state/sessions";
@@ -635,6 +636,60 @@ function palette(scene: string): Scene {
   };
 }
 
+// ── Task D (P104): Docker's Images list, remote (prod-db) and on This device, its two confirms, and an empty list ──
+function images(scene: string): Scene {
+  const local = scene === "images-local";
+  let id: string;
+  if (local) id = st().open({ local: true });
+  else {
+    // The board's host; Docker runs on every host here (its default is hosts tagged #docker).
+    setWhere("docker", { mode: "all" });
+    id = st().open({ hostId: "h-prod-db" }, "prod-db");
+    up(id, ["bastion-eu", "db-jump", "prod-db"]);
+  }
+  useUi.setState({ railOpen: false });
+  const ctx = { tabId: id, hostId: local ? null : "h-prod-db", backendId: null, route: null };
+  togglePane(ctx);
+  addView(ctx, "docker.containers");
+  const tab = (then: () => void) =>
+    when<HTMLButtonElement>(".dk-listbar .seg button", (b) => (b.click(), then()), text("Images"));
+  return {
+    focus: id,
+    after: (ready) =>
+      tab(() => {
+        if (scene === "images-empty") return when(".dk-msg", () => settled(ready), text("No images"));
+        when(
+          ".dk-itr",
+          (row) => {
+            if (scene === "images-rm") {
+              rightClick(row);
+              return when<HTMLElement>(
+                "[role=menuitem]",
+                (mi) => (mi.click(), when(".dlg-actions", () => settled(ready))),
+                text("Remove…"),
+              );
+            }
+            if (scene === "images-prune")
+              return when<HTMLButtonElement>(
+                ".dk-listbar .sp-btn",
+                (b) => (b.click(), when(".dk-preview li", () => settled(ready))),
+                text("Remove unused"),
+              );
+            settled(ready);
+          },
+          scene === "images-rm" ? text("ghcr.io/acme/api:1.41.2") : undefined,
+        );
+      }),
+  };
+}
+
+// ── Task D (P105): the Disk usage card on the local tab's rail, normal, warn and critical, with 1 and 5 mounts ─────
+function disk(): Scene {
+  const id = st().open({ local: true });
+  useUi.setState({ railOpen: true });
+  return { focus: id, after: (ready) => when(".hs-disk .hs-bar", () => settled(ready)) };
+}
+
 /** The M2 scene for `scene`, or null for an older board's scene. */
 export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("tabs-overflow")) return tabsOverflow(scene);
@@ -653,5 +708,7 @@ export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("menu-")) return menus(scene);
   if (scene.startsWith("ed-")) return editors(scene);
   if (scene.startsWith("local-tab-")) return localTab(scene);
+  if (scene.startsWith("images-")) return images(scene);
+  if (scene.startsWith("disk-")) return disk();
   return null;
 }

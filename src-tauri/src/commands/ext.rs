@@ -92,6 +92,18 @@ pub static ALLOWED: &[Row] = &[
         "{0} system df -v --format '{{json .}}' 2>/dev/null",
         READ,
     ),
+    // Images (ruling P104): one JSON line each. Short ids, so each passes the ContainerId rule
+    // `image_rm` checks; the `sha256:` of `--no-trunc` would not.
+    (
+        "docker",
+        "images",
+        DOCKER,
+        "{0} image ls --format '{{json .}}' 2>/dev/null",
+        READ,
+    ),
+    // No `-f`: the daemon refuses an image a container still uses. `ext_exec` runs it only for an
+    // id that `images` lists now (`image_listed`).
+    ("docker", "image_rm", DOCKER_ID, "{0} image rm {1}", LONG),
     // Projected in Rust before it leaves (ruling P55): see `project_inspect`.
     (
         "docker",
@@ -359,6 +371,16 @@ pub static LOCAL: &[(&str, &str, &[Step])] = &[
             &["{0}", "system", "df", "-v", "--format", "{{json .}}"],
             false,
         )],
+    ),
+    (
+        "docker",
+        "images",
+        &[("", &["{0}", "image", "ls", "--format", "{{json .}}"], false)],
+    ),
+    (
+        "docker",
+        "image_rm",
+        &[("", &["{0}", "image", "rm", "{1}"], true)],
     ),
     (
         "docker",
@@ -709,6 +731,21 @@ impl AppState {
                 ));
             }
         }
+        if (ext.as_str(), command.as_str()) == ("docker", "image_rm") {
+            // Only an image the list shows now (TB-05): never a name or a ref the page made up.
+            let (o, _) = self
+                .run_row(
+                    emitter.clone(),
+                    route.clone(),
+                    "docker",
+                    "images",
+                    &args[..1],
+                )
+                .await?;
+            if !image_listed(&String::from_utf8_lossy(&o.output), &args[1]) {
+                return Err(AppError::invalid("that image is not in the current list"));
+            }
+        }
         let (o, warning) = self.run_row(emitter, route, &ext, &command, &args).await?;
         Ok(shown(&ext, &command, o, warning))
     }
@@ -739,6 +776,22 @@ impl AppState {
 /// Whether `path` is exactly one entry of `compose_files`' output (lines of comma-separated files).
 fn compose_file_listed(out: &str, path: &str) -> bool {
     !path.is_empty() && out.lines().flat_map(|l| l.split(',')).any(|f| f == path)
+}
+
+/// Whether `id` is exactly the `ID` of one line of `images`' output (podman says `Id`).
+fn image_listed(out: &str, id: &str) -> bool {
+    !id.is_empty()
+        && out
+            .lines()
+            .filter_map(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .any(|v| {
+                ["ID", "Id"].iter().any(|k| {
+                    v.get(k)
+                        .and_then(serde_json::Value::as_str)
+                        .map(|x| x.trim_start_matches("sha256:"))
+                        == Some(id)
+                })
+            })
 }
 
 /// What leaves for the page: lossy UTF-8, and `docker inspect` projected (ruling P55).
@@ -936,7 +989,18 @@ mod tests {
             b("prune", &["docker", "builder prune -a -f"]).unwrap(),
             "docker builder prune -a -f"
         );
+        assert_eq!(
+            b("images", &["sudo -n docker"]).unwrap(),
+            "sudo -n docker image ls --format '{{json .}}' 2>/dev/null"
+        );
+        assert_eq!(
+            b("image_rm", &["podman", "3c1f8e0a7b92"]).unwrap(),
+            "podman image rm '3c1f8e0a7b92'"
+        );
         for bad in [
+            b("image_rm", &["docker", "-f"]),
+            b("image_rm", &["docker", "sha256:3c1f8e0a7b92"]),
+            b("image_rm", &["docker", "a b"]),
             b("ps", &["sh -c id"]),
             b("container_action", &["docker", "kill", "web"]),
             b("container_action", &["docker", "rm", "-f"]),
@@ -953,12 +1017,52 @@ mod tests {
         }
     }
 
+    /// P104: `image_rm` runs only for an id that is exactly one listed image's `ID` (podman: `Id`).
+    #[test]
+    fn image_listed_is_an_exact_id_match() {
+        let out = "WARNING: junk\n\
+            {\"Containers\":\"N/A\",\"ID\":\"3c1f8e0a7b92\",\"Repository\":\"ghcr.io/acme/api\",\"Tag\":\"1.41.2\"}\n\
+            {\"Id\":\"sha256:7d1e0f3a9b2c\",\"Repository\":\"<none>\"}\n";
+        assert!(image_listed(out, "3c1f8e0a7b92"));
+        assert!(image_listed(out, "7d1e0f3a9b2c"));
+        for no in ["3c1f8e0a7b9", "ghcr.io/acme/api", "1.41.2", "", "WARNING"] {
+            assert!(!image_listed(out, no), "{no}");
+        }
+    }
+
+    /// P103: no image row ever starts sudo on this computer.
+    #[test]
+    fn local_image_rows_never_sudo() {
+        for (c, a) in [
+            ("images", &["sudo -n docker"][..]),
+            ("image_rm", &["sudo -n docker", "3c1f8e0a7b92"][..]),
+        ] {
+            assert_eq!(
+                kind(local("docker", c, a).map(|_| String::new())),
+                "InvalidInput"
+            );
+        }
+        assert_eq!(
+            local("docker", "image_rm", &["podman", "3c1f8e0a7b92"]).unwrap(),
+            vec![(
+                "",
+                vec![
+                    "podman".into(),
+                    "image".into(),
+                    "rm".into(),
+                    "3c1f8e0a7b92".into()
+                ],
+                true
+            )]
+        );
+    }
+
     /// Ruling P54: compose and prune rows may run 10 minutes; every read row stops at 20 s.
     #[test]
     fn row_time_limits() {
         for (ext, cmd, ..) in ALLOWED {
             let want = match *cmd {
-                "compose_action" | "prune" | "container_action" => LONG,
+                "compose_action" | "prune" | "container_action" | "image_rm" => LONG,
                 _ => READ,
             };
             assert_eq!(row(ext, cmd).unwrap().4, want, "{ext}.{cmd}");
@@ -1689,6 +1793,39 @@ mod tests {
             "{}",
             o.stdout
         );
+    }
+
+    /// Live, P104: the image list answers, a listed id is removed, and an unlisted one never reaches docker.
+    #[tokio::test]
+    async fn docker_image_rm_only_for_a_listed_id() {
+        if !live() {
+            return;
+        }
+        let f = Fixture::new().await;
+        let o = f.run("docker", "images", &["docker"]).await;
+        assert!(
+            o.stdout.starts_with('{') && o.stdout.contains("3c1f8e0a7b92"),
+            "{}",
+            o.stdout
+        );
+        let foreign = format!("f{}", std::process::id());
+        let e =
+            f.s.ext_exec(
+                f.auto.clone(),
+                RouteTarget::Host(f.host.clone()),
+                "docker".into(),
+                "image_rm".into(),
+                vec!["docker".into(), foreign.clone()],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
+        assert!(!f.calls().await.contains(&foreign));
+        let o = f
+            .run("docker", "image_rm", &["docker", "3c1f8e0a7b92"])
+            .await;
+        assert_eq!(o.exit, Some(0), "{}", o.stdout);
+        assert!(f.calls().await.contains("[image][rm][3c1f8e0a7b92]\n"));
     }
 
     /// Live, ruling P40: System clean up is the container, image and builder prunes in that order.

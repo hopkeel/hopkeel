@@ -7,6 +7,7 @@ import { useMaxView } from "../../features/sidepane/useSidePane";
 import { ContainerDetails, VIEW_ID } from "./ContainerDetails";
 import { Groups } from "./Groups";
 import { HostStrip } from "./HostStrip";
+import { DockerBar, ImagesTable, type DockerTab } from "./Images";
 import { groupContainers } from "./parse";
 import { DENIED, ID, MISSING, prefixOf, refreshDocker, runDocker, snapshotOf, useDocker } from "./useDocker";
 import type { DockerCtx } from "./ui";
@@ -26,6 +27,7 @@ function DockerView(ctx: Ctx) {
   const prefix = prefixOf(options.cmd, !!ctx.local);
   const [sel, setSel] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
+  const [tab, setTab] = useState<DockerTab>("containers");
   if (!key) return null;
   if (!snap) return <p className="dk-msg dk-dim">Reading…</p>;
   if (snap.kind === "missing") return <p className="dk-msg dk-dim">{MISSING}</p>;
@@ -66,28 +68,44 @@ function DockerView(ctx: Ctx) {
   const list = (
     <Groups groups={groups} usage={snap.usage} d={d} max={ctx.maximized} sel={sel} onPick={setSel} details={details} />
   );
+  const bar = <DockerBar tab={tab} onTab={setTab} images={snap.images} cs={snap.containers} d={d} />;
+  const images =
+    tab === "images" &&
+    (snap.images ? (
+      <ImagesTable images={snap.images} cs={snap.containers} d={d} />
+    ) : (
+      <p className="dk-msg warn-text" role="status">
+        Could not list the images
+      </p>
+    ));
   if (!ctx.maximized)
     return (
       <div className="dk">
+        {bar}
         {status}
-        {list}
-        {!groups.length && <p className="dk-msg dk-dim">No containers</p>}
+        {images || list}
+        {!images && !groups.length && <p className="dk-msg dk-dim">No containers</p>}
       </div>
     );
   return (
     <div className="dk dk-max">
       <HostStrip cs={snap.containers} df={snap.df} d={d} onRefresh={() => refreshDocker(key, prefix)} />
+      {bar}
       {status}
-      <div className="dk-split">
-        <nav aria-label="Compose projects and containers" className="dk-nav">
-          {list}
-          <p className="dk-note dk-navnote">
-            Compose projects are detected from the containers&apos; compose labels (project, working directory, config
-            files), so nothing has to be configured.
-          </p>
-        </nav>
-        {c && g ? details(c, g) : <p className="dk-msg dk-dim dk-detail">Select a container to see its details.</p>}
-      </div>
+      {images ? (
+        <div className="dk-ipane">{images}</div>
+      ) : (
+        <div className="dk-split">
+          <nav aria-label="Compose projects and containers" className="dk-nav">
+            {list}
+            <p className="dk-note dk-navnote">
+              Compose projects are detected from the containers&apos; compose labels (project, working directory, config
+              files), so nothing has to be configured.
+            </p>
+          </nav>
+          {c && g ? details(c, g) : <p className="dk-msg dk-dim dk-detail">Select a container to see its details.</p>}
+        </div>
+      )}
     </div>
   );
 }

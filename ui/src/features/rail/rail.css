@@ -107,6 +107,12 @@
   font-weight: 500;
   letter-spacing: 0;
 }
+.rcard-sum[data-tone="warn"] {
+  color: var(--warning);
+}
+.rcard-sum[data-tone="danger"] {
+  color: var(--danger);
+}
 .rcard-grip {
   flex: none;
   width: 20px;

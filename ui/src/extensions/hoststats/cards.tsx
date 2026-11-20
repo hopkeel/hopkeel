@@ -4,9 +4,10 @@ import { useSessions, type Session } from "../../state/sessions";
 import { useUi } from "../../state/ui";
 import type { ExtRailCard } from "../types";
 import { extensionSignal, useExtensionPrefs } from "../registry";
-import { useExtVersion } from "../prefs";
+import { useExtStore, useExtVersion } from "../prefs";
 import { errText } from "../../state/hosts";
-import { parseProbe, type HostStats } from "./parse";
+import { parseProbe, type Disk, type HostStats } from "./parse";
+import "./hoststats.css";
 import { LOCAL_NOT_YET, notYetHere, place, runKey } from "../session";
 
 export const ID = "hoststats";
@@ -81,7 +82,7 @@ function usePolling(s: Session, every: unknown) {
 const gb = (kb: number) => (kb >= 1 << 20 ? `${(kb / (1 << 20)).toFixed(1)} GB` : `${Math.round(kb / 1024)} MB`);
 
 type Options = Record<string, unknown>;
-/** `body` returns the card's rows; none shows `empty` (or nothing at all when `empty` is not given). */
+/** `body` returns the card's content; null shows `empty` (or nothing at all when `empty` is not given). */
 function Stat({
   session,
   empty,
@@ -89,7 +90,7 @@ function Stat({
 }: {
   session: Session;
   empty?: string;
-  body: (s: HostStats, o: Options) => ReactNode[];
+  body: (s: HostStats, o: Options) => ReactNode;
 }) {
   const { options } = useExtensionPrefs(ID);
   usePolling(session, options.every);
@@ -104,21 +105,90 @@ function Stat({
       </p>
     );
   if (!e.stats) return <p className="dim">{`Not available on ${place(session.target.local)}`}</p>;
-  const rows = body(e.stats, options);
-  if (rows.length) return <dl className="kvs">{rows}</dl>;
-  return empty ? <p className="dim">{empty}</p> : null;
+  return body(e.stats, options) ?? (empty ? <p className="dim">{empty}</p> : null);
 }
 
-const Row = ({ k, children }: { k: ReactNode; children: ReactNode }) => (
+/** A key/value line as the rail's own cards draw it: a dim key, then the value (mono when asked). */
+const Row = ({ k, mono, children }: { k: ReactNode; mono?: boolean; children: ReactNode }) => (
   <div className="kv">
-    <dt className="mono">{k}</dt>
-    <dd>{children}</dd>
+    <dt>{k}</dt>
+    <dd className={mono ? "mono" : undefined}>{children}</dd>
   </div>
 );
+const rows = (r: ReactNode[]) => (r.length ? <dl className="kvs">{r}</dl> : null);
 
 const stats = (s: Session | undefined) => results.get(keyOf(s) ?? "")?.stats ?? null;
 /** Up, so the card shows: polling (an SSH or local tab), or the Windows local tab's note. */
 const live = (s: Session | undefined): s is Session => keyOf(s) !== null || (notYetHere(s) && s?.state === "up");
+
+export type Level = "ok" | "warn" | "crit";
+/** A mount's level (P105): amber at or above the card's warn setting, red at 95% or more. */
+export const levelOf = (pct: number, warn: unknown): Level =>
+  pct >= 95 ? "crit" : pct >= Number(warn) ? "warn" : "ok";
+/** The "Warn at disk use" option's spec (index.ts declares it). */
+export const WARN = { default: 80, min: 50, max: 99 } as const;
+/** The warn setting outside React (the header summary is a plain function), checked as the option is. */
+const warnNow = () => {
+  const v = useExtStore.getState()[ID]?.options?.warn;
+  return typeof v === "number" && v >= WARN.min && v <= WARN.max ? v : WARN.default;
+};
+
+const R = 28;
+const C = 2 * Math.PI * R;
+/** The fullest mount as a 72 px ring, its path and use beside it; then up to 5 mounts with a bar each. */
+function Disks({ disks, warn }: { disks: readonly Disk[]; warn: unknown }) {
+  const top = disks[0];
+  if (!top) return null;
+  const lv = levelOf(top.pct, warn);
+  return (
+    <div className="hs-disk">
+      <div className="hs-top">
+        <svg width="72" height="72" viewBox="0 0 72 72" role="img" aria-label={`Fullest mount ${top.pct}% used`}>
+          <circle className="hs-track" cx="36" cy="36" r={R} />
+          <circle
+            className="hs-arc"
+            data-level={lv}
+            cx="36"
+            cy="36"
+            r={R}
+            strokeDasharray={`${((C * Math.min(top.pct, 100)) / 100).toFixed(1)} ${C.toFixed(1)}`}
+            transform="rotate(-90 36 36)"
+          />
+          <text className="hs-pct" x="36" y="41" textAnchor="middle">
+            {top.pct}%
+          </text>
+        </svg>
+        <div className="hs-side">
+          <span className="mono">{top.mount}</span>
+          <span className="dim">
+            {gb(top.usedKb)} of {gb(top.totalKb)} used
+          </span>
+          {lv !== "ok" && <span className="hs-above">Above {Number(warn)}%</span>}
+        </div>
+      </div>
+      {disks.slice(0, 5).map((d) => (
+        <div key={d.mount} className="hs-mount">
+          <div className="hs-mline">
+            <span className="mono">{d.mount}</span>
+            <span className="dim">
+              {gb(d.usedKb)} of {gb(d.totalKb)}
+            </span>
+          </div>
+          <div
+            className="hs-bar"
+            role="progressbar"
+            aria-label={`${d.mount} disk usage`}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={d.pct}
+          >
+            <div data-level={levelOf(d.pct, warn)} style={{ width: `${Math.min(d.pct, 100)}%` }} />
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
 
 export const diskCard: ExtRailCard = {
   id: "disk",
@@ -128,27 +198,13 @@ export const diskCard: ExtRailCard = {
     const d = stats(session)?.disks[0];
     return d ? `${d.pct}%` : null;
   },
+  summaryTone: ({ session }) => {
+    const d = stats(session)?.disks[0];
+    const lv = d ? levelOf(d.pct, warnNow()) : "ok";
+    return lv === "crit" ? "danger" : lv === "warn" ? "warn" : null;
+  },
   render: ({ session }) =>
-    live(session) && (
-      <Stat
-        session={session}
-        body={(s, o) =>
-          s.disks.slice(0, 5).map((d) => (
-            <Row key={d.mount} k={d.mount}>
-              {d.pct >= Number(o.warn) && (
-                <span className="warn-text" role="img" aria-label="above the warning level">
-                  !{" "}
-                </span>
-              )}
-              <span className={d.pct >= Number(o.warn) ? "warn-text" : undefined}>{d.pct}%</span>{" "}
-              <span className="dim">
-                {gb(d.usedKb)} of {gb(d.totalKb)}
-              </span>
-            </Row>
-          ))
-        }
-      />
-    ),
+    live(session) && <Stat session={session} body={(s, o) => <Disks disks={s.disks} warn={o.warn} />} />,
 };
 
 export const memoryCard: ExtRailCard = {
@@ -163,21 +219,23 @@ export const memoryCard: ExtRailCard = {
     live(session) && (
       <Stat
         session={session}
-        body={(s) => [
-          <Row key="used" k="Used">
-            {s.mem.pct}%{" "}
-            <span className="dim">
-              {gb(s.mem.usedKb)} of {gb(s.mem.totalKb)}
-            </span>
-          </Row>,
-          ...(s.load
-            ? [
-                <Row key="load" k="Load">
-                  {s.load.join("  ")}
-                </Row>,
-              ]
-            : []),
-        ]}
+        body={(s) =>
+          rows([
+            <Row key="used" k="Used">
+              {s.mem.pct}%{" "}
+              <span className="dim">
+                {gb(s.mem.usedKb)} of {gb(s.mem.totalKb)}
+              </span>
+            </Row>,
+            ...(s.load
+              ? [
+                  <Row key="load" k="Load" mono>
+                    {s.load.join("  ")}
+                  </Row>,
+                ]
+              : []),
+          ])
+        }
       />
     ),
 };
@@ -194,11 +252,13 @@ export const processesCard: ExtRailCard = {
         session={session}
         empty={`CPU order not available on ${place(session.target.local)}`}
         body={(s) =>
-          s.procs.map((p) => (
-            <Row key={p.pid} k={`${p.cpu}%`}>
-              <span className="mono">{p.cmd}</span>
-            </Row>
-          ))
+          rows(
+            s.procs.map((p) => (
+              <Row key={p.pid} k={`${p.cpu}%`} mono>
+                {p.cmd}
+              </Row>
+            )),
+          )
         }
       />
     ),

@@ -60,10 +60,62 @@ it("disk card summarises the fullest mount and warns at the threshold", async ()
   rail();
   expect(await screen.findByText("73%", { selector: ".rcard-sum" })).toBeInTheDocument();
   expect(exec).toHaveBeenCalledWith({ Session: "b1" }, "hoststats", "probe", []);
-  expect(screen.queryByLabelText("above the warning level")).toBeNull();
+  expect(screen.getByText("73%", { selector: ".rcard-sum" })).not.toHaveAttribute("data-tone");
+  expect(screen.queryByText(/^Above /)).toBeNull();
   act(() => setOption("hoststats", "warn", 70));
   // A text cue, not colour alone.
-  expect((await screen.findAllByLabelText("above the warning level")).length).toBeGreaterThan(0);
+  expect(await screen.findByText("Above 70%")).toBeInTheDocument();
+  expect(screen.getByText("73%", { selector: ".rcard-sum" })).toHaveAttribute("data-tone", "warn");
+});
+
+/** A df section with these (mount, used %) rows of a 100 GB disk each. */
+const probe = (mounts: [string, number][]) =>
+  busybox.replace(
+    /@@df\n[^@]*/,
+    `@@df\nFilesystem 1024-blocks Used Available Capacity Mounted on\n${mounts
+      .map(([m, p], i) => `/dev/sd${String.fromCharCode(97 + i)}1 104857600 ${p * 1048576} 0 ${p}% ${m}`)
+      .join("\n")}\n`,
+  );
+
+it("disk card: a ring for the fullest mount, then a bar for each of up to 5 mounts (P105)", async () => {
+  exec.mockResolvedValue(
+    out(
+      probe([
+        ["/", 45],
+        ["/srv", 96],
+        ["/boot", 23],
+        ["/a", 10],
+        ["/b", 5],
+        ["/c", 1],
+      ]),
+    ),
+  );
+  rail();
+  const ring = await screen.findByRole("img", { name: "Fullest mount 96% used" });
+  expect(ring.querySelector("[data-level]")).toHaveAttribute("data-level", "crit");
+  expect(screen.getByText("96.0 GB of 100.0 GB used")).toBeInTheDocument();
+  expect(screen.getByText("Above 80%")).toBeInTheDocument();
+  expect(screen.getByText("96%", { selector: ".rcard-sum" })).toHaveAttribute("data-tone", "danger");
+  const bars = screen.getAllByRole("progressbar");
+  expect(bars.map((b) => b.getAttribute("aria-label"))).toEqual([
+    "/srv disk usage",
+    "/ disk usage",
+    "/boot disk usage",
+    "/a disk usage",
+    "/b disk usage",
+  ]);
+  expect(bars[0]).toHaveAttribute("aria-valuenow", "96");
+  expect(bars.map((b) => b.firstElementChild?.getAttribute("data-level"))).toEqual(["crit", "ok", "ok", "ok", "ok"]);
+  expect(screen.getByText("45.0 GB of 100.0 GB")).toBeInTheDocument();
+});
+
+it("disk card: one mount below the warn level is plain", async () => {
+  exec.mockResolvedValue(out(probe([["/", 41]])));
+  rail();
+  const ring = await screen.findByRole("img", { name: "Fullest mount 41% used" });
+  expect(ring.querySelector("[data-level]")).toHaveAttribute("data-level", "ok");
+  expect(screen.getAllByRole("progressbar")).toHaveLength(1);
+  expect(screen.queryByText(/^Above /)).toBeNull();
 });
 
 it("processes is hidden by default and shows when ticked", async () => {

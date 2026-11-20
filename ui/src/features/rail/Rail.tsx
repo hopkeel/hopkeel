@@ -157,7 +157,11 @@ function CardView({
               />
             </svg>
             <span className="rcard-title">{card.title}</span>
-            {summary && <span className="rcard-sum">{summary}</span>}
+            {summary && (
+              <span className="rcard-sum" data-tone={card.summaryTone?.(ctx) ?? undefined}>
+                {summary}
+              </span>
+            )}
           </button>
         </h3>
         {action && <span className="rcard-sum rcard-act">{action}</span>}

@@ -23,23 +23,31 @@ function Body({ session }: { session: Session }) {
   const cs = snap.containers;
   const running = cs.filter((c) => c.running).length;
   const sick = cs.filter((c) => c.health === "unhealthy").length;
+  const n = snap.images?.length;
   return (
-    <dl className="kvs">
-      <div className="kv">
-        <dt>Running</dt>
-        <dd>{running}</dd>
-      </div>
-      <div className="kv">
-        <dt>Stopped</dt>
-        <dd>{cs.length - running}</dd>
-      </div>
-      {sick > 0 && (
+    <>
+      <dl className="kvs">
         <div className="kv">
-          <dt>Unhealthy</dt>
-          <dd className="warn-text">{sick}</dd>
+          <dt>Running</dt>
+          <dd>{running}</dd>
         </div>
+        <div className="kv">
+          <dt>Stopped</dt>
+          <dd>{cs.length - running}</dd>
+        </div>
+        {sick > 0 && (
+          <div className="kv">
+            <dt>Unhealthy</dt>
+            <dd className="warn-text">{sick}</dd>
+          </div>
+        )}
+      </dl>
+      {n !== undefined && (
+        <p className="dk-card-images">
+          {n} image{n === 1 ? "" : "s"}
+        </p>
       )}
-    </dl>
+    </>
   );
 }
 

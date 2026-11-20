@@ -457,3 +457,57 @@
     transition: none;
   }
 }
+
+/* Containers | Images (M2DockerImages board, P104) */
+.dk-listbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 44px;
+  flex-shrink: 0;
+  box-sizing: border-box;
+  padding: 0 12px;
+  border-bottom: 1px solid var(--line);
+}
+.dk-ipane {
+  flex-grow: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+.dk-igrid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 72px 96px 112px 28px;
+  gap: 8px;
+  align-items: center;
+  padding: 0 6px 0 12px;
+}
+.dk-ith {
+  height: 26px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.dk-itr {
+  height: 28px;
+  white-space: nowrap;
+}
+.dk-itr:hover {
+  background: var(--surface);
+}
+.dk-itr > span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.dk-iname,
+.dk-inum {
+  font: 12px var(--font-mono);
+}
+.dk-inum {
+  color: var(--text-dim);
+}
+.dk-card-images {
+  margin: 6px 0 0;
+  white-space: nowrap;
+}

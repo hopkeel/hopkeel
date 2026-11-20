@@ -30,11 +30,11 @@ export type Container = {
   readonly fileCount: number;
 };
 
-type Obj = Record<string, unknown>;
-const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
-const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
+export type Obj = Record<string, unknown>;
+export const isObj = (v: unknown): v is Obj => typeof v === "object" && v !== null && !Array.isArray(v);
+export const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "");
 /** Each line that is a JSON value, parsed; anything else is skipped. */
-const jsonLines = (out: string): unknown[] =>
+export const jsonLines = (out: string): unknown[] =>
   out.split("\n").flatMap((l) => {
     try {
       // `as unknown`: JSON.parse returns any; callers narrow.
@@ -203,8 +203,8 @@ const list = (v: Obj, k: string) => (Array.isArray(v[k]) ? v[k].filter(isObj) : 
 
 const STOPPED = ["exited", "created", "dead"];
 /** An image reference as `ps` may print it, with the implied `:latest` ("redis", "host:5000/app"). */
-const withTag = (r: string) => (/:[^/]*$/.test(r) ? r : `${r}:latest`);
-const hex = (r: string) => r.replace(/^sha256:/, "");
+export const withTag = (r: string) => (/:[^/]*$/.test(r) ? r : `${r}:latest`);
+export const hex = (r: string) => r.replace(/^sha256:/, "");
 
 /**
  * From `system df -v`: what each prune row removes (see the rows in ext.rs), in the order shown. `system` (ruling
