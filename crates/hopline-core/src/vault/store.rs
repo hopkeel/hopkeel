@@ -2,17 +2,20 @@ use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use secrecy::{ExposeSecret, SecretSlice, SecretString};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use super::paths::*;
+use crate::change::{embed, extract, FileHash, Kind, Manifest, Signed, Signer};
 use crate::model::*;
-use crate::store::{GitStore, VaultStore};
+use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
 const META_FILE: &str = ".hopline/vault.toml";
+const MEMBERS_DIR: &str = ".hopline/members";
 const GITIGNORE: &str = ".gitignore";
 const FORMAT_VERSION: &str = "1.0";
 const SUPPORTED_MAJOR: u64 = 1;
@@ -249,6 +252,8 @@ pub struct Vault {
     errors: Vec<LoadError>,
     /// Some while inside `batch`: paths changed so far, committed once at the end.
     batch: Option<Vec<PathBuf>>,
+    /// Signs every commit (manifest + gpgsig); None commits plain (read-only opens, tests).
+    signer: Option<Arc<dyn Signer + Send + Sync>>,
     hosts: Store<Host>,
     identities: Store<Identity>,
     keys: Store<SshKey>,
@@ -264,7 +269,11 @@ fn flat<T: Entity>(s: &Store<T>) -> impl Iterator<Item = &T> {
 }
 
 impl Vault {
-    pub fn create(root: &Path, name: &str) -> Result<Vault> {
+    pub fn create(
+        root: &Path,
+        name: &str,
+        signer: Option<Arc<dyn Signer + Send + Sync>>,
+    ) -> Result<Vault> {
         if root.exists() && fs::read_dir(root)?.next().is_some() {
             return Err(CoreError::Conflict(format!(
                 "{} is not empty",
@@ -283,10 +292,12 @@ impl Vault {
         let body = toml::to_string(&meta).map_err(|e| CoreError::Parse(e.to_string()))?;
         guard.write(Path::new(META_FILE), &body)?;
         // `open` finds no repo and makes the initial commit.
-        Vault::open(root)
+        Vault::open(root, signer)
     }
 
-    pub fn open(root: &Path) -> Result<Vault> {
+    /// With `signer`, every later commit carries a signed manifest and a gpgsig. The initial
+    /// commit of a new repo stays plain, so the anchor that follows is genesis (M3-R5).
+    pub fn open(root: &Path, signer: Option<Arc<dyn Signer + Send + Sync>>) -> Result<Vault> {
         let probe = Guard {
             root: root.into(),
             read_only: true,
@@ -342,6 +353,7 @@ impl Vault {
             folders,
             errors,
             batch: None,
+            signer,
             meta,
         })
     }
@@ -439,10 +451,12 @@ impl Vault {
             reason = "callers pass the paths a put or delete just wrote, never none"
         )]
         let subject = detail.unwrap_or_else(|| subject(paths.last().expect("a change has a path")));
-        self.repo
-            .as_mut()
-            .ok_or(CoreError::ReadOnlyVault)?
-            .commit(&paths, &format!("{kind}: {verb} {subject}"))?;
+        self.record(
+            Kind::Change,
+            &paths,
+            None,
+            &format!("{kind}: {verb} {subject}"),
+        )?;
         Ok(paths)
     }
 
@@ -498,12 +512,119 @@ impl Vault {
         let mut seen = std::collections::HashSet::new();
         paths.retain(|p| seen.insert(p.clone()));
         if !paths.is_empty() {
-            self.repo
-                .as_mut()
-                .ok_or(CoreError::ReadOnlyVault)?
-                .commit(&paths, &message(&out))?;
+            self.record(Kind::Change, &paths, None, &message(&out))?;
         }
         Ok(out)
+    }
+
+    /// Commit `paths` with `summary` (made one line). With a signer the message embeds a signed
+    /// manifest listing `files` (default: `paths` hashed from the working tree) and the commit
+    /// carries a gpgsig from the same key; without one the commit is plain.
+    fn record(
+        &mut self,
+        kind: Kind,
+        paths: &[PathBuf],
+        files: Option<Vec<FileHash>>,
+        summary: &str,
+    ) -> Result<ChangeId> {
+        let summary = summary.replace(['\n', '\r'], " ");
+        let Some(signer) = self.signer.clone() else {
+            return self
+                .repo
+                .as_mut()
+                .ok_or(CoreError::ReadOnlyVault)?
+                .commit(paths, &summary, None);
+        };
+        let files = match files {
+            Some(f) => f,
+            None => self.hash_paths(paths)?,
+        };
+        let repo = self.repo.as_mut().ok_or(CoreError::ReadOnlyVault)?;
+        let manifest = Manifest {
+            format: 1,
+            kind,
+            vault: self.meta.id,
+            person: signer.person(),
+            device: signer.device(),
+            time: now(),
+            summary: summary.clone(),
+            parents: repo.head()?.into_iter().map(|c| c.0).collect(),
+            files,
+            endorses: None,
+        };
+        let signed = Signed::sign(manifest, &*signer)?;
+        let gpgsig = |buf: &[u8]| -> Result<String> {
+            signer
+                .sign("git", buf)?
+                .to_pem(ssh_key::LineEnding::LF)
+                .map_err(|e| CoreError::Crypto(e.to_string()))
+        };
+        repo.commit(paths, &embed(&summary, &signed), Some(&gpgsig))
+    }
+
+    /// `paths` as `/`-separated manifest entries, sorted and deduplicated, with the sha256 of
+    /// each file's current bytes (None: gone, so the commit deletes it).
+    fn hash_paths(&self, paths: &[PathBuf]) -> Result<Vec<FileHash>> {
+        let mut out = BTreeMap::new();
+        for p in paths {
+            let sha256 = match self.guard.read(p) {
+                Ok(b) => Some(sha256_hex(&b)),
+                Err(CoreError::NotFound(_)) => None,
+                Err(e) => return Err(e),
+            };
+            out.insert(p.to_string_lossy().replace('\\', "/"), sha256);
+        }
+        Ok(out
+            .into_iter()
+            .map(|(path, sha256)| FileHash { path, sha256 })
+            .collect())
+    }
+
+    /// The first time a signer opens a vault whose history has no manifest (every M1/M2 vault,
+    /// and a new one), make the signed `anchor` change: it writes this person's members file (self
+    /// as admin with this device and `recovery`) and lists every committed file with its sha256.
+    /// Never makes a second anchor: any manifest anywhere in history, even an unreadable one,
+    /// means the vault is already anchored. None when there is no signer or the vault is read-only.
+    pub fn anchor_if_needed(
+        &mut self,
+        recovery: &age::x25519::Recipient,
+    ) -> Result<Option<ChangeId>> {
+        let Some(signer) = self.signer.clone() else {
+            return Ok(None);
+        };
+        if self.guard.read_only {
+            return Ok(None);
+        }
+        let Some(repo) = self.repo.as_deref() else {
+            return Ok(None);
+        };
+        let mut files = BTreeMap::new();
+        if let Some(head) = repo.head()? {
+            // Newest first: in an anchored vault HEAD itself almost always has one.
+            for c in repo.range(None, &head)?.iter().rev() {
+                if extract(&repo.message(c)?).is_some() {
+                    return Ok(None);
+                }
+            }
+            // The committed tree, not the working tree: that is what the anchor commit holds.
+            for p in repo.list_at(&head)? {
+                let bytes = repo.read_at(&head, &p)?;
+                files.insert(p, bytes.map(|b| sha256_hex(&b)));
+            }
+        }
+        let rel = PathBuf::from(MEMBERS_DIR).join(format!("{}.toml", signer.person()));
+        let body = self_admin_member(&*signer, recovery)?;
+        self.guard.write(&rel, &body)?;
+        files.insert(
+            rel.to_string_lossy().replace('\\', "/"),
+            Some(sha256_hex(body.as_bytes())),
+        );
+        let files = files
+            .into_iter()
+            .map(|(path, sha256)| FileHash { path, sha256 })
+            .collect();
+        self.record(Kind::Anchor, &[rel], Some(files), "vault: anchor")
+            .map(Some)
     }
 
     /// Seal `value` to `recipients` (personal vault: device + recovery) into `secrets/<id>.age`.
@@ -1055,7 +1176,7 @@ impl Vault {
     }
     /// Re-reads every entity from disk (after a move that touched files outside the usual puts).
     fn reload(&mut self) -> Result<()> {
-        let f = Vault::open(&self.guard.root)?;
+        let f = Vault::open(&self.guard.root, None)?;
         self.hosts = f.hosts;
         self.identities = f.identities;
         self.keys = f.keys;
@@ -1391,6 +1512,55 @@ fn subject(rel: &Path) -> String {
     parts.join("/").trim_end_matches(".toml").to_owned()
 }
 
+fn sha256_hex(b: &[u8]) -> String {
+    use sha2::Digest;
+    data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(b))
+}
+
+fn now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// This person's members file as the anchor writes it: admin, this device, the recovery
+/// recipient. Task 3 replaces it with the typed `Member` (which adds the names and age keys).
+pub(crate) fn self_admin_member(
+    signer: &dyn Signer,
+    recovery: &age::x25519::Recipient,
+) -> Result<String> {
+    #[derive(Serialize)]
+    struct Device {
+        id: EntityId,
+        ssh: String,
+        added: i64,
+        added_by: EntityId,
+    }
+    #[derive(Serialize)]
+    struct Member {
+        id: EntityId,
+        role: &'static str,
+        recovery: String,
+        device: [Device; 1],
+    }
+    let ssh = signer
+        .public_key()
+        .to_openssh()
+        .map_err(|e| CoreError::Crypto(e.to_string()))?;
+    toml::to_string(&Member {
+        id: signer.person(),
+        role: "admin",
+        recovery: recovery.to_string(),
+        device: [Device {
+            id: signer.device(),
+            ssh,
+            added: now(),
+            added_by: signer.device(),
+        }],
+    })
+    .map_err(|e| CoreError::Parse(e.to_string()))
+}
+
 /// Create the repo for a vault that has none: `.gitignore` plus an initial commit.
 fn init_repo(root: &Path, name: &str) -> Result<GitStore> {
     let mut repo = GitStore::init(root)?;
@@ -1404,6 +1574,7 @@ fn init_repo(root: &Path, name: &str) -> Result<GitStore> {
     repo.commit(
         &[META_FILE.into(), GITIGNORE.into()],
         &format!("vault: create {name}"),
+        None,
     )?;
     Ok(repo)
 }

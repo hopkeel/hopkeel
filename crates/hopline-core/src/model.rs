@@ -16,6 +16,10 @@ impl EntityId {
     pub fn new() -> Self {
         Self(Ulid::generate())
     }
+    /// A stable id derived from other bytes (not time-ordered).
+    pub(crate) fn from_bytes(b: [u8; 16]) -> Self {
+        Self(Ulid::from_bytes(b))
+    }
 }
 
 impl std::fmt::Display for EntityId {

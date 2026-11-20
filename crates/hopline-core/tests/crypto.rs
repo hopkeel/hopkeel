@@ -152,7 +152,7 @@ fn secret_never_in_plaintext_on_disk() {
     let d = TempDir::new().unwrap();
     let kd = TempDir::new().unwrap();
     let (ks, _rk) = KeyStore::create_with_work_factor(kd.path(), &pass("p"), "n", WF).unwrap();
-    let mut v = Vault::create(d.path(), "t").unwrap();
+    let mut v = Vault::create(d.path(), "t", None).unwrap();
     let needle = "PLAINTEXT-NEEDLE-12345";
     let (id, paths) = v
         .put_secret(
@@ -203,7 +203,7 @@ fn recover_with_recovery_key_reseals() {
     let d = TempDir::new().unwrap();
     let kd = TempDir::new().unwrap();
     let (old, rk) = KeyStore::create_with_work_factor(kd.path(), &pass("old"), "n", WF).unwrap();
-    let mut v = Vault::create(d.path(), "t").unwrap();
+    let mut v = Vault::create(d.path(), "t", None).unwrap();
     let (a, _) = v
         .put_secret(
             pass("one"),
@@ -271,7 +271,7 @@ fn put_secret_refuses_symlinked_secrets_dir() {
     let out = TempDir::new().unwrap();
     let kd = TempDir::new().unwrap();
     let (ks, _) = KeyStore::create_with_work_factor(kd.path(), &pass("p"), "n", WF).unwrap();
-    let mut v = Vault::create(d.path(), "t").unwrap();
+    let mut v = Vault::create(d.path(), "t", None).unwrap();
     std::os::unix::fs::symlink(out.path(), d.path().join("secrets")).unwrap();
     assert!(v.put_secret(pass("x"), &[ks.device_recipient()]).is_err());
     assert_eq!(fs::read_dir(out.path()).unwrap().count(), 0);

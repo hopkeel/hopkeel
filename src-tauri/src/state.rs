@@ -36,7 +36,8 @@ pub struct Paths {
 }
 
 pub struct Unlocked {
-    pub keys: KeyStore,
+    /// Shared with the vault, which signs every commit with it.
+    pub keys: Arc<KeyStore>,
     pub vault: Vault,
 }
 

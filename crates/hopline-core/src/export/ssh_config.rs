@@ -356,7 +356,7 @@ mod tests {
 
     fn env() -> Env {
         let dir = tempfile::tempdir().unwrap();
-        let v = Vault::create(&dir.path().join("vault"), "t").unwrap();
+        let v = Vault::create(&dir.path().join("vault"), "t", None).unwrap();
         Env { dir, v }
     }
 
@@ -396,7 +396,7 @@ mod tests {
             let id = self.add(&["old"], h);
             let root = self.dir.path().join("vault");
             std::fs::rename(root.join("hosts/old"), root.join("hosts").join(f)).unwrap();
-            self.v = Vault::open(&root).unwrap();
+            self.v = Vault::open(&root, None).unwrap();
             id
         }
         fn slug(&self, id: EntityId) -> String {

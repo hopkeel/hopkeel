@@ -560,6 +560,33 @@ impl KeyStore {
     }
 }
 
+/// The device's Ed25519 key signs changes. The person id is derived from the recovery
+/// recipient, which belongs to the person and survives device recovery, so no new field is
+/// stored and unlock still never writes.
+impl crate::change::Signer for KeyStore {
+    fn person(&self) -> EntityId {
+        use sha2::Digest;
+        let h = sha2::Sha256::new()
+            .chain_update(b"hopline-person\0")
+            .chain_update(self.recovery.to_string())
+            .finalize();
+        let mut b = [0u8; 16];
+        b.copy_from_slice(&h[..16]);
+        EntityId::from_bytes(b)
+    }
+    fn device(&self) -> EntityId {
+        self.id
+    }
+    fn public_key(&self) -> ssh_key::PublicKey {
+        self.signing_public_key()
+    }
+    fn sign(&self, namespace: &str, msg: &[u8]) -> Result<ssh_key::SshSig> {
+        self.ssh
+            .sign(namespace, ssh_key::HashAlg::Sha512, msg)
+            .map_err(crypto)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

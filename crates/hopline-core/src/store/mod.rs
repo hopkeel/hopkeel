@@ -10,6 +10,10 @@ use crate::Result;
 
 pub use git::GitStore;
 
+/// Signs a commit: given the commit object's bytes, returns the armored signature git stores
+/// in the `gpgsig` header.
+pub type GpgSig<'a> = Option<&'a dyn Fn(&[u8]) -> Result<String>>;
+
 /// Opaque id of one change (git: 40 hex digits).
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ChangeId(pub String);
@@ -21,8 +25,9 @@ pub trait VaultStore: Send {
 
     /// Commit exactly `paths` (vault-relative; a missing file is a deletion), with `message`
     /// as the whole commit message. Nothing else in the working tree rides along. If the
-    /// result equals HEAD no commit is made and HEAD is returned.
-    fn commit(&mut self, paths: &[PathBuf], message: &str) -> Result<ChangeId>;
+    /// result equals HEAD no commit is made and HEAD is returned. With `gpgsig` the commit
+    /// carries its signature over the commit object.
+    fn commit(&mut self, paths: &[PathBuf], message: &str, gpgsig: GpgSig<'_>) -> Result<ChangeId>;
 
     /// Write `files` (`None` deletes) to the working tree and commit them on top of HEAD with
     /// parents [HEAD, `theirs`]. `files` must hold every path where the merge result differs
@@ -32,6 +37,7 @@ pub trait VaultStore: Send {
         theirs: &ChangeId,
         files: &BTreeMap<String, Option<Vec<u8>>>,
         message: &str,
+        gpgsig: GpgSig<'_>,
     ) -> Result<ChangeId>;
 
     fn message(&self, id: &ChangeId) -> Result<String>;

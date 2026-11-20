@@ -2,6 +2,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use hopline_core::change::Signer;
 use hopline_core::crypto::{KeyStore, RecoveryKey, UnlockCode};
 use hopline_core::import::ssh_config::{self, ImportReport};
 use hopline_core::model::{EntityId, View};
@@ -118,12 +119,23 @@ fn check_new_passphrase(p: &SecretString) -> Result<()> {
     Ok(())
 }
 
-fn open_or_create(root: &std::path::Path) -> Result<Vault> {
+fn open_or_create(
+    root: &std::path::Path,
+    signer: Option<Arc<dyn Signer + Send + Sync>>,
+) -> Result<Vault> {
     if root.join(".hopline").join("vault.toml").exists() {
-        Ok(Vault::open(root)?)
+        Ok(Vault::open(root, signer)?)
     } else {
-        Ok(Vault::create(root, "personal")?)
+        Ok(Vault::create(root, "personal", signer)?)
     }
+}
+
+/// Opens the personal vault signing with `keys`, anchoring it the first time (M3-R5).
+fn open_signed(root: &std::path::Path, keys: &Arc<KeyStore>) -> Result<Vault> {
+    let mut vault = open_or_create(root, Some(keys.clone()))?;
+    // An existing vault must never fail to open over the anchor; it is retried at the next unlock.
+    let _ = vault.anchor_if_needed(&keys.recovery_recipient());
+    Ok(vault)
 }
 
 impl AppState {
@@ -150,13 +162,15 @@ impl AppState {
             return Err(AppError::invalid("device name is required"));
         }
         // Vault first: if it fails, no key store exists whose recovery key was never shown.
-        let vault = open_or_create(&self.paths.vault)?;
+        open_or_create(&self.paths.vault, None)?;
         #[cfg(test)]
         let created =
             KeyStore::create_with_work_factor(&self.paths.keys, &passphrase, &device_name, 1);
         #[cfg(not(test))]
         let created = KeyStore::create(&self.paths.keys, &passphrase, &device_name);
         let (keys, recovery) = created?;
+        let keys = Arc::new(keys);
+        let vault = open_signed(&self.paths.vault, &keys)?;
         *guard(&self.inner) = Some(Unlocked { keys, vault });
         guard(&self.prompts).open = true;
         let text = recovery.display();
@@ -195,7 +209,8 @@ impl AppState {
 
     /// Opens the vault with `keys` and becomes `Unlocked`.
     pub(crate) fn open_unlocked(&self, keys: KeyStore) -> Result<()> {
-        let vault = open_or_create(&self.paths.vault)?;
+        let keys = Arc::new(keys);
+        let vault = open_signed(&self.paths.vault, &keys)?;
         *guard(&self.inner) = Some(Unlocked { keys, vault });
         guard(&self.prompts).open = true;
         Ok(())
@@ -227,8 +242,7 @@ impl AppState {
         check_new_passphrase(&passphrase)?;
         let rk = RecoveryKey::from_secret(&recovery_key)
             .map_err(|_| AppError::from(CoreError::WrongRecoveryKey))?;
-        let mut vault = open_or_create(&self.paths.vault)?;
-        if vault.read_only() {
+        if open_or_create(&self.paths.vault, None)?.read_only() {
             return Err(CoreError::ReadOnlyVault.into());
         }
         let name = Some(device_name.trim()).filter(|n| !n.is_empty());
@@ -243,7 +257,7 @@ impl AppState {
         );
         #[cfg(not(test))]
         let keys = KeyStore::recover(&self.paths.keys, recovery_key, &passphrase, name);
-        let keys = keys?;
+        let keys = Arc::new(keys?);
         // The two-step file was sealed to the old device key, so recovery turns two-step off, before anything else can
         // fail. The new key is already committed: a failed removal is reported, not an error (the leftover fails
         // closed as damaged at unlock). A key store waiting for a code holds the old device key: drop it too.
@@ -259,6 +273,8 @@ impl AppState {
         {
             return Err(AppError::new("Io", "re-seal failed (test hook)"));
         }
+        // Anchored (if new) before the reseal, so the reseal is a signed change after it.
+        let mut vault = open_signed(&self.paths.vault, &keys)?;
         vault.reseal_all(
             rk.identity(),
             &[keys.device_recipient(), keys.recovery_recipient()],
@@ -768,7 +784,12 @@ mod tests {
         assert!(!Arc::ptr_eq(&pool, &guard(&s.pool)), "pool replaced");
         let repo = GitStore::open(&d.path().join("vaults").join("personal")).unwrap();
         let head = repo.message(&repo.head().unwrap().unwrap()).unwrap();
-        assert_eq!(head.trim(), "known_host: delete h-example-2222");
+        // The summary line, then the signed manifest (the app opens the vault with its signer).
+        assert_eq!(
+            head.lines().next(),
+            Some("known_host: delete h-example-2222")
+        );
+        assert!(matches!(hopline_core::change::extract(&head), Some(Ok(_))));
         assert_eq!(
             s.delete_known_host(k.id.clone()).unwrap_err().kind,
             "NotFound"

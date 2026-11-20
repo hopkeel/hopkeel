@@ -696,7 +696,7 @@ mod tests {
 
     fn env() -> Env {
         let dir = tempfile::tempdir().unwrap();
-        let vault = Vault::create(&dir.path().join("vault"), "t").unwrap();
+        let vault = Vault::create(&dir.path().join("vault"), "t", None).unwrap();
         let (ks, _) = KeyStore::create_with_work_factor(
             &dir.path().join("dev"),
             &SecretString::from("pw".to_owned()),

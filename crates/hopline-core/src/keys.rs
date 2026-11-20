@@ -307,7 +307,7 @@ mod tests {
             1,
         )
         .unwrap();
-        let v = Vault::create(&d.path().join("v"), "personal").unwrap();
+        let v = Vault::create(&d.path().join("v"), "personal", None).unwrap();
         (d, v, ks)
     }
 

@@ -50,7 +50,7 @@ fn folder(segs: &[&str]) -> FolderPath {
 
 fn new_vault() -> (TempDir, Vault) {
     let d = TempDir::new().unwrap();
-    let v = Vault::create(d.path(), "test").unwrap();
+    let v = Vault::create(d.path(), "test", None).unwrap();
     (d, v)
 }
 
@@ -61,14 +61,14 @@ fn set_folder(v: &mut Vault, segs: &[&str], f: FolderSettings) {
 #[test]
 fn create_then_open_roundtrip() {
     let (d, mut v) = new_vault();
-    assert!(Vault::create(d.path(), "again").is_err());
+    assert!(Vault::create(d.path(), "again", None).is_err());
     let i = identity("Me");
     v.put_identity(i.clone()).unwrap();
     let mut h = host("Web");
     h.identity = Some(i.id);
     let paths = v.put_host(&folder(&["prod"]), h.clone()).unwrap();
     assert_eq!(paths, vec![PathBuf::from("hosts/prod/web.toml")]);
-    let v2 = Vault::open(d.path()).unwrap();
+    let v2 = Vault::open(d.path(), None).unwrap();
     assert!(v2.load_errors().is_empty(), "{:?}", v2.load_errors());
     assert!(!v2.read_only());
     let (f, got) = v2.hosts().next().unwrap();
@@ -193,7 +193,7 @@ fn invalid_toml_listed_not_fatal() {
     v.put_host(&folder(&["prod"]), host("Ok")).unwrap();
     let bad = d.path().join("hosts/prod/bad.toml");
     fs::write(&bad, "this is = = not toml").unwrap();
-    let mut v = Vault::open(d.path()).unwrap();
+    let mut v = Vault::open(d.path(), None).unwrap();
     assert_eq!(v.hosts().count(), 1);
     assert_eq!(v.load_errors().len(), 1);
     assert_eq!(v.load_errors()[0].path, Path::new("hosts/prod/bad.toml"));
@@ -211,7 +211,7 @@ fn newer_major_version_is_read_only() {
         .unwrap()
         .replace("\"1.0\"", "\"2.0\"");
     fs::write(&p, s).unwrap();
-    let mut v = Vault::open(d.path()).unwrap();
+    let mut v = Vault::open(d.path(), None).unwrap();
     assert!(v.read_only());
     assert_eq!(v.hosts().count(), 1);
     let id = v.hosts().next().unwrap().1.id;
@@ -279,7 +279,7 @@ fn bad_slug_and_duplicate_ids_are_load_errors() {
     )
     .unwrap();
     fs::write(d.path().join("hosts/Weird.toml"), &body).unwrap();
-    let v = Vault::open(d.path()).unwrap();
+    let v = Vault::open(d.path(), None).unwrap();
     // web.toml, copy.toml and dup.toml share an id: none load. Weird.toml has a bad stem.
     assert_eq!(v.hosts().count(), 0);
     assert_eq!(v.load_errors().len(), 4, "{:?}", v.load_errors());
@@ -295,7 +295,7 @@ fn symlinks_are_skipped() {
         d.path().join("hosts/link.toml"),
     )
     .unwrap();
-    let v = Vault::open(d.path()).unwrap();
+    let v = Vault::open(d.path(), None).unwrap();
     assert_eq!(v.hosts().count(), 1);
 }
 
@@ -325,7 +325,7 @@ fn keys_views_and_other_entities_roundtrip() {
         vec![PathBuf::from("keys/laptop-key.toml")]
     );
     v.put_view(w.clone()).unwrap();
-    let v = Vault::open(d.path()).unwrap();
+    let v = Vault::open(d.path(), None).unwrap();
     assert_eq!(v.key(k.id).unwrap().public_key, k.public_key);
     assert_eq!(v.views().count(), 1);
     assert_eq!(v.keys().count(), 1);
@@ -337,7 +337,7 @@ fn unloadable_folder_settings_never_overwritten() {
     v.put_host(&folder(&["prod"]), host("Ok")).unwrap();
     let bad = d.path().join("hosts/prod/_folder.toml");
     fs::write(&bad, "garbage = = =").unwrap();
-    let mut v = Vault::open(d.path()).unwrap();
+    let mut v = Vault::open(d.path(), None).unwrap();
     assert_eq!(v.load_errors().len(), 1);
     let r = v.put_folder_settings(&folder(&["prod"]), FolderSettings::default());
     assert!(matches!(r, Err(CoreError::Conflict(_))), "{r:?}");
@@ -352,13 +352,13 @@ fn unknown_key_in_newer_major_vault_toml_opens_read_only() {
         .unwrap()
         .replace("\"1.0\"", "\"2.0\"");
     fs::write(&p, format!("{s}future_key = true\n")).unwrap();
-    assert!(Vault::open(d.path()).unwrap().read_only());
+    assert!(Vault::open(d.path(), None).unwrap().read_only());
     // Major 1 stays strict.
     let s = fs::read_to_string(&p)
         .unwrap()
         .replace("\"2.0\"", "\"1.1\"");
     fs::write(&p, s).unwrap();
-    assert!(Vault::open(d.path()).is_err());
+    assert!(Vault::open(d.path(), None).is_err());
 }
 
 #[test]
@@ -368,7 +368,7 @@ fn truncated_suffixed_slug_stays_valid() {
     let first = v.put_host(&FolderPath::root(), host(&label)).unwrap();
     let second = v.put_host(&FolderPath::root(), host(&label)).unwrap();
     assert_ne!(first, second);
-    let v = Vault::open(d.path()).unwrap();
+    let v = Vault::open(d.path(), None).unwrap();
     assert!(v.load_errors().is_empty(), "{:?}", v.load_errors());
     assert_eq!(v.hosts().count(), 2);
 }
@@ -570,7 +570,7 @@ fn root_folder_settings_load_via_open() {
     );
     let h = host("H");
     v.put_host(&folder(&["x"]), h.clone()).unwrap();
-    let v = Vault::open(d.path()).unwrap();
+    let v = Vault::open(d.path(), None).unwrap();
     assert!(v.load_errors().is_empty(), "{:?}", v.load_errors());
     assert_eq!(v.resolve_host(h.id).unwrap().identity.unwrap().id, i.id);
 }
@@ -600,7 +600,7 @@ mod symlinks {
         fs::rename(&meta, outside.path().join("vault.toml")).unwrap();
         symlink(outside.path().join("vault.toml"), &meta).unwrap();
         assert!(matches!(
-            Vault::open(d.path()).err().unwrap(),
+            Vault::open(d.path(), None).err().unwrap(),
             hopline_core::CoreError::Conflict(_)
         ));
     }
@@ -632,7 +632,7 @@ mod symlinks {
             d.path().join("identities"),
         )
         .unwrap();
-        let v = Vault::open(d.path()).unwrap();
+        let v = Vault::open(d.path(), None).unwrap();
         assert_eq!(v.identities().count(), 0);
         assert!(v
             .load_errors()
@@ -725,7 +725,7 @@ fn totp_resolves_host_then_identity_then_nearest_folder() {
     v.put_host(&folder(&["a", "b"]), h.clone()).unwrap();
     assert_eq!(got(&v), Some((TotpSource::Host, on_host.clone())));
     // Persisted and reloaded as written.
-    let v2 = Vault::open(d.path()).unwrap();
+    let v2 = Vault::open(d.path(), None).unwrap();
     assert!(v2.load_errors().is_empty(), "{:?}", v2.load_errors());
     assert_eq!(got(&v2), Some((TotpSource::Host, on_host)));
 }
@@ -813,7 +813,7 @@ fn folder_tunnel_listed_for_each_host_below() {
     v.put_tunnel(tunnel("metrics", None, Some(folder(&["prod"]))))
         .unwrap();
     v.put_tunnel(tunnel("pg", Some(b.id), None)).unwrap();
-    let v = Vault::open(d.path()).unwrap();
+    let v = Vault::open(d.path(), None).unwrap();
     let ids = |h: EntityId| {
         let mut got: Vec<_> = v
             .tunnels_for_host(h)
@@ -871,7 +871,7 @@ fn delete_tunnel_removes_it() {
     let t = tunnel("pg", Some(h.id), None);
     v.put_tunnel(t.clone()).unwrap();
     v.delete_tunnel(t.id).unwrap();
-    assert_eq!(Vault::open(d.path()).unwrap().tunnels().count(), 0);
+    assert_eq!(Vault::open(d.path(), None).unwrap().tunnels().count(), 0);
 }
 
 fn commits(d: &Path) -> (usize, String) {
@@ -915,7 +915,7 @@ fn move_folder_moves_hosts_and_settings_in_one_commit() {
     assert!(paths.contains(&PathBuf::from("hosts/infra/prod/_folder.toml")));
     let (n2, msg) = commits(d.path());
     assert_eq!((n2, msg.as_str()), (n + 1, "move: prod → infra/prod"));
-    let v = Vault::open(d.path()).unwrap();
+    let v = Vault::open(d.path(), None).unwrap();
     assert!(!d.path().join("hosts/prod").exists());
     let at = |id| v.hosts().find(|(_, h)| h.id == id).unwrap().0.clone();
     assert_eq!(at(a.id), folder(&["infra", "prod"]));
@@ -1049,7 +1049,7 @@ mod failing_moves {
     }
 
     fn intact(d: &Path, a: &Host, b: &Host) {
-        let v = Vault::open(d).unwrap();
+        let v = Vault::open(d, None).unwrap();
         assert!(v.load_errors().is_empty(), "{:?}", v.load_errors());
         let at: Vec<_> = v.hosts().map(|(f, h)| (h.id, f.clone())).collect();
         assert_eq!(at.len(), 2, "{at:?}");
@@ -1155,7 +1155,7 @@ fn move_refuses_when_a_file_under_the_folder_did_not_load() {
     let (d, mut v) = new_vault();
     v.put_host(&folder(&["prod"]), host("A")).unwrap();
     fs::write(d.path().join("hosts/prod/bad.toml"), "not = [valid").unwrap();
-    let mut v2 = Vault::open(d.path()).unwrap();
+    let mut v2 = Vault::open(d.path(), None).unwrap();
     let before = commits(d.path());
     match v2.move_folder(&folder(&["prod"]), &folder(&["infra"])) {
         Err(CoreError::Conflict(m)) => assert!(m.contains("bad.toml"), "{m}"),
@@ -1231,7 +1231,7 @@ mod copy {
             .unwrap();
         let (n2, msg) = commits(d.path());
         assert_eq!((n2, msg.as_str()), (n + 1, "copy: 1 item → staging"));
-        let v = Vault::open(d.path()).unwrap();
+        let v = Vault::open(d.path(), None).unwrap();
         assert!(v.load_errors().is_empty(), "{:?}", v.load_errors());
         let c = at(&v, &folder(&["staging"])).pop().unwrap();
         assert_ne!(c.id, h.id);
@@ -1268,7 +1268,7 @@ mod copy {
             v.copy_entries(&[h.id], &[folder(&["prod", "db"])], &folder(&["prod"]), &ks)
                 .unwrap();
         }
-        let v = Vault::open(d.path()).unwrap();
+        let v = Vault::open(d.path(), None).unwrap();
         let labels: Vec<_> = at(&v, &folder(&["prod"]))
             .into_iter()
             .map(|h| h.label)
@@ -1294,7 +1294,7 @@ mod copy {
         v.put_tunnel(tunnel("pg", Some(b.id), None)).unwrap();
         v.copy_entries(&[], &[folder(&["prod"])], &folder(&["infra"]), &ks)
             .unwrap();
-        let v = Vault::open(d.path()).unwrap();
+        let v = Vault::open(d.path(), None).unwrap();
         assert_eq!(at(&v, &folder(&["infra", "prod"]))[0].label, "A");
         let nb = at(&v, &folder(&["infra", "prod", "db"])).pop().unwrap();
         assert_ne!(nb.id, b.id);
@@ -1381,7 +1381,7 @@ mod copy {
         v.put_host(&folder(&["b", "DB"]), host("B")).unwrap();
         v.copy_entries(&[], &[folder(&["a", "db"])], &folder(&["b"]), &ks)
             .unwrap();
-        let v = Vault::open(d.path()).unwrap();
+        let v = Vault::open(d.path(), None).unwrap();
         assert_eq!(at(&v, &folder(&["b", "db (copy)"])).len(), 1);
         assert_eq!(at(&v, &folder(&["b", "DB"])).len(), 1);
     }
@@ -1409,7 +1409,7 @@ mod copy {
         assert_eq!(commits(d.path()), before);
         assert!(!d.path().join("hosts/x/p/a.toml").exists());
         assert_eq!(v.hosts().count(), 2);
-        assert_eq!(Vault::open(d.path()).unwrap().hosts().count(), 2);
+        assert_eq!(Vault::open(d.path(), None).unwrap().hosts().count(), 2);
     }
     #[test]
     fn delete_folder_removes_hosts_settings_secrets_and_tunnels_in_one_commit() {
@@ -1434,7 +1434,7 @@ mod copy {
         let (n2, msg) = commits(d.path());
         assert_eq!((n2, msg.as_str()), (n + 1, "folder: delete prod"));
         assert!(!d.path().join("hosts/prod").exists());
-        let v = Vault::open(d.path()).unwrap();
+        let v = Vault::open(d.path(), None).unwrap();
         let ids: Vec<_> = v.hosts().map(|(_, h)| h.id).collect();
         assert_eq!(ids, vec![keep.id]);
         assert!(v.folder_settings(&folder(&["prod", "db"])).is_none());
@@ -1457,7 +1457,7 @@ mod copy {
         h.env.insert("DB_PASSWORD".into(), sealed(id));
         h.env.insert("LANG".into(), "C".into());
         v.put_host(&folder(&["prod"]), h.clone()).unwrap();
-        let v = Vault::open(d.path()).unwrap();
+        let v = Vault::open(d.path(), None).unwrap();
         assert_eq!(v.host(h.id).unwrap().env, h.env);
         assert_eq!(
             v.get_secret(id, &ks).unwrap().expose_secret(),
@@ -1514,7 +1514,7 @@ mod copy {
         );
         v.copy_entries(&[], &[folder(&["prod"])], &folder(&["infra"]), &ks)
             .unwrap();
-        let mut v = Vault::open(d.path()).unwrap();
+        let mut v = Vault::open(d.path(), None).unwrap();
         let c = at(&v, &folder(&["infra", "prod"])).pop().unwrap();
         let nh = c.env["TOKEN"].sealed_id().unwrap();
         assert_ne!(nh, hid);
@@ -1553,7 +1553,7 @@ mod copy {
         v.put_host(&folder(&["prod"]), h.clone()).unwrap();
         v.copy_entries(&[h.id], &[], &folder(&["prod"]), &ks)
             .unwrap();
-        let v = Vault::open(d.path()).unwrap();
+        let v = Vault::open(d.path(), None).unwrap();
         let c = at(&v, &folder(&["prod"]))
             .into_iter()
             .find(|x| x.id != h.id)
@@ -1598,7 +1598,7 @@ fn rename_folder_renames_hosts_settings_and_tunnels_in_one_commit() {
         (n2, msg.as_str()),
         (n + 1, "rename: infra/prod → infra/live")
     );
-    let v = Vault::open(d.path()).unwrap();
+    let v = Vault::open(d.path(), None).unwrap();
     assert_eq!(
         v.hosts().next().unwrap().0,
         &folder(&["infra", "live", "db"])
@@ -1642,7 +1642,7 @@ fn rename_folder_refuses_when_a_file_under_it_did_not_load() {
     let (d, mut v) = new_vault();
     v.put_host(&folder(&["prod"]), host("A")).unwrap();
     fs::write(d.path().join("hosts/prod/bad.toml"), "not = [valid").unwrap();
-    let mut v2 = Vault::open(d.path()).unwrap();
+    let mut v2 = Vault::open(d.path(), None).unwrap();
     let before = commits(d.path());
     match v2.rename_folder(&folder(&["prod"]), "live") {
         Err(CoreError::Conflict(m)) => assert!(m.contains("bad.toml"), "{m}"),
@@ -1663,7 +1663,7 @@ fn rename_folder_changing_only_case_goes_through_a_temporary_name_in_one_commit(
     v.rename_folder(&folder(&["db"]), "DB").unwrap();
     let (n2, msg) = commits(d.path());
     assert_eq!((n2, msg.as_str()), (n + 1, "rename: db → DB"));
-    let v = Vault::open(d.path()).unwrap();
+    let v = Vault::open(d.path(), None).unwrap();
     assert_eq!(v.hosts().next().unwrap().0, &folder(&["DB", "x"]));
     assert!(v.folder_settings(&folder(&["DB"])).is_some());
     let names: Vec<_> = fs::read_dir(d.path().join("hosts"))
@@ -1687,7 +1687,7 @@ fn folders_with_names_now_refused_still_load_move_and_delete() {
     v.put_host(&folder(&["p", "y"]), host("B")).unwrap();
     fs::rename(d.path().join("hosts/p/x"), d.path().join("hosts/p/aux")).unwrap();
     fs::rename(d.path().join("hosts/p/y"), d.path().join("hosts/p/old.")).unwrap();
-    let mut v = Vault::open(d.path()).unwrap();
+    let mut v = Vault::open(d.path(), None).unwrap();
     assert!(v.load_errors().is_empty(), "{:?}", v.load_errors());
     let mut at: Vec<_> = v.hosts().map(|(f, _)| f.clone()).collect();
     at.sort();
@@ -1697,7 +1697,7 @@ fn folders_with_names_now_refused_still_load_move_and_delete() {
     v.move_folder(&folder(&["p"]), &folder(&["q"])).unwrap();
     assert!(d.path().join("hosts/q/p/aux").exists() && d.path().join("hosts/q/p/old.").exists());
     v.delete_folder(&folder(&["q"])).unwrap();
-    assert_eq!(Vault::open(d.path()).unwrap().hosts().count(), 0);
+    assert_eq!(Vault::open(d.path(), None).unwrap().hosts().count(), 0);
 }
 
 #[test]
@@ -1734,7 +1734,304 @@ fn delete_hosts_ignores_duplicates_and_makes_one_commit() {
     v.delete_hosts(&[a.id, b.id, a.id]).unwrap();
     let (n2, msg) = commits(d.path());
     assert_eq!((n2, msg.as_str()), (n + 1, "host: delete 2 hosts"));
-    let v = Vault::open(d.path()).unwrap();
+    let v = Vault::open(d.path(), None).unwrap();
     assert_eq!(v.hosts().map(|(_, h)| h.id).collect::<Vec<_>>(), vec![c.id]);
     assert_eq!(v.tunnels().count(), 0);
+}
+
+// --- M3 Task 2: signed change-set manifests and anchors (M3-R4, M3-R5) ---
+
+mod signed {
+    use super::*;
+    use hopline_core::change::{extract, Kind, Signed, Signer};
+    use hopline_core::crypto::KeyStore;
+    use hopline_core::store::ChangeId;
+    use secrecy::SecretString;
+    use sha2::{Digest, Sha256};
+    use std::collections::BTreeSet;
+    use std::sync::Arc;
+
+    fn keys() -> (TempDir, Arc<KeyStore>) {
+        let d = TempDir::new().unwrap();
+        let (ks, _rk) =
+            KeyStore::create_with_work_factor(d.path(), &SecretString::from("p"), "laptop", 1)
+                .unwrap();
+        (d, Arc::new(ks))
+    }
+
+    fn signer(ks: &Arc<KeyStore>) -> Option<Arc<dyn Signer + Send + Sync>> {
+        Some(ks.clone())
+    }
+
+    fn hex(b: &[u8]) -> String {
+        Sha256::digest(b)
+            .iter()
+            .map(|x| format!("{x:02x}"))
+            .collect()
+    }
+
+    fn manifest_of(v: &Vault, id: &ChangeId) -> Signed {
+        extract(&v.store().unwrap().message(id).unwrap())
+            .expect("commit carries a manifest")
+            .unwrap()
+    }
+
+    /// An M2-style vault (no signer) with a host, then reopened with the device's signer.
+    fn m2_vault_reopened() -> (TempDir, TempDir, Arc<KeyStore>, Vault, Host) {
+        let d = TempDir::new().unwrap();
+        let h = host("Web");
+        let mut v = Vault::create(d.path(), "personal", None).unwrap();
+        v.put_host(&folder(&["prod"]), h.clone()).unwrap();
+        v.put_identity(identity("Me")).unwrap();
+        let (kd, ks) = keys();
+        let v = Vault::open(d.path(), signer(&ks)).unwrap();
+        (d, kd, ks, v, h)
+    }
+
+    #[test]
+    fn every_vault_commit_has_a_manifest_listing_exactly_its_paths_with_sha256() {
+        let (_d, _kd, ks, mut v, h) = m2_vault_reopened();
+        let anchor = v
+            .anchor_if_needed(&ks.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        v.put_host(&folder(&["staging"]), host("Db")).unwrap();
+        v.move_host(h.id, &folder(&["live"])).unwrap();
+        v.delete_host(h.id).unwrap();
+        v.batch(
+            |_| "two at once".to_string(),
+            |v| {
+                v.put_identity(identity("A"))?;
+                v.put_identity(identity("B"))
+            },
+        )
+        .unwrap();
+        let s = v.store().unwrap();
+        let head = s.head().unwrap().unwrap();
+        let after = s.range(Some(&anchor), &head).unwrap();
+        assert_eq!(after.len(), 4);
+        for id in &after {
+            let signed = manifest_of(&v, id);
+            signed.verify_signature(&ks.signing_public_key()).unwrap();
+            let m = &signed.manifest;
+            assert_eq!(m.kind, Kind::Change);
+            assert_eq!(m.format, 1);
+            assert_eq!(
+                (m.vault, m.person, m.device),
+                (v.id(), ks.person(), ks.device_id())
+            );
+            let parents: Vec<String> = s.parents(id).unwrap().into_iter().map(|p| p.0).collect();
+            assert_eq!(m.parents, parents);
+            assert!(s
+                .message(id)
+                .unwrap()
+                .starts_with(&format!("{}\n\n", m.summary)));
+            let listed: BTreeSet<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
+            let parent = s.parents(id).unwrap().pop();
+            let changed: BTreeSet<String> = s
+                .changed_paths(parent.as_ref(), id)
+                .unwrap()
+                .into_iter()
+                .collect();
+            assert_eq!(
+                listed,
+                changed.iter().map(String::as_str).collect(),
+                "{}",
+                m.summary
+            );
+            for f in &m.files {
+                let want = s.read_at(id, &f.path).unwrap().map(|b| hex(&b));
+                assert_eq!(f.sha256, want, "{}", f.path);
+            }
+        }
+        // The delete commit lists the removed file with no sha256.
+        let del = manifest_of(&v, &after[2]);
+        assert!(del.manifest.files.iter().any(|f| f.sha256.is_none()));
+        assert_eq!(
+            manifest_of(&v, &after[3]).manifest.files.len(),
+            2,
+            "batch: one manifest"
+        );
+    }
+
+    #[test]
+    fn anchor_lists_every_file_and_writes_self_admin_member() {
+        let (d, _kd, ks, mut v, _h) = m2_vault_reopened();
+        let before = v.store().unwrap().head().unwrap().unwrap();
+        let a = v
+            .anchor_if_needed(&ks.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        let s = v.store().unwrap();
+        assert_eq!(s.parents(&a).unwrap(), vec![before.clone()]);
+        let signed = manifest_of(&v, &a);
+        signed.verify_signature(&ks.signing_public_key()).unwrap();
+        let m = &signed.manifest;
+        assert_eq!(m.kind, Kind::Anchor);
+        assert_eq!(m.parents, vec![before.0.clone()]);
+        let mut all = s.list_at(&a).unwrap();
+        all.sort();
+        let listed: Vec<&str> = m.files.iter().map(|f| f.path.as_str()).collect();
+        assert_eq!(listed, all.iter().map(String::as_str).collect::<Vec<_>>());
+        for f in &m.files {
+            assert_eq!(
+                f.sha256,
+                Some(hex(&s.read_at(&a, &f.path).unwrap().unwrap()))
+            );
+        }
+        let rel = format!(".hopline/members/{}.toml", ks.person());
+        assert!(all.contains(&rel), "{all:?}");
+        let member: toml::Table = fs::read_to_string(d.path().join(&rel))
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            member["id"].as_str(),
+            Some(ks.person().to_string().as_str())
+        );
+        assert_eq!(member["role"].as_str(), Some("admin"));
+        assert_eq!(
+            member["recovery"].as_str(),
+            Some(ks.recovery_recipient().to_string().as_str())
+        );
+        let dev = &member["device"].as_array().unwrap()[0];
+        assert_eq!(
+            dev["id"].as_str(),
+            Some(ks.device_id().to_string().as_str())
+        );
+        assert_eq!(
+            dev["ssh"].as_str(),
+            Some(ks.signing_public_key().to_openssh().unwrap().as_str())
+        );
+        // No commit before the anchor carries a manifest: it is genesis.
+        for c in s.range(None, &before).unwrap() {
+            assert!(extract(&s.message(&c).unwrap()).is_none());
+        }
+    }
+
+    #[test]
+    fn anchor_runs_once() {
+        let (d, _kd, ks, mut v, _h) = m2_vault_reopened();
+        assert!(v
+            .anchor_if_needed(&ks.recovery_recipient())
+            .unwrap()
+            .is_some());
+        assert_eq!(v.anchor_if_needed(&ks.recovery_recipient()).unwrap(), None);
+        v.put_host(&folder(&[]), host("X")).unwrap();
+        let mut v = Vault::open(d.path(), signer(&ks)).unwrap();
+        assert_eq!(v.anchor_if_needed(&ks.recovery_recipient()).unwrap(), None);
+        // Even after an unsigned commit on top (a vault opened without a signer).
+        let mut plain = Vault::open(d.path(), None).unwrap();
+        plain.put_host(&folder(&[]), host("Y")).unwrap();
+        assert_eq!(v.anchor_if_needed(&ks.recovery_recipient()).unwrap(), None);
+        // No signer: nothing to anchor with.
+        assert_eq!(
+            plain.anchor_if_needed(&ks.recovery_recipient()).unwrap(),
+            None
+        );
+        let anchors = {
+            let s = v.store().unwrap();
+            let head = s.head().unwrap().unwrap();
+            s.range(None, &head)
+                .unwrap()
+                .iter()
+                .filter_map(|c| extract(&s.message(c).unwrap()))
+                .filter(|m| m.as_ref().unwrap().manifest.kind == Kind::Anchor)
+                .count()
+        };
+        assert_eq!(anchors, 1);
+    }
+
+    #[test]
+    fn new_vault_with_signer_has_a_plain_genesis_then_an_anchor() {
+        let d = TempDir::new().unwrap();
+        let (_kd, ks) = keys();
+        let mut v = Vault::create(d.path(), "team", signer(&ks)).unwrap();
+        let first = v.store().unwrap().head().unwrap().unwrap();
+        assert!(extract(&v.store().unwrap().message(&first).unwrap()).is_none());
+        let a = v
+            .anchor_if_needed(&ks.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        assert_eq!(manifest_of(&v, &a).manifest.kind, Kind::Anchor);
+    }
+
+    #[test]
+    fn m2_loader_ignores_members_and_access() {
+        let (d, _kd, ks, mut v, _h) = m2_vault_reopened();
+        let before: Vec<_> = v.hosts().map(|(f, x)| (f.clone(), x.clone())).collect();
+        v.anchor_if_needed(&ks.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        fs::write(
+            d.path().join(".hopline/access.toml"),
+            "[[grant]]\nperson = \"x\"\narea = \"prod/\"\nlevel = \"viewer\"\n",
+        )
+        .unwrap();
+        let v2 = Vault::open(d.path(), None).unwrap();
+        assert!(v2.load_errors().is_empty(), "{:?}", v2.load_errors());
+        let hosts: Vec<_> = v2.hosts().map(|(f, x)| (f.clone(), x.clone())).collect();
+        assert_eq!(hosts, before);
+        assert_eq!(hosts.len(), 1);
+        assert_eq!(v2.identities().count(), 1);
+    }
+
+    #[test]
+    fn git_commit_carries_ssh_gpgsig_verifiable_with_device_key() {
+        let (d, _kd, ks, mut v, _h) = m2_vault_reopened();
+        let a = v
+            .anchor_if_needed(&ks.recovery_recipient())
+            .unwrap()
+            .unwrap();
+        v.put_host(&folder(&[]), host("Z")).unwrap();
+        let head = v.store().unwrap().head().unwrap().unwrap();
+        let repo = git2::Repository::open(d.path()).unwrap();
+        let work = TempDir::new().unwrap();
+        let allowed = work.path().join("allowed");
+        fs::write(
+            &allowed,
+            format!(
+                "dev@hopline {}\n",
+                ks.signing_public_key().to_openssh().unwrap()
+            ),
+        )
+        .unwrap();
+        for id in [&a, &head] {
+            let (sig, data) = repo
+                .extract_signature(&git2::Oid::from_str(&id.0).unwrap(), None)
+                .unwrap();
+            let sig_path = work.path().join("sig");
+            fs::write(&sig_path, &*sig).unwrap();
+            let verify = |ns: &str| {
+                let mut c = std::process::Command::new("ssh-keygen")
+                    .args(["-Y", "verify", "-f"])
+                    .arg(&allowed)
+                    .args(["-I", "dev@hopline", "-n", ns, "-s"])
+                    .arg(&sig_path)
+                    .stdin(std::process::Stdio::piped())
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::piped())
+                    .spawn()
+                    .expect("ssh-keygen is required for this test (S8)");
+                use std::io::Write as _;
+                c.stdin.take().unwrap().write_all(&data).unwrap();
+                c.wait_with_output().unwrap()
+            };
+            let ok = verify("git");
+            assert!(
+                ok.status.success(),
+                "{}",
+                String::from_utf8_lossy(&ok.stderr)
+            );
+            assert!(
+                !verify("hopline-change").status.success(),
+                "namespace is git"
+            );
+        }
+        // The unsigned history before the anchor stays unsigned.
+        let first = v.store().unwrap().range(None, &a).unwrap()[0].clone();
+        assert!(repo
+            .extract_signature(&git2::Oid::from_str(&first.0).unwrap(), None)
+            .is_err());
+    }
 }

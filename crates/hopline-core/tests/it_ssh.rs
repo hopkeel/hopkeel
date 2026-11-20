@@ -1396,7 +1396,7 @@ fn build_hops_from_vault_inheritance() {
     let (ks, _) =
         KeyStore::create_with_work_factor(ks_dir.path(), &secret("pw"), "dev", 10).unwrap();
     let vdir = tempfile::tempdir().unwrap();
-    let mut v = Vault::create(vdir.path(), "t").unwrap();
+    let mut v = Vault::create(vdir.path(), "t", None).unwrap();
     let to = [ks.device_recipient()];
 
     let (key_secret, _) = v.put_secret(secret("PRIVATE KEY TEXT"), &to).unwrap();

@@ -39,7 +39,7 @@ fn folder(segs: &[&str]) -> FolderPath {
 
 fn new_vault() -> (TempDir, Vault) {
     let d = TempDir::new().unwrap();
-    let v = Vault::create(d.path(), "test").unwrap();
+    let v = Vault::create(d.path(), "test", None).unwrap();
     (d, v)
 }
 
@@ -131,7 +131,7 @@ fn failed_write_creates_no_commit() {
         .unwrap()
         .replace("\"1.0\"", "\"2.0\"");
     fs::write(&meta, text).unwrap();
-    let mut ro = Vault::open(d.path()).unwrap();
+    let mut ro = Vault::open(d.path(), None).unwrap();
     assert!(ro.put_host(&folder(&["prod"]), host("x")).is_err());
     assert_eq!(log(&d), before);
 }
@@ -143,15 +143,15 @@ fn commit_stages_only_given_paths_and_skips_empty_commits() {
     assert_eq!(r.head().unwrap(), None);
     fs::write(d.path().join("a.txt"), "a").unwrap();
     fs::write(d.path().join("stray.txt"), "s").unwrap();
-    let first = r.commit(&[PathBuf::from("a.txt")], "add a").unwrap();
+    let first = r.commit(&[PathBuf::from("a.txt")], "add a", None).unwrap();
     assert_eq!(files_in_head(&d), vec!["a.txt"]);
     // Nothing changed: no new commit.
-    let again = r.commit(&[PathBuf::from("a.txt")], "noop").unwrap();
+    let again = r.commit(&[PathBuf::from("a.txt")], "noop", None).unwrap();
     assert_eq!(first, again);
     assert_eq!(log(&d), vec!["add a"]);
     // Deletion of a tracked file.
     fs::remove_file(d.path().join("a.txt")).unwrap();
-    r.commit(&[PathBuf::from("a.txt")], "rm a").unwrap();
+    r.commit(&[PathBuf::from("a.txt")], "rm a", None).unwrap();
     assert!(files_in_head(&d).is_empty());
 }
 
@@ -159,7 +159,7 @@ fn commit_stages_only_given_paths_and_skips_empty_commits() {
 fn open_without_repo_inits_with_initial_commit() {
     let (d, _v) = new_vault();
     fs::remove_dir_all(d.path().join(".git")).unwrap();
-    let mut v = Vault::open(d.path()).unwrap();
+    let mut v = Vault::open(d.path(), None).unwrap();
     assert!(files_in_head(&d).contains(&".hopline/vault.toml".to_string()));
     v.put_host(&folder(&["prod"]), host("db-1")).unwrap();
     assert_eq!(log(&d).len(), 2);
@@ -174,7 +174,7 @@ fn read_only_open_creates_no_repo() {
         .unwrap()
         .replace("\"1.0\"", "\"2.0\"");
     fs::write(&meta, text).unwrap();
-    assert!(Vault::open(d.path()).unwrap().read_only());
+    assert!(Vault::open(d.path(), None).unwrap().read_only());
     assert!(!d.path().join(".git").exists());
 }
 
@@ -203,7 +203,7 @@ fn nested_vault_commits_to_its_own_repo_only() {
     let parent = TempDir::new().unwrap();
     let pr = GitStore::init(parent.path()).unwrap();
     let sub = parent.path().join("sub");
-    let mut v = Vault::create(&sub, "n").unwrap();
+    let mut v = Vault::create(&sub, "n", None).unwrap();
     v.put_host(&folder(&["a"]), host("h")).unwrap();
     assert_eq!(pr.head().unwrap(), None);
     let s = GitStore::open(&sub).unwrap();
@@ -220,11 +220,11 @@ fn range_is_oldest_first_and_topological() {
     let d = TempDir::new().unwrap();
     let mut s = GitStore::init(d.path()).unwrap();
     let a = write(&d, "a", "1");
-    let c1 = s.commit(std::slice::from_ref(&a), "c1").unwrap();
+    let c1 = s.commit(std::slice::from_ref(&a), "c1", None).unwrap();
     let b = write(&d, "b", "1");
-    let c2 = s.commit(&[b], "c2").unwrap();
+    let c2 = s.commit(&[b], "c2", None).unwrap();
     write(&d, "a", "2");
-    let c3 = s.commit(&[a], "c3").unwrap();
+    let c3 = s.commit(&[a], "c3", None).unwrap();
     assert_eq!(
         s.range(None, &c3).unwrap(),
         vec![c1.clone(), c2.clone(), c3.clone()]
@@ -247,9 +247,9 @@ fn read_at_returns_old_bytes_after_change() {
     let mut s = GitStore::init(d.path()).unwrap();
     fs::create_dir_all(d.path().join("dir")).unwrap();
     let a = write(&d, "dir/a", "old");
-    let c1 = s.commit(std::slice::from_ref(&a), "c1").unwrap();
+    let c1 = s.commit(std::slice::from_ref(&a), "c1", None).unwrap();
     write(&d, "dir/a", "new");
-    let c2 = s.commit(&[a], "c2").unwrap();
+    let c2 = s.commit(&[a], "c2", None).unwrap();
     assert_eq!(s.read_at(&c1, "dir/a").unwrap(), Some(b"old".to_vec()));
     assert_eq!(s.read_at(&c2, "dir/a").unwrap(), Some(b"new".to_vec()));
     assert_eq!(s.read_at(&c1, "missing").unwrap(), None);

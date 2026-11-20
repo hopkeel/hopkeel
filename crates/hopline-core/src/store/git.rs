@@ -3,7 +3,7 @@ use std::path::{Component, Path, PathBuf};
 
 use git2::{ErrorCode, Index, IndexEntry, IndexTime, Oid, Repository, Signature, Sort};
 
-use super::{ChangeId, VaultStore};
+use super::{ChangeId, GpgSig, VaultStore};
 use crate::{CoreError, Result};
 
 /// A git-not-found stays `NotFound` so callers can tell "no repo / no object" from a failure.
@@ -132,6 +132,7 @@ impl GitStore {
         paths: &[PathBuf],
         message: &str,
         theirs: Option<&git2::Commit<'_>>,
+        gpgsig: GpgSig<'_>,
     ) -> Result<ChangeId> {
         let r = &self.repo;
         let root = self.workdir()?;
@@ -187,14 +188,33 @@ impl GitStore {
             .or_else(|_| Signature::now("Hopline", "hopline@localhost"))?;
         let tree = r.find_tree(tree_id)?;
         let parents: Vec<_> = parent.iter().chain(theirs).collect();
-        Ok(cid(r.commit(
-            Some("HEAD"),
-            &sig,
-            &sig,
-            message,
-            &tree,
-            &parents,
-        )?))
+        let Some(sign) = gpgsig else {
+            return Ok(cid(r.commit(
+                Some("HEAD"),
+                &sig,
+                &sig,
+                message,
+                &tree,
+                &parents,
+            )?));
+        };
+        let buf = r.commit_create_buffer(&sig, &sig, message, &tree, &parents)?;
+        let text = buf.as_str()?;
+        let signature = sign(&buf)?;
+        let id = r.commit_signed(text, signature.trim_end(), Some("gpgsig"))?;
+        // commit_signed writes only the object: move the branch HEAD names, as `commit` would,
+        // and only if it still points at the parent we built on.
+        let head = r.find_reference("HEAD")?;
+        match (head.symbolic_target()?, &parent) {
+            (Some(branch), Some(p)) => {
+                r.reference_matching(branch, id, true, p.id(), "hopline: commit")?;
+            }
+            (Some(branch), None) => {
+                r.reference(branch, id, false, "hopline: commit")?;
+            }
+            (None, _) => r.set_head_detached(id)?,
+        }
+        Ok(cid(id))
     }
 }
 
@@ -203,8 +223,8 @@ impl VaultStore for GitStore {
         Ok(self.head_commit()?.map(|c| cid(c.id())))
     }
 
-    fn commit(&mut self, paths: &[PathBuf], message: &str) -> Result<ChangeId> {
-        self.commit_paths(paths, message, None)
+    fn commit(&mut self, paths: &[PathBuf], message: &str, gpgsig: GpgSig<'_>) -> Result<ChangeId> {
+        self.commit_paths(paths, message, None, gpgsig)
     }
 
     fn commit_merge(
@@ -212,6 +232,7 @@ impl VaultStore for GitStore {
         theirs: &ChangeId,
         files: &BTreeMap<String, Option<Vec<u8>>>,
         message: &str,
+        gpgsig: GpgSig<'_>,
     ) -> Result<ChangeId> {
         let theirs = self.repo.find_commit(oid(theirs)?)?;
         let root = self.workdir()?.to_owned();
@@ -236,7 +257,7 @@ impl VaultStore for GitStore {
             }
         }
         let paths: Vec<PathBuf> = files.keys().map(PathBuf::from).collect();
-        self.commit_paths(&paths, message, Some(&theirs))
+        self.commit_paths(&paths, message, Some(&theirs), gpgsig)
     }
 
     fn message(&self, id: &ChangeId) -> Result<String> {
@@ -394,11 +415,11 @@ mod tests {
     fn diverged() -> (TempDir, GitStore, ChangeId, ChangeId, ChangeId) {
         let d = TempDir::new().unwrap();
         let mut s = GitStore::init(d.path()).unwrap();
-        let c1 = s.commit(&[put(&d, "a", "1")], "c1").unwrap();
-        let s1 = s.commit(&[put(&d, "side", "x")], "s1").unwrap();
+        let c1 = s.commit(&[put(&d, "a", "1")], "c1", None).unwrap();
+        let s1 = s.commit(&[put(&d, "side", "x")], "s1", None).unwrap();
         // Rewind HEAD, the index and the tree to c1, then build c2 there.
         reset_hard(&s, &c1);
-        let c2 = s.commit(&[put(&d, "b", "1")], "c2").unwrap();
+        let c2 = s.commit(&[put(&d, "b", "1")], "c2", None).unwrap();
         (d, s, c1, c2, s1)
     }
 
@@ -417,8 +438,8 @@ mod tests {
     fn fast_forward_moves_head_tree_and_index() {
         let d = TempDir::new().unwrap();
         let mut s = GitStore::init(d.path()).unwrap();
-        let c1 = s.commit(&[put(&d, "a", "1")], "c1").unwrap();
-        let c2 = s.commit(&[put(&d, "b", "1")], "c2").unwrap();
+        let c1 = s.commit(&[put(&d, "a", "1")], "c1", None).unwrap();
+        let c2 = s.commit(&[put(&d, "b", "1")], "c2", None).unwrap();
         reset_hard(&s, &c1);
         assert!(!d.path().join("b").exists());
         s.fast_forward(&c2).unwrap();
@@ -440,7 +461,7 @@ mod tests {
             ("deep/er".to_string(), Some(b"y".to_vec())),
             ("b".to_string(), None),
         ]);
-        let m = s.commit_merge(&s1, &files, "merge").unwrap();
+        let m = s.commit_merge(&s1, &files, "merge", None).unwrap();
         assert_eq!(s.parents(&m).unwrap(), vec![c2, s1]);
         assert_eq!(s.message(&m).unwrap(), "merge");
         assert_eq!(s.head().unwrap(), Some(m.clone()));
@@ -450,7 +471,7 @@ mod tests {
         assert!(d.path().join("deep/er").exists() && !d.path().join("b").exists());
         let bad = BTreeMap::from([("../escape".to_string(), Some(vec![]))]);
         assert!(matches!(
-            s.commit_merge(&m, &bad, "x"),
+            s.commit_merge(&m, &bad, "x", None),
             Err(CoreError::InvalidInput(_))
         ));
     }
@@ -599,7 +620,7 @@ mod tests {
             let f = BTreeMap::from([(bad.to_string(), Some(b"x".to_vec()))]);
             assert!(
                 matches!(
-                    s.commit_merge(&s1, &f, "m"),
+                    s.commit_merge(&s1, &f, "m", None),
                     Err(CoreError::InvalidInput(_))
                 ),
                 "{bad:?}"
@@ -609,7 +630,7 @@ mod tests {
         assert!(!d.path().join(".git/config.bak").exists());
         // A legitimate dot-prefixed name still works.
         let ok = BTreeMap::from([(".hopline/x".to_string(), Some(b"x".to_vec()))]);
-        s.commit_merge(&s1, &ok, "m").unwrap();
+        s.commit_merge(&s1, &ok, "m", None).unwrap();
     }
 
     #[cfg(unix)]
@@ -628,7 +649,7 @@ mod tests {
             ("f", None),
         ] {
             let f = BTreeMap::from([(path.to_string(), bytes)]);
-            assert!(s.commit_merge(&s1, &f, "m").is_err(), "{path}");
+            assert!(s.commit_merge(&s1, &f, "m", None).is_err(), "{path}");
         }
         assert!(!out.path().join("x").exists());
         assert_eq!(
@@ -646,7 +667,7 @@ mod tests {
         ] {
             let d = TempDir::new().unwrap();
             let mut s = GitStore::init(d.path()).unwrap();
-            let c1 = s.commit(&[put(&d, "a", "1")], "c1").unwrap();
+            let c1 = s.commit(&[put(&d, "a", "1")], "c1", None).unwrap();
             let id = blob(&s, "payload");
             let leaf = raw_tree(&s, &[(mode, name, id)]);
             let top = if nested_git {
@@ -670,10 +691,43 @@ mod tests {
     }
 
     #[test]
+    fn signed_commit_moves_head_from_unborn_and_carries_gpgsig() {
+        let d = TempDir::new().unwrap();
+        let mut s = GitStore::init(d.path()).unwrap();
+        let seen = std::cell::RefCell::new(vec![]);
+        let hook = |buf: &[u8]| -> Result<String> {
+            seen.borrow_mut().push(buf.to_vec());
+            Ok("SIG LINE 1\nSIG LINE 2\n".into())
+        };
+        let c1 = s.commit(&[put(&d, "a", "1")], "c1", Some(&hook)).unwrap();
+        assert_eq!(s.head().unwrap(), Some(c1.clone()));
+        let c2 = s.commit(&[put(&d, "b", "1")], "c2", Some(&hook)).unwrap();
+        assert_eq!(s.head().unwrap(), Some(c2.clone()));
+        assert_eq!(s.parents(&c2).unwrap(), vec![c1]);
+        assert_eq!(s.message(&c2).unwrap(), "c2");
+        let (sig, data) = s.repo.extract_signature(&oid(&c2).unwrap(), None).unwrap();
+        assert_eq!(&*sig, b"SIG LINE 1\nSIG LINE 2");
+        assert_eq!(
+            seen.borrow()[1],
+            data.to_vec(),
+            "the hook signs the commit buffer"
+        );
+        // A no-op commit signs nothing and makes no commit.
+        assert_eq!(
+            s.commit(&[PathBuf::from("b")], "noop", Some(&hook))
+                .unwrap(),
+            c2
+        );
+        assert_eq!(seen.borrow().len(), 2);
+        let idx = s.repo.index().unwrap();
+        assert!(idx.get_path(Path::new("b"), 0).is_some());
+    }
+
+    #[test]
     fn refs_round_trip() {
         let d = TempDir::new().unwrap();
         let mut s = GitStore::init(d.path()).unwrap();
-        let c1 = s.commit(&[put(&d, "a", "1")], "c1").unwrap();
+        let c1 = s.commit(&[put(&d, "a", "1")], "c1", None).unwrap();
         assert_eq!(s.get_ref("refs/hopline/x").unwrap(), None);
         s.set_ref("refs/hopline/x", Some(&c1)).unwrap();
         assert_eq!(s.get_ref("refs/hopline/x").unwrap(), Some(c1));
@@ -694,7 +748,7 @@ mod tests {
         idx.add_path(Path::new("other.txt")).unwrap();
         idx.write().unwrap();
         let blob = idx.get_path(Path::new("other.txt"), 0).unwrap().id;
-        let c = s.commit(&[put(&d, "a", "1")], "add a").unwrap();
+        let c = s.commit(&[put(&d, "a", "1")], "add a", None).unwrap();
         let idx = GitStore::open(d.path()).unwrap().repo.index().unwrap();
         assert_eq!(idx.get_path(Path::new("other.txt"), 0).unwrap().id, blob);
         assert!(idx.get_path(Path::new("a"), 0).is_some());
