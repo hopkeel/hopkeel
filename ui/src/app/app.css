@@ -213,7 +213,7 @@
 }
 /* The tab context menu (Pin / Close …). */
 .tab-menu-pos {
-  z-index: 30;
+  z-index: var(--z-menu);
 }
 .tab-menu {
   width: 230px;

@@ -1,3 +1,4 @@
+import { menuReplaced } from "./menus";
 import { Menu } from "@base-ui/react/menu";
 import { useRef } from "react";
 import { closePane, focusedOf, splitPane, usePanes } from "../features/panes/panes";
@@ -60,6 +61,7 @@ export function TabMenu({
             className="tab-menu"
             aria-label="Tab actions"
             finalFocus={() => {
+              if (menuReplaced()) return false;
               const log = toLog.current;
               toLog.current = null;
               const heir = toPane.current;

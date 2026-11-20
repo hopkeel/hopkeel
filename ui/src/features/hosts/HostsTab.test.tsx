@@ -364,3 +364,25 @@ it("the palette's Cut, Copy and Paste act on the Hosts tab's selection and are h
   expect(cmd("Copy")).toBeUndefined();
   act(() => useUi.setState({ active: "hosts" }));
 });
+
+it("two menus are never open at once: a right-click closes the open ⋯ or tree menu first", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  const db = await screen.findByRole("row", { name: /^db-1\b/ });
+  await press(db, "{Control>}x{/Control}");
+  const menus = () =>
+    screen.queryAllByRole("menu").filter((m) => !m.closest("[data-closed]") && !m.hasAttribute("data-closed"));
+  // ⋯ on db-1, then a right-click on web: only web's menu, at the pointer.
+  await userEvent.click(screen.getByRole("button", { name: "Actions for db-1" }));
+  await screen.findByRole("menu");
+  fireEvent.contextMenu(screen.getByRole("row", { name: /^web\b/ }), { clientX: 300, clientY: 200 });
+  await waitFor(() => expect(menus()).toHaveLength(1));
+  expect(within(menus()[0]!).getByRole("menuitem", { name: "Paste" })).toBeInTheDocument();
+  // A folder's menu while the row menu is open: only the folder's.
+  fireEvent.contextMenu(tree("prod"));
+  await waitFor(() => expect(menus()).toHaveLength(1));
+  expect(menus()[0]).toHaveAttribute("aria-label", "Actions for folder prod");
+  // And back: the row's menu closes the folder's.
+  fireEvent.contextMenu(screen.getByRole("row", { name: /^web\b/ }));
+  await waitFor(() => expect(menus()).toHaveLength(1));
+  expect(menus()[0]).not.toHaveAttribute("aria-label", "Actions for folder prod");
+});

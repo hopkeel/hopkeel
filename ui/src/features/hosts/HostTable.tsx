@@ -1,6 +1,7 @@
 import { Menu } from "@base-ui/react/menu";
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { HostSummary } from "../../bindings";
+import { claimMenu, menuReplaced } from "../../app/menus";
 import { OS_DROP_ATTR } from "../../app/platform";
 import { STATUS_LABEL } from "../../app/tabInfo";
 import { useHosts } from "../../state/hosts";
@@ -71,6 +72,9 @@ export function HostTable(p: Props) {
   /** The last row clicked or arrowed to; drives the details panel when nothing is selected. */
   const [current, setCurrent] = useState<string | null>(null);
   const [menuFor, setMenuFor] = useState<string | null>(null);
+  // Where a right-click opened the row menu; null when ⋯ (or the keyboard) opened it at the trigger.
+  const [menuAt, setMenuAt] = useState<{ x: number; y: number } | null>(null);
+  const closeMenu = () => setMenuFor(null);
   const anchor = useRef(0);
   const rows = useRef<(HTMLElement | null)[]>([]);
   const triggers = useRef<Record<string, HTMLButtonElement | null>>({});
@@ -200,6 +204,8 @@ export function HostTable(p: Props) {
     onKeyDown: (e: KeyboardEvent) => onKey(e, i),
     onContextMenu: (e: MouseEvent) => {
       e.preventDefault();
+      claimMenu(closeMenu);
+      setMenuAt({ x: e.clientX, y: e.clientY });
       setMenuFor(h.id);
     },
     onDragStart: (e: React.DragEvent) => onDragStart(e, h.id),
@@ -247,7 +253,16 @@ export function HostTable(p: Props) {
       </span>
     ));
   const actions = (h: HostSummary) => (
-    <Menu.Root open={menuFor === h.id} onOpenChange={(o) => setMenuFor(o ? h.id : null)}>
+    <Menu.Root
+      open={menuFor === h.id}
+      onOpenChange={(o) => {
+        if (o) {
+          claimMenu(closeMenu);
+          setMenuAt(null);
+        }
+        setMenuFor(o ? h.id : null);
+      }}
+    >
       <Menu.Trigger
         ref={(el: HTMLButtonElement | null) => {
           triggers.current[h.id] = el;
@@ -260,9 +275,15 @@ export function HostTable(p: Props) {
         <Icon name="more" />
       </Menu.Trigger>
       <Menu.Portal>
-        <Menu.Positioner className="menu-pos" align="end" sideOffset={4} collisionPadding={0}>
+        <Menu.Positioner
+          className="menu-pos"
+          anchor={menuAt ? { getBoundingClientRect: () => new DOMRect(menuAt.x, menuAt.y, 0, 0) } : undefined}
+          align={menuAt ? "start" : "end"}
+          sideOffset={menuAt ? 2 : 4}
+          collisionPadding={menuAt ? 4 : 0}
+        >
           {/* Back to ⋯ on close, also when the row's context menu opened it. */}
-          <Menu.Popup className="menu" finalFocus={() => triggers.current[h.id] ?? true}>
+          <Menu.Popup className="menu" finalFocus={() => (menuReplaced() ? false : (triggers.current[h.id] ?? true))}>
             <Menu.Item className="menu-item" onClick={() => p.onOpen(h.id)}>
               Connect
             </Menu.Item>

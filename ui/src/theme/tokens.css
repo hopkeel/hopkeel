@@ -1,3 +1,8 @@
+/* Menus and popovers stack over everything: the title bar (20), dialogs (21) and their backdrops. */
+:root {
+  --z-menu: 30;
+}
+
 /* A terminal frame (and its active tab) takes the token set of its terminal theme's scheme via data-term-scheme,
    whatever the app theme; the --term-* frame tokens then override text, lines, surface and accent. */
 :root,

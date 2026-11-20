@@ -1,4 +1,5 @@
 import { useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { claimMenu } from "../../app/menus";
 import { useHosts } from "../../state/hosts";
 import { FOLDER_MIME } from "./HostTable";
 import { moveFolderTo, moveHostsTo, within } from "./moves";
@@ -83,9 +84,11 @@ export function FolderTree({
   const tree = useRef<HTMLUListElement>(null);
   const [menuAt, setMenuAt] = useState<TreeMenuAt | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const closeMenu = () => setMenuOpen(false);
   /** Opens the menu for `path` if it has anything to offer there; true when it did. */
   const openMenu = (at: TreeMenuAt) => {
     if (!clip || !treeMenuHasItems(clip, at.path)) return false;
+    claimMenu(closeMenu);
     setMenuAt(at);
     setMenuOpen(true);
     return true;

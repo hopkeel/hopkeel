@@ -12,6 +12,7 @@ import { useBroadcast } from "../features/panes/Broadcast";
 import { useFocused } from "../features/panes/panes";
 import { isTabPinned, tabIds, useSessions } from "../state/sessions";
 import { tabOrder } from "../state/tabs";
+import { claimMenu } from "./menus";
 import { CLOSE_KEY, IS_MAC } from "./platform";
 import { RouteCard } from "./RouteCard";
 import { TabMenu, type TabMenuTarget } from "./TabMenu";
@@ -75,6 +76,7 @@ export function Tabs({
   // The tab whose context menu is (or was last) open; kept after closing so focus can return to it.
   const [menu, setMenu] = useState<TabMenuTarget | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
+  const closeMenu = () => setMenuOpen(false);
   const list = useRef<HTMLDivElement>(null);
   const [peek, setPeek] = useState<Peek | null>(null);
   // Fixed position from the tab's rect: the scrolling tablist would clip an absolute child.
@@ -116,6 +118,7 @@ export function Tabs({
 
   function openMenu(id: string, byKey = false) {
     hide();
+    claimMenu(closeMenu);
     setMenu({ id, byKey });
     setMenuOpen(true);
   }

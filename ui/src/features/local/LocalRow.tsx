@@ -1,5 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
 import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { claimMenu, menuReplaced } from "../../app/menus";
 import { STATUS_LABEL } from "../../app/tabInfo";
 import { LOCAL_TITLE, useSessions } from "../../state/sessions";
 import { osGlyph, osName } from "../os/osGlyph";
@@ -37,6 +38,7 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
   const os = useLocalInfo((s) => s.info?.os ?? null);
   const state = useLocalState();
   const [menu, setMenu] = useState(false);
+  const closeMenu = () => setMenu(false);
   const trigger = useRef<HTMLButtonElement>(null);
   // A failed fetch at startup is retried when the row comes back on screen.
   useEffect(loadLocalInfo, []);
@@ -45,7 +47,13 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
     <OsMark glyph={osGlyph(os)} label={state ? `${name}, ${STATUS_LABEL[state].toLowerCase()}` : name} state={state} />
   );
   const actions = (
-    <Menu.Root open={menu} onOpenChange={setMenu}>
+    <Menu.Root
+      open={menu}
+      onOpenChange={(o) => {
+        if (o) claimMenu(closeMenu);
+        setMenu(o);
+      }}
+    >
       <Menu.Trigger
         ref={trigger}
         className="ibtn"
@@ -57,7 +65,7 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
       </Menu.Trigger>
       <Menu.Portal>
         <Menu.Positioner className="menu-pos" align="end" sideOffset={4} collisionPadding={0}>
-          <Menu.Popup className="menu" finalFocus={() => trigger.current ?? true}>
+          <Menu.Popup className="menu" finalFocus={() => (menuReplaced() ? false : (trigger.current ?? true))}>
             <Menu.Item className="menu-item" onClick={() => openLocal()}>
               Open
             </Menu.Item>
@@ -100,6 +108,7 @@ export function LocalRow({ view, tabIndex, rowRef, onNavigate }: Props) {
     },
     onContextMenu: (e: MouseEvent) => {
       e.preventDefault();
+      claimMenu(closeMenu);
       setMenu(true);
     },
   };

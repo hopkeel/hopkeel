@@ -1,5 +1,6 @@
 import { Menu } from "@base-ui/react/menu";
 import { useRef } from "react";
+import { menuReplaced } from "../../app/menus";
 import { ClipItems, pasteShown, type HostClipboard } from "./clipboard";
 
 /** Where the folder tree's menu opened: a folder (`[]`: All hosts or the blank area, the top level), at an element
@@ -48,7 +49,7 @@ export function TreeMenu({
             ref={popup}
             className="menu"
             aria-label={path.length ? `Actions for folder ${path.join("/")}` : "Folder actions"}
-            finalFocus={() => at?.el ?? true}
+            finalFocus={() => (menuReplaced() ? false : (at?.el ?? true))}
           >
             {at && (
               <ClipItems
