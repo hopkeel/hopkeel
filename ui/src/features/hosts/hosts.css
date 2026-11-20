@@ -540,6 +540,10 @@ textarea {
   color: var(--text-dim);
   padding-top: 2px;
 }
+.irow-label .info-tip {
+  margin: -6px 0 -6px 2px;
+  vertical-align: middle;
+}
 .irow-value {
   display: flex;
   flex-direction: column;

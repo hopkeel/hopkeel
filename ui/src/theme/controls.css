@@ -86,6 +86,30 @@
   outline: 2px solid var(--focus);
   outline-offset: 1px;
 }
+/* More info (InfoTip): the tooltip that holds a note (board TotpSsh). */
+.tip-pos {
+  z-index: var(--z-menu);
+}
+.tip {
+  box-sizing: border-box;
+  width: 300px;
+  max-width: calc(100vw - 16px);
+  padding: 10px 12px;
+  background: var(--surface);
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  font-size: 12px;
+  line-height: 18px;
+}
+.tip-h {
+  margin-bottom: 4px;
+  font-weight: 600;
+}
+.tip code {
+  font: 11.5px var(--font-mono);
+}
 /* Icon + text (the one primary of a surface) and text labels never wrap. */
 .btn {
   white-space: nowrap;

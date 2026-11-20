@@ -304,12 +304,15 @@ export function InheritRow({
   inherited,
   children,
   reset,
+  info,
 }: {
   label: string;
   own: boolean;
   inherited: Inherited<string>;
   children: ReactNode;
   reset?: () => void;
+  /** A More info button after the label (InfoTip). */
+  info?: ReactNode;
 }) {
   const caption = own
     ? inherited
@@ -320,7 +323,10 @@ export function InheritRow({
       : "not set";
   return (
     <div role="group" aria-label={label} className="irow" data-own={own}>
-      <span className="irow-label">{label}</span>
+      <span className="irow-label">
+        {label}
+        {info}
+      </span>
       <div className="irow-value">
         <div className="irow-edit" data-dim={!own}>
           {children}

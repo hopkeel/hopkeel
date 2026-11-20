@@ -71,6 +71,14 @@ it("empty field: a password-type paste input, saved and cleared, and the key nev
   expect(screen.getByLabelText("Paste key or otpauth:// link")).toHaveValue("");
 });
 
+it("the note sits behind an info button (tooltip), not under the field", async () => {
+  totpCode.mockResolvedValue(null);
+  render(<TotpField target={HOST} />);
+  const info = await screen.findByRole("button", { name: "About one-time codes" });
+  expect(info).toHaveAccessibleDescription(expect.stringContaining("Secret sealed in the vault (like passwords)."));
+  expect(screen.queryByText(/^Secret sealed in the vault/, { selector: ".totp-note" })).toBeNull();
+});
+
 it("input errors show inline and keep the typed value", async () => {
   totpCode.mockResolvedValue(null);
   vi.mocked(commands.setTotp).mockRejectedValueOnce({ kind: "InvalidInput", message: "codes must have 6 or 8 digits" });

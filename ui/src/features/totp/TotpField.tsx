@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { commands, type TotpCode, type TotpTarget } from "../../bindings";
 import { mutate } from "../../state/hosts";
+import { InfoTip } from "../../app/InfoTip";
 import { InheritRow } from "../hosts/common";
 import { CodeRing } from "./CodeRing";
 import { TOTP_RISK, formatCode, fromText, useTotpCode } from "./useTotpCode";
@@ -157,7 +158,17 @@ export function TotpField({ target }: { target: TotpTarget | null }) {
   };
 
   return (
-    <InheritRow label={LABEL} own={own} inherited={inherited}>
+    <InheritRow
+      label={LABEL}
+      own={own}
+      inherited={inherited}
+      info={
+        <InfoTip label="About one-time codes">
+          Secret sealed in the vault (like passwords). Paste a key or an <code>otpauth://</code> link; 6 or 8 digits, 30
+          s, SHA-1/256/512. A host uses its own code, else its identity's, else the nearest folder's.
+        </InfoTip>
+      }
+    >
       <div className="totp-field">
         {!target ? (
           <span className="totp-note">Save first to add a one-time code.</span>
@@ -190,10 +201,6 @@ export function TotpField({ target }: { target: TotpTarget | null }) {
                 onCancel={replacing ? () => setReplacing(false) : undefined}
               />
             )}
-            <span className="totp-note">
-              Secret sealed in the vault (like passwords). Paste a key or an <code>otpauth://</code> link; 6 or 8
-              digits, 30 s, SHA-1/256/512. A host uses its own code, else its identity's, else the nearest folder's.
-            </span>
             {own && code && <FillOptions target={target} code={code} onChange={reload} />}
             {/* Plain for now; the warning style once team vaults exist. */}
             <p className="note">{TOTP_RISK}</p>
