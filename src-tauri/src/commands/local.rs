@@ -320,7 +320,7 @@ pub async fn open_local_session(
 
 #[cfg(test)]
 #[cfg(unix)]
-mod tests {
+pub(crate) mod tests {
     use std::os::unix::fs::PermissionsExt as _;
 
     use super::*;
@@ -429,7 +429,7 @@ mod tests {
         }
     }
 
-    type Captured = (
+    pub(crate) type Captured = (
         Arc<std::sync::Mutex<Vec<u8>>>,
         Arc<std::sync::Mutex<Vec<SessionEvent>>>,
         Sink<Vec<u8>>,
@@ -475,7 +475,11 @@ mod tests {
         false
     }
 
-    async fn open(s: &Arc<AppState>, args: &[&str], cwd: Option<String>) -> (String, Captured) {
+    pub(crate) async fn open(
+        s: &Arc<AppState>,
+        args: &[&str],
+        cwd: Option<String>,
+    ) -> (String, Captured) {
         let (data, events, on_data, on_event) = capture();
         let id = s
             .open_local(

@@ -807,7 +807,7 @@ impl AppState {
         Ok(id)
     }
 
-    fn session_shell(&self, id: &str) -> Result<Shell> {
+    pub(crate) fn session_shell(&self, id: &str) -> Result<Shell> {
         guard(&self.sessions)
             .get(id)
             .map(|s| s.shell.clone())

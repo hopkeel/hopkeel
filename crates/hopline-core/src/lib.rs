@@ -5,6 +5,8 @@ pub mod import;
 pub mod keys;
 pub mod keys_install;
 pub mod local;
+#[cfg(unix)]
+pub mod local_exec;
 pub mod model;
 pub mod net;
 pub mod sftp;

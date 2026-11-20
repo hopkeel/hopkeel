@@ -36,7 +36,8 @@ sha1 = "0.10"
 # TOTP SHA-256/512 (Task 31): the 0.10 line already in the lock, paired with hmac 0.12.
 sha2 = "0.10.9"
 thiserror = "2"
-tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros", "io-util", "fs"] }
+# "process": the extensions' local runner (local_exec.rs); a feature of tokio, no new crate.
+tokio = { version = "1", features = ["net", "time", "sync", "rt", "macros", "io-util", "fs", "process"] }
 # CancellationToken for transfers (Task 9); already in the lock through russh-sftp.
 tokio-util = "=0.7.20"
 toml = "1.2.1"

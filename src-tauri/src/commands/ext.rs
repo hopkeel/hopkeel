@@ -11,7 +11,7 @@ use tauri::{AppHandle, State};
 
 use super::session::AppEmitter;
 use crate::error::{AppError, Result};
-use crate::state::{AppState, Emitter, RouteTarget};
+use crate::state::{AppState, Emitter, RouteTarget, Shell};
 
 /// Output kept per call (stdout and stderr together; past it the output is cut).
 pub const OUTPUT_MAX: usize = 4 * 1024 * 1024;
@@ -197,16 +197,26 @@ fn choice_ok(v: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || " _./=-".contains(c))
 }
 
-fn word(kind: ArgKind, a: &str) -> Result<String> {
-    let ok = match kind {
-        ArgKind::ContainerId if container_id(a) => return Ok(quote(a)),
-        ArgKind::AbsPath if abs_path(a) => return Ok(quote(a)),
-        ArgKind::Choice(list) if list.contains(&a) => return Ok(a.to_owned()),
+/// TB-06: `a` fits its kind, or `invalid`.
+fn check(kind: ArgKind, a: &str) -> Result<()> {
+    let need = match kind {
+        ArgKind::ContainerId if container_id(a) => return Ok(()),
+        ArgKind::AbsPath if abs_path(a) => return Ok(()),
+        ArgKind::Choice(list) if list.contains(&a) => return Ok(()),
         ArgKind::ContainerId => "a container name or id",
         ArgKind::AbsPath => "an absolute path",
         ArgKind::Choice(_) => "one of the listed choices",
     };
-    Err(AppError::invalid(format!("an argument is not {ok}")))
+    Err(AppError::invalid(format!("an argument is not {need}")))
+}
+
+/// A checked argument as shell text: a Choice verbatim, anything else quoted.
+fn word(kind: ArgKind, a: &str) -> Result<String> {
+    check(kind, a)?;
+    Ok(match kind {
+        ArgKind::Choice(_) => a.to_owned(),
+        _ => quote(a),
+    })
 }
 
 /// The command line for `(ext, command)` with `args`, or `invalid` for an unknown pair, the wrong
@@ -219,8 +229,11 @@ fn row(ext: &str, command: &str) -> Result<&'static Row> {
         .ok_or_else(|| AppError::invalid("unknown extension command"))
 }
 
-fn build(ext: &str, command: &str, args: &[String]) -> Result<String> {
-    let (_, _, kinds, template, _) = row(ext, command)?;
+/// The allow-listed row for `(ext, command)` once `args` has the right count (every argument is
+/// still to be checked by its kind).
+fn checked_row(ext: &str, command: &str, args: &[String]) -> Result<&'static Row> {
+    let r = row(ext, command)?;
+    let kinds = r.2;
     if kinds.len() != args.len() {
         return Err(AppError::invalid(format!(
             "{ext}.{command} takes {} arguments",
@@ -234,6 +247,11 @@ fn build(ext: &str, command: &str, args: &[String]) -> Result<String> {
         }),
         "{ext}.{command} has a Choice value that is not plain words"
     );
+    Ok(r)
+}
+
+fn build(ext: &str, command: &str, args: &[String]) -> Result<String> {
+    let (_, _, kinds, template, _) = checked_row(ext, command, args)?;
     let words = kinds
         .iter()
         .zip(args)
@@ -266,6 +284,190 @@ fn build(ext: &str, command: &str, args: &[String]) -> Result<String> {
     }
     out.push_str(rest);
     Ok(out)
+}
+
+/// One program run of a local row (Task L): a marker line printed before it ("" for none), its argv
+/// words, and whether its stderr is kept (the steps whose remote form has no `2>/dev/null`).
+type Step = (&'static str, &'static [&'static str], bool);
+
+/// The local runner's form of every `ALLOWED` row: the same commands as argv, run one step after
+/// another on this computer with no shell (ruling 4 holds: nothing is ever parsed). A word `{n}` is
+/// argument n, checked by the row's kinds: a Choice splits on its spaces ("sudo -n docker"), a
+/// ContainerId or AbsPath stays one word, unquoted, since no shell reads it. Only Unix runs these.
+pub static LOCAL: &[(&str, &str, &[Step])] = &[
+    // The same probe as remote, its `sh -c` script as steps; busybox `top` (no -c/-w) is not tried:
+    // desktops ship procps, and without it the Processes card is just empty.
+    (
+        "hoststats",
+        "probe",
+        &[
+            ("@@mem", &["cat", "/proc/meminfo"], false),
+            ("@@df", &["df", "-kP"], false),
+            ("@@load", &["cat", "/proc/loadavg"], false),
+            (
+                "@@ps",
+                &["top", "-b", "-n", "2", "-d", "1", "-c", "-w", "512"],
+                false,
+            ),
+        ],
+    ),
+    (
+        "docker",
+        "ps",
+        &[("", &["{0}", "ps", "--all", "--format", "{{json .}}"], true)],
+    ),
+    (
+        "docker",
+        "stats",
+        &[(
+            "",
+            &["{0}", "stats", "--no-stream", "--format", "{{json .}}"],
+            false,
+        )],
+    ),
+    (
+        "docker",
+        "system_df",
+        &[
+            (
+                "",
+                &["{0}", "version", "--format", "{{json .Server.Version}}"],
+                false,
+            ),
+            (
+                "",
+                &["{0}", "system", "df", "--format", "{{json .}}"],
+                false,
+            ),
+        ],
+    ),
+    (
+        "docker",
+        "df_verbose",
+        &[(
+            "",
+            &["{0}", "system", "df", "-v", "--format", "{{json .}}"],
+            false,
+        )],
+    ),
+    (
+        "docker",
+        "inspect",
+        &[("", &["{0}", "inspect", "{1}"], false)],
+    ),
+    (
+        "docker",
+        "logs",
+        &[("", &["{0}", "logs", "--tail", "500", "{1}"], true)],
+    ),
+    (
+        "docker",
+        "container_action",
+        &[("", &["{0}", "{1}", "{2}"], true)],
+    ),
+    (
+        "docker",
+        "compose_action",
+        &[(
+            "",
+            &["{0}", "compose", "-p", "{1}", "-f", "{2}", "{3}"],
+            true,
+        )],
+    ),
+    ("docker", "prune", &[("", &["{0}", "{1}"], true)]),
+];
+
+/// The steps for `(ext, command)` with `args`, each a marker, its argv and whether stderr is kept;
+/// `invalid` for anything `build` refuses, or for a row with no local form.
+fn local_steps(
+    ext: &str,
+    command: &str,
+    args: &[String],
+) -> Result<Vec<(&'static str, Vec<String>, bool)>> {
+    let (_, _, kinds, _, _) = checked_row(ext, command, args)?;
+    let words = kinds
+        .iter()
+        .zip(args)
+        .map(|(&k, a)| {
+            check(k, a)?;
+            Ok(match k {
+                ArgKind::Choice(_) => a.split(' ').map(str::to_owned).collect(),
+                _ => vec![a.clone()],
+            })
+        })
+        .collect::<Result<Vec<Vec<String>>>>()?;
+    let (_, _, steps) = LOCAL
+        .iter()
+        .find(|r| r.0 == ext && r.1 == command)
+        .ok_or_else(|| AppError::invalid("not available on this computer"))?;
+    steps
+        .iter()
+        .map(|&(mark, argv, keep)| {
+            let mut out = Vec::new();
+            for w in argv {
+                let n = w
+                    .strip_prefix('{')
+                    .and_then(|r| r.strip_suffix('}'))
+                    .and_then(|d| d.parse::<usize>().ok());
+                match n {
+                    Some(n) => {
+                        out.extend(words.get(n).cloned().ok_or_else(|| {
+                            AppError::new("Internal", "bad local extension command")
+                        })?)
+                    }
+                    None => out.push((*w).to_owned()),
+                }
+            }
+            Ok((mark, out, keep))
+        })
+        .collect()
+}
+
+/// Runs `(ext, command)` on this computer: each step in turn within the row's time limit, outputs
+/// joined (at most `OUTPUT_MAX`), the exit that of the last step, as a `;`-joined script gives.
+#[cfg(unix)]
+async fn run_local(
+    ext: &str,
+    command: &str,
+    args: &[String],
+) -> Result<hopline_core::ssh::ExecOutput> {
+    let steps = local_steps(ext, command, args)?;
+    let deadline = tokio::time::Instant::now() + row(ext, command)?.4;
+    let mut all = hopline_core::ssh::ExecOutput {
+        output: Vec::new(),
+        exit: Some(0),
+        signal: None,
+        truncated: false,
+    };
+    for (mark, argv, keep) in steps {
+        if !mark.is_empty() {
+            all.output.extend_from_slice(mark.as_bytes());
+            all.output.push(b'\n');
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let cap = OUTPUT_MAX.saturating_sub(all.output.len());
+        let o = hopline_core::local_exec::run(&argv, keep, cap, left).await?;
+        all.output.extend(o.output);
+        (all.exit, all.signal, all.truncated) = (o.exit, o.signal, o.truncated);
+        if all.truncated {
+            break;
+        }
+    }
+    Ok(all)
+}
+
+/// Windows has no local runner yet; the cards say so before they ask. Arguments are still checked.
+#[cfg(not(unix))]
+async fn run_local(
+    ext: &str,
+    command: &str,
+    args: &[String],
+) -> Result<hopline_core::ssh::ExecOutput> {
+    local_steps(ext, command, args)?;
+    Err(AppError::new(
+        "Unsupported",
+        "Not available on this computer yet",
+    ))
 }
 
 /// What a masked value shows; the UI's `MASK` is the same string.
@@ -443,20 +645,37 @@ impl AppState {
         args: Vec<String>,
     ) -> Result<ExecOutput> {
         let cmd = build(&ext, &command, &args)?;
+        // A local tab's session runs the row's local form here; only an SSH session or a host is dialled.
+        if let RouteTarget::Session(id) = &route {
+            if matches!(self.session_shell(id)?, Shell::Local(_)) {
+                let o = run_local(&ext, &command, &args).await?;
+                return Ok(shown(&ext, &command, o, None));
+            }
+        }
         let limit = row(&ext, &command)?.4;
         let routed = self.route(emitter, route).await?;
         let o = routed.conn.exec_run(&cmd, OUTPUT_MAX, limit).await?;
-        let stdout = String::from_utf8_lossy(&o.output).into_owned();
-        Ok(ExecOutput {
-            stdout: if (ext.as_str(), command.as_str()) == ("docker", "inspect") {
-                project_inspect(&stdout)
-            } else {
-                stdout
-            },
-            exit: o.exit,
-            truncated: o.truncated,
-            warning: routed.warning,
-        })
+        Ok(shown(&ext, &command, o, routed.warning))
+    }
+}
+
+/// What leaves for the page: lossy UTF-8, and `docker inspect` projected (ruling P55).
+fn shown(
+    ext: &str,
+    command: &str,
+    o: hopline_core::ssh::ExecOutput,
+    warning: Option<String>,
+) -> ExecOutput {
+    let stdout = String::from_utf8_lossy(&o.output).into_owned();
+    ExecOutput {
+        stdout: if (ext, command) == ("docker", "inspect") {
+            project_inspect(&stdout)
+        } else {
+            stdout
+        },
+        exit: o.exit,
+        truncated: o.truncated,
+        warning,
     }
 }
 
@@ -662,6 +881,285 @@ mod tests {
             };
             assert_eq!(row(ext, cmd).unwrap().4, want, "{ext}.{cmd}");
         }
+    }
+
+    fn local(ext: &str, c: &str, a: &[&str]) -> Result<Vec<(&'static str, Vec<String>, bool)>> {
+        local_steps(
+            ext,
+            c,
+            &a.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>(),
+        )
+    }
+
+    /// Task L: the local runner has exactly the remote allow-list, row for row, each local row using
+    /// every one of its arguments.
+    #[test]
+    fn local_rows_match_the_allow_list() {
+        let pairs = |it: Vec<(&'static str, &'static str)>| {
+            let mut v = it;
+            v.sort_unstable();
+            v
+        };
+        assert_eq!(
+            pairs(LOCAL.iter().map(|r| (r.0, r.1)).collect()),
+            pairs(ALLOWED.iter().map(|r| (r.0, r.1)).collect())
+        );
+        for (ext, cmd, steps) in LOCAL {
+            let kinds = row(ext, cmd).unwrap().2;
+            let mut used: Vec<usize> = steps
+                .iter()
+                .flat_map(|s| s.1.iter())
+                .flat_map(|w| placeholders(w))
+                .collect();
+            used.sort_unstable();
+            used.dedup();
+            assert_eq!(used, (0..kinds.len()).collect::<Vec<_>>(), "{ext}.{cmd}");
+            // A placeholder is a whole word; programs are bare names.
+            for (_, argv, _) in *steps {
+                for w in *argv {
+                    assert!(
+                        !w.contains('{') || placeholders(w).len() == 1 || w.starts_with("{{"),
+                        "{w}"
+                    );
+                }
+                assert!(argv[0] == "{0}" || !argv[0].contains('/'), "{ext}.{cmd}");
+            }
+        }
+    }
+
+    /// Task L, recorded in the report: every program the local runner can start, over every Choice.
+    #[test]
+    fn local_runner_programs() {
+        let mut progs = std::collections::BTreeSet::new();
+        for (ext, cmd, kinds, ..) in ALLOWED {
+            let firsts: Vec<&str> = match kinds.first() {
+                Some(ArgKind::Choice(l)) => l.to_vec(),
+                _ => vec![""],
+            };
+            for first in firsts {
+                let args: Vec<String> = kinds
+                    .iter()
+                    .enumerate()
+                    .map(|(i, k)| match k {
+                        ArgKind::Choice(_) if i == 0 => first.to_owned(),
+                        ArgKind::Choice(l) => l[0].to_owned(),
+                        ArgKind::ContainerId => "a".into(),
+                        ArgKind::AbsPath => "/a".into(),
+                    })
+                    .collect();
+                for (_, argv, _) in local_steps(ext, cmd, &args).unwrap() {
+                    progs.insert(argv[0].clone());
+                }
+            }
+        }
+        assert_eq!(
+            progs.into_iter().collect::<Vec<_>>(),
+            ["cat", "df", "docker", "podman", "sudo", "top"]
+        );
+    }
+
+    #[test]
+    fn local_rows_build_argv() {
+        let v = |w: &[&str]| w.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+        assert_eq!(
+            local("docker", "ps", &["sudo -n docker"]).unwrap(),
+            [(
+                "",
+                v(&[
+                    "sudo",
+                    "-n",
+                    "docker",
+                    "ps",
+                    "--all",
+                    "--format",
+                    "{{json .}}"
+                ]),
+                true
+            )]
+        );
+        assert_eq!(
+            local(
+                "docker",
+                "compose_action",
+                &["podman", "app", "/srv/my app/c.yaml", "up -d"]
+            )
+            .unwrap(),
+            [(
+                "",
+                v(&[
+                    "podman",
+                    "compose",
+                    "-p",
+                    "app",
+                    "-f",
+                    "/srv/my app/c.yaml",
+                    "up",
+                    "-d"
+                ]),
+                true
+            )]
+        );
+        assert_eq!(
+            local("docker", "system_df", &["docker"]).unwrap(),
+            [
+                (
+                    "",
+                    v(&["docker", "version", "--format", "{{json .Server.Version}}"]),
+                    false
+                ),
+                (
+                    "",
+                    v(&["docker", "system", "df", "--format", "{{json .}}"]),
+                    false
+                )
+            ]
+        );
+        assert_eq!(
+            local("docker", "prune", &["docker", "image prune -a -f"]).unwrap(),
+            [("", v(&["docker", "image", "prune", "-a", "-f"]), true)]
+        );
+        let probe = local("hoststats", "probe", &[]).unwrap();
+        let marks: Vec<&str> = probe.iter().map(|s| s.0).collect();
+        assert_eq!(marks, ["@@mem", "@@df", "@@load", "@@ps"]);
+        assert!(probe.iter().all(|s| !s.2), "the probe drops stderr");
+    }
+
+    /// TB-05/TB-06 locally: the same checks refuse the same values before anything starts.
+    #[test]
+    fn local_rows_refuse_bad_arguments() {
+        for bad in [
+            local("docker", "ps", &["sh -c id"]),
+            local("docker", "ps", &["docker", "x"]),
+            local("docker", "inspect", &["docker", "-v"]),
+            local("docker", "inspect", &["docker", "$(id)"]),
+            local("docker", "logs", &["docker", "a b"]),
+            local("docker", "container_action", &["docker", "kill", "web"]),
+            local(
+                "docker",
+                "compose_action",
+                &["docker", "app", "c.yaml", "up -d"],
+            ),
+            local(
+                "docker",
+                "compose_action",
+                &["docker", "app", "/a\nb", "up -d"],
+            ),
+            local("docker", "prune", &["docker", "system prune -a -f"]),
+            local("hoststats", "probe", &["x"]),
+            local("test", "echo", &["/a"]),
+            local("nope", "ps", &[]),
+        ] {
+            assert_eq!(bad.unwrap_err().kind, "InvalidInput");
+        }
+    }
+
+    #[cfg(unix)]
+    async fn local_session(s: &Arc<AppState>) -> String {
+        crate::commands::local::tests::open(s, &[], None).await.0
+    }
+
+    /// Task L: a local tab's session runs the probe on this computer (no SSH route exists for it),
+    /// with every marker and the procps output the Host Stats parser reads. Linux only: /proc.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn local_session_runs_the_probe_here() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let id = local_session(&s).await;
+        let rec = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let o = s
+            .ext_exec(
+                rec,
+                RouteTarget::Session(id),
+                "hoststats".into(),
+                "probe".into(),
+                vec![],
+            )
+            .await
+            .unwrap();
+        assert!(!o.truncated && o.warning.is_none());
+        let marks: Vec<&str> = o.stdout.lines().filter(|l| l.starts_with("@@")).collect();
+        assert_eq!(marks, ["@@mem", "@@df", "@@load", "@@ps"], "{}", o.stdout);
+        for want in ["MemTotal:", "MemAvailable:", "Mounted on", "COMMAND"] {
+            assert!(o.stdout.contains(want), "{want}: {}", o.stdout);
+        }
+        assert_eq!(o.stdout.matches("%CPU").count(), 2, "{}", o.stdout);
+        let load = o
+            .stdout
+            .split("@@load\n")
+            .nth(1)
+            .unwrap()
+            .lines()
+            .next()
+            .unwrap();
+        assert!(
+            load.split_whitespace()
+                .take(3)
+                .all(|n| n.parse::<f64>().is_ok()),
+            "{load}"
+        );
+        // The probe's own top shows as the parser's filter expects it.
+        assert!(
+            o.stdout.contains(" top -b -n 2 -d 1 -c -w 512"),
+            "{}",
+            o.stdout
+        );
+    }
+
+    #[cfg(unix)]
+    /// Task L: `docker ps` on a local session answers whether or not Docker is here: installed and
+    /// reachable (exit 0), missing (127), or refused (non-zero with the daemon's reason).
+    #[tokio::test]
+    async fn local_session_docker_ps_answers() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let id = local_session(&s).await;
+        let rec = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let o = s
+            .ext_exec(
+                rec,
+                RouteTarget::Session(id),
+                "docker".into(),
+                "ps".into(),
+                vec!["docker".into()],
+            )
+            .await
+            .unwrap();
+        match o.exit {
+            Some(0) => assert!(o.stdout.lines().all(|l| l.starts_with('{')), "{}", o.stdout),
+            Some(127) => assert_eq!(o.stdout, "docker: command not found\n"),
+            _ => assert!(!o.stdout.trim().is_empty(), "a refusal says why"),
+        }
+    }
+
+    /// Task L: arguments are checked before the local runner starts anything.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn local_session_refuses_bad_arguments() {
+        let (_d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let id = local_session(&s).await;
+        let rec = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let e = s
+            .ext_exec(
+                rec,
+                RouteTarget::Session(id),
+                "docker".into(),
+                "inspect".into(),
+                vec!["docker".into(), "$(id)".into()],
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "InvalidInput");
     }
 
     /// Rulings P50/P51: the cases the UI's `maskArgs` test also reads.
