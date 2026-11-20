@@ -1,14 +1,19 @@
 import type { Session } from "../../state/sessions";
+import { LOCAL_NOT_YET, notYetHere, runKey as keyOf } from "../session";
 import type { ExtRailCard } from "../types";
-import { snapshotOf, useDocker } from "./useDocker";
-
-const keyOf = (s: Session | undefined) => (s && s.state === "up" && !s.target.local ? s.backendId : null);
+import { DENIED, MISSING, snapshotOf, useDocker } from "./useDocker";
 
 /** Running, stopped and unhealthy counts; polls like the view (shared, so the two never double up). */
 function Body({ session }: { session: Session }) {
   const snap = useDocker(keyOf(session), session.tab);
   if (!snap) return <p className="dim">Reading…</p>;
-  if (snap.kind === "missing") return <p className="dim">No Docker on this host</p>;
+  if (snap.kind === "missing") return <p className="dim">{MISSING}</p>;
+  if (snap.kind === "denied")
+    return (
+      <p className="warn-text" role="status">
+        {DENIED}
+      </p>
+    );
   if (snap.kind === "error")
     return (
       <p className="warn-text" role="status">
@@ -47,5 +52,10 @@ export const containersCard: ExtRailCard = {
     const s = snapshotOf(keyOf(session));
     return s?.kind === "ok" ? `${s.containers.filter((c) => c.running).length} running` : null;
   },
-  render: ({ session }) => keyOf(session) !== null && session && <Body session={session} />,
+  render: ({ session }) =>
+    notYetHere(session) && session?.state === "up" ? (
+      <p className="dim">{LOCAL_NOT_YET}</p>
+    ) : (
+      keyOf(session) !== null && session && <Body session={session} />
+    ),
 };

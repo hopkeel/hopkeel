@@ -7,6 +7,7 @@ import { defineExtension, extensionSignal, forgetExtensions, setExtensionOn, set
 import { listRailCards as cards } from "../features/rail/cards";
 import { isHidden, setHidden, useRailPrefs } from "../features/rail/prefs";
 import { TEST_EXT, host } from "./testManifest";
+import type { Where } from "./types";
 
 const ctx = { tabId: "t", hostId: "h1", backendId: "b", route: null };
 const ids = () =>
@@ -126,4 +127,18 @@ it("manifest defaults apply on first run and a user change overrides them", () =
   expect(readExtPrefs().tx).toEqual({ on: true, views: { "tx.pods": true }, where: { mode: "all" } });
   setHidden(["tx.disk"], true);
   expect(useRailPrefs.getState().hidden).toEqual({});
+});
+
+it("the local tab runs every extension that is on, whatever its where, and none that is off (Task L)", () => {
+  defineExtension(TEST_EXT);
+  const wheres: Where[] = [{ mode: "match", tags: ["#docker"], folders: [] }, { mode: "ask" }, { mode: "all" }];
+  for (const w of wheres) {
+    setWhere("tx", w);
+    expect(extensionRunsOn("tx", null, true)).toBe(true);
+  }
+  // Quick connect has no host either, but is not this computer.
+  setWhere("tx", { mode: "ask" });
+  expect(extensionRunsOn("tx", null)).toBe(false);
+  setExtensionOn("tx", false);
+  expect(extensionRunsOn("tx", null, true)).toBe(false);
 });

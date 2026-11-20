@@ -78,6 +78,12 @@ const SCENES: [string, number, number, string?][] = [
   ["menu-file", 1400, 820],
   ["menu-card", 1400, 820],
   ["menu-host", 1367, 769],
+  // Task L: the local tab with Host Stats, Docker with containers, and Docker not installed or refused.
+  ["local-tab-stats", 1400, 820],
+  ["local-tab-docker", 1400, 820],
+  ["local-tab-docker-missing", 1400, 820],
+  ["local-tab-docker-denied", 1400, 820],
+  ["local-tab-docker", 1367, 769],
   // Task E: the host editor's Environment, Route, Tunnels and one-time-code note, at 480 and 380 px flyovers.
   ...[
     "ed-env-table",

@@ -7,6 +7,9 @@ export type SideViewCtx = {
   backendId: string | null;
   /** The tab's SSH route while its session is up; null on local tabs and while connecting. */
   route: RouteTarget | null;
+  /** The local tab while its session is up (not on Windows, which has no local runner yet): extensions run their
+   * rows on `backendId` there, on this computer. */
+  local?: boolean;
 };
 export type SideView = {
   /** Namespaced: "core.files"; extensions "<ext>.<view>" (registered by `defineExtension`). */

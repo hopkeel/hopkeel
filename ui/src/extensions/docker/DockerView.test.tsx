@@ -130,10 +130,10 @@ it("Down asks for confirmation", async () => {
   await waitFor(() => expect(calls("compose_action")).toEqual([["docker", "app", "/srv/app/compose.yaml", "down"]]));
 });
 
-it("exit 127 shows No Docker", async () => {
+it("exit 127 shows Docker isn't installed", async () => {
   exec.mockResolvedValue(out("", 127));
   view();
-  expect(await screen.findByText("No Docker on this host")).toBeInTheDocument();
+  expect(await screen.findByText("Docker isn't installed")).toBeInTheDocument();
   expect(calls("stats")).toEqual([]);
 });
 
@@ -260,11 +260,65 @@ it("a partial system clean up says which steps ran", async () => {
   ]);
 });
 
-it("sudo's command not found is No Docker", async () => {
+it("sudo's command not found is Docker isn't installed", async () => {
   act(() => setOption("docker", "cmd", "sudo -n docker"));
   exec.mockResolvedValue(out("sudo: docker: command not found\n", 1));
   view();
-  expect(await screen.findByText("No Docker on this host")).toBeInTheDocument();
+  expect(await screen.findByText("Docker isn't installed")).toBeInTheDocument();
+});
+
+it("a refused socket says to join the docker group, never the raw error", async () => {
+  exec.mockResolvedValue(
+    out(
+      'permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/containers/json": dial unix /var/run/docker.sock: connect: permission denied\n',
+      1,
+    ),
+  );
+  view();
+  expect(
+    await screen.findByText("Can't reach Docker: permission denied — add your user to the docker group"),
+  ).toBeInTheDocument();
+  expect(document.body.textContent).not.toContain("docker.sock");
+  expect(calls("stats")).toEqual([]);
+});
+
+/** The local tab ("This device"), up on backend "b9", as the active tab. */
+const localTab = () => {
+  const id = useSessions.getState().open({ local: true }, undefined, "L");
+  useSessions.setState((s) => ({
+    sessions: { ...s.sessions, [id]: { ...s.sessions[id]!, tab: "L", state: "up", backendId: "b9" } },
+  }));
+  useUi.setState({ active: "L" });
+  return useSessions.getState().sessions[id]!;
+};
+
+it("runs on the local tab whatever the hosts it is limited to, and its menu acts there", async () => {
+  // The default where-it-runs is hosts tagged #docker; This device is not a saved host.
+  localTab();
+  const v = listSideViews().find((x) => x.id === "docker.containers");
+  const ctx = { tabId: "L", hostId: null, backendId: "b9", route: null, local: true };
+  expect(v?.available?.(ctx)).toBe(true);
+  render(<>{v?.render({ ...ctx, maximized: true })}</>);
+  await userEvent.click(await screen.findByRole("button", { name: /app-worker-1/ }));
+  expect(exec).toHaveBeenCalledWith({ Session: "b9" }, "docker", "ps", ["docker"]);
+  await userEvent.click(screen.getByRole("button", { name: "More actions for app-worker-1" }));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Pause" }));
+  await waitFor(() => expect(calls("container_action")).toEqual([["docker", "pause", "a71e09c4d2f8"]]));
+  expect(exec.mock.calls.every((c) => (c[0] as { Session: string }).Session === "b9")).toBe(true);
+  // Open shell starts a local tab whose first input is the exec line.
+  await userEvent.click(screen.getByRole("button", { name: "Open shell in app-worker-1" }));
+  const opened = Object.values(useSessions.getState().sessions).filter((s) => s.target.local && s.initialInput);
+  expect(opened.map((s) => s.initialInput)).toEqual(["docker exec -it 'a71e09c4d2f8' sh\n"]);
+});
+
+it("the Containers card runs on the local tab and says this computer", async () => {
+  exec.mockResolvedValue(out("", 127));
+  useRailPrefs.setState({ collapsed: {}, order: [], hidden: {} });
+  act(() => setHidden(["docker.containers"], false));
+  const s = localTab();
+  render(<Rail tabId="L" hostId={null} session={s} />);
+  expect(await screen.findByText("Docker isn't installed")).toBeInTheDocument();
+  expect(exec).toHaveBeenCalledWith({ Session: "b9" }, "docker", "ps", ["docker"]);
 });
 
 it("detail tabs: roving tabIndex, arrows, Home and End, linked to the panel", async () => {

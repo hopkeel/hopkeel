@@ -6,6 +6,7 @@ import { ID, readDocker } from "./useDocker";
 import { ICON, type DockerCtx } from "./ui";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 import { remoteText } from "../../app/remoteText";
+import { place } from "../session";
 
 /** Each prune row value, its menu label, what its items are called, and its size from `system df`. */
 const KINDS: readonly {
@@ -173,7 +174,7 @@ export function Cleanup({ df, d }: { df: Df; d: DockerCtx }) {
       {open && !preview && (
         <Confirm
           title={`${open.label.replace("…", "")}?`}
-          body={`Removes ${open.noun} Docker reports as unused on this host (about ${fmtSize(open.size(df))}).`}
+          body={`Removes ${open.noun} Docker reports as unused on ${place(d.local)} (about ${fmtSize(open.size(df))}).`}
           action="Remove"
           onConfirm={() => prune(d, open)}
           onClose={() => setOpen(null)}

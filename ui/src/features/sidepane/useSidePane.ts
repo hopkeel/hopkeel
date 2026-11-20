@@ -1,4 +1,5 @@
 import { create } from "zustand";
+import { IS_WINDOWS } from "../../app/platform";
 import { tabIds, useSessions, type Session } from "../../state/sessions";
 import { focusedOf, useRoutePane } from "../panes/panes";
 import { useExtVersion } from "../../extensions/prefs";
@@ -160,8 +161,11 @@ export const resizeRegions = (tabId: string, aId: string, bId: string, delta: nu
 type RouteInfo = Pick<Session, "hostId" | "backendId" | "state" | "target">;
 export const sideCtxFor = (tabId: string, s: RouteInfo | undefined): SideViewCtx => {
   const backendId = s?.backendId ?? null;
-  const route = s && !s.target.local && s.state === "up" && backendId ? { Session: backendId } : null;
-  return { tabId, hostId: s?.hostId ?? null, backendId, route };
+  const up = s?.state === "up" && backendId !== null;
+  const route = up && backendId && !s?.target.local ? { Session: backendId } : null;
+  // Only set when true, so a remote tab's context is unchanged.
+  const local = up && !!s?.target.local && !IS_WINDOWS;
+  return { tabId, hostId: s?.hostId ?? null, backendId, route, ...(local ? { local } : {}) };
 };
 /**
  * The tab's context, from its focused pane's session (P1), or from another pane on the same host that is still up and

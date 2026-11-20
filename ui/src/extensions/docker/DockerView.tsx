@@ -8,12 +8,14 @@ import { ContainerDetails, VIEW_ID } from "./ContainerDetails";
 import { Groups } from "./Groups";
 import { HostStrip } from "./HostStrip";
 import { groupContainers } from "./parse";
-import { ID, prefixOf, refreshDocker, runDocker, snapshotOf, useDocker } from "./useDocker";
+import { DENIED, ID, MISSING, prefixOf, refreshDocker, runDocker, snapshotOf, useDocker } from "./useDocker";
 import type { DockerCtx } from "./ui";
 import "./docker.css";
 
 type Ctx = SideViewCtx & { maximized: boolean };
-const keyOf = (ctx: SideViewCtx) => (ctx.route && "Session" in ctx.route ? (ctx.route.Session ?? null) : null);
+/** An SSH tab's session, or the local tab's: its rows run on this computer. */
+const keyOf = (ctx: SideViewCtx) =>
+  ctx.route && "Session" in ctx.route ? (ctx.route.Session ?? null) : ctx.local ? ctx.backendId : null;
 
 function DockerView(ctx: Ctx) {
   const key = keyOf(ctx);
@@ -26,7 +28,13 @@ function DockerView(ctx: Ctx) {
   const [note, setNote] = useState<string | null>(null);
   if (!key) return null;
   if (!snap) return <p className="dk-msg dk-dim">Reading…</p>;
-  if (snap.kind === "missing") return <p className="dk-msg dk-dim">No Docker on this host</p>;
+  if (snap.kind === "missing") return <p className="dk-msg dk-dim">{MISSING}</p>;
+  if (snap.kind === "denied")
+    return (
+      <p className="dk-msg warn-text" role="status">
+        {DENIED}
+      </p>
+    );
   if (snap.kind === "error")
     return (
       <p className="dk-msg warn-text" role="status">
@@ -37,6 +45,7 @@ function DockerView(ctx: Ctx) {
     key,
     prefix,
     hostId: ctx.hostId,
+    local: !!ctx.local,
     tabId: ctx.tabId,
     run: (command, args) => runDocker(key, prefix, command, args),
     act: (command, args) => void runDocker(key, prefix, command, args).then(setNote),
@@ -96,7 +105,7 @@ export const dockerView: ExtSideView = {
   id: "containers",
   title: "Docker",
   order: 20,
-  available: (ctx) => ctx.route !== null,
+  available: (ctx) => ctx.route !== null || !!ctx.local,
   subtitle: (ctx) => <Subtitle ctx={ctx} />,
   render: (ctx) => <DockerView {...ctx} />,
 };

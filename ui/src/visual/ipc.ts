@@ -7,8 +7,10 @@ import dfv from "../extensions/docker/fixtures/dfv.txt?raw";
 import inspect from "../extensions/docker/fixtures/inspect.txt?raw";
 import ps from "../extensions/docker/fixtures/ps.txt?raw";
 import stats from "../extensions/docker/fixtures/stats.txt?raw";
+import probe from "../extensions/hoststats/fixtures/procps.txt?raw";
 
 const DOCKER_OUT: Record<string, string> = {
+  probe,
   ps,
   stats,
   system_df: df,
@@ -16,6 +18,10 @@ const DOCKER_OUT: Record<string, string> = {
   inspect,
   logs: "10:01:58  INFO  job queue=emails picked=24 ok=24 failed=0\n10:02:03  WARN  thumbs: source image too large\n",
 };
+
+const DOCKER_DENIED =
+  "permission denied while trying to connect to the Docker daemon socket at unix:///var/run/docker.sock: " +
+  'Get "http://%2Fvar%2Frun%2Fdocker.sock/v1.47/containers/json": dial unix /var/run/docker.sock: connect: permission denied\n';
 
 const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "hostname">): HostSummary => ({
   folder: [],
@@ -322,6 +328,11 @@ const M2_SCENES = [
   "menu-key",
   "menu-file",
   "menu-card",
+  // Task L: the local tab's Host Stats and Docker cards.
+  "local-tab-stats",
+  "local-tab-docker",
+  "local-tab-docker-missing",
+  "local-tab-docker-denied",
   // Task E: the host editor's new sections, each at the 480 px and the 380 px flyover.
   ...[
     "ed-env-table",
@@ -461,6 +472,11 @@ mockIPC(
       // Task 16: the Docker rows answer with the fixture's fake docker output.
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       const stdout = typeof a.command === "string" ? (DOCKER_OUT[a.command] ?? "") : "";
+      // Task L: this computer without Docker (the runner's missing program), and with its socket refused.
+      if (a.command === "ps" && SCENE === "local-tab-docker-missing")
+        return { stdout: "docker: command not found\n", exit: 127, truncated: false, warning: null };
+      if (a.command === "ps" && SCENE === "local-tab-docker-denied")
+        return { stdout: DOCKER_DENIED, exit: 1, truncated: false, warning: null };
       return { stdout, exit: 0, truncated: false, warning: null };
     }
     if (cmd in TWO_STEP_RESULTS) return TWO_STEP_RESULTS[cmd];

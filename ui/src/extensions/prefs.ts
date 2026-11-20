@@ -80,10 +80,12 @@ export const forgetAnswers = (id: string) => savePrefs(id, { answers: {} });
 const bare = (s: string) => s.trim().replace(/^[#/]+|\/+$/g, "");
 
 /** Whether extension `id` may run on `host`: false when off or not matched, "ask" until the user answers
- * for this host. A connection without a saved host (quick connect) runs only where every host is allowed. */
-export function extensionRunsOn(id: string, host: HostSummary | null): boolean | "ask" {
+ * for this host. A connection without a saved host (quick connect) runs only where every host is allowed.
+ * The local tab (`local`) is this computer, not a host the rule names: an extension that is on runs there. */
+export function extensionRunsOn(id: string, host: HostSummary | null, local = false): boolean | "ask" {
   const p = current(id);
   if (!p.on) return false;
+  if (local) return true;
   const w = p.where;
   if (w.mode === "all") return true;
   if (!host) return false;

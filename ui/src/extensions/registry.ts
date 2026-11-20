@@ -24,8 +24,13 @@ const hostOf = (ctx: SideViewCtx) => useHosts.getState().hosts.find((h) => h.id 
 
 /** Every contribution goes through here, so no extension can skip "where it runs": off or not matched
  * hides it, "ask" shows the one-line prompt instead of its body. */
-const gate = (m: ExtensionManifest, host: HostSummary | null, body: () => ReturnType<RailCard["render"]>) => {
-  const r = extensionRunsOn(m.id, host);
+const gate = (
+  m: ExtensionManifest,
+  host: HostSummary | null,
+  local: boolean,
+  body: () => ReturnType<RailCard["render"]>,
+) => {
+  const r = extensionRunsOn(m.id, host, local);
   if (r === "ask") return host ? createElement(AskPrompt, { ext: m.id, name: m.name, host }) : null;
   return r ? body() : null;
 };
@@ -36,11 +41,12 @@ const card = (m: ExtensionManifest, c: ExtRailCard): RailCard => ({
   provider: m.name,
   // In ask mode the prompt is also the summary, so a collapsed card can be answered without opening it.
   summary: (ctx) => {
-    const r = extensionRunsOn(m.id, ctx.host);
-    if (r === "ask") return gate(m, ctx.host, () => null);
+    const local = !!ctx.session?.target.local;
+    const r = extensionRunsOn(m.id, ctx.host, local);
+    if (r === "ask") return gate(m, ctx.host, local, () => null);
     return r ? (c.summary?.(ctx) ?? null) : null;
   },
-  render: (ctx) => gate(m, ctx.host, () => c.render(ctx)),
+  render: (ctx) => gate(m, ctx.host, !!ctx.session?.target.local, () => c.render(ctx)),
 });
 
 const view = (m: ExtensionManifest, v: ExtSideView): SideView => {
@@ -49,9 +55,9 @@ const view = (m: ExtensionManifest, v: ExtSideView): SideView => {
     ...v,
     id: `${m.id}.${v.id}`,
     provider: m.name,
-    available: (ctx) => extensionRunsOn(m.id, hostOf(ctx)) !== false && (v.available?.(ctx) ?? true),
-    subtitle: subtitle && ((ctx) => (extensionRunsOn(m.id, hostOf(ctx)) === true ? subtitle(ctx) : null)),
-    render: (ctx) => gate(m, hostOf(ctx), () => v.render(ctx)),
+    available: (ctx) => extensionRunsOn(m.id, hostOf(ctx), !!ctx.local) !== false && (v.available?.(ctx) ?? true),
+    subtitle: subtitle && ((ctx) => (extensionRunsOn(m.id, hostOf(ctx), !!ctx.local) === true ? subtitle(ctx) : null)),
+    render: (ctx) => gate(m, hostOf(ctx), !!ctx.local, () => v.render(ctx)),
   };
 };
 

@@ -14,6 +14,13 @@ import { resetStats } from "./cards";
 import { HOST_STATS } from "./index";
 
 const exec = vi.hoisted(() => vi.fn());
+const win = vi.hoisted(() => ({ on: false }));
+vi.mock("../../app/platform", async (orig: () => Promise<Record<string, unknown>>) => ({
+  ...(await orig()),
+  get IS_WINDOWS() {
+    return win.on;
+  },
+}));
 vi.mock("../../bindings", async (orig: () => Promise<Record<string, unknown>>) => ({
   ...(await orig()),
   commands: { extExec: exec },
@@ -31,6 +38,7 @@ const session = (p: Partial<Session> = {}): Session => {
 
 beforeEach(() => {
   vi.useFakeTimers({ shouldAdvanceTime: true });
+  win.on = false;
   resetStats();
   exec.mockReset().mockResolvedValue(out(busybox));
   localStorage.clear();
@@ -128,4 +136,33 @@ it("an older probe response never overwrites a newer one", async () => {
   await act(() => vi.advanceTimersByTimeAsync(10));
   expect(screen.getByText("73%", { selector: ".rcard-sum" })).toBeInTheDocument();
   expect(screen.queryByText("99%", { selector: ".rcard-sum" })).toBeNull();
+});
+
+/** The local tab ("This device"): no host, up on backend "b9". */
+const localSession = () => {
+  const id = useSessions.getState().open({ local: true }, undefined, "s1");
+  useSessions.setState((s) => ({
+    sessions: { ...s.sessions, [id]: { ...s.sessions[id]!, tab: "s1", state: "up", backendId: "b9" } },
+  }));
+  return useSessions.getState().sessions[id]!;
+};
+
+it("runs on the local tab, on its own session", async () => {
+  render(<Rail tabId="s1" hostId={null} session={localSession()} />);
+  expect(await screen.findByText("73%", { selector: ".rcard-sum" })).toBeInTheDocument();
+  expect(exec).toHaveBeenCalledWith({ Session: "b9" }, "hoststats", "probe", []);
+});
+
+it("names this computer on the local tab", async () => {
+  exec.mockResolvedValue(out("@@mem\n@@df\n@@load\n@@ps\n"));
+  render(<Rail tabId="s1" hostId={null} session={localSession()} />);
+  expect((await screen.findAllByText("Not available on this computer")).length).toBeGreaterThan(0);
+});
+
+it("Windows: the local tab says not yet and runs nothing", async () => {
+  win.on = true;
+  render(<Rail tabId="s1" hostId={null} session={localSession()} />);
+  expect((await screen.findAllByText("Not available on this computer yet")).length).toBeGreaterThan(0);
+  await act(() => vi.advanceTimersByTimeAsync(65_000));
+  expect(exec).not.toHaveBeenCalled();
 });

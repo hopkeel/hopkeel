@@ -9,9 +9,10 @@ import { DOCKER_CMDS, parseDf, parsePs, parseStats, type Container, type Df, typ
 import { remoteText } from "../../app/remoteText";
 
 export const ID = "docker";
-/** One host's last poll: no Docker (ps exited 127), an error, or its containers, usage and disk use. */
+/** One host's last poll: no Docker (ps exited 127), its socket refused, an error, or its containers, usage and disk use. */
 export type Snapshot =
   | { kind: "missing" }
+  | { kind: "denied" }
   | { kind: "error"; message: string }
   | { kind: "ok"; containers: Container[]; usage: Map<string, Usage>; df: Df | null };
 
@@ -50,10 +51,7 @@ async function poll(key: string, prefix: string, ms: number, sig: AbortSignal, f
   let snap: Snapshot;
   try {
     const ps = await exec(key, "ps", [prefix]);
-    // 127 from a shell; `sudo -n docker` exits 1 with "command not found"; fish says "Unknown command".
-    if (ps.exit === 127 || (ps.exit !== 0 && /command not found|unknown command/i.test(ps.stdout)))
-      snap = { kind: "missing" };
-    else if (ps.exit !== 0) snap = { kind: "error", message: `${prefix} ps failed: ${causeOf(ps)}` };
+    if (ps.exit !== 0) snap = psFailed(ps, prefix);
     else {
       const [st, df] = await Promise.all([exec(key, "stats", [prefix]), exec(key, "system_df", [prefix])]);
       snap = { kind: "ok", containers: parsePs(ps.stdout), usage: parseStats(st.stdout), df: parseDf(df.stdout) };
@@ -119,6 +117,18 @@ export async function runDocker(key: string, prefix: string, command: string, ar
 export function refreshDocker(key: string, prefix: string) {
   const sig = extensionSignal(ID);
   if (!sig.aborted) void poll(key, prefix, 0, sig, true);
+}
+
+/** The brief's states for a host or this computer without a usable Docker; shown as is, never the raw error. */
+export const MISSING = "Docker isn't installed";
+export const DENIED = "Can't reach Docker: permission denied — add your user to the docker group";
+
+/** What a failed `ps` means: 127 from a shell (or the runner's missing program); `sudo -n docker` exits 1 with
+ * "command not found"; fish says "Unknown command". "permission denied" is the daemon socket refusing this user. */
+export function psFailed(ps: ExecOutput, prefix: string): Snapshot {
+  if (ps.exit === 127 || /command not found|unknown command/i.test(ps.stdout)) return { kind: "missing" };
+  if (ps.exit !== null && /permission denied/i.test(ps.stdout)) return { kind: "denied" };
+  return { kind: "error", message: `${prefix} ps failed: ${causeOf(ps)}` };
 }
 
 /** Why a row failed: its first output line that is not JSON (stderr, where the row keeps it), else the exit code. */

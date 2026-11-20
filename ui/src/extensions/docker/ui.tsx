@@ -3,6 +3,8 @@ export type DockerCtx = {
   readonly key: string;
   readonly prefix: string;
   readonly hostId: string | null;
+  /** The local tab: rows run on this computer, and Open shell opens another local tab. */
+  readonly local: boolean;
   readonly tabId: string;
   /** Runs an action row and polls again; null on success, else the message. For dialogs, which show it themselves. */
   readonly run: (command: string, args: string[]) => Promise<string | null>;

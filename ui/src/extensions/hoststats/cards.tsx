@@ -7,6 +7,7 @@ import { extensionSignal, useExtensionPrefs } from "../registry";
 import { useExtVersion } from "../prefs";
 import { errText } from "../../state/hosts";
 import { parseProbe, type HostStats } from "./parse";
+import { LOCAL_NOT_YET, notYetHere, place, runKey } from "../session";
 
 export const ID = "hoststats";
 type Entry = { stats: HostStats | null; error?: string };
@@ -49,7 +50,7 @@ async function probe(key: string, ms: number, sig: AbortSignal) {
   useExtVersion.setState((v) => ({ version: v.version + 1 }));
 }
 
-const keyOf = (s: Session | undefined) => (s && s.state === "up" && !s.target.local ? s.backendId : null);
+const keyOf = runKey;
 
 /** Polls while this card is on screen (mounted by the rail) and its tab is the active one. */
 function usePolling(s: Session, every: unknown) {
@@ -87,6 +88,7 @@ function Stat({
   const { options } = useExtensionPrefs(ID);
   usePolling(session, options.every);
   useExtVersion((v) => v.version);
+  if (notYetHere(session)) return <p className="dim">{LOCAL_NOT_YET}</p>;
   const e = results.get(keyOf(session) ?? "");
   if (!e) return <p className="dim">Reading…</p>;
   if (e.error)
@@ -95,7 +97,7 @@ function Stat({
         {e.error}
       </p>
     );
-  if (!e.stats) return <p className="dim">Not available on this host</p>;
+  if (!e.stats) return <p className="dim">{`Not available on ${place(session.target.local)}`}</p>;
   const rows = body(e.stats, options);
   if (rows.length) return <dl className="kvs">{rows}</dl>;
   return empty ? <p className="dim">{empty}</p> : null;
@@ -109,7 +111,8 @@ const Row = ({ k, children }: { k: ReactNode; children: ReactNode }) => (
 );
 
 const stats = (s: Session | undefined) => results.get(keyOf(s) ?? "")?.stats ?? null;
-const live = (s: Session | undefined): s is Session => keyOf(s) !== null;
+/** Up, so the card shows: polling (an SSH or local tab), or the Windows local tab's note. */
+const live = (s: Session | undefined): s is Session => keyOf(s) !== null || (notYetHere(s) && s?.state === "up");
 
 export const diskCard: ExtRailCard = {
   id: "disk",
@@ -183,7 +186,7 @@ export const processesCard: ExtRailCard = {
     live(session) && (
       <Stat
         session={session}
-        empty="CPU order not available on this host"
+        empty={`CPU order not available on ${place(session.target.local)}`}
         body={(s) =>
           s.procs.map((p) => (
             <Row key={p.pid} k={`${p.cpu}%`}>

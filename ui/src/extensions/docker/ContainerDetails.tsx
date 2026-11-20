@@ -12,10 +12,12 @@ import { IconButton } from "../../app/icons";
 
 export const VIEW_ID = "docker.containers";
 
-/** Open shell (ruling P2): a new tab to the same host whose first input is `<prefix> exec -it '<id>' sh`. */
+/** Open shell (ruling P2): a new tab to the same host (or a local tab on this computer) whose first input is
+ * `<prefix> exec -it '<id>' sh`. */
 const openShell = (d: DockerCtx, c: Container) => {
   const input = shellInput(d.prefix, c.id);
-  if (input && d.hostId) useSessions.getState().open({ hostId: d.hostId }, c.name, undefined, { initialInput: input });
+  const target = d.local ? { local: true } : d.hostId ? { hostId: d.hostId } : null;
+  if (input && target) useSessions.getState().open(target, c.name, undefined, { initialInput: input });
 };
 
 function Actions({ c, d }: { c: Container; d: DockerCtx }) {
@@ -28,7 +30,7 @@ function Actions({ c, d }: { c: Container; d: DockerCtx }) {
         className="sp-btn"
         aria-label={`Open shell in ${c.name}`}
         title="Opens in a new tab"
-        disabled={!c.running || !d.hostId}
+        disabled={!c.running || (!d.hostId && !d.local)}
         onClick={() => openShell(d, c)}
       >
         Open shell

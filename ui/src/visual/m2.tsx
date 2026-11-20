@@ -4,6 +4,8 @@
 import type { ChainProgressDto, RunState, TransferEvent } from "../bindings";
 import { applyTransfer } from "../features/files/useSftp";
 import { splitPane } from "../features/panes/panes";
+import { unregisterRailCard } from "../features/rail/cards";
+import { setHidden } from "../features/rail/prefs";
 import { addView, togglePane } from "../features/sidepane/useSidePane";
 import { useRuns, type HostRun } from "../features/snippets/runs";
 import { cancelReconnect } from "../state/reconnect";
@@ -552,6 +554,42 @@ function editors(scene: string): Scene {
   };
 }
 
+// ── Task L: Host Stats and Docker on the local tab ("This device"), rows answered by visual/ipc.ts ─────────────
+function localTab(scene: string): Scene {
+  const id = st().open({ local: true });
+  // Processes and Containers are hidden by default; shown here so every card this task brings is in the shot.
+  // Docker keeps its default where-it-runs (hosts tagged #docker): the local tab runs it anyway.
+  setHidden(["hoststats.processes", "docker.containers"], false);
+  // The harness's stand-in Processes card (visual/main.tsx) would sit beside the real one.
+  unregisterRailCard("stats.processes");
+  useUi.setState({ railOpen: true });
+  const docker = scene !== "local-tab-stats";
+  if (docker) {
+    const ctx = { tabId: id, hostId: null, backendId: null, route: null };
+    togglePane(ctx);
+    addView(ctx, "docker.containers");
+  }
+  const wait =
+    scene === "local-tab-stats"
+      ? text("Processes")
+      : scene === "local-tab-docker"
+        ? text("app-api-1")
+        : scene === "local-tab-docker-missing"
+          ? text("Docker isn't installed")
+          : text("Can't reach Docker");
+  const sel = scene === "local-tab-stats" ? ".rcard-head" : scene === "local-tab-docker" ? ".dk *" : "p";
+  return {
+    focus: id,
+    after: (ready) =>
+      // The probe's numbers are in (a card summary ends in %), and the scene's own state is drawn.
+      when(
+        ".rcard-sum",
+        () => when(sel, () => settled(ready), wait),
+        (el) => /%$/.test(el.textContent ?? ""),
+      ),
+  };
+}
+
 /** The M2 scene for `scene`, or null for an older board's scene. */
 export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("tabs-overflow")) return tabsOverflow(scene);
@@ -567,5 +605,6 @@ export function m2Scene(scene: string): Scene | null {
   if (scene === "hosts-long") return longName();
   if (scene.startsWith("menu-")) return menus(scene);
   if (scene.startsWith("ed-")) return editors(scene);
+  if (scene.startsWith("local-tab-")) return localTab(scene);
   return null;
 }

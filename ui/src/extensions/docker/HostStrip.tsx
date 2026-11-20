@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { Cleanup } from "./Cleanup";
 import { fmtSize, type Container, type Df } from "./parse";
 import type { DockerCtx } from "./ui";
+import { place } from "../session";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 
 const Stat = ({ k, children }: { k: string; children: ReactNode }) => (
@@ -37,7 +38,7 @@ export function HostStrip({
   const total = parts.reduce((a, [, n]) => a + n, 0);
   const reclaim = df ? df.images.reclaim + df.containers.reclaim + df.volumes.reclaim + df.cache.reclaim : 0;
   return (
-    <section aria-label="Docker on this host" className="dk-strip">
+    <section aria-label={`Docker on ${place(d.local)}`} className="dk-strip">
       <Stat k="Engine">
         <span className="dk-mono">{df?.engine ?? "—"}</span>
       </Stat>
