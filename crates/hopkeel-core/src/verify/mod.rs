@@ -15,10 +15,12 @@ use crate::merge::{merge3, Merged};
 use crate::model::EntityId;
 use crate::policy::{creator_of, may_write, Device, Member, Policy, Role, Tree};
 use crate::store::{ChangeId, VaultStore};
-use crate::vault::paths::{HOSTS_DIR, KNOWN_HOSTS_DIR, SECRETS_DIR, TUNNELS_DIR};
+use crate::vault::paths::{
+    HOSTS_DIR, IDENTITIES_DIR, KEYS_DIR, KNOWN_HOSTS_DIR, SECRETS_DIR, TUNNELS_DIR,
+};
 use crate::Result;
 
-pub use trust::{accept, advance, first_use, Advance, FirstUse, TrustState};
+pub use trust::{accept, advance, endorse_refusal, first_use, Advance, FirstUse, TrustState};
 
 /// Why a change is not verified. Carries names and paths, never file contents.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -356,30 +358,7 @@ impl<'a> Judge<'a> {
                 if !store.is_ancestor(&u, parent).unwrap_or(false) {
                     return Ok(Verdict::Unverified(Reason::ManifestMismatch));
                 }
-                let up = store.parents(&u)?;
-                check!(self.files_match(&signed, up.first(), &u)?);
-                match up.as_slice() {
-                    // A merge (a forge's pull request merge) is judged as a merge (M3-R9), its
-                    // signer being the endorser.
-                    [p1, p2] => {
-                        if !trusted(p1) || !trusted(p2) {
-                            return Ok(Verdict::Unverified(Reason::UntrustedParent));
-                        }
-                        check!(self.merge_writes(&signed, p1, p2, &u, policy_at, trusted, side)?);
-                    }
-                    [_, _, ..] => return Ok(Verdict::Unverified(Reason::ManifestMismatch)),
-                    _ => {
-                        // U's nearest trusted ancestor, through its parent: U itself may already
-                        // be trusted (by this very endorsement) when it is judged again.
-                        let p = match up.first() {
-                            Some(p0) => self.hold(policy_at(p0)?),
-                            None => self.hold(Rc::new(Policy::default())),
-                        };
-                        check!(Self::signer(&p, &signed));
-                        let paths: Vec<String> = self.diff(up.first(), &u)?.into_keys().collect();
-                        check!(self.writes(&p, &signed, &paths, up.first(), &u)?);
-                    }
-                }
+                check!(self.endorse_check(&signed, &u, policy_at, trusted, side)?);
                 Ok(ok)
             }
             Kind::Merge => {
@@ -390,6 +369,49 @@ impl<'a> Judge<'a> {
                 check!(self.files_match(&signed, Some(p1), id)?);
                 check!(self.merge_writes(&signed, p1, p2, id, policy_at, trusted, side)?);
                 Ok(ok)
+            }
+        }
+    }
+
+    /// The endorse rule (M3-R8) for `s` naming `u`, apart from the endorse commit's own shape:
+    /// the manifest lists exactly U's changed paths with their sha256 (against U's first parent),
+    /// and the signer may write them under the policy at U's nearest trusted ancestor; a merge U
+    /// gets the full merge check (M3-R9). Shared with [`endorse_refusal`], so the app refuses an
+    /// endorse exactly when peers would not verify it.
+    pub(crate) fn endorse_check(
+        &self,
+        s: &Signed,
+        u: &ChangeId,
+        policy_at: &PolicyAt<'_>,
+        trusted: &dyn Fn(&ChangeId) -> bool,
+        side: bool,
+    ) -> Result<Check<()>> {
+        let up = self.store.parents(u)?;
+        if let Err(r) = self.files_match(s, up.first(), u)? {
+            return Ok(Err(r));
+        }
+        match up.as_slice() {
+            // A merge (a forge's pull request merge) is judged as a merge (M3-R9), its signer
+            // being the endorser.
+            [p1, p2] => {
+                if !trusted(p1) || !trusted(p2) {
+                    return Ok(Err(Reason::UntrustedParent));
+                }
+                self.merge_writes(s, p1, p2, u, policy_at, trusted, side)
+            }
+            [_, _, ..] => Ok(Err(Reason::ManifestMismatch)),
+            _ => {
+                // U's nearest trusted ancestor, through its parent: U itself may already be
+                // trusted (by this very endorsement) when it is judged again.
+                let p = match up.first() {
+                    Some(p0) => self.hold(policy_at(p0)?),
+                    None => self.hold(Rc::new(Policy::default())),
+                };
+                if let Err(r) = Self::signer(&p, s) {
+                    return Ok(Err(r));
+                }
+                let paths: Vec<String> = self.diff(up.first(), u)?.into_keys().collect();
+                self.writes(&p, s, &paths, up.first(), u)
             }
         }
     }
@@ -544,14 +566,15 @@ impl<'a> Judge<'a> {
 }
 
 /// Security-relevant changes in `id` against its first parent: per path, the field names that
-/// matter (never values). Hosts and folder settings: `hostname`, `port`, `jump`, `proxy`; tunnels:
-/// where they lead; known hosts: any field; anything under `.hopkeel/`: any top-level key. A file
+/// matter (never values). Hosts and folder settings: `hostname`, `port`, `jump`, `proxy`,
+/// `identity`; tunnels: where they lead; known hosts, identities and keys: any field; anything
+/// under `.hopkeel/`: any top-level key. A file
 /// that does not parse on either side is listed with no fields (treat the whole file as changed).
 pub fn security_relevant(
     store: &dyn VaultStore,
     id: &ChangeId,
 ) -> Result<Vec<(String, Vec<String>)>> {
-    const HOST: &[&str] = &["hostname", "port", "jump", "proxy"];
+    const HOST: &[&str] = &["hostname", "port", "jump", "proxy", "identity"];
     const TUNNEL: &[&str] = &[
         "host",
         "folder",
@@ -568,7 +591,7 @@ pub fn security_relevant(
         let watched: Option<&[&str]> = match top {
             HOSTS_DIR => Some(HOST),
             TUNNELS_DIR => Some(TUNNEL),
-            KNOWN_HOSTS_DIR => None,
+            KNOWN_HOSTS_DIR | IDENTITIES_DIR | KEYS_DIR => None,
             _ if is_policy_path(&path) => None,
             _ => continue,
         };

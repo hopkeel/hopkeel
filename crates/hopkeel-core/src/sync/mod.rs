@@ -2,6 +2,7 @@
 //! remote; [`GitRemote`] is the git one, over the transports in [`transport`].
 pub mod engine;
 mod git_remote;
+pub mod review;
 pub mod transport;
 
 use std::path::Path;

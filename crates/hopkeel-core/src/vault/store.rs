@@ -541,6 +541,11 @@ impl Vault {
         Ok((v, Some(CoreError::NotAMember)))
     }
 
+    /// The git store, read-only; `ReadOnlyVault` when there is none.
+    pub(crate) fn git(&self) -> Result<&GitStore> {
+        self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)
+    }
+
     /// The git store, for the sync engine; `ReadOnlyVault` when there is none.
     pub(crate) fn git_mut(&mut self) -> Result<&mut GitStore> {
         self.repo.as_mut().ok_or(CoreError::ReadOnlyVault)
@@ -586,6 +591,59 @@ impl Vault {
                 .map_err(|e| CoreError::Crypto(e.to_string()))
         };
         repo.commit_merge(theirs, files, &embed(summary, &signed), Some(&gpgsig))
+    }
+
+    /// The signed manifest of an endorse of `u` on top of HEAD (M3-R8): U's changed paths with
+    /// their sha256 against U's first parent (None: deleted). Signed, not committed.
+    pub(crate) fn endorse_manifest(
+        &self,
+        u: &ChangeId,
+        signer: &dyn Signer,
+        summary: &str,
+    ) -> Result<Signed> {
+        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let head = repo
+            .head()?
+            .ok_or_else(|| CoreError::Conflict("nothing to endorse on".into()))?;
+        let up = repo.parents(u)?.into_iter().next();
+        let mut files = vec![];
+        for path in repo.changed_paths(up.as_ref(), u)? {
+            let sha256 = repo.read_at(u, &path)?.map(|b| sha256_hex(&b));
+            files.push(FileHash { path, sha256 });
+        }
+        let manifest = Manifest {
+            format: 1,
+            kind: Kind::Endorse,
+            vault: self.meta.id,
+            person: signer.person(),
+            device: signer.device(),
+            time: now(),
+            summary: summary.replace(['\n', '\r'], " "),
+            parents: vec![head.0],
+            files,
+            endorses: Some(u.0.clone()),
+        };
+        Signed::sign(manifest, signer)
+    }
+
+    /// Commit `signed` (from [`Self::endorse_manifest`]) as the empty endorse change on HEAD.
+    pub(crate) fn commit_endorse(
+        &mut self,
+        signed: &Signed,
+        signer: &dyn Signer,
+    ) -> Result<ChangeId> {
+        self.guard.writable()?;
+        let repo = self.repo.as_mut().ok_or(CoreError::ReadOnlyVault)?;
+        if repo.head()?.map(|h| h.0).as_ref() != signed.manifest.parents.first() {
+            return Err(CoreError::Conflict("the vault changed meanwhile".into()));
+        }
+        let gpgsig = |buf: &[u8]| -> Result<String> {
+            signer
+                .sign("git", buf)?
+                .to_pem(ssh_key::LineEnding::LF)
+                .map_err(|e| CoreError::Crypto(e.to_string()))
+        };
+        repo.commit_empty(&embed(&signed.manifest.summary, signed), Some(&gpgsig))
     }
 
     /// Write (`Some`) or delete one vault file as a normal change, then reload.

@@ -673,12 +673,13 @@ mod team {
     use hopkeel_core::merge::Choice;
     use hopkeel_core::model::{FolderPath, Host};
     use hopkeel_core::policy::{Device, Grant, Level, Member, Role};
+    use hopkeel_core::sync::review::{self, Endorsed, FileChange};
     use hopkeel_core::sync::{
         checkout_trusted, clone_remote, creator_trust, discard_local, pending_conflicts,
         push_my_version, resolve, sync, SyncOutcome, SyncState,
     };
     use hopkeel_core::vault::Vault;
-    use hopkeel_core::verify::{accept, Reason, TrustState};
+    use hopkeel_core::verify::{accept, security_relevant, Reason, TrustState};
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     use tempfile::TempDir;
@@ -978,52 +979,35 @@ mod team {
         u
     }
 
-    /// `p` endorses `u` with a signed endorse change on top of its branch (Task 16 makes these
-    /// in the app; here the commit is built by hand).
-    pub fn endorse(p: &Peer, u: &ChangeId) {
-        let repo = git2::Repository::open(&p.root).unwrap();
-        let uc = repo
-            .find_commit(git2::Oid::from_str(&u.0).unwrap())
-            .unwrap();
-        let parent_tree = uc.parent(0).unwrap().tree().unwrap();
-        let diff = repo
-            .diff_tree_to_tree(Some(&parent_tree), Some(&uc.tree().unwrap()), None)
-            .unwrap();
-        let files = diff
-            .deltas()
-            .map(|d| {
-                let path = d.new_file().path().unwrap().to_string_lossy().into_owned();
-                let blob = repo.find_blob(d.new_file().id()).unwrap();
-                FileHash {
-                    path,
-                    sha256: Some(hex(blob.content())),
-                }
-            })
-            .collect();
-        let head = repo.head().unwrap().peel_to_commit().unwrap();
-        let m = Manifest {
-            format: 1,
-            kind: Kind::Endorse,
-            vault: p.vault.id(),
-            person: p.dev.ks.person(),
-            device: p.dev.ks.device(),
-            time: 1,
-            summary: "endorse web edit".into(),
-            parents: vec![head.id().to_string()],
-            files,
-            endorses: Some(u.0.clone()),
-        };
-        let s = Signed::sign(m, &*p.dev.ks).unwrap();
-        let sig = git2::Signature::now("t", "t@localhost").unwrap();
-        repo.commit(
-            Some("HEAD"),
-            &sig,
-            &sig,
-            &embed("endorse web edit", &s),
-            &head.tree().unwrap(),
-            &[&head],
-        )
-        .unwrap();
+    /// `p` endorses `u` for the team through the review API (Task 16).
+    pub fn endorse(p: &mut Peer, u: &ChangeId) -> ChangeId {
+        match review::endorse(&mut p.vault, &mut p.trust, u, &*p.dev.ks, &p.conflicts).unwrap() {
+            Endorsed::Made(e) => e,
+            Endorsed::Refused(r) => panic!("endorse refused: {r:?}"),
+        }
+    }
+
+    /// One outside commit (a forge web edit, no manifest) writing `files` on the remote's main.
+    pub fn outside_files(
+        w: &Where,
+        rt: &tokio::runtime::Handle,
+        files: &[(&str, Vec<u8>)],
+    ) -> ChangeId {
+        let d = TempDir::new().unwrap();
+        let root = d.path().join("c");
+        let r = remote(w, "priya", rt);
+        let mut s = r.clone_into(&root).unwrap();
+        let tip = s.get_ref(INCOMING).unwrap().unwrap();
+        s.fast_forward(&tip).unwrap();
+        for (rel, bytes) in files {
+            let abs = root.join(rel);
+            std::fs::create_dir_all(abs.parent().unwrap()).unwrap();
+            std::fs::write(abs, bytes).unwrap();
+        }
+        let paths: Vec<PathBuf> = files.iter().map(|(p, _)| PathBuf::from(p)).collect();
+        let u = s.commit(&paths, "web edit", None).unwrap();
+        assert_eq!(r.push(&s, &u, None).unwrap(), PushOutcome::Pushed);
+        u
     }
 
     /// `p` writes `rel` as one signed change made by hand (no Vault API writes vault.toml).
@@ -1402,7 +1386,7 @@ mod team {
         assert_eq!(marco.host("Db").port, Some(2022));
 
         // Priya endorses it: now Marco verifies all of it.
-        endorse(&priya, &u);
+        endorse(&mut priya, &u);
         let o = priya.sync();
         assert_eq!(
             (o.state.clone(), o.pushed),
@@ -1415,6 +1399,270 @@ mod team {
         assert!(o.applied.contains(&u));
         assert_eq!(marco.host("Web").hostname, "forge.example.com");
         assert_eq!(marco.host("Db").port, Some(2022));
+    }
+
+    /// Accepting is device-local: the trusted head moves to U here, nothing is committed or
+    /// pushed, and U stays unverified for everyone else.
+    pub fn accept_is_local_and_moves_trusted_head(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let u = outside_edit(&w, &rt);
+        let o = marco.sync();
+        assert_eq!(
+            o.state,
+            SyncState::WaitingForReview { unverified: 1 },
+            "{o:?}"
+        );
+        let store = GitStore::open(&marco.root).unwrap();
+        assert_eq!(
+            review::pending(&store, &marco.trust).unwrap(),
+            vec![(u.clone(), Reason::NoManifest)]
+        );
+        drop(store);
+        let before = marco.head();
+        let _ = review::accept_change(
+            &mut marco.vault,
+            &mut marco.trust,
+            &u,
+            &*marco.dev.ks,
+            &marco.conflicts,
+        )
+        .unwrap();
+        assert_eq!(marco.trust.trusted_head.as_ref(), Some(&u));
+        assert!(marco.trust.accepted.contains(&u));
+        assert_eq!(marco.head(), u, "fast-forwarded to U, no commit of its own");
+        assert_eq!(marco.store_range_len(&before), 1);
+        assert_eq!(marco.host("Web").hostname, "forge.example.com");
+        assert_eq!(marco.remote_tip(), Some(u.clone()), "nothing pushed");
+        let store = GitStore::open(&marco.root).unwrap();
+        assert!(review::pending(&store, &marco.trust).unwrap().is_empty());
+        drop(store);
+        // The next real round has nothing to push and nothing waiting.
+        let o = marco.sync();
+        assert_eq!((o.state, o.pushed), (SyncState::UpToDate, 0));
+        // Priya did not accept it.
+        let o = priya.sync();
+        assert_eq!(
+            o.state,
+            SyncState::WaitingForReview { unverified: 1 },
+            "{o:?}"
+        );
+    }
+
+    /// Marco edits prod/ only: an endorse of a snippet or an access change is refused in core
+    /// with the reason, and nothing changes on his device.
+    pub fn endorse_refused_for_viewer_with_reason(w: Where, rt: tokio::runtime::Handle) {
+        let (_priya, mut marco) = team(&w, &rt);
+        let snip = outside_files(
+            &w,
+            &rt,
+            &[("snippets/rotate-logs.toml", b"body = \"x\"\n".to_vec())],
+        );
+        let _ = marco.sync();
+        let name = marco.dev.ks.device_name().to_owned();
+        let want = Reason::OutsideGrants {
+            person: name,
+            path: "snippets/rotate-logs.toml".into(),
+        };
+        assert_eq!(
+            review::endorse_check(&marco.vault, &marco.trust, &snip, &*marco.dev.ks).unwrap(),
+            Some(want.clone())
+        );
+        let (head, trust) = (marco.head(), marco.trust.clone());
+        let r = review::endorse(
+            &mut marco.vault,
+            &mut marco.trust,
+            &snip,
+            &*marco.dev.ks,
+            &marco.conflicts,
+        )
+        .unwrap();
+        assert_eq!(r, Endorsed::Refused(want));
+        assert_eq!(
+            (marco.head(), &marco.trust),
+            (head, &trust),
+            "nothing changed"
+        );
+
+        // A change he couldn't have written: granting himself admin.
+        let access = outside(&w, &rt, ".hopkeel/access.toml", |t| {
+            String::from_utf8(t.unwrap())
+                .unwrap()
+                .replace("editor", "none")
+                .into_bytes()
+        });
+        let _ = marco.sync();
+        assert_eq!(
+            review::endorse_check(&marco.vault, &marco.trust, &access, &*marco.dev.ks).unwrap(),
+            Some(Reason::PolicyByNonAdmin)
+        );
+    }
+
+    /// Priya endorses without accepting first: U is applied here, the empty endorse change is
+    /// pushed, and Marco verifies both.
+    pub fn endorse_commit_passes_peers_verification(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let u = outside_edit(&w, &rt);
+        let _ = priya.sync();
+        let _ = marco.sync();
+        assert_eq!(
+            review::endorse_check(&priya.vault, &priya.trust, &u, &*priya.dev.ks).unwrap(),
+            None
+        );
+        let e = endorse(&mut priya, &u);
+        let st = priya.vault.store().unwrap();
+        assert_eq!(st.parents(&e).unwrap(), vec![u.clone()]);
+        assert!(st.changed_paths(Some(&u), &e).unwrap().is_empty());
+        assert!(priya.trust.accepted.contains(&u));
+        let o = priya.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 1),
+            "{o:?}"
+        );
+        let o = marco.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(o.applied.contains(&u) && o.applied.contains(&e));
+        assert!(!marco.trust.accepted.contains(&u), "verified, not accepted");
+        assert_eq!(marco.host("Web").hostname, "forge.example.com");
+    }
+
+    /// Neither a sealed value nor its ciphertext appears in a diff: secret references read
+    /// "sealed" / "changed" and a `secrets/*.age` file reads "sealed blob changed".
+    pub fn diff_never_contains_secret_values(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let to = [
+            priya.dev.ks.device_recipient(),
+            priya.dev.ks.recovery_recipient(),
+        ];
+        let (s1, s2) = priya
+            .vault
+            .batch(
+                |_| "add Vault".to_string(),
+                |v| {
+                    let (s1, _) = v.put_secret(SecretString::from("hunter2-pw"), &to)?;
+                    let (s2, _) = v.put_secret(SecretString::from("other-pw"), &to)?;
+                    let mut h = host("Vault");
+                    h.proxy = Some(hopkeel_core::model::Proxy {
+                        kind: hopkeel_core::model::ProxyKind::Socks5,
+                        host: "proxy.example.com".into(),
+                        port: 1080,
+                        username: None,
+                        password: Some(s1),
+                    });
+                    v.put_host(&prod(), h)?;
+                    Ok((s1, s2))
+                },
+            )
+            .unwrap();
+        let _ = priya.sync();
+        let _ = marco.sync();
+        let st = priya.vault.store().unwrap();
+        let head = priya.head();
+        let blob2 = st
+            .read_at(&head, &format!("secrets/{s2}.age"))
+            .unwrap()
+            .unwrap();
+        let blob1 = st
+            .read_at(&head, &format!("secrets/{s1}.age"))
+            .unwrap()
+            .unwrap();
+        let host_toml =
+            String::from_utf8(st.read_at(&head, "hosts/prod/vault.toml").unwrap().unwrap())
+                .unwrap();
+        // Outside: point the proxy at the other secret and swap the first blob's bytes.
+        let u = outside_files(
+            &w,
+            &rt,
+            &[
+                (
+                    "hosts/prod/vault.toml",
+                    host_toml
+                        .replace(&s1.to_string(), &s2.to_string())
+                        .into_bytes(),
+                ),
+                (&format!("secrets/{s1}.age"), blob2.clone()),
+            ],
+        );
+        let _ = marco.sync();
+        let diff = review::change_diff(marco.vault.store().unwrap(), &u).unwrap();
+        let text = format!("{diff:?}");
+        for bad in ["hunter2-pw", "other-pw", "age-encryption"] {
+            assert!(!text.contains(bad), "{bad} leaked: {text}");
+        }
+        for blob in [&blob1, &blob2] {
+            let lossy = String::from_utf8_lossy(&blob[blob.len() - 32..]).into_owned();
+            assert!(!text.contains(&lossy));
+        }
+        let sealed = diff.iter().find(|f| f.path.ends_with(".age")).unwrap();
+        assert_eq!(sealed.file_diff, "sealed blob changed");
+        assert!(sealed.rows.is_empty());
+        let h = diff
+            .iter()
+            .find(|f| f.path == "hosts/prod/vault.toml")
+            .unwrap();
+        assert_eq!(h.change, FileChange::Changed);
+        let pw = h.rows.iter().find(|r| r.field == "proxy.password").unwrap();
+        assert_eq!(
+            (pw.before.as_str(), pw.after.as_str(), pw.changed),
+            ("sealed", "changed", true)
+        );
+        assert!(
+            h.rows.iter().filter(|r| r.changed).count() == 1,
+            "{:?}",
+            h.rows
+        );
+    }
+
+    /// A change touching `.hopkeel/`, identities or a host's address is flagged, field by field.
+    pub fn policy_touching_change_is_security_relevant(w: Where, rt: tokio::runtime::Handle) {
+        let (_priya, mut marco) = team(&w, &rt);
+        let st = marco.vault.store().unwrap();
+        let head = marco.head();
+        let access =
+            String::from_utf8(st.read_at(&head, ".hopkeel/access.toml").unwrap().unwrap()).unwrap();
+        let web =
+            String::from_utf8(st.read_at(&head, "hosts/prod/web.toml").unwrap().unwrap()).unwrap();
+        let u = outside_files(
+            &w,
+            &rt,
+            &[
+                (
+                    ".hopkeel/access.toml",
+                    access.replace("editor", "viewer").into_bytes(),
+                ),
+                (
+                    "hosts/prod/web.toml",
+                    web.replace("web.example.com", "evil.example.com")
+                        .into_bytes(),
+                ),
+                ("identities/ops.toml", b"name = \"ops\"\n".to_vec()),
+                ("snippets/x.toml", b"body = \"ls\"\n".to_vec()),
+            ],
+        );
+        let _ = marco.sync();
+        let st = marco.vault.store().unwrap();
+        let sec = security_relevant(st, &u).unwrap();
+        let paths: Vec<&str> = sec.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(
+            paths,
+            vec![
+                ".hopkeel/access.toml",
+                "hosts/prod/web.toml",
+                "identities/ops.toml"
+            ]
+        );
+        let diff = review::change_diff(st, &u).unwrap();
+        let f = |p: &str| diff.iter().find(|d| d.path == p).unwrap();
+        assert!(f(".hopkeel/access.toml")
+            .rows
+            .iter()
+            .filter(|r| r.changed)
+            .all(|r| r.security));
+        let web = f("hosts/prod/web.toml");
+        let hn = web.rows.iter().find(|r| r.field == "hostname").unwrap();
+        assert!(hn.security && hn.before == "web.example.com" && hn.after == "evil.example.com");
+        assert!(f("snippets/x.toml").rows.iter().all(|r| !r.security));
+        assert_eq!(f("snippets/x.toml").change, FileChange::Added);
     }
 
     pub fn rewritten_remote_history_is_not_applied(w: Where, rt: tokio::runtime::Handle) {
@@ -2264,6 +2512,26 @@ scenario!(
 scenario!(
     accept_for_me_then_push_keeps_others_unverified_until_endorse,
     accept_for_me_then_push_keeps_others_unverified_until_endorse_on_gitea
+);
+scenario!(
+    accept_is_local_and_moves_trusted_head,
+    accept_is_local_and_moves_trusted_head_on_gitea
+);
+scenario!(
+    endorse_refused_for_viewer_with_reason,
+    endorse_refused_for_viewer_with_reason_on_gitea
+);
+scenario!(
+    endorse_commit_passes_peers_verification,
+    endorse_commit_passes_peers_verification_on_gitea
+);
+scenario!(
+    diff_never_contains_secret_values,
+    diff_never_contains_secret_values_on_gitea
+);
+scenario!(
+    policy_touching_change_is_security_relevant,
+    policy_touching_change_is_security_relevant_on_gitea
 );
 scenario!(
     rewritten_remote_history_is_not_applied,

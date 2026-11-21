@@ -32,6 +32,10 @@ pub trait VaultStore: Send {
     /// carries its signature over the commit object.
     fn commit(&mut self, paths: &[PathBuf], message: &str, gpgsig: GpgSig<'_>) -> Result<ChangeId>;
 
+    /// Commit HEAD's tree again on top of HEAD: a change with no file changes (an endorse,
+    /// M3-R8). Always makes a commit; `Conflict` before the first one.
+    fn commit_empty(&mut self, message: &str, gpgsig: GpgSig<'_>) -> Result<ChangeId>;
+
     /// Write `files` (`None` deletes) to the working tree and commit them on top of HEAD with
     /// parents [HEAD, `theirs`]. `files` must hold every path where the merge result differs
     /// from HEAD. Always makes a commit, even when the tree equals HEAD's.

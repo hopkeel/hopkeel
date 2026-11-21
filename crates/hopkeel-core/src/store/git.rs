@@ -218,7 +218,7 @@ impl GitStore {
         message: &str,
         gpgsig: GpgSig<'_>,
     ) -> Result<ChangeId> {
-        self.commit_inner(paths, message, None, gpgsig, true)
+        self.commit_inner(paths, message, None, gpgsig, true, false)
     }
 
     fn commit_paths(
@@ -228,7 +228,7 @@ impl GitStore {
         theirs: Option<&git2::Commit<'_>>,
         gpgsig: GpgSig<'_>,
     ) -> Result<ChangeId> {
-        self.commit_inner(paths, message, theirs, gpgsig, false)
+        self.commit_inner(paths, message, theirs, gpgsig, false, false)
     }
 
     fn commit_inner(
@@ -238,6 +238,7 @@ impl GitStore {
         theirs: Option<&git2::Commit<'_>>,
         gpgsig: GpgSig<'_>,
         orphan: bool,
+        empty: bool,
     ) -> Result<ChangeId> {
         let r = &self.repo;
         let root = self.workdir()?;
@@ -281,7 +282,7 @@ impl GitStore {
             }
         }
         index.write()?;
-        if theirs.is_none() && !orphan {
+        if theirs.is_none() && !orphan && !empty {
             if let Some(p) = &parent {
                 if p.tree_id() == tree_id {
                     return Ok(cid(p.id()));
@@ -352,6 +353,13 @@ impl VaultStore for GitStore {
 
     fn commit(&mut self, paths: &[PathBuf], message: &str, gpgsig: GpgSig<'_>) -> Result<ChangeId> {
         self.commit_paths(paths, message, None, gpgsig)
+    }
+
+    fn commit_empty(&mut self, message: &str, gpgsig: GpgSig<'_>) -> Result<ChangeId> {
+        if self.head_commit()?.is_none() {
+            return Err(CoreError::Conflict("nothing to commit on".into()));
+        }
+        self.commit_inner(&[], message, None, gpgsig, false, true)
     }
 
     fn commit_merge(
@@ -626,6 +634,26 @@ mod tests {
             s.commit_merge(&m, &bad, "x", None),
             Err(CoreError::InvalidInput(_))
         ));
+    }
+
+    #[test]
+    fn commit_empty_always_commits_head_tree() {
+        let d = TempDir::new().unwrap();
+        let mut s = GitStore::init(d.path()).unwrap();
+        assert!(matches!(
+            s.commit_empty("e", None),
+            Err(CoreError::Conflict(_))
+        ));
+        let c1 = s.commit(&[put(&d, "a", "1")], "c1", None).unwrap();
+        let sign = |_: &[u8]| -> Result<String> { Ok("SIG".into()) };
+        let e = s.commit_empty("endorse", Some(&sign)).unwrap();
+        assert_ne!(e, c1);
+        assert_eq!(s.parents(&e).unwrap(), vec![c1.clone()]);
+        assert!(s.changed_paths(Some(&c1), &e).unwrap().is_empty());
+        assert_eq!(s.head().unwrap(), Some(e.clone()));
+        assert_eq!(s.message(&e).unwrap(), "endorse");
+        let e2 = s.commit_empty("again", None).unwrap();
+        assert_eq!(s.parents(&e2).unwrap(), vec![e]);
     }
 
     /// Write a tree object straight into the odb, so tests can build entries git2's builders
