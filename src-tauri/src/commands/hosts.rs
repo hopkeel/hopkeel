@@ -476,12 +476,12 @@ fn strs(v: &Option<Vec<EntityId>>) -> Option<Vec<String>> {
         .map(|v| v.iter().map(ToString::to_string).collect())
 }
 
-/// References must exist, or the host would fail to resolve later.
 /// The vault a new entity goes in: the UI must name it.
 pub(crate) fn create_vault(vault_id: Option<&str>) -> Result<EntityId> {
     parse_id(vault_id.ok_or_else(|| AppError::invalid("a new item needs a vault_id"))?)
 }
 
+/// References must exist, or the host would fail to resolve later.
 fn check_refs(
     v: &Vault,
     identity: Option<EntityId>,
@@ -723,9 +723,9 @@ impl AppState {
         check_proxy(&form.proxy, form.no_proxy)?;
         check_env(&form.env)?;
         self.with(|u| {
+            // A new host goes where the form says; an existing one stays in the vault that holds it.
             // An edit of a host deleted meanwhile (a stale editor) must not re-create it; checked
             // first, so that is the error even when its refs went with it.
-            // A new host goes where the form says; an existing one stays in the vault that holds it.
             let vid = match id {
                 Some(id) => u
                     .vaults
@@ -1087,9 +1087,8 @@ impl AppState {
                     .ok_or_else(|| AppError::not_found("this identity was deleted"))?,
                 None => create_vault(vault_id.as_deref())?,
             };
-            let old = id
-                .and_then(|i| u.vaults.vault(vid).ok()?.identity(i))
-                .map(|i| i.auth.clone());
+            let v = u.vaults.vault(vid)?;
+            let old = id.and_then(|i| v.identity(i)).map(|i| i.auth.clone());
             let stored_key = match &old {
                 Some(AuthMethod::Key { key }) => Some(*key),
                 _ => None,
@@ -1104,12 +1103,12 @@ impl AppState {
                     "This identity's key was rotated; reopen it",
                 ));
             }
-            let totp = id.and_then(|i| u.vaults.vault(vid).ok()?.identity(i)?.totp.clone());
+            let totp = id.and_then(|i| v.identity(i)?.totp.clone());
             let old_secret = match old {
                 Some(AuthMethod::Password { secret }) => Some(secret),
                 _ => None,
             };
-            if auth_type == AuthType::Key && key_id.is_none_or(|k| u.vaults.vault(vid).is_ok_and(|v| v.key(k).is_none())) {
+            if auth_type == AuthType::Key && key_id.is_none_or(|k| v.key(k).is_none()) {
                 return Err(AppError::invalid("choose an existing key"));
             }
             if auth_type == AuthType::Password && password.is_none() && old_secret.is_none() {

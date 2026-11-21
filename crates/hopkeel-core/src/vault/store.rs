@@ -267,23 +267,46 @@ pub struct Vault {
     policy: Policy,
     /// A team vault: writability follows membership (see `follow_membership`).
     team: bool,
+    /// Ids an earlier-opened vault holds, with "<its name> (<its id>)" (M3-R12). Kept so a reload
+    /// re-applies the refusal.
+    taken: BTreeMap<EntityId, String>,
 }
 
 fn refuse_in<T: Entity>(
     s: &mut Store<T>,
-    taken: &dyn Fn(EntityId) -> Option<String>,
-    vault: &str,
+    taken: &BTreeMap<EntityId, String>,
     errs: &mut Vec<LoadError>,
 ) {
     for (f, t) in std::mem::take(&mut s.items) {
-        match taken(t.id()) {
+        match taken.get(&t.id()) {
             Some(by) => errs.push(LoadError {
                 path: s.rel(&f, t.slug()),
-                reason: format!("{vault}: id already used by {by} — not loaded"),
+                reason: format!("{}: id already used by {by}", t.label()),
             }),
             None => s.items.push((f, t)),
         }
     }
+}
+
+/// The references a host and a folder's settings have in common.
+struct SharedRefs<'a> {
+    identity: Option<EntityId>,
+    jump: &'a Option<Vec<EntityId>>,
+    snippet: Option<EntityId>,
+    env: Option<&'a BTreeMap<String, EnvValue>>,
+    proxy: &'a Option<Proxy>,
+    totp: &'a Option<TotpConfig>,
+}
+
+fn dangling(path: PathBuf, label: &str, kind: &str, id: EntityId) -> LoadError {
+    LoadError {
+        path,
+        reason: format!("{label}: refers to {kind} {id} not in this vault"),
+    }
+}
+
+fn is_ref_error(e: &LoadError) -> bool {
+    e.reason.contains(": refers to ")
 }
 
 /// The one vault among `vaults` for which `f` finds an entity: `Ok(None)` if none, and
@@ -394,9 +417,11 @@ impl Vault {
             signer,
             team,
             meta,
+            taken: BTreeMap::new(),
             policy: Policy::default(),
         };
         v.refresh_policy();
+        v.check_refs();
         Ok(v)
     }
 
@@ -600,24 +625,153 @@ impl Vault {
             || self.views.get(id).is_some()
     }
 
+    fn all_ids(&self) -> Vec<EntityId> {
+        flat(&self.hosts)
+            .map(|e| e.id)
+            .chain(flat(&self.identities).map(|e| e.id))
+            .chain(flat(&self.keys).map(|e| e.id))
+            .chain(flat(&self.snippets).map(|e| e.id))
+            .chain(flat(&self.tunnels).map(|e| e.id))
+            .chain(flat(&self.known_hosts).map(|e| e.id))
+            .chain(flat(&self.views).map(|e| e.id))
+            .collect()
+    }
+
     /// M3-R12: unloads every entity whose id an `earlier`-opened vault already holds, listing each in
-    /// `load_errors`. The file stays on disk; the earlier vault's entity is never shadowed.
+    /// `load_errors`. The file stays on disk; the earlier vault's entity is never shadowed. The taken
+    /// ids are kept, so `reload` applies the refusal again.
     pub fn refuse_taken_ids(&mut self, earlier: &[&Vault]) {
-        let taken = |id: EntityId| {
-            earlier
-                .iter()
-                .find(|v| v.holds(id))
-                .map(|v| v.name().to_owned())
-        };
-        let me = self.meta.name.clone();
+        for v in earlier {
+            for id in v.all_ids() {
+                self.taken
+                    .entry(id)
+                    .or_insert_with(|| format!("{} ({})", v.name(), v.id()));
+            }
+        }
+        self.apply_taken();
+    }
+
+    fn apply_taken(&mut self) {
+        let taken = &self.taken;
         let errs = &mut self.errors;
-        refuse_in(&mut self.hosts, &taken, &me, errs);
-        refuse_in(&mut self.identities, &taken, &me, errs);
-        refuse_in(&mut self.keys, &taken, &me, errs);
-        refuse_in(&mut self.snippets, &taken, &me, errs);
-        refuse_in(&mut self.tunnels, &taken, &me, errs);
-        refuse_in(&mut self.known_hosts, &taken, &me, errs);
-        refuse_in(&mut self.views, &taken, &me, errs);
+        refuse_in(&mut self.hosts, taken, errs);
+        refuse_in(&mut self.identities, taken, errs);
+        refuse_in(&mut self.keys, taken, errs);
+        refuse_in(&mut self.snippets, taken, errs);
+        refuse_in(&mut self.tunnels, taken, errs);
+        refuse_in(&mut self.known_hosts, taken, errs);
+        refuse_in(&mut self.views, taken, errs);
+        self.check_refs();
+    }
+
+    /// M3-R12: a reference (identity, key, jump host, snippet, host, secret) that does not resolve in
+    /// this vault is a load error, whether it points into another vault or nowhere. Replaces the
+    /// previous such errors, so it can run again after every change to what is loaded.
+    fn check_refs(&mut self) {
+        self.errors.retain(|e| !is_ref_error(e));
+        let secret = |id: EntityId| {
+            self.guard
+                .occupied(&PathBuf::from(SECRETS_DIR).join(format!("{id}.age")))
+        };
+        let mut out: Vec<LoadError> = vec![];
+        // What hosts and folder settings share.
+        let shared = |out: &mut Vec<LoadError>, path: &Path, label: &str, r: SharedRefs<'_>| {
+            let mut bad = |kind: &str, id: EntityId| {
+                out.push(dangling(path.to_path_buf(), label, kind, id));
+            };
+            if let Some(i) = r.identity.filter(|i| self.identities.get(*i).is_none()) {
+                bad("identity", i);
+            }
+            for j in r
+                .jump
+                .iter()
+                .flatten()
+                .filter(|j| self.hosts.get(**j).is_none())
+            {
+                bad("jump host", *j);
+            }
+            if let Some(n) = r.snippet.filter(|n| self.snippets.get(*n).is_none()) {
+                bad("snippet", n);
+            }
+            for sid in r
+                .env
+                .into_iter()
+                .flatten()
+                .filter_map(|(_, v)| v.sealed_id())
+            {
+                if !secret(sid) {
+                    bad("secret", sid);
+                }
+            }
+            if let Some(p) = r
+                .proxy
+                .as_ref()
+                .and_then(|p| p.password)
+                .filter(|p| !secret(*p))
+            {
+                bad("secret", p);
+            }
+            if let Some(t) = r.totp.as_ref().filter(|t| !secret(t.secret)) {
+                bad("secret", t.secret);
+            }
+        };
+        for (f, h) in &self.hosts.items {
+            let r = SharedRefs {
+                identity: h.identity,
+                jump: &h.jump,
+                snippet: h.startup_snippet,
+                env: Some(&h.env),
+                proxy: &h.proxy,
+                totp: &h.totp,
+            };
+            shared(&mut out, &self.hosts.rel(f, h.slug()), &h.label, r);
+        }
+        for (f, s) in &self.folders {
+            let r = SharedRefs {
+                identity: s.identity,
+                jump: &s.jump,
+                snippet: s.startup_snippet,
+                env: s.env.as_ref(),
+                proxy: &s.proxy,
+                totp: &s.totp,
+            };
+            shared(&mut out, &folder_settings_file(f), &folder_label(f), r);
+        }
+        let root = FolderPath::root();
+        for (_, i) in &self.identities.items {
+            let path = self.identities.rel(&root, i.slug());
+            match &i.auth {
+                AuthMethod::Key { key } if self.keys.get(*key).is_none() => {
+                    out.push(dangling(path.clone(), &i.label, "key", *key));
+                }
+                AuthMethod::Password { secret: s } if !secret(*s) => {
+                    out.push(dangling(path.clone(), &i.label, "secret", *s));
+                }
+                _ => {}
+            }
+            if let Some(t) = i.totp.as_ref().filter(|t| !secret(t.secret)) {
+                out.push(dangling(path, &i.label, "secret", t.secret));
+            }
+        }
+        for (_, k) in &self.keys.items {
+            let path = self.keys.rel(&root, k.slug());
+            for s in std::iter::once(k.secret).chain(k.passphrase) {
+                if !secret(s) {
+                    out.push(dangling(path.clone(), &k.label, "secret", s));
+                }
+            }
+        }
+        for (_, t) in &self.tunnels.items {
+            if let Some(h) = t.host.filter(|h| self.hosts.get(*h).is_none()) {
+                out.push(dangling(
+                    self.tunnels.rel(&root, t.slug()),
+                    &t.label,
+                    "host",
+                    h,
+                ));
+            }
+        }
+        self.errors.append(&mut out);
     }
 
     pub fn load_errors(&self) -> &[LoadError] {
@@ -1133,7 +1287,7 @@ impl Vault {
         let bad: Vec<_> = self
             .errors
             .iter()
-            .filter(|e| e.path.starts_with(&dir))
+            .filter(|e| !is_ref_error(e) && e.path.starts_with(&dir))
             .map(|e| e.path.display().to_string())
             .collect();
         if !bad.is_empty() {
@@ -1487,6 +1641,7 @@ impl Vault {
             self.guard.read_only = true;
         }
         self.meta = f.meta;
+        self.apply_taken();
         Ok(())
     }
     pub fn delete_host(&mut self, id: EntityId) -> Result<Vec<PathBuf>> {

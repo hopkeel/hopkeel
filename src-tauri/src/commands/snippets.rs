@@ -57,7 +57,13 @@ impl AppState {
         }
         self.with(|u| {
             let (vid, id) = match id {
-                Some(id) => (u.vaults.owner(id)?, id),
+                Some(id) => (
+                    u.vaults
+                        .find_snippet(id)?
+                        .map(|(v, _)| v)
+                        .ok_or_else(|| AppError::not_found("snippet"))?,
+                    id,
+                ),
                 None => (
                     create_vault(form.vault_id.as_deref())?,
                     hopkeel_core::model::EntityId::new(),

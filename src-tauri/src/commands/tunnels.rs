@@ -355,7 +355,11 @@ impl AppState {
         }
         let (id, moved) = self.with(|u| {
             let vid = match id {
-                Some(id) => u.vaults.owner(id)?,
+                Some(id) => u
+                    .vaults
+                    .find_tunnel(id)?
+                    .map(|(v, _)| v)
+                    .ok_or_else(|| AppError::not_found("tunnel"))?,
                 None => create_vault(form.vault_id.as_deref())?,
             };
             // A tunnel's host is in the tunnel's own vault.

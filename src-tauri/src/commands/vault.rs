@@ -468,7 +468,8 @@ impl AppState {
     pub fn delete_known_host(&self, id: String) -> Result<()> {
         let id = parse_id(&id)?;
         self.with(|u| {
-            u.vaults.of_mut(id)?.delete_known_host(id)?;
+            // Pins live in the personal vault.
+            u.vaults.personal_mut().delete_known_host(id)?;
             Ok(())
         })?;
         *guard(&self.pool) = Arc::new(ConnectionPool::new());
@@ -494,7 +495,13 @@ impl AppState {
         let id = view.id.as_deref().map(parse_id).transpose()?;
         self.with(|u| {
             let (vid, id) = match id {
-                Some(id) => (u.vaults.owner(id)?, id),
+                Some(id) => (
+                    u.vaults
+                        .find_view(id)?
+                        .map(|(v, _)| v)
+                        .ok_or_else(|| AppError::not_found("view"))?,
+                    id,
+                ),
                 None => (
                     crate::commands::hosts::create_vault(view.vault_id.as_deref())?,
                     EntityId::new(),

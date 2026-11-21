@@ -726,7 +726,14 @@ fn totp_resolves_host_then_identity_then_nearest_folder() {
     assert_eq!(got(&v), Some((TotpSource::Host, on_host.clone())));
     // Persisted and reloaded as written.
     let v2 = Vault::open(d.path(), None).unwrap();
-    assert!(v2.load_errors().is_empty(), "{:?}", v2.load_errors());
+    // The codes' secrets are made-up ids here, so only those references may be reported.
+    assert!(
+        v2.load_errors()
+            .iter()
+            .all(|e| e.reason.contains(" refers to secret ")),
+        "{:?}",
+        v2.load_errors()
+    );
     assert_eq!(got(&v2), Some((TotpSource::Host, on_host)));
 }
 
@@ -2497,7 +2504,7 @@ fn refuse_taken_ids_drops_a_duplicate_and_never_shadows() {
     let reason = &b.load_errors().last().unwrap().reason;
     assert_eq!(
         reason,
-        &format!("test: id already used by {} — not loaded", a.name())
+        &format!("mine: id already used by {} ({})", a.name(), a.id())
     );
 }
 
@@ -2515,4 +2522,100 @@ fn find_unique_reports_conflict_on_two_vaults() {
         find_unique([&a, &b], |v| v.host(h.id)),
         Err(CoreError::Conflict(_))
     ));
+}
+
+fn reopen(d: &TempDir) -> Vault {
+    Vault::open(d.path(), None).unwrap()
+}
+
+#[test]
+fn refusal_survives_a_reload() {
+    let (_da, mut a) = new_vault();
+    let (db, mut b) = new_vault();
+    let h = host("mine");
+    a.put_host(&FolderPath::root(), h.clone()).unwrap();
+    b.put_host(&FolderPath::root(), h.clone()).unwrap();
+    b.put_host(&folder(&["other"]), host("o")).unwrap();
+    drop(b);
+    let mut b = reopen(&db);
+    b.refuse_taken_ids(&[&a]);
+    // A rename reloads every store from disk, as a sync does.
+    b.rename_folder(&folder(&["other"]), "renamed").unwrap();
+    assert!(b.host(h.id).is_none(), "the duplicate is not re-admitted");
+    let n = b
+        .load_errors()
+        .iter()
+        .filter(|e| e.reason.starts_with("mine: id already used by"))
+        .count();
+    assert_eq!(n, 1, "its load error is still listed, once");
+}
+
+#[test]
+fn a_reference_into_another_vault_is_a_load_error() {
+    let (_da, mut a) = new_vault();
+    let (db, mut b) = new_vault();
+    let i = identity("ops");
+    a.put_identity(i.clone()).unwrap();
+    let mut h = host("web");
+    h.identity = Some(i.id);
+    b.put_host(&FolderPath::root(), h.clone()).unwrap();
+    drop(b);
+    let b = reopen(&db);
+    let want = format!("web: refers to identity {} not in this vault", i.id);
+    assert!(
+        b.load_errors().iter().any(|e| e.reason == want),
+        "{:?}",
+        b.load_errors()
+    );
+}
+
+#[test]
+fn a_reference_to_a_refused_duplicate_is_a_load_error() {
+    let (_da, mut a) = new_vault();
+    let (db, mut b) = new_vault();
+    let i = identity("ops");
+    a.put_identity(i.clone()).unwrap();
+    b.put_identity(i.clone()).unwrap();
+    let mut h = host("web");
+    h.identity = Some(i.id);
+    b.put_host(&FolderPath::root(), h).unwrap();
+    drop(b);
+    let mut b = reopen(&db);
+    assert!(!b
+        .load_errors()
+        .iter()
+        .any(|e| e.reason.contains(" refers to ")));
+    b.refuse_taken_ids(&[&a]);
+    assert!(b.identity(i.id).is_none());
+    let want = format!("web: refers to identity {} not in this vault", i.id);
+    assert!(b.load_errors().iter().any(|e| e.reason == want));
+    // Idempotent: asking again does not list it twice.
+    b.refuse_taken_ids(&[&a]);
+    assert_eq!(
+        b.load_errors().iter().filter(|e| e.reason == want).count(),
+        1
+    );
+}
+
+#[test]
+fn an_id_reused_across_kinds_is_refused() {
+    let (_da, mut a) = new_vault();
+    let (db, mut b) = new_vault();
+    let h = host("mine");
+    a.put_host(&FolderPath::root(), h.clone()).unwrap();
+    b.put_snippet(Snippet {
+        id: h.id,
+        slug: String::new(),
+        label: "sneaky".into(),
+        body: "x".into(),
+    })
+    .unwrap();
+    drop(b);
+    let mut b = reopen(&db);
+    b.refuse_taken_ids(&[&a]);
+    assert!(b.snippet(h.id).is_none());
+    assert!(b
+        .load_errors()
+        .iter()
+        .any(|e| e.reason.starts_with("sneaky: id already used by")));
 }

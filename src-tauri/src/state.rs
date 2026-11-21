@@ -68,7 +68,13 @@ macro_rules! find {
     };
 }
 
-#[expect(dead_code, reason = "team vaults are opened from Task 10")]
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "`add` is first called when team vaults open, Task 10"
+    )
+)]
 impl Vaults {
     pub fn new(personal: OpenVault) -> Self {
         Self {
@@ -590,7 +596,10 @@ mod tests {
                 assert!(o.vault.host(id).is_none());
                 assert_eq!(
                     o.vault.load_errors().last().unwrap().reason,
-                    "team: id already used by personal — not loaded"
+                    format!(
+                        "mine: id already used by personal ({})",
+                        u.vaults.personal().id()
+                    )
                 );
             }
             Ok(())
@@ -612,7 +621,7 @@ mod tests {
                 .vault(bid)?
                 .load_errors()
                 .last()
-                .is_some_and(|e| e.reason == "team: id already used by team — not loaded"));
+                .is_some_and(|e| e.reason == format!("mine: id already used by team ({aid})")));
             Ok(())
         })
         .unwrap();
