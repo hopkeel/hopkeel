@@ -1075,3 +1075,34 @@ fn pairing_reverse_check_names_the_approving_device() {
         assert_eq!(e.kind(), "Forbidden");
     }
 }
+
+/// The recipient a paired device adopts is the one the verified add-device change wrote: a later
+/// change to the person's recovery (before the device confirms) stops pairing.
+#[test]
+fn pairing_reverse_check_stops_when_the_recovery_changed_after_the_add() {
+    use hopkeel_core::pairing::approved_in;
+    use ssh_key::HashAlg;
+    let mut t = team();
+    let phone = dev("priya-phone");
+    t.v.add_own_device(&pair_dev(&phone), &|_, _| {}).unwrap();
+    let mut m = t.v.policy().member(t.priya.ks.person()).unwrap().clone();
+    m.recovery = dev("other").ks.recovery_recipient().to_string();
+    t.v.put_members(&m).unwrap();
+    let h = head(&t.v);
+    let fp = t
+        .priya
+        .ks
+        .public_key()
+        .fingerprint(HashAlg::Sha256)
+        .to_string();
+    let e = approved_in(
+        t.v.store().unwrap(),
+        t.v.id(),
+        &h,
+        phone.ks.device(),
+        &phone.ks.public_key(),
+        &fp,
+    )
+    .unwrap_err();
+    assert_eq!(e.kind(), "Forbidden");
+}

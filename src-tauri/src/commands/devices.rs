@@ -390,8 +390,14 @@ impl AppState {
                 .on_vault(vid, move |s, u| {
                     let me = u.keys.person();
                     let v = u.vaults.vault_mut(vid)?;
-                    if v.read_only() || v.policy().member(me).is_none() {
+                    if v.policy().member(me).is_none() {
                         return Ok(None);
+                    }
+                    if v.read_only() {
+                        return Err(AppError::new(
+                            "ReadOnlyVault",
+                            "this vault is read-only here (written by a newer version of Hopkeel)",
+                        ));
                     }
                     f(s, v, me)
                 })
@@ -2423,5 +2429,30 @@ mod tests {
             "{held:?}"
         );
         assert_eq!(b.app_status(), AppStatus::Setup);
+    }
+
+    /// A vault this device can only read (written by a newer Hopkeel) is a row with an error,
+    /// never skipped silently.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_read_only_vault_is_a_row_with_an_error() {
+        let w = world().await;
+        paired(&w).await;
+        let meta = w.a.paths.teams.join(&w.tid).join(".hopkeel/vault.toml");
+        let text = std::fs::read_to_string(&meta).unwrap();
+        let line = text
+            .lines()
+            .find(|l| l.starts_with("format_version"))
+            .unwrap()
+            .to_owned();
+        std::fs::write(&meta, text.replace(&line, "format_version = \"99.0\"")).unwrap();
+        w.a.lock().await.unwrap();
+        w.a.unlock(PASS.into()).unwrap();
+        let rows =
+            w.a.rename_device(keys(&w.b).device().to_string(), "Old".into())
+                .await
+                .unwrap();
+        let team = rows.iter().find(|r| r.vault_id == w.tid).unwrap();
+        assert!(team.error.is_some(), "{rows:?}");
+        assert!(rows.iter().any(|r| r.error.is_none()), "{rows:?}");
     }
 }

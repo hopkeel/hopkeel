@@ -361,8 +361,8 @@ pub fn read_approval(key: &PairingKey, req: &[u8], bytes: &[u8]) -> Option<Appro
 /// files it changes, signed by a device the parent's policy lists, within that device's write
 /// rights), and its signing device must have exactly the fingerprint `approver` (what the user
 /// confirmed) and belong to the person it lists this device for. Trust that came only from an
-/// endorsement or acceptance never satisfies this. Returns that person's id and recovery recipient
-/// at `head`. Anything else is `Forbidden`.
+/// endorsement or acceptance never satisfies this. Returns that person's id and the recovery
+/// recipient that change wrote, which must be unchanged at `head`. Anything else is `Forbidden`.
 pub fn approved_in(
     store: &dyn VaultStore,
     vault: EntityId,
@@ -415,7 +415,12 @@ pub fn approved_in(
         if by != person || !key_ok {
             return Err(stop());
         }
-        return listed(head)?.filter(|(p, _)| *p == person).ok_or_else(stop);
+        // Adopted only as the verified change wrote it: still listed at the head for the same
+        // person, with the same recovery recipient.
+        let at_add = listed(&c)?;
+        return listed(head)?
+            .filter(|now| Some(now) == at_add.as_ref())
+            .ok_or_else(stop);
     }
     Err(stop())
 }
