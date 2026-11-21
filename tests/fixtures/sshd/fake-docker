@@ -4,8 +4,9 @@
 # data in real `docker --format '{{json .}}'` shapes), and appends each mutating call to /tmp/docker-calls as
 # one line of [arg] words, so a test can see where each argument began and ended.
 log() {
-  for a in "$@"; do printf '[%s]' "$a"; done >>/tmp/docker-calls
-  echo >>/tmp/docker-calls
+  # One write per call: tests run in parallel, and word-by-word appends interleave between calls.
+  line=$(for a in "$@"; do printf '[%s]' "$a"; done)
+  printf '%s\n' "$line" >>/tmp/docker-calls
 }
 L_APP='com.docker.compose.project=app,com.docker.compose.project.working_dir=/srv/app,com.docker.compose.project.config_files=/srv/app/compose.yaml'
 L_MON='com.docker.compose.project=monitoring,com.docker.compose.project.working_dir=/opt/monitoring,com.docker.compose.project.config_files=/opt/monitoring/docker-compose.yml,/opt/monitoring/docker-compose.override.yml'
