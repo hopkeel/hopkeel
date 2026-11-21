@@ -503,6 +503,21 @@ impl AppState {
             last: None,
         });
         let reg = match Registry::load(&self.paths.registry) {
+            // A missing registry reads as empty: then nothing is swept, or every clone would go.
+            Ok(reg) if !self.paths.registry.exists() => {
+                let ids = std::fs::read_dir(&self.paths.teams).map_or(0, |rd| {
+                    rd.flatten()
+                        .filter(|e| parse_id(&e.file_name().to_string_lossy()).is_ok())
+                        .count()
+                });
+                if ids > 0 {
+                    log_open_failure(
+                        "team vaults (vaults.toml is missing; clones kept)",
+                        "NotFound",
+                    );
+                }
+                reg
+            }
             Ok(reg) => {
                 // A clone a crash left between its rename and its registry entry: named by a
                 // vault id, not registered. Only swept when the registry read cleanly.
@@ -734,6 +749,21 @@ impl AppState {
         } = guard(&self.setups)
             .remove(&id)
             .ok_or_else(|| AppError::not_found("vault setup"))?;
+        // Before anything is written: a vault already here keeps its clone and its trust file.
+        let here = self.with(|u| {
+            Ok(u.vaults.get(id).is_some()
+                || Registry::load(&self.paths.registry)?.get(id).is_some())
+        });
+        if !matches!(here, Ok(false)) {
+            drop(store);
+            remove_under(&self.paths.teams, &dir);
+            here?;
+            return Err(AppError::new(
+                "Conflict",
+                "that vault is already on this computer",
+            ));
+        }
+        let mut saved = false;
         let res: Result<_> = (|| {
             let mut trust = TrustState::new(id);
             trust.admins = first_use.admins.iter().map(|a| a.2.clone()).collect();
@@ -756,6 +786,7 @@ impl AppState {
             std::fs::rename(&dir, &to).map_err(AppError::from)?;
             dir = to;
             trust.save(&self.paths.trust)?;
+            saved = true;
             let last = LastSync {
                 unverified: out.unverified.len(),
                 state: out.state,
@@ -764,7 +795,9 @@ impl AppState {
         })();
         if res.is_err() {
             remove_under(&self.paths.teams, &dir);
-            let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
+            if saved {
+                let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
+            }
         }
         res
     }
@@ -1539,14 +1572,78 @@ mod tests {
         assert!(s.vault_overview(aid.to_string()).is_ok());
     }
 
+    /// A setup for a vault that is already here (a race between two adds) is refused before the
+    /// trust state is written: the existing vault's trust file and clone are untouched.
+    #[tokio::test]
+    async fn trusting_a_setup_for_an_existing_vault_leaves_its_trust_alone() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let a = s
+            .create_team_vault(emitter(), "A".into(), form(&url))
+            .await
+            .unwrap();
+        let aid = parse_id(&a.id).unwrap();
+        let trust_file = s.paths.trust.join(format!("{aid}.toml"));
+        let before = std::fs::read(&trust_file).unwrap();
+        let keys = s.with(|u| Ok(u.keys.clone())).unwrap();
+        let dir = s.paths.teams.join(format!("pending-{}", EntityId::new()));
+        let r = GitRemote::new(TransportCtx {
+            url: RemoteUrl::parse(&url).unwrap(),
+            ssh: None,
+            https: None,
+            rt: tokio::runtime::Handle::current(),
+        });
+        let dir2 = dir.clone();
+        let c = tokio::task::spawn_blocking(move || {
+            engine::clone_remote(&r, &dir2, Some(&keys.public_key())).unwrap()
+        })
+        .await
+        .unwrap();
+        let dto = first_use_dto(c.vault, "A", "h", &c.first_use, (0, 0, 0));
+        guard(&s.setups).insert(
+            aid,
+            Setup {
+                dir: dir.clone(),
+                store: c.store,
+                first_use: c.first_use,
+                url: url.clone(),
+                signin: Signin::Agent,
+                ca_pem: None,
+                dto,
+            },
+        );
+        let e = s.trust_first_use(a.id.clone()).unwrap_err();
+        assert_eq!(e.kind, "Conflict", "{e:?}");
+        assert_eq!(std::fs::read(&trust_file).unwrap(), before);
+        assert!(s.paths.teams.join(&a.id).exists());
+        assert!(!dir.exists(), "the refused clone is dropped");
+        assert!(s.vault_overview(a.id).is_ok());
+    }
+
     #[tokio::test]
     async fn an_unregistered_clone_left_by_a_crash_is_swept_at_unlock() {
+        let (_r, url) = bare();
         let (_d, s) = app().await;
+        let team = s
+            .create_team_vault(emitter(), "T".into(), form(&url))
+            .await
+            .unwrap();
+        let kept = s.paths.teams.join(&team.id);
         let orphan = s.paths.teams.join(EntityId::new().to_string());
         std::fs::create_dir_all(orphan.join("x")).unwrap();
+        // No registry file at all: nothing is swept (a lost registry must not cost the clones).
+        let reg = std::fs::read(&s.paths.registry).unwrap();
+        std::fs::remove_file(&s.paths.registry).unwrap();
+        s.lock().await.unwrap();
+        s.unlock("correct horse battery".into()).unwrap();
+        assert!(kept.exists() && orphan.exists());
+        // With the registry: only the orphan goes.
+        std::fs::write(&s.paths.registry, reg).unwrap();
         s.lock().await.unwrap();
         s.unlock("correct horse battery".into()).unwrap();
         assert!(!orphan.exists());
+        assert!(kept.exists());
+        assert_eq!(s.list_vaults().unwrap().len(), 2);
         assert!(s.paths.vault.exists(), "the personal vault is never swept");
     }
 

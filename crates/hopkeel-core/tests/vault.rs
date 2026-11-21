@@ -2764,16 +2764,31 @@ mod team_open {
         let at = v.store().unwrap().head().unwrap().unwrap();
         drop(v);
         let (mut v, _) = Vault::open_clone(d.path(), Some(marco.clone()), Some(&at)).unwrap();
+        let refused = |bad: &str, e: CoreError| {
+            assert!(matches!(e, CoreError::InvalidInput(_)), "{bad}: {e:?}");
+            assert!(
+                e.to_string()
+                    .contains("only an admin can write this folder name"),
+                "{bad}: {e}"
+            );
+        };
         for bad in ["aux", "logs."] {
-            let e = v
-                .move_folder(&folder(&["prod", bad]), &FolderPath::root())
-                .unwrap_err();
-            assert!(matches!(e, CoreError::InvalidInput(_)), "{bad}: {e:?}");
-            let e = v
-                .copy_entries(&[], &[folder(&["prod", bad])], &FolderPath::root(), &marco)
-                .unwrap_err();
-            assert!(matches!(e, CoreError::InvalidInput(_)), "{bad}: {e:?}");
+            refused(
+                bad,
+                v.move_folder(&folder(&["prod", bad]), &FolderPath::root())
+                    .unwrap_err(),
+            );
+            refused(
+                bad,
+                v.copy_entries(&[], &[folder(&["prod", bad])], &FolderPath::root(), &marco)
+                    .unwrap_err(),
+            );
         }
+        // Renaming the parent writes prod/aux anew as live/aux.
+        refused(
+            "aux",
+            v.rename_folder(&folder(&["prod"]), "live").unwrap_err(),
+        );
     }
 
     #[test]

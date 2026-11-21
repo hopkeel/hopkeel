@@ -71,13 +71,13 @@ pub struct LastSync {
 pub struct Vaults {
     personal: OpenVault,
     teams: Vec<OpenVault>,
-    /// Team vaults taken out for a while (`take`): (their place, vault id, their ids with
-    /// "<name> (<id>)"). The vaults after that place keep refusing those ids until `put_back`.
-    held: Vec<(
-        usize,
-        EntityId,
-        std::collections::BTreeMap<EntityId, String>,
-    )>,
+    /// Each team vault's opening order, fixed at `add`: precedence and `put_back`'s place follow
+    /// it, never a list index (which shifts while vaults are out).
+    order: HashMap<EntityId, u64>,
+    next: u64,
+    /// Team vaults taken out for a while (`take`): (their order, vault id, their ids with
+    /// "<name> (<id>)"). Vaults opened after them keep refusing those ids until `put_back`.
+    held: Vec<(u64, EntityId, std::collections::BTreeMap<EntityId, String>)>,
 }
 
 macro_rules! find {
@@ -94,6 +94,8 @@ impl Vaults {
         Self {
             personal,
             teams: vec![],
+            order: HashMap::new(),
+            next: 0,
             held: vec![],
         }
     }
@@ -104,8 +106,14 @@ impl Vaults {
         if self.iter().any(|o| o.vault.id() == id) {
             return Err(AppError::new("Conflict", "that vault is already open"));
         }
+        self.order.insert(id, self.next);
+        self.next += 1;
         self.teams.push(v);
         self.reconcile()
+    }
+
+    fn order_of(&self, id: EntityId) -> u64 {
+        self.order.get(&id).copied().unwrap_or(u64::MAX)
     }
 
     /// M3-R12 after every mutation and sync: each team vault refuses exactly the ids the vaults
@@ -117,8 +125,15 @@ impl Vaults {
             let earlier: Vec<&Vault> = std::iter::once(&self.personal.vault)
                 .chain(before.iter().map(|o| &o.vault))
                 .collect();
+            let order = &self.order;
+            let Some(mine) = rest
+                .first()
+                .map(|o| order.get(&o.vault.id()).copied().unwrap_or(u64::MAX))
+            else {
+                continue;
+            };
             let mut held = std::collections::BTreeMap::new();
-            for (_, _, ids) in self.held.iter().filter(|(at, _, _)| *at <= i) {
+            for (_, _, ids) in self.held.iter().filter(|(o, _, _)| *o < mine) {
                 held.extend(ids.iter().map(|(k, v)| (*k, v.clone())));
             }
             if let Some(o) = rest.first_mut() {
@@ -131,27 +146,38 @@ impl Vaults {
     /// Takes team vault `id` out (for a removal); ids are reconciled for the vaults after it.
     pub fn remove(&mut self, id: EntityId) -> Option<OpenVault> {
         let at = self.teams.iter().position(|o| o.vault.id() == id)?;
+        self.order.remove(&id);
         Some(self.teams.remove(at))
     }
 
-    /// Takes team vault `id` out with its place, for work that must not hold the state lock
-    /// (a sync's network round); `put_back` returns it there. Its ids stay reserved meanwhile, so a
-    /// later vault's copy of one never becomes findable (M3-R12).
-    pub fn take(&mut self, id: EntityId) -> Option<(usize, OpenVault)> {
+    /// Takes team vault `id` out with its opening order, for work that must not hold the state
+    /// lock (a sync's network round); `put_back` returns it to its place. Its ids stay reserved
+    /// meanwhile, so a later vault's copy of one never becomes findable (M3-R12).
+    pub fn take(&mut self, id: EntityId) -> Option<(u64, OpenVault)> {
         let at = self.teams.iter().position(|o| o.vault.id() == id)?;
+        let order = self.order_of(id);
         let o = self.teams.remove(at);
         let by = format!("{} ({})", o.vault.name(), o.vault.id());
         let ids = o.vault.entity_ids().into_iter().map(|i| (i, by.clone()));
-        self.held.push((at, id, ids.collect()));
-        Some((at, o))
+        self.held.push((order, id, ids.collect()));
+        Some((order, o))
     }
 
-    pub fn put_back(&mut self, at: usize, o: OpenVault) -> Result<()> {
-        if self.iter().any(|x| x.vault.id() == o.vault.id()) {
+    /// Returns a vault `take` took, before every vault opened after it.
+    pub fn put_back(&mut self, order: u64, o: OpenVault) -> Result<()> {
+        let id = o.vault.id();
+        // Cleared first: a refused put-back must not leave its ids reserved for ever.
+        self.held.retain(|(_, v, _)| *v != id);
+        if self.iter().any(|x| x.vault.id() == id) {
             return Err(AppError::new("Conflict", "that vault is already open"));
         }
-        self.held.retain(|(_, v, _)| *v != o.vault.id());
-        self.teams.insert(at.min(self.teams.len()), o);
+        self.order.insert(id, order);
+        let at = self
+            .teams
+            .iter()
+            .position(|x| self.order_of(x.vault.id()) > order)
+            .unwrap_or(self.teams.len());
+        self.teams.insert(at, o);
         self.reconcile()
     }
 
@@ -813,6 +839,59 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[tokio::test]
+    async fn two_vaults_out_at_once_keep_their_ids_reserved_and_come_back_in_order() {
+        for b_first in [true, false] {
+            let (_d, s, _, h) = with_host().await;
+            let host = |label: &str| Host {
+                id: EntityId::new(),
+                label: label.into(),
+                ..h.clone()
+            };
+            let (ha, hb) = (host("a-host"), host("b-host"));
+            let (_da, mut a) = second_vault(None);
+            a.vault.put_host(&FolderPath::root(), ha.clone()).unwrap();
+            let (_db, mut b) = second_vault(None);
+            b.vault.put_host(&FolderPath::root(), hb.clone()).unwrap();
+            // C, opened last, carries a copy of each.
+            let (_dc, mut c) = second_vault(None);
+            for x in [&ha, &hb] {
+                let copy = Host {
+                    label: format!("copy of {}", x.label),
+                    ..x.clone()
+                };
+                c.vault.put_host(&FolderPath::root(), copy).unwrap();
+            }
+            let ids = [a.vault.id(), b.vault.id(), c.vault.id()];
+            s.with(|u| {
+                u.vaults.add(a)?;
+                u.vaults.add(b)?;
+                u.vaults.add(c)
+            })
+            .unwrap();
+            let tb = s.with(|u| Ok(u.vaults.take(ids[1]).unwrap())).unwrap();
+            let ta = s.with(|u| Ok(u.vaults.take(ids[0]).unwrap())).unwrap();
+            s.with(|u| {
+                for x in [&ha, &hb] {
+                    assert!(u.vaults.find_host(x.id)?.is_none(), "{}", x.label);
+                }
+                Ok(())
+            })
+            .unwrap();
+            let (first, second) = if b_first { (tb, ta) } else { (ta, tb) };
+            s.with(|u| u.vaults.put_back(first.0, first.1)).unwrap();
+            s.with(|u| u.vaults.put_back(second.0, second.1)).unwrap();
+            s.with(|u| {
+                let order: Vec<_> = u.vaults.iter().skip(1).map(|o| o.vault.id()).collect();
+                assert_eq!(order, ids, "b_first={b_first}");
+                assert_eq!(u.vaults.find_host(ha.id)?.unwrap().0, ids[0]);
+                assert_eq!(u.vaults.find_host(hb.id)?.unwrap().0, ids[1]);
+                Ok(())
+            })
+            .unwrap();
+        }
     }
 
     #[tokio::test]
