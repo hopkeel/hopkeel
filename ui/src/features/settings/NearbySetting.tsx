@@ -1,31 +1,22 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { commands } from "../../bindings";
 import { errText } from "../../state/hosts";
+import { setNearbySetting, useNearbySetting } from "../nearby/useNearby";
 
 /** Settings › Devices › Pairing and invites (M3Nearby 1): "Find nearby devices while pairing or inviting", off by
  * default and kept on this device. The state is text beside the switch as well as its position. */
 export function NearbySetting() {
-  const [on, setOn] = useState<boolean | null>(null);
+  const on = useNearbySetting();
   const [err, setErr] = useState<string | null>(null);
-  useEffect(() => {
-    let live = true;
-    commands.getNearbySetting().then(
-      (v) => live && setOn(v),
-      () => live && setOn(false),
-    );
-    return () => {
-      live = false;
-    };
-  }, []);
   async function flip() {
     if (on === null) return;
     const want = !on;
-    setOn(want);
+    setNearbySetting(want);
     setErr(null);
     try {
       await commands.putNearbySetting(want);
     } catch (e) {
-      setOn(!want);
+      setNearbySetting(!want);
       setErr(errText(e));
     }
   }

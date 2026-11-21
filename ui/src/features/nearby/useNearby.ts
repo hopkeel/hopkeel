@@ -1,5 +1,6 @@
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef, useState } from "react";
+import { create } from "zustand";
 import {
   NEARBY_EVENT,
   commands,
@@ -61,14 +62,19 @@ function isChange(c: unknown): c is NearbyChange {
 }
 const isNearbyEvent = (p: unknown): p is NearbyEvent => isObj(p) && typeof p.session === "number" && isChange(p.change);
 
-/** The setting (Settings › Devices), read once on mount; `null` until known. */
+/** The setting, shared: turning it off in Settings › Devices hides a Nearby section open beside it. */
+const useSetting = create<{ on: boolean | null }>(() => ({ on: null }));
+/** Settings › Devices saved the setting (or a test resets it to unknown). */
+export const setNearbySetting = (on: boolean | null) => useSetting.setState({ on });
+
+/** The setting (Settings › Devices), read again on each mount; `null` until known. */
 export function useNearbySetting(): boolean | null {
-  const [on, setOn] = useState<boolean | null>(null);
+  const on = useSetting((s) => s.on);
   useEffect(() => {
     let live = true;
     commands.getNearbySetting().then(
-      (v) => live && setOn(v),
-      () => live && setOn(false),
+      (v) => live && setNearbySetting(v),
+      () => live && setNearbySetting(false),
     );
     return () => {
       live = false;
@@ -76,6 +82,10 @@ export function useNearbySetting(): boolean | null {
   }, []);
   return on;
 }
+
+/** Rejections that mean the network can't carry discovery (frame 6). Anything else (a malformed code, locked) is the
+ * screen's own business: nearby shows nothing. */
+const NETWORK = new Set(["Unavailable", "Io", "Timeout"]);
 
 /**
  * Runs `screen`'s nearby session while it is given and the setting is on (M3-R21): it starts when the screen opens
@@ -137,8 +147,8 @@ export function useNearby(screen: NearbyScreen | null, hooks: Hooks = {}): Nearb
         () => live && setView((v) => (v.s === "starting" ? { s: "looking", peers: 0, since: Date.now() } : v)),
         (e: unknown) => {
           if (!live || !isAppError(e) || e.kind === "Conflict") return;
-          // Off since, or nothing to send (a join from before a restart): nothing shows.
-          setView(e.kind === "Disabled" || e.kind === "NotFound" ? { s: "off" } : { s: "blocked", reason: null });
+          // Off since, nothing to send (a join from before a restart), a bad code: nothing shows.
+          setView(NETWORK.has(e.kind) ? { s: "blocked", reason: null } : { s: "off" });
         },
       );
     return () => {

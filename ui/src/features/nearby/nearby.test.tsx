@@ -38,7 +38,7 @@ import { PairThisDevice } from "../onboarding/PairThisDevice";
 import { AddDevice } from "../settings/AddDevice";
 import { NearbySetting } from "../settings/NearbySetting";
 import { JoinVault, openJoin } from "../vaults/join/JoinVault";
-import { receivedNearby, useNearby } from "./useNearby";
+import { receivedNearby, setNearbySetting, useNearby } from "./useNearby";
 
 /** Invite's session alone (its flyover is tested in Members.test). */
 function InviteNearby() {
@@ -82,6 +82,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   ev.handlers.clear();
   vi.mocked(commands.getNearbySetting).mockResolvedValue(true);
+  setNearbySetting(null);
   useHosts.setState({ vaults: [{ id: "v1", name: "Personal" }] as never }); // why: names only
 });
 afterEach(() => vi.useRealTimers());
@@ -104,9 +105,38 @@ it("nearby off: no nearby command that opens a socket is called and nothing near
   render(<JoinVault onClose={vi.fn()} />);
   await screen.findByRole("region", { name: "Joining" });
   await act(async () => {});
+  render(<InviteNearby />);
+  await pairStarts();
+  expect(await screen.findByLabelText("Pairing code")).toBeVisible();
+  await act(async () => {});
   expect(commands.startNearby).not.toHaveBeenCalled();
   expect(commands.stopNearby).not.toHaveBeenCalled();
   expect(screen.queryByRole("region", { name: "Nearby" })).toBeNull();
+  expect(screen.queryByText("Also offering this code on your network")).toBeNull();
+});
+
+it("a malformed code refused by nearby shows nothing nearby (not the blocked notice)", async () => {
+  vi.mocked(commands.findPairing).mockRejectedValueOnce({ kind: "InvalidInput", message: "bad code", details: null });
+  vi.mocked(commands.startNearby).mockRejectedValueOnce({ kind: "InvalidInput", message: "bad code", details: null });
+  await addDeviceFinds("K7");
+  await waitFor(() => expect(commands.startNearby).toHaveBeenCalled());
+  await act(async () => {});
+  expect(screen.getByRole("alert")).toHaveTextContent("bad code");
+  expect(screen.queryByText(/may block discovery/)).toBeNull();
+  expect(screen.queryByRole("region", { name: "Nearby" })).toBeNull();
+});
+
+it("turning the setting off beside an open Add device hides its Nearby section and stops the session", async () => {
+  const { u } = await addDeviceFinds();
+  await screen.findByRole("region", { name: "Nearby" });
+  const [, session] = lastStart();
+  render(<NearbySetting />);
+  const sw = screen.getByRole("switch", { name: "Find nearby devices while pairing or inviting" });
+  await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "true"));
+  await u.click(sw);
+  expect(commands.putNearbySetting).toHaveBeenCalledWith(false);
+  expect(screen.queryByRole("region", { name: "Nearby" })).toBeNull();
+  expect(commands.stopNearby).toHaveBeenCalledWith(session);
 });
 
 it("Add device: Find also listens nearby with the code; a request received nearby shows with the chip", async () => {
@@ -229,7 +259,8 @@ it("Join with nothing kept to send (after a restart): no Nearby section", async 
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-it("Pair this device: also offering the code; delivered nearby shows on the reverse check", async () => {
+/** Pair this device up to its code (fake timers: the status poll is driven by the test). */
+async function pairStarts() {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const u = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   vi.mocked(commands.startPairing).mockResolvedValue({
@@ -245,6 +276,10 @@ it("Pair this device: also offering the code; delivered nearby shows on the reve
   await u.type(screen.getByLabelText("Confirm passphrase"), "a long new passphrase");
   await u.type(screen.getByLabelText("Device name"), "studio-pc");
   await u.click(screen.getByRole("button", { name: "Start pairing" }));
+}
+
+it("Pair this device: also offering the code; delivered nearby shows on the reverse check", async () => {
+  await pairStarts();
   expect(await screen.findByText("Also offering this code on your network")).toBeVisible();
   const [scr, session] = lastStart();
   expect(scr).toEqual({ screen: "PairThisDevice" });

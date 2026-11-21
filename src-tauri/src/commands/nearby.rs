@@ -447,8 +447,11 @@ fn look_loop(
         }
         let peers = match peers {
             Ok(p) => p,
-            // The reason the screen shows (an unreadable netmask is not "0 devices").
-            Err(hopkeel_core::CoreError::Unavailable(why)) => {
+            // An unreadable netmask is said as such (not "0 devices"); any other failure is the
+            // screen's own "couldn't reach devices" line.
+            Err(hopkeel_core::CoreError::Unavailable(why))
+                if why == nearby::NO_NETWORK_SETTINGS =>
+            {
                 return Some((NearbyEnd::Failed, Some(why)))
             }
             Err(_) => return Some((NearbyEnd::Failed, None)),
@@ -749,5 +752,34 @@ mod tests {
             }
             e => panic!("{e:?}"),
         }
+    }
+
+    /// Any other discovery failure ends Failed with no reason: the screen says its own line.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn other_discovery_failures_end_failed_without_a_reason() {
+        let (_d, a) = app().await;
+        let rec = Arc::new(Rec::default());
+        let _run = a
+            .look_with(rec.clone(), 6, pw(), vec![], |_| {
+                Err(hopkeel_core::CoreError::Unavailable(
+                    "nearby discovery: this computer has no network that carries mDNS".into(),
+                ))
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let got = guard(&rec.0).clone();
+        assert!(
+            matches!(
+                got.as_slice(),
+                [NearbyEvent {
+                    change: NearbyChange::Ended {
+                        why: NearbyEnd::Failed,
+                        reason: None
+                    },
+                    ..
+                }]
+            ),
+            "{got:?}"
+        );
     }
 }
