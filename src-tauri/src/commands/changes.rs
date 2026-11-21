@@ -15,7 +15,7 @@ use hopkeel_core::store::{ChangeId, VaultStore};
 use hopkeel_core::sync::review::{self, Endorsed, FileChange, FileDiff};
 use hopkeel_core::sync::INCOMING;
 use hopkeel_core::vault::Vault;
-use hopkeel_core::verify::{accept, security_relevant, Reason, TrustState};
+use hopkeel_core::verify::{accept, security_relevant, verified_signer, Reason, TrustState};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, State};
@@ -458,13 +458,19 @@ impl<'a> Ctx<'a> {
         let (st, p, me) = (self.st, self.v.policy(), self.keys.person());
         let reason = self.reason(c);
         let too_large = matches!(reason, Some(Reason::TooLarge { .. }));
-        let signed = extract(&st.message(c)?).and_then(|s| s.ok());
-        let who = signed.as_ref().and_then(|s| {
-            let m = p.member(s.manifest.person)?;
-            let d = m.devices.iter().find(|d| d.id == s.manifest.device)?;
-            Some(format!("{} · {}", m.name, d.name))
-        });
         let merge = st.parents(c)?.len() > 1;
+        // A signer is named only when the change verifies in its own right: one trusted only
+        // because it was accepted or endorsed may carry a forged manifest naming anyone. A change
+        // too large to read can't be judged.
+        let own = match verified_signer(st, c, self.trust.trusted_head.as_ref()) {
+            Ok(r) => r,
+            Err(hopkeel_core::CoreError::InvalidInput(_)) => Err(Reason::ManifestMismatch),
+            Err(e) => return Err(e.into()),
+        };
+        let who = own.as_ref().ok().map(|s| match s.device.as_str() {
+            "" => s.person.clone(),
+            d => format!("{} · {d}", s.person),
+        });
         let diff = review::change_diff(st, c)?;
         let one = diff.len() == 1;
         // A change with a file too large to read can't be checked: say so, never fail the list.
@@ -548,10 +554,10 @@ impl<'a> Ctx<'a> {
             kind,
             who,
             // An outside change trusted here (accepted, endorsed) still says what it is.
-            reason: match (reason, &signed) {
+            reason: match (reason, &own) {
                 (Some(r), _) => Some(reason_text(r, merge)),
-                (None, None) => Some(reason_text(&Reason::NoManifest, merge)),
-                (None, Some(_)) => None,
+                (None, Err(r)) => Some(reason_text(r, merge)),
+                (None, Ok(_)) => None,
             },
             time: u32::try_from(st.time(c)?.max(0)).unwrap_or(u32::MAX),
             summary: self.summary(c, &diff),
@@ -1134,6 +1140,107 @@ mod tests {
         assert!(log.exists());
         s.remove_vault(vid.clone()).unwrap();
         assert!(!log.exists(), "the log goes with the vault");
+    }
+
+    /// A card names a signer only when the change verifies in its own right: an accepted change
+    /// whose manifest claims this vault's admin but was signed by another key names no one and
+    /// says why; its summary in Activity says "Someone".
+    #[tokio::test(flavor = "multi_thread")]
+    async fn accepted_forged_manifest_names_no_one_and_shows_its_reason() {
+        use hopkeel_core::change::{embed, FileHash, Manifest, Signed};
+        use sha2::{Digest, Sha256};
+        let (_r, _d, s, vid, url) = setup().await;
+        let id = parse_id(&vid).unwrap();
+        let (me, device, name) = s
+            .with(|u| {
+                let p = u.vaults.get(id).unwrap().vault.policy();
+                let me = u.keys.person();
+                Ok((me, u.keys.device(), p.member(me).unwrap().name.clone()))
+            })
+            .unwrap();
+        assert!(!name.is_empty());
+        let kd = tempfile::tempdir().unwrap();
+        let (mallory, _) = KeyStore::create_with_work_factor(
+            kd.path(),
+            &secrecy::SecretString::from("p"),
+            "mallory",
+            1,
+        )
+        .unwrap();
+        let d = tempfile::tempdir().unwrap();
+        let c = d.path().join("c");
+        git(d.path(), &["clone", "-q", &url, c.to_str().unwrap()]);
+        let rel = "hosts/db.toml";
+        let t = std::fs::read_to_string(c.join(rel))
+            .unwrap()
+            .replace("db.example.com", "forged.example.com");
+        std::fs::write(c.join(rel), &t).unwrap();
+        let tip = git(&c, &["rev-parse", "HEAD"]);
+        let m = Manifest {
+            format: 1,
+            kind: Kind::Change,
+            vault: id,
+            person: me,
+            device,
+            time: 1,
+            summary: "edit db".into(),
+            parents: vec![tip],
+            files: vec![FileHash {
+                path: rel.into(),
+                sha256: Some(
+                    Sha256::digest(t.as_bytes())
+                        .iter()
+                        .map(|x| format!("{x:02x}"))
+                        .collect(),
+                ),
+            }],
+            endorses: None,
+        };
+        let forged = Signed::sign(m, &mallory).unwrap();
+        let msg = d.path().join("msg");
+        std::fs::write(&msg, embed("edit db", &forged)).unwrap();
+        let who = ["-c", "user.name=web", "-c", "user.email=web@example.com"];
+        git(
+            &c,
+            &[&who[..], &["commit", "-qa", "-F", msg.to_str().unwrap()]].concat(),
+        );
+        git(&c, &["push", "-q", "origin", "HEAD:main"]);
+        let u = git(&c, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            sync(&s, &vid).await,
+            SyncStateDto::WaitingForReview { unverified: 1 }
+        );
+        s.accept_change_flow(emitter(), &vid, &u).await.unwrap();
+        let card = s
+            .list_changes(&vid, false)
+            .unwrap()
+            .changes
+            .into_iter()
+            .find(|x| x.id == u)
+            .unwrap();
+        assert_eq!(card.kind, ChangeKind::Accepted);
+        assert_eq!(card.who, None, "{card:?}");
+        assert_eq!(
+            card.reason.as_deref(),
+            Some("Its signature doesn't check out")
+        );
+        assert!(!format!("{card:?}").contains(&name), "{card:?}");
+        let a = s.list_activity(&vid).unwrap();
+        let g = &a.rounds[0].groups[0];
+        assert_eq!(g.text, "Someone changed host db", "{a:?}");
+        // A change this device signed itself still names its signer.
+        let mine = s
+            .list_changes(&vid, false)
+            .unwrap()
+            .changes
+            .into_iter()
+            .find(|x| x.id != u)
+            .unwrap();
+        assert!(
+            mine.who.as_deref().is_some_and(|w| w.starts_with(&name)),
+            "{mine:?}"
+        );
+        assert_eq!(mine.reason, None);
     }
 
     #[tokio::test(flavor = "multi_thread")]

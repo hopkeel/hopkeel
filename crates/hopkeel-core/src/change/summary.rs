@@ -8,9 +8,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::model::EntityId;
 use crate::store::{ChangeId, VaultStore};
-use crate::sync::policy_at;
 use crate::sync::review::{self, FileChange, FileDiff};
-use crate::verify::{verify_change, TrustState, Verdict};
+use crate::verify::{verified_signer, TrustState};
 use crate::{CoreError, Result};
 
 /// One file of a change, in words.
@@ -71,19 +70,12 @@ pub fn summarise_ids(
     Ok(out)
 }
 
-/// The signer's name, only when the verifier vouches for the change itself under the policy at
-/// its parent (signature, device, parents and files): an accepted change's manifest may be forged
-/// and name anyone. `head`: the trusted head, for the parent's trust.
+/// The signer's name, only when the verifier vouches for the change in its own right
+/// ([`verified_signer`]): an accepted change's manifest may be forged and name anyone.
 fn signer(store: &dyn VaultStore, id: &ChangeId, head: Option<&ChangeId>) -> Option<String> {
-    let parent = store.parents(id).ok()?.into_iter().next()?;
-    let policy = policy_at(store, &parent).ok()?;
-    let trusted = |x: &ChangeId| head.is_some_and(|h| store.is_ancestor(x, h).unwrap_or(false));
-    match verify_change(store, id, &|_| Ok(policy.clone()), &trusted).ok()? {
-        Verdict::Verified { person, .. } => policy
-            .member(person)
-            .map(|m| m.name.clone())
-            .filter(|n| !n.is_empty()),
-        Verdict::Unverified(_) => None,
+    match verified_signer(store, id, head) {
+        Ok(Ok(s)) if !s.person.is_empty() => Some(s.person),
+        _ => None,
     }
 }
 
