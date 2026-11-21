@@ -184,3 +184,35 @@ it("Add device opens the flyover; a notice's Make new key… opens the confirm",
   expect(await screen.findByRole("dialog", { name: "Make a new recovery key?" })).toBeInTheDocument();
   await waitFor(() => expect(useUi.getState().settingsFocus).toBeNull());
 });
+
+it("keyboard: Shift+F10 opens a device's menu; Escape closes Rename and Revoke without changing anything", async () => {
+  render(<Devices />);
+  // Tab reaches the row's ⋯; Shift+F10 there opens the same menu.
+  (await screen.findByRole("button", { name: "More actions for old-laptop" })).focus();
+  await userEvent.keyboard("{Shift>}{F10}{/Shift}");
+  const m = await screen.findByRole("menu");
+  await userEvent.click(within(m).getByRole("menuitem", { name: "Rename…" }));
+  expect(screen.getByRole("dialog", { name: "Rename old-laptop" })).toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  const m2 = await menuOf("old-laptop");
+  await userEvent.click(within(m2).getByRole("menuitem", { name: "Revoke…" }));
+  expect(screen.getByRole("dialog", { name: "Revoke old-laptop?" })).toBeInTheDocument();
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(commands.renameDevice).not.toHaveBeenCalled();
+  expect(commands.revokeDevice).not.toHaveBeenCalled();
+});
+
+it("Escape never loses the shown-once key: it stays until I saved it is ticked", async () => {
+  vi.mocked(commands.regenerateRecovery).mockResolvedValueOnce({ recovery_key: KEY, vaults: [], key_file_saved: true });
+  render(<Devices />);
+  await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+  await userEvent.click(screen.getByRole("button", { name: "Make new key" }));
+  const once = await screen.findByRole("dialog", { name: "Your new recovery key" });
+  await userEvent.keyboard("{Escape}");
+  expect(screen.getByRole("dialog", { name: "Your new recovery key" })).toBe(once);
+  await userEvent.click(within(once).getByRole("checkbox", { name: "I saved it somewhere safe" }));
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});

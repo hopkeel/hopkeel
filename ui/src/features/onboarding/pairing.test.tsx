@@ -1,4 +1,4 @@
-import { act, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { PairingRequestDto, PairingStatusDto } from "../../bindings";
@@ -79,6 +79,34 @@ const poll = (st: PairingStatusDto) => {
   return act(() => vi.advanceTimersByTimeAsync(3100));
 };
 
+/** Expired on both sides: the new device offers a new code; the existing one says so. */
+async function expiredBothSides(u: ReturnType<typeof user>) {
+  vi.mocked(commands.startPairing).mockResolvedValue(STARTED);
+  const nd = render(<PairThisDevice link={null} onPaired={() => {}} onExit={() => {}} />);
+  await newDeviceStarts(u);
+  await screen.findByLabelText("Pairing code");
+  await poll({ state: "expired" });
+  expect(await screen.findByRole("heading", { name: "This code expired" })).toBeInTheDocument();
+  await u.click(screen.getByRole("button", { name: "Show a new code" }));
+  expect(commands.startPairing).toHaveBeenCalledTimes(2);
+  expect(await screen.findByLabelText("Pairing code")).toBeInTheDocument();
+  nd.unmount();
+
+  vi.mocked(commands.findPairing).mockResolvedValueOnce([REQ]);
+  vi.mocked(commands.approvePairing).mockRejectedValueOnce({
+    kind: "Conflict",
+    message: "this pairing request has expired: start again on the new device",
+    details: null,
+  });
+  render(<AddDevice onClose={() => {}} />);
+  await u.type(screen.getByLabelText("Code on the new device"), "k7f 4qx");
+  await u.click(screen.getByRole("button", { name: "Find" }));
+  await u.click(await screen.findByRole("button", { name: "Approve studio-pc" }));
+  const gone = await screen.findByRole("alert");
+  expect(gone).toHaveTextContent("Code K7F 4QX expired");
+  expect(gone).toHaveTextContent("Ask for a new code on studio-pc and enter it again.");
+}
+
 it("pairing_both_sides_success_wrong_expired", async () => {
   const u = user();
   // New device: sign in, the code, its QR code and the words; waiting.
@@ -139,34 +167,9 @@ it("pairing_both_sides_success_wrong_expired", async () => {
   await u.click(await screen.findByRole("button", { name: "Continue" }));
   expect(onPaired).toHaveBeenCalled();
   expect(document.body.textContent).not.toMatch(/recovery key/i);
-});
-
-it("expired on both sides: the new device offers a new code, the existing one says so", async () => {
-  const u = user();
-  vi.mocked(commands.startPairing).mockResolvedValue(STARTED);
-  const nd = render(<PairThisDevice link={null} onPaired={() => {}} onExit={() => {}} />);
-  await newDeviceStarts(u);
-  await screen.findByLabelText("Pairing code");
-  await poll({ state: "expired" });
-  expect(await screen.findByRole("heading", { name: "This code expired" })).toBeInTheDocument();
-  await u.click(screen.getByRole("button", { name: "Show a new code" }));
-  expect(commands.startPairing).toHaveBeenCalledTimes(2);
-  expect(await screen.findByLabelText("Pairing code")).toBeInTheDocument();
-  nd.unmount();
-
-  vi.mocked(commands.findPairing).mockResolvedValueOnce([REQ]);
-  vi.mocked(commands.approvePairing).mockRejectedValueOnce({
-    kind: "Conflict",
-    message: "this pairing request has expired: start again on the new device",
-    details: null,
-  });
-  render(<AddDevice onClose={() => {}} />);
-  await u.type(screen.getByLabelText("Code on the new device"), "k7f 4qx");
-  await u.click(screen.getByRole("button", { name: "Find" }));
-  await u.click(await screen.findByRole("button", { name: "Approve studio-pc" }));
-  const gone = await screen.findByRole("alert");
-  expect(gone).toHaveTextContent("Code K7F 4QX expired");
-  expect(gone).toHaveTextContent("Ask for a new code on studio-pc and enter it again.");
+  cleanup();
+  vi.mocked(commands.startPairing).mockClear();
+  await expiredBothSides(u);
 });
 
 it("a withdrawn request closes its card; a vault that missed the device retries add_my_device", async () => {
@@ -203,4 +206,21 @@ it("It doesn't match cancels and goes back to the start screen; nothing is trust
   expect(commands.cancelPairing).toHaveBeenCalled();
   expect(commands.confirmPairing).not.toHaveBeenCalled();
   expect(onExit).toHaveBeenCalledWith(expect.stringMatching(/Nothing was trusted/));
+});
+
+it("a confirm that can't reach the remote keeps the pairing; It matches can be pressed again", async () => {
+  const u = user();
+  vi.mocked(commands.startPairing).mockResolvedValue(STARTED);
+  vi.mocked(commands.confirmPairing)
+    .mockRejectedValueOnce({ kind: "Network", message: "the remote could not be reached", details: null })
+    .mockResolvedValueOnce([]);
+  render(<PairThisDevice link={null} onPaired={() => {}} onExit={() => {}} />);
+  await newDeviceStarts(u);
+  await screen.findByLabelText("Pairing code");
+  await poll({ state: "approved", name: "work-laptop", fingerprint: "SHA256:x" });
+  await u.click(await screen.findByRole("button", { name: "It matches" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("the remote could not be reached");
+  expect(commands.cancelPairing).not.toHaveBeenCalled();
+  await u.click(screen.getByRole("button", { name: "It matches" }));
+  expect(await screen.findByRole("heading", { name: "Paired with work-laptop" })).toBeInTheDocument();
 });

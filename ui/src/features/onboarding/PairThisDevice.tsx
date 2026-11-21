@@ -13,7 +13,7 @@ const POLL_MS = 3000;
 type Step =
   | { s: "form"; err: string | null }
   | { s: "code"; started: PairingStartedDto }
-  | { s: "check"; name: string; fingerprint: string }
+  | { s: "check"; name: string; fingerprint: string; err?: string }
   | { s: "done"; name: string; vaults: ListedVaultDto[] }
   | { s: "expired" };
 
@@ -105,8 +105,11 @@ export function PairThisDevice({
       setHeld(null);
       setStep({ s: "done", name, vaults });
     } catch (e) {
-      const note = isAppError(e) && e.kind === "PinMismatch" ? "Pairing stopped: " + e.message : errText(e);
-      await cancel(`${note}. Nothing was trusted on this computer.`);
+      // The approval didn't verify: stop, nothing is trusted. Anything else (the remote unreachable a moment) keeps
+      // the pairing: the other device already added this one, so It matches can be pressed again.
+      if (isAppError(e) && e.kind === "PinMismatch")
+        await cancel(`Pairing stopped: ${e.message}. Nothing was trusted on this computer.`);
+      else setStep({ s: "check", name, fingerprint, err: errText(e) });
     } finally {
       setBusy(false);
     }
@@ -167,6 +170,11 @@ export function PairThisDevice({
           <dd className="mono">{step.fingerprint}</dd>
         </dl>
         <p>Check this matches Settings › Devices on {step.name}.</p>
+        {step.err && (
+          <p role="alert" className="err">
+            {step.err}
+          </p>
+        )}
         <div className="row pair-end">
           <button
             className="btn btn-danger"

@@ -14,6 +14,10 @@ vi.mock("../bindings", () => ({
   },
 }));
 vi.mock("../features/prompts/PromptHost", () => ({ PromptHost: () => null }));
+// Pairing's own flow is tested in onboarding/pairing.test.tsx; here only where it lands.
+vi.mock("../features/onboarding/PairThisDevice", () => ({
+  PairThisDevice: ({ onPaired }: { onPaired: () => void }) => <button onClick={onPaired}>paired-stub</button>,
+}));
 vi.mock("../features/tunnels/TunnelHost", () => ({ TunnelHost: () => null }));
 vi.mock("../features/vaults/SyncHost", () => ({ SyncHost: () => null }));
 vi.mock("../features/hosts/HostsTab", () => ({ HostsTab: () => <div>hosts-stub</div> }));
@@ -100,4 +104,14 @@ it("a crashed terminal panel is contained, says its session ended, and Reload re
   expect(screen.getByRole("tab", { name: /alpha/ })).toHaveFocus();
   useUi.setState({ active: "hosts" });
   vi.restoreAllMocks();
+});
+
+it("a device paired from the start screen goes straight to the app, with no recovery key screen", async () => {
+  appStatus.mockResolvedValue("Setup");
+  render(<App />);
+  await userEvent.click(await screen.findByRole("button", { name: "Pair this device" }));
+  await userEvent.click(screen.getByRole("button", { name: "paired-stub" }));
+  expect(await screen.findByText("hosts-stub")).toBeInTheDocument();
+  expect(screen.queryByText(/Your recovery key/)).toBeNull();
+  expect(setup).not.toHaveBeenCalled();
 });
