@@ -443,6 +443,8 @@ impl AppState {
         }
     }
 
+    /// Pins come from the personal vault only: a team vault can never plant one (M3), so a
+    /// teammate cannot vouch for a host key on this device.
     /// The vault's pins plus a fresh read of the user's known_hosts file, built per connect
     /// so setup and unlock never depend on that file and edits to it apply at once.
     pub fn known_hosts(&self) -> Result<KnownHosts> {
@@ -635,6 +637,7 @@ mod tests {
         let (_d, s, id, _h) = with_host().await;
         let e = s.save_host(host_form("x", None)).unwrap_err();
         assert_eq!(e.kind, "InvalidInput");
+        assert!(e.message.contains("Choose a vault"), "{}", e.message);
         let e = s
             .save_host(host_form("x", Some(EntityId::new().to_string())))
             .unwrap_err();

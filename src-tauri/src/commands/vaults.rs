@@ -1013,24 +1013,23 @@ impl AppState {
             .get(id)
             .cloned()
             .ok_or_else(|| AppError::invalid("only a team vault has settings here"))?;
-        let (_, signin, ca) = check_form(AddVaultForm {
-            url: old.url.clone(),
-            auth: form.auth.clone(),
-            ca_pem: form.ca_pem,
-            // Keeping token sign-in without a new token keeps the sealed one.
-            token: form.token.or_else(|| {
-                matches!(
-                    (&form.auth, &old.auth),
-                    (AuthDto::Token, Auth::Token { .. })
-                )
-                .then(|| "kept".to_owned())
-            }),
-        })?;
-        let new_token = matches!(signin, Signin::Token(_))
-            && !matches!(
+        // Token sign-in kept without a new token keeps the sealed one; a given token replaces it.
+        let keep = form.token.is_none()
+            && matches!(
                 (&form.auth, &old.auth),
                 (AuthDto::Token, Auth::Token { .. })
             );
+        let (_, signin, ca) = check_form(AddVaultForm {
+            url: old.url.clone(),
+            // Kept: checked as https sign-in, which is what the kept token is.
+            auth: if keep {
+                AuthDto::CredentialHelper
+            } else {
+                form.auth.clone()
+            },
+            ca_pem: form.ca_pem,
+            token: form.token,
+        })?;
         self.with(|u| {
             let v = u.vaults.vault(id)?;
             let rename = form.name.trim() != v.name();
@@ -1050,13 +1049,13 @@ impl AppState {
                 |_| "vaults: update team vault".to_string(),
                 |v| {
                     let auth = match &signin {
+                        _ if keep => old.auth.clone(),
                         Signin::Agent => Auth::Agent,
                         Signin::Identity(i) => Auth::Identity { id: *i },
                         Signin::CredentialHelper => Auth::CredentialHelper,
-                        Signin::Token(t) if new_token => Auth::Token {
+                        Signin::Token(t) => Auth::Token {
                             secret: v.put_secret(t.clone(), &recipients)?.0,
                         },
-                        Signin::Token(_) => old.auth.clone(),
                     };
                     if let Auth::Token { secret } = &old.auth {
                         if auth != old.auth {
@@ -1520,6 +1519,27 @@ mod tests {
         let reg = Registry::load(&s.paths.registry).unwrap();
         assert_eq!(reg.vaults[0].auth, Auth::Token { secret });
         assert!(reg.vaults[0].paused);
+        // A new token replaces the sealed one, which is deleted.
+        s.put_vault_settings(
+            team.id.clone(),
+            VaultSettingsForm {
+                name: "T".into(),
+                auth: AuthDto::Token,
+                token: Some("second-token".into()),
+                ca_pem: None,
+                paused: true,
+            },
+        )
+        .unwrap();
+        let reg = Registry::load(&s.paths.registry).unwrap();
+        let Auth::Token { secret: second } = reg.vaults[0].auth else {
+            panic!("still token sign-in");
+        };
+        assert_ne!(second, secret);
+        assert!(s
+            .with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys).is_err()))
+            .unwrap());
+        let secret = second;
         // Removing the vault deletes its sealed token and its local files, never the remote.
         s.remove_vault(team.id.clone()).unwrap();
         assert!(s
