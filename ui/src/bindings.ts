@@ -13,7 +13,9 @@ export const commands = {
 	setup: (passphrase: string, deviceName: string, options?: InvokeOptions) => __TAURI_INVOKE<RecoveryText>("setup", { passphrase, deviceName }, options),
 	unlock: (passphrase: string, options?: InvokeOptions) => __TAURI_INVOKE<AppStatus>("unlock", { passphrase }, options),
 	/**  Resets a forgotten passphrase with the recovery key, then unlocks. Turns two-step unlock off. */
-	recover: (recoveryKey: string, newPassphrase: string, deviceName: string, options?: InvokeOptions) => __TAURI_INVOKE<Recovered>("recover", { recoveryKey, newPassphrase, deviceName }, options),
+	recover: (recoveryKey: string, newPassphrase: string, deviceName: string, noOtherDevice: boolean, options?: InvokeOptions) => __TAURI_INVOKE<Recovered>("recover", { recoveryKey, newPassphrase, deviceName, noOtherDevice }, options),
+	/**  The recovery screen's "does any of these still work?" question: this person's other devices. */
+	recoveryDevices: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceDto[]>("recovery_devices", undefined, options),
 	/**  Changes the vault passphrase (re-seals this device's key). Does not lock or close sessions. */
 	changePassphrase: (currentPassphrase: string, newPassphrase: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("change_passphrase", { currentPassphrase, newPassphrase }, options),
 	/**  Whole days since the vault passphrase was set or last changed. */
@@ -214,6 +216,16 @@ export const commands = {
 	/**  Saves this person's public keys at `path`; `name` is what the admin sees (None: as listed). */
 	exportMyKeys: (path: string, name: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_my_keys", { path, name }, options),
 	readKeyBundle: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<KeyBundleDto>("read_key_bundle", { path }, options),
+	/**
+	 *  What "Replace devices from key file…" would change for the member the file names. Commits
+	 *  nothing.
+	 */
+	previewReplaceDevices: (vaultId: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<ReplaceDevicesPreviewDto>("preview_replace_devices", { vaultId, path }, options),
+	/**
+	 *  Replaces a member's devices from their key file (the one previewed: `digest`); returns what the
+	 *  removed devices could read, to rotate.
+	 */
+	replaceDevices: (vaultId: string, path: string, digest: string, options?: InvokeOptions) => __TAURI_INVOKE<RemovedDto>("replace_devices", { vaultId, path, digest }, options),
 	/**  What Share my keys… saves: this person's name and devices, public keys only. */
 	myKeys: (options?: InvokeOptions) => __TAURI_INVOKE<KeyBundleDto>("my_keys", undefined, options),
 	/**
@@ -239,6 +251,8 @@ export const commands = {
 	 */
 	joinVault: (invite: string, auth: AuthDto, token: string | null, options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto>("join_vault", { invite, auth, token }, options),
 	listDevices: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceDto[]>("list_devices", undefined, options),
+	/**  Makes a new recovery key for every vault this person belongs to; the key is shown once. */
+	regenerateRecovery: (options?: InvokeOptions) => __TAURI_INVOKE<RegeneratedDto>("regenerate_recovery", undefined, options),
 	renameDevice: (id: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<DeviceVaultDto[]>("rename_device", { id, name }, options),
 	/**  Revokes one of this person's devices (never this one); returns what to rotate. */
 	revokeDevice: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<RevokedDto>("revoke_device", { id }, options),
@@ -975,12 +989,26 @@ export type ProxyForm = {
 
 export type ProxyType = "socks5" | "http";
 
+/**  Why a vault is read-only here, in words for the user. */
+export type ReadOnlyReason = 
+/**  This device was recovered: its new key isn't in the vault until an admin re-adds it. */
+{ type: "Recovered"; message: string } | 
+/**  Written by a newer version of Hopkeel. */
+{ type: "NewerFormat" } | 
+/**  This device (or person) isn't a member at the trusted head. */
+{ type: "NotAMember" };
+
 /**  What a successful recovery changed beyond the passphrase. */
 export type Recovered = {
 	/**  Two-step unlock was on and recovery turned it off (its key was sealed to the old device key). */
 	two_step_turned_off: boolean,
 	/**  The old two-step file could not be removed; the next unlock reports it as damaged until it is. */
 	two_step_cleanup_failed: boolean,
+	/**
+	 *  The personal vault has a remote that could not be reached (or verified) first: changes the
+	 *  lost device pushed stay only on the remote, and replacing its history drops them.
+	 */
+	remote_not_reached: boolean,
 };
 
 /**
@@ -1024,6 +1052,12 @@ export type ReencryptPlanDto = {
 	secrets: number,
 };
 
+/**  A new recovery key, shown once, and what each vault did. */
+export type RegeneratedDto = {
+	recovery_key: RecoveryText,
+	vaults: DeviceVaultDto[],
+};
+
 export type RemoteEntryDto = {
 	/**  Untrusted server text. */
 	name: string,
@@ -1039,6 +1073,24 @@ export type RemoteEntryDto = {
 /**  What removing someone re-encrypted, and what they could read before (to rotate). */
 export type RemovedDto = {
 	secrets: number,
+	rotate: RotateItemDto[],
+};
+
+/**
+ *  What "Replace devices from key file…" would do to a member (M3Recovery 4b): the file's digest
+ *  (passed back to replace exactly what was shown), the devices it adds and removes with their
+ *  fingerprints, and what the removed devices could read (to rotate).
+ */
+export type ReplaceDevicesPreviewDto = {
+	digest: string,
+	person: string,
+	name: string,
+	added: BundleDeviceDto[],
+	removed: BundleDeviceDto[],
+	/**  The file names another recovery key than the vault lists. */
+	recovery_changed: boolean,
+	/**  The file's recovery key fingerprint. */
+	recovery: string,
 	rotate: RotateItemDto[],
 };
 
@@ -1421,6 +1473,13 @@ export type VaultSummaryDto = {
 	attention: SyncAttention | null,
 	/**  Joined with an invite: waiting for an admin's approval, or the request was declined. */
 	joining: JoinStatus | null,
+	/**
+	 *  The personal vault was re-created by a recovery and the remote still holds the old
+	 *  history: "Push my version" replaces it, only after the user confirms (never automatic).
+	 */
+	replace_remote?: boolean,
+	/**  Why the vault is read-only, when it is. */
+	read_only_reason?: ReadOnlyReason | null,
 };
 
 export type ViewForm = {

@@ -1381,10 +1381,19 @@ impl Vault {
     }
 
     pub fn get_secret(&self, id: EntityId, ks: &crate::crypto::KeyStore) -> Result<SecretString> {
+        self.get_secret_with(id, ks.device_identity())
+    }
+
+    /// `get_secret` opened with `identity` (recovery reads the sync token with the recovery key).
+    pub fn get_secret_with(
+        &self,
+        id: EntityId,
+        identity: &age::x25519::Identity,
+    ) -> Result<SecretString> {
         let blob = self
             .guard
             .read(&PathBuf::from(SECRETS_DIR).join(format!("{id}.age")))?;
-        let plain = crate::crypto::secrets::open(&blob, ks.device_identity())?;
+        let plain = crate::crypto::secrets::open(&blob, identity)?;
         // from_utf8 error carries the bytes back; drop it into a generic error.
         let s = std::str::from_utf8(plain.expose_secret())
             .map_err(|_| CoreError::Crypto("secret is not valid UTF-8".into()))?;

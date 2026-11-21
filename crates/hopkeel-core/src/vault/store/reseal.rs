@@ -535,7 +535,7 @@ impl Vault {
     }
 
     /// After a sync round applied `applied` (oldest first) on top of `before` (the local head
-    /// before it): when any of them changed a members file (a device or recovery key added or
+    /// before it; None: a first checkout, nothing to judge against): when any of them changed a members file (a device or recovery key added or
     /// removed, possibly by a member who could not re-seal the secrets they only view, 15a C1),
     /// re-seal every secret whose readers moved since the change that last wrote it, as one
     /// signed change on top. Only what this device may write and can open: the rest is left for
@@ -550,27 +550,49 @@ impl Vault {
         }
         let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
         let mut members = false;
-        let mut befores: BTreeMap<String, ChangeId> = BTreeMap::new();
         for c in applied {
             let parent = repo.parents(c)?.into_iter().next();
-            for path in repo.changed_paths(parent.as_ref(), c)? {
-                members |= path.starts_with(crate::policy::MEMBERS_DIR);
-                if secret_of(&path).is_some() {
-                    befores.insert(path, c.clone());
-                }
-            }
+            members |= repo
+                .changed_paths(parent.as_ref(), c)?
+                .iter()
+                .any(|p| p.starts_with(crate::policy::MEMBERS_DIR));
         }
         if !members {
             return Ok(vec![]);
         }
+        let Some(head) = repo.head()? else {
+            return Ok(vec![]);
+        };
+        let mut fresh: std::collections::HashSet<&ChangeId> = applied.iter().collect();
+        // The merge this round made of them, when this device had local changes.
+        if before != Some(&head) {
+            fresh.insert(&head);
+        }
+        // Each blob is judged at the change that made this version of it: walked back from HEAD
+        // through the applied changes while a parent holds the same bytes (a merge brings a
+        // version from its side). Stopping outside them, at what this device had before.
+        let mut befores: BTreeMap<String, ChangeId> = BTreeMap::new();
         for path in self.list_secrets()? {
-            if befores.contains_key(&path) {
+            let bytes = repo.read_at(&head, &path)?;
+            if bytes.is_none() {
                 continue;
             }
-            if let Some(b) = before {
-                if repo.read_at(b, &path)?.is_some() {
-                    befores.insert(path, b.clone());
+            let mut c = head.clone();
+            while fresh.contains(&c) {
+                let mut next = None;
+                for p in repo.parents(&c)? {
+                    if repo.read_at(&p, &path)? == bytes {
+                        next = Some(p);
+                        break;
+                    }
                 }
+                match next {
+                    Some(p) => c = p,
+                    None => break,
+                }
+            }
+            if fresh.contains(&c) || before.is_some() {
+                befores.insert(path, c);
             }
         }
         let (done, _) = self.reseal_pass(Some(&befores), &[], &|_, _| {}, true)?;

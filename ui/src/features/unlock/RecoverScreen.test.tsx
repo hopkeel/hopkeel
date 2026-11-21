@@ -21,7 +21,7 @@ it("a wrong recovery key shows the error and clears every field", async () => {
   render(<RecoverScreen onUnlocked={onUnlocked} onCancel={() => {}} />);
   await fill();
   expect(await screen.findByRole("alert")).toHaveTextContent(/recovery key is not correct/i);
-  expect(recover).toHaveBeenCalledWith("AGE-SECRET-KEY-1WRONG", "a long new passphrase", "");
+  expect(recover).toHaveBeenCalledWith("AGE-SECRET-KEY-1WRONG", "a long new passphrase", "", false);
   expect(screen.getByLabelText("Recovery key")).toHaveValue("");
   expect(screen.getByLabelText("New passphrase")).toHaveValue("");
   expect(screen.getByLabelText("Confirm new passphrase")).toHaveValue("");

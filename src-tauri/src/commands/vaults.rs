@@ -149,7 +149,32 @@ pub struct VaultSummaryDto {
     pub attention: Option<SyncAttention>,
     /// Joined with an invite: waiting for an admin's approval, or the request was declined.
     pub joining: Option<JoinStatus>,
+    /// The personal vault was re-created by a recovery and the remote still holds the old
+    /// history: "Push my version" replaces it, only after the user confirms (never automatic).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub replace_remote: bool,
+    /// Why the vault is read-only, when it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[specta(optional)]
+    pub read_only_reason: Option<ReadOnlyReason>,
 }
+
+/// Why a vault is read-only here, in words for the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "type")]
+pub enum ReadOnlyReason {
+    /// This device was recovered: its new key isn't in the vault until an admin re-adds it.
+    Recovered { message: String },
+    /// Written by a newer version of Hopkeel.
+    NewerFormat,
+    /// This device (or person) isn't a member at the trusted head.
+    NotAMember,
+}
+
+/// The named reason a recovered device's team vault is read-only (Task 15 ruling).
+pub const RECOVERED: &str =
+    "This device was recovered. Ask an admin to re-add it \u{2014} send them your key file.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "lowercase")]
@@ -467,7 +492,26 @@ pub(crate) fn remove_under(root: &Path, dir: &Path) {
     }
 }
 
-fn summary(u: &Unlocked, o: &OpenVault, reg: &Registry, conflicts: &Path) -> VaultSummaryDto {
+/// A recovery's new history waits to replace the remote's: the remote tip last fetched is the
+/// history a re-genesis kept aside (it clears once the push lands and the tip is the new one).
+fn replace_pending(v: &Vault) -> bool {
+    let Some(st) = v.store() else { return false };
+    let Ok(Some(tip)) = st.get_ref(hopkeel_core::sync::INCOMING) else {
+        return false;
+    };
+    st.refs_under(hopkeel_core::vault::PRE_RECOVERY)
+        .unwrap_or_default()
+        .iter()
+        .any(|(_, kept)| st.is_ancestor(&tip, kept).unwrap_or(false))
+}
+
+fn summary(
+    u: &Unlocked,
+    o: &OpenVault,
+    reg: &Registry,
+    conflicts: &Path,
+    keys_dir: &Path,
+) -> VaultSummaryDto {
     let v = &o.vault;
     let entry = reg.get(v.id());
     let personal = v.id() == u.vaults.personal().id();
@@ -486,7 +530,25 @@ fn summary(u: &Unlocked, o: &OpenVault, reg: &Registry, conflicts: &Path) -> Vau
         (Some(l), _) => (&l.state).into(),
         (None, _) => SyncStateDto::NotSynced,
     };
+    let read_only_reason = v.read_only().then(|| {
+        let me = u.keys.person();
+        if v.newer_format() {
+            ReadOnlyReason::NewerFormat
+        } else if !personal
+            && v.policy().member(me).is_some()
+            && v.policy().device_by_key(&u.keys.public_key()).is_none()
+            && KeyStore::was_recovered(keys_dir)
+        {
+            ReadOnlyReason::Recovered {
+                message: RECOVERED.into(),
+            }
+        } else {
+            ReadOnlyReason::NotAMember
+        }
+    });
     VaultSummaryDto {
+        replace_remote: personal && replace_pending(v),
+        read_only_reason,
         id: v.id().to_string(),
         name: v.name().to_owned(),
         remote: entry.map(|e| e.url.clone()),
@@ -617,7 +679,7 @@ impl AppState {
         self.with(|u| {
             Ok(u.vaults
                 .iter()
-                .map(|o| summary(u, o, &reg, &self.paths.conflicts))
+                .map(|o| summary(u, o, &reg, &self.paths.conflicts, &self.paths.keys))
                 .collect())
         })
     }
@@ -1038,7 +1100,7 @@ impl AppState {
                 .vaults
                 .get(id)
                 .ok_or_else(|| AppError::not_found("vault"))?;
-            Ok(summary(u, o, &reg, &self.paths.conflicts))
+            Ok(summary(u, o, &reg, &self.paths.conflicts, &self.paths.keys))
         })
     }
 
@@ -1427,7 +1489,7 @@ impl AppState {
                 .filter(|f| !f.segments().is_empty())
                 .collect();
             Ok(VaultOverviewDto {
-                summary: summary(u, o, &reg, &self.paths.conflicts),
+                summary: summary(u, o, &reg, &self.paths.conflicts, &self.paths.keys),
                 trusted_head,
                 unsynced,
                 members: v
@@ -1817,11 +1879,22 @@ impl AppState {
         })
         .await?;
         let res = if personal {
-            match self.personal_round(id, ctx, op, conflicts).await? {
+            let res = match self.personal_round(id, ctx, op, conflicts).await? {
                 Some(res) => res,
                 // "Push my version" went through: now a full round on top of it.
                 None => return Box::pin(self.sync_vault(emitter, id, Op::SyncNow)).await,
+            };
+            if res.as_ref().is_ok_and(|o| !o.applied.is_empty()) {
+                // A recovery key made on another device arrives with its change.
+                blocking(self, |s| {
+                    s.with(|u| {
+                        s.adopt_recovery(&u.keys, u.vaults.personal());
+                        Ok(())
+                    })
+                })
+                .await?;
             }
+            res
         } else {
             let (at, o, keys) = blocking(self, move |s| {
                 s.with(|u| {
@@ -1979,13 +2052,13 @@ fn setup_push_error(r: hopkeel_core::Result<PushOutcome>) -> Result<()> {
 /// The personal vault's remote as the engine sees it under the state lock: `fetch` answers with
 /// what was fetched before the lock (then with the incoming ref), and `push` is only recorded, to
 /// be sent after the lock. Nothing here reaches the network.
-struct Deferred {
+pub(crate) struct Deferred {
     fetched: Mutex<Option<hopkeel_core::Result<Option<ChangeId>>>>,
     push: Mutex<Option<(ChangeId, Option<ChangeId>)>>,
 }
 
 impl Deferred {
-    fn new(fetched: hopkeel_core::Result<Option<ChangeId>>) -> Self {
+    pub(crate) fn new(fetched: hopkeel_core::Result<Option<ChangeId>>) -> Self {
         Self {
             fetched: Mutex::new(Some(fetched)),
             push: Mutex::new(None),
@@ -3106,36 +3179,338 @@ pub(crate) mod tests {
         assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
     }
 
-    /// Task 15 flips this to success (the recovered device approved from another one).
+    /// Converted by Task 15r: a recovered device's personal vault is re-created (one genesis
+    /// listing only it), so a remote set up after the recovery takes it like any new vault.
+    /// (Recovery with a remote already set up, and its confirm, is `replace_remote_needs_confirm`.)
     #[tokio::test]
     async fn a_remote_after_recovery_needs_re_enrolment() {
         let (_r, url) = bare();
-        let (_d, s) = crate::state::test_support::state();
-        let rec = s
-            .setup("correct horse battery".into(), "dev".into())
-            .unwrap();
-        let rk: String = serde_json::from_value(serde_json::to_value(&rec).unwrap()).unwrap();
+        let (_d, s, rk) = recoverable();
         s.lock().await.unwrap();
         s.recover(rk, "new passphrase!".into(), "laptop".into())
             .unwrap();
-        let s = Arc::new(s);
-        let e = s
-            .set_personal_remote(emitter(), form(&url))
-            .await
-            .unwrap_err();
-        assert_eq!(e.kind, "NeedsReEnrolment", "{e:?}");
-        assert_eq!(e.message, RE_ENROL);
-        assert!(!e.message.contains('{'), "no Debug text");
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
         assert_eq!(
-            git_out(&url, &["rev-list", "--all", "--count"]),
-            "0",
-            "nothing pushed"
+            git_out(&url, &["rev-list", "--count", "main"]),
+            "1",
+            "only the new genesis is pushed"
         );
         let pid = parse_id(&pv(&s)).unwrap();
         assert!(Registry::load(&s.paths.registry)
             .unwrap()
             .get(pid)
-            .is_none());
+            .is_some());
+    }
+
+    /// A set-up app with its recovery key (text).
+    fn recoverable() -> (tempfile::TempDir, Arc<AppState>, String) {
+        let (d, s) = crate::state::test_support::state();
+        let rec = s
+            .setup("correct horse battery".into(), "dev".into())
+            .unwrap();
+        let rk: String = serde_json::from_value(serde_json::to_value(&rec).unwrap()).unwrap();
+        (d, Arc::new(s), rk)
+    }
+
+    fn personal_store(s: &AppState) -> GitStore {
+        GitStore::open(&s.paths.vault).unwrap()
+    }
+
+    /// Another device listed in the personal vault (as a pairing would add it).
+    fn list_other_device(s: &AppState) -> hopkeel_core::pairing::PairDevice {
+        let ssh = ssh_key::PrivateKey::random(
+            &mut ssh_key::rand_core::OsRng,
+            ssh_key::Algorithm::Ed25519,
+        )
+        .unwrap()
+        .public_key()
+        .to_openssh()
+        .unwrap();
+        let d = hopkeel_core::pairing::PairDevice {
+            id: EntityId::new(),
+            name: "phone".into(),
+            os: "linux".into(),
+            age: age::x25519::Identity::generate().to_public().to_string(),
+            ssh,
+        };
+        s.with(|u| Ok(u.vaults.personal_mut().add_own_device(&d, &|_, _| {})?))
+            .unwrap();
+        d
+    }
+
+    #[tokio::test]
+    async fn recovery_regenesis_lists_only_the_new_device_and_reseals() {
+        let (_d, s, rk) = recoverable();
+        let phone = list_other_device(&s);
+        let secret = s
+            .with(|u| {
+                Ok(u.vaults
+                    .personal_mut()
+                    .put_secret("s3cret".to_owned().into(), &[])?
+                    .0)
+            })
+            .unwrap();
+        s.lock().await.unwrap();
+        // The question first: the phone is listed.
+        let others = s.recovery_devices().unwrap();
+        assert_eq!(others.len(), 1);
+        assert_eq!(others[0].id, phone.id.to_string());
+        let e = s
+            .recover_with(
+                rk.clone().into(),
+                "new passphrase!".to_owned().into(),
+                "laptop".into(),
+                false,
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(e.kind, "OtherDevices");
+        assert_eq!(
+            s.app_status(),
+            crate::commands::vault::AppStatus::Locked,
+            "nothing replaced"
+        );
+        s.recover_with(
+            rk.into(),
+            "new passphrase!".to_owned().into(),
+            "laptop".into(),
+            true,
+            None,
+        )
+        .unwrap();
+        let st = personal_store(&s);
+        let head = st.head().unwrap().unwrap();
+        assert!(st.parents(&head).unwrap().is_empty(), "one genesis commit");
+        s.with(|u| {
+            let v = u.vaults.personal();
+            let m = v.policy().member(u.keys.person()).unwrap();
+            assert_eq!(m.devices.len(), 1, "only the new device");
+            assert_eq!(m.devices[0].id, u.keys.device());
+            assert_eq!(
+                secrecy::ExposeSecret::expose_secret(&v.get_secret(secret, &u.keys)?),
+                "s3cret"
+            );
+            // Not sealed to the phone (the lost device) any more.
+            let blob = std::fs::read(s.paths.vault.join(format!("secrets/{secret}.age")))?;
+            assert!(
+                hopkeel_core::crypto::secrets::open(&blob, &age::x25519::Identity::generate())
+                    .is_err()
+            );
+            Ok(())
+        })
+        .unwrap();
+        assert!(s
+            .list_devices()
+            .unwrap()
+            .iter()
+            .all(|d| d.id != phone.id.to_string()));
+    }
+
+    #[tokio::test]
+    async fn recovery_keeps_old_history_under_a_local_ref() {
+        let (_r, url) = bare();
+        let (_d, s, rk) = recoverable();
+        s.save_host(host(&pv(&s), "db")).unwrap();
+        let old = personal_head(&s);
+        s.lock().await.unwrap();
+        s.recover(rk, "new passphrase!".into(), "laptop".into())
+            .unwrap();
+        let kept = personal_store(&s)
+            .refs_under(hopkeel_core::vault::PRE_RECOVERY)
+            .unwrap();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].1 .0, old);
+        // The host survives in the new history; the old history is never pushed.
+        assert!(s
+            .with(|u| Ok(u.vaults.personal().hosts().any(|(_, h)| h.label == "db")))
+            .unwrap());
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        let has = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(&url)
+            .args(["cat-file", "-e", &old])
+            .status()
+            .unwrap();
+        assert!(!has.success(), "the pre-recovery history was pushed");
+    }
+
+    /// Recovery with a remote: trust is reset to the new genesis (pinned on this device), kept over
+    /// lock and unlock; the remote still holds the old history until the user confirms.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn recovery_resets_trust_to_the_new_genesis_and_survives_lock_unlock() {
+        let (_r, url) = bare();
+        let (_d, s, rk) = recoverable();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        let pid = parse_id(&pv(&s)).unwrap();
+        let old_remote = git_out(&url, &["rev-parse", "main"]);
+        s.lock().await.unwrap();
+        let r = s
+            .recover_flow(
+                emitter(),
+                rk,
+                "new passphrase!".into(),
+                "laptop".into(),
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(!r.remote_not_reached, "{r:?}");
+        let genesis = personal_head(&s);
+        let check = |s: &AppState| {
+            let t = TrustState::load(&s.paths.trust, pid).unwrap();
+            assert_eq!(
+                t.trusted_head.as_ref().map(|c| c.0.clone()),
+                Some(genesis.clone())
+            );
+            let fp = s
+                .with(|u| {
+                    Ok(u.keys
+                        .public_key()
+                        .fingerprint(ssh_key::HashAlg::Sha256)
+                        .to_string())
+                })
+                .unwrap();
+            assert_eq!(t.admins, vec![fp]);
+            assert!(s.list_vaults().unwrap()[0].replace_remote);
+        };
+        check(&s);
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), old_remote);
+        s.lock().await.unwrap();
+        s.unlock("new passphrase!".into()).unwrap();
+        check(&s);
+        assert_eq!(personal_head(&s), genesis);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replace_remote_needs_confirm() {
+        use crate::sync_service::{round, Op};
+        let (_r, url) = bare();
+        let (_d, s, rk) = recoverable();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        let pid = parse_id(&pv(&s)).unwrap();
+        let old_remote = git_out(&url, &["rev-parse", "main"]);
+        s.lock().await.unwrap();
+        s.recover_flow(emitter(), rk, "new passphrase!".into(), "l".into(), false)
+            .await
+            .unwrap();
+        // Rounds never replace it on their own.
+        for op in [Op::Background, Op::SyncNow] {
+            assert_eq!(
+                round(&s, emitter(), pid, op).await.unwrap(),
+                SyncStateDto::HistoryRewritten
+            );
+        }
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), old_remote);
+        assert!(s.list_vaults().unwrap()[0].replace_remote);
+        assert_eq!(
+            s.push_my_version(emitter(), &pid.to_string(), false)
+                .await
+                .unwrap_err()
+                .kind,
+            "InvalidInput",
+            "needs the confirm"
+        );
+        // Confirmed: the remote's history is replaced by the new one.
+        assert_eq!(
+            s.push_my_version(emitter(), &pid.to_string(), true)
+                .await
+                .unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
+        assert!(!s.list_vaults().unwrap()[0].replace_remote);
+        // Syncing on as usual.
+        s.save_host(host(&pid.to_string(), "after")).unwrap();
+        assert_eq!(
+            round(&s, emitter(), pid, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
+    }
+
+    /// Offline at recovery: it still re-creates the vault, and says the remote wasn't reached.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn recovery_offline_proceeds_with_a_warning() {
+        let (r, url) = bare();
+        let (_d, s, rk) = recoverable();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        drop(r);
+        s.lock().await.unwrap();
+        let out = s
+            .recover_flow(emitter(), rk, "new passphrase!".into(), "l".into(), false)
+            .await
+            .unwrap();
+        assert!(out.remote_not_reached);
+        let st = personal_store(&s);
+        assert!(st.parents(&st.head().unwrap().unwrap()).unwrap().is_empty());
+    }
+
+    /// Team vaults are never re-created by a recovery: read-only, with the named reason.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn team_vault_after_recovery_is_read_only_with_a_named_reason() {
+        let (_r, url) = bare();
+        let (_d, s, rk) = recoverable();
+        let t = s
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let tid = parse_id(&t.id).unwrap();
+        crate::sync_service::round(&s, emitter(), tid, crate::sync_service::Op::SyncNow)
+            .await
+            .unwrap();
+        s.lock().await.unwrap();
+        s.recover(rk, "new passphrase!".into(), "laptop".into())
+            .unwrap();
+        let row = s
+            .list_vaults()
+            .unwrap()
+            .into_iter()
+            .find(|v| v.id == t.id)
+            .unwrap();
+        assert!(row.read_only);
+        assert_eq!(
+            row.read_only_reason,
+            Some(ReadOnlyReason::Recovered {
+                message: RECOVERED.into()
+            })
+        );
+        // The personal vault is not read-only and has no reason.
+        assert_eq!(s.list_vaults().unwrap()[0].read_only_reason, None);
+        let e = s.save_host(host(&t.id, "x")).unwrap_err();
+        assert_eq!(e.kind, "ReadOnlyVault");
+        // A round neither fails nor re-creates anything.
+        crate::sync_service::round(&s, emitter(), tid, crate::sync_service::Op::SyncNow)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn team_vault_is_never_regenesised() {
+        let (_r, url) = bare();
+        let (_d, s, rk) = recoverable();
+        let t = s
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let tid = parse_id(&t.id).unwrap();
+        crate::sync_service::round(&s, emitter(), tid, crate::sync_service::Op::SyncNow)
+            .await
+            .unwrap();
+        let dir = s
+            .with(|u| Ok(u.vaults.get(tid).unwrap().path.clone()))
+            .unwrap();
+        let head = GitStore::open(&dir).unwrap().head().unwrap();
+        s.lock().await.unwrap();
+        s.recover(rk, "new passphrase!".into(), "laptop".into())
+            .unwrap();
+        let st = GitStore::open(&dir).unwrap();
+        assert_eq!(st.head().unwrap(), head);
+        assert!(st
+            .refs_under(hopkeel_core::vault::PRE_RECOVERY)
+            .unwrap()
+            .is_empty());
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), head.unwrap().0);
     }
 
     #[tokio::test]

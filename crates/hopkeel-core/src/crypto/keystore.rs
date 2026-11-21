@@ -734,6 +734,20 @@ impl KeyStore {
         Ok(())
     }
 
+    /// Takes `recovery` (the recipient text the person's members file names) as this store's
+    /// recovery key when it parses and differs, with no backup kept. Ok(true) when it changed.
+    pub fn adopt_recovery(&self, dir: &Path, recovery: &str) -> Result<bool> {
+        let Ok(r) = recovery.trim().parse::<Recipient>() else {
+            return Ok(false);
+        };
+        if r.to_string() == self.recovery_recipient().to_string() {
+            return Ok(false);
+        }
+        self.set_recovery(dir, &r)?;
+        Self::drop_recovery_backup(dir)?;
+        Ok(true)
+    }
+
     /// (device id, person id) as `dir` records them, without unlocking: recovery asks about the
     /// person's other devices before it replaces this one.
     pub fn stored_ids(dir: &Path) -> Result<(EntityId, EntityId)> {
@@ -750,6 +764,28 @@ impl KeyStore {
             ),
         };
         Ok((p.device_id, person))
+    }
+
+    /// Whether `rk` is the recovery key `dir/recovery.pub` names (checked before recovery dials
+    /// anything).
+    pub fn is_recovery_key(dir: &Path, rk: &RecoveryKey) -> Result<bool> {
+        let stored: Recipient = fs::read_to_string(dir.join(RECOVERY_FILE))
+            .map_err(damaged)?
+            .trim()
+            .parse()
+            .map_err(|_| damaged("bad recovery.pub"))?;
+        Ok(stored.to_string() == rk.recipient().to_string())
+    }
+
+    /// A recovery replaced this device key here once (its old key file is kept as `.bak`).
+    pub fn was_recovered(dir: &Path) -> bool {
+        fs::read_dir(dir).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                let n = e.file_name();
+                let n = n.to_string_lossy();
+                n.starts_with(&format!("{DEVICE_FILE}.")) && n.ends_with(".bak")
+            })
+        })
     }
 
     /// Every vault has the new recovery: the old `recovery.pub.bak` goes. Gone already is fine.

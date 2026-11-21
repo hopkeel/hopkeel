@@ -31,7 +31,8 @@ export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void
     setPass("");
     setAgain("");
     try {
-      const r = await commands.recover(...args, "");
+      // The other-devices question (Task 15u) is not asked yet: refused with OtherDevices when one is listed.
+      const r = await commands.recover(...args, "", false);
       // Recovery replaced the device key, so the two-step key sealed to the old one was removed: say so first.
       if (r.two_step_turned_off) setTwoStepOff({ cleanupFailed: r.two_step_cleanup_failed });
       else onUnlocked();

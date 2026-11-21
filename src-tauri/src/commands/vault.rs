@@ -8,7 +8,10 @@ use hopkeel_core::import::ssh_config::{self, ImportReport};
 use hopkeel_core::model::{EntityId, View};
 use hopkeel_core::ssh::known_hosts::fingerprint;
 use hopkeel_core::ssh::ConnectionPool;
+use hopkeel_core::store::ChangeId;
+use hopkeel_core::sync::SyncState;
 use hopkeel_core::vault::Vault;
+use hopkeel_core::verify::TrustState;
 use hopkeel_core::CoreError;
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -35,13 +38,25 @@ pub struct Recovered {
     pub two_step_turned_off: bool,
     /// The old two-step file could not be removed; the next unlock reports it as damaged until it is.
     pub two_step_cleanup_failed: bool,
+    /// The personal vault has a remote that could not be reached (or verified) first: changes the
+    /// lost device pushed stay only on the remote, and replacing its history drops them.
+    pub remote_not_reached: bool,
 }
+
+/// Recovery's refusal when the personal vault lists another of this person's devices.
+const OTHER_DEVICES: &str = "Another of your devices is listed. If one still works, pair this computer from it instead; otherwise confirm none of them works.";
 
 /// The recovery key text, shown once. Zeroized when dropped; tauri's serialized copy of
 /// the IPC response is not (see the Task 11 report).
 #[derive(Type)]
 #[specta(transparent)]
 pub struct RecoveryText(#[specta(type = String)] Zeroizing<String>);
+
+impl RecoveryText {
+    pub(crate) fn new(text: &str) -> Self {
+        Self(Zeroizing::new(text.to_owned()))
+    }
+}
 
 impl Serialize for RecoveryText {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
@@ -151,6 +166,15 @@ fn log_anchor_failure(e: &CoreError) {
     eprintln!("hopkeel: vault anchor failed: {}", e.kind());
 }
 
+/// One stderr line per failed recovery-key adoption, the error kind only (ruling P93, RS-14).
+#[expect(
+    clippy::print_stderr,
+    reason = "no logging crate (ruling P93); the owner's diagnostics read stderr"
+)]
+fn log_recovery_failure(e: &CoreError) {
+    eprintln!("hopkeel: recovery key update failed: {}", e.kind());
+}
+
 impl AppState {
     pub fn app_status(&self) -> AppStatus {
         if guard(&self.inner).is_some() {
@@ -228,40 +252,202 @@ impl AppState {
     /// `open_unlocked` with a key store already shared (pairing swaps the personal vault).
     pub(crate) fn reopen(&self, keys: Arc<KeyStore>) -> Result<()> {
         let vault = open_signed(&self.paths.vault, &keys)?;
+        self.adopt_recovery(&keys, &vault);
         *guard(&self.inner) = Some(self.open_all(keys, vault));
         guard(&self.prompts).open = true;
         Ok(())
     }
 
-    /// Forgotten passphrase: replaces the device key using the recovery key, protects it with
-    /// `new_passphrase`, re-seals every secret to the new device key (one commit), and unlocks.
-    /// Everything that can fail is checked before the device key is replaced. Works without a
-    /// one-time code (from `Locked` or `NeedsCode`) and turns two-step unlock off: right after the
-    /// device key is replaced, and before re-sealing, `unlock-totp.age` (sealed to the old key) is
-    /// removed and any key store waiting for a code is dropped. So if re-sealing then fails, the
-    /// app is `Locked`, the new passphrase unlocks without a code, and running recover again
-    /// repairs the vault.
-    pub fn recover(
+    /// The person's recovery recipient as the personal vault lists it becomes the key store's: a
+    /// new one made on another of their devices (regenerate_recovery) arrives with its change, and
+    /// one this device made is kept if the key file write was cut short. The personal vault's
+    /// branch only ever holds trusted changes and this device's own. Never fails the caller: a
+    /// failure is logged (kind only) and retried next time.
+    pub(crate) fn adopt_recovery(&self, keys: &KeyStore, personal: &Vault) {
+        let Some(m) = personal
+            .policy()
+            .member(keys.person())
+            .filter(|m| m.devices.iter().any(|d| d.id == keys.device()))
+        else {
+            return;
+        };
+        let res = keys.adopt_recovery(&self.paths.keys, &m.recovery);
+        if let Err(e) = res {
+            log_recovery_failure(&e);
+        }
+    }
+
+    /// Before recovery replaces anything: Hopkeel is locked, the new passphrase is long enough,
+    /// `recovery_key` is this person's, the personal vault is writable here, and — when the
+    /// personal vault lists other devices of this person — `no_other_device` confirms none of
+    /// them still works (else: pair this computer from that device). Returns the personal vault's
+    /// id and its registry remote, if it has one.
+    fn recover_check(
         &self,
-        recovery_key: String,
-        new_passphrase: String,
-        device_name: String,
-    ) -> Result<Recovered> {
-        let recovery_key = SecretString::from(recovery_key);
-        let passphrase = SecretString::from(new_passphrase);
-        let _writer = guard(&self.key_file_lock);
+        recovery_key: &SecretString,
+        passphrase: &SecretString,
+        no_other_device: bool,
+    ) -> Result<(EntityId, Option<crate::registry::Entry>, RecoveryKey)> {
         if !matches!(self.app_status(), AppStatus::Locked | AppStatus::NeedsCode) {
             return Err(AppError::new(
                 "Conflict",
                 "recovery is only available while locked",
             ));
         }
-        check_new_passphrase(&passphrase)?;
-        let rk = RecoveryKey::from_secret(&recovery_key)
+        check_new_passphrase(passphrase)?;
+        let rk = RecoveryKey::from_secret(recovery_key)
             .map_err(|_| AppError::from(CoreError::WrongRecoveryKey))?;
-        if open_or_create(&self.paths.vault, None)?.read_only() {
+        if !KeyStore::is_recovery_key(&self.paths.keys, &rk)? {
+            return Err(CoreError::WrongRecoveryKey.into());
+        }
+        let vault = open_or_create(&self.paths.vault, None)?;
+        if vault.read_only() {
             return Err(CoreError::ReadOnlyVault.into());
         }
+        if !no_other_device && !self.other_devices(&vault)?.is_empty() {
+            return Err(AppError::new("OtherDevices", OTHER_DEVICES));
+        }
+        let pid = vault.id();
+        let entry = crate::registry::Registry::load(&self.paths.registry)?
+            .get(pid)
+            .cloned();
+        Ok((pid, entry, rk))
+    }
+
+    /// This person's devices the personal vault lists, other than this computer's (whose key
+    /// recovery replaces), read without unlocking.
+    fn other_devices(&self, vault: &Vault) -> Result<Vec<hopkeel_core::policy::Device>> {
+        let (me, person) = KeyStore::stored_ids(&self.paths.keys)?;
+        Ok(vault
+            .policy()
+            .member(person)
+            .map(|m| m.devices.iter().filter(|d| d.id != me).cloned().collect())
+            .unwrap_or_default())
+    }
+
+    /// The recovery screen's question (M3Recovery): this person's other devices, as the personal
+    /// vault lists them. Only while locked.
+    pub fn recovery_devices(&self) -> Result<Vec<crate::commands::devices::DeviceDto>> {
+        if !matches!(self.app_status(), AppStatus::Locked | AppStatus::NeedsCode) {
+            return Err(AppError::new("Conflict", "only while locked"));
+        }
+        let vault = open_or_create(&self.paths.vault, None)?;
+        Ok(self
+            .other_devices(&vault)?
+            .iter()
+            .map(|d| crate::commands::devices::DeviceDto {
+                id: d.id.to_string(),
+                name: d.name.clone(),
+                fingerprint: ssh_key::PublicKey::from_openssh(&d.ssh)
+                    .map(|k| fingerprint(&k))
+                    .unwrap_or_default(),
+                this: false,
+                added: u32::try_from(d.added.max(0)).unwrap_or(u32::MAX),
+            })
+            .collect())
+    }
+
+    /// Forgotten passphrase or a lost device (Task 15 ruling): replaces this device's key using
+    /// the recovery key, protects it with `new_passphrase`, and re-enrols the personal vault.
+    /// When the personal vault has a remote, its trusted head is fetched first (sign-in with the
+    /// token the recovery key opens; anything that fails only sets `remote_not_reached`), so the
+    /// lost device's pushed changes are kept. Then the personal vault starts a new history: one
+    /// genesis anchor listing only this device, every secret re-sealed to it and the recovery key
+    /// (the old history stays here under `refs/hopkeel/pre-recovery/`), and this device's trust is
+    /// reset to it. The remote is replaced only after the user confirms "Push my version"
+    /// (`replace_remote` on the vault's summary). Team vaults are never re-created: they stay
+    /// read-only until an admin re-adds this device. See `recover_with` for the rest.
+    pub async fn recover_flow(
+        self: &Arc<Self>,
+        emitter: Arc<dyn crate::state::Emitter>,
+        recovery_key: String,
+        new_passphrase: String,
+        device_name: String,
+        no_other_device: bool,
+    ) -> Result<Recovered> {
+        let recovery_key = SecretString::from(recovery_key);
+        let passphrase = SecretString::from(new_passphrase);
+        let (rk2, pass2) = (recovery_key.clone(), passphrase.clone());
+        let (pid, entry, rk) = blocking(self, move |s| {
+            s.recover_check(&rk2, &pass2, no_other_device)
+        })
+        .await?;
+        let _held = self
+            .sync
+            .begin(pid)
+            .ok_or_else(|| AppError::new("Busy", "the personal vault is syncing: try again"))?;
+        let fetched = match entry {
+            Some(e) => Some(self.recovery_fetch(emitter, e, rk).await),
+            None => None,
+        };
+        blocking(self, move |s| {
+            s.recover_with(
+                recovery_key,
+                passphrase,
+                device_name,
+                no_other_device,
+                fetched,
+            )
+        })
+        .await
+    }
+
+    /// The personal vault's remote tip, fetched before the key is replaced (the app is locked:
+    /// a token is opened with the recovery key; an ssh identity in the vault can't be used yet).
+    async fn recovery_fetch(
+        self: &Arc<Self>,
+        emitter: Arc<dyn crate::state::Emitter>,
+        e: crate::registry::Entry,
+        rk: RecoveryKey,
+    ) -> hopkeel_core::Result<Option<ChangeId>> {
+        use crate::commands::vaults::Signin;
+        use crate::registry::Auth;
+        let not_reached = || CoreError::Timeout;
+        let signin = match &e.auth {
+            Auth::Agent => Signin::Agent,
+            Auth::CredentialHelper => Signin::CredentialHelper,
+            Auth::Identity { .. } => return Err(not_reached()),
+            Auth::Token { secret } => {
+                let secret = *secret;
+                let opened = blocking(self, move |s| {
+                    Ok(open_or_create(&s.paths.vault, None)?
+                        .get_secret_with(secret, rk.identity())?)
+                })
+                .await;
+                Signin::Token(opened.map_err(|_| not_reached())?)
+            }
+        };
+        let helper = hopkeel_core::sync::transport::ApprovedSlot::default();
+        let ctx = self
+            .transport(emitter, &e.url, &signin, e.ca_pem.clone(), true, &helper)
+            .await
+            .map_err(|_| not_reached())?;
+        let remote = hopkeel_core::sync::GitRemote::new(ctx);
+        blocking(self, move |s| {
+            let mut store = hopkeel_core::store::GitStore::open(&s.paths.vault)?;
+            Ok(hopkeel_core::sync::SyncProvider::fetch(&remote, &mut store))
+        })
+        .await
+        .unwrap_or_else(|_| Err(not_reached()))
+    }
+
+    /// The local part of recovery. Everything that can fail is checked before the device key is
+    /// replaced. Works without a one-time code (from `Locked` or `NeedsCode`) and turns two-step
+    /// unlock off: right after the device key is replaced, and before re-sealing,
+    /// `unlock-totp.age` (sealed to the old key) is removed and any key store waiting for a code
+    /// is dropped. So if re-enrolment then fails, the app is `Locked`, the new passphrase unlocks
+    /// without a code, and running recover again repairs the vault (every secret is always opened
+    /// with the recovery key). `fetched`: the remote tip fetched before (None: no remote).
+    pub(crate) fn recover_with(
+        &self,
+        recovery_key: SecretString,
+        passphrase: SecretString,
+        device_name: String,
+        no_other_device: bool,
+        fetched: Option<hopkeel_core::Result<Option<ChangeId>>>,
+    ) -> Result<Recovered> {
+        let _writer = guard(&self.key_file_lock);
+        let (pid, entry, rk) = self.recover_check(&recovery_key, &passphrase, no_other_device)?;
         let name = Some(device_name.trim()).filter(|n| !n.is_empty());
         let two_step_was_on = UnlockCode::is_on(&self.paths.keys)?;
         #[cfg(test)]
@@ -290,18 +476,62 @@ impl AppState {
         {
             return Err(AppError::new("Io", "re-seal failed (test hook)"));
         }
-        // Anchored (if new) before the reseal, so the reseal is a signed change after it.
         let mut vault = open_signed(&self.paths.vault, &keys)?;
-        vault.reseal_all(
-            rk.identity(),
-            &[keys.device_recipient(), keys.recovery_recipient()],
-        )?;
+        // (1) The lost device's pushed changes come in first, verified under this vault's trust.
+        let mut remote_not_reached = false;
+        if let (Some(fetched), Some(_)) = (fetched, &entry) {
+            let caught = TrustState::load(&self.paths.trust, pid)
+                .map_err(AppError::from)
+                .and_then(|mut trust| {
+                    let d = crate::commands::vaults::Deferred::new(fetched);
+                    let conflicts = self.paths.conflicts.join(pid.to_string());
+                    Ok(hopkeel_core::sync::catch_up(
+                        &mut vault, &d, &mut trust, &*keys, &conflicts,
+                    )?)
+                });
+            remote_not_reached = !matches!(caught, Ok(SyncState::UpToDate));
+        }
+        // (3) A new history listing only this device; (4) trust reset to it.
+        let genesis = vault.regenesis(rk.identity())?;
+        if entry.is_some() {
+            let mut trust = hopkeel_core::sync::creator_trust(pid, &*keys);
+            let store = vault
+                .store()
+                .ok_or_else(|| AppError::new("Internal", "the personal vault has no history"))?;
+            let a = hopkeel_core::verify::advance(store, &mut trust, &genesis)?;
+            if a.new_head.as_ref() != Some(&genesis) {
+                return Err(AppError::new(
+                    "Internal",
+                    "the re-created personal vault does not verify",
+                ));
+            }
+            trust.save(&self.paths.trust)?;
+        }
         *guard(&self.inner) = Some(self.open_all(keys, vault));
         guard(&self.prompts).open = true;
         Ok(Recovered {
             two_step_turned_off: two_step_was_on,
             two_step_cleanup_failed,
+            remote_not_reached,
         })
+    }
+
+    /// `recover_flow` without a remote fetch or the other-devices question, for tests that hold
+    /// a bare `AppState`.
+    #[cfg(test)]
+    pub fn recover(
+        &self,
+        recovery_key: String,
+        new_passphrase: String,
+        device_name: String,
+    ) -> Result<Recovered> {
+        self.recover_with(
+            SecretString::from(recovery_key),
+            SecretString::from(new_passphrase),
+            device_name,
+            true,
+            None,
+        )
     }
 
     /// Re-seals the device key under `new` after proving `current`. Only while unlocked; the vault stays unlocked
@@ -593,15 +823,34 @@ pub async fn unlock(state: State<'_, Arc<AppState>>, passphrase: String) -> Resu
 #[tauri::command]
 #[specta::specta]
 pub async fn recover(
+    app: tauri::AppHandle,
     state: State<'_, Arc<AppState>>,
     recovery_key: String,
     new_passphrase: String,
     device_name: String,
+    no_other_device: bool,
 ) -> Result<Recovered> {
-    blocking(state.inner(), move |s| {
-        s.recover(recovery_key, new_passphrase, device_name)
-    })
-    .await
+    let emitter: Arc<dyn crate::state::Emitter> =
+        Arc::new(crate::commands::session::AppEmitter(app));
+    state
+        .inner()
+        .recover_flow(
+            emitter,
+            recovery_key,
+            new_passphrase,
+            device_name,
+            no_other_device,
+        )
+        .await
+}
+
+/// The recovery screen's "does any of these still work?" question: this person's other devices.
+#[tauri::command]
+#[specta::specta]
+pub async fn recovery_devices(
+    state: State<'_, Arc<AppState>>,
+) -> Result<Vec<crate::commands::devices::DeviceDto>> {
+    blocking(state.inner(), |s| s.recovery_devices()).await
 }
 
 /// Changes the vault passphrase (re-seals this device's key). Does not lock or close sessions.

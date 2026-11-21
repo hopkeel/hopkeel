@@ -303,6 +303,23 @@ pub struct KeyBundleDto {
     pub recovery: String,
 }
 
+/// What "Replace devices from key file…" would do to a member (M3Recovery 4b): the file's digest
+/// (passed back to replace exactly what was shown), the devices it adds and removes with their
+/// fingerprints, and what the removed devices could read (to rotate).
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct ReplaceDevicesPreviewDto {
+    pub digest: String,
+    pub person: String,
+    pub name: String,
+    pub added: Vec<BundleDeviceDto>,
+    pub removed: Vec<BundleDeviceDto>,
+    /// The file names another recovery key than the vault lists.
+    pub recovery_changed: bool,
+    /// The file's recovery key fingerprint.
+    pub recovery: String,
+    pub rotate: Vec<RotateItemDto>,
+}
+
 /// Every device of `b` with its fingerprint.
 pub(crate) fn bundle_devices(b: &KeyBundle) -> Vec<BundleDeviceDto> {
     b.devices
@@ -630,6 +647,64 @@ impl AppState {
         })
     }
 
+    /// What replacing the devices of the member the key file at `path` names would do. Admins
+    /// only (checked in the core); commits nothing.
+    pub fn preview_replace_devices(
+        &self,
+        vault_id: &str,
+        path: &str,
+    ) -> Result<ReplaceDevicesPreviewDto> {
+        let id = parse_id(vault_id)?;
+        let bundle = load_bundle(Path::new(path))?;
+        self.with(|u| {
+            let r = team_vault(u, id)?.preview_replace_devices(&bundle)?;
+            let dev = |d: &Device| BundleDeviceDto {
+                name: d.name.clone(),
+                fingerprint: fp(&d.ssh),
+            };
+            Ok(ReplaceDevicesPreviewDto {
+                digest: bundle.digest()?,
+                person: bundle.person.to_string(),
+                name: r.member.name.clone(),
+                added: r.added.iter().map(dev).collect(),
+                removed: r.removed.iter().map(dev).collect(),
+                recovery_changed: r.recovery_changed,
+                recovery: bundle.recovery_fingerprint(),
+                rotate: r.rotate.iter().map(Into::into).collect(),
+            })
+        })
+    }
+
+    /// Replaces the devices (and recovery key) of the member the key file at `path` names, as
+    /// one signed commit with its re-encryption; refused unless the file is still the one
+    /// previewed (`digest`). Returns what the removed devices could read, to rotate.
+    pub fn replace_devices(
+        &self,
+        emitter: Arc<dyn Emitter>,
+        vault_id: &str,
+        path: &str,
+        digest: &str,
+    ) -> Result<RemovedDto> {
+        let id = parse_id(vault_id)?;
+        let bundle = load_bundle(Path::new(path))?;
+        if bundle.digest()? != digest {
+            return Err(AppError::new(
+                "Conflict",
+                "the key file changed since it was shown: open it again",
+            ));
+        }
+        let (secrets, rotate, ()) = self.member_change(
+            emitter,
+            id,
+            |v| name_of(v, bundle.person),
+            |v, p| {
+                let (paths, r) = v.replace_devices(&bundle, p)?;
+                Ok((paths, r.rotate, ()))
+            },
+        )?;
+        Ok(RemovedDto { secrets, rotate })
+    }
+
     pub fn read_key_bundle(&self, path: &str) -> Result<KeyBundleDto> {
         self.with(|_| Ok(()))?;
         bundle_dto(&load_bundle(Path::new(path))?)
@@ -757,6 +832,39 @@ pub async fn preview_remove(
     person: String,
 ) -> Result<RemovedDto> {
     blocking(state.inner(), move |s| s.preview_remove(&vault_id, &person)).await
+}
+
+/// What "Replace devices from key file…" would change for the member the file names. Commits
+/// nothing.
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_replace_devices(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    path: String,
+) -> Result<ReplaceDevicesPreviewDto> {
+    blocking(state.inner(), move |s| {
+        s.preview_replace_devices(&vault_id, &path)
+    })
+    .await
+}
+
+/// Replaces a member's devices from their key file (the one previewed: `digest`); returns what the
+/// removed devices could read, to rotate.
+#[tauri::command]
+#[specta::specta]
+pub async fn replace_devices(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    path: String,
+    digest: String,
+) -> Result<RemovedDto> {
+    let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
+    blocking(state.inner(), move |s| {
+        s.replace_devices(emitter, &vault_id, &path, &digest)
+    })
+    .await
 }
 
 #[tauri::command]

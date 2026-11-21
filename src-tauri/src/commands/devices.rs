@@ -205,6 +205,13 @@ pub struct RevokedDto {
     pub rotate: Vec<RotateItemDto>,
 }
 
+/// A new recovery key, shown once, and what each vault did.
+#[derive(Serialize, Type)]
+pub struct RegeneratedDto {
+    pub recovery_key: super::vault::RecoveryText,
+    pub vaults: Vec<DeviceVaultDto>,
+}
+
 /// The new device's side, shown once: the code to type on the other device, and the words.
 #[derive(Serialize, Type)]
 pub struct PairingStartedDto {
@@ -394,10 +401,12 @@ impl AppState {
                         return Ok(None);
                     }
                     if v.read_only() {
-                        return Err(AppError::new(
-                            "ReadOnlyVault",
-                            "this vault is read-only here (written by a newer version of Hopkeel)",
-                        ));
+                        let why = if v.newer_format() {
+                            "this vault is read-only here (written by a newer version of Hopkeel)"
+                        } else {
+                            super::vaults::RECOVERED
+                        };
+                        return Err(AppError::new("ReadOnlyVault", why));
                     }
                     f(s, v, me)
                 })
@@ -522,6 +531,55 @@ impl AppState {
         Ok(RevokedDto {
             vaults: rows,
             rotate,
+        })
+    }
+
+    /// Makes a new recovery key (Task 15 ruling): this person's recovery recipient is replaced
+    /// in the personal vault and in every team vault they belong to, one signed commit each with
+    /// its re-encryption (M3-R7's self-service exception), a row per vault. The personal vault
+    /// goes first: if it fails nothing changed and the error is returned. Only after it succeeded
+    /// is the key store's `recovery.pub` replaced (the old one kept as `.bak` until every vault
+    /// has the new key). The key is returned once, here, and never logged or stored.
+    pub async fn regenerate_recovery(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+    ) -> Result<RegeneratedDto> {
+        let rk = Arc::new(hopkeel_core::crypto::RecoveryKey::generate());
+        let new = rk.recipient();
+        let to = new.clone();
+        let rows = self
+            .each_vault(
+                Arc::new(move |s, v, _| {
+                    let vid = v.id();
+                    let Some(ch) = v.change_own_recovery(
+                        &to,
+                        &progress(emitter.clone(), base(vid, "recovery key")),
+                    )?
+                    else {
+                        return Ok(Some((0, 0)));
+                    };
+                    let secrets = sealed(&ch);
+                    s.record_reseal(vid, "recovery key", secrets, v.policy().members.len(), &[]);
+                    Ok(Some((secrets, ch.waiting)))
+                }),
+                true,
+            )
+            .await?;
+        let all_done = rows.iter().all(|r| r.error.is_none());
+        blocking(self, move |s| {
+            s.with(|u| {
+                u.keys.set_recovery(&s.paths.keys, &new)?;
+                if all_done {
+                    KeyStore::drop_recovery_backup(&s.paths.keys)?;
+                }
+                Ok(())
+            })
+        })
+        .await?;
+        let text = rk.display();
+        Ok(RegeneratedDto {
+            recovery_key: super::vault::RecoveryText::new(text.expose_secret()),
+            vaults: rows,
         })
     }
 
@@ -1251,6 +1309,17 @@ fn sealed(ch: &DeviceChange) -> u32 {
         .count())
 }
 
+/// Makes a new recovery key for every vault this person belongs to; the key is shown once.
+#[tauri::command]
+#[specta::specta]
+pub async fn regenerate_recovery(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+) -> Result<RegeneratedDto> {
+    let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
+    state.inner().regenerate_recovery(emitter).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn list_devices(state: State<'_, Arc<AppState>>) -> Result<Vec<DeviceDto>> {
@@ -1886,6 +1955,128 @@ mod tests {
             .find(|m| m.id == keys(&ben).person().to_string())
             .unwrap();
         assert_eq!(ben_row.devices, 1);
+    }
+
+    /// Whether `who` can open every secret in team vault `tid` as `holder` has it.
+    fn opens_all(holder: &AppState, tid: EntityId, who: &age::x25519::Identity) -> bool {
+        let dir = holder
+            .with(|u| Ok(u.vaults.get(tid).unwrap().path.join("secrets")))
+            .unwrap();
+        let mut any = false;
+        for e in std::fs::read_dir(dir).unwrap().flatten() {
+            any = true;
+            let blob = std::fs::read(e.path()).unwrap();
+            if hopkeel_core::crypto::secrets::open(&blob, who).is_err() {
+                return false;
+            }
+        }
+        any
+    }
+
+    /// 15a C1 obligation: a member pairs a new device into a team vault (their viewer-only
+    /// secret can't be re-sealed by them); after the admin's next round the new device opens it.
+    /// The same for the member's new recovery key, and a revoked device stops opening it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn auto_reseal_after_incoming_device_add() {
+        let (_rt, turl) = bare();
+        let (_rp, purl) = bare();
+        let (_da, a) = app().await;
+        let t = a
+            .create_team_vault(emitter(), "Platform".into(), form(&turl))
+            .await
+            .unwrap();
+        let tid = crate::state::parse_id(&t.id).unwrap();
+        let (_db, ben) = app().await;
+        let bundle = ben
+            .with(|u| crate::commands::members::my_bundle(u))
+            .unwrap();
+        let rules = [AccessRuleDto {
+            area: "prod".into(),
+            level: LevelDto::Viewer,
+        }];
+        a.add_person_bundle(emitter(), tid, &bundle, Role::Member, &rules)
+            .unwrap();
+        let db: crate::commands::hosts::HostForm = serde_json::from_value(serde_json::json!({
+            "vault_id": t.id, "label": "db", "hostname": "db.example.com", "folder": ["prod"],
+            "no_identity": false, "tags": [], "no_proxy": false,
+            "env": {"DB_PW": {"value": "s3cret", "sealed": true, "keep": null, "unseal": false}},
+        }))
+        .unwrap();
+        a.save_host(db).unwrap();
+        round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
+        ben.add_team_vault(emitter(), form(&turl)).await.unwrap();
+        ben.trust_first_use(t.id.clone()).unwrap();
+        ben.set_personal_remote(emitter(), form(&purl))
+            .await
+            .unwrap();
+        let (_dp, phone) = fresh();
+        let started = start(&phone, &purl).await;
+        let req = ben
+            .find_pairing(emitter(), started.code)
+            .await
+            .unwrap()
+            .remove(0);
+        let done = ben
+            .approve_pairing(emitter(), req.request_id, req.digest, true)
+            .await
+            .unwrap();
+        assert!(done.approved);
+        let PairingStatusDto::Approved { fingerprint, .. } =
+            phone.pairing_status(emitter()).await.unwrap()
+        else {
+            panic!("approved");
+        };
+        phone
+            .confirm_pairing(emitter(), fingerprint, true)
+            .await
+            .unwrap();
+        let phone_keys = keys(&phone);
+        assert!(
+            !opens_all(&a, tid, phone_keys.device_identity()),
+            "Ben could not re-seal the prod secret for his phone"
+        );
+        // Ana's next round (a background one) re-seals it in a follow-up change and pushes it.
+        assert_eq!(
+            round(&a, emitter(), tid, Op::Background).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert!(opens_all(&a, tid, phone_keys.device_identity()));
+        assert_eq!(
+            round(&ben, emitter(), tid, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert!(opens_all(&ben, tid, phone_keys.device_identity()));
+        // A second round finds nothing more to do.
+        let before = git(
+            &a.with(|u| Ok(u.vaults.get(tid).unwrap().path.clone()))
+                .unwrap(),
+            &["rev-parse", "HEAD"],
+        );
+        round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
+        let after = git(
+            &a.with(|u| Ok(u.vaults.get(tid).unwrap().path.clone()))
+                .unwrap(),
+            &["rev-parse", "HEAD"],
+        );
+        assert_eq!(before, after, "nothing more to re-seal");
+        // Ben makes a new recovery key: Ana's round re-seals the prod secret to it too.
+        let regen = ben.regenerate_recovery(emitter()).await.unwrap();
+        let text: String =
+            serde_json::from_value(serde_json::to_value(&regen.recovery_key).unwrap()).unwrap();
+        let new_rk =
+            hopkeel_core::crypto::RecoveryKey::from_secret(&SecretString::from(text)).unwrap();
+        round(&ben, emitter(), tid, Op::SyncNow).await.unwrap();
+        assert!(!opens_all(&a, tid, new_rk.identity()));
+        round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
+        assert!(opens_all(&a, tid, new_rk.identity()));
+        // Ben revokes the phone: after Ana's round the phone can't open the new version.
+        ben.revoke_device(emitter(), phone_keys.device().to_string())
+            .await
+            .unwrap();
+        round(&ben, emitter(), tid, Op::SyncNow).await.unwrap();
+        round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
+        assert!(!opens_all(&a, tid, phone_keys.device_identity()));
+        assert!(opens_all(&a, tid, keys(&ben).device_identity()));
     }
 
     /// Any current device of the person may approve: Ben's laptop (itself paired from Ana's
