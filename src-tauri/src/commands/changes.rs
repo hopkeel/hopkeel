@@ -435,7 +435,7 @@ impl<'a> Ctx<'a> {
             st,
             trust,
             keys,
-            view: TeamView::new(st, trust)?,
+            view: TeamView::new(st, trust),
             blocked: pending
                 .iter()
                 .any(|(_, r)| matches!(r, Reason::TooLarge { .. })),

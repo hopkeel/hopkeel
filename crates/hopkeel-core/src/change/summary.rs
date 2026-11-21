@@ -65,7 +65,7 @@ pub fn summarise_ids(
     let Some(head) = &trust.trusted_head else {
         return Ok(vec![]);
     };
-    let view = TeamView::new(store, trust)?;
+    let view = TeamView::new(store, trust);
     let mut out = vec![];
     for c in ids {
         // An id this history no longer holds is not on the trusted line either.
@@ -87,8 +87,12 @@ pub fn describe(store: &dyn VaultStore, id: &ChangeId, view: &TeamView) -> Resul
     let diff = review::change_diff(store, id)?;
     let merge = parents.len() > 1;
     let mut files: Vec<&FileDiff> = diff.iter().collect();
+    let edits = if merge {
+        merge_edits(store, id, &parents)?
+    } else {
+        BTreeSet::new()
+    };
     if merge {
-        let edits = merge_edits(store, id, &parents)?;
         files.retain(|f| edits.contains(&f.path));
     }
     // A sealed value whose reference changed with its host is said by the host's line
@@ -100,7 +104,9 @@ pub fn describe(store: &dyn VaultStore, id: &ChangeId, view: &TeamView) -> Resul
             .and_then(|p| p.strip_suffix(".age"))
             .is_some_and(|s| referenced.contains(s))
     });
-    if files.is_empty() {
+    // A merge with its own edits is said even when its first-parent diff is empty (it kept one
+    // side's version of a conflict).
+    if files.is_empty() && edits.is_empty() {
         return Ok(None);
     }
     let names = Names::new(store, id, parents.first());

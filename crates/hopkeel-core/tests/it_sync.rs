@@ -2232,7 +2232,7 @@ mod team {
         let _ = priya.sync();
         let st = priya.vault.store().unwrap();
         assert_eq!(st.parents(&m).unwrap().len(), 2);
-        let view = TeamView::new(st, &priya.trust).unwrap();
+        let view = TeamView::new(st, &priya.trust);
         let who = view.signer(st, &m).unwrap();
         assert_eq!(who.map(|s| s.person), Ok(name_of(&marco)));
         let u = outside_edit(&w, &rt);
@@ -2242,7 +2242,7 @@ mod team {
         let _ = marco.sync();
         let st = marco.vault.store().unwrap();
         assert_eq!(marco.trust.trusted_head.as_ref(), Some(&e));
-        let view = TeamView::new(st, &marco.trust).unwrap();
+        let view = TeamView::new(st, &marco.trust);
         let who = view.signer(st, &e).unwrap();
         assert_eq!(who.map(|s| s.person), Ok(name_of(&priya)));
         // The endorsed outside change itself names no one: nobody signed it.
@@ -2399,7 +2399,7 @@ mod team {
         let o = marco.sync();
         assert!(!o.unverified.is_empty(), "{o:?}");
         let st = marco.vault.store().unwrap();
-        let view = TeamView::new(st, &marco.trust).unwrap();
+        let view = TeamView::new(st, &marco.trust);
         assert!(view.signer(st, &f).unwrap().is_err(), "waiting: no name");
         assert!(view.signer(st, &m).unwrap().is_err());
         accept_here(&mut marco, &f);
@@ -2409,7 +2409,7 @@ mod team {
         let mut forced = marco.trust.clone();
         forced.trusted_head = Some(m.clone());
         let st = marco.vault.store().unwrap();
-        let view = TeamView::new(st, &forced).unwrap();
+        let view = TeamView::new(st, &forced);
         assert!(
             view.signer(st, &f).unwrap().is_err(),
             "accepted: still no name"
@@ -2437,7 +2437,7 @@ mod team {
         assert_eq!(o.unverified.len(), 1, "{o:?}");
         accept_here(&mut marco, &u);
         let st = marco.vault.store().unwrap();
-        let view = TeamView::new(st, &marco.trust).unwrap();
+        let view = TeamView::new(st, &marco.trust);
         assert!(view.signer(st, &u).unwrap().is_err());
         nobody_named(
             &summarise(st, &marco.trust, Some(&from), &u).unwrap(),
@@ -2500,10 +2500,38 @@ mod team {
             "it verifies here"
         );
         let st = marco.vault.store().unwrap();
-        let view = TeamView::new(st, &marco.trust).unwrap();
+        let view = TeamView::new(st, &marco.trust);
         assert!(view.signer(st, &y).unwrap().is_err());
         nobody_named(
             &summarise(st, &marco.trust, Some(&from), &y).unwrap(),
+            &name_of(&priya),
+        );
+        // C, signed by that device after B: its parent B is trusted here and its policy holds the
+        // granted device, but for the team neither is: still no one.
+        let c = signed_outside(
+            &w,
+            &rt,
+            &spare.ks,
+            priya.dev.ks.person(),
+            spare.ks.device(),
+            priya.vault.id(),
+            "hosts/prod/db.toml",
+            |t| t.replace("db.example.com", "spare-db.example.com"),
+        );
+        let _ = marco.sync();
+        assert_eq!(
+            marco.trust.trusted_head.as_ref(),
+            Some(&c),
+            "it verifies here"
+        );
+        let st = marco.vault.store().unwrap();
+        let view = TeamView::new(st, &marco.trust);
+        assert!(
+            view.signer(st, &c).unwrap().is_err(),
+            "the grandchild names no one"
+        );
+        nobody_named(
+            &summarise(st, &marco.trust, Some(&from), &c).unwrap(),
             &name_of(&priya),
         );
     }
@@ -2544,7 +2572,7 @@ mod team {
         let clean = marco.head();
         let st = marco.vault.store().unwrap();
         assert_eq!(st.parents(&clean).unwrap().len(), 2);
-        let view = TeamView::new(st, &marco.trust).unwrap();
+        let view = TeamView::new(st, &marco.trust);
         assert_eq!(describe(st, &clean, &view).unwrap(), None);
         let _ = priya.sync();
         priya.edit("Db", |h| h.port = Some(3301));
@@ -2555,7 +2583,7 @@ mod team {
         let m = marco.head();
         let st = marco.vault.store().unwrap();
         assert_eq!(st.parents(&m).unwrap().len(), 2);
-        let view = TeamView::new(st, &marco.trust).unwrap();
+        let view = TeamView::new(st, &marco.trust);
         let g = describe(st, &m, &view)
             .unwrap()
             .expect("a merge with an edit is said");
@@ -2566,6 +2594,35 @@ mod team {
         );
         assert_eq!(g.items.len(), 1, "{g:?}");
         assert_eq!(g.items[0].path, "hosts/prod/db.toml");
+        // A merge that kept its own side of a conflict: nothing differs from its first parent,
+        // but it still wrote something its sides didn't merge to: said, with no items.
+        let d = TempDir::new().unwrap();
+        let root = d.path().join("c");
+        let mut s = remote(&w, "priya", &rt).clone_into(&root).unwrap();
+        let tip = s.get_ref(INCOMING).unwrap().unwrap();
+        s.fast_forward(&tip).unwrap();
+        let rel = "hosts/prod/web.toml";
+        let web = std::fs::read_to_string(root.join(rel)).unwrap();
+        let mut side = |host: &str| {
+            s.reset_to(&tip).unwrap();
+            std::fs::write(root.join(rel), web.replace("web.example.com", host)).unwrap();
+            s.commit(&[PathBuf::from(rel)], "edit", None).unwrap()
+        };
+        let x = side("x.example.com");
+        let _y = side("y.example.com");
+        let kept = s
+            .commit_merge(&x, &BTreeMap::new(), "Merge, keeping mine", None)
+            .unwrap();
+        assert!(s
+            .changed_paths(s.parents(&kept).unwrap().first(), &kept)
+            .unwrap()
+            .is_empty());
+        let view = TeamView::new(&s, &marco.trust);
+        let g = describe(&s, &kept, &view)
+            .unwrap()
+            .expect("a merge that kept one side is still said");
+        assert_eq!(g.text, "Someone merged (with edits)", "{g:?}");
+        assert!(g.items.is_empty(), "{g:?}");
     }
 
     pub fn rewritten_remote_history_is_not_applied(w: Where, rt: tokio::runtime::Handle) {

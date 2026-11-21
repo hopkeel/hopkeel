@@ -1455,12 +1455,26 @@ impl AppState {
         remove_under(&self.paths.conflicts, &self.conflicts_dir(id));
         let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
         let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.ignored.toml")));
-        let _ = std::fs::remove_file(super::activity::log_path(&self.paths.trust, id));
+        let log = super::activity::log_path(&self.paths.trust, id);
+        let _ = std::fs::remove_file(log.with_extension("toml.tmp"));
+        let _ = std::fs::remove_file(log);
     }
 
     pub fn vault_overview(&self, vault_id: String) -> Result<VaultOverviewDto> {
         let id = parse_id(&vault_id)?;
         let reg = Registry::load(&self.paths.registry)?;
+        // Who made the head in use: judged outside the state lock (a read-only open of the repo),
+        // named only when it verifies in its own right for the team; anything else names no one.
+        let by = match super::activity::snapshot(self, id) {
+            Ok(Some((path, t))) => t.trusted_head.as_ref().and_then(|h| {
+                let st = GitStore::open(&path).ok()?;
+                match TeamView::new(&st, &t).signer(&st, h) {
+                    Ok(Ok(s)) if !s.person.is_empty() => Some(s.person),
+                    _ => None,
+                }
+            }),
+            _ => None,
+        };
         self.with(|u| {
             let o = u
                 .vaults
@@ -1474,14 +1488,7 @@ impl AppState {
                     let trusted_head = match &head {
                         Some(h) => Some(HeadDto {
                             id: h.0.chars().take(7).collect(),
-                            // Named only when it verifies in its own right as the team sees it.
-                            by: match o.trust.as_ref() {
-                                Some(t) => match TeamView::new(st, t)?.signer(st, h)? {
-                                    Ok(s) if !s.person.is_empty() => Some(s.person),
-                                    _ => None,
-                                },
-                                None => None,
-                            },
+                            by: by.clone(),
                             time: u32::try_from(st.time(h)?).unwrap_or(0),
                         }),
                         None => None,
@@ -2065,7 +2072,8 @@ impl AppState {
                 let ids: Vec<_> = groups.iter().map(|g| g.change.clone()).collect();
                 // Under the lock, so a removal in between can't leave a log behind.
                 s.with(|u| {
-                    if u.vaults.get(id).is_some() {
+                    // Held by this very round, or open: only a removal skips the write.
+                    if u.vaults.get(id).is_some() || u.vaults.is_held(id) {
                         let now = crate::sync_service::now_secs();
                         let _ = super::activity::record(&s.paths.trust, id, now, &ids);
                     }

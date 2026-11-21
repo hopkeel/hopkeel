@@ -528,14 +528,28 @@ pub struct SignedBy {
 /// Built once per listing; [`TeamView::signer`] then judges one change at a time.
 pub struct TeamView {
     trust: TrustState,
-    /// The team's head; None when nothing is trusted for the team.
+    /// The team's head; None when nothing is trusted for the team (or the view couldn't be
+    /// built): then no one is named.
     h0: Option<ChangeId>,
     /// Trusted for the team beyond `h0` (verified, or vouched for by an endorse).
     verified: HashSet<ChangeId>,
+    /// `range(h0, trusted_head)` plus this device's accepted changes: not team-trusted unless in
+    /// `verified`.
+    beyond: HashSet<ChangeId>,
 }
 
 impl TeamView {
-    pub fn new(store: &dyn VaultStore, trust: &TrustState) -> Result<Self> {
+    /// Never fails: a history it can't read names no one (the summaries still list).
+    pub fn new(store: &dyn VaultStore, trust: &TrustState) -> Self {
+        Self::build(store, trust).unwrap_or_else(|_| TeamView {
+            trust: trust.clone(),
+            h0: None,
+            verified: HashSet::new(),
+            beyond: HashSet::new(),
+        })
+    }
+
+    fn build(store: &dyn VaultStore, trust: &TrustState) -> Result<Self> {
         let mut h0 = trust.trusted_head.clone();
         // The team's head: step back past anything only this device accepted (as `endorse_refusal`).
         'back: while let Some(h) = h0.clone() {
@@ -548,7 +562,11 @@ impl TeamView {
             break;
         }
         let mut verified = HashSet::new();
+        let mut beyond: HashSet<ChangeId> = trust.accepted.iter().cloned().collect();
         if let Some(h) = &h0 {
+            if let Some(t) = &trust.trusted_head {
+                beyond.extend(store.range(Some(h), t)?);
+            }
             let mut team = trust.clone();
             team.accepted.clear();
             team.trusted_head = Some(h.clone());
@@ -569,15 +587,16 @@ impl TeamView {
             trust: trust.clone(),
             h0,
             verified,
+            beyond,
         })
     }
 
-    /// Change `id` judged in its own right as `advance` judges it for the team (vault id,
-    /// signature, device, parents, files and grants under the policy at its nearest team-trusted
-    /// ancestor; an anchor only as this vault's genesis pinned to the admins trusted on first
-    /// use), leaving out only the current head's AccessChangedSince check. The signer when it
-    /// verifies, else why not. A change trusted here only because it was accepted or endorsed may
-    /// carry a forged manifest naming anyone: never name a manifest's person without this.
+    /// Change `id` judged in its own right as `advance` judges it for the team ([`judge_one`]
+    /// over the team's walk, without the current head's AccessChangedSince check; an anchor only
+    /// as this vault's genesis on the team's line, [`pinned`] to the admins trusted on first
+    /// use). The signer when it verifies, else why not. A change trusted here only because it was
+    /// accepted or endorsed may carry a forged manifest naming anyone: never name a manifest's
+    /// person without this.
     pub fn signer(
         &self,
         store: &dyn VaultStore,
@@ -586,11 +605,8 @@ impl TeamView {
         let Some(h0) = &self.h0 else {
             return Ok(Err(Reason::UntrustedParent));
         };
-        let mut in_range: HashSet<ChangeId> = store.range(Some(h0), id)?.into_iter().collect();
-        if let Some(h) = &self.trust.trusted_head {
-            in_range.extend(store.range(Some(h0), h)?);
-        }
-        in_range.extend(self.trust.accepted.iter().cloned());
+        let mut in_range = self.beyond.clone();
+        in_range.extend(store.range(Some(h0), id)?);
         let walk = Walk {
             store,
             h0: Some(h0.clone()),
@@ -599,39 +615,39 @@ impl TeamView {
             policies: RefCell::default(),
         };
         let judge = Judge::new(store, Some(self.trust.vault));
-        let is_trusted = |x: &ChangeId| walk.is_trusted(x);
-        let v = judge.verdict(id, &|x| walk.policy_at(x), &is_trusted, true)?;
+        let Some(Ok(signed)) = extract(&store.message(id)?) else {
+            return Ok(Err(Reason::NoManifest));
+        };
+        let anchor = signed.manifest.kind == Kind::Anchor;
+        let v = if anchor {
+            // `judge_one` refuses any anchor once a head exists; the one that started this
+            // vault's trust is on the team's line (its verdict holds it to its history's first
+            // signed change) and pinned.
+            let is_trusted = |x: &ChangeId| walk.is_trusted(x);
+            match judge.verdict(id, &|x| walk.policy_at(x), &is_trusted, true)? {
+                Verdict::Verified { person, device }
+                    if store.is_ancestor(id, h0)?
+                        && pinned(store, id, person, device, &self.trust.admins)? =>
+                {
+                    Verdict::Verified { person, device }
+                }
+                Verdict::Verified { .. } => Verdict::Unverified(Reason::BadAnchor),
+                v => v,
+            }
+        } else {
+            judge_one(&walk, &judge, &self.trust, id, None)?
+        };
         let Verdict::Verified { person, device } = v else {
             return Ok(match v {
                 Verdict::Unverified(r) => Err(r),
                 Verdict::Verified { .. } => Err(Reason::ManifestMismatch),
             });
         };
-        let Some(Ok(signed)) = extract(&store.message(id)?) else {
-            return Ok(Err(Reason::NoManifest));
-        };
-        let policy = if signed.manifest.kind == Kind::Anchor {
-            // Only this vault's own genesis, pinned on first use, on the team's line (M3-R5).
-            let own = Policy::load(&At {
+        let policy = if anchor {
+            Rc::new(Policy::load(&At {
                 store,
                 at: Some(id),
-            })?;
-            let pinned = own
-                .member(person)
-                .and_then(|m| m.devices.iter().find(|d| d.id == device))
-                .and_then(|d| ssh_key::PublicKey::from_openssh(&d.ssh).ok())
-                .is_some_and(|k| {
-                    self.trust
-                        .admins
-                        .contains(&k.fingerprint(HashAlg::Sha256).to_string())
-                });
-            // The verdict already holds it to the first signed change of its history; the one
-            // that started this vault's trust is on the team's line.
-            let genesis = store.is_ancestor(id, h0)?;
-            if !(pinned && genesis) {
-                return Ok(Err(Reason::BadAnchor));
-            }
-            Rc::new(own)
+            })?)
         } else {
             match store.parents(id)?.first() {
                 Some(p) => walk.policy_at(p)?,
@@ -651,6 +667,23 @@ impl TeamView {
             None => Err(Reason::UnknownDevice),
         })
     }
+}
+
+/// Whether anchor `c`'s signer (`person`'s `device`, as its own tree lists it) is one of the
+/// admin keys trusted on first use (M3-R5).
+fn pinned(
+    store: &dyn VaultStore,
+    c: &ChangeId,
+    person: EntityId,
+    device: EntityId,
+    admins: &[String],
+) -> Result<bool> {
+    let own = Policy::load(&At { store, at: Some(c) })?;
+    Ok(own
+        .member(person)
+        .and_then(|m| m.devices.iter().find(|d| d.id == device))
+        .and_then(|d| ssh_key::PublicKey::from_openssh(&d.ssh).ok())
+        .is_some_and(|k| admins.contains(&k.fingerprint(HashAlg::Sha256).to_string())))
 }
 
 type Pass = (HashSet<ChangeId>, HashMap<ChangeId, Verdict>);
@@ -772,17 +805,7 @@ fn judge_one(
         if walk.h0.is_some() {
             return Ok(Verdict::Unverified(Reason::BadAnchor));
         }
-        let own = Policy::load(&At { store, at: Some(c) })?;
-        let pinned = own
-            .member(person)
-            .and_then(|m| m.devices.iter().find(|d| d.id == device))
-            .and_then(|d| ssh_key::PublicKey::from_openssh(&d.ssh).ok())
-            .is_some_and(|k| {
-                trust
-                    .admins
-                    .contains(&k.fingerprint(HashAlg::Sha256).to_string())
-            });
-        return Ok(if pinned {
+        return Ok(if pinned(store, c, person, device, &trust.admins)? {
             v
         } else {
             Verdict::Unverified(Reason::UnknownDevice)
