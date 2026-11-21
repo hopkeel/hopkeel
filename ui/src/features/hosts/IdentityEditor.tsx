@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type AuthType, type KeyType, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
-import { errText, mutate, useCreateVault, useHosts } from "../../state/hosts";
+import { errText, mutate, useCreateVault, useHosts, useSameVault } from "../../state/hosts";
 import { markEditorGone, reloadFailed, reloadLanded, useUi } from "../../state/ui";
 import { BlockedHint, SavedIn, Flyover, isKeyType, pickFile, same, useEditorDirty } from "./common";
 
@@ -48,7 +48,7 @@ export function IdentityEditor({
 }) {
   const identityId = target.id;
   const formId = useId();
-  const keys = useHosts((s) => s.keys);
+  const identities = useHosts((s) => s.identities);
   const cv = useCreateVault();
   const totpTarget = useMemo<TotpTarget | null>(
     () => (identityId ? { type: "Identity", value: identityId } : null),
@@ -113,6 +113,10 @@ export function IdentityEditor({
   }, [target]);
 
   // A new identity, or a key made here, goes in the vault the user is in; unknown: Save waits.
+  // Its own vault (a saved identity's, else where a new one goes): a key from another vault would not load.
+  const ownVault = identityId ? identities.find((x) => x.id === identityId)?.vault_id : cv.id;
+  const sameVault = useSameVault(ownVault);
+  const keys = useHosts((s) => s.keys).filter(sameVault);
   const creating = !identityId || (auth === "key" && keyMode !== "saved");
   const block = creating ? cv.block : null;
 

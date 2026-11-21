@@ -76,7 +76,8 @@ export const within = (p: string[], base: string[]) => base.every((x, i) => p[i]
 
 /** Moves hosts into `target` (a drop or a Cut-paste); an editor open on one of them follows it (P83). A host already
  * there is left alone, so its editor is not told it moved. */
-export const CROSS_VAULT = "Hosts can't move between vaults — use Duplicate to copy one into another vault";
+/** No cross-vault move or copy in M3: a host's folder, secrets and references live in its own vault. */
+export const CROSS_VAULT = "Hosts can't move or be copied between vaults. Create the host again in the other vault.";
 
 /** Whether dragging or pasting `ids` into a folder of `targetVault` (absent: personal) would cross vaults. */
 export function crossesVaults(ids: readonly string[], targetVault?: string): boolean {

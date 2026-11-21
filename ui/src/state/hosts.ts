@@ -104,6 +104,17 @@ export const teamIds = (vaults: readonly VaultSummaryDto[]): ReadonlySet<string>
 export const inVault = (h: { vault_id: string }, vault: string | null | undefined, teams: ReadonlySet<string>) =>
   vault ? h.vault_id === vault : !teams.has(h.vault_id);
 
+/**
+ * A filter for editor pickers: only entities of `vaultId`'s own vault (null, or a vault that is not a team: the personal
+ * vault). A reference across vaults would not load, so no picker offers one.
+ */
+export function useSameVault(vaultId: string | null | undefined): (e: { vault_id: string }) => boolean {
+  const vaults = useHosts((s) => s.vaults);
+  const teams = teamIds(vaults);
+  const scope = vaultId && teams.has(vaultId) ? vaultId : undefined;
+  return (e) => inVault(e, scope, teams);
+}
+
 /** Why a create cannot go ahead now (null: it can). */
 export function createBlock(): string | null {
   const id = createVaultId();

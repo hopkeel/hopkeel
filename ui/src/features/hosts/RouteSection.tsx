@@ -1,7 +1,7 @@
 import { useId, useState, type DragEvent, type KeyboardEvent, type ReactNode } from "react";
 import { IconButton } from "../../app/icons";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
-import { useHosts } from "../../state/hosts";
+import { useHosts, useSameVault } from "../../state/hosts";
 import { type Inherited, hostName } from "./common";
 import "../rail/rail.css";
 
@@ -21,6 +21,7 @@ export function RouteSection({
   value,
   inherited,
   exclude,
+  vaultId,
   dest,
   onChange,
   children,
@@ -29,12 +30,15 @@ export function RouteSection({
   value: string[] | null;
   inherited: Inherited<string[]>;
   exclude?: string | null;
+  /** The vault of the host or folder being edited: only its hosts can be jump hosts. */
+  vaultId?: string | null;
   dest: { label: string; address: string };
   onChange: (v: string[] | null) => void;
   /** More route settings under the steps (the proxy row). */
   children?: ReactNode;
 }>) {
   const headId = useId();
+  const sameVault = useSameVault(vaultId);
   const hosts = useHosts((s) => s.hosts);
   const menu = useItemMenu();
   // Read out after a move (live region): "bastion-eu moved to step 2 of 3".
@@ -63,7 +67,7 @@ export function RouteSection({
     e.preventDefault();
     reorder(from, i);
   };
-  const addable = hosts.filter((h) => h.id !== exclude && !hops.includes(h.id));
+  const addable = hosts.filter((h) => sameVault(h) && h.id !== exclude && !hops.includes(h.id));
 
   return (
     <section className="route sec-card" aria-labelledby={headId}>

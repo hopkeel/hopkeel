@@ -1,7 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { commands, type FolderSettingsForm, type KeyType, type TerminalForm } from "../../bindings";
-import { personalVaultId, useHosts } from "../../state/hosts";
+import { personalVaultId, useHosts, useSameVault } from "../../state/hosts";
 import { useSettings } from "../../state/tabs";
 import { setFlyoverWidth, showEditor, useUi } from "../../state/ui";
 import { IconButton } from "../../app/icons";
@@ -393,13 +393,17 @@ export function IdentitySelect({
   onChange,
   label,
   inherited,
+  vaultId,
 }: {
   value: string;
   onChange: (v: string) => void;
   label: string;
   inherited: Inherited<string>;
+  /** The vault of the host or folder being edited: only its identities are offered. */
+  vaultId?: string | null;
 }) {
-  const identities = useHosts((s) => s.identities);
+  const sameVault = useSameVault(vaultId);
+  const identities = useHosts((s) => s.identities).filter(sameVault);
   return (
     <select aria-label={label} value={value} onChange={(e) => onChange(e.target.value)}>
       <option value="">{inherited ? `Inherit: ${inherited.value} (from ${inherited.from})` : "Inherit: none"}</option>

@@ -169,6 +169,7 @@ export function FolderSettingsEditor({
           <SecCard title="Login">
             <InheritRow label="Identity" own={f.identity !== null || f.no_identity} inherited={inhIdRow}>
               <IdentitySelect
+                vaultId={vaultProp}
                 label={`Identity for ${name}`}
                 inherited={inhIdRow}
                 value={identityChoice(f)}
@@ -178,6 +179,7 @@ export function FolderSettingsEditor({
             <TotpField target={totpTarget} />
           </SecCard>
           <RouteSection
+            vaultId={vaultProp}
             value={f.jump}
             inherited={inhJump}
             dest={{ label: `each host in ${name}`, address: "its own address" }}

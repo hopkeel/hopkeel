@@ -260,6 +260,7 @@ export function HostEditor({
           </label>
           <InheritRow label="Identity" own={f.identity !== null || f.no_identity} inherited={inhIdRow}>
             <IdentitySelect
+              vaultId={f.vault_id}
               label="Identity for this host"
               inherited={inhIdRow}
               value={identityChoice(f)}
@@ -269,6 +270,7 @@ export function HostEditor({
           <TotpField target={totpTarget} />
         </SecCard>
         <RouteSection
+          vaultId={f.vault_id}
           value={f.jump}
           inherited={inhJump}
           exclude={f.id}

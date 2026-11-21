@@ -5,7 +5,7 @@ import type { MenuItem } from "../../app/ItemMenu";
 import { IS_MAC } from "../../app/platform";
 import { errText, personalVaultId, useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
-import { moveFolderTo, moveHostsTo, within } from "./moves";
+import { CROSS_VAULT, crossesVaults, moveFolderTo, moveHostsTo, within } from "./moves";
 
 /** File-explorer Cut / Copy / Paste of hosts and folders (P81, P82). */
 export type Clip = { mode: "cut" | "copy"; hosts: readonly string[]; folders: readonly (readonly string[])[] };
@@ -107,6 +107,8 @@ export function useHostClipboard({
     if (!clip) return;
     const why = pasteRefusal(clip, target, folders, root);
     if (why) return onError(why);
+    // Pastes land in the personal vault (team folders take no clipboard), so a team host is refused, copy or cut.
+    if (crossesVaults(clip.hosts)) return onError(CROSS_VAULT);
     onError(null);
     const to = [...target];
     if (clip.mode === "copy") {

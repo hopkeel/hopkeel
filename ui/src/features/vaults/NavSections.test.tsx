@@ -36,6 +36,7 @@ vi.mock("../../bindings", () => ({
       host("h3", "ops-box", "p", ["ops"]),
     ]),
     moveHost: vi.fn(async () => null),
+    copyEntries: vi.fn(async () => null),
     listViews: vi.fn(async () => []),
     recentHosts: vi.fn(async () => []),
     listIdentities: vi.fn(async () => []),
@@ -137,7 +138,7 @@ it("a team host dropped on a personal folder makes no moveHost call and says why
   expect(target.className).not.toContain("drop-target");
   fireEvent.drop(target);
   expect(
-    await screen.findByText(/Hosts can't move between vaults — use Duplicate to copy one into another vault/),
+    await screen.findByText(/Hosts can't move or be copied between vaults. Create the host again in the other vault./),
   ).toBeInTheDocument();
   expect(commands.moveHost).not.toHaveBeenCalled();
 });
@@ -158,6 +159,21 @@ it("cut and paste of a team host into a personal folder is refused the same way"
     hosts: [host("h2", "team-db", "t1", ["prod"])] as never,
     vaults: [{ ...TEAM, id: "p", role: "owner" }, TEAM] as never,
   });
-  expect(await moveHostsTo(["h2"], ["lab"])).toMatch(/can't move between vaults/);
+  expect(await moveHostsTo(["h2"], ["lab"])).toMatch(/can't move or be copied between vaults/);
   expect(commands.moveHost).not.toHaveBeenCalled();
+});
+
+it("copying a team host and pasting into a personal folder makes no copyEntries call and says why", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await teamAll());
+  const row = await screen.findByRole("row", { name: /^team-db\b/ });
+  row.focus();
+  await userEvent.keyboard("{Control>}c{/Control}");
+  const target = screen.getByRole("treeitem", { name: /^lab/ });
+  target.focus();
+  await userEvent.keyboard("{Control>}v{/Control}");
+  expect(
+    await screen.findByText("Hosts can't move or be copied between vaults. Create the host again in the other vault."),
+  ).toBeInTheDocument();
+  expect(commands.copyEntries).not.toHaveBeenCalled();
 });
