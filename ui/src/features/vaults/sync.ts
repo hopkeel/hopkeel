@@ -4,6 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 import { commands, SYNC_EVENT, type SyncEvent, type SyncStateDto } from "../../bindings";
 import { errText, useHosts } from "../../state/hosts";
 import { openDeepLink } from "../notify/deepLink";
+import { openResolve } from "./conflicts/store";
 import { brief, notify, useNotices } from "../notify/store";
 
 type SyncUi = {
@@ -95,7 +96,7 @@ export function onSyncEvent(ev: SyncEvent) {
       title: brief(ev.detail),
       link,
       place: `${name} › Changes`,
-      actions: [{ label: "Resolve…", primary: true, run: toChanges(id) }],
+      actions: [{ label: "Resolve…", primary: true, run: () => void openResolve(id) }],
     });
   else clear(k.conflict);
   // The footer lives in the Hosts nav only: these two must reach the person from any tab.

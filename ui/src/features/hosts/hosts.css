@@ -942,3 +942,10 @@ textarea {
 .flyover-foot .he-link {
   margin-right: auto;
 }
+/* A host waiting for a conflict's resolution (M3Conflicts): the warn glyph beside its name. */
+.ht-conflict {
+  display: inline-flex;
+  margin-left: 6px;
+  color: var(--danger);
+  vertical-align: -2px;
+}

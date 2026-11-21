@@ -17,6 +17,8 @@ export type Row =
       buttons: LoudButton[];
     };
 
+/** A conflicted file as the footer names it: "hosts/prod/db-1.toml" → "db-1". */
+const fileName = (path: string) => (path.split("/").pop() ?? path).replace(/\.toml$/, "");
 const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 /** "2 min ago", from unix seconds. */
 export function agoText(at: number, now: number): string {
@@ -57,7 +59,7 @@ export function footerRow(v: VaultSummaryDto, o: { running?: boolean; lastAt?: n
         kind: "loud",
         tone: "danger",
         title: plural(s.paths.length, "conflict"),
-        detail: `${s.paths.length === 1 ? (s.paths[0] ?? "it") : `${s.paths.length} files`} wait${s.paths.length === 1 ? "s" : ""}; the rest synced`,
+        detail: `${s.paths.length === 1 ? fileName(s.paths[0] ?? "it") : `${s.paths.length} files`} wait${s.paths.length === 1 ? "s" : ""}; the rest synced`,
         buttons: [{ id: "resolve", label: "Resolve…" }],
       };
     case "HistoryRewritten":

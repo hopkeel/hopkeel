@@ -153,3 +153,14 @@ it("an open ⋯ menu elsewhere (a file row's) closes when a host row's context m
   expect(screen.getByRole("menuitem", { name: "Connect" })).toBeInTheDocument();
   expect(screen.getAllByRole("menu").filter((m) => !m.hasAttribute("data-closed"))).toHaveLength(1);
 });
+
+it("a host waiting for a conflict's resolution shows the conflict icon", async () => {
+  const { useConflicts } = await import("../vaults/conflicts/store");
+  useConflicts.setState({ byVault: { v: [{ path: "hosts/prod/b.toml", label: "b", host_id: "b" }] }, status: null });
+  render(<HostTable {...props} onOpen={noop} />);
+  const b = screen.getByRole("row", { name: /^b\b/ });
+  expect(b).toHaveAccessibleName(/conflict waits$/);
+  expect(within(b).getByRole("img", { name: "Conflict" })).toBeInTheDocument();
+  expect(within(screen.getByRole("row", { name: /^c\b/ })).queryByRole("img", { name: "Conflict" })).toBeNull();
+  useConflicts.setState({ byVault: {} });
+});

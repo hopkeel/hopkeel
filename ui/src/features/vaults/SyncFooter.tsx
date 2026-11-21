@@ -1,9 +1,10 @@
-import { useState, type KeyboardEvent } from "react";
+import { useEffect, useState, type KeyboardEvent } from "react";
 import type { VaultSummaryDto } from "../../bindings";
 import { ItemMenu, isMenuKey, useItemMenu } from "../../app/ItemMenu";
 import { Icon } from "../../app/icons";
 import { useHosts } from "../../state/hosts";
 import { Confirm } from "../hosts/common";
+import { dropConflicts, loadConflicts, openResolve, useConflicts } from "./conflicts/store";
 import { Dot } from "./Dot";
 import { openVault } from "./store";
 import { SyncPopover } from "./SyncPopover";
@@ -24,12 +25,21 @@ export function SyncFooter() {
     kind: "push" | "discard";
   } | null>(null);
   const now = useNow();
+  const status = useConflicts((s) => s.status);
+  // Host rows show a conflict icon from this list; it follows each vault's conflict count.
+  useEffect(() => {
+    for (const v of vaults) {
+      if (v.conflicts > 0) void loadConflicts(v.id);
+      else dropConflicts(v.id);
+    }
+  }, [vaults]);
   if (vaults.length === 0) return null;
   const target = vaults.find((v) => v.id === pop?.id);
   const asked = vaults.find((v) => v.id === ask?.id);
   const menuVault = vaults.find((v) => v.id === menu.openFor);
   const press = (v: VaultSummaryDto, b: LoudButton["id"], el: HTMLElement) => {
-    if (b === "review" || b === "resolve") openVault(v.id, "changes");
+    if (b === "review") openVault(v.id, "changes");
+    else if (b === "resolve") void openResolve(v.id);
     else if (b === "signin") void runSyncNow(v.id);
     else if (b === "discard") setAsk({ id: v.id, kind: "discard" });
     else setPop({ id: v.id, el });
@@ -93,6 +103,11 @@ export function SyncFooter() {
           </button>
         );
       })}
+      {status && (
+        <p role="status" className="sr">
+          {status}
+        </p>
+      )}
       {target && pop && (
         <SyncPopover
           vault={target}

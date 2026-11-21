@@ -592,11 +592,15 @@ const SYNC_AT: Record<string, [unknown, unknown]> = {
   signin: [{ type: "UpToDate" }, { type: "SignIn" }],
 };
 const SYNC_FOR: Record<string, string> = {
+  "sync-conflict-resolve": "conflict",
+  "sync-conflict-only": "conflict",
   "sync-popover": "pushfailed",
   "sync-popover-history": "history",
   "sync-confirm-push": "history",
   "sync-confirm-discard": "refused",
 };
+/** Task 18 (M3Conflicts): the Resolve conflict flyover over Hosts, whole host and conflicts only. */
+const CONFLICT = SCENE.startsWith("sync-conflict-");
 const SYNC_NOW = SYNC_AT[SYNC_FOR[SCENE] ?? SCENE.slice(5)] ?? SYNC_AT.uptodate;
 const TEAM = {
   id: "t1",
@@ -606,7 +610,7 @@ const TEAM = {
   state: SCENE.startsWith("sync-") ? SYNC_NOW?.[0] : MEMBER ? { type: "Paused" } : { type: "UpToDate" },
   attention: SCENE.startsWith("sync-") ? (SYNC_NOW?.[1] ?? null) : null,
   unverified: 2,
-  conflicts: 0,
+  conflicts: CONFLICT ? 1 : 0,
   read_only: SCENE.startsWith("join-"),
   joining:
     SCENE === "join-waiting" || SCENE.startsWith("join-nearby")
@@ -673,6 +677,60 @@ const FIRST_USE = {
   hosts: 14,
   secrets: 42,
 };
+const CONFLICT_PATH = "hosts/prod/databases/db-1.toml";
+const CONFLICT_HOSTS = [
+  host({ id: "h-team-db1", label: "db-1", hostname: "10.0.4.21", folder: ["prod", "databases"], vault_id: "t1" }),
+  host({ id: "h-team-db2", label: "db-2", hostname: "10.0.4.22", folder: ["prod", "databases"], vault_id: "t1" }),
+];
+const clock = (h: number, m: number) => {
+  const d = new Date();
+  d.setHours(h, m, 0, 0);
+  return Math.floor(d.getTime() / 1000);
+};
+const cfField = (key: string, label: string, mine: string, theirs: string, pos: number, secret = false) => ({
+  key,
+  label,
+  mine,
+  theirs,
+  secret,
+  editable: !secret,
+  pos,
+});
+const cfAuto = (key: string, label: string, value: string, from: string, pos: number) => ({
+  key,
+  label,
+  value,
+  from,
+  secret: false,
+  pos,
+});
+const CONFLICT_RESULTS: Record<string, unknown> = {
+  list_conflicts: [{ path: CONFLICT_PATH, label: "db-1", host_id: "h-team-db1" }],
+  conflict_detail: {
+    vault_id: "t1",
+    path: CONFLICT_PATH,
+    host_label: "db-1",
+    place: "Platform team / prod / databases / db-1",
+    whole_file: false,
+    fields: [
+      cfField("hostname", "Address", "10.0.4.20", "10.0.4.21", 1000),
+      cfField("jump", "Jump through", "bastion-eu", "bastion-eu › db-jump", 4000),
+      cfField("auth.secret", "Password", "changed", "changed", 6000, true),
+    ],
+    auto: [
+      cfAuto("label", "Name", "db-1", "same", 0),
+      cfAuto("port", "Port", "22", "theirs", 2000),
+      cfAuto("tags", "Tags", "postgres, replica", "both", 8000),
+      cfAuto("identity", "Identity", "prod-deploy", "you", 9000),
+    ],
+    mine_at: clock(17, 40),
+    theirs_by: "Priya",
+    theirs_at: clock(18, 2),
+    earlier_mine: [],
+    earlier_dropped: 0,
+    seen: "visual",
+  },
+};
 const V_RESULTS: Record<string, unknown> = {
   list_vaults: [
     {
@@ -698,7 +756,9 @@ const V_RESULTS: Record<string, unknown> = {
       vault_id: "t1",
       username: "deploy",
     }),
+    ...(CONFLICT ? CONFLICT_HOSTS : []),
   ],
+  ...(CONFLICT ? CONFLICT_RESULTS : {}),
   list_identities: [
     {
       id: "i-git",

@@ -18,6 +18,7 @@ vi.mock("../../bindings", () => ({
     listVaults: vi.fn(async () => []),
     vaultLoadErrors: vi.fn(async () => []),
     vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+    listConflicts: vi.fn(async () => [{ path: "hosts/prod/db-1.toml", label: "db-1", host_id: "h1" }]),
   },
   SYNC_EVENT: "sync-round",
 }));
@@ -86,8 +87,14 @@ it("untrusted_and_conflict_rows_are_loud_boxes_with_buttons", async () => {
   );
   expect(useVaultTab.getState().tab.id).toBe("t1");
   r.unmount();
-  show({ type: "Conflicts", paths: ["db-1"] });
-  expect(screen.getByRole("button", { name: "Resolve the conflict in db-1" })).toHaveTextContent("Resolve…");
+  show({ type: "Conflicts", paths: ["hosts/prod/db-1.toml"] });
+  const resolve = screen.getByRole("button", { name: "Resolve the conflict in db-1" });
+  expect(resolve).toHaveTextContent("Resolve…");
+  // Resolve… opens the conflict flyover on the first file waiting, not the Changes page.
+  await userEvent.click(resolve);
+  await waitFor(() =>
+    expect(useUi.getState().editor).toEqual({ kind: "conflict", vaultId: "t1", path: "hosts/prod/db-1.toml" }),
+  );
 });
 
 it("sign_in_box_offers_sync_now_and_it_runs", async () => {

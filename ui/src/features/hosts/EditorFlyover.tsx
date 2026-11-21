@@ -14,6 +14,7 @@ import { JoinVault, dropJoinPrefill } from "../vaults/join/JoinVault";
 import { ShareKeys } from "../settings/ShareKeys";
 import { AddDevice } from "../settings/AddDevice";
 import { ReplaceDevices } from "../vaults/members/ReplaceDevices";
+import { ResolveConflict } from "../vaults/conflicts/ResolveConflict";
 
 const close = () => requestEditor(null);
 const closeSaved = () => showEditor(null);
@@ -70,6 +71,7 @@ export function EditorFlyover() {
       {t?.kind === "replace" && (
         <ReplaceDevices key={seq} vaultId={t.vaultId} person={t.person} name={t.name} onClose={closeSaved} />
       )}
+      {t?.kind === "conflict" && <ResolveConflict key={seq} vaultId={t.vaultId} path={t.path} onClose={closeSaved} />}
       {ask && (
         <Confirm
           title={`Discard your changes to ${dirty ?? "this editor"}?`}

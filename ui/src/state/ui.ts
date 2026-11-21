@@ -56,7 +56,8 @@ export type EditorTarget =
   | { kind: "join" }
   | { kind: "share" }
   | { kind: "device" }
-  | { kind: "replace"; vaultId: string; person: string; name: string };
+  | { kind: "replace"; vaultId: string; person: string; name: string }
+  | { kind: "conflict"; vaultId: string; path: string };
 
 const RAIL_KEY = "hopkeel.rail.open";
 const OLD_KEY = "hopkeel.details.open";

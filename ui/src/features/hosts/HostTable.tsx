@@ -15,6 +15,7 @@ import { useShallow } from "zustand/shallow";
 import { runningByHost, useTunnels } from "../tunnels/store";
 import { openRunDialog } from "../snippets/runs";
 import { Icon, IconButton } from "../../app/icons";
+import { useConflicts } from "../vaults/conflicts/store";
 import { CUT_DESC, clipItems, clipKey, pasteShown, type HostClipboard } from "./clipboard";
 
 type Props = {
@@ -69,6 +70,8 @@ export function HostTable(p: Props) {
   const { hosts, view, connected, connecting = NONE, onSelectionChange } = p;
   const osCache = useOsCache((s) => s.entries);
   const running = useTunnels(useShallow((s) => runningByHost(s.rows)));
+  const byVault = useConflicts((s) => s.byVault);
+  const conflicted = new Set(Object.values(byVault).flatMap((l) => l.flatMap((c) => (c.host_id ? [c.host_id] : []))));
   const [sel, setSel] = useState<Set<string>>(new Set());
   const [focus, setFocus] = useState(0);
   /** The last row clicked or arrowed to; drives the details panel when nothing is selected. */
@@ -187,7 +190,8 @@ export function HostTable(p: Props) {
     ref: (el: HTMLElement | null) => {
       rows.current[i] = el;
     },
-    "aria-label": `${h.label}, ${route(h)}`,
+    "aria-label": `${h.label}, ${route(h)}${conflicted.has(h.id) ? ", conflict waits" : ""}`,
+    "data-host": h.id,
     "aria-selected": sel.has(h.id),
     // The rail's host when nothing is checked: drawn like a selected row.
     "aria-current": (!sel.size && current === h.id) || undefined,
@@ -233,6 +237,12 @@ export function HostTable(p: Props) {
       />
     );
   };
+  const conflict = (h: HostSummary) =>
+    conflicted.has(h.id) ? (
+      <span className="ht-conflict" role="img" aria-label="Conflict" title="Conflict: resolve to sync">
+        <Icon name="warn" />
+      </span>
+    ) : null;
   const tunnels = (h: HostSummary) => {
     const n = running[h.id];
     return n ? (
@@ -350,6 +360,7 @@ export function HostTable(p: Props) {
                     <span className="ht-label" title={h.label}>
                       {h.label}
                     </span>
+                    {conflict(h)}
                     {tunnels(h)}
                   </span>
                 </td>
@@ -371,6 +382,7 @@ export function HostTable(p: Props) {
                 {dot(h)}
                 <span className="ht-name">
                   {h.label}
+                  {conflict(h)}
                   {tunnels(h)}
                 </span>
                 {actions(h)}

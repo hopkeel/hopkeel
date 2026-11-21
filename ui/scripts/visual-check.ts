@@ -154,6 +154,9 @@ const SCENES: [string, number, number, string?][] = [
   ["sync-pushfailed", 1400, 820],
   ["sync-untrusted", 1400, 820],
   ["sync-conflict", 1400, 820],
+  // Task 18 (M3Conflicts): Resolve… opens the conflict flyover over Hosts, whole host and conflicts only.
+  ["sync-conflict-resolve", 1400, 820],
+  ["sync-conflict-only", 1400, 820],
   ["sync-paused", 1400, 820],
   ["sync-history", 1400, 820],
   ["sync-refused", 1400, 820],

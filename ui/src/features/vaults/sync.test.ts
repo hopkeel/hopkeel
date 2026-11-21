@@ -13,11 +13,13 @@ vi.mock("../../bindings", () => ({
     listVaults: vi.fn(async () => []),
     vaultLoadErrors: vi.fn(async () => []),
     vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+    listConflicts: vi.fn(async () => [{ path: "hosts/db-1.toml", label: "db-1", host_id: null }]),
   },
   SYNC_EVENT: "sync-round",
 }));
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
+import { useUi } from "../../state/ui";
 import { useNotices } from "../notify/store";
 import { onSyncEvent, runSyncNow, useSync } from "./sync";
 import { pushSyncSettings, setSyncSettings, useSyncSettings } from "./syncSettings";
@@ -70,7 +72,7 @@ it("events_update_the_footer_state_and_attention", () => {
   expect(useSync.getState().lastAt.t1).toBe(1_700_000_000);
 });
 
-it("review_and_conflicts_are_action_items_deduped_per_vault_and_resolved_when_clear", () => {
+it("review_and_conflicts_are_action_items_deduped_per_vault_and_resolved_when_clear", async () => {
   const review = ev({
     state: { type: "WaitingForReview", unverified: 2 },
     detail: "2 unverified changes in Platform team",
@@ -93,6 +95,11 @@ it("review_and_conflicts_are_action_items_deduped_per_vault_and_resolved_when_cl
     }),
   );
   expect(items().map((n) => n.actions[0]?.label)).toEqual(["Resolve…"]);
+  // Resolve… opens the conflict flyover on the first file waiting.
+  items()[0]?.actions[0]?.run();
+  await vi.waitFor(() =>
+    expect(useUi.getState().editor).toEqual({ kind: "conflict", vaultId: "t1", path: "hosts/db-1.toml" }),
+  );
   onSyncEvent(ev({}));
   expect(items()).toEqual([]);
 });

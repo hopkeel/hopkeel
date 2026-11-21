@@ -130,6 +130,15 @@ function sync(scene: string): Scene {
         click(`${POP} button`, "Push my version", () => done("[role=dialog] h2")(ready)),
       ),
     );
+  if (scene === "sync-conflict-resolve" || scene === "sync-conflict-only")
+    return foot((ready) =>
+      click(".v-foot .v-lb", "Resolve…", () =>
+        when(".flyover .cf-sec", () => {
+          if (scene === "sync-conflict-resolve") settled(ready);
+          else click(".flyover .cf-show button", "Conflicts only", () => settled(ready));
+        }),
+      ),
+    );
   if (scene === "sync-confirm-discard")
     return foot((ready) => click(".v-foot .v-lb", "Discard", () => done("[role=dialog] h2")(ready)));
   return foot(settled);

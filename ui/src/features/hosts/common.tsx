@@ -57,6 +57,27 @@ const focusBack = (mounted: HTMLElement | null) =>
   [useUi.getState().editorInvoker, mounted].find(reachable) ??
   document.getElementById(`tab-${useUi.getState().active}`);
 
+/** Keeps Tab inside the element handling the key: from the last focusable to the first, and back. */
+function wrapTab(e: globalThis.KeyboardEvent, box: HTMLElement) {
+  if (e.key !== "Tab") return;
+  const all = [
+    ...box.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), summary, [tabindex="0"]',
+    ),
+  ].filter((el) => !el.closest("[hidden]"));
+  const first = all[0];
+  const last = all[all.length - 1];
+  if (!first || !last) return;
+  const at = document.activeElement;
+  if (e.shiftKey && (at === first || at === box)) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && at === last) {
+    e.preventDefault();
+    first.focus();
+  }
+}
+
 /**
  * The editors' side flyover: docked right below the title bar, non-modal (no backdrop, no focus trap), so the list,
  * terminals and other tabs stay usable for copying. A plain region, not Base UI's Dialog: it sits in the layout so
@@ -68,9 +89,12 @@ export function Flyover({
   subtitle,
   onClose,
   footer,
+  trap,
   children,
 }: {
   title: string;
+  /** Tab and Shift+Tab stay inside (Resolve conflict: nothing else syncs until it is answered). */
+  trap?: boolean;
   /** Dim text after the title (the boards' path line: "clone from a URL"). */
   subtitle?: string;
   onClose: () => void;
@@ -92,8 +116,10 @@ export function Flyover({
   const dragFrom = useRef(width);
   // Latest onClose for the native Esc listener, which is bound once.
   const close = useRef(onClose);
+  const trapped = useRef(trap);
   useEffect(() => {
     close.current = onClose;
+    trapped.current = trap;
   });
 
   // Focus moves in on open and back to the invoking control on close; F6 swaps with the last place outside.
@@ -124,11 +150,14 @@ export function Flyover({
       close.current();
     };
     const el = box.current;
+    const onTab = (e: globalThis.KeyboardEvent) => trapped.current && el && wrapTab(e, el);
     el?.addEventListener("keydown", onEsc);
+    el?.addEventListener("keydown", onTab);
     window.addEventListener("focusin", onFocus);
     window.addEventListener("keydown", onKey);
     return () => {
       el?.removeEventListener("keydown", onEsc);
+      el?.removeEventListener("keydown", onTab);
       window.removeEventListener("focusin", onFocus);
       window.removeEventListener("keydown", onKey);
       focusBack(invoker)?.focus();
