@@ -9,7 +9,7 @@ mod sync_service;
 mod transfers;
 
 use commands::{
-    devices, edit, env_clip, ext, hosts, invites, keys, links, local, members, prompt, run,
+    devices, edit, env_clip, ext, hosts, invites, keys, links, local, members, nearby, prompt, run,
     session, sftp, snippets, sync, totp, tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
@@ -162,6 +162,10 @@ fn specta_builder() -> Builder<tauri::Wry> {
             devices::approve_pairing,
             devices::listed_team_vaults,
             devices::add_my_device,
+            nearby::get_nearby_setting,
+            nearby::put_nearby_setting,
+            nearby::start_nearby,
+            nearby::stop_nearby,
             links::pending_deep_link,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.
@@ -175,6 +179,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<members::ReencryptEvent>()
         .typ::<invites::JoinEvent>()
         .typ::<devices::PairingEvent>()
+        .typ::<nearby::NearbyEvent>()
         .typ::<vaults::RecoveryChangedEvent>()
         .typ::<links::LinkEvent>()
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
@@ -185,6 +190,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .constant("REENCRYPT_EVENT", members::REENCRYPT_EVENT)
         .constant("JOIN_EVENT", invites::JOIN_EVENT)
         .constant("PAIRING_EVENT", devices::PAIRING_EVENT)
+        .constant("NEARBY_EVENT", nearby::NEARBY_EVENT)
         .constant("RECOVERY_EVENT", vaults::RECOVERY_EVENT)
         .constant("LINK_EVENT", links::LINK_EVENT)
 }

@@ -145,6 +145,10 @@ const COMMANDS: &[&str] = &[
     "approve_pairing",
     "listed_team_vaults",
     "add_my_device",
+    "get_nearby_setting",
+    "put_nearby_setting",
+    "start_nearby",
+    "stop_nearby",
     "pending_deep_link",
 ];
 

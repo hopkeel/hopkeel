@@ -24,6 +24,7 @@ use hopkeel_core::change::Signer;
 use hopkeel_core::crypto::{KeyStore, PendingDevice};
 use hopkeel_core::invite;
 use hopkeel_core::model::{EntityId, KnownHostEntry};
+use hopkeel_core::nearby;
 use hopkeel_core::pairing::{self, Approval, Found, PairDevice, PairingCode, PairingKey};
 use hopkeel_core::store::{GitStore, VaultStore};
 use hopkeel_core::sync::transport::ApprovedSlot;
@@ -88,6 +89,36 @@ struct Held {
     bytes: Vec<u8>,
     device: PairDevice,
     key: Arc<PairingKey>,
+}
+
+/// What a request the typed code checks shows, and what is held of it for Approve: the same for
+/// one fetched from the remote and one received nearby (M3-R21).
+fn found_request(
+    code: &PairingCode,
+    key: &Arc<PairingKey>,
+    name: &str,
+    bytes: Vec<u8>,
+    r: pairing::Request,
+) -> Result<(String, PairingRequestDto, Held)> {
+    let id = pairing::request_id(name).unwrap_or_default().to_owned();
+    let dto = PairingRequestDto {
+        request_id: id.clone(),
+        digest: pairing::digest(&bytes),
+        words: pairing::words(code, &bytes)
+            .iter()
+            .map(|w| (*w).to_owned())
+            .collect(),
+        name: r.device.name.clone(),
+        os: r.device.os.clone(),
+        fingerprint: r.device.fingerprint()?,
+    };
+    let held = Held {
+        name: name.to_owned(),
+        bytes,
+        device: r.device,
+        key: key.clone(),
+    };
+    Ok((id, dto, held))
 }
 
 /// The new device's pairing in progress. Nothing of it is on disk but the clone: its keys become
@@ -930,6 +961,35 @@ impl AppState {
         .await
     }
 
+    /// Existing device (Add device, nearby): a pairing request received nearby, judged by the same
+    /// `match_request` as a fetched one and held beside those `find_pairing` found, so Approve
+    /// and its digest are unchanged (M3-R21).
+    pub(crate) fn receive_pairing(
+        &self,
+        code: &PairingCode,
+        key: &Arc<PairingKey>,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Option<PairingRequestDto> {
+        self.with(|_| Ok(())).ok()?;
+        let Found::Match(r) = pairing::match_request(name, &bytes, key, self.pairings.now()) else {
+            return None;
+        };
+        let (id, dto, held) = found_request(code, key, name, bytes, r).ok()?;
+        guard(&self.pairings.found).insert(id, held);
+        Some(dto)
+    }
+
+    /// New device (Pair this device, nearby): the request it pushed, as it goes nearby.
+    pub(crate) fn outgoing_pairing(&self) -> Result<(nearby::Password, Vec<u8>)> {
+        let m = guard(&self.pairings.mine);
+        let m = m.as_ref().ok_or_else(|| AppError::not_found("pairing"))?;
+        Ok((
+            nearby::Password::pairing(&m.key),
+            nearby::request_payload(&m.request, &m.bytes),
+        ))
+    }
+
     /// Existing device: the pairing requests on the personal vault's remote that `code` checks,
     /// with their compare words. Expired requests, junk, and approvals whose request is gone are
     /// deleted. Nothing is approved here.
@@ -977,27 +1037,9 @@ impl AppState {
                 match f {
                     Found::Match(r) => {
                         let bytes = bytes.clone().unwrap_or_default();
-                        let id = pairing::request_id(name).unwrap_or_default().to_owned();
-                        out.push(PairingRequestDto {
-                            request_id: id.clone(),
-                            digest: pairing::digest(&bytes),
-                            words: pairing::words(&code, &bytes)
-                                .iter()
-                                .map(|w| (*w).to_owned())
-                                .collect(),
-                            name: r.device.name.clone(),
-                            os: r.device.os.clone(),
-                            fingerprint: r.device.fingerprint()?,
-                        });
-                        found.insert(
-                            id,
-                            Held {
-                                name: name.clone(),
-                                bytes,
-                                device: r.device,
-                                key: key.clone(),
-                            },
-                        );
+                        let (id, dto, held) = found_request(&code, &key, name, bytes, r)?;
+                        out.push(dto);
+                        found.insert(id, held);
                     }
                     Found::Delete => {
                         let _ = remote.delete_ref(name);
@@ -1938,6 +1980,91 @@ mod tests {
         w.b.confirm_pairing(emitter(), fingerprint, true)
             .await
             .unwrap()
+    }
+
+    /// The bytes at a ref of bare remote `url`: the one file `push_ref` stored.
+    fn ref_bytes(url: &str, name: &str) -> Vec<u8> {
+        let dir = std::path::Path::new(url);
+        let blob = git(dir, &["ls-tree", name]);
+        let id = blob.split_whitespace().nth(2).unwrap().to_owned();
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(dir)
+            .args(["cat-file", "blob", &id])
+            .output()
+            .unwrap()
+            .stdout
+    }
+
+    /// Records the nearby events (the Pairing ones).
+    #[derive(Default)]
+    struct Near(Mutex<Vec<PairingRequestDto>>);
+
+    impl Emitter for Near {
+        fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
+        fn nearby(&self, e: &crate::commands::nearby::NearbyEvent) {
+            if let crate::commands::nearby::NearbyEvent::Pairing { request } = e {
+                guard(&self.0).push(request.clone());
+            }
+        }
+    }
+
+    /// The new device sends nearby exactly what it pushed; the existing device's Add device
+    /// listener holds it as `find_pairing` would (same words, digest), and the unchanged Approve,
+    /// bound to that digest, pairs it. A payload the code doesn't check, or a changed digest, is
+    /// refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nearby_pairing_payload_equals_repo_path_and_approves_unchanged() {
+        let w = world().await;
+        let started = start(&w.b, &w.purl).await;
+        let (_pw, payload) = w.b.outgoing_pairing().unwrap();
+        let (name, bytes) = nearby::read_request(&payload).unwrap();
+        assert_eq!(
+            bytes,
+            ref_bytes(&w.purl, &name),
+            "the repo path's exact bytes"
+        );
+
+        let code = PairingCode::parse(&started.code).unwrap();
+        let key = Arc::new(code.key().unwrap());
+        let rec = Arc::new(Near::default());
+        let mut listen = w.a.pairing_handler(rec.clone(), code.clone(), key.clone());
+        // Another code's key: not this pairing's request.
+        let other = PairingCode::generate();
+        let mut wrong =
+            w.a.pairing_handler(rec.clone(), other.clone(), Arc::new(other.key().unwrap()));
+        assert_eq!(wrong(&payload), None);
+        assert_eq!(listen(b"junk"), None);
+        assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
+        let got = guard(&rec.0).clone();
+        assert_eq!(got.len(), 1);
+        let req = got[0].clone();
+        assert_eq!(req.words, started.words);
+        assert_eq!(req.digest, pairing::digest(&bytes));
+        // The same as a find over the repo shows.
+        let found =
+            w.a.find_pairing(emitter(), started.code.clone())
+                .await
+                .unwrap();
+        assert_eq!(found.len(), 1);
+        assert_eq!(
+            (&found[0].request_id, &found[0].digest),
+            (&req.request_id, &req.digest)
+        );
+        let e =
+            w.a.approve_pairing(emitter(), req.request_id.clone(), "0".repeat(64), true)
+                .await
+                .unwrap_err();
+        assert_eq!(e.kind, "Conflict");
+        let done =
+            w.a.approve_pairing(emitter(), req.request_id, req.digest, true)
+                .await
+                .unwrap();
+        assert!(done.approved);
+        assert!(matches!(
+            w.b.pairing_status(emitter()).await.unwrap(),
+            PairingStatusDto::Approved { .. }
+        ));
     }
 
     /// The new device and the existing one show the same words and the new device's name and key;

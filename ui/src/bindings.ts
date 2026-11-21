@@ -281,6 +281,17 @@ export const commands = {
 	listedTeamVaults: (options?: InvokeOptions) => __TAURI_INVOKE<ListedVaultDto[]>("listed_team_vaults", undefined, options),
 	/**  Adds one of this person's devices to a vault that doesn't list it (an Approve missed it). */
 	addMyDevice: (vaultId: string, deviceId: string, options?: InvokeOptions) => __TAURI_INVOKE<DeviceVaultDto>("add_my_device", { vaultId, deviceId }, options),
+	/**  Settings › Devices › "Find nearby devices while pairing or inviting" (off by default). */
+	getNearbySetting: (options?: InvokeOptions) => __TAURI_INVOKE<boolean>("get_nearby_setting", undefined, options),
+	/**  Saves the setting on this device; off stops a running session. */
+	putNearbySetting: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("put_nearby_setting", { enabled }, options),
+	/**
+	 *  A screen opened (Invite…, Add device once the code is typed, Join while waiting, Pair this
+	 *  device): starts its nearby session. Events: `NEARBY_EVENT` (and `JOIN_EVENT` for an invite).
+	 */
+	startNearby: (screen: NearbyScreen, options?: InvokeOptions) => __TAURI_INVOKE<null>("start_nearby", { screen }, options),
+	/**  The screen closed or succeeded: the session stops. */
+	stopNearby: (options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_nearby", undefined, options),
 	/**  The pending `hopkeel://` link, resolved (`Locked` while locked: it waits). */
 	pendingDeepLink: (options?: InvokeOptions) => __TAURI_INVOKE<DeepLinkDto | null>("pending_deep_link", undefined, options),
 };
@@ -289,6 +300,8 @@ export const commands = {
 export const JOIN_EVENT = "join-request" as const;
 
 export const LINK_EVENT = "deep-link" as const;
+
+export const NEARBY_EVENT = "nearby" as const;
 
 export const PAIRING_EVENT = "pairing" as const;
 
@@ -904,6 +917,40 @@ export type MismatchDetails = {
 	/**  Where the blocking pins live, so the UI can say how to clear them. */
 	sources: PinSource[],
 };
+
+export type NearbyEnd = 
+/**  The request reached the other device (or, listening, one arrived). */
+"delivered" | 
+/**  Devices nearby had another code. */
+"wrong_code" | 
+/**  10 minutes passed. */
+"expired" | 
+/**  The screen closed (or another opened, or the app locked). */
+"stopped" | 
+/**  No network that carries discovery, or it could not start. */
+"failed";
+
+export type NearbyEvent = 
+/**  Requester: how many Hopkeel devices are advertising nearby. */
+{ type: "Found"; peers: number } | 
+/**
+ *  Add device: a request the typed code checks arrived nearby (as `find_pairing` returns
+ *  them). An invite's arrives as a `JoinEvent::Request`, as from a sync round.
+ */
+{ type: "Pairing"; request: PairingRequestDto } | 
+/**  The session ended. */
+{ type: "Ended"; why: NearbyEnd };
+
+/**  Which screen is open, with what its session needs. */
+export type NearbyScreen = 
+/**  Admin: an invite's dialog (advertises with the invite's `K(code)`). */
+{ screen: "Invite"; vault_id: string; invite_id: string } | 
+/**  Existing device: Add device, once the code is typed. */
+{ screen: "AddDevice"; code: string } | 
+/**  Invitee: waiting for approval after Join (sends the join request). */
+{ screen: "Join"; vault_id: string } | 
+/**  New device: Pair this device, while the code is shown (sends the pairing request). */
+{ screen: "PairThisDevice" };
 
 /**  The key a rotation generates. No `Debug`: it carries the passphrase (RS-10). */
 export type NewKeyForm = {

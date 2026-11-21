@@ -423,6 +423,8 @@ pub trait Emitter: Send + Sync {
     /// A join request was matched or withdrawn, or a join was approved or declined (M3-R20).
     fn join(&self, _e: &crate::commands::invites::JoinEvent) {}
     fn pairing(&self, _e: &crate::commands::devices::PairingEvent) {}
+    /// Nearby (M3-R21): devices found, a pairing request received nearby, a session's end.
+    fn nearby(&self, _e: &crate::commands::nearby::NearbyEvent) {}
     /// A sync round applied another device's change to this person's recovery key.
     fn recovery_changed(&self, _e: &crate::commands::vaults::RecoveryChangedEvent) {}
     /// The emitter beneath a per-attempt wrapper, for work that outlives the attempt (a host's
@@ -477,6 +479,8 @@ pub struct AppState {
     pub joins: crate::commands::invites::Joins,
     /// Pairing requests found by a typed code, and this device's own pairing; lock drops them.
     pub pairings: crate::commands::devices::Pairings,
+    /// The running nearby session and the join request kept for it (M3-R21); lock drops them.
+    pub nearby: crate::commands::nearby::Nearby,
     /// The latest `hopkeel://` link, parsed, waiting for the UI (behind unlock).
     pub links: crate::commands::links::Links,
     #[cfg(test)]
@@ -556,6 +560,7 @@ impl AppState {
             reencrypts: Default::default(),
             joins: Default::default(),
             pairings: Default::default(),
+            nearby: Default::default(),
             links: Default::default(),
             #[cfg(test)]
             hooks: test_support::Hooks::default(),

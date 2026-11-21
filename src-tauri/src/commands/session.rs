@@ -900,6 +900,9 @@ impl Emitter for AppEmitter {
     fn recovery_changed(&self, e: &super::vaults::RecoveryChangedEvent) {
         let _ = self.0.emit(super::vaults::RECOVERY_EVENT, e);
     }
+    fn nearby(&self, e: &super::nearby::NearbyEvent) {
+        let _ = self.0.emit(super::nearby::NEARBY_EVENT, e);
+    }
 }
 
 #[tauri::command]

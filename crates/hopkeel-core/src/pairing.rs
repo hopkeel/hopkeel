@@ -108,6 +108,10 @@ impl PairingCode {
 pub struct PairingKey(Zeroizing<[u8; 32]>);
 
 impl PairingKey {
+    /// The key itself, for the nearby channel's password (M3-R21).
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
     fn mac(&self, body: &[u8]) -> Result<HmacSha256> {
         let mut m =
             HmacSha256::new_from_slice(&*self.0).map_err(|e| CoreError::Crypto(e.to_string()))?;

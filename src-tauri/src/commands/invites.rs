@@ -41,7 +41,7 @@ struct InviteFile {
 }
 
 /// A missing file holds no invites; one that does not parse is an error (never reset).
-fn load(path: &Path) -> Result<Vec<Invite>> {
+pub(crate) fn load(path: &Path) -> Result<Vec<Invite>> {
     match std::fs::read_to_string(path) {
         Ok(t) => toml::from_str::<InviteFile>(&t)
             .map(|f| f.invites)
@@ -82,7 +82,7 @@ fn save(path: &Path, invites: &[Invite]) -> Result<()> {
     Ok(())
 }
 
-fn now() -> i64 {
+pub(crate) fn now() -> i64 {
     i64::from(crate::sync_service::now_secs())
 }
 
@@ -368,26 +368,10 @@ pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
         };
         match m {
             Match::Invite(i, req) => {
-                let inv = &mine[i];
-                let mut matched = guard(&s.joins.matched);
-                if matched.contains_key(&name) {
-                    continue;
+                let bytes = bytes.unwrap_or_default();
+                if let Some(e) = hold(s, vault, v.name(), mine[i].id, name, bytes, req.bundle) {
+                    s.joins.tell(e);
                 }
-                s.joins.tell(JoinEvent::Request {
-                    vault_id: vault.to_string(),
-                    vault_name: v.name().to_owned(),
-                    invite_id: inv.id.to_string(),
-                    request: request_dto(&name, &req.bundle),
-                });
-                matched.insert(
-                    name,
-                    Held {
-                        vault,
-                        invite: inv.id,
-                        bytes: bytes.unwrap_or_default(),
-                        bundle: req.bundle,
-                    },
-                );
             }
             // An approved request goes only once its approval is pushed (above).
             Match::Delete if mine.iter().any(|i| i.request.as_deref() == Some(&name)) => {}
@@ -397,6 +381,39 @@ pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
             Match::Ignore => {}
         }
     }
+}
+
+/// Holds a matched request for Approve (once per ref) and returns its Request event: the same
+/// for a request fetched from the remote and one received nearby (M3-R21).
+fn hold(
+    s: &AppState,
+    vault: EntityId,
+    vault_name: &str,
+    invite: EntityId,
+    name: String,
+    bytes: Vec<u8>,
+    bundle: KeyBundle,
+) -> Option<JoinEvent> {
+    let mut matched = guard(&s.joins.matched);
+    if matched.contains_key(&name) {
+        return None;
+    }
+    let e = JoinEvent::Request {
+        vault_id: vault.to_string(),
+        vault_name: vault_name.to_owned(),
+        invite_id: invite.to_string(),
+        request: request_dto(&name, &bundle),
+    };
+    matched.insert(
+        name,
+        Held {
+            vault,
+            invite,
+            bytes,
+            bundle,
+        },
+    );
+    Some(e)
 }
 
 /// Drops the held requests of `vault` that `gone` picks, each with a Withdrawn event.
@@ -468,6 +485,37 @@ fn joiner_check<P: SyncProvider<Store = GitStore>>(
 }
 
 impl AppState {
+    /// A join request received nearby for invite `invite` of `vault` (M3-R21): judged by the
+    /// same `match_request` as a fetched one against that invite alone, and held the same way.
+    /// The next round's Withdrawn rules apply to it unchanged.
+    pub(crate) fn receive_join(
+        &self,
+        vault: EntityId,
+        invite: EntityId,
+        name: &str,
+        bytes: Vec<u8>,
+    ) -> Option<JoinEvent> {
+        let vault_name = self
+            .with(|u| Ok(u.vaults.get(vault).map(|o| o.vault.name().to_owned())))
+            .ok()??;
+        let inv = load(&self.paths.invites)
+            .ok()?
+            .into_iter()
+            .find(|i| i.id == invite && i.vault == vault)?;
+        match invite::match_request(name, &bytes, std::slice::from_ref(&inv), now()) {
+            Match::Invite(_, req) => hold(
+                self,
+                vault,
+                &vault_name,
+                inv.id,
+                name.to_owned(),
+                bytes,
+                req.bundle,
+            ),
+            _ => None,
+        }
+    }
+
     /// A new invite to team vault `vault_id` with folder access `rules` (as a member). Only an
     /// admin (checked in the core). The code and text come back once and are never stored.
     pub fn create_invite(
@@ -753,20 +801,28 @@ impl AppState {
         if !member {
             // scrypt (K(code)) is blocking work: off the async thread with the bundle.
             let code = invite.code.clone();
-            let (name, bytes) = blocking(self, move |s| {
+            let (name, bytes, key) = blocking(self, move |s| {
                 let bundle = s.with(|u| my_bundle(u))?;
-                Ok(invite::join_request(&bundle, &code, now())?)
+                let (name, bytes) = invite::join_request(&bundle, &code, now())?;
+                Ok((name, bytes, code.key()?))
             })
             .await?;
             let ctx = self
                 .transport(emitter, &url, &signin, ca, true, &helper)
                 .await?;
-            let pushed = name.clone();
+            let (pushed, sent) = (name.clone(), bytes.clone());
             blocking(self, move |_| {
                 let store = GitStore::open(&dir)?;
                 Ok(GitRemote::new(ctx).push_ref(&store, &name, &bytes)?)
             })
             .await?;
+            // Kept to send nearby: exactly what was pushed (M3-R21).
+            *guard(&self.nearby.join) = Some(super::nearby::OutgoingJoin {
+                vault: id,
+                name: pushed.clone(),
+                bytes: sent,
+                key: Arc::new(key),
+            });
             request = Some(pushed);
         }
         blocking(self, move |s| {
@@ -1011,6 +1067,68 @@ mod tests {
 
     fn members(w: &World) -> usize {
         w.a.list_members(&w.vid).unwrap().members.len()
+    }
+
+    /// The bytes at a ref of bare remote `url`: the one file `push_ref` stored.
+    fn ref_bytes(url: &str, name: &str) -> Vec<u8> {
+        let blob = git(url, &["ls-tree", name]);
+        let id = blob.split_whitespace().nth(2).unwrap().to_owned();
+        std::process::Command::new("git")
+            .args(["-C", url, "cat-file", "blob", &id])
+            .output()
+            .unwrap()
+            .stdout
+    }
+
+    /// Ben sends nearby exactly the join request he pushed; Ana's invite listener holds it as her
+    /// round would (one Request, same digest), the round after adds no second one, and the
+    /// unchanged Approve, bound to that digest, adds him. Junk, or another invite's listener,
+    /// refuses it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nearby_join_payload_equals_repo_path_and_approves_unchanged() {
+        let (_r, url) = bare();
+        let (_da, a) = app().await;
+        let v = a
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let id = parse_id(&v.id).unwrap();
+        let made = a.create_invite(&v.id, &[]).unwrap();
+        let other = a.create_invite(&v.id, &[]).unwrap();
+        let (_db, b) = app().await;
+        b.join_vault(
+            emitter(),
+            text_for(&url, &fp_of(&a), &made.code),
+            AuthDto::Agent,
+            None,
+        )
+        .await
+        .unwrap();
+        let (_pw, payload) = b.outgoing_join(id).unwrap();
+        let (name, bytes) = hopkeel_core::nearby::read_request(&payload).unwrap();
+        assert_eq!(bytes, ref_bytes(&url, &name), "the repo path's exact bytes");
+
+        let rec = Arc::new(Rec::default());
+        let inv = parse_id(&made.id).unwrap();
+        let mut wrong = a.join_handler(rec.clone(), id, parse_id(&other.id).unwrap());
+        assert_eq!(wrong(&payload), None);
+        let mut listen = a.join_handler(rec.clone(), id, inv);
+        assert_eq!(listen(b"junk"), None);
+        assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
+        let reqs = rec.requests();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].0, made.id);
+        let r = reqs[0].1.clone();
+        // Ana's round finds the same ref on the remote: held already, no second card.
+        round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
+        assert_eq!(rec.requests().len(), 1);
+        assert_eq!(a.list_invites(&v.id).unwrap()[0].requests, vec![r.clone()]);
+        let bad = a
+            .approve_join(emitter(), &v.id, &made.id, &r.request_id, "00", true)
+            .unwrap_err();
+        assert_eq!(bad.kind, "Conflict");
+        approve(&a, &v.id, &made.id, &r).unwrap();
+        assert_eq!(a.list_members(&v.id).unwrap().members.len(), 2);
     }
 
     /// Ana invites; Ben joins with the invite (a wrong admin pin stops first); Ana's next round

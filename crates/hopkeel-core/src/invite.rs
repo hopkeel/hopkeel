@@ -99,6 +99,10 @@ impl InviteCode {
 pub struct InviteKey(Zeroizing<[u8; 32]>);
 
 impl InviteKey {
+    /// The key itself, for the nearby channel's password (M3-R21).
+    pub(crate) fn bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
     pub fn to_hex(&self) -> String {
         data_encoding::HEXLOWER.encode(&*self.0)
     }

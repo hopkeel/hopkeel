@@ -10,6 +10,7 @@ pub mod keys;
 pub mod links;
 pub mod local;
 pub mod members;
+pub mod nearby;
 pub mod prompt;
 pub mod run;
 pub mod session;

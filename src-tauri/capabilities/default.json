@@ -159,6 +159,10 @@
     "allow-approve-pairing",
     "allow-listed-team-vaults",
     "allow-add-my-device",
+    "allow-get-nearby-setting",
+    "allow-put-nearby-setting",
+    "allow-start-nearby",
+    "allow-stop-nearby",
     "allow-pending-deep-link"
   ]
 }
