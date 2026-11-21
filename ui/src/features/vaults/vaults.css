@@ -537,6 +537,7 @@
 .v-chip {
   display: inline-flex;
   align-items: center;
+  gap: 4px;
   height: 20px;
   box-sizing: border-box;
   padding: 0 7px;
@@ -608,4 +609,34 @@
 .v-re-acts {
   display: flex;
   gap: 8px;
+}
+/* A warning row under a page header (M3Recovery 3, 7): shape, text, then text buttons. */
+.v-nrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border: 1px solid var(--warning-line);
+  border-radius: 8px;
+  background: var(--notice-bg);
+  font-size: 13px;
+}
+.v-nrow > .icon {
+  flex-shrink: 0;
+  color: var(--warning);
+}
+.v-nrow-t {
+  flex: 1;
+  min-width: 0;
+}
+.v-nrow-a {
+  display: flex;
+  gap: 14px;
+  flex-shrink: 0;
+}
+.v-nrow-a .link-btn {
+  font-weight: 600;
+}
+.v-nrow-a .link-btn.plain {
+  color: var(--text);
 }

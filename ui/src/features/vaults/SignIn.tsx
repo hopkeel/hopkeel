@@ -49,7 +49,15 @@ export function SignIn({
   value,
   onChange,
   tokenError,
-}: Readonly<{ url: string; value: SignInValue; onChange: (v: SignInValue) => void; tokenError?: string | null }>) {
+  noIdentity,
+}: Readonly<{
+  url: string;
+  value: SignInValue;
+  onChange: (v: SignInValue) => void;
+  tokenError?: string | null;
+  /** Before setup there is no Keychain: ssh signs in with the agent only. */
+  noIdentity?: boolean;
+}>) {
   const identities = useHosts((s) => s.identities).filter((i) => i.auth_type === "key");
   const [shown, setShown] = useState(false);
   const id = useId();
@@ -58,17 +66,19 @@ export function SignIn({
   return (
     <div className="v-signin">
       <div className="seg" role="radiogroup" aria-label="Sign in with">
-        {CHOICES[isHttps(url) ? "https" : "ssh"].map(([c, label]) => (
-          <button
-            key={c}
-            type="button"
-            role="radio"
-            aria-checked={choice === c}
-            onClick={() => onChange({ ...value, choice: c })}
-          >
-            {label}
-          </button>
-        ))}
+        {CHOICES[isHttps(url) ? "https" : "ssh"]
+          .filter(([c]) => !noIdentity || c !== "identity")
+          .map(([c, label]) => (
+            <button
+              key={c}
+              type="button"
+              role="radio"
+              aria-checked={choice === c}
+              onClick={() => onChange({ ...value, choice: c })}
+            >
+              {label}
+            </button>
+          ))}
       </div>
       {choice === "identity" && (
         <label>

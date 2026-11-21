@@ -25,7 +25,14 @@ export function Settings() {
   const [section, setSection] = useState<Section>("General");
   // Another view asked for a section (Local terminal, Change passphrase): show its page first (adjusted during render).
   const focus = useUi((s) => s.settingsFocus);
-  const wanted = { local: "General", passphrase: "Security", extensions: "Extensions", vaults: "Vaults" } as const;
+  const wanted = {
+    local: "General",
+    passphrase: "Security",
+    extensions: "Extensions",
+    vaults: "Vaults",
+    devices: "Devices",
+    regenerate: "Devices",
+  } as const;
   const want = focus ? wanted[focus] : null;
   if (want && section !== want) setSection(want);
   return (

@@ -52,6 +52,8 @@ export async function runSyncNow(id: string): Promise<void> {
 /** The failed round's `Sync now` takes the user to the vault's changes; Review and Resolve… land on the same section. */
 const toChanges = (id: string) => () => openDeepLink({ vault: { id, section: "changes" } });
 
+const UNRELATED = /unrelated history/;
+
 /** Footer state, then the notices each round raises: one keyed action item per vault for review, conflicts and sign-in
  * (a repeated round never stacks a second), one notice per distinct error, and a notice for applied changes. Offline
  * is never a notice. */
@@ -100,7 +102,8 @@ export function onSyncEvent(ev: SyncEvent) {
       ...base,
       key: k.history,
       kind: "action",
-      title: `Remote history rewritten in ${brief(name)}`,
+      // A recovered device refusing the old history names why (Task 15r): its text, not the generic one.
+      title: UNRELATED.test(ev.detail) ? brief(ev.detail) : `Remote history rewritten in ${brief(name)}`,
       link: { vault: { id, section: "overview" } },
       place: `${name} › Overview`,
       actions: [{ label: "What now?", primary: true, run: toOverview }],

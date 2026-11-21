@@ -1,11 +1,52 @@
-import { useState, type FormEvent } from "react";
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useState, type FormEvent } from "react";
 import { isAppError } from "../../app/guards";
-import { commands } from "../../bindings";
+import { LINK_EVENT, commands, type DeepLinkDto } from "../../bindings";
+import { PairThisDevice } from "../onboarding/PairThisDevice";
 import { GateMark } from "./GateMark";
 import { LABELS, length, MIN, StrengthMeter, strength } from "./passphrase";
 import "./unlock.css";
 
-export function SetupScreen({ onDone }: { onDone: (recoveryKey: string) => void }) {
+type PairLink = { url: string; ca: string | null } | null;
+
+/** The start screen: set up Hopkeel here, or pair this device with the Hopkeel on another one. A `hopkeel://pair` link
+ * opens Pair this device prefilled behind it (nothing starts until the person presses Start pairing). */
+export function SetupScreen({ onDone, onPaired }: { onDone: (recoveryKey: string) => void; onPaired: () => void }) {
+  const [pair, setPair] = useState<{ link: PairLink } | null>(null);
+  const [note, setNote] = useState<string | null>(null);
+  useEffect(() => {
+    const show = (l: DeepLinkDto | null) => {
+      if (l?.type === "Pair") setPair({ link: { url: l.url, ca: l.ca } });
+    };
+    // Other links wait behind setup (the backend keeps them); only a pair link is taken here.
+    const take = () => void commands.pendingDeepLink().then(show, () => {});
+    take();
+    const un = listen<unknown>(LINK_EVENT, take).catch(() => null);
+    return () => void un.then((f) => f?.());
+  }, []);
+  if (pair)
+    return (
+      <PairThisDevice
+        link={pair.link}
+        onPaired={onPaired}
+        onExit={(n) => {
+          setPair(null);
+          setNote(n);
+        }}
+      />
+    );
+  return <Setup onDone={onDone} note={note} onPair={() => setPair({ link: null })} />;
+}
+
+function Setup({
+  onDone,
+  note,
+  onPair,
+}: {
+  onDone: (recoveryKey: string) => void;
+  note: string | null;
+  onPair: () => void;
+}) {
   const [pass, setPass] = useState("");
   const [again, setAgain] = useState("");
   // The OS hostname needs a Tauri plugin we have no permission for; left empty on purpose.
@@ -63,6 +104,17 @@ export function SetupScreen({ onDone }: { onDone: (recoveryKey: string) => void 
         <button className="btn btn-primary" type="submit" disabled={busy}>
           Create vault
         </button>
+        {note && (
+          <p role="status" className="err">
+            {note}
+          </p>
+        )}
+        <p className="pair-link">
+          Already use Hopkeel on another device?{" "}
+          <button type="button" className="link-btn" onClick={onPair}>
+            Pair this device
+          </button>
+        </p>
       </form>
     </main>
   );

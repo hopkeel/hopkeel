@@ -5,10 +5,12 @@ import { beforeEach, expect, it, vi } from "vitest";
 const appStatus = vi.fn(),
   setup = vi.fn();
 vi.mock("../bindings", () => ({
+  LINK_EVENT: "deep-link",
   commands: {
     localInfo: async () => ({ os: null, shell: "/bin/sh", home: "/home/me" }),
     appStatus: () => appStatus(),
     setup: (p: string, d: string) => setup(p, d),
+    pendingDeepLink: async () => null,
   },
 }));
 vi.mock("../features/prompts/PromptHost", () => ({ PromptHost: () => null }));

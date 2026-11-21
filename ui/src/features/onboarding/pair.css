@@ -1,0 +1,60 @@
+/* Pair this device (M3Pairing new device, M3Recovery 8). */
+.pair-card {
+  width: min(560px, 100%);
+}
+.pair-code {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+.pair-code-t {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pair-big {
+  font-size: 28px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+}
+.card .pair-wait {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  color: var(--text);
+}
+.pair-ring {
+  width: 10px;
+  height: 10px;
+  border: 2px solid var(--accent);
+  border-radius: 50%;
+}
+.card .row.pair-center {
+  justify-content: center;
+}
+.card .row.pair-end {
+  justify-content: flex-end;
+}
+.pair-who {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  margin: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.pair-who dt,
+.pair-who dd {
+  margin: 0;
+  padding: 10px 12px;
+}
+.pair-who dt {
+  color: var(--text-dim);
+}
+.pair-who dt:not(:first-of-type),
+.pair-who dt:not(:first-of-type) + dd {
+  border-top: 1px solid var(--border);
+}
+.pair-link {
+  align-self: center;
+}

@@ -39,7 +39,11 @@ export function LinkHost() {
           setNote(null);
           return setConnect(l);
         case "Pair":
-          return setNote({ title: "Pairing a device", detail: "Pairing arrives in a later update of Hopkeel." });
+          // Pairing starts on the new computer's start screen; here it only explains (nothing is cloned).
+          return setNote({
+            title: "This computer is already set up",
+            detail: "Open the pair link on the new computer. To approve it here, use Settings › Devices › Add device.",
+          });
         case "Notice":
           setConnect(null);
           return setNote(noteOf(l.message));

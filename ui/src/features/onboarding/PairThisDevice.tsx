@@ -1,0 +1,224 @@
+import { useEffect, useRef, useState } from "react";
+import { commands, type ListedVaultDto, type PairingStartedDto } from "../../bindings";
+import { isAppError } from "../../app/guards";
+import { errText } from "../../state/hosts";
+import { ScanCode } from "../settings/TwoStepSetupPanel";
+import { PairForm, type PairStart } from "./PairForm";
+import "../settings/settings.css";
+import "../vaults/vaults.css";
+import "../unlock/unlock.css";
+import "./pair.css";
+
+const POLL_MS = 3000;
+type Step =
+  | { s: "form"; err: string | null }
+  | { s: "code"; started: PairingStartedDto }
+  | { s: "check"; name: string; fingerprint: string }
+  | { s: "done"; name: string; vaults: ListedVaultDto[] }
+  | { s: "expired" };
+
+const left = (expires: number, now: number) => {
+  const s = Math.max(0, expires - Math.floor(now / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+};
+
+/**
+ * Pair this device (M3Pairing new device, M3Recovery 8), from the start screen: sign in to the personal vault's remote,
+ * show the code (and its QR code) and the six words, wait for one of the person's devices to approve, then check who
+ * approved before anything is trusted. Cancel, a mismatch or expiry go back to the start screen; this device never
+ * makes or shows a recovery key (it takes the person's). The passphrase stays in this component only while the flow
+ * is open, so "Show a new code" can start again.
+ */
+export function PairThisDevice({
+  link,
+  onPaired,
+  onExit,
+}: Readonly<{
+  link: { url: string; ca: string | null } | null;
+  onPaired: () => void;
+  onExit: (note: string | null) => void;
+}>) {
+  const [step, setStep] = useState<Step>({ s: "form", err: null });
+  const [busy, setBusy] = useState(false);
+  const [held, setHeld] = useState<PairStart | null>(null);
+  const [now, setNow] = useState(Date.now);
+  // A pairing still open when this goes (unmount, lock): its request and clone go too.
+  const open = useRef(false);
+  useEffect(
+    () => () => {
+      if (open.current) void commands.cancelPairing().catch(() => {});
+    },
+    [],
+  );
+
+  // Waiting: ask the remote every few seconds; the countdown ticks each second.
+  const waiting = step.s === "code";
+  useEffect(() => {
+    if (!waiting) return;
+    let live = true;
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    const poll = setInterval(() => {
+      commands.pairingStatus().then(
+        (st) => {
+          if (!live) return;
+          if (st.state === "approved") setStep({ s: "check", name: st.name, fingerprint: st.fingerprint });
+          else if (st.state === "expired") {
+            open.current = false;
+            setStep({ s: "expired" });
+          }
+        },
+        () => {}, // offline for a moment: the next poll tries again
+      );
+    }, POLL_MS);
+    return () => {
+      live = false;
+      clearInterval(tick);
+      clearInterval(poll);
+    };
+  }, [waiting]);
+
+  async function begin(s: PairStart) {
+    setHeld(s);
+    setBusy(true);
+    try {
+      const started = await commands.startPairing(s.passphrase, s.deviceName, s.form);
+      open.current = true;
+      setNow(Date.now());
+      setStep({ s: "code", started });
+    } catch (e) {
+      setStep({ s: "form", err: errText(e) });
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function cancel(note: string | null) {
+    open.current = false;
+    setHeld(null);
+    await commands.cancelPairing().catch(() => {});
+    onExit(note);
+  }
+  async function matches(fingerprint: string, name: string) {
+    setBusy(true);
+    try {
+      const vaults = await commands.confirmPairing(fingerprint, true);
+      open.current = false;
+      setHeld(null);
+      setStep({ s: "done", name, vaults });
+    } catch (e) {
+      const note = isAppError(e) && e.kind === "PinMismatch" ? "Pairing stopped: " + e.message : errText(e);
+      await cancel(`${note}. Nothing was trusted on this computer.`);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  let body;
+  if (step.s === "form")
+    body = (
+      <PairForm
+        link={link}
+        busy={busy}
+        err={step.err}
+        onStart={(s) => void begin(s)}
+        onBack={() => void cancel(null)}
+      />
+    );
+  else if (step.s === "code") {
+    const st = step.started;
+    body = (
+      <section className="card pair-card" aria-labelledby="pair-code-h">
+        <h1 id="pair-code-h">Add this computer to your Hopkeel</h1>
+        <p>
+          Personal vault remote reached: <span className="mono">{held?.form.url}</span>
+        </p>
+        <div className="pair-code">
+          <ScanCode width={st.qr_width} dark={st.qr_dark} label={`Pairing code ${st.code}`} />
+          <div className="pair-code-t">
+            <span className="dim small">On one of your devices: Settings › Devices › Add device</span>
+            <span className="pair-big mono" aria-label="Pairing code">
+              {st.code}
+            </span>
+            <span className="dim small">Expires in {left(st.expires, now)}</span>
+            <span className="dim small">Words to compare</span>
+            <span className="mono" aria-label="Words to compare">
+              {st.words.join(" · ")}
+            </span>
+          </div>
+        </div>
+        <p role="status" className="pair-wait">
+          <span className="pair-ring" aria-hidden="true" />
+          Waiting for approval…
+        </p>
+        <div className="row pair-center">
+          <button className="btn" type="button" onClick={() => void cancel(null)}>
+            Cancel
+          </button>
+        </div>
+      </section>
+    );
+  } else if (step.s === "check")
+    body = (
+      <section className="card pair-card" aria-labelledby="pair-check-h">
+        <h1 id="pair-check-h">Check who approved this computer</h1>
+        <dl className="pair-who">
+          <dt>Approved by</dt>
+          <dd>{step.name}</dd>
+          <dt>Fingerprint</dt>
+          <dd className="mono">{step.fingerprint}</dd>
+        </dl>
+        <p>Check this matches Settings › Devices on {step.name}.</p>
+        <div className="row pair-end">
+          <button
+            className="btn btn-danger"
+            type="button"
+            disabled={busy}
+            onClick={() => void cancel("It didn't match, so pairing stopped. Nothing was trusted on this computer.")}
+          >
+            It doesn't match
+          </button>
+          <button
+            className="btn btn-primary"
+            type="button"
+            disabled={busy}
+            onClick={() => void matches(step.fingerprint, step.name)}
+          >
+            It matches
+          </button>
+        </div>
+      </section>
+    );
+  else if (step.s === "done")
+    body = (
+      <section className="card pair-card" aria-labelledby="pair-done-h">
+        <h1 id="pair-done-h">Paired with {step.name}</h1>
+        <p role="status">Your personal vault syncs to this computer. Hosts appear as it unlocks.</p>
+        {step.vaults.length > 0 && (
+          <p>Team vaults to sign in to (Settings › Vaults): {step.vaults.map((v) => v.name).join(", ")}.</p>
+        )}
+        <button className="btn btn-primary" type="button" autoFocus onClick={onPaired}>
+          Continue
+        </button>
+      </section>
+    );
+  else
+    body = (
+      <section className="card pair-card" aria-labelledby="pair-exp-h">
+        <h1 id="pair-exp-h">This code expired</h1>
+        <p role="alert">Codes last 10 minutes. Nothing was approved.</p>
+        <div className="row">
+          <button
+            className="btn btn-primary"
+            type="button"
+            disabled={busy || !held}
+            onClick={() => held && void begin(held)}
+          >
+            Show a new code
+          </button>
+          <button className="btn" type="button" onClick={() => void cancel(null)}>
+            Back
+          </button>
+        </div>
+      </section>
+    );
+  return <main className="gate">{body}</main>;
+}

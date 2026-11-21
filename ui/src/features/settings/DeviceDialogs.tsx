@@ -1,0 +1,179 @@
+import { useState, type FormEvent } from "react";
+import { commands, type DeviceDto, type DeviceVaultDto, type RevokedDto } from "../../bindings";
+import { Icon } from "../../app/icons";
+import { errText } from "../../state/hosts";
+import { Modal } from "../hosts/common";
+import { VaultRows } from "./VaultRows";
+
+/** "Personal and Platform team", "A, B and C". */
+export const andList = (names: readonly string[]) =>
+  names.length < 2 ? (names[0] ?? "") : `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]}`;
+
+/** Rename… (M3Recovery 6): the name is a label only; every vault that lists the device gets it. */
+export function RenameDevice({
+  device,
+  onClose,
+  onDone,
+}: Readonly<{ device: DeviceDto; onClose: () => void; onDone: () => void }>) {
+  const [name, setName] = useState(device.name);
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [failed, setFailed] = useState<DeviceVaultDto[] | null>(null);
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy || !name.trim()) return;
+    setBusy(true);
+    setErr(null);
+    try {
+      const rows = await commands.renameDevice(device.id, name.trim());
+      onDone();
+      if (rows.some((r) => r.error)) setFailed(rows);
+      else onClose();
+    } catch (x) {
+      setErr(errText(x));
+    } finally {
+      setBusy(false);
+    }
+  }
+  if (failed)
+    return (
+      <Modal title={`Renamed ${device.name}`} onClose={onClose}>
+        <p>Some vaults didn't take the new name. Rename it again once they're reachable.</p>
+        <VaultRows rows={failed} />
+        <div className="dlg-actions">
+          <button type="button" className="btn btn-primary" onClick={onClose}>
+            Close
+          </button>
+        </div>
+      </Modal>
+    );
+  return (
+    <Modal title={`Rename ${device.name}`} onClose={onClose}>
+      <form className="dv-form" onSubmit={(e) => void submit(e)}>
+        <label>
+          Device name
+          <input value={name} autoFocus onChange={(e) => setName(e.target.value)} />
+        </label>
+        <span className="dim small">Other devices see the new name. The key stays the same.</span>
+        {err && (
+          <p role="alert" className="err">
+            {err}
+          </p>
+        )}
+        <div className="dlg-actions">
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={busy || !name.trim()}>
+            Rename
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}
+
+/** Revoke… (M3Devices B): removes the device from every vault, re-encrypted without it, and lists what it could read
+ * to rotate (git history keeps it). If the revoked device set this person's recovery key anywhere, the result leads
+ * straight into making a new one. */
+export function RevokeDevice({
+  device,
+  vaults,
+  onClose,
+  onDone,
+  onRegenerate,
+}: Readonly<{
+  device: DeviceDto;
+  vaults: readonly string[];
+  onClose: () => void;
+  onDone: () => void;
+  onRegenerate: () => void;
+}>) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const [done, setDone] = useState<RevokedDto | null>(null);
+  const who = device.name;
+  async function revoke() {
+    setBusy(true);
+    setErr(null);
+    try {
+      setDone(await commands.revokeDevice(device.id));
+      onDone();
+    } catch (x) {
+      setErr(errText(x));
+    } finally {
+      setBusy(false);
+    }
+  }
+  const setBy = done?.vaults.filter((v) => v.recovery_set_by_revoked) ?? [];
+  if (done)
+    return (
+      <Modal title={`${who} revoked`} onClose={setBy.length ? onRegenerate : onClose}>
+        <VaultRows rows={done.vaults} />
+        {done.rotate.length > 0 && (
+          <div className="v-note warn m-note m-rot">
+            <Icon name="alert" />
+            <div>
+              It still has every secret it could read until now: git history keeps the old versions. Rotate these{" "}
+              {done.rotate.length} {done.rotate.length === 1 ? "credential" : "credentials"}:
+              <ul className="dv-rot">
+                {done.rotate.map((r) => (
+                  <li key={r.secret} className="mono">
+                    {r.label} · {r.kind}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          </div>
+        )}
+        {setBy.length > 0 && (
+          <p role="alert" className="v-note warn m-note">
+            <Icon name="alert" />
+            <span>
+              {who} set your recovery key in {andList(setBy.map((v) => v.name))}, so it may know it. Make a new recovery
+              key now.
+            </span>
+          </p>
+        )}
+        <div className="dlg-actions">
+          {setBy.length > 0 ? (
+            <button type="button" className="btn btn-primary" onClick={onRegenerate}>
+              Make a new recovery key…
+            </button>
+          ) : (
+            <button type="button" className="btn btn-primary" onClick={onClose}>
+              Done
+            </button>
+          )}
+        </div>
+      </Modal>
+    );
+  return (
+    <Modal title={`Revoke ${who}?`} onClose={onClose}>
+      <p>
+        {who} is removed from {andList(vaults) || "every vault you belong to"}, and the secrets it could read are
+        re-encrypted without it. It can't read anything changed after this.
+      </p>
+      <div className="v-note warn m-note">
+        <Icon name="alert" />
+        <span>
+          It still has every secret it could read until now: git history keeps the old versions. Once it's revoked,
+          Hopkeel lists the credentials to rotate.
+        </span>
+      </div>
+      {err && (
+        <p role="alert" className="err">
+          {err}
+        </p>
+      )}
+      <div className="dlg-actions">
+        <button type="button" className="btn" onClick={onClose}>
+          Cancel
+        </button>
+        <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void revoke()}>
+          {busy ? "Revoking…" : `Revoke ${who}`}
+        </button>
+      </div>
+    </Modal>
+  );
+}

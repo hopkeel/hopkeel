@@ -196,3 +196,15 @@ it("the_device_sync_setting_is_pushed_at_start_and_on_every_change", () => {
   expect(commands.putSyncSettings).toHaveBeenCalledTimes(2);
   expect(useSyncSettings.getState().on_focus).toBe(false);
 });
+
+it("the_recovered_device_names_why_it_refuses_an_unrelated_history", () => {
+  useNotices.setState({ items: [] });
+  useHosts.setState({ vaults: [team({ id: "p", name: "Personal", role: "owner" })] });
+  const detail =
+    "Personal: the remote holds an unrelated history (another device pushed a vault history this one replaced): nothing was applied";
+  onSyncEvent(ev({ vault_id: "p", state: { type: "HistoryRewritten" }, detail }));
+  const n = items().find((x) => x.key === "sync-history:p");
+  expect(n?.kind).toBe("action");
+  expect(n?.title).toContain("the remote holds an unrelated history");
+  expect(n?.actions.map((a) => a.label)).toEqual(["What now?"]);
+});

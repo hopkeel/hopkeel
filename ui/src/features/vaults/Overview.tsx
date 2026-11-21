@@ -1,6 +1,10 @@
-import type { ReactNode } from "react";
-import type { VaultOverviewDto } from "../../bindings";
+import { useState, type ReactNode } from "react";
+import type { VaultOverviewDto, VaultSummaryDto } from "../../bindings";
+import { requestEditor } from "../../state/ui";
+import { Confirm } from "../hosts/common";
 import { openJoin } from "./join/JoinVault";
+import { NoticeRow } from "./NoticeRow";
+import { pushMine, runSyncNow } from "./sync";
 import { LATER_WHY, openVault } from "./store";
 
 const ROLE: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
@@ -40,6 +44,8 @@ export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
   const { summary: s } = o;
   return (
     <div className="v-cards">
+      <Recovered s={s} />
+      {s.replace_remote && <ReplaceRemote s={s} />}
       {s.joining && (
         <Card
           title={s.joining === "waiting" ? "Waiting for approval" : "Not approved"}
@@ -113,5 +119,67 @@ export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
         </dl>
       </Card>
     </div>
+  );
+}
+
+/** M3Recovery 3: a team vault this device can't read since it was recovered, with why and what to do. */
+function Recovered({ s }: Readonly<{ s: VaultSummaryDto }>) {
+  const [gone, setGone] = useState(false);
+  const r = s.read_only_reason;
+  if (gone || r?.type !== "Recovered") return null;
+  return (
+    <NoticeRow
+      actions={
+        <>
+          <button type="button" className="link-btn" onClick={() => requestEditor({ kind: "share" })}>
+            Share my keys…
+          </button>
+          <button type="button" className="link-btn plain" onClick={() => setGone(true)}>
+            Dismiss
+          </button>
+        </>
+      }
+    >
+      {r.message}
+    </NoticeRow>
+  );
+}
+
+/** After a recovery the personal vault starts again here; the remote still holds the old history until the person
+ * confirms replacing it ("Push my version", never automatic). Push needs a round that saw the rewritten history. */
+function ReplaceRemote({ s }: Readonly<{ s: VaultSummaryDto }>) {
+  const [ask, setAsk] = useState(false);
+  const seen = s.state.type === "HistoryRewritten";
+  return (
+    <Card
+      title="Replace the remote's history"
+      warn
+      action={
+        seen ? (
+          <button type="button" className="btn btn-sm" onClick={() => setAsk(true)}>
+            Push my version…
+          </button>
+        ) : (
+          <button type="button" className="btn btn-sm" onClick={() => void runSyncNow(s.id)}>
+            Sync now
+          </button>
+        )
+      }
+    >
+      <span className="dim small">
+        {seen
+          ? "Your vault started again on this computer. The remote still holds the old history until you replace it."
+          : "Your vault started again on this computer. Sync once so Hopkeel can check the remote, then replace its history."}
+      </span>
+      {ask && (
+        <Confirm
+          title="Replace the remote's history with this computer's?"
+          body="The old history on the remote is overwritten; a copy stays on this computer. Devices still on the old history stop syncing until they're paired again."
+          action="Replace history"
+          onClose={() => setAsk(false)}
+          onConfirm={() => pushMine(s.id)}
+        />
+      )}
+    </Card>
   );
 }

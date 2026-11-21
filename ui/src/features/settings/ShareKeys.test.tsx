@@ -20,6 +20,10 @@ vi.mock("../../bindings", () => ({
       recovery: "SHA256:Rc1",
     })),
     exportMyKeys: vi.fn(async () => null),
+    listDevices: vi.fn(async () => [
+      { id: "d1", name: "marco-laptop", fingerprint: "SHA256:Pq6s Jd0w 3nLx Bv7r", this: true, added: 0 },
+    ]),
+    pendingRecoveryUpdates: vi.fn(async () => []),
   },
 }));
 import { commands } from "../../bindings";

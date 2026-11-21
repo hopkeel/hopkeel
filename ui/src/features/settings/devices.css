@@ -1,0 +1,106 @@
+/* Settings › Devices (M3Devices, M3Recovery 5, 6), Add device (M3Pairing) and their dialogs. */
+.dv-page {
+  max-width: none;
+  gap: 20px;
+}
+.dv-lead {
+  max-width: 760px;
+  margin: 0;
+  line-height: 1.6;
+}
+.dv-this {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.dv-rk {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 12px 0;
+  border-top: 1px solid var(--line);
+}
+.dv-rk-t {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-right: auto;
+}
+.dv-rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.dv-rows li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+}
+.dv-rows li + li {
+  border-top: 1px solid var(--border-soft);
+}
+.dv-rows li > .icon {
+  color: var(--warning);
+}
+.dv-rows li[data-ok] > .icon {
+  color: var(--accent-text);
+}
+.dv-rn {
+  font-weight: 600;
+}
+.dv-rd {
+  flex: 1;
+  min-width: 0;
+}
+.dv-retry {
+  display: inline-flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+.dv-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dv-form label {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.dv-rot {
+  max-height: 140px;
+  margin: 6px 0 0;
+  padding-left: 18px;
+  overflow: auto;
+}
+.dv-key {
+  display: grid;
+  grid-template-columns: repeat(6, auto);
+  gap: 8px 20px;
+  padding: 14px 16px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: 13px;
+}
+.dv-copy {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.dv-words {
+  font: 15px/1.6 var(--font-mono);
+  letter-spacing: 0.02em;
+}
+.dv-code {
+  display: flex;
+  gap: 8px;
+}
+.dv-code input {
+  flex: 1;
+  min-width: 0;
+}

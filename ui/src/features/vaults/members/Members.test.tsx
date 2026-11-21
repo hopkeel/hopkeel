@@ -11,6 +11,8 @@ vi.mock("../../hosts/common", async (orig) => ({
   ...(await orig<typeof Common>()),
   pickFile: dlg.pickFile,
 }));
+// No webview in jsdom: drops come from Choose file… here.
+vi.mock("../../files/useOsDrop", () => ({ useOsDrop: () => {} }));
 vi.mock("../../../bindings", () => ({
   commands: {
     listMembers: vi.fn(),
@@ -19,6 +21,8 @@ vi.mock("../../../bindings", () => ({
     removePerson: vi.fn(async () => ({ secrets: 31, rotate: [] })),
     previewAccess: vi.fn(async () => ({ secrets: 12 })),
     previewRemove: vi.fn(),
+    previewReplaceDevices: vi.fn(),
+    replaceDevices: vi.fn(),
     readKeyBundle: vi.fn(),
     createInvite: vi.fn(),
     listInvites: vi.fn(async () => []),
@@ -44,6 +48,7 @@ import { EditAccess } from "./EditAccess";
 import { Invite } from "./Invite";
 import { Members } from "./Members";
 import { onReencrypt } from "./reencrypt";
+import { ReplaceDevices } from "./ReplaceDevices";
 
 const vault: VaultSummaryDto = {
   id: "t1",
@@ -330,4 +335,86 @@ it("a_used_invite_offers_no_revoke", async () => {
   expect(list).toHaveTextContent("Used · approved, waiting to sync");
   expect(list).toHaveTextContent("Remove from vault");
   expect(within(list).queryByRole("button", { name: /Revoke/ })).toBeNull();
+});
+
+const PREVIEW = {
+  digest: "dg1",
+  person: "m",
+  name: "Marco",
+  added: [{ name: "marco-laptop2", fingerprint: "SHA256:Hn3v Ct8y 2eRq Ud5m" }],
+  removed: [
+    { name: "marco-desktop", fingerprint: "SHA256:Lk2P 0vNa 8sGe qW5c" },
+    { name: "marco-phone", fingerprint: "SHA256:Bw9x 4mQe 1aTj Yz6k" },
+  ],
+  recovery_changed: false,
+  recovery: "SHA256:Rc",
+  rotate: [{ secret: "a", label: "prod-ro", kind: "password" }],
+};
+
+it("replace_devices_is_on_a_persons_menu_and_previews_before_replacing", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  render(<Members vault={vault} />);
+  await user.click(await screen.findByRole("button", { name: "More actions for Marco" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Replace devices from key file…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "replace", vaultId: "t1", person: "m", name: "Marco" });
+});
+
+it("replace_devices_flyover_shows_new_and_removed_devices_and_re_previews_on_conflict", async () => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  vi.mocked(commands.previewReplaceDevices)
+    .mockResolvedValueOnce(PREVIEW)
+    .mockResolvedValueOnce({ ...PREVIEW, digest: "dg2" });
+  vi.mocked(commands.replaceDevices)
+    .mockRejectedValueOnce({ kind: "Conflict", message: "the vault changed since the preview", details: null })
+    .mockResolvedValueOnce({ secrets: 12, rotate: [] });
+  render(<ReplaceDevices vaultId="t1" person="m" name="Marco" onClose={onClose} />);
+  const fly = screen.getByRole("dialog", { name: "Replace devices" });
+  const go = within(fly).getByRole("button", { name: "Replace Marco's devices" });
+  expect(go).toBeDisabled();
+  await user.click(within(fly).getByRole("button", { name: "Choose file…" }));
+  expect(commands.previewReplaceDevices).toHaveBeenCalledWith("t1", "/tmp/marco.hopkeel-keys");
+  expect(await within(fly).findByText("Person matches")).toBeInTheDocument();
+  expect(fly).toHaveTextContent("marco-laptop2 · new");
+  const removed = within(fly).getByRole("region", { name: "Removed" });
+  expect(removed).toHaveTextContent("marco-desktopSHA256:Lk2P 0vNa 8sGe qW5cremoved");
+  expect(removed.querySelector("s")).not.toBeNull();
+  expect(fly).toHaveTextContent("Compare these fingerprints with Marco before you save.");
+  // The vault changed since the preview: a fresh one, and the admin presses again (never a dead end).
+  await user.click(go);
+  expect(commands.replaceDevices).toHaveBeenLastCalledWith("t1", "/tmp/marco.hopkeel-keys", "dg1");
+  expect(await within(fly).findByRole("alert")).toHaveTextContent("This is the new preview");
+  expect(onClose).not.toHaveBeenCalled();
+  await user.click(within(fly).getByRole("button", { name: "Replace Marco's devices" }));
+  expect(commands.replaceDevices).toHaveBeenLastCalledWith("t1", "/tmp/marco.hopkeel-keys", "dg2");
+  expect(onClose).toHaveBeenCalled();
+});
+
+it("replace_devices_refuses_another_persons_key_file", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.previewReplaceDevices).mockResolvedValueOnce({ ...PREVIEW, person: "b", name: "Ben" });
+  render(<ReplaceDevices vaultId="t1" person="m" name="Marco" onClose={() => {}} />);
+  await user.click(screen.getByRole("button", { name: "Choose file…" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("This key file is Ben's, not Marco's.");
+  expect(screen.getByRole("button", { name: "Replace Marco's devices" })).toBeDisabled();
+});
+
+it("only_one_admin_warns_and_make_someone_admin_opens_edit_access", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.listMembers).mockResolvedValue({
+    ...members(true),
+    members: [row({ id: "y", name: "You", you: true }), MARCO],
+  });
+  const { unmount } = render(<Members vault={vault} />);
+  const warn = await screen.findByText("Only one admin — add a second so the vault survives a lost device.");
+  expect(warn.closest("[role=status]")).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Make someone admin…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "access", vaultId: "t1", person: "m" });
+  unmount();
+  // Two admins: no warning.
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  render(<Members vault={vault} />);
+  await screen.findByRole("table", { name: "Members" });
+  expect(screen.queryByText(/Only one admin/)).toBeNull();
 });

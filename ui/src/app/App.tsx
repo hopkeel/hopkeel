@@ -334,7 +334,8 @@ export function App() {
         }}
       />
     );
-  else if (status === "Setup") body = <SetupScreen onDone={setRecovery} />;
+  // A paired device never has a recovery key of its own: straight to Unlocked.
+  else if (status === "Setup") body = <SetupScreen onDone={setRecovery} onPaired={() => setStatus("Unlocked")} />;
   else if ((status === "Locked" || status === "NeedsCode") && recovering)
     body = (
       <RecoverScreen

@@ -7,6 +7,7 @@ import { ItemMenu, isMenuKey, useItemMenu, type MenuItem } from "../../../app/It
 import { errText } from "../../../state/hosts";
 import { requestEditor } from "../../../state/ui";
 import { Confirm } from "../../hosts/common";
+import { NoticeRow } from "../NoticeRow";
 import { ReencryptCard } from "./ReencryptCard";
 import { RemovePerson } from "./RemovePerson";
 import { rulesText } from "./rules";
@@ -52,6 +53,15 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
       label: "Edit access…",
       onClick: () => requestEditor({ kind: "access", vaultId: vault.id, person: p.id }),
     },
+    ...(p.you
+      ? []
+      : [
+          {
+            id: "replace",
+            label: "Replace devices from key file…",
+            onClick: () => requestEditor({ kind: "replace", vaultId: vault.id, person: p.id, name: p.name }),
+          },
+        ]),
     {
       id: "copy",
       label: "Copy key fingerprints",
@@ -86,6 +96,7 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
           </>
         )}
       </div>
+      {admin && data && <OneAdmin vaultId={vault.id} members={data.m.members} />}
       <p className="m-lead dim">
         Admins read and change everything and manage people. Members get viewer or editor access per folder. Every
         change here is a signed commit to members/ and access.toml.
@@ -200,5 +211,29 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
         />
       )}
     </div>
+  );
+}
+
+/** M3Recovery 7: a team whose only admin loses every device has no way back, so say so while it can be fixed. "Make
+ * someone admin…" opens Edit access for the first other member (Add person when there is none). */
+function OneAdmin({ vaultId, members }: Readonly<{ vaultId: string; members: readonly MemberRowDto[] }>) {
+  if (members.filter((m) => m.role === "admin" || m.role === "owner").length !== 1) return null;
+  const other = members.find((m) => m.role !== "admin" && m.role !== "owner");
+  return (
+    <NoticeRow
+      actions={
+        <button
+          type="button"
+          className="link-btn"
+          onClick={() =>
+            requestEditor(other ? { kind: "access", vaultId, person: other.id } : { kind: "person", vaultId })
+          }
+        >
+          Make someone admin…
+        </button>
+      }
+    >
+      Only one admin — add a second so the vault survives a lost device.
+    </NoticeRow>
   );
 }

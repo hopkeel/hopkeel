@@ -19,7 +19,7 @@ type Store = {
   /** Id of the tab whose rail has its Cards… checklist open (several rails stay mounted, only one may show it). */
   cardsOpen: string | null;
   /** A Settings section asked for from elsewhere; Settings shows and focuses it, then clears this. */
-  settingsFocus: "local" | "passphrase" | "extensions" | "vaults" | null;
+  settingsFocus: "local" | "passphrase" | "extensions" | "vaults" | "devices" | "regenerate" | null;
   /** The extension whose page Settings › Extensions should open (a card's "Extension settings…"). */
   extensionFocus: string | null;
   /** The editor open in the side flyover (one for the whole window: it stays open across tab switches). */
@@ -54,7 +54,9 @@ export type EditorTarget =
   | { kind: "person"; vaultId: string }
   | { kind: "invite"; vaultId: string }
   | { kind: "join" }
-  | { kind: "share" };
+  | { kind: "share" }
+  | { kind: "device" }
+  | { kind: "replace"; vaultId: string; person: string; name: string };
 
 const RAIL_KEY = "hopkeel.rail.open";
 const OLD_KEY = "hopkeel.details.open";

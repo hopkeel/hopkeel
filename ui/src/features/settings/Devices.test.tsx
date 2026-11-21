@@ -1,0 +1,186 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { DeviceDto, DeviceVaultDto } from "../../bindings";
+
+const clip = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
+vi.mock("../../app/clipboard", () => ({ copyText: clip.copyText }));
+const row = (over: Partial<DeviceVaultDto>): DeviceVaultDto => ({
+  vault_id: "v1",
+  name: "Personal",
+  secrets: 4,
+  waiting: 0,
+  error: null,
+  state: null,
+  ...over,
+});
+const DEVICES: DeviceDto[] = [
+  { id: "me", name: "work-laptop", fingerprint: "SHA256:a9Tm", this: true, added: 1_756_900_000 },
+  { id: "old", name: "old-laptop", fingerprint: "SHA256:Zr7B", this: false, added: 1_740_900_000 },
+];
+const KEY = "AGE-SECRET-KEY-1QQQQRRRRSSSS";
+vi.mock("../../bindings", () => ({
+  commands: {
+    listDevices: vi.fn(async () => DEVICES),
+    myKeys: vi.fn(async () => ({ name: "Marco", devices: [], fingerprint: "", recovery: "SHA256:Rc7v" })),
+    pendingRecoveryUpdates: vi.fn(async () => []),
+    renameDevice: vi.fn(async () => [row({})]),
+    revokeDevice: vi.fn(),
+    regenerateRecovery: vi.fn(),
+    retryRecoveryUpdate: vi.fn(),
+  },
+}));
+import { commands } from "../../bindings";
+import { useHosts } from "../../state/hosts";
+import { useUi } from "../../state/ui";
+import { Devices } from "./Devices";
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useHosts.setState({
+    vaults: [
+      { id: "v1", name: "Personal" },
+      { id: "t1", name: "Platform team" },
+    ] as never, // why: the page reads only the vault names
+  });
+});
+
+const menuOf = async (name: string) => {
+  await userEvent.click(await screen.findByRole("button", { name: `More actions for ${name}` }));
+  return screen.findByRole("menu");
+};
+
+it("devices_list_marks_this_device_and_refuses_revoking_it_with_the_reason", async () => {
+  render(<Devices />);
+  const t = await screen.findByRole("table", { name: "Devices" });
+  expect(t).toHaveTextContent("work-laptopThis device");
+  expect(screen.getByText(/joins every vault you belong to: Personal and Platform team/)).toBeInTheDocument();
+  const m = await menuOf("work-laptop");
+  const revoke = within(m).getByRole("menuitem", { name: /Revoke…/ });
+  expect(revoke).toHaveAttribute("aria-disabled", "true");
+  expect(m).toHaveTextContent("This is the device you're using. Revoke it from another of your devices.");
+});
+
+it("rename_changes_the_label_in_every_vault", async () => {
+  render(<Devices />);
+  const m = await menuOf("old-laptop");
+  await userEvent.click(within(m).getByRole("menuitem", { name: "Rename…" }));
+  const dlg = screen.getByRole("dialog", { name: "Rename old-laptop" });
+  const input = within(dlg).getByLabelText("Device name");
+  await userEvent.clear(input);
+  await userEvent.type(input, "spare-laptop");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Rename" }));
+  expect(commands.renameDevice).toHaveBeenCalledWith("old", "spare-laptop");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("revoke_confirms_then_lists_rows_and_what_to_rotate", async () => {
+  vi.mocked(commands.revokeDevice).mockResolvedValueOnce({
+    vaults: [
+      row({ secrets: 46 }),
+      row({ vault_id: "t1", name: "Platform team", error: "this vault is still syncing" }),
+    ],
+    rotate: [
+      { secret: "s1", label: "prod-deploy", kind: "SSH key" },
+      { secret: "s2", label: "db-admin", kind: "password" },
+    ],
+  });
+  render(<Devices />);
+  const m = await menuOf("old-laptop");
+  await userEvent.click(within(m).getByRole("menuitem", { name: "Revoke…" }));
+  const dlg = screen.getByRole("dialog", { name: "Revoke old-laptop?" });
+  expect(dlg).toHaveTextContent("old-laptop is removed from Personal and Platform team");
+  expect(commands.revokeDevice).not.toHaveBeenCalled();
+  await userEvent.click(within(dlg).getByRole("button", { name: "Revoke old-laptop" }));
+  expect(commands.revokeDevice).toHaveBeenCalledWith("old");
+  const done = await screen.findByRole("dialog", { name: "old-laptop revoked" });
+  const rows = within(done).getByRole("list", { name: "Vaults" });
+  expect(rows).toHaveTextContent("Personal46 secrets re-encrypted");
+  expect(rows).toHaveTextContent("Platform teamthis vault is still syncing");
+  expect(done).toHaveTextContent("prod-deploy · SSH key");
+  expect(done).toHaveTextContent("db-admin · password");
+  await userEvent.click(within(done).getByRole("button", { name: "Done" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
+});
+
+it("revoking the device that set the recovery key leads straight into a new key", async () => {
+  vi.mocked(commands.revokeDevice).mockResolvedValueOnce({
+    vaults: [row({ recovery_set_by_revoked: true })],
+    rotate: [],
+  });
+  render(<Devices />);
+  const m = await menuOf("old-laptop");
+  await userEvent.click(within(m).getByRole("menuitem", { name: "Revoke…" }));
+  await userEvent.click(screen.getByRole("button", { name: "Revoke old-laptop" }));
+  const done = await screen.findByRole("dialog", { name: "old-laptop revoked" });
+  expect(within(done).getByRole("alert")).toHaveTextContent(
+    "old-laptop set your recovery key in Personal, so it may know it. Make a new recovery key now.",
+  );
+  expect(within(done).queryByRole("button", { name: "Done" })).toBeNull();
+  await userEvent.click(within(done).getByRole("button", { name: "Make a new recovery key…" }));
+  expect(screen.getByRole("dialog", { name: "Make a new recovery key?" })).toBeInTheDocument();
+});
+
+it("regenerate_shows_the_key_once_gated_by_saved_and_drops_it_on_done", async () => {
+  vi.mocked(commands.regenerateRecovery).mockResolvedValueOnce({
+    recovery_key: KEY,
+    vaults: [row({}), row({ vault_id: "t1", name: "Platform team", error: "Not on this computer" })],
+    key_file_saved: true,
+  });
+  vi.mocked(commands.retryRecoveryUpdate).mockResolvedValueOnce(row({ vault_id: "t1", name: "Platform team" }));
+  render(<Devices />);
+  await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+  const ask = screen.getByRole("dialog", { name: "Make a new recovery key?" });
+  expect(ask).toHaveTextContent("once every vault is updated (2 vaults)");
+  await userEvent.click(within(ask).getByRole("button", { name: "Make new key" }));
+  expect(commands.regenerateRecovery).toHaveBeenCalledWith(false);
+  const once = await screen.findByRole("dialog", { name: "Your new recovery key" });
+  // In groups of four to write down.
+  expect(within(within(once).getByRole("group", { name: "New recovery key" })).getByText("SECR")).toBeInTheDocument();
+  await userEvent.click(within(once).getByRole("button", { name: "Copy" }));
+  expect(clip.copyText).toHaveBeenCalledWith(KEY, 60_000);
+  await userEvent.click(within(once).getByRole("button", { name: "Update recovery key in Platform team" }));
+  expect(commands.retryRecoveryUpdate).toHaveBeenCalledWith("t1");
+  const done = within(once).getByRole("button", { name: "Done" });
+  expect(done).toBeDisabled();
+  await userEvent.click(within(once).getByRole("checkbox", { name: "I saved it somewhere safe" }));
+  await userEvent.click(done);
+  expect(screen.queryByText("AGE-")).toBeNull();
+  expect(document.body.textContent).not.toContain("QQQQ");
+});
+
+it("regenerate while a vault is still on the old key warns first", async () => {
+  vi.mocked(commands.regenerateRecovery)
+    .mockRejectedValueOnce({
+      kind: "PendingRecoveryUpdate",
+      message: "Platform team still has your last key.",
+      details: null,
+    })
+    .mockResolvedValueOnce({ recovery_key: KEY, vaults: [], key_file_saved: true });
+  render(<Devices />);
+  await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+  await userEvent.click(screen.getByRole("button", { name: "Make new key" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Platform team still has your last key.");
+  await userEvent.click(screen.getByRole("button", { name: "Make new key anyway" }));
+  expect(commands.regenerateRecovery).toHaveBeenLastCalledWith(true);
+  expect(await screen.findByRole("dialog", { name: "Your new recovery key" })).toBeInTheDocument();
+});
+
+it("a vault still on the previous recovery key offers Update recovery key in <vault>", async () => {
+  vi.mocked(commands.pendingRecoveryUpdates).mockResolvedValue([
+    { id: "t1", name: "Platform team", url: "", auth_kind: "", ca_pem: null },
+  ]);
+  vi.mocked(commands.retryRecoveryUpdate).mockResolvedValueOnce(row({ vault_id: "t1", name: "Platform team" }));
+  render(<Devices />);
+  await userEvent.click(await screen.findByRole("button", { name: "Update recovery key in Platform team" }));
+  expect(commands.retryRecoveryUpdate).toHaveBeenCalledWith("t1");
+});
+
+it("Add device opens the flyover; a notice's Make new key… opens the confirm", async () => {
+  render(<Devices />);
+  await userEvent.click(await screen.findByRole("button", { name: "Add device" }));
+  expect(useUi.getState().editor).toEqual({ kind: "device" });
+  useUi.setState({ settingsFocus: "regenerate" });
+  expect(await screen.findByRole("dialog", { name: "Make a new recovery key?" })).toBeInTheDocument();
+  await waitFor(() => expect(useUi.getState().settingsFocus).toBeNull());
+});

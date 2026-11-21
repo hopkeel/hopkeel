@@ -1,6 +1,7 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { isAppError } from "../../app/guards";
-import { commands } from "../../bindings";
+import { commands, type DeviceDto, type Recovered } from "../../bindings";
+import { AskOtherDevice, ConfirmReplace, RecoverDone, UseOtherDevice } from "./RecoverSteps";
 import { GateMark } from "./GateMark";
 import { length, MIN } from "./passphrase";
 import "./unlock.css";
@@ -9,14 +10,41 @@ const MESSAGES: Record<string, string> = {
   WrongRecoveryKey: "That recovery key is not correct for this device. Check it and try again.",
 };
 
-/** Forgotten passphrase: the recovery key sets a new one and unlocks. */
+type Step =
+  | { s: "ask"; devices: DeviceDto[] }
+  | { s: "other"; devices: DeviceDto[] }
+  | { s: "confirm"; devices: DeviceDto[] }
+  | { s: "done"; r: Recovered };
+
+/** Forgotten passphrase or lost devices (M3Recovery 1, 2): the recovery key sets a new passphrase and the personal
+ * vault starts again on this computer. Once the key is accepted it asks whether another device still works (pair from
+ * it instead: nothing is lost), then confirms replacing the vault's history. The key and passphrase are held only while
+ * those questions are open, and dropped on any answer, error, Back or unmount. */
 export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void; onCancel: () => void }) {
-  const [twoStepOff, setTwoStepOff] = useState<{ cleanupFailed: boolean } | null>(null);
   const [key, setKey] = useState("");
   const [pass, setPass] = useState("");
   const [again, setAgain] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [step, setStep] = useState<Step | null>(null);
+  const held = useRef<readonly [string, string] | null>(null);
+  useEffect(
+    () => () => {
+      held.current = null;
+    },
+    [],
+  );
+  const fail = (x: unknown) => {
+    held.current = null;
+    setStep(null);
+    setErr(isAppError(x) ? (MESSAGES[x.kind] ?? x.message) : "Recovery failed.");
+    setBusy(false);
+  };
+  const finish = (r: Recovered) => {
+    held.current = null;
+    setBusy(false);
+    setStep({ s: "done", r });
+  };
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -25,40 +53,68 @@ export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void
     if (pass !== again) return setErr("The passphrases do not match.");
     setErr(null);
     setBusy(true);
-    const args = [key, pass] as const;
-    // Secrets leave component state as soon as they are sent, whatever the outcome.
+    // The key shown in groups may be typed with spaces; the key itself has none.
+    held.current = [key.replace(/\s+/g, ""), pass];
+    // Secrets leave the fields as soon as they are sent, whatever the outcome.
     setKey("");
     setPass("");
     setAgain("");
-    try {
-      // The other-devices question (Task 15u) is not asked yet: refused with OtherDevices when one is listed.
-      const r = await commands.recover(...args, "", false);
-      // Recovery replaced the device key, so the two-step key sealed to the old one was removed: say so first.
-      if (r.two_step_turned_off) setTwoStepOff({ cleanupFailed: r.two_step_cleanup_failed });
-      else onUnlocked();
-    } catch (x) {
-      setErr(isAppError(x) ? (MESSAGES[x.kind] ?? x.message) : "Recovery failed.");
+    const devices = await commands.recoveryDevices().catch((): DeviceDto[] => []);
+    if (devices.length === 0) {
       setBusy(false);
+      return setStep({ s: "confirm", devices });
+    }
+    try {
+      // Checks the key first; with another device listed it stops before changing anything (OtherDevices).
+      finish(await commands.recover(...held.current, "", false));
+    } catch (x) {
+      if (isAppError(x) && x.kind === "OtherDevices") {
+        setBusy(false);
+        setStep({ s: "ask", devices });
+      } else fail(x);
     }
   }
+  async function replace() {
+    const args = held.current;
+    if (!args) return setStep(null);
+    setBusy(true);
+    try {
+      finish(await commands.recover(...args, "", true));
+    } catch (x) {
+      fail(x);
+    }
+  }
+  const back = () => {
+    held.current = null;
+    setStep(null);
+  };
 
-  if (twoStepOff)
+  if (step)
     return (
       <main className="gate">
-        <section className="card" aria-labelledby="recover-done-h">
-          <GateMark busy={false} />
-          <h1 id="recover-done-h">Passphrase reset</h1>
-          <p role="status">Two-step unlock was turned off by recovery. Turn it on again in Settings.</p>
-          {twoStepOff.cleanupFailed && (
-            <p role="alert" className="err">
-              Hopkeel could not remove the old two-step data. If the next unlock reports it as damaged, use your
-              recovery key again.
-            </p>
-          )}
-          <button className="btn btn-primary" autoFocus onClick={onUnlocked}>
-            Continue
-          </button>
-        </section>
+        {step.s === "ask" ? (
+          <AskOtherDevice
+            devices={step.devices}
+            onPair={() => {
+              held.current = null;
+              setStep({ s: "other", devices: step.devices });
+            }}
+            onNone={() => setStep({ s: "confirm", devices: step.devices })}
+          />
+        ) : step.s === "other" ? (
+          <UseOtherDevice devices={step.devices} onBack={onCancel} />
+        ) : step.s === "confirm" ? (
+          <ConfirmReplace
+            devices={step.devices}
+            offline={!navigator.onLine}
+            busy={busy}
+            err={null}
+            onCancel={back}
+            onReplace={() => void replace()}
+          />
+        ) : (
+          <RecoverDone r={step.r} onContinue={onUnlocked} />
+        )}
       </main>
     );
 

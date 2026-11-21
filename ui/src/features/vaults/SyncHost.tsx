@@ -3,6 +3,7 @@ import { LinkHost } from "../links/LinkHost";
 import { JoinHost } from "./join/JoinHost";
 import { listenReencrypt } from "./members/reencrypt";
 import { listenSync } from "./sync";
+import { listenRecovery } from "../settings/recoveryNotice";
 import { pushSyncSettings } from "./syncSettings";
 
 /** Hands the device's sync settings to the backend (now and on change), follows each round's and re-encryption's
@@ -11,6 +12,7 @@ import { pushSyncSettings } from "./syncSettings";
 export function SyncHost() {
   useEffect(listenSync, []);
   useEffect(listenReencrypt, []);
+  useEffect(listenRecovery, []);
   useEffect(pushSyncSettings, []);
   return (
     <>

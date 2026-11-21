@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { commands, type VaultOverviewDto } from "../../bindings";
 import { errText, useHosts } from "../../state/hosts";
+import { Icon } from "../../app/icons";
 import { Members } from "./members/Members";
 import { Overview } from "./Overview";
 import { SECTIONS, LATER, LATER_WHY, useVaultTab, type VaultSection } from "./store";
@@ -62,6 +63,12 @@ export function VaultTab() {
             <span className="v-tag" data-role={vault.role}>
               {ROLE[vault.role] ?? vault.role}
             </span>
+            {vault.read_only && (
+              <span className="v-chip">
+                <Icon name="lock" />
+                Read-only
+              </span>
+            )}
             <span className="v-state" data-tone={st.tone}>
               <span className="v-sd" aria-hidden="true" />
               {st.label}

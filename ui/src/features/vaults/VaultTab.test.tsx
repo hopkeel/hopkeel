@@ -17,6 +17,8 @@ vi.mock("../../bindings", () => ({
     listVaults: vi.fn(async () => []),
     vaultLoadErrors: vi.fn(async () => []),
     vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+    pushMyVersion: vi.fn(async () => ({ type: "UpToDate" })),
+    syncNow: vi.fn(async () => ({ type: "HistoryRewritten" })),
   },
 }));
 import { commands } from "../../bindings";
@@ -170,4 +172,44 @@ it("a_joined_vault_shows_its_waiting_or_declined_state_after_a_restart", async (
   expect(await screen.findByRole("region", { name: "Not approved" })).toHaveTextContent(
     "Ask the admin for a new invite.",
   );
+});
+
+it("team_vault_after_recovery_shows_the_named_reason_read_only_and_share_my_keys", async () => {
+  const MSG = "This device was recovered. Ask an admin to re-add it — send them your key file.";
+  const rec = summary({ read_only: true, read_only_reason: { type: "Recovered", message: MSG } });
+  useHosts.setState({ vaults: [rec] });
+  vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: rec }));
+  useUi.setState({ editor: null });
+  render(<VaultTab />);
+  expect(screen.getByText("Read-only")).toBeInTheDocument();
+  const note = await screen.findByText(MSG);
+  const row = note.closest("[role=status]");
+  expect(row).not.toBeNull();
+  await userEvent.click(within(row as HTMLElement).getByRole("button", { name: "Share my keys…" })); // why: checked just above
+  expect(useUi.getState().editor).toEqual({ kind: "share" });
+  await userEvent.click(within(row as HTMLElement).getByRole("button", { name: "Dismiss" })); // why: as above
+  expect(screen.queryByText(MSG)).toBeNull();
+});
+
+it("after_recovery_replacing_the_remote_history_needs_a_round_then_a_confirm", async () => {
+  const mine = summary({ id: "t1", role: "owner", replace_remote: true });
+  useHosts.setState({ vaults: [mine] });
+  vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: mine }));
+  const { unmount } = render(<VaultTab />);
+  const card = await screen.findByRole("region", { name: "Replace the remote's history" });
+  // Push my version needs a round that saw the rewritten history: sync first.
+  await userEvent.click(within(card).getByRole("button", { name: "Sync now" }));
+  expect(commands.syncNow).toHaveBeenCalledWith("t1");
+  expect(commands.pushMyVersion).not.toHaveBeenCalled();
+  unmount();
+  const seen = { ...mine, state: { type: "HistoryRewritten" } as const };
+  useHosts.setState({ vaults: [seen] });
+  vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: seen }));
+  render(<VaultTab />);
+  const card2 = await screen.findByRole("region", { name: "Replace the remote's history" });
+  await userEvent.click(within(card2).getByRole("button", { name: "Push my version…" }));
+  expect(commands.pushMyVersion).not.toHaveBeenCalled();
+  const dlg = await screen.findByRole("dialog", { name: "Replace the remote's history with this computer's?" });
+  await userEvent.click(within(dlg).getByRole("button", { name: "Replace history" }));
+  expect(commands.pushMyVersion).toHaveBeenCalledWith("t1", true);
 });

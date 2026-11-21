@@ -1,21 +1,39 @@
 import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { DeviceDto } from "../../bindings";
 
 const recover = vi.fn();
-vi.mock("../../bindings", () => ({ commands: { recover: (...a: unknown[]) => recover(...a) } }));
+const devices = vi.fn(async (): Promise<DeviceDto[]> => []);
+vi.mock("../../bindings", () => ({
+  commands: {
+    recover: (...a: unknown[]) => recover(...a),
+    recoveryDevices: () => devices(),
+  },
+}));
 import { RecoverScreen } from "./RecoverScreen";
 
-beforeEach(() => recover.mockReset());
+const OK = { two_step_turned_off: false, two_step_cleanup_failed: false, remote_not_reached: false };
+const DESK: DeviceDto = { id: "d1", name: "marco-desktop", fingerprint: "SHA256:Lk2P", this: false, added: 0 };
+const PHONE: DeviceDto = { id: "d2", name: "marco-phone", fingerprint: "SHA256:Bw9x", this: false, added: 0 };
+const OTHER = { kind: "OtherDevices", message: "Another of your devices is listed.", details: null };
 
-async function fill() {
-  await userEvent.type(screen.getByLabelText("Recovery key"), "AGE-SECRET-KEY-1WRONG");
+beforeEach(() => {
+  recover.mockReset();
+  devices.mockReset();
+  devices.mockResolvedValue([]);
+});
+afterEach(() => vi.unstubAllGlobals());
+
+async function fill(key = "AGE-SECRET-KEY-1WRONG") {
+  await userEvent.type(screen.getByLabelText("Recovery key"), key);
   await userEvent.type(screen.getByLabelText("New passphrase"), "a long new passphrase");
   await userEvent.type(screen.getByLabelText("Confirm new passphrase"), "a long new passphrase");
   await userEvent.click(screen.getByRole("button", { name: "Reset passphrase" }));
 }
 
 it("a wrong recovery key shows the error and clears every field", async () => {
+  devices.mockResolvedValue([DESK]);
   recover.mockRejectedValueOnce({ kind: "WrongRecoveryKey", message: "x", details: null });
   const onUnlocked = vi.fn();
   render(<RecoverScreen onUnlocked={onUnlocked} onCancel={() => {}} />);
@@ -28,33 +46,73 @@ it("a wrong recovery key shows the error and clears every field", async () => {
   expect(onUnlocked).not.toHaveBeenCalled();
 });
 
-it("success unlocks and clears the fields", async () => {
-  recover.mockResolvedValueOnce({ two_step_turned_off: false, two_step_cleanup_failed: false });
+it("recovery_asks_whether_another_device_works_then_confirms_replacing_history", async () => {
+  devices.mockResolvedValue([DESK, PHONE]);
+  recover.mockRejectedValueOnce(OTHER).mockResolvedValueOnce(OK);
   const onUnlocked = vi.fn();
   render(<RecoverScreen onUnlocked={onUnlocked} onCancel={() => {}} />);
-  await fill();
+  // The key may be typed in its groups of four: spaces are dropped.
+  await fill("AGE-SECR ETKE Y-1A");
+  expect(await screen.findByRole("heading", { name: "Does any other device still work?" })).toBeInTheDocument();
+  expect(recover).toHaveBeenLastCalledWith("AGE-SECRETKEY-1A", "a long new passphrase", "", false);
+  expect(screen.getByRole("list", { name: "Your other devices" })).toHaveTextContent("marco-desktopmarco-phone");
+  await userEvent.click(screen.getByRole("button", { name: "None of them work" }));
+  expect(
+    screen.getByRole("heading", { name: "Start your personal vault again on this computer?" }),
+  ).toBeInTheDocument();
+  expect(screen.getByText(/marco-desktop and marco-phone are removed/)).toBeInTheDocument();
+  expect(screen.queryByText(/You're offline/)).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: "Replace history" }));
+  expect(recover).toHaveBeenLastCalledWith("AGE-SECRETKEY-1A", "a long new passphrase", "", true);
+  await userEvent.click(await screen.findByRole("button", { name: "Continue" }));
   expect(onUnlocked).toHaveBeenCalled();
-  expect(screen.getByLabelText("Recovery key")).toHaveValue("");
 });
 
-it("when recovery turned two-step unlock off, it says so before continuing", async () => {
-  recover.mockResolvedValueOnce({ two_step_turned_off: true, two_step_cleanup_failed: false });
+it("pair from another device changes nothing", async () => {
+  devices.mockResolvedValue([DESK]);
+  recover.mockRejectedValueOnce(OTHER);
+  const onCancel = vi.fn();
+  render(<RecoverScreen onUnlocked={() => {}} onCancel={onCancel} />);
+  await fill();
+  await userEvent.click(await screen.findByRole("button", { name: "Pair from another device" }));
+  expect(screen.getByRole("status")).toHaveTextContent("Nothing changed on this computer");
+  expect(recover).toHaveBeenCalledTimes(1);
+  await userEvent.click(screen.getByRole("button", { name: "Back" }));
+  expect(onCancel).toHaveBeenCalled();
+});
+
+it("offline, the confirm states what is lost; cancel drops the key", async () => {
+  vi.stubGlobal("navigator", { ...navigator, onLine: false });
+  render(<RecoverScreen onUnlocked={() => {}} onCancel={() => {}} />);
+  await fill();
+  // No other device listed: straight to the confirm, nothing sent yet.
+  expect(await screen.findByText(/You're offline: changes the lost devices synced/)).toBeInTheDocument();
+  expect(recover).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(screen.getByLabelText("Recovery key")).toHaveValue("");
+  expect(recover).not.toHaveBeenCalled();
+});
+
+it("when recovery turned two-step unlock off or missed the remote, it says so before continuing", async () => {
+  recover.mockResolvedValueOnce({ ...OK, two_step_turned_off: true, remote_not_reached: true });
   const onUnlocked = vi.fn();
   render(<RecoverScreen onUnlocked={onUnlocked} onCancel={() => {}} />);
   await fill();
+  await userEvent.click(await screen.findByRole("button", { name: "Replace history" }));
   expect(await screen.findByRole("status")).toHaveTextContent(
     "Two-step unlock was turned off by recovery. Turn it on again in Settings.",
   );
-  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText(/couldn't reach your remote first/)).toBeInTheDocument();
   expect(onUnlocked).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Continue" }));
   expect(onUnlocked).toHaveBeenCalled();
 });
 
 it("a failed removal of the old two-step data is shown with the notice", async () => {
-  recover.mockResolvedValueOnce({ two_step_turned_off: true, two_step_cleanup_failed: true });
+  recover.mockResolvedValueOnce({ ...OK, two_step_turned_off: true, two_step_cleanup_failed: true });
   render(<RecoverScreen onUnlocked={() => {}} onCancel={() => {}} />);
   await fill();
+  await userEvent.click(await screen.findByRole("button", { name: "Replace history" }));
   expect(await screen.findByRole("status")).toHaveTextContent(/turned off by recovery/);
   expect(screen.getByRole("alert")).toHaveTextContent("could not remove the old two-step data");
 });

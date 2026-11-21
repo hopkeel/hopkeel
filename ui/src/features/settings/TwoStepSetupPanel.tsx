@@ -7,7 +7,15 @@ import { CODE_LEN, CodeBoxes } from "../unlock/CodeBoxes";
 const QUIET = 4; // modules of light margin: the QR minimum (the board shows 2), so phones find the code
 
 /** The scan code, drawn from the backend's module matrix: one rect per dark module. */
-function ScanCode({ width, dark }: { readonly width: number; readonly dark: readonly boolean[] }) {
+export function ScanCode({
+  width,
+  dark,
+  label = "Setup code to scan with an authenticator app",
+}: {
+  readonly width: number;
+  readonly dark: readonly boolean[];
+  readonly label?: string;
+}) {
   const size = width + QUIET * 2;
   return (
     <svg
@@ -16,7 +24,7 @@ function ScanCode({ width, dark }: { readonly width: number; readonly dark: read
       height="160"
       viewBox={`${-QUIET} ${-QUIET} ${size} ${size}`}
       role="img"
-      aria-label="Setup code to scan with an authenticator app"
+      aria-label={label}
       shapeRendering="crispEdges"
     >
       <g fill="#0b0d10">

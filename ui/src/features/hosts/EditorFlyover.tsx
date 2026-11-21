@@ -12,6 +12,8 @@ import { EditAccess } from "../vaults/members/EditAccess";
 import { Invite } from "../vaults/members/Invite";
 import { JoinVault, dropJoinPrefill } from "../vaults/join/JoinVault";
 import { ShareKeys } from "../settings/ShareKeys";
+import { AddDevice } from "../settings/AddDevice";
+import { ReplaceDevices } from "../vaults/members/ReplaceDevices";
 
 const close = () => requestEditor(null);
 const closeSaved = () => showEditor(null);
@@ -64,6 +66,10 @@ export function EditorFlyover() {
       {t?.kind === "invite" && <Invite key={seq} vaultId={t.vaultId} onClose={closeSaved} />}
       {t?.kind === "join" && <JoinVault key={seq} onClose={closeSaved} />}
       {t?.kind === "share" && <ShareKeys key={seq} onClose={closeSaved} />}
+      {t?.kind === "device" && <AddDevice key={seq} onClose={closeSaved} />}
+      {t?.kind === "replace" && (
+        <ReplaceDevices key={seq} vaultId={t.vaultId} person={t.person} name={t.name} onClose={closeSaved} />
+      )}
       {ask && (
         <Confirm
           title={`Discard your changes to ${dirty ?? "this editor"}?`}
