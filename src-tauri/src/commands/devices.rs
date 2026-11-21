@@ -1520,12 +1520,17 @@ mod tests {
         secret: EntityId,
         b: Arc<AppState>,
         _db: tempfile::TempDir,
+        /// Ana's recovery key (text).
+        rk: String,
     }
 
     async fn world() -> World {
         let (rp, purl) = bare();
         let (rt, turl) = bare();
-        let (da, a) = app().await;
+        let (da, a) = crate::state::test_support::state();
+        let rec = a.setup(PASS.into(), "test".into()).unwrap();
+        let rk: String = serde_json::from_value(serde_json::to_value(&rec).unwrap()).unwrap();
+        let a = Arc::new(a);
         a.set_personal_remote(emitter(), form(&purl)).await.unwrap();
         let secret = a
             .with(|u| {
@@ -1553,6 +1558,7 @@ mod tests {
             secret,
             b,
             _db: db,
+            rk,
         }
     }
 
@@ -2077,6 +2083,273 @@ mod tests {
         round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
         assert!(!opens_all(&a, tid, phone_keys.device_identity()));
         assert!(opens_all(&a, tid, keys(&ben).device_identity()));
+    }
+
+    /// Ana's laptop is lost: B (paired earlier) pushed a host meanwhile. A recovers on this
+    /// computer with her recovery key, confirming B no longer works.
+    async fn recovered(w: &World) {
+        paired(w).await;
+        let bp = personal_id(&w.b);
+        w.b.save_host(host(&bp.to_string(), "from-b")).unwrap();
+        assert_eq!(
+            round(&w.b, emitter(), bp, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        w.a.lock().await.unwrap();
+        let e =
+            w.a.recover_flow(
+                emitter(),
+                w.rk.clone(),
+                "new passphrase!".into(),
+                "a2".into(),
+                false,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "OtherDevices", "B is listed");
+        let r =
+            w.a.recover_flow(
+                emitter(),
+                w.rk.clone(),
+                "new passphrase!".into(),
+                "a2".into(),
+                true,
+            )
+            .await
+            .unwrap();
+        assert!(!r.remote_not_reached, "{r:?}");
+    }
+
+    /// Recovery fetches the trusted remote head first: B's pushed host is in the new history.
+    /// Old devices see unrelated history once the user confirms the replace, and stop.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn old_device_sees_unrelated_history_and_stops() {
+        let w = world().await;
+        recovered(&w).await;
+        let pid = personal_id(&w.a);
+        assert!(w
+            .a
+            .with(|u| Ok(u
+                .vaults
+                .personal()
+                .hosts()
+                .any(|(_, h)| h.label == "from-b")))
+            .unwrap());
+        // Only the new device is listed.
+        assert_eq!(w.a.list_devices().unwrap().len(), 1);
+        w.a.push_my_version(emitter(), &pid.to_string(), false)
+            .await
+            .unwrap_err();
+        round(&w.a, emitter(), pid, Op::Background).await.unwrap();
+        assert_eq!(
+            w.a.push_my_version(emitter(), &pid.to_string(), true)
+                .await
+                .unwrap(),
+            SyncStateDto::UpToDate
+        );
+        // B: the remote no longer descends from what it trusts.
+        let before = git(&w.b.paths.vault, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap(),
+            SyncStateDto::HistoryRewritten
+        );
+        assert_eq!(
+            git(&w.b.paths.vault, &["rev-parse", "HEAD"]),
+            before,
+            "nothing applied"
+        );
+        // It stops there: background rounds never touch the remote.
+        let remote = git(std::path::Path::new(&w.purl), &["rev-parse", "main"]);
+        assert_eq!(
+            round(&w.b, emitter(), pid, Op::Background).await.unwrap(),
+            SyncStateDto::HistoryRewritten
+        );
+        assert_eq!(
+            git(std::path::Path::new(&w.purl), &["rev-parse", "main"]),
+            remote
+        );
+    }
+
+    /// recover → confirm replace → a fresh device pairs against the new genesis: it pins the new
+    /// genesis signer through the reverse check, unchanged.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn device_paired_after_recovery_trusts_the_new_genesis() {
+        let w = world().await;
+        recovered(&w).await;
+        let pid = personal_id(&w.a);
+        round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
+        w.a.push_my_version(emitter(), &pid.to_string(), true)
+            .await
+            .unwrap();
+        let genesis = git(&w.a.paths.vault, &["rev-list", "--max-parents=0", "HEAD"]);
+        let (_dc, c) = fresh();
+        let started = start(&c, &w.purl).await;
+        let req =
+            w.a.find_pairing(emitter(), started.code)
+                .await
+                .unwrap()
+                .remove(0);
+        let done =
+            w.a.approve_pairing(emitter(), req.request_id, req.digest, true)
+                .await
+                .unwrap();
+        assert!(done.approved, "{done:?}");
+        c.pairing_status(emitter()).await.unwrap();
+        c.confirm_pairing(emitter(), fp_of(&w.a), true)
+            .await
+            .unwrap();
+        assert_eq!(keys(&c).person(), keys(&w.a).person());
+        assert_eq!(
+            git(&c.paths.vault, &["rev-list", "--max-parents=0", "HEAD"]),
+            genesis
+        );
+        let t = hopkeel_core::verify::TrustState::load(&c.paths.trust, pid).unwrap();
+        assert_eq!(
+            t.admins,
+            vec![fp_of(&w.a)],
+            "pinned on the new genesis signer"
+        );
+        let pw = c
+            .with(|u| Ok(u.vaults.personal().get_secret(w.secret, &u.keys)?))
+            .unwrap();
+        assert_eq!(pw.expose_secret(), "pw-1");
+    }
+
+    /// The whole thing over local bare remotes: recover, confirm the replace, the team vault is
+    /// read-only with the named reason, an admin-less person gets back in by pairing a new device.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn recovery_round_trip_over_bare_remote() {
+        let w = world().await;
+        recovered(&w).await;
+        let pid = personal_id(&w.a);
+        let tid = crate::state::parse_id(&w.tid).unwrap();
+        // Platform: Ana was its only admin, from the lost laptop and B. Read-only here, named.
+        let row =
+            w.a.list_vaults()
+                .unwrap()
+                .into_iter()
+                .find(|v| v.id == w.tid)
+                .unwrap();
+        assert!(row.read_only);
+        assert!(matches!(
+            row.read_only_reason,
+            Some(super::super::vaults::ReadOnlyReason::Recovered { .. })
+        ));
+        round(&w.a, emitter(), pid, Op::Background).await.unwrap();
+        w.a.push_my_version(emitter(), &pid.to_string(), true)
+            .await
+            .unwrap();
+        // The secret still opens; a fresh pair against the new genesis works end to end.
+        let (_dc, c) = fresh();
+        let started = start(&c, &w.purl).await;
+        let req =
+            w.a.find_pairing(emitter(), started.code)
+                .await
+                .unwrap()
+                .remove(0);
+        let done =
+            w.a.approve_pairing(emitter(), req.request_id, req.digest, true)
+                .await
+                .unwrap();
+        assert!(done.approved);
+        // Platform is read-only here: its row says so (named), never a generic failure.
+        let team = done.vaults.iter().find(|v| v.vault_id == w.tid).unwrap();
+        assert_eq!(team.error.as_deref(), Some(super::super::vaults::RECOVERED));
+        c.pairing_status(emitter()).await.unwrap();
+        c.confirm_pairing(emitter(), fp_of(&w.a), true)
+            .await
+            .unwrap();
+        // C's own change syncs and verifies on A.
+        c.save_host(host(&pid.to_string(), "from-c")).unwrap();
+        assert_eq!(
+            round(&c, emitter(), pid, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert_eq!(
+            round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert!(w
+            .a
+            .with(|u| Ok(u
+                .vaults
+                .personal()
+                .hosts()
+                .any(|(_, h)| h.label == "from-c")))
+            .unwrap());
+        let _ = tid;
+    }
+
+    /// regenerate_recovery: every vault gets the new key in one commit each; the key is returned
+    /// once; the old one no longer recovers; another device adopts it with the change.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn regenerate_recovery_updates_every_vault_and_returns_key_once() {
+        let w = world().await;
+        paired(&w).await;
+        let pid = personal_id(&w.a);
+        let tid = crate::state::parse_id(&w.tid).unwrap();
+        let dir =
+            w.a.with(|u| Ok(u.vaults.get(tid).unwrap().path.clone()))
+                .unwrap();
+        let (p0, t0) = (commits(&w.a.paths.vault), commits(&dir));
+        let r = w.a.regenerate_recovery(emitter()).await.unwrap();
+        let text: String =
+            serde_json::from_value(serde_json::to_value(&r.recovery_key).unwrap()).unwrap();
+        let new =
+            hopkeel_core::crypto::RecoveryKey::from_secret(&SecretString::from(text)).unwrap();
+        assert_eq!(r.vaults.len(), 2, "{:?}", r.vaults);
+        assert!(r.vaults.iter().all(|v| v.error.is_none()), "{:?}", r.vaults);
+        assert_eq!(commits(&w.a.paths.vault), p0 + 1, "one commit");
+        assert_eq!(commits(&dir), t0 + 1, "one commit");
+        let ka = keys(&w.a);
+        assert_eq!(
+            ka.recovery_recipient().to_string(),
+            new.recipient().to_string()
+        );
+        assert_eq!(
+            std::fs::read_to_string(w.a.paths.keys.join("recovery.pub")).unwrap(),
+            new.recipient().to_string()
+        );
+        assert!(
+            !w.a.paths.keys.join("recovery.pub.bak").exists(),
+            "every vault updated"
+        );
+        // Every vault lists it, and the secrets open with it (and not with the old key).
+        let old = hopkeel_core::crypto::RecoveryKey::from_secret(&SecretString::from(w.rk.clone()))
+            .unwrap();
+        w.a.with(|u| {
+            for o in u.vaults.iter() {
+                let m = o.vault.policy().member(ka.person()).unwrap();
+                assert_eq!(m.recovery, new.recipient().to_string());
+            }
+            Ok(())
+        })
+        .unwrap();
+        let blob =
+            std::fs::read(w.a.paths.vault.join(format!("secrets/{}.age", w.secret))).unwrap();
+        assert!(hopkeel_core::crypto::secrets::open(&blob, new.identity()).is_ok());
+        assert!(hopkeel_core::crypto::secrets::open(&blob, old.identity()).is_err());
+        // The person stays; a second key store (B) adopts the new key from the synced change.
+        round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
+        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        assert_eq!(keys(&w.b).person(), ka.person());
+        assert_eq!(
+            keys(&w.b).recovery_recipient().to_string(),
+            new.recipient().to_string()
+        );
+        // The old key no longer recovers.
+        w.a.lock().await.unwrap();
+        let e =
+            w.a.recover_flow(
+                emitter(),
+                w.rk.clone(),
+                "new passphrase!".into(),
+                "x".into(),
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "WrongRecoveryKey");
     }
 
     /// Any current device of the person may approve: Ben's laptop (itself paired from Ana's

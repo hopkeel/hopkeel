@@ -889,6 +889,93 @@ mod tests {
         }
     }
 
+    /// Ben's laptop was recovered: his team vault is read-only with the named reason until Ana
+    /// runs "Replace devices from key file" with the key file he sends; the replace is bound to
+    /// the file she previewed, admin-only, and then Ben's vault is writable again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replace_devices_from_a_recovered_key_file() {
+        let (_r, url) = bare();
+        let (_da, a) = app().await;
+        let v = a
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let id = parse_id(&v.id).unwrap();
+        let (db, b) = crate::state::test_support::state();
+        let rec = b
+            .setup("correct horse battery".into(), "ben".into())
+            .unwrap();
+        let rk: String = serde_json::from_value(serde_json::to_value(&rec).unwrap()).unwrap();
+        let b = Arc::new(b);
+        let file = db.path().join("ben.hopkeel-keys");
+        let file = file.to_str().unwrap().to_owned();
+        b.export_my_keys(&file, None).unwrap();
+        a.add_person(
+            emitter(),
+            &v.id,
+            &file,
+            MemberRole::Member,
+            &[rule("prod/", LevelDto::Viewer)],
+        )
+        .unwrap();
+        round(&a, emitter(), id, Op::SyncNow).await.unwrap();
+        b.add_team_vault(emitter(), form(&url)).await.unwrap();
+        b.trust_first_use(v.id.clone()).unwrap();
+        // Ben recovers (his only device): the team vault is read-only, named.
+        b.lock().await.unwrap();
+        b.recover(rk, "new passphrase!".into(), "ben2".into())
+            .unwrap();
+        let row = b
+            .list_vaults()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == v.id)
+            .unwrap();
+        assert!(matches!(
+            row.read_only_reason,
+            Some(super::super::vaults::ReadOnlyReason::Recovered { .. })
+        ));
+        b.export_my_keys(&file, None).unwrap();
+        // Ben himself can't run it (not an admin).
+        assert_eq!(
+            b.preview_replace_devices(&v.id, &file).unwrap_err().kind,
+            "Forbidden"
+        );
+        let p = a.preview_replace_devices(&v.id, &file).unwrap();
+        let new_fp = b
+            .with(|u| Ok(u.keys.public_key().fingerprint(HashAlg::Sha256).to_string()))
+            .unwrap();
+        assert_eq!(
+            p.added
+                .iter()
+                .map(|d| d.fingerprint.clone())
+                .collect::<Vec<_>>(),
+            [new_fp]
+        );
+        assert_eq!(p.removed.len(), 1);
+        assert!(!p.recovery_changed, "a recovery keeps the recovery key");
+        assert_eq!(
+            a.replace_devices(emitter(), &v.id, &file, "0000")
+                .unwrap_err()
+                .kind,
+            "Conflict",
+            "bound to the file shown"
+        );
+        let out = a
+            .replace_devices(emitter(), &v.id, &file, &p.digest)
+            .unwrap();
+        assert_eq!(out.rotate, p.rotate);
+        round(&a, emitter(), id, Op::SyncNow).await.unwrap();
+        round(&b, emitter(), id, Op::SyncNow).await.unwrap();
+        let row = b
+            .list_vaults()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == v.id)
+            .unwrap();
+        assert!(!row.read_only && row.read_only_reason.is_none(), "{row:?}");
+    }
+
     /// Ana (admin) adds Ben from the key file Ben saved; Ben clones and is a real member who is
     /// not an admin: "Push my version" and every access change are refused for him.
     #[tokio::test(flavor = "multi_thread")]
