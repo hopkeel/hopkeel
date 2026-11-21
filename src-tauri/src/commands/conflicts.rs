@@ -483,9 +483,12 @@ fn choices(
         };
         out.push((key_path(&f.key), choice));
     }
+    // Only an edit is checked as the editor checks a save: Mine and Theirs keep a version someone
+    // already wrote, so a check of fields nobody was asked about can never dead-end a resolve.
+    let edited = out.iter().any(|(_, c)| matches!(c, Choice::Edit(_)));
     if errs.is_empty() {
         match d.preview(&out) {
-            Ok(Some(b)) if is_host(&d.path) => {
+            Ok(Some(b)) if edited && is_host(&d.path) => {
                 if let Err(e) = check_host(v, &b) {
                     errs.push(FieldErrorDto {
                         key: String::new(),
@@ -1063,6 +1066,110 @@ mod tests {
             }]
         );
         assert_eq!(d.earlier_dropped, 0);
+    }
+
+    fn unplug(url: &str) -> impl FnOnce() {
+        let (from, to) = (
+            std::path::PathBuf::from(url),
+            std::path::PathBuf::from(format!("{url}.away")),
+        );
+        std::fs::rename(&from, &to).unwrap();
+        move || std::fs::rename(&to, &from).unwrap()
+    }
+
+    /// Offline first: the resolve is committed and queued, the conflict cleared; the next round
+    /// that reaches the server pushes it. Mine / Theirs are never refused for a field nobody was
+    /// asked about (Cara's jump to a host A deleted rides along with Theirs).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn offline_resolve_queues_and_mine_or_theirs_is_never_dead_ended() {
+        let w = world().await;
+        let mut hop = crate::commands::vaults::tests::host(&w.vid, "hop");
+        hop.folder = vec!["prod".into()];
+        let hop = w.a.save_host(hop).unwrap();
+        sync(&w.a, w.id).await;
+        sync(&w.cara, w.id).await;
+        edit(&w.cara, &w.db, |j| {
+            j["hostname"] = "cara.example.com".into();
+            j["jump"] = serde_json::json!([hop]);
+        });
+        w.a.delete_host(hop.clone()).unwrap();
+        edit(&w.a, &w.db, |j| j["hostname"] = "anna.example.com".into());
+        sync(&w.cara, w.id).await;
+        sync(&w.a, w.id).await;
+        let d = w.a.conflict_detail(&w.vid, DB).unwrap();
+        assert_eq!(d.fields.len(), 1, "{d:?}");
+        let dir = w.a.paths.teams.join(&w.vid);
+        let head = git(&dir, &["rev-parse", "HEAD"]);
+        let back = unplug(&w.url);
+        let r =
+            w.a.resolve_conflict_flow(
+                emitter(),
+                &w.vid,
+                DB.into(),
+                choose("hostname", ChoiceDto::Theirs),
+                d.seen,
+            )
+            .await
+            .unwrap();
+        assert!(r.field_errors.is_empty(), "{r:?}");
+        assert!(
+            matches!(r.state, Some(SyncStateDto::Offline { .. })),
+            "{r:?}"
+        );
+        assert_eq!(
+            git(&dir, &["rev-list", "--count", &format!("{head}..HEAD")]),
+            "1",
+            "committed, queued"
+        );
+        assert!(w.a.list_conflicts(&w.vid).unwrap().is_empty());
+        back();
+        assert_eq!(sync(&w.a, w.id).await, SyncStateDto::UpToDate);
+        assert_eq!(
+            git(Path::new(&w.url), &["rev-parse", "main"]),
+            git(&dir, &["rev-parse", "HEAD"])
+        );
+    }
+
+    /// A delete against an edit conflicts as a whole file: one row, Mine / Theirs only, no
+    /// bytes shown; Mine (the delete) resolves it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_whole_file_conflict_is_mine_or_theirs() {
+        let w = world().await;
+        edit(&w.cara, &w.db, |j| {
+            j["hostname"] = "cara.example.com".into()
+        });
+        w.a.delete_host(w.db.clone()).unwrap();
+        sync(&w.cara, w.id).await;
+        sync(&w.a, w.id).await;
+        let d = w.a.conflict_detail(&w.vid, DB).unwrap();
+        assert!(d.whole_file);
+        assert_eq!(d.fields.len(), 1);
+        let f = &d.fields[0];
+        assert_eq!(
+            (
+                f.key.as_str(),
+                f.mine.as_str(),
+                f.theirs.as_str(),
+                f.editable
+            ),
+            ("", "deleted", "changed", false)
+        );
+        assert!(!serde_json::to_string(&d)
+            .unwrap()
+            .contains("cara.example.com"));
+        let r =
+            w.a.resolve_conflict_flow(
+                emitter(),
+                &w.vid,
+                DB.into(),
+                choose("", ChoiceDto::Mine),
+                d.seen,
+            )
+            .await
+            .unwrap();
+        assert!(r.field_errors.is_empty(), "{r:?}");
+        assert_eq!(r.state, Some(SyncStateDto::UpToDate));
+        assert!(w.a.get_host(w.db.clone()).is_err(), "deleted, as mine");
     }
 
     /// While a round holds the vault, every conflict command is Busy, never "unknown vault".

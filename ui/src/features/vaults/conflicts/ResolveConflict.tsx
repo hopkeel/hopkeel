@@ -67,7 +67,8 @@ export function ResolveConflict({
         setErr(r.field_errors.find((e) => !e.key)?.message ?? null);
         return;
       }
-      const queued = r.state?.type === "Offline";
+      // "Pushed" only when the round after says so; anything else (offline, a failed round) waits for a later sync.
+      const queued = r.state?.type !== "UpToDate" && r.state?.type !== "Conflicts";
       useConflicts.setState({
         status: queued
           ? `${d.host_label} is resolved. It reaches the team at the next sync.`

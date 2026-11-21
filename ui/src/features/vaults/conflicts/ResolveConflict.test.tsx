@@ -213,3 +213,25 @@ it("Tab stays inside the open flyover", async () => {
   await user.tab({ shift: true });
   expect(fly.contains(document.activeElement)).toBe(true);
 });
+
+it("after the last resolve focus goes to the host row; a round that didn't push says so", async () => {
+  const user = userEvent.setup();
+  useConflicts.setState({ byVault: { t1: [{ path: PATH, label: "db-1", host_id: "h1" }] }, status: null });
+  vi.mocked(commands.conflictDetail).mockResolvedValue({
+    ...DTO,
+    fields: [field("hostname", "Address", "a", "b", 1000)],
+  });
+  render(
+    <>
+      <div role="row" tabIndex={-1} data-host="h1" aria-label="db-1" />
+      <ResolveConflict vaultId="t1" path={PATH} onClose={() => {}} />
+    </>,
+  );
+  const fly = await screen.findByRole("dialog", { name: "Resolve conflict" });
+  await within(fly).findByText(/both changed db-1/);
+  await user.click(within(keep("Address")).getByRole("radio", { name: "Mine" }));
+  vi.mocked(commands.resolveConflict).mockResolvedValueOnce({ field_errors: [], next: null, state: null });
+  await user.click(within(fly).getByRole("button", { name: "Resolve and push" }));
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("row", { name: "db-1" })));
+  expect(useConflicts.getState().status).toBe("db-1 is resolved. It reaches the team at the next sync.");
+});
