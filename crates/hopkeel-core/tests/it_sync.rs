@@ -1685,6 +1685,79 @@ mod team {
         assert!(priya.has_host("Cache") && priya.has_host("Queue"));
     }
 
+    /// The mirror: a teammate's new secret (sealed to Ana) arrives while this admin's removal of
+    /// Ana is still queued. The merged secret is re-sealed before the removal goes out.
+    pub fn local_removal_reseals_incoming_secrets_before_push(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let ana = dev("ana-laptop");
+        priya
+            .vault
+            .put_members(&member_of(&ana.ks, &priya.dev.ks))
+            .unwrap();
+        priya
+            .vault
+            .put_access(&[
+                Grant {
+                    person: marco.dev.ks.person(),
+                    area: "prod/".into(),
+                    level: Level::Editor,
+                },
+                Grant {
+                    person: ana.ks.person(),
+                    area: "prod/".into(),
+                    level: Level::Viewer,
+                },
+            ])
+            .unwrap();
+        assert_eq!(priya.sync().pushed, 2);
+        assert_eq!(marco.sync().state, SyncState::UpToDate);
+        let to = [
+            marco.dev.ks.device_recipient(),
+            marco.dev.ks.recovery_recipient(),
+        ];
+        let s = marco
+            .vault
+            .batch(
+                |_| "add Cache".into(),
+                |v| {
+                    let (s, _) = v.put_secret(SecretString::from("c-pw"), &to)?;
+                    let mut h = host("Cache");
+                    h.proxy = Some(hopkeel_core::model::Proxy {
+                        kind: hopkeel_core::model::ProxyKind::Socks5,
+                        host: "proxy.example.com".into(),
+                        port: 1080,
+                        username: None,
+                        password: Some(s),
+                    });
+                    v.put_host(&prod(), h)?;
+                    Ok(s)
+                },
+            )
+            .unwrap();
+        assert_eq!(marco.sync().pushed, 1);
+
+        // Priya removes Ana before seeing Marco's change.
+        priya.vault.remove_member(ana.ks.person()).unwrap();
+        let o = priya.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert_eq!(o.resealed, 1, "{o:?}");
+        let pushed = priya.remote_tip().unwrap();
+        assert_eq!(pushed, priya.head());
+        assert_eq!(open_at(&priya, &pushed, s, ana.ks.device_identity()), None);
+        assert_eq!(
+            open_at(&priya, &pushed, s, marco.dev.ks.device_identity()).as_deref(),
+            Some("c-pw")
+        );
+        let o = priya.sync();
+        assert_eq!((o.state, o.resealed, o.pushed), (SyncState::UpToDate, 0, 0));
+        let o = marco.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+    }
+
     pub fn member_added_then_removed_round_trip(w: Where, rt: tokio::runtime::Handle) {
         let (mut priya, mut marco) = team(&w, &rt);
         marco.edit("Db", |h| h.port = Some(2001));
@@ -1889,6 +1962,10 @@ scenario!(
 scenario!(
     incoming_removal_reseals_queued_local_secrets_before_push,
     incoming_removal_reseals_queued_local_secrets_before_push_on_gitea
+);
+scenario!(
+    local_removal_reseals_incoming_secrets_before_push,
+    local_removal_reseals_incoming_secrets_before_push_on_gitea
 );
 scenario!(
     member_added_then_removed_round_trip,

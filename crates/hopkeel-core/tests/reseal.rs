@@ -227,6 +227,36 @@ fn grant_change_reseals_in_same_commit() {
         Some("hunter2")
     );
 
+    // Pointing Web at another identity re-seals both secrets in that change: the new one gains
+    // staging's readers, the old one (now unreferenced) drops to its creator and the admins.
+    let to = [t.priya.ks.device_recipient()];
+    let s2 =
+        t.v.batch(
+            |_| "ops identity".into(),
+            |v| {
+                let (s, _) = v.put_secret(SecretString::from("pw2"), &to)?;
+                v.put_identity(password_identity("ops", s))?;
+                Ok(s)
+            },
+        )
+        .unwrap();
+    let ana = t.ana.ks.device_identity();
+    assert_eq!(open_as(&root, s2, ana), None);
+    let ops = t.v.identities().find(|i| i.label == "ops").unwrap().id;
+    let mut web = t.v.host(t.web.id).unwrap().clone();
+    web.identity = Some(ops);
+    t.v.put_host(&folder(&["staging"]), web).unwrap();
+    let files = files_of(&t.v, &head(&t.v));
+    assert!(files.contains(&secret_path(s2)), "{files:?}");
+    assert!(files.contains(&secret_path(t.secret)), "{files:?}");
+    assert_eq!(open_as(&root, s2, ana).as_deref(), Some("pw2"));
+    assert_eq!(open_as(&root, t.secret, ana), None);
+    // Deleting the host shrinks the readers in that change too.
+    t.v.delete_host(t.web.id).unwrap();
+    assert!(files_of(&t.v, &head(&t.v)).contains(&secret_path(s2)));
+    assert_eq!(open_as(&root, s2, ana), None);
+    assert_verifies(&t.v, &t.priya.ks);
+
     // A change that moves nobody's access re-seals nothing.
     let before = std::fs::read(root.join(secret_path(t.secret))).unwrap();
     t.v.put_host(&folder(&["staging"]), host("Other", None))
@@ -347,8 +377,12 @@ fn rotation_list_names_what_they_could_read() {
 #[test]
 fn reseal_targets_only_trusted_policy() {
     let mut t = team();
-    t.v.put_access(&[grant(&t.marco.ks, "prod/", Level::Editor)])
-        .unwrap();
+    t.v.put_access(&[
+        grant(&t.marco.ks, "prod/", Level::Editor),
+        grant(&t.marco.ks, "staging/", Level::Editor),
+        grant(&t.ana.ks, "staging/", Level::Viewer),
+    ])
+    .unwrap();
     let trusted = head(&t.v);
     drop(t.v);
     let mallory = dev("mallory");
@@ -383,8 +417,13 @@ fn reseal_targets_only_trusted_policy() {
         open_as(root, s, t.priya.ks.device_identity()).as_deref(),
         Some("new")
     );
-    // A host move re-seals the existing secret: still never to Mallory.
-    v.move_host(t.web.id, &folder(&["prod", "eu"])).unwrap();
+    // A host move into another area re-seals the existing secret: to Ana, never to Mallory.
+    v.move_host(t.web.id, &folder(&["staging"])).unwrap();
+    assert!(files_of(&v, &head(&v)).contains(&secret_path(t.secret)));
+    assert_eq!(
+        open_as(root, t.secret, t.ana.ks.device_identity()).as_deref(),
+        Some("hunter2")
+    );
     assert_eq!(open_as(root, t.secret, mallory.ks.device_identity()), None);
 }
 
@@ -431,6 +470,51 @@ fn change_requiring_unreadable_reseal_is_refused_up_front() {
     // A change that needs no re-seal still goes through.
     v.put_host(&folder(&["staging"]), host("Fine", None))
         .unwrap();
+}
+
+#[test]
+fn move_needing_a_reseal_peers_would_refuse_is_undone() {
+    let mut t = team();
+    // db-admin is also used at the root (admins only): only an admin may re-seal it.
+    t.v.put_host(
+        &FolderPath::root(),
+        host("Root", Some(t.web.identity.unwrap())),
+    )
+    .unwrap();
+    t.v.put_access(&[
+        grant(&t.marco.ks, "prod/", Level::Editor),
+        grant(&t.marco.ks, "staging/", Level::Editor),
+        grant(&t.ana.ks, "staging/", Level::Viewer),
+    ])
+    .unwrap();
+    let trusted = head(&t.v);
+    drop(t.v);
+    let (mut v, _) =
+        Vault::open_clone(t.d.path(), Some(t.marco.ks.clone()), Some(&trusted)).unwrap();
+    let root = t.d.path();
+    let listing = |v: &Vault| {
+        let mut l: Vec<String> = hopkeel_core::policy::Tree::list(v).unwrap();
+        l.sort();
+        l
+    };
+    let files = listing(&v);
+    let blob = std::fs::read(root.join(secret_path(t.secret))).unwrap();
+    let e = v.move_host(t.web.id, &folder(&["staging"])).unwrap_err();
+    assert!(e.to_string().contains("db-admin"), "{e}");
+    let e = v
+        .move_folder(&folder(&["prod"]), &folder(&["staging"]))
+        .unwrap_err();
+    assert!(e.to_string().contains("db-admin"), "{e}");
+    // HEAD, the files and memory are as before: Web is still in prod/.
+    assert_eq!(head(&v), trusted);
+    assert_eq!(listing(&v), files);
+    assert_eq!(
+        std::fs::read(root.join(secret_path(t.secret))).unwrap(),
+        blob
+    );
+    assert!(v
+        .hosts()
+        .any(|(f, h)| h.id == t.web.id && *f == folder(&["prod"])));
 }
 
 #[test]

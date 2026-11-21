@@ -86,8 +86,8 @@ impl Reencrypts {
     }
 
     /// The event a finished round raises: for a pending re-encryption of `vault`, or for the round
-    /// having re-sealed `resealed` queued secrets itself. Pushed (`UpToDate` and nothing queued) is
-    /// Done; any other end is Failed and stays pending, so the next round reports again.
+    /// having re-sealed `resealed` queued secrets itself. Pushed (`UpToDate`, or `Conflicts`, which pushes
+    /// too) is Done; any other end is Failed and stays pending, so the next round reports again.
     pub fn after_round(
         &self,
         vault: EntityId,
@@ -110,7 +110,8 @@ impl Reencrypts {
             None => return None,
         };
         e.phase = match state {
-            SyncStateDto::UpToDate => ReencryptPhase::Done { at },
+            // A round left with conflicts still pushed (theirs kept, mine saved aside).
+            SyncStateDto::UpToDate | SyncStateDto::Conflicts { .. } => ReencryptPhase::Done { at },
             other => ReencryptPhase::Failed {
                 reason: not_pushed(other),
             },
@@ -135,7 +136,6 @@ fn not_pushed(s: &SyncStateDto) -> String {
         SyncStateDto::WaitingForReview { .. } => {
             "Incoming changes wait for review; the push waits with them.".into()
         }
-        SyncStateDto::Conflicts { .. } => "Resolve the conflicts first; nothing was lost.".into(),
         SyncStateDto::HistoryRewritten => "The remote's history was rewritten.".into(),
         SyncStateDto::Paused => "Sync is paused for this vault.".into(),
         _ => "It wasn't pushed yet; nothing was lost.".into(),

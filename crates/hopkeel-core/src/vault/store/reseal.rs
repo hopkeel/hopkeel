@@ -239,7 +239,8 @@ impl Vault {
                     return Ok(c);
                 }
                 let c = match (&head, at_head) {
-                    (Some(h), true) => creator_of(policy, store, h, &path)?,
+                    // As the verifier: a creator that can't be established is none (admins only).
+                    (Some(h), true) => creator_of(policy, store, h, &path).ok().flatten(),
                     _ => Some(signer.person()),
                 };
                 memo = Some(c);
@@ -276,7 +277,8 @@ impl Vault {
                     .members
                     .iter()
                     .filter(|m| m.role == Role::Admin)
-                    .any(|m| to.contains_key(&m.recovery));
+                    .filter_map(|m| m.recovery.parse::<age::x25519::Recipient>().ok())
+                    .any(|r| to.contains_key(&r.to_string()));
             if to.is_empty() || !has_admin {
                 return Err(CoreError::Conflict(format!(
                     "This change would leave no admin able to open {label}"
@@ -317,7 +319,9 @@ impl Vault {
         let creator_of_secret = |id: EntityId| -> Result<Option<EntityId>> {
             match head.as_ref() {
                 Some(_) if Some(id) == this => Ok(known),
-                Some(h) => creator_of(policy, repo, h, &format!("secrets/{id}.age")),
+                Some(h) => Ok(creator_of(policy, repo, h, &format!("secrets/{id}.age"))
+                    .ok()
+                    .flatten()),
                 None => Ok(None),
             }
         };
@@ -374,10 +378,12 @@ impl Vault {
         let _ = self.reload();
     }
 
-    /// After a sync merged the trusted head `trusted` under this device's queued local changes:
-    /// re-seal every secret those changes wrote whose readers moved (an incoming removal, grant
-    /// or host move), as one more change before the push. Each is judged against the readers at
-    /// the local change that last wrote it, so a second round finds nothing to do.
+    /// Before pushing this device's queued local changes on top of the trusted head `trusted`:
+    /// re-seal every secret whose readers moved between the two, as one more change. That covers
+    /// both directions of a merge: a secret these changes wrote, after an incoming removal, grant
+    /// or host move; and a secret that came in, after a local one. A blob the trusted head has
+    /// as is is judged against the readers there; any other against the readers at the local
+    /// change that last wrote it, so a second round finds nothing to do.
     pub(crate) fn reseal_queued(&mut self, trusted: &ChangeId) -> Result<usize> {
         if self.guard.read_only {
             return Ok(0);
@@ -386,8 +392,12 @@ impl Vault {
         let Some(head) = repo.head()? else {
             return Ok(0);
         };
+        let local = repo.range(Some(trusted), &head)?;
+        if local.is_empty() {
+            return Ok(0);
+        }
         let mut befores = BTreeMap::new();
-        for c in repo.range(Some(trusted), &head)?.into_iter().rev() {
+        for c in local.into_iter().rev() {
             let parents = repo.parents(&c)?;
             let [parent] = parents.as_slice() else {
                 continue;
@@ -400,6 +410,9 @@ impl Vault {
                     befores.insert(path, c.clone());
                 }
             }
+        }
+        for path in self.list_secrets()? {
+            befores.entry(path).or_insert_with(|| trusted.clone());
         }
         let paths = self.reseal_pass(Some(&befores), &|_, _| {})?;
         let n = paths.len();
