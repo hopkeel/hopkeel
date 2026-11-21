@@ -431,35 +431,68 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
 
 /// Why an endorse `e` (signed, naming `u`) would not verify for the rest of the team, or None
 /// when it would: the endorse rule (M3-R8, [`Judge::endorse_check`]) judged as `advance` judges
-/// it, at U's nearest trusted ancestor and again under the trusted head's policy (revocation
-/// wins). Changes this device only accepted count as untrusted, as they are for everyone else.
-/// The caller makes `e`'s commit only when this is None; nothing is written here.
+/// it, at U's nearest trusted ancestor and again under the head's policy (revocation wins).
+///
+/// It is judged as the team sees this history, not as this device does: changes this device only
+/// accepted are untrusted, the head is the newest trusted head that holds none of them, and what
+/// is trusted beyond it is what `advance` verifies over `tips` (this device's local branch, with
+/// its own endorses still to push, and the last fetch). So endorsing a forge merge's branch commit
+/// first lets the merge itself be endorsed next. Nothing is written.
 pub fn endorse_refusal(
     store: &dyn VaultStore,
     trust: &TrustState,
     u: &ChangeId,
     e: &crate::change::Signed,
+    tips: &[ChangeId],
 ) -> Result<Option<Reason>> {
     let m = &e.manifest;
-    if m.kind != Kind::Endorse || m.endorses.as_deref() != Some(u.0.as_str()) {
+    if m.kind != Kind::Endorse
+        || m.endorses.as_deref() != Some(u.0.as_str())
+        || m.vault != trust.vault
+    {
         return Ok(Some(Reason::ManifestMismatch));
     }
-    let Some(h0) = trust.trusted_head.clone() else {
+    let Some(mut h0) = trust.trusted_head.clone() else {
         return Ok(Some(Reason::UntrustedParent));
     };
+    // The team's head: step back past anything only this device accepted.
+    'back: loop {
+        for a in &trust.accepted {
+            if store.is_ancestor(a, &h0).unwrap_or(false) {
+                match store.parents(&h0)?.into_iter().next() {
+                    Some(p) => {
+                        h0 = p;
+                        continue 'back;
+                    }
+                    None => return Ok(Some(Reason::UntrustedParent)),
+                }
+            }
+        }
+        break;
+    }
+    let mut team = trust.clone();
+    team.accepted.clear();
+    team.trusted_head = Some(h0.clone());
+    let mut verified: HashSet<ChangeId> = HashSet::new();
+    for t in tips {
+        if !store.is_ancestor(&h0, t)? {
+            continue;
+        }
+        let a = advance(store, &mut team.clone(), t)?;
+        if !a.rewritten {
+            verified.extend(a.verified);
+        }
+    }
     let mut in_range: HashSet<ChangeId> = store.range(Some(&h0), u)?.into_iter().collect();
     in_range.extend(trust.accepted.iter().cloned());
     let walk = Walk {
         store,
         h0: Some(h0.clone()),
         in_range,
-        trusted: RefCell::default(),
+        trusted: RefCell::new(verified),
         policies: RefCell::default(),
     };
     let judge = Judge::new(store, Some(trust.vault));
-    if m.vault != trust.vault {
-        return Ok(Some(Reason::ManifestMismatch));
-    }
     let is_trusted = |x: &ChangeId| walk.is_trusted(x);
     if let Err(r) = judge.endorse_check(e, u, &|x| walk.policy_at(x), &is_trusted, true)? {
         return Ok(Some(r));

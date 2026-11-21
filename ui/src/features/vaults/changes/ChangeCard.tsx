@@ -48,6 +48,35 @@ export function ChangeActions({ vaultId, c }: Readonly<{ vaultId: string; c: Cha
   );
 }
 
+/** The card's box: each file with changed security-relevant values as "prod/api-1" then "address 10.20.1.5 →
+ * 10.20.1.50"; every other file as its summary line. */
+function ValueLines({ c }: Readonly<{ c: ChangeDto }>) {
+  const files = [...new Set(c.values.map((v) => v.file))];
+  const shown = (line: string) => files.some((f) => line.startsWith(`${f} · `));
+  return (
+    <>
+      {files.map((f) => (
+        <div key={f}>
+          <div className="dim">{f}</div>
+          {c.values
+            .filter((v) => v.file === f)
+            .map((v) => (
+              <div key={v.field}>
+                {v.field} <span className="ch-del">{v.before || "—"}</span> →{" "}
+                <span className="ch-add">{v.after || "—"}</span>
+              </div>
+            ))}
+        </div>
+      ))}
+      {c.summary
+        .filter((l) => !shown(l))
+        .map((l) => (
+          <div key={l}>{l}</div>
+        ))}
+    </>
+  );
+}
+
 /** One change on Vault › Changes (M3Review A, C). */
 export function ChangeCard({
   vaultId,
@@ -75,9 +104,7 @@ export function ChangeCard({
         {c.note && <span className="ch-note">{c.note}</span>}
         {pending ? (
           <div className="ch-box mono">
-            {c.summary.map((s) => (
-              <div key={s}>{s}</div>
-            ))}
+            <ValueLines c={c} />
             {c.security.map((s) => (
               <div key={s} className="ch-flag">
                 <Icon name="warn" />

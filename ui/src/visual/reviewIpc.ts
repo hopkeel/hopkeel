@@ -20,7 +20,11 @@ const MERGE = {
   reason: "Merged on the git server, not signed by a member",
   time: today(18, 2),
   summary: ["prod/api-1 · address, jump hosts, proxy password, tags changed"],
-  security: ["prod/api-1: address, jump hosts changed"],
+  security: ["address, jump hosts changed"],
+  values: [
+    { file: "prod/api-1", field: "address", before: "10.20.1.5", after: "10.20.1.50" },
+    { file: "prod/api-1", field: "jump hosts", before: "bastion-eu", after: "bastion-eu › edge-2" },
+  ],
   note: "Hopkeel keeps using the trusted version of prod/api-1 until someone who can edit prod/ endorses this change.",
   can_endorse: !VIEWER,
   endorse_reason: why("prod/"),
@@ -34,6 +38,7 @@ const SNIPPET = {
   time: today(17, 40),
   summary: ["snippets/rotate-logs · body changed"],
   security: [],
+  values: [],
   note: null,
   can_endorse: !VIEWER,
   endorse_reason: why("snippets/"),
@@ -47,6 +52,7 @@ const PRIYA = {
   time: today(16, 15),
   summary: ["Added host staging/worker", "Added tunnel stg-db"],
   security: [],
+  values: [],
   note: null,
   can_endorse: false,
   endorse_reason: null,
@@ -59,7 +65,7 @@ const RESULTS: Record<string, unknown> = {
     me: VIEWER ? "You · viewer of prod/, editor of staging/" : "You · admin",
   },
   change_diff: {
-    change: { ...MERGE, reason: "Merged on the git server" },
+    change: MERGE,
     parents: [
       { short: "e03aa91", trusted: true },
       { short: "7b2f1c0", trusted: false },

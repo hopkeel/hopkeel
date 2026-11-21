@@ -15,7 +15,7 @@ use hopkeel_core::store::{ChangeId, VaultStore};
 use hopkeel_core::sync::review::{self, Endorsed, FileChange, FileDiff};
 use hopkeel_core::sync::INCOMING;
 use hopkeel_core::vault::Vault;
-use hopkeel_core::verify::{security_relevant, Reason, TrustState};
+use hopkeel_core::verify::{accept, security_relevant, Reason, TrustState};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, State};
@@ -48,11 +48,23 @@ pub struct ChangeDto {
     pub summary: Vec<String>,
     /// Security-relevant changes, e.g. "prod/api-1: address changed".
     pub security: Vec<String>,
+    /// Security-relevant values that changed (never a secret), for the card: "address 10.20.1.5 → 10.20.1.50".
+    pub values: Vec<ValueDto>,
     /// What Hopkeel keeps using meanwhile (unverified, security-relevant changes).
     pub note: Option<String>,
     pub can_endorse: bool,
     /// Why this device can't endorse it (shown under the greyed button).
     pub endorse_reason: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ValueDto {
+    /// The file as the user knows it ("prod/api-1").
+    pub file: String,
+    /// The field, in words ("address").
+    pub field: String,
+    pub before: String,
+    pub after: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -294,6 +306,12 @@ fn me_line(p: &Policy, me: EntityId) -> String {
     }
 }
 
+/// A field that holds a sealed secret's id: never shown as a value.
+fn secret_field(field: &str) -> bool {
+    let path: Vec<String> = field.split('.').map(str::to_owned).collect();
+    hopkeel_core::merge::is_secret_ref(&path)
+}
+
 /// An entity id shown as its name, when this vault knows it.
 fn name_of_id(v: &Vault, token: &str) -> String {
     let Ok(id) = token.parse::<EntityId>() else {
@@ -331,6 +349,10 @@ impl Ctx<'_> {
             return Ok(false);
         }
         for e in self.st.range(Some(c), h)? {
+            // An endorse this device only accepted vouches for nothing.
+            if self.trust.accepted.contains(&e) {
+                continue;
+            }
             if let Some(Ok(s)) = extract(&self.st.message(&e)?) {
                 if s.manifest.kind == Kind::Endorse && s.manifest.endorses.as_deref() == Some(&c.0)
                 {
@@ -351,15 +373,38 @@ impl Ctx<'_> {
         });
         let merge = st.parents(c)?.len() > 1;
         let diff = review::change_diff(st, c)?;
-        let security: Vec<String> = security_relevant(st, c)?
-            .into_iter()
-            .map(|(path, fields)| {
-                if fields.is_empty() {
-                    format!("{} changed", label(&path))
-                } else {
+        let one = diff.len() == 1;
+        // A change with a file too large to read can't be checked: say so, never fail the list.
+        let security: Vec<String> = match security_relevant(st, c) {
+            Ok(sec) => sec
+                .into_iter()
+                .map(|(path, fields)| {
                     let f: Vec<&str> = fields.iter().map(|f| field_word(f)).collect();
-                    format!("{}: {} changed", label(&path), f.join(", "))
-                }
+                    match (one, f.is_empty()) {
+                        (true, true) => "the whole file changed".to_owned(),
+                        (true, false) => format!("{} changed", f.join(", ")),
+                        (false, true) => format!("{} changed", label(&path)),
+                        (false, false) => format!("{}: {} changed", label(&path), f.join(", ")),
+                    }
+                })
+                .collect(),
+            Err(hopkeel_core::CoreError::InvalidInput(_)) => {
+                vec!["it holds a file too large to check".to_owned()]
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let values = diff
+            .iter()
+            .flat_map(|f| {
+                f.rows
+                    .iter()
+                    .filter(|r| r.changed && r.security && !secret_field(&r.field))
+                    .map(|r| ValueDto {
+                        file: label(&f.path),
+                        field: field_word(&r.field).to_owned(),
+                        before: names(self.v, &r.before),
+                        after: names(self.v, &r.after),
+                    })
             })
             .collect();
         let accepted = self.trust.accepted.contains(c) && !self.endorsed(c)?;
@@ -371,9 +416,14 @@ impl Ctx<'_> {
         let (can_endorse, endorse_reason) = if kind == ChangeKind::Verified {
             (false, None)
         } else {
-            match review::endorse_check(self.v, self.trust, c, self.keys)? {
-                None => (true, None),
-                Some(r) => (false, Some(endorse_text(&r, p, me))),
+            match review::endorse_check(self.v, self.trust, c, self.keys) {
+                Ok(None) => (true, None),
+                Ok(Some(r)) => (false, Some(endorse_text(&r, p, me))),
+                Err(hopkeel_core::CoreError::InvalidInput(_)) => (
+                    false,
+                    Some("It holds a file too large for a vault, so it can't be endorsed.".into()),
+                ),
+                Err(e) => return Err(e.into()),
             }
         };
         let note = (kind == ChangeKind::Unverified && !security.is_empty()).then(|| {
@@ -394,6 +444,7 @@ impl Ctx<'_> {
             time: u32::try_from(st.time(c)?.max(0)).unwrap_or(u32::MAX),
             summary: diff.iter().map(summary_line).collect(),
             security,
+            values,
             note,
             can_endorse,
             endorse_reason,
@@ -457,7 +508,7 @@ impl AppState {
                 trust,
                 keys: &u.keys,
             };
-            let pending = review::pending(st, trust)?;
+            let pending = review::pending(&o.vault, trust)?;
             let tip = st.get_ref(INCOMING)?;
             let mut changes = vec![];
             for (c, r) in pending.iter().rev() {
@@ -501,7 +552,7 @@ impl AppState {
             if !in_history {
                 return Err(AppError::not_found("that change is not in this vault"));
             }
-            let pending = review::pending(st, trust)?;
+            let pending = review::pending(&o.vault, trust)?;
             let reason = pending.iter().find(|(x, _)| *x == c).map(|(_, r)| r);
             let cx = Ctx {
                 v: &o.vault,
@@ -553,30 +604,134 @@ impl AppState {
         })
     }
 
-    /// Accept for me only: device-local, never committed; the trusted head moves here at once.
-    pub fn accept_change_local(&self, vault_id: &str, change: &str) -> Result<()> {
-        let id = parse_id(vault_id)?;
-        let c = change_id(change)?;
-        self.review_act(id, |v, trust, keys, conflicts| {
-            let _ = review::accept_change(v, trust, &c, keys, conflicts)?;
+    /// The change waits for review, or this device accepted it and no endorse vouches for it yet:
+    /// the only changes Accept and Endorse act on.
+    fn actionable(
+        &self,
+        o: &crate::state::OpenVault,
+        keys: &KeyStore,
+        c: &ChangeId,
+    ) -> Result<bool> {
+        let (Some(trust), Some(st)) = (o.trust.as_ref(), o.vault.store()) else {
+            return Ok(false);
+        };
+        if review::pending(&o.vault, trust)?
+            .iter()
+            .any(|(x, _)| x == c)
+        {
+            return Ok(true);
+        }
+        let cx = Ctx {
+            v: &o.vault,
+            st,
+            trust,
+            keys,
+        };
+        Ok(trust.accepted.contains(c) && !cx.endorsed(c)?)
+    }
+
+    /// Records `c` as accepted on this device (never committed) and saves the trust state; the
+    /// round that follows moves the trusted head and the vault onto it.
+    fn accept_only(&self, id: EntityId, c: &ChangeId) -> Result<()> {
+        let ok = self.with(|u| {
+            let o = u
+                .vaults
+                .get(id)
+                .ok_or_else(|| AppError::invalid("unknown vault"))?;
+            self.actionable(o, &u.keys, c)
+        })?;
+        if !ok {
+            return Err(AppError::invalid("that change isn't waiting for review"));
+        }
+        self.review_act(id, |_, trust, _, _| {
+            accept(trust, c);
             Ok(())
         })
     }
 
-    /// Endorse for the team: the signed empty change, to be pushed by the next round. Refused
-    /// (`Forbidden`, with why) when the team would not verify it; nothing changes then.
-    pub fn endorse_change_local(&self, vault_id: &str, change: &str) -> Result<String> {
+    /// Accept for me only, then a round from the new trusted head (the vault applies it then; while
+    /// the server can't be reached it applies at the next round that reaches it).
+    pub async fn accept_change_flow(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        vault_id: &str,
+        change: &str,
+    ) -> Result<()> {
         let id = parse_id(vault_id)?;
         let c = change_id(change)?;
-        self.review_act(id, |v, trust, keys, conflicts| {
-            match review::endorse(v, trust, &c, keys, conflicts)? {
-                Endorsed::Made(e) => Ok(e.0),
-                Endorsed::Refused(r) => Err(AppError::new(
-                    "Forbidden",
-                    endorse_text(&r, v.policy(), keys.person()),
-                )),
+        blocking(self, move |s| s.accept_only(id, &c)).await?;
+        let _ = round(self, emitter, id, Op::SyncNow).await;
+        Ok(())
+    }
+
+    /// Endorse for the team. Refused (`Forbidden`, with why) when the team would not verify it,
+    /// with nothing changed. Otherwise the change is accepted here and a round applies it; then the
+    /// signed empty endorse is committed and a second round pushes it. Returns the endorse's id.
+    pub async fn endorse_change_flow(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        vault_id: &str,
+        change: &str,
+    ) -> Result<String> {
+        let id = parse_id(vault_id)?;
+        let c = change_id(change)?;
+        let c2 = c.clone();
+        let applied = blocking(self, move |s| {
+            let (ok, refusal, applied) = s.with(|u| {
+                let o = u
+                    .vaults
+                    .get(id)
+                    .ok_or_else(|| AppError::invalid("unknown vault"))?;
+                let trust = o
+                    .trust
+                    .as_ref()
+                    .ok_or_else(|| AppError::invalid("this vault has no remote"))?;
+                let refusal = review::endorse_check(&o.vault, trust, &c2, &*u.keys)?
+                    .map(|r| endorse_text(&r, o.vault.policy(), u.keys.person()));
+                Ok((
+                    s.actionable(o, &u.keys, &c2)?,
+                    refusal,
+                    review::applied(&o.vault, &c2)?,
+                ))
+            })?;
+            if !ok {
+                return Err(AppError::invalid("that change isn't waiting for review"));
             }
+            if let Some(why) = refusal {
+                return Err(AppError::new("Forbidden", why));
+            }
+            if !applied {
+                s.review_act(id, |_, trust, _, _| {
+                    accept(trust, &c2);
+                    Ok(())
+                })?;
+            }
+            Ok(applied)
         })
+        .await?;
+        if !applied {
+            let _ = round(self, emitter.clone(), id, Op::SyncNow).await;
+        }
+        let e = blocking(self, move |s| {
+            s.review_act(id, |v, trust, keys, conflicts| {
+                if !review::applied(v, &c)? {
+                    return Err(AppError::new(
+                        "Offline",
+                        "It's accepted for you, but couldn't be applied yet: endorse it again once the vault syncs.",
+                    ));
+                }
+                match review::endorse(v, trust, &c, keys, conflicts)? {
+                    Endorsed::Made(e) => Ok(e.0),
+                    Endorsed::Refused(r) => Err(AppError::new(
+                        "Forbidden",
+                        endorse_text(&r, v.policy(), keys.person()),
+                    )),
+                }
+            })
+        })
+        .await?;
+        let _ = round(self, emitter, id, Op::SyncNow).await;
+        Ok(e)
     }
 
     /// Hides `change`'s card on this device until a newer change arrives.
@@ -609,14 +764,6 @@ impl AppState {
     }
 }
 
-/// After an accept or endorse: a round from the new trusted head (fetching anything newer and
-/// pushing an endorse). Its outcome is the round's own event; it never fails the action.
-async fn continue_sync(s: &Arc<AppState>, emitter: Arc<dyn Emitter>, id: &str) {
-    if let Ok(id) = parse_id(id) {
-        let _ = round(s, emitter, id, Op::SyncNow).await;
-    }
-}
-
 #[tauri::command]
 #[specta::specta]
 pub async fn list_changes(state: State<'_, Arc<AppState>>, vault_id: String) -> Result<ChangesDto> {
@@ -641,13 +788,10 @@ pub async fn accept_change(
     vault_id: String,
     change_id: String,
 ) -> Result<()> {
-    let v = vault_id.clone();
-    blocking(state.inner(), move |s| {
-        s.accept_change_local(&v, &change_id)
-    })
-    .await?;
-    continue_sync(state.inner(), Arc::new(AppEmitter(app)), &vault_id).await;
-    Ok(())
+    state
+        .inner()
+        .accept_change_flow(Arc::new(AppEmitter(app)), &vault_id, &change_id)
+        .await
 }
 
 /// Returns the endorse change's id.
@@ -659,13 +803,10 @@ pub async fn endorse_change(
     vault_id: String,
     change_id: String,
 ) -> Result<String> {
-    let v = vault_id.clone();
-    let e = blocking(state.inner(), move |s| {
-        s.endorse_change_local(&v, &change_id)
-    })
-    .await?;
-    continue_sync(state.inner(), Arc::new(AppEmitter(app)), &vault_id).await;
-    Ok(e)
+    state
+        .inner()
+        .endorse_change_flow(Arc::new(AppEmitter(app)), &vault_id, &change_id)
+        .await
 }
 
 #[tauri::command]
@@ -757,7 +898,18 @@ mod tests {
             (u.as_str(), ChangeKind::Unverified)
         );
         assert_eq!(card.reason.as_deref(), Some("File edited outside Hopkeel"));
-        assert_eq!(card.security, vec!["db: address changed".to_string()]);
+        assert_eq!(card.security, vec!["address changed".to_string()]);
+        assert_eq!(card.values.len(), 1);
+        let v = &card.values[0];
+        assert_eq!(
+            (
+                v.file.as_str(),
+                v.field.as_str(),
+                v.before.as_str(),
+                v.after.as_str()
+            ),
+            ("db", "address", "db.example.com", "evil.example.com")
+        );
         assert!(
             card.can_endorse && card.endorse_reason.is_none(),
             "{card:?}"
@@ -768,7 +920,7 @@ mod tests {
             .iter()
             .all(|c| c.kind == ChangeKind::Verified));
 
-        s.accept_change_local(&vid, &u).unwrap();
+        s.accept_change_flow(emitter(), &vid, &u).await.unwrap();
         let clone = s.paths.teams.join(&vid);
         assert_eq!(
             git(&clone, &["rev-parse", "HEAD"]),
@@ -786,6 +938,10 @@ mod tests {
             (0, Some(u[..7].to_string()))
         );
         assert_eq!(l.changes[0].kind, ChangeKind::Accepted);
+        assert!(s
+            .accept_change_flow(emitter(), &vid, &"0".repeat(40))
+            .await
+            .is_err());
         assert_eq!(
             sync(&s, &vid).await,
             SyncStateDto::UpToDate,
@@ -838,8 +994,7 @@ mod tests {
         );
         assert!(f.file_diff.contains("+hostname = \"web.example.com\""));
 
-        let e = s.endorse_change_local(&vid, &u).unwrap();
-        assert_eq!(sync(&s, &vid).await, SyncStateDto::UpToDate);
+        let e = s.endorse_change_flow(emitter(), &vid, &u).await.unwrap();
         assert_eq!(git(Path::new(&url), &["rev-parse", "main"]), e);
         let l = s.list_changes(&vid).unwrap();
         let card = l.changes.iter().find(|c| c.id == u).unwrap();
@@ -848,7 +1003,14 @@ mod tests {
             ChangeKind::Verified,
             "endorsed: not 'accepted for me only'"
         );
-        assert!(s.endorse_change_local(&vid, &"0".repeat(40)).is_err());
+        assert!(s
+            .endorse_change_flow(emitter(), &vid, &"0".repeat(40))
+            .await
+            .is_err());
+        assert!(
+            s.endorse_change_flow(emitter(), &vid, &u).await.is_err(),
+            "endorsed once"
+        );
     }
 
     #[test]

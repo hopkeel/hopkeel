@@ -1412,12 +1412,10 @@ mod team {
             SyncState::WaitingForReview { unverified: 1 },
             "{o:?}"
         );
-        let store = GitStore::open(&marco.root).unwrap();
         assert_eq!(
-            review::pending(&store, &marco.trust).unwrap(),
+            review::pending(&marco.vault, &marco.trust).unwrap(),
             vec![(u.clone(), Reason::NoManifest)]
         );
-        drop(store);
         let before = marco.head();
         let _ = review::accept_change(
             &mut marco.vault,
@@ -1433,9 +1431,9 @@ mod team {
         assert_eq!(marco.store_range_len(&before), 1);
         assert_eq!(marco.host("Web").hostname, "forge.example.com");
         assert_eq!(marco.remote_tip(), Some(u.clone()), "nothing pushed");
-        let store = GitStore::open(&marco.root).unwrap();
-        assert!(review::pending(&store, &marco.trust).unwrap().is_empty());
-        drop(store);
+        assert!(review::pending(&marco.vault, &marco.trust)
+            .unwrap()
+            .is_empty());
         // The next real round has nothing to push and nothing waiting.
         let o = marco.sync();
         assert_eq!((o.state, o.pushed), (SyncState::UpToDate, 0));
@@ -1483,7 +1481,7 @@ mod team {
             "nothing changed"
         );
 
-        // A change he couldn't have written: granting himself admin.
+        // A change he couldn't have written: an access change (admins only).
         let access = outside(&w, &rt, ".hopkeel/access.toml", |t| {
             String::from_utf8(t.unwrap())
                 .unwrap()
@@ -1524,6 +1522,78 @@ mod team {
         assert!(o.applied.contains(&u) && o.applied.contains(&e));
         assert!(!marco.trust.accepted.contains(&u), "verified, not accepted");
         assert_eq!(marco.host("Web").hostname, "forge.example.com");
+    }
+
+    /// A forge pull-request merge (board A/B's card): an unsigned branch commit X and an unsigned
+    /// merge U of main and X. U can't be endorsed while X is untrusted; once X is endorsed, U can
+    /// be too, and the other member verifies both.
+    pub fn endorse_forge_merge_after_its_branch(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let d = TempDir::new().unwrap();
+        let root = d.path().join("c");
+        let r = remote(&w, "priya", &rt);
+        let mut s = r.clone_into(&root).unwrap();
+        let main = s.get_ref(INCOMING).unwrap().unwrap();
+        s.fast_forward(&main).unwrap();
+        let rel = "hosts/prod/web.toml";
+        let web = std::fs::read_to_string(root.join(rel))
+            .unwrap()
+            .replace("web.example.com", "forge.example.com");
+        std::fs::write(root.join(rel), &web).unwrap();
+        let x = s
+            .commit(&[PathBuf::from(rel)], "branch edit", None)
+            .unwrap();
+        s.reset_to(&main).unwrap();
+        let files = BTreeMap::from([(rel.to_string(), Some(web.into_bytes()))]);
+        let u = s
+            .commit_merge(&x, &files, "Merge pull request #1", None)
+            .unwrap();
+        assert_eq!(s.parents(&u).unwrap(), vec![main, x.clone()]);
+        assert_eq!(r.push(&s, &u, None).unwrap(), PushOutcome::Pushed);
+
+        let o = priya.sync();
+        assert_eq!(
+            o.state,
+            SyncState::WaitingForReview { unverified: 2 },
+            "{o:?}"
+        );
+        assert_eq!(
+            review::endorse_check(&priya.vault, &priya.trust, &u, &*priya.dev.ks).unwrap(),
+            Some(Reason::UntrustedParent)
+        );
+        let _ = endorse(&mut priya, &x);
+        assert_eq!(
+            review::endorse_check(&priya.vault, &priya.trust, &u, &*priya.dev.ks).unwrap(),
+            None,
+            "its branch commit is endorsed now"
+        );
+        let _ = endorse(&mut priya, &u);
+        let o = priya.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(o.pushed > 0);
+        let o = marco.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(o.applied.contains(&x) && o.applied.contains(&u));
+        assert_eq!(marco.host("Web").hostname, "forge.example.com");
+    }
+
+    /// A change holding a file too large for a vault never blanks the review: it is listed unread
+    /// and can't be endorsed.
+    pub fn oversized_incoming_change_is_listed_unread(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, _marco) = team(&w, &rt);
+        let big = vec![b'a'; hopkeel_core::store::MAX_FILE_BYTES + 1];
+        let u = outside_files(&w, &rt, &[("snippets/big.toml", big)]);
+        let _ = priya.sync();
+        assert_eq!(
+            review::pending(&priya.vault, &priya.trust).unwrap(),
+            vec![(u.clone(), Reason::ManifestMismatch)]
+        );
+        let diff = review::change_diff(priya.vault.store().unwrap(), &u).unwrap();
+        assert_eq!(diff[0].file_diff, "file too large to show");
+        assert_eq!(
+            review::endorse_check(&priya.vault, &priya.trust, &u, &*priya.dev.ks).unwrap(),
+            Some(Reason::ManifestMismatch)
+        );
     }
 
     /// Neither a sealed value nor its ciphertext appears in a diff: secret references read
@@ -2524,6 +2594,14 @@ scenario!(
 scenario!(
     endorse_commit_passes_peers_verification,
     endorse_commit_passes_peers_verification_on_gitea
+);
+scenario!(
+    endorse_forge_merge_after_its_branch,
+    endorse_forge_merge_after_its_branch_on_gitea
+);
+scenario!(
+    oversized_incoming_change_is_listed_unread,
+    oversized_incoming_change_is_listed_unread_on_gitea
 );
 scenario!(
     diff_never_contains_secret_values,

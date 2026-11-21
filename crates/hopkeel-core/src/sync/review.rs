@@ -16,13 +16,34 @@ use crate::{CoreError, Result};
 
 /// The incoming changes not trusted on this device, oldest first, each with why. Judged afresh
 /// from the last fetch (`trust` is not changed); empty when nothing was fetched or the remote's
-/// history was rewritten (the round reports that).
-pub fn pending(store: &dyn VaultStore, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>> {
+/// history was rewritten (the round reports that). A change holding a file too large for a vault
+/// is listed unread (`ManifestMismatch`), as the round reports it, and nothing after it is judged.
+pub fn pending(v: &Vault, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>> {
+    let store = v.git()?;
     let Some(tip) = store.get_ref(INCOMING)? else {
         return Ok(vec![]);
     };
+    if let Some(h) = &trust.trusted_head {
+        if !store.is_ancestor(h, &tip)? {
+            return Ok(vec![]);
+        }
+    }
+    for c in store.range(trust.trusted_head.as_ref(), &tip)? {
+        if store.oversized(&c)?.is_some() {
+            return Ok(vec![(c, Reason::ManifestMismatch)]);
+        }
+    }
     let a = advance(store, &mut trust.clone(), &tip)?;
     Ok(if a.rewritten { vec![] } else { a.unverified })
+}
+
+/// `u` is on the local branch (accepted and applied, or trusted).
+pub fn applied(v: &Vault, u: &ChangeId) -> Result<bool> {
+    let store = v.git()?;
+    Ok(match store.head()? {
+        Some(h) => store.is_ancestor(u, &h)?,
+        None => false,
+    })
 }
 
 /// The engine's view of the remote with no network: `fetch` answers the last fetched tip and a
@@ -123,13 +144,23 @@ pub fn endorse_check(
     }
     let store = v.git()?;
     known(store, u)?;
+    let tip = store.get_ref(INCOMING)?;
+    let head = store.head()?;
+    // Nothing reads a file too large for a vault: such a change can only be left alone.
+    for t in [&tip, &head].into_iter().flatten() {
+        for c in store.range(trust.trusted_head.as_ref(), t)? {
+            if store.oversized(&c)?.is_some() && store.is_ancestor(&c, u)? {
+                return Ok(Some(Reason::ManifestMismatch));
+            }
+        }
+    }
     let e = v.endorse_manifest(u, signer, &endorse_summary(u))?;
-    if let Some(r) = endorse_refusal(store, trust, u, &e)? {
+    let tips: Vec<ChangeId> = [head.clone(), tip.clone()].into_iter().flatten().collect();
+    if let Some(r) = endorse_refusal(store, trust, u, &e, &tips)? {
         return Ok(Some(r));
     }
     let mut t = trust.clone();
     accept(&mut t, u);
-    let tip = store.get_ref(INCOMING)?;
     let reached = match tip {
         Some(tip) => {
             let a = advance(store, &mut t, &tip)?;
@@ -163,12 +194,7 @@ pub fn endorse(
         return Ok(Endorsed::Refused(r));
     }
     accept(trust, u);
-    let store = v.git()?;
-    let applied = match store.head()? {
-        Some(h) => store.is_ancestor(u, &h)?,
-        None => false,
-    };
-    if !applied {
+    if !applied(v, u)? {
         // Its state is the next round's to report; only whether U is now applied matters here.
         let _ = apply_local(v, trust, signer, conflicts_dir)?;
     }
@@ -218,15 +244,29 @@ pub struct FileDiff {
 /// ciphertext anywhere in it.
 pub fn change_diff(store: &dyn VaultStore, id: &ChangeId) -> Result<Vec<FileDiff>> {
     let parent = store.parents(id)?.into_iter().next();
-    let security: BTreeMap<String, Vec<String>> =
-        security_relevant(store, id)?.into_iter().collect();
+    // A change holding a file too large to read is shown as such, never read (it can't be endorsed).
+    let security: BTreeMap<String, Vec<String>> = match security_relevant(store, id) {
+        Err(CoreError::InvalidInput(_)) => BTreeMap::new(),
+        r => r?.into_iter().collect(),
+    };
     let mut out = vec![];
     for path in store.changed_paths(parent.as_ref(), id)? {
-        let before = match &parent {
-            Some(p) => store.read_at(p, &path)?,
-            None => None,
+        let read = |c: &ChangeId| match store.read_at(c, &path) {
+            Err(CoreError::InvalidInput(_)) => Ok(Err(())),
+            r => r.map(Ok),
         };
-        let after = store.read_at(id, &path)?;
+        let (before, after) = match (parent.as_ref().map(read).transpose()?, read(id)?) {
+            (Some(Err(())), _) | (_, Err(())) => {
+                out.push(FileDiff {
+                    path,
+                    change: FileChange::Changed,
+                    rows: vec![],
+                    file_diff: "file too large to show".to_owned(),
+                });
+                continue;
+            }
+            (b, Ok(a)) => (b.and_then(|b| b.ok()).flatten(), a),
+        };
         let change = match (&before, &after) {
             (None, _) => FileChange::Added,
             (_, None) => FileChange::Removed,

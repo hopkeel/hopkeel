@@ -418,6 +418,8 @@ export type ChangeDto = {
 	summary: string[],
 	/**  Security-relevant changes, e.g. "prod/api-1: address changed". */
 	security: string[],
+	/**  Security-relevant values that changed (never a secret), for the card: "address 10.20.1.5 → 10.20.1.50". */
+	values: ValueDto[],
 	/**  What Hopkeel keeps using meanwhile (unverified, security-relevant changes). */
 	note: string | null,
 	can_endorse: boolean,
@@ -1584,6 +1586,15 @@ export type TwoStepStatus = {
 	on: boolean,
 	/**  Unix seconds; null when off or when the file cannot be read. */
 	set_up_at: number | null,
+};
+
+export type ValueDto = {
+	/**  The file as the user knows it ("prod/api-1"). */
+	file: string,
+	/**  The field, in words ("address"). */
+	field: string,
+	before: string,
+	after: string,
 };
 
 /**  The one (personal) vault in M1: the UI needs its id for key commands and its name for `vault:` queries. */

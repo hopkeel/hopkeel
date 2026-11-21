@@ -38,7 +38,8 @@ const change = (over: Partial<ChangeDto> = {}): ChangeDto => ({
   reason: "Merged on the git server, not signed by a member",
   time: 1_700_000_000,
   summary: ["prod/api-1 · address changed"],
-  security: ["prod/api-1: address changed"],
+  security: ["address changed"],
+  values: [{ file: "prod/api-1", field: "address", before: "10.20.1.5", after: "10.20.1.50" }],
   note: "Hopkeel keeps using the trusted version of prod/api-1 until someone who can edit prod/ endorses this change.",
   can_endorse: true,
   endorse_reason: null,
@@ -52,6 +53,7 @@ const verified = change({
   reason: null,
   summary: ["Added host staging/worker"],
   security: [],
+  values: [],
   note: null,
   can_endorse: false,
 });
@@ -75,7 +77,9 @@ it("changes_cards_actions_order_and_viewer_variant", async () => {
     .getAllByRole("button")
     .map((b) => b.textContent);
   expect(names).toEqual(["", "View diff", "Keep ignoring", "Accept for me only", "Endorse for the team"]);
-  expect(within(card).getByText("Security-relevant: prod/api-1: address changed")).toBeInTheDocument();
+  expect(within(card).getByText("Security-relevant: address changed")).toBeInTheDocument();
+  expect(within(card).getByText("10.20.1.50")).toHaveClass("ch-add");
+  expect(within(card).queryByText("prod/api-1 · address changed")).toBeNull();
   // The ⋯ menu: View diff, Copy commit id, then the card's order (M3-R17).
   await userEvent.click(within(card).getByRole("button", { name: /More actions for 9c1e04a/ }));
   const items = (await screen.findAllByRole("menuitem")).map((m) => m.textContent);
