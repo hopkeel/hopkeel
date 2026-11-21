@@ -115,3 +115,37 @@ it("a_refused_non_empty_repo_keeps_the_fields_and_offers_try_again", async () =>
     token: null,
   });
 });
+
+it("a_recovered_device_is_told_why_and_not_offered_try_again", async () => {
+  const text =
+    "This device was recovered and isn't listed as one of your devices yet, so your vault can't be pushed. Approve it from another of your devices (coming in a later update).";
+  vi.mocked(commands.setPersonalRemote).mockRejectedValueOnce({
+    kind: "NeedsReEnrolment",
+    message: text,
+    details: null,
+  });
+  render(<AddRemote onClose={() => {}} />);
+  await userEvent.type(screen.getByLabelText("Repository URL"), URL);
+  await userEvent.click(screen.getByRole("button", { name: "Add remote and push" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(`Couldn't add the remote. ${text}`);
+  expect(alert).not.toHaveTextContent("Check the URL");
+  expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Add remote and push" })).toBeDisabled();
+});
+
+it("an_unreachable_server_or_a_moved_repository_shows_its_own_text", async () => {
+  render(<AddRemote onClose={() => {}} />);
+  await userEvent.type(screen.getByLabelText("Repository URL"), URL);
+  for (const [kind, message] of [
+    ["Offline", "Couldn't reach the server. Nothing was pushed."],
+    ["RemoteAhead", "The repository changed while setting up. Nothing was pushed \u2014 try again."],
+  ]) {
+    vi.mocked(commands.setPersonalRemote).mockRejectedValueOnce({ kind, message, details: null });
+    await userEvent.click(screen.getByRole("button", { name: /Add remote and push|Try again/ }));
+    const alert = await screen.findByRole("alert");
+    await waitFor(() => expect(alert).toHaveTextContent(`Couldn't add the remote. ${message}`));
+    expect(alert).not.toHaveTextContent("Check the URL");
+    expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
+  }
+});

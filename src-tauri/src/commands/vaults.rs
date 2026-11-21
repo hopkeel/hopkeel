@@ -556,7 +556,17 @@ impl AppState {
                             o.trust = Some(t);
                         }
                     }
-                    Err(err) => log_open_failure("personal remote", &AppError::from(err).kind),
+                    Err(err) => {
+                        log_open_failure("personal remote", &AppError::from(err).kind);
+                        if let Some(o) = vaults.get_mut(e.id) {
+                            o.attention = Some(SyncAttention::Error {
+                                kind: "Damaged".into(),
+                                message:
+                                    "Sync setup is damaged \u{2014} remove and add the remote again"
+                                        .into(),
+                            });
+                        }
+                    }
                 }
                 continue;
             }
@@ -1065,11 +1075,13 @@ impl AppState {
         .await
     }
 
-    /// Gives the personal vault a remote (M3 Task 12). The repository must be empty (or hold only
-    /// this vault's own history, left by an attempt that failed after its push): the whole
-    /// history, anchor included, is pushed, the remote is recorded in the registry like a team
-    /// vault's, and the vault then syncs through the sync service. It stays personal: never
-    /// marked a team vault, its team list untouched. A token is sealed here, never returned.
+    /// Gives the personal vault a remote (M3 Task 12). The repository must be empty, or hold only
+    /// this vault's own history (an attempt that failed after its push, or a removed remote),
+    /// judged from its advertised tip without downloading anything. The whole history, anchor
+    /// included, is pushed, the remote is recorded in the registry like a team vault's, and the
+    /// vault then syncs through the sync service. It stays personal: never marked a team vault,
+    /// its team list untouched. A token is sealed here, never returned. No network under the
+    /// state lock: the engine runs on what was fetched before it and its push is sent after it.
     pub async fn set_personal_remote(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
@@ -1092,24 +1104,41 @@ impl AppState {
             ));
         }
         let helper = ApprovedSlot::default();
-        let ctx = self
+        let ctx = match self
             .transport(emitter.clone(), &url, &signin, ca.clone(), true, &helper)
-            .await?;
+            .await
+        {
+            Err(e) if offline(&e) => return Err(unreachable()),
+            r => r?,
+        };
         progress(&*emitter, &url, 3, "Pushing the vault");
-        let conflicts = self.conflicts_dir(pid);
-        blocking(self, move |s| {
-            let remote = GitRemote::new(ctx);
-            if !remote.is_empty()? {
-                // A separate handle: fetching writes only objects and the incoming ref.
-                let mut store = GitStore::open(&s.paths.vault)?;
-                let mine = match (remote.fetch(&mut store)?, store.head()?) {
-                    (Some(tip), Some(head)) => store.is_ancestor(&tip, &head)?,
-                    _ => false,
+        let remote = Arc::new(GitRemote::new(ctx));
+        let r = remote.clone();
+        let tip = blocking(self, move |s| {
+            let tip = r.tip().map_err(net_error)?;
+            if let Some(t) = &tip {
+                let store = GitStore::open(&s.paths.vault)?;
+                let mine = match store.head()? {
+                    // A commit this repository lacks is foreign history.
+                    Some(h) => match store.is_ancestor(t, &h) {
+                        Ok(m) => m,
+                        Err(hopkeel_core::CoreError::NotFound(_)) => false,
+                        Err(e) => return Err(e.into()),
+                    },
+                    None => false,
                 };
                 if !mine {
                     return Err(AppError::new("NotEmpty", "The repository must be empty"));
                 }
             }
+            Ok(tip)
+        })
+        .await?;
+        // The first push: decided under the lock, sent after it.
+        let conflicts = self.conflicts_dir(pid);
+        let d = Arc::new(Deferred::new(Ok(tip)));
+        let (d2, c) = (d.clone(), conflicts.clone());
+        let mut trust = blocking(self, move |s| {
             s.with(|u| {
                 let keys = u.keys.clone();
                 let mut trust = engine::creator_trust(pid, &*keys);
@@ -1117,20 +1146,44 @@ impl AppState {
                     .vaults
                     .get_mut(pid)
                     .ok_or_else(|| AppError::invalid("unknown vault"))?;
-                // The first push; the trusted head then comes from the remote, as for a new team vault.
-                for _ in 0..2 {
-                    let out = engine::sync(&mut o.vault, &remote, &mut trust, &*keys, &conflicts)?;
-                    if out.state != SyncState::UpToDate {
-                        return Err(AppError::new(
-                            "PushFailed",
-                            format!("the vault was not pushed ({:?})", out.state),
-                        ));
-                    }
-                }
+                setup_state(&engine::sync(&mut o.vault, &*d2, &mut trust, &*keys, &c)?.state)?;
+                Ok(trust)
+            })
+        })
+        .await?;
+        if let Some((head, lease)) = d.take_push() {
+            let r = remote.clone();
+            setup_push_error(
+                blocking(self, move |s| {
+                    let store = GitStore::open(&s.paths.vault)?;
+                    Ok(r.push(&store, &head, lease.as_ref()))
+                })
+                .await?,
+            )?;
+        }
+        // The trusted head then comes back from the remote, as for every device.
+        let r = remote.clone();
+        let fetched = blocking(self, move |s| {
+            let mut store = GitStore::open(&s.paths.vault)?;
+            Ok(r.fetch(&mut store))
+        })
+        .await?;
+        let d = Deferred::new(fetched);
+        blocking(self, move |s| {
+            s.with(|u| {
+                let keys = u.keys.clone();
+                let o = u
+                    .vaults
+                    .get_mut(pid)
+                    .ok_or_else(|| AppError::invalid("unknown vault"))?;
+                // A change made meanwhile stays for the first round to push.
+                setup_state(
+                    &engine::sync(&mut o.vault, &d, &mut trust, &*keys, &conflicts)?.state,
+                )?;
                 if trust.trusted_head.is_none() {
                     return Err(AppError::new(
                         "PushFailed",
-                        "the pushed vault did not come back",
+                        "The pushed vault didn't come back from the server. Try again.",
                     ));
                 }
                 let auth = match &signin {
@@ -1479,6 +1532,90 @@ impl AppState {
         })
     }
 
+    /// A round for the personal vault, which cannot leave `Vaults` (every connection reads its pins
+    /// and identities): the fetch runs before the state lock on a separate handle, the engine
+    /// under it with its push only recorded, and the push after it (a fast-forward, or a lease).
+    /// `.1`: a "Push my version" force-push went through, and the caller syncs again.
+    async fn personal_round(
+        self: &Arc<Self>,
+        id: EntityId,
+        ctx: TransportCtx,
+        op: Op,
+        conflicts: PathBuf,
+    ) -> Result<(Result<engine::SyncOutcome>, bool)> {
+        let remote = Arc::new(GitRemote::new(ctx));
+        #[cfg(test)]
+        self.park("sync").await;
+        let r = remote.clone();
+        let fetched = blocking(self, move |s| {
+            let mut store = GitStore::open(&s.paths.vault)?;
+            Ok(r.fetch(&mut store))
+        })
+        .await?;
+        let d = Arc::new(Deferred::new(fetched));
+        let d2 = d.clone();
+        let (mut res, before) = blocking(self, move |s| {
+            s.with(|u| {
+                let keys = u.keys.clone();
+                let o = u
+                    .vaults
+                    .get_mut(id)
+                    .ok_or_else(|| AppError::invalid("unknown vault"))?;
+                let before = o.trust.clone();
+                Ok((engine_round(s, o, &keys, &*d2, op, &conflicts), before))
+            })
+        })
+        .await?;
+        let mut forced = false;
+        if let (Ok(out), Some((head, lease))) = (&mut res, d.take_push()) {
+            let r = remote.clone();
+            let pushed = blocking(self, move |s| {
+                let store = GitStore::open(&s.paths.vault)?;
+                Ok(r.push(&store, &head, lease.as_ref()))
+            })
+            .await?;
+            let failed = |out: &mut engine::SyncOutcome, m: String| {
+                out.pushed = 0;
+                if matches!(out.state, SyncState::UpToDate | SyncState::Conflicts { .. }) {
+                    out.state = SyncState::PushFailed(m);
+                }
+            };
+            match pushed {
+                Ok(PushOutcome::Pushed) => forced = op == Op::PushMine,
+                Ok(PushOutcome::RemoteAhead) => failed(out, "remote ahead".into()),
+                Ok(PushOutcome::Rejected(m)) => failed(out, m),
+                Err(e) if net_down(&e) => {
+                    out.state = SyncState::Offline { queued: out.pushed };
+                    out.pushed = 0;
+                }
+                Err(e) => res = Err(e.into()),
+            }
+        }
+        blocking(self, move |s| {
+            s.with(|u| {
+                let o = u
+                    .vaults
+                    .get_mut(id)
+                    .ok_or_else(|| AppError::invalid("unknown vault"))?;
+                // "Push my version" cleared its pending policy for a push that never happened.
+                if op == Op::PushMine && !forced {
+                    if let Some(t) = &before {
+                        t.save(&s.paths.trust)?;
+                    }
+                    o.trust = before;
+                }
+                if let Ok(out) = &res {
+                    o.last = Some(LastSync {
+                        state: out.state.clone(),
+                        unverified: out.unverified.len(),
+                    });
+                }
+                Ok((res, forced))
+            })
+        })
+        .await
+    }
+
     /// One sync round for team vault `id`: the vault leaves `Vaults` while the network runs (no
     /// lock is held across it), returns to its place, and ids are reconciled (M3-R12). A paused
     /// vault never reaches the network; an unreachable remote is `Offline`, not an error.
@@ -1521,7 +1658,14 @@ impl AppState {
         let prompt = op != Op::Background;
         let helper = self.helper_slot(id);
         let ctx = match self
-            .transport(emitter, &e.url, &signin, e.ca_pem.clone(), prompt, &helper)
+            .transport(
+                emitter.clone(),
+                &e.url,
+                &signin,
+                e.ca_pem.clone(),
+                prompt,
+                &helper,
+            )
             .await
         {
             // Unreachable before the engine runs: edits stay queued, as the engine says it.
@@ -1553,27 +1697,12 @@ impl AppState {
         })
         .await?;
         let res = if personal {
-            // shortcut: the personal vault cannot leave `Vaults` (every connection reads its pins
-            // and identities), so its round holds the state lock across fetch and push, bounded by
-            // the transports' idle timeout; split the engine's network steps out if that stalls.
-            blocking(self, move |s| {
-                s.with(|u| {
-                    let keys = u.keys.clone();
-                    let o = u
-                        .vaults
-                        .get_mut(id)
-                        .ok_or_else(|| AppError::invalid("unknown vault"))?;
-                    let res = engine_round(s, o, &keys, &GitRemote::new(ctx), op, &conflicts);
-                    if let Ok(out) = &res {
-                        o.last = Some(LastSync {
-                            state: out.state.clone(),
-                            unverified: out.unverified.len(),
-                        });
-                    }
-                    Ok(res)
-                })
-            })
-            .await?
+            let (res, forced) = self.personal_round(id, ctx, op, conflicts).await?;
+            if forced {
+                // "Push my version" went through: now sync on top of it.
+                return Box::pin(self.sync_vault(emitter, id, Op::SyncNow)).await;
+            }
+            res
         } else {
             let (at, o, keys) = blocking(self, move |s| {
                 s.with(|u| {
@@ -1627,11 +1756,11 @@ impl AppState {
 
 /// The engine's part of a round for `o` (its trust saved after): "Push my version" first when
 /// asked (M3-R11), then a sync.
-fn engine_round(
+fn engine_round<P: SyncProvider<Store = GitStore>>(
     s: &AppState,
     o: &mut OpenVault,
     keys: &KeyStore,
-    remote: &GitRemote,
+    remote: &P,
     op: Op,
     conflicts: &Path,
 ) -> Result<engine::SyncOutcome> {
@@ -1654,6 +1783,130 @@ fn engine_round(
     let out = engine::sync(&mut o.vault, remote, trust, keys, conflicts)?;
     trust.save(&s.paths.trust)?;
     Ok(out)
+}
+
+/// Why a recovered device cannot push the personal vault yet (Task 15 approves it from another).
+const RE_ENROL: &str = "This device was recovered and isn't listed as one of your devices yet, so your vault can't be pushed. Approve it from another of your devices (coming in a later update).";
+
+fn unreachable() -> AppError {
+    AppError::new("Offline", "Couldn't reach the server. Nothing was pushed.")
+}
+
+/// Engine errors that mean "not reachable now" (as the engine's own `offline`).
+fn net_down(e: &hopkeel_core::CoreError) -> bool {
+    use hopkeel_core::CoreError as E;
+    matches!(
+        e,
+        E::Io(_) | E::Timeout | E::Ssh(_) | E::Store(_) | E::NotFound(_)
+    )
+}
+
+fn net_error(e: hopkeel_core::CoreError) -> AppError {
+    if net_down(&e) {
+        unreachable()
+    } else {
+        e.into()
+    }
+}
+
+/// A personal remote's setup round that did not end up to date, in plain words.
+fn setup_state(s: &SyncState) -> Result<()> {
+    match s {
+        SyncState::UpToDate => Ok(()),
+        SyncState::WaitingForReview { .. } => Err(AppError::new("NeedsReEnrolment", RE_ENROL)),
+        SyncState::Offline { .. } => Err(unreachable()),
+        _ => Err(AppError::new(
+            "PushFailed",
+            "Your vault couldn't be set up for syncing. Try again.",
+        )),
+    }
+}
+
+/// The setup's first push, sent after the state lock, in plain words.
+fn setup_push_error(r: hopkeel_core::Result<PushOutcome>) -> Result<()> {
+    match r {
+        Ok(PushOutcome::Pushed) => Ok(()),
+        Ok(PushOutcome::RemoteAhead) => Err(AppError::new(
+            "RemoteAhead",
+            "The repository changed while setting up. Nothing was pushed \u{2014} try again.",
+        )),
+        Ok(PushOutcome::Rejected(m)) => Err(AppError::new(
+            "PushFailed",
+            format!("The server refused the push: {m}. Nothing was pushed."),
+        )),
+        Err(e) => Err(net_error(e)),
+    }
+}
+
+/// The personal vault's remote as the engine sees it under the state lock: `fetch` answers with
+/// what was fetched before the lock (then with the incoming ref), and `push` is only recorded, to
+/// be sent after the lock. Nothing here reaches the network.
+struct Deferred {
+    fetched: Mutex<Option<hopkeel_core::Result<Option<ChangeId>>>>,
+    push: Mutex<Option<(ChangeId, Option<ChangeId>)>>,
+}
+
+impl Deferred {
+    fn new(fetched: hopkeel_core::Result<Option<ChangeId>>) -> Self {
+        Self {
+            fetched: Mutex::new(Some(fetched)),
+            push: Mutex::new(None),
+        }
+    }
+
+    /// The push the engine asked for: (head, lease).
+    fn take_push(&self) -> Option<(ChangeId, Option<ChangeId>)> {
+        guard(&self.push).take()
+    }
+}
+
+impl SyncProvider for Deferred {
+    type Store = GitStore;
+
+    fn fetch(&self, s: &mut GitStore) -> hopkeel_core::Result<Option<ChangeId>> {
+        match guard(&self.fetched).take() {
+            Some(r) => r,
+            None => s.get_ref(hopkeel_core::sync::INCOMING),
+        }
+    }
+
+    fn push(
+        &self,
+        _: &GitStore,
+        head: &ChangeId,
+        lease: Option<&ChangeId>,
+    ) -> hopkeel_core::Result<PushOutcome> {
+        *guard(&self.push) = Some((head.clone(), lease.cloned()));
+        Ok(PushOutcome::Pushed)
+    }
+
+    fn clone_into(&self, _: &Path) -> hopkeel_core::Result<GitStore> {
+        Err(no_network())
+    }
+
+    fn is_empty(&self) -> hopkeel_core::Result<bool> {
+        Err(no_network())
+    }
+
+    fn push_ref(&self, _: &GitStore, _: &str, _: &[u8]) -> hopkeel_core::Result<()> {
+        Err(no_network())
+    }
+
+    fn fetch_refs(
+        &self,
+        _: &mut GitStore,
+        _: &str,
+    ) -> hopkeel_core::Result<Vec<(String, Vec<u8>)>> {
+        Err(no_network())
+    }
+
+    fn delete_ref(&self, _: &str) -> hopkeel_core::Result<()> {
+        Err(no_network())
+    }
+}
+
+fn no_network() -> hopkeel_core::CoreError {
+    hopkeel_core::CoreError::Internal("no network under the state lock".into())
 }
 
 /// What a sync round ended with.
@@ -2700,9 +2953,9 @@ pub(crate) mod tests {
         assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
     }
 
+    /// Task 15 flips this to success (the recovered device approved from another one).
     #[tokio::test]
-    #[ignore = "recovery signs with a device the personal members file does not list: NEEDS_CONTEXT (task-12-report)"]
-    async fn a_remote_after_recovery_pushes_the_history() {
+    async fn a_remote_after_recovery_needs_re_enrolment() {
         let (_r, url) = bare();
         let (_d, s) = crate::state::test_support::state();
         let rec = s
@@ -2713,8 +2966,141 @@ pub(crate) mod tests {
         s.recover(rk, "new passphrase!".into(), "laptop".into())
             .unwrap();
         let s = Arc::new(s);
+        let e = s
+            .set_personal_remote(emitter(), form(&url))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "NeedsReEnrolment", "{e:?}");
+        assert_eq!(e.message, RE_ENROL);
+        assert!(!e.message.contains('{'), "no Debug text");
+        assert_eq!(
+            git_out(&url, &["rev-list", "--all", "--count"]),
+            "0",
+            "nothing pushed"
+        );
+        let pid = parse_id(&pv(&s)).unwrap();
+        assert!(Registry::load(&s.paths.registry)
+            .unwrap()
+            .get(pid)
+            .is_none());
+    }
+
+    #[tokio::test]
+    async fn an_unreachable_server_says_so_in_plain_words() {
+        let (_d, s) = app().await;
+        let e = s
+            .set_personal_remote(emitter(), form("ssh://git@127.0.0.1:1/v.git"))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (e.kind.as_str(), e.message.as_str()),
+            ("Offline", "Couldn't reach the server. Nothing was pushed.")
+        );
+    }
+
+    #[test]
+    fn a_setup_push_refusal_is_plain_text() {
+        let e = setup_push_error(Ok(PushOutcome::RemoteAhead)).unwrap_err();
+        assert_eq!(
+            (e.kind.as_str(), e.message.as_str()),
+            (
+                "RemoteAhead",
+                "The repository changed while setting up. Nothing was pushed \u{2014} try again."
+            )
+        );
+        let e = setup_push_error(Err(hopkeel_core::CoreError::Timeout)).unwrap_err();
+        assert_eq!(e.kind, "Offline");
+        let e = setup_push_error(Ok(PushOutcome::Rejected("hook declined".into()))).unwrap_err();
+        assert_eq!(
+            e.message,
+            "The server refused the push: hook declined. Nothing was pushed."
+        );
+        assert!(setup_push_error(Ok(PushOutcome::Pushed)).is_ok());
+    }
+
+    #[tokio::test]
+    async fn the_non_empty_check_downloads_nothing() {
+        let (_r, url) = bare();
+        let (_d2, other) = app().await;
+        other
+            .create_team_vault(emitter(), "T".into(), form(&url))
+            .await
+            .unwrap();
+        let foreign = git_out(&url, &["rev-parse", "main"]);
+        let (_d, s) = app().await;
+        let e = s
+            .set_personal_remote(emitter(), form(&url))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "NotEmpty");
+        let has = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&s.paths.vault)
+            .args(["cat-file", "-e", &foreign])
+            .status()
+            .unwrap();
+        assert!(
+            !has.success(),
+            "the foreign repository's objects were downloaded"
+        );
+    }
+
+    /// A personal round waiting on the network holds no lock: commands and Lock go on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_personal_round_in_fetch_blocks_no_command() {
+        use crate::sync_service::{round, Op};
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let pid = parse_id(&pv(&s)).unwrap();
         s.set_personal_remote(emitter(), form(&url)).await.unwrap();
-        assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
+        let (parked_tx, parked_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        guard(&s.hooks.park_at).insert("sync", (parked_tx, resume_rx));
+        let r = tokio::spawn({
+            let s = s.clone();
+            async move { round(&s, emitter(), pid, Op::Background).await }
+        });
+        let quick = std::time::Duration::from_secs(5);
+        tokio::time::timeout(quick, parked_rx)
+            .await
+            .unwrap()
+            .unwrap();
+        let s2 = s.clone();
+        let saved = tokio::time::timeout(
+            quick,
+            tokio::task::spawn_blocking(move || s2.save_host(host(&pv(&s2), "db"))),
+        )
+        .await
+        .expect("a host command waited for the round");
+        saved.unwrap().unwrap();
+        tokio::time::timeout(quick, s.lock())
+            .await
+            .expect("Lock waited for the round")
+            .unwrap();
+        resume_tx.send(()).unwrap();
+        assert_eq!(r.await.unwrap().unwrap_err().kind, "Locked");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_damaged_personal_sync_setup_says_so_and_can_be_redone() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let pid = parse_id(&pv(&s)).unwrap();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        s.lock().await.unwrap();
+        std::fs::write(s.paths.trust.join(format!("{pid}.toml")), "nonsense = [").unwrap();
+        s.unlock("correct horse battery".into()).unwrap();
+        let me = &s.list_vaults().unwrap()[0];
+        assert_eq!(
+            me.attention,
+            Some(SyncAttention::Error {
+                kind: "Damaged".into(),
+                message: "Sync setup is damaged \u{2014} remove and add the remote again".into(),
+            })
+        );
+        s.remove_personal_remote(true).unwrap();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        assert_eq!(s.list_vaults().unwrap()[0].attention, None);
     }
 
     /// The personal vault over ssh (`HOPKEEL_IT=1`): the first push through the route dial, then
@@ -2811,5 +3197,25 @@ pub(crate) mod tests {
             })
             .unwrap();
         assert_eq!(trusted, local, "the round pushed the new host");
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_owner_pushes_their_version_over_a_rewritten_personal_remote() {
+        use crate::sync_service::{round, Op};
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let pid = parse_id(&pv(&s)).unwrap();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        let empty = git_out(&url, &["hash-object", "-t", "tree", "-w", "/dev/null"]);
+        let other = git_out(&url, &["commit-tree", &empty, "-m", "rewritten"]);
+        git_out(&url, &["update-ref", "refs/heads/main", &other]);
+        let st = round(&s, emitter(), pid, Op::Background).await.unwrap();
+        assert_eq!(st, SyncStateDto::HistoryRewritten);
+        let st = s
+            .push_my_version(emitter(), &pid.to_string(), true)
+            .await
+            .unwrap();
+        assert_eq!(st, SyncStateDto::UpToDate);
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
     }
 }

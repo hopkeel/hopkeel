@@ -196,6 +196,7 @@ export function Confirm({
   action,
   cancel = "Cancel",
   actionsClass,
+  tone = "danger",
   onConfirm,
   onClose,
 }: {
@@ -203,6 +204,8 @@ export function Confirm({
   body?: ReactNode;
   action: string;
   cancel?: string;
+  /** "primary" when the action deletes nothing (Remove remote: the vault and the repository stay). */
+  tone?: "danger" | "primary";
   /** Extra class for the button row (the dialog is portaled, so a caller's CSS cannot reach it by ancestor). */
   actionsClass?: string;
   onConfirm: () => Promise<string | null>;
@@ -224,7 +227,7 @@ export function Confirm({
           {cancel}
         </button>
         <button
-          className="btn btn-danger"
+          className={`btn btn-${tone}`}
           disabled={busy}
           onClick={async () => {
             setBusy(true);

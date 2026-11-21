@@ -178,6 +178,12 @@ impl GitRemote {
         self
     }
 
+    /// The remote's `main` as it advertises it, without downloading anything: a caller can then
+    /// judge it against its own history before fetching a foreign repository's objects.
+    pub fn tip(&self) -> Result<Option<ChangeId>> {
+        self.call(|url| Ok(Self::main_now(url)?.map(|o| ChangeId(o.to_string()))))
+    }
+
     /// Run `f` with the libgit2 URL for this remote. A typed failure the transport recorded
     /// (401, TLS, redirect, timeout) wins over libgit2's flattened text.
     fn call<T>(&self, f: impl FnOnce(&str) -> Result<T>) -> Result<T> {

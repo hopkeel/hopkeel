@@ -7,6 +7,9 @@ import { BlockedHint, Flyover } from "../hosts/common";
 import { SignIn, effectiveChoice, isHttps, signInGap, toAuth, type SignInValue } from "../vaults/SignIn";
 import "../vaults/vaults.css";
 
+/** Refusals whose backend text says it all (no URL advice). */
+const OWN_TEXT = new Set(["NeedsReEnrolment", "Offline", "RemoteAhead", "PushFailed"]);
+
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
 /** A section card with a chip beside its title (the board's "Remote · SSH"). */
@@ -38,7 +41,7 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
     secrets: number;
   } | null>(null);
   const [busy, setBusy] = useState(false);
-  const [fail, setFail] = useState<{ msg: string; notEmpty: boolean } | null>(null);
+  const [fail, setFail] = useState<{ msg: string; kind: string } | null>(null);
 
   useEffect(() => {
     if (!personal) return;
@@ -52,6 +55,8 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
     };
   }, [personal]);
 
+  // Trying again cannot help until another device approves this one.
+  const stuck = fail?.kind === "NeedsReEnrolment";
   const gap = (!url.trim() ? "Enter the repository URL" : null) ?? signInGap(url, signin);
 
   async function submit() {
@@ -69,10 +74,7 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
       await refresh();
       onClose();
     } catch (e) {
-      setFail({
-        msg: errText(e),
-        notEmpty: isAppError(e) && e.kind === "NotEmpty",
-      });
+      setFail({ msg: errText(e), kind: isAppError(e) ? e.kind : "" });
       setBusy(false);
     }
   }
@@ -92,10 +94,10 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
             type="submit"
             form="add-remote"
             className="btn btn-primary"
-            disabled={busy || !!gap}
+            disabled={busy || !!gap || stuck}
             title={gap ?? undefined}
           >
-            {fail ? "Try again" : "Add remote and push"}
+            {fail && !stuck ? "Try again" : "Add remote and push"}
           </button>
         </>
       }
@@ -110,12 +112,21 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
       >
         {fail && (
           <div role="alert" className="banner v-fail">
-            <span>
-              <b>Couldn't add the remote: {fail.notEmpty ? "the repository isn't empty" : fail.msg}.</b>{" "}
-              {fail.notEmpty
-                ? "Use an empty repository for your personal vault."
-                : "Check the URL, your sign-in, and that you have read and write access, then try again."}
-            </span>
+            {fail.kind === "NotEmpty" ? (
+              <span>
+                <b>Couldn't add the remote: the repository isn't empty.</b> Use an empty repository for your personal
+                vault.
+              </span>
+            ) : OWN_TEXT.has(fail.kind) ? (
+              <span>
+                <b>Couldn't add the remote.</b> {fail.msg}
+              </span>
+            ) : (
+              <span>
+                <b>Couldn't add the remote: {fail.msg}.</b> Check the URL, your sign-in, and that you have read and
+                write access, then try again.
+              </span>
+            )}
           </div>
         )}
         <p>

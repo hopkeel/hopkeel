@@ -140,6 +140,7 @@ export function Vaults() {
           title={`Stop syncing ${removing} with this remote?`}
           body="Your vault stays on this computer and the repository isn't changed."
           action="Remove remote"
+          tone="primary"
           onConfirm={async () => {
             try {
               await commands.removePersonalRemote(true);
