@@ -351,6 +351,14 @@ pub async fn round(
     if let Some(e) = event(id, &name, before, &res).filter(|_| !quiet) {
         emitter.sync(&e);
     }
+    if let Ok(r) = &res {
+        if let Some(e) = s
+            .reencrypts
+            .after_round(id, &r.state, r.resealed, now_secs())
+        {
+            emitter.reencrypt(&e);
+        }
+    }
     res.map(|r| r.state)
 }
 

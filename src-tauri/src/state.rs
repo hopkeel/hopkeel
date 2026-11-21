@@ -416,6 +416,8 @@ pub trait Emitter: Send + Sync {
     fn vault(&self, _p: &crate::commands::vaults::VaultProgress) {}
     /// A sync round ended.
     fn sync(&self, _e: &crate::sync_service::SyncEvent) {}
+    /// Re-encryption moved on, finished or failed (spec §6.4).
+    fn reencrypt(&self, _e: &crate::commands::members::ReencryptEvent) {}
     /// The emitter beneath a per-attempt wrapper, for work that outlives the attempt (a host's
     /// auto-started tunnels): its prompts must not carry the tab's attempt id. `None`: use this one.
     fn untagged(&self) -> Option<Arc<dyn Emitter>> {
@@ -462,6 +464,8 @@ pub struct AppState {
     /// Per team vault: the credential helper's last accepted credentials, from a user-started
     /// round. Background rounds sign in with these and never run the helper. Lock drops them.
     pub helper_creds: Mutex<HashMap<EntityId, hopkeel_core::sync::transport::ApprovedSlot>>,
+    /// Re-encryptions committed but not pushed yet; lock drops them.
+    pub reencrypts: crate::commands::members::Reencrypts,
     #[cfg(test)]
     pub hooks: test_support::Hooks,
 }
@@ -535,6 +539,7 @@ impl AppState {
             setups: Mutex::default(),
             sync: Default::default(),
             helper_creds: Mutex::default(),
+            reencrypts: Default::default(),
             #[cfg(test)]
             hooks: test_support::Hooks::default(),
         }

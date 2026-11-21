@@ -6,6 +6,7 @@ pub mod ext;
 pub mod hosts;
 pub mod keys;
 pub mod local;
+pub mod members;
 pub mod prompt;
 pub mod run;
 pub mod session;

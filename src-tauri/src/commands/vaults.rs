@@ -1800,6 +1800,7 @@ impl AppState {
         Ok(Round {
             state: (&out.state).into(),
             applied: n(out.applied.len()),
+            resealed: n(out.resealed),
         })
     }
 }
@@ -1978,11 +1979,17 @@ pub(crate) struct Round {
     pub state: SyncStateDto,
     /// Changes it applied.
     pub applied: u32,
+    /// Queued local secrets it re-sealed before the push (§6.4).
+    pub resealed: u32,
 }
 
 impl Round {
     fn of(state: SyncStateDto) -> Self {
-        Self { state, applied: 0 }
+        Self {
+            state,
+            applied: 0,
+            resealed: 0,
+        }
     }
 }
 

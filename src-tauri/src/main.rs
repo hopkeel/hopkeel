@@ -9,8 +9,8 @@ mod sync_service;
 mod transfers;
 
 use commands::{
-    edit, env_clip, ext, hosts, keys, local, prompt, run, session, sftp, snippets, sync, totp,
-    tunnels, two_step, vault, vaults,
+    edit, env_clip, ext, hosts, keys, local, members, prompt, run, session, sftp, snippets, sync,
+    totp, tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -138,11 +138,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<tunnels::TunnelStatus>()
         .typ::<vaults::VaultProgress>()
         .typ::<sync_service::SyncEvent>()
+        .typ::<members::ReencryptEvent>()
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
         .constant("TUNNEL_EVENT", tunnels::TUNNEL_EVENT)
         .constant("VAULT_EVENT", vaults::VAULT_EVENT)
         .constant("VAULT_SETUP_STEPS", vaults::STEPS)
         .constant("SYNC_EVENT", sync_service::SYNC_EVENT)
+        .constant("REENCRYPT_EVENT", members::REENCRYPT_EVENT)
 }
 
 fn main() {

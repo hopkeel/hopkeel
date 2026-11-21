@@ -883,6 +883,9 @@ impl Emitter for AppEmitter {
     fn sync(&self, e: &crate::sync_service::SyncEvent) {
         let _ = self.0.emit(crate::sync_service::SYNC_EVENT, e);
     }
+    fn reencrypt(&self, e: &super::members::ReencryptEvent) {
+        let _ = self.0.emit(super::members::REENCRYPT_EVENT, e);
+    }
 }
 
 #[tauri::command]

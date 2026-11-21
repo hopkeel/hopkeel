@@ -209,6 +209,8 @@ export const commands = {
 /* Constants */
 export const PROMPT_EVENT = "prompt" as const;
 
+export const REENCRYPT_EVENT = "reencrypt" as const;
+
 export const SYNC_EVENT = "sync-round" as const;
 
 export const TUNNEL_EVENT = "tunnel" as const;
@@ -702,6 +704,29 @@ export type Recovered = {
  */
 export type RecoveryText = string;
 
+export type ReencryptEvent = {
+	vault_id: string,
+	/**
+	 *  Who the access change was about ("old-laptop"); empty for a re-seal of this device's own
+	 *  queued changes after someone else's removal.
+	 */
+	subject: string,
+	secrets: number,
+	/**  People the secrets are now sealed to. */
+	people: number,
+	/**  What the removed party could read before; empty when nobody was removed. */
+	rotate: RotateItemDto[],
+	/**  This device's queued local changes were re-sealed before their push. */
+	queued: boolean,
+	phase: ReencryptPhase,
+};
+
+export type ReencryptPhase = { phase: "running"; done: number; total: number } | 
+/**  Committed and pushed (`at`: Unix seconds). */
+{ phase: "done"; at: number } | 
+/**  Committed but not pushed; the reason is for the user. Retry is a sync. */
+{ phase: "failed"; reason: string };
+
 export type RemoteEntryDto = {
 	/**  Untrusted server text. */
 	name: string,
@@ -712,6 +737,14 @@ export type RemoteEntryDto = {
 	mtime: number | null,
 	/**  Permission bits (`0o7777` at most). */
 	mode: number,
+};
+
+/**  A credential the removed party could read before, to rotate (it stays in git history). */
+export type RotateItemDto = {
+	secret: string,
+	label: string,
+	/**  "SSH key", "password", "one-time code", "proxy password", "variable NAME"… */
+	kind: string,
 };
 
 /**  Where a feature's SSH route comes from: an open tab's connection, or a host dialled without a tab. */
