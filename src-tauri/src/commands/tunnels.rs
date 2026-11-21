@@ -1206,7 +1206,7 @@ mod owner_tests {
         let (seen, sink) = recorder();
         s.start_tunnel(rec_seen(&seen), id, Some(h), false, sink)
             .unwrap();
-        s.move_folder(vec!["prod".into()], vec!["infra".into()])
+        s.move_folder(pv(&s), vec!["prod".into()], vec!["infra".into()])
             .unwrap();
         assert_eq!(guard(&s.tunnels.runs).len(), 1, "the run survives");
         let rows = s.list_tunnels().unwrap();
@@ -1216,13 +1216,17 @@ mod owner_tests {
         );
         assert!(!stopped(&seen));
         assert_eq!(
-            s.move_folder(vec!["infra".into()], vec!["infra".into(), "prod".into()])
-                .unwrap_err()
-                .kind,
+            s.move_folder(
+                pv(&s),
+                vec!["infra".into()],
+                vec!["infra".into(), "prod".into()]
+            )
+            .unwrap_err()
+            .kind,
             "Conflict"
         );
         assert_eq!(
-            s.move_folder(vec!["bad/seg".into()], vec![])
+            s.move_folder(pv(&s), vec!["bad/seg".into()], vec![])
                 .unwrap_err()
                 .kind,
             "InvalidInput"

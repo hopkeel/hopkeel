@@ -689,6 +689,10 @@ impl Vault {
     pub fn name(&self) -> &str {
         &self.meta.name
     }
+    /// The `format_version` its `vault.toml` names.
+    pub fn format_version(&self) -> &str {
+        &self.meta.format_version
+    }
     pub fn read_only(&self) -> bool {
         self.guard.read_only
     }

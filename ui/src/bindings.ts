@@ -30,7 +30,7 @@ export const commands = {
 	vaultInfo: (options?: InvokeOptions) => __TAURI_INVOKE<VaultInfo>("vault_info", undefined, options),
 	vaultLoadErrors: (options?: InvokeOptions) => __TAURI_INVOKE<LoadErrorDto[]>("vault_load_errors", undefined, options),
 	/**  `path` defaults to `~/.ssh/config`. */
-	importSshConfig: (path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ImportReportDto>("import_ssh_config", { path }, options),
+	importSshConfig: (vaultId: string, path: string | null, options?: InvokeOptions) => __TAURI_INVOKE<ImportReportDto>("import_ssh_config", { vaultId, path }, options),
 	listViews: (options?: InvokeOptions) => __TAURI_INVOKE<ViewForm[]>("list_views", undefined, options),
 	saveView: (view: ViewForm, options?: InvokeOptions) => __TAURI_INVOKE<string>("save_view", { view }, options),
 	deleteView: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_view", { id }, options),
@@ -45,16 +45,16 @@ export const commands = {
 	deleteHost: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_host", { id }, options),
 	exportSshConfig: (hostIds: string[], path: string, options?: InvokeOptions) => __TAURI_INVOKE<ExportReportDto>("export_ssh_config", { hostIds, path }, options),
 	moveHost: (id: string, folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_host", { id, folder }, options),
-	moveFolder: (from: string[], toParent: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_folder", { from, toParent }, options),
+	moveFolder: (vaultId: string, from: string[], toParent: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("move_folder", { vaultId, from, toParent }, options),
 	/**  Renames folder `from` to `name` in its parent (hosts, settings and tunnels with it). */
-	renameFolder: (from: string[], name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_folder", { from, name }, options),
+	renameFolder: (vaultId: string, from: string[], name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_folder", { vaultId, from, name }, options),
 	/**  Whether `name` is allowed for a new or renamed folder (core's strict rule); the error says why not. */
 	checkFolderName: (name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("check_folder_name", { name }, options),
 	/**
 	 *  Whether a folder at `path` may be created now: core's whole new-folder rule (`Vault::check_new_folder`), so the
 	 *  New folder dialog also refuses a name that differs only in case from a sibling. The error says why not.
 	 */
-	checkNewFolder: (path: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("check_new_folder", { path }, options),
+	checkNewFolder: (vaultId: string, path: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("check_new_folder", { vaultId, path }, options),
 	/**
 	 *  Copies a saved sealed variable to the system clipboard; it clears 30 s after the latest copy
 	 *  if unchanged. The value never reaches the webview (P100).
@@ -63,11 +63,11 @@ export const commands = {
 	/**  Deletes hosts (the selection), with their own secrets and tunnels, as one commit. */
 	deleteHosts: (ids: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_hosts", { ids }, options),
 	/**  Deletes a folder with its hosts, nested folders, their secrets and tunnels, as one commit. */
-	deleteFolder: (path: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_folder", { path }, options),
+	deleteFolder: (vaultId: string, path: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("delete_folder", { vaultId, path }, options),
 	/**  Cut / Copy / Paste's Copy: duplicates `hosts` and `folders` into `target` as one commit. */
-	copyEntries: (hosts: string[], folders: string[][], target: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("copy_entries", { hosts, folders, target }, options),
-	getFolderSettings: (folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<FolderSettingsForm>("get_folder_settings", { folder }, options),
-	saveFolderSettings: (folder: string[], form: FolderSettingsForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_folder_settings", { folder, form }, options),
+	copyEntries: (vaultId: string, hosts: string[], folders: string[][], target: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("copy_entries", { vaultId, hosts, folders, target }, options),
+	getFolderSettings: (vaultId: string, folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<FolderSettingsForm>("get_folder_settings", { vaultId, folder }, options),
+	saveFolderSettings: (vaultId: string, folder: string[], form: FolderSettingsForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_folder_settings", { vaultId, folder, form }, options),
 	listIdentities: (options?: InvokeOptions) => __TAURI_INVOKE<IdentitySummary[]>("list_identities", undefined, options),
 	getIdentity: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<IdentityView>("get_identity", { id }, options),
 	/**
@@ -103,7 +103,7 @@ export const commands = {
 	generateKey: (label: string, keyType: KeyType | null, passphrase: string | null, vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<KeySummary>("generate_key", { label, keyType, passphrase, vaultId }, options),
 	importKey: (label: string, pem: string | null, path: string | null, passphrase: string | null, vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<KeySummary>("import_key", { label, pem, path, passphrase, vaultId }, options),
 	/**  Imports `~/.ssh/id_*` (not `.pub`, not symlinks), skipping keys already present. */
-	importSshDir: (options?: InvokeOptions) => __TAURI_INVOKE<ImportReportDto>("import_ssh_dir", undefined, options),
+	importSshDir: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<ImportReportDto>("import_ssh_dir", { vaultId }, options),
 	publicKey: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("public_key", { id }, options),
 	renameKey: (id: string, label: string, options?: InvokeOptions) => __TAURI_INVOKE<KeySummary>("rename_key", { id, label }, options),
 	/**  `new` is reserved in TypeScript, hence the longer argument names. */
@@ -170,6 +170,18 @@ export const commands = {
 	 */
 	rotateKey: (keyId: string, newKey: NewKeyForm, onEvent: Channel<KeyEvent>, options?: InvokeOptions) => __TAURI_INVOKE<string>("rotate_key", { keyId, newKey, onEvent }, options),
 	extExec: (route: RouteTarget, ext: string, command: string, args: string[], options?: InvokeOptions) => __TAURI_INVOKE<ExecOutput>("ext_exec", { route, ext, command, args }, options),
+	listVaults: (options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto[]>("list_vaults", undefined, options),
+	/**  Clones a team vault and stops before trust: progress arrives as `VAULT_EVENT`. */
+	addTeamVault: (form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<FirstUseDto>("add_team_vault", { form }, options),
+	/**  Creates a team vault in an empty repository: progress arrives as `VAULT_EVENT`. */
+	createTeamVault: (name: string, form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto>("create_team_vault", { name, form }, options),
+	firstUse: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<FirstUseDto>("first_use", { vaultId }, options),
+	trustFirstUse: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto>("trust_first_use", { vaultId }, options),
+	cancelVaultSetup: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_vault_setup", { vaultId }, options),
+	removeVault: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_vault", { vaultId }, options),
+	vaultOverview: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<VaultOverviewDto>("vault_overview", { vaultId }, options),
+	vaultSettings: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<VaultSettingsDto>("vault_settings", { vaultId }, options),
+	putVaultSettings: (vaultId: string, form: VaultSettingsForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("put_vault_settings", { vaultId, form }, options),
 };
 
 /* Constants */
@@ -177,7 +189,31 @@ export const PROMPT_EVENT = "prompt" as const;
 
 export const TUNNEL_EVENT = "tunnel" as const;
 
+export const VAULT_EVENT = "vault-progress" as const;
+
+export const VAULT_SETUP_STEPS = 7 as const;
+
 /* Types */
+/**
+ *  Add or create a team vault. `token` is sealed into the personal vault and never sent back.
+ *  No `Debug`: it can carry a token.
+ */
+export type AddVaultForm = {
+	url: string,
+	auth: AuthDto,
+	ca_pem: string | null,
+	token: string | null,
+};
+
+export type AdminDto = {
+	name: string,
+	device: string,
+	/**  `SHA256:…` */
+	fingerprint: string,
+	/**  This device key signed the vault's anchor: the one the trust pin is checked against. */
+	signed_anchor: boolean,
+};
+
 export type AppError = {
 	kind: string,
 	message: string,
@@ -188,6 +224,12 @@ export type AppError = {
 export type AppStatus = "Setup" | "Locked" | 
 /**  Passphrase accepted; two-step unlock waits for a one-time code. Vault commands answer `Locked`. */
 "NeedsCode" | "Unlocked";
+
+/**
+ *  How to sign in to a remote. ssh: `Agent` or `Identity` (a personal-vault identity id); https:
+ *  `CredentialHelper` or `Token` (the token itself travels once, in `AddVaultForm::token`).
+ */
+export type AuthDto = { type: "Agent" } | { type: "Identity"; value: string } | { type: "CredentialHelper" } | { type: "Token" };
 
 /**  "Ask each time" in the editor is `keyboard_interactive`. */
 export type AuthType = "password" | "key" | "agent" | "keyboard_interactive" | 
@@ -243,7 +285,12 @@ export type EntryKindDto = { type: "File" } | { type: "Dir" } |
 } } | { type: "Other" };
 
 /**  Whose variables: a host's own, or a folder's (root is empty). */
-export type EnvOwner = { type: "Host"; value: string } | { type: "Folder"; value: string[] };
+export type EnvOwner = { type: "Host"; value: string } | 
+/**  A folder (root is empty) in vault `vault_id`. */
+{ type: "Folder"; value: {
+	vault_id: string,
+	path: string[],
+} };
 
 /**
  *  One variable in an editor. Plain: `value` is the text. Sealed (P94): `value` is sealed on save,
@@ -290,6 +337,19 @@ export type ExportReportDto = {
 	warnings: ExportNoteDto[],
 };
 
+/**  What the first-sync stepper shows before anything is trusted. */
+export type FirstUseDto = {
+	vault_id: string,
+	name: string,
+	/**  Always `STEPS` rows. */
+	steps: StepDto[],
+	admins: AdminDto[],
+	me: MeDto | null,
+	commits: number,
+	hosts: number,
+	secrets: number,
+};
+
 export type FolderSettingsForm = {
 	identity: string | null,
 	/**  Sign in with the username only; excludes `identity`. */
@@ -304,6 +364,14 @@ export type FolderSettingsForm = {
 	agent_forward: boolean | null,
 	proxy: ProxyForm | null,
 	no_proxy: boolean,
+};
+
+export type HeadDto = {
+	/**  Short change id. */
+	id: string,
+	by: string | null,
+	/**  Unix seconds (u32: TypeScript `number`, good to 2106). */
+	time: number,
 };
 
 export type HopStateDto = { type: "Connecting" } | { type: "Authenticating" } | { type: "Up" } | { type: "Failed"; data: string };
@@ -512,6 +580,17 @@ export type LocalInfo = {
 
 export type LogLevelDto = "Info" | "Warn" | "Error";
 
+export type MeDto = {
+	role: VaultRole,
+	name: string,
+};
+
+export type MemberDto = {
+	name: string,
+	role: VaultRole,
+	devices: number,
+};
+
 export type MismatchDetails = {
 	hop: string,
 	host: string,
@@ -691,6 +770,21 @@ export type SnippetForm = {
 	body: string,
 };
 
+export type StepDto = {
+	label: string,
+	detail: string | null,
+	state: StepState,
+};
+
+export type StepState = "Done" | "Current" | "Pending" | "Failed";
+
+/**  Mirrors core's `SyncState`, plus what the app knows on top of it. */
+export type SyncStateDto = { type: "UpToDate" } | { type: "Offline"; queued: number } | { type: "Behind"; incoming: number } | { type: "PushFailed"; reason: string } | { type: "WaitingForReview"; unverified: number } | { type: "Conflicts"; paths: string[] } | { type: "LocalChangesRefused"; count: number; reason: string } | { type: "HistoryRewritten" } | { type: "LocalOnly" } | 
+/**  Sync is paused for this vault on this computer. */
+{ type: "Paused" } | 
+/**  Not synced since unlock. */
+{ type: "NotSynced" };
+
 export type TerminalForm = {
 	theme: string | null,
 	font_family: string | null,
@@ -724,7 +818,12 @@ export type TotpFrom =
 { type: "Identity"; value: string };
 
 /**  Where a code is set or asked for. */
-export type TotpTarget = { type: "Host"; value: string } | { type: "Folder"; value: string[] } | { type: "Identity"; value: string };
+export type TotpTarget = { type: "Host"; value: string } | 
+/**  A folder (root is empty) in vault `vault_id`. */
+{ type: "Folder"; value: {
+	vault_id: string,
+	path: string[],
+} } | { type: "Identity"; value: string };
 
 export type TransferDir = "Up" | "Down";
 
@@ -844,6 +943,64 @@ export type TwoStepStatus = {
 export type VaultInfo = {
 	id: string,
 	name: string,
+};
+
+export type VaultOverviewDto = {
+	summary: VaultSummaryDto,
+	/**  The change in use; None for the personal vault. */
+	trusted_head: HeadDto | null,
+	/**  Local changes not yet on the remote (lost if the vault is removed). */
+	unsynced: number,
+	members: MemberDto[],
+	hosts: number,
+	folders: number,
+	secrets: number,
+	format: string,
+};
+
+/**  One step of a clone or create reached; `url` says which form it belongs to. */
+export type VaultProgress = {
+	url: string,
+	/**  1-based, of `STEPS`. */
+	step: number,
+	label: string,
+};
+
+export type VaultRole = 
+/**  The personal vault. */
+"owner" | "admin" | "member";
+
+export type VaultSettingsDto = {
+	id: string,
+	name: string,
+	url: string,
+	auth: AuthDto,
+	ca_pem: string | null,
+	paused: boolean,
+	/**  Only an admin can rename a team vault. */
+	can_rename: boolean,
+	format: string,
+};
+
+/**  `token` replaces the sealed token (required when switching to `Token`). No `Debug`. */
+export type VaultSettingsForm = {
+	name: string,
+	auth: AuthDto,
+	token: string | null,
+	ca_pem: string | null,
+	paused: boolean,
+};
+
+export type VaultSummaryDto = {
+	id: string,
+	name: string,
+	remote: string | null,
+	role: VaultRole,
+	state: SyncStateDto,
+	unverified: number,
+	conflicts: number,
+	/**  Not a member at the trusted head, or a newer format: edits are refused. */
+	read_only: boolean,
 };
 
 export type ViewForm = {

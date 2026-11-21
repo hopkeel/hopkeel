@@ -30,6 +30,14 @@ pub struct Paths {
     pub recent: PathBuf,
     /// None = the user's `~/.ssh/known_hosts`.
     pub known_hosts: Option<PathBuf>,
+    /// The device-local vault registry (M3-R13).
+    pub registry: PathBuf,
+    /// Team vault trust states, `<vault-id>.toml`; never committed.
+    pub trust: PathBuf,
+    /// Conflicted local versions per team vault, `<vault-id>/…` (M3-R10).
+    pub conflicts: PathBuf,
+    /// Where team vault clones live (`<vault-id>/`, and `pending-…/` before trust).
+    pub teams: PathBuf,
     /// Where `import_ssh_dir` and the default `import_ssh_config` look.
     pub ssh_dir: PathBuf,
     /// Private temp copies of files being edited in a local app; never inside `root`.
@@ -42,13 +50,19 @@ pub struct Unlocked {
     pub vaults: Vaults,
 }
 
-#[expect(dead_code, reason = "team vaults are opened from Task 10")]
 /// One open vault with what the app knows about where it came from.
 pub struct OpenVault {
     pub vault: Vault,
     /// Sync trust for a team vault; None for the personal one.
     pub trust: Option<TrustState>,
     pub path: PathBuf,
+    /// What its last sync this session said; None before one.
+    pub last: Option<LastSync>,
+}
+
+pub struct LastSync {
+    pub state: hopkeel_core::sync::SyncState,
+    pub unverified: usize,
 }
 
 /// The open vaults in opening order: personal first, then team vaults in registry order (M3-R12).
@@ -68,13 +82,6 @@ macro_rules! find {
     };
 }
 
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "`add` is first called when team vaults open, Task 10"
-    )
-)]
 impl Vaults {
     pub fn new(personal: OpenVault) -> Self {
         Self {
@@ -107,6 +114,27 @@ impl Vaults {
             }
         }
         Ok(())
+    }
+
+    /// Takes team vault `id` out (for a removal); ids are reconciled for the vaults after it.
+    pub fn remove(&mut self, id: EntityId) -> Option<OpenVault> {
+        let (_, o) = self.take(id)?;
+        Some(o)
+    }
+
+    /// Takes team vault `id` out with its place, for work that must not hold the state lock
+    /// (a sync's network round); `put_back` returns it there.
+    pub fn take(&mut self, id: EntityId) -> Option<(usize, OpenVault)> {
+        let at = self.teams.iter().position(|o| o.vault.id() == id)?;
+        Some((at, self.teams.remove(at)))
+    }
+
+    pub fn put_back(&mut self, at: usize, o: OpenVault) -> Result<()> {
+        if self.iter().any(|x| x.vault.id() == o.vault.id()) {
+            return Err(AppError::new("Conflict", "that vault is already open"));
+        }
+        self.teams.insert(at.min(self.teams.len()), o);
+        self.reconcile()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &OpenVault> {
@@ -292,6 +320,8 @@ pub trait Emitter: Send + Sync {
     fn prompt(&self, req: &PromptRequest);
     /// A tunnel run changed state.
     fn tunnel(&self, _s: &crate::commands::tunnels::TunnelStatus) {}
+    /// A team vault clone or create reached a step.
+    fn vault(&self, _p: &crate::commands::vaults::VaultProgress) {}
     /// The emitter beneath a per-attempt wrapper, for work that outlives the attempt (a host's
     /// auto-started tunnels): its prompts must not carry the tab's attempt id. `None`: use this one.
     fn untagged(&self) -> Option<Arc<dyn Emitter>> {
@@ -331,6 +361,8 @@ pub struct AppState {
     pub code_limit: Mutex<CodeLimit>,
     /// The two-step key being set up, in memory only until a correct confirm code; dropped on cancel and lock.
     pub two_step_setup: Mutex<Option<UnlockCode>>,
+    /// Team vault clones waiting for trust on first use, by vault id; lock drops them.
+    pub setups: crate::commands::vaults::Setups,
     #[cfg(test)]
     pub hooks: test_support::Hooks,
 }
@@ -367,6 +399,10 @@ impl AppState {
                 vault: root.join("vaults").join("personal"),
                 keys: root.join("device"),
                 recent: root.join("recent.json"),
+                registry: root.join("vaults.toml"),
+                trust: root.join("trust"),
+                conflicts: root.join("conflicts"),
+                teams: root.join("vaults"),
                 known_hosts: None,
                 ssh_dir,
                 edit: root.with_extension("edit"),
@@ -388,6 +424,7 @@ impl AppState {
             needs_code: Mutex::new(None),
             code_limit: Mutex::default(),
             two_step_setup: Mutex::new(None),
+            setups: Mutex::default(),
             #[cfg(test)]
             hooks: test_support::Hooks::default(),
         }
@@ -474,6 +511,12 @@ pub mod test_support {
         s.with(|u| Ok(u.vaults.personal().id().to_string())).ok()
     }
 
+    /// The personal vault's id, for the commands that take one.
+    pub fn pv(s: &AppState) -> String {
+        s.with(|u| Ok(u.vaults.personal().id().to_string()))
+            .unwrap()
+    }
+
     /// A state rooted in a temp dir with no reach into the user's home.
     pub fn state() -> (tempfile::TempDir, AppState) {
         let d = tempfile::tempdir().unwrap();
@@ -536,6 +579,7 @@ mod tests {
             vault,
             trust: None,
             path: d.path().to_path_buf(),
+            last: None,
         };
         (d, ov)
     }

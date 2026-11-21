@@ -17,7 +17,7 @@ use tauri::State;
 use zeroize::Zeroizing;
 
 use crate::error::{AppError, Result};
-use crate::state::{blocking, guard, parse_id, AppState, OpenVault, Unlocked, Vaults};
+use crate::state::{blocking, guard, parse_id, AppState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 pub enum AppStatus {
@@ -184,14 +184,7 @@ impl AppState {
         let (keys, recovery) = created?;
         let keys = Arc::new(keys);
         let vault = open_signed(&self.paths.vault, &keys)?;
-        *guard(&self.inner) = Some(Unlocked {
-            keys,
-            vaults: Vaults::new(OpenVault {
-                vault,
-                trust: None,
-                path: self.paths.vault.clone(),
-            }),
-        });
+        *guard(&self.inner) = Some(self.open_all(keys, vault));
         guard(&self.prompts).open = true;
         let text = recovery.display();
         Ok(RecoveryText(Zeroizing::new(
@@ -231,14 +224,7 @@ impl AppState {
     pub(crate) fn open_unlocked(&self, keys: KeyStore) -> Result<()> {
         let keys = Arc::new(keys);
         let vault = open_signed(&self.paths.vault, &keys)?;
-        *guard(&self.inner) = Some(Unlocked {
-            keys,
-            vaults: Vaults::new(OpenVault {
-                vault,
-                trust: None,
-                path: self.paths.vault.clone(),
-            }),
-        });
+        *guard(&self.inner) = Some(self.open_all(keys, vault));
         guard(&self.prompts).open = true;
         Ok(())
     }
@@ -306,14 +292,7 @@ impl AppState {
             rk.identity(),
             &[keys.device_recipient(), keys.recovery_recipient()],
         )?;
-        *guard(&self.inner) = Some(Unlocked {
-            keys,
-            vaults: Vaults::new(OpenVault {
-                vault,
-                trust: None,
-                path: self.paths.vault.clone(),
-            }),
-        });
+        *guard(&self.inner) = Some(self.open_all(keys, vault));
         guard(&self.prompts).open = true;
         Ok(Recovered {
             two_step_turned_off: two_step_was_on,
@@ -371,6 +350,9 @@ impl AppState {
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         guard(&self.inner).take();
         guard(&self.two_step_setup).take();
+        for (_, setup) in guard(&self.setups).drain() {
+            crate::commands::vaults::discard(&self.paths.teams, setup);
+        }
         // Before the closes below, so a stalled close cannot delay rejecting a connect.
         *guard(&self.pool) = Arc::new(ConnectionPool::new());
         {
@@ -439,10 +421,16 @@ impl AppState {
         })
     }
 
-    pub fn import_ssh_config(&self, path: Option<String>) -> Result<ImportReportDto> {
+    pub fn import_ssh_config(
+        &self,
+        vault_id: String,
+        path: Option<String>,
+    ) -> Result<ImportReportDto> {
+        let vid = parse_id(&vault_id)?;
         let path = path.map_or_else(|| self.paths.ssh_dir.join("config"), PathBuf::from);
         self.with(|u| {
-            Ok(ssh_config::import_ssh_config(&path, u.vaults.personal_mut(), &u.keys)?.into())
+            let v = u.vaults.vault_mut(vid)?;
+            Ok(ssh_config::import_ssh_config(&path, v, &u.keys)?.into())
         })
     }
 
@@ -652,9 +640,10 @@ pub async fn vault_load_errors(state: State<'_, Arc<AppState>>) -> Result<Vec<Lo
 #[specta::specta]
 pub async fn import_ssh_config(
     state: State<'_, Arc<AppState>>,
+    vault_id: String,
     path: Option<String>,
 ) -> Result<ImportReportDto> {
-    blocking(state.inner(), move |s| s.import_ssh_config(path)).await
+    blocking(state.inner(), move |s| s.import_ssh_config(vault_id, path)).await
 }
 
 #[tauri::command]

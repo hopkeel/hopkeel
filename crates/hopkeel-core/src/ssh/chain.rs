@@ -107,6 +107,32 @@ fn totp_fill(
     }))
 }
 
+/// How `identity` (of `vault`) signs in, its secrets opened with `keys`.
+pub fn identity_auth(
+    vault: &Vault,
+    keys: &KeyStore,
+    identity: &crate::model::Identity,
+) -> Result<ResolvedAuth> {
+    Ok(match identity.auth {
+        AuthMethod::Password { secret } => ResolvedAuth::Password(vault.get_secret(secret, keys)?),
+        AuthMethod::Key { key } => {
+            let key = vault
+                .key(key)
+                .ok_or_else(|| CoreError::NotFound(format!("key {key}")))?;
+            ResolvedAuth::Key {
+                private_key: vault.get_secret(key.secret, keys)?,
+                passphrase: key
+                    .passphrase
+                    .map(|p| vault.get_secret(p, keys))
+                    .transpose()?,
+            }
+        }
+        AuthMethod::Agent => ResolvedAuth::Agent,
+        AuthMethod::KeyboardInteractive => ResolvedAuth::KeyboardInteractive,
+        AuthMethod::None => ResolvedAuth::None,
+    })
+}
+
 fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost, log: &ConnLog) -> Result<Hop> {
     let totp = totp_fill(vault, keys, &r, log);
     let label = r.host.label;
@@ -129,24 +155,7 @@ fn to_hop(vault: &Vault, keys: &KeyStore, r: ResolvedHost, log: &ConnLog) -> Res
             agent_forward: false,
         });
     };
-    let auth = match identity.auth {
-        AuthMethod::Password { secret } => ResolvedAuth::Password(vault.get_secret(secret, keys)?),
-        AuthMethod::Key { key } => {
-            let key = vault
-                .key(key)
-                .ok_or_else(|| CoreError::NotFound(format!("key {key}")))?;
-            ResolvedAuth::Key {
-                private_key: vault.get_secret(key.secret, keys)?,
-                passphrase: key
-                    .passphrase
-                    .map(|p| vault.get_secret(p, keys))
-                    .transpose()?,
-            }
-        }
-        AuthMethod::Agent => ResolvedAuth::Agent,
-        AuthMethod::KeyboardInteractive => ResolvedAuth::KeyboardInteractive,
-        AuthMethod::None => ResolvedAuth::None,
-    };
+    let auth = identity_auth(vault, keys, &identity)?;
     Ok(Hop {
         totp,
         label,

@@ -106,6 +106,16 @@
     "allow-cancel-run",
     "allow-install-key",
     "allow-rotate-key",
-    "allow-ext-exec"
+    "allow-ext-exec",
+    "allow-list-vaults",
+    "allow-add-team-vault",
+    "allow-create-team-vault",
+    "allow-first-use",
+    "allow-trust-first-use",
+    "allow-cancel-vault-setup",
+    "allow-remove-vault",
+    "allow-vault-overview",
+    "allow-vault-settings",
+    "allow-put-vault-settings"
   ]
 }

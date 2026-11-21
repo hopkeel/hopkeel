@@ -264,7 +264,11 @@ fn load_env(e: &BTreeMap<String, EnvValue>) -> BTreeMap<String, EnvVar> {
 #[serde(tag = "type", content = "value")]
 pub enum EnvOwner {
     Host(String),
-    Folder(Vec<String>),
+    /// A folder (root is empty) in vault `vault_id`.
+    Folder {
+        vault_id: String,
+        path: Vec<String>,
+    },
 }
 
 const ENV_MAX: usize = 256;
@@ -476,9 +480,9 @@ fn strs(v: &Option<Vec<EntityId>>) -> Option<Vec<String>> {
         .map(|v| v.iter().map(ToString::to_string).collect())
 }
 
-/// The vault a new entity goes in: the UI must name it.
+/// The vault a new entity goes in: the UI must name it; nothing defaults to the personal vault.
 pub(crate) fn create_vault(vault_id: Option<&str>) -> Result<EntityId> {
-    parse_id(vault_id.ok_or_else(|| AppError::invalid("a new item needs a vault_id"))?)
+    parse_id(vault_id.ok_or_else(|| AppError::invalid("Choose a vault"))?)
 }
 
 /// References must exist, or the host would fail to resolve later.
@@ -819,10 +823,16 @@ impl AppState {
         Ok(())
     }
 
-    pub fn move_folder(&self, from: Vec<String>, to_parent: Vec<String>) -> Result<()> {
+    pub fn move_folder(
+        &self,
+        vault_id: String,
+        from: Vec<String>,
+        to_parent: Vec<String>,
+    ) -> Result<()> {
+        let vid = parse_id(&vault_id)?;
         let (from, to_parent) = (folder(from)?, folder(to_parent)?);
         self.with(|u| {
-            u.vaults.personal_mut().move_folder(&from, &to_parent)?;
+            u.vaults.vault_mut(vid)?.move_folder(&from, &to_parent)?;
             Ok(())
         })?;
         // Hosts moved together with their folder: its tunnels' runs still apply.
@@ -830,27 +840,30 @@ impl AppState {
         Ok(())
     }
 
-    pub fn rename_folder(&self, from: Vec<String>, name: String) -> Result<()> {
+    pub fn rename_folder(&self, vault_id: String, from: Vec<String>, name: String) -> Result<()> {
+        let vid = parse_id(&vault_id)?;
         let from = folder(from)?;
         // The new name is one folder name: no separators, not empty.
         folder(vec![name.clone()])?;
         self.with(|u| {
-            u.vaults.personal_mut().rename_folder(&from, &name)?;
+            u.vaults.vault_mut(vid)?.rename_folder(&from, &name)?;
             Ok(())
         })?;
         self.prune_tunnel_runs();
         Ok(())
     }
 
-    pub fn check_new_folder(&self, path: Vec<String>) -> Result<()> {
+    pub fn check_new_folder(&self, vault_id: String, path: Vec<String>) -> Result<()> {
+        let vid = parse_id(&vault_id)?;
         let f = folder(path)?;
-        self.with(|u| Ok(u.vaults.personal().check_new_folder(&f)?))
+        self.with(|u| Ok(u.vaults.vault(vid)?.check_new_folder(&f)?))
     }
 
-    pub fn delete_folder(&self, path: Vec<String>) -> Result<()> {
+    pub fn delete_folder(&self, vault_id: String, path: Vec<String>) -> Result<()> {
+        let vid = parse_id(&vault_id)?;
         let f = folder(path)?;
         let res = self.with(|u| {
-            u.vaults.personal_mut().delete_folder(&f)?;
+            u.vaults.vault_mut(vid)?.delete_folder(&f)?;
             Ok(())
         });
         // Also after a failure: part of it may have been written.
@@ -862,10 +875,12 @@ impl AppState {
     /// in core and never leave it.
     pub fn copy_entries(
         &self,
+        vault_id: String,
         hosts: Vec<String>,
         folders: Vec<Vec<String>>,
         target: Vec<String>,
     ) -> Result<()> {
+        let vid = parse_id(&vault_id)?;
         let n = hosts.len() + folders.len();
         if n == 0 || n > COPY_MAX_ITEMS {
             return Err(AppError::invalid(format!(
@@ -883,19 +898,25 @@ impl AppState {
         let target = folder(target)?;
         hopkeel_core::vault::check_copy_items(&hosts, &folders)?;
         self.with(|u| {
+            // Within one vault: a host from another is not found there.
             u.vaults
-                .personal_mut()
+                .vault_mut(vid)?
                 .copy_entries(&hosts, &folders, &target, &u.keys)?;
             Ok(())
         })
     }
 
-    pub fn get_folder_settings(&self, path: Vec<String>) -> Result<FolderSettingsForm> {
+    pub fn get_folder_settings(
+        &self,
+        vault_id: String,
+        path: Vec<String>,
+    ) -> Result<FolderSettingsForm> {
+        let vid = parse_id(&vault_id)?;
         let path = folder(path)?;
         self.with(|u| {
             let s = u
                 .vaults
-                .personal()
+                .vault(vid)?
                 .folder_settings(&path)
                 .cloned()
                 .unwrap_or_default();
@@ -914,7 +935,13 @@ impl AppState {
         })
     }
 
-    pub fn save_folder_settings(&self, path: Vec<String>, form: FolderSettingsForm) -> Result<()> {
+    pub fn save_folder_settings(
+        &self,
+        vault_id: String,
+        path: Vec<String>,
+        form: FolderSettingsForm,
+    ) -> Result<()> {
+        let vid = parse_id(&vault_id)?;
         let path = folder(path)?;
         let identity = opt_id(form.identity)?;
         if identity.is_some() && form.no_identity {
@@ -925,23 +952,13 @@ impl AppState {
         check_proxy(&form.proxy, form.no_proxy)?;
         form.env.as_ref().map(check_env).transpose()?;
         self.with(|u| {
-            check_refs(u.vaults.personal(), identity, &jump, startup_snippet)?;
-            let totp = u
-                .vaults
-                .personal()
-                .folder_settings(&path)
-                .and_then(|s| s.totp.clone());
-            let old_proxy = u
-                .vaults
-                .personal()
-                .folder_settings(&path)
-                .and_then(|s| s.proxy.clone());
-            let old_env = u
-                .vaults
-                .personal()
-                .folder_settings(&path)
-                .and_then(|s| s.env.clone());
-            u.vaults.personal_mut().batch(
+            let v = u.vaults.vault(vid)?;
+            check_refs(v, identity, &jump, startup_snippet)?;
+            let old = v.folder_settings(&path);
+            let totp = old.and_then(|s| s.totp.clone());
+            let old_proxy = old.and_then(|s| s.proxy.clone());
+            let old_env = old.and_then(|s| s.env.clone());
+            u.vaults.vault_mut(vid)?.batch(
                 |_| "folder: settings".to_string(),
                 |v| {
                     let (proxy, stale) = store_proxy(v, &u.keys, form.proxy, old_proxy.as_ref())?;
@@ -977,18 +994,20 @@ impl AppState {
     pub fn sealed_env_value(&self, owner: EnvOwner, name: String) -> Result<SecretString> {
         enum Owner {
             Host(EntityId),
-            Folder(FolderPath),
+            Folder(EntityId, FolderPath),
         }
         let owner = match owner {
             EnvOwner::Host(h) => Owner::Host(parse_id(&h)?),
-            EnvOwner::Folder(f) => Owner::Folder(folder(f)?),
+            EnvOwner::Folder { vault_id, path } => {
+                Owner::Folder(parse_id(&vault_id)?, folder(path)?)
+            }
         };
         self.with(|u| {
             let env = match &owner {
                 Owner::Host(h) => u.vaults.find_host(*h)?.map(|(_, h)| &h.env),
-                Owner::Folder(f) => u
+                Owner::Folder(v, f) => u
                     .vaults
-                    .personal()
+                    .vault(*v)?
                     .folder_settings(f)
                     .and_then(|s| s.env.as_ref()),
             };
@@ -996,10 +1015,10 @@ impl AppState {
                 .and_then(|e| e.get(&name))
                 .and_then(EnvValue::sealed_id)
                 .ok_or_else(|| AppError::not_found("no saved sealed value by that name"))?;
-            // The sealed value lives in the vault that holds the host (folder settings: personal).
+            // The sealed value lives in the vault that holds the host or the folder.
             let v = match &owner {
                 Owner::Host(h) => u.vaults.of_host(*h)?,
-                Owner::Folder(_) => u.vaults.personal(),
+                Owner::Folder(v, _) => u.vaults.vault(*v)?,
             };
             Ok(v.get_secret(id, &u.keys)?)
         })
@@ -1214,10 +1233,14 @@ pub async fn move_host(
 #[specta::specta]
 pub async fn move_folder(
     state: State<'_, Arc<AppState>>,
+    vault_id: String,
     from: Vec<String>,
     to_parent: Vec<String>,
 ) -> Result<()> {
-    blocking(state.inner(), move |s| s.move_folder(from, to_parent)).await
+    blocking(state.inner(), move |s| {
+        s.move_folder(vault_id, from, to_parent)
+    })
+    .await
 }
 
 /// Deletes hosts (the selection), with their own secrets and tunnels, as one commit.
@@ -1232,10 +1255,14 @@ pub async fn delete_hosts(state: State<'_, Arc<AppState>>, ids: Vec<String>) -> 
 #[specta::specta]
 pub async fn rename_folder(
     state: State<'_, Arc<AppState>>,
+    vault_id: String,
     from: Vec<String>,
     name: String,
 ) -> Result<()> {
-    blocking(state.inner(), move |s| s.rename_folder(from, name)).await
+    blocking(state.inner(), move |s| {
+        s.rename_folder(vault_id, from, name)
+    })
+    .await
 }
 
 /// Whether `name` is allowed for a new or renamed folder (core's strict rule); the error says why not.
@@ -1249,15 +1276,23 @@ pub fn check_folder_name(name: String) -> Result<()> {
 /// New folder dialog also refuses a name that differs only in case from a sibling. The error says why not.
 #[tauri::command]
 #[specta::specta]
-pub async fn check_new_folder(state: State<'_, Arc<AppState>>, path: Vec<String>) -> Result<()> {
-    blocking(state.inner(), move |s| s.check_new_folder(path)).await
+pub async fn check_new_folder(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    path: Vec<String>,
+) -> Result<()> {
+    blocking(state.inner(), move |s| s.check_new_folder(vault_id, path)).await
 }
 
 /// Deletes a folder with its hosts, nested folders, their secrets and tunnels, as one commit.
 #[tauri::command]
 #[specta::specta]
-pub async fn delete_folder(state: State<'_, Arc<AppState>>, path: Vec<String>) -> Result<()> {
-    blocking(state.inner(), move |s| s.delete_folder(path)).await
+pub async fn delete_folder(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    path: Vec<String>,
+) -> Result<()> {
+    blocking(state.inner(), move |s| s.delete_folder(vault_id, path)).await
 }
 
 /// Cut / Copy / Paste's Copy: duplicates `hosts` and `folders` into `target` as one commit.
@@ -1265,12 +1300,13 @@ pub async fn delete_folder(state: State<'_, Arc<AppState>>, path: Vec<String>) -
 #[specta::specta]
 pub async fn copy_entries(
     state: State<'_, Arc<AppState>>,
+    vault_id: String,
     hosts: Vec<String>,
     folders: Vec<Vec<String>>,
     target: Vec<String>,
 ) -> Result<()> {
     blocking(state.inner(), move |s| {
-        s.copy_entries(hosts, folders, target)
+        s.copy_entries(vault_id, hosts, folders, target)
     })
     .await
 }
@@ -1279,19 +1315,27 @@ pub async fn copy_entries(
 #[specta::specta]
 pub async fn get_folder_settings(
     state: State<'_, Arc<AppState>>,
+    vault_id: String,
     folder: Vec<String>,
 ) -> Result<FolderSettingsForm> {
-    blocking(state.inner(), move |s| s.get_folder_settings(folder)).await
+    blocking(state.inner(), move |s| {
+        s.get_folder_settings(vault_id, folder)
+    })
+    .await
 }
 
 #[tauri::command]
 #[specta::specta]
 pub async fn save_folder_settings(
     state: State<'_, Arc<AppState>>,
+    vault_id: String,
     folder: Vec<String>,
     form: FolderSettingsForm,
 ) -> Result<()> {
-    blocking(state.inner(), move |s| s.save_folder_settings(folder, form)).await
+    blocking(state.inner(), move |s| {
+        s.save_folder_settings(vault_id, folder, form)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -1354,25 +1398,34 @@ mod tests {
         let (_d, s) = unlocked().await;
         let id = s.save_host(host_form("web").in_vault(&s)).unwrap();
         let kind = |r: Result<()>| r.unwrap_err().kind;
-        assert_eq!(kind(s.copy_entries(vec![], vec![], vec![])), "InvalidInput");
         assert_eq!(
-            kind(s.copy_entries(vec!["nope".into()], vec![], vec![])),
+            kind(s.copy_entries(pv(&s), vec![], vec![], vec![])),
             "InvalidInput"
         );
         assert_eq!(
-            kind(s.copy_entries(vec![], vec![vec!["..".into()]], vec![])),
+            kind(s.copy_entries(pv(&s), vec!["nope".into()], vec![], vec![])),
             "InvalidInput"
         );
         assert_eq!(
-            kind(s.copy_entries(vec![], vec![vec!["prod".into()]], vec!["prod".into()])),
-            "Conflict"
-        );
-        assert_eq!(
-            kind(s.copy_entries(vec![id.clone(), id.clone()], vec![], vec![])),
+            kind(s.copy_entries(pv(&s), vec![], vec![vec!["..".into()]], vec![])),
             "InvalidInput"
         );
         assert_eq!(
             kind(s.copy_entries(
+                pv(&s),
+                vec![],
+                vec![vec!["prod".into()]],
+                vec!["prod".into()]
+            )),
+            "Conflict"
+        );
+        assert_eq!(
+            kind(s.copy_entries(pv(&s), vec![id.clone(), id.clone()], vec![], vec![])),
+            "InvalidInput"
+        );
+        assert_eq!(
+            kind(s.copy_entries(
+                pv(&s),
                 vec![],
                 vec![vec!["prod".into()], vec!["prod".into(), "db".into()]],
                 vec![]
@@ -1380,10 +1433,10 @@ mod tests {
             "InvalidInput"
         );
         assert_eq!(
-            kind(s.copy_entries(vec![id.clone()], vec![vec!["prod".into()]], vec![])),
+            kind(s.copy_entries(pv(&s), vec![id.clone()], vec![vec!["prod".into()]], vec![])),
             "InvalidInput"
         );
-        s.copy_entries(vec![id.clone()], vec![], vec!["prod".into()])
+        s.copy_entries(pv(&s), vec![id.clone()], vec![], vec!["prod".into()])
             .unwrap();
         let mut labels: Vec<_> = s
             .list_hosts()
@@ -1404,6 +1457,7 @@ mod tests {
         let id = s.save_host(f).unwrap();
         assert_eq!(s.get_host(id).unwrap().detect_os, Some(false));
         s.save_folder_settings(
+            pv(&s),
             vec!["x".into()],
             FolderSettingsForm {
                 detect_os: Some(true),
@@ -1412,7 +1466,9 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            s.get_folder_settings(vec!["x".into()]).unwrap().detect_os,
+            s.get_folder_settings(pv(&s), vec!["x".into()])
+                .unwrap()
+                .detect_os,
             Some(true)
         );
     }
@@ -1780,9 +1836,10 @@ mod tests {
             no_identity: true,
             ..Default::default()
         };
-        s.save_folder_settings(vec!["prod".into()], fs).unwrap();
+        s.save_folder_settings(pv(&s), vec!["prod".into()], fs)
+            .unwrap();
         assert!(
-            s.get_folder_settings(vec!["prod".into()])
+            s.get_folder_settings(pv(&s), vec!["prod".into()])
                 .unwrap()
                 .no_identity
         );
@@ -2021,9 +2078,10 @@ mod tests {
             env: Some(BTreeMap::from([("API_KEY".into(), seal_new("k-123"))])),
             ..Default::default()
         };
-        s.save_folder_settings(vec!["prod".into()], fs).unwrap();
+        s.save_folder_settings(pv(&s), vec!["prod".into()], fs)
+            .unwrap();
         let got = s
-            .get_folder_settings(vec!["prod".into()])
+            .get_folder_settings(pv(&s), vec!["prod".into()])
             .unwrap()
             .env
             .unwrap();
@@ -2032,7 +2090,13 @@ mod tests {
         {
             use secrecy::ExposeSecret;
             let v = s
-                .sealed_env_value(EnvOwner::Folder(vec!["prod".into()]), "API_KEY".into())
+                .sealed_env_value(
+                    EnvOwner::Folder {
+                        vault_id: pv(&s),
+                        path: vec!["prod".into()],
+                    },
+                    "API_KEY".into(),
+                )
                 .unwrap();
             assert_eq!(v.expose_secret(), "k-123");
         }
@@ -2041,16 +2105,23 @@ mod tests {
             env: Some(BTreeMap::new()),
             ..Default::default()
         };
-        s.save_folder_settings(vec!["prod".into()], empty).unwrap();
+        s.save_folder_settings(pv(&s), vec!["prod".into()], empty)
+            .unwrap();
         assert!(s
-            .get_folder_settings(vec!["prod".into()])
+            .get_folder_settings(pv(&s), vec!["prod".into()])
             .unwrap()
             .env
             .is_none());
         assert_eq!(
-            s.sealed_env_value(EnvOwner::Folder(vec!["prod".into()]), "API_KEY".into())
-                .unwrap_err()
-                .kind,
+            s.sealed_env_value(
+                EnvOwner::Folder {
+                    vault_id: pv(&s),
+                    path: vec!["prod".into()],
+                },
+                "API_KEY".into()
+            )
+            .unwrap_err()
+            .kind,
             "NotFound"
         );
         assert!(s
@@ -2086,19 +2157,19 @@ mod tests {
         let (_d, s) = unlocked().await;
         s.save_host(host_form("web").in_vault(&s)).unwrap();
         let path = |p: &[&str]| p.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
-        assert!(s.check_new_folder(path(&["prod"])).is_ok());
-        assert!(s.check_new_folder(path(&["prod", "db"])).is_ok());
-        assert!(s.check_new_folder(path(&["staging"])).is_ok());
-        let e = s.check_new_folder(path(&["Prod"])).unwrap_err();
+        assert!(s.check_new_folder(pv(&s), path(&["prod"])).is_ok());
+        assert!(s.check_new_folder(pv(&s), path(&["prod", "db"])).is_ok());
+        assert!(s.check_new_folder(pv(&s), path(&["staging"])).is_ok());
+        let e = s.check_new_folder(pv(&s), path(&["Prod"])).unwrap_err();
         assert_eq!(e.kind, "Conflict");
         assert!(
             e.message.contains("already exists as prod"),
             "{}",
             e.message
         );
-        assert!(s.check_new_folder(path(&["PROD", "db"])).is_err());
+        assert!(s.check_new_folder(pv(&s), path(&["PROD", "db"])).is_err());
         assert_eq!(
-            s.check_new_folder(path(&["aux"])).unwrap_err().kind,
+            s.check_new_folder(pv(&s), path(&["aux"])).unwrap_err().kind,
             "InvalidInput"
         );
     }
@@ -2120,8 +2191,9 @@ mod tests {
             proxy: Some(proxy_form(Some("pw"), false)),
             ..Default::default()
         };
-        s.save_folder_settings(vec!["prod".into()], fs).unwrap();
-        let got = s.get_folder_settings(vec!["prod".into()]).unwrap();
+        s.save_folder_settings(pv(&s), vec!["prod".into()], fs)
+            .unwrap();
+        let got = s.get_folder_settings(pv(&s), vec!["prod".into()]).unwrap();
         assert!(got
             .proxy
             .is_some_and(|p| p.has_password && p.password.is_none()));
@@ -2131,7 +2203,7 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(
-            s.save_folder_settings(vec!["prod".into()], both)
+            s.save_folder_settings(pv(&s), vec!["prod".into()], both)
                 .unwrap_err()
                 .kind,
             "InvalidInput"

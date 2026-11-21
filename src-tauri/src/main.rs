@@ -3,12 +3,13 @@
 mod commands;
 mod error;
 mod menu;
+mod registry;
 mod state;
 mod transfers;
 
 use commands::{
     edit, env_clip, ext, hosts, keys, local, prompt, run, session, sftp, snippets, totp, tunnels,
-    two_step, vault,
+    two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -108,6 +109,16 @@ fn specta_builder() -> Builder<tauri::Wry> {
             keys::install_key,
             keys::rotate_key,
             ext::ext_exec,
+            vaults::list_vaults,
+            vaults::add_team_vault,
+            vaults::create_team_vault,
+            vaults::first_use,
+            vaults::trust_first_use,
+            vaults::cancel_vault_setup,
+            vaults::remove_vault,
+            vaults::vault_overview,
+            vaults::vault_settings,
+            vaults::put_vault_settings,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.
         .disable_serde_phases()
@@ -115,8 +126,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<prompt::PromptRequest>()
         .typ::<state::RouteTarget>()
         .typ::<tunnels::TunnelStatus>()
+        .typ::<vaults::VaultProgress>()
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
         .constant("TUNNEL_EVENT", tunnels::TUNNEL_EVENT)
+        .constant("VAULT_EVENT", vaults::VAULT_EVENT)
+        .constant("VAULT_SETUP_STEPS", vaults::STEPS)
 }
 
 fn main() {

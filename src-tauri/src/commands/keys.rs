@@ -189,12 +189,11 @@ impl AppState {
         })
     }
 
-    pub fn import_ssh_dir(&self) -> Result<ImportReportDto> {
+    pub fn import_ssh_dir(&self, vault_id: String) -> Result<ImportReportDto> {
+        let vid = parse_id(&vault_id)?;
         self.with(|u| {
-            Ok(
-                ssh_config::import_ssh_dir(&self.paths.ssh_dir, u.vaults.personal_mut(), &u.keys)?
-                    .into(),
-            )
+            let v = u.vaults.vault_mut(vid)?;
+            Ok(ssh_config::import_ssh_dir(&self.paths.ssh_dir, v, &u.keys)?.into())
         })
     }
 
@@ -788,8 +787,11 @@ pub async fn import_key(
 /// Imports `~/.ssh/id_*` (not `.pub`, not symlinks), skipping keys already present.
 #[tauri::command]
 #[specta::specta]
-pub async fn import_ssh_dir(state: State<'_, Arc<AppState>>) -> Result<ImportReportDto> {
-    blocking(state.inner(), move |s| s.import_ssh_dir()).await
+pub async fn import_ssh_dir(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+) -> Result<ImportReportDto> {
+    blocking(state.inner(), move |s| s.import_ssh_dir(vault_id)).await
 }
 
 #[tauri::command]
@@ -952,7 +954,7 @@ mod tests {
         std::fs::create_dir_all(&ssh).unwrap();
         // Encrypted, imported without its passphrase: only the stored flag knows.
         std::fs::write(ssh.join("id_enc"), ed25519(Some("pw"))).unwrap();
-        assert_eq!(s.import_ssh_dir().unwrap().keys_added, 1);
+        assert_eq!(s.import_ssh_dir(pv(&s)).unwrap().keys_added, 1);
         std::fs::remove_dir_all(s.paths.vault.join("secrets")).unwrap();
         let keys = s.list_keys().unwrap();
         assert!(keys[0].has_passphrase);
@@ -1024,7 +1026,7 @@ mod tests {
         std::fs::write(&other, ed25519(None)).unwrap();
         #[cfg(unix)]
         std::os::unix::fs::symlink(&other, ssh.join("id_link")).unwrap();
-        let r = s.import_ssh_dir().unwrap();
+        let r = s.import_ssh_dir(pv(&s)).unwrap();
         assert_eq!(r.keys_added, 1);
         #[cfg(unix)]
         assert!(
@@ -1034,7 +1036,7 @@ mod tests {
             "{:?}",
             r.skipped
         );
-        assert_eq!(s.import_ssh_dir().unwrap().keys_added, 0, "deduped");
+        assert_eq!(s.import_ssh_dir(pv(&s)).unwrap().keys_added, 0, "deduped");
         // The same key pasted as text is a conflict.
         let e = s
             .import_key("dup".into(), Some(text.to_string()), None, None, vid)

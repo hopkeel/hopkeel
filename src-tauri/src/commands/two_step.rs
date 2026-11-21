@@ -382,9 +382,12 @@ mod tests {
             s.two_step_status().err().map(|e| e.kind),
             s.begin_two_step_setup(NOW).err().map(|e| e.kind),
             s.known_hosts().err().map(|e| e.kind),
-            s.totp_code(crate::commands::totp::TotpTarget::Folder(vec![]))
-                .err()
-                .map(|e| e.kind),
+            s.totp_code(crate::commands::totp::TotpTarget::Folder {
+                vault_id: hopkeel_core::model::EntityId::new().to_string(),
+                path: vec![],
+            })
+            .err()
+            .map(|e| e.kind),
         ] {
             assert_eq!(kind.as_deref(), Some("Locked"));
         }

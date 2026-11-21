@@ -93,6 +93,16 @@ const COMMANDS: &[&str] = &[
     "install_key",
     "rotate_key",
     "ext_exec",
+    "list_vaults",
+    "add_team_vault",
+    "create_team_vault",
+    "first_use",
+    "trust_first_use",
+    "cancel_vault_setup",
+    "remove_vault",
+    "vault_overview",
+    "vault_settings",
+    "put_vault_settings",
 ];
 
 fn main() {

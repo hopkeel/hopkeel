@@ -196,6 +196,7 @@ mod tests {
         h.startup_snippet = None;
         s.save_host(h).unwrap();
         s.save_folder_settings(
+            pv(&s),
             vec!["prod".into()],
             FolderSettingsForm {
                 startup_snippet: Some(id.clone()),
@@ -206,7 +207,7 @@ mod tests {
         let e = s.delete_snippet(id.clone()).unwrap_err();
         assert!(e.message.contains("prod"), "{}", e.message);
 
-        s.save_folder_settings(vec!["prod".into()], FolderSettingsForm::default())
+        s.save_folder_settings(pv(&s), vec!["prod".into()], FolderSettingsForm::default())
             .unwrap();
         s.delete_snippet(id).unwrap();
         assert!(s.list_snippets().unwrap().is_empty());

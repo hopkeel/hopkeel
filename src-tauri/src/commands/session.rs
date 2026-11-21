@@ -199,7 +199,7 @@ pub fn parse_quick(s: &str) -> Result<(String, String, u16)> {
 }
 
 /// Quick connect has no vault identity: signs in like `ssh user@host`.
-fn quick_hop(user: &str, host: &str, port: u16) -> Hop {
+pub(crate) fn quick_hop(user: &str, host: &str, port: u16) -> Hop {
     Hop {
         totp: None,
         proxy: None,
@@ -515,7 +515,7 @@ impl AppState {
     /// Dials `hops`, forwarding progress, then persists any host keys accepted with
     /// AcceptAndSave, also when the dial failed (the core keeps a key accepted before an
     /// authentication failure).
-    async fn dial(
+    pub(crate) async fn dial(
         self: &Arc<Self>,
         hops: Vec<Hop>,
         known: &KnownHosts,
@@ -876,6 +876,9 @@ impl Emitter for AppEmitter {
     }
     fn tunnel(&self, s: &super::tunnels::TunnelStatus) {
         let _ = self.0.emit(super::tunnels::TUNNEL_EVENT, s);
+    }
+    fn vault(&self, p: &super::vaults::VaultProgress) {
+        let _ = self.0.emit(super::vaults::VAULT_EVENT, p);
     }
 }
 
@@ -1286,6 +1289,7 @@ pub(crate) mod tests {
             })
             .unwrap();
         s.save_folder_settings(
+            pv(&s),
             vec!["audited".into()],
             crate::commands::hosts::FolderSettingsForm {
                 detect_os: Some(false),
@@ -1734,6 +1738,7 @@ pub(crate) mod tests {
 
     fn folder_term(s: &AppState, folder: &[&str], terminal: TerminalForm) {
         s.save_folder_settings(
+            pv(s),
             folder.iter().map(|f| (*f).to_owned()).collect(),
             crate::commands::hosts::FolderSettingsForm {
                 identity: None,

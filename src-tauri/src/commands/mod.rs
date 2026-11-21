@@ -15,3 +15,4 @@ pub mod totp;
 pub mod tunnels;
 pub mod two_step;
 pub mod vault;
+pub mod vaults;

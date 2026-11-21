@@ -19,7 +19,11 @@ use crate::state::{blocking, parse_id, AppState};
 #[serde(tag = "type", content = "value")]
 pub enum TotpTarget {
     Host(String),
-    Folder(Vec<String>),
+    /// A folder (root is empty) in vault `vault_id`.
+    Folder {
+        vault_id: String,
+        path: Vec<String>,
+    },
     Identity(String),
 }
 
@@ -58,16 +62,17 @@ pub struct TotpCode {
 
 enum Target {
     Host(EntityId),
-    Folder(FolderPath),
+    Folder(EntityId, FolderPath),
     Identity(EntityId),
 }
 
 fn target(t: TotpTarget) -> Result<Target> {
     Ok(match t {
         TotpTarget::Host(id) => Target::Host(parse_id(&id)?),
-        TotpTarget::Folder(p) => {
-            Target::Folder(FolderPath::new(p).map_err(|e| AppError::invalid(e.to_string()))?)
-        }
+        TotpTarget::Folder { vault_id, path } => Target::Folder(
+            parse_id(&vault_id)?,
+            FolderPath::new(path).map_err(|e| AppError::invalid(e.to_string()))?,
+        ),
         TotpTarget::Identity(id) => Target::Identity(parse_id(&id)?),
     })
 }
@@ -91,7 +96,7 @@ fn resolved(v: &Vault, t: &Target) -> Result<Option<(TotpFrom, TotpConfig)>> {
             };
             (from, c)
         }),
-        Target::Folder(p) => v.folder_totp(p).map(|(at, c)| {
+        Target::Folder(_, p) => v.folder_totp(p).map(|(at, c)| {
             let from = if &at == p {
                 TotpFrom::Own
             } else {
@@ -116,7 +121,7 @@ fn own(v: &Vault, t: &Target) -> Result<Option<TotpConfig>> {
             .ok_or_else(|| AppError::not_found("host"))?
             .totp
             .clone(),
-        Target::Folder(p) => v.folder_settings(p).and_then(|s| s.totp.clone()),
+        Target::Folder(_, p) => v.folder_settings(p).and_then(|s| s.totp.clone()),
         Target::Identity(id) => v
             .identity(*id)
             .ok_or_else(|| AppError::not_found("identity"))?
@@ -136,7 +141,7 @@ fn write_own(v: &mut Vault, t: &Target, totp: Option<TotpConfig>) -> hopkeel_cor
             h.totp = totp;
             v.put_host(&folder, h)?;
         }
-        Target::Folder(p) => {
+        Target::Folder(_, p) => {
             let mut s = v.folder_settings(p).cloned().unwrap_or_default();
             s.totp = totp;
             v.put_folder_settings(p, s)?;
@@ -153,11 +158,11 @@ fn write_own(v: &mut Vault, t: &Target, totp: Option<TotpConfig>) -> hopkeel_cor
     Ok(())
 }
 
-/// The vault a target lives in; folder settings are the personal vault's.
+/// The vault a target lives in; a folder names its own.
 fn owner(u: &crate::state::Unlocked, t: &Target) -> Result<hopkeel_core::model::EntityId> {
     match t {
         Target::Host(id) | Target::Identity(id) => u.vaults.owner(*id),
-        Target::Folder(_) => Ok(u.vaults.personal().id()),
+        Target::Folder(v, _) => Ok(u.vaults.vault(*v)?.id()),
     }
 }
 
@@ -345,7 +350,10 @@ mod tests {
         assert!(s.totp_code(host()).unwrap().is_none());
 
         s.set_totp(
-            TotpTarget::Folder(vec!["prod".into()]),
+            TotpTarget::Folder {
+                vault_id: pv(&s),
+                path: vec!["prod".into()],
+            },
             format!("otpauth://totp/x?secret={KEY}&digits=8"),
         )
         .unwrap();
@@ -368,15 +376,18 @@ mod tests {
         let mut f = s.get_host(id.clone()).unwrap();
         f.label = "db2".into();
         s.save_host(f).unwrap();
-        s.save_folder_settings(vec!["prod".into()], FolderSettingsForm::default())
+        s.save_folder_settings(pv(&s), vec!["prod".into()], FolderSettingsForm::default())
             .unwrap();
         let c = s.totp_code(host()).unwrap().unwrap();
         assert_eq!((c.from.clone(), c.auto_send), (TotpFrom::Own, true));
         assert_eq!(
-            s.totp_code(TotpTarget::Folder(vec!["prod".into()]))
-                .unwrap()
-                .unwrap()
-                .from,
+            s.totp_code(TotpTarget::Folder {
+                vault_id: pv(&s),
+                path: vec!["prod".into()],
+            })
+            .unwrap()
+            .unwrap()
+            .from,
             TotpFrom::Own
         );
         // Replacing keeps the fill settings and deletes the old key.
@@ -447,9 +458,16 @@ mod tests {
             assert!(e.message.contains(want), "{}", e.message);
         }
         assert_eq!(
-            s.set_totp_options(TotpTarget::Folder(vec![]), true, true)
-                .unwrap_err()
-                .kind,
+            s.set_totp_options(
+                TotpTarget::Folder {
+                    vault_id: pv(&s),
+                    path: vec![],
+                },
+                true,
+                true
+            )
+            .unwrap_err()
+            .kind,
             "NotFound"
         );
     }

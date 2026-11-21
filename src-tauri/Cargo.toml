@@ -30,6 +30,8 @@ secrecy = "0.10"
 zeroize = "1"
 dirs = "6"
 tokio = { version = "1", features = ["sync", "time", "rt", "macros"] }
+# The device-local vault registry (`vaults.toml`, M3-R13); the version hopkeel-core already pins.
+toml = "1.2.1"
 
 # Probes whether an edit folder's owner process is alive; the version hopkeel-core already pins.
 [target.'cfg(unix)'.dependencies]

@@ -1,0 +1,1665 @@
+//! Team vaults (M3 Task 10): add one by cloning it (trust on first use before anything is listed),
+//! create one in an empty repository, remove it from this computer, its overview and settings,
+//! and reopening them at unlock from the device-local registry (M3-R13).
+//!
+//! Nothing a team vault holds is listed before the user trusts its admins: a clone waits in
+//! `AppState::setups`, outside `Vaults` and the registry, until `trust_first_use`.
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use hopkeel_core::change::{extract, Signer};
+use hopkeel_core::crypto::KeyStore;
+use hopkeel_core::model::EntityId;
+use hopkeel_core::policy::Role;
+use hopkeel_core::ssh::chain::identity_auth;
+use hopkeel_core::ssh::{ConnLog, ResolvedAuth};
+use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
+use hopkeel_core::sync::transport::{Credential, HttpsCtx, RemoteUrl, TransportCtx};
+use hopkeel_core::sync::{self as engine, GitRemote, SyncProvider, SyncState};
+use hopkeel_core::vault::paths::SECRETS_DIR;
+use hopkeel_core::vault::{TeamListing, Vault};
+use hopkeel_core::verify::{FirstUse, TrustState};
+use secrecy::SecretString;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use tauri::{AppHandle, State};
+
+use super::session::{quick_hop, AppEmitter, SessionEvent, Sink};
+use crate::error::{AppError, Result};
+use crate::registry::{Auth, Entry, Registry};
+use crate::state::{blocking, guard, parse_id, AppState, Emitter, LastSync, OpenVault, Unlocked};
+
+/// Clone and first-sync progress, one event per step reached (`VaultProgress`).
+pub const VAULT_EVENT: &str = "vault-progress";
+/// The first-sync stepper's rows (M3-R17: "step N of 7").
+pub const STEPS: u32 = 7;
+const TOKEN_MAX: usize = 4096;
+const CA_MAX: usize = 64 * 1024;
+
+/// How to sign in to a remote. ssh: `Agent` or `Identity` (a personal-vault identity id); https:
+/// `CredentialHelper` or `Token` (the token itself travels once, in `AddVaultForm::token`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "type", content = "value")]
+pub enum AuthDto {
+    Agent,
+    Identity(String),
+    CredentialHelper,
+    Token,
+}
+
+/// Add or create a team vault. `token` is sealed into the personal vault and never sent back.
+/// No `Debug`: it can carry a token.
+#[derive(Deserialize, Type)]
+pub struct AddVaultForm {
+    pub url: String,
+    pub auth: AuthDto,
+    pub ca_pem: Option<String>,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum VaultRole {
+    /// The personal vault.
+    Owner,
+    Admin,
+    Member,
+}
+
+/// Mirrors core's `SyncState`, plus what the app knows on top of it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "type")]
+pub enum SyncStateDto {
+    UpToDate,
+    Offline {
+        queued: u32,
+    },
+    Behind {
+        incoming: u32,
+    },
+    PushFailed {
+        reason: String,
+    },
+    WaitingForReview {
+        unverified: u32,
+    },
+    Conflicts {
+        paths: Vec<String>,
+    },
+    LocalChangesRefused {
+        count: u32,
+        reason: String,
+    },
+    HistoryRewritten,
+    LocalOnly,
+    /// Sync is paused for this vault on this computer.
+    Paused,
+    /// Not synced since unlock.
+    NotSynced,
+}
+
+fn n(x: usize) -> u32 {
+    u32::try_from(x).unwrap_or(u32::MAX)
+}
+
+impl From<&SyncState> for SyncStateDto {
+    fn from(s: &SyncState) -> Self {
+        match s {
+            SyncState::UpToDate => Self::UpToDate,
+            SyncState::Offline { queued } => Self::Offline { queued: n(*queued) },
+            SyncState::Behind { incoming } => Self::Behind {
+                incoming: n(*incoming),
+            },
+            SyncState::PushFailed(reason) => Self::PushFailed {
+                reason: reason.clone(),
+            },
+            SyncState::WaitingForReview { unverified } => Self::WaitingForReview {
+                unverified: n(*unverified),
+            },
+            SyncState::Conflicts { paths } => Self::Conflicts {
+                paths: paths.clone(),
+            },
+            SyncState::LocalChangesRefused { count, reason } => Self::LocalChangesRefused {
+                count: n(*count),
+                reason: reason.clone(),
+            },
+            SyncState::HistoryRewritten => Self::HistoryRewritten,
+            SyncState::LocalOnly => Self::LocalOnly,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct VaultSummaryDto {
+    pub id: String,
+    pub name: String,
+    pub remote: Option<String>,
+    pub role: VaultRole,
+    pub state: SyncStateDto,
+    pub unverified: u32,
+    pub conflicts: u32,
+    /// Not a member at the trusted head, or a newer format: edits are refused.
+    pub read_only: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+pub enum StepState {
+    Done,
+    Current,
+    Pending,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct StepDto {
+    pub label: String,
+    pub detail: Option<String>,
+    pub state: StepState,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct AdminDto {
+    pub name: String,
+    pub device: String,
+    /// `SHA256:…`
+    pub fingerprint: String,
+    /// This device key signed the vault's anchor: the one the trust pin is checked against.
+    pub signed_anchor: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct MeDto {
+    pub role: VaultRole,
+    pub name: String,
+}
+
+/// What the first-sync stepper shows before anything is trusted.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct FirstUseDto {
+    pub vault_id: String,
+    pub name: String,
+    /// Always `STEPS` rows.
+    pub steps: Vec<StepDto>,
+    pub admins: Vec<AdminDto>,
+    pub me: Option<MeDto>,
+    pub commits: u32,
+    pub hosts: u32,
+    pub secrets: u32,
+}
+
+/// One step of a clone or create reached; `url` says which form it belongs to.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct VaultProgress {
+    pub url: String,
+    /// 1-based, of `STEPS`.
+    pub step: u32,
+    pub label: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct HeadDto {
+    /// Short change id.
+    pub id: String,
+    pub by: Option<String>,
+    /// Unix seconds (u32: TypeScript `number`, good to 2106).
+    pub time: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct MemberDto {
+    pub name: String,
+    pub role: VaultRole,
+    pub devices: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct VaultOverviewDto {
+    pub summary: VaultSummaryDto,
+    /// The change in use; None for the personal vault.
+    pub trusted_head: Option<HeadDto>,
+    /// Local changes not yet on the remote (lost if the vault is removed).
+    pub unsynced: u32,
+    pub members: Vec<MemberDto>,
+    pub hosts: u32,
+    pub folders: u32,
+    pub secrets: u32,
+    pub format: String,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct VaultSettingsDto {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub auth: AuthDto,
+    pub ca_pem: Option<String>,
+    pub paused: bool,
+    /// Only an admin can rename a team vault.
+    pub can_rename: bool,
+    pub format: String,
+}
+
+/// `token` replaces the sealed token (required when switching to `Token`). No `Debug`.
+#[derive(Deserialize, Type)]
+pub struct VaultSettingsForm {
+    pub name: String,
+    pub auth: AuthDto,
+    pub token: Option<String>,
+    pub ca_pem: Option<String>,
+    pub paused: bool,
+}
+
+/// Sign-in as the commands hold it: a token is secret from receipt on.
+pub enum Signin {
+    Agent,
+    Identity(EntityId),
+    CredentialHelper,
+    Token(SecretString),
+}
+
+/// A clone waiting for trust on first use. Nothing in it is listed or opened.
+pub struct Setup {
+    dir: PathBuf,
+    store: GitStore,
+    first_use: FirstUse,
+    url: String,
+    signin: Signin,
+    ca_pem: Option<String>,
+    dto: FirstUseDto,
+}
+
+pub type Setups = Mutex<HashMap<EntityId, Setup>>;
+
+/// Deletes a setup's clone (cancel, failure, lock).
+pub(crate) fn discard(teams: &Path, s: Setup) {
+    remove_under(teams, &s.dir);
+}
+
+fn role_of(r: Role) -> VaultRole {
+    match r {
+        Role::Admin => VaultRole::Admin,
+        _ => VaultRole::Member,
+    }
+}
+
+/// Checks the form against the URL's scheme; the token is wrapped at once.
+fn check_form(f: AddVaultForm) -> Result<(String, Signin, Option<String>)> {
+    let url = f.url.trim().to_owned();
+    let parsed = RemoteUrl::parse(&url)?;
+    if f.ca_pem.as_ref().is_some_and(|c| c.len() > CA_MAX) {
+        return Err(AppError::invalid("the certificate file is too large"));
+    }
+    let token = f.token.map(SecretString::from);
+    let signin = to_signin(f.auth, token)?;
+    let ok = matches!(
+        (&parsed, &signin),
+        (RemoteUrl::Ssh { .. }, Signin::Agent | Signin::Identity(_))
+            | (
+                RemoteUrl::Https { .. },
+                Signin::CredentialHelper | Signin::Token(_)
+            )
+            | (RemoteUrl::Local(_), _)
+    );
+    if !ok {
+        return Err(AppError::invalid(match parsed {
+            RemoteUrl::Ssh { .. } => "an ssh remote signs in with the SSH agent or an identity",
+            _ => "an https remote signs in with a token or the git credential helper",
+        }));
+    }
+    let ca = match parsed {
+        RemoteUrl::Https { .. } => f.ca_pem.filter(|c| !c.trim().is_empty()),
+        _ => None,
+    };
+    Ok((url, signin, ca))
+}
+
+fn to_signin(a: AuthDto, token: Option<SecretString>) -> Result<Signin> {
+    use secrecy::ExposeSecret;
+    Ok(match a {
+        AuthDto::Agent => Signin::Agent,
+        AuthDto::Identity(id) => Signin::Identity(parse_id(&id)?),
+        AuthDto::CredentialHelper => Signin::CredentialHelper,
+        AuthDto::Token => {
+            let t = token.ok_or_else(|| AppError::invalid("enter the access token"))?;
+            let len = t.expose_secret().trim().len();
+            if len == 0 || len > TOKEN_MAX || t.expose_secret().chars().any(char::is_control) {
+                return Err(AppError::invalid("that access token is not valid"));
+            }
+            Signin::Token(SecretString::from(t.expose_secret().trim().to_owned()))
+        }
+    })
+}
+
+fn auth_dto(a: &Auth) -> AuthDto {
+    match a {
+        Auth::Agent => AuthDto::Agent,
+        Auth::Identity { id } => AuthDto::Identity(id.to_string()),
+        Auth::CredentialHelper => AuthDto::CredentialHelper,
+        Auth::Token { .. } => AuthDto::Token,
+    }
+}
+
+/// The user name an https URL carries, for token sign-in; forges ignore it or want the owner's.
+fn https_user(url: &str) -> Option<String> {
+    let rest = url.split_once("://")?.1;
+    let auth = &rest[..rest.find('/').unwrap_or(rest.len())];
+    auth.rsplit_once('@').map(|(u, _)| u.to_owned())
+}
+
+fn progress(e: &dyn Emitter, url: &str, step: u32, label: &str) {
+    e.vault(&VaultProgress {
+        url: url.to_owned(),
+        step,
+        label: label.to_owned(),
+    });
+}
+
+/// Counts at `tip`: (commits, hosts, secrets).
+fn counts(store: &dyn VaultStore, tip: &ChangeId) -> Result<(u32, u32, u32)> {
+    let commits = store.range(None, tip)?.len();
+    let files = store.list_at(tip)?;
+    let hosts = files
+        .iter()
+        .filter(|f| {
+            f.starts_with("hosts/") && f.ends_with(".toml") && !f.ends_with("/_folder.toml")
+        })
+        .count();
+    let secrets = files
+        .iter()
+        .filter(|f| f.starts_with(&format!("{SECRETS_DIR}/")))
+        .count();
+    Ok((n(commits), n(hosts), n(secrets)))
+}
+
+fn first_use_dto(
+    vault: EntityId,
+    name: &str,
+    host: &str,
+    f: &FirstUse,
+    c: (u32, u32, u32),
+) -> FirstUseDto {
+    let (commits, hosts, secrets) = c;
+    let step = |label: String, detail: Option<String>, state| StepDto {
+        label,
+        detail,
+        state,
+    };
+    let me = f.me.as_ref().map(|(r, name)| MeDto {
+        role: role_of(*r),
+        name: name.clone(),
+    });
+    let steps = vec![
+        step(format!("Connected to {host}"), None, StepState::Done),
+        step("Signed in".into(), None, StepState::Done),
+        step(
+            "Downloaded the vault".into(),
+            Some(format!("{commits} commits")),
+            StepState::Done,
+        ),
+        match &me {
+            Some(m) => step(
+                "Found you in the member list".into(),
+                Some(format!("{:?} · this device's key is listed", m.role)),
+                StepState::Done,
+            ),
+            None => step(
+                "Found you in the member list".into(),
+                Some("This device is not a member yet: the vault opens read-only".into()),
+                StepState::Failed,
+            ),
+        },
+        step("Trust the vault's admins".into(), None, StepState::Current),
+        step(
+            format!("Check {commits} commits against the trusted list"),
+            Some("Unverified ones wait for review; they never change what you use".into()),
+            StepState::Pending,
+        ),
+        step(
+            "Unlock the hosts you can read".into(),
+            Some(format!("{hosts} hosts · {secrets} secrets")),
+            StepState::Pending,
+        ),
+    ];
+    FirstUseDto {
+        vault_id: vault.to_string(),
+        name: name.to_owned(),
+        steps,
+        admins: f
+            .admins
+            .iter()
+            .map(|(name, device, fingerprint)| AdminDto {
+                name: name.clone(),
+                device: device.clone(),
+                fingerprint: fingerprint.clone(),
+                signed_anchor: f.anchor_signer.as_deref() == Some(fingerprint.as_str()),
+            })
+            .collect(),
+        me,
+        commits,
+        hosts,
+        secrets,
+    }
+}
+
+/// `dir` removed, best effort: only under `root`, so a bad path can never delete elsewhere.
+fn remove_under(root: &Path, dir: &Path) {
+    if dir.starts_with(root) && dir != root {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+fn summary(u: &Unlocked, o: &OpenVault, reg: &Registry, conflicts: &Path) -> VaultSummaryDto {
+    let v = &o.vault;
+    let entry = reg.get(v.id());
+    let personal = v.id() == u.vaults.personal().id();
+    let role = if personal {
+        VaultRole::Owner
+    } else {
+        v.policy()
+            .device_by_key(&u.keys.public_key())
+            .map_or(VaultRole::Member, |(m, _)| role_of(m.role))
+    };
+    let pending =
+        engine::pending_conflicts(&conflicts.join(v.id().to_string())).map_or(0, |c| c.len());
+    let state = match (&o.last, entry) {
+        _ if personal => SyncStateDto::LocalOnly,
+        (_, Some(e)) if e.paused => SyncStateDto::Paused,
+        (Some(l), _) => (&l.state).into(),
+        (None, _) => SyncStateDto::NotSynced,
+    };
+    VaultSummaryDto {
+        id: v.id().to_string(),
+        name: v.name().to_owned(),
+        remote: entry.map(|e| e.url.clone()),
+        role,
+        state,
+        unverified: o.last.as_ref().map_or(0, |l| n(l.unverified)),
+        conflicts: n(pending),
+        read_only: v.read_only(),
+    }
+}
+
+impl AppState {
+    fn conflicts_dir(&self, vault: EntityId) -> PathBuf {
+        self.paths.conflicts.join(vault.to_string())
+    }
+
+    /// The personal vault plus every registry vault that opens, in registry order (M3-R12).
+    /// A team vault that fails to open is left out (and logged); it never blocks unlock.
+    /// Leftover clones of setups never trusted are deleted.
+    pub(crate) fn open_all(&self, keys: Arc<KeyStore>, personal: Vault) -> Unlocked {
+        if let Ok(rd) = std::fs::read_dir(&self.paths.teams) {
+            for e in rd.flatten() {
+                if e.file_name().to_string_lossy().starts_with("pending-") {
+                    remove_under(&self.paths.teams, &e.path());
+                }
+            }
+        }
+        let mut vaults = crate::state::Vaults::new(OpenVault {
+            vault: personal,
+            trust: None,
+            path: self.paths.vault.clone(),
+            last: None,
+        });
+        let reg = Registry::load(&self.paths.registry).unwrap_or_else(|e| {
+            log_open_failure("registry", &e.kind);
+            Registry::default()
+        });
+        for e in reg.vaults {
+            let opened = TrustState::load(&self.paths.trust, e.id)
+                .map_err(AppError::from)
+                .and_then(|trust| {
+                    let signer: Arc<dyn Signer + Send + Sync> = keys.clone();
+                    let (vault, _) =
+                        Vault::open_clone(&e.path, Some(signer), trust.trusted_head.as_ref())?;
+                    if vault.id() != e.id {
+                        return Err(AppError::new("Conflict", "the clone is another vault"));
+                    }
+                    vaults.add(OpenVault {
+                        vault,
+                        trust: Some(trust),
+                        path: e.path.clone(),
+                        last: None,
+                    })
+                });
+            if let Err(err) = opened {
+                log_open_failure("team vault", &err.kind);
+            }
+        }
+        Unlocked { keys, vaults }
+    }
+
+    pub fn list_vaults(&self) -> Result<Vec<VaultSummaryDto>> {
+        let reg = Registry::load(&self.paths.registry)?;
+        self.with(|u| {
+            Ok(u.vaults
+                .iter()
+                .map(|o| summary(u, o, &reg, &self.paths.conflicts))
+                .collect())
+        })
+    }
+
+    /// The remote connection for `url`: ssh dials through the app's route code (the pool, strict
+    /// host keys, the UI prompt for an unknown key, new pins saved in the personal vault);
+    /// https uses the token or the credential helper.
+    async fn transport(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        url: &str,
+        signin: &Signin,
+        ca_pem: Option<String>,
+    ) -> Result<TransportCtx> {
+        let parsed = RemoteUrl::parse(url)?;
+        let rt = tokio::runtime::Handle::current();
+        let (ssh, https) = match &parsed {
+            RemoteUrl::Ssh {
+                user, host, port, ..
+            } => {
+                let mut hop = quick_hop(user.as_deref().unwrap_or("git"), host, *port);
+                match signin {
+                    Signin::Agent => hop.auth = ResolvedAuth::Agent,
+                    Signin::Identity(id) => {
+                        let id = *id;
+                        hop.auth = blocking(self, move |s| {
+                            s.with(|u| {
+                                let v = u.vaults.personal();
+                                let i = v
+                                    .identity(id)
+                                    .ok_or_else(|| AppError::not_found("identity"))?;
+                                Ok(identity_auth(v, &u.keys, i)?)
+                            })
+                        })
+                        .await?;
+                        hop.identity = Some(id);
+                    }
+                    _ => return Err(AppError::invalid("an ssh remote needs ssh sign-in")),
+                }
+                progress(&*emitter, url, 1, &format!("Connecting to {host}"));
+                let known = self.known_hosts()?;
+                let prompter = Arc::new(self.prompter(emitter.clone()));
+                let quiet: Sink<SessionEvent> = Arc::new(|_| {});
+                let conn = self
+                    .dial(vec![hop], &known, prompter, &quiet, &ConnLog::off())
+                    .await?;
+                (Some(conn), None)
+            }
+            RemoteUrl::Https { url: u, .. } => {
+                let cred = match signin {
+                    Signin::CredentialHelper => Credential::Helper,
+                    Signin::Token(t) => Credential::Token {
+                        user: https_user(u).unwrap_or_else(|| "hopkeel".into()),
+                        token: t.clone(),
+                    },
+                    _ => return Err(AppError::invalid("an https remote needs https sign-in")),
+                };
+                (None, Some(HttpsCtx { ca_pem, cred }))
+            }
+            RemoteUrl::Local(_) => (None, None),
+        };
+        Ok(TransportCtx {
+            url: parsed,
+            ssh,
+            https,
+            rt,
+        })
+    }
+
+    /// Clones `form.url` and reads what trust on first use needs. Nothing is listed or saved:
+    /// the clone waits for `trust_first_use` or `cancel_vault_setup`. A failed clone leaves nothing.
+    pub async fn add_team_vault(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        form: AddVaultForm,
+    ) -> Result<FirstUseDto> {
+        let (url, signin, ca) = check_form(form)?;
+        let keys = self.with(|u| Ok(u.keys.clone()))?;
+        let ctx = self
+            .transport(emitter.clone(), &url, &signin, ca.clone())
+            .await?;
+        progress(&*emitter, &url, 3, "Downloading the vault");
+        let host = match &ctx.url {
+            RemoteUrl::Ssh { host, .. } | RemoteUrl::Https { host, .. } => host.clone(),
+            RemoteUrl::Local(p) => p.display().to_string(),
+        };
+        let dir = self
+            .paths
+            .teams
+            .join(format!("pending-{}", EntityId::new()));
+        let cloned = {
+            let (dir, teams) = (dir.clone(), self.paths.teams.clone());
+            blocking(self, move |_| {
+                let remote = GitRemote::new(ctx);
+                engine::clone_remote(&remote, &dir, Some(&keys.public_key())).map_err(|e| {
+                    remove_under(&teams, &dir);
+                    AppError::from(e)
+                })
+            })
+            .await?
+        };
+        let name = cloned
+            .store
+            .read_at(&cloned.tip, hopkeel_core::policy::META_FILE)?
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|t| t.get("name")?.as_str().map(str::to_owned))
+            .unwrap_or_default();
+        let c = counts(&cloned.store, &cloned.tip)?;
+        let dto = first_use_dto(cloned.vault, &name, &host, &cloned.first_use, c);
+        progress(&*emitter, &url, 5, "Trust the vault's admins");
+        let open = self.with(|u| Ok(u.vaults.get(cloned.vault).is_some()))?;
+        let mut setups = guard(&self.setups);
+        if open || setups.contains_key(&cloned.vault) {
+            drop(setups);
+            remove_under(&self.paths.teams, &dir);
+            return Err(AppError::new("Conflict", "that vault is already added"));
+        }
+        setups.insert(
+            cloned.vault,
+            Setup {
+                dir,
+                store: cloned.store,
+                first_use: cloned.first_use,
+                url,
+                signin,
+                ca_pem: ca,
+                dto: dto.clone(),
+            },
+        );
+        Ok(dto)
+    }
+
+    /// What the stepper shows for a clone waiting for trust.
+    pub fn first_use(&self, vault_id: String) -> Result<FirstUseDto> {
+        let id = parse_id(&vault_id)?;
+        self.with(|_| Ok(()))?;
+        guard(&self.setups)
+            .get(&id)
+            .map(|s| s.dto.clone())
+            .ok_or_else(|| AppError::not_found("vault setup"))
+    }
+
+    /// Drops a clone waiting for trust; nothing of it stays.
+    pub fn cancel_vault_setup(&self, vault_id: String) -> Result<()> {
+        let id = parse_id(&vault_id)?;
+        if let Some(s) = guard(&self.setups).remove(&id) {
+            discard(&self.paths.teams, s);
+        }
+        Ok(())
+    }
+
+    /// Pins every admin device the stepper showed (held here, never taken from the webview),
+    /// checks out the trusted head, saves the trust state and lists the vault.
+    pub fn trust_first_use(&self, vault_id: String) -> Result<VaultSummaryDto> {
+        let id = parse_id(&vault_id)?;
+        self.with(|_| Ok(()))?;
+        let mut s = guard(&self.setups)
+            .remove(&id)
+            .ok_or_else(|| AppError::not_found("vault setup"))?;
+        let res: Result<_> = (|| {
+            let mut trust = TrustState::new(id);
+            trust.admins = s.first_use.admins.iter().map(|a| a.2.clone()).collect();
+            let out = engine::checkout_trusted(&mut s.store, &mut trust)?;
+            if out.state == SyncState::HistoryRewritten {
+                return Err(AppError::new(
+                    "Conflict",
+                    "the remote's history does not start from its anchor",
+                ));
+            }
+            let dir = self.paths.teams.join(id.to_string());
+            if dir.exists() {
+                return Err(AppError::new(
+                    "Conflict",
+                    "a copy of that vault is already on this computer",
+                ));
+            }
+            std::fs::rename(&s.dir, &dir).map_err(AppError::from)?;
+            s.dir = dir;
+            trust.save(&self.paths.trust)?;
+            let last = LastSync {
+                unverified: out.unverified.len(),
+                state: out.state,
+            };
+            self.register_team(
+                trust,
+                &s.dir,
+                &s.url,
+                &s.signin,
+                s.ca_pem.clone(),
+                Some(last),
+            )
+        })();
+        if res.is_err() {
+            remove_under(&self.paths.teams, &s.dir);
+            let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
+        }
+        res
+    }
+
+    /// Opens the clone at `dir` (its trust saved) and lists it: the token sealed and the
+    /// personal vault's team list updated in one commit, then the registry, then `Vaults`.
+    fn register_team(
+        &self,
+        trust: TrustState,
+        dir: &Path,
+        url: &str,
+        signin: &Signin,
+        ca_pem: Option<String>,
+        last: Option<LastSync>,
+    ) -> Result<VaultSummaryDto> {
+        let mut reg = Registry::load(&self.paths.registry)?;
+        self.with(|u| {
+            let signer: Arc<dyn Signer + Send + Sync> = u.keys.clone();
+            let (vault, _) = Vault::open_clone(dir, Some(signer), trust.trusted_head.as_ref())?;
+            let id = vault.id();
+            let mut list = u.vaults.personal().team_list()?;
+            list.retain(|l| l.id != id);
+            list.push(TeamListing {
+                id,
+                name: vault.name().to_owned(),
+                url: url.to_owned(),
+                auth_kind: String::new(),
+                ca_pem: ca_pem.clone(),
+            });
+            let recipients = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+            let auth = u.vaults.personal_mut().batch(
+                |_| "vaults: add team vault".to_string(),
+                |v| {
+                    let auth = match signin {
+                        Signin::Agent => Auth::Agent,
+                        Signin::Identity(id) => Auth::Identity { id: *id },
+                        Signin::CredentialHelper => Auth::CredentialHelper,
+                        Signin::Token(t) => Auth::Token {
+                            secret: v.put_secret(t.clone(), &recipients)?.0,
+                        },
+                    };
+                    if let Some(l) = list.last_mut() {
+                        l.auth_kind = auth.kind().to_owned();
+                    }
+                    v.put_team_list(&list)?;
+                    Ok(auth)
+                },
+            )?;
+            reg.vaults.retain(|e| e.id != id);
+            reg.vaults.push(Entry {
+                id,
+                path: dir.to_path_buf(),
+                url: url.to_owned(),
+                auth,
+                ca_pem,
+                paused: false,
+            });
+            reg.save(&self.paths.registry)?;
+            u.vaults.add(OpenVault {
+                vault,
+                trust: Some(trust),
+                path: dir.to_path_buf(),
+                last,
+            })?;
+            let o = u
+                .vaults
+                .get(id)
+                .ok_or_else(|| AppError::not_found("vault"))?;
+            Ok(summary(u, o, &reg, &self.paths.conflicts))
+        })
+    }
+
+    /// Creates a team vault in an empty repository (anything else is refused before a file is
+    /// written), pushes its first version, and lists it. A failure leaves nothing behind.
+    pub async fn create_team_vault(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        name: String,
+        form: AddVaultForm,
+    ) -> Result<VaultSummaryDto> {
+        let name = name.trim().to_owned();
+        if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+            return Err(AppError::invalid("a vault name is 1 to 100 characters"));
+        }
+        let (url, signin, ca) = check_form(form)?;
+        let keys = self.with(|u| Ok(u.keys.clone()))?;
+        let ctx = self
+            .transport(emitter.clone(), &url, &signin, ca.clone())
+            .await?;
+        progress(&*emitter, &url, 3, "Setting up the vault");
+        let staged = self
+            .paths
+            .teams
+            .join(format!("pending-{}", EntityId::new()));
+        let (teams, conflicts) = (self.paths.teams.clone(), self.paths.conflicts.clone());
+        let (trust, dir) = blocking(self, move |s| {
+            let res: Result<_> = (|| {
+                let remote = GitRemote::new(ctx);
+                if !remote.is_empty()? {
+                    return Err(AppError::new(
+                        "NotEmpty",
+                        "the repository isn't empty: choose an empty one, or clone it instead",
+                    ));
+                }
+                let signer: Arc<dyn Signer + Send + Sync> = keys.clone();
+                let mut v = Vault::create_team(&staged, &name, signer, &keys.recovery_recipient())?;
+                let id = v.id();
+                let mut trust = engine::creator_trust(id, &*keys);
+                let out = engine::sync(
+                    &mut v,
+                    &remote,
+                    &mut trust,
+                    &*keys,
+                    &conflicts.join(id.to_string()),
+                )?;
+                if out.state != SyncState::UpToDate || out.pushed == 0 {
+                    return Err(AppError::new(
+                        "PushFailed",
+                        format!("the first version was not pushed ({:?})", out.state),
+                    ));
+                }
+                drop(v);
+                let dir = teams.join(id.to_string());
+                std::fs::rename(&staged, &dir).map_err(AppError::from)?;
+                trust.save(&s.paths.trust)?;
+                Ok((trust, dir))
+            })();
+            if res.is_err() {
+                remove_under(&teams, &staged);
+            }
+            res
+        })
+        .await?;
+        let last = Some(LastSync {
+            state: SyncState::UpToDate,
+            unverified: 0,
+        });
+        let id = trust.vault;
+        let res = blocking(self, move |s| {
+            s.register_team(trust, &dir, &url, &signin, ca, last)
+        })
+        .await;
+        if res.is_err() {
+            remove_under(&self.paths.teams, &self.paths.teams.join(id.to_string()));
+            let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
+        }
+        res
+    }
+
+    /// Deletes this computer's copy of a team vault, its trust and conflict files, its sealed
+    /// token and its line in the personal vault's team list. The remote is never touched.
+    pub fn remove_vault(&self, vault_id: String) -> Result<()> {
+        let id = parse_id(&vault_id)?;
+        let mut reg = Registry::load(&self.paths.registry)?;
+        let path = self.with(|u| {
+            if id == u.vaults.personal().id() {
+                return Err(AppError::invalid("the personal vault cannot be removed"));
+            }
+            let o = u
+                .vaults
+                .remove(id)
+                .ok_or_else(|| AppError::invalid("unknown vault"))?;
+            let entry = reg.get(id).cloned();
+            let mut list = u.vaults.personal().team_list()?;
+            list.retain(|l| l.id != id);
+            u.vaults.personal_mut().batch(
+                |_| "vaults: remove team vault".to_string(),
+                |v| {
+                    if let Some(Auth::Token { secret }) = entry.as_ref().map(|e| &e.auth) {
+                        v.delete_secret(*secret)?;
+                    }
+                    v.put_team_list(&list)?;
+                    Ok(())
+                },
+            )?;
+            reg.vaults.retain(|e| e.id != id);
+            reg.save(&self.paths.registry)?;
+            Ok(o.path)
+        })?;
+        remove_under(&self.paths.teams, &path);
+        remove_under(&self.paths.conflicts, &self.conflicts_dir(id));
+        let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
+        Ok(())
+    }
+
+    pub fn vault_overview(&self, vault_id: String) -> Result<VaultOverviewDto> {
+        let id = parse_id(&vault_id)?;
+        let reg = Registry::load(&self.paths.registry)?;
+        self.with(|u| {
+            let o = u
+                .vaults
+                .get(id)
+                .ok_or_else(|| AppError::invalid("unknown vault"))?;
+            let v = &o.vault;
+            let head = o.trust.as_ref().and_then(|t| t.trusted_head.clone());
+            let (trusted_head, unsynced, secrets) = match v.store() {
+                Some(st) => {
+                    let local = st.head()?;
+                    let trusted_head = match &head {
+                        Some(h) => Some(HeadDto {
+                            id: h.0.chars().take(7).collect(),
+                            by: match extract(&st.message(h)?) {
+                                Some(Ok(sg)) => v
+                                    .policy()
+                                    .member(sg.manifest.person)
+                                    .map(|m| m.name.clone()),
+                                _ => None,
+                            },
+                            time: u32::try_from(st.time(h)?).unwrap_or(0),
+                        }),
+                        None => None,
+                    };
+                    let unsynced = match (&local, o.trust.is_some()) {
+                        (Some(l), true) => st.range(head.as_ref(), l)?.len(),
+                        _ => 0,
+                    };
+                    let secrets = match &local {
+                        Some(l) => counts(st, l)?.2,
+                        None => 0,
+                    };
+                    (trusted_head, n(unsynced), secrets)
+                }
+                None => (None, 0, 0),
+            };
+            let folders: BTreeSet<_> = v
+                .hosts()
+                .map(|(f, _)| f)
+                .filter(|f| !f.segments().is_empty())
+                .collect();
+            Ok(VaultOverviewDto {
+                summary: summary(u, o, &reg, &self.paths.conflicts),
+                trusted_head,
+                unsynced,
+                members: v
+                    .policy()
+                    .members
+                    .iter()
+                    .map(|m| MemberDto {
+                        name: m.name.clone(),
+                        role: role_of(m.role),
+                        devices: n(m.devices.len()),
+                    })
+                    .collect(),
+                hosts: n(v.hosts().count()),
+                folders: n(folders.len()),
+                secrets,
+                format: v.format_version().to_owned(),
+            })
+        })
+    }
+
+    pub fn vault_settings(&self, vault_id: String) -> Result<VaultSettingsDto> {
+        let id = parse_id(&vault_id)?;
+        let reg = Registry::load(&self.paths.registry)?;
+        let e = reg
+            .get(id)
+            .ok_or_else(|| AppError::invalid("only a team vault has settings here"))?;
+        self.with(|u| {
+            let v = u.vaults.vault(id)?;
+            Ok(VaultSettingsDto {
+                id: id.to_string(),
+                name: v.name().to_owned(),
+                url: e.url.clone(),
+                auth: auth_dto(&e.auth),
+                ca_pem: e.ca_pem.clone(),
+                paused: e.paused,
+                can_rename: !v.read_only() && is_admin(u, v),
+                format: v.format_version().to_owned(),
+            })
+        })
+    }
+
+    /// Saves a team vault's device-local settings; a rename (admins only) is a signed change in
+    /// the vault, pushed by the next sync. A new token is sealed and the old one deleted.
+    pub fn put_vault_settings(&self, vault_id: String, form: VaultSettingsForm) -> Result<()> {
+        let id = parse_id(&vault_id)?;
+        let mut reg = Registry::load(&self.paths.registry)?;
+        let old = reg
+            .get(id)
+            .cloned()
+            .ok_or_else(|| AppError::invalid("only a team vault has settings here"))?;
+        let (_, signin, ca) = check_form(AddVaultForm {
+            url: old.url.clone(),
+            auth: form.auth.clone(),
+            ca_pem: form.ca_pem,
+            // Keeping token sign-in without a new token keeps the sealed one.
+            token: form.token.or_else(|| {
+                matches!(
+                    (&form.auth, &old.auth),
+                    (AuthDto::Token, Auth::Token { .. })
+                )
+                .then(|| "kept".to_owned())
+            }),
+        })?;
+        let new_token = matches!(signin, Signin::Token(_))
+            && !matches!(
+                (&form.auth, &old.auth),
+                (AuthDto::Token, Auth::Token { .. })
+            );
+        self.with(|u| {
+            let v = u.vaults.vault(id)?;
+            let rename = form.name.trim() != v.name();
+            if rename && !is_admin(u, v) {
+                return Err(AppError::new(
+                    "Forbidden",
+                    "only an admin can rename the vault",
+                ));
+            }
+            if rename {
+                u.vaults.vault_mut(id)?.rename(&form.name)?;
+            }
+            let name = u.vaults.vault(id)?.name().to_owned();
+            let recipients = [u.keys.device_recipient(), u.keys.recovery_recipient()];
+            let mut list = u.vaults.personal().team_list()?;
+            let auth = u.vaults.personal_mut().batch(
+                |_| "vaults: update team vault".to_string(),
+                |v| {
+                    let auth = match &signin {
+                        Signin::Agent => Auth::Agent,
+                        Signin::Identity(i) => Auth::Identity { id: *i },
+                        Signin::CredentialHelper => Auth::CredentialHelper,
+                        Signin::Token(t) if new_token => Auth::Token {
+                            secret: v.put_secret(t.clone(), &recipients)?.0,
+                        },
+                        Signin::Token(_) => old.auth.clone(),
+                    };
+                    if let Auth::Token { secret } = &old.auth {
+                        if auth != old.auth {
+                            v.delete_secret(*secret)?;
+                        }
+                    }
+                    for l in list.iter_mut().filter(|l| l.id == id) {
+                        l.name = name.clone();
+                        l.auth_kind = auth.kind().to_owned();
+                        l.ca_pem = ca.clone();
+                    }
+                    v.put_team_list(&list)?;
+                    Ok(auth)
+                },
+            )?;
+            if let Some(e) = reg.get_mut(id) {
+                e.auth = auth;
+                e.ca_pem = ca.clone();
+                e.paused = form.paused;
+            }
+            reg.save(&self.paths.registry)
+        })
+    }
+
+    /// One sync round for team vault `id`: the vault leaves `Vaults` while the network runs (no
+    /// lock is held across it), returns to its place, and ids are reconciled (M3-R12).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the sync loop and Sync now (Task 11) call it")
+    )]
+    pub(crate) async fn sync_vault(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        id: EntityId,
+    ) -> Result<SyncStateDto> {
+        let reg = Registry::load(&self.paths.registry)?;
+        let e = reg
+            .get(id)
+            .cloned()
+            .ok_or_else(|| AppError::invalid("only a team vault syncs here"))?;
+        if e.paused {
+            return Ok(SyncStateDto::Paused);
+        }
+        let signin = match &e.auth {
+            Auth::Agent => Signin::Agent,
+            Auth::Identity { id } => Signin::Identity(*id),
+            Auth::CredentialHelper => Signin::CredentialHelper,
+            Auth::Token { secret } => {
+                let secret = *secret;
+                Signin::Token(self.with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys)?))?)
+            }
+        };
+        let ctx = self
+            .transport(emitter, &e.url, &signin, e.ca_pem.clone())
+            .await?;
+        let (at, mut o, keys) = self.with(|u| {
+            let (at, o) = u
+                .vaults
+                .take(id)
+                .ok_or_else(|| AppError::invalid("unknown vault"))?;
+            Ok((at, o, u.keys.clone()))
+        })?;
+        let conflicts = self.conflicts_dir(id);
+        let (o, res) = blocking(self, move |s| {
+            let res: Result<_> = (|| {
+                let remote = GitRemote::new(ctx);
+                let trust = o
+                    .trust
+                    .as_mut()
+                    .ok_or_else(|| AppError::invalid("not a team vault"))?;
+                let out = engine::sync(&mut o.vault, &remote, trust, &*keys, &conflicts)?;
+                trust.save(&s.paths.trust)?;
+                Ok(out)
+            })();
+            Ok((o, res))
+        })
+        .await?;
+        let mut o = o;
+        if let Ok(out) = &res {
+            o.last = Some(LastSync {
+                state: out.state.clone(),
+                unverified: out.unverified.len(),
+            });
+        }
+        // Back in its place even after a failed round; `with` reconciles ids on the way out.
+        self.with(|u| u.vaults.put_back(at, o))?;
+        Ok((&res?.state).into())
+    }
+}
+
+fn is_admin(u: &Unlocked, v: &Vault) -> bool {
+    v.policy()
+        .device_by_key(&u.keys.public_key())
+        .is_some_and(|(m, d)| m.role == Role::Admin && d.id == u.keys.device())
+}
+
+/// One stderr line, the error kind only (ruling P93, RS-14).
+#[expect(
+    clippy::print_stderr,
+    reason = "no logging crate (ruling P93); the owner's diagnostics read stderr"
+)]
+fn log_open_failure(what: &str, kind: &str) {
+    eprintln!("hopkeel: could not open {what}: {kind}");
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_vaults(state: State<'_, Arc<AppState>>) -> Result<Vec<VaultSummaryDto>> {
+    blocking(state.inner(), move |s| s.list_vaults()).await
+}
+
+/// Clones a team vault and stops before trust: progress arrives as `VAULT_EVENT`.
+#[tauri::command]
+#[specta::specta]
+pub async fn add_team_vault(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    form: AddVaultForm,
+) -> Result<FirstUseDto> {
+    let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
+    state.inner().add_team_vault(emitter, form).await
+}
+
+/// Creates a team vault in an empty repository: progress arrives as `VAULT_EVENT`.
+#[tauri::command]
+#[specta::specta]
+pub async fn create_team_vault(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    name: String,
+    form: AddVaultForm,
+) -> Result<VaultSummaryDto> {
+    let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
+    state.inner().create_team_vault(emitter, name, form).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn first_use(state: State<'_, Arc<AppState>>, vault_id: String) -> Result<FirstUseDto> {
+    blocking(state.inner(), move |s| s.first_use(vault_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn trust_first_use(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+) -> Result<VaultSummaryDto> {
+    blocking(state.inner(), move |s| s.trust_first_use(vault_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn cancel_vault_setup(state: State<'_, Arc<AppState>>, vault_id: String) -> Result<()> {
+    blocking(state.inner(), move |s| s.cancel_vault_setup(vault_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_vault(state: State<'_, Arc<AppState>>, vault_id: String) -> Result<()> {
+    blocking(state.inner(), move |s| s.remove_vault(vault_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn vault_overview(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+) -> Result<VaultOverviewDto> {
+    blocking(state.inner(), move |s| s.vault_overview(vault_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn vault_settings(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+) -> Result<VaultSettingsDto> {
+    blocking(state.inner(), move |s| s.vault_settings(vault_id)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn put_vault_settings(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    form: VaultSettingsForm,
+) -> Result<()> {
+    blocking(state.inner(), move |s| s.put_vault_settings(vault_id, form)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::hosts::HostForm;
+    use crate::state::test_support::{pv, unlocked, Recorder};
+
+    fn emitter() -> Arc<dyn Emitter> {
+        Arc::new(Recorder(Mutex::default()))
+    }
+
+    /// An empty bare repository: a local remote.
+    fn bare() -> (tempfile::TempDir, String) {
+        let d = tempfile::tempdir().unwrap();
+        let p = d.path().join("team.git");
+        let out = std::process::Command::new("git")
+            .args(["init", "--bare", "-q", "-b", "main"])
+            .arg(&p)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        (d, p.display().to_string())
+    }
+
+    fn form(url: &str) -> AddVaultForm {
+        AddVaultForm {
+            url: url.into(),
+            auth: AuthDto::Agent,
+            ca_pem: None,
+            token: None,
+        }
+    }
+
+    fn host(vault: &str, label: &str) -> HostForm {
+        serde_json::from_value(serde_json::json!({
+            "vault_id": vault, "label": label, "hostname": format!("{label}.example.com"),
+            "folder": [], "no_identity": false, "env": {}, "tags": [], "no_proxy": false,
+        }))
+        .unwrap()
+    }
+
+    async fn app() -> (tempfile::TempDir, Arc<AppState>) {
+        let (d, s) = unlocked().await;
+        (d, Arc::new(s))
+    }
+
+    fn pending_dirs(s: &AppState) -> usize {
+        std::fs::read_dir(&s.paths.teams).map_or(0, |rd| {
+            rd.flatten()
+                .filter(|e| e.file_name().to_string_lossy().starts_with("pending-"))
+                .count()
+        })
+    }
+
+    fn commits(s: &AppState) -> usize {
+        s.with(|u| {
+            let st = u.vaults.personal().store().unwrap();
+            Ok(st.range(None, &st.head()?.unwrap())?.len())
+        })
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn create_team_vault_requires_empty_remote() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let v = s
+            .create_team_vault(emitter(), "Platform team".into(), form(&url))
+            .await
+            .unwrap();
+        assert_eq!(
+            (v.name.as_str(), v.role),
+            ("Platform team", VaultRole::Admin)
+        );
+        assert_eq!(v.state, SyncStateDto::UpToDate);
+        assert!(!v.read_only);
+        let listed = s.list_vaults().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].role, VaultRole::Owner);
+        // The personal vault lists it for this person's other devices: no token, no path.
+        let list = s.with(|u| Ok(u.vaults.personal().team_list()?)).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(
+            (list[0].url.as_str(), list[0].auth_kind.as_str()),
+            (url.as_str(), "agent")
+        );
+        // The remote now has a vault: creating there again is refused and leaves nothing.
+        let (_d2, s2) = app().await;
+        let before = commits(&s2);
+        let e = s2
+            .create_team_vault(emitter(), "Again".into(), form(&url))
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "NotEmpty", "{e:?}");
+        assert_eq!(s2.list_vaults().unwrap().len(), 1);
+        assert_eq!(pending_dirs(&s2), 0);
+        assert_eq!(commits(&s2), before);
+        assert!(!s2.paths.registry.exists());
+    }
+
+    #[tokio::test]
+    async fn add_team_vault_clones_and_waits_for_first_use() {
+        let (_r, url) = bare();
+        let (_d, a) = app().await;
+        let team = a
+            .create_team_vault(emitter(), "Platform team".into(), form(&url))
+            .await
+            .unwrap();
+        a.save_host(host(&team.id, "db")).unwrap();
+        let tid = parse_id(&team.id).unwrap();
+        a.sync_vault(emitter(), tid).await.unwrap();
+
+        let (_d2, b) = app().await;
+        let f = b.add_team_vault(emitter(), form(&url)).await.unwrap();
+        assert_eq!(f.vault_id, team.id);
+        assert_eq!(f.name, "Platform team");
+        assert_eq!(f.steps.len(), STEPS as usize, "step N of 7 (M3-R17)");
+        assert_eq!(f.steps[4].state, StepState::Current);
+        // B is not a member yet: step 4 says so, and the vault will open read-only.
+        assert!(f.me.is_none());
+        assert_eq!(f.steps[3].state, StepState::Failed);
+        assert_eq!(f.hosts, 1);
+        // The admin key that signed the anchor is marked: A's device.
+        let fp = a
+            .with(|u| {
+                Ok(u.keys
+                    .public_key()
+                    .fingerprint(ssh_key::HashAlg::Sha256)
+                    .to_string())
+            })
+            .unwrap();
+        assert!(f
+            .admins
+            .iter()
+            .any(|x| x.fingerprint == fp && x.signed_anchor));
+        assert_eq!(b.first_use(team.id.clone()).unwrap().vault_id, team.id);
+
+        // Nothing listed before trust.
+        assert_eq!(b.list_vaults().unwrap().len(), 1);
+        assert!(b.list_hosts().unwrap().is_empty());
+        assert!(!b.paths.registry.exists());
+
+        let v = b.trust_first_use(team.id.clone()).unwrap();
+        assert!(v.read_only, "not a member at the trusted head");
+        assert_eq!(v.role, VaultRole::Member);
+        assert_eq!(b.list_vaults().unwrap().len(), 2);
+        assert_eq!(b.list_hosts().unwrap().len(), 1);
+        assert_eq!(pending_dirs(&b), 0);
+        assert!(b.first_use(team.id.clone()).is_err(), "the setup is gone");
+
+        // It reopens at unlock from the registry, still read-only.
+        b.lock().await.unwrap();
+        b.unlock("correct horse battery".into()).unwrap();
+        let listed = b.list_vaults().unwrap();
+        assert_eq!(listed.len(), 2);
+        assert!(listed[1].read_only);
+        assert_eq!(b.list_hosts().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn nothing_listed_before_trust_and_cancel_leaves_nothing() {
+        let (_r, url) = bare();
+        let (_d, a) = app().await;
+        let team = a
+            .create_team_vault(emitter(), "T".into(), form(&url))
+            .await
+            .unwrap();
+        a.save_host(host(&team.id, "db")).unwrap();
+        a.sync_vault(emitter(), parse_id(&team.id).unwrap())
+            .await
+            .unwrap();
+        let (_d2, b) = app().await;
+        let before = commits(&b);
+        b.add_team_vault(emitter(), form(&url)).await.unwrap();
+        assert_eq!(pending_dirs(&b), 1);
+        assert!(b.list_hosts().unwrap().is_empty());
+        assert!(b.vault_overview(team.id.clone()).is_err());
+        b.cancel_vault_setup(team.id.clone()).unwrap();
+        assert_eq!(pending_dirs(&b), 0);
+        assert_eq!(b.list_vaults().unwrap().len(), 1);
+        assert_eq!(commits(&b), before);
+        // A lock drops a waiting setup too.
+        b.add_team_vault(emitter(), form(&url)).await.unwrap();
+        b.lock().await.unwrap();
+        assert_eq!(pending_dirs(&b), 0);
+    }
+
+    #[tokio::test]
+    async fn failed_clone_saves_nothing() {
+        let (_d, s) = app().await;
+        let before = commits(&s);
+        let gone = s.paths.root.join("no-such-remote.git");
+        let e = s
+            .add_team_vault(emitter(), form(&gone.display().to_string()))
+            .await
+            .unwrap_err();
+        assert_ne!(e.kind, "Internal", "{e:?}");
+        assert_eq!(pending_dirs(&s), 0);
+        assert!(!s.paths.registry.exists());
+        assert_eq!(commits(&s), before);
+        assert_eq!(s.list_vaults().unwrap().len(), 1);
+        // An https remote cannot sign in with the agent, an ssh one not with a token.
+        let mut f = form("https://git.example.com/team.git");
+        f.token = Some("t".into());
+        assert_eq!(
+            s.add_team_vault(emitter(), f).await.unwrap_err().kind,
+            "InvalidInput"
+        );
+        let mut f = form("git@git.example.com:team.git");
+        f.auth = AuthDto::Token;
+        f.token = Some("t".into());
+        assert_eq!(
+            s.add_team_vault(emitter(), f).await.unwrap_err().kind,
+            "InvalidInput"
+        );
+    }
+
+    #[tokio::test]
+    async fn token_never_crosses_back() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let team = s
+            .create_team_vault(emitter(), "T".into(), form(&url))
+            .await
+            .unwrap();
+        const TOKEN: &str = "glpat-s3cret-token-value";
+        s.put_vault_settings(
+            team.id.clone(),
+            VaultSettingsForm {
+                name: "T".into(),
+                auth: AuthDto::Token,
+                token: Some(TOKEN.into()),
+                ca_pem: None,
+                paused: false,
+            },
+        )
+        .unwrap();
+        let reg = Registry::load(&s.paths.registry).unwrap();
+        let Auth::Token { secret } = reg.vaults[0].auth else {
+            panic!("token sign-in saved");
+        };
+        let opened = s
+            .with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys)?))
+            .unwrap();
+        assert_eq!(secrecy::ExposeSecret::expose_secret(&opened), TOKEN);
+        let settings = s.vault_settings(team.id.clone()).unwrap();
+        assert_eq!(settings.auth, AuthDto::Token);
+        let out = [
+            serde_json::to_string(&settings).unwrap(),
+            serde_json::to_string(&s.list_vaults().unwrap()).unwrap(),
+            serde_json::to_string(&s.vault_overview(team.id.clone()).unwrap()).unwrap(),
+            std::fs::read_to_string(&s.paths.registry).unwrap(),
+            std::fs::read_to_string(s.paths.vault.join(hopkeel_core::vault::TEAM_LIST_FILE))
+                .unwrap(),
+        ];
+        for o in out {
+            assert!(!o.contains(TOKEN), "{o}");
+        }
+        // Saving again without a token keeps the sealed one.
+        s.put_vault_settings(
+            team.id.clone(),
+            VaultSettingsForm {
+                name: "T".into(),
+                auth: AuthDto::Token,
+                token: None,
+                ca_pem: None,
+                paused: true,
+            },
+        )
+        .unwrap();
+        let reg = Registry::load(&s.paths.registry).unwrap();
+        assert_eq!(reg.vaults[0].auth, Auth::Token { secret });
+        assert!(reg.vaults[0].paused);
+        // Removing the vault deletes its sealed token and its local files, never the remote.
+        s.remove_vault(team.id.clone()).unwrap();
+        assert!(s
+            .with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys).is_err()))
+            .unwrap());
+        assert_eq!(s.list_vaults().unwrap().len(), 1);
+        assert!(Registry::load(&s.paths.registry).unwrap().vaults.is_empty());
+        assert!(!s.paths.teams.join(&team.id).exists());
+        assert!(!s.paths.trust.join(format!("{}.toml", team.id)).exists());
+        assert!(s
+            .with(|u| Ok(u.vaults.personal().team_list()?))
+            .unwrap()
+            .is_empty());
+        assert!(std::path::Path::new(&url).join("HEAD").exists());
+        let pid = pv(&s);
+        assert_eq!(s.remove_vault(pid).unwrap_err().kind, "InvalidInput");
+    }
+
+    #[tokio::test]
+    async fn folder_writes_go_to_the_named_vault_and_renames_need_an_admin() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let team = s
+            .create_team_vault(emitter(), "T".into(), form(&url))
+            .await
+            .unwrap();
+        let mut h = host(&team.id, "db");
+        h.folder = vec!["prod".into()];
+        s.save_host(h).unwrap();
+        s.rename_folder(team.id.clone(), vec!["prod".into()], "live".into())
+            .unwrap();
+        let tid = parse_id(&team.id).unwrap();
+        s.with(|u| {
+            let v = u.vaults.vault(tid)?;
+            assert!(v.hosts().all(|(f, _)| f.segments() == ["live".to_string()]));
+            Ok(())
+        })
+        .unwrap();
+        // The personal vault has no such folder.
+        assert!(s
+            .rename_folder(pv(&s), vec!["live".into()], "x".into())
+            .is_err());
+        // An admin renames the vault as a signed change; settings reflect it.
+        s.put_vault_settings(
+            team.id.clone(),
+            VaultSettingsForm {
+                name: "Platform".into(),
+                auth: AuthDto::Agent,
+                token: None,
+                ca_pem: None,
+                paused: false,
+            },
+        )
+        .unwrap();
+        let st = s.vault_settings(team.id.clone()).unwrap();
+        assert_eq!(st.name, "Platform");
+        assert!(st.can_rename);
+        let o = s.vault_overview(team.id.clone()).unwrap();
+        assert_eq!((o.hosts, o.folders), (1, 1));
+        assert!(
+            o.unsynced >= 3,
+            "the edits are not pushed yet: {}",
+            o.unsynced
+        );
+        assert_eq!(o.members.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_synced_copy_of_a_personal_id_is_refused_and_lifted_on_delete() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let team = s
+            .create_team_vault(emitter(), "T".into(), form(&url))
+            .await
+            .unwrap();
+        let tid = parse_id(&team.id).unwrap();
+        // A personal host created after the team vault was added...
+        let id = s.save_host(host(&pv(&s), "mine")).unwrap();
+        let eid = parse_id(&id).unwrap();
+        let mine = s
+            .with(|u| Ok(u.vaults.personal().host(eid).cloned()))
+            .unwrap()
+            .unwrap();
+        // ...and another copy of the team vault pushes a host with the same id.
+        let keys = s.with(|u| Ok(u.keys.clone())).unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let root = other.path().join("v");
+        let r = GitRemote::new(TransportCtx {
+            url: RemoteUrl::parse(&url).unwrap(),
+            ssh: None,
+            https: None,
+            rt: tokio::runtime::Handle::current(),
+        });
+        let (keys2, root2) = (keys.clone(), root.clone());
+        tokio::task::spawn_blocking(move || {
+            let mut c = engine::clone_remote(&r, &root2, Some(&keys2.public_key())).unwrap();
+            let mut trust = TrustState::new(c.vault);
+            trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
+            let _ = engine::checkout_trusted(&mut c.store, &mut trust).unwrap();
+            drop(c);
+            let signer: Arc<dyn Signer + Send + Sync> = keys2.clone();
+            let (mut v, _) =
+                Vault::open_clone(&root2, Some(signer), trust.trusted_head.as_ref()).unwrap();
+            v.put_host(
+                &hopkeel_core::model::FolderPath::root(),
+                hopkeel_core::model::Host {
+                    label: "theirs".into(),
+                    ..mine
+                },
+            )
+            .unwrap();
+            let o = engine::sync(&mut v, &r, &mut trust, &*keys2, &root2.join("c")).unwrap();
+            assert_eq!(o.pushed, 1, "{o:?}");
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            s.sync_vault(emitter(), tid).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        s.with(|u| {
+            assert_eq!(
+                u.vaults.find_host(eid)?.unwrap().0,
+                u.vaults.personal().id()
+            );
+            assert!(u
+                .vaults
+                .vault(tid)?
+                .load_errors()
+                .iter()
+                .any(|e| e.reason.starts_with("theirs: id already used by")));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.get_host(id.clone()).unwrap().label, "mine");
+        s.delete_host(id).unwrap();
+        s.with(|u| {
+            assert_eq!(u.vaults.find_host(eid)?.unwrap().0, tid);
+            Ok(())
+        })
+        .unwrap();
+    }
+}
