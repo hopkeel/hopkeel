@@ -66,6 +66,15 @@ function Lead({ n }: { n: Notice }) {
   );
 }
 
+/** The row is about to leave: focus goes to the next row's first control, else the previous, else the panel. */
+function keepFocus(from: HTMLElement) {
+  const panel = from.closest<HTMLElement>(".np");
+  const rows = [...(panel?.querySelectorAll("li.ni") ?? [])];
+  const i = rows.indexOf(from.closest("li.ni") as Element);
+  const to = rows[i + 1] ?? rows[i - 1];
+  (to?.querySelector<HTMLElement>("button") ?? panel)?.focus();
+}
+
 function Row({ n, now, close }: { n: Notice; now: number; close: () => void }) {
   const ask = n.kind === "action";
   const classes = [
@@ -125,10 +134,15 @@ function Row({ n, now, close }: { n: Notice; now: number; close: () => void }) {
           icon="clock"
           label={`Snooze ${n.title} for 1 hour`}
           className="nx"
-          onClick={() => notify.snooze(n.id)}
+          onClick={(e) => (keepFocus(e.currentTarget), notify.snooze(n.id))}
         />
       ) : (
-        <IconButton icon="close" label={`Dismiss ${n.title}`} className="nx" onClick={() => notify.dismiss(n.id)} />
+        <IconButton
+          icon="close"
+          label={`Dismiss ${n.title}`}
+          className="nx"
+          onClick={(e) => (keepFocus(e.currentTarget), notify.dismiss(n.id))}
+        />
       )}
       {n.actions.length > 0 && (
         <span className="na">

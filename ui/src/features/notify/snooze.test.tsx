@@ -1,6 +1,7 @@
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { useUi } from "../../state/ui";
 import { Bell } from "./Bell";
 import { HOUR_MS, groupNotices, notify, pendingCount, useNotices, type NoticeInput } from "./store";
 
@@ -75,4 +76,36 @@ it("notices_have_no_snooze", async () => {
     "title",
     "Snooze app.js already exists for 1 hour",
   );
+});
+
+it("early_timer_still_wakes_the_item", () => {
+  const id = post("action", "a");
+  snooze(id);
+  const spy = vi.spyOn(Date, "now").mockReturnValue(Date.now() + HOUR_MS - 1);
+  wait(HOUR_MS);
+  expect(pendingCount(useNotices.getState().items)).toBe(0);
+  spy.mockRestore();
+  wait(1);
+  expect(pendingCount(useNotices.getState().items)).toBe(1);
+});
+
+it("locking_brings_snoozed_items_back", () => {
+  snooze(post("action", "a"));
+  act(() => useUi.setState((s) => ({ locks: s.locks + 1 })));
+  expect(pendingCount(useNotices.getState().items)).toBe(1);
+});
+
+it("focus_stays_in_the_panel_after_snooze_and_dismiss", async () => {
+  vi.useRealTimers();
+  post("action", "a");
+  post("notice", "n");
+  render(<Bell />);
+  await userEvent.click(screen.getByRole("button", { name: /^Notifications/ }));
+  const panel = screen.getByRole("dialog");
+  await userEvent.click(screen.getByRole("button", { name: "Snooze a for 1 hour" }));
+  expect(panel).toContainElement(document.activeElement as HTMLElement);
+  await userEvent.click(screen.getByRole("button", { name: "Dismiss n" }));
+  expect(document.activeElement).toBe(panel);
+  await userEvent.keyboard("{Escape}");
+  expect(screen.queryByRole("dialog")).toBeNull();
 });

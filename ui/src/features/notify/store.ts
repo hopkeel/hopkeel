@@ -42,11 +42,30 @@ export const useNotices = create<{ items: Notice[] }>(() => ({ items: [] }));
 let seq = 0;
 const fresh = (items: Notice[], now: number) => items.filter((n) => n.kind === "action" || now - n.at < DAY_MS);
 
-/** Brings back every item whose hour is up (an answered one is already gone). */
-const wake = () =>
-  useNotices.setState((s) => ({
-    items: s.items.map((n) => (n.snoozedUntil && n.snoozedUntil <= Date.now() ? { ...n, snoozedUntil: undefined } : n)),
-  }));
+const timers = new Map<string, ReturnType<typeof setTimeout>>();
+const forget = (id: string) => {
+  clearTimeout(timers.get(id));
+  timers.delete(id);
+};
+/** One timer per snoozed item. A timer that fires a hair early re-arms for the rest, so nothing stays snoozed. */
+function arm(id: string, until: number) {
+  forget(id);
+  timers.set(
+    id,
+    setTimeout(
+      () => {
+        const n = useNotices.getState().items.find((x) => x.id === id);
+        if (!n?.snoozedUntil) return void timers.delete(id);
+        if (n.snoozedUntil > Date.now()) return arm(id, n.snoozedUntil);
+        timers.delete(id);
+        useNotices.setState((s) => ({
+          items: s.items.map((x) => (x.id === id ? { ...x, snoozedUntil: undefined } : x)),
+        }));
+      },
+      Math.max(until - Date.now(), 0),
+    ),
+  );
+}
 
 export const notify = {
   post(n: NoticeInput): string {
@@ -65,6 +84,7 @@ export const notify = {
   },
   /** The answer came (or the cause went away): the item leaves, whatever its kind. */
   resolve(id: string) {
+    forget(id);
     useNotices.setState((s) => ({ items: s.items.filter((n) => n.id !== id) }));
   },
   /** Action items only: out of the count and the panel for an hour, then back, pinned and announced again. */
@@ -78,7 +98,14 @@ export const notify = {
         return { ...n, snoozedUntil: until };
       }),
     }));
-    if (done) setTimeout(wake, HOUR_MS);
+    if (done) arm(id, until);
+  },
+  /** The vault locked: every snooze ends. */
+  wakeAll() {
+    for (const id of [...timers.keys()]) forget(id);
+    useNotices.setState((s) => ({
+      items: s.items.map((n) => (n.snoozedUntil ? { ...n, snoozedUntil: undefined } : n)),
+    }));
   },
   /** Notices only: an action item leaves through `resolve`. */
   dismiss(id: string) {

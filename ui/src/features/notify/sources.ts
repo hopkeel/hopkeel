@@ -201,7 +201,8 @@ useEdits.subscribe((s, p) => {
 
 // The vault locked: the unlock screen is what answers it.
 useUi.subscribe((s, p) => {
-  if (s.locks !== p.locks)
+  if (s.locks !== p.locks) {
+    notify.wakeAll();
     notify.post({
       kind: "notice",
       title: "Vault locked",
@@ -210,6 +211,7 @@ useUi.subscribe((s, p) => {
       link: {},
       actions: [],
     });
+  }
 });
 
 // Extension questions come from state, not from a prompt being on screen: for every open session whose host (or this
