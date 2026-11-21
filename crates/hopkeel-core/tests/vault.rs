@@ -2709,6 +2709,35 @@ mod team_open {
     }
 
     #[test]
+    fn a_non_admin_cannot_move_rename_or_copy_a_non_ascii_folder_anew() {
+        let (_ka, admin) = keys("admin");
+        let (_km, marco) = keys("marco");
+        let (d, _, _) = with_marco(&admin, &marco);
+        // The admin may make prod/café; it already exists, so it stays editable for marco.
+        let (mut v, _) = Vault::open_clone(d.path(), Some(admin.clone()), None).unwrap();
+        v.put_host(&folder(&["prod", "café"]), host("Db")).unwrap();
+        let after = v.store().unwrap().head().unwrap().unwrap();
+        drop(v);
+        let (mut v, err) = Vault::open_clone(d.path(), Some(marco.clone()), Some(&after)).unwrap();
+        assert!(err.is_none(), "{err:?}");
+        let ascii = |e: CoreError| assert!(e.to_string().contains("ASCII"), "{e}");
+        // Each would write prod/café's host at a new path with a non-ASCII segment.
+        ascii(
+            v.move_folder(&folder(&["prod"]), &folder(&["live"]))
+                .unwrap_err(),
+        );
+        ascii(v.rename_folder(&folder(&["prod"]), "live").unwrap_err());
+        ascii(
+            v.copy_entries(&[], &[folder(&["prod"])], &folder(&["live"]), &marco)
+                .unwrap_err(),
+        );
+        ascii(
+            v.move_folder(&folder(&["prod", "café"]), &FolderPath::root())
+                .unwrap_err(),
+        );
+    }
+
+    #[test]
     fn the_team_vault_list_round_trips_in_the_personal_vault() {
         let (dp, mut p) = new_vault();
         assert!(p.team_list().unwrap().is_empty());

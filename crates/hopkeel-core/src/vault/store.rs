@@ -1297,6 +1297,23 @@ impl Vault {
         )))
     }
 
+    /// `check_team_name` for every folder segment a move, rename or copy of `from` writes anew:
+    /// the folders under it, and `from`'s own name unless `own_kept` (a rename replaces it).
+    fn check_team_subtree(&self, from: &FolderPath, own_kept: bool) -> Result<()> {
+        if !self.team {
+            return Ok(());
+        }
+        let n = from.segments().len();
+        let base = if own_kept { n } else { n.saturating_sub(1) };
+        let all = self.hosts().map(|(g, _)| g).chain(self.folders.keys());
+        for g in all.filter(|g| g.segments().starts_with(from.segments())) {
+            for seg in g.segments().iter().skip(base) {
+                self.check_team_name(seg)?;
+            }
+        }
+        Ok(())
+    }
+
     pub fn check_new_folder(&self, f: &FolderPath) -> Result<()> {
         let segs = f.segments();
         for i in 0..segs.len() {
@@ -1365,7 +1382,7 @@ impl Vault {
             .last()
             .ok_or_else(|| CoreError::Conflict("the top level cannot be moved".into()))?;
         self.check_new_folder(to_parent)?;
-        self.check_team_name(name)?;
+        self.check_team_subtree(from, false)?;
         if to_parent.segments().starts_with(from.segments()) {
             return Err(CoreError::Conflict(format!(
                 "{} is inside {}",
@@ -1391,6 +1408,7 @@ impl Vault {
         }
         validate_new_segment(name)?;
         self.check_team_name(name)?;
+        self.check_team_subtree(from, true)?;
         let old = from.segments().last().map(|n| n.to_lowercase());
         if old != Some(name.to_lowercase()) {
             return self.relocate_folder(from, &to, "rename");
@@ -1575,6 +1593,9 @@ impl Vault {
     ) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
         check_copy_items(hosts, folders)?;
+        for f in folders {
+            self.check_team_subtree(f, false)?;
+        }
         let under = |f: &FolderPath, base: &FolderPath| f.segments().starts_with(base.segments());
         if let Some((f, h)) = self
             .hosts()

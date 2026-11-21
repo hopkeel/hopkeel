@@ -379,6 +379,15 @@ pub async fn blocking<T: Send + 'static>(
         .map_err(|e| AppError::new("Internal", e.to_string()))?
 }
 
+/// One stderr line, the error kind only (ruling P93, RS-14).
+#[expect(
+    clippy::print_stderr,
+    reason = "no logging crate (ruling P93); the owner's diagnostics read stderr"
+)]
+fn log_reconcile_failure(kind: &str) {
+    eprintln!("hopkeel: could not reconcile vault ids: {kind}");
+}
+
 pub fn guard<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
@@ -436,7 +445,11 @@ impl AppState {
         match guard(&self.inner).as_mut() {
             Some(u) => {
                 let r = f(u);
-                u.vaults.reconcile()?;
+                // Never masks what `f` did: a failed reconcile leaves duplicates that `find_*`
+                // answers with `Conflict` (fail closed), and the next call retries it.
+                if let Err(e) = u.vaults.reconcile() {
+                    log_reconcile_failure(&e.kind);
+                }
                 r
             }
             None => Err(AppError::locked()),

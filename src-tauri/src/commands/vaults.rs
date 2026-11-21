@@ -576,7 +576,7 @@ impl AppState {
                     _ => return Err(AppError::invalid("an ssh remote needs ssh sign-in")),
                 }
                 progress(&*emitter, url, 1, &format!("Connecting to {host}"));
-                let known = self.known_hosts()?;
+                let known = blocking(self, |s| s.known_hosts()).await?;
                 let prompter = Arc::new(self.prompter(emitter.clone()));
                 let quiet: Sink<SessionEvent> = Arc::new(|_| {});
                 let conn = self
@@ -626,33 +626,40 @@ impl AppState {
             .paths
             .teams
             .join(format!("pending-{}", EntityId::new()));
-        let cloned = {
-            let (dir, teams) = (dir.clone(), self.paths.teams.clone());
-            blocking(self, move |_| {
-                let remote = GitRemote::new(ctx);
-                engine::clone_remote(&remote, &dir, Some(&keys.public_key())).map_err(|e| {
-                    remove_under(&teams, &dir);
-                    AppError::from(e)
-                })
+        let (cloned, dto) = {
+            let dir = dir.clone();
+            blocking(self, move |s| {
+                let res: Result<_> = (|| {
+                    let remote = GitRemote::new(ctx);
+                    let c = engine::clone_remote(&remote, &dir, Some(&keys.public_key()))?;
+                    let name = c
+                        .store
+                        .read_at(&c.tip, hopkeel_core::policy::META_FILE)?
+                        .and_then(|b| String::from_utf8(b).ok())
+                        .and_then(|t| t.parse::<toml::Table>().ok())
+                        .and_then(|t| t.get("name")?.as_str().map(str::to_owned))
+                        .unwrap_or_default();
+                    let n = counts(&c.store, &c.tip)?;
+                    let dto = first_use_dto(c.vault, &name, &host, &c.first_use, n);
+                    if s.with(|u| Ok(u.vaults.get(c.vault).is_some()))?
+                        || guard(&s.setups).contains_key(&c.vault)
+                    {
+                        return Err(AppError::new("Conflict", "that vault is already added"));
+                    }
+                    Ok((c, dto))
+                })();
+                if res.is_err() {
+                    remove_under(&s.paths.teams, &dir);
+                }
+                res
             })
             .await?
         };
-        let name = cloned
-            .store
-            .read_at(&cloned.tip, hopkeel_core::policy::META_FILE)?
-            .and_then(|b| String::from_utf8(b).ok())
-            .and_then(|t| t.parse::<toml::Table>().ok())
-            .and_then(|t| t.get("name")?.as_str().map(str::to_owned))
-            .unwrap_or_default();
-        let c = counts(&cloned.store, &cloned.tip)?;
-        let dto = first_use_dto(cloned.vault, &name, &host, &cloned.first_use, c);
         progress(&*emitter, &url, 5, "Trust the vault's admins");
-        let open = self.with(|u| Ok(u.vaults.get(cloned.vault).is_some()))?;
         let mut setups = guard(&self.setups);
-        if open || setups.contains_key(&cloned.vault) {
-            drop(setups);
-            remove_under(&self.paths.teams, &dir);
-            return Err(AppError::new("Conflict", "that vault is already added"));
+        if let Some(old) = setups.remove(&cloned.vault) {
+            // A second add of the same vault raced this one: the newer clone wins.
+            discard(&self.paths.teams, old);
         }
         setups.insert(
             cloned.vault,
@@ -693,44 +700,47 @@ impl AppState {
     pub fn trust_first_use(&self, vault_id: String) -> Result<VaultSummaryDto> {
         let id = parse_id(&vault_id)?;
         self.with(|_| Ok(()))?;
-        let mut s = guard(&self.setups)
+        let Setup {
+            mut dir,
+            mut store,
+            first_use,
+            url,
+            signin,
+            ca_pem,
+            ..
+        } = guard(&self.setups)
             .remove(&id)
             .ok_or_else(|| AppError::not_found("vault setup"))?;
         let res: Result<_> = (|| {
             let mut trust = TrustState::new(id);
-            trust.admins = s.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            let out = engine::checkout_trusted(&mut s.store, &mut trust)?;
+            trust.admins = first_use.admins.iter().map(|a| a.2.clone()).collect();
+            let out = engine::checkout_trusted(&mut store, &mut trust)?;
+            // Closed before the directory moves (an open repository cannot be renamed on Windows).
+            drop(store);
             if out.state == SyncState::HistoryRewritten {
                 return Err(AppError::new(
                     "Conflict",
                     "the remote's history does not start from its anchor",
                 ));
             }
-            let dir = self.paths.teams.join(id.to_string());
-            if dir.exists() {
+            let to = self.paths.teams.join(id.to_string());
+            if to.exists() {
                 return Err(AppError::new(
                     "Conflict",
                     "a copy of that vault is already on this computer",
                 ));
             }
-            std::fs::rename(&s.dir, &dir).map_err(AppError::from)?;
-            s.dir = dir;
+            std::fs::rename(&dir, &to).map_err(AppError::from)?;
+            dir = to;
             trust.save(&self.paths.trust)?;
             let last = LastSync {
                 unverified: out.unverified.len(),
                 state: out.state,
             };
-            self.register_team(
-                trust,
-                &s.dir,
-                &s.url,
-                &s.signin,
-                s.ca_pem.clone(),
-                Some(last),
-            )
+            self.register_team(trust, &dir, &url, &signin, ca_pem.clone(), Some(last))
         })();
         if res.is_err() {
-            remove_under(&self.paths.teams, &s.dir);
+            remove_under(&self.paths.teams, &dir);
             let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
         }
         res
@@ -747,8 +757,9 @@ impl AppState {
         ca_pem: Option<String>,
         last: Option<LastSync>,
     ) -> Result<VaultSummaryDto> {
-        let mut reg = Registry::load(&self.paths.registry)?;
+        // Read, changed and saved under the state lock, so concurrent commands never lose an entry.
         self.with(|u| {
+            let mut reg = Registry::load(&self.paths.registry)?;
             let signer: Arc<dyn Signer + Send + Sync> = u.keys.clone();
             let (vault, _) = Vault::open_clone(dir, Some(signer), trust.trusted_head.as_ref())?;
             let id = vault.id();
@@ -805,7 +816,8 @@ impl AppState {
     }
 
     /// Creates a team vault in an empty repository (anything else is refused before a file is
-    /// written), pushes its first version, and lists it. A failure leaves nothing behind.
+    /// written), pushes its first version, and lists it. A failure leaves nothing on this
+    /// computer; one after the push leaves the vault on the remote (add it instead).
     pub async fn create_team_vault(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
@@ -853,6 +865,20 @@ impl AppState {
                         format!("the first version was not pushed ({:?})", out.state),
                     ));
                 }
+                // The trusted head then comes from the remote, as for every other device.
+                let out = engine::sync(
+                    &mut v,
+                    &remote,
+                    &mut trust,
+                    &*keys,
+                    &conflicts.join(id.to_string()),
+                )?;
+                if out.state != SyncState::UpToDate || trust.trusted_head.is_none() {
+                    return Err(AppError::new(
+                        "PushFailed",
+                        format!("the pushed version did not come back ({:?})", out.state),
+                    ));
+                }
                 drop(v);
                 let dir = teams.join(id.to_string());
                 std::fs::rename(&staged, &dir).map_err(AppError::from)?;
@@ -869,31 +895,28 @@ impl AppState {
             state: SyncState::UpToDate,
             unverified: 0,
         });
-        let id = trust.vault;
-        let res = blocking(self, move |s| {
-            s.register_team(trust, &dir, &url, &signin, ca, last)
+        blocking(self, move |s| {
+            let id = trust.vault;
+            let res = s.register_team(trust, &dir, &url, &signin, ca, last);
+            if res.is_err() {
+                remove_under(&s.paths.teams, &dir);
+                let _ = std::fs::remove_file(s.paths.trust.join(format!("{id}.toml")));
+            }
+            res
         })
-        .await;
-        if res.is_err() {
-            remove_under(&self.paths.teams, &self.paths.teams.join(id.to_string()));
-            let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
-        }
-        res
+        .await
     }
 
     /// Deletes this computer's copy of a team vault, its trust and conflict files, its sealed
     /// token and its line in the personal vault's team list. The remote is never touched.
     pub fn remove_vault(&self, vault_id: String) -> Result<()> {
         let id = parse_id(&vault_id)?;
-        let mut reg = Registry::load(&self.paths.registry)?;
         let path = self.with(|u| {
             if id == u.vaults.personal().id() {
                 return Err(AppError::invalid("the personal vault cannot be removed"));
             }
-            let o = u
-                .vaults
-                .remove(id)
-                .ok_or_else(|| AppError::invalid("unknown vault"))?;
+            u.vaults.vault(id)?;
+            let mut reg = Registry::load(&self.paths.registry)?;
             let entry = reg.get(id).cloned();
             let mut list = u.vaults.personal().team_list()?;
             list.retain(|l| l.id != id);
@@ -909,6 +932,11 @@ impl AppState {
             )?;
             reg.vaults.retain(|e| e.id != id);
             reg.save(&self.paths.registry)?;
+            // Last, after every write that can fail.
+            let o = u
+                .vaults
+                .remove(id)
+                .ok_or_else(|| AppError::invalid("unknown vault"))?;
             Ok(o.path)
         })?;
         remove_under(&self.paths.teams, &path);
@@ -1008,8 +1036,7 @@ impl AppState {
     /// the vault, pushed by the next sync. A new token is sealed and the old one deleted.
     pub fn put_vault_settings(&self, vault_id: String, form: VaultSettingsForm) -> Result<()> {
         let id = parse_id(&vault_id)?;
-        let mut reg = Registry::load(&self.paths.registry)?;
-        let old = reg
+        let old = Registry::load(&self.paths.registry)?
             .get(id)
             .cloned()
             .ok_or_else(|| AppError::invalid("only a team vault has settings here"))?;
@@ -1071,6 +1098,8 @@ impl AppState {
                     Ok(auth)
                 },
             )?;
+            // Re-read under the state lock, so a concurrent change is not lost.
+            let mut reg = Registry::load(&self.paths.registry)?;
             if let Some(e) = reg.get_mut(id) {
                 e.auth = auth;
                 e.ca_pem = ca.clone();
@@ -1091,11 +1120,13 @@ impl AppState {
         emitter: Arc<dyn Emitter>,
         id: EntityId,
     ) -> Result<SyncStateDto> {
-        let reg = Registry::load(&self.paths.registry)?;
-        let e = reg
-            .get(id)
-            .cloned()
-            .ok_or_else(|| AppError::invalid("only a team vault syncs here"))?;
+        let e = blocking(self, move |s| {
+            Registry::load(&s.paths.registry)?
+                .get(id)
+                .cloned()
+                .ok_or_else(|| AppError::invalid("only a team vault syncs here"))
+        })
+        .await?;
         if e.paused {
             return Ok(SyncStateDto::Paused);
         }
@@ -1105,7 +1136,12 @@ impl AppState {
             Auth::CredentialHelper => Signin::CredentialHelper,
             Auth::Token { secret } => {
                 let secret = *secret;
-                Signin::Token(self.with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys)?))?)
+                Signin::Token(
+                    blocking(self, move |s| {
+                        s.with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys)?))
+                    })
+                    .await?,
+                )
             }
         };
         let ctx = self
@@ -1325,6 +1361,10 @@ mod tests {
         let listed = s.list_vaults().unwrap();
         assert_eq!(listed.len(), 2);
         assert_eq!(listed[0].role, VaultRole::Owner);
+        // The trusted head came back from the remote: nothing counts as unsynced.
+        let o = s.vault_overview(v.id.clone()).unwrap();
+        assert!(o.trusted_head.is_some());
+        assert_eq!(o.unsynced, 0);
         // The personal vault lists it for this person's other devices: no token, no path.
         let list = s.with(|u| Ok(u.vaults.personal().team_list()?)).unwrap();
         assert_eq!(list.len(), 1);
@@ -1335,8 +1375,11 @@ mod tests {
         // The remote now has a vault: creating there again is refused and leaves nothing.
         let (_d2, s2) = app().await;
         let before = commits(&s2);
+        let mut with_token = form(&url);
+        with_token.auth = AuthDto::Token;
+        with_token.token = Some("never-saved".into());
         let e = s2
-            .create_team_vault(emitter(), "Again".into(), form(&url))
+            .create_team_vault(emitter(), "Again".into(), with_token)
             .await
             .unwrap_err();
         assert_eq!(e.kind, "NotEmpty", "{e:?}");
@@ -1344,6 +1387,32 @@ mod tests {
         assert_eq!(pending_dirs(&s2), 0);
         assert_eq!(commits(&s2), before);
         assert!(!s2.paths.registry.exists());
+    }
+
+    #[tokio::test]
+    async fn a_token_given_at_create_is_sealed_with_the_team_list_in_one_commit() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let before = commits(&s);
+        let mut f = form(&url);
+        f.auth = AuthDto::Token;
+        f.token = Some("tok-at-create".into());
+        let v = s.create_team_vault(emitter(), "T".into(), f).await.unwrap();
+        assert_eq!(commits(&s), before + 1, "secret and team list together");
+        let reg = Registry::load(&s.paths.registry).unwrap();
+        let Auth::Token { secret } = reg.vaults[0].auth else {
+            panic!("token sign-in saved");
+        };
+        let opened = s
+            .with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys)?))
+            .unwrap();
+        assert_eq!(
+            secrecy::ExposeSecret::expose_secret(&opened),
+            "tok-at-create"
+        );
+        let list = s.with(|u| Ok(u.vaults.personal().team_list()?)).unwrap();
+        assert_eq!(list[0].auth_kind, "token");
+        assert!(!serde_json::to_string(&v).unwrap().contains("tok-at-create"));
     }
 
     #[tokio::test]
@@ -1599,11 +1668,11 @@ mod tests {
         assert!(st.can_rename);
         let o = s.vault_overview(team.id.clone()).unwrap();
         assert_eq!((o.hosts, o.folders), (1, 1));
-        assert!(
-            o.unsynced >= 3,
-            "the edits are not pushed yet: {}",
-            o.unsynced
+        assert_eq!(
+            o.unsynced, 3,
+            "host, folder rename, vault rename: not pushed yet"
         );
+        assert!(o.trusted_head.is_some());
         assert_eq!(o.members.len(), 1);
     }
 
