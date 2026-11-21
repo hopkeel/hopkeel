@@ -33,7 +33,8 @@ impl AppState {
         Ok(())
     }
 
-    /// "Push my version" (M3-R11): needs `confirm`; the admin and history checks are the round's.
+    /// "Push my version" (M3-R11): needs `confirm`, an admin, sync not paused and a rewritten
+    /// history (checked again inside the round).
     pub async fn push_my_version(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
@@ -44,6 +45,8 @@ impl AppState {
         if !confirm {
             return Err(AppError::invalid("confirm pushing your version"));
         }
+        // Refused before the round, so a refusal is the caller's error, not a notice.
+        blocking(self, move |s| s.can_push_mine(id)).await?;
         round(self, emitter, id, Op::PushMine).await
     }
 
@@ -418,6 +421,7 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.kind, "Conflict", "not offered unless rewritten: {e:?}");
+        let events = rec.count();
         // A member who is not an admin (here: not a member at all) is refused.
         let (_d2, b) = app().await;
         let f = b.add_team_vault(emitter(), form(&url)).await.unwrap();
@@ -427,6 +431,11 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.kind, "Forbidden", "{e:?}");
+        assert_eq!(
+            rec.count(),
+            events,
+            "a refusal is the caller's error, not a notice"
+        );
         // The remote is rolled back.
         let old = old.unwrap();
         git(&bare_dir, &["update-ref", "refs/heads/main", &old.0]);
@@ -440,6 +449,15 @@ mod tests {
             Ok(())
         })
         .unwrap();
+        // Paused: refused, nothing pushed.
+        s.set_paused(&vid, true).unwrap();
+        let e = s
+            .push_my_version(rec.clone(), &vid, true)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "Paused");
+        s.set_paused(&vid, false).unwrap();
+        assert_eq!(git(&bare_dir, &["rev-parse", "refs/heads/main"]), old.0);
         assert_eq!(
             s.push_my_version(rec.clone(), &vid, true).await.unwrap(),
             SyncStateDto::UpToDate
@@ -530,5 +548,29 @@ mod tests {
             s.paths.teams.join(id.to_string()).exists(),
             "the clone is kept"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn local_changes_mark_only_team_vaults_and_a_round_marks_nothing() {
+        let (r, url) = bare();
+        let (_d, s) = app().await;
+        let id = team(&s, &url).await;
+        let changed = || s.with(|u| Ok(u.vaults.take_changed())).unwrap();
+        let _ = changed();
+        s.save_host(crate::commands::vaults::tests::host(&id.to_string(), "db"))
+            .unwrap();
+        assert_eq!(changed(), vec![id]);
+        s.save_host(crate::commands::vaults::tests::host(
+            &crate::state::test_support::pv(&s),
+            "mine",
+        ))
+        .unwrap();
+        assert!(changed().is_empty(), "the personal vault does not sync");
+        round(&s, emitter(), id, Op::Background).await.unwrap();
+        assert!(changed().is_empty(), "a round never triggers another");
+        std::fs::remove_dir_all(r.path()).unwrap();
+        set_url(&s, id, "ssh://git@127.0.0.1:1/v.git");
+        round(&s, emitter(), id, Op::Background).await.unwrap();
+        assert!(changed().is_empty(), "nor does an offline one");
     }
 }

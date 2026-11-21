@@ -1234,6 +1234,42 @@ impl AppState {
         })
     }
 
+    /// "Push my version" is offered: an admin of team vault `id` (not read-only), sync not
+    /// paused, and the last round found the remote's history rewritten (M3-R11).
+    pub(crate) fn can_push_mine(&self, id: EntityId) -> Result<()> {
+        let paused = Registry::load(&self.paths.registry)?
+            .get(id)
+            .is_some_and(|e| e.paused);
+        if paused {
+            return Err(AppError::new("Paused", "resume sync for this vault first"));
+        }
+        self.with(|u| {
+            if u.vaults.is_held(id) {
+                return Err(AppError::new("Busy", "this vault is already syncing"));
+            }
+            let o = u
+                .vaults
+                .get(id)
+                .ok_or_else(|| AppError::invalid("unknown vault"))?;
+            if o.vault.read_only() || !is_admin(u, &o.vault) {
+                return Err(AppError::new(
+                    "Forbidden",
+                    "only an admin can push their version",
+                ));
+            }
+            if !matches!(
+                o.last.as_ref().map(|l| &l.state),
+                Some(SyncState::HistoryRewritten)
+            ) {
+                return Err(AppError::new(
+                    "Conflict",
+                    "push your version only when the remote's history was rewritten",
+                ));
+            }
+            Ok(())
+        })
+    }
+
     /// One sync round for team vault `id`: the vault leaves `Vaults` while the network runs (no
     /// lock is held across it), returns to its place, and ids are reconciled (M3-R12). A paused
     /// vault never reaches the network; an unreachable remote is `Offline`, not an error.
@@ -1249,38 +1285,15 @@ impl AppState {
             Registry::load(&s.paths.registry)?
                 .get(id)
                 .cloned()
-                .ok_or_else(|| AppError::invalid("only a team vault syncs here"))
+                // Removed meanwhile (or never a team vault): nothing to tell in the background.
+                .ok_or_else(|| AppError::new("Removed", "only a team vault syncs here"))
         })
         .await?;
+        if op == Op::PushMine {
+            blocking(self, move |s| s.can_push_mine(id)).await?;
+        }
         if e.paused {
             return Ok(Round::of(SyncStateDto::Paused));
-        }
-        if op == Op::PushMine {
-            blocking(self, move |s| {
-                s.with(|u| {
-                    let o = u
-                        .vaults
-                        .get(id)
-                        .ok_or_else(|| AppError::invalid("unknown vault"))?;
-                    if o.vault.read_only() || !is_admin(u, &o.vault) {
-                        return Err(AppError::new(
-                            "Forbidden",
-                            "only an admin can push their version",
-                        ));
-                    }
-                    if !matches!(
-                        o.last.as_ref().map(|l| &l.state),
-                        Some(SyncState::HistoryRewritten)
-                    ) {
-                        return Err(AppError::new(
-                            "Conflict",
-                            "push your version only when the remote's history was rewritten",
-                        ));
-                    }
-                    Ok(())
-                })
-            })
-            .await?;
         }
         let signin = match &e.auth {
             Auth::Agent => Signin::Agent,
@@ -1329,7 +1342,7 @@ impl AppState {
                 let (at, o) = u
                     .vaults
                     .take(id)
-                    .ok_or_else(|| AppError::invalid("unknown vault"))?;
+                    .ok_or_else(|| AppError::new("Removed", "the vault was removed"))?;
                 Ok((at, o, u.keys.clone()))
             })
         })

@@ -1550,6 +1550,25 @@ mod team {
             marco.sync().state,
             SyncState::LocalChangesRefused { .. }
         ));
+        // A second discard with the same stamp keeps the first one's ref.
+        priya.vault.put_host(&prod(), host("One")).unwrap();
+        let one = priya.head();
+        let a = discard_local(&mut priya.vault, &priya.trust, 7)
+            .unwrap()
+            .unwrap();
+        priya.vault.put_host(&prod(), host("Two")).unwrap();
+        let two = priya.head();
+        let b = discard_local(&mut priya.vault, &priya.trust, 7)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (a.as_str(), b.as_str()),
+            ("refs/hopkeel/discarded/7", "refs/hopkeel/discarded/7-1")
+        );
+        let s = GitStore::open(&priya.root).unwrap();
+        assert_eq!(s.get_ref(&a).unwrap(), Some(one));
+        assert_eq!(s.get_ref(&b).unwrap(), Some(two));
+        assert!(!priya.has_host("One") && !priya.has_host("Two"));
     }
 
     pub fn member_added_then_removed_round_trip(w: Where, rt: tokio::runtime::Handle) {
