@@ -1,6 +1,7 @@
 // Device-local tab restore and the General settings. Never the vault: only host ids and quick targets are stored.
 import { create } from "zustand";
 import { LOCAL_DEFAULTS, toLocalSettings, type LocalSettings } from "../features/local/localSettings";
+import { notify } from "../features/notify/store";
 import { isStorableQuick } from "../features/palette/quick";
 import { isThemeSetting, type TermThemeSetting } from "../features/terminal/themes";
 import { useHosts } from "./hosts";
@@ -215,15 +216,53 @@ export function restoreTabs() {
   const keep = saved.tabs.flatMap((t, i): { i: number; r: Restored }[] => {
     if (!all && !t.pinned) return [];
     if (t.kind === "local")
-      return [{ i, r: { target: { hostId: null, quick: null, local: true }, title: LOCAL_TITLE, pinned: t.pinned } }];
+      return [
+        {
+          i,
+          r: {
+            target: { hostId: null, quick: null, local: true },
+            title: LOCAL_TITLE,
+            pinned: t.pinned,
+          },
+        },
+      ];
     if (t.kind === "quick")
-      return [{ i, r: { target: { hostId: null, quick: t.target }, title: t.target, pinned: t.pinned } }];
+      return [
+        {
+          i,
+          r: {
+            target: { hostId: null, quick: t.target },
+            title: t.target,
+            pinned: t.pinned,
+          },
+        },
+      ];
     const h = hosts.get(t.hostId);
-    return h ? [{ i, r: { target: { hostId: h.id, quick: null }, title: h.label, pinned: t.pinned } }] : [];
+    return h
+      ? [
+          {
+            i,
+            r: {
+              target: { hostId: h.id, quick: null },
+              title: h.label,
+              pinned: t.pinned,
+            },
+          },
+        ]
+      : [];
   });
   const ids = useSessions.getState().restore(keep.map((k) => k.r));
   const active = ids[keep.findIndex((k) => k.i === saved.active)];
   if (active) setActive(active);
+  if (ids.length)
+    notify.post({
+      kind: "notice",
+      title: `Restored ${ids.length} tab${ids.length === 1 ? "" : "s"}${connectRestored === "eager" ? "" : " · they connect when you open them"}`,
+      source: "Hopkeel",
+      link: { settings: ["general"] },
+      place: "Settings › General › Restore tabs",
+      actions: [],
+    });
   const { reconnect } = useSessions.getState();
   for (const id of connectRestored === "eager" ? ids : active ? [active] : []) reconnect(id);
   schedule();

@@ -59,6 +59,13 @@ const GLYPHS = {
       <path d="M10.5 2.5v11" />
     </>
   ),
+  // Notifications (title bar): the bell.
+  bell: (
+    <>
+      <path d="M4 11.2V7a4 4 0 0 1 8 0v4.2l1.3 1.4H2.7z" />
+      <path d="M6.6 14.2a1.5 1.5 0 0 0 2.8 0" />
+    </>
+  ),
   settings: (
     <>
       <circle cx="8" cy="8" r="2.5" />

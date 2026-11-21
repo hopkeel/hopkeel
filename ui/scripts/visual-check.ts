@@ -58,6 +58,9 @@ const SCENES: [string, number, number, string?][] = [
   ["status-run", 1400, 820],
   ["status-keys", 1400, 820],
   ["docker-logs", 1400, 820],
+  ["notify-panel", 1400, 820],
+  // The board is 640 wide; the window's minimum is 760, so the real bar needs that.
+  ["notify-empty", 760, 420],
   ["fields", 1400, 820],
   // Task D: Docker images (P104) and the Disk usage card (P105).
   ["images-remote", 1400, 820],
@@ -83,7 +86,7 @@ const SCENES: [string, number, number, string?][] = [
   ["tabs-overflow", 1367, 769],
   ["tabs-overflow", 1024, 700],
   ["tabs-overflow", 900, 700],
-  ["tabs-overflow", 720, 700],
+  ["tabs-overflow", 760, 700],
   ["tabs-overflow-menu", 1367, 769],
   // Task M (A-09): a right-click's context menu on each kind of surface, at the pointer, on whole pixels.
   ["menu-host", 1400, 820],

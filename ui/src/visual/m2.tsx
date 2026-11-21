@@ -12,6 +12,8 @@ import { useRuns, type HostRun } from "../features/snippets/runs";
 import { cancelReconnect } from "../state/reconnect";
 import { setSetting } from "../state/tabs";
 import { requestPaste } from "../features/terminal/pasteGuard";
+import { rememberOs } from "../features/os/osCache";
+import { notify, useNotices, type NoticeInput } from "../features/notify/store";
 import { useSessions, type Session } from "../state/sessions";
 import { markEditorGone, requestEditor, useUi } from "../state/ui";
 
@@ -749,7 +751,118 @@ function terminal(scene: string): Scene {
 }
 
 /** The M2 scene for `scene`, or null for an older board's scene. */
+// ── Notification panel (boards M3NotificationPanel, M3NotificationEmpty) ─────────────────────────────────────────
+const MIN = 60_000;
+function notifyScene(scene: string): Scene {
+  const full = scene === "notify-panel";
+  useNotices.setState({ items: [] });
+  useUi.setState({ railOpen: false });
+  const at = Date.now();
+  const os = (id: string, pretty: string, osId: string) =>
+    rememberOs(id, { id: osId, id_like: [], pretty, kernel: "Linux", arch: "x86_64" }, at);
+  if (full) {
+    os("h-prod-db", "Ubuntu 24.04 LTS", "ubuntu");
+    os("h-staging", "Rocky Linux 9.4", "rocky");
+    os("h-replica", "Debian 12", "debian");
+    os("h-edge", "Alpine 3.20", "alpine");
+  }
+  const prod = st().open({ hostId: "h-prod-db" }, "prod-db");
+  up(prod, ["bastion-eu", "db-jump", "prod-db"]);
+  st().markUp(prod, "backend-notify");
+  if (full) {
+    const stg = st().open({ hostId: "h-staging" }, "staging-web");
+    up(stg, ["jump-stg", "staging-web"]);
+    st().markUp(stg, "backend-stg");
+    const post = (
+      age: number,
+      n: Omit<NoticeInput, "actions" | "link"> & Partial<Pick<NoticeInput, "actions" | "link">>,
+    ) => {
+      const id = notify.post({ actions: [], link: {}, ...n });
+      useNotices.setState((x) => ({ items: x.items.map((i) => (i.id === id ? { ...i, at: at - age * MIN } : i)) }));
+    };
+    const none = () => {};
+    const conflict = (name: string, source: string, hostId: string, age: number, place: string) =>
+      post(age, {
+        kind: "action",
+        title: `${name} already exists`,
+        source,
+        hostId,
+        link: {},
+        place,
+        actions: [
+          { label: "Replace", run: none },
+          { label: "Keep both", primary: true, run: none },
+          { label: "Skip", run: none },
+        ],
+      });
+    conflict("app.4f1c.js", "prod-db", "h-prod-db", 0, "prod-db › Files › /srv/app/releases/2026-11-18");
+    conflict("default.conf", "staging-web", "h-staging", 3, "staging-web › Files › /etc/nginx/conf.d");
+    post(6, {
+      kind: "action",
+      title: "Host key of db-jump changed · blocked",
+      source: "db-replica",
+      hostId: "h-replica",
+      link: {},
+      place: "Hosts › db-jump › Host key",
+      actions: [{ label: "Review key", run: none }],
+    });
+    post(8, {
+      kind: "action",
+      title: "Allow Docker on web-01?",
+      source: "web-01",
+      meta: ["Docker"],
+      link: {},
+      place: "Settings › Extensions › Docker › Where it runs",
+      actions: [
+        { label: "Allow", run: none },
+        { label: "Not here", run: none },
+      ],
+    });
+    const dot = { kind: "notice" } as const;
+    post(1, {
+      ...dot,
+      title: "Download failed: db-dump.sql.gz",
+      source: "prod-db",
+      hostId: "h-prod-db",
+      place: "prod-db › Files › /srv/app/releases › Transfers",
+      actions: [{ label: "Retry db-dump.sql.gz", icon: "retry", run: none }],
+    });
+    post(2, {
+      ...dot,
+      title: "Gave up after 6 tries",
+      source: "edge-proxy",
+      hostId: "h-edge",
+      place: "edge-proxy › closed card",
+      actions: [{ label: "Reconnect edge-proxy", icon: "play", run: none }],
+    });
+    post(4, {
+      ...dot,
+      title: "df -h /srv finished · 1 of 4 hosts failed",
+      source: "Run",
+      glyph: "run",
+      meta: ["4 hosts"],
+      place: "Run tab › df -h /srv › db-replica row",
+      actions: [{ label: "Re-run failed", run: none }],
+    });
+    const old = (age: number, title: string, source: string, extra: Partial<NoticeInput> = {}) => {
+      post(age, { ...dot, title, source, ...extra });
+      useNotices.setState((x) => ({ items: x.items.map((i) => (i.title === title ? { ...i, read: true } : i)) }));
+    };
+    old(10, "Edit synced: app.conf", "prod-db", { hostId: "h-prod-db" });
+    old(24, "Changed on the server since you opened it", "staging-web", { hostId: "h-staging", meta: ["nginx.conf"] });
+    old(38, "Tunnel 15432 → db-replica:5432 stopped: port in use", "bastion-eu", { hostId: "h-edge" });
+    old(52, "Rotate deploy-2024 finished · 1 host not switched", "Keychain", { glyph: "key", meta: ["edge-proxy"] });
+    old(60, "Vault locked", "Hopkeel", { glyph: "lock" });
+    old(120, "Restored 3 tabs · they connect when you open them", "Hopkeel");
+  }
+  return {
+    focus: prod,
+    after: (ready) => when<HTMLElement>(".bell", (b) => (b.click(), when(".np", () => settled(ready)))),
+  };
+}
+
 export function m2Scene(scene: string): Scene | null {
+  if (scene === "notify-panel" || scene === "notify-empty") return notifyScene(scene);
   if (scene.startsWith("tabs-overflow")) return tabsOverflow(scene);
   if (scene === "fields") return fields();
   if (scene === "toasts") return toasts();

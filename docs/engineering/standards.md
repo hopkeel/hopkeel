@@ -511,6 +511,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | Show / hide hidden items | eye / eye with slash | icon, aria-pressed |
   | Show / hide a panel (Views, Rail) | panel-split glyph | icon, aria-pressed (30 px in the title bar) |
   | Settings | gear | icon |
+  | Notifications (title bar) | bell, with the count of action items | icon, `aria-haspopup="dialog"`, 30 px |
   | Rename in place | pencil + dashed underline on the name | the name itself is the control |
   | Delete / remove / discard | — | text (rule 2) |
   | Remove row in a form (env variable, route hop; nothing is lost until Save, P89) | circle-minus | icon, `aria-label` "Remove <name>" |

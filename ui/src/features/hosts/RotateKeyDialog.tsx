@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { commands, type KeySummary, type KeyType } from "../../bindings";
+import { notify } from "../notify/store";
 import { useHosts } from "../../state/hosts";
 import { Confirm, Modal, isKeyType } from "./common";
 import { StepTable, useKeySteps } from "./keySteps";
@@ -19,6 +20,15 @@ export function RotateKeyDialog({ k, onClose }: { k: KeySummary; onClose: () => 
   const { rows, err, running, closable, start, cancel } = useKeySteps(() => {
     void useHosts.getState().refresh();
     void recheckEditorKey();
+    notify.post({
+      kind: "notice",
+      title: `Rotate ${k.label} finished`,
+      source: "Keychain",
+      glyph: "key",
+      link: { tab: "tool:keychain" },
+      place: "Keychain › Rotate result",
+      actions: [],
+    });
   });
 
   return (

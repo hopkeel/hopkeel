@@ -1,14 +1,14 @@
 import type { ReactNode } from "react";
 import { hasTab, useSessions } from "../state/sessions";
 import { toggleRail, useRailShown, useUi } from "../state/ui";
-import { AttentionPill } from "../features/files/Attention";
+import { Bell } from "../features/notify/Bell";
 import { togglePane, usePaneOpen, useSideCtx } from "../features/sidepane/useSidePane";
 import { IS_MAC } from "./platform";
 import { WindowButtons } from "./WindowButtons";
 import { Icon, IconButton } from "./icons";
 
 /**
- * The window's own frame: mark, `children` (the tabs), `right` (pill, rail), then the window buttons.
+ * The window's own frame: mark, `children` (the tabs), `right` (search, bell, views, rail), then the window buttons.
  * A bare data-tauri-drag-region only drags on direct hits, so empty areas carry it and controls stay clickable.
  */
 export function TitleBar({ children, right }: { children?: ReactNode; right?: ReactNode }) {
@@ -34,7 +34,7 @@ export function TitleBar({ children, right }: { children?: ReactNode; right?: Re
   );
 }
 
-/** Right side of the bar: the palette pill and the rail toggle. */
+/** Right side of the bar: the palette pill, the notification bell, and the views and rail toggles. */
 export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const railOpen = useRailShown();
   const editorOpen = useUi((s) => s.editor !== null);
@@ -54,7 +54,7 @@ export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
         Search or connect
         <kbd>{IS_MAC ? "⌘K" : "Ctrl+K"}</kbd>
       </button>
-      {isSession && <AttentionPill ctx={ctx} />}
+      <Bell />
       <IconButton
         icon="panelSplit"
         label="Views"

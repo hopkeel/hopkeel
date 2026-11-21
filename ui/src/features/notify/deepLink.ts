@@ -1,0 +1,42 @@
+import { focusPane, routePaneOf } from "../panes/panes";
+import { addView, setMax, sideCtxFor } from "../sidepane/useSidePane";
+import { setFiles } from "../files/useSftp";
+import { hasTab, useSessions } from "../../state/sessions";
+import { activateTab } from "../../state/tabs";
+import { openExtensionSettings, requestEditor, setActive, useUi } from "../../state/ui";
+
+/** Where a notification's body takes you. On the Hosts tab, `section: "host:<id>"` is that host's editor. A vault link
+ * opens Hosts until the vault views exist. */
+export type DeepLink = {
+  tab?: string;
+  pane?: string;
+  view?: string;
+  path?: string;
+  section?: string;
+  settings?: string[];
+  vault?: {
+    id: string;
+    section: "overview" | "changes" | "activity" | "members" | "settings";
+    change?: string;
+  };
+};
+
+export function openDeepLink(l: DeepLink) {
+  const { tab } = l;
+  if (tab?.startsWith("tool:")) useUi.getState().openTool(tab);
+  else if (tab && hasTab(useSessions.getState().sessions, tab)) {
+    activateTab(tab);
+    if (l.pane) focusPane(tab, l.pane, true);
+    if (l.view) {
+      const sid = routePaneOf(tab) ?? tab;
+      addView(sideCtxFor(tab, useSessions.getState().sessions[sid]), l.view);
+      setMax(tab, null);
+    }
+    if (l.path) setFiles(tab, { path: l.path });
+  } else if (tab === "hosts" || l.vault) setActive("hosts");
+  if (tab === "hosts" && l.section?.startsWith("host:"))
+    requestEditor({ kind: "host", id: l.section.slice(5), folder: [] });
+  const [page, id] = l.settings ?? [];
+  if (page === "extensions") openExtensionSettings(id ?? null);
+  else if (page) useUi.getState().openTool("tool:settings");
+}

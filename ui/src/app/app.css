@@ -426,22 +426,7 @@
   gap: 7px;
   white-space: nowrap;
 }
-/* P23: a transfer waits on a conflict answer. Amber as the PROD chip (board palette). */
-.attn-pill {
-  flex-shrink: 0;
-  height: 26px;
-  padding: 0 10px;
-  border: 1px solid var(--warning-line);
-  border-radius: 13px;
-  background: transparent;
-  color: var(--warning);
-  font: 500 12px var(--font-ui);
-  white-space: nowrap;
-  cursor: pointer;
-}
-.attn-pill:hover {
-  border-color: var(--warning);
-}
+/* P23: a background tab waits on an answer. Amber as the PROD chip (board palette). */
 .tab-attn {
   flex-shrink: 0;
   width: 7px;
@@ -485,7 +470,7 @@
   border-radius: 8px;
   font: 11px var(--font-mono);
 }
-/* A narrow window (down to its 720 px minimum): the pill drops its key hint (still in aria-keyshortcuts and the
+/* A narrow window (down to its 760 px minimum (720 before the bell took its 36 px)): the pill drops its key hint (still in aria-keyshortcuts and the
    palette) so Hosts, the active tab and "+N" keep room. */
 @media (max-width: 899px) {
   .cmd-pill {
@@ -520,7 +505,6 @@
   color: #ffffff;
 }
 .cmd-pill:focus-visible,
-.attn-pill:focus-visible,
 .bar-btn:focus-visible,
 .wc:focus-visible {
   outline-offset: -2px;

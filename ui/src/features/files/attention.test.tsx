@@ -84,7 +84,7 @@ const event = (tab: string, id: string, state: TransferEvent["state"]) =>
     applyTransfer(tab, "batch", { id, label: "current", dir: "Up", state }, "/srv/app/releases", "deploy@prod-db"),
   );
 
-it("a background tab's conflict never asks over the active tab; its tab shows the dot", async () => {
+it("pill_is_gone_and_background_tab_dot_stays: a background tab's conflict never asks over the active tab", async () => {
   event(other, "x1", conflict);
   // Its Files view is mounted (hidden with its tab), so only the active-tab rule keeps the dialog away.
   act(() => addView(sideCtxFor(other, useSessions.getState().sessions[other]), "core.files"));
@@ -93,29 +93,41 @@ it("a background tab's conflict never asks over the active tab; its tab shows th
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(screen.getByRole("tab", { name: /ops@edge/ })).toHaveAttribute("aria-description", "Waiting for your answer");
   expect(screen.getByRole("tab", { name: /prod-db/ })).not.toHaveAttribute("aria-description");
-  // The pill is for the active tab only.
-  expect(screen.queryByRole("button", { name: /needs? an answer/ })).toBeNull();
+  // The M2 pill is gone; the bell counts it instead.
+  expect(document.querySelector(".attn-pill")).toBeNull();
+  expect(screen.queryByRole("button", { name: /transfers? needs? an answer/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Notifications, 1 need an answer" })).toBeInTheDocument();
 });
 
-it("the active tab's conflict with the pane closed shows the pill; clicking it opens Files and the dialog", async () => {
+it("the active tab's conflict with the pane closed waits in the panel; its body opens Files and the dialog", async () => {
   event(prod, "x1", conflict);
   event(prod, "x2", conflict);
   render(<Shell />);
   expect(screen.queryByRole("dialog")).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "2 transfers need an answer" }));
+  await userEvent.click(screen.getByRole("button", { name: "Notifications, 2 need an answer" }));
+  const panel = screen.getByRole("dialog", { name: "Notifications" });
+  // Answering from the panel resolves the transfer, and its item leaves once the transfer moves on.
+  await userEvent.click(within(panel).getAllByRole("button", { name: "Keep both" })[0] as HTMLElement);
+  expect(commands.transferResolve).toHaveBeenCalledWith("x2", "KeepBoth", false);
+  event(prod, "x2", { type: "Running", data: { done: 0, total: 2 } });
+  expect(screen.getByRole("button", { name: "Notifications, 1 need an answer" })).toBeInTheDocument();
+  await userEvent.click(within(panel).getByRole("button", { name: /^current already exists/ }));
   expect(useSidePane.getState().tabs[prod]?.open).toBe(true);
-  const dlg = await screen.findByRole("dialog");
-  expect(within(dlg).getByRole("heading")).toHaveTextContent(
+  expect(await screen.findByRole("heading", { name: /deploy@prod-db: .* already exists/ })).toHaveTextContent(
     "deploy@prod-db: /srv/app/releases/current already exists",
   );
-  expect(screen.queryByRole("button", { name: /need an answer/ })).toBeNull();
 });
 
-it("the pill is hidden while Files cannot serve the focused pane (P52)", () => {
+it("a conflict answered elsewhere leaves the panel; a failed transfer is a notice with Retry", async () => {
   event(prod, "x1", conflict);
-  useSessions.setState((s) => ({ sessions: { ...s.sessions, [prod]: { ...s.sessions[prod]!, state: "connecting" } } }));
   render(<Shell />);
-  expect(screen.queryByRole("button", { name: /needs? an answer/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "Notifications, 1 need an answer" })).toBeInTheDocument();
+  event(prod, "x1", { type: "Done", data: { skipped: [] } });
+  expect(screen.getByRole("button", { name: "Notifications, none need an answer" })).toBeInTheDocument();
+  event(prod, "x3", { type: "Failed", data: "lost" });
+  await userEvent.click(screen.getByRole("button", { name: /^Notifications/ }));
+  await userEvent.click(screen.getByRole("button", { name: "Retry current" }));
+  expect(commands.transferResume).toHaveBeenCalledWith("x3");
 });
 
 it("closing a tab with live transfers asks, then cancels them and closes", async () => {
