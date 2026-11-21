@@ -264,9 +264,9 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
     }
     // Checked from object headers before anything inflates an incoming file.
     for c in store.range(trust.trusted_head.as_ref(), &tip)? {
-        if store.oversized(&c)?.is_some() {
+        if let Some(path) = store.oversized(&c)? {
             return Ok(SyncOutcome {
-                unverified: vec![(c, Reason::ManifestMismatch)],
+                unverified: vec![(c, Reason::TooLarge { path })],
                 ..SyncOutcome::new(SyncState::WaitingForReview { unverified: 1 })
             });
         }

@@ -506,6 +506,13 @@ pub fn endorse_refusal(
             person: name_of(&hp, m.person),
         }));
     }
+    // U becomes trusted for the team only with every parent trusted: one only this device
+    // accepted (and nobody endorsed) would leave the endorse vouching for nothing.
+    for p in store.parents(u)? {
+        if !is_trusted(&p) {
+            return Ok(Some(Reason::UntrustedParent));
+        }
+    }
     Ok(None)
 }
 

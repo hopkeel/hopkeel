@@ -30,11 +30,20 @@ pub enum Reason {
     UnknownDevice,
     ParentsMismatch,
     ManifestMismatch,
-    OutsideGrants { person: String, path: String },
+    OutsideGrants {
+        person: String,
+        path: String,
+    },
     PolicyByNonAdmin,
     UntrustedParent,
     BadAnchor,
-    AccessChangedSince { person: String },
+    AccessChangedSince {
+        person: String,
+    },
+    /// Holds a file over the vault's size cap: never read, so never judged or applied.
+    TooLarge {
+        path: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -566,7 +575,7 @@ impl<'a> Judge<'a> {
 }
 
 /// Security-relevant changes in `id` against its first parent: per path, the field names that
-/// matter (never values). Hosts and folder settings: `hostname`, `port`, `jump`, `proxy`,
+/// matter (never values). Hosts and folder settings: `hostname`, `port`, `username`, `jump`, `proxy`,
 /// `identity`; tunnels: where they lead; known hosts, identities and keys: any field; anything
 /// under `.hopkeel/`: any top-level key. A file
 /// that does not parse on either side is listed with no fields (treat the whole file as changed).
@@ -574,7 +583,7 @@ pub fn security_relevant(
     store: &dyn VaultStore,
     id: &ChangeId,
 ) -> Result<Vec<(String, Vec<String>)>> {
-    const HOST: &[&str] = &["hostname", "port", "jump", "proxy", "identity"];
+    const HOST: &[&str] = &["hostname", "port", "username", "jump", "proxy", "identity"];
     const TUNNEL: &[&str] = &[
         "host",
         "folder",

@@ -982,7 +982,7 @@ mod team {
     /// `p` endorses `u` for the team through the review API (Task 16).
     pub fn endorse(p: &mut Peer, u: &ChangeId) -> ChangeId {
         match review::endorse(&mut p.vault, &mut p.trust, u, &*p.dev.ks, &p.conflicts).unwrap() {
-            Endorsed::Made(e) => e,
+            Endorsed::Made { id, .. } => id,
             Endorsed::Refused(r) => panic!("endorse refused: {r:?}"),
         }
     }
@@ -1343,7 +1343,15 @@ mod team {
             SyncState::WaitingForReview { unverified: 1 },
             "{o:?}"
         );
-        assert_eq!(o.unverified, vec![(big, Reason::ManifestMismatch)]);
+        assert_eq!(
+            o.unverified,
+            vec![(
+                big,
+                Reason::TooLarge {
+                    path: "hosts/prod/big.toml".into()
+                }
+            )]
+        );
         assert!(!marco.root.join("hosts/prod/big.toml").exists());
     }
 
@@ -1506,7 +1514,25 @@ mod team {
             review::endorse_check(&priya.vault, &priya.trust, &u, &*priya.dev.ks).unwrap(),
             None
         );
-        let e = endorse(&mut priya, &u);
+        // Not applied here yet: the endorse applies it from the last fetch, with no network, and
+        // hands back that local round.
+        let made = review::endorse(
+            &mut priya.vault,
+            &mut priya.trust,
+            &u,
+            &*priya.dev.ks,
+            &priya.conflicts,
+        )
+        .unwrap();
+        let Endorsed::Made {
+            id: e,
+            applied: Some(local),
+        } = made
+        else {
+            panic!("{made:?}")
+        };
+        assert!(local.applied.contains(&u), "{local:?}");
+        assert_eq!(local.pushed, 0, "nothing pushed by the endorse itself");
         let st = priya.vault.store().unwrap();
         assert_eq!(st.parents(&e).unwrap(), vec![u.clone()]);
         assert!(st.changed_paths(Some(&u), &e).unwrap().is_empty());
@@ -1578,21 +1604,177 @@ mod team {
     }
 
     /// A change holding a file too large for a vault never blanks the review: it is listed unread
-    /// and can't be endorsed.
+    /// (`TooLarge`) and can't be endorsed, and while it is in the fetch no other change can be
+    /// accepted either (no round gets past it).
     pub fn oversized_incoming_change_is_listed_unread(w: Where, rt: tokio::runtime::Handle) {
         let (mut priya, _marco) = team(&w, &rt);
+        let before = outside_edit(&w, &rt);
         let big = vec![b'a'; hopkeel_core::store::MAX_FILE_BYTES + 1];
         let u = outside_files(&w, &rt, &[("snippets/big.toml", big)]);
         let _ = priya.sync();
+        let too_large = Reason::TooLarge {
+            path: "snippets/big.toml".into(),
+        };
         assert_eq!(
             review::pending(&priya.vault, &priya.trust).unwrap(),
-            vec![(u.clone(), Reason::ManifestMismatch)]
+            vec![(u.clone(), too_large.clone())]
         );
         let diff = review::change_diff(priya.vault.store().unwrap(), &u).unwrap();
         assert_eq!(diff[0].file_diff, "file too large to show");
         assert_eq!(
             review::endorse_check(&priya.vault, &priya.trust, &u, &*priya.dev.ks).unwrap(),
-            Some(Reason::ManifestMismatch)
+            Some(too_large.clone())
+        );
+        assert_eq!(
+            review::endorse_check(&priya.vault, &priya.trust, &before, &*priya.dev.ks).unwrap(),
+            Some(too_large)
+        );
+        let head = priya.head();
+        let r = review::accept_change(
+            &mut priya.vault,
+            &mut priya.trust,
+            &before,
+            &*priya.dev.ks,
+            &priya.conflicts,
+        );
+        assert!(matches!(r, Err(CoreError::Forbidden(_))), "{r:?}");
+        assert!(priya.trust.accepted.is_empty());
+        assert_eq!(priya.head(), head);
+    }
+
+    /// U stacked on P, which this device only accepted: the team doesn't trust P, so an endorse of
+    /// U would vouch for nothing; refused until P is endorsed.
+    pub fn endorse_refused_for_change_stacked_on_an_only_accepted_parent(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, _marco) = team(&w, &rt);
+        let p = outside_edit(&w, &rt);
+        let u = outside(&w, &rt, "hosts/prod/db.toml", |t| {
+            String::from_utf8(t.unwrap())
+                .unwrap()
+                .replace("db.example.com", "db2.example.com")
+                .into_bytes()
+        });
+        let _ = priya.sync();
+        let _ = review::accept_change(
+            &mut priya.vault,
+            &mut priya.trust,
+            &p,
+            &*priya.dev.ks,
+            &priya.conflicts,
+        )
+        .unwrap();
+        assert_eq!(
+            review::endorse_check(&priya.vault, &priya.trust, &u, &*priya.dev.ks).unwrap(),
+            Some(Reason::UntrustedParent)
+        );
+        let r = review::endorse(
+            &mut priya.vault,
+            &mut priya.trust,
+            &u,
+            &*priya.dev.ks,
+            &priya.conflicts,
+        )
+        .unwrap();
+        assert_eq!(r, Endorsed::Refused(Reason::UntrustedParent));
+        let _ = endorse(&mut priya, &p);
+        assert_eq!(
+            review::endorse_check(&priya.vault, &priya.trust, &u, &*priya.dev.ks).unwrap(),
+            None,
+            "P is endorsed now"
+        );
+    }
+
+    /// Escalation: an outside change G grants Marco editor of snippets/; Priya accepts it and
+    /// builds M on it; S edits a snippet on top. Marco accepts G (M then verifies for him), and his
+    /// endorse of S is refused: the team doesn't trust G, so his grant there counts for nothing.
+    pub fn endorse_after_accepting_a_grant_is_refused(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let me = marco.dev.ks.person();
+        let g = outside(&w, &rt, ".hopkeel/access.toml", |t| {
+            let mut a = String::from_utf8(t.unwrap()).unwrap();
+            a.push_str(&format!(
+                "\n[[grant]]\nperson = \"{me}\"\narea = \"snippets/\"\nlevel = \"editor\"\n"
+            ));
+            a.into_bytes()
+        });
+        let _ = priya.sync();
+        let _ = review::accept_change(
+            &mut priya.vault,
+            &mut priya.trust,
+            &g,
+            &*priya.dev.ks,
+            &priya.conflicts,
+        )
+        .unwrap();
+        priya.edit("Db", |h| h.port = Some(2200));
+        let o = priya.sync();
+        assert_eq!(o.pushed, 1, "{o:?}");
+        let m = priya.head();
+        let s = outside_files(&w, &rt, &[("snippets/x.toml", b"body = \"ls\"\n".to_vec())]);
+        let _ = marco.sync();
+        let _ = review::accept_change(
+            &mut marco.vault,
+            &mut marco.trust,
+            &g,
+            &*marco.dev.ks,
+            &marco.conflicts,
+        )
+        .unwrap();
+        assert_eq!(
+            marco.trust.trusted_head.as_ref(),
+            Some(&m),
+            "M verifies for him now"
+        );
+        let r = review::endorse_check(&marco.vault, &marco.trust, &s, &*marco.dev.ks).unwrap();
+        assert!(r.is_some(), "the endorse would rest on his accepted grant");
+        let r = review::endorse(
+            &mut marco.vault,
+            &mut marco.trust,
+            &s,
+            &*marco.dev.ks,
+            &marco.conflicts,
+        )
+        .unwrap();
+        assert!(matches!(r, Endorsed::Refused(_)), "{r:?}");
+    }
+
+    /// AccessChangedSince: U forks before Priya revokes Marco's prod/ access and is merged on the
+    /// forge after it. Under U's own base Marco may write it; under the head he no longer may.
+    pub fn endorse_refused_when_access_changed_since(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let t = priya.head();
+        priya.vault.put_access(&[]).unwrap();
+        let o = priya.sync();
+        assert_eq!(o.pushed, 1, "{o:?}");
+        let r_head = priya.head();
+        let d = TempDir::new().unwrap();
+        let root = d.path().join("c");
+        let r = remote(&w, "priya", &rt);
+        let mut s = r.clone_into(&root).unwrap();
+        s.fast_forward(&r_head).unwrap();
+        s.reset_to(&t).unwrap();
+        let rel = "hosts/prod/web.toml";
+        let web = std::fs::read_to_string(root.join(rel))
+            .unwrap()
+            .replace("web.example.com", "forge.example.com");
+        std::fs::write(root.join(rel), &web).unwrap();
+        let u = s
+            .commit(&[PathBuf::from(rel)], "old branch edit", None)
+            .unwrap();
+        s.reset_to(&r_head).unwrap();
+        let files = BTreeMap::from([(rel.to_string(), Some(web.into_bytes()))]);
+        let merged = s
+            .commit_merge(&u, &files, "Merge pull request #2", None)
+            .unwrap();
+        assert_eq!(r.push(&s, &merged, None).unwrap(), PushOutcome::Pushed);
+        let _ = marco.sync();
+        assert_eq!(marco.trust.trusted_head.as_ref(), Some(&r_head));
+        let name = marco.dev.ks.device_name().to_owned();
+        assert_eq!(
+            review::endorse_check(&marco.vault, &marco.trust, &u, &*marco.dev.ks).unwrap(),
+            Some(Reason::AccessChangedSince { person: name })
         );
     }
 
@@ -2602,6 +2784,18 @@ scenario!(
 scenario!(
     oversized_incoming_change_is_listed_unread,
     oversized_incoming_change_is_listed_unread_on_gitea
+);
+scenario!(
+    endorse_refused_for_change_stacked_on_an_only_accepted_parent,
+    endorse_refused_for_change_stacked_on_an_only_accepted_parent_on_gitea
+);
+scenario!(
+    endorse_after_accepting_a_grant_is_refused,
+    endorse_after_accepting_a_grant_is_refused_on_gitea
+);
+scenario!(
+    endorse_refused_when_access_changed_since,
+    endorse_refused_when_access_changed_since_on_gitea
 );
 scenario!(
     diff_never_contains_secret_values,

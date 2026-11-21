@@ -17,7 +17,7 @@ use crate::{CoreError, Result};
 /// The incoming changes not trusted on this device, oldest first, each with why. Judged afresh
 /// from the last fetch (`trust` is not changed); empty when nothing was fetched or the remote's
 /// history was rewritten (the round reports that). A change holding a file too large for a vault
-/// is listed unread (`ManifestMismatch`), as the round reports it, and nothing after it is judged.
+/// is listed unread (`TooLarge`), as the round reports it, and nothing after it is judged.
 pub fn pending(v: &Vault, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>> {
     let store = v.git()?;
     let Some(tip) = store.get_ref(INCOMING)? else {
@@ -28,13 +28,26 @@ pub fn pending(v: &Vault, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>>
             return Ok(vec![]);
         }
     }
-    for c in store.range(trust.trusted_head.as_ref(), &tip)? {
-        if store.oversized(&c)?.is_some() {
-            return Ok(vec![(c, Reason::ManifestMismatch)]);
-        }
+    if let Some((c, path)) = too_large(v, trust)? {
+        return Ok(vec![(c, Reason::TooLarge { path })]);
     }
     let a = advance(store, &mut trust.clone(), &tip)?;
     Ok(if a.rewritten { vec![] } else { a.unverified })
+}
+
+/// The first change since the trusted head in the last fetch that holds a file too large for a
+/// vault, with that file. While there is one, no round gets past it: nothing fetched is applied.
+pub fn too_large(v: &Vault, trust: &TrustState) -> Result<Option<(ChangeId, String)>> {
+    let store = v.git()?;
+    let Some(tip) = store.get_ref(INCOMING)? else {
+        return Ok(None);
+    };
+    for c in store.range(trust.trusted_head.as_ref(), &tip)? {
+        if let Some(path) = store.oversized(&c)? {
+            return Ok(Some((c, path)));
+        }
+    }
+    Ok(None)
 }
 
 /// `u` is on the local branch (accepted and applied, or trusted).
@@ -47,8 +60,9 @@ pub fn applied(v: &Vault, u: &ChangeId) -> Result<bool> {
 }
 
 /// The engine's view of the remote with no network: `fetch` answers the last fetched tip and a
-/// push is "offline", so a round only applies what this device now trusts.
-struct Local;
+/// push is "offline", so a round only applies what this device now trusts (offline first: an
+/// accept takes effect from the last fetch while the server can't be reached).
+pub struct Local;
 
 fn no_network() -> CoreError {
     CoreError::Io(std::io::Error::other("not pushed: applying locally"))
@@ -90,6 +104,11 @@ pub fn accept_change(
     conflicts_dir: &Path,
 ) -> Result<SyncOutcome> {
     known(v.git_mut()?, u)?;
+    if let Some((_, path)) = too_large(v, trust)? {
+        return Err(CoreError::Forbidden(format!(
+            "a newer change holds a file too large for a vault ({path}); nothing fetched can be applied until it is removed"
+        )));
+    }
     accept(trust, u);
     apply_local(v, trust, signer, conflicts_dir)
 }
@@ -124,8 +143,12 @@ fn known(store: &GitStore, u: &ChangeId) -> Result<()> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[must_use]
 pub enum Endorsed {
-    /// The endorse change, on the local branch, to be pushed by the next round.
-    Made(ChangeId),
+    /// The endorse change, on the local branch, to be pushed by the next round that reaches the
+    /// server; `applied` is the local round that first brought U onto the branch, if one ran.
+    Made {
+        id: ChangeId,
+        applied: Option<SyncOutcome>,
+    },
     /// Not made: the team would not verify it (or `u` builds on a change still untrusted here).
     Refused(Reason),
 }
@@ -146,13 +169,9 @@ pub fn endorse_check(
     known(store, u)?;
     let tip = store.get_ref(INCOMING)?;
     let head = store.head()?;
-    // Nothing reads a file too large for a vault: such a change can only be left alone.
-    for t in [&tip, &head].into_iter().flatten() {
-        for c in store.range(trust.trusted_head.as_ref(), t)? {
-            if store.oversized(&c)?.is_some() && store.is_ancestor(&c, u)? {
-                return Ok(Some(Reason::ManifestMismatch));
-            }
-        }
+    // Nothing reads a file too large for a vault, and no round gets past one: leave it alone.
+    if let Some((_, path)) = too_large(v, trust)? {
+        return Ok(Some(Reason::TooLarge { path }));
     }
     let e = v.endorse_manifest(u, signer, &endorse_summary(u))?;
     let tips: Vec<ChangeId> = [head.clone(), tip.clone()].into_iter().flatten().collect();
@@ -194,10 +213,11 @@ pub fn endorse(
         return Ok(Endorsed::Refused(r));
     }
     accept(trust, u);
-    if !applied(v, u)? {
-        // Its state is the next round's to report; only whether U is now applied matters here.
-        let _ = apply_local(v, trust, signer, conflicts_dir)?;
-    }
+    let applied_now = if applied(v, u)? {
+        None
+    } else {
+        Some(apply_local(v, trust, signer, conflicts_dir)?)
+    };
     let store = v.git()?;
     let head = store
         .head()?
@@ -208,7 +228,10 @@ pub fn endorse(
         ));
     }
     let e = v.endorse_manifest(u, signer, &endorse_summary(u))?;
-    Ok(Endorsed::Made(v.commit_endorse(&e, signer)?))
+    Ok(Endorsed::Made {
+        id: v.commit_endorse(&e, signer)?,
+        applied: applied_now,
+    })
 }
 
 /// How one file changed.
@@ -228,6 +251,8 @@ pub struct FieldRow {
     pub after: String,
     pub changed: bool,
     pub security: bool,
+    /// A secret reference: `before` / `after` read only "sealed" / "changed".
+    pub sealed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -238,6 +263,15 @@ pub struct FileDiff {
     pub rows: Vec<FieldRow>,
     /// Changed lines only, `-` then `+`; a sealed blob reads "sealed blob changed".
     pub file_diff: String,
+}
+
+/// Every age file starts with this; such bytes are a sealed blob wherever they sit.
+const AGE_HEADER: &[u8] = b"age-encryption.org/";
+
+/// A secret reference shown only as "sealed" / "changed". An identity's `auth.key` names a key
+/// entity (shown by name), not a sealed value.
+fn hidden(k: &[String]) -> bool {
+    is_secret_ref(k) && k != ["auth", "key"]
 }
 
 /// What change `id` did against its first parent, per file, with no secret value and no
@@ -278,7 +312,8 @@ pub fn change_diff(store: &dyn VaultStore, id: &ChangeId) -> Result<Vec<FileDiff
                 .map(|b| String::from_utf8(b.clone()).ok())
                 .unwrap_or(Some(String::new()))
         };
-        let (rows, file_diff) = if path.ends_with(".age") {
+        let sealed = |b: &Option<Vec<u8>>| b.as_ref().is_some_and(|b| b.starts_with(AGE_HEADER));
+        let (rows, file_diff) = if path.ends_with(".age") || sealed(&before) || sealed(&after) {
             let what = match change {
                 FileChange::Added => "sealed blob added",
                 FileChange::Removed => "sealed blob removed",
@@ -355,7 +390,7 @@ fn field_rows(before: &str, after: &str, sec: Option<&Vec<String>>) -> Vec<Field
         .map(|k| {
             let (x, y) = (bf.get(k), af.get(k));
             let changed = x != y;
-            let (before, after) = if is_secret_ref(k) {
+            let (before, after) = if hidden(k) {
                 let sealed = |v: Option<&toml::Value>| v.map_or("", |_| "sealed").to_owned();
                 (
                     sealed(x),
@@ -379,6 +414,7 @@ fn field_rows(before: &str, after: &str, sec: Option<&Vec<String>>) -> Vec<Field
                 after,
                 changed,
                 security,
+                sealed: hidden(k),
             }
         })
         .collect()
