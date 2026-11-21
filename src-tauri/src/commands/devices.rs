@@ -4,28 +4,31 @@
 //! device can't open what is sealed from then on.
 //!
 //! Pairing goes through the personal vault's remote; the code never leaves the new device but by
-//! the user typing it. The new device (`start_pairing`) clones the remote into a swept `pending-`
-//! directory and pushes its request; the existing device (`find_pairing`) finds the request the
-//! typed code checks and shows its compare words; Approve (`approve_pairing`, bound to the digest
-//! of the request the user compared) adds the device to every vault the person belongs to, pushes,
-//! and only once the personal vault's push has landed writes the approval naming its own device
-//! and signing-key fingerprint. The new device (`pairing_status`) shows that, and only after the
-//! user confirms it (`confirm_pairing`) does it trust the clone, pinned to exactly that fingerprint
-//! as the anchor's signer (the invite's pin path), take its person from the members file, and
-//! make the clone its personal vault.
+//! the user typing it. The new device starts from the start screen (`start_pairing`): its keys
+//! are made in memory only, never with a recovery key of its own; it clones the remote into a
+//! swept `pending-` directory and pushes its request. Any current device of the person
+//! (`find_pairing`) finds the request the typed code checks and shows its compare words; Approve
+//! (`approve_pairing`, bound to the digest of the request the user compared) adds the device to
+//! every vault the person belongs to, pushes, and only once the personal vault's push has landed
+//! writes the approval naming its own device and signing-key fingerprint. The new device
+//! (`pairing_status`) shows that, and only after the user confirms it (`confirm_pairing`) does it
+//! trust anything: the history verifies from its genesis anchor (that signer is the pin), and the
+//! change adding this device must be signed by exactly the confirmed key, a device of the same
+//! person. Then its key store is written for that person with their recovery recipient, and the
+//! clone becomes its personal vault. Cancelled or expired, it is back at the start screen.
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use hopkeel_core::change::Signer;
-use hopkeel_core::crypto::KeyStore;
+use hopkeel_core::crypto::{KeyStore, PendingDevice};
 use hopkeel_core::invite;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::pairing::{self, Approval, Found, PairDevice, PairingCode, PairingKey};
 use hopkeel_core::store::{GitStore, VaultStore};
 use hopkeel_core::sync::transport::ApprovedSlot;
 use hopkeel_core::sync::{self as engine, GitRemote, SyncProvider, SyncState};
-use secrecy::ExposeSecret;
+use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use specta::Type;
 use ssh_key::HashAlg;
@@ -33,6 +36,7 @@ use tauri::{AppHandle, State};
 
 use super::members::{progress, ReencryptEvent, ReencryptPhase, RotateItemDto};
 use super::session::AppEmitter;
+use super::vault::AppStatus;
 use super::vaults::{check_form, remove_under, AddVaultForm, Signin, SyncStateDto};
 use crate::error::{AppError, Result};
 use crate::registry::{Auth, Entry, Registry};
@@ -70,8 +74,10 @@ struct Held {
     key: Arc<PairingKey>,
 }
 
-/// The new device's pairing in progress.
+/// The new device's pairing in progress. Nothing of it is on disk but the clone: its keys become
+/// a key store only once paired.
 struct Mine {
+    pending: PendingDevice,
     /// The clone of the personal vault's remote (`teams/pending-…`, swept at unlock).
     dir: PathBuf,
     vault: EntityId,
@@ -190,11 +196,11 @@ pub struct ListedVaultDto {
     pub ca_pem: Option<String>,
 }
 
-/// This device's request payload.
-fn this_device(k: &KeyStore) -> Result<PairDevice> {
+/// The pairing device's request payload.
+fn this_device(k: &PendingDevice) -> Result<PairDevice> {
     Ok(PairDevice {
-        id: k.device(),
-        name: k.device_name().to_owned(),
+        id: k.id(),
+        name: k.name().to_owned(),
         os: std::env::consts::OS.to_owned(),
         age: k.age_recipient().to_string(),
         ssh: k
@@ -228,36 +234,6 @@ impl AppState {
                 )
             })?;
         Ok((pid, e))
-    }
-
-    /// Only the device that signed the personal vault's anchor can approve for now: a new device
-    /// pins exactly the approver's fingerprint as the anchor's signer (the invite's pin path), so
-    /// any other approval would stop it at `PinMismatch` after every vault took the device.
-    fn may_approve(&self) -> Result<()> {
-        self.with(|u| {
-            let me = u.keys.public_key().fingerprint(HashAlg::Sha256).to_string();
-            let o = u
-                .vaults
-                .get(u.vaults.personal().id())
-                .ok_or_else(|| AppError::not_found("the personal vault"))?;
-            let head = o
-                .trust
-                .as_ref()
-                .and_then(|t| t.trusted_head.clone())
-                .ok_or_else(|| AppError::new("Conflict", "sync your personal vault first"))?;
-            let store = o
-                .vault
-                .store()
-                .ok_or_else(|| AppError::not_found("the personal vault's history"))?;
-            let signer = hopkeel_core::verify::first_use(store, &head, None)?.anchor_signer;
-            if signer.as_deref() != Some(me.as_str()) {
-                return Err(AppError::new(
-                    "Conflict",
-                    "Approve this from the device you first set up your personal vault on",
-                ));
-            }
-            Ok(())
-        })
     }
 
     /// This person's devices, as the personal vault lists them (this one always included).
@@ -420,12 +396,7 @@ impl AppState {
         code: String,
     ) -> Result<Vec<PairingRequestDto>> {
         let code = PairingCode::parse(&code)?;
-        let (pid, e) = blocking(self, |s| {
-            let r = s.personal_remote()?;
-            s.may_approve()?;
-            Ok(r)
-        })
-        .await?;
+        let (pid, e) = blocking(self, |s| s.personal_remote()).await?;
         let signin = self.signin_of(&e.auth).await?;
         let ctx = self
             .transport(
@@ -597,11 +568,7 @@ impl AppState {
         }
         let device = held.device.clone();
         let em = emitter.clone();
-        let added = blocking(self, move |s| {
-            s.may_approve()?;
-            s.add_device_everywhere(em, &device)
-        })
-        .await;
+        let added = blocking(self, move |s| s.add_device_everywhere(em, &device)).await;
         let (pid, mut vaults) = match added {
             Ok(x) => x,
             Err(e) => {
@@ -658,30 +625,42 @@ impl AppState {
         .await
     }
 
-    /// New device: clones the personal vault's remote and pushes a pairing request (its public
-    /// keys, name, OS and time, checked by the code). Only on a fresh device: a personal vault
-    /// holding nothing, with no remote and no team vaults.
+    /// New device, from the start screen ("Pair this device"): makes this device's keys in memory
+    /// (sealed under `passphrase`; no recovery key is made, ever), clones the personal vault's
+    /// remote and pushes a pairing request (its public keys, name, OS and time, checked by the
+    /// code). Nothing is written but the clone (a swept `pending-` directory) until paired.
     pub async fn start_pairing(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
+        passphrase: String,
+        device_name: String,
         form: AddVaultForm,
     ) -> Result<PairingStartedDto> {
+        let passphrase = SecretString::from(passphrase);
+        super::vault::check_new_passphrase(&passphrase)?;
+        let name = device_name.trim().to_owned();
+        if name.is_empty() {
+            return Err(AppError::invalid("device name is required"));
+        }
+        if self.app_status() != AppStatus::Setup {
+            return Err(AppError::new(
+                "Conflict",
+                "Pair this device only on a new install: this one is already set up",
+            ));
+        }
         let (url, signin, ca) = check_form(form)?;
-        blocking(self, |s| {
-            let reg = Registry::load(&s.paths.registry)?;
-            s.with(|u| {
-                let p = u.vaults.personal();
-                if !p.entity_ids().is_empty()
-                    || !reg.vaults.is_empty()
-                    || u.vaults.iter().count() > 1
-                {
-                    return Err(AppError::new(
-                        "Conflict",
-                        "Pair this device only on a new install: this one already has a vault",
-                    ));
-                }
-                Ok(())
-            })
+        if matches!(signin, Signin::Identity(_)) {
+            return Err(AppError::invalid(
+                "a new device signs in with the ssh agent, a token or the credential helper",
+            ));
+        }
+        // scrypt (sealing the device key): on the blocking pool (RS-11).
+        let pending = blocking(self, move |_| {
+            #[cfg(test)]
+            let p = PendingDevice::new_with_work_factor(&passphrase, &name, 1);
+            #[cfg(not(test))]
+            let p = PendingDevice::new(&passphrase, &name);
+            Ok(p?)
         })
         .await?;
         let helper = ApprovedSlot::default();
@@ -693,19 +672,18 @@ impl AppState {
             .teams
             .join(format!("pending-{}", EntityId::new()));
         let d = dir.clone();
-        let res = blocking(self, move |s| {
-            let keys = s.with(|u| Ok(u.keys.clone()))?;
+        let res = blocking(self, move |_| {
             let remote = GitRemote::new(ctx);
-            let cloned = engine::clone_remote(&remote, &d, Some(&keys.public_key()))?;
+            let cloned = engine::clone_remote(&remote, &d, Some(&pending.public_key()))?;
             let code = PairingCode::generate();
             // scrypt: on the blocking pool (RS-11).
             let key = code.key()?;
-            let (name, bytes) = pairing::request(&this_device(&keys)?, &key, now())?;
+            let (name, bytes) = pairing::request(&this_device(&pending)?, &key, now())?;
             remote.push_ref(&cloned.store, &name, &bytes)?;
-            Ok((cloned.vault, code, key, name, bytes))
+            Ok((pending, cloned.vault, code, key, name, bytes))
         })
         .await;
-        let (vault, code, key, request, bytes) = match res {
+        let (pending, vault, code, key, request, bytes) = match res {
             Ok(x) => x,
             Err(e) => {
                 remove_under(&self.paths.teams, &dir);
@@ -722,6 +700,7 @@ impl AppState {
             expires: secs(expires),
         };
         let old = guard(&self.pairings.mine).replace(Mine {
+            pending,
             dir,
             vault,
             url,
@@ -762,6 +741,7 @@ impl AppState {
             )
         };
         if now() >= expires {
+            self.drop_pairing(&request);
             return Ok(PairingStatusDto::Expired);
         }
         let ctx = self
@@ -781,8 +761,8 @@ impl AppState {
             Ok((approval, refs.iter().any(|(n, _)| *n == req)))
         })
         .await?;
-        let mut m = guard(&self.pairings.mine);
-        let Some(m) = m.as_mut().filter(|m| m.request == request) else {
+        let mut mine = guard(&self.pairings.mine);
+        let Some(m) = mine.as_mut().filter(|m| m.request == request) else {
             return Err(AppError::not_found("pairing"));
         };
         Ok(match approval {
@@ -793,18 +773,33 @@ impl AppState {
                     fingerprint: a.fingerprint,
                 }
             }
-            None if !present => PairingStatusDto::Expired,
+            None if !present => {
+                drop(mine);
+                self.drop_pairing(&request);
+                PairingStatusDto::Expired
+            }
             None => PairingStatusDto::Waiting,
         })
     }
 
+    /// Expired or gone: the pairing ends and the device is back at the start screen.
+    fn drop_pairing(&self, request: &str) {
+        let mut mine = guard(&self.pairings.mine);
+        if mine.as_ref().is_some_and(|m| m.request == request) {
+            if let Some(m) = mine.take() {
+                remove_under(&self.paths.teams, &m.dir);
+            }
+        }
+    }
+
     /// New device, after the user confirmed "Approved by <name> · <fingerprint>" matches that
-    /// device's Settings › Devices: fetches, verifies the history from an anchor signed by exactly
-    /// that fingerprint (else `PinMismatch`, nothing changes), reads this device's person from the
-    /// members file, and makes the clone the personal vault: this device's key store takes that
-    /// person and recovery recipient, and the personal vault syncs with the remote. The vault it
-    /// replaces is kept aside under `vaults/personal-before-pairing-…`. Returns the team vaults the
-    /// personal vault lists, to sign in to (M3-R13).
+    /// device's Settings › Devices: fetches and verifies the history from its genesis anchor (the
+    /// anchor's signer pinned, as for any trust setup), then requires that the change adding this
+    /// device is signed by exactly the confirmed key, a device of the same person
+    /// (`pairing::approved_in`); otherwise `PinMismatch` and nothing is written. Then this
+    /// device's key store is written for that person with their recovery recipient (it never had
+    /// one of its own), the clone becomes the personal vault and syncs with the remote, and the app
+    /// is unlocked. Returns the team vaults the personal vault lists, to sign in to (M3-R13).
     pub async fn confirm_pairing(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
@@ -816,7 +811,7 @@ impl AppState {
                 "confirm the fingerprint matches the other device first",
             ));
         }
-        let (dir, vault, url, signin, ca, helper) = {
+        let (dir, vault, url, signin, ca, helper, me, me_key) = {
             let m = guard(&self.pairings.mine);
             let m = m.as_ref().ok_or_else(|| AppError::not_found("pairing"))?;
             match &m.approval {
@@ -836,60 +831,64 @@ impl AppState {
                 m.signin.clone(),
                 m.ca.clone(),
                 m.helper.clone(),
+                m.pending.id(),
+                m.pending.public_key(),
             )
         };
         let ctx = self
             .transport(emitter, &url, &signin, ca.clone(), true, &helper)
             .await?;
         let d = dir.clone();
-        let (trust, person, recovery) = blocking(self, move |s| {
+        let approver = fingerprint.clone();
+        let (trust, person, recovery) = blocking(self, move |_| {
             let pin_failed = |e: AppError| AppError::new("PinMismatch", e.message);
-            let me = s.with(|u| Ok(u.keys.clone()))?;
             let mut store = GitStore::open(&d)?;
             GitRemote::new(ctx).fetch(&mut store)?;
             let tip = store
                 .get_ref(hopkeel_core::sync::INCOMING)?
                 .ok_or_else(|| AppError::not_found("the personal vault"))?;
-            let fu = hopkeel_core::verify::first_use(&store, &tip, Some(&me.public_key()))?;
+            let fu = hopkeel_core::verify::first_use(&store, &tip, Some(&me_key))?;
+            // The genesis anchor's signer is the vault's pin, as for any trust setup.
+            let anchor = fu.anchor_signer.clone().ok_or_else(|| {
+                pin_failed(AppError::new(
+                    "Forbidden",
+                    "the vault's anchor names no device",
+                ))
+            })?;
             let mut trust =
-                invite::pin_trust(vault, &fu, &fingerprint).map_err(|e| pin_failed(e.into()))?;
+                invite::pin_trust(vault, &fu, &anchor).map_err(|e| pin_failed(e.into()))?;
             let out = engine::checkout_trusted(&mut store, &mut trust)?;
             let head = trust
                 .trusted_head
                 .clone()
-                .filter(|_| out.state != SyncState::HistoryRewritten);
-            let head = head.ok_or_else(|| {
-                pin_failed(AppError::new(
-                    "Forbidden",
-                    "this vault's history isn't signed by the device that approved",
-                ))
-            })?;
-            let policy = engine::policy_at(&store, &head)?;
-            let (m, _) = policy
-                .device_by_key(&me.public_key())
-                .filter(|(_, d)| d.id == me.device())
+                .filter(|_| out.state != SyncState::HistoryRewritten)
                 .ok_or_else(|| {
-                    AppError::new(
-                        "Conflict",
-                        "the personal vault doesn't list this device yet: approve it again",
-                    )
+                    pin_failed(AppError::new(
+                        "Forbidden",
+                        "this vault's history doesn't verify from its anchor",
+                    ))
                 })?;
-            Ok((trust, m.id, m.recovery.clone()))
+            // The reverse check: added by exactly the device the user confirmed.
+            let (person, recovery) = pairing::approved_in(&store, &head, me, &me_key, &approver)
+                .map_err(|e| pin_failed(e.into()))?;
+            Ok((trust, person, recovery))
         })
         .await?;
+        let pending = guard(&self.pairings.mine)
+            .take()
+            .ok_or_else(|| AppError::not_found("pairing"))?
+            .pending;
         blocking(self, move |s| {
-            s.become_paired(dir, trust, person, &recovery, url, signin, ca)
+            s.become_paired(dir, trust, person, &recovery, pending, url, signin, ca)
         })
         .await?;
-        if let Some(m) = guard(&self.pairings.mine).take() {
-            remove_under(&self.paths.teams, &m.dir);
-        }
         guard(&self.helper_creds).insert(vault, helper);
         blocking(self, |s| s.listed_team_vaults()).await
     }
 
-    /// Makes the verified clone at `dir` the personal vault and this device its person's. Before
-    /// the key store changes, a failure puts the old personal vault back and unlocks it again.
+    /// Makes the verified clone at `dir` the personal vault and writes this device's key store for
+    /// `person`, then unlocks. Only from the start screen. If the key store can't be written, the
+    /// clone is moved back and the device stays at the start screen.
     #[expect(
         clippy::too_many_arguments,
         reason = "one call site; each is a distinct input"
@@ -900,36 +899,30 @@ impl AppState {
         trust: hopkeel_core::verify::TrustState,
         person: EntityId,
         recovery: &str,
+        pending: PendingDevice,
         url: String,
         signin: Signin,
         ca: Option<String>,
     ) -> Result<()> {
         let _writer = guard(&self.key_file_lock);
-        let keys = self.with(|u| Ok(u.keys.clone()))?;
-        // Closed before the directories move (an open repository can't be renamed on Windows).
-        drop(guard(&self.inner).take());
-        let aside = self
-            .paths
-            .teams
-            .join(format!("personal-before-pairing-{}", EntityId::new()));
-        let swapped = std::fs::rename(&self.paths.vault, &aside).and_then(|()| {
-            std::fs::rename(&dir, &self.paths.vault).inspect_err(|_| {
-                let _ = std::fs::rename(&aside, &self.paths.vault);
-            })
-        });
-        let adopted = swapped.map_err(AppError::from).and_then(|()| {
-            keys.adopt(&self.paths.keys, person, recovery)
-                .map_err(AppError::from)
-                .inspect_err(|_| {
-                    let _ = std::fs::rename(&self.paths.vault, &dir);
-                    let _ = std::fs::rename(&aside, &self.paths.vault);
-                })
-        });
-        let new_keys = match adopted {
+        if self.app_status() != AppStatus::Setup {
+            remove_under(&self.paths.teams, &dir);
+            return Err(AppError::new("Conflict", "Hopkeel is already set up"));
+        }
+        // A vault a failed setup left behind is kept aside, never overwritten.
+        if self.paths.vault.exists() {
+            let aside = self
+                .paths
+                .teams
+                .join(format!("personal-before-pairing-{}", EntityId::new()));
+            std::fs::rename(&self.paths.vault, &aside)?;
+        }
+        std::fs::rename(&dir, &self.paths.vault)?;
+        let new_keys = match KeyStore::create_paired(&self.paths.keys, pending, person, recovery) {
             Ok(k) => k,
             Err(e) => {
-                self.reopen(keys)?;
-                return Err(e);
+                remove_under(&self.paths.teams, &self.paths.vault);
+                return Err(e.into());
             }
         };
         trust.save(&self.paths.trust)?;
@@ -1031,16 +1024,21 @@ pub async fn revoke_device(
     blocking(state.inner(), move |s| s.revoke_device(emitter, &id)).await
 }
 
-/// New device: clone the personal vault's remote and push the pairing request.
+/// New device, from the start screen: make device keys (no recovery key), clone the personal
+/// vault's remote and push the pairing request.
 #[tauri::command]
 #[specta::specta]
 pub async fn start_pairing(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
+    passphrase: String,
+    device_name: String,
     form: AddVaultForm,
 ) -> Result<PairingStartedDto> {
     let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
-    state.start_pairing(emitter, form).await
+    state
+        .start_pairing(emitter, passphrase, device_name, form)
+        .await
 }
 
 #[tauri::command]
@@ -1111,6 +1109,7 @@ pub async fn listed_team_vaults(state: State<'_, Arc<AppState>>) -> Result<Vec<L
 mod tests {
     use super::*;
     use crate::commands::members::{AccessRuleDto, LevelDto};
+    use crate::commands::vault::AppStatus;
     use crate::commands::vaults::tests::{app, bare, emitter, form, host};
     use hopkeel_core::policy::Role;
     use secrecy::SecretString;
@@ -1142,6 +1141,30 @@ mod tests {
             .public_key()
             .fingerprint(HashAlg::Sha256)
             .to_string()
+    }
+
+    const PASS: &str = "correct horse battery";
+
+    /// A fresh install at the start screen (nothing set up).
+    fn fresh() -> (tempfile::TempDir, Arc<AppState>) {
+        let (d, s) = crate::state::test_support::state();
+        (d, Arc::new(s))
+    }
+
+    /// The pairing device's id and fingerprint, while it pairs.
+    fn pending(s: &AppState) -> (EntityId, String) {
+        let m = guard(&s.pairings.mine);
+        let p = &m.as_ref().unwrap().pending;
+        (
+            p.id(),
+            p.public_key().fingerprint(HashAlg::Sha256).to_string(),
+        )
+    }
+
+    async fn start(s: &Arc<AppState>, url: &str) -> PairingStartedDto {
+        s.start_pairing(emitter(), PASS.into(), "b-laptop".into(), form(url))
+            .await
+            .unwrap()
     }
 
     fn personal_id(s: &AppState) -> EntityId {
@@ -1182,7 +1205,7 @@ mod tests {
         round(&a, emitter(), personal_id(&a), Op::SyncNow)
             .await
             .unwrap();
-        let (db, b) = app().await;
+        let (db, b) = fresh();
         World {
             _rp: rp,
             _rt: rt,
@@ -1198,7 +1221,7 @@ mod tests {
 
     /// `b` starts pairing; Ana types the code and finds the one request.
     async fn found(w: &World) -> (PairingStartedDto, PairingRequestDto) {
-        let started = w.b.start_pairing(emitter(), form(&w.purl)).await.unwrap();
+        let started = start(&w.b, &w.purl).await;
         let mut f =
             w.a.find_pairing(emitter(), started.code.to_lowercase())
                 .await
@@ -1235,8 +1258,8 @@ mod tests {
         assert_eq!((started.code.len(), &started.code[3..4]), (7, " "));
         assert_eq!(req.words, started.words, "both devices show the same words");
         assert_eq!(req.words.len(), 6);
-        assert_eq!(req.fingerprint, fp_of(&w.b));
-        assert_eq!(req.name, keys(&w.b).device_name());
+        assert_eq!(req.fingerprint, pending(&w.b).1);
+        assert_eq!(req.name, "b-laptop");
         assert_eq!(
             w.b.pairing_status(emitter()).await.unwrap(),
             PairingStatusDto::Waiting
@@ -1305,14 +1328,13 @@ mod tests {
         // Unlock again on the new device: the key store kept the person.
         drop(kb);
         w.b.lock().await.unwrap();
-        w.b.unlock("correct horse battery".into()).unwrap();
+        w.b.unlock(PASS.into()).unwrap();
         assert_eq!(keys(&w.b).person(), ka.person());
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn paired_device_lists_team_vaults_from_personal_vault() {
         let w = world().await;
-        assert!(w.b.listed_team_vaults().unwrap().is_empty());
         let listed = paired(&w).await;
         assert_eq!(
             listed
@@ -1331,7 +1353,7 @@ mod tests {
     async fn new_device_requires_approver_fingerprint_confirm() {
         let w = world().await;
         let (_, req) = found(&w).await;
-        let before = (personal_id(&w.b), keys(&w.b).person());
+        assert_eq!(w.b.app_status(), AppStatus::Setup);
         let e =
             w.b.confirm_pairing(emitter(), fp_of(&w.a), true)
                 .await
@@ -1360,7 +1382,11 @@ mod tests {
                 .await
                 .unwrap_err();
         assert_eq!(e.kind, "Conflict", "{e:?}");
-        assert_eq!((personal_id(&w.b), keys(&w.b).person()), before);
+        assert_eq!(
+            w.b.app_status(),
+            AppStatus::Setup,
+            "nothing trusted or written"
+        );
         w.b.confirm_pairing(emitter(), fp_of(&w.a), true)
             .await
             .unwrap();
@@ -1413,7 +1439,7 @@ mod tests {
             (before.0 + 1, before.1 + 1)
         );
         let me = keys(&w.a).person();
-        let b_dev = keys(&w.b).device();
+        let b_dev = pending(&w.b).0;
         let tid = crate::state::parse_id(&w.tid).unwrap();
         for vid in [personal_id(&w.a), tid] {
             let has =
@@ -1454,7 +1480,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn wrong_code_finds_nothing() {
         let w = world().await;
-        let started = w.b.start_pairing(emitter(), form(&w.purl)).await.unwrap();
+        let started = start(&w.b, &w.purl).await;
         let wrong = if started.code.starts_with('A') {
             "BBBBBB"
         } else {
@@ -1536,8 +1562,9 @@ mod tests {
         ben.set_personal_remote(emitter(), form(&purl))
             .await
             .unwrap();
-        let (_dp, phone) = app().await;
-        let started = phone.start_pairing(emitter(), form(&purl)).await.unwrap();
+        let (_dp, phone) = fresh();
+        let started = start(&phone, &purl).await;
+        let phone_dev = pending(&phone).0;
         let req = ben
             .find_pairing(emitter(), started.code)
             .await
@@ -1570,7 +1597,7 @@ mod tests {
         assert_eq!(ben_row.devices, 2);
         // Ben revokes the phone: the same rule, and the push goes through.
         let r = ben
-            .revoke_device(emitter(), &keys(&phone).device().to_string())
+            .revoke_device(emitter(), &phone_dev.to_string())
             .unwrap();
         let team = r.vaults.iter().find(|v| v.vault_id == t.id).unwrap();
         assert_eq!(team.waiting, 1, "{team:?}");
@@ -1592,18 +1619,77 @@ mod tests {
         assert_eq!(ben_row.devices, 1);
     }
 
-    /// A device that was itself paired can't approve yet (C2): refused before anything is
-    /// committed, never a late `PinMismatch` on the new device.
+    /// Any current device of the person may approve: Ben's laptop (itself paired from Ana's
+    /// first device) approves a third device, which trusts it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn only_the_anchor_device_approves() {
+    async fn a_second_device_approves() {
         let w = world().await;
         paired(&w).await;
-        let (_dc, c) = app().await;
-        let started = c.start_pairing(emitter(), form(&w.purl)).await.unwrap();
-        let before = commits(&w.b.paths.vault);
-        let e = w.b.find_pairing(emitter(), started.code).await.unwrap_err();
-        assert_eq!(e.kind, "Conflict", "{e:?}");
-        assert_eq!(commits(&w.b.paths.vault), before);
+        let (_dc, c) = fresh();
+        let started = start(&c, &w.purl).await;
+        let req =
+            w.b.find_pairing(emitter(), started.code)
+                .await
+                .unwrap()
+                .remove(0);
+        let done =
+            w.b.approve_pairing(emitter(), req.request_id, req.digest, true)
+                .await
+                .unwrap();
+        assert!(done.approved, "{done:?}");
+        assert_eq!(
+            c.pairing_status(emitter()).await.unwrap(),
+            PairingStatusDto::Approved {
+                name: "b-laptop".into(),
+                fingerprint: fp_of(&w.b)
+            }
+        );
+        c.confirm_pairing(emitter(), fp_of(&w.b), true)
+            .await
+            .unwrap();
+        assert_eq!(keys(&c).person(), keys(&w.a).person());
+        assert_eq!(personal_id(&c), personal_id(&w.a));
+    }
+
+    /// A paired device never makes a recovery key: nothing is written while it pairs, and it ends
+    /// with the person's recovery recipient. Cancel returns it to the start screen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_paired_device_never_makes_a_recovery_key() {
+        let w = world().await;
+        let rec = w.b.paths.keys.join("recovery.pub");
+        let started = start(&w.b, &w.purl).await;
+        assert_eq!(w.b.app_status(), AppStatus::Setup);
+        assert!(!rec.exists() && !w.b.paths.keys.join("device.age").exists());
+        w.b.cancel_pairing(emitter()).await.unwrap();
+        assert_eq!(
+            w.b.app_status(),
+            AppStatus::Setup,
+            "back to the start screen"
+        );
+        assert!(guard(&w.b.pairings.mine).is_none());
+        assert!(w
+            .a
+            .find_pairing(emitter(), started.code)
+            .await
+            .unwrap()
+            .is_empty());
+        paired(&w).await;
+        assert_eq!(w.b.app_status(), AppStatus::Unlocked);
+        assert_eq!(
+            std::fs::read_to_string(&rec).unwrap().trim(),
+            keys(&w.a).recovery_recipient().to_string()
+        );
+        assert_eq!(
+            keys(&w.b).recovery_recipient().to_string(),
+            keys(&w.a).recovery_recipient().to_string()
+        );
+        // Pairing is refused once set up.
+        let e =
+            w.b.start_pairing(emitter(), PASS.into(), "x".into(), form(&w.purl))
+                .await
+                .err()
+                .unwrap();
+        assert_eq!(e.kind, "Conflict");
     }
 
     /// An expired request, and its approval, are deleted from the remote by the next find.
@@ -1612,8 +1698,9 @@ mod tests {
         let w = world().await;
         let code = PairingCode::generate();
         let key = code.key().unwrap();
+        let dev = PendingDevice::new_with_work_factor(&SecretString::from("p"), "old", 1).unwrap();
         let (name, bytes) =
-            pairing::request(&this_device(&keys(&w.b)).unwrap(), &key, now() - 601).unwrap();
+            pairing::request(&this_device(&dev).unwrap(), &key, now() - 601).unwrap();
         let approved = pairing::approval(&key, &bytes, "x", &fp_of(&w.a)).unwrap();
         let ctx = hopkeel_core::sync::transport::TransportCtx {
             url: hopkeel_core::sync::transport::RemoteUrl::parse(&w.purl).unwrap(),

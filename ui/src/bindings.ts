@@ -242,8 +242,11 @@ export const commands = {
 	renameDevice: (id: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_device", { id, name }, options),
 	/**  Revokes one of this person's devices (never this one); returns what to rotate. */
 	revokeDevice: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<RevokedDto>("revoke_device", { id }, options),
-	/**  New device: clone the personal vault's remote and push the pairing request. */
-	startPairing: (form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<PairingStartedDto>("start_pairing", { form }, options),
+	/**
+	 *  New device, from the start screen: make device keys (no recovery key), clone the personal
+	 *  vault's remote and push the pairing request.
+	 */
+	startPairing: (passphrase: string, deviceName: string, form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<PairingStartedDto>("start_pairing", { passphrase, deviceName, form }, options),
 	pairingStatus: (options?: InvokeOptions) => __TAURI_INVOKE<PairingStatusDto>("pairing_status", undefined, options),
 	/**  New device: the user confirmed the approver's fingerprint; trust and become paired. */
 	confirmPairing: (fingerprint: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ListedVaultDto[]>("confirm_pairing", { fingerprint, confirm }, options),

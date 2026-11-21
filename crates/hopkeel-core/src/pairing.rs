@@ -17,8 +17,11 @@ use sha2::{Digest, Sha256};
 use ssh_key::rand_core::{OsRng, RngCore};
 use zeroize::Zeroizing;
 
+use crate::change::extract;
 use crate::keybundle::{age_key, check_name, ssh_fp};
 use crate::model::EntityId;
+use crate::store::{ChangeId, VaultStore};
+use crate::sync::policy_at;
 use crate::{CoreError, Result};
 
 /// A request is good for this long after its `time`.
@@ -346,6 +349,54 @@ pub fn read_approval(key: &PairingKey, req: &[u8], bytes: &[u8]) -> Option<Appro
             name: b.name,
             fingerprint: b.fingerprint,
         })
+}
+
+/// The new device's reverse check (M3-R15), on history already verified from its genesis anchor
+/// up to the trusted `head`: the change that first lists this device (`me`, `me_key`) in a members
+/// file must be a single-parent change signed by the key whose fingerprint is `approver` (what the
+/// user confirmed), and that key must be a device of the same person in the policy before it.
+/// Returns that person's id and recovery recipient at `head`. Anything else is `Forbidden`.
+pub fn approved_in(
+    store: &dyn VaultStore,
+    head: &ChangeId,
+    me: EntityId,
+    me_key: &ssh_key::PublicKey,
+    approver: &str,
+) -> Result<(EntityId, String)> {
+    let stop = || {
+        CoreError::Forbidden(
+            "this device wasn't added by the device you confirmed. Don't use this vault: start pairing again".into(),
+        )
+    };
+    let listed = |c: &ChangeId| -> Result<Option<(EntityId, String)>> {
+        let p = policy_at(store, c)?;
+        Ok(p.device_by_key(me_key)
+            .filter(|(_, d)| d.id == me)
+            .map(|(m, _)| (m.id, m.recovery.clone())))
+    };
+    for c in store.range(None, head)? {
+        let Some((person, _)) = listed(&c)? else {
+            continue;
+        };
+        let parents = store.parents(&c)?;
+        let [parent] = parents.as_slice() else {
+            return Err(stop());
+        };
+        let signed = extract(&store.message(&c)?)
+            .and_then(Result::ok)
+            .ok_or_else(stop)?;
+        let before = policy_at(store, parent)?;
+        let key = before
+            .member(person)
+            .filter(|_| signed.manifest.person == person)
+            .and_then(|m| m.devices.iter().find(|d| d.id == signed.manifest.device))
+            .and_then(|d| ssh_key::PublicKey::from_openssh(&d.ssh).ok())
+            .filter(|k| k.fingerprint(ssh_key::HashAlg::Sha256).to_string() == approver)
+            .ok_or_else(stop)?;
+        signed.verify_signature(&key).map_err(|_| stop())?;
+        return listed(head)?.filter(|(p, _)| *p == person).ok_or_else(stop);
+    }
+    Err(stop())
 }
 
 #[cfg(test)]

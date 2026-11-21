@@ -112,7 +112,7 @@ const RECENT_MAX: usize = 20;
 /// Same rule as the setup screen.
 const MIN_PASSPHRASE: usize = 12;
 
-fn check_new_passphrase(p: &SecretString) -> Result<()> {
+pub(crate) fn check_new_passphrase(p: &SecretString) -> Result<()> {
     if p.expose_secret().chars().count() < MIN_PASSPHRASE {
         return Err(AppError::invalid(format!(
             "the passphrase needs at least {MIN_PASSPHRASE} characters"

@@ -13,6 +13,7 @@ use hopkeel_core::crypto::KeyStore;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::policy::Role;
 use hopkeel_core::ssh::chain::identity_auth;
+use hopkeel_core::ssh::known_hosts::KnownHosts;
 use hopkeel_core::ssh::{ConnLog, ResolvedAuth};
 use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
 use hopkeel_core::sync::transport::{
@@ -661,9 +662,19 @@ impl AppState {
                     }
                     _ => return Err(AppError::invalid("an ssh remote needs ssh sign-in")),
                 }
-                let known = blocking(self, |s| s.known_hosts()).await?;
+                // Before setup (a device pairing) nothing can be pinned: the user's known_hosts
+                // only, strictly.
+                let unlocked = guard(&self.inner).is_some();
+                let known = blocking(self, move |s| {
+                    if unlocked {
+                        s.known_hosts()
+                    } else {
+                        Ok(KnownHosts::new(vec![], s.paths.known_hosts.clone())?)
+                    }
+                })
+                .await?;
                 // A background round never asks: strict host keys, no passphrase or code prompts.
-                if !prompt {
+                if !prompt || !unlocked {
                     return Ok(TransportCtx {
                         ssh: Some(Arc::new(dial_strict(hop, &known).await?)),
                         url: parsed,

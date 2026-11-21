@@ -1015,3 +1015,61 @@ fn rename_and_revoke_own_device_reseal_and_list_rotations() {
     );
     assert_verifies(&t.v, &t.priya.ks);
 }
+
+/// The new device's reverse check: the change adding it is signed by the confirmed device of the
+/// same person; anything else stops.
+#[test]
+fn pairing_reverse_check_names_the_approving_device() {
+    use hopkeel_core::pairing::approved_in;
+    use ssh_key::HashAlg;
+    let mut t = team();
+    let phone = dev("priya-phone");
+    t.v.add_own_device(&pair_dev(&phone), &|_, _| {}).unwrap();
+    let h = head(&t.v);
+    let fp = |d: &Dev| d.ks.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let store = t.v.store().unwrap();
+    let pk = phone.ks.public_key();
+    assert_eq!(
+        approved_in(store, &h, phone.ks.device(), &pk, &fp(&t.priya)).unwrap(),
+        (
+            t.priya.ks.person(),
+            t.priya.ks.recovery_recipient().to_string()
+        )
+    );
+    for wrong in [fp(&t.marco), fp(&phone)] {
+        let e = approved_in(store, &h, phone.ks.device(), &pk, &wrong).unwrap_err();
+        assert_eq!(e.kind(), "Forbidden");
+    }
+    // Not listed at all.
+    let other = dev("x");
+    assert!(approved_in(
+        store,
+        &h,
+        other.ks.device(),
+        &other.ks.public_key(),
+        &fp(&t.priya)
+    )
+    .is_err());
+    // A change by another key (Marco) writing a device into Priya's file: stopped whoever the
+    // user confirmed.
+    drop(t.v);
+    let (mut v, _) = Vault::open_clone(t.d.path(), Some(t.marco.ks.clone()), Some(&h)).unwrap();
+    let evil = dev("evil");
+    let mut m = v.policy().member(t.priya.ks.person()).unwrap().clone();
+    m.devices.push(Device {
+        id: evil.ks.device(),
+        name: "evil".into(),
+        age: evil.ks.age_recipient().to_string(),
+        ssh: evil.ks.public_key().to_openssh().unwrap(),
+        added: 1,
+        added_by: None,
+    });
+    v.put_members(&m).unwrap();
+    let h2 = head(&v);
+    let store = v.store().unwrap();
+    let ek = evil.ks.public_key();
+    for who in [fp(&t.marco), fp(&t.priya)] {
+        let e = approved_in(store, &h2, evil.ks.device(), &ek, &who).unwrap_err();
+        assert_eq!(e.kind(), "Forbidden");
+    }
+}

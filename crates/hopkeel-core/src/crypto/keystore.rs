@@ -275,6 +275,110 @@ fn fresh(
     })
 }
 
+/// Writes a new key store's three files into `dir`, refusing if any exists. Every file is
+/// published with hard_link, which fails instead of overwriting, so a concurrent create that lost
+/// the race cannot clobber the winner. device.age goes last (it is the commit point); on failure
+/// only the files linked here are removed.
+fn write_new(dir: &Path, recovery: &[u8], pub_toml: &[u8], device_age: &[u8]) -> Result<()> {
+    refuse_symlink(dir)?;
+    for n in [DEVICE_FILE, PUB_FILE, RECOVERY_FILE] {
+        let p = dir.join(n);
+        if p.symlink_metadata().is_ok() {
+            return Err(CoreError::Conflict(format!(
+                "{} already exists",
+                p.display()
+            )));
+        }
+    }
+    let mut b = fs::DirBuilder::new();
+    b.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+    b.create(dir)?;
+    // shortcut: needs a filesystem with hard links (not FAT/exFAT).
+    let names = [RECOVERY_FILE, PUB_FILE, DEVICE_FILE];
+    let tmps: Vec<PathBuf> = names.iter().map(|n| tmp_for(dir, n)).collect();
+    let mut linked = vec![];
+    let res = (|| -> std::io::Result<()> {
+        write_tmp(&tmps[0], recovery)?;
+        write_tmp(&tmps[1], pub_toml)?;
+        write_tmp(&tmps[2], device_age)?;
+        for (t, n) in tmps.iter().zip(names) {
+            fs::hard_link(t, dir.join(n))?;
+            linked.push(dir.join(n));
+        }
+        sync_dir(dir)
+    })();
+    for t in &tmps {
+        let _ = fs::remove_file(t);
+    }
+    if let Err(e) = res {
+        for l in linked {
+            let _ = fs::remove_file(l);
+        }
+        return Err(e.into());
+    }
+    Ok(())
+}
+
+/// A new device's keys while it pairs (M3-R15): made in memory, `device.age` already sealed under
+/// the passphrase (which is not kept), and written as a key store only once paired
+/// (`KeyStore::create_paired`). It belongs to no person yet, and no recovery key is made for it.
+/// No `Debug`: it holds private keys.
+pub struct PendingDevice {
+    id: EntityId,
+    name: String,
+    identity: Identity,
+    ssh: ssh_key::PrivateKey,
+    device_age: Vec<u8>,
+}
+
+impl PendingDevice {
+    /// Fresh device keys, sealed under `passphrase` with age's default scrypt work factor.
+    pub fn new(passphrase: &SecretString, name: &str) -> Result<PendingDevice> {
+        Self::new_inner(passphrase, name, None)
+    }
+
+    /// Test-only (feature `test-kdf`), see `KeyStore::create_with_work_factor`.
+    #[cfg(feature = "test-kdf")]
+    pub fn new_with_work_factor(
+        passphrase: &SecretString,
+        name: &str,
+        log_n: u8,
+    ) -> Result<PendingDevice> {
+        Self::new_inner(passphrase, name, Some(log_n))
+    }
+
+    fn new_inner(
+        passphrase: &SecretString,
+        name: &str,
+        log_n: Option<u8>,
+    ) -> Result<PendingDevice> {
+        // The person in `pub_toml` is a placeholder: `create_paired` writes the real one.
+        let f = fresh(name, EntityId::new(), passphrase, log_n)?;
+        Ok(PendingDevice {
+            id: f.id,
+            name: name.to_owned(),
+            identity: f.identity,
+            ssh: f.ssh,
+            device_age: f.device_age,
+        })
+    }
+
+    pub fn id(&self) -> EntityId {
+        self.id
+    }
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    pub fn age_recipient(&self) -> Recipient {
+        self.identity.to_public()
+    }
+    pub fn public_key(&self) -> ssh_key::PublicKey {
+        self.ssh.public_key().clone()
+    }
+}
+
 impl KeyStore {
     /// `dirs::data_dir()/hopkeel/device/`, outside any vault.
     pub fn default_dir() -> Option<PathBuf> {
@@ -308,53 +412,16 @@ impl KeyStore {
         name: &str,
         log_n: Option<u8>,
     ) -> Result<(KeyStore, RecoveryKey)> {
-        refuse_symlink(dir)?;
-        for n in [DEVICE_FILE, PUB_FILE, RECOVERY_FILE] {
-            let p = dir.join(n);
-            if p.symlink_metadata().is_ok() {
-                return Err(CoreError::Conflict(format!(
-                    "{} already exists",
-                    p.display()
-                )));
-            }
-        }
-        let mut b = fs::DirBuilder::new();
-        b.recursive(true);
-        #[cfg(unix)]
-        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
-        b.create(dir)?;
-
         let person = EntityId::new();
         let f = fresh(name, person, passphrase, log_n)?;
         let recovery = RecoveryKey(Identity::generate());
         let rec_pub = recovery.recipient();
-
-        // Every file is published with hard_link, which fails instead of overwriting, so a
-        // concurrent create that lost the race cannot clobber the winner. device.age goes last
-        // (it is the commit point); on failure we remove only the files we linked.
-        // shortcut: needs a filesystem with hard links (not FAT/exFAT).
-        let names = [RECOVERY_FILE, PUB_FILE, DEVICE_FILE];
-        let tmps: Vec<PathBuf> = names.iter().map(|n| tmp_for(dir, n)).collect();
-        let mut linked = vec![];
-        let res = (|| -> std::io::Result<()> {
-            write_tmp(&tmps[0], rec_pub.to_string().as_bytes())?;
-            write_tmp(&tmps[1], f.pub_toml.as_bytes())?;
-            write_tmp(&tmps[2], &f.device_age)?;
-            for (t, n) in tmps.iter().zip(names) {
-                fs::hard_link(t, dir.join(n))?;
-                linked.push(dir.join(n));
-            }
-            sync_dir(dir)
-        })();
-        for t in &tmps {
-            let _ = fs::remove_file(t);
-        }
-        if let Err(e) = res {
-            for l in linked {
-                let _ = fs::remove_file(l);
-            }
-            return Err(e.into());
-        }
+        write_new(
+            dir,
+            rec_pub.to_string().as_bytes(),
+            f.pub_toml.as_bytes(),
+            &f.device_age,
+        )?;
         Ok((
             KeyStore {
                 id: f.id,
@@ -366,6 +433,42 @@ impl KeyStore {
             },
             recovery,
         ))
+    }
+
+    /// A paired device's key store (M3-R15): `pending`'s keys, for `person`, with that person's
+    /// `recovery` recipient read from the verified personal vault. No recovery key is made here
+    /// or ever was for this device. Refuses if `dir/device.age` exists.
+    pub fn create_paired(
+        dir: &Path,
+        pending: PendingDevice,
+        person: EntityId,
+        recovery: &str,
+    ) -> Result<KeyStore> {
+        let recovery: Recipient = recovery.trim().parse().map_err(|_| {
+            CoreError::InvalidKey("the recovery key is not an age public key".into())
+        })?;
+        let pub_toml = toml::to_string(&PubFile {
+            device_id: pending.id,
+            person_id: Some(person),
+            name: pending.name.clone(),
+            age_recipient: pending.identity.to_public().to_string(),
+            ssh_public_key: pending.ssh.public_key().to_openssh().map_err(crypto)?,
+        })
+        .map_err(|e| CoreError::Parse(e.to_string()))?;
+        write_new(
+            dir,
+            recovery.to_string().as_bytes(),
+            pub_toml.as_bytes(),
+            &pending.device_age,
+        )?;
+        Ok(KeyStore {
+            id: pending.id,
+            person,
+            name: pending.name,
+            identity: pending.identity,
+            ssh: pending.ssh,
+            recovery,
+        })
     }
 
     /// Decrypt `dir/device.age`. Read-only; see the module docs for the error mapping.
@@ -572,39 +675,6 @@ impl KeyStore {
         })
     }
 
-    /// A paired device joins its person (M3-R15): `device.pub.toml` takes `person` and
-    /// `recovery.pub` that person's recovery recipient, read from the verified personal vault. The
-    /// device keys, id and name stay. Each file is replaced atomically, recovery first; a crash in
-    /// between leaves the old person, and pairing's confirm runs it again. Callers hold the
-    /// key-file lock.
-    pub fn adopt(&self, dir: &Path, person: EntityId, recovery: &str) -> Result<KeyStore> {
-        let recovery: Recipient = recovery.trim().parse().map_err(|_| {
-            CoreError::InvalidKey("the recovery key is not an age public key".into())
-        })?;
-        for p in [dir, &dir.join(PUB_FILE), &dir.join(RECOVERY_FILE)] {
-            refuse_symlink(p)?;
-        }
-        let pub_toml = toml::to_string(&PubFile {
-            device_id: self.id,
-            person_id: Some(person),
-            name: self.name.clone(),
-            age_recipient: self.identity.to_public().to_string(),
-            ssh_public_key: self.ssh.public_key().to_openssh().map_err(crypto)?,
-        })
-        .map_err(|e| CoreError::Parse(e.to_string()))?;
-        let rename = |a: &Path, b: &Path| fs::rename(a, b);
-        replace(dir, RECOVERY_FILE, recovery.to_string().as_bytes(), rename)?;
-        replace(dir, PUB_FILE, pub_toml.as_bytes(), rename)?;
-        Ok(KeyStore {
-            id: self.id,
-            person,
-            name: self.name.clone(),
-            identity: self.identity.clone(),
-            ssh: self.ssh.clone(),
-            recovery,
-        })
-    }
-
     pub fn device_recipient(&self) -> Recipient {
         self.identity.to_public()
     }
@@ -675,21 +745,35 @@ mod tests {
     }
 
     #[test]
-    fn adopt_takes_the_person_and_recovery_and_keeps_the_device() {
+    fn a_paired_key_store_has_the_persons_recovery_and_no_key_of_its_own() {
         let d = tempfile::tempdir().unwrap();
         let pass = SecretString::from("p");
-        let (ks, _) = KeyStore::create_inner(d.path(), &pass, "phone", Some(1)).unwrap();
+        let pending = PendingDevice::new_inner(&pass, "phone", Some(1)).unwrap();
+        let (id, key) = (pending.id(), pending.public_key());
         let person = EntityId::new();
         let rec = Identity::generate().to_public();
-        let got = ks.adopt(d.path(), person, &rec.to_string()).unwrap();
-        assert!(ks.adopt(d.path(), person, "nope").is_err());
+        assert!(KeyStore::create_paired(
+            d.path(),
+            PendingDevice::new_inner(&pass, "x", Some(1)).unwrap(),
+            person,
+            "nope"
+        )
+        .is_err());
+        assert_eq!(
+            fs::read_dir(d.path()).unwrap().count(),
+            0,
+            "nothing written"
+        );
+        let got = KeyStore::create_paired(d.path(), pending, person, &rec.to_string()).unwrap();
         let again = KeyStore::unlock(d.path(), &pass).unwrap();
         for k in [&got, &again] {
-            assert_eq!((k.person, k.id), (person, ks.id));
+            assert_eq!((k.person, k.id), (person, id));
             assert_eq!(k.recovery.to_string(), rec.to_string());
-            assert_eq!(k.signing_public_key(), ks.signing_public_key());
+            assert_eq!(k.signing_public_key(), key);
             assert_eq!(k.device_name(), "phone");
         }
+        let other = PendingDevice::new_inner(&pass, "y", Some(1)).unwrap();
+        assert!(KeyStore::create_paired(d.path(), other, person, &rec.to_string()).is_err());
     }
 
     #[test]
