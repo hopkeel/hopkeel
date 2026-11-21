@@ -249,7 +249,12 @@ function membersScene(scene: string): Scene {
         addRule("staging", () => {
           setLevel("staging/", "editor");
           if (scene === "members-invite") return void requestAnimationFrame(() => settled(ready));
-          requestAnimationFrame(() => click(".flyover button", "Create invite", done(".flyover .m-code", ready)));
+          // Create waits for core's check of the rules: click once it is enabled.
+          when<HTMLButtonElement>(
+            ".flyover button",
+            (b) => (b.click(), done(".flyover .m-code", ready)()),
+            (b) => text("Create invite")(b) && !b.disabled,
+          );
         }),
       ),
     );
