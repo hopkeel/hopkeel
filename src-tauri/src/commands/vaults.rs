@@ -1678,9 +1678,10 @@ mod tests {
 
     /// ssh remotes dial through the app's route code: the unknown git host key goes through the
     /// UI prompt (answered here), is pinned in the personal vault, and the identity signs in.
-    /// The fixture remote already holds history, so create is refused before anything is written.
+    /// The fixture remote is shared with it_sync, so its contents vary: add is used because it never
+    /// writes to the remote. Whatever the remote holds, the dial must get past the host key and sign in.
     #[tokio::test(flavor = "multi_thread")]
-    async fn ssh_remote_dials_through_the_route_and_create_refuses_a_non_empty_remote() {
+    async fn ssh_remote_dials_through_the_route_with_the_ui_host_key_prompt() {
         use crate::commands::session::tests::{live, AutoAnswer};
         if !live() {
             return;
@@ -1717,10 +1718,9 @@ mod tests {
             host_key_prompts: Default::default(),
         });
         let before = commits(&s);
-        let e = s
-            .create_team_vault(
+        let r = s
+            .add_team_vault(
                 auto.clone(),
-                "T".into(),
                 AddVaultForm {
                     url: "ssh://git@127.0.0.1:2201/home/git/vault.git".into(),
                     auth: AuthDto::Identity(ident),
@@ -1728,9 +1728,16 @@ mod tests {
                     token: None,
                 },
             )
-            .await
-            .unwrap_err();
-        assert_eq!(e.kind, "NotEmpty", "{e:?}");
+            .await;
+        match r {
+            // A team vault some earlier run left there: drop the setup.
+            Ok(f) => s.cancel_vault_setup(f.vault_id).unwrap(),
+            // An empty remote, or history that is not a vault: refused after the clone.
+            Err(e) => assert!(
+                matches!(e.kind.as_str(), "NotFound" | "Parse" | "InvalidInput"),
+                "the dial and sign-in must succeed: {e:?}"
+            ),
+        }
         assert_eq!(
             auto.host_key_prompts
                 .load(std::sync::atomic::Ordering::SeqCst),
