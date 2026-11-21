@@ -3,7 +3,7 @@ import { commands, type ChangeDiffDto, type FieldDiffDto } from "../../../bindin
 import { Icon } from "../../../app/icons";
 import { errText } from "../../../state/hosts";
 import { ChangeActions, KindTag, titleOf } from "./ChangeCard";
-import { useChangesRev, when } from "./actions";
+import { useChangesRev, useOutcome, when } from "./actions";
 
 /** Field names as the host editor shows them; anything else as its key path. */
 const FIELD: Record<string, string> = {
@@ -105,9 +105,10 @@ export function ChangeDiff({
   onBack,
 }: Readonly<{ vaultId: string; id: string; onBack: (ignored: boolean) => void }>) {
   const rev = useChangesRev((s) => s.rev);
-  const actErr = useChangesRev((s) => s.err);
-  const status = useChangesRev((s) => s.status);
+  const { err: actErr, status } = useOutcome(vaultId);
   const heading = useRef<HTMLHeadingElement>(null);
+  // Accept and Endorse take their own button away: focus goes back to the heading once the diff has reloaded.
+  const refocus = useRef<number | null>(null);
   const [d, setD] = useState<ChangeDiffDto | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
@@ -126,6 +127,12 @@ export function ChangeDiff({
   useEffect(() => {
     if (loaded) heading.current?.focus();
   }, [loaded]);
+  useEffect(() => {
+    if (refocus.current !== null && rev >= refocus.current && d) {
+      refocus.current = null;
+      heading.current?.focus();
+    }
+  }, [d, rev]);
   const base = d?.parents[0]?.short ?? "—";
   return (
     <div className="ch-page">
@@ -151,7 +158,14 @@ export function ChangeDiff({
               {titleOf(d.change)}
             </h2>
             <span className="ch-sp" />
-            <ChangeActions vaultId={vaultId} c={d.change} onActed={(a) => a === "ignore" && onBack(true)} />
+            <ChangeActions
+              vaultId={vaultId}
+              c={d.change}
+              onActed={(a) => {
+                if (a === "ignore") onBack(true);
+                else refocus.current = useChangesRev.getState().rev;
+              }}
+            />
           </div>
           <span className="ch-meta">{meta(d)}</span>
           {d.files.map((f) => (

@@ -74,7 +74,7 @@ const list = (c: ChangeDto | ChangeDto[], me = "You · admin", over: Partial<Cha
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useChangesRev.setState({ rev: 0, busy: null, err: null, status: null });
+  useChangesRev.setState({ rev: 0, busy: null, vault: null, err: null, status: null });
 });
 
 it("changes_cards_actions_order_and_viewer_variant", async () => {
@@ -182,6 +182,14 @@ it("view_diff_shows_fields_first_secrets_only_as_sealed_and_changed", async () =
   vi.mocked(commands.acceptChange).mockRejectedValueOnce({ kind: "Busy", message: "this vault is syncing: try again" });
   await userEvent.click(screen.getByRole("button", { name: "Accept for me only" }));
   expect(await screen.findByRole("alert")).toHaveTextContent("this vault is syncing: try again");
+  // Accept takes its own button away: focus goes back to the diff's heading.
+  vi.mocked(commands.changeDiff).mockResolvedValueOnce({
+    ...diff,
+    change: change({ kind: "accepted", can_accept: false }),
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Accept for me only" }));
+  await waitFor(() => expect(screen.getByRole("heading", { level: 2 })).toHaveFocus());
+  expect(screen.getByRole("status")).toHaveTextContent("9c1e04a is accepted for you only");
   // Back restores focus to that card's View diff.
   await userEvent.click(screen.getByRole("button", { name: "Changes" }));
   const back = await screen.findByRole("article", { name: /^Unverified/ });
@@ -236,8 +244,8 @@ it("an_endorse_is_announced_and_its_card_says_it_is_queued", async () => {
   const queued = await screen.findByRole("article", { name: /^Endorsed/ });
   expect(within(queued).getByText("Endorsed. It reaches the team at the next sync.")).toBeInTheDocument();
   expect(within(queued).queryByRole("button", { name: "Endorse for the team" })).toBeNull();
-  // Focus moves on to the next card.
-  await waitFor(() => expect(screen.getByRole("article", { name: /^Verified/ })).toHaveFocus());
+  // The endorsed card is still listed: focus stays on it.
+  await waitFor(() => expect(screen.getByRole("article", { name: /^Endorsed/ })).toHaveFocus());
 });
 
 it("a_change_too_large_for_a_vault_offers_only_view_and_ignore_and_blocks_accept_elsewhere", async () => {
@@ -267,4 +275,24 @@ it("a_change_too_large_for_a_vault_offers_only_view_and_ignore_and_blocks_accept
   const accept = within(other).getByRole("button", { name: "Accept for me only" });
   expect(accept).toBeDisabled();
   expect(accept).toHaveAccessibleDescription(blocked);
+});
+
+it("a_failed_reload_drops_the_focus_move_and_another_vaults_outcome_is_not_shown", async () => {
+  // Another vault's failure is never shown here.
+  useChangesRev.setState({ vault: "t2", err: "boom elsewhere", status: "done elsewhere" });
+  vi.mocked(commands.listChanges).mockResolvedValue(list(change()));
+  const { rerender } = render(<Changes vault={vault} />);
+  const card = await screen.findByRole("article", { name: /^Unverified/ });
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByRole("status")).toBeEmptyDOMElement();
+  // The reload after an accept fails (the vault is busy): no focus move waits for a later reload.
+  vi.mocked(commands.listChanges).mockRejectedValueOnce({ kind: "Busy", message: "this vault is syncing: try again" });
+  const accept = within(card).getByRole("button", { name: "Accept for me only" });
+  await userEvent.click(accept);
+  await waitFor(() => expect(commands.listChanges).toHaveBeenCalledTimes(2));
+  accept.focus();
+  vi.mocked(commands.listChanges).mockResolvedValue(list(change({ kind: "accepted", can_accept: false })));
+  rerender(<Changes vault={{ ...vault, unverified: 0 }} />);
+  await screen.findByRole("article", { name: /^Accepted for you/ });
+  expect(screen.getByRole("article", { name: /^Accepted for you/ })).not.toHaveFocus();
 });

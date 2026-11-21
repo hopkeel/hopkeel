@@ -6,20 +6,22 @@ import { runSyncNow, useSync } from "../sync";
 import { canSync } from "../vaultActions";
 import { ChangeCard } from "./ChangeCard";
 import { ChangeDiff } from "./ChangeDiff";
-import { useChangesRev } from "./actions";
+import { useChangesRev, useOutcome } from "./actions";
 import "./changes.css";
 
-/** Where focus goes once the list has re-rendered: a card's View diff (back from its diff), or the card after the
- * one an action took off the list (the list heading when none is left). */
-type Want = { to: "view"; id: string } | { to: "after"; id: string; order: string[] };
+/** Where focus goes once the list has re-rendered: a card's View diff (back from its diff); after an action, the
+ * acted card when it is still listed (now Accepted or Endorsed), else the card after it, else the list heading.
+ * `rev` is the action's: only a list loaded at or after it counts. */
+type Want = { to: "view"; id: string } | { to: "after"; id: string; order: string[]; rev: number };
 
 /** Vault › Changes (M3Review A, C): the changes waiting for review and the recent trusted ones, newest first, beside
  * what this device uses and what it accepted for itself only. View diff opens M3Review B in place. */
 export function Changes({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   const rev = useChangesRev((s) => s.rev);
-  const status = useChangesRev((s) => s.status);
+  const { status } = useOutcome(vault.id);
   const running = useSync((s) => !!s.running[vault.id]);
-  const [data, setData] = useState<ChangesDto | null>(null);
+  const [loaded, setLoaded] = useState<{ d: ChangesDto; rev: number } | null>(null);
+  const data = loaded?.d ?? null;
   const [err, setErr] = useState<string | null>(null);
   const [open, setOpen] = useState<string | null>(null);
   const [showIgnored, setShowIgnored] = useState(false);
@@ -30,10 +32,16 @@ export function Changes({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   const stamp = `${rev}:${JSON.stringify(vault.state)}:${vault.unverified}`;
   useEffect(() => {
     let live = true;
+    const at = useChangesRev.getState().rev;
     commands.listChanges(vault.id, showIgnored).then(
-      (d) => live && (setData(d), setErr(null)),
-      // A round has the vault out for a moment (Busy): keep showing the last list.
-      (e: unknown) => live && setErr(errText(e)),
+      (d) => live && (setLoaded({ d, rev: at }), setErr(null)),
+      // A round has the vault out for a moment (Busy): keep showing the last list. A focus move waiting on this
+      // reload is dropped, so a later background reload never takes focus.
+      (e: unknown) => {
+        if (!live) return;
+        setErr(errText(e));
+        if (want.current?.to === "after") want.current = null;
+      },
     );
     return () => {
       live = false;
@@ -45,7 +53,7 @@ export function Changes({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
   useEffect(() => {
     const w = want.current;
     const root = list.current;
-    if (!w || open || !data || !root) return;
+    if (!w || open || !loaded || !root) return;
     const card = (id: string) => root.querySelector<HTMLElement>(`[data-change="${id}"]`);
     if (w.to === "view") {
       want.current = null;
@@ -53,15 +61,22 @@ export function Changes({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
       (c?.querySelector<HTMLElement>('[data-act="view"]') ?? c)?.focus();
       return;
     }
-    // Wait for the reload that no longer shows the acted card as it was.
-    if (data.changes.some((c) => c.id === w.id && c.kind === "unverified" && !c.ignored)) return;
+    if (loaded.rev < w.rev) return; // the list from before the action
     want.current = null;
-    const next = w.order.slice(w.order.indexOf(w.id) + 1).find((id) => card(id));
+    const next = w.order.slice(Math.max(0, w.order.indexOf(w.id))).find((id) => card(id));
     (next ? card(next) : root.querySelector<HTMLElement>("h3"))?.focus();
-  }, [data, open]);
+  }, [loaded, open]);
 
+  const after = (id: string): Want => ({
+    to: "after",
+    id,
+    order: data?.changes.map((c) => c.id) ?? [],
+    rev: useChangesRev.getState().rev,
+  });
   const acted = (id: string) => {
-    want.current = { to: "after", id, order: data?.changes.map((c) => c.id) ?? [] };
+    want.current = after(id);
+    // The list may already have reloaded: look again now.
+    setLoaded((l) => (l ? { ...l } : l));
   };
 
   if (open)
@@ -70,9 +85,7 @@ export function Changes({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
         vaultId={vault.id}
         id={open}
         onBack={(ignored) => {
-          want.current = ignored
-            ? { to: "after", id: open, order: data?.changes.map((c) => c.id) ?? [] }
-            : { to: "view", id: open };
+          want.current = ignored ? after(open) : { to: "view", id: open };
           setOpen(null);
         }}
       />
@@ -92,7 +105,7 @@ export function Changes({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
           {running ? "Syncing…" : "Sync now"}
         </button>
       </div>
-      <Announce fallback={data ? null : err} />
+      <Announce vaultId={vault.id} fallback={data ? null : err} />
       <p role="status" className="v-sronly">
         {status}
       </p>
@@ -129,8 +142,8 @@ export function Changes({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
 }
 
 /** The last action's error (or the list's, before anything loaded), as an alert. */
-function Announce({ fallback }: Readonly<{ fallback: string | null }>) {
-  const actErr = useChangesRev((s) => s.err);
+function Announce({ vaultId, fallback }: Readonly<{ vaultId: string; fallback: string | null }>) {
+  const { err: actErr } = useOutcome(vaultId);
   const text = actErr ?? fallback;
   return text ? (
     <p role="alert" className="err">

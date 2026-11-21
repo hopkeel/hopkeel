@@ -5,10 +5,23 @@ import type { MenuItem } from "../../../app/ItemMenu";
 import { errText } from "../../../state/hosts";
 
 /** Bumped after an action here: the list and an open diff reload. A round's new state reloads them too. `status` is
- * the last action's outcome, announced in the page's status region (A-05); `err` its failure. */
-export const useChangesRev = create<{ rev: number; busy: string | null; err: string | null; status: string | null }>(
-  () => ({ rev: 0, busy: null, err: null, status: null }),
-);
+ * the last action's outcome, announced in the page's status region (A-05), and `err` its failure; both belong to
+ * `vault`, so another vault's Changes page never shows them. */
+export const useChangesRev = create<{
+  rev: number;
+  busy: string | null;
+  vault: string | null;
+  err: string | null;
+  status: string | null;
+}>(() => ({ rev: 0, busy: null, vault: null, err: null, status: null }));
+
+/** The last action's error and outcome when they belong to `vaultId`. */
+export const useOutcome = (vaultId: string) => {
+  const mine = useChangesRev((s) => s.vault === vaultId);
+  const err = useChangesRev((s) => s.err);
+  const status = useChangesRev((s) => s.status);
+  return mine ? { err, status } : { err: null, status: null };
+};
 
 export type Act = "ignore" | "accept" | "endorse";
 
@@ -22,7 +35,7 @@ const DONE: Record<Act, (c: ChangeDto, result: string | null) => string> = {
  * kept for the page to announce. Resolves true when it went through. */
 export async function act(vaultId: string, c: ChangeDto, a: Act): Promise<boolean> {
   if (useChangesRev.getState().busy) return false;
-  useChangesRev.setState({ busy: c.id, err: null, status: null });
+  useChangesRev.setState({ busy: c.id, vault: vaultId, err: null, status: null });
   try {
     let result: string | null = null;
     if (a === "ignore") await commands.keepIgnoring(vaultId, c.id);
