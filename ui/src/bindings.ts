@@ -945,6 +945,9 @@ export type PairingStartedDto = {
 	words: string[],
 	/**  Unix seconds. */
 	expires: number,
+	/**  The code as a QR code's modules, row-major, `true` = dark (no quiet zone). */
+	qr_width: number,
+	qr_dark: boolean[],
 };
 
 export type PairingStatusDto = { state: "waiting" } | 

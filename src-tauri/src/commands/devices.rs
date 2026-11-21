@@ -228,6 +228,9 @@ pub struct PairingStartedDto {
     pub words: Vec<String>,
     /// Unix seconds.
     pub expires: u32,
+    /// The code as a QR code's modules, row-major, `true` = dark (no quiet zone).
+    pub qr_width: u32,
+    pub qr_dark: Vec<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -1144,8 +1147,18 @@ impl AppState {
             }
         };
         let expires = self.pairings.now().saturating_add(pairing::EXPIRY_SECS);
+        let shown = code.shown();
+        let qr = match hopkeel_core::crypto::qr_matrix(shown.expose_secret().as_bytes()) {
+            Ok(q) => q,
+            Err(e) => {
+                remove_under(&self.paths.teams, &dir);
+                return Err(e.into());
+            }
+        };
         let out = PairingStartedDto {
-            code: code.shown().expose_secret().to_owned(),
+            code: shown.expose_secret().to_owned(),
+            qr_width: u32::try_from(qr.width).unwrap_or(0),
+            qr_dark: qr.dark,
             words: pairing::words(&code, &bytes)
                 .iter()
                 .map(|w| (*w).to_owned())
@@ -1801,6 +1814,17 @@ mod tests {
             _db: db,
             rk,
         }
+    }
+
+    /// The new device's screen shows the code as a QR code too: exactly the code's modules.
+    #[tokio::test]
+    async fn the_pairing_code_comes_with_its_qr_code() {
+        let w = world().await;
+        let started = start(&w.b, &w.purl).await;
+        let qr = hopkeel_core::crypto::qr_matrix(started.code.as_bytes()).unwrap();
+        assert_eq!(started.qr_width as usize, qr.width);
+        assert_eq!(started.qr_dark, qr.dark);
+        assert_eq!(started.qr_dark.len(), qr.width * qr.width);
     }
 
     /// `b` starts pairing; Ana types the code and finds the one request.

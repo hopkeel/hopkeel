@@ -12,7 +12,7 @@ use serde::Serialize;
 use specta::Type;
 use tauri::State;
 
-use crate::error::Result;
+use crate::error::{AppError, Result};
 use crate::state::{blocking, guard, AppState};
 
 /// A link was kept (take it with `pending_deep_link` once unlocked) or dropped (`LinkEvent`).
@@ -137,6 +137,19 @@ impl AppState {
     /// connect link resolves only to a host in the named open vault, by both ids; anything else
     /// is a notice and nothing is dialled.
     pub fn pending_deep_link(&self) -> Result<Option<DeepLinkDto>> {
+        // A new install's start screen takes a pair link (it opens Pair this device, prefilled);
+        // every other link waits behind setup and unlock.
+        if self.app_status() == super::vault::AppStatus::Setup {
+            let mut held = guard(&self.links.0);
+            return match held.take() {
+                None => Ok(None),
+                Some(Ok(DeepLink::Pair { url, ca })) => Ok(Some(DeepLinkDto::Pair { url, ca })),
+                other => {
+                    *held = other;
+                    Err(AppError::new("Locked", "set up Hopkeel first"))
+                }
+            };
+        }
         self.with(|u| {
             let l = match guard(&self.links.0).take() {
                 None => return Ok(None),
@@ -236,6 +249,25 @@ mod tests {
         let keep = guard(&s.inner).take();
         assert_eq!(s.pending_deep_link().unwrap_err().kind, "Locked");
         *guard(&s.inner) = keep;
+        assert_eq!(
+            s.pending_deep_link().unwrap(),
+            Some(DeepLinkDto::Pair {
+                url: "ssh://git@h.example/a.git".into(),
+                ca: None
+            })
+        );
+        assert_eq!(s.pending_deep_link().unwrap(), None, "taken once");
+    }
+
+    /// At a new install's start screen only a pair link is taken (Pair this device opens,
+    /// prefilled, and does nothing on its own); any other link waits behind setup.
+    #[tokio::test]
+    async fn pair_link_is_taken_at_the_start_screen() {
+        let (_d, s) = crate::state::test_support::state();
+        assert_eq!(s.app_status(), super::super::vault::AppStatus::Setup);
+        handle_args(&s.links, &Rec::default(), &args(&["hopkeel://run?cmd=ls"]));
+        assert_eq!(s.pending_deep_link().unwrap_err().kind, "Locked");
+        handle_args(&s.links, &Rec::default(), &args(&[PAIR_A]));
         assert_eq!(
             s.pending_deep_link().unwrap(),
             Some(DeepLinkDto::Pair {
