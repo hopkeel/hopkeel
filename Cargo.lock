@@ -2578,6 +2578,7 @@ dependencies = [
  "hmac 0.12.1",
  "hopkeel-core",
  "hopkeel-git-transport",
+ "if-addrs",
  "mdns-sd",
  "nix 0.28.0",
  "portable-pty",

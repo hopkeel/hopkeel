@@ -369,7 +369,8 @@ pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
         match m {
             Match::Invite(i, req) => {
                 let bytes = bytes.unwrap_or_default();
-                if let Some(e) = hold(s, vault, v.name(), mine[i].id, name, bytes, req.bundle) {
+                if let Hold::New(e) = hold(s, vault, v.name(), mine[i].id, name, bytes, req.bundle)
+                {
                     s.joins.tell(e);
                 }
             }
@@ -383,8 +384,18 @@ pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
     }
 }
 
-/// Holds a matched request for Approve (once per ref) and returns its Request event: the same
-/// for a request fetched from the remote and one received nearby (M3-R21).
+/// What `hold` did with a request.
+enum Hold {
+    /// Held now: tell its Request event.
+    New(JoinEvent),
+    /// Already held with these exact bytes (a round, or an earlier nearby try, got it first).
+    Already,
+    /// Another request is held under this ref name: refused.
+    Clash,
+}
+
+/// Holds a matched request for Approve (once per ref): the same for a request fetched from the
+/// remote and one received nearby (M3-R21).
 fn hold(
     s: &AppState,
     vault: EntityId,
@@ -393,10 +404,14 @@ fn hold(
     name: String,
     bytes: Vec<u8>,
     bundle: KeyBundle,
-) -> Option<JoinEvent> {
+) -> Hold {
     let mut matched = guard(&s.joins.matched);
-    if matched.contains_key(&name) {
-        return None;
+    if let Some(h) = matched.get(&name) {
+        return if h.bytes == bytes {
+            Hold::Already
+        } else {
+            Hold::Clash
+        };
     }
     let e = JoinEvent::Request {
         vault_id: vault.to_string(),
@@ -413,7 +428,7 @@ fn hold(
             bundle,
         },
     );
-    Some(e)
+    Hold::New(e)
 }
 
 /// Drops the held requests of `vault` that `gone` picks, each with a Withdrawn event.
@@ -487,14 +502,16 @@ fn joiner_check<P: SyncProvider<Store = GitStore>>(
 impl AppState {
     /// A join request received nearby for invite `invite` of `vault` (M3-R21): judged by the
     /// same `match_request` as a fetched one against that invite alone, and held the same way.
-    /// The next round's Withdrawn rules apply to it unchanged.
+    /// The next round's Withdrawn rules apply to it unchanged. `None`: refused; `Some(None)`:
+    /// already held with these bytes (answered as delivered, nothing new to tell);
+    /// `Some(Some(event))`: held now.
     pub(crate) fn receive_join(
         &self,
         vault: EntityId,
         invite: EntityId,
         name: &str,
         bytes: Vec<u8>,
-    ) -> Option<JoinEvent> {
+    ) -> Option<Option<JoinEvent>> {
         let vault_name = self
             .with(|u| {
                 // As a round: only an admin's writable copy matches requests.
@@ -509,7 +526,7 @@ impl AppState {
             .into_iter()
             .find(|i| i.id == invite && i.vault == vault)?;
         match invite::match_request(name, &bytes, std::slice::from_ref(&inv), now()) {
-            Match::Invite(_, req) => hold(
+            Match::Invite(_, req) => match hold(
                 self,
                 vault,
                 &vault_name,
@@ -517,7 +534,11 @@ impl AppState {
                 name.to_owned(),
                 bytes,
                 req.bundle,
-            ),
+            ) {
+                Hold::New(e) => Some(Some(e)),
+                Hold::Already => Some(None),
+                Hold::Clash => None,
+            },
             _ => None,
         }
     }
@@ -1121,6 +1142,9 @@ mod tests {
         let mut listen = a.join_handler(rec.clone(), id, inv);
         assert_eq!(listen(b"junk"), None);
         assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
+        // Sent again (a retry after a lost answer): delivered, no second card.
+        assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
+        assert_eq!(rec.requests().len(), 1);
         let reqs = rec.requests();
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].0, made.id);
@@ -1135,6 +1159,31 @@ mod tests {
         assert_eq!(bad.kind, "Conflict");
         approve(&a, &v.id, &made.id, &r).unwrap();
         assert_eq!(a.list_members(&v.id).unwrap().members.len(), 2);
+    }
+
+    /// A request Ana's round already holds, then sent nearby (twice): answered as delivered with
+    /// no second card, so the requester stops. Other bytes under the same ref name: refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn nearby_request_already_held_from_a_round_is_answered_delivered() {
+        let w = world(1).await;
+        let j = &w.joiners[0].1;
+        let (_pw, payload) = j.outgoing_join(w.id).unwrap();
+        let (name, bytes) = hopkeel_core::nearby::read_request(&payload).unwrap();
+        let rec = Arc::new(Rec::default());
+        let mut listen =
+            w.a.join_handler(rec.clone(), w.id, parse_id(&w.inv).unwrap());
+        assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
+        assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
+        assert!(rec.requests().is_empty(), "held by the round: no new card");
+        // A valid request for the same invite, under the held request's name.
+        let bundle = j.with(|u| crate::commands::members::my_bundle(u)).unwrap();
+        let code = InviteCode::parse(&w.code).unwrap();
+        let (_, other) = invite::join_request(&bundle, &code, now() + 1).unwrap();
+        assert_ne!(other, bytes);
+        let clash = hopkeel_core::nearby::request_payload(&name, &other);
+        assert_eq!(listen(&clash), None);
+        assert!(rec.requests().is_empty());
+        assert_eq!(w.a.list_invites(&w.vid).unwrap()[0].requests, w.reqs);
     }
 
     /// Ana invites; Ben joins with the invite (a wrong admin pin stops first); Ana's next round

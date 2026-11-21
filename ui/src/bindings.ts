@@ -939,7 +939,7 @@ export type NearbyEvent =
 /**  The session ended. */
 { type: "Ended"; why: NearbyEnd };
 
-/**  Which screen is open, with what its session needs. */
+/**  Which screen is open, with what its session needs. No `Debug`: `AddDevice` carries the code. */
 export type NearbyScreen = 
 /**  Admin: an invite's dialog (advertises with the invite's `K(code)`). */
 { screen: "Invite"; vault_id: string; invite_id: string } | 

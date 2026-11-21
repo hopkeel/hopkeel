@@ -963,21 +963,30 @@ impl AppState {
 
     /// Existing device (Add device, nearby): a pairing request received nearby, judged by the same
     /// `match_request` as a fetched one and held beside those `find_pairing` found, so Approve
-    /// and its digest are unchanged (M3-R21).
+    /// and its digest are unchanged (M3-R21). `None`: refused; `Some(None)`: already found with
+    /// these bytes; `Some(Some(request))`: found now.
     pub(crate) fn receive_pairing(
         &self,
         code: &PairingCode,
         key: &Arc<PairingKey>,
         name: &str,
         bytes: Vec<u8>,
-    ) -> Option<PairingRequestDto> {
+    ) -> Option<Option<PairingRequestDto>> {
         self.with(|_| Ok(())).ok()?;
         let Found::Match(r) = pairing::match_request(name, &bytes, key, self.pairings.now()) else {
             return None;
         };
         let (id, dto, held) = found_request(code, key, name, bytes, r).ok()?;
-        guard(&self.pairings.found).insert(id, held);
-        Some(dto)
+        let mut found = guard(&self.pairings.found);
+        match found.get(&id) {
+            // Found already (by a find, or an earlier nearby try): delivered, nothing new.
+            Some(h) if h.bytes == held.bytes && h.name == held.name => Some(None),
+            Some(_) => None,
+            None => {
+                found.insert(id, held);
+                Some(Some(dto))
+            }
+        }
     }
 
     /// New device (Pair this device, nearby): the request it pushed, as it goes nearby.
@@ -985,7 +994,7 @@ impl AppState {
         let m = guard(&self.pairings.mine);
         let m = m.as_ref().ok_or_else(|| AppError::not_found("pairing"))?;
         Ok((
-            nearby::Password::pairing(&m.key),
+            nearby::Password::pairing(&m.key)?,
             nearby::request_payload(&m.request, &m.bytes),
         ))
     }
@@ -2035,6 +2044,8 @@ mod tests {
             w.a.pairing_handler(rec.clone(), other.clone(), Arc::new(other.key().unwrap()));
         assert_eq!(wrong(&payload), None);
         assert_eq!(listen(b"junk"), None);
+        assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
+        // Sent again: delivered, nothing new to tell.
         assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
         let got = guard(&rec.0).clone();
         assert_eq!(got.len(), 1);

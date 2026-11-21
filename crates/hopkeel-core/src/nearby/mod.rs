@@ -52,33 +52,33 @@ pub enum CodeKind {
 pub struct Password(Zeroizing<[u8; 32]>);
 
 impl Password {
-    fn from_key(kind: CodeKind, key: &[u8; 32]) -> Password {
+    fn from_key(kind: CodeKind, key: &[u8; 32]) -> Result<Password> {
         let label: &[u8] = match kind {
             CodeKind::Invite => b"hopkeel nearby v1 invite",
             CodeKind::Pairing => b"hopkeel nearby v1 pairing",
         };
+        let mut m = <Hmac<Sha256> as Mac>::new_from_slice(key)
+            .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        m.update(label);
         let mut out = Zeroizing::new([0u8; 32]);
-        if let Ok(mut m) = Hmac::<Sha256>::new_from_slice(key) {
-            m.update(label);
-            out.copy_from_slice(&m.finalize().into_bytes());
-        }
-        Password(out)
+        out.copy_from_slice(&m.finalize().into_bytes());
+        Ok(Password(out))
     }
 
     /// The password for an invite, from its `K(code)` (what the admin's device keeps).
-    #[must_use]
-    pub fn invite(key: &InviteKey) -> Password {
+    pub fn invite(key: &InviteKey) -> Result<Password> {
         Password::from_key(CodeKind::Invite, key.bytes())
     }
 
     /// The password for a pairing, from its `K(code)`.
-    #[must_use]
-    pub fn pairing(key: &PairingKey) -> Password {
+    pub fn pairing(key: &PairingKey) -> Result<Password> {
         Password::from_key(CodeKind::Pairing, key.bytes())
     }
 
+    /// RS-09 exception: `spake2::Password` is a plain `Vec<u8>` the crate never zeroizes. What it
+    /// holds is this one-way, per-code HMAC, never the code or `K(code)`.
     fn spake(&self) -> spake2::Password {
-        spake2::Password::new(*self.0)
+        spake2::Password::new(&self.0[..])
     }
 }
 
@@ -89,6 +89,38 @@ pub struct Peer {
     pub addr: SocketAddr,
     /// TXT records it carried (always 0 from Hopkeel).
     pub(crate) txt: usize,
+}
+
+impl Peer {
+    /// A peer at `addr` (as `browse` returns them; tests and callers that know an address).
+    #[must_use]
+    pub fn new(id: String, addr: SocketAddr) -> Peer {
+        Peer { id, addr, txt: 0 }
+    }
+}
+
+/// Cancels a dial in progress: `cancel` shuts its connection down (so no payload is sent after
+/// it), and a dial started after it fails at once. Clones share one state.
+#[derive(Clone, Default)]
+pub struct Cancel {
+    stopped: Arc<AtomicBool>,
+    current: Arc<Mutex<Option<TcpStream>>>,
+}
+
+impl Cancel {
+    /// Stops the dial in progress and every later one.
+    pub fn cancel(&self) {
+        self.stopped.store(true, Ordering::SeqCst);
+        if let Some(s) = lock(&self.current).take() {
+            let _ = s.shutdown(std::net::Shutdown::Both);
+        }
+    }
+
+    /// `cancel` was called.
+    #[must_use]
+    pub fn cancelled(&self) -> bool {
+        self.stopped.load(Ordering::SeqCst)
+    }
 }
 
 /// How an advertisement ended.
@@ -251,10 +283,39 @@ pub fn browse(timeout: Duration) -> Result<Vec<Peer>> {
 }
 
 /// Sends `payload` to `peer` over the SPAKE2 channel keyed by `password`; returns its response
-/// (blocking). A peer with another code is `Forbidden`; one that stalls is `Timeout`.
+/// (blocking). A peer with another code is `Forbidden`; one that stalls before confirming is too
+/// (it may be testing a guess); a later stall is `Timeout`.
 pub fn exchange(peer: &Peer, password: &Password, payload: &[u8]) -> Result<Vec<u8>> {
+    exchange_with(peer, password, payload, &Cancel::default())
+}
+
+/// `exchange`, cut short by `cancel` (then `Cancelled`).
+pub fn exchange_with(
+    peer: &Peer,
+    password: &Password,
+    payload: &[u8],
+    cancel: &Cancel,
+) -> Result<Vec<u8>> {
+    let stopped = || CoreError::Cancelled {
+        hop: "nearby".into(),
+        what: "exchange",
+    };
+    if cancel.cancelled() {
+        return Err(stopped());
+    }
     let s = TcpStream::connect_timeout(&peer.addr, CONNECT_TIMEOUT)?;
-    channel::dial(s, password, payload).map_err(|e| match e {
+    *lock(&cancel.current) = Some(s.try_clone()?);
+    // Cancelled between the check and here: the connection goes unused.
+    if cancel.cancelled() {
+        let _ = s.shutdown(std::net::Shutdown::Both);
+        return Err(stopped());
+    }
+    let r = channel::dial(s, password, payload);
+    lock(&cancel.current).take();
+    if cancel.cancelled() {
+        return Err(stopped());
+    }
+    r.map_err(|e| match e {
         channel::Fail::WrongCode => {
             CoreError::Forbidden("this nearby device has another code".into())
         }
@@ -273,12 +334,14 @@ pub fn request_payload(name: &str, bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// `request_payload` read back: `(ref name, bytes)`, if well-formed.
+/// `request_payload` read back: `(ref name, bytes)`, if well-formed and the bytes are within
+/// `MAX_REF_BYTES` (the cap a fetched ref has).
 #[must_use]
 pub fn read_request(p: &[u8]) -> Option<(String, Vec<u8>)> {
     let n = usize::from(u16::from_be_bytes(p.get(..2)?.try_into().ok()?));
     let name = std::str::from_utf8(p.get(2..2 + n)?).ok()?.to_owned();
-    Some((name, p.get(2 + n..)?.to_vec()))
+    let bytes = p.get(2 + n..)?;
+    (bytes.len() <= crate::sync::MAX_REF_BYTES).then(|| (name, bytes.to_vec()))
 }
 
 #[cfg(test)]
@@ -288,7 +351,7 @@ mod tests {
     use super::*;
 
     fn pw(b: u8) -> Password {
-        Password::from_key(CodeKind::Invite, &[b; 32])
+        Password::from_key(CodeKind::Invite, &[b; 32]).unwrap()
     }
 
     fn session(b: u8, tx: mpsc::Sender<Ended>) -> Session {
@@ -302,11 +365,7 @@ mod tests {
     }
 
     fn peer(addr: SocketAddr) -> Peer {
-        Peer {
-            id: "test".into(),
-            addr,
-            txt: 0,
-        }
+        Peer::new("test".into(), addr)
     }
 
     #[test]
@@ -320,6 +379,32 @@ mod tests {
             ))
         );
         assert_eq!(read_request(&[0, 9, b'x']), None);
+        // Over a fetched ref's cap: refused, as a fetched one would be.
+        let big = request_payload("r", &vec![0; crate::sync::MAX_REF_BYTES + 1]);
+        assert_eq!(read_request(&big), None);
+    }
+
+    #[test]
+    fn cancel_cuts_a_dial_in_progress() {
+        // A listener that accepts and never answers.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let held = std::thread::spawn(move || l.accept().map(|(s, _)| s));
+        let c = Cancel::default();
+        let c2 = c.clone();
+        let t = Instant::now();
+        let dial = std::thread::spawn(move || exchange_with(&peer(addr), &pw(1), b"x", &c2));
+        let _s = held.join().unwrap().unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        c.cancel();
+        let r = dial.join().unwrap();
+        assert!(matches!(r, Err(CoreError::Cancelled { .. })), "{r:?}");
+        assert!(
+            t.elapsed() < Duration::from_millis(600),
+            "{:?}",
+            t.elapsed()
+        );
+        assert!(exchange_with(&peer(addr), &pw(1), b"x", &c).is_err());
     }
 
     #[test]
@@ -343,6 +428,10 @@ mod tests {
             rx.recv_timeout(Duration::from_secs(5)),
             Ok(Ended::Delivered)
         );
+        let t = Instant::now();
+        while !g.finished() && t.elapsed() < Duration::from_secs(2) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
         assert!(g.finished());
     }
 
@@ -367,11 +456,12 @@ mod tests {
         let g = listen(Ipv4Addr::LOCALHOST, None, session(1, tx)).unwrap();
         let addr = g.addr();
         // A first connection holds the listener (it sends nothing).
+        // (Both stay within the handshake deadline the listener gives the first.)
         let first = TcpStream::connect(addr).unwrap();
-        std::thread::sleep(Duration::from_millis(200));
+        std::thread::sleep(Duration::from_millis(100));
         // A second is not served while the first is open.
         let second = std::thread::spawn(move || exchange(&peer(addr), &pw(1), b"two"));
-        std::thread::sleep(Duration::from_millis(600));
+        std::thread::sleep(Duration::from_millis(250));
         assert!(
             !second.is_finished(),
             "served while another connection was open"

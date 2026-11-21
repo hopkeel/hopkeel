@@ -32,11 +32,17 @@ pub const MAX_PAYLOAD: usize = (64 << 10) + 1024;
 /// AEAD tag.
 const TAG: usize = 16;
 
-/// How long one connection may take, start to end.
+/// How long one connection may take, start to end, once both confirmations passed.
 #[cfg(not(test))]
 pub(super) const CONN_DEADLINE: Duration = Duration::from_secs(20);
 #[cfg(test)]
 pub(super) const CONN_DEADLINE: Duration = Duration::from_millis(1500);
+/// How long the key exchange and both confirmations may take: an unauthenticated peer holds the
+/// one connection for no longer than this.
+#[cfg(not(test))]
+pub(super) const HANDSHAKE_DEADLINE: Duration = Duration::from_secs(5);
+#[cfg(test)]
+pub(super) const HANDSHAKE_DEADLINE: Duration = Duration::from_millis(700);
 
 /// Why a connection ended without an exchange.
 #[derive(Debug)]
@@ -67,8 +73,13 @@ impl Conn {
     fn new(s: TcpStream) -> Conn {
         Conn {
             s,
-            deadline: Instant::now() + CONN_DEADLINE,
+            deadline: Instant::now() + HANDSHAKE_DEADLINE,
         }
+    }
+
+    /// Both confirmations passed: the exchange gets the normal deadline.
+    fn authenticated(&mut self) {
+        self.deadline = Instant::now() + CONN_DEADLINE;
     }
 
     fn left(&self) -> Result<Duration, Fail> {
@@ -130,33 +141,46 @@ impl Conn {
 
 /// The keys SPAKE2 agreed, split by purpose and direction.
 struct Keys {
-    dialer_confirm: [u8; CONFIRM_LEN],
-    listener_confirm: [u8; CONFIRM_LEN],
+    shared: Zeroizing<Vec<u8>>,
     to_listener: Zeroizing<[u8; 32]>,
     to_dialer: Zeroizing<[u8; 32]>,
 }
 
-fn prf(key: &[u8], label: &[u8], a: &[u8], b: &[u8]) -> Result<Zeroizing<[u8; 32]>, Fail> {
+const DIALER_CONFIRM: &[u8] = b"dialer confirm";
+const LISTENER_CONFIRM: &[u8] = b"listener confirm";
+
+fn mac(key: &[u8], label: &[u8], a: &[u8], b: &[u8]) -> Result<HmacSha256, Fail> {
     let mut m =
         <HmacSha256 as Mac>::new_from_slice(key).map_err(|e| Fail::Broken(e.to_string()))?;
     m.update(label);
     m.update(a);
     m.update(b);
-    Ok(Zeroizing::new(m.finalize().into_bytes().into()))
+    Ok(m)
 }
 
-fn keys(shared: &[u8], msg_a: &[u8], msg_b: &[u8]) -> Result<Keys, Fail> {
+fn prf(key: &[u8], label: &[u8], a: &[u8], b: &[u8]) -> Result<Zeroizing<[u8; 32]>, Fail> {
+    Ok(Zeroizing::new(
+        mac(key, label, a, b)?.finalize().into_bytes().into(),
+    ))
+}
+
+fn keys(shared: Zeroizing<Vec<u8>>, msg_a: &[u8], msg_b: &[u8]) -> Result<Keys, Fail> {
     Ok(Keys {
-        dialer_confirm: *prf(shared, b"dialer confirm", msg_a, msg_b)?,
-        listener_confirm: *prf(shared, b"listener confirm", msg_a, msg_b)?,
-        to_listener: prf(shared, b"to listener", msg_a, msg_b)?,
-        to_dialer: prf(shared, b"to dialer", msg_a, msg_b)?,
+        to_listener: prf(&shared, b"to listener", msg_a, msg_b)?,
+        to_dialer: prf(&shared, b"to dialer", msg_a, msg_b)?,
+        shared,
     })
 }
 
-/// Constant-time.
-fn same(a: &[u8], b: &[u8]) -> bool {
-    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+impl Keys {
+    fn confirm(&self, label: &[u8], a: &[u8], b: &[u8]) -> Result<Zeroizing<[u8; 32]>, Fail> {
+        prf(&self.shared, label, a, b)
+    }
+
+    /// Constant-time (`Mac::verify_slice`).
+    fn confirms(&self, label: &[u8], a: &[u8], b: &[u8], theirs: &[u8]) -> bool {
+        mac(&self.shared, label, a, b).is_ok_and(|m| m.verify_slice(theirs).is_ok())
+    }
 }
 
 fn seal(key: &[u8; 32], msg: &[u8]) -> Result<Vec<u8>, Fail> {
@@ -189,17 +213,18 @@ pub(super) fn dial(s: TcpStream, pw: &Password, payload: &[u8]) -> Result<Vec<u8
         st.finish(&msg_b)
             .map_err(|_| Fail::Broken("bad key exchange message".into()))?,
     );
-    let k = keys(&shared, &msg_a, &msg_b)?;
-    c.write(&k.dialer_confirm)?;
-    let theirs = match c.read_exact_frame(CONFIRM_LEN) {
-        Ok(t) => t,
-        // The listener drops a wrong code without answering.
-        Err(Fail::Broken(_)) => return Err(Fail::WrongCode),
-        Err(e) => return Err(e),
-    };
-    if !same(&theirs, &k.listener_confirm) {
+    let k = keys(shared, &msg_a, &msg_b)?;
+    c.write(&*k.confirm(DIALER_CONFIRM, &msg_a, &msg_b)?)?;
+    // From here a listener has seen our confirmation and could test one guess at the code
+    // against it: anything but its own valid confirmation (a wrong one, a stall, a close, junk)
+    // counts as a wrong code, so a stalling listener gets no free retries.
+    let ok = c
+        .read_exact_frame(CONFIRM_LEN)
+        .is_ok_and(|t| k.confirms(LISTENER_CONFIRM, &msg_a, &msg_b, &t));
+    if !ok {
         return Err(Fail::WrongCode);
     }
+    c.authenticated();
     c.write(&seal(&k.to_listener, payload)?)?;
     let resp = c.read(MAX_PAYLOAD + TAG)?;
     open(&k.to_dialer, &resp)
@@ -221,12 +246,13 @@ pub(super) fn answer(
         st.finish(&msg_a)
             .map_err(|_| Fail::Broken("bad key exchange message".into()))?,
     );
-    let k = keys(&shared, &msg_a, &msg_b)?;
+    let k = keys(shared, &msg_a, &msg_b)?;
     let theirs = c.read_exact_frame(CONFIRM_LEN)?;
-    if !same(&theirs, &k.dialer_confirm) {
+    if !k.confirms(DIALER_CONFIRM, &msg_a, &msg_b, &theirs) {
         return Err(Fail::WrongCode);
     }
-    c.write(&k.listener_confirm)?;
+    c.write(&*k.confirm(LISTENER_CONFIRM, &msg_a, &msg_b)?)?;
+    c.authenticated();
     let sealed = c.read(MAX_PAYLOAD + TAG)?;
     let payload = Zeroizing::new(open(&k.to_listener, &sealed)?);
     match handle(&payload) {
@@ -246,7 +272,7 @@ mod tests {
     use super::*;
 
     fn pw(b: u8) -> Password {
-        Password::from_key(super::super::CodeKind::Pairing, &[b; 32])
+        Password::from_key(super::super::CodeKind::Pairing, &[b; 32]).unwrap()
     }
 
     fn pair() -> (TcpListener, std::net::SocketAddr) {
@@ -299,12 +325,12 @@ mod tests {
             let (s, _) = l.accept().unwrap();
             answer(
                 s,
-                &Password::from_key(super::super::CodeKind::Invite, &k),
+                &Password::from_key(super::super::CodeKind::Invite, &k).unwrap(),
                 &mut |_| Some(vec![]),
             )
             .is_err()
         });
-        let p = Password::from_key(super::super::CodeKind::Pairing, &k);
+        let p = Password::from_key(super::super::CodeKind::Pairing, &k).unwrap();
         assert!(matches!(
             dial(TcpStream::connect(addr).unwrap(), &p, b"x"),
             Err(Fail::WrongCode)
@@ -348,5 +374,41 @@ mod tests {
         let (r, took) = srv.join().unwrap();
         assert!(matches!(r, Err(Fail::Timeout)), "{r:?}");
         assert!(took < CONN_DEADLINE * 2, "{took:?}");
+    }
+
+    /// A fake listener that answers the key exchange, reads the dialer's confirmation (enough to
+    /// test one guess offline) and then stalls: that is a wrong code, never a retryable timeout.
+    #[test]
+    fn listener_that_stalls_after_our_confirmation_counts_as_wrong_code() {
+        let (l, addr) = pair();
+        let srv = thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let mut c = Conn::new(s);
+            let (a, b) = ids();
+            let _msg_a = c.read_exact_frame(SPAKE_LEN).unwrap();
+            let (_st, msg_b) = Spake2::<Ed25519Group>::start_b(&pw(9).spake(), &a, &b);
+            c.write(&msg_b).unwrap();
+            let _confirm = c.read_exact_frame(CONFIRM_LEN).unwrap();
+            thread::sleep(HANDSHAKE_DEADLINE * 2);
+        });
+        let r = dial(TcpStream::connect(addr).unwrap(), &pw(1), b"x");
+        assert!(matches!(r, Err(Fail::WrongCode)), "{r:?}");
+        srv.join().unwrap();
+    }
+
+    /// Until both confirmations pass, a peer holds the connection only `HANDSHAKE_DEADLINE`.
+    #[test]
+    fn unauthenticated_peer_gets_the_short_deadline() {
+        let (l, addr) = pair();
+        let srv = thread::spawn(move || {
+            let (s, _) = l.accept().unwrap();
+            let t = Instant::now();
+            let r = answer(s, &pw(1), &mut |_| Some(vec![]));
+            (r, t.elapsed())
+        });
+        let _s = TcpStream::connect(addr).unwrap();
+        let (r, took) = srv.join().unwrap();
+        assert!(matches!(r, Err(Fail::Timeout)), "{r:?}");
+        assert!(took < CONN_DEADLINE, "{took:?}");
     }
 }

@@ -718,9 +718,10 @@ impl AppState {
         }
         guard(&self.helper_creds).clear();
         self.reencrypts.clear();
+        // First: a nearby listener could otherwise hold a request after the maps are cleared.
+        self.nearby.clear();
         self.joins.clear();
         self.pairings.clear(&self.paths.teams);
-        self.nearby.clear();
         // Before the closes below, so a stalled close cannot delay rejecting a connect.
         *guard(&self.pool) = Arc::new(ConnectionPool::new());
         {

@@ -12,6 +12,7 @@ pub use engine::{
     DISCARDED,
 };
 pub use git_remote::GitRemote;
+pub(crate) use git_remote::MAX_REF_BYTES;
 
 use crate::store::{ChangeId, VaultStore};
 use crate::Result;

@@ -23,6 +23,9 @@ dirs = "6"
 hmac = "0.12"
 # Same-network discovery (M3-R21): pure Rust mDNS, no Avahi or Bonjour; no async or log features.
 mdns-sd = { version = "=0.22.0", default-features = false }
+# The mDNS interface's netmask, to keep only peers on that subnet (M3-R21); already in the lock
+# through mdns-sd.
+if-addrs = "=0.15.0"
 # The local terminal (Task 29): MIT, one pty API over openpty and ConPTY.
 portable-pty = "=0.9.0"
 # SFTP (Task 9): a client over any AsyncRead+AsyncWrite stream (a russh channel stream); no russh dependency of its own.

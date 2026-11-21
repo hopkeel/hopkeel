@@ -94,7 +94,29 @@ pub(super) fn announce(ip: Ipv4Addr, mdns_port: u16, port: u16) -> Result<Announ
     Ok(Announcer { daemon, fullname })
 }
 
-/// Hopkeel advertisements seen on `ip`'s interface within `timeout`, one per instance.
+/// Peers kept from one browse at most.
+const MAX_PEERS: usize = 16;
+
+/// `ip`'s interface netmask (`/32` when it can't be read: only `ip` itself is on-link).
+fn netmask(ip: Ipv4Addr) -> Ipv4Addr {
+    if_addrs::get_if_addrs()
+        .ok()
+        .and_then(|all| {
+            all.into_iter().find_map(|i| match i.addr {
+                if_addrs::IfAddr::V4(a) if a.ip == ip => Some(a.netmask),
+                _ => None,
+            })
+        })
+        .unwrap_or(Ipv4Addr::BROADCAST)
+}
+
+/// `a` is on `ip`'s subnet.
+fn on_link(ip: Ipv4Addr, mask: Ipv4Addr, a: Ipv4Addr) -> bool {
+    u32::from(ip) & u32::from(mask) == u32::from(a) & u32::from(mask)
+}
+
+/// Hopkeel advertisements seen on `ip`'s interface within `timeout`, one per instance, at an
+/// address on that interface's subnet, at most `MAX_PEERS`.
 pub(super) fn browse_on(ip: Ipv4Addr, mdns_port: u16, timeout: Duration) -> Result<Vec<Peer>> {
     let daemon = daemon_on(ip, mdns_port)?;
     let rx = match daemon.browse(SERVICE) {
@@ -104,14 +126,18 @@ pub(super) fn browse_on(ip: Ipv4Addr, mdns_port: u16, timeout: Duration) -> Resu
             return Err(unavailable(e));
         }
     };
+    let mask = netmask(ip);
     let end = Instant::now() + timeout;
     let mut out: Vec<Peer> = vec![];
-    loop {
+    while out.len() < MAX_PEERS {
         let left = end.saturating_duration_since(Instant::now());
         if left.is_zero() {
             break;
         }
         let Ok(ev) = rx.recv_timeout(left) else {
+            if rx.is_disconnected() {
+                break;
+            }
             continue;
         };
         if let ServiceEvent::ServiceResolved(r) = ev {
@@ -121,7 +147,10 @@ pub(super) fn browse_on(ip: Ipv4Addr, mdns_port: u16, timeout: Duration) -> Resu
                 .and_then(|n| n.strip_suffix('.'))
                 .unwrap_or_default()
                 .to_owned();
-            let addr = r.get_addresses_v4().into_iter().next();
+            let addr = r
+                .get_addresses_v4()
+                .into_iter()
+                .find(|a| on_link(ip, mask, *a));
             if let Some(a) = addr.filter(|_| !id.is_empty() && !out.iter().any(|p| p.id == id)) {
                 out.push(Peer {
                     id,
@@ -158,5 +187,17 @@ mod tests {
         assert!(host.bytes().all(|c| c.is_ascii_hexdigit()));
         assert_ne!(a.get_fullname(), b.get_fullname());
         assert_ne!(a.get_hostname(), b.get_hostname());
+    }
+
+    #[test]
+    fn only_peers_on_the_interface_subnet_count() {
+        let (ip, mask) = (
+            Ipv4Addr::new(192, 168, 0, 231),
+            Ipv4Addr::new(255, 255, 255, 0),
+        );
+        assert!(on_link(ip, mask, Ipv4Addr::new(192, 168, 0, 7)));
+        assert!(!on_link(ip, mask, Ipv4Addr::new(10, 0, 0, 7)));
+        assert!(!on_link(ip, mask, Ipv4Addr::new(192, 168, 1, 7)));
+        assert_eq!(netmask(Ipv4Addr::LOCALHOST), Ipv4Addr::new(255, 0, 0, 0));
     }
 }

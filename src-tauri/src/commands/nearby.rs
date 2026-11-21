@@ -9,13 +9,13 @@
 //! stops the last, and lock stops it.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use hopkeel_core::invite::InviteKey;
 use hopkeel_core::model::EntityId;
-use hopkeel_core::nearby::{self, AdvertiseGuard, Ended, Handler, Password, Session};
+use hopkeel_core::nearby::{self, AdvertiseGuard, Cancel, Ended, Handler, Password, Peer, Session};
 use hopkeel_core::pairing::PairingCode;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -33,8 +33,8 @@ const LOOK: Duration = Duration::from_secs(3);
 /// What a listener answers a request it holds with.
 const HELD: &[u8] = b"held";
 
-/// Which screen is open, with what its session needs.
-#[derive(Debug, Clone, Deserialize, Type)]
+/// Which screen is open, with what its session needs. No `Debug`: `AddDevice` carries the code.
+#[derive(Clone, Deserialize, Type)]
 #[serde(tag = "screen")]
 pub enum NearbyScreen {
     /// Admin: an invite's dialog (advertises with the invite's `K(code)`).
@@ -72,12 +72,13 @@ pub enum NearbyEvent {
     Ended { why: NearbyEnd },
 }
 
-/// Ends a requester's loop when dropped.
-struct StopFlag(Arc<AtomicBool>);
+/// Ends a requester's loop when dropped, and shuts down its dial in progress (so nothing is
+/// delivered after a stop, a lock or the setting turned off).
+struct StopFlag(Cancel);
 
 impl Drop for StopFlag {
     fn drop(&mut self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.cancel();
     }
 }
 
@@ -174,13 +175,14 @@ impl AppState {
         screen: NearbyScreen,
     ) -> Result<()> {
         let era = blocking(self, |s| {
+            // Before the check: a setting-off after it bumps past this.
+            let era = s.nearby.era.load(Ordering::SeqCst);
             if !s.nearby_enabled() {
                 return Err(AppError::new(
                     "Disabled",
                     "finding nearby devices is off (Settings › Devices)",
                 ));
             }
-            let era = s.nearby.era.load(Ordering::SeqCst);
             s.nearby.stop();
             Ok(era)
         })
@@ -193,7 +195,7 @@ impl AppState {
                 let (vault, invite) = (parse_id(&vault_id)?, parse_id(&invite_id)?);
                 let key = blocking(self, move |s| s.live_invite_key(vault, invite)).await?;
                 let handle = self.join_handler(emitter.clone(), vault, invite);
-                self.advertise(emitter, Password::invite(&key), handle)
+                self.advertise(emitter, Password::invite(&key)?, handle)
                     .await?
             }
             NearbyScreen::AddDevice { code } => {
@@ -203,7 +205,7 @@ impl AppState {
                 let c = code.clone();
                 let key = Arc::new(blocking(self, move |_| Ok(c.key()?)).await?);
                 let handle = self.pairing_handler(emitter.clone(), code, key.clone());
-                self.advertise(emitter, Password::pairing(&key), handle)
+                self.advertise(emitter, Password::pairing(&key)?, handle)
                     .await?
             }
             NearbyScreen::Join { vault_id } => {
@@ -265,20 +267,32 @@ impl AppState {
         password: Password,
         payload: Vec<u8>,
     ) -> Result<Running> {
+        self.look_with(emitter, password, payload, nearby::browse)
+    }
+
+    /// `look`, with how it browses given (tests pass a fixed peer list).
+    fn look_with(
+        &self,
+        emitter: Arc<dyn Emitter>,
+        password: Password,
+        payload: Vec<u8>,
+        mut browse: impl FnMut(Duration) -> hopkeel_core::Result<Vec<Peer>> + Send + 'static,
+    ) -> Result<Running> {
         #[cfg(test)]
         self.nearby.opened.fetch_add(1, Ordering::SeqCst);
-        let stop = Arc::new(AtomicBool::new(false));
-        let st = stop.clone();
+        let cancel = Cancel::default();
+        let c = cancel.clone();
         std::thread::Builder::new()
             .name("hopkeel-nearby-look".into())
             .spawn(move || {
+                let why = look_loop(&*emitter, &c, &password, &payload, &mut browse);
                 // Stopped by its screen: says nothing (the next session's events are its own).
-                if let Some(why) = look_loop(&*emitter, &st, &password, &payload) {
+                if let Some(why) = why.filter(|_| !c.cancelled()) {
                     emitter.nearby(&NearbyEvent::Ended { why });
                 }
             })
             .map_err(|e| AppError::new("Internal", e.to_string()))?;
-        Ok(Running::Look(StopFlag(stop)))
+        Ok(Running::Look(StopFlag(cancel)))
     }
 
     /// Reads `invites.toml`: blocking.
@@ -303,8 +317,9 @@ impl AppState {
         Box::new(move |p| {
             let s = me.upgrade()?;
             let (name, bytes) = nearby::read_request(p)?;
-            let ev = s.receive_join(vault, invite, &name, bytes)?;
-            emitter.join(&ev);
+            if let Some(e) = s.receive_join(vault, invite, &name, bytes)? {
+                emitter.join(&e);
+            }
             Some(HELD.to_vec())
         })
     }
@@ -320,8 +335,9 @@ impl AppState {
         Box::new(move |p| {
             let s = me.upgrade()?;
             let (name, bytes) = nearby::read_request(p)?;
-            let request = s.receive_pairing(&code, &key, &name, bytes)?;
-            emitter.nearby(&NearbyEvent::Pairing { request });
+            if let Some(request) = s.receive_pairing(&code, &key, &name, bytes)? {
+                emitter.nearby(&NearbyEvent::Pairing { request });
+            }
             Some(HELD.to_vec())
         })
     }
@@ -334,29 +350,33 @@ impl AppState {
             .filter(|j| j.vault == vault)
             .ok_or_else(|| AppError::not_found("join request"))?;
         Ok((
-            Password::invite(&j.key),
+            Password::invite(&j.key)?,
             nearby::request_payload(&j.name, &j.bytes),
         ))
     }
 }
 
-/// `None`: stopped by its screen.
+/// `None`: stopped by its screen. Every emit and every dial checks `stop` first.
 fn look_loop(
     emitter: &dyn Emitter,
-    stop: &AtomicBool,
+    stop: &Cancel,
     pw: &Password,
     payload: &[u8],
+    browse: &mut dyn FnMut(Duration) -> hopkeel_core::Result<Vec<Peer>>,
 ) -> Option<NearbyEnd> {
     let end = Instant::now() + nearby::LIFETIME;
     let mut other_code: HashSet<String> = HashSet::new();
     let mut seen = None;
-    while !stop.load(Ordering::SeqCst) {
+    while !stop.cancelled() {
         if Instant::now() >= end {
             return Some(NearbyEnd::Expired);
         }
-        let peers = match nearby::browse(LOOK) {
-            Ok(p) => p,
-            Err(_) => return Some(NearbyEnd::Failed),
+        let peers = browse(LOOK);
+        if stop.cancelled() {
+            return None;
+        }
+        let Ok(peers) = peers else {
+            return Some(NearbyEnd::Failed);
         };
         let n = u32::try_from(peers.len()).unwrap_or(u32::MAX);
         if seen != Some(n) {
@@ -364,15 +384,16 @@ fn look_loop(
             emitter.nearby(&NearbyEvent::Found { peers: n });
         }
         for p in &peers {
-            if stop.load(Ordering::SeqCst) {
-                break;
+            if stop.cancelled() {
+                return None;
             }
             if other_code.contains(&p.id) {
                 continue;
             }
-            match nearby::exchange(p, pw, payload) {
+            match nearby::exchange_with(p, pw, payload, stop) {
                 Ok(r) if r == HELD => return Some(NearbyEnd::Delivered),
-                // Each try is a guess at someone's code: a few, however many names they use.
+                // Each try is a guess at someone's code (a listener that stalls after our
+                // confirmation counts too): a few, however many names they use.
                 Err(hopkeel_core::CoreError::Forbidden(_)) => {
                     other_code.insert(p.id.clone());
                     if other_code.len() >= usize::try_from(nearby::MAX_WRONG).unwrap_or(3) {
@@ -429,6 +450,94 @@ pub async fn stop_nearby(state: State<'_, Arc<AppState>>) -> Result<()> {
 mod tests {
     use super::*;
     use crate::commands::vaults::tests::{app, emitter};
+    use std::io::Read;
+    use std::net::TcpListener;
+
+    /// Records nearby events.
+    #[derive(Default)]
+    struct Rec(Mutex<Vec<NearbyEvent>>);
+
+    impl Emitter for Rec {
+        fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
+        fn nearby(&self, e: &NearbyEvent) {
+            guard(&self.0).push(e.clone());
+        }
+    }
+
+    fn pw() -> Password {
+        let code = hopkeel_core::pairing::PairingCode::parse("K7F4QX").unwrap();
+        Password::pairing(&code.key().unwrap()).unwrap()
+    }
+
+    /// A stop during a dial in progress cuts its connection before any payload is sent, and the
+    /// loop says nothing more.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn stop_during_dial_delivers_nothing_and_emits_nothing() {
+        let (_d, a) = app().await;
+        // A listener that accepts, takes what comes, and never answers.
+        let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = l.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = l.accept().unwrap();
+            tx.send(()).unwrap();
+            let mut got = vec![];
+            let _ = s.read_to_end(&mut got);
+            got
+        });
+        let rec = Arc::new(Rec::default());
+        let peers = vec![Peer::new("x".into(), addr)];
+        let run = a
+            .look_with(rec.clone(), pw(), b"payload".to_vec(), move |_| {
+                Ok(peers.clone())
+            })
+            .unwrap();
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let before = guard(&rec.0).len();
+        let t = Instant::now();
+        drop(run);
+        // The connection is shut down at once: at most the SPAKE2 message ever crossed it.
+        let got = srv.join().unwrap();
+        assert!(
+            got.len() <= 4 + 33,
+            "nothing past the key exchange: {}",
+            got.len()
+        );
+        assert!(
+            t.elapsed() < Duration::from_secs(1),
+            "cut at once: {:?}",
+            t.elapsed()
+        );
+        std::thread::sleep(Duration::from_millis(300));
+        assert_eq!(guard(&rec.0).len(), before, "no event after the stop");
+    }
+
+    /// Join closes while its look is in progress, Pair this device opens: the closed one's end
+    /// (here, a browse that fails after the stop) is never told.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn closed_screen_sends_no_stale_ended() {
+        let (_d, a) = app().await;
+        let rec = Arc::new(Rec::default());
+        let join = a
+            .look_with(rec.clone(), pw(), vec![], |_| {
+                std::thread::sleep(Duration::from_millis(300));
+                Err(hopkeel_core::CoreError::Unavailable("gone".into()))
+            })
+            .unwrap();
+        drop(join);
+        let _pair = a
+            .look_with(rec.clone(), pw(), vec![], |_| {
+                std::thread::sleep(Duration::from_millis(50));
+                Ok(vec![])
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(600));
+        let ended = guard(&rec.0)
+            .iter()
+            .filter(|e| matches!(e, NearbyEvent::Ended { .. }))
+            .count();
+        assert_eq!(ended, 0, "{:?}", guard(&rec.0));
+    }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn setting_off_means_no_socket_opened() {
@@ -462,14 +571,11 @@ mod tests {
         assert!(a.nearby_enabled());
         let at_rest = std::fs::read_to_string(setting_path(&a.paths.root)).unwrap();
         assert!(at_rest.contains("enabled = true"));
-        let flag = Arc::new(AtomicBool::new(false));
+        let flag = Cancel::default();
         *guard(&a.nearby.running) = Some(Running::Look(StopFlag(flag.clone())));
         a.set_nearby_enabled(false).unwrap();
         assert!(!a.nearby_enabled());
-        assert!(
-            flag.load(Ordering::SeqCst),
-            "turning it off stops the session"
-        );
+        assert!(flag.cancelled(), "turning it off stops the session");
         assert!(guard(&a.nearby.running).is_none());
     }
 }
