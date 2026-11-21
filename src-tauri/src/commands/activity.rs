@@ -18,7 +18,7 @@ use crate::state::{blocking, parse_id, AppState};
 
 /// Rounds the log keeps, and change ids per round.
 const MAX_ROUNDS: usize = 50;
-const MAX_IDS: usize = 100;
+pub(crate) const MAX_IDS: usize = 100;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -168,17 +168,24 @@ impl AppState {
             let Some(cx) = Ctx::new(&o.vault, trust, &u.keys)? else {
                 return Ok(ActivityDto { rounds });
             };
+            // A round or group that can't be read (a history rewritten since) is left out, never
+            // the whole page.
             for r in log.round.iter().rev() {
                 let ids: Vec<ChangeId> = r.ids.iter().filter_map(|s| change_id(s).ok()).collect();
                 let mut groups = vec![];
-                for g in summarise_ids(cx.st, trust, &ids)? {
+                for g in summarise_ids(cx.st, trust, &ids).unwrap_or_default() {
                     let c = &g.change;
+                    let (Ok(kind), Ok(time), Ok(folder)) =
+                        (cx.kind_of(c), cx.st.time(c), folder(cx.st, c))
+                    else {
+                        continue;
+                    };
                     groups.push(ActivityGroupDto {
                         id: c.0.clone(),
                         short: short(c),
-                        kind: cx.kind_of(c)?,
-                        time: u32::try_from(cx.st.time(c)?.max(0)).unwrap_or(u32::MAX),
-                        folder: folder(cx.st, c)?,
+                        kind,
+                        time: u32::try_from(time.max(0)).unwrap_or(u32::MAX),
+                        folder,
                         items: g
                             .items
                             .iter()

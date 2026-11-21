@@ -112,7 +112,9 @@ export function Activity({ vault, change }: Readonly<{ vault: VaultSummaryDto; c
   const list = useRef<HTMLDivElement>(null);
   // Where focus goes once the list renders: the linked group (once), or back to what opened a diff.
   const want = useRef<{ id: string; from: string } | null>(change ? { id: change, from: "" } : null);
-  const stamp = JSON.stringify(vault.state);
+  // Reload after every round (its state may not change: UpToDate → UpToDate after applying).
+  const lastAt = useSync((s) => s.lastAt[vault.id] ?? 0);
+  const stamp = `${JSON.stringify(vault.state)}:${lastAt}`;
   useEffect(() => {
     let live = true;
     commands.listActivity(vault.id).then(

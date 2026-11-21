@@ -102,7 +102,10 @@ pub fn describe(
     }
     let names = Names::new(store, id, parents.first())?;
     let who = signer(store, id, head).unwrap_or_else(|| SOMEONE.to_owned());
-    let items = if files.len() == 1 && files[0].change != FileChange::Changed {
+    // One file added or removed is said by the text; sealed values alone (a re-seal) have no
+    // name to show per file.
+    let sealed_only = files.iter().all(|f| f.path.starts_with("secrets/"));
+    let items = if sealed_only || (files.len() == 1 && files[0].change != FileChange::Changed) {
         vec![]
     } else {
         files

@@ -2048,7 +2048,9 @@ impl AppState {
         let groups = if out.applied.is_empty() {
             vec![]
         } else {
-            let applied = out.applied.clone();
+            // The log keeps this many per round: no need to word more under the state lock.
+            let skip = out.applied.len().saturating_sub(super::activity::MAX_IDS);
+            let applied = out.applied[skip..].to_vec();
             blocking(self, move |s| {
                 let groups = s.with(|u| {
                     let Some(o) = u.vaults.get(id) else {

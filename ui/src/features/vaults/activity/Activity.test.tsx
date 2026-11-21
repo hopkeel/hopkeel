@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { ActivityDto, ActivityGroupDto, ChangeDiffDto, VaultSummaryDto } from "../../../bindings";
@@ -16,6 +16,7 @@ import { commands } from "../../../bindings";
 import { copyText } from "../../../app/clipboard";
 import { showInHosts } from "../../hosts/reveal";
 import { Activity } from "./Activity";
+import { useSync } from "../sync";
 
 const vault: VaultSummaryDto = {
   id: "t1",
@@ -128,4 +129,12 @@ it("says when nothing has synced yet", async () => {
   vi.mocked(commands.listActivity).mockResolvedValue({ rounds: [] });
   render(<Activity vault={vault} />);
   expect(await screen.findByText(/Nothing synced yet/)).toBeInTheDocument();
+});
+
+it("reloads after every round, even when the state stays Up to date", async () => {
+  render(<Activity vault={vault} />);
+  await screen.findByRole("article", { name: /Priya changed 3 hosts/ });
+  expect(commands.listActivity).toHaveBeenCalledTimes(1);
+  act(() => useSync.setState((s) => ({ lastAt: { ...s.lastAt, t1: 1_700_000_500 } })));
+  await waitFor(() => expect(commands.listActivity).toHaveBeenCalledTimes(2));
 });

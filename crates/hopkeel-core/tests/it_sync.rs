@@ -680,7 +680,7 @@ mod team {
         push_my_version, resolve, sync, SyncOutcome, SyncState,
     };
     use hopkeel_core::vault::Vault;
-    use hopkeel_core::verify::{accept, security_relevant, Reason, TrustState};
+    use hopkeel_core::verify::{accept, security_relevant, verified_signer, Reason, TrustState};
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     use tempfile::TempDir;
@@ -2211,6 +2211,36 @@ mod team {
         assert!(!groups[0].text.contains(&p), "{groups:?}");
     }
 
+    /// A Hopkeel merge and an endorse on the trusted line verify in their own right, so their
+    /// signer is named (verified_signer never disagrees with the walk on honest changes).
+    pub fn verified_signer_names_merges_and_endorses(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        priya.edit("Db", |h| h.port = Some(2201));
+        marco.edit("Web", |h| h.port = Some(2202));
+        let _ = priya.sync();
+        let o = marco.sync();
+        assert_eq!(o.pushed, 2, "his edit and his merge: {o:?}");
+        let m = marco.head();
+        let _ = priya.sync();
+        let st = priya.vault.store().unwrap();
+        assert_eq!(st.parents(&m).unwrap().len(), 2);
+        let head = priya.trust.trusted_head.clone();
+        let who = verified_signer(st, &m, head.as_ref()).unwrap();
+        assert_eq!(who.map(|s| s.person), Ok(name_of(&marco)));
+        let u = outside_edit(&w, &rt);
+        let _ = priya.sync();
+        let e = endorse(&mut priya, &u);
+        let _ = priya.sync();
+        let _ = marco.sync();
+        let st = marco.vault.store().unwrap();
+        let head = marco.trust.trusted_head.clone();
+        assert_eq!(head.as_ref(), Some(&e));
+        let who = verified_signer(st, &e, head.as_ref()).unwrap();
+        assert_eq!(who.map(|s| s.person), Ok(name_of(&priya)));
+        // The endorsed outside change itself names no one: nobody signed it.
+        assert!(verified_signer(st, &u, head.as_ref()).unwrap().is_err());
+    }
+
     pub fn rewritten_remote_history_is_not_applied(w: Where, rt: tokio::runtime::Handle) {
         let (mut priya, mut marco) = team(&w, &rt);
         let old = marco.head();
@@ -3114,6 +3144,10 @@ scenario!(
 scenario!(
     forged_manifest_is_not_summarised_as_its_claimed_signer,
     forged_manifest_is_not_summarised_as_its_claimed_signer_on_gitea
+);
+scenario!(
+    verified_signer_names_merges_and_endorses,
+    verified_signer_names_merges_and_endorses_on_gitea
 );
 scenario!(
     rewritten_remote_history_is_not_applied,
