@@ -82,17 +82,24 @@ fn secs(t: i64) -> u32 {
 /// re-checks them and never takes a bundle from the webview.
 struct Held {
     vault: EntityId,
-    name: String,
+    invite: EntityId,
     bytes: Vec<u8>,
     bundle: KeyBundle,
+}
+
+/// `refs/hopkeel/join/<id>/request` → `<id>` (what the webview names a request by).
+fn request_id(name: &str) -> String {
+    name.trim_start_matches(invite::JOIN_PREFIX)
+        .trim_end_matches("/request")
+        .to_owned()
 }
 
 #[derive(Default)]
 pub struct Joins {
     /// Serialises the read-modify-write of `invites.toml`.
     file: Mutex<()>,
-    /// By invite id.
-    matched: Mutex<HashMap<EntityId, Held>>,
+    /// By request ref: one invite can have several (its text reached more than one person).
+    matched: Mutex<HashMap<String, Held>>,
     /// Matched since the last round's events went out.
     fresh: Mutex<Vec<JoinRequestEvent>>,
 }
@@ -147,6 +154,8 @@ pub enum InviteState {
 /// Who asks to join, for the admin to confirm (M3-R20): name, device and fingerprint.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct JoinRequestDto {
+    /// Which request Approve adds.
+    pub request_id: String,
     pub name: String,
     pub device: String,
     pub devices: u32,
@@ -163,8 +172,8 @@ pub struct InviteDto {
     pub created: u32,
     pub expires: u32,
     pub state: InviteState,
-    /// A matched join request waiting for Approve.
-    pub request: Option<JoinRequestDto>,
+    /// Matched join requests waiting for Approve (more than one: the text reached several people).
+    pub requests: Vec<JoinRequestDto>,
 }
 
 /// "<name> wants to join <vault> · Approve".
@@ -176,9 +185,10 @@ pub struct JoinRequestEvent {
     pub request: JoinRequestDto,
 }
 
-fn request_dto(b: &KeyBundle) -> JoinRequestDto {
+fn request_dto(name: &str, b: &KeyBundle) -> JoinRequestDto {
     let first = b.devices.first();
     JoinRequestDto {
+        request_id: request_id(name),
         name: b.name.clone(),
         device: first.map(|d| d.name.clone()).unwrap_or_default(),
         devices: u32::try_from(b.devices.len()).unwrap_or(u32::MAX),
@@ -243,30 +253,34 @@ pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
     let Ok(refs) = remote.fetch_refs(&mut store, invite::JOIN_PREFIX) else {
         return;
     };
+    // Requests gone from the remote are no longer offered.
+    guard(&s.joins.matched).retain(|n, h| h.vault != vault || refs.iter().any(|(r, _)| r == n));
     for (name, bytes) in refs {
         match invite::match_request(&name, &bytes, &mine, t) {
             Match::Invite(i, req) => {
                 let inv = &mine[i];
                 let mut matched = guard(&s.joins.matched);
-                if matched.get(&inv.id).is_some_and(|h| h.name == name) {
+                if matched.contains_key(&name) {
                     continue;
                 }
                 guard(&s.joins.fresh).push(JoinRequestEvent {
                     vault_id: vault.to_string(),
                     vault_name: v.name().to_owned(),
                     invite_id: inv.id.to_string(),
-                    request: request_dto(&req.bundle),
+                    request: request_dto(&name, &req.bundle),
                 });
                 matched.insert(
-                    inv.id,
+                    name,
                     Held {
                         vault,
-                        name,
+                        invite: inv.id,
                         bytes,
                         bundle: req.bundle,
                     },
                 );
             }
+            // An approved request goes only once its approval is pushed (above).
+            Match::Delete if mine.iter().any(|i| i.request.as_deref() == Some(&name)) => {}
             Match::Delete => {
                 let _ = remote.delete_ref(&name);
             }
@@ -368,10 +382,11 @@ impl AppState {
                 } else {
                     InviteState::Expired
                 },
-                request: matched
-                    .get(&i.id)
-                    .filter(|_| i.live(t))
-                    .map(|h| request_dto(&h.bundle)),
+                requests: matched
+                    .iter()
+                    .filter(|(_, h)| h.invite == i.id && i.live(t))
+                    .map(|(n, h)| request_dto(n, &h.bundle))
+                    .collect(),
             })
             .collect())
     }
@@ -380,7 +395,7 @@ impl AppState {
     pub fn revoke_invite(&self, invite_id: &str) -> Result<()> {
         let id = parse_id(invite_id)?;
         self.with(|_| Ok(()))?;
-        guard(&self.joins.matched).remove(&id);
+        guard(&self.joins.matched).retain(|_, h| h.invite != id);
         self.joins.edit(&self.paths.invites, |all| {
             let n = all.len();
             all.retain(|i| i.id != id);
@@ -391,14 +406,17 @@ impl AppState {
         })
     }
 
-    /// Approves the join request matched to invite `invite_id`: re-checked here against the held
-    /// bytes, then one signed change (member, the invite's grants and re-encryption), then the
-    /// invite is marked used. The request ref is deleted after the next round pushes the change.
+    /// Approves join request `request_id` (the one whose name, device and fingerprint the admin
+    /// confirmed), matched to invite `invite_id`: re-checked here against the held bytes, then one
+    /// signed change (member, the invite's grants and re-encryption), then the invite is marked
+    /// used and its other requests dropped. The request ref is deleted after the next round
+    /// pushes the change.
     pub fn approve_join(
         &self,
         emitter: Arc<dyn Emitter>,
         vault_id: &str,
         invite_id: &str,
+        request_id: &str,
         confirm: bool,
     ) -> Result<ReencryptPlanDto> {
         let (vault, id) = (parse_id(vault_id)?, parse_id(invite_id)?);
@@ -410,13 +428,14 @@ impl AppState {
             .find(|i| i.id == id && i.vault == vault)
             .ok_or_else(|| AppError::not_found("invite"))?;
         let (name, bundle) = {
+            let name = format!("{}{request_id}/request", invite::JOIN_PREFIX);
             let matched = guard(&self.joins.matched);
             let h = matched
-                .get(&id)
-                .filter(|h| h.vault == vault)
+                .get(&name)
+                .filter(|h| h.vault == vault && h.invite == id)
                 .ok_or_else(|| AppError::not_found("join request"))?;
-            match invite::match_request(&h.name, &h.bytes, std::slice::from_ref(&inv), now()) {
-                Match::Invite(_, r) if r.bundle == h.bundle => (h.name.clone(), r.bundle),
+            match invite::match_request(&name, &h.bytes, std::slice::from_ref(&inv), now()) {
+                Match::Invite(_, r) if r.bundle == h.bundle => (name.clone(), r.bundle),
                 _ => {
                     return Err(AppError::new(
                         "Conflict",
@@ -427,7 +446,7 @@ impl AppState {
         };
         let rules: Vec<AccessRuleDto> = rules_dto(&inv.grants);
         let plan = self.add_person_bundle(emitter, vault, &bundle, Role::Member, &rules)?;
-        guard(&self.joins.matched).remove(&id);
+        guard(&self.joins.matched).retain(|_, h| h.invite != id);
         self.joins.edit(&self.paths.invites, |all| {
             for i in all.iter_mut().filter(|i| i.id == id) {
                 i.used = true;
@@ -537,11 +556,12 @@ pub async fn approve_join(
     state: State<'_, Arc<AppState>>,
     vault_id: String,
     invite_id: String,
+    request_id: String,
     confirm: bool,
 ) -> Result<ReencryptPlanDto> {
     let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
     blocking(state.inner(), move |s| {
-        s.approve_join(emitter, &vault_id, &invite_id, confirm)
+        s.approve_join(emitter, &vault_id, &invite_id, &request_id, confirm)
     })
     .await
 }
@@ -629,7 +649,7 @@ mod tests {
         let listed = a.list_invites(&v.id).unwrap();
         assert_eq!((listed.len(), listed[0].state), (1, InviteState::Pending));
         assert_eq!(listed[0].rules[0].area, "prod/");
-        assert!(listed[0].request.is_none());
+        assert!(listed[0].requests.is_empty());
         let admin_fp = a
             .with(|u| Ok(u.keys.public_key().fingerprint(HashAlg::Sha256).to_string()))
             .unwrap();
@@ -697,16 +717,18 @@ mod tests {
         // Raised once, not every round.
         round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
         assert_eq!(guard(&rec.0).len(), 1);
-        assert!(a.list_invites(&v.id).unwrap()[0].request.is_some());
+        assert_eq!(a.list_invites(&v.id).unwrap()[0].requests.len(), 1);
+        let req = ev[0].request.request_id.clone();
 
         let e = a
-            .approve_join(emitter(), &v.id, &made.id, false)
+            .approve_join(emitter(), &v.id, &made.id, &req, false)
             .unwrap_err();
         assert_eq!(e.kind, "InvalidInput");
-        a.approve_join(emitter(), &v.id, &made.id, true).unwrap();
+        a.approve_join(emitter(), &v.id, &made.id, &req, true)
+            .unwrap();
         assert_eq!(a.list_invites(&v.id).unwrap()[0].state, InviteState::Used);
         let e = a
-            .approve_join(emitter(), &v.id, &made.id, true)
+            .approve_join(emitter(), &v.id, &made.id, &req, true)
             .unwrap_err();
         assert_eq!(e.kind, "NotFound", "single use: {e:?}");
         let ben = b.with(|u| Ok(u.keys.person())).unwrap();
@@ -731,5 +753,65 @@ mod tests {
             matches!(e.kind.as_str(), "Forbidden" | "InvalidInput"),
             "{e:?}"
         );
+    }
+    /// The invite text leaked: two people join with one invite. Each request is its own action
+    /// item, raised once; Approve adds exactly the confirmed one, and the other is then refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn two_requests_for_one_invite_approve_only_the_confirmed_one() {
+        let (_r, url) = bare();
+        let (_da, a) = app().await;
+        let v = a
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let id = parse_id(&v.id).unwrap();
+        let made = a.create_invite(&v.id, &[]).unwrap();
+        let admin_fp = a
+            .with(|u| Ok(u.keys.public_key().fingerprint(HashAlg::Sha256).to_string()))
+            .unwrap();
+        let (_db, b) = app().await;
+        let (_dc, c) = app().await;
+        for j in [&b, &c] {
+            j.join_vault(
+                emitter(),
+                text_for(&url, &admin_fp, &made.code),
+                AuthDto::Agent,
+                None,
+            )
+            .await
+            .unwrap();
+        }
+        let fp_of = |s: &Arc<AppState>| {
+            s.with(|u| Ok(u.keys.public_key().fingerprint(HashAlg::Sha256).to_string()))
+                .unwrap()
+        };
+        let rec = Arc::new(Rec::default());
+        round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
+        round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
+        let ev = guard(&rec.0).clone();
+        assert_eq!(ev.len(), 2, "one item per request, once: {ev:?}");
+        let listed = a.list_invites(&v.id).unwrap();
+        assert_eq!(listed[0].requests.len(), 2);
+        let ce = ev
+            .iter()
+            .find(|e| e.request.fingerprint == fp_of(&c))
+            .unwrap();
+        let be = ev
+            .iter()
+            .find(|e| e.request.fingerprint == fp_of(&b))
+            .unwrap();
+        a.approve_join(emitter(), &v.id, &made.id, &ce.request.request_id, true)
+            .unwrap();
+        let members = a.list_members(&v.id).unwrap().members;
+        assert!(members.iter().any(|m| m.fingerprint == fp_of(&c)));
+        assert!(
+            !members.iter().any(|m| m.fingerprint == fp_of(&b)),
+            "never the other"
+        );
+        let e = a
+            .approve_join(emitter(), &v.id, &made.id, &be.request.request_id, true)
+            .unwrap_err();
+        assert!(matches!(e.kind.as_str(), "NotFound" | "Conflict"), "{e:?}");
+        assert!(a.list_invites(&v.id).unwrap()[0].requests.is_empty());
     }
 }

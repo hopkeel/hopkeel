@@ -217,7 +217,7 @@ export const commands = {
 	listInvites: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<InviteDto[]>("list_invites", { vaultId }, options),
 	revokeInvite: (inviteId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("revoke_invite", { inviteId }, options),
 	/**  Approves a matched join request, after the admin confirmed the name, device and fingerprint. */
-	approveJoin: (vaultId: string, inviteId: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("approve_join", { vaultId, inviteId, confirm }, options),
+	approveJoin: (vaultId: string, inviteId: string, requestId: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("approve_join", { vaultId, inviteId, requestId, confirm }, options),
 	/**
 	 *  Join team vault: `invite` is the pasted invite text (parsed and checked in Rust, the same
 	 *  parser a `hopkeel://join` link goes through); the user clicked Join.
@@ -583,14 +583,16 @@ export type InviteDto = {
 	created: number,
 	expires: number,
 	state: InviteState,
-	/**  A matched join request waiting for Approve. */
-	request: JoinRequestDto | null,
+	/**  Matched join requests waiting for Approve (more than one: the text reached several people). */
+	requests: JoinRequestDto[],
 };
 
 export type InviteState = "pending" | "used" | "expired";
 
 /**  Who asks to join, for the admin to confirm (M3-R20): name, device and fingerprint. */
 export type JoinRequestDto = {
+	/**  Which request Approve adds. */
+	request_id: string,
 	name: string,
 	device: string,
 	devices: number,
