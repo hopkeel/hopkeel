@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { copyText } from "../../app/clipboard";
 import { commands, type ImportReportDto, type KeySummary, type KeyType } from "../../bindings";
-import { errText, mutate, personalVaultId, useHosts } from "../../state/hosts";
+import { createVaultId, errText, mutate, useCreateVault, useHosts } from "../../state/hosts";
 import { Confirm, Modal, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
 import { InstallKeyDialog } from "./InstallKeyDialog";
@@ -52,6 +52,7 @@ function keyItems(k: KeySummary, usedBy: readonly string[], open: (d: KeyDialog)
 export function KeysPanel() {
   const keys = useHosts((s) => s.keys);
   const identities = useHosts((s) => s.identities);
+  const { block } = useCreateVault();
   const [selId, setSelId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"generate" | "import" | null>(null);
   const [report, setReport] = useState<ImportReportDto | null>(null);
@@ -72,8 +73,10 @@ export function KeysPanel() {
 
   async function importDir() {
     setErr(null);
+    const vaultId = createVaultId();
+    if (!vaultId) return setErr("Choose a vault");
     try {
-      setReport(await commands.importSshDir(personalVaultId()));
+      setReport(await commands.importSshDir(vaultId));
     } catch (e) {
       setErr(errText(e));
     }
@@ -83,13 +86,23 @@ export function KeysPanel() {
   return (
     <div className="keys">
       <div className="toolbar">
-        <button className="btn btn-sm" onClick={importDir}>
+        <button className="btn btn-sm" disabled={!!block} title={block ?? undefined} onClick={importDir}>
           Import from ~/.ssh
         </button>
-        <button className="btn btn-sm" onClick={() => setDialog("import")}>
+        <button
+          className="btn btn-sm"
+          disabled={!!block}
+          title={block ?? undefined}
+          onClick={() => setDialog("import")}
+        >
           Import file
         </button>
-        <button className="btn btn-sm btn-primary" onClick={() => setDialog("generate")}>
+        <button
+          className="btn btn-sm btn-primary"
+          disabled={!!block}
+          title={block ?? undefined}
+          onClick={() => setDialog("generate")}
+        >
           Generate key
         </button>
       </div>
@@ -324,7 +337,7 @@ function NewKeyDialog({
   onClose: () => void;
   onCreated: (id: string) => void;
 }) {
-  const vault = useHosts((s) => s.vault);
+  const { id: vaultId, block } = useCreateVault();
   const [label, setLabel] = useState("");
   const [type, setType] = useState<KeyType>("ed25519");
   const [path, setPath] = useState<string | null>(null);
@@ -332,13 +345,13 @@ function NewKeyDialog({
   const [err, setErr] = useState<string | null>(null);
 
   async function submit() {
-    if (!vault) return setErr("Vault not loaded yet.");
+    if (!vaultId) return setErr("Choose a vault");
     let id = "";
     const e = await mutate(async () => {
       const k =
         mode === "generate"
-          ? await commands.generateKey(label, type, passphrase || null, vault.id)
-          : await commands.importKey(label, null, path, passphrase || null, vault.id);
+          ? await commands.generateKey(label, type, passphrase || null, vaultId)
+          : await commands.importKey(label, null, path, passphrase || null, vaultId);
       id = k.id;
     });
     setPassphrase("");
@@ -403,7 +416,12 @@ function NewKeyDialog({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary" disabled={mode === "import" && !path}>
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={(mode === "import" && !path) || !!block}
+            title={block ?? undefined}
+          >
             {mode === "generate" ? "Generate" : "Import"}
           </button>
         </div>

@@ -1,0 +1,344 @@
+/* Team vaults: the Add flyover, the Hosts nav sections and the Vault tab. Tokens only (light and dark). */
+.seg [role="radio"][aria-checked="true"] {
+  background: var(--line);
+  color: var(--text);
+}
+.seg [role="radio"]:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+.seg [role="radio"]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.v-sronly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.v-signin {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.v-signin label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.v-token {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+.v-token input {
+  flex: 1;
+  min-width: 0;
+}
+.v-fail {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.v-note {
+  margin: 0;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.v-steps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.v-steps > li {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  gap: 8px;
+  padding: 8px 12px;
+}
+.v-mark {
+  width: 12px;
+  height: 12px;
+  margin-top: 3px;
+  border-radius: 50%;
+  border: 1.5px solid var(--idle);
+  box-sizing: border-box;
+}
+.v-steps > li[data-state="Done"] .v-mark {
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.v-steps > li[data-state="Current"] .v-mark {
+  border-color: var(--warning);
+  background: var(--warning);
+}
+.v-steps > li[data-state="Failed"] .v-mark {
+  border-color: var(--danger);
+  background: var(--danger);
+}
+.v-steps > li[data-state="Current"] .v-st {
+  color: var(--warning);
+}
+.v-st {
+  font-weight: 500;
+}
+.v-admins {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.v-admins > li {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 6px 8px;
+  background: var(--input-bg);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.v-anchor {
+  margin-left: 8px;
+  padding: 0 6px;
+  border: 1px solid var(--accent);
+  border-radius: 4px;
+  color: var(--accent-text);
+  font-size: 11px;
+}
+
+/* Vault tab (M3VaultHome): a section nav beside the page. */
+.vault-tab {
+  display: flex;
+  height: 100%;
+  min-height: 0;
+}
+.v-snav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  flex: 0 0 220px;
+  padding: 12px 8px;
+  border-right: 1px solid var(--line);
+  background: var(--bar);
+  overflow: auto;
+}
+.v-vh {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 10px 12px;
+}
+.v-vhn {
+  font: 600 14px var(--font-head);
+}
+.v-vhr {
+  color: var(--text-dim);
+  overflow-wrap: anywhere;
+}
+.v-navi {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 30px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.v-navi:hover:not(:disabled) {
+  background: var(--hover);
+}
+.v-navi[aria-current="page"] {
+  background: var(--selected-bg);
+}
+.v-navi:disabled {
+  color: var(--text-dim);
+  opacity: 0.6;
+  cursor: default;
+}
+.v-navi:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.v-page {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+  padding: 16px 20px;
+  background: var(--ground);
+}
+.v-ph {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+}
+.v-ph h2 {
+  margin: 0 auto 0 0;
+  font: 600 18px var(--font-head);
+}
+.v-tag {
+  padding: 0 8px;
+  border: 1px solid var(--border-soft);
+  border-radius: 10px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+.v-tag[data-role="admin"],
+.v-tag[data-role="owner"] {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+.v-state {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.v-sd {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--idle);
+}
+.v-state[data-tone="ok"] .v-sd {
+  background: var(--accent);
+}
+.v-state[data-tone="warn"] .v-sd {
+  background: var(--warning);
+}
+.v-pad {
+  padding: 16px 20px;
+}
+.v-cards,
+.vs-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  max-width: 760px;
+}
+.v-card,
+.vs-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--border-soft);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.v-card.warn {
+  border-color: var(--warning);
+}
+.vs-card.danger {
+  border-color: var(--danger);
+}
+.v-ch {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.v-h3 {
+  margin: 0;
+  font: 600 12px var(--font-ui);
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+}
+.v-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.v-list > li {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.v-kv {
+  display: grid;
+  grid-template-columns: 96px minmax(0, 1fr);
+  gap: 4px 10px;
+  margin: 0;
+}
+.v-kv dt {
+  color: var(--text-dim);
+}
+.v-kv dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.vs-r {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px 12px;
+  padding: 6px 0;
+  border-top: 1px solid var(--line);
+}
+.vs-r:first-of-type {
+  border-top: 0;
+}
+.vs-r .k {
+  color: var(--text-dim);
+}
+.vs-r > :first-child:not(.k) {
+  grid-column: 1 / 3;
+}
+.v-sub {
+  display: block;
+}
+.v-fp {
+  overflow-wrap: anywhere;
+}
+.v-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Hosts nav: a section per team vault (P107, personal first). */
+.tree-vault {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  padding: 12px 10px 4px;
+  border: 0;
+  background: none;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  text-align: left;
+  cursor: pointer;
+}
+.tree-vault:hover {
+  color: var(--text);
+}
+.tree-vault:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.tree-setup {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  color: var(--text-dim);
+}

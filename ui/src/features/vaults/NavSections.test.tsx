@@ -1,0 +1,121 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+
+const host = (id: string, label: string, vault_id: string, folder: string[]) => ({
+  id,
+  label,
+  folder,
+  hostname: `${label}.example.com`,
+  port: 22,
+  tags: [],
+  chain_labels: [],
+  chain_ids: [],
+  vault_id,
+  username: null,
+  identity: null,
+  auth: null,
+  terminal: null,
+});
+const TEAM = {
+  id: "t1",
+  name: "Platform team",
+  remote: "git@git.example.com:p/v.git",
+  role: "admin",
+  state: { type: "UpToDate" },
+  unverified: 0,
+  conflicts: 0,
+  read_only: false,
+};
+vi.mock("../../bindings", () => ({
+  commands: {
+    localInfo: async () => ({ os: null, shell: "/bin/sh", home: "/home/me" }),
+    listHosts: vi.fn(async () => [host("h1", "mine", "p", ["lab"]), host("h2", "team-db", "t1", ["prod"])]),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    listVaults: vi.fn(async () => [{ ...TEAM, id: "p", name: "Personal", role: "owner", remote: null }, TEAM]),
+    vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+    vaultLoadErrors: vi.fn(async () => []),
+    getFolderSettings: vi.fn(async () => ({})),
+    checkFolderName: vi.fn(async () => null),
+    checkNewFolder: vi.fn(async (_v: string, p: string[]) =>
+      p.includes("ünï")
+        ? Promise.reject({
+            kind: "Forbidden",
+            message: "only an admin can create a folder with a non-ASCII name",
+            details: null,
+          })
+        : null,
+    ),
+    renameFolder: vi.fn(async () =>
+      Promise.reject({ kind: "Forbidden", message: "only an admin can rename a folder", details: null }),
+    ),
+  },
+}));
+import { commands } from "../../bindings";
+import { HostsTab } from "../hosts/HostsTab";
+import { useHosts } from "../../state/hosts";
+import { showEditor, useUi } from "../../state/ui";
+import { useVaultTab } from "./store";
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useHosts.setState({ vaults: [], navVault: null, vault: null, hosts: [] });
+  useUi.setState({ openTool: vi.fn() });
+  showEditor(null);
+});
+
+const teamAll = () =>
+  waitFor(() => {
+    const i = screen.getAllByRole("treeitem", { name: /^All hosts/ });
+    expect(i).toHaveLength(2);
+    return i[1]!;
+  });
+
+it("nav_shows_personal_then_team_sections", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  const tree = await screen.findByRole("tree", { name: "Hosts and folders" });
+  const personal = await within(tree).findByText("Personal");
+  const team = await within(tree).findByRole("button", { name: "Open vault Platform team" });
+  expect(personal.compareDocumentPosition(team) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  // The personal list shows only its own hosts; the team's show under the team's section.
+  expect(await screen.findByRole("row", { name: /^mine\b/ })).toBeInTheDocument();
+  expect(screen.queryByRole("row", { name: /^team-db\b/ })).toBeNull();
+  fireEvent.click(await teamAll());
+  expect(await screen.findByRole("row", { name: /^team-db\b/ })).toBeInTheDocument();
+  expect(screen.queryByRole("row", { name: /^mine\b/ })).toBeNull();
+});
+
+it("the vault heading opens the Vault tab", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await userEvent.click(await screen.findByRole("button", { name: "Open vault Platform team" }));
+  expect(useUi.getState().openTool).toHaveBeenCalledWith("tool:vault");
+  expect(useVaultTab.getState().tab).toMatchObject({ id: "t1", section: "overview" });
+});
+
+it("new host sends the vault the nav is in, and waits while the vault is unknown", async () => {
+  vi.mocked(commands.vaultInfo).mockRejectedValueOnce(new Error("locked"));
+  vi.mocked(commands.listVaults).mockRejectedValueOnce(new Error("locked"));
+  const { unmount } = render(<HostsTab onOpenTool={() => {}} />);
+  // Nothing loaded: Create is disabled with the reason, and nothing opens.
+  const add = await screen.findByRole("button", { name: /New host/ });
+  expect(add).toBeDisabled();
+  expect(add).toHaveAttribute("title", "Choose a vault");
+  unmount();
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await teamAll());
+  await waitFor(() => expect(screen.getByRole("button", { name: /New host/ })).toBeEnabled());
+  fireEvent.click(screen.getByRole("button", { name: /New host/ }));
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: null, folder: [], vaultId: "t1" });
+});
+
+it("a refused folder name in a team vault shows the backend's reason inline", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await teamAll());
+  fireEvent.click(await screen.findByRole("button", { name: "New folder" }));
+  await userEvent.type(screen.getByRole("textbox"), "ünï");
+  expect(await screen.findByRole("alert")).toHaveTextContent("only an admin can create a folder with a non-ASCII name");
+  expect(commands.checkNewFolder).toHaveBeenLastCalledWith("t1", ["ünï"]);
+});

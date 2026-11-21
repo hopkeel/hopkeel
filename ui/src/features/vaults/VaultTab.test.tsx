@@ -1,0 +1,156 @@
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { VaultOverviewDto, VaultSettingsDto, VaultSummaryDto } from "../../bindings";
+
+vi.mock("../../bindings", () => ({
+  commands: {
+    vaultOverview: vi.fn(),
+    vaultSettings: vi.fn(),
+    putVaultSettings: vi.fn(async () => null),
+    removeVault: vi.fn(async () => null),
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    listVaults: vi.fn(async () => []),
+    vaultLoadErrors: vi.fn(async () => []),
+    vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+  },
+}));
+import { commands } from "../../bindings";
+import { useHosts } from "../../state/hosts";
+import { useUi } from "../../state/ui";
+import { useVaultTab } from "./store";
+import { VaultTab } from "./VaultTab";
+
+const summary = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
+  id: "t1",
+  name: "Platform team",
+  remote: "git@git.example.com:platform/hopkeel-vault.git",
+  role: "admin",
+  state: { type: "UpToDate" },
+  unverified: 2,
+  conflicts: 0,
+  read_only: false,
+  ...over,
+});
+const overview = (over: Partial<VaultOverviewDto> = {}): VaultOverviewDto => ({
+  summary: summary(),
+  trusted_head: { id: "e03aa91", by: "Priya", time: 1_700_000_000 },
+  unsynced: 0,
+  members: [
+    { name: "Priya", role: "admin", devices: 2 },
+    { name: "Marco", role: "member", devices: 1 },
+  ],
+  hosts: 14,
+  folders: 3,
+  secrets: 42,
+  format: "version 1",
+  ...over,
+});
+const settings = (over: Partial<VaultSettingsDto> = {}): VaultSettingsDto => ({
+  id: "7f3a9c1e",
+  name: "Platform team",
+  url: "git@git.example.com:platform/hopkeel-vault.git",
+  auth: { type: "Identity", value: "i1" },
+  ca_pem: null,
+  paused: false,
+  can_rename: true,
+  format: "version 1",
+  ...over,
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  vi.mocked(commands.vaultOverview).mockResolvedValue(overview());
+  vi.mocked(commands.vaultSettings).mockResolvedValue(settings());
+  vi.mocked(commands.listVaults).mockResolvedValue([summary()]);
+  useHosts.setState({
+    vault: { id: "p", name: "Personal" },
+    vaults: [summary()],
+    identities: [{ id: "i1", vault_id: "p", label: "git-deploy", username: "git", auth_type: "key" }],
+  });
+  useVaultTab.setState({ tab: { id: "t1", section: "overview" } });
+  useUi.setState({ closeTab: vi.fn() });
+});
+
+it("vault_tab_sections_and_overview_cards", async () => {
+  render(<VaultTab />);
+  const nav = screen.getByRole("navigation", { name: "Vault sections" });
+  expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute("aria-current", "page");
+  expect(within(nav).getByRole("button", { name: "Vault settings" })).toBeEnabled();
+  for (const n of ["Changes", "Activity", "Members & access"]) {
+    const b = within(nav).getByRole("button", { name: new RegExp(n) });
+    expect(b).toBeDisabled();
+    expect(b).toHaveAttribute("title", "Arrives in a later update");
+  }
+  // Cards: needs review, using, members, this vault.
+  expect(await screen.findByText("2 unverified changes")).toBeInTheDocument();
+  expect(screen.getByText("e03aa91")).toBeInTheDocument();
+  expect(screen.getByText("Trusted")).toBeInTheDocument();
+  const members = screen.getByRole("region", { name: "Members" });
+  expect(within(members).getByText("Priya")).toBeInTheDocument();
+  expect(within(members).getByText("Marco")).toBeInTheDocument();
+  expect(screen.getByText("14 in 3 folders")).toBeInTheDocument();
+  expect(screen.getByText("version 1")).toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 2, name: "Platform team" })).toBeInTheDocument();
+});
+
+it("settings_admin_can_rename_and_pause", async () => {
+  useVaultTab.setState({ tab: { id: "t1", section: "settings" } });
+  render(<VaultTab />);
+  const name = await screen.findByLabelText("Vault name");
+  expect(name).toBeEnabled();
+  // Read-only URL and the controller's ruling line.
+  expect(screen.getByText("git@git.example.com:platform/hopkeel-vault.git", { selector: ".v-fp" })).toBeInTheDocument();
+  expect(screen.getByText("To use another repository, remove this vault and add it again.")).toBeInTheDocument();
+  await userEvent.clear(name);
+  await userEvent.type(name, "Platform");
+  await userEvent.click(screen.getByRole("button", { name: "Save" }));
+  expect(commands.putVaultSettings).toHaveBeenLastCalledWith("t1", {
+    name: "Platform",
+    auth: { type: "Identity", value: "i1" },
+    token: null,
+    ca_pem: null,
+    paused: false,
+  });
+  await userEvent.click(screen.getByRole("switch", { name: "Pause sync" }));
+  expect(vi.mocked(commands.putVaultSettings).mock.lastCall![1]).toMatchObject({ paused: true });
+});
+
+it("settings_member_name_is_read_only_with_reason", async () => {
+  vi.mocked(commands.vaultSettings).mockResolvedValue(settings({ can_rename: false, paused: true, ca_pem: "PEM" }));
+  useHosts.setState({ vaults: [summary({ role: "member", state: { type: "Paused" } })] });
+  useVaultTab.setState({ tab: { id: "t1", section: "settings" } });
+  render(<VaultTab />);
+  const name = await screen.findByLabelText("Vault name");
+  expect(name).toBeDisabled();
+  expect(name).toHaveAccessibleDescription("Only admins can rename the vault.");
+  expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+  expect(screen.getByRole("switch", { name: "Pause sync" })).toBeChecked();
+  expect(screen.getAllByText("Paused").length).toBeGreaterThan(0);
+  expect(screen.getByRole("button", { name: "Remove" })).toBeInTheDocument();
+});
+
+it("remove_confirm_names_unsynced_changes_and_removes_locally", async () => {
+  vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ unsynced: 2 }));
+  useVaultTab.setState({ tab: { id: "t1", section: "settings" } });
+  render(<VaultTab />);
+  await userEvent.click(await screen.findByRole("button", { name: "Remove from this computer…" }));
+  const dlg = await screen.findByRole("dialog", { name: "Remove Platform team from this computer?" });
+  expect(within(dlg).getByText(/The team's repository and everyone else's copies are not touched/)).toBeInTheDocument();
+  expect(within(dlg).getByText("2 changes on this computer were never synced and will be lost.")).toBeInTheDocument();
+  await userEvent.click(within(dlg).getByRole("button", { name: "Remove from this computer" }));
+  expect(commands.removeVault).toHaveBeenCalledWith("t1");
+  await waitFor(() => expect(useUi.getState().closeTab).toHaveBeenCalledWith("tool:vault"));
+});
+
+it("remove_confirm_without_unsynced_has_no_warning", async () => {
+  useVaultTab.setState({ tab: { id: "t1", section: "settings" } });
+  render(<VaultTab />);
+  await userEvent.click(await screen.findByRole("button", { name: "Remove from this computer…" }));
+  const dlg = await screen.findByRole("dialog");
+  expect(within(dlg).queryByText(/never synced/)).toBeNull();
+});

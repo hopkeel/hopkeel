@@ -133,6 +133,19 @@ const SCENES: [string, number, number, string?][] = [
   ["paste-prod", 1367, 769],
   ["menu-term", 1400, 820],
   ["settings-terminal", 1400, 820],
+  // Task 10b: add a team vault (A clone, B first sync, C https refused), create and its failure, the Vault tab, its
+  // settings (admin, member), the remove confirm (with and without unsynced changes), and the Hosts nav's team section.
+  ["vault-add-clone", 1400, 820],
+  ["vault-add-stepper", 1400, 820],
+  ["vault-add-https", 1400, 820],
+  ["vault-create", 1400, 820],
+  ["vault-create-fail", 1400, 820],
+  ["vault-overview", 1400, 820],
+  ["vault-settings-admin", 1400, 1000],
+  ["vault-settings-member", 1400, 1000],
+  ["vault-remove", 1400, 1000],
+  ["vault-remove-clean", 1400, 1000],
+  ["hosts-team", 1400, 820],
 ];
 
 /** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */

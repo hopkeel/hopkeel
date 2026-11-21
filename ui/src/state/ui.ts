@@ -45,8 +45,9 @@ type Store = {
 
 /** What the flyover edits. `folder` is snapshotted at open, so browsing the list does not reload the form. */
 export type EditorTarget =
-  | { kind: "host"; id: string | null; folder: string[]; section?: "tunnels" }
-  | { kind: "folder"; folder: string[] }
+  | { kind: "host"; id: string | null; folder: string[]; vaultId?: string | null; section?: "tunnels" }
+  | { kind: "folder"; folder: string[]; vaultId?: string | null }
+  | { kind: "vault"; mode: "clone" | "create" }
   | { kind: "identity"; id: string | null };
 
 const RAIL_KEY = "hopkeel.rail.open";

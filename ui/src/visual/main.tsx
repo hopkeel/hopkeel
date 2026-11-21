@@ -25,6 +25,7 @@ import { openEditor, setActive, useUi } from "../state/ui";
 import { defineBoardExtensions } from "./extensions";
 import { setWhere } from "../extensions/prefs";
 import { m2Scene } from "./m2";
+import { vaultScene } from "./vaults";
 
 // A stand-in extension card so the card menu shows its provider line and "Extension settings…" (M2 content).
 registerRailCard({
@@ -48,7 +49,7 @@ const scenario = new URLSearchParams(location.search).get("s") ?? "terminal";
 const s = useSessions.getState();
 let focus: string | null = null;
 // Task V: the M2 screens (visual/m2.tsx) go first, so their names never fall into an older prefix branch.
-const m2 = m2Scene(scenario);
+const m2 = vaultScene(scenario) ?? m2Scene(scenario);
 if (m2) focus = m2.focus;
 else if (scenario === "states") {
   // ChromeStates board: connecting, up (active), failed at hop 2, closed.

@@ -1,0 +1,331 @@
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { commands, type AuthDto, type VaultSettingsDto, type VaultSummaryDto } from "../../bindings";
+import { copyText } from "../../app/clipboard";
+import { IconButton } from "../../app/icons";
+import { errText, useHosts } from "../../state/hosts";
+import { useUi } from "../../state/ui";
+import { Confirm, Modal } from "../hosts/common";
+import { SignIn, signInGap, toAuth, type SignInValue } from "./SignIn";
+
+function Card({
+  title,
+  id,
+  danger,
+  children,
+}: Readonly<{ title: string; id: string; danger?: boolean; children: ReactNode }>) {
+  return (
+    <section className={danger ? "vs-card danger" : "vs-card"} aria-labelledby={id}>
+      <div className="v-ch">
+        <h3 id={id} className="v-h3">
+          {title}
+        </h3>
+      </div>
+      {children}
+    </section>
+  );
+}
+
+function Row({ k, children }: Readonly<{ k?: string; children: ReactNode }>) {
+  return (
+    <div className="vs-r">
+      {k && <span className="k">{k}</span>}
+      {children}
+    </div>
+  );
+}
+
+/** Vault settings (admin and member variants): the remote, certificate authority, pause, name and the danger zone. */
+export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
+  const [s, setS] = useState<VaultSettingsDto | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const [name, setName] = useState("");
+  const [dlg, setDlg] = useState<"signin" | "remove" | null>(null);
+  const [unsynced, setUnsynced] = useState(0);
+  const [caName, setCaName] = useState<string | null>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const refresh = useHosts((st) => st.refresh);
+  const identities = useHosts((st) => st.identities);
+  const nameWhy = useId();
+  const id = vault.id;
+
+  const load = useCallback(
+    () =>
+      commands.vaultSettings(id).then(
+        (v) => {
+          setS(v);
+          setName(v.name);
+        },
+        (e: unknown) => setErr(errText(e)),
+      ),
+    [id],
+  );
+  useEffect(() => void load(), [load]);
+
+  if (!s)
+    return err ? (
+      <p role="alert" className="err v-pad">
+        {err}
+      </p>
+    ) : (
+      <p className="dim v-pad">Loading…</p>
+    );
+
+  /** Saves the whole settings form with `patch` applied; the token only travels when signing in with a new one. */
+  async function put(
+    patch: Partial<{ name: string; auth: AuthDto; token: string | null; ca_pem: string | null; paused: boolean }>,
+  ) {
+    if (!s) return false;
+    setErr(null);
+    try {
+      await commands.putVaultSettings(id, {
+        name: s.name,
+        auth: s.auth,
+        token: null,
+        ca_pem: s.ca_pem,
+        paused: s.paused,
+        ...patch,
+      });
+      await Promise.all([load(), refresh()]);
+      return true;
+    } catch (e) {
+      setErr(errText(e));
+      return false;
+    }
+  }
+
+  const signinText = (a: AuthDto) =>
+    a.type === "Agent"
+      ? "SSH agent"
+      : a.type === "Identity"
+        ? `Identity from the Keychain · ${identities.find((i) => i.id === a.value)?.label ?? "unknown identity"}`
+        : a.type === "Token"
+          ? "Sealed token"
+          : "Git credential helper";
+
+  async function askRemove() {
+    setErr(null);
+    try {
+      // Asked now, so the count is the one the confirm names.
+      setUnsynced((await commands.vaultOverview(id)).unsynced);
+      setDlg("remove");
+    } catch (e) {
+      setErr(errText(e));
+    }
+  }
+
+  return (
+    <div className="vs-wrap">
+      {err && (
+        <p role="alert" className="err">
+          {err}
+        </p>
+      )}
+      <Card title="Remote" id="h-remote">
+        <Row k="Repository URL">
+          <span>
+            <span className="v-fp mono">{s.url}</span>
+            <span className="dim small v-sub">To use another repository, remove this vault and add it again.</span>
+          </span>
+        </Row>
+        <Row k="Sign in">
+          <span>{signinText(s.auth)}</span>
+          <button type="button" className="btn btn-sm" onClick={() => setDlg("signin")}>
+            Change sign-in…
+          </button>
+        </Row>
+      </Card>
+      <Card title="Custom certificate authority" id="h-ca">
+        <Row k="Certificate file">
+          {s.ca_pem ? (
+            <>
+              <span className="mono">{caName ?? "Custom certificate"}</span>
+              <button type="button" className="btn btn-sm" onClick={() => void put({ ca_pem: null })}>
+                Remove
+              </button>
+            </>
+          ) : (
+            <>
+              <span className="dim">None. The system's trusted authorities are used.</span>
+              <button type="button" className="btn btn-sm" onClick={() => file.current?.click()}>
+                Choose file…
+              </button>
+            </>
+          )}
+          <input
+            ref={file}
+            type="file"
+            accept=".pem,.crt,.cer"
+            hidden
+            aria-label="Certificate file"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (!f) return;
+              f.text().then(
+                (pem) => put({ ca_pem: pem }).then((ok) => ok && setCaName(f.name)),
+                (x: unknown) => setErr(errText(x)),
+              );
+            }}
+          />
+        </Row>
+      </Card>
+      <Card title="Sync" id="h-sync">
+        <Row>
+          <span>
+            <span>Pause sync</span>
+            <span className="dim small v-sub">Paused vaults keep your edits as local commits until you resume.</span>
+          </span>
+          <span className="v-switch">
+            <span>{s.paused ? "Paused" : "Off"}</span>
+            <button
+              type="button"
+              className="set-switch"
+              role="switch"
+              aria-checked={s.paused}
+              aria-label="Pause sync"
+              onClick={() => void put({ paused: !s.paused })}
+            />
+          </span>
+        </Row>
+        <Row>
+          <span className="dim small">
+            Sync interval and sync on focus apply to every vault. Change them in Settings › Vaults.
+          </span>
+        </Row>
+      </Card>
+      <Card title="This vault" id="h-this">
+        <Row k="Name">
+          <span>
+            <input
+              aria-label="Vault name"
+              value={name}
+              disabled={!s.can_rename}
+              aria-describedby={s.can_rename ? undefined : nameWhy}
+              onChange={(e) => setName(e.target.value)}
+            />
+            {!s.can_rename && (
+              <span className="dim small v-sub" id={nameWhy}>
+                Only admins can rename the vault.
+              </span>
+            )}
+          </span>
+          {s.can_rename && (
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!name.trim() || name.trim() === s.name}
+              onClick={() => void put({ name: name.trim() })}
+            >
+              Save
+            </button>
+          )}
+        </Row>
+        <Row k="Vault id">
+          <span className="v-fp mono">{s.id}</span>
+          <IconButton icon="copy" label="Copy vault id" onClick={() => void copyText(s.id).catch(() => {})} />
+        </Row>
+        <Row k="Format">
+          <span>{s.format}</span>
+        </Row>
+      </Card>
+      <Card title="Danger zone" id="h-danger" danger>
+        <Row>
+          <span>
+            <span>Remove from this computer</span>
+            <span className="dim small v-sub">
+              Deletes this computer's copy of the vault. The team's repository is not touched.
+            </span>
+          </span>
+          <button type="button" className="btn btn-sm btn-danger" onClick={() => void askRemove()}>
+            Remove from this computer…
+          </button>
+        </Row>
+      </Card>
+      {dlg === "signin" && (
+        <ChangeSignIn
+          url={s.url}
+          onClose={() => setDlg(null)}
+          onSave={async (auth, token) => {
+            const ok = await put({ auth, token });
+            if (ok) setDlg(null);
+            return ok ? null : "Couldn't save the sign-in";
+          }}
+        />
+      )}
+      {dlg === "remove" && (
+        <Confirm
+          title={`Remove ${s.name} from this computer?`}
+          body={
+            <>
+              <p>
+                Hopkeel deletes this computer's copy of the vault, its review and conflict files. The team's repository
+                and everyone else's copies are not touched.
+              </p>
+              {unsynced > 0 && (
+                <p className="banner" role="note">
+                  {unsynced} {unsynced === 1 ? "change" : "changes"} on this computer {unsynced === 1 ? "was" : "were"}{" "}
+                  never synced and will be lost.
+                </p>
+              )}
+            </>
+          }
+          action="Remove from this computer"
+          onClose={() => setDlg(null)}
+          onConfirm={async () => {
+            try {
+              await commands.removeVault(id);
+            } catch (e) {
+              return errText(e);
+            }
+            await refresh();
+            useUi.getState().closeTab("tool:vault");
+            return null;
+          }}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Change how this computer signs in to the remote; a new token replaces the sealed one. */
+function ChangeSignIn({
+  url,
+  onClose,
+  onSave,
+}: Readonly<{
+  url: string;
+  onClose: () => void;
+  onSave: (auth: AuthDto, token: string | null) => Promise<string | null>;
+}>) {
+  const [v, setV] = useState<SignInValue>({ choice: "agent", identity: "", token: "" });
+  const [err, setErr] = useState<string | null>(null);
+  const gap = signInGap(url, v);
+  return (
+    <Modal title="Change sign-in" onClose={onClose}>
+      <form
+        className="editor"
+        onSubmit={async (e) => {
+          e.preventDefault();
+          if (gap) return;
+          const { auth, token } = toAuth(url, v);
+          setErr(await onSave(auth, token));
+        }}
+      >
+        <SignIn url={url} value={v} onChange={setV} />
+        {err && (
+          <p role="alert" className="err">
+            {err}
+          </p>
+        )}
+        <div className="dlg-actions">
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button type="submit" className="btn btn-primary" disabled={!!gap} title={gap ?? undefined}>
+            Save
+          </button>
+        </div>
+      </form>
+    </Modal>
+  );
+}

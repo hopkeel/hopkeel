@@ -9,21 +9,29 @@ import { parseViewQuery } from "./viewQuery";
  * Moves folder `from` (hosts, settings and tunnels with it) under `toParent`. Returns a notice: the error,
  * or that a saved view still names the old path (views are not rewritten); null on a quiet success.
  */
-export function moveFolderTo(from: string[], toParent: string[]): Promise<{ msg: string | null; to?: string[] }> {
+export function moveFolderTo(
+  from: string[],
+  toParent: string[],
+  vaultId?: string,
+): Promise<{ msg: string | null; to?: string[] }> {
   return relocate(
     from,
     [...toParent, ...from.slice(-1)],
-    () => commands.moveFolder(personalVaultId(), from, toParent),
+    () => commands.moveFolder(vaultId ?? personalVaultId(), from, toParent),
     "Moved",
   );
 }
 
 /** Renames folder `from` to `name` in its parent, as `moveFolderTo` moves it (same notices). */
-export function renameFolderTo(from: string[], name: string): Promise<{ msg: string | null; to?: string[] }> {
+export function renameFolderTo(
+  from: string[],
+  name: string,
+  vaultId?: string,
+): Promise<{ msg: string | null; to?: string[] }> {
   return relocate(
     from,
     [...from.slice(0, -1), name],
-    () => commands.renameFolder(personalVaultId(), from, name),
+    () => commands.renameFolder(vaultId ?? personalVaultId(), from, name),
     "Renamed",
   );
 }

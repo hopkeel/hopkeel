@@ -1,0 +1,177 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { FirstUseDto } from "../../bindings";
+
+const handlers = vi.hoisted(() => [] as ((e: { payload: unknown }) => void)[]);
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (_n: string, f: (e: { payload: unknown }) => void) => {
+    handlers.push(f);
+    return () => {};
+  },
+}));
+
+vi.mock("../../bindings", () => ({
+  VAULT_EVENT: "vault-progress",
+  VAULT_SETUP_STEPS: 7,
+  commands: {
+    addTeamVault: vi.fn(),
+    createTeamVault: vi.fn(),
+    trustFirstUse: vi.fn(async () => ({ id: "t1" })),
+    cancelVaultSetup: vi.fn(async () => null),
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    listVaults: vi.fn(async () => []),
+    vaultLoadErrors: vi.fn(async () => []),
+    vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+  },
+}));
+import { commands } from "../../bindings";
+import { useHosts } from "../../state/hosts";
+import { AddVault } from "./AddVault";
+
+const FIRST: FirstUseDto = {
+  vault_id: "t1",
+  name: "Platform team",
+  steps: [
+    { label: "Connected to git.example.com", detail: null, state: "Done" },
+    { label: "Downloaded the vault", detail: null, state: "Done" },
+    { label: "Found you in the member list", detail: null, state: "Done" },
+    { label: "Trust the vault's admins", detail: null, state: "Current" },
+    { label: "Check 212 commits", detail: null, state: "Pending" },
+    { label: "Unlock the hosts you can read", detail: null, state: "Pending" },
+    { label: "Finish", detail: null, state: "Pending" },
+  ],
+  admins: [
+    { name: "Priya", device: "laptop-2", fingerprint: "SHA256:4dQk", signed_anchor: true },
+    { name: "Priya", device: "desktop", fingerprint: "SHA256:Hc81", signed_anchor: false },
+  ],
+  me: { name: "You", role: "admin" },
+  commits: 212,
+  hosts: 14,
+  secrets: 42,
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useHosts.setState({
+    vault: { id: "p", name: "Personal" },
+    vaults: [],
+    navVault: null,
+    identities: [{ id: "i1", vault_id: "p", label: "git-deploy", username: "git", auth_type: "key" }],
+  });
+});
+
+const url = () => screen.getByLabelText("Repository URL");
+
+it("add_vault_scheme_picks_signin_choices", async () => {
+  render(<AddVault mode="clone" onClose={() => {}} />);
+  await userEvent.type(url(), "git@git.example.com:platform/v.git");
+  expect(screen.getByRole("radio", { name: "SSH agent" })).toBeChecked();
+  expect(screen.getByRole("radio", { name: "Identity from the Keychain" })).toBeInTheDocument();
+  expect(screen.queryByRole("radio", { name: "Sealed token" })).toBeNull();
+  await userEvent.clear(url());
+  await userEvent.type(url(), "https://git.example.com/platform/v.git");
+  expect(screen.getByRole("radio", { name: "Git credential helper" })).toBeChecked();
+  await userEvent.click(screen.getByRole("radio", { name: "Sealed token" }));
+  // The token is masked, can be unsealed locally, and the URL-user help shows.
+  const tok = screen.getByLabelText("Access token");
+  expect(tok).toHaveAttribute("type", "password");
+  await userEvent.type(tok, "s3cret");
+  await userEvent.click(screen.getByRole("button", { name: "Unseal access token" }));
+  expect(tok).toHaveAttribute("type", "text");
+  expect(screen.getByText(/Include your user name in the URL \(https:\/\/you@host\/…\)/)).toBeInTheDocument();
+});
+
+it("failure_keeps_fields_and_names_cause", async () => {
+  vi.mocked(commands.addTeamVault).mockRejectedValueOnce({
+    kind: "Auth",
+    message: "sign-in refused",
+    details: null,
+  });
+  render(<AddVault mode="clone" onClose={() => {}} />);
+  await userEvent.type(url(), "https://git.example.com/p/v.git");
+  await userEvent.click(screen.getByRole("radio", { name: "Sealed token" }));
+  await userEvent.type(screen.getByLabelText("Access token"), "tok");
+  await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Couldn't clone: sign-in refused");
+  expect(alert).toHaveTextContent("Nothing was saved");
+  expect(url()).toHaveValue("https://git.example.com/p/v.git");
+  expect(screen.getByLabelText("Access token")).toHaveValue("tok");
+  expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+  expect(vi.mocked(commands.addTeamVault).mock.lastCall![0]).toMatchObject({
+    auth: { type: "Token" },
+    token: "tok",
+  });
+});
+
+it("first_sync_stepper_shows_admin_fingerprints_before_trust", async () => {
+  vi.mocked(commands.addTeamVault).mockResolvedValueOnce(FIRST);
+  const onClose = vi.fn();
+  render(<AddVault mode="clone" onClose={onClose} />);
+  await userEvent.type(url(), "git@git.example.com:p/v.git");
+  await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
+  expect(await screen.findByText("step 4 of 7")).toBeInTheDocument();
+  expect(screen.getByText("SHA256:4dQk")).toBeInTheDocument();
+  expect(screen.getByText("SHA256:Hc81")).toBeInTheDocument();
+  // The key that signed the first version is called out.
+  expect(
+    within(screen.getByText("SHA256:4dQk").closest("li")!).getByText("signed the first version"),
+  ).toBeInTheDocument();
+  expect(screen.queryAllByText("signed the first version")).toHaveLength(1);
+  expect(commands.trustFirstUse).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Trust and finish" }));
+  expect(commands.trustFirstUse).toHaveBeenCalledWith("t1");
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+});
+
+it("cancel_setup_discards_the_clone", async () => {
+  vi.mocked(commands.addTeamVault).mockResolvedValueOnce(FIRST);
+  const onClose = vi.fn();
+  render(<AddVault mode="clone" onClose={onClose} />);
+  await userEvent.type(url(), "git@git.example.com:p/v.git");
+  await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Cancel setup" }));
+  expect(commands.cancelVaultSetup).toHaveBeenCalledWith("t1");
+  expect(onClose).toHaveBeenCalled();
+});
+
+it("create_failure_keeps_fields_and_offers_clone_instead", async () => {
+  vi.mocked(commands.createTeamVault).mockRejectedValueOnce({
+    kind: "NotEmpty",
+    message: "the repository isn't empty: choose an empty one, or clone it instead",
+    details: null,
+  });
+  render(<AddVault mode="create" onClose={() => {}} />);
+  await userEvent.type(screen.getByLabelText("Vault name"), "Platform team");
+  await userEvent.type(url(), "git@git.example.com:p/v.git");
+  await userEvent.click(screen.getByRole("button", { name: "Create vault" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't create: the repository isn't empty.");
+  expect(screen.getByText("This repository already has commits.")).toBeInTheDocument();
+  expect(screen.getByLabelText("Vault name")).toHaveValue("Platform team");
+  await userEvent.click(screen.getByRole("button", { name: "Clone it instead" }));
+  expect(screen.getByRole("radio", { name: "Clone existing" })).toBeChecked();
+  expect(url()).toHaveValue("git@git.example.com:p/v.git");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("progress_events_show_step_n_of_7_while_cloning", async () => {
+  vi.mocked(commands.addTeamVault).mockReturnValueOnce(new Promise(() => {}));
+  render(<AddVault mode="clone" onClose={() => {}} />);
+  await userEvent.type(url(), "git@git.example.com:p/v.git");
+  await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
+  await waitFor(() => expect(handlers.length).toBeGreaterThan(0));
+  act(() =>
+    handlers.forEach((h) =>
+      h({ payload: { url: "git@git.example.com:p/v.git", step: 3, label: "Downloading the vault" } }),
+    ),
+  );
+  expect(await screen.findByRole("status")).toHaveTextContent("step 3 of 7 · Downloading the vault");
+  // A stray payload is ignored (TS-10).
+  act(() => handlers.forEach((h) => h({ payload: { nonsense: true } })));
+  expect(screen.getByRole("status")).toHaveTextContent("step 3 of 7");
+});

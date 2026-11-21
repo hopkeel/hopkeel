@@ -4,6 +4,7 @@ import { markEditorGone, requestEditor, showEditor, useUi } from "../../state/ui
 import { Confirm } from "./common";
 import { FolderSettingsEditor } from "./FolderSettingsEditor";
 import { HostEditor } from "./HostEditor";
+import { AddVault } from "../vaults/AddVault";
 import { IdentityEditor } from "./IdentityEditor";
 
 const close = () => requestEditor(null);
@@ -20,7 +21,7 @@ export function EditorFlyover() {
     const check = () => {
       const e = useUi.getState().editor;
       const h = useHosts.getState();
-      if (!h.loaded || useUi.getState().editorGone || !e || e.kind === "folder" || !e.id) return;
+      if (!h.loaded || useUi.getState().editorGone || !e || e.kind === "folder" || e.kind === "vault" || !e.id) return;
       const list: readonly { id: string }[] = e.kind === "host" ? h.hosts : h.identities;
       if (!list.some((x) => x.id === e.id))
         markEditorGone(e.kind === "host" ? "This host was deleted" : "This identity was deleted");
@@ -39,14 +40,16 @@ export function EditorFlyover() {
           key={seq}
           hostId={t.id}
           folder={t.folder}
+          vaultId={t.vaultId}
           section={t.section}
           onClose={close}
           onSaved={closeSaved}
         />
       )}
       {t?.kind === "folder" && (
-        <FolderSettingsEditor key={seq} folder={t.folder} onClose={close} onSaved={closeSaved} />
+        <FolderSettingsEditor key={seq} folder={t.folder} vaultId={t.vaultId} onClose={close} onSaved={closeSaved} />
       )}
+      {t?.kind === "vault" && <AddVault key={seq} mode={t.mode} onClose={closeSaved} />}
       {t?.kind === "identity" && <IdentityEditor key={seq} target={t} onClose={close} onSaved={closeSaved} />}
       {ask && (
         <Confirm

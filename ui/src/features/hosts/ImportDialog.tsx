@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { commands, type ImportReportDto } from "../../bindings";
 import { tracked } from "../../state/busy";
-import { errText, personalVaultId, useHosts } from "../../state/hosts";
+import { createVaultId, errText, useCreateVault, useHosts } from "../../state/hosts";
 import { Modal, pickFile } from "./common";
 
 export function ReportView({ r }: { r: ImportReportDto }) {
@@ -49,11 +49,15 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   const [report, setReport] = useState<ImportReportDto | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
+  const { block } = useCreateVault();
+
   async function run() {
+    const vaultId = createVaultId();
+    if (!vaultId) return setErr("Choose a vault");
     setBusy(true);
     setErr(null);
     try {
-      setReport(await tracked(() => commands.importSshConfig(personalVaultId(), path)));
+      setReport(await tracked(() => commands.importSshConfig(vaultId, path)));
     } catch (e) {
       setErr(errText(e));
     }
@@ -92,7 +96,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
           {report ? "Close" : "Cancel"}
         </button>
         {!report && (
-          <button className="btn btn-primary" disabled={busy} onClick={run}>
+          <button className="btn btn-primary" disabled={busy || !!block} title={block ?? undefined} onClick={run}>
             {busy ? "Importing…" : "Import"}
           </button>
         )}

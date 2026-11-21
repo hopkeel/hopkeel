@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { commands, type SnippetDto } from "../../bindings";
-import { errText, useHosts } from "../../state/hosts";
+import { errText, useCreateVault } from "../../state/hosts";
 import { useSnippets } from "../../state/snippets";
 import { Confirm } from "../hosts/common";
 
@@ -18,7 +18,7 @@ export function SnippetEditor({
   setAsking: (asking: boolean) => void;
 }) {
   const refresh = useSnippets((s) => s.refresh);
-  const personal = useHosts((s) => s.vault?.id ?? null);
+  const { id: createIn, block } = useCreateVault();
   const [label, setLabel] = useState(snippet?.label ?? "");
   const [body, setBody] = useState(snippet?.body ?? "");
   const [err, setErr] = useState<string | null>(null);
@@ -39,7 +39,7 @@ export function SnippetEditor({
       onSubmit={(e) => {
         e.preventDefault();
         void run(() =>
-          commands.saveSnippet({ id: snippet?.id ?? null, vault_id: snippet?.vault_id ?? personal, label, body }),
+          commands.saveSnippet({ id: snippet?.id ?? null, vault_id: snippet?.vault_id ?? createIn, label, body }),
         );
       }}
     >
@@ -86,7 +86,12 @@ export function SnippetEditor({
             onClose={() => setAsking(false)}
           />
         )}
-        <button type="submit" className="btn btn-primary">
+        <button
+          type="submit"
+          className="btn btn-primary"
+          disabled={!snippet && !!block}
+          title={(!snippet && block) || undefined}
+        >
           {snippet ? "Save" : "Create snippet"}
         </button>
       </div>

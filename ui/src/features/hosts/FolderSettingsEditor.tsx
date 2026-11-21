@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type FolderSettingsForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
-import { errText, mutate, useHosts } from "../../state/hosts";
+import { errText, inVault, mutate, teamIds, useHosts } from "../../state/hosts";
 import {
   AgentForwardRow,
   DetectOsRow,
@@ -37,10 +37,13 @@ const under = (f: string[], path: string[]) => path.length >= f.length && f.ever
 /** Settings every host in `folder` inherits; shows the chain above and how many hosts override login. */
 export function FolderSettingsEditor({
   folder,
+  vaultId: vaultProp,
   onClose,
   onSaved,
 }: {
   folder: string[];
+  /** The vault the folder is in; absent: the personal vault. */
+  vaultId?: string | null;
   /** Cancel, ×, Esc: the host asks first when there are unsaved changes. */
   onClose: () => void;
   onSaved: () => void;
@@ -54,18 +57,21 @@ export function FolderSettingsEditor({
   const [overriding, setOverriding] = useState<string[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [initial, setInitial] = useState<unknown>(null);
-  const vaultId = useHosts((s) => s.vault?.id ?? "");
+  const personal = useHosts((s) => s.vault?.id ?? "");
+  const vaultId = vaultProp ?? personal;
+  const vaults = useHosts((s) => s.vaults);
   const totpTarget = useMemo<TotpTarget>(
     () => ({ type: "Folder", value: { vault_id: vaultId, path: folder } }),
     [vaultId, folder],
   );
-  const inside = hosts.filter((h) => under(folder, h.folder));
+  const teams = teamIds(vaults);
+  const inside = hosts.filter((h) => inVault(h, vaultProp, teams) && under(folder, h.folder));
   const subfolders = new Set(inside.filter((h) => h.folder.length > folder.length).map((h) => h.folder[folder.length]))
     .size;
 
   // Loads once per folder (the caller passes a stable array); a hosts refresh must not reset the form.
   useEffect(() => {
-    loadChain(folder).then(
+    loadChain(folder, vaultProp).then(
       (c) => {
         // loadChain always ends with the folder's own level.
         const last = c[c.length - 1];
@@ -79,12 +85,14 @@ export function FolderSettingsEditor({
       (e) => setErr(errText(e)),
     );
     // shortcut: one getHost per host because HostSummary has no identity; fine for M1 vault sizes, add a summary field if it gets slow.
-    const insideNow = useHosts.getState().hosts.filter((h) => under(folder, h.folder));
+    const { hosts: list, vaults: vs } = useHosts.getState();
+    const t = teamIds(vs);
+    const insideNow = list.filter((h) => inVault(h, vaultProp, t) && under(folder, h.folder));
     Promise.all(insideNow.map((h) => commands.getHost(h.id))).then(
       (all) => setOverriding(all.filter((h) => h.identity || h.no_identity).map((h) => h.label)),
       () => setOverriding(null),
     );
-  }, [folder, resetEnv]);
+  }, [folder, vaultProp, resetEnv]);
 
   const name = levelName(folder);
   useEditorDirty(f !== null && (env.dirty || !same({ f }, initial)) ? name : null);

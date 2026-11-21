@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { commands, type ViewForm } from "../../bindings";
-import { mutate, useHosts } from "../../state/hosts";
+import { mutate, useCreateVault, useHosts } from "../../state/hosts";
 import { Confirm, Modal } from "./common";
 import { matchesView, parseViewQuery } from "./viewQuery";
 
@@ -18,6 +18,7 @@ export function ViewEditor({
 }) {
   const hosts = useHosts((s) => s.hosts);
   const vault = useHosts((s) => s.vault);
+  const { id: createIn, block } = useCreateVault();
   const [label, setLabel] = useState(view?.label ?? "");
   const [query, setQuery] = useState(view?.query ?? "");
   const [err, setErr] = useState<string | null>(null);
@@ -31,7 +32,7 @@ export function ViewEditor({
     const e = await mutate(async () => {
       id = await commands.saveView({
         id: view?.id ?? null,
-        vault_id: view?.vault_id ?? vault?.id ?? null,
+        vault_id: view?.vault_id ?? createIn,
         label,
         query,
       });
@@ -89,7 +90,12 @@ export function ViewEditor({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" className="btn btn-primary">
+          <button
+            type="submit"
+            className="btn btn-primary"
+            disabled={!view && !!block}
+            title={(!view && block) || undefined}
+          >
             Save
           </button>
         </div>

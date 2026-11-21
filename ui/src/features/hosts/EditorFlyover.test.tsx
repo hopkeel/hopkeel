@@ -43,6 +43,7 @@ const { fixed } = vi.hoisted(() => {
     saveIdentity: vi.fn(async () => "i1"),
     totpCode: vi.fn(async () => null),
     vaultInfo: vi.fn(async () => ({ id: "v", name: "personal" })),
+    listVaults: vi.fn(async () => []),
   };
   return { fixed: fns };
 });

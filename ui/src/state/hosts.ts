@@ -7,6 +7,7 @@ import {
   type KeySummary,
   type LoadErrorDto,
   type VaultInfo,
+  type VaultSummaryDto,
   type ViewForm,
 } from "../bindings";
 
@@ -17,6 +18,10 @@ type Store = {
   identities: IdentitySummary[];
   keys: KeySummary[];
   vault: VaultInfo | null;
+  /** Every open vault, personal (role owner) first, then teams in opening order. */
+  vaults: VaultSummaryDto[];
+  /** The vault the Hosts nav is in (a team section); null: the personal vault. Creates go here. */
+  navVault: string | null;
   loadErrors: LoadErrorDto[];
   error: string | null;
   /** Host ids being dragged; jsdom and some webviews lack a usable DataTransfer. */
@@ -35,6 +40,7 @@ const LOADERS = {
   identities: commands.listIdentities,
   keys: commands.listKeys,
   vault: commands.vaultInfo,
+  vaults: commands.listVaults,
   loadErrors: commands.vaultLoadErrors,
 };
 let generation = 0;
@@ -46,6 +52,8 @@ export const useHosts = create<Store>((set) => ({
   identities: [],
   keys: [],
   vault: null,
+  vaults: [],
+  navVault: null,
   loadErrors: [],
   error: null,
   dragging: [],
@@ -71,15 +79,45 @@ export const useHosts = create<Store>((set) => ({
   },
 }));
 
-/**
- * The personal vault's id. Folder commands name their vault; until the Hosts tab has a section per
- * vault (Task 10b), its folders are the personal vault's. Throws while the vault info is not loaded.
- */
+/** The personal vault's id; throws while the vault info is not loaded ("Choose a vault"). */
 export function personalVaultId(): string {
   const id = useHosts.getState().vault?.id;
   if (!id) throw new Error("Choose a vault");
   return id;
 }
+
+/**
+ * The vault a create goes in: the Hosts nav's team section, else the personal vault. Null while that vault is unknown
+ * (not loaded yet, or the section's vault is gone): Create stays disabled with `createBlock`'s reason, and no create
+ * ever falls back to a vault the user is not in.
+ */
+export function createVaultId(): string | null {
+  const { navVault, vault, vaults } = useHosts.getState();
+  if (navVault === null) return vault?.id ?? null;
+  return vaults.some((v) => v.id === navVault) ? navVault : null;
+}
+
+/** Ids of the team vaults (everything not the personal vault). */
+export const teamIds = (vaults: readonly VaultSummaryDto[]): ReadonlySet<string> =>
+  new Set(vaults.filter((v) => v.role !== "owner").map((v) => v.id));
+/** Whether `h` belongs to nav vault `vault` (undefined or null: the personal vault, i.e. any host outside the teams). */
+export const inVault = (h: { vault_id: string }, vault: string | null | undefined, teams: ReadonlySet<string>) =>
+  vault ? h.vault_id === vault : !teams.has(h.vault_id);
+
+/** Why a create cannot go ahead now (null: it can). */
+export function createBlock(): string | null {
+  const id = createVaultId();
+  if (!id) return "Choose a vault";
+  return useHosts.getState().vaults.find((v) => v.id === id)?.read_only ? "This vault is read-only for you" : null;
+}
+
+/** Re-renders when the create target changes. */
+export const useCreateVault = (): { id: string | null; block: string | null } => {
+  useHosts((s) => s.navVault);
+  useHosts((s) => s.vault);
+  useHosts((s) => s.vaults);
+  return { id: createVaultId(), block: createBlock() };
+};
 
 /** Runs a mutation, refreshes the store, and returns an error message or null. */
 export async function mutate(f: () => Promise<unknown>): Promise<string | null> {

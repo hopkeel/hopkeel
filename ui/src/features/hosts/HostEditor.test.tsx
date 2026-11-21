@@ -47,6 +47,7 @@ vi.mock("../../bindings", () => ({
     listKeys: vi.fn(async () => []),
     vaultLoadErrors: vi.fn(async () => []),
     vaultInfo: vi.fn(async () => ({ id: "v", name: "personal" })),
+    listVaults: vi.fn(async () => []),
   },
 }));
 import { commands, type IdentitySummary, type ProxyForm } from "../../bindings";

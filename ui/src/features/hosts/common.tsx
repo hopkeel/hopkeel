@@ -196,7 +196,7 @@ export function Confirm({
   onClose,
 }: {
   title: string;
-  body?: string;
+  body?: ReactNode;
   action: string;
   cancel?: string;
   /** Extra class for the button row (the dialog is portaled, so a caller's CSS cannot reach it by ancestor). */
@@ -209,7 +209,7 @@ export function Confirm({
   const [busy, setBusy] = useState(false);
   return (
     <Modal title={title} onClose={onClose}>
-      {body && <p>{body}</p>}
+      {typeof body === "string" ? <p>{body}</p> : body}
       {err && (
         <p role="alert" className="err">
           {err}
@@ -234,6 +234,15 @@ export function Confirm({
       </div>
     </Modal>
   );
+}
+
+/** Why a create is disabled (A-08): shown beside the button, and as its tooltip. */
+export function BlockedHint({ reason }: Readonly<{ reason: string | null }>) {
+  return reason ? (
+    <span className="hint dim small" role="note">
+      {reason}
+    </span>
+  ) : null;
 }
 
 export type Level = { path: string[]; s: FolderSettingsForm };

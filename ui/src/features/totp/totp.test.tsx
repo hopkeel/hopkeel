@@ -15,6 +15,7 @@ vi.mock("../../bindings", () => ({
     listIdentities: vi.fn(async () => []),
     listKeys: vi.fn(async () => []),
     vaultInfo: vi.fn(async () => null),
+    listVaults: vi.fn(async () => []),
     vaultLoadErrors: vi.fn(async () => []),
   },
 }));

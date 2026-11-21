@@ -1,17 +1,29 @@
-import { useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
+import { Fragment, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { viaBackdrop } from "../../app/menus";
 import { ItemMenu, isMenuKey, useItemMenu } from "../../app/ItemMenu";
-import { useHosts } from "../../state/hosts";
+import { teamIds, useHosts } from "../../state/hosts";
+import { requestEditor } from "../../state/ui";
 import { FOLDER_MIME } from "./HostTable";
 import { moveFolderTo, moveHostsTo, within } from "./moves";
 import { Icon } from "../../app/icons";
 import { CUT_DESC, clipKey, type HostClipboard } from "./clipboard";
+import { useVaultTab } from "../vaults/store";
 import { FolderNameInput, treeItems, type FolderActions } from "./TreeMenu";
 
+/** `vault` names a team vault's section; absent, the folder is in the personal vault. */
 export type Sel =
-  { kind: "recent" } | { kind: "connected" } | { kind: "view"; id: string } | { kind: "folder"; path: string[] };
+  | { kind: "recent" }
+  | { kind: "connected" }
+  | { kind: "view"; id: string }
+  | { kind: "folder"; path: string[]; vault?: string };
 export const selKey = (s: Sel) =>
-  s.kind === "folder" ? `folder:${s.path.join("/")}` : s.kind === "view" ? `view:${s.id}` : s.kind;
+  s.kind === "folder"
+    ? `folder${s.vault ? `@${s.vault}` : ""}:${s.path.join("/")}`
+    : s.kind === "view"
+      ? `view:${s.id}`
+      : s.kind;
+/** A folder that exists only in the tab (no host or settings stored in it yet), in `vault` (absent: personal). */
+export type ExtraFolder = { vault?: string; path: string[] };
 
 type Node = { name: string; path: string[]; children: Node[] };
 function buildTree(paths: string[][]): Node[] {
@@ -53,7 +65,9 @@ type Props = {
   sel: Sel;
   onSelect: (s: Sel) => void;
   connectedCount: number;
-  extraFolders: string[][];
+  extraFolders: readonly ExtraFolder[];
+  /** The heading of a team vault's section was activated: open its Vault tab. */
+  onOpenVault?: (id: string) => void;
   onNewView: () => void;
   onOpenKeychain: () => void;
   /** Non-blocking notice after a drop, e.g. which hosts failed to move. */
@@ -65,7 +79,7 @@ type Props = {
   /** The folder menu's actions (and F2, Del on a folder); without them the tree has no menu. */
   actions?: Omit<FolderActions, "onRename"> & {
     /** Resolves null on success, else the error to show in the name field. */
-    onRename: (path: string[], name: string) => Promise<string | null>;
+    onRename: (path: string[], name: string, vault?: string) => Promise<string | null>;
   };
 };
 
@@ -74,6 +88,7 @@ export function FolderTree({
   onSelect,
   connectedCount,
   extraFolders,
+  onOpenVault,
   onNewView,
   onOpenKeychain,
   onError,
@@ -81,9 +96,17 @@ export function FolderTree({
   clip,
   actions,
 }: Props) {
-  const hosts = useHosts((s) => s.hosts);
+  const allHosts = useHosts((s) => s.hosts);
   const views = useHosts((s) => s.views);
   const vault = useHosts((s) => s.vault);
+  const vaults = useHosts((s) => s.vaults);
+  const teams = vaults.filter((v) => v.role !== "owner");
+  const teamSet = teamIds(vaults);
+  // The personal tree: every host outside the team sections.
+  const hosts = allHosts.filter((h) => !teamSet.has(h.vault_id));
+  const foldersOf = (v: string | undefined) =>
+    allHosts.filter((h) => (v ? h.vault_id === v : !teamSet.has(h.vault_id))).map((h) => h.folder);
+  const extrasOf = (v: string | undefined) => extraFolders.filter((x) => x.vault === v).map((x) => x.path);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [over, setOver] = useState<string | null>(null);
   // Not readable during dragover (the payload is protected then), so kept here.
@@ -92,6 +115,10 @@ export function FolderTree({
   // One menu for the tree: the folder it opened on (`[]`: All hosts or the blank area).
   const menu = useItemMenu();
   const [menuPath, setMenuPath] = useState<string[]>([]);
+  const [menuVault, setMenuVault] = useState<string | undefined>(undefined);
+  // The vault heading's own menu ("Open vault"), one per heading.
+  const vmenu = useItemMenu();
+  const setup = useVaultTab((s) => s.setup);
   // The folder being renamed in place, and the one to focus once its renamed item shows.
   const [renaming, setRenaming] = useState<string | null>(null);
   const [focusKey, setFocusKey] = useState<string | null>(null);
@@ -106,9 +133,9 @@ export function FolderTree({
         }
       : undefined;
   const act: FolderActions | null = actions
-    ? { ...actions, onRename: (path) => setRenaming(selKey({ kind: "folder", path })) }
+    ? { ...actions, onRename: (path, v) => setRenaming(selKey({ kind: "folder", path, vault: v })) }
     : null;
-  const folders = buildTree([...hosts.map((h) => h.folder), ...extraFolders]);
+  const folders = buildTree([...foldersOf(undefined), ...extrasOf(undefined)]);
   const current = selKey(sel);
   // The selected item is the tab stop unless it is gone or collapsed away; then the first item is.
   const shown = (s: Sel) =>
@@ -117,10 +144,12 @@ export function FolderTree({
       : s.kind === "view"
         ? views.some((v) => v.id === s.id)
         : s.path.length === 0 ||
-          ([...hosts.map((h) => h.folder), ...extraFolders].some((p) => s.path.every((x, i) => p[i] === x)) &&
+          ([...foldersOf(s.vault), ...extrasOf(s.vault)].some((p) => s.path.every((x, i) => p[i] === x)) &&
             s.path
               .slice(0, -1)
-              .every((_, i) => !collapsed.has(selKey({ kind: "folder", path: s.path.slice(0, i + 1) }))));
+              .every(
+                (_, i) => !collapsed.has(selKey({ kind: "folder", path: s.path.slice(0, i + 1), vault: s.vault })),
+              ));
   const tabStop = shown(sel) ? current : selKey({ kind: "recent" });
 
   const toggle = (k: string, open?: boolean) =>
@@ -146,10 +175,13 @@ export function FolderTree({
   }
 
   function item(s: Sel, label: ReactNode, opts: { count?: number; level?: number; drop?: string[]; node?: Node } = {}) {
+    // A team vault's folders take menu actions but not drops or the clipboard (moves stay inside the personal vault).
+    const tv = s.kind === "folder" ? s.vault : undefined;
     const k = selKey(s);
     const n = opts.node;
     const open = n ? !collapsed.has(k) : undefined;
-    const drop = opts.drop;
+    const drop = tv ? undefined : opts.drop;
+    const menuDrop = opts.drop;
     const refused = !!drop && !!dragFolder && within(drop, dragFolder);
     const cut = !!n && !!clip?.isCut({ folder: n.path });
     const dropProps = drop && {
@@ -181,7 +213,7 @@ export function FolderTree({
         tabIndex={tabStop === k ? 0 : -1}
         className={`ti${opts.drop ? " drop-target" : ""}`}
         // Not while its name is being edited: the field's text selection must not start a drag.
-        draggable={n && renaming !== k ? true : undefined}
+        draggable={n && !tv && renaming !== k ? true : undefined}
         onDragStart={
           n &&
           ((e: DragEvent) => {
@@ -197,10 +229,11 @@ export function FolderTree({
         aria-description={cut ? CUT_DESC : undefined}
         ref={refocus(k)}
         onContextMenu={
-          drop && act
+          menuDrop && act
             ? (e: MouseEvent<HTMLElement>) => {
                 if (viaBackdrop(e)) return;
-                setMenuPath(drop);
+                setMenuPath(menuDrop);
+                setMenuVault(tv);
                 menu.onContextMenu()(e);
               }
             : undefined
@@ -213,15 +246,16 @@ export function FolderTree({
           if (e.key === "Enter" || e.key === " ") {
             e.preventDefault();
             onSelect(s);
-          } else if (drop && act && isMenuKey(e)) {
-            setMenuPath(drop);
+          } else if (menuDrop && act && isMenuKey(e)) {
+            setMenuPath(menuDrop);
+            setMenuVault(tv);
             menu.onKey("", e);
           } else if (n && act && e.key === "F2") {
             e.preventDefault();
-            act.onRename(n.path);
+            act.onRename(n.path, tv);
           } else if (n && act && e.key === "Delete") {
             e.preventDefault();
-            act.onDelete(n.path);
+            act.onDelete(n.path, tv);
           } else if (drop && clip && key) {
             e.preventDefault();
             const marked = { hosts: [], folders: [drop] };
@@ -263,8 +297,8 @@ export function FolderTree({
           <FolderNameInput
             name={n.name}
             onSave={async (name) => {
-              const e = await actions.onRename(n.path, name);
-              if (!e) renamedTo.current = selKey({ kind: "folder", path: [...n.path.slice(0, -1), name] });
+              const e = await actions.onRename(n.path, name, tv);
+              if (!e) renamedTo.current = selKey({ kind: "folder", path: [...n.path.slice(0, -1), name], vault: tv });
               return e;
             }}
             onDone={(byKey) => {
@@ -282,15 +316,16 @@ export function FolderTree({
     );
   }
 
-  const renderNodes = (ns: Node[], level: number): ReactNode =>
+  const renderNodes = (ns: Node[], level: number, v?: string): ReactNode =>
     ns.map((n) => {
-      const k = selKey({ kind: "folder", path: n.path });
+      const s: Sel = { kind: "folder", path: n.path, vault: v };
+      const k = selKey(s);
       return (
         <li key={k} role="none">
-          {item({ kind: "folder", path: n.path }, n.name, { level, drop: n.path, node: n })}
+          {item(s, n.name, { level, drop: n.path, node: n })}
           {n.children.length > 0 && (
             <div className="reveal" data-open={!collapsed.has(k)}>
-              <ul role="group">{renderNodes(n.children, level + 1)}</ul>
+              <ul role="group">{renderNodes(n.children, level + 1, v)}</ul>
             </div>
           )}
         </li>
@@ -339,11 +374,59 @@ export function FolderTree({
         </li>
         <li role="none">{item({ kind: "folder", path: [] }, "All hosts", { count: hosts.length, drop: [] })}</li>
         {renderNodes(folders, 2)}
+        {teams.map((v) => {
+          const vh = allHosts.filter((h) => h.vault_id === v.id);
+          const nodes = buildTree([...vh.map((h) => h.folder), ...extrasOf(v.id)]);
+          return (
+            <Fragment key={v.id}>
+              <li role="none" className="tree-head tree-head-vault">
+                <button
+                  type="button"
+                  className="tree-vault"
+                  aria-label={`Open vault ${v.name}`}
+                  title="Open vault"
+                  onClick={() => onOpenVault?.(v.id)}
+                  onContextMenu={(e) => !viaBackdrop(e) && vmenu.onContextMenu(v.id)(e)}
+                  onKeyDown={(e) => isMenuKey(e) && vmenu.onKey(v.id, e)}
+                >
+                  {v.name}
+                </button>
+              </li>
+              <li role="none">
+                {item({ kind: "folder", path: [], vault: v.id }, "All hosts", {
+                  count: vh.length,
+                  drop: [],
+                })}
+              </li>
+              {renderNodes(nodes, 2, v.id)}
+            </Fragment>
+          );
+        })}
+        {setup && (
+          <li role="none" className="tree-setup">
+            <span className="tree-head-vault">{setup.label}</span>
+            <Icon name="spinner" className="spin" />
+            <span role="status">Setting up…</span>
+          </li>
+        )}
+        <li role="none">
+          <button className="link-btn tree-new" onClick={() => requestEditor({ kind: "vault", mode: "clone" })}>
+            <Icon name="add" />
+            Add team vault
+          </button>
+        </li>
       </ul>
+      {teams.length > 0 && (
+        <ItemMenu
+          m={vmenu}
+          items={[{ id: "open", label: "Open vault", onClick: () => onOpenVault?.(vmenu.openFor ?? "") }]}
+          menuLabel="Vault actions"
+        />
+      )}
       {act && (
         <ItemMenu
           m={menu}
-          items={treeItems(menuPath, act, clip)}
+          items={treeItems(menuPath, act, menuVault ? undefined : clip, menuVault)}
           menuLabel={menuPath.length ? `Actions for folder ${menuPath.join("/")}` : "Folder actions"}
         />
       )}

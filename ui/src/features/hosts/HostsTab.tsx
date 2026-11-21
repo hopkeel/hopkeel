@@ -1,13 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { commands, type HostSummary, type ViewForm } from "../../bindings";
-import { bulk, mutate, personalVaultId, useHosts } from "../../state/hosts";
+import {
+  bulk,
+  createVaultId,
+  inVault,
+  mutate,
+  personalVaultId,
+  teamIds,
+  useCreateVault,
+  useHosts,
+} from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { editorFolderDeleted, onOpenEditor, requestEditor } from "../../state/ui";
 import { isAppError } from "../../app/guards";
 import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
-import { FolderTree, selKey, type Sel } from "./FolderTree";
+import { FolderTree, selKey, type ExtraFolder, type Sel } from "./FolderTree";
 import { renameFolderTo, within } from "./moves";
 import { useClipActions, useHostClipboard } from "./clipboard";
 import { splitPath } from "./HostEditor";
@@ -21,6 +30,7 @@ import { matchesView, parseViewQuery } from "./viewQuery";
 import "./hosts.css";
 import { useRuns } from "../snippets/runs";
 import { Icon, IconButton } from "../../app/icons";
+import { openVault } from "../vaults/store";
 
 type Dlg =
   | { k: "view"; view: ViewForm | null }
@@ -28,8 +38,8 @@ type Dlg =
   | { k: "export"; ids: string[] }
   | { k: "tag"; ids: string[] }
   | { k: "delete"; ids: string[] }
-  | { k: "newfolder"; parent: string[] }
-  | { k: "delfolder"; path: string[] };
+  | { k: "newfolder"; parent: string[]; vault?: string }
+  | { k: "delfolder"; path: string[]; vault?: string };
 
 /** One text field and a submit; for Add tag and New folder. */
 function Ask({
@@ -37,6 +47,7 @@ function Ask({
   label,
   action,
   folderIn,
+  vaultId,
   onSubmit,
   onClose,
 }: {
@@ -45,12 +56,14 @@ function Ask({
   action: string;
   /** The parent of a new folder (`a/b` nests): core's reason for refusing it shows as the user types. */
   folderIn?: readonly string[];
+  /** The team vault the folder goes in (absent: personal). */
+  vaultId?: string;
   onSubmit: (v: string) => Promise<string | null>;
   onClose: () => void;
 }) {
   const [v, setV] = useState("");
   const [err, setErr] = useState<string | null>(null);
-  const why = useFolderNameCheck(folderIn ? splitPath(v) : [], folderIn);
+  const why = useFolderNameCheck(folderIn ? splitPath(v) : [], folderIn, vaultId);
   const shown = err ?? why;
   return (
     <Modal title={title} onClose={onClose}>
@@ -118,6 +131,7 @@ const ROOT: string[] = [];
 
 export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const hosts = useHosts((s) => s.hosts);
+  const vaults = useHosts((s) => s.vaults);
   const views = useHosts((s) => s.views);
   const recent = useHosts((s) => s.recent);
   const vault = useHosts((s) => s.vault);
@@ -129,7 +143,11 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const [sel, setSel] = useState<Sel>({ kind: "folder", path: [] });
   const [view, setView] = useState<"list" | "grid">("list");
   const [filter, setFilter] = useState("");
-  const [extraFolders, setExtraFolders] = useState<string[][]>([]);
+  const [extraFolders, setExtraFolders] = useState<ExtraFolder[]>([]);
+  const create = useCreateVault();
+  const teams = useMemo(() => teamIds(vaults), [vaults]);
+  // The personal tree's hosts: the clipboard and its folder list stay inside the personal vault.
+  const personalHosts = useMemo(() => hosts.filter((h) => !teams.has(h.vault_id)), [hosts, teams]);
   const [picked, setPicked] = useState<{ sel: readonly string[]; current: string | null }>({ sel: [], current: null });
   const [dlg, setDlg] = useState<Dlg | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -141,7 +159,13 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     () =>
       onOpenEditor((kind, id) => {
         // An existing host loads its own folder, so its target is ROOT, as from the list (no needless discard ask).
-        if (kind === "host") requestEditor({ kind: "host", id: id ?? null, folder: id ? ROOT : pathNow.current });
+        if (kind === "host")
+          requestEditor({
+            kind: "host",
+            id: id ?? null,
+            folder: id ? ROOT : pathNow.current,
+            vaultId: id ? undefined : createVaultId(),
+          });
         else if (kind === "tunnels" && id) requestEditor({ kind: "host", id, folder: ROOT, section: "tunnels" });
         else if (kind === "import") setDlg({ k: "import" });
         else if (kind === "export") {
@@ -166,6 +190,8 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     });
   }, [refresh]);
   const vaultName = vault?.name;
+  // A removed vault's section is gone: back to the personal vault's top (adjusted during render, as below).
+  if (sel.kind === "folder" && sel.vault && !teams.has(sel.vault)) setSel({ kind: "folder", path: [] });
   const viewForm = sel.kind === "view" ? views.find((v) => v.id === sel.id) : undefined;
   const listed = useMemo(() => {
     const ctx = { connected, vault: vaultName };
@@ -174,10 +200,10 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     else if (sel.kind === "connected") base = hosts.filter((h) => connected.has(h.id));
     else if (sel.kind === "view")
       base = viewForm ? hosts.filter((h) => matchesView(h, parseViewQuery(viewForm.query), ctx)) : [];
-    else base = hosts.filter((h) => sel.path.every((s, i) => h.folder[i] === s));
+    else base = hosts.filter((h) => inVault(h, sel.vault, teams) && sel.path.every((s, i) => h.folder[i] === s));
     const q = parseViewQuery(filter);
     return base.filter((h) => matchesView(h, q, ctx));
-  }, [hosts, recent, connected, sel, viewForm, filter, vaultName]);
+  }, [hosts, teams, recent, connected, sel, viewForm, filter, vaultName]);
 
   // Forget what the table forgets, adjusted during render: a new folder or view remounts it (keyed main),
   // and a changed listing prunes it to the hosts still listed.
@@ -204,10 +230,22 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const railIds = picked.sel.length ? picked.sel : picked.current ? [picked.current] : [];
   const open = (id: string) => useSessions.getState().open({ hostId: id }, hosts.find((h) => h.id === id)?.label);
   const path = sel.kind === "folder" ? sel.path : ROOT;
+  const curVault = sel.kind === "folder" ? sel.vault : undefined;
+  const viewVault = viewForm?.vault_id && teams.has(viewForm.vault_id) ? viewForm.vault_id : undefined;
+  // Creates (hosts, identities, keys, snippets, tunnels, views, folders) go in the vault the nav is in.
+  const navVault = sel.kind === "view" ? viewVault : curVault;
+  useEffect(() => {
+    useHosts.setState({ navVault: navVault ?? null });
+  }, [navVault]);
   useEffect(() => {
     pathNow.current = path;
   }, [path]);
-  const allFolders = [...new Set([...hosts.map((h) => h.folder.join("/")), ...extraFolders.map((f) => f.join("/"))])]
+  const allFolders = [
+    ...new Set([
+      ...personalHosts.map((h) => h.folder.join("/")),
+      ...extraFolders.filter((f) => !f.vault).map((f) => f.path.join("/")),
+    ]),
+  ]
     .filter(Boolean)
     .sort();
   const title =
@@ -220,12 +258,17 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           : null;
 
   // The folder open in the tab moved (or sits inside one that did): follow it to its new path.
-  function follow(from: string[], to: string[]) {
+  function follow(from: string[], to: string[], inVaultId?: string) {
     // Folders that exist only in the tab (no host or file yet) move with it.
-    setExtraFolders((xs) => xs.map((x) => (within(x, from) ? [...to, ...x.slice(from.length)] : x)));
+    const mine = (v: string | undefined) => v === inVaultId;
+    setExtraFolders((xs) =>
+      xs.map((x) =>
+        mine(x.vault) && within(x.path, from) ? { ...x, path: [...to, ...x.path.slice(from.length)] } : x,
+      ),
+    );
     setSel((s) =>
-      s.kind === "folder" && from.every((x, i) => s.path[i] === x)
-        ? { kind: "folder", path: [...to, ...s.path.slice(from.length)] }
+      s.kind === "folder" && mine(s.vault) && from.every((x, i) => s.path[i] === x)
+        ? { kind: "folder", path: [...to, ...s.path.slice(from.length)], vault: s.vault }
         : s,
     );
   }
@@ -236,7 +279,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     ? { hosts: picked.sel, folders: [] }
     : picked.current
       ? { hosts: [picked.current], folders: [] }
-      : path.length
+      : path.length && !curVault
         ? { hosts: [], folders: [path] }
         : null;
   useClipActions(clip, marked, path);
@@ -258,19 +301,21 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         }}
         connectedCount={connected.size}
         extraFolders={extraFolders}
+        onOpenVault={(id) => openVault(id)}
         onNewView={() => setDlg({ k: "view", view: null })}
         onOpenKeychain={() => onOpenTool("tool:keychain")}
         onError={setNotice}
         onFolderMoved={follow}
         clip={clip}
         actions={{
-          onNewFolder: (parent) => setDlg({ k: "newfolder", parent }),
-          onSettings: (folder) => requestEditor({ kind: "folder", folder }),
-          onDelete: (folder) => setDlg({ k: "delfolder", path: folder }),
-          onRename: async (from, name) => {
-            const r = await renameFolderTo(from, name);
+          onNewFolder: (parent, v) => setDlg({ k: "newfolder", parent, vault: v }),
+          onSettings: (folder, v) => requestEditor({ kind: "folder", folder, vaultId: v }),
+          onDelete: (folder, v) => setDlg({ k: "delfolder", path: folder, vault: v }),
+          onRename: async (from, name, v) => {
+            // A refusal (a non-admin renaming in a team vault, a name core rejects) comes back as the field's error.
+            const r = await renameFolderTo(from, name, v);
             if (!r.to) return r.msg;
-            follow(from, r.to);
+            follow(from, r.to, v);
             setNotice(r.msg);
             return null;
           },
@@ -286,10 +331,10 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
               <>
                 <button
                   className="link-btn"
-                  onClick={() => setSel({ kind: "folder", path: [] })}
+                  onClick={() => setSel({ kind: "folder", path: [], vault: curVault })}
                   aria-current={path.length === 0 ? "page" : undefined}
                 >
-                  {vault?.name ?? "Vault"}
+                  {(curVault && vaults.find((v) => v.id === curVault)?.name) || vault?.name || "Vault"}
                 </button>
                 {path.map((seg, i) => (
                   <span key={i}>
@@ -298,7 +343,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
                     <button
                       className="link-btn"
                       aria-current={i === path.length - 1 ? "page" : undefined}
-                      onClick={() => setSel({ kind: "folder", path: path.slice(0, i + 1) })}
+                      onClick={() => setSel({ kind: "folder", path: path.slice(0, i + 1), vault: curVault })}
                     >
                       {seg}
                     </button>
@@ -317,7 +362,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
                 <IconButton
                   icon="settings"
                   label="Folder settings"
-                  onClick={() => requestEditor({ kind: "folder", folder: path })}
+                  onClick={() => requestEditor({ kind: "folder", folder: path, vaultId: curVault })}
                 />
               </>
             )}
@@ -327,10 +372,16 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
             <button className="btn btn-sm" onClick={() => setDlg({ k: "import" })}>
               Import
             </button>
-            <IconButton icon="add" label="New folder" onClick={() => setDlg({ k: "newfolder", parent: path })} />
+            <IconButton
+              icon="add"
+              label="New folder"
+              onClick={() => setDlg({ k: "newfolder", parent: path, vault: curVault })}
+            />
             <button
               className="btn btn-sm btn-primary"
-              onClick={() => requestEditor({ kind: "host", id: null, folder: path })}
+              disabled={!!create.block}
+              title={create.block ?? undefined}
+              onClick={() => requestEditor({ kind: "host", id: null, folder: path, vaultId: create.id })}
             >
               <Icon name="add" />
               New host
@@ -358,7 +409,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         <HostTable
           hosts={listed}
           // This device is fixed on top of the whole list (the vault root), filtered or not.
-          local={sel.kind === "folder" && sel.path.length === 0}
+          local={sel.kind === "folder" && sel.path.length === 0 && !sel.vault}
           onSelectionChange={(ids, current) => setPicked({ sel: ids, current })}
           view={view}
           connected={connected}
@@ -413,15 +464,16 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         <Ask
           title="New folder"
           folderIn={dlg.parent}
-          label={`Name, inside ${dlg.parent.join("/") || vault?.name || "the vault"}`}
+          vaultId={dlg.vault}
+          label={`Name, inside ${dlg.parent.join("/") || (dlg.vault && vaults.find((v) => v.id === dlg.vault)?.name) || vault?.name || "the vault"}`}
           action="Create"
           onClose={() => setDlg(null)}
           onSubmit={async (v) => {
             const p = dlg.parent.concat(splitPath(v));
             if (p.length === dlg.parent.length) return "Enter a name.";
             // Client-side until a host or folder settings are saved in it.
-            setExtraFolders((x) => [...x, p]);
-            setSel({ kind: "folder", path: p });
+            setExtraFolders((x) => [...x, { vault: dlg.vault, path: p }]);
+            setSel({ kind: "folder", path: p, vault: dlg.vault });
             return null;
           }}
         />
@@ -429,22 +481,27 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
       {dlg?.k === "delfolder" && (
         <Confirm
           title={`Delete folder ${dlg.path.join("/")}?`}
-          body={deleteFolderBody(hosts, dlg.path)}
+          body={deleteFolderBody(
+            hosts.filter((h) => inVault(h, dlg.vault, teams)),
+            dlg.path,
+          )}
           action="Delete folder"
           onClose={() => setDlg(null)}
           onConfirm={async () => {
             const gone = dlg.path;
             const e = await mutate(() =>
-              commands.deleteFolder(personalVaultId(), gone).catch((x: unknown) => {
+              commands.deleteFolder(dlg.vault ?? personalVaultId(), gone).catch((x: unknown) => {
                 // A folder that exists only in this tab has nothing stored to delete.
                 if (!(isAppError(x) && x.kind === "NotFound")) throw x;
               }),
             );
             if (e) return e;
             editorFolderDeleted(gone);
-            setExtraFolders((xs) => xs.filter((x) => !within(x, gone)));
+            setExtraFolders((xs) => xs.filter((x) => x.vault !== dlg.vault || !within(x.path, gone)));
             setSel((s) =>
-              s.kind === "folder" && within(s.path, gone) ? { kind: "folder", path: gone.slice(0, -1) } : s,
+              s.kind === "folder" && s.vault === dlg.vault && within(s.path, gone)
+                ? { kind: "folder", path: gone.slice(0, -1), vault: dlg.vault }
+                : s,
             );
             return null;
           }}

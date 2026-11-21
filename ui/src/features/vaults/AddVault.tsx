@@ -1,0 +1,329 @@
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useRef, useState } from "react";
+import { VAULT_EVENT, VAULT_SETUP_STEPS, commands, type FirstUseDto, type VaultProgress } from "../../bindings";
+import { isAppError } from "../../app/guards";
+import { errText, useHosts } from "../../state/hosts";
+import { BlockedHint, Flyover, SecCard } from "../hosts/common";
+import { SignIn, effectiveChoice, isHttps, signInGap, toAuth, type SignInValue } from "./SignIn";
+import { openVault, setSetup } from "./store";
+import "./vaults.css";
+
+type Mode = "clone" | "create";
+type Failure = { msg: string; notEmpty: boolean };
+
+const isProgress = (x: unknown): x is VaultProgress =>
+  typeof x === "object" &&
+  x !== null &&
+  "step" in x &&
+  typeof x.step === "number" &&
+  "label" in x &&
+  typeof x.label === "string";
+
+const lastSegment = (url: string) =>
+  url
+    .trim()
+    .replace(/\.git$/, "")
+    .split(/[/:]/)
+    .pop();
+
+/** "Add team vault": clone an existing repository, or create a vault in an empty one (the board's two modes, one
+ * flyover). A clone stops at the first-sync stepper for trust on first use; nothing it holds is listed before then. */
+export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClose: () => void }>) {
+  const [mode, setMode] = useState<Mode>(first);
+  const [name, setName] = useState("");
+  const [url, setUrl] = useState("");
+  const [signin, setSignin] = useState<SignInValue>({ choice: "agent", identity: "", token: "" });
+  const [busy, setBusy] = useState(false);
+  const [progress, setProgress] = useState<VaultProgress | null>(null);
+  const [fail, setFail] = useState<Failure | null>(null);
+  const [pending, setPending] = useState<FirstUseDto | null>(null);
+  const [trustErr, setTrustErr] = useState<string | null>(null);
+  const waiting = useRef<string | null>(null);
+  const live = useRef(true);
+  const refresh = useHosts((s) => s.refresh);
+
+  // Progress of the clone or create in flight; the backend names one step at a time.
+  useEffect(() => {
+    live.current = true;
+    const un = listen<unknown>(VAULT_EVENT, ({ payload }) => {
+      if (isProgress(payload)) setProgress(payload);
+    }).catch(() => null);
+    return () => {
+      live.current = false;
+      void un.then((f) => f?.());
+      // Closed some other way (another editor opened) while a clone waited for trust: nothing of it stays.
+      if (waiting.current) void commands.cancelVaultSetup(waiting.current).catch(() => {});
+    };
+  }, []);
+
+  const https = isHttps(url);
+  const gap =
+    (mode === "create" && !name.trim() ? "Enter a vault name" : null) ??
+    (!url.trim() ? "Enter the repository URL" : null) ??
+    signInGap(url, signin);
+  const label = mode === "clone" ? "Clone vault" : "Create vault";
+
+  async function submit() {
+    if (gap || busy) return;
+    setBusy(true);
+    setFail(null);
+    setProgress(null);
+    const { auth, token } = toAuth(url, signin);
+    const form = { url: url.trim(), auth, ca_pem: null, token };
+    setSetup({ label: mode === "create" ? name.trim() : (lastSegment(url) ?? "New vault") });
+    try {
+      if (mode === "clone") {
+        const dto = await commands.addTeamVault(form);
+        if (!live.current) return void commands.cancelVaultSetup(dto.vault_id).catch(() => {});
+        waiting.current = dto.vault_id;
+        setSetup({ label: dto.name || (lastSegment(url) ?? "New vault") });
+        setPending(dto);
+      } else {
+        const v = await commands.createTeamVault(name.trim(), form);
+        setSetup(null);
+        await refresh();
+        onClose();
+        openVault(v.id);
+      }
+    } catch (e) {
+      setSetup(null);
+      const m = isAppError(e) ? e.message : errText(e);
+      setFail({
+        msg: m.replace(/^the repository isn't empty.*/, "the repository isn't empty"),
+        notEmpty: isAppError(e) && e.kind === "NotEmpty",
+      });
+    } finally {
+      if (live.current) setBusy(false);
+    }
+  }
+
+  async function cancelSetup() {
+    const id = waiting.current;
+    waiting.current = null;
+    setSetup(null);
+    if (id) await commands.cancelVaultSetup(id).catch(() => {});
+    onClose();
+  }
+
+  async function trust() {
+    if (!pending) return;
+    setBusy(true);
+    setTrustErr(null);
+    try {
+      await commands.trustFirstUse(pending.vault_id);
+      waiting.current = null;
+      setSetup(null);
+      await refresh();
+      onClose();
+    } catch (e) {
+      setTrustErr(errText(e));
+    } finally {
+      if (live.current) setBusy(false);
+    }
+  }
+
+  if (pending)
+    return (
+      <Flyover
+        title="Add team vault"
+        onClose={() => void cancelSetup()}
+        footer={
+          <>
+            <button type="button" className="btn" onClick={() => void cancelSetup()}>
+              Cancel setup
+            </button>
+            <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void trust()}>
+              Trust and finish
+            </button>
+          </>
+        }
+      >
+        <FirstSync dto={pending} error={trustErr} />
+      </Flyover>
+    );
+
+  return (
+    <Flyover
+      title="Add team vault"
+      onClose={onClose}
+      footer={
+        <>
+          <BlockedHint reason={gap} />
+          <button type="button" className="btn" onClick={onClose}>
+            Cancel
+          </button>
+          <button
+            type="submit"
+            form="add-vault"
+            className="btn btn-primary"
+            disabled={busy || !!gap}
+            title={gap ?? undefined}
+          >
+            {fail && mode === "clone" ? "Try again" : label}
+          </button>
+        </>
+      }
+    >
+      <form
+        id="add-vault"
+        className="editor"
+        onSubmit={(e) => {
+          e.preventDefault();
+          void submit();
+        }}
+      >
+        {fail && (
+          <div role="alert" className="banner v-fail">
+            <b>
+              Couldn't {mode === "clone" ? "clone" : "create"}: {fail.msg}.
+            </b>{" "}
+            {fail.notEmpty
+              ? "Choose an empty repository, or clone it instead."
+              : "Check the URL, your sign-in, and that you have read and write access, then try again. Nothing was saved."}
+            {fail.notEmpty && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => {
+                  setMode("clone");
+                  setFail(null);
+                }}
+              >
+                Clone it instead
+              </button>
+            )}
+          </div>
+        )}
+        <div className="seg" role="radiogroup" aria-label="Team vault">
+          {(["clone", "create"] as const).map((m) => (
+            <button
+              key={m}
+              type="button"
+              role="radio"
+              aria-checked={mode === m}
+              disabled={busy}
+              onClick={() => {
+                setMode(m);
+                setFail(null);
+              }}
+            >
+              {m === "clone" ? "Clone existing" : "Create new"}
+            </button>
+          ))}
+        </div>
+        <p>
+          {mode === "clone"
+            ? "A team vault is a git repository your team shares. Hopkeel clones it, checks who signed every change, and only then shows its hosts."
+            : "Start a team vault in an empty git repository. Hopkeel sets it up and signs the first version."}
+        </p>
+        {mode === "create" && (
+          <SecCard title="Vault">
+            <label>
+              Vault name
+              <input value={name} onChange={(e) => setName(e.target.value)} />
+            </label>
+          </SecCard>
+        )}
+        <SecCard title={`Remote${url.trim() ? (https ? " · HTTPS" : " · SSH") : ""}`}>
+          <label>
+            Repository URL
+            <input
+              className="mono"
+              value={url}
+              spellCheck={false}
+              aria-invalid={fail?.notEmpty ? true : undefined}
+              aria-describedby="add-url-help"
+              onChange={(e) => setUrl(e.target.value)}
+            />
+          </label>
+          {fail?.notEmpty && <span className="err small">This repository already has commits.</span>}
+          <span className="hint dim small" id="add-url-help">
+            {mode === "clone"
+              ? "ssh (git@… or ssh://) or https:// on any git server. Hopkeel needs read and write access."
+              : "ssh or https on any git server. The repository must be empty."}
+          </span>
+        </SecCard>
+        <SecCard title="Sign in to the remote">
+          <SignIn url={url} value={{ ...signin, choice: effectiveChoice(url, signin.choice) }} onChange={setSignin} />
+        </SecCard>
+        <p className="v-note dim small">
+          Host names, addresses and folders are stored as plain text in the repository so changes can be reviewed;
+          passwords, keys and tokens are encrypted to members' devices. Keep the repository private.
+        </p>
+        {mode === "create" && (
+          <p className="v-note dim small">
+            You'll be the first admin. Add people from Members &amp; access after it's created.
+          </p>
+        )}
+        {busy && (
+          <p role="status" className="dim small">
+            {progress
+              ? `step ${progress.step} of ${VAULT_SETUP_STEPS} · ${progress.label}`
+              : mode === "clone"
+                ? "Cloning…"
+                : "Creating…"}
+          </p>
+        )}
+      </form>
+    </Flyover>
+  );
+}
+
+/** The first-sync stepper (trust on first use): the admin fingerprints show before anything is trusted. */
+function FirstSync({ dto, error }: Readonly<{ dto: FirstUseDto; error: string | null }>) {
+  const at = dto.steps.findIndex((s) => s.state === "Current");
+  const n = at < 0 ? dto.steps.length : at + 1;
+  return (
+    <>
+      <p>
+        First sync of <b>{dto.name}</b>. Nothing is shown in Hosts until the access list is trusted.
+      </p>
+      <section className="sec-card" aria-labelledby="first-sync" aria-live="polite">
+        <div className="sec-head">
+          <h3 id="first-sync">First sync</h3>
+          <span className="dim small">
+            step {n} of {VAULT_SETUP_STEPS}
+          </span>
+        </div>
+        <ol className="v-steps">
+          {dto.steps.map((s) => (
+            <li key={s.label} data-state={s.state}>
+              <span className="v-mark" aria-hidden="true" />
+              <div>
+                <div className="v-st">
+                  {s.label}
+                  <span className="v-sronly"> ({s.state.toLowerCase()})</span>
+                </div>
+                {s.detail && <div className="dim small">{s.detail}</div>}
+                {s.state === "Current" && (
+                  <>
+                    <p className="dim small">
+                      From now on Hopkeel only accepts changes these admin devices allow. Compare the fingerprints with
+                      their owners, in person or on a call.
+                    </p>
+                    <ul className="v-admins">
+                      {dto.admins.map((a) => (
+                        <li key={a.fingerprint}>
+                          <span>
+                            {a.name} · {a.device}
+                            {a.signed_anchor && <span className="v-anchor">signed the first version</span>}
+                          </span>
+                          <span className="mono">{a.fingerprint}</span>
+                        </li>
+                      ))}
+                    </ul>
+                  </>
+                )}
+              </div>
+            </li>
+          ))}
+        </ol>
+      </section>
+      {error && (
+        <p role="alert" className="err">
+          {error}
+        </p>
+      )}
+    </>
+  );
+}

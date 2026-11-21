@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { useShallow } from "zustand/shallow";
 import { commands, type AppStatus } from "../bindings";
+import { VaultTab } from "../features/vaults/VaultTab";
 import { HostsTab } from "../features/hosts/HostsTab";
 import { Keychain } from "../features/hosts/Keychain";
 import { EditorFlyover } from "../features/hosts/EditorFlyover";
@@ -253,6 +254,8 @@ function ToolView({ id }: { id: ToolId }) {
       return <RunTab />;
     case "tool:settings":
       return <Settings />;
+    case "tool:vault":
+      return <VaultTab />;
     default: {
       const never: never = id;
       return never;

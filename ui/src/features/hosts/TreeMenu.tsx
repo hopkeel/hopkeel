@@ -5,23 +5,26 @@ import { useFolderNameCheck } from "./useFolderNameCheck";
 
 /** What the folder tree's menu can do; the Hosts tab owns the dialogs and the editor. */
 export type FolderActions = {
-  onNewFolder: (parent: string[]) => void;
+  /** `vault`: the team vault the folder is in (absent: personal). */
+  onNewFolder: (parent: string[], vault?: string) => void;
   /** Starts renaming the folder in place. */
-  onRename: (path: string[]) => void;
-  onSettings: (path: string[]) => void;
-  onDelete: (path: string[]) => void;
+  onRename: (path: string[], vault?: string) => void;
+  onSettings: (path: string[], vault?: string) => void;
+  onDelete: (path: string[], vault?: string) => void;
 };
 
 /**
  * The folder tree's item list at `path` (`[]`: All hosts or the blank area, the top level): New folder… inside it,
  * Rename, Cut, Copy, Folder settings… and Delete… on a folder, and Paste wherever a paste could work (P81).
  */
-export function treeItems(path: string[], act: FolderActions, clip?: HostClipboard): MenuItem[] {
+export function treeItems(path: string[], act: FolderActions, clip?: HostClipboard, vault?: string): MenuItem[] {
   const folder = path.length > 0;
   const sel = { hosts: [], folders: [path] };
   return [
-    { id: "new", label: "New folder…", onClick: () => act.onNewFolder(path) },
-    ...(folder ? [{ id: "rename", label: "Rename", kbd: "F2", keys: "F2", onClick: () => act.onRename(path) }] : []),
+    { id: "new", label: "New folder…", onClick: () => act.onNewFolder(path, vault) },
+    ...(folder
+      ? [{ id: "rename", label: "Rename", kbd: "F2", keys: "F2", onClick: () => act.onRename(path, vault) }]
+      : []),
     ...(clip
       ? clipItems({
           onCut: folder ? () => clip.cut(sel) : undefined,
@@ -31,7 +34,7 @@ export function treeItems(path: string[], act: FolderActions, clip?: HostClipboa
       : []),
     ...(folder
       ? [
-          { id: "settings", label: "Folder settings…", onClick: () => act.onSettings(path) },
+          { id: "settings", label: "Folder settings…", onClick: () => act.onSettings(path, vault) },
           {
             id: "delete",
             label: "Delete…",
@@ -39,7 +42,7 @@ export function treeItems(path: string[], act: FolderActions, clip?: HostClipboa
             keys: "Delete",
             danger: true,
             sep: true,
-            onClick: () => act.onDelete(path),
+            onClick: () => act.onDelete(path, vault),
           },
         ]
       : []),

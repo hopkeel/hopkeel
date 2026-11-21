@@ -17,6 +17,7 @@ import {
   inheritedIdentityRow,
   inheritedJump,
   loadChain,
+  BlockedHint,
   nearest,
   normaliseIdentity,
   mergedEnv,
@@ -32,10 +33,10 @@ import { EnvSection } from "./env/EnvSection";
 import { RouteSection } from "./RouteSection";
 import { useEnvEditor } from "./env/useEnvEditor";
 
-const blank = (folder: string[]): HostForm => ({
+const blank = (folder: string[], vaultId: string | null): HostForm => ({
   id: null,
-  // A new host goes in the personal vault until the editor offers a choice.
-  vault_id: useHosts.getState().vault?.id ?? null,
+  // The vault the Hosts nav was in when New host opened; null disables Save ("Choose a vault").
+  vault_id: vaultId,
   label: "",
   hostname: "",
   port: null,
@@ -64,12 +65,15 @@ export const splitPath = (t: string) =>
 export function HostEditor({
   hostId,
   folder,
+  vaultId = null,
   section,
   onClose,
   onSaved,
 }: {
   hostId: string | null;
   folder: string[];
+  /** The vault a new host goes in (ignored for a saved host). */
+  vaultId?: string | null;
   section?: "tunnels";
   /** Cancel, ×, Esc: the host asks first when there are unsaved changes. */
   onClose: () => void;
@@ -86,13 +90,14 @@ export function HostEditor({
   // The form as loaded; unsaved changes are any difference from it (chip and reset buttons included).
   const [initial, setInitial] = useState<unknown>(null);
   const identities = useHosts((s) => s.identities);
+  const vaults = useHosts((s) => s.vaults);
   const totpTarget = useMemo<TotpTarget | null>(() => (hostId ? { type: "Host", value: hostId } : null), [hostId]);
 
   // `folder` must be referentially stable (the caller passes state or a constant), or this reloads the form; a new
   // `folder` array is how a clean editor reloads when its host changed under it (`markEditorGone`).
   useEffect(() => {
     let live = true;
-    (hostId ? commands.getHost(hostId) : Promise.resolve(blank(folder))).then(
+    (hostId ? commands.getHost(hostId) : Promise.resolve(blank(folder, vaultId))).then(
       (h) => {
         if (!live || !reloadLanded()) return;
         setF(h);
@@ -110,7 +115,7 @@ export function HostEditor({
     return () => {
       live = false;
     };
-  }, [hostId, folder, resetEnv]);
+  }, [hostId, folder, vaultId, resetEnv]);
   const loaded = f !== null;
   useEffect(() => {
     if (loaded && section === "tunnels") tunnels.current?.scrollIntoView?.({ block: "start" });
@@ -140,8 +145,16 @@ export function HostEditor({
   const inhTerm = nearest(chain, "terminal");
   const inhProxy = inheritedProxy(chain);
 
+  const block = hostId
+    ? null
+    : !f.vault_id
+      ? "Choose a vault"
+      : vaults.find((v) => v.id === f.vault_id)?.read_only
+        ? "This vault is read-only for you"
+        : null;
+
   async function save() {
-    if (!f) return;
+    if (!f || block) return;
     const vars = env.saved();
     if ("error" in vars) return setErr(vars.error);
     const form = {
@@ -166,7 +179,8 @@ export function HostEditor({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <button type="submit" form={formId} className="btn btn-primary">
+          <BlockedHint reason={block} />
+          <button type="submit" form={formId} className="btn btn-primary" disabled={!!block} title={block ?? undefined}>
             Save
           </button>
         </>

@@ -1,7 +1,7 @@
 import { useId, useState } from "react";
 import { commands, type TunnelKindDto } from "../../bindings";
 import { Icon } from "../../app/icons";
-import { errText, useHosts } from "../../state/hosts";
+import { createVaultId, errText, useCreateVault } from "../../state/hosts";
 import { parseHostPort, type HostPort } from "./hostPort";
 import { KIND_LABEL, isLoopback, startTunnel, useTunnels } from "./store";
 
@@ -36,6 +36,7 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
   const [tried, setTried] = useState(false);
   const [auto, setAuto] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const { block } = useCreateVault();
   const dynamic = kind === "dynamic";
   const remote = kind === "remote";
   const forward = parseHostPort(forwardText, 1);
@@ -53,11 +54,13 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
   async function save() {
     setTried(true);
     if (!listen.ok || (!dynamic && !forward.ok)) return;
+    const vaultId = createVaultId();
+    if (!vaultId) return setErr("Choose a vault");
     try {
       const id = await commands.saveTunnel({
         id: null,
-        // A new tunnel goes in the personal vault until the form offers a choice.
-        vault_id: useHosts.getState().vault?.id ?? null,
+        // The vault the user is in (the Hosts nav's section), never a silent default.
+        vault_id: vaultId,
         label: `${KIND_LABEL[kind]} ${listen.port}`,
         kind,
         bind_addr: listen.host,
@@ -136,7 +139,13 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
           Cancel
         </button>
         {/* Always inside an editor flyover: the editor's own Save is the one primary. */}
-        <button type="button" className="btn btn-sm" onClick={() => void save()}>
+        <button
+          type="button"
+          className="btn btn-sm"
+          disabled={!!block}
+          title={block ?? undefined}
+          onClick={() => void save()}
+        >
           {host ? "Save and start" : "Save"}
         </button>
       </div>

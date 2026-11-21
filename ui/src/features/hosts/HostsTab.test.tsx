@@ -42,6 +42,7 @@ vi.mock("../../bindings", () => ({
     listIdentities: vi.fn(async () => []),
     listKeys: vi.fn(async () => []),
     vaultInfo: vi.fn(async () => ({ id: "v1", name: "personal" })),
+    listVaults: vi.fn(async () => []),
     vaultLoadErrors: vi.fn(async () => []),
     getFolderSettings: vi.fn(async () => ({
       identity: null,
@@ -138,7 +139,7 @@ it("New host from the palette opens the host editor", async () => {
   await screen.findByRole("row", { name: /^db-1\b/ });
   act(() => openEditor("host"));
   // The flyover lives in Shell; HostsTab hands it the folder open here.
-  expect(useUi.getState().editor).toEqual({ kind: "host", id: null, folder: [] });
+  expect(useUi.getState().editor).toEqual({ kind: "host", id: null, folder: [], vaultId: "v1" });
   act(() => showEditor(null));
 });
 

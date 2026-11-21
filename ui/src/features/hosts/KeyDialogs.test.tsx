@@ -15,6 +15,7 @@ const { commands, channels } = vi.hoisted(() => ({
     listViews: vi.fn(async () => []),
     recentHosts: vi.fn(async () => []),
     vaultInfo: vi.fn(async () => ({ id: "v", name: "personal" })),
+    listVaults: vi.fn(async () => []),
     vaultLoadErrors: vi.fn(async () => []),
   },
 }));

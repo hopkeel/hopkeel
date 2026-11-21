@@ -9,7 +9,7 @@ import { useSnippets } from "../../state/snippets";
 import { useTunnels } from "../tunnels/store";
 import { openRunDialog, useRuns } from "../snippets/runs";
 import { suspendTabs } from "../../state/tabs";
-import { openEditor, resetOnLock, setCardsOpen, toggleRail, useUi } from "../../state/ui";
+import { openEditor, requestEditor, resetOnLock, setCardsOpen, toggleRail, useUi } from "../../state/ui";
 import { listSideViews, type SideViewCtx } from "../sidepane/views";
 import { addView, sideCtxFor, togglePane } from "../sidepane/useSidePane";
 import { getTheme, setTheme, type ThemeChoice } from "../../theme/theme";
@@ -95,6 +95,17 @@ registerCommand({
   keywords: ["add", "create", "keychain", "login"],
   run: () => openEditor("identity"),
 });
+// Task 10b: both open the Add team vault flyover, in its Clone or Create mode.
+for (const [id, title, mode] of [
+  ["vault.add", "Add team vault", "clone"],
+  ["vault.new", "New team vault", "create"],
+] as const)
+  registerCommand({
+    id,
+    title,
+    keywords: ["team", "shared", "git", "repository", mode === "clone" ? "clone" : "create"],
+    run: () => requestEditor({ kind: "vault", mode }),
+  });
 registerCommand({
   id: "snippets.open",
   title: "Snippets",

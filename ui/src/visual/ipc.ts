@@ -320,6 +320,7 @@ const RESULTS: Record<string, unknown> = {
   list_keys: [],
   list_known_hosts: [],
   vault_info: { id: "v1", name: "Personal" },
+  list_vaults: [],
   vault_load_errors: [],
   local_info: LOCAL_INFO,
   "plugin:window|is_maximized": false,
@@ -478,6 +479,106 @@ const M2_RESULTS: Record<string, unknown> = {
 };
 const keyStep = (host_id: string, step: unknown) => ({ type: "Step", data: { host_id, step } });
 
+// Task 10b: the team-vault scenes (visual/vaults.tsx). A team vault "Platform team" beside the personal one; an
+// identity for the ssh sign-in; the clone's first-sync rows; the overview and settings of an admin or a member.
+const VS = SCENE.startsWith("vault-") || SCENE === "hosts-team";
+const TEAM = {
+  id: "t1",
+  name: "Platform team",
+  remote: "git@git.example.com:platform/hopkeel-vault.git",
+  role: SCENE.includes("member") ? "member" : "admin",
+  state: SCENE.includes("member") ? { type: "Paused" } : { type: "UpToDate" },
+  unverified: 2,
+  conflicts: 0,
+  read_only: false,
+};
+const FIRST_USE = {
+  vault_id: "t2",
+  name: "Platform team",
+  steps: [
+    { label: "Connected to git.example.com", detail: "Signed in as git-deploy (Keychain)", state: "Done" },
+    { label: "Downloaded the vault", detail: "1,284 objects · 4.2 MB", state: "Done" },
+    {
+      label: "Found you in the member list",
+      detail: "Admin · this device's key matches members/you.toml",
+      state: "Done",
+    },
+    { label: "Trust the vault's admins", detail: null, state: "Current" },
+    {
+      label: "Check 212 commits against the trusted list",
+      detail: "Unverified ones wait for review; they never change what you use",
+      state: "Pending",
+    },
+    {
+      label: "Unlock the hosts you can read",
+      detail: "14 hosts · 42 secrets encrypted to this device",
+      state: "Pending",
+    },
+    { label: "Finish", detail: null, state: "Pending" },
+  ],
+  admins: [
+    { name: "Priya", device: "laptop-2", fingerprint: "SHA256:4dQk 9Fz2 mT7e Lw0a", signed_anchor: true },
+    { name: "Priya", device: "desktop", fingerprint: "SHA256:Hc81 pX3v Qe6n 2RbJ", signed_anchor: false },
+    { name: "You", device: "this device", fingerprint: "SHA256:a9Tm Wq4L 7yKd zE1s", signed_anchor: false },
+  ],
+  me: { name: "You", role: "admin" },
+  commits: 212,
+  hosts: 14,
+  secrets: 42,
+};
+const V_RESULTS: Record<string, unknown> = {
+  list_vaults: [
+    {
+      id: "v1",
+      name: "Personal",
+      remote: null,
+      role: "owner",
+      state: { type: "LocalOnly" },
+      unverified: 0,
+      conflicts: 0,
+      read_only: false,
+    },
+    TEAM,
+  ],
+  list_hosts: [
+    ...HOSTS,
+    host({
+      id: "h-team-api",
+      label: "api-1",
+      hostname: "10.1.0.5",
+      folder: ["prod"],
+      vault_id: "t1",
+      username: "deploy",
+    }),
+  ],
+  list_identities: [{ id: "i-git", vault_id: "v1", label: "git-deploy", username: "git", auth_type: "key" }],
+  vault_overview: {
+    summary: TEAM,
+    trusted_head: { id: "e03aa91", by: "Priya", time: 1_763_654_100 },
+    unsynced: SCENE === "vault-remove" ? 2 : 0,
+    members: [
+      { name: "Priya", role: "admin", devices: 2 },
+      { name: "You", role: TEAM.role, devices: 1 },
+      { name: "Marco", role: "member", devices: 1 },
+    ],
+    hosts: 14,
+    folders: 3,
+    secrets: 42,
+    format: "version 1",
+  },
+  vault_settings: {
+    id: "7f3a9c1e-52b4-4d0a-9e61-b8c2d4a07e15",
+    name: "Platform team",
+    url: TEAM.remote,
+    auth: { type: "Identity", value: "i-git" },
+    ca_pem: SCENE.includes("member") ? "-----BEGIN CERTIFICATE-----" : null,
+    paused: SCENE.includes("member"),
+    can_rename: !SCENE.includes("member"),
+    format: "version 1",
+  },
+};
+const appError = (kind: string, message: string) => Promise.reject({ kind, message, details: null });
+
 mockWindows("main");
 mockIPC(
   (cmd, args) => {
@@ -505,6 +606,13 @@ mockIPC(
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       const prod = Array.isArray(a.folder) && a.folder.length === 1 && a.folder[0] === "prod";
       return { ...(M2_RESULTS.get_folder_settings as object), ...(prod ? ED_PROD : {}) };
+    }
+    if (VS) {
+      if (cmd === "add_team_vault")
+        return SCENE === "vault-add-https" ? appError("Auth", "sign-in refused") : FIRST_USE;
+      if (cmd === "create_team_vault")
+        return appError("NotEmpty", "the repository isn't empty: choose an empty one, or clone it instead");
+      if (cmd in V_RESULTS) return V_RESULTS[cmd];
     }
     if (M2 && cmd in M2_RESULTS) return M2_RESULTS[cmd];
     if (cmd === "ext_exec") {

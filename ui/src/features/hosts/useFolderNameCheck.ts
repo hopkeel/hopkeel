@@ -10,7 +10,11 @@ const PAUSE_MS = 250;
  * rule (`check_new_folder`: also a case-only clash with a sibling); without (a rename) the strict name rule
  * (`check_folder_name`), since a rename may change only its own name's case.
  */
-export function useFolderNameCheck(names: readonly string[], parent?: readonly string[]): string | null {
+export function useFolderNameCheck(
+  names: readonly string[],
+  parent?: readonly string[],
+  vaultId?: string,
+): string | null {
   const key = names.join("/");
   const under = parent?.join("/");
   const [res, setRes] = useState<{ key: string; why: string | null } | null>(null);
@@ -23,7 +27,7 @@ export function useFolderNameCheck(names: readonly string[], parent?: readonly s
         under === undefined
           ? Promise.all(segs.map((s) => commands.checkFolderName(s)))
           : Promise.resolve().then(() =>
-              commands.checkNewFolder(personalVaultId(), [...(under ? under.split("/") : []), ...segs]),
+              commands.checkNewFolder(vaultId ?? personalVaultId(), [...(under ? under.split("/") : []), ...segs]),
             );
       ask.then(
         () => live && setRes({ key, why: null }),
@@ -34,6 +38,6 @@ export function useFolderNameCheck(names: readonly string[], parent?: readonly s
       live = false;
       clearTimeout(t);
     };
-  }, [key, under]);
+  }, [key, under, vaultId]);
   return res?.key === key ? res.why : null;
 }

@@ -1,0 +1,102 @@
+// Task 10b: harness scenes for the team-vault screens (M3AddVault, M3NewTeamVault, M3VaultHome, M3VaultSettings,
+// M3RemoveVault, and the Hosts nav with a team section), checked by scripts/visual-check.ts. The mocked backend is
+// in ipc.ts (VS); each scene drives the real UI to the board's state and calls `ready`.
+import { requestEditor } from "../state/ui";
+import { openVault, type VaultSection } from "../features/vaults/store";
+
+type Scene = { focus: string | null; after?: (ready: () => void) => void };
+
+const waiting = (what: string) => void (document.documentElement.dataset.visualWaiting = what);
+function when<T extends Element>(sel: string, then: (el: T) => void, pick: (el: T) => boolean = () => true): void {
+  const el = [...document.querySelectorAll<T>(sel)].find(pick);
+  if (el) return then(el);
+  waiting(sel);
+  requestAnimationFrame(() => when(sel, then, pick));
+}
+const text = (t: string) => (el: Element) => (el.textContent ?? "").trim().startsWith(t);
+function type(input: HTMLInputElement, value: string) {
+  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+const settled = (ready: () => void) => requestAnimationFrame(() => requestAnimationFrame(ready));
+const URL_SSH = "git@git.example.com:platform/hopkeel-vault.git";
+const URL_HTTPS = "https://git.example.com/platform/hopkeel-vault.git";
+
+const field = (label: string) => (el: HTMLInputElement) => el.closest("label")?.textContent?.startsWith(label) ?? false;
+const fill = (label: string, value: string, then: () => void) =>
+  when<HTMLInputElement>(".flyover input", (i) => (type(i, value), requestAnimationFrame(then)), field(label));
+
+/** The Add flyover: A clone (ssh, identity), B first sync, C https token refused; create and its failure. */
+function add(scene: string): Scene {
+  const create = scene.startsWith("vault-create");
+  const https = scene === "vault-add-https";
+  return {
+    focus: null,
+    after: (ready) => {
+      requestEditor({ kind: "vault", mode: create ? "create" : "clone" });
+      const click = (sel: string, label: string, then: () => void) =>
+        when<HTMLButtonElement>(sel, (b) => (b.click(), requestAnimationFrame(then)), text(label));
+      const finish = (sel: string) => when(sel, () => settled(ready));
+      const submit = (label: string, done: string) => click(".flyover button", label, () => finish(done));
+      const pickIdentity = (then: () => void) =>
+        click(".flyover [role=radio]", "Identity from the Keychain", () =>
+          when<HTMLSelectElement>(".flyover select", (sel) => {
+            Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(sel, "i-git");
+            sel.dispatchEvent(new Event("change", { bubbles: true }));
+            requestAnimationFrame(then);
+          }),
+        );
+      const afterUrl = () => {
+        if (https)
+          return click(".flyover [role=radio]", "Sealed token", () =>
+            fill("Access token", "ghp_exampletoken", () => submit("Clone vault", ".flyover [role=alert]")),
+          );
+        pickIdentity(() => {
+          if (scene === "vault-add-clone" || scene === "vault-create") return settled(ready);
+          if (create) return submit("Create vault", ".flyover [role=alert]");
+          submit("Clone vault", ".flyover .v-admins");
+        });
+      };
+      const url = () => fill("Repository URL", https ? URL_HTTPS : URL_SSH, afterUrl);
+      if (create) fill("Vault name", "Platform team", url);
+      else url();
+    },
+  };
+}
+
+function tab(section: VaultSection, then?: (ready: () => void) => void): Scene {
+  return {
+    focus: null,
+    after: (ready) => {
+      openVault("t1", section);
+      when(".v-page .v-card, .v-page .vs-card", () => (then ? then(ready) : settled(ready)));
+    },
+  };
+}
+
+export function vaultScene(scene: string): Scene | null {
+  if (scene === "hosts-team")
+    return {
+      focus: null,
+      // The team section's "All hosts" is the second one in the tree (personal first).
+      after: (ready) => {
+        const alls = () => [...document.querySelectorAll<HTMLElement>("[role=treeitem]")].filter(text("All hosts"));
+        if (alls().length < 2)
+          return void (waiting("team All hosts"), requestAnimationFrame(() => vaultScene(scene)?.after?.(ready)));
+        alls()[1]?.click();
+        settled(ready);
+      },
+    };
+  if (scene.startsWith("vault-add") || scene.startsWith("vault-create")) return add(scene);
+  if (scene === "vault-overview") return tab("overview");
+  if (scene === "vault-settings-admin" || scene === "vault-settings-member") return tab("settings");
+  if (scene === "vault-remove" || scene === "vault-remove-clean")
+    return tab("settings", (ready) =>
+      when<HTMLButtonElement>(
+        ".vs-card button",
+        (b) => (b.click(), when("[role=dialog] h2", () => settled(ready))),
+        text("Remove from this computer"),
+      ),
+    );
+  return null;
+}
