@@ -1465,11 +1465,12 @@ impl AppState {
         let reg = Registry::load(&self.paths.registry)?;
         // Who made the head in use: judged outside the state lock (a read-only open of the repo),
         // named only when it verifies in its own right for the team; anything else names no one.
-        let by = match super::activity::snapshot(self, id) {
+        // Kept with the head it was judged for: used only if that is still the head below.
+        let by: Option<(ChangeId, String)> = match super::activity::snapshot(self, id) {
             Ok(Some((path, t))) => t.trusted_head.as_ref().and_then(|h| {
                 let st = GitStore::open(&path).ok()?;
                 match TeamView::new(&st, &t).signer(&st, h) {
-                    Ok(Ok(s)) if !s.person.is_empty() => Some(s.person),
+                    Ok(Ok(s)) if !s.person.is_empty() => Some((h.clone(), s.person)),
                     _ => None,
                 }
             }),
@@ -1488,7 +1489,10 @@ impl AppState {
                     let trusted_head = match &head {
                         Some(h) => Some(HeadDto {
                             id: h.0.chars().take(7).collect(),
-                            by: by.clone(),
+                            by: by
+                                .as_ref()
+                                .filter(|(at, _)| at == h)
+                                .map(|(_, n)| n.clone()),
                             time: u32::try_from(st.time(h)?).unwrap_or(0),
                         }),
                         None => None,

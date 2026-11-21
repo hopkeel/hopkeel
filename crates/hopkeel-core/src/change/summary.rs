@@ -11,7 +11,7 @@ use crate::merge::{merge3, Merged};
 use crate::model::EntityId;
 use crate::store::{ChangeId, VaultStore};
 use crate::sync::review::{self, FileChange, FileDiff};
-use crate::verify::{TeamView, TrustState};
+use crate::verify::{security_relevant_from, TeamView, TrustState};
 use crate::Result;
 
 /// One file of a change, in words.
@@ -114,7 +114,20 @@ pub fn describe(store: &dyn VaultStore, id: &ChangeId, view: &TeamView) -> Resul
         Ok(Ok(s)) if !s.person.is_empty() => s.person,
         _ => SOMEONE.to_owned(),
     };
-    let security = files.iter().filter(|f| counts(f)).count();
+    let mut security = files.iter().filter(|f| counts(f)).count();
+    if merge {
+        // An edit the first-parent diff doesn't show (it kept one side) counts when it is
+        // security-relevant against the other side.
+        let shown: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        let other = match parents.get(1) {
+            Some(p2) => security_relevant_from(store, Some(p2), id).unwrap_or_default(),
+            None => vec![],
+        };
+        security += other
+            .iter()
+            .filter(|(p, _)| edits.contains(p) && !shown.contains(p.as_str()))
+            .count();
+    }
     // One file added or removed is said by the text; sealed values alone (a re-seal) have no
     // name to show per file.
     let sealed_only = files.iter().all(|f| f.path.starts_with("secrets/"));

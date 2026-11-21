@@ -585,6 +585,16 @@ pub fn security_relevant(
     store: &dyn VaultStore,
     id: &ChangeId,
 ) -> Result<Vec<(String, Vec<String>)>> {
+    let parent = store.parents(id)?.into_iter().next();
+    security_relevant_from(store, parent.as_ref(), id)
+}
+
+/// [`security_relevant`] against `from` instead of the first parent (a merge's other side).
+pub fn security_relevant_from(
+    store: &dyn VaultStore,
+    from: Option<&ChangeId>,
+    id: &ChangeId,
+) -> Result<Vec<(String, Vec<String>)>> {
     const HOST: &[&str] = &["hostname", "port", "username", "jump", "proxy", "identity"];
     const TUNNEL: &[&str] = &[
         "host",
@@ -595,7 +605,7 @@ pub fn security_relevant(
         "target_host",
         "target_port",
     ];
-    let parent = store.parents(id)?.into_iter().next();
+    let parent = from.cloned();
     let mut out = vec![];
     for path in store.changed_paths(parent.as_ref(), id)? {
         let top = path.split('/').next().unwrap_or_default();

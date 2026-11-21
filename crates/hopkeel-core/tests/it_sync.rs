@@ -2623,6 +2623,8 @@ mod team {
             .expect("a merge that kept one side is still said");
         assert_eq!(g.text, "Someone merged (with edits)", "{g:?}");
         assert!(g.items.is_empty(), "{g:?}");
+        // The side it dropped changed the host's address: counted.
+        assert_eq!(g.security, 1, "{g:?}");
     }
 
     pub fn rewritten_remote_history_is_not_applied(w: Where, rt: tokio::runtime::Handle) {
