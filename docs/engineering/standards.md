@@ -510,6 +510,7 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | View toggle (list / grid) | rows / grid | icon, `aria-pressed` |
   | Show / hide hidden items | eye / eye with slash | icon, aria-pressed |
   | Show / hide a panel (Views, Rail) | panel-split glyph | icon, aria-pressed (30 px in the title bar) |
+  | Snooze an action item (notification panel) | clock | icon, `aria-label` "Snooze <title> for 1 hour" |
   | Settings | gear | icon |
   | Notifications (title bar) | bell, with the count of action items | icon, `aria-haspopup="dialog"`, 30 px |
   | Rename in place | pencil + dashed underline on the name | the name itself is the control |

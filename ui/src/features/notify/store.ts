@@ -19,6 +19,8 @@ export type Notice = {
   link: DeepLink;
   actions: NoticeAction[];
   read: boolean;
+  /** Action items only: hidden (not counted, not announced) until this time. Memory only. */
+  snoozedUntil?: number;
   /** Posting the same key again returns the live notice instead of a second one. */
   key?: string;
   /** The host whose OS mark leads the source line. */
@@ -40,6 +42,12 @@ export const useNotices = create<{ items: Notice[] }>(() => ({ items: [] }));
 let seq = 0;
 const fresh = (items: Notice[], now: number) => items.filter((n) => n.kind === "action" || now - n.at < DAY_MS);
 
+/** Brings back every item whose hour is up (an answered one is already gone). */
+const wake = () =>
+  useNotices.setState((s) => ({
+    items: s.items.map((n) => (n.snoozedUntil && n.snoozedUntil <= Date.now() ? { ...n, snoozedUntil: undefined } : n)),
+  }));
+
 export const notify = {
   post(n: NoticeInput): string {
     const now = Date.now();
@@ -59,6 +67,19 @@ export const notify = {
   resolve(id: string) {
     useNotices.setState((s) => ({ items: s.items.filter((n) => n.id !== id) }));
   },
+  /** Action items only: out of the count and the panel for an hour, then back, pinned and announced again. */
+  snooze(id: string) {
+    const until = Date.now() + HOUR_MS;
+    let done = false;
+    useNotices.setState((s) => ({
+      items: s.items.map((n) => {
+        if (n.id !== id || n.kind !== "action" || n.snoozedUntil) return n;
+        done = true;
+        return { ...n, snoozedUntil: until };
+      }),
+    }));
+    if (done) setTimeout(wake, HOUR_MS);
+  },
   /** Notices only: an action item leaves through `resolve`. */
   dismiss(id: string) {
     useNotices.setState((s) => ({
@@ -75,13 +96,15 @@ export const markRead = (id: string) =>
     items: s.items.map((n) => (n.id === id && !n.read ? { ...n, read: true } : n)),
   }));
 
-export const pendingCount = (items: readonly Notice[]) => items.filter((n) => n.kind === "action").length;
+/** Action items waiting for an answer now: a snoozed one is not. */
+export const pending = (items: readonly Notice[]) => items.filter((n) => n.kind === "action" && !n.snoozedUntil);
+export const pendingCount = (items: readonly Notice[]) => pending(items).length;
 
 /** "Needs an answer", "Now" (under an hour), "Earlier today"; newest first; notices past a day are left out. */
 export function groupNotices(items: readonly Notice[], now: number) {
   const sorted = fresh([...items], now).sort((a, b) => b.at - a.at);
   return {
-    ask: sorted.filter((n) => n.kind === "action"),
+    ask: pending(sorted),
     now: sorted.filter((n) => n.kind === "notice" && now - n.at < HOUR_MS),
     earlier: sorted.filter((n) => n.kind === "notice" && now - n.at >= HOUR_MS),
   };

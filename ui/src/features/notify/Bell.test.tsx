@@ -60,7 +60,7 @@ it("body_link_opens_deep_link_and_actions_are_separate_buttons", async () => {
   await userEvent.click(screen.getByRole("button", { name: /^Notifications/ }));
   const panel = screen.getByRole("dialog", { name: "Notifications" });
   expect(panel).toHaveAttribute("aria-modal", "false");
-  const body = within(panel).getByRole("button", { name: /Allow Docker on web-01\?/ });
+  const body = within(panel).getByRole("button", { name: /^Allow Docker on web-01\?,/ });
   const allow = within(panel).getByRole("button", { name: "Allow" });
   // Actions sit beside the link, never inside it.
   expect(body.contains(allow)).toBe(false);

@@ -120,7 +120,14 @@ function Row({ n, now, close }: { n: Notice; now: number; close: () => void }) {
           </svg>
         </span>
       </button>
-      {!ask && (
+      {ask ? (
+        <IconButton
+          icon="clock"
+          label={`Snooze ${n.title} for 1 hour`}
+          className="nx"
+          onClick={() => notify.snooze(n.id)}
+        />
+      ) : (
         <IconButton icon="close" label={`Dismiss ${n.title}`} className="nx" onClick={() => notify.dismiss(n.id)} />
       )}
       {n.actions.length > 0 && (
