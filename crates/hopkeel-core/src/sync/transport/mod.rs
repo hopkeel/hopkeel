@@ -228,14 +228,19 @@ fn percent_encode(s: &str) -> String {
         .collect()
 }
 
+/// `(user, password)` from a `git credential fill` the server accepted.
+pub type ApprovedSlot = Arc<Mutex<Option<(String, SecretString)>>>;
+
 /// How a remote proves who we are.
 pub enum Credential {
     /// ssh through the agent (the app dials the connection).
     Agent,
     /// ssh over this already-authenticated connection.
     Connection(Arc<Connection>),
-    /// https through `git credential fill/approve/reject`; needs `git` on PATH.
-    Helper,
+    /// https through `git credential fill/approve/reject`; needs `git` on PATH. Credentials the
+    /// server accepted are also put in the slot, so a later round that must not run the helper
+    /// (a background one) can sign in with them as a token.
+    Helper(ApprovedSlot),
     /// https Basic auth with an access token.
     Token { user: String, token: SecretString },
 }

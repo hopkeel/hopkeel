@@ -15,7 +15,9 @@ use hopkeel_core::policy::Role;
 use hopkeel_core::ssh::chain::identity_auth;
 use hopkeel_core::ssh::{ConnLog, ResolvedAuth};
 use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
-use hopkeel_core::sync::transport::{dial_strict, Credential, HttpsCtx, RemoteUrl, TransportCtx};
+use hopkeel_core::sync::transport::{
+    dial_strict, ApprovedSlot, Credential, HttpsCtx, RemoteUrl, TransportCtx,
+};
 use hopkeel_core::sync::{self as engine, GitRemote, PushOutcome, SyncProvider, SyncState};
 use hopkeel_core::vault::paths::SECRETS_DIR;
 use hopkeel_core::vault::{TeamListing, Vault};
@@ -29,7 +31,7 @@ use super::session::{quick_hop, AppEmitter, SessionEvent, Sink};
 use crate::error::{AppError, Result};
 use crate::registry::{Auth, Entry, Registry};
 use crate::state::{blocking, guard, parse_id, AppState, Emitter, LastSync, OpenVault, Unlocked};
-use crate::sync_service::{offline, Op};
+use crate::sync_service::{offline, Op, SyncAttention};
 
 /// Clone and first-sync progress, one event per step reached (`VaultProgress`).
 pub const VAULT_EVENT: &str = "vault-progress";
@@ -142,6 +144,8 @@ pub struct VaultSummaryDto {
     pub conflicts: u32,
     /// Not a member at the trusted head, or a newer format: edits are refused.
     pub read_only: bool,
+    /// What the last round left for the user: sign in, or its error (shown beside `state`).
+    pub attention: Option<SyncAttention>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -268,6 +272,8 @@ pub struct Setup {
     signin: Signin,
     ca_pem: Option<String>,
     dto: FirstUseDto,
+    /// Credentials the helper gave for the clone, kept once the vault is trusted.
+    helper: ApprovedSlot,
 }
 
 pub type Setups = Mutex<HashMap<EntityId, Setup>>;
@@ -478,6 +484,7 @@ fn summary(u: &Unlocked, o: &OpenVault, reg: &Registry, conflicts: &Path) -> Vau
         unverified: o.last.as_ref().map_or(0, |l| n(l.unverified)),
         conflicts: n(pending),
         read_only: v.read_only(),
+        attention: o.attention.clone(),
     }
 }
 
@@ -502,6 +509,7 @@ impl AppState {
             trust: None,
             path: self.paths.vault.clone(),
             last: None,
+            attention: None,
         });
         let reg = match Registry::load(&self.paths.registry) {
             // A missing registry reads as empty, and an empty one may be a truncated write: then
@@ -554,6 +562,7 @@ impl AppState {
                         trust: Some(trust),
                         path: e.path.clone(),
                         last: None,
+                        attention: None,
                     })
                 });
             if let Err(err) = opened {
@@ -576,13 +585,17 @@ impl AppState {
     /// The remote connection for `url`: ssh dials through the app's route code (the pool, strict
     /// host keys, the UI prompt for an unknown key, new pins saved in the personal vault);
     /// https uses the token or the credential helper.
-    async fn transport(
+    /// Without `prompt` (a background round) nothing may ask the user: ssh dials strictly, and
+    /// the credential helper never runs; only credentials it gave a user-started round earlier
+    /// (`helper`) are used, else the user must sign in.
+    pub(crate) async fn transport(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
         url: &str,
         signin: &Signin,
         ca_pem: Option<String>,
         prompt: bool,
+        helper: &ApprovedSlot,
     ) -> Result<TransportCtx> {
         let parsed = RemoteUrl::parse(url)?;
         let rt = tokio::runtime::Handle::current();
@@ -629,7 +642,17 @@ impl AppState {
             }
             RemoteUrl::Https { url: u, .. } => {
                 let cred = match signin {
-                    Signin::CredentialHelper => Credential::Helper,
+                    Signin::CredentialHelper if prompt => Credential::Helper(helper.clone()),
+                    Signin::CredentialHelper => {
+                        let held = guard(helper).clone();
+                        let (user, token) = held.ok_or_else(|| {
+                            AppError::new(
+                                "AuthFailed",
+                                "sign in with Sync now: the credential helper runs only then",
+                            )
+                        })?;
+                        Credential::Token { user, token }
+                    }
                     Signin::Token(t) => Credential::Token {
                         user: https_user(u).unwrap_or_else(|| "hopkeel".into()),
                         token: t.clone(),
@@ -657,8 +680,9 @@ impl AppState {
     ) -> Result<FirstUseDto> {
         let (url, signin, ca) = check_form(form)?;
         let keys = blocking(self, |s| s.with(|u| Ok(u.keys.clone()))).await?;
+        let helper = ApprovedSlot::default();
         let ctx = self
-            .transport(emitter.clone(), &url, &signin, ca.clone(), true)
+            .transport(emitter.clone(), &url, &signin, ca.clone(), true, &helper)
             .await?;
         progress(&*emitter, &url, 3, "Downloading the vault");
         let host = match &ctx.url {
@@ -723,6 +747,7 @@ impl AppState {
                     signin,
                     ca_pem: ca,
                     dto: dto.clone(),
+                    helper,
                 },
             );
             Ok(dto)
@@ -761,6 +786,7 @@ impl AppState {
             url,
             signin,
             ca_pem,
+            helper,
             ..
         } = guard(&self.setups)
             .remove(&id)
@@ -807,7 +833,9 @@ impl AppState {
                 unverified: out.unverified.len(),
                 state: out.state,
             };
-            self.register_team(trust, &dir, &url, &signin, ca_pem.clone(), Some(last))
+            let v = self.register_team(trust, &dir, &url, &signin, ca_pem.clone(), Some(last))?;
+            guard(&self.helper_creds).insert(id, helper);
+            Ok(v)
         })();
         if res.is_err() {
             remove_under(&self.paths.teams, &dir);
@@ -912,6 +940,7 @@ impl AppState {
                 trust: Some(trust),
                 path: dir.to_path_buf(),
                 last,
+                attention: None,
             });
             if let Err(e) = added {
                 // In `Vaults` despite the error (a failed reconcile): listed, keep it.
@@ -943,8 +972,9 @@ impl AppState {
         }
         let (url, signin, ca) = check_form(form)?;
         let keys = blocking(self, |s| s.with(|u| Ok(u.keys.clone()))).await?;
+        let helper = ApprovedSlot::default();
         let ctx = self
-            .transport(emitter.clone(), &url, &signin, ca.clone(), true)
+            .transport(emitter.clone(), &url, &signin, ca.clone(), true, &helper)
             .await?;
         progress(&*emitter, &url, 3, "Setting up the vault");
         let staged = self
@@ -1011,6 +1041,9 @@ impl AppState {
         blocking(self, move |s| {
             let id = trust.vault;
             let res = s.register_team(trust, &dir, &url, &signin, ca, last);
+            if res.is_ok() {
+                guard(&s.helper_creds).insert(id, helper);
+            }
             if res.is_err() {
                 remove_under(&s.paths.teams, &dir);
                 let _ = std::fs::remove_file(s.paths.trust.join(format!("{id}.toml")));
@@ -1049,6 +1082,7 @@ impl AppState {
             )?;
             reg.vaults.retain(|e| e.id != id);
             reg.save(&self.paths.registry)?;
+            guard(&self.helper_creds).remove(&id);
             // Last, after every write that can fail.
             if held {
                 u.vaults.mark_removed(id);
@@ -1234,6 +1268,11 @@ impl AppState {
         })
     }
 
+    /// Team vault `id`'s held helper credentials (empty until a user-started round fills it).
+    pub(crate) fn helper_slot(&self, id: EntityId) -> ApprovedSlot {
+        guard(&self.helper_creds).entry(id).or_default().clone()
+    }
+
     /// "Push my version" is offered: an admin of team vault `id` (not read-only), sync not
     /// paused, and the last round found the remote's history rewritten (M3-R11).
     pub(crate) fn can_push_mine(&self, id: EntityId) -> Result<()> {
@@ -1251,7 +1290,16 @@ impl AppState {
                 .vaults
                 .get(id)
                 .ok_or_else(|| AppError::invalid("unknown vault"))?;
-            if o.vault.read_only() || !is_admin(u, &o.vault) {
+            // Judged by the policy at the trusted head: the working tree may hold local
+            // changes nobody verified.
+            let at_head = match (
+                o.vault.store(),
+                o.trust.as_ref().and_then(|t| t.trusted_head.as_ref()),
+            ) {
+                (Some(st), Some(h)) => Some(engine::policy_at(st, h)?),
+                _ => None,
+            };
+            if o.vault.read_only() || !at_head.is_some_and(|p| admin_in(u, &p)) {
                 return Err(AppError::new(
                     "Forbidden",
                     "only an admin can push their version",
@@ -1310,8 +1358,9 @@ impl AppState {
             }
         };
         let prompt = op != Op::Background;
+        let helper = self.helper_slot(id);
         let ctx = match self
-            .transport(emitter, &e.url, &signin, e.ca_pem.clone(), prompt)
+            .transport(emitter, &e.url, &signin, e.ca_pem.clone(), prompt, &helper)
             .await
         {
             // Unreachable before the engine runs: edits stay queued, as the engine says it.
@@ -1395,6 +1444,10 @@ impl AppState {
             .await?;
             return Err(AppError::new("Removed", "the vault was removed"));
         }
+        // A held credential the server refused is forgotten: the next round asks to sign in.
+        if matches!(&res, Err(e) if e.kind == "AuthFailed") && op == Op::Background {
+            *guard(&helper) = None;
+        }
         let out = res?;
         Ok(Round {
             state: (&out.state).into(),
@@ -1429,8 +1482,12 @@ fn unsynced(o: &OpenVault) -> Result<usize> {
 }
 
 pub(crate) fn is_admin(u: &Unlocked, v: &Vault) -> bool {
-    v.policy()
-        .device_by_key(&u.keys.public_key())
+    admin_in(u, v.policy())
+}
+
+/// This device belongs to an admin under `p`.
+fn admin_in(u: &Unlocked, p: &hopkeel_core::policy::Policy) -> bool {
+    p.device_by_key(&u.keys.public_key())
         .is_some_and(|(m, d)| m.role == Role::Admin && d.id == u.keys.device())
 }
 
@@ -1759,6 +1816,7 @@ pub(crate) mod tests {
                 signin: Signin::Agent,
                 ca_pem: None,
                 dto,
+                helper: ApprovedSlot::default(),
             },
         );
         let e = s.trust_first_use(a.id.clone()).unwrap_err();

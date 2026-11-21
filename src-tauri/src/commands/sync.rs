@@ -305,7 +305,7 @@ mod tests {
         );
         let e = rec.last();
         assert!(
-            e.error.is_none() && e.action.is_none() && e.detail.is_empty(),
+            e.attention.is_none() && e.action.is_none() && e.detail.is_empty(),
             "{e:?}"
         );
         // The dial's path: nothing listens there. A local edit stays queued.
@@ -318,7 +318,7 @@ mod tests {
         );
         let e = rec.last();
         assert!(
-            e.error.is_none() && e.action.is_none() && e.detail.is_empty(),
+            e.attention.is_none() && e.action.is_none() && e.detail.is_empty(),
             "{e:?}"
         );
         assert_eq!(rec.prompts.load(Ordering::SeqCst), 0);
@@ -379,7 +379,14 @@ mod tests {
             (ev.action, ev.detail.as_str()),
             (Some(SyncAction::SignIn), "Sign in to sync Platform team")
         );
-        assert!(ev.error.is_none());
+        assert_eq!(
+            ev.attention,
+            Some(crate::sync_service::SyncAttention::SignIn)
+        );
+        assert_eq!(
+            s.list_vaults().unwrap()[1].attention,
+            Some(crate::sync_service::SyncAttention::SignIn)
+        );
         assert_eq!(rec.prompts.load(Ordering::SeqCst), 0);
         let pins = s
             .with(|u| Ok(u.vaults.personal().known_hosts().count()))
@@ -557,6 +564,12 @@ mod tests {
         let id = team(&s, &url).await;
         let changed = || s.with(|u| Ok(u.vaults.take_changed())).unwrap();
         let _ = changed();
+        s.with(|u| {
+            u.vaults.vault_mut(id)?;
+            Ok(())
+        })
+        .unwrap();
+        assert!(changed().is_empty(), "handing a vault out is no write");
         s.save_host(crate::commands::vaults::tests::host(&id.to_string(), "db"))
             .unwrap();
         assert_eq!(changed(), vec![id]);
@@ -572,5 +585,96 @@ mod tests {
         set_url(&s, id, "ssh://git@127.0.0.1:1/v.git");
         round(&s, emitter(), id, Op::Background).await.unwrap();
         assert!(changed().is_empty(), "nor does an offline one");
+    }
+
+    fn set_auth(s: &AppState, id: EntityId, url: &str, auth: crate::registry::Auth) {
+        let mut reg = Registry::load(&s.paths.registry).unwrap();
+        let e = reg.get_mut(id).unwrap();
+        e.url = url.into();
+        e.auth = auth;
+        reg.save(&s.paths.registry).unwrap();
+    }
+
+    /// A background round never runs the credential helper: with nothing held from a Sync now it
+    /// asks the user to sign in (shown by `list_vaults` too), before any network; with a held
+    /// credential it signs in with that. Lock forgets it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn background_helper_round_never_runs_the_helper() {
+        use crate::sync_service::SyncAttention;
+        use hopkeel_core::sync::transport::Credential;
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let id = team(&s, &url).await;
+        // Nothing listens here: a dial would come back Offline, not sign-in.
+        let https = "https://127.0.0.1:1/team/v.git";
+        set_auth(&s, id, https, crate::registry::Auth::CredentialHelper);
+        let rec = Arc::new(Rec::default());
+        let e = round(&s, rec.clone(), id, Op::Background)
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "AuthFailed", "{e:?}");
+        let ev = rec.last();
+        assert_eq!(ev.action, Some(SyncAction::SignIn));
+        assert_eq!(ev.attention, Some(SyncAttention::SignIn));
+        let listed = s.list_vaults().unwrap();
+        assert_eq!(listed[1].attention, Some(SyncAttention::SignIn));
+        // Held from an earlier user-started round: used as a token, the helper never runs.
+        s.helper_slot(id)
+            .lock()
+            .unwrap()
+            .replace(("u".into(), "p".into()));
+        let ctx = s
+            .transport(
+                rec.clone(),
+                https,
+                &crate::commands::vaults::Signin::CredentialHelper,
+                None,
+                false,
+                &s.helper_slot(id),
+            )
+            .await
+            .unwrap();
+        let Some(Credential::Token { user, token }) = ctx.https.map(|h| h.cred) else {
+            panic!("a held credential signs in as a token");
+        };
+        assert_eq!(
+            (user.as_str(), secrecy::ExposeSecret::expose_secret(&token)),
+            ("u", "p")
+        );
+        // An unreachable remote with a held credential is Offline, and clears the sign-in.
+        assert_eq!(
+            round(&s, rec.clone(), id, Op::Background).await.unwrap(),
+            SyncStateDto::Offline { queued: 0 }
+        );
+        assert_eq!(s.list_vaults().unwrap()[1].attention, None);
+        s.lock().await.unwrap();
+        assert!(
+            guard(&s.helper_creds).is_empty(),
+            "lock forgets held credentials"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_round_is_kept_for_list_vaults() {
+        use crate::sync_service::SyncAttention;
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let id = team(&s, &url).await;
+        let rec = Arc::new(Rec::default());
+        // A URL that does not parse: an error, not offline.
+        set_url(&s, id, "ssh:///v.git");
+        let e = round(&s, rec.clone(), id, Op::Background).await;
+        let att = s.list_vaults().unwrap()[1].attention.clone();
+        match e {
+            Err(e) => assert_eq!(
+                att,
+                Some(SyncAttention::Error {
+                    kind: e.kind.clone(),
+                    message: e.message.clone()
+                })
+            ),
+            Ok(st) => panic!("expected a failure, got {st:?}"),
+        }
+        assert_eq!(rec.last().attention, att);
     }
 }

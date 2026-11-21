@@ -7,7 +7,7 @@ pub mod transport;
 use std::path::Path;
 
 pub use engine::{
-    checkout_trusted, clone_remote, creator_trust, discard_local, pending_conflicts,
+    checkout_trusted, clone_remote, creator_trust, discard_local, pending_conflicts, policy_at,
     push_my_version, resolve, sync, Cloned, PendingConflict, SyncOutcome, SyncState, DISCARDED,
 };
 pub use git_remote::GitRemote;

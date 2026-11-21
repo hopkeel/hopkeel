@@ -12,7 +12,7 @@ use git2::transport::{Service, SmartSubtransport, SmartSubtransportStream};
 use secrecy::{ExposeSecret, SecretString};
 use zeroize::Zeroizing;
 
-use super::{lookup, Credential, Entry, RemoteUrl, IDLE_TIMEOUT};
+use super::{lookup, Credential, Entry, HttpsCtx, RemoteUrl, IDLE_TIMEOUT};
 use crate::{CoreError, Result};
 
 const MAX_REDIRECTS: usize = 3;
@@ -133,8 +133,12 @@ fn split_user(url: &str) -> (String, Option<String>) {
 fn git_credential(git: &str, op: &str, input: &str) -> Result<Zeroizing<String>> {
     let mut child = Command::new(git)
         .args(["credential", op])
-        // A GUI app has no terminal: fail instead of prompting on one.
+        // A GUI app has no terminal: fail instead of prompting on one. Set but empty, the
+        // askpass variables also stop git's fallback to `core.askPass` and SSH_ASKPASS: only the
+        // helper the user configured may interact.
         .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_ASKPASS", "")
+        .env("SSH_ASKPASS", "")
         // Outside any repository: a repo's own `credential.helper` must never run.
         .current_dir(std::env::temp_dir())
         .stdin(Stdio::piped())
@@ -216,7 +220,7 @@ impl Entry {
         };
         match &h.cred {
             Credential::Token { user, token } => Ok(basic(user, token.expose_secret())),
-            Credential::Helper => {
+            Credential::Helper(_) => {
                 let mut f = self.helper.lock().unwrap_or_else(|e| e.into_inner());
                 if f.is_none() {
                     let url = self.https_url()?;
@@ -274,6 +278,14 @@ impl Entry {
         }
         if ok {
             filled.approved = true;
+            if let Some(HttpsCtx {
+                cred: Credential::Helper(slot),
+                ..
+            }) = &self.ctx.https
+            {
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some((filled.user.clone(), filled.pass.clone()));
+            }
         } else {
             *f = None;
         }
@@ -572,7 +584,7 @@ mod server_tests {
 
     use git2::transport::{Service, SmartSubtransport};
 
-    use super::super::{register, Credential, HttpsCtx, RemoteUrl, TransportCtx};
+    use super::super::{register, ApprovedSlot, Credential, HttpsCtx, RemoteUrl, TransportCtx};
     use super::*;
 
     fn ca_dir() -> PathBuf {
@@ -668,7 +680,7 @@ mod server_tests {
         std::fs::write(
             &script,
             format!(
-                "#!/bin/sh\necho \"op=$2 cwd=$(pwd)\" >> '{l}'\ncat >> '{l}'\n[ \"$2\" = fill ] && cat '{o}'\nexit 0\n",
+                "#!/bin/sh\necho \"op=$2 cwd=$(pwd) askpass=[${{GIT_ASKPASS-unset}}][${{SSH_ASKPASS-unset}}] tp=$GIT_TERMINAL_PROMPT\" >> '{l}'\ncat >> '{l}'\n[ \"$2\" = fill ] && cat '{o}'\nexit 0\n",
                 l = log.display(),
                 o = out.display()
             ),
@@ -703,6 +715,7 @@ mod server_tests {
         Option<CoreError>,
         String,
         Vec<String>,
+        ApprovedSlot,
     ) {
         let rt = tokio::runtime::Builder::new_current_thread()
             .build()
@@ -713,6 +726,7 @@ mod server_tests {
             "HTTP/1.1 {status}\r\nContent-Type: application/x-git-upload-pack-advertisement\r\nContent-Length: 4\r\n\r\n0000"
         );
         let (port, rx) = serve(move |_| reply.clone().into_bytes(), false);
+        let slot = ApprovedSlot::default();
         let (url, guard) = register(
             TransportCtx {
                 url: RemoteUrl::parse(&format!("https://priya@localhost:{port}/team/v.git"))
@@ -720,7 +734,7 @@ mod server_tests {
                 ssh: None,
                 https: Some(HttpsCtx {
                     ca_pem: Some(ca_pem()),
-                    cred: Credential::Helper,
+                    cred: Credential::Helper(slot.clone()),
                 }),
                 rt: rt.handle().clone(),
             }
@@ -732,14 +746,19 @@ mod server_tests {
         let r = s.read(&mut buf);
         drop(s);
         let log = std::fs::read_to_string(log).unwrap_or_default();
-        (r, guard.take_failure(), log, rx.try_iter().collect())
+        (r, guard.take_failure(), log, rx.try_iter().collect(), slot)
     }
 
     #[cfg(unix)]
     #[test]
     fn helper_fills_before_the_request_and_approves_on_success() {
-        let (r, fail, log, reqs) = ls_with_helper("200 OK", "username=u\npassword=p\n");
+        let (r, fail, log, reqs, slot) = ls_with_helper("200 OK", "username=u\npassword=p\n");
         assert_eq!(r.unwrap(), 4);
+        // Approved credentials are handed back for rounds that must not run the helper.
+        let held = slot.lock().unwrap().take().unwrap();
+        assert_eq!((held.0.as_str(), held.1.expose_secret()), ("u", "p"));
+        // Only the helper the user chose may interact: no askpass fallback, no terminal.
+        assert!(log.contains("askpass=[][] tp=0"), "{log}");
         assert!(fail.is_none());
         let fill = log.find("op=fill").unwrap();
         let approve = log.find("op=approve").unwrap();
@@ -770,7 +789,12 @@ mod server_tests {
     #[cfg(unix)]
     #[test]
     fn helper_rejects_on_401() {
-        let (r, fail, log, _) = ls_with_helper("401 Unauthorized", "username=u\npassword=bad\n");
+        let (r, fail, log, _, slot) =
+            ls_with_helper("401 Unauthorized", "username=u\npassword=bad\n");
+        assert!(
+            slot.lock().unwrap().is_none(),
+            "nothing kept from a refused fill"
+        );
         assert!(r.is_err());
         assert!(
             matches!(fail, Some(CoreError::AuthFailed { .. })),
@@ -792,7 +816,7 @@ mod server_tests {
             "username=u\npassword=p\0q\n",
             "username=u\n",
         ] {
-            let (r, fail, log, reqs) = ls_with_helper("200 OK", out);
+            let (r, fail, log, reqs, _) = ls_with_helper("200 OK", out);
             assert!(r.is_err(), "{out:?}");
             assert!(
                 matches!(

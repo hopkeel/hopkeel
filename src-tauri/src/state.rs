@@ -58,6 +58,9 @@ pub struct OpenVault {
     pub path: PathBuf,
     /// What its last sync this session said; None before one.
     pub last: Option<LastSync>,
+    /// What the last round left for the user (sign in, or its error); None after a round that
+    /// reached the engine.
+    pub attention: Option<crate::sync_service::SyncAttention>,
 }
 
 pub struct LastSync {
@@ -80,8 +83,8 @@ pub struct Vaults {
     held: Vec<(u64, EntityId, std::collections::BTreeMap<EntityId, String>)>,
     /// Held vaults removed meanwhile: `put_back` drops them instead of returning them.
     removed: std::collections::HashSet<EntityId>,
-    /// Team vaults handed out for a change since the sync service last asked (`take_changed`).
-    changed: std::collections::HashSet<EntityId>,
+    /// Each team vault's `Vault::writes` when the sync service last asked (`take_changed`).
+    seen: HashMap<EntityId, u64>,
 }
 
 macro_rules! find {
@@ -102,7 +105,7 @@ impl Vaults {
             next: 0,
             held: vec![],
             removed: Default::default(),
-            changed: Default::default(),
+            seen: HashMap::new(),
         }
     }
 
@@ -205,16 +208,24 @@ impl Vaults {
         }
     }
 
-    /// Records a team vault's last sync without counting as a change (`get_mut` would).
+    /// Records a team vault's last sync.
     pub fn set_last(&mut self, id: EntityId, last: LastSync) {
-        if let Some(o) = self.teams.iter_mut().find(|o| o.vault.id() == id) {
+        if let Some(o) = self.get_mut(id) {
             o.last = Some(last);
         }
     }
 
-    /// The team vaults changed since the last call (a debounced sync follows a local change).
+    /// The team vaults written locally since the last call (a debounced sync follows a local
+    /// change). A vault seen for the first time only starts being watched.
     pub fn take_changed(&mut self) -> Vec<EntityId> {
-        self.changed.drain().collect()
+        let mut out = vec![];
+        for o in &self.teams {
+            let (id, w) = (o.vault.id(), o.vault.writes());
+            if self.seen.insert(id, w).is_some_and(|before| before != w) {
+                out.push(id);
+            }
+        }
+        out
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &OpenVault> {
@@ -225,11 +236,7 @@ impl Vaults {
         self.iter().find(|o| o.vault.id() == id)
     }
 
-    /// Every way to change a vault comes through here, so a team vault is noted as changed.
     pub fn get_mut(&mut self, id: EntityId) -> Option<&mut OpenVault> {
-        if id != self.personal.vault.id() && self.teams.iter().any(|o| o.vault.id() == id) {
-            self.changed.insert(id);
-        }
         std::iter::once(&mut self.personal)
             .chain(&mut self.teams)
             .find(|o| o.vault.id() == id)
@@ -451,6 +458,9 @@ pub struct AppState {
     pub setups: crate::commands::vaults::Setups,
     /// Background sync: settings, and which vault is syncing (one round at a time per vault).
     pub sync: crate::sync_service::SyncService,
+    /// Per team vault: the credential helper's last accepted credentials, from a user-started
+    /// round. Background rounds sign in with these and never run the helper. Lock drops them.
+    pub helper_creds: Mutex<HashMap<EntityId, hopkeel_core::sync::transport::ApprovedSlot>>,
     #[cfg(test)]
     pub hooks: test_support::Hooks,
 }
@@ -523,6 +533,7 @@ impl AppState {
             two_step_setup: Mutex::new(None),
             setups: Mutex::default(),
             sync: Default::default(),
+            helper_creds: Mutex::default(),
             #[cfg(test)]
             hooks: test_support::Hooks::default(),
         }
@@ -684,6 +695,7 @@ mod tests {
             trust: None,
             path: d.path().to_path_buf(),
             last: None,
+            attention: None,
         };
         (d, ov)
     }

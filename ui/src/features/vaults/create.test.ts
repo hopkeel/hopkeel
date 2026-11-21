@@ -15,6 +15,7 @@ const team = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
   unverified: 0,
   conflicts: 0,
   read_only: false,
+  attention: null,
   ...over,
 });
 beforeEach(() => useHosts.setState({ vault: null, vaults: [], navVault: null }));

@@ -337,6 +337,15 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
     Ok(out)
 }
 
+/// The member policy as of change `at` (the trusted head), not the working tree, which may
+/// hold local changes nobody verified.
+pub fn policy_at(store: &dyn VaultStore, at: &ChangeId) -> Result<Policy> {
+    Policy::load(&At {
+        store,
+        at: Some(at),
+    })
+}
+
 /// Where [`discard_local`] keeps the local changes it drops, one ref per discard.
 pub const DISCARDED: &str = "refs/hopkeel/discarded";
 

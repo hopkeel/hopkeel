@@ -804,6 +804,19 @@ export type SyncAction =
 /**  Conflicts to resolve (M3-R16 "Resolve…"). */
 "Resolve";
 
+/**
+ *  What a failed round leaves for the user, kept per vault until a round reaches the engine
+ *  (`VaultSummaryDto::attention`) and sent with its event.
+ */
+export type SyncAttention = 
+/**
+ *  "Sign in to sync": the round needed a host-key answer, a passphrase, a signed-in agent or
+ *  the credential helper, which only Sync now may use.
+ */
+{ type: "SignIn" } | 
+/**  The round failed for another reason than being offline (a changed host key, a bad URL…). */
+{ type: "Error"; kind: string; message: string };
+
 export type SyncEvent = {
 	vault_id: string,
 	/**  After the round; a failed round (sign-in, error) repeats the state before it. */
@@ -811,8 +824,8 @@ export type SyncEvent = {
 	/**  The notice text; empty when the round needs none (up to date, offline). */
 	detail: string,
 	action: SyncAction | null,
-	/**  The round failed for another reason than being offline or signed out. */
-	error: AppError | null,
+	/**  As `list_vaults` now shows it for this vault. */
+	attention: SyncAttention | null,
 	/**  Changes the round applied: a change-group notice when above 0. */
 	applied: number,
 	/**  What those changes were, for the change-group notice; Task 17 fills it. */
@@ -1055,6 +1068,8 @@ export type VaultSummaryDto = {
 	conflicts: number,
 	/**  Not a member at the trusted head, or a newer format: edits are refused. */
 	read_only: boolean,
+	/**  What the last round left for the user: sign in, or its error (shown beside `state`). */
+	attention: SyncAttention | null,
 };
 
 export type ViewForm = {

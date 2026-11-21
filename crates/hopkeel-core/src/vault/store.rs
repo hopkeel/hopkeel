@@ -295,6 +295,8 @@ pub struct Vault {
     /// Ids an earlier-opened vault holds, with "<its name> (<its id>)" (M3-R12). Kept so a reload
     /// re-applies the refusal.
     taken: BTreeMap<EntityId, String>,
+    /// Commits made through this handle (local writes; a sync's merge is not one).
+    writes: u64,
 }
 
 fn refuse_in<T: Entity>(
@@ -444,6 +446,7 @@ impl Vault {
             meta,
             taken: BTreeMap::new(),
             policy: Policy::default(),
+            writes: 0,
         };
         v.refresh_policy();
         v.check_refs();
@@ -1057,6 +1060,24 @@ impl Vault {
     /// manifest listing `files` (default: `paths` hashed from the working tree) and the commit
     /// carries a gpgsig from the same key; without one the commit is plain.
     fn record(
+        &mut self,
+        kind: Kind,
+        paths: &[PathBuf],
+        files: Option<Vec<FileHash>>,
+        summary: &str,
+    ) -> Result<ChangeId> {
+        let id = self.record_inner(kind, paths, files, summary)?;
+        self.writes += 1;
+        Ok(id)
+    }
+
+    /// Local commits made through this handle so far: a change to it shows a write happened
+    /// (the app syncs after one). Merges a sync makes do not count.
+    pub fn writes(&self) -> u64 {
+        self.writes
+    }
+
+    fn record_inner(
         &mut self,
         kind: Kind,
         paths: &[PathBuf],

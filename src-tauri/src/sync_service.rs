@@ -55,6 +55,18 @@ pub enum SyncAction {
     Resolve,
 }
 
+/// What a failed round leaves for the user, kept per vault until a round reaches the engine
+/// (`VaultSummaryDto::attention`) and sent with its event.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "type")]
+pub enum SyncAttention {
+    /// "Sign in to sync": the round needed a host-key answer, a passphrase, a signed-in agent or
+    /// the credential helper, which only Sync now may use.
+    SignIn,
+    /// The round failed for another reason than being offline (a changed host key, a bad URL…).
+    Error { kind: String, message: String },
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct SyncEvent {
     pub vault_id: String,
@@ -63,8 +75,8 @@ pub struct SyncEvent {
     /// The notice text; empty when the round needs none (up to date, offline).
     pub detail: String,
     pub action: Option<SyncAction>,
-    /// The round failed for another reason than being offline or signed out.
-    pub error: Option<AppError>,
+    /// As `list_vaults` now shows it for this vault.
+    pub attention: Option<SyncAttention>,
     /// Changes the round applied: a change-group notice when above 0.
     pub applied: u32,
     /// What those changes were, for the change-group notice; Task 17 fills it.
@@ -209,12 +221,25 @@ pub fn offline(e: &AppError) -> bool {
 }
 
 /// Errors only the user can clear by signing in: an unknown host key, a declined passphrase or
-/// code prompt, a locked agent or rejected credentials.
+/// code prompt, a locked agent, rejected credentials, or no `git` for the credential helper.
 fn needs_sign_in(e: &AppError) -> bool {
     matches!(
         e.kind.as_str(),
-        "HostKeyRejected" | "Cancelled" | "AuthFailed"
+        "HostKeyRejected" | "Cancelled" | "AuthFailed" | "Unavailable"
     )
+}
+
+/// What `res` leaves for the user; None: nothing changes (the round never ran).
+fn attention(res: &Result<crate::commands::vaults::Round>) -> Option<Option<SyncAttention>> {
+    match res {
+        Ok(_) => Some(None),
+        Err(e) if matches!(e.kind.as_str(), "Locked" | "Busy" | "Removed") => None,
+        Err(e) if needs_sign_in(e) => Some(Some(SyncAttention::SignIn)),
+        Err(e) => Some(Some(SyncAttention::Error {
+            kind: e.kind.clone(),
+            message: e.message.clone(),
+        })),
+    }
 }
 
 fn plural(n: usize, one: &str) -> String {
@@ -241,7 +266,7 @@ fn event(
         state: before,
         detail: String::new(),
         action: None,
-        error: None,
+        attention: attention(res)?,
         applied: 0,
         summary: None,
         at: now_secs(),
@@ -272,14 +297,12 @@ fn event(
                 _ => String::new(),
             };
         }
-        Err(err) if matches!(err.kind.as_str(), "Locked" | "Busy" | "Removed") => return None,
         Err(err) if needs_sign_in(err) => {
             e.action = Some(SyncAction::SignIn);
             e.detail = format!("Sign in to sync {name}");
         }
         Err(err) => {
             e.detail = format!("Couldn't sync {name}: {}", err.message);
-            e.error = Some(err.clone());
         }
     }
     Some(e)
@@ -311,6 +334,18 @@ pub async fn round(
     })
     .await?;
     let res = s.sync_vault(emitter.clone(), id, op).await;
+    if let Some(att) = attention(&res) {
+        // Kept for `list_vaults`; a vault removed meanwhile has nowhere to keep it.
+        let _ = blocking(s, move |s| {
+            s.with(|u| {
+                if let Some(o) = u.vaults.get_mut(id) {
+                    o.attention = att;
+                }
+                Ok(())
+            })
+        })
+        .await;
+    }
     // A paused vault did nothing in the background: nothing to tell.
     let quiet = op == Op::Background && matches!(&res, Ok(r) if r.state == SyncStateDto::Paused);
     if let Some(e) = event(id, &name, before, &res).filter(|_| !quiet) {
@@ -419,7 +454,7 @@ mod tests {
         for k in ["Io", "Timeout", "Ssh", "Proxy"] {
             assert!(offline(&e(k)) && !needs_sign_in(&e(k)), "{k}");
         }
-        for k in ["HostKeyRejected", "Cancelled", "AuthFailed"] {
+        for k in ["HostKeyRejected", "Cancelled", "AuthFailed", "Unavailable"] {
             assert!(needs_sign_in(&e(k)) && !offline(&e(k)), "{k}");
         }
         // A changed host key is a warning, never a sign-in.
@@ -429,11 +464,15 @@ mod tests {
         let id = EntityId::new();
         let ev = event(id, "T", SyncStateDto::UpToDate, &Err(e("HostKeyRejected"))).unwrap();
         assert_eq!(
-            (ev.action, ev.detail.as_str(), ev.error.is_none()),
-            (Some(SyncAction::SignIn), "Sign in to sync T", true)
+            (ev.action, ev.detail.as_str(), ev.attention),
+            (
+                Some(SyncAction::SignIn),
+                "Sign in to sync T",
+                Some(SyncAttention::SignIn)
+            )
         );
         let ev = event(id, "T", SyncStateDto::UpToDate, &Err(e("HostKeyMismatch"))).unwrap();
-        assert!(ev.error.is_some() && ev.action.is_none());
+        assert!(matches!(ev.attention, Some(SyncAttention::Error { .. })) && ev.action.is_none());
         assert!(event(id, "T", SyncStateDto::UpToDate, &Err(e("Busy"))).is_none());
     }
 
