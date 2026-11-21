@@ -186,6 +186,7 @@ function reencrypt(scene: string): Scene {
       rotate,
       queued: false,
       recovered: false,
+      kept_aside: false,
       phase,
     });
     when(".v-re", () => settled(ready));

@@ -71,6 +71,9 @@ pub struct SyncOutcome {
     pub reseal_refused: bool,
     /// Unsynced changes an interrupted re-encryption had set aside were put back.
     pub recovered: bool,
+    /// Unsynced changes an interrupted re-encryption set aside are kept aside: the branch had
+    /// moved on, so they were not put back (they stay under their ref).
+    pub kept_aside: bool,
 }
 
 impl SyncOutcome {
@@ -84,6 +87,7 @@ impl SyncOutcome {
             resealed: vec![],
             reseal_refused: false,
             recovered: false,
+            kept_aside: false,
         }
     }
 }
@@ -325,11 +329,11 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
                 out.state = SyncState::LocalChangesRefused { count, reason };
                 out.reseal_refused = true;
                 out.recovered = v.take_recovered();
+                out.kept_aside = v.take_kept_aside();
                 return Ok(out);
             }
             Err(e) => return Err(e),
         }
-        out.recovered = v.take_recovered();
         match push_own(v, p, trust, &tip)? {
             Pushed::Count(n) => out.pushed = n,
             Pushed::Refused(count, reason) => {
@@ -357,6 +361,9 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
             SyncState::UpToDate
         };
     }
+    // Taken only once the round can report them: an error above keeps them for the next.
+    out.recovered = v.take_recovered();
+    out.kept_aside = v.take_kept_aside();
     Ok(out)
 }
 

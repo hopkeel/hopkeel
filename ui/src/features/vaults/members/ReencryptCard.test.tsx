@@ -45,6 +45,7 @@ const ev = (phase: ReencryptEvent["phase"], over: Partial<ReencryptEvent> = {}):
   }),
   queued: false,
   recovered: false,
+  kept_aside: false,
   phase,
   ...over,
 });
@@ -143,4 +144,19 @@ it("reencrypt_card_progress_done_failed", async () => {
   expect(useNotices.getState().items.map((n) => n.title)).toEqual([
     "Recovered your unsynced changes after an interrupted re-encryption",
   ]);
+  // Kept aside (the branch moved on): one action item, however many rounds report it.
+  const kept = ev({ phase: "done", at: 3 }, { subject: "", secrets: 0, rotate: [], queued: true, kept_aside: true });
+  act(() => onReencrypt(kept));
+  act(() => onReencrypt(kept));
+  expect(
+    useNotices
+      .getState()
+      .items.filter((n) => n.title.startsWith("Some unsynced changes"))
+      .map((n) => n.kind),
+  ).toEqual(["action"]);
+  expect(screen.queryByRole("region", { name: "Re-encryption" })).toBeNull();
+  // A 0-secret Done that isn't only a recovery still replaces a Failed card.
+  act(() => onReencrypt(ev({ phase: "failed", reason: "offline" })));
+  act(() => onReencrypt(ev({ phase: "done", at: 4 }, { secrets: 0, rotate: [] })));
+  expect(screen.getByRole("region", { name: "Re-encryption" })).not.toHaveTextContent("not pushed");
 });

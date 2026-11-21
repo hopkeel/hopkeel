@@ -307,6 +307,9 @@ pub struct Vault {
     /// Queued changes an interrupted re-encryption left aside were put back (see
     /// `reseal::SQUASHING`); the next sync round reports it once.
     recovered: bool,
+    /// An interrupted re-encryption's changes are kept aside because the branch moved on since;
+    /// reported each round while they are.
+    kept_aside: bool,
     /// Tests: stop a squash right after the branch moved, as a crash would.
     #[cfg(test)]
     crash_after_reset: bool,
@@ -463,6 +466,7 @@ impl Vault {
             trusted: None,
             sealed: BTreeMap::new(),
             recovered: false,
+            kept_aside: false,
             #[cfg(test)]
             crash_after_reset: false,
         };

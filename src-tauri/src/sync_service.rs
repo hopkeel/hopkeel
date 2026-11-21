@@ -359,6 +359,7 @@ pub async fn round(
                 resealed: &r.resealed,
                 refused: r.reseal_refused,
                 recovered: r.recovered,
+                kept_aside: r.kept_aside,
             },
             now_secs(),
         ) {

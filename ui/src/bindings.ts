@@ -720,6 +720,11 @@ export type ReencryptEvent = {
 	queued: boolean,
 	/**  Unsynced changes an interrupted re-encryption had set aside were put back first. */
 	recovered: boolean,
+	/**
+	 *  Unsynced changes an interrupted re-encryption set aside are kept aside (the branch moved
+	 *  on since); they stay recoverable under their ref.
+	 */
+	kept_aside: boolean,
 	phase: ReencryptPhase,
 };
 

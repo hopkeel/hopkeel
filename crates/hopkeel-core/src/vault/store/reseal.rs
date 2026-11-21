@@ -22,6 +22,8 @@ type Keys = BTreeMap<String, age::x25519::Recipient>;
 
 /// Where a squash keeps the queued changes it is replacing, one stamped ref each, until done.
 pub(crate) const SQUASHING: &str = "refs/hopkeel/squashing/";
+/// The trusted head each squash resets onto, under the same stamp as its `SQUASHING` ref.
+pub(crate) const SQUASH_BASE: &str = "refs/hopkeel/squash-base/";
 
 /// One blob to rewrite: where, the new ciphertext, and what it is sealed to.
 struct Resealed {
@@ -565,14 +567,16 @@ impl Vault {
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_nanos())
             .unwrap_or_default();
-        let mut name = format!("{SQUASHING}{stamp}");
+        let mut tag = stamp.to_string();
         let mut i = 1;
-        while repo.get_ref(&name)?.is_some() {
-            name = format!("{SQUASHING}{stamp}-{i}");
+        while repo.get_ref(&format!("{SQUASHING}{tag}"))?.is_some() {
+            tag = format!("{stamp}-{i}");
             i += 1;
         }
+        let (name, base) = (format!("{SQUASHING}{tag}"), format!("{SQUASH_BASE}{tag}"));
         let repo = self.git_mut()?;
         repo.set_ref(&name, Some(&head))?;
+        repo.set_ref(&base, Some(trusted))?;
         repo.reset_to(trusted)?;
         #[cfg(test)]
         if self.crash_after_reset {
@@ -599,38 +603,95 @@ impl Vault {
             Ok(_) => true,
             Err(_) => self.git_mut().and_then(|r| r.reset_to(&head)).is_ok(),
         };
-        if settled {
-            if let Ok(r) = self.git_mut() {
-                let _ = r.set_ref(&name, None);
-            }
-        }
+        // A leftover pair is harmless (`recover_squash` only restores onto an untouched base),
+        // but a failed delete is still reported.
+        let cleanup = if settled {
+            self.git_mut()
+                .and_then(|r| r.set_ref(&name, None).and_then(|()| r.set_ref(&base, None)))
+        } else {
+            Ok(())
+        };
         let reloaded = self.reload();
         res?;
+        cleanup?;
         reloaded
     }
 
-    /// Put back the queued changes an interrupted squash left under a `SQUASHING` ref: the branch,
-    /// index and files go to the newest one, then every such ref is deleted. True when it did.
-    pub(super) fn recover_squash(&mut self) -> Result<bool> {
+    /// Deal with each squash a crash or a failed clean-up left behind (`SQUASHING` ref, with its
+    /// `SQUASH_BASE` under the same stamp), newest first:
+    /// - HEAD is still its base (nothing happened since): put the branch, index and files back on
+    ///   the kept head, drop both refs, report `recovered`;
+    /// - the kept head is already in HEAD's history: drop both refs;
+    /// - otherwise the branch moved on: never reset; keep both refs and report `kept_aside`.
+    pub(super) fn recover_squash(&mut self) -> Result<()> {
         let repo = self.git_mut()?;
-        let left = repo.refs_under(SQUASHING)?;
-        let Some((_, to)) = left.last().cloned() else {
-            return Ok(false);
+        let bases: BTreeMap<String, ChangeId> = repo
+            .refs_under(SQUASH_BASE)?
+            .into_iter()
+            .map(|(n, c)| (n[SQUASH_BASE.len()..].to_owned(), c))
+            .collect();
+        let mut kept: Vec<(String, ChangeId)> = repo
+            .refs_under(SQUASHING)?
+            .into_iter()
+            .map(|(n, c)| (n[SQUASHING.len()..].to_owned(), c))
+            .collect();
+        // Newest first, by the stamp's number (then its -N), not by name.
+        let order = |t: &str| {
+            let (a, b) = t.split_once('-').unwrap_or((t, "0"));
+            (
+                a.parse::<u128>().unwrap_or(0),
+                b.parse::<u64>().unwrap_or(0),
+            )
         };
-        repo.reset_to(&to)?;
-        for (n, _) in &left {
-            repo.set_ref(n, None)?;
+        kept.sort_by_key(|(t, _)| std::cmp::Reverse(order(t)));
+        let mut restored = false;
+        for (tag, to) in kept {
+            let repo = self.git_mut()?;
+            let head = repo.head()?;
+            let drop_both = |r: &mut crate::store::GitStore| -> Result<()> {
+                r.set_ref(&format!("{SQUASHING}{tag}"), None)?;
+                r.set_ref(&format!("{SQUASH_BASE}{tag}"), None)
+            };
+            if head.is_some() && head.as_ref() == bases.get(&tag) {
+                repo.reset_to(&to)?;
+                drop_both(repo)?;
+                restored = true;
+            } else if head
+                .as_ref()
+                .map_or(Ok(false), |h| repo.is_ancestor(&to, h))?
+            {
+                drop_both(repo)?;
+            } else {
+                self.kept_aside = true;
+            }
         }
-        self.sealed.clear();
-        self.recovered = true;
-        self.reload()?;
-        Ok(true)
+        // A base whose squash ref is gone has nothing to guard.
+        let repo = self.git_mut()?;
+        let live: BTreeSet<String> = repo
+            .refs_under(SQUASHING)?
+            .into_iter()
+            .map(|(n, _)| n[SQUASHING.len()..].to_owned())
+            .collect();
+        for tag in bases.keys().filter(|t| !live.contains(*t)) {
+            repo.set_ref(&format!("{SQUASH_BASE}{tag}"), None)?;
+        }
+        if restored {
+            self.sealed.clear();
+            self.recovered = true;
+            self.reload()?;
+        }
+        Ok(())
     }
 
     /// Whether queued changes were put back after an interrupted re-encryption since the last
     /// call ("Recovered your unsynced changes after an interrupted re-encryption").
     pub fn take_recovered(&mut self) -> bool {
         std::mem::take(&mut self.recovered)
+    }
+
+    /// Whether an interrupted re-encryption's changes are kept aside (the branch moved on since).
+    pub fn take_kept_aside(&mut self) -> bool {
+        std::mem::take(&mut self.kept_aside)
     }
 }
 
@@ -644,6 +705,7 @@ mod tests {
     use crate::crypto::KeyStore;
     use crate::model::{FolderPath, Host, Proxy, ProxyKind};
     use crate::policy::{Device, Grant, Level, Member};
+    use crate::store::GitStore;
 
     fn keys(name: &str) -> (tempfile::TempDir, Arc<KeyStore>) {
         let d = tempfile::TempDir::new().unwrap();
@@ -689,10 +751,20 @@ mod tests {
         .unwrap();
     }
 
-    #[test]
-    fn an_interrupted_squash_puts_the_queued_changes_back_at_open() {
-        let (_kp, priya) = keys("priya");
-        let (_ka, ana) = keys("ana");
+    /// A team vault with a trusted head and two queued changes that need a squash, then a squash
+    /// "crashed" right after the branch moved: (dir, keys, vault, trusted, queued head).
+    struct Crashed {
+        d: tempfile::TempDir,
+        _k: [tempfile::TempDir; 2],
+        priya: Arc<KeyStore>,
+        v: Vault,
+        trusted: ChangeId,
+        queued: ChangeId,
+    }
+
+    fn crashed() -> Crashed {
+        let (kp, priya) = keys("priya");
+        let (ka, ana) = keys("ana");
         let d = tempfile::TempDir::new().unwrap();
         let mut v =
             Vault::create_team(d.path(), "team", priya.clone(), &priya.recovery_recipient())
@@ -729,6 +801,7 @@ mod tests {
 
         v.crash_after_reset = true;
         assert!(v.reseal_queued(&trusted).is_err());
+        v.crash_after_reset = false;
         let st = v.store().unwrap();
         assert_eq!(
             st.head().unwrap(),
@@ -736,13 +809,40 @@ mod tests {
             "the branch had moved"
         );
         assert_eq!(st.refs_under(SQUASHING).unwrap().len(), 1);
-        drop(v);
+        assert_eq!(st.refs_under(SQUASH_BASE).unwrap().len(), 1);
+        Crashed {
+            d,
+            _k: [kp, ka],
+            priya,
+            v,
+            trusted,
+            queued,
+        }
+    }
 
-        let signer: Arc<dyn Signer + Send + Sync> = priya.clone();
-        let mut v = Vault::open(d.path(), Some(signer)).unwrap();
+    fn reopen(c: &Crashed) -> Vault {
+        let signer: Arc<dyn Signer + Send + Sync> = c.priya.clone();
+        Vault::open(c.d.path(), Some(signer)).unwrap()
+    }
+
+    fn refs(v: &Vault) -> usize {
+        let st = v.store().unwrap();
+        st.refs_under(SQUASHING).unwrap().len() + st.refs_under(SQUASH_BASE).unwrap().len()
+    }
+
+    #[test]
+    fn an_interrupted_squash_puts_the_queued_changes_back_at_open() {
+        let c = crashed();
+        let (trusted, queued) = (c.trusted.clone(), c.queued.clone());
+        drop(c.v);
+        let c = Crashed {
+            v: Vault::open(c.d.path(), None).unwrap(),
+            ..c
+        };
+        let mut v = reopen(&c);
         let st = v.store().unwrap();
         assert_eq!(st.head().unwrap(), Some(queued.clone()));
-        assert!(st.refs_under(SQUASHING).unwrap().is_empty());
+        assert_eq!(refs(&v), 0);
         assert!(
             v.hosts().any(|(_, h)| h.label == "Cache"),
             "files are back too"
@@ -755,6 +855,58 @@ mod tests {
         let st = v.store().unwrap();
         let head = st.head().unwrap().unwrap();
         assert_eq!(st.range(Some(&trusted), &head).unwrap().len(), 1);
-        assert!(st.refs_under(SQUASHING).unwrap().is_empty());
+        assert_eq!(refs(&v), 0);
+    }
+
+    #[test]
+    fn a_stale_squash_ref_never_runs_the_branch_backwards() {
+        let mut c = crashed();
+        // The branch moved on after the failed squash: a new local change on the trusted head.
+        proxied(&mut c.v, "Later", &[c.priya.device_recipient()]);
+        let later = c.v.store().unwrap().head().unwrap().unwrap();
+        drop(c.v);
+        let c = Crashed {
+            v: Vault::open(c.d.path(), None).unwrap(),
+            ..c
+        };
+        let mut v = reopen(&c);
+        assert_eq!(v.store().unwrap().head().unwrap(), Some(later));
+        assert!(v.hosts().any(|(_, h)| h.label == "Later"));
+        assert_eq!(refs(&v), 2, "kept aside, both refs");
+        assert!(!v.take_recovered());
+        assert!(v.take_kept_aside());
+    }
+
+    #[test]
+    fn a_squash_ref_already_contained_is_dropped() {
+        let c = crashed();
+        let st = c.v.store().unwrap();
+        let stamp = st.refs_under(SQUASHING).unwrap()[0].0[SQUASHING.len()..].to_owned();
+        drop(c.v);
+        let mut g = GitStore::open(c.d.path()).unwrap();
+        // As if the branch were put back by hand: the kept head is HEAD.
+        g.reset_to(&c.queued).unwrap();
+        drop(g);
+        let c = Crashed {
+            v: Vault::open(c.d.path(), None).unwrap(),
+            ..c
+        };
+        let mut v = reopen(&c);
+        assert_eq!(v.store().unwrap().head().unwrap(), Some(c.queued.clone()));
+        assert_eq!(refs(&v), 0, "{stamp}");
+        assert!(!v.take_recovered() && !v.take_kept_aside());
+    }
+
+    #[test]
+    fn the_next_squash_recovers_first_in_the_same_process() {
+        let mut c = crashed();
+        c.v.reseal_queued(&c.trusted).unwrap();
+        assert!(c.v.take_recovered());
+        let st = c.v.store().unwrap();
+        let head = st.head().unwrap().unwrap();
+        assert_eq!(st.range(Some(&c.trusted), &head).unwrap().len(), 1);
+        assert!(st.is_ancestor(&c.trusted, &head).unwrap());
+        assert_eq!(refs(&c.v), 0);
+        assert!(c.v.hosts().any(|(_, h)| h.label == "Cache"));
     }
 }

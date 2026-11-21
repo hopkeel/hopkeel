@@ -66,6 +66,9 @@ pub struct ReencryptEvent {
     pub queued: bool,
     /// Unsynced changes an interrupted re-encryption had set aside were put back first.
     pub recovered: bool,
+    /// Unsynced changes an interrupted re-encryption set aside are kept aside (the branch moved
+    /// on since); they stay recoverable under their ref.
+    pub kept_aside: bool,
     pub phase: ReencryptPhase,
 }
 
@@ -77,6 +80,8 @@ pub struct RoundReseal<'a> {
     pub refused: bool,
     /// Unsynced changes an interrupted re-encryption had set aside were put back.
     pub recovered: bool,
+    /// ... or are kept aside, the branch having moved on.
+    pub kept_aside: bool,
 }
 
 /// Re-encryptions committed but not yet pushed, by vault: the next round of that vault reports
@@ -113,19 +118,23 @@ impl Reencrypts {
         let mut pending = guard(&self.0);
         let mut e = match pending.remove(&vault) {
             Some(e) => e,
-            None if !resealed.is_empty() || refused || r.recovered => ReencryptEvent {
-                vault_id: vault.to_string(),
-                subject: String::new(),
-                secrets: u32::try_from(resealed.len()).unwrap_or(u32::MAX),
-                people: 0,
-                rotate: resealed.to_vec(),
-                queued: true,
-                recovered: false,
-                phase: ReencryptPhase::Done { at },
-            },
+            None if !resealed.is_empty() || refused || r.recovered || r.kept_aside => {
+                ReencryptEvent {
+                    vault_id: vault.to_string(),
+                    subject: String::new(),
+                    secrets: u32::try_from(resealed.len()).unwrap_or(u32::MAX),
+                    people: 0,
+                    rotate: resealed.to_vec(),
+                    queued: true,
+                    recovered: false,
+                    kept_aside: false,
+                    phase: ReencryptPhase::Done { at },
+                }
+            }
             None => return None,
         };
         e.recovered = r.recovered;
+        e.kept_aside = r.kept_aside;
         e.phase = match state {
             // A round left with conflicts still pushed (theirs kept, mine saved aside).
             SyncStateDto::UpToDate | SyncStateDto::Conflicts { .. } if !refused => {
@@ -193,6 +202,7 @@ mod tests {
             resealed,
             refused,
             recovered: false,
+            kept_aside: false,
         }
     }
 
@@ -204,6 +214,7 @@ mod tests {
             resealed: &[],
             refused: false,
             recovered: true,
+            kept_aside: false,
         };
         let e = r.after_round(v, &SyncStateDto::UpToDate, &rec, 5).unwrap();
         assert!(e.recovered && e.secrets == 0);
@@ -226,6 +237,7 @@ mod tests {
             }],
             queued: false,
             recovered: false,
+            kept_aside: false,
             phase: ReencryptPhase::Running {
                 done: 42,
                 total: 42,

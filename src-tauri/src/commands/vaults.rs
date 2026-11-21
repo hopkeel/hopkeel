@@ -1803,6 +1803,7 @@ impl AppState {
             resealed: out.resealed.iter().map(Into::into).collect(),
             reseal_refused: out.reseal_refused,
             recovered: out.recovered,
+            kept_aside: out.kept_aside,
         })
     }
 }
@@ -1987,6 +1988,8 @@ pub(crate) struct Round {
     pub reseal_refused: bool,
     /// Unsynced changes an interrupted re-encryption set aside were put back.
     pub recovered: bool,
+    /// ... or are kept aside, the branch having moved on.
+    pub kept_aside: bool,
 }
 
 impl Round {
@@ -1997,6 +2000,7 @@ impl Round {
             resealed: vec![],
             reseal_refused: false,
             recovered: false,
+            kept_aside: false,
         }
     }
 }
@@ -3377,6 +3381,7 @@ pub(crate) mod tests {
             resealed: vec![],
             reseal_refused: false,
             recovered: false,
+            kept_aside: false,
             state: SyncState::WaitingForReview { unverified: 1 },
             applied: vec![],
             unverified: vec![],
