@@ -230,6 +230,36 @@ impl AppState {
         Ok((pid, e))
     }
 
+    /// Only the device that signed the personal vault's anchor can approve for now: a new device
+    /// pins exactly the approver's fingerprint as the anchor's signer (the invite's pin path), so
+    /// any other approval would stop it at `PinMismatch` after every vault took the device.
+    fn may_approve(&self) -> Result<()> {
+        self.with(|u| {
+            let me = u.keys.public_key().fingerprint(HashAlg::Sha256).to_string();
+            let o = u
+                .vaults
+                .get(u.vaults.personal().id())
+                .ok_or_else(|| AppError::not_found("the personal vault"))?;
+            let head = o
+                .trust
+                .as_ref()
+                .and_then(|t| t.trusted_head.clone())
+                .ok_or_else(|| AppError::new("Conflict", "sync your personal vault first"))?;
+            let store = o
+                .vault
+                .store()
+                .ok_or_else(|| AppError::not_found("the personal vault's history"))?;
+            let signer = hopkeel_core::verify::first_use(store, &head, None)?.anchor_signer;
+            if signer.as_deref() != Some(me.as_str()) {
+                return Err(AppError::new(
+                    "Conflict",
+                    "Approve this from the device you first set up your personal vault on",
+                ));
+            }
+            Ok(())
+        })
+    }
+
     /// This person's devices, as the personal vault lists them (this one always included).
     pub fn list_devices(&self) -> Result<Vec<DeviceDto>> {
         self.with(|u| {
@@ -390,7 +420,12 @@ impl AppState {
         code: String,
     ) -> Result<Vec<PairingRequestDto>> {
         let code = PairingCode::parse(&code)?;
-        let (pid, e) = blocking(self, |s| s.personal_remote()).await?;
+        let (pid, e) = blocking(self, |s| {
+            let r = s.personal_remote()?;
+            s.may_approve()?;
+            Ok(r)
+        })
+        .await?;
         let signin = self.signin_of(&e.auth).await?;
         let ctx = self
             .transport(
@@ -410,7 +445,8 @@ impl AppState {
             let refs = remote.fetch_refs(&mut store, pairing::PAIRING_PREFIX)?;
             let t = now();
             let mut out = vec![];
-            let mut found = guard(&s.pairings.found);
+            // Replaces what an earlier code found: its requests and key don't linger.
+            let mut found = HashMap::new();
             for (name, bytes) in &refs {
                 if name.ends_with("/approved") {
                     let req = name.trim_end_matches("/approved").to_owned() + "/request";
@@ -455,6 +491,7 @@ impl AppState {
                     Found::Ignore => {}
                 }
             }
+            *guard(&s.pairings.found) = found;
             Ok(out)
         })
         .await
@@ -560,7 +597,11 @@ impl AppState {
         }
         let device = held.device.clone();
         let em = emitter.clone();
-        let added = blocking(self, move |s| s.add_device_everywhere(em, &device)).await;
+        let added = blocking(self, move |s| {
+            s.may_approve()?;
+            s.add_device_everywhere(em, &device)
+        })
+        .await;
         let (pid, mut vaults) = match added {
             Ok(x) => x,
             Err(e) => {
@@ -1480,6 +1521,15 @@ mod tests {
         }];
         a.add_person_bundle(emitter(), tid, &bundle, Role::Member, &rules)
             .unwrap();
+        // A prod host with a sealed variable: Ben may read it, but only an admin or a prod
+        // editor may rewrite it.
+        let db: crate::commands::hosts::HostForm = serde_json::from_value(serde_json::json!({
+            "vault_id": t.id, "label": "db", "hostname": "db.example.com", "folder": ["prod"],
+            "no_identity": false, "tags": [], "no_proxy": false,
+            "env": {"DB_PW": {"value": "s3cret", "sealed": true, "keep": null, "unseal": false}},
+        }))
+        .unwrap();
+        a.save_host(db).unwrap();
         round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
         ben.add_team_vault(emitter(), form(&turl)).await.unwrap();
         ben.trust_first_use(t.id.clone()).unwrap();
@@ -1500,7 +1550,11 @@ mod tests {
         assert!(done.approved);
         let team = done.vaults.iter().find(|v| v.vault_id == t.id).unwrap();
         assert_eq!(team.error, None);
-        assert_eq!(team.state, Some(SyncStateDto::UpToDate));
+        assert_eq!(
+            team.waiting, 1,
+            "the prod secret waits for an admin: {team:?}"
+        );
+        assert_eq!(team.state, Some(SyncStateDto::UpToDate), "{team:?}");
         // Ana's round takes Ben's change as verified (nothing waits for review).
         assert_eq!(
             round(&a, emitter(), tid, Op::SyncNow).await.unwrap(),
@@ -1514,6 +1568,79 @@ mod tests {
             .find(|m| m.id == keys(&ben).person().to_string())
             .unwrap();
         assert_eq!(ben_row.devices, 2);
+        // Ben revokes the phone: the same rule, and the push goes through.
+        let r = ben
+            .revoke_device(emitter(), &keys(&phone).device().to_string())
+            .unwrap();
+        let team = r.vaults.iter().find(|v| v.vault_id == t.id).unwrap();
+        assert_eq!(team.waiting, 1, "{team:?}");
+        assert_eq!(
+            round(&ben, emitter(), tid, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert_eq!(
+            round(&a, emitter(), tid, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        let ben_row = a
+            .list_members(&t.id)
+            .unwrap()
+            .members
+            .into_iter()
+            .find(|m| m.id == keys(&ben).person().to_string())
+            .unwrap();
+        assert_eq!(ben_row.devices, 1);
+    }
+
+    /// A device that was itself paired can't approve yet (C2): refused before anything is
+    /// committed, never a late `PinMismatch` on the new device.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn only_the_anchor_device_approves() {
+        let w = world().await;
+        paired(&w).await;
+        let (_dc, c) = app().await;
+        let started = c.start_pairing(emitter(), form(&w.purl)).await.unwrap();
+        let before = commits(&w.b.paths.vault);
+        let e = w.b.find_pairing(emitter(), started.code).await.unwrap_err();
+        assert_eq!(e.kind, "Conflict", "{e:?}");
+        assert_eq!(commits(&w.b.paths.vault), before);
+    }
+
+    /// An expired request, and its approval, are deleted from the remote by the next find.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn expired_request_is_deleted_by_find() {
+        let w = world().await;
+        let code = PairingCode::generate();
+        let key = code.key().unwrap();
+        let (name, bytes) =
+            pairing::request(&this_device(&keys(&w.b)).unwrap(), &key, now() - 601).unwrap();
+        let approved = pairing::approval(&key, &bytes, "x", &fp_of(&w.a)).unwrap();
+        let ctx = hopkeel_core::sync::transport::TransportCtx {
+            url: hopkeel_core::sync::transport::RemoteUrl::parse(&w.purl).unwrap(),
+            ssh: None,
+            https: None,
+            rt: tokio::runtime::Handle::current(),
+        };
+        let dir = w.a.paths.vault.clone();
+        tokio::task::spawn_blocking(move || {
+            let r = GitRemote::new(ctx);
+            let st = GitStore::open(&dir).unwrap();
+            r.push_ref(&st, &name, &bytes).unwrap();
+            r.push_ref(&st, &pairing::approved_ref(&name), &approved)
+                .unwrap();
+        })
+        .await
+        .unwrap();
+        let refs = || {
+            git(
+                std::path::Path::new(&w.purl),
+                &["for-each-ref", "refs/hopkeel/pairing/"],
+            )
+        };
+        assert_eq!(refs().lines().count(), 2);
+        let shown = code.shown().expose_secret().to_owned();
+        assert!(w.a.find_pairing(emitter(), shown).await.unwrap().is_empty());
+        assert_eq!(refs(), "", "deleted");
     }
 
     #[tokio::test(flavor = "multi_thread")]

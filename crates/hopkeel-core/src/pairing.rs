@@ -275,8 +275,15 @@ pub enum Found {
     Delete,
 }
 
+/// Stamped further ahead than this device's clock allows: left alone (that device's clock may be
+/// fast), and never matched.
+fn future(time: i64, now: i64) -> bool {
+    time.saturating_sub(now) > SKEW_SECS
+}
+
 /// Judge the ref `name` holding `bytes` against the key of the code the user typed. Expired
-/// requests are `Delete` whoever made them. The check is constant-time.
+/// requests are `Delete` whoever made them; one stamped in the future is `Ignore`. The check is
+/// constant-time.
 pub fn match_request(name: &str, bytes: &[u8], key: &PairingKey, now: i64) -> Found {
     if name.ends_with("/approved") {
         return Found::Ignore;
@@ -285,14 +292,13 @@ pub fn match_request(name: &str, bytes: &[u8], key: &PairingKey, now: i64) -> Fo
         request_id(name)?;
         let w = unwire(bytes)?;
         let body: Body = toml::from_str(&w.body).ok()?;
-        let fresh = now.saturating_sub(body.time) < EXPIRY_SECS
-            && body.time.saturating_sub(now) <= SKEW_SECS;
+        let fresh = now.saturating_sub(body.time) < EXPIRY_SECS;
         (body.format == 1 && fresh && body.device.check().is_ok()).then_some((w, body))
     })();
     let Some((w, body)) = parsed else {
         return Found::Delete;
     };
-    if !key.verify(&w.body, &w.check) {
+    if future(body.time, now) || !key.verify(&w.body, &w.check) {
         return Found::Ignore;
     }
     Found::Match(Request {
@@ -387,7 +393,7 @@ mod tests {
         let g = PairingCode::parse("ABCDEF").unwrap();
         assert_eq!(
             words(&g, b"hopkeel"),
-            ["iguana", "bag", "cookie", "marble", "tube", "think"]
+            ["hurry", "badge", "come", "mall", "try", "thick"]
         );
     }
 
@@ -457,7 +463,8 @@ mod tests {
             match_request(&name, &bytes, &k, 1_000 + EXPIRY_SECS),
             Found::Delete
         );
-        // Expired is deleted whoever's it is; stamped in the future is not believed.
+        // Expired is deleted whoever's it is; stamped in the future is not believed, but left
+        // alone (the new device's clock may be fast).
         let other = PairingCode::generate().key().unwrap();
         assert_eq!(
             match_request(&name, &bytes, &other, 1_000 + EXPIRY_SECS),
@@ -465,7 +472,7 @@ mod tests {
         );
         assert_eq!(
             match_request(&name, &bytes, &k, 1_000 - SKEW_SECS - 1),
-            Found::Delete
+            Found::Ignore
         );
     }
 

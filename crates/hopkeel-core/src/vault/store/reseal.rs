@@ -45,6 +45,8 @@ struct Planned {
     item: RotateItem,
     /// Peers would accept this device writing it (always, for an admin or a personal vault).
     writable: bool,
+    /// Its readers change only by this person's own devices (added or revoked).
+    own_delta: bool,
 }
 
 /// Is `s` an admin device of `p`?
@@ -130,7 +132,7 @@ impl Vault {
     pub fn reseal_for_policy(&mut self, progress: &dyn Fn(usize, usize)) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
         let paths: Vec<PathBuf> = self
-            .reseal_pass(None, &[], progress, false)?
+            .reseal_pass(None, &[], progress)?
             .0
             .into_iter()
             .map(|(p, _)| p)
@@ -142,16 +144,15 @@ impl Vault {
         self.commit("secrets", "reseal", paths, Some(format!("({n})")))
     }
 
-    /// `reseal_for_policy` inside a `batch` that leaves out, and counts, the secrets peers would
-    /// refuse this device writing (a member re-sealing for their own devices: only an admin or an
-    /// editor of every folder using a secret may write it). The others are re-sealed.
+    /// `reseal_for_policy` inside a `batch`, also returning how many secrets were left out because
+    /// they change only by this person's own devices and peers would refuse this device writing
+    /// them (see `reseal_pass`).
     pub(super) fn reseal_what_i_may(
         &mut self,
         progress: &dyn Fn(usize, usize),
     ) -> Result<(Vec<PathBuf>, u32)> {
         self.guard.writable()?;
-        self.lenient = true;
-        let (done, skipped) = self.reseal_pass(None, &[], progress, true)?;
+        let (done, skipped) = self.reseal_pass(None, &[], progress)?;
         let paths: Vec<PathBuf> = done.into_iter().map(|(p, _)| p).collect();
         if paths.is_empty() {
             return Ok((paths, skipped));
@@ -171,7 +172,7 @@ impl Vault {
             return Ok(vec![]);
         }
         Ok(self
-            .reseal_pass(None, paths, &|_, _| {}, self.lenient)?
+            .reseal_pass(None, paths, &|_, _| {})?
             .0
             .into_iter()
             .map(|(p, _)| p)
@@ -184,12 +185,15 @@ impl Vault {
     /// (this pending change wrote it) that neither `put_secret` nor a pass sealed, such as a
     /// conflict's saved version, has unknown recipients: it is always re-sealed. Nothing is
     /// written unless every one succeeds. No signer: nothing to do (the caller's recipients stand).
+    /// A secret whose readers change only by this person's own devices, which this device may not
+    /// write (a member's viewer folders, M3-R7), is left out and counted: an added device can't
+    /// open it, and a revoked one still can, until an admin or editor re-seals it. Refusing would
+    /// block the member's self-service change and every later push.
     pub(super) fn reseal_pass(
         &mut self,
         befores: Option<&BTreeMap<String, ChangeId>>,
         written: &[PathBuf],
         progress: &dyn Fn(usize, usize),
-        lenient: bool,
     ) -> Result<(Vec<(PathBuf, RotateItem)>, u32)> {
         let Some(signer) = self.signer.clone() else {
             return Ok((vec![], 0));
@@ -198,11 +202,8 @@ impl Vault {
             return Ok((vec![], 0));
         }
         let mut todo = self.plan(&*signer, befores, written)?;
-        // Lenient: what peers would refuse this device writing is left for someone who may.
         let before = todo.len();
-        if lenient {
-            todo.retain(|p| p.writable);
-        }
+        todo.retain(|p| p.writable || !p.own_delta);
         let skipped = u32::try_from(before - todo.len()).unwrap_or(u32::MAX);
         let total = todo.len();
         let mut out = Vec::with_capacity(total);
@@ -215,6 +216,7 @@ impl Vault {
                 label,
                 item,
                 writable,
+                ..
             },
         ) in todo.into_iter().enumerate()
         {
@@ -298,6 +300,15 @@ impl Vault {
             readers.insert(c, Readers::new(p, &At { store, at: Some(c) })?);
         }
         let admin = self.team && is_admin(policy, signer);
+        // This person's devices' age keys, as listed anywhere the change is judged.
+        let mine: BTreeSet<String> = std::iter::once(policy)
+            .chain(self.trusted.as_ref())
+            .chain(std::iter::once(&self.policy))
+            .chain(policies.iter().map(|(_, p)| p))
+            .filter_map(|p| p.member(signer.person()))
+            .flat_map(|m| m.devices.iter().map(|d| d.age.clone()))
+            .filter(|a| !a.is_empty())
+            .collect();
         let mut out = vec![];
         for path in all {
             let Some(id) = secret_of(&path) else { continue };
@@ -377,6 +388,9 @@ impl Vault {
             }
             let writable =
                 !self.team || admin || self.may_reseal(policy, signer, &path, &mut creator)?;
+            let own_delta = names(&to)
+                .symmetric_difference(&before)
+                .all(|k| mine.contains(k));
             out.push(Planned {
                 rel,
                 id,
@@ -384,6 +398,7 @@ impl Vault {
                 label,
                 item,
                 writable,
+                own_delta,
             });
         }
         Ok(out)
@@ -545,7 +560,7 @@ impl Vault {
             befores.entry(path).or_insert_with(|| trusted.clone());
         }
         let stale = self.stale_history(&*signer, &history)?;
-        let (resealed, _) = self.reseal_pass(Some(&befores), &[], &|_, _| {}, false)?;
+        let (resealed, _) = self.reseal_pass(Some(&befores), &[], &|_, _| {})?;
         if resealed.is_empty() && !stale {
             return Ok(vec![]);
         }

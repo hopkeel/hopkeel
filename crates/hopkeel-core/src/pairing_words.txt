@@ -32,6 +32,7 @@ angry
 ankle
 answer
 ant
+anvil
 appear
 apple
 apply
@@ -63,6 +64,7 @@ avenue
 avoid
 awake
 aware
+awning
 axis
 axle
 azure
@@ -77,6 +79,7 @@ baker
 bakery
 bald
 ball
+ballad
 ballet
 bamboo
 banana
@@ -85,7 +88,6 @@ bandit
 banjo
 bank
 banner
-bare
 barge
 bark
 barley
@@ -94,6 +96,7 @@ baron
 barrel
 basic
 basil
+basin
 basket
 bass
 bat
@@ -103,6 +106,7 @@ battery
 bay
 beach
 beacon
+beagle
 beam
 bean
 bear
@@ -161,6 +165,7 @@ bold
 bolt
 bond
 bone
+bonnet
 bonus
 book
 boost
@@ -174,6 +179,7 @@ bow
 bowl
 bowtie
 box
+boxer
 brain
 brake
 branch
@@ -212,7 +218,6 @@ bundle
 burger
 burn
 burrito
-bury
 bus
 bush
 busy
@@ -238,6 +243,7 @@ candid
 candle
 candy
 canoe
+canopy
 canvas
 canyon
 cap
@@ -344,6 +350,7 @@ coat
 cobalt
 cobble
 cobra
+cobweb
 cocoa
 cod
 coffee
@@ -357,6 +364,7 @@ come
 comet
 common
 compass
+compost
 condor
 cone
 cook
@@ -422,7 +430,6 @@ cute
 cyan
 cycle
 cyclone
-cymbal
 dagger
 daily
 daisy
@@ -436,7 +443,6 @@ date
 dawn
 day
 deal
-dear
 decade
 decide
 deck
@@ -464,8 +470,10 @@ dig
 digit
 dill
 dim
+dimple
 dine
 diner
+dingo
 dinner
 dip
 direct
@@ -480,6 +488,7 @@ doll
 dolphin
 domain
 dome
+domino
 donkey
 donut
 door
@@ -597,6 +606,7 @@ feed
 feel
 fen
 fence
+fender
 fern
 ferret
 ferry
@@ -632,14 +642,12 @@ flash
 flat
 flavor
 flea
-flee
 fleece
 flint
 flip
 float
 flood
 floor
-flour
 flow
 flower
 fluffy
@@ -698,6 +706,7 @@ garnet
 gate
 gather
 gaze
+gazebo
 gazelle
 gear
 gecko
@@ -731,6 +740,7 @@ golden
 gong
 good
 goose
+gopher
 gorge
 gospel
 gown
@@ -756,6 +766,7 @@ grind
 grip
 groove
 gross
+grotto
 grouse
 grow
 growl
@@ -780,6 +791,7 @@ hall
 ham
 hamlet
 hammer
+hammock
 hamster
 hand
 handle
@@ -788,7 +800,6 @@ happen
 happy
 harbor
 hard
-hare
 harp
 harsh
 harvest
@@ -800,7 +811,6 @@ hawk
 haze
 hazel
 head
-heal
 hear
 heart
 heater
@@ -939,7 +949,6 @@ kiwi
 knee
 kneel
 knife
-knight
 knit
 knob
 knock
@@ -1026,7 +1035,6 @@ locust
 lodge
 lofty
 logic
-lone
 long
 look
 loop
@@ -1143,7 +1151,6 @@ mural
 muscle
 museum
 music
-mussel
 mustard
 mute
 myth
@@ -1266,7 +1273,6 @@ peace
 peach
 peak
 peanut
-pear
 pearl
 pebble
 pecan
@@ -1304,7 +1310,6 @@ pitch
 pixel
 pizza
 place
-plain
 plan
 plane
 planet
@@ -1431,7 +1436,6 @@ realm
 reason
 record
 red
-reed
 reef
 referee
 refuge
@@ -1710,7 +1714,6 @@ stair
 stamp
 stand
 star
-stare
 start
 state
 statue
@@ -1812,7 +1815,6 @@ ten
 tender
 tennis
 tent
-tern
 terrace
 thank
 thick
@@ -1974,7 +1976,6 @@ wasp
 watch
 water
 wave
-weak
 wear
 weary
 weasel
@@ -1982,7 +1983,6 @@ weave
 weaver
 week
 weigh
-weight
 welcome
 wet
 whale
