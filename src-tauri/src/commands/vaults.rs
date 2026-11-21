@@ -3359,6 +3359,7 @@ pub(crate) mod tests {
     #[test]
     fn only_an_unlisted_device_needs_re_enrolment() {
         let out = engine::SyncOutcome {
+            resealed: 0,
             state: SyncState::WaitingForReview { unverified: 1 },
             applied: vec![],
             unverified: vec![],

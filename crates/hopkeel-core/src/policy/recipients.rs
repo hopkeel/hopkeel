@@ -22,40 +22,146 @@ pub fn readers_of(
     tree: &dyn Tree,
     creator: Option<EntityId>,
 ) -> Result<Vec<age::x25519::Recipient>> {
-    let targets = HashSet::from([Node::Secret(secret)]);
-    let mut people: BTreeSet<EntityId> = p
-        .members
-        .iter()
-        .filter(|m| m.role == Role::Admin)
-        .map(|m| m.id)
-        .collect();
-    let referrers = Index::of(tree)?.referrers(p, &targets);
-    if referrers.is_empty() {
-        people.extend(creator);
+    let r = Readers::new(p, tree)?;
+    let people = r.people(secret, || Ok(creator))?;
+    Ok(r.keys(&people).into_values().collect())
+}
+
+/// [`readers_of`] for many secrets of one policy and tree: the reference index is built once.
+pub(crate) struct Readers<'a> {
+    p: &'a Policy,
+    idx: Index,
+}
+
+impl<'a> Readers<'a> {
+    pub(crate) fn new(p: &'a Policy, tree: &dyn Tree) -> Result<Self> {
+        Ok(Readers {
+            p,
+            idx: Index::of(tree)?,
+        })
     }
-    // An area that is admins only (None) adds no one beyond the admins.
-    for areas in referrers.into_iter().flatten() {
-        people.extend(
-            p.members
-                .iter()
-                .filter(|m| areas.iter().any(|a| p.level(m.id, a) >= Level::Viewer))
-                .map(|m| m.id),
-        );
-    }
-    let mut out = BTreeMap::new();
-    for m in p.members.iter().filter(|m| people.contains(&m.id)) {
-        let keys = m
-            .devices
+
+    /// The people who read `secret`. `creator` is asked only for a secret nothing references,
+    /// so the history walk behind it runs only when it matters.
+    pub(crate) fn people(
+        &self,
+        secret: EntityId,
+        creator: impl FnOnce() -> Result<Option<EntityId>>,
+    ) -> Result<BTreeSet<EntityId>> {
+        let p = self.p;
+        let targets = HashSet::from([Node::Secret(secret)]);
+        let mut people: BTreeSet<EntityId> = p
+            .members
             .iter()
-            .map(|d| d.age.as_str())
-            .chain([m.recovery.as_str()]);
-        for k in keys {
-            if let Ok(r) = k.parse::<age::x25519::Recipient>() {
-                out.insert(r.to_string(), r);
+            .filter(|m| m.role == Role::Admin)
+            .map(|m| m.id)
+            .collect();
+        let referrers = self.idx.referrers(p, &targets);
+        if referrers.is_empty() {
+            people.extend(creator()?);
+        }
+        // An area that is admins only (None) adds no one beyond the admins.
+        for areas in referrers.into_iter().flatten() {
+            people.extend(
+                p.members
+                    .iter()
+                    .filter(|m| areas.iter().any(|a| p.level(m.id, a) >= Level::Viewer))
+                    .map(|m| m.id),
+            );
+        }
+        Ok(people)
+    }
+
+    /// Every device key and recovery key of `people` that parses, by its text.
+    pub(crate) fn keys(
+        &self,
+        people: &BTreeSet<EntityId>,
+    ) -> BTreeMap<String, age::x25519::Recipient> {
+        let mut out = BTreeMap::new();
+        for m in self.p.members.iter().filter(|m| people.contains(&m.id)) {
+            let keys = m
+                .devices
+                .iter()
+                .map(|d| d.age.as_str())
+                .chain([m.recovery.as_str()]);
+            for k in keys {
+                if let Ok(r) = k.parse::<age::x25519::Recipient>() {
+                    out.insert(r.to_string(), r);
+                }
             }
         }
+        out
     }
-    Ok(out.into_values().collect())
+
+    /// What references each secret, for showing it: the label and kind of its first referrer.
+    pub(crate) fn label(&self, secret: EntityId) -> (String, String) {
+        self.idx.label_of(secret).unwrap_or_else(|| {
+            let id = secret.to_string();
+            (
+                format!("unused secret {}", &id[..8.min(id.len())]),
+                "secret".into(),
+            )
+        })
+    }
+}
+
+/// One secret to rotate after a removal: what it is, never its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RotateItem {
+    pub secret: EntityId,
+    pub label: String,
+    pub kind: String,
+}
+
+/// The secrets in `tree` the `removed` people or devices could read under `before` (they keep
+/// those versions: git history), by label and kind, sorted by label. `after` is the policy
+/// without them: a removed device whose person stays still had its own key on everything that
+/// person reads, so it is listed too. A secret nothing references is listed whenever anyone is
+/// removed, since its creator (who reads it) is not known here and listing too much is safe.
+pub fn rotation_list(
+    before: &Policy,
+    _after: &Policy,
+    removed: &[EntityId],
+    tree: &dyn Tree,
+) -> Result<Vec<RotateItem>> {
+    let gone: BTreeSet<EntityId> = before
+        .members
+        .iter()
+        .filter(|m| removed.contains(&m.id) || m.devices.iter().any(|d| removed.contains(&d.id)))
+        .map(|m| m.id)
+        .collect();
+    if gone.is_empty() {
+        return Ok(vec![]);
+    }
+    let r = Readers::new(before, tree)?;
+    let mut out = vec![];
+    for path in tree.list()? {
+        let Some(secret) = secret_of(&path) else {
+            continue;
+        };
+        let mut unreferenced = false;
+        let people = r.people(secret, || {
+            unreferenced = true;
+            Ok(None)
+        })?;
+        if unreferenced || !people.is_disjoint(&gone) {
+            let (label, kind) = r.label(secret);
+            out.push(RotateItem {
+                secret,
+                label,
+                kind,
+            });
+        }
+    }
+    out.sort_by(|a, b| (&a.label, &a.kind).cmp(&(&b.label, &b.kind)));
+    Ok(out)
+}
+
+/// The secret id of a `secrets/<id>.age` path.
+pub(crate) fn secret_of(path: &str) -> Option<EntityId> {
+    let name = path.strip_prefix("secrets/")?.strip_suffix(".age")?;
+    let id = ulid::Ulid::from_string(name).ok()?;
+    Some(EntityId::from_bytes(id.to_bytes()))
 }
 
 /// The person who added `path` as of `at`, when that is certain. The adders are the changes

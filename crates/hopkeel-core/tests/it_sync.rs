@@ -1571,6 +1571,120 @@ mod team {
         assert!(!priya.has_host("One") && !priya.has_host("Two"));
     }
 
+    /// The secret's plaintext as `who` opens it at change `at` of `p`'s store.
+    fn open_at(
+        p: &Peer,
+        at: &ChangeId,
+        id: EntityId,
+        who: &age::x25519::Identity,
+    ) -> Option<String> {
+        let blob = p
+            .vault
+            .store()
+            .unwrap()
+            .read_at(at, &format!("secrets/{id}.age"))
+            .unwrap()?;
+        let plain = hopkeel_core::crypto::secrets::open(&blob, who).ok()?;
+        Some(String::from_utf8(secrecy::ExposeSecret::expose_secret(&plain).to_vec()).unwrap())
+    }
+
+    pub fn incoming_removal_reseals_queued_local_secrets_before_push(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        // Ana views prod/: every prod secret is sealed to her too.
+        let ana = dev("ana-laptop");
+        priya
+            .vault
+            .put_members(&member_of(&ana.ks, &priya.dev.ks))
+            .unwrap();
+        priya
+            .vault
+            .put_access(&[
+                Grant {
+                    person: marco.dev.ks.person(),
+                    area: "prod/".into(),
+                    level: Level::Editor,
+                },
+                Grant {
+                    person: ana.ks.person(),
+                    area: "prod/".into(),
+                    level: Level::Viewer,
+                },
+            ])
+            .unwrap();
+        assert_eq!(priya.sync().pushed, 2);
+        assert_eq!(marco.sync().state, SyncState::UpToDate);
+
+        // Marco, offline, queues two hosts with sealed proxy passwords: sealed to Ana as well.
+        let to = [
+            marco.dev.ks.device_recipient(),
+            marco.dev.ks.recovery_recipient(),
+        ];
+        let mut secrets = vec![];
+        for (label, pw) in [("Cache", "c-pw"), ("Queue", "q-pw")] {
+            let s = marco
+                .vault
+                .batch(
+                    |_| format!("add {label}"),
+                    |v| {
+                        let (s, _) = v.put_secret(SecretString::from(pw), &to)?;
+                        let mut h = host(label);
+                        h.proxy = Some(hopkeel_core::model::Proxy {
+                            kind: hopkeel_core::model::ProxyKind::Socks5,
+                            host: "proxy.example.com".into(),
+                            port: 1080,
+                            username: None,
+                            password: Some(s),
+                        });
+                        v.put_host(&prod(), h)?;
+                        Ok(s)
+                    },
+                )
+                .unwrap();
+            secrets.push((s, pw));
+        }
+        let queued = marco.head();
+        for (s, pw) in &secrets {
+            assert_eq!(
+                open_at(&marco, &queued, *s, ana.ks.device_identity()).as_deref(),
+                Some(*pw)
+            );
+        }
+
+        // Priya removes Ana and pushes.
+        priya.vault.remove_member(ana.ks.person()).unwrap();
+        assert_eq!(priya.sync().pushed, 1);
+
+        // Marco's round merges the removal and re-seals his queued secrets before the push.
+        let o = marco.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert_eq!(o.resealed, 2, "{o:?}");
+        let pushed = marco.remote_tip().unwrap();
+        assert_eq!(pushed, marco.head());
+        for (s, pw) in &secrets {
+            assert_eq!(open_at(&marco, &pushed, *s, ana.ks.device_identity()), None);
+            assert_eq!(
+                open_at(&marco, &pushed, *s, marco.dev.ks.device_identity()).as_deref(),
+                Some(*pw)
+            );
+            assert_eq!(
+                open_at(&marco, &pushed, *s, priya.dev.ks.device_identity()).as_deref(),
+                Some(*pw)
+            );
+        }
+        // A second round has nothing left to re-seal and makes no change.
+        let o = marco.sync();
+        assert_eq!((o.state, o.resealed, o.pushed), (SyncState::UpToDate, 0, 0));
+        assert_eq!(marco.head(), pushed);
+        // Priya verifies and applies all of it.
+        let o = priya.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(priya.has_host("Cache") && priya.has_host("Queue"));
+    }
+
     pub fn member_added_then_removed_round_trip(w: Where, rt: tokio::runtime::Handle) {
         let (mut priya, mut marco) = team(&w, &rt);
         marco.edit("Db", |h| h.port = Some(2001));
@@ -1771,6 +1885,10 @@ scenario!(
 scenario!(
     discard_refused_local_changes_keeps_a_recovery_ref,
     discard_refused_local_changes_keeps_a_recovery_ref_on_gitea
+);
+scenario!(
+    incoming_removal_reseals_queued_local_secrets_before_push,
+    incoming_removal_reseals_queued_local_secrets_before_push_on_gitea
 );
 scenario!(
     member_added_then_removed_round_trip,

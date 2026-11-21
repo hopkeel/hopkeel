@@ -140,6 +140,59 @@ impl Index {
         seen
     }
 
+    /// How `secret` is shown: the label and kind of the first file that names it directly (an
+    /// SSH key, an identity's password or one-time code, a host's or folder's own secret).
+    pub(super) fn label_of(&self, secret: EntityId) -> Option<(String, String)> {
+        let mut keys: Vec<&SshKey> = self.keys.values().collect();
+        keys.sort_by_key(|k| k.id);
+        for k in keys {
+            if k.secret == secret {
+                return Some((k.label.clone(), "SSH key".to_owned()));
+            }
+            if k.passphrase == Some(secret) {
+                return Some((k.label.clone(), "key passphrase".to_owned()));
+            }
+        }
+        let mut ids: Vec<&Identity> = self.identities.values().collect();
+        ids.sort_by_key(|i| i.id);
+        for i in ids {
+            if matches!(i.auth, AuthMethod::Password { secret: s } if s == secret) {
+                return Some((i.label.clone(), "password".to_owned()));
+            }
+            if i.totp.as_ref().is_some_and(|t| t.secret == secret) {
+                return Some((i.label.clone(), "one-time code".to_owned()));
+            }
+        }
+        let own = |totp: Option<&TotpConfig>,
+                   proxy: Option<&Proxy>,
+                   env: &mut dyn Iterator<Item = (&String, &EnvValue)>| {
+            if totp.is_some_and(|t| t.secret == secret) {
+                return Some("one-time code".to_owned());
+            }
+            if proxy.and_then(|p| p.password) == Some(secret) {
+                return Some("proxy password".to_owned());
+            }
+            for (k, v) in env {
+                if v.sealed_id() == Some(secret) {
+                    return Some(format!("variable {k}"));
+                }
+            }
+            None
+        };
+        for (_, h) in &self.hosts {
+            if let Some(k) = own(h.totp.as_ref(), h.proxy.as_ref(), &mut h.env.iter()) {
+                return Some((h.label.clone(), k));
+            }
+        }
+        for (segs, f) in &self.folders {
+            let mut env = f.env.iter().flat_map(|e| e.iter());
+            if let Some(k) = own(f.totp.as_ref(), f.proxy.as_ref(), &mut env) {
+                return Some((format!("{}/", segs.join("/")), k));
+            }
+        }
+        None
+    }
+
     /// For every referrer that reaches any of `targets`, the areas it sits in (None: admins
     /// only). A host's area is its folder's; a folder's settings reach the areas `folder_areas`
     /// lists.

@@ -17,6 +17,8 @@ use crate::policy::{
 use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
+mod reseal;
+
 const GITIGNORE: &str = ".gitignore";
 const FORMAT_VERSION: &str = "1.0";
 const SUPPORTED_MAJOR: u64 = 1;
@@ -297,6 +299,11 @@ pub struct Vault {
     taken: BTreeMap<EntityId, String>,
     /// Commits made through this handle (local writes; a sync's merge is not one).
     writes: u64,
+    /// Members and grants at the trusted head (team vaults, once known): secrets are sealed under
+    /// it unless this device is an admin there (§6.5). None: the working tree's.
+    trusted: Option<Policy>,
+    /// What each secret blob written in the pending change is sealed to (recipient texts).
+    sealed: BTreeMap<EntityId, std::collections::BTreeSet<String>>,
 }
 
 fn refuse_in<T: Entity>(
@@ -447,6 +454,8 @@ impl Vault {
             taken: BTreeMap::new(),
             policy: Policy::default(),
             writes: 0,
+            trusted: None,
+            sealed: BTreeMap::new(),
         };
         v.refresh_policy();
         v.check_refs();
@@ -489,8 +498,12 @@ impl Vault {
             }
             _ => None,
         };
-        let policy = at_head.as_ref().unwrap_or(&v.policy);
-        if v.signer.as_ref().is_some_and(|s| is_member(policy, &**s)) {
+        let member = {
+            let policy = at_head.as_ref().unwrap_or(&v.policy);
+            v.signer.as_ref().is_some_and(|s| is_member(policy, &**s))
+        };
+        v.trusted = at_head;
+        if member {
             return Ok((v, None));
         }
         v.guard.read_only = true;
@@ -557,7 +570,18 @@ impl Vault {
             Some(b) => self.guard.write(&path, b)?,
             None => self.guard.remove(&path)?,
         }
-        let id = self.record(Kind::Change, &[path], None, summary)?;
+        let mut paths = vec![path];
+        let more = match self.reseal_for(&paths) {
+            Ok(m) => m,
+            Err(e) => {
+                self.undo(&paths);
+                return Err(e);
+            }
+        };
+        paths.extend(more);
+        let id = self.record(Kind::Change, &paths, None, summary);
+        self.sealed.clear();
+        let id = id?;
         self.reload()?;
         Ok(id)
     }
@@ -573,6 +597,7 @@ impl Vault {
     /// (the head's) lists `signer`'s device. A personal vault's membership is never consulted.
     pub(crate) fn follow_head(&mut self, policy: &Policy, signer: &dyn Signer, newer: bool) {
         let newer = newer || self.newer_format();
+        self.trusted = Some(policy.clone());
         if self.team {
             self.guard.read_only = newer || !is_member(policy, signer);
         } else if newer {
@@ -684,6 +709,36 @@ impl Vault {
             .write(&rel, crate::policy::access_toml(grants)?)?;
         self.refresh_policy();
         self.commit("access", "update", vec![rel], Some("grants".into()))
+    }
+
+    /// Remove `person` from the vault: their members file and every grant of theirs, as one
+    /// change (re-sealing what they could read, §6.4). History keeps every version they could
+    /// read; see `policy::rotation_list`. The caller checks the role (Task 14).
+    pub fn remove_member(&mut self, person: EntityId) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let slug = self
+            .policy
+            .member(person)
+            .map(|m| m.slug.clone())
+            .ok_or_else(|| CoreError::NotFound(format!("member {person}")))?;
+        let grants: Vec<Grant> = self
+            .policy
+            .grants
+            .iter()
+            .filter(|g| g.person != person)
+            .cloned()
+            .collect();
+        self.batch(
+            |_| format!("member: remove {slug}"),
+            |v| {
+                let rel = PathBuf::from(MEMBERS_DIR).join(format!("{slug}.toml"));
+                v.guard.remove(&rel)?;
+                v.refresh_policy();
+                let mut paths = v.commit("member", "remove", vec![rel], None)?;
+                paths.extend(v.put_access(&grants)?);
+                Ok(paths)
+            },
+        )
     }
 
     pub fn id(&self) -> EntityId {
@@ -990,12 +1045,22 @@ impl Vault {
             reason = "callers pass the paths a put or delete just wrote, never none"
         )]
         let subject = detail.unwrap_or_else(|| subject(paths.last().expect("a change has a path")));
-        self.record(
+        let mut all = paths.clone();
+        match self.reseal_for(&paths) {
+            Ok(more) => all.extend(more),
+            Err(e) => {
+                self.undo(&paths);
+                return Err(e);
+            }
+        }
+        let res = self.record(
             Kind::Change,
-            &paths,
+            &all,
             None,
             &format!("{kind}: {verb} {subject}"),
-        )?;
+        );
+        self.sealed.clear();
+        res?;
         Ok(paths)
     }
 
@@ -1047,12 +1112,31 @@ impl Vault {
             std::panic::resume_unwind(p)
         });
         let mut paths = self.batch.take().unwrap_or_default();
-        let out = res?;
+        let out = match res {
+            Ok(o) => o,
+            Err(e) => {
+                self.sealed.clear();
+                return Err(e);
+            }
+        };
+        // Who may read each secret is settled only now, with every file of the batch written.
+        match self.reseal_for(&paths) {
+            Ok(more) => paths.extend(more),
+            Err(e) => {
+                self.undo(&paths);
+                return Err(e);
+            }
+        }
         let mut seen = std::collections::HashSet::new();
         paths.retain(|p| seen.insert(p.clone()));
-        if !paths.is_empty() {
-            self.record(Kind::Change, &paths, None, &message(&out))?;
-        }
+        let res = if paths.is_empty() {
+            Ok(())
+        } else {
+            self.record(Kind::Change, &paths, None, &message(&out))
+                .map(|_| ())
+        };
+        self.sealed.clear();
+        res?;
         Ok(out)
     }
 
@@ -1226,7 +1310,9 @@ impl Vault {
         Some(e)
     }
 
-    /// Seal `value` to `recipients` (personal vault: device + recovery) into `secrets/<id>.age`.
+    /// Seal `value` into `secrets/<id>.age` to `recipients` (this device and its recovery key)
+    /// plus its readers (`policy::readers_of`, this person as creator). The change that commits it
+    /// re-seals it to its final readers once whatever references it is written (§6.4).
     pub fn put_secret(
         &mut self,
         value: SecretString,
@@ -1234,12 +1320,15 @@ impl Vault {
     ) -> Result<(EntityId, Vec<PathBuf>)> {
         self.guard.writable()?;
         let id = EntityId::new();
+        let to = self.new_secret_keys(id, recipients)?;
+        let keys: Vec<age::x25519::Recipient> = to.values().cloned().collect();
         let blob = crate::crypto::secrets::seal(
             &SecretSlice::from(value.expose_secret().as_bytes().to_vec()),
-            recipients,
+            &keys,
         )?;
         let rel = PathBuf::from(SECRETS_DIR).join(format!("{id}.age"));
         self.guard.write(&rel, blob)?;
+        self.sealed.insert(id, to.into_keys().collect());
         let paths = self.commit("secret", "add", vec![rel], Some(id.to_string()))?;
         Ok((id, paths))
     }
@@ -1319,13 +1408,10 @@ impl Vault {
         if !self.team || plain {
             return Ok(());
         }
-        let admin = self.signer.as_ref().is_some_and(|s| {
-            self.policy
-                .device_by_key(&s.public_key())
-                .is_some_and(|(m, d)| {
-                    m.role == Role::Admin && m.id == s.person() && d.id == s.device()
-                })
-        });
+        let admin = self
+            .signer
+            .as_ref()
+            .is_some_and(|s| reseal::is_admin(&self.policy, &**s));
         if admin {
             return Ok(());
         }

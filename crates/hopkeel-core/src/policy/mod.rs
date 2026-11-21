@@ -11,7 +11,8 @@ use std::collections::BTreeMap;
 
 pub(crate) use access::access_toml;
 pub use access::{Device, Grant, Level, Member, Policy, Role};
-pub use recipients::{creator_of, readers_of};
+pub use recipients::{creator_of, readers_of, rotation_list, RotateItem};
+pub(crate) use recipients::{secret_of, Readers};
 pub use write::may_write;
 
 use crate::store::{ChangeId, VaultStore};

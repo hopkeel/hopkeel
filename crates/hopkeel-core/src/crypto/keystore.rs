@@ -615,6 +615,12 @@ impl crate::change::Signer for KeyStore {
             .sign(namespace, ssh_key::HashAlg::Sha512, msg)
             .map_err(crypto)
     }
+    fn age_identity(&self) -> Option<&Identity> {
+        Some(&self.identity)
+    }
+    fn recovery(&self) -> Option<Recipient> {
+        Some(self.recovery.clone())
+    }
 }
 
 #[cfg(test)]
