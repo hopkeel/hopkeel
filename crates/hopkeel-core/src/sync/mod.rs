@@ -1,5 +1,6 @@
 //! Syncing a vault's history with a remote (M3). [`SyncProvider`] is the engine's view of a
 //! remote; [`GitRemote`] is the git one, over the transports in [`transport`].
+pub mod conflict;
 pub mod engine;
 mod git_remote;
 pub mod review;

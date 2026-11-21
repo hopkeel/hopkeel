@@ -213,6 +213,9 @@ export const commands = {
 	/**  Returns the endorse change's id. */
 	endorseChange: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("endorse_change", { vaultId, changeId }, options),
 	keepIgnoring: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("keep_ignoring", { vaultId, changeId }, options),
+	listConflicts: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<ConflictItemDto[]>("list_conflicts", { vaultId }, options),
+	conflictDetail: (vaultId: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<ConflictDto>("conflict_detail", { vaultId, path }, options),
+	resolveConflict: (vaultId: string, path: string, choices: ResolveChoiceDto[], seen: string, options?: InvokeOptions) => __TAURI_INVOKE<ResolveDto>("resolve_conflict", { vaultId, path, choices, seen }, options),
 	listActivity: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<ActivityDto>("list_activity", { vaultId }, options),
 	/**  Sets a member's role and folder rules (admins only, checked in the core). */
 	editAccess: (vaultId: string, person: string, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("edit_access", { vaultId, person, role, rules }, options),
@@ -431,6 +434,11 @@ export type AuthType = "password" | "key" | "agent" | "keyboard_interactive" |
 /**  Username only; no secret. */
 "none";
 
+/**  Who a field that merged on its own came from. */
+export type AutoFrom = "same" | "you" | 
+/**  The other side (`ConflictDto.theirs_by`, else the server). */
+"theirs" | "both";
+
 export type BundleDeviceDto = {
 	name: string,
 	fingerprint: string,
@@ -500,6 +508,8 @@ export type ChangesDto = {
 	accepted: AcceptedDto[],
 };
 
+export type ChoiceDto = "mine" | "theirs" | { edit: string };
+
 /**  Why a session's connection ended (never secret). */
 export type CloseReasonDto = {
 	reason: string,
@@ -514,9 +524,63 @@ export type CodeOutcome = { type: "Unlocked" } | { type: "Wrong" } |
 /**  Too many wrong codes in all: the key store was dropped; enter the passphrase again. */
 { type: "StartOver" };
 
+export type ConflictAutoDto = {
+	key: string,
+	label: string,
+	/**  The merged value as shown ("sealed" for a secret); None when the field is gone. */
+	value: string | null,
+	from: AutoFrom,
+	secret: boolean,
+	pos: number,
+};
+
 export type ConflictChoice = "Replace" | "Skip" | 
 /**  `name (1).ext`. */
 "KeepBoth";
+
+export type ConflictDto = {
+	vault_id: string,
+	path: string,
+	host_label: string,
+	/**  The breadcrumb: "Platform team / prod / databases / db-1". */
+	place: string,
+	whole_file: boolean,
+	fields: ConflictFieldDto[],
+	auto: ConflictAutoDto[],
+	/**  Unix seconds of the local change, when known. */
+	mine_at: number | null,
+	/**  The other side as the team's verifier names it ("Priya"); None: say "from the server". */
+	theirs_by: string | null,
+	theirs_at: number | null,
+	earlier_mine: EarlierMineDto[],
+	earlier_dropped: number,
+	/**  Hands back to `resolve_conflict`: a conflict that changed since is refused. */
+	seen: string,
+};
+
+/**  A field to choose. */
+export type ConflictFieldDto = {
+	/**  Dotted key path; empty for a file that conflicts as a whole. */
+	key: string,
+	label: string,
+	/**  As shown: names for entity ids; "changed" for a secret, "removed" when the side has none. */
+	mine: string,
+	theirs: string,
+	secret: boolean,
+	/**  Edit is offered (host fields the host editor validates); never for a secret. */
+	editable: boolean,
+	/**  Where it sits in the whole file (the Whole host order). */
+	pos: number,
+};
+
+/**  A file waiting for a resolution. */
+export type ConflictItemDto = {
+	path: string,
+	/**  The host's name (or the file as the user knows it). */
+	label: string,
+	/**  The host it is, when it is one (its row shows the conflict icon). */
+	host_id: string | null,
+};
 
 /**  What the UI opens for the pending link. */
 export type DeepLinkDto = 
@@ -574,6 +638,20 @@ export type DeviceVaultDto = {
 	 *  change; the rest waits for an admin or an editor.
 	 */
 	limited?: boolean,
+};
+
+export type EarlierFieldDto = {
+	label: string,
+	value: string,
+};
+
+/**  An earlier local version kept by repeat conflicts, to recover a lost edit by hand. */
+export type EarlierMineDto = {
+	/**  Unix seconds of the change that wrote it, when found. */
+	at: number | null,
+	deleted: boolean,
+	/**  What it held that the newest local version doesn't. */
+	fields: EarlierFieldDto[],
 };
 
 export type EditEvent = 
@@ -660,6 +738,12 @@ export type FieldDiffDto = {
 	security: boolean,
 	rows: FieldRowDto[],
 	file_diff: string,
+};
+
+export type FieldErrorDto = {
+	/**  The field's key; empty for the file as a whole. */
+	key: string,
+	message: string,
 };
 
 export type FieldRowDto = {
@@ -1335,6 +1419,20 @@ export type ReplaceDevicesPreviewDto = {
 	/**  The file's recovery key fingerprint. */
 	recovery: string,
 	rotate: RotateItemDto[],
+};
+
+export type ResolveChoiceDto = {
+	key: string,
+	choice: ChoiceDto,
+};
+
+export type ResolveDto = {
+	/**  Nothing was written when any is set. */
+	field_errors: FieldErrorDto[],
+	/**  The next file waiting, which the flyover opens. */
+	next: string | null,
+	/**  The round after the resolve (None if it couldn't run). */
+	state: SyncStateDto | null,
 };
 
 export type RevokedDto = {

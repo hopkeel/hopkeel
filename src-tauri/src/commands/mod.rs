@@ -2,6 +2,7 @@
 //! `AppState` method so tests can call the logic without an `AppHandle`.
 pub mod activity;
 pub mod changes;
+pub mod conflicts;
 pub mod devices;
 pub mod edit;
 pub mod env_clip;

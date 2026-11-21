@@ -351,7 +351,7 @@ fn name_of_id(v: &Vault, token: &str) -> String {
         .unwrap_or_else(|| token.to_owned())
 }
 
-fn names(v: &Vault, s: &str) -> String {
+pub(super) fn names(v: &Vault, s: &str) -> String {
     let sep = if s.contains(" › ") { " › " } else { ", " };
     s.split(sep)
         .map(|t| name_of_id(v, t))

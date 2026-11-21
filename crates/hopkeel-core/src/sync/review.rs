@@ -361,7 +361,7 @@ pub(crate) fn flatten(
     }
 }
 
-fn show(path: &[String], v: &toml::Value) -> String {
+pub(crate) fn show(path: &[String], v: &toml::Value) -> String {
     match v {
         toml::Value::String(s) => s.clone(),
         toml::Value::Array(a) => {

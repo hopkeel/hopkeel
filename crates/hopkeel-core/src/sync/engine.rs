@@ -789,6 +789,8 @@ fn merge_in(
                         base: b,
                         mine: m.clone(),
                         theirs: t.clone(),
+                        mine_head: Some(head.clone()),
+                        theirs_head: Some(theirs.clone()),
                         ..Saved::default()
                     },
                 )?;
@@ -834,6 +836,11 @@ struct ConflictFile {
     mine: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     theirs: Option<String>,
+    /// HEAD and the trusted head merged in when the conflict was saved (absent in older files).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mine_head: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    theirs_head: Option<String>,
     #[serde(default, skip_serializing_if = "is_zero")]
     earlier_dropped: usize,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -846,6 +853,9 @@ struct Earlier {
     /// Absent: the local version had deleted the file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bytes: Option<String>,
+    /// HEAD when this version was the saved one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    head: Option<String>,
 }
 
 fn is_zero(n: &usize) -> bool {
@@ -856,12 +866,23 @@ fn is_zero(n: &usize) -> bool {
 const MAX_EARLIER: usize = 5;
 
 #[derive(Default)]
-struct Saved {
-    base: Option<Vec<u8>>,
-    mine: Option<Vec<u8>>,
-    theirs: Option<Vec<u8>>,
-    earlier: Vec<Option<Vec<u8>>>,
-    dropped: usize,
+pub(super) struct Saved {
+    pub(super) base: Option<Vec<u8>>,
+    pub(super) mine: Option<Vec<u8>>,
+    pub(super) theirs: Option<Vec<u8>>,
+    pub(super) mine_head: Option<ChangeId>,
+    pub(super) theirs_head: Option<ChangeId>,
+    pub(super) earlier: Vec<EarlierMine>,
+    pub(super) dropped: usize,
+}
+
+/// An earlier local version of a conflicted file, kept so a lost local edit can be recovered.
+#[derive(Clone, PartialEq, Eq)]
+pub(super) struct EarlierMine {
+    /// None: that version had deleted the file.
+    pub(super) bytes: Option<Vec<u8>>,
+    /// HEAD when it was the saved version (None in files kept before heads were).
+    pub(super) head: Option<ChangeId>,
 }
 
 const B64: data_encoding::Encoding = data_encoding::BASE64;
@@ -885,7 +906,7 @@ fn conflict_file(dir: &Path, path: &str) -> Result<PathBuf> {
     Ok(dir.join(format!("{path}.toml")))
 }
 
-fn load_conflict(dir: &Path, path: &str) -> Result<Saved> {
+pub(super) fn load_conflict(dir: &Path, path: &str) -> Result<Saved> {
     let text = match std::fs::read_to_string(conflict_file(dir, path)?) {
         Ok(t) => t,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -906,14 +927,32 @@ fn load_conflict(dir: &Path, path: &str) -> Result<Saved> {
         })
         .transpose()
     };
+    let head = |s: Option<String>| -> Result<Option<ChangeId>> {
+        match s {
+            Some(h) if h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()) => {
+                Ok(Some(ChangeId(h)))
+            }
+            Some(_) => Err(CoreError::Parse(format!(
+                "conflict file for {path} is damaged"
+            ))),
+            None => Ok(None),
+        }
+    };
     Ok(Saved {
         base: dec(f.base)?,
         mine: dec(f.mine)?,
         theirs: dec(f.theirs)?,
+        mine_head: head(f.mine_head)?,
+        theirs_head: head(f.theirs_head)?,
         earlier: f
             .earlier_mine
             .into_iter()
-            .map(|e| dec(e.bytes))
+            .map(|e| {
+                Ok(EarlierMine {
+                    bytes: dec(e.bytes)?,
+                    head: head(e.head)?,
+                })
+            })
             .collect::<Result<_>>()?,
         dropped: f.earlier_dropped,
     })
@@ -927,7 +966,13 @@ fn save_conflict(dir: &Path, path: &str, new: &Saved) -> Result<()> {
         Ok(old) => {
             let mut e = old.earlier;
             if old.mine != new.mine {
-                e.insert(0, old.mine);
+                e.insert(
+                    0,
+                    EarlierMine {
+                        bytes: old.mine,
+                        head: old.mine_head,
+                    },
+                );
             }
             (e, old.dropped)
         }
@@ -944,8 +989,16 @@ fn save_conflict(dir: &Path, path: &str, new: &Saved) -> Result<()> {
         base: enc(&new.base),
         mine: enc(&new.mine),
         theirs: enc(&new.theirs),
+        mine_head: new.mine_head.as_ref().map(|h| h.0.clone()),
+        theirs_head: new.theirs_head.as_ref().map(|h| h.0.clone()),
         earlier_dropped: dropped,
-        earlier_mine: earlier.iter().map(|b| Earlier { bytes: enc(b) }).collect(),
+        earlier_mine: earlier
+            .iter()
+            .map(|e| Earlier {
+                bytes: enc(&e.bytes),
+                head: e.head.as_ref().map(|h| h.0.clone()),
+            })
+            .collect(),
     };
     let text = toml::to_string(&f).map_err(|e| CoreError::Parse(e.to_string()))?;
     let parent = file
@@ -1006,6 +1059,31 @@ pub fn pending_conflicts(conflicts_dir: &Path) -> Result<Vec<PendingConflict>> {
     Ok(out)
 }
 
+/// The file `resolve` writes for `choices`, with `theirs` the file as it is now.
+pub(super) fn resolved(
+    path: &str,
+    s: &Saved,
+    theirs: Option<Vec<u8>>,
+    choices: &[(Vec<String>, Choice)],
+) -> Result<Option<Vec<u8>>> {
+    let (b, m, t) = (s.base.as_deref(), s.mine.as_deref(), theirs.as_deref());
+    Ok(match merge3(path, b, m, t) {
+        Merged::Clean(x) => x,
+        Merged::Conflict {
+            whole_file: true, ..
+        } => match choices {
+            [(k, Choice::Mine)] if k.is_empty() => s.mine.clone(),
+            [(k, Choice::Theirs)] if k.is_empty() => theirs,
+            _ => {
+                return Err(CoreError::InvalidInput(format!(
+                    "{path} conflicts as a whole file: choose mine or theirs"
+                )))
+            }
+        },
+        Merged::Conflict { .. } => Some(apply_resolution(path, b, m, t, choices)?),
+    })
+}
+
 /// Resolve the conflict on `path` and commit the result as a normal change. Theirs is the file as
 /// it is now (the team's version, kept in sync since). A field conflict takes `choices` per key
 /// path; a whole-file conflict takes one choice, `Mine` or `Theirs`, at the empty key path. The
@@ -1018,22 +1096,7 @@ pub fn resolve(
 ) -> Result<ChangeId> {
     let s = load_conflict(conflicts_dir, path)?;
     let theirs = Tree::read(&*v, path)?;
-    let (b, m, t) = (s.base.as_deref(), s.mine.as_deref(), theirs.as_deref());
-    let bytes = match merge3(path, b, m, t) {
-        Merged::Clean(x) => x,
-        Merged::Conflict {
-            whole_file: true, ..
-        } => match choices {
-            [(k, Choice::Mine)] if k.is_empty() => s.mine.clone(),
-            [(k, Choice::Theirs)] if k.is_empty() => theirs.clone(),
-            _ => {
-                return Err(CoreError::InvalidInput(format!(
-                    "{path} conflicts as a whole file: choose mine or theirs"
-                )))
-            }
-        },
-        Merged::Conflict { .. } => Some(apply_resolution(path, b, m, t, choices)?),
-    };
+    let bytes = resolved(path, &s, theirs, choices)?;
     let id = v.put_file(path, bytes.as_deref(), &format!("conflict: resolve {path}"))?;
     let file = conflict_file(conflicts_dir, path)?;
     std::fs::remove_file(&file)?;
@@ -1103,7 +1166,46 @@ mod tests {
         let s = load_conflict(d.path(), p).unwrap();
         assert_eq!(s.mine, Some(b"7".to_vec()));
         let want: Vec<_> = (2..7u8).rev().map(|i| Some(vec![b'0' + i])).collect();
-        assert_eq!(s.earlier, want, "newest first, at most five");
+        let got: Vec<_> = s.earlier.iter().map(|e| e.bytes.clone()).collect();
+        assert_eq!(got, want, "newest first, at most five");
         assert_eq!(s.dropped, 2);
+    }
+
+    /// Each earlier local version keeps the head it was saved at (for its time in the flyover),
+    /// newest first, at most five, with the drop counted; a file from before heads were kept
+    /// still loads.
+    #[test]
+    fn earlier_mine_exposed_and_bounded() {
+        let d = tempfile::tempdir().unwrap();
+        let p = "hosts/db.toml";
+        let head = |i: u8| ChangeId(format!("{i:040}"));
+        for i in 0..8u8 {
+            let s = Saved {
+                mine: Some(vec![b'0' + i]),
+                theirs: Some(b"t".to_vec()),
+                mine_head: Some(head(i)),
+                theirs_head: Some(head(9)),
+                ..Saved::default()
+            };
+            save_conflict(d.path(), p, &s).unwrap();
+        }
+        let s = load_conflict(d.path(), p).unwrap();
+        assert_eq!(s.mine_head, Some(head(7)));
+        assert_eq!(s.theirs_head, Some(head(9)));
+        let got: Vec<_> = s
+            .earlier
+            .iter()
+            .map(|e| (e.bytes.clone(), e.head.clone()))
+            .collect();
+        let want: Vec<_> = (2..7u8)
+            .rev()
+            .map(|i| (Some(vec![b'0' + i]), Some(head(i))))
+            .collect();
+        assert_eq!(got, want, "newest first, at most five, each with its head");
+        assert_eq!(s.dropped, 2);
+        let old = "path = \"hosts/db.toml\"\nmine = \"MQ==\"\n[[earlier_mine]]\nbytes = \"MA==\"\n";
+        std::fs::write(d.path().join("hosts/db.toml.toml"), old).unwrap();
+        let s = load_conflict(d.path(), p).unwrap();
+        assert_eq!((s.mine_head, s.earlier[0].head.clone()), (None, None));
     }
 }

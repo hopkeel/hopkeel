@@ -485,8 +485,19 @@ pub(crate) fn create_vault(vault_id: Option<&str>) -> Result<EntityId> {
     parse_id(vault_id.ok_or_else(|| AppError::invalid("Choose a vault"))?)
 }
 
+/// A host's label, address and username as the editor checks them (also a conflict's edit).
+pub(super) fn check_host_text(label: &str, hostname: &str, username: Option<&str>) -> Result<()> {
+    if username.is_some_and(|u| u.contains(char::is_whitespace)) {
+        return Err(AppError::invalid("username must not contain spaces"));
+    }
+    if hostname.trim().is_empty() || label.trim().is_empty() {
+        return Err(AppError::invalid("label and hostname are required"));
+    }
+    Ok(())
+}
+
 /// References must exist, or the host would fail to resolve later.
-fn check_refs(
+pub(super) fn check_refs(
     v: &Vault,
     identity: Option<EntityId>,
     jump: &Option<Vec<EntityId>>,
@@ -715,15 +726,7 @@ impl AppState {
             .username
             .map(|u| u.trim().to_string())
             .filter(|u| !u.is_empty());
-        if username
-            .as_deref()
-            .is_some_and(|u| u.contains(char::is_whitespace))
-        {
-            return Err(AppError::invalid("username must not contain spaces"));
-        }
-        if form.hostname.trim().is_empty() || form.label.trim().is_empty() {
-            return Err(AppError::invalid("label and hostname are required"));
-        }
+        check_host_text(&form.label, &form.hostname, username.as_deref())?;
         check_proxy(&form.proxy, form.no_proxy)?;
         check_env(&form.env)?;
         self.with(|u| {

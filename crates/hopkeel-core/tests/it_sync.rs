@@ -674,6 +674,7 @@ mod team {
     use hopkeel_core::merge::Choice;
     use hopkeel_core::model::{FolderPath, Host};
     use hopkeel_core::policy::{Device, Grant, Level, Member, Role};
+    use hopkeel_core::sync::conflict::{conflict_detail, Took};
     use hopkeel_core::sync::review::{self, Endorsed, FileChange};
     use hopkeel_core::sync::{
         checkout_trusted, clone_remote, creator_trust, discard_local, pending_conflicts,
@@ -1165,6 +1166,59 @@ mod team {
         let s = |v: &Option<toml::Value>| v.as_ref().and_then(|v| v.as_str().map(str::to_owned));
         assert_eq!(s(&f.mine).as_deref(), Some("marco-web-2.example.com"));
         assert_eq!(s(&f.theirs).as_deref(), Some("priya-web-2.example.com"));
+
+        // The flyover's view: every field, the earlier local version, and who wrote each side.
+        let d = conflict_detail(&marco.vault, &marco.conflicts, web).unwrap();
+        assert!(!d.whole_file);
+        let host = d.rows.iter().find(|r| r.key == ["hostname"]).unwrap();
+        assert_eq!(host.took, Took::Choose);
+        assert_eq!(
+            (host.mine.as_deref(), host.theirs.as_deref()),
+            (
+                Some("marco-web-2.example.com"),
+                Some("priya-web-2.example.com")
+            )
+        );
+        assert!(d
+            .rows
+            .iter()
+            .any(|r| r.key == ["label"] && r.took == Took::Same));
+        assert_eq!(d.earlier.len(), 1, "the earlier local version is exposed");
+        assert_eq!(d.earlier_dropped, 0);
+        assert!(
+            d.earlier[0]
+                .fields
+                .contains(&(vec!["hostname".into()], "marco-web.example.com".into())),
+            "{:?}",
+            d.earlier[0].fields
+        );
+        let st = marco.vault.store().unwrap();
+        let view = TeamView::new(st, &marco.trust);
+        let theirs = d.theirs_changes.first().expect("Priya's change");
+        assert_eq!(
+            view.signer(st, theirs).unwrap().map(|s| s.person),
+            Ok(name_of(&priya))
+        );
+        let mine = d.mine_change.as_ref().expect("Marco's own edit");
+        assert!(st
+            .read_at(mine, web)
+            .unwrap()
+            .unwrap()
+            .windows(10)
+            .any(|w| w == b"marco-web-"));
+        assert!(
+            d.earlier[0].change.is_some(),
+            "the earlier version's change is found"
+        );
+        // A resolve against what was shown: the preview is what resolve writes.
+        let choice = [(vec!["hostname".to_string()], Choice::Mine)];
+        let want = d.preview(&choice).unwrap().unwrap();
+        resolve(&mut marco.vault, &marco.conflicts, web, &choice).unwrap();
+        assert_eq!(
+            std::fs::read(marco.root.join(web)).unwrap(),
+            want,
+            "preview matches the resolve"
+        );
     }
 
     /// The newest saved local version and the earlier ones, from the conflict file.
