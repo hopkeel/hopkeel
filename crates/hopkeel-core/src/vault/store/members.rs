@@ -1,0 +1,214 @@
+//! Members & access changes (spec §6.4, M3-R6): admin-only, checked here in the core against the
+//! trusted policy, each one signed change with its re-encryption (Task 13) in the same commit.
+use std::path::{Path, PathBuf};
+
+use super::reseal::is_admin;
+use super::{now, Vault};
+use crate::keybundle::KeyBundle;
+use crate::model::EntityId;
+use crate::policy::{rotation_list, same_key_text, Grant, Level, Role, RotateItem, MEMBERS_DIR};
+use crate::vault::paths::validate_segment;
+use crate::{CoreError, Result};
+
+/// `"Prod"`, `"prod/"`, `"prod/databases"` → `"prod/"`, `"prod/databases/"`. Every segment must be
+/// a valid folder name; the root is not an area (admins only).
+fn area(a: &str) -> Result<String> {
+    let t = a.trim().trim_end_matches('/').to_lowercase();
+    if t.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "an access rule names a folder, snippets/ or views/".into(),
+        ));
+    }
+    for seg in t.split('/') {
+        validate_segment(seg)?;
+    }
+    Ok(format!("{t}/"))
+}
+
+impl Vault {
+    /// Refused unless this device is an admin of this team vault under the trusted policy (the
+    /// working tree's only before a creator's first push, as `open_clone` reads membership).
+    fn require_admin(&self) -> Result<()> {
+        if !self.team {
+            return Err(CoreError::InvalidInput(
+                "only a team vault has members".into(),
+            ));
+        }
+        let policy = self.trusted.as_ref().unwrap_or(&self.policy);
+        match &self.signer {
+            Some(s) if is_admin(policy, &**s) => Ok(()),
+            _ => Err(CoreError::Forbidden(
+                "only an admin can change members and access".into(),
+            )),
+        }
+    }
+
+    /// Admins other than `person` in the working tree.
+    fn other_admins(&self, person: EntityId) -> usize {
+        self.policy
+            .members
+            .iter()
+            .filter(|m| m.role == Role::Admin && m.id != person)
+            .count()
+    }
+
+    /// The grants with `person`'s replaced by `rules` (none for an admin).
+    fn grants_with(
+        &self,
+        person: EntityId,
+        role: Role,
+        rules: &[(String, Level)],
+    ) -> Result<Vec<Grant>> {
+        let mut out: Vec<Grant> = self
+            .policy
+            .grants
+            .iter()
+            .filter(|g| g.person != person)
+            .cloned()
+            .collect();
+        if role == Role::Admin {
+            return Ok(out);
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (a, level) in rules {
+            let a = area(a)?;
+            if !seen.insert(a.clone()) {
+                return Err(CoreError::InvalidInput(format!("{a} has two rules")));
+            }
+            out.push(Grant {
+                person,
+                area: a,
+                level: *level,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Set `person`'s role and folder rules (`(area, level)`; an admin's are dropped: admins are
+    /// editors everywhere). Refused unless this device is an admin under the trusted policy, and
+    /// when it would leave no admin. `progress(done, total)` reports the re-encryption.
+    pub fn edit_access(
+        &mut self,
+        person: EntityId,
+        role: Role,
+        rules: &[(String, Level)],
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<Vec<PathBuf>> {
+        self.require_admin()?;
+        self.guard.writable()?;
+        let mut m = self
+            .policy
+            .member(person)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("member {person}")))?;
+        if role != Role::Admin && m.role == Role::Admin && self.other_admins(person) == 0 {
+            return Err(CoreError::Conflict(
+                "the last admin can't be demoted: make someone else an admin first".into(),
+            ));
+        }
+        let grants = self.grants_with(person, role, rules)?;
+        let changed_role = m.role != role;
+        m.role = role;
+        let name = m.name.clone();
+        self.batch(
+            |_| format!("access: {name}"),
+            |v| {
+                let mut paths = vec![];
+                if changed_role {
+                    paths.extend(v.put_members(&m)?);
+                }
+                paths.extend(v.put_access(&grants)?);
+                paths.extend(v.reseal_for_policy(progress)?);
+                Ok(paths)
+            },
+        )
+    }
+
+    /// Add the person `bundle` describes (already checked by `KeyBundle::parse`), with `role` and
+    /// `rules`, as one change. Refused for a person already listed or a device key another member
+    /// has.
+    pub fn add_person(
+        &mut self,
+        bundle: &KeyBundle,
+        role: Role,
+        rules: &[(String, Level)],
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<Vec<PathBuf>> {
+        self.require_admin()?;
+        self.guard.writable()?;
+        let by = self
+            .signer
+            .as_ref()
+            .map(|s| s.device())
+            .ok_or(CoreError::ReadOnlyVault)?;
+        let m = bundle.member(role, by, now());
+        let file = Path::new(MEMBERS_DIR).join(format!("{}.toml", m.slug));
+        if self.policy.member(m.id).is_some() || self.guard.occupied(&file) {
+            return Err(CoreError::Conflict(format!(
+                "{} is already a member",
+                m.name
+            )));
+        }
+        let taken = self
+            .policy
+            .members
+            .iter()
+            .flat_map(|o| &o.devices)
+            .any(|o| {
+                m.devices
+                    .iter()
+                    .any(|d| d.id == o.id || same_key_text(&o.ssh, &d.ssh))
+            });
+        if taken {
+            return Err(CoreError::Conflict(
+                "one of these devices already belongs to a member".into(),
+            ));
+        }
+        let grants = self.grants_with(m.id, role, rules)?;
+        let name = m.name.clone();
+        self.batch(
+            |_| format!("member: add {name}"),
+            |v| {
+                let mut paths = v.put_members(&m)?;
+                paths.extend(v.put_access(&grants)?);
+                paths.extend(v.reseal_for_policy(progress)?);
+                Ok(paths)
+            },
+        )
+    }
+
+    /// Remove `person` and re-seal what they could read, as one change; returns the change's paths
+    /// and what they could read before (to rotate: history keeps it). The last admin can't go.
+    pub fn remove_person(
+        &mut self,
+        person: EntityId,
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<(Vec<PathBuf>, Vec<RotateItem>)> {
+        self.require_admin()?;
+        self.guard.writable()?;
+        let m = self
+            .policy
+            .member(person)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("member {person}")))?;
+        if m.role == Role::Admin && self.other_admins(person) == 0 {
+            return Err(CoreError::Conflict(
+                "the last admin can't be removed".into(),
+            ));
+        }
+        let before = self.policy.clone();
+        let mut after = before.clone();
+        after.members.retain(|x| x.id != person);
+        after.grants.retain(|g| g.person != person);
+        let rotate = rotation_list(&before, &after, &[person], &*self)?;
+        let paths = self.batch(
+            |_| format!("member: remove {}", m.name),
+            |v| {
+                let mut paths = v.remove_member(person)?;
+                paths.extend(v.reseal_for_policy(progress)?);
+                Ok(paths)
+            },
+        )?;
+        Ok((paths, rotate))
+    }
+}

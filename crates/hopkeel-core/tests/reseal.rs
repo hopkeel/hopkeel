@@ -639,3 +639,176 @@ fn non_admin_without_a_trusted_head_cannot_reseal() {
     assert!(e.to_string().contains("Sync this vault first"), "{e}");
     assert_eq!(head(&v), before);
 }
+
+// ---- Members & access (Task 14): admin-only in core, one signed change each ----
+
+fn parent(v: &Vault, c: &ChangeId) -> ChangeId {
+    v.store().unwrap().parents(c).unwrap().remove(0)
+}
+
+fn bundle_of(d: &Dev) -> hopkeel_core::keybundle::KeyBundle {
+    hopkeel_core::keybundle::KeyBundle::from_member(&member_of(&d.ks, Role::Member)).unwrap()
+}
+
+#[test]
+fn non_admin_edit_access_is_refused_in_core() {
+    let mut t = team();
+    t.v.put_access(&[grant(&t.marco.ks, "prod/", Level::Editor)])
+        .unwrap();
+    let trusted = head(&t.v);
+    drop(t.v);
+    let (mut v, err) =
+        Vault::open_clone(t.d.path(), Some(t.marco.ks.clone()), Some(&trusted)).unwrap();
+    assert!(err.is_none(), "{err:?}");
+    // Marco writes himself in as an admin locally: the trusted policy still says member.
+    let mut me = member_of(&t.marco.ks, Role::Admin);
+    me.slug = "marco".into();
+    v.put_members(&me).unwrap();
+    let before = head(&v);
+    let rules = [("prod/".to_string(), Level::Editor)];
+    let e = v
+        .edit_access(t.ana.ks.person(), Role::Member, &rules, &|_, _| {})
+        .unwrap_err();
+    assert_eq!(e.kind(), "Forbidden", "{e}");
+    let e = v
+        .add_person(&bundle_of(&dev("lee")), Role::Member, &rules, &|_, _| {})
+        .unwrap_err();
+    assert_eq!(e.kind(), "Forbidden", "{e}");
+    let e = v.remove_person(t.ana.ks.person(), &|_, _| {}).unwrap_err();
+    assert_eq!(e.kind(), "Forbidden", "{e}");
+    assert_eq!(head(&v), before, "nothing was committed");
+}
+
+#[test]
+fn add_person_from_bundle_writes_member_and_grants_one_commit() {
+    let mut t = team();
+    let lee = dev("lee");
+    let before = head(&t.v);
+    let steps = std::cell::Cell::new(0);
+    let paths =
+        t.v.add_person(
+            &bundle_of(&lee),
+            Role::Member,
+            &[("Prod".to_string(), Level::Viewer)],
+            &|_, total| steps.set(total),
+        )
+        .unwrap();
+    let h = head(&t.v);
+    assert_eq!(parent(&t.v, &h), before, "one commit");
+    let files = files_of(&t.v, &h);
+    let member = format!(".hopkeel/members/{}.toml", lee.ks.person());
+    for f in [member.as_str(), ".hopkeel/access.toml"] {
+        assert!(files.iter().any(|x| x == f), "{f} in {files:?}");
+    }
+    assert!(files.contains(&secret_path(t.secret)), "re-sealed in it");
+    assert_eq!(steps.get(), 1);
+    assert!(paths.iter().any(|p| p.starts_with("secrets")));
+    let p = t.v.policy();
+    assert_eq!(p.level(lee.ks.person(), "prod/"), Level::Viewer);
+    assert_eq!(p.member(lee.ks.person()).unwrap().role, Role::Member);
+    assert_eq!(
+        open_as(t.d.path(), t.secret, lee.ks.device_identity()).as_deref(),
+        Some("hunter2")
+    );
+    assert_eq!(
+        open_as(t.d.path(), t.secret, lee.rk.identity()).as_deref(),
+        Some("hunter2")
+    );
+    assert_verifies(&t.v, &t.priya.ks);
+    // The same person again, or a device another member already has, is refused.
+    let again =
+        t.v.add_person(&bundle_of(&lee), Role::Member, &[], &|_, _| {})
+            .unwrap_err();
+    assert_eq!(again.kind(), "Conflict", "{again}");
+    let mut stolen = bundle_of(&dev("eve"));
+    stolen.devices[0].ssh = t.marco.ks.public_key().to_openssh().unwrap();
+    let e =
+        t.v.add_person(&stolen, Role::Member, &[], &|_, _| {})
+            .unwrap_err();
+    assert_eq!(e.kind(), "Conflict", "{e}");
+    // A bad area is refused before anything is written.
+    let e =
+        t.v.edit_access(
+            lee.ks.person(),
+            Role::Member,
+            &[("../x".to_string(), Level::Editor)],
+            &|_, _| {},
+        )
+        .unwrap_err();
+    assert!(matches!(e.kind(), "Parse" | "InvalidInput"), "{e}");
+    assert_eq!(head(&t.v), h);
+}
+
+#[test]
+fn edit_access_and_remove_person_reseal_and_list_rotations() {
+    let mut t = team();
+    let before = head(&t.v);
+    t.v.edit_access(
+        t.ana.ks.person(),
+        Role::Member,
+        &[
+            ("prod/".to_string(), Level::Viewer),
+            ("staging/".to_string(), Level::Editor),
+        ],
+        &|_, _| {},
+    )
+    .unwrap();
+    let h = head(&t.v);
+    assert_eq!(parent(&t.v, &h), before, "one commit");
+    assert!(files_of(&t.v, &h).contains(&secret_path(t.secret)));
+    assert_eq!(
+        open_as(t.d.path(), t.secret, t.ana.ks.device_identity()).as_deref(),
+        Some("hunter2")
+    );
+    // Promoting drops the person's rules: admins are never listed in grants.
+    t.v.edit_access(
+        t.marco.ks.person(),
+        Role::Admin,
+        &[("x/".into(), Level::Viewer)],
+        &|_, _| {},
+    )
+    .unwrap();
+    assert!(t
+        .v
+        .policy()
+        .grants
+        .iter()
+        .all(|g| g.person != t.marco.ks.person()));
+    let (_, rotate) = t.v.remove_person(t.ana.ks.person(), &|_, _| {}).unwrap();
+    assert_eq!(rotate.len(), 1, "{rotate:?}");
+    assert_eq!(
+        (rotate[0].label.as_str(), rotate[0].kind.as_str()),
+        ("db-admin", "password")
+    );
+    assert!(t.v.policy().member(t.ana.ks.person()).is_none());
+    assert_eq!(
+        open_as(t.d.path(), t.secret, t.ana.ks.device_identity()),
+        None
+    );
+    assert_verifies(&t.v, &t.priya.ks);
+}
+
+#[test]
+fn last_admin_cannot_be_removed_or_demoted() {
+    let mut t = team();
+    let before = head(&t.v);
+    let me = t.priya.ks.person();
+    let e = t.v.remove_person(me, &|_, _| {}).unwrap_err();
+    assert_eq!(e.kind(), "Conflict", "{e}");
+    let e =
+        t.v.edit_access(me, Role::Member, &[], &|_, _| {})
+            .unwrap_err();
+    assert_eq!(e.kind(), "Conflict", "{e}");
+    assert_eq!(head(&t.v), before);
+    // With a second admin, the first may step down.
+    t.v.edit_access(t.marco.ks.person(), Role::Admin, &[], &|_, _| {})
+        .unwrap();
+    t.v.edit_access(
+        me,
+        Role::Member,
+        &[("prod/".into(), Level::Editor)],
+        &|_, _| {},
+    )
+    .unwrap();
+    assert_eq!(t.v.policy().member(me).unwrap().role, Role::Member);
+}

@@ -220,6 +220,11 @@ impl Policy {
     }
 }
 
+/// Two OpenSSH public key lines hold the same key (comments ignored); false if either is bad.
+pub(crate) fn same_key_text(a: &str, b: &str) -> bool {
+    ssh_key::PublicKey::from_openssh(b).is_ok_and(|k| same_key(a, &k))
+}
+
 pub(super) fn same_key(ssh: &str, key: &ssh_key::PublicKey) -> bool {
     ssh_key::PublicKey::from_openssh(ssh).is_ok_and(|k| k.key_data() == key.key_data())
 }

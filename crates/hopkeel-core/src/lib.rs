@@ -1,8 +1,11 @@
 pub mod change;
 pub mod crypto;
+pub mod deeplink;
 mod error;
 pub mod export;
 pub mod import;
+pub mod invite;
+pub mod keybundle;
 pub mod keys;
 pub mod keys_install;
 pub mod local;

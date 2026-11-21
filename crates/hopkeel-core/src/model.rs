@@ -28,6 +28,19 @@ impl std::fmt::Display for EntityId {
     }
 }
 
+/// A 26-character ULID; anything else is `InvalidInput`.
+impl std::str::FromStr for EntityId {
+    type Err = crate::CoreError;
+    fn from_str(s: &str) -> Result<Self> {
+        if s.len() != 26 {
+            return Err(crate::CoreError::InvalidInput(format!("not an id: {s:?}")));
+        }
+        Ulid::from_string(s)
+            .map(Self)
+            .map_err(|_| crate::CoreError::InvalidInput(format!("not an id: {s:?}")))
+    }
+}
+
 impl Default for EntityId {
     fn default() -> Self {
         Self::new()

@@ -74,6 +74,9 @@ pub enum CoreError {
     /// This device is not listed in the team vault's members: it is open read-only.
     #[error("this device is not a member of the vault")]
     NotAMember,
+    /// The vault's policy does not let this device make the change (an admin-only action).
+    #[error("not allowed: {0}")]
+    Forbidden(String),
     /// A background task failed (panicked or was cancelled); the text says what it was doing.
     #[error("internal error: {0}")]
     Internal(String),
@@ -109,6 +112,7 @@ impl CoreError {
             CoreError::Unavailable(_) => "Unavailable",
             CoreError::Remote(_) => "Remote",
             CoreError::NotAMember => "NotAMember",
+            CoreError::Forbidden(_) => "Forbidden",
             CoreError::Internal(_) => "Internal",
         }
     }

@@ -2060,6 +2060,156 @@ mod team {
         assert_eq!(marco.remote_tip(), tip);
     }
 
+    /// M3-R20: Priya invites Ana (viewer on prod/); Ana clones with her own git credentials,
+    /// pins the invite's admin fingerprint, and pushes a join request; Priya's next sync matches
+    /// it, approves (member + grant + re-encryption in one change) and deletes the request; Ana's
+    /// next sync makes her a member who can open the prod secret. A wrong-code request is ignored.
+    pub fn invite_round_trip(w: Where, rt: tokio::runtime::Handle) {
+        use hopkeel_core::invite::*;
+        use hopkeel_core::keybundle::KeyBundle;
+        let mut priya = create(&w, &rt);
+        let mut scratch = GitStore::open(&priya.root).unwrap();
+        // Gitea keeps refs across runs: start with no join requests.
+        for (n, _) in priya.remote.fetch_refs(&mut scratch, JOIN_PREFIX).unwrap() {
+            priya.remote.delete_ref(&n).unwrap();
+        }
+        let to = [priya.dev.ks.device_recipient()];
+        let secret = priya
+            .vault
+            .batch(
+                |_| "add api".into(),
+                |v| {
+                    let (s, _) = v.put_secret(SecretString::from("api-pw"), &to)?;
+                    let mut h = host("Api");
+                    h.proxy = Some(hopkeel_core::model::Proxy {
+                        kind: hopkeel_core::model::ProxyKind::Socks5,
+                        host: "proxy.example.com".into(),
+                        port: 1080,
+                        username: None,
+                        password: Some(s),
+                    });
+                    v.put_host(&prod(), h)?;
+                    Ok(s)
+                },
+            )
+            .unwrap();
+        assert_eq!(priya.sync().state, SyncState::UpToDate);
+
+        // Priya's invite: the code is kept only as K(code); the text names the anchor's signer.
+        let code = InviteCode::generate();
+        let head = priya.trust.trusted_head.clone().unwrap();
+        let fu =
+            hopkeel_core::verify::first_use(priya.vault.store().unwrap(), &head, None).unwrap();
+        let admin_fp = fu.anchor_signer.unwrap();
+        let now = 1_900_000_000;
+        let grants = vec![InviteGrant {
+            area: "prod/".into(),
+            level: Level::Viewer,
+        }];
+        let mut invites = vec![Invite::new(priya.vault.id(), &code, grants, now)];
+        let url = match &w {
+            Where::Bare(p) => p.display().to_string(),
+            Where::Gitea => GITEA.to_string(),
+        };
+        let text = invite_text(&url, None, &admin_fp, &code);
+
+        // Ana joins with Marco's git credentials (the admin granted git access).
+        let ana = dev("ana-laptop");
+        let dir = TempDir::new().unwrap();
+        let root = dir.path().join("vault");
+        let r = remote(&w, "marco", &rt);
+        let mut c = clone_remote(&r, &root, Some(&ana.ks.public_key())).unwrap();
+        let other = "SHA256:BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB";
+        assert_eq!(
+            pin_trust(c.vault, &c.first_use, other).unwrap_err().kind(),
+            "Forbidden"
+        );
+        // (The bare remote's URL is a local path, which an invite text refuses: parse it only
+        // over Gitea.)
+        let pinned = match &w {
+            Where::Gitea => parse_invite_text(text.expose_secret()).unwrap().admin_fp,
+            Where::Bare(_) => admin_fp.clone(),
+        };
+        let mut trust = pin_trust(c.vault, &c.first_use, &pinned).unwrap();
+        let o = checkout_trusted(&mut c.store, &mut trust).unwrap();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        let mine = KeyBundle::from_member(&member_of(&ana.ks, &ana.ks)).unwrap();
+        let (name, bytes) = join_request(&mine, &code, now + 60).unwrap();
+        r.push_ref(&c.store, &name, &bytes).unwrap();
+        let eve = dev("eve-laptop");
+        let forged = KeyBundle::from_member(&member_of(&eve.ks, &eve.ks)).unwrap();
+        let (fname, fbytes) = join_request(&forged, &InviteCode::generate(), now + 60).unwrap();
+        r.push_ref(&c.store, &fname, &fbytes).unwrap();
+        drop(c);
+        let (vault, err) =
+            Vault::open_clone(&root, Some(ana.ks.clone()), trust.trusted_head.as_ref()).unwrap();
+        assert!(matches!(err, Some(CoreError::NotAMember)), "{err:?}");
+        let mut ana = Peer {
+            dev: ana,
+            conflicts: dir.path().join("conflicts"),
+            _dir: dir,
+            root,
+            vault,
+            trust,
+            remote: r,
+        };
+
+        // Priya's next sync: one request matches her invite; the forged one is ignored.
+        let refs = priya.remote.fetch_refs(&mut scratch, JOIN_PREFIX).unwrap();
+        assert_eq!(refs.len(), 2);
+        let mut matched = None;
+        for (n, b) in &refs {
+            match match_request(n, b, &invites, now + 120) {
+                Match::Invite(0, req) => matched = Some(req),
+                Match::Ignore => assert_eq!(n, &fname),
+                m => panic!("{m:?}"),
+            }
+        }
+        let req = matched.unwrap();
+        assert_eq!(req.bundle, mine);
+        let rules: Vec<_> = invites[0]
+            .grants
+            .iter()
+            .map(|g| (g.area.clone(), g.level))
+            .collect();
+        let before = priya.head();
+        priya
+            .vault
+            .add_person(&req.bundle, Role::Member, &rules, &|_, _| {})
+            .unwrap();
+        assert_eq!(
+            priya.vault.store().unwrap().parents(&priya.head()).unwrap(),
+            vec![before],
+            "one change"
+        );
+        invites[0].used = true;
+        let o = priya.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 1),
+            "{o:?}"
+        );
+        priya.remote.delete_ref(&req.name).unwrap();
+        // Single use: the same request again is refused (deleted).
+        assert_eq!(
+            match_request(&name, &bytes, &invites, now + 180),
+            Match::Delete
+        );
+        let left = priya.remote.fetch_refs(&mut scratch, JOIN_PREFIX).unwrap();
+        assert_eq!(
+            left.iter().map(|(n, _)| n.clone()).collect::<Vec<_>>(),
+            vec![fname.clone()]
+        );
+        priya.remote.delete_ref(&fname).unwrap();
+
+        // Ana's next sync: she is a member, writable, and can open the prod secret.
+        let o = ana.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(!ana.vault.read_only());
+        let pw = ana.vault.get_secret(secret, &ana.dev.ks).unwrap();
+        assert_eq!(pw.expose_secret(), "api-pw");
+    }
+
     pub fn clone_by_non_member_is_read_only(w: Where, rt: tokio::runtime::Handle) {
         let _priya = create(&w, &rt);
         let (mut ana, err) = join(&w, "marco", dev("ana-laptop"), &rt);
@@ -2155,6 +2305,7 @@ scenario!(
     newer_format_by_sync_turns_read_only,
     newer_format_by_sync_turns_read_only_on_gitea
 );
+scenario!(invite_round_trip, invite_round_trip_over_gitea);
 scenario!(
     clone_by_non_member_is_read_only,
     clone_by_non_member_is_read_only_on_gitea

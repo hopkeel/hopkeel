@@ -9,7 +9,7 @@ mod write;
 
 use std::collections::BTreeMap;
 
-pub(crate) use access::access_toml;
+pub(crate) use access::{access_toml, same_key_text};
 pub use access::{Device, Grant, Level, Member, Policy, Role};
 pub use recipients::{creator_of, readers_of, rotation_list, RotateItem};
 pub(crate) use recipients::{secret_of, Readers};
