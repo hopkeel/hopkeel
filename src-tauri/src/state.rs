@@ -215,11 +215,12 @@ impl Vaults {
         }
     }
 
-    /// The team vaults written locally since the last call (a debounced sync follows a local
-    /// change). A vault seen for the first time only starts being watched.
+    /// The vaults with a remote written locally since the last call (a debounced sync follows a
+    /// local change). A vault seen for the first time only starts being watched.
     pub fn take_changed(&mut self) -> Vec<EntityId> {
         let mut out = vec![];
-        for o in &self.teams {
+        let synced = std::iter::once(&self.personal).filter(|o| o.trust.is_some());
+        for o in synced.chain(&self.teams) {
             let (id, w) = (o.vault.id(), o.vault.writes());
             if self.seen.insert(id, w).is_some_and(|before| before != w) {
                 out.push(id);

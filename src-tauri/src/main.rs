@@ -113,6 +113,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vaults::list_vaults,
             vaults::add_team_vault,
             vaults::create_team_vault,
+            vaults::set_personal_remote,
+            vaults::remove_personal_remote,
             vaults::first_use,
             vaults::trust_first_use,
             vaults::cancel_vault_setup,

@@ -470,7 +470,7 @@ fn summary(u: &Unlocked, o: &OpenVault, reg: &Registry, conflicts: &Path) -> Vau
     let pending =
         engine::pending_conflicts(&conflicts.join(v.id().to_string())).map_or(0, |c| c.len());
     let state = match (&o.last, entry) {
-        _ if personal => SyncStateDto::LocalOnly,
+        _ if personal && entry.is_none() => SyncStateDto::LocalOnly,
         (_, Some(e)) if e.paused => SyncStateDto::Paused,
         (Some(l), _) => (&l.state).into(),
         (None, _) => SyncStateDto::NotSynced,
@@ -548,6 +548,18 @@ impl AppState {
             }
         };
         for e in reg.vaults {
+            // The personal vault's remote: only its trust state; it is never opened as a clone.
+            if e.id == vaults.personal().id() {
+                match TrustState::load(&self.paths.trust, e.id) {
+                    Ok(t) => {
+                        if let Some(o) = vaults.get_mut(e.id) {
+                            o.trust = Some(t);
+                        }
+                    }
+                    Err(err) => log_open_failure("personal remote", &AppError::from(err).kind),
+                }
+                continue;
+            }
             let opened = TrustState::load(&self.paths.trust, e.id)
                 .map_err(AppError::from)
                 .and_then(|trust| {
@@ -1053,6 +1065,155 @@ impl AppState {
         .await
     }
 
+    /// Gives the personal vault a remote (M3 Task 12). The repository must be empty (or hold only
+    /// this vault's own history, left by an attempt that failed after its push): the whole
+    /// history, anchor included, is pushed, the remote is recorded in the registry like a team
+    /// vault's, and the vault then syncs through the sync service. It stays personal: never
+    /// marked a team vault, its team list untouched. A token is sealed here, never returned.
+    pub async fn set_personal_remote(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        form: AddVaultForm,
+    ) -> Result<()> {
+        let (url, signin, ca) = check_form(form)?;
+        let pid = blocking(self, |s| s.with(|u| Ok(u.vaults.personal().id()))).await?;
+        let _run = self
+            .sync
+            .begin(pid)
+            .ok_or_else(|| AppError::new("Busy", "the personal vault is syncing: try again"))?;
+        let has = blocking(self, move |s| {
+            Ok(Registry::load(&s.paths.registry)?.get(pid).is_some())
+        })
+        .await?;
+        if has {
+            return Err(AppError::new(
+                "Conflict",
+                "the personal vault already has a remote",
+            ));
+        }
+        let helper = ApprovedSlot::default();
+        let ctx = self
+            .transport(emitter.clone(), &url, &signin, ca.clone(), true, &helper)
+            .await?;
+        progress(&*emitter, &url, 3, "Pushing the vault");
+        let conflicts = self.conflicts_dir(pid);
+        blocking(self, move |s| {
+            let remote = GitRemote::new(ctx);
+            if !remote.is_empty()? {
+                // A separate handle: fetching writes only objects and the incoming ref.
+                let mut store = GitStore::open(&s.paths.vault)?;
+                let mine = match (remote.fetch(&mut store)?, store.head()?) {
+                    (Some(tip), Some(head)) => store.is_ancestor(&tip, &head)?,
+                    _ => false,
+                };
+                if !mine {
+                    return Err(AppError::new("NotEmpty", "The repository must be empty"));
+                }
+            }
+            s.with(|u| {
+                let keys = u.keys.clone();
+                let mut trust = engine::creator_trust(pid, &*keys);
+                let o = u
+                    .vaults
+                    .get_mut(pid)
+                    .ok_or_else(|| AppError::invalid("unknown vault"))?;
+                // The first push; the trusted head then comes from the remote, as for a new team vault.
+                for _ in 0..2 {
+                    let out = engine::sync(&mut o.vault, &remote, &mut trust, &*keys, &conflicts)?;
+                    if out.state != SyncState::UpToDate {
+                        return Err(AppError::new(
+                            "PushFailed",
+                            format!("the vault was not pushed ({:?})", out.state),
+                        ));
+                    }
+                }
+                if trust.trusted_head.is_none() {
+                    return Err(AppError::new(
+                        "PushFailed",
+                        "the pushed vault did not come back",
+                    ));
+                }
+                let auth = match &signin {
+                    Signin::Agent => Auth::Agent,
+                    Signin::Identity(id) => Auth::Identity { id: *id },
+                    Signin::CredentialHelper => Auth::CredentialHelper,
+                    Signin::Token(t) => {
+                        let r = [keys.device_recipient(), keys.recovery_recipient()];
+                        Auth::Token {
+                            secret: o.vault.put_secret(t.clone(), &r)?.0,
+                        }
+                    }
+                };
+                let saved = trust
+                    .save(&s.paths.trust)
+                    .map_err(AppError::from)
+                    .and_then(|()| {
+                        let mut reg = Registry::load(&s.paths.registry)?;
+                        reg.vaults.push(Entry {
+                            id: pid,
+                            path: s.paths.vault.clone(),
+                            url,
+                            auth: auth.clone(),
+                            ca_pem: ca,
+                            paused: false,
+                        });
+                        reg.save(&s.paths.registry)
+                    });
+                if let Err(e) = saved {
+                    let _ = std::fs::remove_file(s.paths.trust.join(format!("{pid}.toml")));
+                    if let Auth::Token { secret } = auth {
+                        let _ = o.vault.delete_secret(secret);
+                    }
+                    return Err(e);
+                }
+                o.trust = Some(trust);
+                o.last = Some(LastSync {
+                    state: SyncState::UpToDate,
+                    unverified: 0,
+                });
+                o.attention = None;
+                Ok(())
+            })
+        })
+        .await?;
+        guard(&self.helper_creds).insert(pid, helper);
+        Ok(())
+    }
+
+    /// Stops syncing the personal vault (needs `confirm`): its registry remote, sealed token and
+    /// trust file go; the vault and the repository stay as they are.
+    pub fn remove_personal_remote(&self, confirm: bool) -> Result<()> {
+        if !confirm {
+            return Err(AppError::invalid("confirm removing the remote"));
+        }
+        let pid = self.with(|u| Ok(u.vaults.personal().id()))?;
+        let _run = self
+            .sync
+            .begin(pid)
+            .ok_or_else(|| AppError::new("Busy", "the personal vault is syncing: try again"))?;
+        self.with(|u| {
+            let mut reg = Registry::load(&self.paths.registry)?;
+            let e = reg
+                .get(pid)
+                .cloned()
+                .ok_or_else(|| AppError::invalid("the personal vault has no remote"))?;
+            reg.vaults.retain(|e| e.id != pid);
+            reg.save(&self.paths.registry)?;
+            if let Some(o) = u.vaults.get_mut(pid) {
+                o.trust = None;
+                o.last = None;
+                o.attention = None;
+            }
+            if let Auth::Token { secret } = e.auth {
+                u.vaults.personal_mut().delete_secret(secret)?;
+            }
+            Ok(())
+        })?;
+        let _ = std::fs::remove_file(self.paths.trust.join(format!("{pid}.toml")));
+        guard(&self.helper_creds).remove(&pid);
+        Ok(())
+    }
+
     /// Deletes this computer's copy of a team vault, its trust and conflict files, its sealed
     /// token and its line in the personal vault's team list. The remote is never touched.
     /// A vault out for a sync round is marked instead: the round drops it and deletes its files.
@@ -1386,64 +1547,72 @@ impl AppState {
             }
             r => r?,
         };
-        let (at, mut o, keys) = blocking(self, move |s| {
-            s.with(|u| {
-                let (at, o) = u
-                    .vaults
-                    .take(id)
-                    .ok_or_else(|| AppError::new("Removed", "the vault was removed"))?;
-                Ok((at, o, u.keys.clone()))
-            })
-        })
-        .await?;
-        #[cfg(test)]
-        self.park("sync").await;
         let conflicts = self.conflicts_dir(id);
-        let (o, res) = blocking(self, move |s| {
-            let res: Result<_> = (|| {
-                let remote = GitRemote::new(ctx);
-                let trust = o
-                    .trust
-                    .as_mut()
-                    .ok_or_else(|| AppError::invalid("not a team vault"))?;
-                if op == Op::PushMine {
-                    match engine::push_my_version(&mut o.vault, &remote, trust)? {
-                        PushOutcome::Pushed => trust.save(&s.paths.trust)?,
-                        PushOutcome::RemoteAhead => {
-                            return Err(AppError::new(
-                                "Conflict",
-                                "the remote changed meanwhile: sync, then look again",
-                            ))
-                        }
-                        PushOutcome::Rejected(m) => return Err(AppError::new("PushFailed", m)),
-                    }
-                }
-                let out = engine::sync(&mut o.vault, &remote, trust, &*keys, &conflicts)?;
-                trust.save(&s.paths.trust)?;
-                Ok(out)
-            })();
-            Ok((o, res))
+        let personal = blocking(self, move |s| {
+            s.with(|u| Ok(u.vaults.personal().id() == id))
         })
         .await?;
-        let mut o = o;
-        if let Ok(out) = &res {
-            o.last = Some(LastSync {
-                state: out.state.clone(),
-                unverified: out.unverified.len(),
-            });
-        }
-        // Back in its place even after a failed round; `with` reconciles ids on the way out.
-        // Removed while out: dropped, and its files go (the round may have rewritten its trust).
-        let path = o.path.clone();
-        let back = blocking(self, move |s| s.with(|u| u.vaults.put_back(at, o))).await?;
-        if !back {
+        let res = if personal {
+            // shortcut: the personal vault cannot leave `Vaults` (every connection reads its pins
+            // and identities), so its round holds the state lock across fetch and push, bounded by
+            // the transports' idle timeout; split the engine's network steps out if that stalls.
             blocking(self, move |s| {
-                s.delete_files(id, &path);
-                Ok(())
+                s.with(|u| {
+                    let keys = u.keys.clone();
+                    let o = u
+                        .vaults
+                        .get_mut(id)
+                        .ok_or_else(|| AppError::invalid("unknown vault"))?;
+                    let res = engine_round(s, o, &keys, &GitRemote::new(ctx), op, &conflicts);
+                    if let Ok(out) = &res {
+                        o.last = Some(LastSync {
+                            state: out.state.clone(),
+                            unverified: out.unverified.len(),
+                        });
+                    }
+                    Ok(res)
+                })
+            })
+            .await?
+        } else {
+            let (at, o, keys) = blocking(self, move |s| {
+                s.with(|u| {
+                    let (at, o) = u
+                        .vaults
+                        .take(id)
+                        .ok_or_else(|| AppError::new("Removed", "the vault was removed"))?;
+                    Ok((at, o, u.keys.clone()))
+                })
             })
             .await?;
-            return Err(AppError::new("Removed", "the vault was removed"));
-        }
+            #[cfg(test)]
+            self.park("sync").await;
+            let (mut o, res) = blocking(self, move |s| {
+                let mut o = o;
+                let res = engine_round(s, &mut o, &keys, &GitRemote::new(ctx), op, &conflicts);
+                Ok((o, res))
+            })
+            .await?;
+            if let Ok(out) = &res {
+                o.last = Some(LastSync {
+                    state: out.state.clone(),
+                    unverified: out.unverified.len(),
+                });
+            }
+            // Back in its place even after a failed round; `with` reconciles ids on the way out.
+            // Removed while out: dropped, and its files go (the round may have rewritten its trust).
+            let path = o.path.clone();
+            let back = blocking(self, move |s| s.with(|u| u.vaults.put_back(at, o))).await?;
+            if !back {
+                blocking(self, move |s| {
+                    s.delete_files(id, &path);
+                    Ok(())
+                })
+                .await?;
+                return Err(AppError::new("Removed", "the vault was removed"));
+            }
+            res
+        };
         // A held credential the server refused is forgotten: the next round asks to sign in.
         if matches!(&res, Err(e) if e.kind == "AuthFailed") && op == Op::Background {
             *guard(&helper) = None;
@@ -1454,6 +1623,37 @@ impl AppState {
             applied: n(out.applied.len()),
         })
     }
+}
+
+/// The engine's part of a round for `o` (its trust saved after): "Push my version" first when
+/// asked (M3-R11), then a sync.
+fn engine_round(
+    s: &AppState,
+    o: &mut OpenVault,
+    keys: &KeyStore,
+    remote: &GitRemote,
+    op: Op,
+    conflicts: &Path,
+) -> Result<engine::SyncOutcome> {
+    let trust = o
+        .trust
+        .as_mut()
+        .ok_or_else(|| AppError::new("Removed", "the vault has no remote"))?;
+    if op == Op::PushMine {
+        match engine::push_my_version(&mut o.vault, remote, trust)? {
+            PushOutcome::Pushed => trust.save(&s.paths.trust)?,
+            PushOutcome::RemoteAhead => {
+                return Err(AppError::new(
+                    "Conflict",
+                    "the remote changed meanwhile: sync, then look again",
+                ))
+            }
+            PushOutcome::Rejected(m) => return Err(AppError::new("PushFailed", m)),
+        }
+    }
+    let out = engine::sync(&mut o.vault, remote, trust, keys, conflicts)?;
+    trust.save(&s.paths.trust)?;
+    Ok(out)
 }
 
 /// What a sync round ended with.
@@ -1531,6 +1731,26 @@ pub async fn create_team_vault(
     state.inner().create_team_vault(emitter, name, form).await
 }
 
+/// Gives the personal vault a remote: refuses a non-empty repository, pushes the whole history
+/// and syncs from then on. Progress arrives as `VAULT_EVENT`.
+#[tauri::command]
+#[specta::specta]
+pub async fn set_personal_remote(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    form: AddVaultForm,
+) -> Result<()> {
+    let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
+    state.inner().set_personal_remote(emitter, form).await
+}
+
+/// Stops syncing the personal vault; the vault and the repository are kept.
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_personal_remote(state: State<'_, Arc<AppState>>, confirm: bool) -> Result<()> {
+    blocking(state.inner(), move |s| s.remove_personal_remote(confirm)).await
+}
+
 #[tauri::command]
 #[specta::specta]
 pub async fn first_use(state: State<'_, Arc<AppState>>, vault_id: String) -> Result<FirstUseDto> {
@@ -1591,6 +1811,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::commands::hosts::HostForm;
     use crate::state::test_support::{pv, unlocked, Recorder};
+    use hopkeel_core::verify::TrustState;
 
     pub(crate) fn emitter() -> Arc<dyn Emitter> {
         Arc::new(Recorder(Mutex::default()))
@@ -2275,5 +2496,207 @@ pub(crate) mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    fn git_out(dir: &str, args: &[&str]) -> String {
+        let out = std::process::Command::new("git")
+            .arg("--git-dir")
+            .arg(dir)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    }
+
+    fn personal_head(s: &AppState) -> String {
+        s.with(|u| Ok(u.vaults.personal().store().unwrap().head()?.unwrap().0))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn personal_remote_refuses_non_empty_repo() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        s.create_team_vault(emitter(), "Platform team".into(), form(&url))
+            .await
+            .unwrap();
+        let before = commits(&s);
+        let mut f = form(&url);
+        f.auth = AuthDto::Token;
+        f.token = Some("never-saved".into());
+        let e = s.set_personal_remote(emitter(), f).await.unwrap_err();
+        assert_eq!(e.kind, "NotEmpty", "{e:?}");
+        assert_eq!(e.message, "The repository must be empty");
+        let listed = s.list_vaults().unwrap();
+        assert_eq!(listed[0].remote, None);
+        assert_eq!(listed[0].state, SyncStateDto::LocalOnly);
+        assert_eq!(commits(&s), before, "no token sealed");
+        let pid = parse_id(&pv(&s)).unwrap();
+        assert!(Registry::load(&s.paths.registry)
+            .unwrap()
+            .get(pid)
+            .is_none());
+        assert!(!s.paths.trust.join(format!("{pid}.toml")).exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn first_push_sends_history_and_starts_sync() {
+        use crate::sync_service::{round, Op};
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        s.save_host(host(&pv(&s), "db")).unwrap();
+        let pid = parse_id(&pv(&s)).unwrap();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        // The whole history, anchor included, is on the remote.
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
+        let log = git_out(&url, &["log", "--format=%s", "main"]);
+        assert!(log.contains("vault: anchor"), "{log}");
+        assert_eq!(
+            git_out(&url, &["rev-list", "--count", "main"]),
+            commits(&s).to_string()
+        );
+        let me = &s.list_vaults().unwrap()[0];
+        assert_eq!(
+            (me.role, me.remote.as_deref(), &me.state, me.read_only),
+            (
+                VaultRole::Owner,
+                Some(url.as_str()),
+                &SyncStateDto::UpToDate,
+                false
+            )
+        );
+        // Recorded like a team vault, but its own team list is untouched.
+        let e = Registry::load(&s.paths.registry).unwrap().get(pid).cloned();
+        assert_eq!(e.map(|e| (e.url, e.auth)), Some((url.clone(), Auth::Agent)));
+        assert!(s
+            .with(|u| Ok(u.vaults.personal().team_list()?))
+            .unwrap()
+            .is_empty());
+        // A second device-like clone verifies it from the anchor on.
+        let ctx = s
+            .transport(
+                emitter(),
+                &url,
+                &Signin::Agent,
+                None,
+                true,
+                &ApprovedSlot::default(),
+            )
+            .await
+            .unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let dir = other.path().join("clone");
+        let (head, unverified) = tokio::task::spawn_blocking(move || {
+            let c = engine::clone_remote(&GitRemote::new(ctx), &dir, None).unwrap();
+            assert_eq!(c.vault, pid);
+            assert!(c.first_use.anchor_signer.is_some());
+            let mut store = c.store;
+            let mut trust = TrustState::new(pid);
+            trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
+            let out = engine::checkout_trusted(&mut store, &mut trust).unwrap();
+            (store.head().unwrap().unwrap().0, out.unverified.len())
+        })
+        .await
+        .unwrap();
+        assert_eq!((head, unverified), (personal_head(&s), 0));
+        // From then on it syncs like any vault: a local change is noticed and pushed by a round.
+        s.with(|u| Ok(u.vaults.take_changed())).unwrap();
+        s.save_host(host(&pv(&s), "web")).unwrap();
+        assert!(s
+            .with(|u| Ok(u.vaults.take_changed()))
+            .unwrap()
+            .contains(&pid));
+        let st = round(&s, emitter(), pid, Op::Background).await.unwrap();
+        assert_eq!(st, SyncStateDto::UpToDate);
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn remove_personal_remote_stops_sync_keeps_data() {
+        use crate::sync_service::{round, Op};
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let pid = parse_id(&pv(&s)).unwrap();
+        const TOKEN: &str = "personal-remote-token";
+        let mut f = form(&url);
+        f.auth = AuthDto::Token;
+        f.token = Some(TOKEN.into());
+        s.set_personal_remote(emitter(), f).await.unwrap();
+        let reg = Registry::load(&s.paths.registry).unwrap();
+        let Some(Auth::Token { secret }) = reg.get(pid).map(|e| e.auth.clone()) else {
+            panic!("token sealed");
+        };
+        assert!(!serde_json::to_string(&s.list_vaults().unwrap())
+            .unwrap()
+            .contains(TOKEN));
+        assert!(!std::fs::read_to_string(&s.paths.registry)
+            .unwrap()
+            .contains(TOKEN));
+        s.save_host(host(&pv(&s), "db")).unwrap();
+        let pushed = git_out(&url, &["rev-parse", "main"]);
+        assert_eq!(
+            s.remove_personal_remote(false).unwrap_err().kind,
+            "InvalidInput"
+        );
+        s.remove_personal_remote(true).unwrap();
+        let me = &s.list_vaults().unwrap()[0];
+        assert_eq!(
+            (me.remote.as_ref(), &me.state),
+            (None, &SyncStateDto::LocalOnly)
+        );
+        assert!(Registry::load(&s.paths.registry)
+            .unwrap()
+            .get(pid)
+            .is_none());
+        assert!(!s.paths.trust.join(format!("{pid}.toml")).exists());
+        assert!(s
+            .with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys).is_err()))
+            .unwrap());
+        // Local data kept; the repository untouched, and no more rounds reach it.
+        assert!(s
+            .with(|u| Ok(u.vaults.personal().hosts().any(|(_, h)| h.label == "db")))
+            .unwrap());
+        assert!(round(&s, emitter(), pid, Op::SyncNow).await.is_err());
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), pushed);
+        assert!(!s
+            .with(|u| Ok(u.vaults.take_changed()))
+            .unwrap()
+            .contains(&pid));
+        assert_eq!(
+            s.remove_personal_remote(true).unwrap_err().kind,
+            "InvalidInput"
+        );
+        // The same repository again: it holds only this vault's own history, so it is taken back.
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn personal_vault_never_turns_read_only_from_membership_after_remote() {
+        use crate::sync_service::{round, Op};
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let pid = parse_id(&pv(&s)).unwrap();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        // Reopened at unlock from the registry: still personal, never a team clone.
+        s.lock().await.unwrap();
+        s.unlock("correct horse battery".into()).unwrap();
+        assert!(!GitStore::open(&s.paths.vault).unwrap().is_team().unwrap());
+        let st = round(&s, emitter(), pid, Op::Background).await.unwrap();
+        assert_eq!(st, SyncStateDto::UpToDate);
+        s.with(|u| {
+            let o = u.vaults.get(pid).unwrap();
+            assert!(!o.vault.is_team() && !o.vault.read_only());
+            assert!(o.trust.is_some(), "it keeps syncing after unlock");
+            Ok(())
+        })
+        .unwrap();
+        assert!(!GitStore::open(&s.paths.vault).unwrap().is_team().unwrap());
+        assert!(!s.list_vaults().unwrap()[0].read_only);
+        s.save_host(host(&pv(&s), "after")).unwrap();
+        let st = round(&s, emitter(), pid, Op::SyncNow).await.unwrap();
+        assert_eq!(st, SyncStateDto::UpToDate);
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
     }
 }

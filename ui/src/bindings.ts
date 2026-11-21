@@ -175,6 +175,13 @@ export const commands = {
 	addTeamVault: (form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<FirstUseDto>("add_team_vault", { form }, options),
 	/**  Creates a team vault in an empty repository: progress arrives as `VAULT_EVENT`. */
 	createTeamVault: (name: string, form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto>("create_team_vault", { name, form }, options),
+	/**
+	 *  Gives the personal vault a remote: refuses a non-empty repository, pushes the whole history
+	 *  and syncs from then on. Progress arrives as `VAULT_EVENT`.
+	 */
+	setPersonalRemote: (form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_personal_remote", { form }, options),
+	/**  Stops syncing the personal vault; the vault and the repository are kept. */
+	removePersonalRemote: (confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("remove_personal_remote", { confirm }, options),
 	firstUse: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<FirstUseDto>("first_use", { vaultId }, options),
 	trustFirstUse: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto>("trust_first_use", { vaultId }, options),
 	cancelVaultSetup: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_vault_setup", { vaultId }, options),

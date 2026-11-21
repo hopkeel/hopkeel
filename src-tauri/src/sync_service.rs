@@ -354,7 +354,7 @@ pub async fn round(
     res.map(|r| r.state)
 }
 
-/// Starts a background round for every team vault due one. Never waits: a busy state lock skips
+/// Starts a background round for every vault with a remote due one. Never waits: a busy state lock skips
 /// this tick (the next one comes in a second).
 pub fn tick(s: &Arc<AppState>, emitter: &Arc<dyn Emitter>, t: Trigger) {
     let mut inner = match s.inner.try_lock() {
@@ -367,7 +367,13 @@ pub fn tick(s: &Arc<AppState>, emitter: &Arc<dyn Emitter>, t: Trigger) {
         s.sync.reset();
         return;
     };
-    let ids: Vec<EntityId> = u.vaults.iter().skip(1).map(|o| o.vault.id()).collect();
+    // Every vault with a remote: the team vaults, and the personal one once it has one.
+    let ids: Vec<EntityId> = u
+        .vaults
+        .iter()
+        .filter(|o| o.trust.is_some())
+        .map(|o| o.vault.id())
+        .collect();
     let changed = u.vaults.take_changed();
     drop(inner);
     for id in s.sync.due(&ids, &changed, Instant::now(), t) {

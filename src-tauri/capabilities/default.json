@@ -110,6 +110,8 @@
     "allow-list-vaults",
     "allow-add-team-vault",
     "allow-create-team-vault",
+    "allow-set-personal-remote",
+    "allow-remove-personal-remote",
     "allow-first-use",
     "allow-trust-first-use",
     "allow-cancel-vault-setup",

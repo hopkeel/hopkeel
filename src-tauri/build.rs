@@ -96,6 +96,8 @@ const COMMANDS: &[&str] = &[
     "list_vaults",
     "add_team_vault",
     "create_team_vault",
+    "set_personal_remote",
+    "remove_personal_remote",
     "first_use",
     "trust_first_use",
     "cancel_vault_setup",
