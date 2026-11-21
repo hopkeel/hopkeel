@@ -917,7 +917,8 @@ mod team {
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         assert_eq!(trust.trusted_head.as_ref(), Some(&c.tip));
         drop(c);
-        let (vault, err) = Vault::open_clone(&root, Some(d.ks.clone())).unwrap();
+        let (vault, err) =
+            Vault::open_clone(&root, Some(d.ks.clone()), trust.trusted_head.as_ref()).unwrap();
         (
             Peer {
                 dev: d,

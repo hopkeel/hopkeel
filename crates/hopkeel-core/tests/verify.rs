@@ -1081,6 +1081,8 @@ fn first_use_reports_anchor_and_tip_admins_and_me() {
     assert_eq!(got, want);
     assert!(f.admins.iter().all(|a| a.2.starts_with("SHA256:")));
     assert_eq!(f.me, Some((Role::Member, "Staging".to_string())));
+    // The admin device whose signature on the anchor the TOFU pin checks.
+    assert_eq!(f.anchor_signer, Some(fp(&w.admin)));
     assert_eq!(first_use(&w.store, &promote, None).unwrap().me, None);
 }
 

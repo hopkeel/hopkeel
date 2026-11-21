@@ -29,11 +29,36 @@ pub struct LoadError {
 }
 
 // Strictness for major 1 is enforced in `open`; a newer major may add keys.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 struct Meta {
     id: EntityId,
     name: String,
     format_version: String,
+}
+
+/// Where the personal vault lists this person's team vaults (M3-R13).
+pub const TEAM_LIST_FILE: &str = ".hopkeel/vaults.toml";
+
+/// One team vault as the personal vault lists it, so this person's other devices can find it
+/// (M3-R13). Never a token, a secret or a local path; a CA certificate is public.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TeamListing {
+    pub id: EntityId,
+    pub name: String,
+    pub url: String,
+    /// `agent`, `identity`, `credential_helper` or `token`: which sign-in to ask for, not the
+    /// credential itself.
+    pub auth_kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca_pem: Option<String>,
+}
+
+#[derive(Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct TeamList {
+    #[serde(default, rename = "vault")]
+    vaults: Vec<TeamListing>,
 }
 
 /// Common surface the generic store needs from every entity type.
@@ -443,18 +468,26 @@ impl Vault {
     }
 
     /// Open a cloned team vault (its trusted head already checked out). Never anchors and never
-    /// makes a repo. When the tree's members do not list `signer`'s device (or there is no
-    /// signer) the vault opens read-only and `CoreError::NotAMember` comes back beside it.
+    /// makes a repo. Membership is read at `trusted_head` (the trust state's), not the working
+    /// tree, which can still list a device the trusted history has since removed; None (a creator
+    /// whose first push has not happened yet) reads the working tree. When those members do not
+    /// list `signer`'s device (or there is no signer) the vault opens read-only and
+    /// `CoreError::NotAMember` comes back beside it.
     pub fn open_clone(
         root: &Path,
         signer: Option<Arc<dyn Signer + Send + Sync>>,
+        trusted_head: Option<&ChangeId>,
     ) -> Result<(Vault, Option<CoreError>)> {
         GitStore::open(root)?.mark_team()?;
         let mut v = Vault::open(root, signer)?;
-        if v.signer
-            .as_ref()
-            .is_some_and(|s| is_member(&v.policy, &**s))
-        {
+        let at_head = match (trusted_head, v.store()) {
+            (Some(h), Some(store)) => {
+                Some(Policy::load(&crate::verify::At { store, at: Some(h) })?)
+            }
+            _ => None,
+        };
+        let policy = at_head.as_ref().unwrap_or(&v.policy);
+        if v.signer.as_ref().is_some_and(|s| is_member(policy, &**s)) {
             return Ok((v, None));
         }
         v.guard.read_only = true;
@@ -574,6 +607,55 @@ impl Vault {
                 });
             }
         }
+    }
+
+    /// The team vaults listed in [`TEAM_LIST_FILE`]; empty when there is none.
+    pub fn team_list(&self) -> Result<Vec<TeamListing>> {
+        let rel = Path::new(TEAM_LIST_FILE);
+        if !self.guard.occupied(rel) {
+            return Ok(vec![]);
+        }
+        let text = String::from_utf8(self.guard.read(rel)?)
+            .map_err(|_| CoreError::Parse(format!("{TEAM_LIST_FILE} is not UTF-8")))?;
+        Ok(toml::from_str::<TeamList>(&text)?.vaults)
+    }
+
+    /// Replace [`TEAM_LIST_FILE`] with `list` and commit it (joins an open batch).
+    pub fn put_team_list(&mut self, list: &[TeamListing]) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let rel = PathBuf::from(TEAM_LIST_FILE);
+        let body = toml::to_string(&TeamList {
+            vaults: list.to_vec(),
+        })
+        .map_err(|e| CoreError::Parse(e.to_string()))?;
+        self.guard.write(&rel, body)?;
+        self.commit(
+            "vaults",
+            "update",
+            vec![rel],
+            Some("team vault list".into()),
+        )
+    }
+
+    /// Rename the vault (its `vault.toml` name) and commit it. In a team vault only an admin's
+    /// change to `.hopkeel/` verifies, so the caller checks the role first.
+    pub fn rename(&mut self, name: &str) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let name = name.trim();
+        if name.is_empty() || name.chars().count() > 100 || name.chars().any(char::is_control) {
+            return Err(CoreError::InvalidInput(
+                "a vault name is 1 to 100 characters, with no control characters".into(),
+            ));
+        }
+        let meta = Meta {
+            name: name.to_owned(),
+            ..self.meta.clone()
+        };
+        let rel = PathBuf::from(META_FILE);
+        let body = toml::to_string(&meta).map_err(|e| CoreError::Parse(e.to_string()))?;
+        self.guard.write(&rel, body)?;
+        self.meta = meta;
+        self.commit("vault", "rename", vec![rel], Some(name.to_owned()))
     }
 
     /// Write `.hopkeel/members/<slug>.toml` and commit it.
@@ -1189,6 +1271,28 @@ impl Vault {
     /// Each segment of `f` that names no folder yet is a new name, so it must pass
     /// `validate_new_segment` and must not differ only in case from a folder that exists; folders
     /// already in the vault keep whatever names they have.
+    /// A new folder segment in a team vault where this device is not an admin must be ASCII:
+    /// the team write rule (`policy::may_write`) refuses a non-admin any new path with a non-ASCII
+    /// segment, so it is refused here up front, not left for every other device to reject.
+    fn check_team_name(&self, seg: &str) -> Result<()> {
+        if !self.team || seg.is_ascii() {
+            return Ok(());
+        }
+        let admin = self.signer.as_ref().is_some_and(|s| {
+            self.policy
+                .device_by_key(&s.public_key())
+                .is_some_and(|(m, d)| {
+                    m.role == Role::Admin && m.id == s.person() && d.id == s.device()
+                })
+        });
+        if admin {
+            return Ok(());
+        }
+        Err(CoreError::InvalidInput(format!(
+            "{seg:?}: in a team vault only an admin can add a folder whose name is not plain ASCII"
+        )))
+    }
+
     pub fn check_new_folder(&self, f: &FolderPath) -> Result<()> {
         let segs = f.segments();
         for i in 0..segs.len() {
@@ -1197,6 +1301,7 @@ impl Vault {
                 || self.folders.keys().any(|g| g.segments().starts_with(pre));
             if !exists {
                 validate_new_segment(&segs[i])?;
+                self.check_team_name(&segs[i])?;
                 // On a case-insensitive file system `Prod` and `prod` are one folder.
                 let p = FolderPath::new(pre.to_vec())?;
                 let mut all = self.hosts().map(|(g, _)| g).chain(self.folders.keys());
@@ -1256,6 +1361,7 @@ impl Vault {
             .last()
             .ok_or_else(|| CoreError::Conflict("the top level cannot be moved".into()))?;
         self.check_new_folder(to_parent)?;
+        self.check_team_name(name)?;
         if to_parent.segments().starts_with(from.segments()) {
             return Err(CoreError::Conflict(format!(
                 "{} is inside {}",
@@ -1280,6 +1386,7 @@ impl Vault {
             return Ok(vec![]);
         }
         validate_new_segment(name)?;
+        self.check_team_name(name)?;
         let old = from.segments().last().map(|n| n.to_lowercase());
         if old != Some(name.to_lowercase()) {
             return self.relocate_folder(from, &to, "rename");

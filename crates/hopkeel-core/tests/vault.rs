@@ -2619,3 +2619,110 @@ fn an_id_reused_across_kinds_is_refused() {
         .iter()
         .any(|e| e.reason.starts_with("sneaky: id already used by")));
 }
+
+// --- M3 Task 10a: opening clones, team folder names, the team-vault list ---
+
+mod team_open {
+    use super::*;
+    use hopkeel_core::change::Signer;
+    use hopkeel_core::crypto::KeyStore;
+    use hopkeel_core::policy::{Device, Member, Role};
+    use hopkeel_core::vault::TeamListing;
+    use hopkeel_core::CoreError;
+    use secrecy::SecretString;
+    use std::sync::Arc;
+
+    fn keys(name: &str) -> (TempDir, Arc<KeyStore>) {
+        let d = TempDir::new().unwrap();
+        let (ks, _rk) =
+            KeyStore::create_with_work_factor(d.path(), &SecretString::from("p"), name, 1).unwrap();
+        (d, Arc::new(ks))
+    }
+
+    fn member_of(ks: &KeyStore, by: &KeyStore) -> Member {
+        Member {
+            id: ks.person(),
+            slug: ks.person().to_string(),
+            name: ks.device_name().to_owned(),
+            role: Role::Member,
+            recovery: ks.recovery_recipient().to_string(),
+            devices: vec![Device {
+                id: ks.device(),
+                name: ks.device_name().to_owned(),
+                age: ks.age_recipient().to_string(),
+                ssh: ks.public_key().to_openssh().unwrap(),
+                added: 1,
+                added_by: Some(by.device()),
+            }],
+        }
+    }
+
+    /// A team vault by `admin` that adds `marco` as a member: (dir, head before, head after).
+    fn with_marco(
+        admin: &Arc<KeyStore>,
+        marco: &KeyStore,
+    ) -> (
+        TempDir,
+        hopkeel_core::store::ChangeId,
+        hopkeel_core::store::ChangeId,
+    ) {
+        let d = TempDir::new().unwrap();
+        let mut v =
+            Vault::create_team(d.path(), "team", admin.clone(), &admin.recovery_recipient())
+                .unwrap();
+        let before = v.store().unwrap().head().unwrap().unwrap();
+        v.put_members(&member_of(marco, admin)).unwrap();
+        let after = v.store().unwrap().head().unwrap().unwrap();
+        (d, before, after)
+    }
+
+    #[test]
+    fn open_clone_checks_membership_at_the_trusted_head() {
+        let (_ka, admin) = keys("admin");
+        let (_km, marco) = keys("marco");
+        let (d, before, after) = with_marco(&admin, &marco);
+        // The working tree lists marco, but the trusted head does not (he was removed, or the
+        // change adding him is not trusted): read-only, after a restart too.
+        let (v, err) = Vault::open_clone(d.path(), Some(marco.clone()), Some(&before)).unwrap();
+        assert!(matches!(err, Some(CoreError::NotAMember)), "{err:?}");
+        assert!(v.read_only());
+        let (v, err) = Vault::open_clone(d.path(), Some(marco.clone()), Some(&after)).unwrap();
+        assert!(err.is_none(), "{err:?}");
+        assert!(!v.read_only());
+    }
+
+    #[test]
+    fn a_non_admin_cannot_start_a_non_ascii_folder_in_a_team_vault() {
+        let (_ka, admin) = keys("admin");
+        let (_km, marco) = keys("marco");
+        let (d, _, after) = with_marco(&admin, &marco);
+        let (v, _) = Vault::open_clone(d.path(), Some(marco.clone()), Some(&after)).unwrap();
+        let e = v.check_new_folder(&folder(&["prod", "café"])).unwrap_err();
+        assert!(matches!(e, CoreError::InvalidInput(_)), "{e:?}");
+        assert!(e.to_string().contains("ASCII"), "{e}");
+        assert!(v.check_new_folder(&folder(&["prod", "cafe"])).is_ok());
+        // An admin may (the write rule lets admins through); personal vaults are not affected.
+        let (v, _) = Vault::open_clone(d.path(), Some(admin.clone()), Some(&after)).unwrap();
+        assert!(v.check_new_folder(&folder(&["prod", "café"])).is_ok());
+        let (_dp, p) = new_vault();
+        assert!(p.check_new_folder(&folder(&["café"])).is_ok());
+    }
+
+    #[test]
+    fn the_team_vault_list_round_trips_in_the_personal_vault() {
+        let (dp, mut p) = new_vault();
+        assert!(p.team_list().unwrap().is_empty());
+        let l = TeamListing {
+            id: EntityId::new(),
+            name: "Platform team".into(),
+            url: "git@git.example.com:platform/vault.git".into(),
+            auth_kind: "agent".into(),
+            ca_pem: None,
+        };
+        p.put_team_list(std::slice::from_ref(&l)).unwrap();
+        assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
+        let p = reopen(&dp);
+        assert_eq!(p.team_list().unwrap(), vec![l]);
+        assert!(p.load_errors().is_empty());
+    }
+}

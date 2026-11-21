@@ -589,6 +589,9 @@ pub struct FirstUse {
     pub admins: Vec<(String, String, String)>,
     /// This device's role and person name, when the tip's policy lists `me`.
     pub me: Option<(Role, String)>,
+    /// The `SHA256:` fingerprint of the admin device that signed the anchor: the key the TOFU pin
+    /// is checked against. None when the anchor's signer is not a device its own tree lists.
+    pub anchor_signer: Option<String>,
 }
 
 /// What to show for trust on first use: the admins at the newest genesis anchor in `tip`'s
@@ -622,8 +625,18 @@ pub fn first_use(
     let anchor = anchor.ok_or_else(|| CoreError::NotFound("vault has no anchor".into()))?;
     let at = |c: &ChangeId| Policy::load(&At { store, at: Some(c) });
     let tip_policy = at(tip)?;
+    let anchor_policy = at(&anchor)?;
+    // The same lookup `advance` pins against: the signer's device in the anchor's own tree.
+    let anchor_signer = match extract(&store.message(&anchor)?) {
+        Some(Ok(s)) => anchor_policy
+            .member(s.manifest.person)
+            .and_then(|m| m.devices.iter().find(|d| d.id == s.manifest.device))
+            .and_then(|d| ssh_key::PublicKey::from_openssh(&d.ssh).ok())
+            .map(|k| k.fingerprint(HashAlg::Sha256).to_string()),
+        _ => None,
+    };
     let mut admins = BTreeSet::new();
-    for p in [&at(&anchor)?, &tip_policy] {
+    for p in [&anchor_policy, &tip_policy] {
         for m in p.members.iter().filter(|m| m.role == Role::Admin) {
             for d in &m.devices {
                 if let Ok(k) = ssh_key::PublicKey::from_openssh(&d.ssh) {
@@ -642,5 +655,6 @@ pub fn first_use(
     Ok(FirstUse {
         admins: admins.into_iter().collect(),
         me,
+        anchor_signer,
     })
 }
