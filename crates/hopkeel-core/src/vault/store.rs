@@ -578,8 +578,11 @@ impl Vault {
                 return Err(e);
             }
         };
-        paths.extend(more);
+        paths.extend(more.iter().cloned());
         let id = self.record(Kind::Change, &paths, None, summary);
+        if id.is_err() {
+            self.undo_resealed(&more, &paths[..1]);
+        }
         self.sealed.clear();
         let id = id?;
         self.reload()?;
@@ -1045,20 +1048,24 @@ impl Vault {
             reason = "callers pass the paths a put or delete just wrote, never none"
         )]
         let subject = detail.unwrap_or_else(|| subject(paths.last().expect("a change has a path")));
-        let mut all = paths.clone();
-        match self.reseal_for(&paths) {
-            Ok(more) => all.extend(more),
+        let more = match self.reseal_for(&paths) {
+            Ok(more) => more,
             Err(e) => {
                 self.undo(&paths);
                 return Err(e);
             }
-        }
+        };
+        let mut all = paths.clone();
+        all.extend(more.iter().cloned());
         let res = self.record(
             Kind::Change,
             &all,
             None,
             &format!("{kind}: {verb} {subject}"),
         );
+        if res.is_err() {
+            self.undo_resealed(&more, &paths);
+        }
         self.sealed.clear();
         res?;
         Ok(paths)
@@ -1120,13 +1127,15 @@ impl Vault {
             }
         };
         // Who may read each secret is settled only now, with every file of the batch written.
-        match self.reseal_for(&paths) {
-            Ok(more) => paths.extend(more),
+        let more = match self.reseal_for(&paths) {
+            Ok(more) => more,
             Err(e) => {
                 self.undo(&paths);
                 return Err(e);
             }
-        }
+        };
+        let mine = paths.clone();
+        paths.extend(more.iter().cloned());
         let mut seen = std::collections::HashSet::new();
         paths.retain(|p| seen.insert(p.clone()));
         let res = if paths.is_empty() {
@@ -1135,6 +1144,9 @@ impl Vault {
             self.record(Kind::Change, &paths, None, &message(&out))
                 .map(|_| ())
         };
+        if res.is_err() {
+            self.undo_resealed(&more, &mine);
+        }
         self.sealed.clear();
         res?;
         Ok(out)

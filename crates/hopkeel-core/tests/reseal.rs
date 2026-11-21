@@ -2,13 +2,14 @@
 #![cfg(test)]
 
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use hopkeel_core::change::Signer;
 use hopkeel_core::crypto::KeyStore;
 use hopkeel_core::model::*;
 use hopkeel_core::policy::{rotation_list, Device, Grant, Level, Member, Policy, Role};
-use hopkeel_core::store::ChangeId;
+use hopkeel_core::store::{ChangeId, VaultStore};
 use hopkeel_core::sync::creator_trust;
 use hopkeel_core::vault::Vault;
 use hopkeel_core::verify::advance;
@@ -435,15 +436,15 @@ fn change_requiring_unreadable_reseal_is_refused_up_front() {
     let (mut v, err) =
         Vault::open_clone(t.d.path(), Some(t.ana.ks.clone()), Some(&trusted)).unwrap();
     assert!(err.is_none(), "{err:?}");
-    // Ana edits staging/ but can't read db-admin's password: a staging host jumping through Web
-    // would widen who reads it, and she can't re-seal it.
+    // Ana edits staging/ but not prod/: a staging host jumping through Web would widen who reads
+    // db-admin's password, and peers would refuse her re-sealing it (checked before any opening).
     let mut h = host("Hop", None);
     h.jump = Some(vec![t.web.id]);
     let files_before = std::fs::read_dir(t.d.path().join("hosts")).unwrap().count();
     let e = v.put_host(&folder(&["staging"]), h.clone()).unwrap_err();
     assert!(
         e.to_string()
-            .contains("Only an admin or someone who can read db-admin"),
+            .contains("Only an admin or an editor of every folder using db-admin"),
         "{e}"
     );
     // Nothing changed: no change, no file left behind, nothing in memory.
@@ -470,6 +471,43 @@ fn change_requiring_unreadable_reseal_is_refused_up_front() {
     // A change that needs no re-seal still goes through.
     v.put_host(&folder(&["staging"]), host("Fine", None))
         .unwrap();
+}
+
+#[test]
+fn reseal_this_device_cannot_open_is_refused() {
+    let mut t = team();
+    t.v.put_access(&[
+        grant(&t.marco.ks, "prod/", Level::Editor),
+        grant(&t.marco.ks, "staging/", Level::Editor),
+        grant(&t.ana.ks, "staging/", Level::Viewer),
+    ])
+    .unwrap();
+    drop(t.v);
+    // A stale version only Priya can open (written by hand, outside Hopkeel).
+    let rel = secret_path(t.secret);
+    let blob = hopkeel_core::crypto::secrets::seal(
+        &secrecy::SecretSlice::from(b"hunter2".to_vec()),
+        &[t.priya.ks.device_recipient()],
+    )
+    .unwrap();
+    std::fs::write(t.d.path().join(&rel), blob).unwrap();
+    let mut st = hopkeel_core::store::GitStore::open(t.d.path()).unwrap();
+    let trusted = st.commit(&[PathBuf::from(&rel)], "stale", None).unwrap();
+    drop(st);
+    let (mut v, _) =
+        Vault::open_clone(t.d.path(), Some(t.marco.ks.clone()), Some(&trusted)).unwrap();
+    // Marco edits both folders, but can't open the password the move must re-seal.
+    let e = v.move_host(t.web.id, &folder(&["staging"])).unwrap_err();
+    assert!(
+        e.to_string().contains(
+            "Only an admin or someone who can read db-admin (password) can make this change"
+        ),
+        "{e}"
+    );
+    assert_eq!(head(&v), trusted);
+    assert!(v
+        .hosts()
+        .any(|(f, h)| h.id == t.web.id && *f == folder(&["prod"])));
 }
 
 #[test]
@@ -581,4 +619,23 @@ fn non_admin_reseal_verifies() {
         Some("hunter2")
     );
     assert_verifies(&v, &t.priya.ks);
+}
+
+#[test]
+fn non_admin_without_a_trusted_head_cannot_reseal() {
+    let mut t = team();
+    t.v.put_access(&[
+        grant(&t.marco.ks, "prod/", Level::Editor),
+        grant(&t.marco.ks, "staging/", Level::Editor),
+        grant(&t.ana.ks, "staging/", Level::Viewer),
+    ])
+    .unwrap();
+    let before = head(&t.v);
+    drop(t.v);
+    // No trusted head known: the working tree's policy is not one to seal under for a non-admin.
+    let (mut v, err) = Vault::open_clone(t.d.path(), Some(t.marco.ks.clone()), None).unwrap();
+    assert!(err.is_none(), "{err:?}");
+    let e = v.move_host(t.web.id, &folder(&["staging"])).unwrap_err();
+    assert!(e.to_string().contains("Sync this vault first"), "{e}");
+    assert_eq!(head(&v), before);
 }

@@ -71,8 +71,10 @@ export function ReencryptView({ ev }: Readonly<{ ev: ReencryptEvent }>) {
                 <Icon name="alert" />
               </span>
               <span>
-                {ev.subject} still has the versions it could read before. Rotate these {list.length}{" "}
-                {list.length === 1 ? "credential" : "credentials"}:
+                {ev.subject
+                  ? `${ev.subject} still has the versions it could read before.`
+                  : "Whoever was just removed still has the versions they could read before."}{" "}
+                Rotate these {list.length} {list.length === 1 ? "credential" : "credentials"}:
                 <ul>
                   {ev.rotate.slice(0, SHOWN).map((r) => (
                     <li key={r.secret} className="mono">

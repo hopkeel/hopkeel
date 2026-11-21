@@ -19,12 +19,12 @@ services:
       GITEA__server__KEY_FILE: /certs/server.key
       GITEA__server__DISABLE_SSH: "false"
       GITEA__server__START_SSH_SERVER: "true"
-      GITEA__server__SSH_PORT: "2222"
+      GITEA__server__SSH_PORT: "22922"
       GITEA__server__SSH_LISTEN_PORT: "2222"
       GITEA__log__LEVEL: Warn
     volumes:
       - ./ca:/certs:ro
-    ports: ["127.0.0.1:3443:3443", "127.0.0.1:2222:2222"]
+    ports: ["127.0.0.1:3443:3443", "127.0.0.1:22922:2222"]
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS --cacert /certs/ca.pem https://localhost:3443/api/healthz && nc -z 127.0.0.1 2222"]
       start_period: 60s

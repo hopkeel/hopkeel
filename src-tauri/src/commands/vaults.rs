@@ -1800,7 +1800,8 @@ impl AppState {
         Ok(Round {
             state: (&out.state).into(),
             applied: n(out.applied.len()),
-            resealed: n(out.resealed),
+            resealed: out.resealed.iter().map(Into::into).collect(),
+            reseal_refused: out.reseal_refused,
         })
     }
 }
@@ -1979,8 +1980,10 @@ pub(crate) struct Round {
     pub state: SyncStateDto,
     /// Changes it applied.
     pub applied: u32,
-    /// Queued local secrets it re-sealed before the push (§6.4).
-    pub resealed: u32,
+    /// Secrets it re-sealed before the push (§6.4), labels and kinds only.
+    pub resealed: Vec<super::members::RotateItemDto>,
+    /// The queued changes needed a re-seal this device can't make.
+    pub reseal_refused: bool,
 }
 
 impl Round {
@@ -1988,7 +1991,8 @@ impl Round {
         Self {
             state,
             applied: 0,
-            resealed: 0,
+            resealed: vec![],
+            reseal_refused: false,
         }
     }
 }
@@ -3366,7 +3370,8 @@ pub(crate) mod tests {
     #[test]
     fn only_an_unlisted_device_needs_re_enrolment() {
         let out = engine::SyncOutcome {
-            resealed: 0,
+            resealed: vec![],
+            reseal_refused: false,
             state: SyncState::WaitingForReview { unverified: 1 },
             applied: vec![],
             unverified: vec![],

@@ -101,11 +101,34 @@ it("reencrypt_card_progress_done_failed", async () => {
   const items = useNotices.getState().items;
   expect(items.map((n) => [n.kind, n.title])).toEqual([["notice", "old-laptop removed · 42 secrets re-encrypted"]]);
 
-  // Another admin's removal re-sealed this device's queued changes: no rotation list, a notice saying so.
+  // A removal on the other side re-sealed secrets before this device's push: they are what to rotate.
+  const one = [{ secret: "s9", label: "cache", kind: "proxy password" }];
   act(() =>
-    onReencrypt(ev({ phase: "done", at: 1 }, { subject: "", people: 0, secrets: 2, rotate: [], queued: true })),
+    onReencrypt(ev({ phase: "done", at: 1 }, { subject: "", people: 0, secrets: 1, rotate: one, queued: true })),
   );
-  expect(card).toHaveTextContent(/^Re-encrypted 2 secrets · pushed/);
-  expect(within(card).queryByRole("button", { name: "Copy list" })).toBeNull();
-  expect(useNotices.getState().items[0]?.title).toBe("2 queued secrets re-encrypted before push");
+  expect(card).toHaveTextContent(/^Re-encrypted 1 secret · pushed/);
+  expect(card).toHaveTextContent("Whoever was just removed still has the versions they could read before.");
+  expect(
+    within(card)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent),
+  ).toEqual(["cache · proxy password"]);
+  expect(useNotices.getState().items[0]?.title).toBe("1 secret re-encrypted before push");
+  // Re-encryption refused before the push: the reason, Retry, and no member-list line.
+  act(() =>
+    onReencrypt(
+      ev(
+        {
+          phase: "failed",
+          reason: "Only an admin or someone who can read cache (proxy password) can make this change",
+        },
+        { subject: "", people: 0, secrets: 0, rotate: [], queued: true },
+      ),
+    ),
+  );
+  expect(card).toHaveTextContent("Re-encryption not pushed");
+  expect(card).not.toHaveTextContent("member list");
+  expect(useNotices.getState().items.find((n) => n.kind === "action")?.title).toBe(
+    "Re-encryption not pushed in the vault",
+  );
 });

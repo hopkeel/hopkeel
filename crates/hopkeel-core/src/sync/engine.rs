@@ -64,9 +64,11 @@ pub struct SyncOutcome {
     /// `SyncState::Conflicts` lists every conflict still pending, from any round.
     pub conflicts: Vec<String>,
     pub pushed: usize,
-    /// Secrets this device's queued changes had sealed that were re-sealed before the push,
-    /// because the incoming trusted changes moved who reads them (a removal, §6.4).
-    pub resealed: usize,
+    /// Secrets re-sealed before the push because who reads them moved between the trusted head
+    /// and this device's queued changes (a removal on either side, §6.4); labels and kinds only.
+    pub resealed: Vec<crate::policy::RotateItem>,
+    /// The queued changes needed a re-seal this device can't make: nothing was pushed.
+    pub reseal_refused: bool,
 }
 
 impl SyncOutcome {
@@ -77,7 +79,8 @@ impl SyncOutcome {
             unverified: vec![],
             conflicts: vec![],
             pushed: 0,
-            resealed: 0,
+            resealed: vec![],
+            reseal_refused: false,
         }
     }
 }
@@ -313,13 +316,11 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
     if out.unverified.is_empty() && a.new_head.as_ref() == Some(&tip) && !refused {
         // Nothing this device queued goes out still sealed to someone the trusted head removed.
         match v.reseal_queued(&tip) {
-            Ok(n) => out.resealed = n,
-            Err(e @ CoreError::Conflict(_)) => {
+            Ok(items) => out.resealed = items,
+            Err(CoreError::Conflict(reason)) => {
                 let count = queued(v.git_mut()?, Some(&tip))?;
-                out.state = SyncState::LocalChangesRefused {
-                    count,
-                    reason: e.to_string(),
-                };
+                out.state = SyncState::LocalChangesRefused { count, reason };
+                out.reseal_refused = true;
                 return Ok(out);
             }
             Err(e) => return Err(e),

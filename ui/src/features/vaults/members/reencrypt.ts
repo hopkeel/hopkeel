@@ -27,7 +27,7 @@ export function onReencrypt(ev: ReencryptEvent) {
     const old = notify.find(failedKey);
     if (old) notify.resolve(old);
     const what = ev.queued
-      ? `${plural(ev.secrets, "queued secret", "queued secrets")} re-encrypted before push`
+      ? `${secretsText(ev.secrets)} re-encrypted before push`
       : `${secretsText(ev.secrets)} re-encrypted`;
     notify.post({
       ...base,

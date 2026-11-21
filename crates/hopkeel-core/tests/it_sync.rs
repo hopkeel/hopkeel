@@ -761,6 +761,10 @@ mod team {
             )
             .unwrap()
         }
+        pub fn store_range_len(&self, from: &ChangeId) -> usize {
+            let st = self.vault.store().unwrap();
+            st.range(Some(from), &self.head()).unwrap().len()
+        }
         pub fn head(&self) -> ChangeId {
             self.vault.store().unwrap().head().unwrap().unwrap()
         }
@@ -1588,6 +1592,27 @@ mod team {
         Some(String::from_utf8(secrecy::ExposeSecret::expose_secret(&plain).to_vec()).unwrap())
     }
 
+    /// No change in `range(from, to)` holds a secret `who` can open.
+    fn none_readable(p: &Peer, from: &ChangeId, to: &ChangeId, who: &age::x25519::Identity) {
+        let st = p.vault.store().unwrap();
+        let changes = st.range(Some(from), to).unwrap();
+        for c in changes {
+            for path in st.list_at(&c).unwrap() {
+                let Some(id) = path
+                    .strip_prefix("secrets/")
+                    .and_then(|x| x.strip_suffix(".age"))
+                else {
+                    continue;
+                };
+                let blob = st.read_at(&c, &path).unwrap().unwrap();
+                assert!(
+                    hopkeel_core::crypto::secrets::open(&blob, who).is_err(),
+                    "{id} readable at {c:?}"
+                );
+            }
+        }
+    }
+
     pub fn incoming_removal_reseals_queued_local_secrets_before_push(
         w: Where,
         rt: tokio::runtime::Handle,
@@ -1657,12 +1682,15 @@ mod team {
         priya.vault.remove_member(ana.ks.person()).unwrap();
         assert_eq!(priya.sync().pushed, 1);
 
-        // Marco's round merges the removal and re-seals his queued secrets before the push.
+        // Marco's round merges the removal and re-seals his queued secrets before the push: in
+        // every change it pushes, not only the last.
+        let trusted = marco.remote_tip().unwrap();
         let o = marco.sync();
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
-        assert_eq!(o.resealed, 2, "{o:?}");
+        assert_eq!(o.resealed.len(), 2, "{o:?}");
         let pushed = marco.remote_tip().unwrap();
         assert_eq!(pushed, marco.head());
+        none_readable(&marco, &trusted, &pushed, ana.ks.device_identity());
         for (s, pw) in &secrets {
             assert_eq!(open_at(&marco, &pushed, *s, ana.ks.device_identity()), None);
             assert_eq!(
@@ -1676,7 +1704,10 @@ mod team {
         }
         // A second round has nothing left to re-seal and makes no change.
         let o = marco.sync();
-        assert_eq!((o.state, o.resealed, o.pushed), (SyncState::UpToDate, 0, 0));
+        assert_eq!(
+            (o.state, o.resealed.len(), o.pushed),
+            (SyncState::UpToDate, 0, 0)
+        );
         assert_eq!(marco.head(), pushed);
         // Priya verifies and applies all of it.
         let o = priya.sync();
@@ -1741,21 +1772,130 @@ mod team {
 
         // Priya removes Ana before seeing Marco's change.
         priya.vault.remove_member(ana.ks.person()).unwrap();
+        let trusted = priya.remote_tip().unwrap();
         let o = priya.sync();
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
-        assert_eq!(o.resealed, 1, "{o:?}");
+        assert_eq!(o.resealed.len(), 1, "{o:?}");
+        assert_eq!(o.resealed[0].kind, "proxy password");
         let pushed = priya.remote_tip().unwrap();
         assert_eq!(pushed, priya.head());
+        none_readable(&priya, &trusted, &pushed, ana.ks.device_identity());
         assert_eq!(open_at(&priya, &pushed, s, ana.ks.device_identity()), None);
         assert_eq!(
             open_at(&priya, &pushed, s, marco.dev.ks.device_identity()).as_deref(),
             Some("c-pw")
         );
         let o = priya.sync();
-        assert_eq!((o.state, o.resealed, o.pushed), (SyncState::UpToDate, 0, 0));
+        assert_eq!(
+            (o.state, o.resealed.len(), o.pushed),
+            (SyncState::UpToDate, 0, 0)
+        );
         let o = marco.sync();
         assert!(o.unverified.is_empty(), "{o:?}");
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+    }
+
+    /// Marco rewrites a secret (still sealed to Ana) while Priya removes Ana: the conflict keeps
+    /// theirs, his queued version never goes out, and resolving "Mine" re-seals it.
+    pub fn resolve_mine_after_removal_reseals(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let ana = dev("ana-laptop");
+        priya
+            .vault
+            .put_members(&member_of(&ana.ks, &priya.dev.ks))
+            .unwrap();
+        let grants = [
+            Grant {
+                person: marco.dev.ks.person(),
+                area: "prod/".into(),
+                level: Level::Editor,
+            },
+            Grant {
+                person: ana.ks.person(),
+                area: "prod/".into(),
+                level: Level::Viewer,
+            },
+        ];
+        priya.vault.put_access(&grants).unwrap();
+        let to = [priya.dev.ks.device_recipient()];
+        let s = priya
+            .vault
+            .batch(
+                |_| "add Cache".into(),
+                |v| {
+                    let (s, _) = v.put_secret(SecretString::from("p-pw"), &to)?;
+                    let mut h = host("Cache");
+                    h.proxy = Some(hopkeel_core::model::Proxy {
+                        kind: hopkeel_core::model::ProxyKind::Socks5,
+                        host: "proxy.example.com".into(),
+                        port: 1080,
+                        username: None,
+                        password: Some(s),
+                    });
+                    v.put_host(&prod(), h)?;
+                    Ok(s)
+                },
+            )
+            .unwrap();
+        assert_eq!(priya.sync().pushed, 3);
+        assert_eq!(marco.sync().state, SyncState::UpToDate);
+        let path = format!("secrets/{s}.age");
+
+        // Marco, offline, writes a new value sealed to everyone he knows of, Ana included.
+        let keys = [
+            priya.dev.ks.device_recipient(),
+            marco.dev.ks.device_recipient(),
+            ana.ks.device_recipient(),
+        ];
+        let blob = hopkeel_core::crypto::secrets::seal(
+            &secrecy::SecretSlice::from(b"m-pw".to_vec()),
+            &keys,
+        )
+        .unwrap();
+        signed_change(&marco, &path, &blob, "secret: update");
+
+        priya.vault.remove_member(ana.ks.person()).unwrap();
+        assert_eq!(priya.sync().pushed, 1);
+
+        let trusted = marco.remote_tip().unwrap();
+        let o = marco.sync();
+        assert!(
+            matches!(&o.state, SyncState::Conflicts { paths } if paths == std::slice::from_ref(&path)),
+            "{o:?}"
+        );
+        // His only queued change was that version: it is kept aside as the conflict's "mine",
+        // never pushed.
+        assert_eq!(marco.remote_tip().unwrap(), marco.head());
+        assert_eq!(marco.head(), trusted);
+
+        // Mine: his saved value, re-sealed for the current members in the resolving change.
+        resolve(
+            &mut marco.vault,
+            &marco.conflicts,
+            &path,
+            &[(vec![], Choice::Mine)],
+        )
+        .unwrap();
+        let head = marco.head();
+        assert_eq!(open_at(&marco, &head, s, ana.ks.device_identity()), None);
+        assert_eq!(
+            open_at(&marco, &head, s, marco.dev.ks.device_identity()).as_deref(),
+            Some("m-pw")
+        );
+        let o = marco.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 1),
+            "{o:?}"
+        );
+        assert_eq!(marco.store_range_len(&trusted), 1);
+        none_readable(&marco, &trusted, &marco.head(), ana.ks.device_identity());
+        let o = priya.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert_eq!(
+            open_at(&priya, &priya.head(), s, priya.dev.ks.device_identity()).as_deref(),
+            Some("m-pw")
+        );
     }
 
     pub fn member_added_then_removed_round_trip(w: Where, rt: tokio::runtime::Handle) {
@@ -1966,6 +2106,10 @@ scenario!(
 scenario!(
     local_removal_reseals_incoming_secrets_before_push,
     local_removal_reseals_incoming_secrets_before_push_on_gitea
+);
+scenario!(
+    resolve_mine_after_removal_reseals,
+    resolve_mine_after_removal_reseals_on_gitea
 );
 scenario!(
     member_added_then_removed_round_trip,

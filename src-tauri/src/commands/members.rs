@@ -86,24 +86,27 @@ impl Reencrypts {
     }
 
     /// The event a finished round raises: for a pending re-encryption of `vault`, or for the round
-    /// having re-sealed `resealed` queued secrets itself. Pushed (`UpToDate`, or `Conflicts`, which pushes
-    /// too) is Done; any other end is Failed and stays pending, so the next round reports again.
+    /// itself having re-sealed `resealed` before its push (they are the rotation list: the removed
+    /// party could read them) or refused to (`refused`). Pushed (`UpToDate`, or `Conflicts`, which
+    /// pushes too) is Done; any other end is Failed and stays pending, so the next round reports
+    /// again.
     pub fn after_round(
         &self,
         vault: EntityId,
         state: &SyncStateDto,
-        resealed: u32,
+        resealed: &[RotateItemDto],
+        refused: bool,
         at: u32,
     ) -> Option<ReencryptEvent> {
         let mut pending = guard(&self.0);
         let mut e = match pending.remove(&vault) {
             Some(e) => e,
-            None if resealed > 0 => ReencryptEvent {
+            None if !resealed.is_empty() || refused => ReencryptEvent {
                 vault_id: vault.to_string(),
                 subject: String::new(),
-                secrets: resealed,
+                secrets: u32::try_from(resealed.len()).unwrap_or(u32::MAX),
                 people: 0,
-                rotate: vec![],
+                rotate: resealed.to_vec(),
                 queued: true,
                 phase: ReencryptPhase::Done { at },
             },
@@ -111,12 +114,15 @@ impl Reencrypts {
         };
         e.phase = match state {
             // A round left with conflicts still pushed (theirs kept, mine saved aside).
-            SyncStateDto::UpToDate | SyncStateDto::Conflicts { .. } => ReencryptPhase::Done { at },
+            SyncStateDto::UpToDate | SyncStateDto::Conflicts { .. } if !refused => {
+                ReencryptPhase::Done { at }
+            }
             other => ReencryptPhase::Failed {
                 reason: not_pushed(other),
             },
         };
-        if matches!(e.phase, ReencryptPhase::Failed { .. }) {
+        // A refused re-seal is reported each round until resolved; it is not pending work.
+        if matches!(e.phase, ReencryptPhase::Failed { .. }) && !e.queued {
             pending.insert(vault, e.clone());
         }
         Some(e)
@@ -191,7 +197,10 @@ mod tests {
     fn a_pending_reencryption_reports_failed_until_pushed() {
         let r = Reencrypts::default();
         let v = EntityId::new();
-        assert_eq!(r.after_round(v, &SyncStateDto::UpToDate, 0, 1), None);
+        assert_eq!(
+            r.after_round(v, &SyncStateDto::UpToDate, &[], false, 1),
+            None
+        );
         r.record(v, removal(v));
         let e = r
             .after_round(
@@ -199,7 +208,8 @@ mod tests {
                 &SyncStateDto::PushFailed {
                     reason: "remote ahead".into(),
                 },
-                0,
+                &[],
+                false,
                 2,
             )
             .unwrap();
@@ -207,18 +217,43 @@ mod tests {
             matches!(&e.phase, ReencryptPhase::Failed { reason } if reason.contains("remote ahead"))
         );
         assert_eq!(e.rotate.len(), 1, "the rotation list stays with it");
-        let e = r.after_round(v, &SyncStateDto::UpToDate, 0, 3).unwrap();
+        let e = r
+            .after_round(v, &SyncStateDto::UpToDate, &[], false, 3)
+            .unwrap();
         assert_eq!(e.phase, ReencryptPhase::Done { at: 3 });
-        assert_eq!(r.after_round(v, &SyncStateDto::UpToDate, 0, 4), None);
+        assert_eq!(
+            r.after_round(v, &SyncStateDto::UpToDate, &[], false, 4),
+            None
+        );
     }
 
     #[test]
     fn a_round_that_resealed_queued_secrets_reports_them() {
         let r = Reencrypts::default();
         let v = EntityId::new();
-        let e = r.after_round(v, &SyncStateDto::UpToDate, 2, 9).unwrap();
-        assert!(e.queued && e.subject.is_empty() && e.rotate.is_empty());
-        assert_eq!((e.secrets, e.phase), (2, ReencryptPhase::Done { at: 9 }));
+        let items = removal(v).rotate;
+        let e = r
+            .after_round(v, &SyncStateDto::UpToDate, &items, false, 9)
+            .unwrap();
+        assert!(e.queued && e.subject.is_empty());
+        assert_eq!(e.rotate, items, "what was re-sealed is what to rotate");
+        assert_eq!((e.secrets, e.phase), (1, ReencryptPhase::Done { at: 9 }));
+        // A refused re-seal is a failed event with the reason, every round until resolved.
+        let refused = SyncStateDto::LocalChangesRefused {
+            count: 2,
+            reason: "Only an admin or someone who can read x can make this change".into(),
+        };
+        for _ in 0..2 {
+            let e = r.after_round(v, &refused, &[], true, 10).unwrap();
+            assert!(
+                matches!(&e.phase, ReencryptPhase::Failed { reason } if reason.contains("Only an admin")),
+                "{e:?}"
+            );
+        }
+        assert_eq!(
+            r.after_round(v, &SyncStateDto::UpToDate, &[], false, 11),
+            None
+        );
     }
 
     #[test]
