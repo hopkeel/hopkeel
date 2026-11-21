@@ -1,12 +1,14 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
+import { commands } from "../../bindings";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 import { Icon } from "../../app/icons";
-import { useHosts } from "../../state/hosts";
+import { errText, useHosts } from "../../state/hosts";
+import { Confirm } from "../hosts/common";
 import { requestEditor, useUi } from "../../state/ui";
 import { Dot } from "../vaults/Dot";
 import { INTERVALS, setSyncSettings, useSyncSettings } from "../vaults/syncSettings";
 import { footerRow } from "../vaults/syncRow";
-import { vaultMenuItems } from "../vaults/vaultActions";
+import { personalMenuItems, vaultMenuItems } from "../vaults/vaultActions";
 import { useNow, useSync } from "../vaults/sync";
 
 const ROLE = { owner: "Owner", admin: "Admin", member: "Member" } as const;
@@ -20,6 +22,8 @@ export function Vaults() {
   const onFocus = useSyncSettings((s) => s.on_focus);
   const now = useNow();
   const menu = useItemMenu();
+  const refresh = useHosts((s) => s.refresh);
+  const [removing, setRemoving] = useState<string | null>(null);
   // "Sync settings…" lands here: the request is answered by being on this page.
   const wanted = useUi((s) => s.settingsFocus === "vaults");
   useEffect(() => {
@@ -80,15 +84,13 @@ export function Vaults() {
                   </span>
                 </td>
                 <td>
-                  {v.role !== "owner" && (
-                    <ItemMenu
-                      m={menu}
-                      id={v.id}
-                      items={vaultMenuItems(v)}
-                      label={`More actions for ${v.name}`}
-                      title="More actions"
-                    />
-                  )}
+                  <ItemMenu
+                    m={menu}
+                    id={v.id}
+                    items={v.role === "owner" ? personalMenuItems(v, () => setRemoving(v.name)) : vaultMenuItems(v)}
+                    label={`More actions for ${v.name}`}
+                    title="More actions"
+                  />
                 </td>
               </tr>
             );
@@ -133,6 +135,23 @@ export function Vaults() {
         </div>
         <span className="set-note">Offline is normal: changes wait as local commits.</span>
       </div>
+      {removing !== null && (
+        <Confirm
+          title={`Stop syncing ${removing} with this remote?`}
+          body="Your vault stays on this computer and the repository isn't changed."
+          action="Remove remote"
+          onConfirm={async () => {
+            try {
+              await commands.removePersonalRemote(true);
+              await refresh();
+              return null;
+            } catch (e) {
+              return errText(e);
+            }
+          }}
+          onClose={() => setRemoving(null)}
+        />
+      )}
     </section>
   );
 }

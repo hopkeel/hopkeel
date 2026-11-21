@@ -1,7 +1,7 @@
 import type { VaultSummaryDto } from "../../bindings";
 import { copyText } from "../../app/clipboard";
 import type { MenuItem } from "../../app/ItemMenu";
-import { useUi } from "../../state/ui";
+import { requestEditor, setActive, useUi } from "../../state/ui";
 import { openVault } from "./store";
 import { runSyncNow } from "./sync";
 
@@ -44,6 +44,42 @@ export function vaultMenuItems(v: VaultSummaryDto): MenuItem[] {
       sep: true,
       onClick: () => openVault(v.id, "settings"),
     },
+  ];
+}
+
+/** Settings › Vaults' ⋯ on the personal vault (M3PersonalRemote2 B, C): add a remote, or sync, copy and remove it.
+ * Removing only stops syncing, so it is not styled as destructive. */
+export function personalMenuItems(v: VaultSummaryDto, onRemove: () => void): MenuItem[] {
+  if (!v.remote)
+    return [
+      {
+        id: "add",
+        label: "Add a remote…",
+        onClick: () => requestEditor({ kind: "remote" }),
+      },
+      {
+        id: "hosts",
+        label: "Show in Hosts",
+        sep: true,
+        onClick: () => setActive("hosts"),
+      },
+    ];
+  return [
+    ...(canSync(v)
+      ? [
+          {
+            id: "sync",
+            label: "Sync now",
+            onClick: () => void runSyncNow(v.id),
+          },
+        ]
+      : []),
+    {
+      id: "copy",
+      label: "Copy remote URL",
+      onClick: () => void copyText(v.remote ?? "").catch(() => {}),
+    },
+    { id: "remove", label: "Remove remote…", sep: true, onClick: onRemove },
   ];
 }
 

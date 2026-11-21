@@ -88,15 +88,37 @@ export const HOSTS: HostSummary[] = [
     vault_id: "v",
     username: "deploy",
   }),
-  host({ id: "h-staging", label: "staging-web", hostname: "10.2.0.8", folder: ["prod", "web"], tags: ["staging"] }),
-  host({ id: "h-edge", label: "edge-switch", hostname: "192.168.1.2", folder: ["lab"], username: "admin" }),
+  host({
+    id: "h-staging",
+    label: "staging-web",
+    hostname: "10.2.0.8",
+    folder: ["prod", "web"],
+    tags: ["staging"],
+  }),
+  host({
+    id: "h-edge",
+    label: "edge-switch",
+    hostname: "192.168.1.2",
+    folder: ["lab"],
+    username: "admin",
+  }),
 ];
 
 // The Restore board's hosts (no env tags, its own routes).
 const RESTORE_HOSTS: HostSummary[] = [
-  host({ id: "r-prod", label: "prod-db", hostname: "10.0.4.12", chain_labels: ["bastion-eu", "db-jump"] }),
+  host({
+    id: "r-prod",
+    label: "prod-db",
+    hostname: "10.0.4.12",
+    chain_labels: ["bastion-eu", "db-jump"],
+  }),
   host({ id: "r-bastion", label: "bastion-eu", hostname: "10.0.0.2" }),
-  host({ id: "r-stg", label: "staging-web", hostname: "10.2.0.8", chain_labels: ["jump-stg"] }),
+  host({
+    id: "r-stg",
+    label: "staging-web",
+    hostname: "10.2.0.8",
+    chain_labels: ["jump-stg"],
+  }),
   host({ id: "r-api", label: "api-1", hostname: "10.2.0.9" }),
 ];
 
@@ -177,7 +199,14 @@ const TOTP_RESULTS: Record<string, unknown> = {
     tags: ["postgres", "eu-west", "prod"],
     terminal: null,
   },
-  list_identities: [{ id: "i-deploy", label: "deploy-ed25519", username: "deploy", auth_type: "key" }],
+  list_identities: [
+    {
+      id: "i-deploy",
+      label: "deploy-ed25519",
+      username: "deploy",
+      auth_type: "key",
+    },
+  ],
 };
 
 // Task 32: the Security board's two-step views. The scan code is the real module matrix (from the core's qr_matrix)
@@ -225,7 +254,10 @@ const QR_ROWS = [
 const BOARD_QR = QR_ROWS.join("");
 const TWO_STEP_ON = location.search.includes("s=security-on");
 const TWO_STEP_RESULTS: Record<string, unknown> = {
-  two_step_status: { on: TWO_STEP_ON, set_up_at: TWO_STEP_ON ? Date.UTC(2026, 10, 6, 12) / 1000 : null },
+  two_step_status: {
+    on: TWO_STEP_ON,
+    set_up_at: TWO_STEP_ON ? Date.UTC(2026, 10, 6, 12) / 1000 : null,
+  },
   begin_two_step_setup: {
     key: "JBSW Y3DP EHPK 3PXP Q4XA",
     qr_width: QR_ROWS.length,
@@ -277,7 +309,14 @@ const TUNNELS: TunnelDto[] = [
     state: "error",
     error: "Server refused the remote port (already in use)",
   }),
-  tunnel({ id: "t3", label: "Browse", kind: "dynamic", bind_port: 1080, target_host: null, target_port: null }),
+  tunnel({
+    id: "t3",
+    label: "Browse",
+    kind: "dynamic",
+    bind_port: 1080,
+    target_host: null,
+    target_port: null,
+  }),
 ];
 
 // Sidepane board's Files region (Task 10): /srv/app/releases, times relative to today as on the board.
@@ -409,8 +448,18 @@ const DB1 = host({
 });
 // Task E: db-1's jump hosts, its own variables (one sealed), and prod's inherited ones.
 const ED = SCENE.startsWith("ed-");
-const BASTION = host({ id: "h-bastion", label: "bastion-eu", hostname: "203.0.113.10", username: "deploy" });
-const JUMP_DB = host({ id: "h-jump-db", label: "jump-db", hostname: "10.0.2.5", username: "deploy" });
+const BASTION = host({
+  id: "h-bastion",
+  label: "bastion-eu",
+  hostname: "203.0.113.10",
+  username: "deploy",
+});
+const JUMP_DB = host({
+  id: "h-jump-db",
+  label: "jump-db",
+  hostname: "10.0.2.5",
+  username: "deploy",
+});
 const plain = (value: string) => ({ value, sealed: false, keep: null });
 const ED_ENV = SCENE.startsWith("ed-env-paste")
   ? { PGHOST: plain("127.0.0.1") }
@@ -434,7 +483,12 @@ const M2_RESULTS: Record<string, unknown> = {
     label: "db-1",
     hostname: "10.0.4.21",
     tags: ["postgres", "prod"],
-    ...(ED ? { env: ED_ENV, jump: SCENE.startsWith("ed-route-steps") ? [BASTION.id, JUMP_DB.id] : null } : {}),
+    ...(ED
+      ? {
+          env: ED_ENV,
+          jump: SCENE.startsWith("ed-route-steps") ? [BASTION.id, JUMP_DB.id] : null,
+        }
+      : {}),
   },
   get_folder_settings: {
     identity: null,
@@ -446,9 +500,18 @@ const M2_RESULTS: Record<string, unknown> = {
     startup_snippet: null,
     terminal: null,
   },
-  list_tunnels: TUNNELS.map((t) => ({ ...t, host_id: "h-db-1", through_host: "db-1" })),
+  list_tunnels: TUNNELS.map((t) => ({
+    ...t,
+    host_id: "h-db-1",
+    through_host: "db-1",
+  })),
   list_identities: [
-    { id: "i-deploy", label: "deploy-ed25519", username: "deploy", auth_type: "key" },
+    {
+      id: "i-deploy",
+      label: "deploy-ed25519",
+      username: "deploy",
+      auth_type: "key",
+    },
     { id: "i-ops", label: "ops-admin", username: "ops", auth_type: "key" },
   ],
   list_keys: [
@@ -477,11 +540,18 @@ const M2_RESULTS: Record<string, unknown> = {
   ],
   public_key: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHq3VxR8mJp2kY7fLwT9nB4cZs1aHd6uEo0gNi5vXy9 ops-2024",
 };
-const keyStep = (host_id: string, step: unknown) => ({ type: "Step", data: { host_id, step } });
+const keyStep = (host_id: string, step: unknown) => ({
+  type: "Step",
+  data: { host_id, step },
+});
 
 // Task 10b: the team-vault scenes (visual/vaults.tsx). A team vault "Platform team" beside the personal one; an
 // identity for the ssh sign-in; the clone's first-sync rows; the overview and settings of an admin or a member.
-const VS = SCENE.startsWith("vault-") || SCENE.startsWith("sync-") || SCENE === "hosts-team";
+const VS =
+  SCENE.startsWith("vault-") || SCENE.startsWith("sync-") || SCENE.startsWith("remote-") || SCENE === "hosts-team";
+// Task 12: the personal vault's remote (M3PersonalRemote2): set in the after-setup menu and the remove confirm.
+const PERSONAL_REMOTE =
+  SCENE === "remote-menu-set" || SCENE === "remote-confirm" ? "git@git.example.com:you/hopkeel-personal.git" : null;
 // Task 11b: the team vault's sync state per sync-* scene (M3SyncStatus, M3SyncStates); the popover, menu and confirm
 // scenes borrow the state they act on.
 const SYNC_AT: Record<string, [unknown, unknown]> = {
@@ -494,7 +564,14 @@ const SYNC_AT: Record<string, [unknown, unknown]> = {
   conflict: [{ type: "Conflicts", paths: ["db-1"] }, null],
   paused: [{ type: "Paused" }, null],
   history: [{ type: "HistoryRewritten" }, null],
-  refused: [{ type: "LocalChangesRefused", count: 3, reason: "You no longer have write access to prod/" }, null],
+  refused: [
+    {
+      type: "LocalChangesRefused",
+      count: 3,
+      reason: "You no longer have write access to prod/",
+    },
+    null,
+  ],
   signin: [{ type: "UpToDate" }, { type: "SignIn" }],
 };
 const SYNC_FOR: Record<string, string> = {
@@ -523,8 +600,16 @@ const FIRST_USE = {
   vault_id: "t2",
   name: "Platform team",
   steps: [
-    { label: "Connected to git.example.com", detail: "Signed in as git-deploy (Keychain)", state: "Done" },
-    { label: "Downloaded the vault", detail: "1,284 objects · 4.2 MB", state: "Done" },
+    {
+      label: "Connected to git.example.com",
+      detail: "Signed in as git-deploy (Keychain)",
+      state: "Done",
+    },
+    {
+      label: "Downloaded the vault",
+      detail: "1,284 objects · 4.2 MB",
+      state: "Done",
+    },
     {
       label: "Found you in the member list",
       detail: "Admin · this device's key matches members/you.toml",
@@ -544,9 +629,24 @@ const FIRST_USE = {
     { label: "Finish", detail: null, state: "Pending" },
   ],
   admins: [
-    { name: "Priya", device: "laptop-2", fingerprint: "SHA256:4dQk 9Fz2 mT7e Lw0a", signed_anchor: true },
-    { name: "Priya", device: "desktop", fingerprint: "SHA256:Hc81 pX3v Qe6n 2RbJ", signed_anchor: false },
-    { name: "You", device: "this device", fingerprint: "SHA256:a9Tm Wq4L 7yKd zE1s", signed_anchor: false },
+    {
+      name: "Priya",
+      device: "laptop-2",
+      fingerprint: "SHA256:4dQk 9Fz2 mT7e Lw0a",
+      signed_anchor: true,
+    },
+    {
+      name: "Priya",
+      device: "desktop",
+      fingerprint: "SHA256:Hc81 pX3v Qe6n 2RbJ",
+      signed_anchor: false,
+    },
+    {
+      name: "You",
+      device: "this device",
+      fingerprint: "SHA256:a9Tm Wq4L 7yKd zE1s",
+      signed_anchor: false,
+    },
   ],
   me: { name: "You", role: "admin" },
   commits: 212,
@@ -558,9 +658,9 @@ const V_RESULTS: Record<string, unknown> = {
     {
       id: "v1",
       name: "Personal",
-      remote: null,
+      remote: PERSONAL_REMOTE,
       role: "owner",
-      state: { type: "LocalOnly" },
+      state: PERSONAL_REMOTE ? { type: "UpToDate" } : { type: "LocalOnly" },
       unverified: 0,
       conflicts: 0,
       read_only: false,
@@ -579,7 +679,15 @@ const V_RESULTS: Record<string, unknown> = {
       username: "deploy",
     }),
   ],
-  list_identities: [{ id: "i-git", vault_id: "v1", label: "git-deploy", username: "git", auth_type: "key" }],
+  list_identities: [
+    {
+      id: "i-git",
+      vault_id: "v1",
+      label: "git-deploy",
+      username: "git",
+      auth_type: "key",
+    },
+  ],
   vault_overview: {
     summary: TEAM,
     trusted_head: { id: "e03aa91", by: "Priya", time: 1_763_654_100 },
@@ -618,7 +726,11 @@ mockIPC(
     }
     if (cmd === "passphrase_age_days") return 12;
     if (M2 && cmd === "rename_key")
-      return Promise.reject({ kind: "Conflict", message: "A key named deploy-ed25519 already exists", details: null });
+      return Promise.reject({
+        kind: "Conflict",
+        message: "A key named deploy-ed25519 already exists",
+        details: null,
+      });
     if (M2 && cmd === "install_key") {
       // Key steps: one host still going, one done, one failed; never Finished, so the table stays live.
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
@@ -626,20 +738,39 @@ mockIPC(
       if (ch instanceof Channel) {
         ch.onmessage(keyStep("h-prod-db", { type: "Verifying" }));
         ch.onmessage(keyStep("h-replica", { type: "Added" }));
-        ch.onmessage(keyStep("h-staging", { type: "Failed", data: "Permission denied (publickey,password)" }));
+        ch.onmessage(
+          keyStep("h-staging", {
+            type: "Failed",
+            data: "Permission denied (publickey,password)",
+          }),
+        );
       }
       return "run-1";
     }
     if (ED && cmd === "get_folder_settings") {
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       const prod = Array.isArray(a.folder) && a.folder.length === 1 && a.folder[0] === "prod";
-      return { ...(M2_RESULTS.get_folder_settings as object), ...(prod ? ED_PROD : {}) };
+      return {
+        ...(M2_RESULTS.get_folder_settings as object),
+        ...(prod ? ED_PROD : {}),
+      };
     }
     if (VS) {
       if (cmd === "add_team_vault")
         return SCENE === "vault-add-https" ? appError("Auth", "sign-in refused") : FIRST_USE;
       if (cmd === "create_team_vault")
         return appError("NotEmpty", "the repository isn't empty: choose an empty one, or clone it instead");
+      if (cmd === "set_personal_remote") return appError("NotEmpty", "The repository must be empty");
+      if (cmd === "vault_overview") {
+        const a =
+          args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
+        if (a.vaultId === "v1")
+          return {
+            ...(V_RESULTS.vault_overview as object),
+            hosts: 6,
+            secrets: 4,
+          };
+      }
       if (cmd in V_RESULTS) return V_RESULTS[cmd];
     }
     if (M2 && cmd in M2_RESULTS) return M2_RESULTS[cmd];
@@ -651,11 +782,26 @@ mockIPC(
       if (a.command === "images" && SCENE === "images-empty")
         return { stdout: "", exit: 0, truncated: false, warning: null };
       if (a.command === "probe" && SCENE.startsWith("disk-"))
-        return { stdout: diskProbe(SCENE), exit: 0, truncated: false, warning: null };
+        return {
+          stdout: diskProbe(SCENE),
+          exit: 0,
+          truncated: false,
+          warning: null,
+        };
       if (a.command === "ps" && SCENE === "local-tab-docker-missing")
-        return { stdout: "docker: command not found\n", exit: 127, truncated: false, warning: null };
+        return {
+          stdout: "docker: command not found\n",
+          exit: 127,
+          truncated: false,
+          warning: null,
+        };
       if (a.command === "ps" && SCENE === "local-tab-docker-denied")
-        return { stdout: DOCKER_DENIED, exit: 1, truncated: false, warning: null };
+        return {
+          stdout: DOCKER_DENIED,
+          exit: 1,
+          truncated: false,
+          warning: null,
+        };
       return { stdout, exit: 0, truncated: false, warning: null };
     }
     if (cmd in TWO_STEP_RESULTS) return TWO_STEP_RESULTS[cmd];
@@ -687,7 +833,11 @@ mockIPC(
       // Task 30: "wrong" as the current passphrase shows the wrong-current state.
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       if (a.currentPassphrase === "wrong") {
-        return Promise.reject({ kind: "WrongPassphrase", message: "Current passphrase is incorrect", details: null });
+        return Promise.reject({
+          kind: "WrongPassphrase",
+          message: "Current passphrase is incorrect",
+          details: null,
+        });
       }
       return null;
     }

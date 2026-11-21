@@ -1,0 +1,117 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { VaultSummaryDto } from "../../bindings";
+
+vi.mock("../../bindings", () => ({
+  commands: {
+    setPersonalRemote: vi.fn(async () => null),
+    vaultOverview: vi.fn(async () => ({ hosts: 6, secrets: 4 })),
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    listVaults: vi.fn(async () => []),
+    vaultLoadErrors: vi.fn(async () => []),
+    vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+  },
+}));
+import { commands } from "../../bindings";
+import { useHosts } from "../../state/hosts";
+import { AddRemote } from "./AddRemote";
+
+const PERSONAL: VaultSummaryDto = {
+  id: "p",
+  name: "Personal",
+  remote: null,
+  role: "owner",
+  state: { type: "LocalOnly" },
+  unverified: 0,
+  conflicts: 0,
+  read_only: false,
+  attention: null,
+};
+const URL = "git@git.example.com:you/hopkeel-personal.git";
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useHosts.setState({
+    vault: { id: "p", name: "Personal" },
+    vaults: [PERSONAL],
+    identities: [],
+  });
+});
+
+it("add_remote_flyover_matches_board", async () => {
+  render(<AddRemote onClose={() => {}} />);
+  expect(screen.getByRole("heading", { level: 2, name: "Add a remote" })).toBeInTheDocument();
+  expect(screen.getByText("Personal vault")).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      "Push your personal vault to a private repository so your other devices can sync it. Only your devices and your recovery key can decrypt its secrets.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
+    "Remote",
+    "Sign in to the remote",
+    "First push",
+  ]);
+  expect(screen.getByText("ssh or https on any git server. The repository must be empty.")).toBeInTheDocument();
+  // Real counts from the personal vault.
+  expect(
+    await screen.findByText("6 hosts and 4 sealed secrets. This device signs every change from now on."),
+  ).toBeInTheDocument();
+  expect(commands.vaultOverview).toHaveBeenCalledWith("p");
+  expect(
+    screen.getByText(
+      "Host names, addresses and folders are stored as plain text so changes can be reviewed; secrets are encrypted. Keep the repository private.",
+    ),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Add remote and push" })).toBeDisabled();
+  await userEvent.type(screen.getByLabelText("Repository URL"), URL);
+  expect(screen.getByText("SSH")).toBeInTheDocument();
+  expect(
+    screen
+      .getAllByRole("radio")
+      .filter((r) => r.closest("[aria-label='Sign in with']"))
+      .map((r) => r.textContent),
+  ).toEqual(["SSH agent", "Identity from the Keychain"]);
+  expect(screen.getByRole("button", { name: "Add remote and push" })).toBeEnabled();
+});
+
+it("counts_take_the_singular", async () => {
+  vi.mocked(commands.vaultOverview).mockResolvedValueOnce({
+    hosts: 1,
+    secrets: 1,
+  } as never);
+  render(<AddRemote onClose={() => {}} />);
+  expect(await screen.findByText(/^1 host and 1 sealed secret\./)).toBeInTheDocument();
+});
+
+it("a_refused_non_empty_repo_keeps_the_fields_and_offers_try_again", async () => {
+  vi.mocked(commands.setPersonalRemote).mockRejectedValueOnce({
+    kind: "NotEmpty",
+    message: "The repository must be empty",
+    details: null,
+  });
+  const onClose = vi.fn();
+  render(<AddRemote onClose={onClose} />);
+  await userEvent.type(screen.getByLabelText("Repository URL"), URL);
+  await userEvent.click(screen.getByRole("button", { name: "Add remote and push" }));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent(
+    "Couldn't add the remote: the repository isn't empty. Use an empty repository for your personal vault.",
+  );
+  expect(screen.getByLabelText("Repository URL")).toHaveValue(URL);
+  expect(onClose).not.toHaveBeenCalled();
+  await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(onClose).toHaveBeenCalled());
+  expect(commands.setPersonalRemote).toHaveBeenLastCalledWith({
+    url: URL,
+    auth: { type: "Agent" },
+    ca_pem: null,
+    token: null,
+  });
+});

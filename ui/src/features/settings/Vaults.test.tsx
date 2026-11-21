@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { VaultSummaryDto } from "../../bindings";
@@ -7,6 +7,15 @@ vi.mock("../../bindings", () => ({
   commands: {
     syncNow: vi.fn(async () => ({ type: "UpToDate" })),
     putSyncSettings: vi.fn(async () => null),
+    removePersonalRemote: vi.fn(async () => null),
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    listVaults: vi.fn(async () => []),
+    vaultLoadErrors: vi.fn(async () => []),
+    vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
   },
   SYNC_EVENT: "sync-round",
 }));
@@ -127,7 +136,65 @@ it("the_sync_cell_uses_the_footer_mapping_and_shows_the_last_sync", async () => 
   const r = render(<Vaults />);
   expect(screen.getByText("· 2 min ago")).toBeInTheDocument();
   r.unmount();
-  useHosts.setState({ vaults: [{ ...team, state: { type: "WaitingForReview", unverified: 2 } }] });
+  useHosts.setState({
+    vaults: [{ ...team, state: { type: "WaitingForReview", unverified: 2 } }],
+  });
   render(<Vaults />);
   expect(document.querySelector(".set-vt .sdot.fail")).toBeNull();
+});
+
+const items = async (name: string) => {
+  await userEvent.click(screen.getByRole("button", { name: `More actions for ${name}` }));
+  return within(await screen.findByRole("menu")).getAllByRole("menuitem");
+};
+
+it("personal_menu_offers_add_a_remote_and_show_in_hosts", async () => {
+  useUi.setState({ active: "tool:settings" });
+  render(<Vaults />);
+  const menu = await items("Personal");
+  expect(menu.map((i) => i.textContent)).toEqual(["Add a remote…", "Show in Hosts"]);
+  expect(document.querySelectorAll("[role=menu] [role=separator]")).toHaveLength(1);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Add a remote…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "remote" });
+  await userEvent.click((await items("Personal"))[1] as HTMLElement);
+  expect(useUi.getState().active).toBe("hosts");
+});
+
+it("personal_menu_with_a_remote_syncs_copies_and_removes_after_confirm", async () => {
+  const url = "git@git.example.com:you/hopkeel-personal.git";
+  useHosts.setState({
+    vaults: [
+      {
+        ...team,
+        id: "p",
+        name: "Personal",
+        role: "owner",
+        remote: url,
+        state: { type: "UpToDate" },
+      },
+      team,
+    ],
+  });
+  render(<Vaults />);
+  expect(screen.getAllByRole("row")[1]).toHaveTextContent(url);
+  const menu = await items("Personal");
+  expect(menu.map((i) => i.textContent)).toEqual(["Sync now", "Copy remote URL", "Remove remote…"]);
+  // Nothing is deleted: not styled as destructive.
+  expect(menu[2]?.className).not.toMatch(/danger/);
+  await userEvent.click(menu[0] as HTMLElement);
+  expect(commands.syncNow).toHaveBeenCalledWith("p");
+  await userEvent.click((await items("Personal"))[2] as HTMLElement);
+  const dlg = await screen.findByRole("dialog");
+  expect(within(dlg).getByRole("heading")).toHaveTextContent("Stop syncing Personal with this remote?");
+  expect(dlg).toHaveTextContent("Your vault stays on this computer and the repository isn't changed.");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Cancel" }));
+  expect(commands.removePersonalRemote).not.toHaveBeenCalled();
+  await userEvent.click((await items("Personal"))[2] as HTMLElement);
+  await userEvent.click(
+    within(await screen.findByRole("dialog")).getByRole("button", {
+      name: "Remove remote",
+    }),
+  );
+  expect(commands.removePersonalRemote).toHaveBeenCalledWith(true);
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });

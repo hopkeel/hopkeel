@@ -48,6 +48,7 @@ export type EditorTarget =
   | { kind: "host"; id: string | null; folder: string[]; vaultId?: string | null; section?: "tunnels" }
   | { kind: "folder"; folder: string[]; vaultId?: string | null }
   | { kind: "vault"; mode: "clone" | "create" }
+  | { kind: "remote" }
   | { kind: "identity"; id: string | null };
 
 const RAIL_KEY = "hopkeel.rail.open";

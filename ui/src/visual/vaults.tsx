@@ -80,7 +80,14 @@ const ROW = (el: Element) => (el.textContent ?? "").startsWith("Platform team");
 const click = (sel: string, label: string, then: () => void) =>
   when<HTMLElement>(sel, (b) => (b.click(), requestAnimationFrame(then)), text(label));
 const rightClick = (el: Element) =>
-  el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 90, clientY: 640 }));
+  el.dispatchEvent(
+    new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      clientX: 90,
+      clientY: 640,
+    }),
+  );
 
 /** Task 11b: the Hosts nav footer in each state (M3SyncStatus, M3SyncStates), its popover, menus and confirms, and
  * Settings › Vaults. */
@@ -120,8 +127,35 @@ function sync(scene: string): Scene {
   return foot(settled);
 }
 
+/** Task 12 (M3PersonalRemote2): A the Add a remote flyover, B the personal ⋯ menu, C the menu once a remote is set,
+ * D the refused non-empty repository, and the Remove remote confirm. All from Settings › Vaults. */
+function remote(scene: string): Scene {
+  const P = (el: Element) => (el.getAttribute("aria-label") ?? "") === "More actions for Personal";
+  const menuOpen = (then: () => void) => when<HTMLElement>(".set-vt button", (b) => (b.click(), then()), P);
+  const addRemote = (then: () => void) =>
+    menuOpen(() => click("[role=menuitem]", "Add a remote", () => fill("Repository URL", URL_ME, then)));
+  return {
+    focus: null,
+    after: (ready) => {
+      useUi.getState().openTool("tool:settings");
+      click(".set-nav-item", "Vaults", () =>
+        when(".set-vt", () => {
+          const done = (sel: string) => () => when(sel, () => settled(ready));
+          if (scene === "remote-menu" || scene === "remote-menu-set") return menuOpen(done("[role=menu]"));
+          if (scene === "remote-confirm")
+            return menuOpen(() => click("[role=menuitem]", "Remove remote", done("[role=dialog] h2")));
+          if (scene === "remote-add") return addRemote(done(".flyover .v-chip"));
+          addRemote(() => click(".flyover button", "Add remote and push", done(".flyover [role=alert]")));
+        }),
+      );
+    },
+  };
+}
+const URL_ME = "git@git.example.com:you/hopkeel-personal.git";
+
 export function vaultScene(scene: string): Scene | null {
   if (scene.startsWith("sync-")) return sync(scene);
+  if (scene.startsWith("remote-")) return remote(scene);
   if (scene === "hosts-team")
     return {
       focus: null,

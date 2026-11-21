@@ -165,6 +165,12 @@ const SCENES: [string, number, number, string?][] = [
   ["sync-confirm-push", 1400, 820],
   ["sync-confirm-discard", 1400, 820],
   ["sync-settings", 1400, 820],
+  // Task 12 (M3PersonalRemote2): A add a remote, B the personal menu, C the menu once set, D refused, remove confirm.
+  ["remote-add", 1400, 820],
+  ["remote-menu", 1400, 820],
+  ["remote-menu-set", 1400, 820],
+  ["remote-fail", 1400, 820],
+  ["remote-confirm", 1400, 820],
 ];
 
 /** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */
@@ -305,7 +311,11 @@ async function main(): Promise<number> {
   if (!selftest) {
     // One deadline for create and listen together.
     const start = async () => {
-      vite = await createServer({ root: UI, logLevel: "error", server: { port: 1430, strictPort: false } });
+      vite = await createServer({
+        root: UI,
+        logLevel: "error",
+        server: { port: 1430, strictPort: false },
+      });
       await vite.listen();
     };
     await withTimeout(start(), START_MS, "Vite dev server start");
@@ -336,7 +346,10 @@ async function main(): Promise<number> {
   }
   if (!port) throw new Error(`Chrome (${CHROME}) did not open its DevTools port within ${START_MS / 1000} s`);
   const list = await withTimeout(fetch(`http://127.0.0.1:${port}/json/list`), SEND_MS, "DevTools target list");
-  const targets = (await list.json()) as { type: string; webSocketDebuggerUrl: string }[];
+  const targets = (await list.json()) as {
+    type: string;
+    webSocketDebuggerUrl: string;
+  }[];
   const page = targets.find((t) => t.type === "page");
   if (!page) throw new Error("no Chrome page target");
   const sock = new WebSocket(page.webSocketDebuggerUrl);
@@ -351,7 +364,12 @@ async function main(): Promise<number> {
     const m = JSON.parse(String(e.data)) as Reply & {
       id?: number;
       method?: string;
-      params?: { exceptionDetails?: { text?: string; exception?: { description?: string } } };
+      params?: {
+        exceptionDetails?: {
+          text?: string;
+          exception?: { description?: string };
+        };
+      };
     };
     if (m.id !== undefined) waiting.get(m.id)?.(m);
     const x = m.method === "Runtime.exceptionThrown" ? m.params?.exceptionDetails : undefined;
@@ -367,7 +385,11 @@ async function main(): Promise<number> {
     return m.result ?? {};
   };
   const evaluate = async (expression: string) => {
-    const r = await send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true });
+    const r = await send("Runtime.evaluate", {
+      expression,
+      returnByValue: true,
+      awaitPromise: true,
+    });
     return (r.result as { value?: unknown } | undefined)?.value;
   };
   const until = async (expression: string, ms: number) => {
@@ -388,7 +410,12 @@ async function main(): Promise<number> {
   await send("CSS.enable");
 
   if (selftest) {
-    await send("Emulation.setDeviceMetricsOverride", { width: 400, height: 300, deviceScaleFactor: 1, mobile: false });
+    await send("Emulation.setDeviceMetricsOverride", {
+      width: 400,
+      height: 300,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
     await send("Page.navigate", { url: pathToFileURL(SELFTEST).href });
     await until("document.readyState === 'complete'", 5000);
     const res = (await check()) ?? ["checker did not run"];
@@ -421,12 +448,20 @@ async function main(): Promise<number> {
     throw new Error("the harness never became ready (visual.html?s=hosts) within 90 s");
   let failed = 0;
   for (const [scene, width, height, hover] of scenes) {
-    await send("Emulation.setDeviceMetricsOverride", { width, height, deviceScaleFactor: 1, mobile: false });
+    await send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
     // Each scene starts from empty storage: saved tabs and settings from the scene before would be restored. Leave the
     // page first, since it saves its tabs as it unloads.
     await send("Page.navigate", { url: "about:blank" });
     await until("location.href === 'about:blank' && document.readyState === 'complete'", 5000);
-    await send("Storage.clearDataForOrigin", { origin: new URL(base).origin, storageTypes: "all" });
+    await send("Storage.clearDataForOrigin", {
+      origin: new URL(base).origin,
+      storageTypes: "all",
+    });
     await send("Page.navigate", { url: `${base}visual.html?s=${scene}` });
     thrown = [];
     const ready = await until("document.documentElement.dataset.visualReady === '1'", 20_000);
@@ -436,11 +471,25 @@ async function main(): Promise<number> {
       const at = await evaluate(
         `(() => { const r = document.querySelector(${sel})?.getBoundingClientRect(); return r ? [r.left + r.width / 2, r.top + r.height / 2] : null; })()`,
       );
-      if (Array.isArray(at)) await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: at[0], y: at[1] });
+      if (Array.isArray(at))
+        await send("Input.dispatchMouseEvent", {
+          type: "mouseMoved",
+          x: at[0],
+          y: at[1],
+        });
     } else if (hover) {
-      const { root } = (await send("DOM.getDocument")) as { root: { nodeId: number } };
-      const q = (await send("DOM.querySelector", { nodeId: root.nodeId, selector: hover })) as { nodeId: number };
-      if (q.nodeId) await send("CSS.forcePseudoState", { nodeId: q.nodeId, forcedPseudoClasses: ["hover"] });
+      const { root } = (await send("DOM.getDocument")) as {
+        root: { nodeId: number };
+      };
+      const q = (await send("DOM.querySelector", {
+        nodeId: root.nodeId,
+        selector: hover,
+      })) as { nodeId: number };
+      if (q.nodeId)
+        await send("CSS.forcePseudoState", {
+          nodeId: q.nodeId,
+          forcedPseudoClasses: ["hover"],
+        });
     }
     await sleep(600); // the docker poll settles
     // A mid-transition scene holds its own frame (paused animations); FRACTIONAL is exempt for it below.
@@ -460,7 +509,12 @@ async function main(): Promise<number> {
     const png = join(OUT, width === 1400 && height === 820 ? `${scene}.png` : `${scene}@${width}x${height}.png`);
     await Bun.write(png, Buffer.from(String(shot.data), "base64"));
     // The real pointer must not stay over the next scene.
-    if (hover?.startsWith("pointer:")) await send("Input.dispatchMouseEvent", { type: "mouseMoved", x: 0, y: 0 });
+    if (hover?.startsWith("pointer:"))
+      await send("Input.dispatchMouseEvent", {
+        type: "mouseMoved",
+        x: 0,
+        y: 0,
+      });
     const crashed = Number(await evaluate("document.querySelectorAll('.panel-error').length"));
     // The harness names what it was still waiting for (`when` in src/visual/m2.tsx).
     const waitingFor = ready ? "" : String(await evaluate("document.documentElement.dataset.visualWaiting ?? ''"));
