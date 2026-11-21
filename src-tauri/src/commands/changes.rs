@@ -543,7 +543,12 @@ impl<'a> Ctx<'a> {
             short: short(c),
             kind,
             who,
-            reason: reason.map(|r| reason_text(r, merge)),
+            // An outside change trusted here (accepted, endorsed) still says what it is.
+            reason: match (reason, &signed) {
+                (Some(r), _) => Some(reason_text(r, merge)),
+                (None, None) => Some(reason_text(&Reason::NoManifest, merge)),
+                (None, Some(_)) => None,
+            },
             time: u32::try_from(st.time(c)?.max(0)).unwrap_or(u32::MAX),
             summary: diff.iter().map(summary_line).collect(),
             security,

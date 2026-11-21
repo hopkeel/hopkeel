@@ -5,6 +5,13 @@ import { NONE } from "./devicesIpc";
 const SCENE = new URLSearchParams(location.search).get("s") ?? "";
 export const REVIEW = SCENE.startsWith("review-");
 const VIEWER = SCENE === "review-viewer";
+/** The endorse of the merge is made here and not sent yet (it waits behind the snippet change). */
+const QUEUED = SCENE === "review-queued";
+/** A change holding a file too large for a vault sits on the remote. */
+const BIG = SCENE === "review-toolarge";
+const BLOCKED =
+  "A newer change holds a file too large for a vault, so nothing fetched can be applied until it's removed.";
+const EXTRA = { can_accept: true, accept_reason: BIG ? BLOCKED : null, too_large: false, ignored: false };
 const today = (h: number, m: number) => {
   const d = new Date();
   d.setHours(h, m, 0, 0);
@@ -28,6 +35,15 @@ const MERGE = {
   note: "Hopkeel keeps using the trusted version of prod/api-1 until someone who can edit prod/ endorses this change.",
   can_endorse: !VIEWER,
   endorse_reason: why("prod/"),
+  ...EXTRA,
+  ...(QUEUED
+    ? {
+        kind: "endorsed",
+        can_endorse: false,
+        can_accept: false,
+        note: "Endorsed. It reaches the team once the other waiting changes are reviewed.",
+      }
+    : {}),
 };
 const SNIPPET = {
   id: "41b7d2e" + "2".repeat(33),
@@ -42,6 +58,7 @@ const SNIPPET = {
   note: null,
   can_endorse: !VIEWER,
   endorse_reason: why("snippets/"),
+  ...EXTRA,
 };
 const PRIYA = {
   id: "e03aa91" + "3".repeat(33),
@@ -56,13 +73,36 @@ const PRIYA = {
   note: null,
   can_endorse: false,
   endorse_reason: null,
+  ...EXTRA,
+  can_accept: false,
+  accept_reason: null,
+};
+const TOO_LARGE = {
+  id: "b16b16b" + "4".repeat(33),
+  short: "b16b16b",
+  kind: "unverified",
+  who: null,
+  reason: "Holds a file too large for a vault",
+  time: today(18, 20),
+  summary: ["Added snippet snippets/dump"],
+  security: [],
+  values: [],
+  note: "It holds a file too large for a vault, so Hopkeel can't read or apply it. Ask whoever pushed it to remove it.",
+  can_endorse: false,
+  endorse_reason: null,
+  can_accept: false,
+  accept_reason: null,
+  too_large: true,
+  ignored: false,
 };
 const RESULTS: Record<string, unknown> = {
   list_changes: {
-    changes: [MERGE, SNIPPET, PRIYA],
+    changes: [...(BIG ? [TOO_LARGE] : []), MERGE, SNIPPET, PRIYA],
     trusted: "e03aa91",
-    waiting: 2,
+    waiting: BIG ? 3 : QUEUED ? 1 : 2,
     me: VIEWER ? "You · viewer of prod/, editor of staging/" : "You · admin",
+    ignored: 0,
+    accepted: [],
   },
   change_diff: {
     change: MERGE,
@@ -76,11 +116,32 @@ const RESULTS: Record<string, unknown> = {
         path: "hosts/prod/api-1.toml",
         security: true,
         rows: [
-          { field: "hostname", trusted: "10.20.1.5", incoming: "10.20.1.50", changed: true, security: true },
-          { field: "jump", trusted: "bastion-eu", incoming: "bastion-eu › edge-2", changed: true, security: true },
-          { field: "proxy.password", trusted: "sealed", incoming: "changed", changed: true, security: false },
-          { field: "tags", trusted: "#api", incoming: "#api, #canary", changed: true, security: false },
-          { field: "label", trusted: "api-1", incoming: "api-1", changed: false, security: false },
+          {
+            field: "hostname",
+            trusted: "10.20.1.5",
+            incoming: "10.20.1.50",
+            changed: true,
+            security: true,
+            sealed: false,
+          },
+          {
+            field: "jump",
+            trusted: "bastion-eu",
+            incoming: "bastion-eu › edge-2",
+            changed: true,
+            security: true,
+            sealed: false,
+          },
+          {
+            field: "proxy.password",
+            trusted: "sealed",
+            incoming: "changed",
+            changed: true,
+            security: false,
+            sealed: true,
+          },
+          { field: "tags", trusted: "#api", incoming: "#api, #canary", changed: true, security: false, sealed: false },
+          { field: "label", trusted: "api-1", incoming: "api-1", changed: false, security: false, sealed: false },
         ],
         file_diff: [
           '-hostname = "10.20.1.5"',

@@ -4,34 +4,51 @@ import { copyText } from "../../../app/clipboard";
 import type { MenuItem } from "../../../app/ItemMenu";
 import { errText } from "../../../state/hosts";
 
-/** Bumped after an action here: the list and an open diff reload. A round's new state reloads them too. */
-export const useChangesRev = create<{ rev: number; busy: string | null; err: string | null }>(() => ({
-  rev: 0,
-  busy: null,
-  err: null,
-}));
+/** Bumped after an action here: the list and an open diff reload. A round's new state reloads them too. `status` is
+ * the last action's outcome, announced in the page's status region (A-05); `err` its failure. */
+export const useChangesRev = create<{ rev: number; busy: string | null; err: string | null; status: string | null }>(
+  () => ({ rev: 0, busy: null, err: null, status: null }),
+);
 
 export type Act = "ignore" | "accept" | "endorse";
 
-/** Runs one action on change `c` of vault `vaultId`; one at a time, its error kept for the page to show. */
-export async function act(vaultId: string, c: ChangeDto, a: Act): Promise<void> {
-  if (useChangesRev.getState().busy) return;
-  useChangesRev.setState({ busy: c.id, err: null });
+const DONE: Record<Act, (c: ChangeDto, result: string | null) => string> = {
+  ignore: (c) => `${c.short} is hidden until a newer change arrives.`,
+  accept: (c) => `${c.short} is accepted for you only. Nothing is committed or sent.`,
+  endorse: (c, e) => `${c.short} is endorsed${e ? ` (${e.slice(0, 7)})` : ""}. It reaches the team at the next sync.`,
+};
+
+/** Runs one action on change `c` of vault `vaultId`; one at a time. Its outcome (with the endorse's id) or error is
+ * kept for the page to announce. Resolves true when it went through. */
+export async function act(vaultId: string, c: ChangeDto, a: Act): Promise<boolean> {
+  if (useChangesRev.getState().busy) return false;
+  useChangesRev.setState({ busy: c.id, err: null, status: null });
   try {
+    let result: string | null = null;
     if (a === "ignore") await commands.keepIgnoring(vaultId, c.id);
     else if (a === "accept") await commands.acceptChange(vaultId, c.id);
-    else await commands.endorseChange(vaultId, c.id);
+    else result = await commands.endorseChange(vaultId, c.id);
+    useChangesRev.setState({ status: DONE[a](c, result) });
+    return true;
   } catch (e) {
     useChangesRev.setState({ err: errText(e) });
+    return false;
   } finally {
     useChangesRev.setState((s) => ({ rev: s.rev + 1, busy: null }));
   }
 }
 
-/** The card's actions in the card's order (M3-R17): Keep ignoring, Accept for me only, Endorse for the team. A
- * verified change has none; an accepted one can still be endorsed. */
+/** The card's actions in the card's order (M3-R17): Keep ignoring, Accept for me only, Endorse for the team. A change
+ * too large for a vault can only be ignored; an accepted one can still be endorsed; a verified or already endorsed one
+ * has none. */
 export const actionsOf = (c: ChangeDto): Act[] =>
-  c.kind === "unverified" ? ["ignore", "accept", "endorse"] : c.kind === "accepted" ? ["endorse"] : [];
+  c.too_large
+    ? ["ignore"]
+    : c.kind === "unverified"
+      ? ["ignore", "accept", "endorse"]
+      : c.kind === "accepted"
+        ? ["endorse"]
+        : [];
 
 export const ACT_LABEL: Record<Act, string> = {
   ignore: "Keep ignoring",
@@ -39,8 +56,16 @@ export const ACT_LABEL: Record<Act, string> = {
   endorse: "Endorse for the team",
 };
 
+/** Why an action is greyed (P88), or null when it can run. */
+export const blockedWhy = (c: ChangeDto, a: Act): string | null =>
+  a === "endorse" && !c.can_endorse
+    ? (c.endorse_reason ?? "You can't endorse this change")
+    : a === "accept" && c.accept_reason
+      ? c.accept_reason
+      : null;
+
 /** The ⋯ and right-click menu: View diff, Copy commit id, then the card's actions in its order. */
-export function menuOf(vaultId: string, c: ChangeDto, view: () => void): MenuItem[] {
+export function menuOf(vaultId: string, c: ChangeDto, view: () => void, acted: (a: Act) => void): MenuItem[] {
   return [
     { id: "view", label: "View diff", onClick: view },
     { id: "copy", label: "Copy commit id", onClick: () => void copyText(c.id).catch(() => {}) },
@@ -48,8 +73,8 @@ export function menuOf(vaultId: string, c: ChangeDto, view: () => void): MenuIte
       id: a,
       label: ACT_LABEL[a],
       sep: i === 0,
-      disabled: a === "endorse" && !c.can_endorse ? (c.endorse_reason ?? "You can't endorse this change") : undefined,
-      onClick: () => void act(vaultId, c, a),
+      disabled: blockedWhy(c, a) ?? undefined,
+      onClick: () => void act(vaultId, c, a).then((ok) => ok && acted(a)),
     })),
   ];
 }
@@ -67,4 +92,5 @@ export const TAG: Record<ChangeDto["kind"], string> = {
   unverified: "Unverified",
   verified: "Verified",
   accepted: "Accepted for you",
+  endorsed: "Endorsed",
 };

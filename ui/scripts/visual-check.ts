@@ -241,12 +241,11 @@ const SCENES: [string, number, number, string?][] = [
     "pair-add-nearby-wrong",
   ].map((s): [string, number, number] => [s, 1400, 820]),
   // Task 16 (M3Review A–C): Vault › Changes for an admin and its first card's ⋯ menu, one change's diff, and the
-  // same list for a viewer of prod/ (Endorse greyed with its reason).
-  ...["review-list", "review-menu", "review-diff", "review-viewer"].map((s): [string, number, number] => [
-    s,
-    1400,
-    820,
-  ]),
+  // same list for a viewer of prod/ (Endorse greyed with its reason); an endorse queued behind another waiting change,
+  // and a change too large for a vault (only View diff and Keep ignoring; Accept greyed elsewhere).
+  ...["review-list", "review-menu", "review-diff", "review-viewer", "review-queued", "review-toolarge"].map(
+    (s): [string, number, number] => [s, 1400, 820],
+  ),
 ];
 
 /** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */

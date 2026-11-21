@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { commands, type ChangeDiffDto, type FieldDiffDto } from "../../../bindings";
 import { Icon } from "../../../app/icons";
 import { errText } from "../../../state/hosts";
@@ -24,7 +24,10 @@ const fieldName = (f: string) => FIELD[f] ?? f;
 /** "No member signature · parents e03aa91 (trusted) and 7b2f1c0 · 1 host changed · 18:02" */
 function meta(d: ChangeDiffDto): string {
   const p = d.parents.map((x) => `${x.short}${x.trusted ? " (trusted)" : ""}`);
-  const files = `${d.files.length} ${d.files.length === 1 ? "file" : "files"} changed`;
+  const n = d.files.length;
+  const hosts = n > 0 && d.files.every((f) => f.path.startsWith("hosts/") && !f.path.endsWith("/_folder.toml"));
+  const what = hosts ? (n === 1 ? "host" : "hosts") : n === 1 ? "file" : "files";
+  const files = `${n} ${what} changed`;
   return [
     d.change.who ?? "No member signature",
     p.length > 1 ? `parents ${p.join(" and ")}` : `parent ${p[0] ?? "none"}`,
@@ -36,7 +39,6 @@ function meta(d: ChangeDiffDto): string {
 function FileCard({ f, base, incoming }: Readonly<{ f: FieldDiffDto; base: string; incoming: string }>) {
   const [all, setAll] = useState(false);
   const rows = all ? f.rows : f.rows.filter((r) => r.changed);
-  const secret = (v: string) => v === "sealed" || v === "changed";
   return (
     <>
       <section className="ch-card" aria-label={f.host}>
@@ -67,10 +69,10 @@ function FileCard({ f, base, incoming }: Readonly<{ f: FieldDiffDto; base: strin
                 <span role="cell" className="dim">
                   {fieldName(r.field)}
                 </span>
-                <span role="cell" className={secret(r.trusted) ? "ch-sec" : "mono"}>
+                <span role="cell" className={r.sealed ? "ch-sec" : "mono"}>
                   {r.trusted}
                 </span>
-                <span role="cell" className={secret(r.incoming) ? "ch-sec" : r.security ? "mono ch-amb" : "mono"}>
+                <span role="cell" className={r.sealed ? "ch-sec" : r.security ? "mono ch-amb" : "mono"}>
                   {r.incoming}
                 </span>
               </div>
@@ -97,8 +99,15 @@ function FileCard({ f, base, incoming }: Readonly<{ f: FieldDiffDto; base: strin
 }
 
 /** M3Review B: one change, field view first, then the file diff. Secrets read only "sealed" / "changed". */
-export function ChangeDiff({ vaultId, id, onBack }: Readonly<{ vaultId: string; id: string; onBack: () => void }>) {
+export function ChangeDiff({
+  vaultId,
+  id,
+  onBack,
+}: Readonly<{ vaultId: string; id: string; onBack: (ignored: boolean) => void }>) {
   const rev = useChangesRev((s) => s.rev);
+  const actErr = useChangesRev((s) => s.err);
+  const status = useChangesRev((s) => s.status);
+  const heading = useRef<HTMLHeadingElement>(null);
   const [d, setD] = useState<ChangeDiffDto | null>(null);
   const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
@@ -112,29 +121,37 @@ export function ChangeDiff({ vaultId, id, onBack }: Readonly<{ vaultId: string; 
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- rev is the trigger: reload after an action here
   }, [vaultId, id, rev]);
+  // Opening the diff moves focus to its heading, once (A-05).
+  const loaded = d !== null;
+  useEffect(() => {
+    if (loaded) heading.current?.focus();
+  }, [loaded]);
   const base = d?.parents[0]?.short ?? "—";
   return (
     <div className="ch-page">
       <div className="ch-crumb small">
-        <button type="button" className="link-btn" onClick={onBack}>
+        <button type="button" className="link-btn" onClick={() => onBack(false)}>
           Changes
         </button>{" "}
         › {d?.change.short ?? id.slice(0, 7)}
       </div>
-      {err && (
+      {(actErr ?? err) && (
         <p role="alert" className="err">
-          {err}
+          {actErr ?? err}
         </p>
       )}
+      <p role="status" className="v-sronly">
+        {status}
+      </p>
       {d && (
         <>
           <div className="ch-ph">
-            <h2>
+            <h2 ref={heading} tabIndex={-1}>
               <KindTag kind={d.change.kind} />
               {titleOf(d.change)}
             </h2>
             <span className="ch-sp" />
-            <ChangeActions vaultId={vaultId} c={d.change} />
+            <ChangeActions vaultId={vaultId} c={d.change} onActed={(a) => a === "ignore" && onBack(true)} />
           </div>
           <span className="ch-meta">{meta(d)}</span>
           {d.files.map((f) => (

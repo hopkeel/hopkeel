@@ -63,6 +63,15 @@
   border-radius: 10px;
   background: var(--bar);
 }
+.ch-card:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.ch-h3:focus-visible,
+.ch-ph h2:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
 .ch-card.warn {
   border-color: var(--warning-line);
   background: var(--notice-bg);
@@ -109,7 +118,8 @@
   background: color-mix(in srgb, var(--warning) 18%, transparent);
   color: var(--warning);
 }
-.ch-tag[data-kind="verified"] {
+.ch-tag[data-kind="verified"],
+.ch-tag[data-kind="endorsed"] {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
   color: var(--accent-text);
 }

@@ -43,6 +43,10 @@ const change = (over: Partial<ChangeDto> = {}): ChangeDto => ({
   note: "Hopkeel keeps using the trusted version of prod/api-1 until someone who can edit prod/ endorses this change.",
   can_endorse: true,
   endorse_reason: null,
+  can_accept: true,
+  accept_reason: null,
+  too_large: false,
+  ignored: false,
   ...over,
 });
 const verified = change({
@@ -56,17 +60,21 @@ const verified = change({
   values: [],
   note: null,
   can_endorse: false,
+  can_accept: false,
 });
-const list = (c: ChangeDto, me = "You · admin"): ChangesDto => ({
-  changes: [c, verified],
+const list = (c: ChangeDto | ChangeDto[], me = "You · admin", over: Partial<ChangesDto> = {}): ChangesDto => ({
+  changes: [...(Array.isArray(c) ? c : [c]), verified],
   trusted: "e03aa91",
   waiting: 1,
   me,
+  ignored: 0,
+  accepted: [],
+  ...over,
 });
 
 beforeEach(() => {
   vi.clearAllMocks();
-  useChangesRev.setState({ rev: 0, busy: null, err: null });
+  useChangesRev.setState({ rev: 0, busy: null, err: null, status: null });
 });
 
 it("changes_cards_actions_order_and_viewer_variant", async () => {
@@ -97,7 +105,9 @@ it("changes_cards_actions_order_and_viewer_variant", async () => {
   // Marco, a viewer of prod/: Endorse greyed with the reason as text (P88); Accept still works.
   const why = "Only someone who can edit prod/ can endorse. Accept it for yourself, or ask Priya.";
   vi.mocked(commands.listChanges).mockResolvedValue(
-    list(change({ can_endorse: false, endorse_reason: why }), "You · viewer of prod/, editor of staging/"),
+    list(change({ can_endorse: false, endorse_reason: why }), "You · viewer of prod/, editor of staging/", {
+      accepted: [{ id: "a".repeat(40), short: "aaaaaaa", summary: "db · address changed" }],
+    }),
   );
   render(<Changes vault={vault} />);
   const c2 = await screen.findByRole("article", { name: /^Unverified/ });
@@ -107,6 +117,9 @@ it("changes_cards_actions_order_and_viewer_variant", async () => {
   expect(within(c2).getByText(why)).toBeVisible();
   expect(within(c2).getByRole("button", { name: "Accept for me only" })).toBeEnabled();
   expect(screen.getByText("You · viewer of prod/, editor of staging/")).toBeInTheDocument();
+  // The accepted panel lists what this device accepted (from its trust state).
+  const panel = screen.getByRole("region", { name: "Accepted for you only" });
+  expect(within(panel).getByText("aaaaaaa")).toBeInTheDocument();
   await userEvent.click(within(c2).getByRole("button", { name: "Keep ignoring" }));
   expect(commands.keepIgnoring).toHaveBeenCalledWith("t1", U);
   expect(commands.endorseChange).not.toHaveBeenCalled();
@@ -126,9 +139,23 @@ it("view_diff_shows_fields_first_secrets_only_as_sealed_and_changed", async () =
         path: "hosts/prod/api-1.toml",
         security: true,
         rows: [
-          { field: "hostname", trusted: "10.20.1.5", incoming: "10.20.1.50", changed: true, security: true },
-          { field: "auth.secret", trusted: "sealed", incoming: "changed", changed: true, security: false },
-          { field: "label", trusted: "api-1", incoming: "api-1", changed: false, security: false },
+          {
+            field: "hostname",
+            trusted: "10.20.1.5",
+            incoming: "10.20.1.50",
+            changed: true,
+            security: true,
+            sealed: false,
+          },
+          {
+            field: "auth.secret",
+            trusted: "sealed",
+            incoming: "changed",
+            changed: true,
+            security: false,
+            sealed: true,
+          },
+          { field: "label", trusted: "api-1", incoming: "api-1", changed: false, security: false, sealed: false },
         ],
         file_diff: '-hostname = "10.20.1.5"\n+hostname = "10.20.1.50"',
       },
@@ -142,13 +169,102 @@ it("view_diff_shows_fields_first_secrets_only_as_sealed_and_changed", async () =
   expect(commands.changeDiff).toHaveBeenCalledWith("t1", U);
   expect(within(t).getByText("Trusted · e03aa91")).toBeInTheDocument();
   expect(within(t).getByText("Address")).toBeInTheDocument();
-  expect(within(t).getByText("sealed")).toBeInTheDocument();
-  expect(within(t).getByText("changed")).toBeInTheDocument();
+  expect(within(t).getByText("sealed")).toHaveClass("ch-sec");
+  expect(within(t).getByText("changed")).toHaveClass("ch-sec");
+  // Opening the diff focuses its heading (A-05).
+  expect(screen.getByRole("heading", { level: 2 })).toHaveFocus();
   expect(within(t).queryByText("Name")).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Show unchanged fields" }));
   expect(within(t).getByText("Name")).toBeInTheDocument();
-  expect(screen.getByText(/parents e03aa91 \(trusted\) and 7b2f1c0/)).toBeInTheDocument();
+  expect(screen.getByText(/parents e03aa91 \(trusted\) and 7b2f1c0 · 1 host changed/)).toBeInTheDocument();
   expect(screen.getByText('+hostname = "10.20.1.50"')).toBeInTheDocument();
+  // An action that fails on the diff page says so there.
+  vi.mocked(commands.acceptChange).mockRejectedValueOnce({ kind: "Busy", message: "this vault is syncing: try again" });
+  await userEvent.click(screen.getByRole("button", { name: "Accept for me only" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("this vault is syncing: try again");
+  // Back restores focus to that card's View diff.
   await userEvent.click(screen.getByRole("button", { name: "Changes" }));
-  expect(await screen.findByRole("article", { name: /^Unverified/ })).toBeInTheDocument();
+  const back = await screen.findByRole("article", { name: /^Unverified/ });
+  await waitFor(() => expect(within(back).getByRole("button", { name: "View diff" })).toHaveFocus());
+});
+
+it("keep_ignoring_on_the_diff_page_returns_to_the_list_and_focus_moves_on", async () => {
+  const other = change({ id: "41b7d2e" + "0".repeat(33), short: "41b7d2e", reason: "File edited outside Hopkeel" });
+  vi.mocked(commands.listChanges).mockResolvedValue(list([change(), other], "You · admin", { waiting: 2 }));
+  vi.mocked(commands.changeDiff).mockResolvedValue({ change: change(), parents: [], files: [] });
+  render(<Changes vault={vault} />);
+  const card = await screen.findByRole("article", { name: /Merged on the git server/ });
+  await userEvent.click(within(card).getByRole("button", { name: "View diff" }));
+  await screen.findByRole("heading", { level: 2 });
+  vi.mocked(commands.listChanges).mockResolvedValue(list(other, "You · admin", { ignored: 1 }));
+  await userEvent.click(screen.getByRole("button", { name: "Keep ignoring" }));
+  expect(commands.keepIgnoring).toHaveBeenCalledWith("t1", U);
+  const next = await screen.findByRole("article", { name: /File edited outside Hopkeel/ });
+  await waitFor(() => expect(next).toHaveFocus());
+  expect(screen.getByRole("status")).toHaveTextContent("9c1e04a is hidden until a newer change arrives.");
+  // With no card after it, focus goes to the list heading.
+  vi.mocked(commands.listChanges).mockResolvedValue({ ...list(other, "You · admin", { ignored: 2 }), changes: [] });
+  await userEvent.click(within(next).getByRole("button", { name: "Keep ignoring" }));
+  await waitFor(() => expect(screen.getByRole("heading", { name: "Recent changes, newest first" })).toHaveFocus());
+  // The hidden card can be shown again.
+  expect(screen.getByText(/2 ignored/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Show" }));
+  expect(commands.listChanges).toHaveBeenLastCalledWith("t1", true);
+});
+
+it("an_endorse_is_announced_and_its_card_says_it_is_queued", async () => {
+  vi.mocked(commands.listChanges).mockResolvedValue(list(change()));
+  render(<Changes vault={vault} />);
+  const card = await screen.findByRole("article", { name: /^Unverified/ });
+  vi.mocked(commands.listChanges).mockResolvedValue(
+    list(
+      change({
+        kind: "endorsed",
+        reason: null,
+        who: null,
+        can_endorse: false,
+        can_accept: false,
+        note: "Endorsed. It reaches the team at the next sync.",
+      }),
+      "You · admin",
+      { waiting: 0 },
+    ),
+  );
+  await userEvent.click(within(card).getByRole("button", { name: "Endorse for the team" }));
+  expect(commands.endorseChange).toHaveBeenCalledWith("t1", U);
+  expect(await screen.findByRole("status")).toHaveTextContent("9c1e04a is endorsed (eeeeeee). It reaches the team");
+  const queued = await screen.findByRole("article", { name: /^Endorsed/ });
+  expect(within(queued).getByText("Endorsed. It reaches the team at the next sync.")).toBeInTheDocument();
+  expect(within(queued).queryByRole("button", { name: "Endorse for the team" })).toBeNull();
+  // Focus moves on to the next card.
+  await waitFor(() => expect(screen.getByRole("article", { name: /^Verified/ })).toHaveFocus());
+});
+
+it("a_change_too_large_for_a_vault_offers_only_view_and_ignore_and_blocks_accept_elsewhere", async () => {
+  const big = change({
+    id: "b16b16b" + "0".repeat(33),
+    short: "b16b16b",
+    reason: "Holds a file too large for a vault",
+    too_large: true,
+    can_endorse: false,
+    can_accept: false,
+    note: "It holds a file too large for a vault, so Hopkeel can't read or apply it. Ask whoever pushed it to remove it.",
+  });
+  const blocked =
+    "A newer change holds a file too large for a vault, so nothing fetched can be applied until it's removed.";
+  vi.mocked(commands.listChanges).mockResolvedValue(
+    list([big, change({ accept_reason: blocked, can_endorse: false, endorse_reason: "It holds a file too large…" })]),
+  );
+  render(<Changes vault={vault} />);
+  const b = await screen.findByRole("article", { name: /too large/ });
+  expect(
+    within(b)
+      .getAllByRole("button")
+      .map((x) => x.textContent),
+  ).toEqual(["", "View diff", "Keep ignoring"]);
+  expect(within(b).getByText(/Ask whoever pushed it to remove it/)).toBeInTheDocument();
+  const other = screen.getByRole("article", { name: /Merged on the git server/ });
+  const accept = within(other).getByRole("button", { name: "Accept for me only" });
+  expect(accept).toBeDisabled();
+  expect(accept).toHaveAccessibleDescription(blocked);
 });
