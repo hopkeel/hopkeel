@@ -8,6 +8,8 @@ import { crossesVaults, moveFolderTo, moveHostsTo, within } from "./moves";
 import { Icon } from "../../app/icons";
 import { CUT_DESC, clipKey, type HostClipboard } from "./clipboard";
 import { useVaultTab } from "../vaults/store";
+import { SyncFooter } from "../vaults/SyncFooter";
+import { vaultMenuItems } from "../vaults/vaultActions";
 import { FolderNameInput, treeItems, type FolderActions } from "./TreeMenu";
 
 /** `vault` names a team vault's section; absent, the folder is in the personal vault. */
@@ -119,6 +121,7 @@ export function FolderTree({
   const [menuVault, setMenuVault] = useState<string | undefined>(undefined);
   // The vault heading's own menu ("Open vault"), one per heading.
   const vmenu = useItemMenu();
+  const vmenuVault = teams.find((v) => v.id === vmenu.openFor);
   const setup = useVaultTab((s) => s.setup);
   // The folder being renamed in place, and the one to focus once its renamed item shows.
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -423,7 +426,8 @@ export function FolderTree({
       {teams.length > 0 && (
         <ItemMenu
           m={vmenu}
-          items={[{ id: "open", label: "Open vault", onClick: () => onOpenVault?.(vmenu.openFor ?? "") }]}
+          id={vmenu.openFor ?? ""}
+          items={vmenuVault ? vaultMenuItems(vmenuVault) : []}
           menuLabel="Vault actions"
         />
       )}
@@ -434,6 +438,7 @@ export function FolderTree({
           menuLabel={menuPath.length ? `Actions for folder ${menuPath.join("/")}` : "Folder actions"}
         />
       )}
+      <SyncFooter />
       <div className="tree-foot">
         <button className="link-btn" onClick={onOpenKeychain}>
           Keychain

@@ -6,11 +6,12 @@ import { getTheme, onTheme, setTheme, type ThemeChoice } from "../../theme/theme
 import "./settings.css";
 import { Extensions } from "./Extensions";
 import { Security } from "./Security";
+import { Vaults } from "./Vaults";
 import { Shortcuts } from "./Shortcuts";
 import { TerminalInput } from "./TerminalInput";
 import { TermThemePicker } from "./TermThemePicker";
 
-const SECTIONS = ["General", "Security", "Extensions", "About"] as const;
+const SECTIONS = ["General", "Security", "Extensions", "Vaults", "About"] as const;
 type Section = (typeof SECTIONS)[number];
 const THEMES: readonly [ThemeChoice, string][] = [
   ["system", "System"],
@@ -23,7 +24,7 @@ export function Settings() {
   const [section, setSection] = useState<Section>("General");
   // Another view asked for a section (Local terminal, Change passphrase): show its page first (adjusted during render).
   const focus = useUi((s) => s.settingsFocus);
-  const wanted = { local: "General", passphrase: "Security", extensions: "Extensions" } as const;
+  const wanted = { local: "General", passphrase: "Security", extensions: "Extensions", vaults: "Vaults" } as const;
   const want = focus ? wanted[focus] : null;
   if (want && section !== want) setSection(want);
   return (
@@ -46,6 +47,8 @@ export function Settings() {
         <Security />
       ) : section === "Extensions" ? (
         <Extensions />
+      ) : section === "Vaults" ? (
+        <Vaults />
       ) : (
         <About />
       )}

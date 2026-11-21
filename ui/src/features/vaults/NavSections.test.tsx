@@ -101,6 +101,17 @@ it("the vault heading opens the Vault tab", async () => {
   expect(useVaultTab.getState().tab).toMatchObject({ id: "t1", section: "overview" });
 });
 
+it("the vault heading's right-click menu matches the board", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.contextMenu(await screen.findByRole("button", { name: "Open vault Platform team" }));
+  const menu = await screen.findByRole("menu", { name: "Vault actions" });
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent),
+  ).toEqual(["Open vault", "Sync now", "Copy remote URL", "Remove from this computer…"]);
+});
+
 it("new host sends the vault the nav is in, and waits while the vault is unknown", async () => {
   vi.mocked(commands.vaultInfo).mockRejectedValueOnce(new Error("locked"));
   vi.mocked(commands.listVaults).mockRejectedValueOnce(new Error("locked"));

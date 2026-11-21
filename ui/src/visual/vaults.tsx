@@ -3,6 +3,8 @@
 // in ipc.ts (VS); each scene drives the real UI to the board's state and calls `ready`.
 import { requestEditor } from "../state/ui";
 import { openVault, type VaultSection } from "../features/vaults/store";
+import { useSync } from "../features/vaults/sync";
+import { useUi } from "../state/ui";
 
 type Scene = { focus: string | null; after?: (ready: () => void) => void };
 
@@ -74,7 +76,52 @@ function tab(section: VaultSection, then?: (ready: () => void) => void): Scene {
   };
 }
 
+const ROW = (el: Element) => (el.textContent ?? "").startsWith("Platform team");
+const click = (sel: string, label: string, then: () => void) =>
+  when<HTMLElement>(sel, (b) => (b.click(), requestAnimationFrame(then)), text(label));
+const rightClick = (el: Element) =>
+  el.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: 90, clientY: 640 }));
+
+/** Task 11b: the Hosts nav footer in each state (M3SyncStatus, M3SyncStates), its popover, menus and confirms, and
+ * Settings › Vaults. */
+function sync(scene: string): Scene {
+  const foot = (then: (ready: () => void) => void): Scene => ({
+    focus: null,
+    after: (ready) => {
+      if (scene === "sync-syncing") useSync.setState({ running: { t1: true } });
+      when(".v-foot .v-sr, .v-foot .v-loud", () => then(ready), ROW);
+    },
+  });
+  const done = (sel: string) => (ready: () => void) => when(sel, () => settled(ready));
+  const POP = "[role=dialog][aria-label='Platform team sync']";
+  if (scene === "sync-settings")
+    return {
+      focus: null,
+      after: (ready) => {
+        useUi.getState().openTool("tool:settings");
+        click(".set-nav-item", "Vaults", () => when(".set-vt", () => settled(ready)));
+      },
+    };
+  if (scene === "sync-popover") return foot((ready) => click(".v-foot .v-sr", "Platform team", () => done(POP)(ready)));
+  if (scene === "sync-popover-history")
+    return foot((ready) => click(".v-foot .v-lb", "What now?", () => done(POP)(ready)));
+  if (scene === "sync-menu-row")
+    return foot((ready) => when(".v-foot .v-sr", (el) => (rightClick(el), done("[role=menu]")(ready)), ROW));
+  if (scene === "sync-menu-heading")
+    return foot((ready) => when(".tree-vault", (el) => (rightClick(el), done("[role=menu]")(ready))));
+  if (scene === "sync-confirm-push")
+    return foot((ready) =>
+      click(".v-foot .v-lb", "What now?", () =>
+        click(`${POP} button`, "Push my version", () => done("[role=dialog] h2")(ready)),
+      ),
+    );
+  if (scene === "sync-confirm-discard")
+    return foot((ready) => click(".v-foot .v-lb", "Discard", () => done("[role=dialog] h2")(ready)));
+  return foot(settled);
+}
+
 export function vaultScene(scene: string): Scene | null {
+  if (scene.startsWith("sync-")) return sync(scene);
   if (scene === "hosts-team")
     return {
       focus: null,

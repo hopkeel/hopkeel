@@ -746,3 +746,41 @@
     "calt" 0,
     "liga" 0;
 }
+
+/* Settings › Vaults (M3PersonalRemote) */
+.set-ph {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.set-vt {
+  width: 100%;
+  border-collapse: collapse;
+}
+.set-vt th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  font: 500 11px/14px var(--font-ui);
+  letter-spacing: 0.06em;
+  text-align: left;
+  text-transform: uppercase;
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.set-vt td {
+  height: 44px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--line);
+  white-space: nowrap;
+}
+.set-vt b {
+  font-weight: 500;
+}
+.set-vt .v-fp {
+  display: inline-block;
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  vertical-align: middle;
+}

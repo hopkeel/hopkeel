@@ -5,6 +5,8 @@ import { Overview } from "./Overview";
 import { SECTIONS, LATER, LATER_WHY, useVaultTab, type VaultSection } from "./store";
 import { VaultSettings } from "./VaultSettings";
 import { syncText } from "./syncText";
+import { runSyncNow, useSync } from "./sync";
+import { canSync } from "./vaultActions";
 import "./vaults.css";
 
 const ROLE: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
@@ -12,6 +14,7 @@ const ROLE: Record<string, string> = { owner: "Owner", admin: "Admin", member: "
 /** The Vault tab: a section nav (M3VaultHome) and the section's page. */
 export function VaultTab() {
   const { id, section } = useVaultTab((s) => s.tab);
+  const running = useSync((s) => !!s.running[id]);
   const vault = useHosts((s) => s.vaults.find((v) => v.id === id));
   const go = (next: VaultSection) => useVaultTab.setState({ tab: { id, section: next } });
   if (!vault)
@@ -61,10 +64,11 @@ export function VaultTab() {
           <button
             type="button"
             className="btn btn-sm"
-            disabled
-            title={paused ? "Sync is paused for this vault" : "Sync now arrives in a later update"}
+            disabled={!canSync(vault) || running}
+            title={paused ? "Sync is paused for this vault" : !vault.remote ? "This vault has no remote" : undefined}
+            onClick={() => void runSyncNow(id)}
           >
-            Sync now
+            {running ? "Syncing…" : "Sync now"}
           </button>
         </div>
         {section === "settings" ? <VaultSettings vault={vault} /> : <OverviewLoader id={id} />}

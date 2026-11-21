@@ -1,0 +1,199 @@
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { SyncAttention, SyncStateDto, VaultSummaryDto } from "../../bindings";
+
+vi.mock("../../bindings", () => ({
+  commands: {
+    syncNow: vi.fn(async () => ({ type: "UpToDate" })),
+    pauseSync: vi.fn(async () => null),
+    resumeSync: vi.fn(async () => null),
+    pushMyVersion: vi.fn(async () => ({ type: "UpToDate" })),
+    discardLocalChanges: vi.fn(async () => "refs/hopkeel/discarded/1"),
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    listVaults: vi.fn(async () => []),
+    vaultLoadErrors: vi.fn(async () => []),
+    vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+  },
+  SYNC_EVENT: "sync-round",
+}));
+import { commands } from "../../bindings";
+import { useHosts } from "../../state/hosts";
+import { useUi } from "../../state/ui";
+import { SyncFooter } from "./SyncFooter";
+import { useSync } from "./sync";
+import { useVaultTab } from "./store";
+
+const vault = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
+  id: "t1",
+  name: "Platform team",
+  remote: "git@git.example.com:platform/hopkeel-vault.git",
+  role: "admin",
+  state: { type: "UpToDate" },
+  unverified: 0,
+  conflicts: 0,
+  read_only: false,
+  attention: null,
+  ...over,
+});
+const personal = vault({
+  id: "p",
+  name: "Personal",
+  role: "owner",
+  remote: null,
+  state: { type: "LocalOnly" },
+});
+const show = (state: SyncStateDto, over: Partial<VaultSummaryDto> = {}, attention: SyncAttention | null = null) => {
+  const vaults = [personal, vault({ state, attention, ...over })];
+  vi.mocked(commands.listVaults).mockResolvedValue(vaults);
+  useHosts.setState({ vaults });
+  return render(<SyncFooter />);
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useSync.setState({ running: {}, lastAt: {}, fail: {} });
+  useUi.setState({ settingsFocus: null });
+  useVaultTab.setState({ tab: { id: "", section: "overview" } });
+});
+
+it("one_row_per_vault_with_shape_and_text", () => {
+  show({ type: "Offline", queued: 2 });
+  const foot = screen.getByRole("group", { name: "Sync" });
+  const rows = within(foot).getAllByRole("button");
+  expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual([
+    "Personal sync: Local only",
+    "Platform team sync: Offline, 2 queued",
+  ]);
+  expect(rows[1]?.querySelector(".sdot")).toHaveClass("off");
+  expect(within(rows[1] as HTMLElement).getByText("Offline")).toBeInTheDocument();
+});
+
+it("untrusted_and_conflict_rows_are_loud_boxes_with_buttons", async () => {
+  const r = show({ type: "WaitingForReview", unverified: 2 });
+  const box = screen.getByRole("status");
+  expect(within(box).getByText("2 unverified changes")).toBeInTheDocument();
+  expect(within(box).getByText("Still using the trusted version")).toBeInTheDocument();
+  await userEvent.click(
+    within(box).getByRole("button", {
+      name: "Review 2 unverified changes in Platform team",
+    }),
+  );
+  expect(useVaultTab.getState().tab.id).toBe("t1");
+  r.unmount();
+  show({ type: "Conflicts", paths: ["db-1"] });
+  expect(screen.getByRole("button", { name: "Resolve the conflict in db-1" })).toHaveTextContent("Resolve…");
+});
+
+it("sign_in_box_offers_sync_now_and_it_runs", async () => {
+  show({ type: "UpToDate" }, {}, { type: "SignIn" });
+  await userEvent.click(screen.getByRole("button", { name: "Sync now" }));
+  expect(commands.syncNow).toHaveBeenCalledWith("t1");
+});
+
+it("the_footer_reflects_a_running_sync_now", () => {
+  useSync.setState({ running: { t1: true } });
+  show({ type: "UpToDate" });
+  expect(
+    screen.getByRole("button", {
+      name: "Platform team sync: Syncing…, pull, verify, push",
+    }),
+  ).toBeInTheDocument();
+});
+
+it("popover_and_row_menus_match_board", async () => {
+  show({ type: "PushFailed", reason: "remote ahead" });
+  await userEvent.click(
+    screen.getByRole("button", {
+      name: "Platform team sync: Push failed, remote ahead",
+    }),
+  );
+  const pop = await screen.findByRole("dialog", { name: "Platform team sync" });
+  expect(within(pop).getByText("git@git.example.com:platform/hopkeel-vault.git")).toBeInTheDocument();
+  expect(
+    within(pop)
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["Sync now", "Sync settings…", "Pause sync"]);
+  await userEvent.click(within(pop).getByRole("button", { name: "Pause sync" }));
+  expect(commands.pauseSync).toHaveBeenCalledWith("t1");
+  await waitFor(() => expect(screen.queryByRole("dialog", { name: "Platform team sync" })).toBeNull());
+
+  fireEvent.contextMenu(
+    screen.getByRole("button", {
+      name: "Platform team sync: Push failed, remote ahead",
+    }),
+  );
+  const menu = await screen.findByRole("menu", {
+    name: "Sync actions for Platform team",
+  });
+  expect(
+    within(menu)
+      .getAllByRole("menuitem")
+      .map((i) => i.textContent),
+  ).toEqual(["Sync now", "Open vault", "Sync settings…"]);
+  await userEvent.click(within(menu).getByRole("menuitem", { name: "Sync settings…" }));
+  expect(useUi.getState().settingsFocus).toBe("vaults");
+});
+
+it("paused_popover_offers_resume_not_sync_now", async () => {
+  show({ type: "Paused" });
+  await userEvent.click(screen.getByRole("button", { name: /Platform team sync: Paused/ }));
+  const pop = await screen.findByRole("dialog", { name: "Platform team sync" });
+  expect(
+    within(pop)
+      .getAllByRole("button")
+      .map((b) => b.textContent),
+  ).toEqual(["Resume sync", "Sync settings…"]);
+  await userEvent.click(within(pop).getByRole("button", { name: "Resume sync" }));
+  expect(commands.resumeSync).toHaveBeenCalledWith("t1");
+});
+
+it("history_rewritten_push_my_version_is_admin_only_and_needs_a_destructive_confirm", async () => {
+  const r = show({ type: "HistoryRewritten" });
+  await userEvent.click(screen.getByRole("button", { name: "What now?" }));
+  const pop = await screen.findByRole("dialog", { name: "Platform team sync" });
+  await userEvent.click(within(pop).getByRole("button", { name: "Push my version…" }));
+  const dlg = await screen.findByRole("dialog", {
+    name: "Replace the remote's history with your version?",
+  });
+  expect(commands.pushMyVersion).not.toHaveBeenCalled();
+  await userEvent.click(within(dlg).getByRole("button", { name: "Cancel" }));
+  expect(commands.pushMyVersion).not.toHaveBeenCalled();
+  await userEvent.click(await screen.findByRole("button", { name: "What now?" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Push my version…" }));
+  await userEvent.click(
+    within(await screen.findByRole("dialog", { name: /Replace the remote/ })).getByRole("button", {
+      name: "Push my version",
+    }),
+  );
+  expect(commands.pushMyVersion).toHaveBeenCalledWith("t1", true);
+  r.unmount();
+  show({ type: "HistoryRewritten" }, { role: "member" });
+  await userEvent.click(screen.getByRole("button", { name: "What now?" }));
+  const mp = await screen.findByRole("dialog", { name: "Platform team sync" });
+  expect(within(mp).queryByRole("button", { name: /Push my version/ })).toBeNull();
+});
+
+it("refused_changes_discard_needs_a_destructive_confirm_with_the_ruled_body", async () => {
+  show({
+    type: "LocalChangesRefused",
+    count: 3,
+    reason: "You no longer have write access to prod/",
+  });
+  expect(screen.getByText("3 of your changes weren't accepted")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Discard…" }));
+  const dlg = await screen.findByRole("dialog", {
+    name: "Discard 3 changes on this computer?",
+  });
+  expect(
+    within(dlg).getByText("They're removed from your vault and kept in a recovery copy on this computer."),
+  ).toBeInTheDocument();
+  expect(commands.discardLocalChanges).not.toHaveBeenCalled();
+  await userEvent.click(within(dlg).getByRole("button", { name: "Discard" }));
+  expect(commands.discardLocalChanges).toHaveBeenCalledWith("t1", true);
+});

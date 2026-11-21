@@ -1,0 +1,196 @@
+import { useEffect, useState } from "react";
+import { create } from "zustand";
+import { listen } from "@tauri-apps/api/event";
+import { commands, SYNC_EVENT, type SyncEvent, type SyncStateDto } from "../../bindings";
+import { errText, useHosts } from "../../state/hosts";
+import { openDeepLink } from "../notify/deepLink";
+import { brief, notify, useNotices } from "../notify/store";
+
+type SyncUi = {
+  /** Vaults with a user-started Sync now in flight. */
+  running: Record<string, true>;
+  /** Unix seconds of each vault's last round. */
+  lastAt: Record<string, number>;
+  /** What a command on the vault refused with (Busy, Paused…), until the next attempt. */
+  fail: Record<string, string>;
+};
+
+export const useSync = create<SyncUi>(() => ({
+  running: {},
+  lastAt: {},
+  fail: {},
+}));
+
+const without = <T>(o: Record<string, T>, id: string) =>
+  Object.fromEntries(Object.entries(o).filter(([k]) => k !== id));
+const patchVault = (id: string, patch: Partial<{ state: SyncStateDto; attention: null }>) =>
+  useHosts.setState((s) => ({
+    vaults: s.vaults.map((v) => (v.id === id ? { ...v, ...patch } : v)),
+  }));
+const clear = (key: string) => {
+  const id = notify.find(key);
+  if (id) notify.resolve(id);
+};
+
+/** Syncs now (user-started: it may prompt). A second press while it runs does nothing. */
+export async function runSyncNow(id: string): Promise<void> {
+  if (useSync.getState().running[id]) return;
+  useSync.setState((s) => ({
+    running: { ...s.running, [id]: true },
+    fail: without(s.fail, id),
+  }));
+  try {
+    patchVault(id, { state: await commands.syncNow(id), attention: null });
+  } catch (e) {
+    // Busy: a background round holds the vault; its event follows. Other refusals show in the popover.
+    useSync.setState((s) => ({ fail: { ...s.fail, [id]: errText(e) } }));
+  } finally {
+    useSync.setState((s) => ({ running: without(s.running, id) }));
+  }
+}
+
+/** The failed round's `Sync now` takes the user to the vault's changes; Review and Resolve… land on the same section. */
+const toChanges = (id: string) => () => openDeepLink({ vault: { id, section: "changes" } });
+
+/** Footer state, then the notices each round raises: one keyed action item per vault for review, conflicts and sign-in
+ * (a repeated round never stacks a second), one notice per distinct error, and a notice for applied changes. Offline
+ * is never a notice. */
+export function onSyncEvent(ev: SyncEvent) {
+  const id = ev.vault_id;
+  const name = useHosts.getState().vaults.find((v) => v.id === id)?.name ?? "the vault";
+  useHosts.setState((s) => ({
+    vaults: s.vaults.map((v) => (v.id === id ? { ...v, state: ev.state, attention: ev.attention } : v)),
+  }));
+  useSync.setState((s) => ({ lastAt: { ...s.lastAt, [id]: ev.at } }));
+  const base = { source: name, glyph: "lock" } as const;
+  const link = { vault: { id, section: "changes" } } as const;
+  const k = {
+    review: `sync-review:${id}`,
+    conflict: `sync-conflict:${id}`,
+    signin: `sync-signin:${id}`,
+  };
+  if (ev.state.type === "WaitingForReview")
+    notify.post({
+      ...base,
+      key: k.review,
+      kind: "action",
+      title: brief(ev.detail),
+      link,
+      place: `${name} › Changes`,
+      actions: [{ label: "Review", primary: true, run: toChanges(id) }],
+    });
+  else clear(k.review);
+  if (ev.state.type === "Conflicts")
+    notify.post({
+      ...base,
+      key: k.conflict,
+      kind: "action",
+      title: brief(ev.detail),
+      link,
+      place: `${name} › Changes`,
+      actions: [{ label: "Resolve…", primary: true, run: toChanges(id) }],
+    });
+  else clear(k.conflict);
+  if (ev.attention?.type === "SignIn")
+    notify.post({
+      ...base,
+      key: k.signin,
+      kind: "action",
+      title: `Sign in to sync ${brief(name)}`,
+      link: { vault: { id, section: "overview" } },
+      place: `${name} › Overview`,
+      actions: [{ label: "Sync now", primary: true, run: () => void runSyncNow(id) }],
+    });
+  else clear(k.signin);
+  const err = ev.attention?.type === "Error" ? `sync-error:${id}:${ev.attention.message}` : null;
+  for (const n of useNotices.getState().items)
+    if (n.key?.startsWith(`sync-error:${id}:`) && n.key !== err) notify.resolve(n.id);
+  if (err)
+    notify.post({
+      ...base,
+      key: err,
+      kind: "notice",
+      title: brief(ev.detail),
+      link: { vault: { id, section: "overview" } },
+      place: `${name} › Overview`,
+      actions: [],
+    });
+  if (ev.applied > 0) {
+    notify.post({
+      ...base,
+      kind: "notice",
+      title: ev.summary
+        ? brief(ev.summary)
+        : `${ev.applied} ${ev.applied === 1 ? "change" : "changes"} synced in ${name}`,
+      link,
+      place: `${name} › Changes`,
+      actions: [],
+    });
+    void useHosts.getState().refresh();
+  }
+}
+
+function isSyncEvent(p: unknown): p is SyncEvent {
+  if (typeof p !== "object" || p === null) return false;
+  const r = p as Record<string, unknown>; // why: narrowed to an object just above; fields are checked below
+  return (
+    typeof r.vault_id === "string" &&
+    typeof r.state === "object" &&
+    typeof r.at === "number" &&
+    typeof r.applied === "number"
+  );
+}
+
+/** The app-wide `sync-round` event; returns the unlisten. */
+export function listenSync() {
+  const un = listen<unknown>(SYNC_EVENT, ({ payload }) => void (isSyncEvent(payload) && onSyncEvent(payload))).catch(
+    () => null,
+  );
+  return () => void un.then((f) => f?.());
+}
+
+const failWith = (id: string, e: unknown) => useSync.setState((s) => ({ fail: { ...s.fail, [id]: errText(e) } }));
+
+/** Pause or resume sync for the vault on this computer; the list then shows the new state. */
+export async function setPaused(id: string, paused: boolean): Promise<void> {
+  try {
+    await (paused ? commands.pauseSync(id) : commands.resumeSync(id));
+  } catch (e) {
+    failWith(id, e);
+  }
+  await useHosts.getState().refresh();
+}
+
+/** The admin's "Push my version" after the confirm; resolves the error text for the dialog, else null. */
+export async function pushMine(id: string): Promise<string | null> {
+  try {
+    patchVault(id, {
+      state: await commands.pushMyVersion(id, true),
+      attention: null,
+    });
+    return null;
+  } catch (e) {
+    return errText(e);
+  }
+}
+
+/** "Discard…" after the confirm: the refused changes go to a recovery copy. */
+export async function discardLocal(id: string): Promise<string | null> {
+  try {
+    await commands.discardLocalChanges(id, true);
+  } catch (e) {
+    return errText(e);
+  }
+  await useHosts.getState().refresh();
+  return null;
+}
+
+/** The time, refreshed every half minute, for "2 min ago". */
+export function useNow(): number {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 30_000);
+    return () => clearInterval(t);
+  }, []);
+  return now;
+}

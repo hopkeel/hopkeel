@@ -21,6 +21,7 @@ vi.mock("@tauri-apps/api/core", () => ({
     onmessage: (m: unknown) => void = () => {};
   },
 }));
+vi.mock("../../features/vaults/SyncHost", () => ({ SyncHost: () => null }));
 vi.mock("@tauri-apps/api/webview", () => ({
   getCurrentWebview: () => ({ onDragDropEvent: async () => () => {} }),
 }));

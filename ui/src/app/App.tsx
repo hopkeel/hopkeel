@@ -11,6 +11,7 @@ import { SnippetsTab } from "../features/snippets/SnippetsTab";
 import { RunDialogHost } from "../features/snippets/RunDialog";
 import { RunTab } from "../features/snippets/RunTab";
 import { TunnelHost } from "../features/tunnels/TunnelHost";
+import { SyncHost } from "../features/vaults/SyncHost";
 import { TunnelsTab } from "../features/tunnels/TunnelsTab";
 import { guardExternalDrops } from "../features/hosts/HostTable";
 import { OPEN_DIALOG } from "../features/prompts/dialog";
@@ -235,6 +236,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       <FillHost />
       <RunDialogHost />
       <TunnelHost />
+      <SyncHost />
       <CloseConfirm onClose={closeNow} />
       <BroadcastDialog />
       <PasteDialog />

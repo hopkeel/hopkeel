@@ -1,0 +1,171 @@
+import { beforeEach, expect, it, vi } from "vitest";
+import type { SyncEvent, VaultSummaryDto } from "../../bindings";
+
+vi.mock("../../bindings", () => ({
+  commands: {
+    syncNow: vi.fn(async () => ({ type: "UpToDate" })),
+    putSyncSettings: vi.fn(async () => null),
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    listVaults: vi.fn(async () => []),
+    vaultLoadErrors: vi.fn(async () => []),
+    vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+  },
+  SYNC_EVENT: "sync-round",
+}));
+import { commands } from "../../bindings";
+import { useHosts } from "../../state/hosts";
+import { useNotices } from "../notify/store";
+import { onSyncEvent, runSyncNow, useSync } from "./sync";
+import { pushSyncSettings, setSyncSettings, useSyncSettings } from "./syncSettings";
+
+const team = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
+  id: "t1",
+  name: "Platform team",
+  remote: "git@x:p/v.git",
+  role: "admin",
+  state: { type: "UpToDate" },
+  unverified: 0,
+  conflicts: 0,
+  read_only: false,
+  attention: null,
+  ...over,
+});
+const ev = (over: Partial<SyncEvent>): SyncEvent => ({
+  vault_id: "t1",
+  state: { type: "UpToDate" },
+  detail: "",
+  action: null,
+  attention: null,
+  applied: 0,
+  summary: null,
+  at: 1_700_000_000,
+  ...over,
+});
+const items = () => useNotices.getState().items;
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  localStorage.clear();
+  useNotices.setState({ items: [] });
+  useSync.setState({ running: {}, lastAt: {}, fail: {} });
+  useHosts.setState({ vaults: [team()] });
+});
+
+it("events_update_the_footer_state_and_attention", () => {
+  onSyncEvent(
+    ev({
+      state: { type: "Behind", incoming: 3 },
+      attention: { type: "SignIn" },
+    }),
+  );
+  expect(useHosts.getState().vaults[0]).toMatchObject({
+    state: { type: "Behind", incoming: 3 },
+    attention: { type: "SignIn" },
+  });
+  expect(useSync.getState().lastAt.t1).toBe(1_700_000_000);
+});
+
+it("review_and_conflicts_are_action_items_deduped_per_vault_and_resolved_when_clear", () => {
+  const review = ev({
+    state: { type: "WaitingForReview", unverified: 2 },
+    detail: "2 unverified changes in Platform team",
+    action: "Review",
+  });
+  onSyncEvent(review);
+  onSyncEvent(review);
+  expect(items()).toHaveLength(1);
+  expect(items()[0]).toMatchObject({
+    kind: "action",
+    title: "2 unverified changes in Platform team",
+    actions: [{ label: "Review" }],
+    link: { vault: { id: "t1", section: "changes" } },
+  });
+  onSyncEvent(
+    ev({
+      state: { type: "Conflicts", paths: ["db-1"] },
+      detail: "1 conflict in Platform team",
+      action: "Resolve",
+    }),
+  );
+  expect(items().map((n) => n.actions[0]?.label)).toEqual(["Resolve…"]);
+  onSyncEvent(ev({}));
+  expect(items()).toEqual([]);
+});
+
+it("sign_in_is_one_action_item_however_many_rounds_repeat_it_and_leaves_on_success", async () => {
+  const si = ev({
+    attention: { type: "SignIn" },
+    action: "SignIn",
+    detail: "Sign in to sync Platform team",
+  });
+  for (let i = 0; i < 3; i++) onSyncEvent(si);
+  expect(items()).toHaveLength(1);
+  expect(items()[0]).toMatchObject({
+    kind: "action",
+    title: "Sign in to sync Platform team",
+    actions: [{ label: "Sync now" }],
+  });
+  items()[0]?.actions[0]?.run();
+  expect(commands.syncNow).toHaveBeenCalledWith("t1");
+  onSyncEvent(ev({}));
+  expect(items()).toEqual([]);
+});
+
+it("errors_are_one_keyed_notice_each_and_offline_is_never_a_notice", () => {
+  const e = ev({
+    attention: { type: "Error", kind: "Net", message: "bad url" },
+    detail: "Couldn't sync Platform team: bad url",
+  });
+  onSyncEvent(e);
+  onSyncEvent(e);
+  expect(items()).toHaveLength(1);
+  expect(items()[0]).toMatchObject({ kind: "notice" });
+  onSyncEvent(
+    ev({
+      attention: { type: "Error", kind: "Net", message: "other" },
+      detail: "Couldn't sync Platform team: other",
+    }),
+  );
+  expect(items()).toHaveLength(1);
+  onSyncEvent(ev({ state: { type: "Offline", queued: 2 } }));
+  expect(items()).toEqual([]);
+});
+
+it("applied_changes_post_a_notice", () => {
+  onSyncEvent(ev({ applied: 3 }));
+  expect(items()).toMatchObject([{ kind: "notice", title: "3 changes synced in Platform team" }]);
+});
+
+it("sync_now_shows_syncing_while_it_runs_and_ignores_a_second_press", async () => {
+  let done: (s: { type: "UpToDate" }) => void = () => {};
+  vi.mocked(commands.syncNow).mockReturnValueOnce(new Promise((r) => (done = r)));
+  const p = runSyncNow("t1");
+  expect(useSync.getState().running.t1).toBe(true);
+  await runSyncNow("t1");
+  expect(commands.syncNow).toHaveBeenCalledTimes(1);
+  done({ type: "UpToDate" });
+  await p;
+  expect(useSync.getState().running.t1).toBeUndefined();
+});
+
+it("the_device_sync_setting_is_pushed_at_start_and_on_every_change", () => {
+  const stop = pushSyncSettings();
+  expect(commands.putSyncSettings).toHaveBeenLastCalledWith({
+    interval_min: 5,
+    on_focus: true,
+  });
+  setSyncSettings({ interval_min: 15 });
+  expect(commands.putSyncSettings).toHaveBeenLastCalledWith({
+    interval_min: 15,
+    on_focus: true,
+  });
+  expect(JSON.parse(localStorage.getItem("hopkeel.sync.v1") ?? "null")).toEqual({ interval_min: 15, on_focus: true });
+  stop();
+  setSyncSettings({ on_focus: false });
+  expect(commands.putSyncSettings).toHaveBeenCalledTimes(2);
+  expect(useSyncSettings.getState().on_focus).toBe(false);
+});

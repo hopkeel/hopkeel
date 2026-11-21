@@ -28,6 +28,7 @@ vi.mock("../bindings", () => ({
 }));
 vi.mock("../features/prompts/PromptHost", () => ({ PromptHost: () => null }));
 vi.mock("../features/tunnels/TunnelHost", () => ({ TunnelHost: () => null }));
+vi.mock("../features/vaults/SyncHost", () => ({ SyncHost: () => null }));
 vi.mock("../features/hosts/Keychain", () => ({ Keychain: () => null }));
 // Stands in for the host list loading after unlock, as HostsTab's refresh does.
 vi.mock("../features/hosts/HostsTab", async () => {

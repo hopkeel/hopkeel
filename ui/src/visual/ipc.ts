@@ -481,13 +481,40 @@ const keyStep = (host_id: string, step: unknown) => ({ type: "Step", data: { hos
 
 // Task 10b: the team-vault scenes (visual/vaults.tsx). A team vault "Platform team" beside the personal one; an
 // identity for the ssh sign-in; the clone's first-sync rows; the overview and settings of an admin or a member.
-const VS = SCENE.startsWith("vault-") || SCENE === "hosts-team";
+const VS = SCENE.startsWith("vault-") || SCENE.startsWith("sync-") || SCENE === "hosts-team";
+// Task 11b: the team vault's sync state per sync-* scene (M3SyncStatus, M3SyncStates); the popover, menu and confirm
+// scenes borrow the state they act on.
+const SYNC_AT: Record<string, [unknown, unknown]> = {
+  uptodate: [{ type: "UpToDate" }, null],
+  syncing: [{ type: "UpToDate" }, null],
+  offline: [{ type: "Offline", queued: 2 }, null],
+  behind: [{ type: "Behind", incoming: 3 }, null],
+  pushfailed: [{ type: "PushFailed", reason: "remote ahead" }, null],
+  untrusted: [{ type: "WaitingForReview", unverified: 2 }, null],
+  conflict: [{ type: "Conflicts", paths: ["db-1"] }, null],
+  paused: [{ type: "Paused" }, null],
+  history: [{ type: "HistoryRewritten" }, null],
+  refused: [{ type: "LocalChangesRefused", count: 3, reason: "You no longer have write access to prod/" }, null],
+  signin: [{ type: "UpToDate" }, { type: "SignIn" }],
+};
+const SYNC_FOR: Record<string, string> = {
+  "sync-popover": "pushfailed",
+  "sync-popover-history": "history",
+  "sync-confirm-push": "history",
+  "sync-confirm-discard": "refused",
+};
+const SYNC_NOW = SYNC_AT[SYNC_FOR[SCENE] ?? SCENE.slice(5)] ?? SYNC_AT.uptodate;
 const TEAM = {
   id: "t1",
   name: "Platform team",
   remote: "git@git.example.com:platform/hopkeel-vault.git",
   role: SCENE.includes("member") ? "member" : "admin",
-  state: SCENE.includes("member") ? { type: "Paused" } : { type: "UpToDate" },
+  state: SCENE.startsWith("sync-")
+    ? SYNC_NOW?.[0]
+    : SCENE.includes("member")
+      ? { type: "Paused" }
+      : { type: "UpToDate" },
+  attention: SCENE.startsWith("sync-") ? (SYNC_NOW?.[1] ?? null) : null,
   unverified: 2,
   conflicts: 0,
   read_only: false,
@@ -537,6 +564,7 @@ const V_RESULTS: Record<string, unknown> = {
       unverified: 0,
       conflicts: 0,
       read_only: false,
+      attention: null,
     },
     TEAM,
   ],

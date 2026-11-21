@@ -146,6 +146,25 @@ const SCENES: [string, number, number, string?][] = [
   ["vault-remove", 1400, 1000],
   ["vault-remove-clean", 1400, 1000],
   ["hosts-team", 1400, 820],
+  // Task 11b: the footer in every state, the popover, the menus, the two destructive confirms, Settings › Vaults.
+  ["sync-uptodate", 1400, 820],
+  ["sync-syncing", 1400, 820],
+  ["sync-offline", 1400, 820],
+  ["sync-behind", 1400, 820],
+  ["sync-pushfailed", 1400, 820],
+  ["sync-untrusted", 1400, 820],
+  ["sync-conflict", 1400, 820],
+  ["sync-paused", 1400, 820],
+  ["sync-history", 1400, 820],
+  ["sync-refused", 1400, 820],
+  ["sync-signin", 1400, 820],
+  ["sync-popover", 1400, 820],
+  ["sync-popover-history", 1400, 820],
+  ["sync-menu-row", 1400, 820],
+  ["sync-menu-heading", 1400, 820],
+  ["sync-confirm-push", 1400, 820],
+  ["sync-confirm-discard", 1400, 820],
+  ["sync-settings", 1400, 820],
 ];
 
 /** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */
