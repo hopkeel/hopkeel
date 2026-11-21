@@ -133,9 +133,11 @@ export function Activity({ vault, change }: Readonly<{ vault: VaultSummaryDto; c
     const root = list.current;
     if (!w || open || !data || !root) return;
     want.current = null;
-    const card = root.querySelector<HTMLElement>(`[data-change="${w.id}"]`);
-    const view = w.from ? card?.querySelector<HTMLElement>(`[data-view="${CSS.escape(w.from)}"]`) : null;
-    (view ?? card)?.focus();
+    const card = root.querySelector<HTMLElement>(`[data-change="${CSS.escape(w.id)}"]`);
+    // A link to a change the log no longer holds (or one never synced here) says so (A-05).
+    if (!card) return void setStatus("That change isn't in Activity.");
+    const view = w.from ? card.querySelector<HTMLElement>(`[data-view="${CSS.escape(w.from)}"]`) : null;
+    (view ?? card).focus();
   }, [data, open]);
 
   if (open)
@@ -164,7 +166,8 @@ export function Activity({ vault, change }: Readonly<{ vault: VaultSummaryDto; c
           {running ? "Syncing…" : "Sync now"}
         </button>
       </div>
-      {err && !data && (
+      {/* A reload that fails (Busy during a round) is said over the last list. */}
+      {err && (
         <p role="alert" className="err">
           {err}
         </p>

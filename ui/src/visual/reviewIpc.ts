@@ -173,6 +173,7 @@ const group = (short: string, text: string, h: number, m: number, items: ReturnT
   text,
   time: today(h, m),
   items,
+  security: items.filter((i) => i.security).length,
   folder: [text.includes("prod/") ? "prod" : "staging"],
 });
 /** M3Summaries B: two sync rounds, the first group the notice links to. */

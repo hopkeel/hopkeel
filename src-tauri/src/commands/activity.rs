@@ -7,12 +7,14 @@ use std::sync::Arc;
 
 use hopkeel_core::change::summary::{summarise_ids, Group};
 use hopkeel_core::model::EntityId;
-use hopkeel_core::store::{ChangeId, VaultStore};
+use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
+use hopkeel_core::sync::INCOMING;
+use hopkeel_core::verify::TrustState;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 
-use super::changes::{change_id, label, short, ChangeKind, Ctx};
+use super::changes::{change_id, label, short, trusted_kind, ChangeKind};
 use crate::error::Result;
 use crate::state::{blocking, parse_id, AppState};
 
@@ -65,7 +67,11 @@ pub(crate) fn record(dir: &Path, vault: EntityId, at: u32, ids: &[ChangeId]) -> 
     let text = toml::to_string(&log)
         .map_err(|e| crate::error::AppError::new("Internal", e.to_string()))?;
     std::fs::create_dir_all(dir)?;
-    std::fs::write(log_path(dir, vault), text)?;
+    // Atomic: a crash mid-write leaves the old log, never half of one.
+    let path = log_path(dir, vault);
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, &path)?;
     Ok(())
 }
 
@@ -90,7 +96,7 @@ impl From<&Group> for SyncGroupDto {
             change: g.change.0.clone(),
             short: short(&g.change),
             text: g.text.clone(),
-            security: count(g.items.iter().filter(|i| i.security).count()),
+            security: count(g.security),
         }
     }
 }
@@ -114,6 +120,8 @@ pub struct ActivityGroupDto {
     /// Commit time, Unix seconds.
     pub time: u32,
     pub items: Vec<ActivityItemDto>,
+    /// Its security-relevant files, whether or not items are shown.
+    pub security: u32,
     /// The folder holding the hosts it touched, for Show hosts in Hosts ([] is the vault's top);
     /// None when it touched no host.
     pub folder: Option<Vec<String>>,
@@ -155,55 +163,67 @@ fn folder(st: &dyn VaultStore, c: &ChangeId) -> Result<Option<Vec<String>>> {
     Ok(common)
 }
 
+/// What reading a vault's history outside the state lock needs: its repo and trust.
+pub(crate) fn snapshot(s: &AppState, id: EntityId) -> Result<Option<(PathBuf, TrustState)>> {
+    s.with(|u| {
+        let o = u.vaults.get(id).ok_or_else(|| s.vault_missing(id))?;
+        Ok(o.trust.clone().map(|t| (o.path.clone(), t)))
+    })
+}
+
+/// Rounds worded per listing: the log holds at most this many.
+const MAX_LISTED: usize = MAX_ROUNDS;
+
 impl AppState {
+    /// Read outside the state lock: a read-only open of the vault's repo, as of its trust state
+    /// when called.
     pub fn list_activity(&self, vault_id: &str) -> Result<ActivityDto> {
         let id = parse_id(vault_id)?;
         let log = Log::load(&self.paths.trust, id);
-        self.with(|u| {
-            let o = u.vaults.get(id).ok_or_else(|| self.vault_missing(id))?;
-            let mut rounds = vec![];
-            let Some(trust) = o.trust.as_ref() else {
-                return Ok(ActivityDto { rounds });
-            };
-            let Some(cx) = Ctx::new(&o.vault, trust, &u.keys)? else {
-                return Ok(ActivityDto { rounds });
-            };
-            // A round or group that can't be read (a history rewritten since) is left out, never
-            // the whole page.
-            for r in log.round.iter().rev() {
-                let ids: Vec<ChangeId> = r.ids.iter().filter_map(|s| change_id(s).ok()).collect();
-                let mut groups = vec![];
-                for g in summarise_ids(cx.st, trust, &ids).unwrap_or_default() {
-                    let c = &g.change;
-                    let (Ok(kind), Ok(time), Ok(folder)) =
-                        (cx.kind_of(c), cx.st.time(c), folder(cx.st, c))
-                    else {
-                        continue;
-                    };
-                    groups.push(ActivityGroupDto {
-                        id: c.0.clone(),
-                        short: short(c),
-                        kind,
-                        time: u32::try_from(time.max(0)).unwrap_or(u32::MAX),
-                        folder,
-                        items: g
-                            .items
-                            .iter()
-                            .map(|i| ActivityItemDto {
-                                file: label(&i.path),
-                                text: i.text.clone(),
-                                security: i.security,
-                            })
-                            .collect(),
-                        text: g.text,
-                    });
-                }
-                if !groups.is_empty() {
-                    rounds.push(ActivityRoundDto { at: r.at, groups });
-                }
+        let mut rounds = vec![];
+        let Some((path, trust)) = snapshot(self, id)? else {
+            return Ok(ActivityDto { rounds });
+        };
+        let st = GitStore::open(&path)?;
+        let incoming = st.get_ref(INCOMING)?;
+        // A round or group that can't be read (a history rewritten since) is left out, never
+        // the whole page; an unreadable id never drops its round.
+        for r in log.round.iter().rev().take(MAX_LISTED) {
+            let ids: Vec<ChangeId> = r.ids.iter().filter_map(|s| change_id(s).ok()).collect();
+            let mut groups = vec![];
+            for g in summarise_ids(&st, &trust, &ids).unwrap_or_default() {
+                let c = &g.change;
+                let (Ok(kind), Ok(time), Ok(folder)) = (
+                    trusted_kind(&st, &trust, incoming.as_ref(), c),
+                    st.time(c),
+                    folder(&st, c),
+                ) else {
+                    continue;
+                };
+                groups.push(ActivityGroupDto {
+                    id: c.0.clone(),
+                    short: short(c),
+                    kind,
+                    time: u32::try_from(time.max(0)).unwrap_or(u32::MAX),
+                    folder,
+                    security: count(g.security),
+                    items: g
+                        .items
+                        .iter()
+                        .map(|i| ActivityItemDto {
+                            file: label(&i.path),
+                            text: i.text.clone(),
+                            security: i.security,
+                        })
+                        .collect(),
+                    text: g.text,
+                });
             }
-            Ok(ActivityDto { rounds })
-        })
+            if !groups.is_empty() {
+                rounds.push(ActivityRoundDto { at: r.at, groups });
+            }
+        }
+        Ok(ActivityDto { rounds })
     }
 }
 

@@ -366,6 +366,8 @@ export type ActivityGroupDto = {
 	/**  Commit time, Unix seconds. */
 	time: number,
 	items: ActivityItemDto[],
+	/**  Its security-relevant files, whether or not items are shown. */
+	security: number,
 	/**
 	 *  The folder holding the hosts it touched, for Show hosts in Hosts ([] is the vault's top);
 	 *  None when it touched no host.

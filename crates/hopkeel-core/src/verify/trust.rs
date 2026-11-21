@@ -516,6 +516,143 @@ pub fn endorse_refusal(
     Ok(None)
 }
 
+/// Who signed a change the verifier vouches for in its own right, as the team sees it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedBy {
+    pub person: String,
+    pub device: String,
+}
+
+/// The history as the team sees it, for naming signers: this device's trusted head stepped back
+/// past anything only it accepted, and what `advance` (with no acceptances) verifies beyond that.
+/// Built once per listing; [`TeamView::signer`] then judges one change at a time.
+pub struct TeamView {
+    trust: TrustState,
+    /// The team's head; None when nothing is trusted for the team.
+    h0: Option<ChangeId>,
+    /// Trusted for the team beyond `h0` (verified, or vouched for by an endorse).
+    verified: HashSet<ChangeId>,
+}
+
+impl TeamView {
+    pub fn new(store: &dyn VaultStore, trust: &TrustState) -> Result<Self> {
+        let mut h0 = trust.trusted_head.clone();
+        // The team's head: step back past anything only this device accepted (as `endorse_refusal`).
+        'back: while let Some(h) = h0.clone() {
+            for a in &trust.accepted {
+                if store.is_ancestor(a, &h).unwrap_or(false) {
+                    h0 = store.parents(&h)?.into_iter().next();
+                    continue 'back;
+                }
+            }
+            break;
+        }
+        let mut verified = HashSet::new();
+        if let Some(h) = &h0 {
+            let mut team = trust.clone();
+            team.accepted.clear();
+            team.trusted_head = Some(h.clone());
+            let tips = [
+                trust.trusted_head.clone(),
+                store.get_ref(crate::sync::INCOMING)?,
+            ];
+            for t in tips.iter().flatten() {
+                if store.is_ancestor(h, t)? {
+                    let a = advance(store, &mut team.clone(), t)?;
+                    if !a.rewritten {
+                        verified.extend(a.verified);
+                    }
+                }
+            }
+        }
+        Ok(TeamView {
+            trust: trust.clone(),
+            h0,
+            verified,
+        })
+    }
+
+    /// Change `id` judged in its own right as `advance` judges it for the team (vault id,
+    /// signature, device, parents, files and grants under the policy at its nearest team-trusted
+    /// ancestor; an anchor only as this vault's genesis pinned to the admins trusted on first
+    /// use), leaving out only the current head's AccessChangedSince check. The signer when it
+    /// verifies, else why not. A change trusted here only because it was accepted or endorsed may
+    /// carry a forged manifest naming anyone: never name a manifest's person without this.
+    pub fn signer(
+        &self,
+        store: &dyn VaultStore,
+        id: &ChangeId,
+    ) -> Result<std::result::Result<SignedBy, Reason>> {
+        let Some(h0) = &self.h0 else {
+            return Ok(Err(Reason::UntrustedParent));
+        };
+        let mut in_range: HashSet<ChangeId> = store.range(Some(h0), id)?.into_iter().collect();
+        if let Some(h) = &self.trust.trusted_head {
+            in_range.extend(store.range(Some(h0), h)?);
+        }
+        in_range.extend(self.trust.accepted.iter().cloned());
+        let walk = Walk {
+            store,
+            h0: Some(h0.clone()),
+            in_range,
+            trusted: RefCell::new(self.verified.clone()),
+            policies: RefCell::default(),
+        };
+        let judge = Judge::new(store, Some(self.trust.vault));
+        let is_trusted = |x: &ChangeId| walk.is_trusted(x);
+        let v = judge.verdict(id, &|x| walk.policy_at(x), &is_trusted, true)?;
+        let Verdict::Verified { person, device } = v else {
+            return Ok(match v {
+                Verdict::Unverified(r) => Err(r),
+                Verdict::Verified { .. } => Err(Reason::ManifestMismatch),
+            });
+        };
+        let Some(Ok(signed)) = extract(&store.message(id)?) else {
+            return Ok(Err(Reason::NoManifest));
+        };
+        let policy = if signed.manifest.kind == Kind::Anchor {
+            // Only this vault's own genesis, pinned on first use, on the team's line (M3-R5).
+            let own = Policy::load(&At {
+                store,
+                at: Some(id),
+            })?;
+            let pinned = own
+                .member(person)
+                .and_then(|m| m.devices.iter().find(|d| d.id == device))
+                .and_then(|d| ssh_key::PublicKey::from_openssh(&d.ssh).ok())
+                .is_some_and(|k| {
+                    self.trust
+                        .admins
+                        .contains(&k.fingerprint(HashAlg::Sha256).to_string())
+                });
+            // The verdict already holds it to the first signed change of its history; the one
+            // that started this vault's trust is on the team's line.
+            let genesis = store.is_ancestor(id, h0)?;
+            if !(pinned && genesis) {
+                return Ok(Err(Reason::BadAnchor));
+            }
+            Rc::new(own)
+        } else {
+            match store.parents(id)?.first() {
+                Some(p) => walk.policy_at(p)?,
+                None => return Ok(Err(Reason::BadAnchor)),
+            }
+        };
+        Ok(match policy.member(person) {
+            Some(m) => Ok(SignedBy {
+                person: m.name.clone(),
+                device: m
+                    .devices
+                    .iter()
+                    .find(|d| d.id == device)
+                    .map(|d| d.name.clone())
+                    .unwrap_or_default(),
+            }),
+            None => Err(Reason::UnknownDevice),
+        })
+    }
+}
+
 type Pass = (HashSet<ChangeId>, HashMap<ChangeId, Verdict>);
 
 /// One fixpoint over `range`: (endorsed changes, verdicts).

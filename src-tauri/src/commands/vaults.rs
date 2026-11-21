@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use hopkeel_core::change::{extract, summary, Signer};
+use hopkeel_core::change::{summary, Signer};
 use hopkeel_core::crypto::KeyStore;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::policy::Role;
@@ -22,6 +22,7 @@ use hopkeel_core::sync::transport::{
 use hopkeel_core::sync::{self as engine, review, GitRemote, PushOutcome, SyncProvider, SyncState};
 use hopkeel_core::vault::paths::SECRETS_DIR;
 use hopkeel_core::vault::{TeamListing, Vault};
+use hopkeel_core::verify::TeamView;
 use hopkeel_core::verify::{FirstUse, TrustState};
 use secrecy::SecretString;
 use serde::{Deserialize, Serialize};
@@ -1473,12 +1474,13 @@ impl AppState {
                     let trusted_head = match &head {
                         Some(h) => Some(HeadDto {
                             id: h.0.chars().take(7).collect(),
-                            by: match extract(&st.message(h)?) {
-                                Some(Ok(sg)) => v
-                                    .policy()
-                                    .member(sg.manifest.person)
-                                    .map(|m| m.name.clone()),
-                                _ => None,
+                            // Named only when it verifies in its own right as the team sees it.
+                            by: match o.trust.as_ref() {
+                                Some(t) => match TeamView::new(st, t)?.signer(st, h)? {
+                                    Ok(s) if !s.person.is_empty() => Some(s.person),
+                                    _ => None,
+                                },
+                                None => None,
                             },
                             time: u32::try_from(st.time(h)?).unwrap_or(0),
                         }),
@@ -2052,22 +2054,23 @@ impl AppState {
             let skip = out.applied.len().saturating_sub(super::activity::MAX_IDS);
             let applied = out.applied[skip..].to_vec();
             blocking(self, move |s| {
-                let groups = s.with(|u| {
-                    let Some(o) = u.vaults.get(id) else {
-                        return Ok(vec![]);
-                    };
-                    let (Some(st), Some(trust)) = (o.vault.store(), o.trust.as_ref()) else {
-                        return Ok(vec![]);
-                    };
-                    Ok(summary::summarise_ids(st, trust, &applied).unwrap_or_default())
-                })?;
+                // Read and worded outside the state lock (a read-only open of the repo).
+                let Some((path, trust)) = super::activity::snapshot(s, id)? else {
+                    return Ok(vec![]);
+                };
+                let groups = match GitStore::open(&path) {
+                    Ok(st) => summary::summarise_ids(&st, &trust, &applied).unwrap_or_default(),
+                    Err(_) => vec![],
+                };
                 let ids: Vec<_> = groups.iter().map(|g| g.change.clone()).collect();
-                let _ = super::activity::record(
-                    &s.paths.trust,
-                    id,
-                    crate::sync_service::now_secs(),
-                    &ids,
-                );
+                // Under the lock, so a removal in between can't leave a log behind.
+                s.with(|u| {
+                    if u.vaults.get(id).is_some() {
+                        let now = crate::sync_service::now_secs();
+                        let _ = super::activity::record(&s.paths.trust, id, now, &ids);
+                    }
+                    Ok(())
+                })?;
                 Ok(groups)
             })
             .await

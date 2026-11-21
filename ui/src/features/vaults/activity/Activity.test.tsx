@@ -38,6 +38,7 @@ const group = (short: string, text: string, over: Partial<ActivityGroupDto> = {}
   text,
   time: 1_700_000_000,
   items: [],
+  security: 0,
   folder: ["staging"],
   ...over,
 });
@@ -137,4 +138,14 @@ it("reloads after every round, even when the state stays Up to date", async () =
   expect(commands.listActivity).toHaveBeenCalledTimes(1);
   act(() => useSync.setState((s) => ({ lastAt: { ...s.lastAt, t1: 1_700_000_500 } })));
   await waitFor(() => expect(commands.listActivity).toHaveBeenCalledTimes(2));
+});
+
+it("a reload that fails is said over the last list; a link to a change not listed is announced", async () => {
+  render(<Activity vault={vault} change={id("fffffff")} />);
+  await screen.findByRole("article", { name: /Priya changed 3 hosts/ });
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("That change isn't in Activity."));
+  vi.mocked(commands.listActivity).mockRejectedValueOnce({ kind: "Busy", message: "this vault is syncing: try again" });
+  act(() => useSync.setState((s) => ({ lastAt: { ...s.lastAt, t1: 1_700_000_900 } })));
+  expect(await screen.findByRole("alert")).toHaveTextContent("this vault is syncing: try again");
+  expect(screen.getByRole("article", { name: /Priya changed 3 hosts/ })).toBeInTheDocument();
 });

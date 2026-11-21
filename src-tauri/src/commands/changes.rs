@@ -15,7 +15,7 @@ use hopkeel_core::store::{ChangeId, VaultStore};
 use hopkeel_core::sync::review::{self, Endorsed, FileChange, FileDiff};
 use hopkeel_core::sync::INCOMING;
 use hopkeel_core::vault::Vault;
-use hopkeel_core::verify::{accept, security_relevant, verified_signer, Reason, TrustState};
+use hopkeel_core::verify::{accept, security_relevant, Reason, TeamView, TrustState};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, State};
@@ -173,8 +173,12 @@ pub(super) fn short(c: &ChangeId) -> String {
     c.0.chars().take(7).collect()
 }
 
-/// A path as the user knows it: `hosts/prod/api-1.toml` → `prod/api-1`.
+/// A path as the user knows it: `hosts/prod/api-1.toml` → `prod/api-1`; a sealed value (named by
+/// its id) → "sealed value".
 pub(super) fn label(path: &str) -> String {
+    if path.starts_with("secrets/") {
+        return "sealed value".into();
+    }
     let p = path.strip_prefix("hosts/").unwrap_or(path);
     p.strip_suffix(".toml").unwrap_or(p).to_owned()
 }
@@ -355,6 +359,53 @@ fn names(v: &Vault, s: &str) -> String {
         .join(sep)
 }
 
+/// The endorse on the local branch that vouches for `c` (one this device only accepted vouches
+/// for nothing).
+fn endorse_of(st: &dyn VaultStore, trust: &TrustState, c: &ChangeId) -> Result<Option<ChangeId>> {
+    let Some(h) = &st.head()? else {
+        return Ok(None);
+    };
+    if !st.is_ancestor(c, h)? {
+        return Ok(None);
+    }
+    for e in st.range(Some(c), h)? {
+        if trust.accepted.contains(&e) {
+            continue;
+        }
+        if let Some(Ok(s)) = extract(&st.message(&e)?) {
+            if s.manifest.kind == Kind::Endorse && s.manifest.endorses.as_deref() == Some(&c.0) {
+                return Ok(Some(e));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// A change not waiting for review: Verified once the team has it, Endorsed while this device's
+/// endorse waits to be pushed, Accepted when only this device trusts it.
+pub(super) fn trusted_kind(
+    st: &dyn VaultStore,
+    trust: &TrustState,
+    incoming: Option<&ChangeId>,
+    c: &ChangeId,
+) -> Result<ChangeKind> {
+    Ok(match endorse_of(st, trust, c)? {
+        Some(e) => {
+            let sent = match incoming {
+                Some(t) => st.is_ancestor(&e, t)?,
+                None => false,
+            };
+            if sent {
+                ChangeKind::Verified
+            } else {
+                ChangeKind::Endorsed
+            }
+        }
+        None if trust.accepted.contains(c) => ChangeKind::Accepted,
+        None => ChangeKind::Verified,
+    })
+}
+
 pub(super) struct Ctx<'a> {
     v: &'a Vault,
     pub(super) st: &'a dyn VaultStore,
@@ -362,6 +413,8 @@ pub(super) struct Ctx<'a> {
     keys: &'a KeyStore,
     /// What waits for review, from the last fetch.
     pending: Vec<(ChangeId, Reason)>,
+    /// The history as the team sees it, for naming signers.
+    pub(super) view: TeamView,
     /// A change too large for a vault is in the fetch: nothing fetched can be applied.
     blocked: bool,
     incoming: Option<ChangeId>,
@@ -382,6 +435,7 @@ impl<'a> Ctx<'a> {
             st,
             trust,
             keys,
+            view: TeamView::new(st, trust)?,
             blocked: pending
                 .iter()
                 .any(|(_, r)| matches!(r, Reason::TooLarge { .. })),
@@ -394,27 +448,8 @@ impl<'a> Ctx<'a> {
         self.pending.iter().find(|(x, _)| x == c).map(|(_, r)| r)
     }
 
-    /// The endorse on the local branch that vouches for `c` (one this device only accepted
-    /// vouches for nothing).
     fn endorse_of(&self, c: &ChangeId) -> Result<Option<ChangeId>> {
-        let Some(h) = &self.st.head()? else {
-            return Ok(None);
-        };
-        if !self.st.is_ancestor(c, h)? {
-            return Ok(None);
-        }
-        for e in self.st.range(Some(c), h)? {
-            if self.trust.accepted.contains(&e) {
-                continue;
-            }
-            if let Some(Ok(s)) = extract(&self.st.message(&e)?) {
-                if s.manifest.kind == Kind::Endorse && s.manifest.endorses.as_deref() == Some(&c.0)
-                {
-                    return Ok(Some(e));
-                }
-            }
-        }
-        Ok(None)
+        endorse_of(self.st, self.trust, c)
     }
 
     /// Verified only once the team has it: an endorse still waiting to be pushed is Endorsed.
@@ -427,21 +462,7 @@ impl<'a> Ctx<'a> {
                 ChangeKind::Unverified
             });
         }
-        Ok(match self.endorse_of(c)? {
-            Some(e) => {
-                let sent = match &self.incoming {
-                    Some(t) => self.st.is_ancestor(&e, t)?,
-                    None => false,
-                };
-                if sent {
-                    ChangeKind::Verified
-                } else {
-                    ChangeKind::Endorsed
-                }
-            }
-            None if self.trust.accepted.contains(c) => ChangeKind::Accepted,
-            None => ChangeKind::Verified,
-        })
+        trusted_kind(self.st, self.trust, self.incoming.as_ref(), c)
     }
 
     /// Accept and Endorse act only on a change waiting for review (not one too large to read), or
@@ -462,15 +483,11 @@ impl<'a> Ctx<'a> {
         // A signer is named only when the change verifies in its own right: one trusted only
         // because it was accepted or endorsed may carry a forged manifest naming anyone. A change
         // too large to read can't be judged.
-        let own = match verified_signer(st, c, self.trust.trusted_head.as_ref()) {
+        let own = match self.view.signer(st, c) {
             Ok(r) => r,
             Err(hopkeel_core::CoreError::InvalidInput(_)) => Err(Reason::ManifestMismatch),
             Err(e) => return Err(e.into()),
         };
-        let who = own.as_ref().ok().map(|s| match s.device.as_str() {
-            "" => s.person.clone(),
-            d => format!("{} · {d}", s.person),
-        });
         let diff = review::change_diff(st, c)?;
         let one = diff.len() == 1;
         // A change with a file too large to read can't be checked: say so, never fail the list.
@@ -548,17 +565,24 @@ impl<'a> Ctx<'a> {
             }
             _ => None,
         };
+        // An outside change trusted here (accepted, endorsed) still says what it is. A signer is
+        // named only beside no reason, or AccessChangedSince (signed, but access changed since).
+        let why = reason.or(own.as_ref().err());
+        let who = match (why, &own) {
+            (None | Some(Reason::AccessChangedSince { .. }), Ok(s)) => {
+                Some(match s.device.as_str() {
+                    "" => s.person.clone(),
+                    d => format!("{} · {d}", s.person),
+                })
+            }
+            _ => None,
+        };
         let dto = ChangeDto {
             id: c.0.clone(),
             short: short(c),
             kind,
             who,
-            // An outside change trusted here (accepted, endorsed) still says what it is.
-            reason: match (reason, &own) {
-                (Some(r), _) => Some(reason_text(r, merge)),
-                (None, Err(r)) => Some(reason_text(r, merge)),
-                (None, Ok(_)) => None,
-            },
+            reason: why.map(|r| reason_text(r, merge)),
             time: u32::try_from(st.time(c)?.max(0)).unwrap_or(u32::MAX),
             summary: self.summary(c, &diff),
             security,
@@ -577,7 +601,7 @@ impl<'a> Ctx<'a> {
     /// One line per file: the human summary's items ("prod/api-2 · port 22 → 2222"), or the
     /// file lines when it has none (one file added or removed, a merge).
     fn summary(&self, c: &ChangeId, diff: &[FileDiff]) -> Vec<String> {
-        match summary::describe(self.st, c, self.trust.trusted_head.as_ref()) {
+        match summary::describe(self.st, c, &self.view) {
             Ok(Some(g)) if !g.items.is_empty() => g
                 .items
                 .iter()
@@ -1159,6 +1183,18 @@ mod tests {
             })
             .unwrap();
         assert!(!name.is_empty());
+        let by = |s: &Arc<AppState>| {
+            s.vault_overview(vid.clone())
+                .unwrap()
+                .trusted_head
+                .unwrap()
+                .by
+        };
+        assert_eq!(
+            by(&s),
+            Some(name.clone()),
+            "a verified head names its signer"
+        );
         let kd = tempfile::tempdir().unwrap();
         let (mallory, _) = KeyStore::create_with_work_factor(
             kd.path(),
@@ -1228,6 +1264,20 @@ mod tests {
         let a = s.list_activity(&vid).unwrap();
         let g = &a.rounds[0].groups[0];
         assert_eq!(g.text, "Someone changed host db", "{a:?}");
+        assert_eq!(g.security, 1);
+        // Overview's "You're using" names no one for it either.
+        assert_eq!(by(&s), None);
+        // An id the history doesn't hold is skipped, never its round.
+        let log = super::super::activity::log_path(&s.paths.trust, id);
+        let text = std::fs::read_to_string(&log).unwrap();
+        std::fs::write(
+            &log,
+            text.replace(&u, &format!("{}\", \"{u}", "0".repeat(40))),
+        )
+        .unwrap();
+        let a = s.list_activity(&vid).unwrap();
+        assert_eq!(a.rounds.len(), 1, "{a:?}");
+        assert_eq!(a.rounds[0].groups.len(), 1);
         // A change this device signed itself still names its signer.
         let mine = s
             .list_changes(&vid, false)

@@ -668,7 +668,7 @@ async fn https_cross_host_redirect_is_refused() {
 
 mod team {
     use super::*;
-    use hopkeel_core::change::summary::summarise;
+    use hopkeel_core::change::summary::{describe, summarise};
     use hopkeel_core::change::{embed, FileHash, Kind, Manifest, Signed, Signer};
     use hopkeel_core::crypto::KeyStore;
     use hopkeel_core::merge::Choice;
@@ -680,7 +680,7 @@ mod team {
         push_my_version, resolve, sync, SyncOutcome, SyncState,
     };
     use hopkeel_core::vault::Vault;
-    use hopkeel_core::verify::{accept, security_relevant, verified_signer, Reason, TrustState};
+    use hopkeel_core::verify::{accept, security_relevant, Reason, TeamView, TrustState};
     use sha2::{Digest, Sha256};
     use std::collections::BTreeMap;
     use tempfile::TempDir;
@@ -2056,13 +2056,14 @@ mod team {
             label: "rotate-logs".into(),
             body: "a\nb\nc\nd\n".into(),
         };
-        let (s1, s2) = priya
+        let (s1, s2, s3) = priya
             .vault
             .batch(
                 |_| "add Vault".to_string(),
                 |v| {
                     let (s1, _) = v.put_secret(SecretString::from("hunter2-pw"), &to)?;
                     let (s2, _) = v.put_secret(SecretString::from("other-pw"), &to)?;
+                    let (s3, _) = v.put_secret(SecretString::from("third-pw"), &to)?;
                     let mut h = host("Vault");
                     h.proxy = Some(hopkeel_core::model::Proxy {
                         kind: hopkeel_core::model::ProxyKind::Socks5,
@@ -2073,7 +2074,7 @@ mod team {
                     });
                     v.put_host(&prod(), h)?;
                     v.put_snippet(snip.clone())?;
-                    Ok((s1, s2))
+                    Ok((s1, s2, s3))
                 },
             )
             .unwrap();
@@ -2098,6 +2099,8 @@ mod team {
                         .into_bytes(),
                 ),
                 (&format!("secrets/{s1}.age"), blob2.clone()),
+                // An unrelated secret re-sealed in the same change: still said.
+                (&format!("secrets/{s3}.age"), blob1.clone()),
                 ("hosts/prod/blob.toml", blob1.clone()),
                 ("snippets/rotate-logs.toml", {
                     let mut t: toml::Table = snip_toml.parse().unwrap();
@@ -2119,13 +2122,7 @@ mod team {
         let groups = summarise(st, &marco.trust, Some(&from), &u).unwrap();
         assert_eq!(groups.len(), 1, "{groups:?}");
         let text = format!("{groups:?}");
-        for bad in [
-            "hunter2-pw",
-            "other-pw",
-            "age-encryption",
-            &s1.to_string(),
-            &s2.to_string(),
-        ] {
+        for bad in ["hunter2-pw", "other-pw", "third-pw", "age-encryption"] {
             assert!(!text.contains(bad), "{bad} leaked: {text}");
         }
         for blob in [&blob1, &blob2] {
@@ -2144,13 +2141,24 @@ mod team {
         assert_eq!(item("hosts/prod/vault.toml"), "proxy password changed");
         assert_eq!(item("hosts/prod/blob.toml"), "secret added");
         assert_eq!(item("snippets/rotate-logs.toml"), "body changed (3 lines)");
-        assert!(
-            groups[0]
-                .items
-                .iter()
-                .all(|i| !i.path.starts_with("secrets/")),
-            "a sealed value riding along with its host is said by the host's line: {text}"
-        );
+        // The secrets the host's changed reference names are said by the host's line; an
+        // unrelated re-sealed one by its own.
+        let sealed: Vec<(&str, &str)> = groups[0]
+            .items
+            .iter()
+            .filter(|i| i.path.starts_with("secrets/"))
+            .map(|i| (i.path.as_str(), i.text.as_str()))
+            .collect();
+        let s3_path = format!("secrets/{s3}.age");
+        assert_eq!(sealed, vec![(s3_path.as_str(), "secret changed")], "{text}");
+        let words: String = groups[0].items.iter().map(|i| i.text.as_str()).collect();
+        for id in [&s1, &s2, &s3] {
+            assert!(
+                !words.contains(&id.to_string()),
+                "no secret id in item text: {text}"
+            );
+            assert!(!groups[0].text.contains(&id.to_string()), "{text}");
+        }
     }
 
     /// An accepted change whose manifest claims Priya but that she never signed (another key
@@ -2224,8 +2232,8 @@ mod team {
         let _ = priya.sync();
         let st = priya.vault.store().unwrap();
         assert_eq!(st.parents(&m).unwrap().len(), 2);
-        let head = priya.trust.trusted_head.clone();
-        let who = verified_signer(st, &m, head.as_ref()).unwrap();
+        let view = TeamView::new(st, &priya.trust).unwrap();
+        let who = view.signer(st, &m).unwrap();
         assert_eq!(who.map(|s| s.person), Ok(name_of(&marco)));
         let u = outside_edit(&w, &rt);
         let _ = priya.sync();
@@ -2233,12 +2241,331 @@ mod team {
         let _ = priya.sync();
         let _ = marco.sync();
         let st = marco.vault.store().unwrap();
-        let head = marco.trust.trusted_head.clone();
-        assert_eq!(head.as_ref(), Some(&e));
-        let who = verified_signer(st, &e, head.as_ref()).unwrap();
+        assert_eq!(marco.trust.trusted_head.as_ref(), Some(&e));
+        let view = TeamView::new(st, &marco.trust).unwrap();
+        let who = view.signer(st, &e).unwrap();
         assert_eq!(who.map(|s| s.person), Ok(name_of(&priya)));
         // The endorsed outside change itself names no one: nobody signed it.
-        assert!(verified_signer(st, &u, head.as_ref()).unwrap().is_err());
+        assert!(view.signer(st, &u).unwrap().is_err());
+    }
+
+    /// A commit on the remote's main writing `rel` as `f(old)`, whose manifest claims `person`'s
+    /// `device` in `vault` and is signed by `by`.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "a test helper naming every forged field"
+    )]
+    fn signed_outside(
+        w: &Where,
+        rt: &tokio::runtime::Handle,
+        by: &KeyStore,
+        person: EntityId,
+        device: EntityId,
+        vault: EntityId,
+        rel: &str,
+        f: impl FnOnce(String) -> String,
+    ) -> ChangeId {
+        let d = TempDir::new().unwrap();
+        let root = d.path().join("c");
+        let r = remote(w, "priya", rt);
+        let mut s = r.clone_into(&root).unwrap();
+        let tip = s.get_ref(INCOMING).unwrap().unwrap();
+        s.fast_forward(&tip).unwrap();
+        let text = f(std::fs::read_to_string(root.join(rel)).unwrap());
+        std::fs::write(root.join(rel), &text).unwrap();
+        let m = Manifest {
+            format: 1,
+            kind: Kind::Change,
+            vault,
+            person,
+            device,
+            time: 1,
+            summary: "edit".into(),
+            parents: vec![tip.0.clone()],
+            files: vec![FileHash {
+                path: rel.into(),
+                sha256: Some(hex(text.as_bytes())),
+            }],
+            endorses: None,
+        };
+        let signed = Signed::sign(m, by).unwrap();
+        let u = s
+            .commit(&[PathBuf::from(rel)], &embed("edit", &signed), None)
+            .unwrap();
+        assert_eq!(r.push(&s, &u, None).unwrap(), PushOutcome::Pushed);
+        u
+    }
+
+    fn accept_here(p: &mut Peer, u: &ChangeId) {
+        let _ =
+            review::accept_change(&mut p.vault, &mut p.trust, u, &*p.dev.ks, &p.conflicts).unwrap();
+    }
+
+    fn nobody_named(groups: &[hopkeel_core::change::summary::Group], name: &str) {
+        assert!(!groups.is_empty());
+        for g in groups {
+            assert_eq!(g.who, "Someone", "{groups:?}");
+            assert!(!g.text.contains(name), "{groups:?}");
+        }
+    }
+
+    /// A foreign root merged in (its own members file lists "Priya" with another key) names no
+    /// one, waiting or after it is accepted: an anchor counts only as this vault's pinned genesis.
+    pub fn foreign_anchor_merged_in_names_no_one(w: Where, rt: tokio::runtime::Handle) {
+        let (priya, mut marco) = team(&w, &rt);
+        let from = marco.head();
+        let pname = name_of(&priya);
+        let evil = dev(priya.dev.ks.device_name());
+        let fd = TempDir::new().unwrap();
+        let froot = fd.path().join("foreign");
+        let fv = Vault::create_team(
+            &froot,
+            "team",
+            evil.ks.clone(),
+            &evil.ks.recovery_recipient(),
+        )
+        .unwrap();
+        assert!(
+            fv.policy().members.iter().any(|m| m.name == pname),
+            "the foreign root claims Priya's name"
+        );
+        let root0 = GitStore::open(&froot).unwrap().head().unwrap().unwrap();
+        drop(fv);
+        // Re-sign its tree as a parentless anchor claiming this vault's id, so only the anchor
+        // rule (genesis on the team's line, pinned to the admins trusted on first use) stops it.
+        let f = {
+            let fs = GitStore::open(&froot).unwrap();
+            let files = fs
+                .list_at(&root0)
+                .unwrap()
+                .into_iter()
+                .map(|p| {
+                    let b = fs.read_at(&root0, &p).unwrap().unwrap();
+                    FileHash {
+                        path: p,
+                        sha256: Some(hex(&b)),
+                    }
+                })
+                .collect();
+            let m = Manifest {
+                format: 1,
+                kind: Kind::Anchor,
+                vault: priya.vault.id(),
+                person: evil.ks.person(),
+                device: evil.ks.device(),
+                time: 1,
+                summary: "vault: anchor".into(),
+                parents: vec![],
+                files,
+                endorses: None,
+            };
+            let signed = Signed::sign(m, &*evil.ks).unwrap();
+            let repo = git2::Repository::open(&froot).unwrap();
+            let tree = repo
+                .find_commit(git2::Oid::from_str(&root0.0).unwrap())
+                .unwrap()
+                .tree()
+                .unwrap();
+            let sig = git2::Signature::now("t", "t@localhost").unwrap();
+            let oid = repo
+                .commit(
+                    Some("refs/heads/forged"),
+                    &sig,
+                    &sig,
+                    &embed("vault: anchor", &signed),
+                    &tree,
+                    &[],
+                )
+                .unwrap();
+            ChangeId(oid.to_string())
+        };
+        let d = TempDir::new().unwrap();
+        let root = d.path().join("c");
+        let r = remote(&w, "priya", &rt);
+        let mut s = r.clone_into(&root).unwrap();
+        let tip = s.get_ref(INCOMING).unwrap().unwrap();
+        s.fast_forward(&tip).unwrap();
+        {
+            let repo = git2::Repository::open(&root).unwrap();
+            repo.remote_anonymous(froot.to_str().unwrap())
+                .unwrap()
+                .fetch(&["+refs/heads/*:refs/foreign/*"], None, None)
+                .unwrap();
+        }
+        let m = s
+            .commit_merge(&f, &BTreeMap::new(), "Merge foreign", None)
+            .unwrap();
+        assert_eq!(r.push(&s, &m, None).unwrap(), PushOutcome::Pushed);
+        let o = marco.sync();
+        assert!(!o.unverified.is_empty(), "{o:?}");
+        let st = marco.vault.store().unwrap();
+        let view = TeamView::new(st, &marco.trust).unwrap();
+        assert!(view.signer(st, &f).unwrap().is_err(), "waiting: no name");
+        assert!(view.signer(st, &m).unwrap().is_err());
+        accept_here(&mut marco, &f);
+        accept_here(&mut marco, &m);
+        // The verifier itself keeps the foreign root out of the head; were it in, the view
+        // still names no one.
+        let mut forced = marco.trust.clone();
+        forced.trusted_head = Some(m.clone());
+        let st = marco.vault.store().unwrap();
+        let view = TeamView::new(st, &forced).unwrap();
+        assert!(
+            view.signer(st, &f).unwrap().is_err(),
+            "accepted: still no name"
+        );
+        assert!(view.signer(st, &m).unwrap().is_err());
+        nobody_named(&summarise(st, &forced, Some(&from), &m).unwrap(), &pname);
+    }
+
+    /// Priya's real key signing a manifest for another vault names no one here.
+    pub fn vault_id_mismatch_names_no_one(w: Where, rt: tokio::runtime::Handle) {
+        let (priya, mut marco) = team(&w, &rt);
+        let from = marco.head();
+        let ks = &priya.dev.ks;
+        let u = signed_outside(
+            &w,
+            &rt,
+            ks,
+            ks.person(),
+            ks.device(),
+            EntityId::new(),
+            "hosts/prod/web.toml",
+            |t| t.replace("web.example.com", "other.example.com"),
+        );
+        let o = marco.sync();
+        assert_eq!(o.unverified.len(), 1, "{o:?}");
+        accept_here(&mut marco, &u);
+        let st = marco.vault.store().unwrap();
+        let view = TeamView::new(st, &marco.trust).unwrap();
+        assert!(view.signer(st, &u).unwrap().is_err());
+        nobody_named(
+            &summarise(st, &marco.trust, Some(&from), &u).unwrap(),
+            &name_of(&priya),
+        );
+    }
+
+    /// An outside change only this device accepted adds a device to Priya; a change signed with
+    /// that device verifies here but names no one: no name comes from a policy only this device
+    /// accepted.
+    pub fn accepted_device_grant_names_no_one(w: Where, rt: tokio::runtime::Handle) {
+        let (priya, mut marco) = team(&w, &rt);
+        let from = marco.head();
+        let spare = dev("spare-laptop");
+        let st = marco.vault.store().unwrap();
+        let head = marco.head();
+        let me = priya.dev.ks.person().to_string();
+        let path = st
+            .list_at(&head)
+            .unwrap()
+            .into_iter()
+            .find(|p| {
+                p.starts_with(".hopkeel/members/")
+                    && String::from_utf8(st.read_at(&head, p).unwrap().unwrap())
+                        .unwrap()
+                        .contains(&me)
+            })
+            .unwrap();
+        let mut m = priya
+            .vault
+            .policy()
+            .member(priya.dev.ks.person())
+            .unwrap()
+            .clone();
+        m.devices.push(Device {
+            id: spare.ks.device(),
+            name: "spare".into(),
+            age: spare.ks.age_recipient().to_string(),
+            ssh: spare.ks.public_key().to_openssh().unwrap(),
+            added: 1,
+            added_by: None,
+        });
+        let a = outside_files(&w, &rt, &[(&path, m.to_toml().unwrap().into_bytes())]);
+        let _ = marco.sync();
+        accept_here(&mut marco, &a);
+        let y = signed_outside(
+            &w,
+            &rt,
+            &spare.ks,
+            priya.dev.ks.person(),
+            spare.ks.device(),
+            priya.vault.id(),
+            "hosts/prod/web.toml",
+            |t| t.replace("web.example.com", "spare.example.com"),
+        );
+        let _ = marco.sync();
+        assert_eq!(
+            marco.trust.trusted_head.as_ref(),
+            Some(&y),
+            "it verifies here"
+        );
+        let st = marco.vault.store().unwrap();
+        let view = TeamView::new(st, &marco.trust).unwrap();
+        assert!(view.signer(st, &y).unwrap().is_err());
+        nobody_named(
+            &summarise(st, &marco.trust, Some(&from), &y).unwrap(),
+            &name_of(&priya),
+        );
+    }
+
+    /// One added member file has no items (the text says it) but is still counted.
+    pub fn single_added_member_file_is_counted(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let from = marco.head();
+        let ana = dev("ana-laptop");
+        priya
+            .vault
+            .put_members(&member_of(&ana.ks, &priya.dev.ks))
+            .unwrap();
+        let o = priya.sync();
+        assert_eq!(o.pushed, 1, "{o:?}");
+        let _ = marco.sync();
+        let st = marco.vault.store().unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &marco.head()).unwrap();
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        let g = &groups[0];
+        assert!(
+            g.text
+                .starts_with(&format!("{} added a member", name_of(&priya))),
+            "{g:?}"
+        );
+        assert!(g.items.is_empty(), "{g:?}");
+        assert_eq!(g.security, 1, "{g:?}");
+    }
+
+    /// A merge that resolved a conflict carries its own edit: "merged (with edits)", with that
+    /// file; a clean merge has nothing to tell.
+    pub fn merge_with_edits_is_said(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        priya.edit("Db", |h| h.port = Some(2201));
+        marco.edit("Web", |h| h.port = Some(2202));
+        let _ = priya.sync();
+        let _ = marco.sync();
+        let clean = marco.head();
+        let st = marco.vault.store().unwrap();
+        assert_eq!(st.parents(&clean).unwrap().len(), 2);
+        let view = TeamView::new(st, &marco.trust).unwrap();
+        assert_eq!(describe(st, &clean, &view).unwrap(), None);
+        let _ = priya.sync();
+        priya.edit("Db", |h| h.port = Some(3301));
+        marco.edit("Db", |h| h.port = Some(3302));
+        let _ = priya.sync();
+        let o = marco.sync();
+        assert!(!o.conflicts.is_empty(), "{o:?}");
+        let m = marco.head();
+        let st = marco.vault.store().unwrap();
+        assert_eq!(st.parents(&m).unwrap().len(), 2);
+        let view = TeamView::new(st, &marco.trust).unwrap();
+        let g = describe(st, &m, &view)
+            .unwrap()
+            .expect("a merge with an edit is said");
+        assert_eq!(
+            g.text,
+            format!("{} merged (with edits)", name_of(&marco)),
+            "{g:?}"
+        );
+        assert_eq!(g.items.len(), 1, "{g:?}");
+        assert_eq!(g.items[0].path, "hosts/prod/db.toml");
     }
 
     pub fn rewritten_remote_history_is_not_applied(w: Where, rt: tokio::runtime::Handle) {
@@ -3149,6 +3476,23 @@ scenario!(
     verified_signer_names_merges_and_endorses,
     verified_signer_names_merges_and_endorses_on_gitea
 );
+scenario!(
+    foreign_anchor_merged_in_names_no_one,
+    foreign_anchor_merged_in_names_no_one_on_gitea
+);
+scenario!(
+    vault_id_mismatch_names_no_one,
+    vault_id_mismatch_names_no_one_on_gitea
+);
+scenario!(
+    accepted_device_grant_names_no_one,
+    accepted_device_grant_names_no_one_on_gitea
+);
+scenario!(
+    single_added_member_file_is_counted,
+    single_added_member_file_is_counted_on_gitea
+);
+scenario!(merge_with_edits_is_said, merge_with_edits_is_said_on_gitea);
 scenario!(
     rewritten_remote_history_is_not_applied,
     rewritten_remote_history_is_not_applied_on_gitea

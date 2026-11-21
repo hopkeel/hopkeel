@@ -4,13 +4,15 @@
 //! changed", a sealed blob only "secret changed". Entity ids are shown by name, never raw.
 //! Unverified changes are never summarised: they belong to Vault › Changes.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::merge::{merge3, Merged};
 use crate::model::EntityId;
 use crate::store::{ChangeId, VaultStore};
 use crate::sync::review::{self, FileChange, FileDiff};
-use crate::verify::{verified_signer, TrustState};
-use crate::{CoreError, Result};
+use crate::verify::{TeamView, TrustState};
+use crate::Result;
 
 /// One file of a change, in words.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -27,13 +29,15 @@ pub struct Item {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub change: ChangeId,
-    /// The signer's name from the policy at that change, when the verifier vouches for it;
-    /// "Someone" otherwise (an accepted or endorsed outside change).
+    /// The signer's name, when the change verifies in its own right as the team sees it
+    /// ([`TeamView::signer`]); "Someone" otherwise (an accepted or endorsed outside change).
     pub who: String,
     /// "Priya changed 3 hosts in prod/".
     pub text: String,
     /// One per file; empty when the text already says it all (one file added or removed).
     pub items: Vec<Item>,
+    /// Its security-relevant files, whether or not items are shown.
+    pub security: usize,
 }
 
 /// Who wrote a change the verifier did not vouch for: an outside change accepted here or endorsed
@@ -51,7 +55,8 @@ pub fn summarise(
 }
 
 /// `ids` in words, leaving out every change not on the line this device trusts (an unverified
-/// one, or one no longer in the history) and those with nothing to tell (merges, endorses).
+/// one, or one no longer in the history), those with nothing to tell (a clean merge, an endorse)
+/// and any that can't be read.
 pub fn summarise_ids(
     store: &dyn VaultStore,
     trust: &TrustState,
@@ -60,52 +65,56 @@ pub fn summarise_ids(
     let Some(head) = &trust.trusted_head else {
         return Ok(vec![]);
     };
+    let view = TeamView::new(store, trust)?;
     let mut out = vec![];
     for c in ids {
         // An id this history no longer holds is not on the trusted line either.
         if store.is_ancestor(c, head).unwrap_or(false) {
-            out.extend(describe(store, c, Some(head))?);
+            if let Ok(Some(g)) = describe(store, c, &view) {
+                out.push(g);
+            }
         }
     }
     Ok(out)
 }
 
-/// The signer's name, only when the verifier vouches for the change in its own right
-/// ([`verified_signer`]): an accepted change's manifest may be forged and name anyone.
-fn signer(store: &dyn VaultStore, id: &ChangeId, head: Option<&ChangeId>) -> Option<String> {
-    match verified_signer(store, id, head) {
-        Ok(Ok(s)) if !s.person.is_empty() => Some(s.person),
-        _ => None,
-    }
-}
-
 /// Change `id` in words, trusted or not (a Changes card describes waiting ones too). None for a
-/// merge (its sides are listed on their own) or a change with no files (an endorse). `head`: the
-/// trusted head; the signer is named only for a change the verifier vouches for.
-pub fn describe(
-    store: &dyn VaultStore,
-    id: &ChangeId,
-    head: Option<&ChangeId>,
-) -> Result<Option<Group>> {
+/// clean merge (its sides are listed on their own) or a change with no files (an endorse); a
+/// merge carrying its own edits reads "merged (with edits)". The signer is named only when
+/// `view` vouches for the change.
+pub fn describe(store: &dyn VaultStore, id: &ChangeId, view: &TeamView) -> Result<Option<Group>> {
     let parents = store.parents(id)?;
-    if parents.len() > 1 {
-        return Ok(None);
-    }
     let diff = review::change_diff(store, id)?;
+    let merge = parents.len() > 1;
     let mut files: Vec<&FileDiff> = diff.iter().collect();
-    // A sealed value written with its host is said by the host's line ("password changed").
-    if files.iter().any(|f| !f.path.starts_with("secrets/")) {
-        files.retain(|f| !f.path.starts_with("secrets/"));
+    if merge {
+        let edits = merge_edits(store, id, &parents)?;
+        files.retain(|f| edits.contains(&f.path));
     }
+    // A sealed value whose reference changed with its host is said by the host's line
+    // ("password changed"); any other sealed value by its own.
+    let referenced = referenced_secrets(store, id, parents.first(), &files)?;
+    files.retain(|f| {
+        !f.path
+            .strip_prefix("secrets/")
+            .and_then(|p| p.strip_suffix(".age"))
+            .is_some_and(|s| referenced.contains(s))
+    });
     if files.is_empty() {
         return Ok(None);
     }
-    let names = Names::new(store, id, parents.first())?;
-    let who = signer(store, id, head).unwrap_or_else(|| SOMEONE.to_owned());
+    let names = Names::new(store, id, parents.first());
+    let who = match view.signer(store, id) {
+        Ok(Ok(s)) if !s.person.is_empty() => s.person,
+        _ => SOMEONE.to_owned(),
+    };
+    let security = files.iter().filter(|f| counts(f)).count();
     // One file added or removed is said by the text; sealed values alone (a re-seal) have no
     // name to show per file.
     let sealed_only = files.iter().all(|f| f.path.starts_with("secrets/"));
-    let items = if sealed_only || (files.len() == 1 && files[0].change != FileChange::Changed) {
+    let items = if !merge
+        && (sealed_only || (files.len() == 1 && files[0].change != FileChange::Changed))
+    {
         vec![]
     } else {
         files
@@ -113,32 +122,115 @@ pub fn describe(
             .map(|f| item(store, id, parents.first(), f, &names))
             .collect::<Result<_>>()?
     };
+    let what = if merge {
+        "merged (with edits)".to_owned()
+    } else {
+        what(&files, &names)
+    };
     Ok(Some(Group {
         change: id.clone(),
-        text: format!("{who} {}", what(&files, &names)),
+        text: format!("{who} {what}"),
         who,
         items,
+        security,
     }))
 }
 
-/// Entity ids as of the change (and its parent, for one it removed), by label.
-struct Names(BTreeMap<String, String>);
+/// The paths a merge wrote other than as the three-way merge of its sides would (its own edits,
+/// a conflict resolved), judged as the verifier judges a merge. None without a merge base.
+fn merge_edits(
+    store: &dyn VaultStore,
+    id: &ChangeId,
+    parents: &[ChangeId],
+) -> Result<BTreeSet<String>> {
+    let [p1, p2] = parents else {
+        return Ok(BTreeSet::new());
+    };
+    let Some(base) = store.merge_base(p1, p2)? else {
+        return Ok(BTreeSet::new());
+    };
+    let mut covered = BTreeSet::new();
+    covered.extend(store.changed_paths(Some(&base), p1)?);
+    covered.extend(store.changed_paths(Some(&base), p2)?);
+    covered.extend(store.changed_paths(Some(p1), id)?);
+    let mut out = BTreeSet::new();
+    for path in covered {
+        let r = |c: &ChangeId| store.read_at(c, &path);
+        let (Ok(b), Ok(x), Ok(y), Ok(o)) = (r(&base), r(p1), r(p2), r(id)) else {
+            continue; // too large to read: the diff says so
+        };
+        if merge3(&path, b.as_deref(), x.as_deref(), y.as_deref()) != Merged::Clean(o) {
+            out.insert(path);
+        }
+    }
+    Ok(out)
+}
 
-impl Names {
-    fn new(store: &dyn VaultStore, id: &ChangeId, parent: Option<&ChangeId>) -> Result<Self> {
+/// The sealed values (by id) a secret reference in `files` pointed at before or after, where it
+/// changed.
+fn referenced_secrets(
+    store: &dyn VaultStore,
+    id: &ChangeId,
+    parent: Option<&ChangeId>,
+    files: &[&FileDiff],
+) -> Result<BTreeSet<String>> {
+    let mut out = BTreeSet::new();
+    for f in files.iter().filter(|f| !f.path.starts_with("secrets/")) {
+        let (Ok(Some(b)), Ok(Some(a))) = (
+            table(store, parent, &f.path),
+            table(store, Some(id), &f.path),
+        ) else {
+            continue;
+        };
+        let (mut bf, mut af) = (BTreeMap::new(), BTreeMap::new());
+        review::flatten(&mut vec![], &b, &mut bf);
+        review::flatten(&mut vec![], &a, &mut af);
+        for (k, v) in bf.iter().chain(af.iter()) {
+            if review::hidden(k) && bf.get(k) != af.get(k) {
+                if let toml::Value::String(s) = v {
+                    out.insert(s.clone());
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether a file counts as security-relevant: the review diff flags a row, except a host or
+/// tunnel added or removed (no trusted value it connects with changed; board M3Summaries A).
+fn counts(f: &FileDiff) -> bool {
+    let whole = f.path.starts_with("hosts/") || f.path.starts_with("tunnels/");
+    f.rows.iter().any(|r| r.security) && (f.change == FileChange::Changed || !whole)
+}
+
+/// Entity ids by label, read only when a value holds one (once per change).
+struct Names<'a> {
+    src: Option<(&'a dyn VaultStore, Vec<ChangeId>)>,
+    map: RefCell<Option<BTreeMap<String, String>>>,
+}
+
+impl<'a> Names<'a> {
+    /// As of the change and its parent (for one it removed).
+    fn new(store: &'a dyn VaultStore, id: &ChangeId, parent: Option<&ChangeId>) -> Self {
+        Self {
+            src: Some((store, parent.into_iter().chain([id]).cloned().collect())),
+            map: RefCell::new(None),
+        }
+    }
+
+    fn build(store: &dyn VaultStore, at: &[ChangeId]) -> BTreeMap<String, String> {
         let mut m = BTreeMap::new();
-        for c in parent.into_iter().chain([id]) {
-            for path in store.list_at(c)? {
+        for c in at {
+            for path in store.list_at(c).unwrap_or_default() {
                 let top = path.split('/').next().unwrap_or_default();
                 if !matches!(top, "hosts" | "identities" | "keys" | "snippets")
                     || !path.ends_with(".toml")
                 {
                     continue;
                 }
-                let bytes = match store.read_at(c, &path) {
-                    Ok(Some(b)) => b,
-                    Ok(None) | Err(CoreError::InvalidInput(_)) => continue,
-                    Err(e) => return Err(e),
+                // Unreadable (too large, gone): no label from it.
+                let Ok(Some(bytes)) = store.read_at(c, &path) else {
+                    continue;
                 };
                 let Some(t) = std::str::from_utf8(&bytes)
                     .ok()
@@ -153,7 +245,17 @@ impl Names {
                 }
             }
         }
-        Ok(Self(m))
+        m
+    }
+
+    /// The label of entity `id`, reading the change's files the first time one is needed.
+    fn label(&self, id: &str) -> Option<String> {
+        let mut map = self.map.borrow_mut();
+        let m = map.get_or_insert_with(|| match &self.src {
+            Some((store, at)) => Self::build(*store, at),
+            None => BTreeMap::new(),
+        });
+        m.get(id).cloned()
     }
 
     /// A value as the user knows it: an entity id by its label, never raw.
@@ -161,9 +263,7 @@ impl Names {
         if s.parse::<EntityId>().is_err() {
             return s.to_owned();
         }
-        self.0
-            .get(s)
-            .cloned()
+        self.label(s)
             .unwrap_or_else(|| "an unknown entry".to_owned())
     }
 }
@@ -203,7 +303,7 @@ fn name(path: &str, names: &Names) -> Option<String> {
     let (dir, stem) = rest.rsplit_once('/').unwrap_or(("", rest));
     if stem.parse::<EntityId>().is_ok() {
         // A file named by id (a sealed value): its label, or nothing.
-        return names.0.get(stem).map(|l| match dir {
+        return names.label(stem).map(|l| match dir {
             "" => l.clone(),
             d => format!("{d}/{l}"),
         });
@@ -464,10 +564,13 @@ mod tests {
 
     #[test]
     fn field_words_and_values() {
-        let n = Names(BTreeMap::from([(
-            "01HZZZZZZZZZZZZZZZZZZZZZZZ".to_owned(),
-            "edge-1".to_owned(),
-        )]));
+        let n = Names {
+            src: None,
+            map: RefCell::new(Some(BTreeMap::from([(
+                "01HZZZZZZZZZZZZZZZZZZZZZZZ".to_owned(),
+                "edge-1".to_owned(),
+            )]))),
+        };
         let v = |s: &str| toml::Value::String(s.into());
         assert_eq!(
             field(&k("port"), Some(&22.into()), Some(&2222.into()), &n),

@@ -20,7 +20,9 @@ use crate::vault::paths::{
 };
 use crate::Result;
 
-pub use trust::{accept, advance, endorse_refusal, first_use, Advance, FirstUse, TrustState};
+pub use trust::{
+    accept, advance, endorse_refusal, first_use, Advance, FirstUse, SignedBy, TeamView, TrustState,
+};
 
 /// Why a change is not verified. Carries names and paths, never file contents.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,49 +83,6 @@ pub fn verify_change(
 ) -> Result<Verdict> {
     let judge = Judge::new(store, None);
     judge.verdict(id, &|c| policy_at(c).map(Rc::new), trusted, true)
-}
-
-/// Who signed a change the verifier vouches for in its own right: names from the policy it was
-/// judged under.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SignedBy {
-    pub person: String,
-    pub device: String,
-}
-
-/// Change `id` judged in its own right (signature, device, parents, files and grants) under the
-/// policy at each point it builds on; `head` is the trusted head, for which parents are trusted.
-/// The signer when it verifies, else why not. A change trusted only because this device accepted
-/// it, or because someone endorsed it, may carry a forged manifest naming anyone: never name its
-/// manifest's person without this.
-pub fn verified_signer(
-    store: &dyn VaultStore,
-    id: &ChangeId,
-    head: Option<&ChangeId>,
-) -> Result<std::result::Result<SignedBy, Reason>> {
-    let policy_at = |c: &ChangeId| crate::sync::policy_at(store, c);
-    let trusted = |x: &ChangeId| head.is_some_and(|h| store.is_ancestor(x, h).unwrap_or(false));
-    Ok(match verify_change(store, id, &policy_at, &trusted)? {
-        Verdict::Verified { person, device } => {
-            let at = match store.parents(id)?.first() {
-                Some(p) => policy_at(p)?,
-                None => policy_at(id)?,
-            };
-            match at.member(person) {
-                Some(m) => Ok(SignedBy {
-                    person: m.name.clone(),
-                    device: m
-                        .devices
-                        .iter()
-                        .find(|d| d.id == device)
-                        .map(|d| d.name.clone())
-                        .unwrap_or_default(),
-                }),
-                None => Err(Reason::UnknownDevice),
-            }
-        }
-        Verdict::Unverified(r) => Err(r),
-    })
 }
 
 pub(crate) type PolicyAt<'a> = dyn Fn(&ChangeId) -> Result<Rc<Policy>> + 'a;
