@@ -193,24 +193,46 @@ it("edit_access_refuses_a_bad_folder_up_front_and_previews_the_reencryption", as
         message: "an access rule takes a folder name in plain ASCII letters",
         details: null,
       });
-    return { secrets: 12 };
+    return {
+      secrets: 12,
+      access_toml: rules.map((r) => `[[grant]]\narea = "${r.area}"\nlevel = "${r.level}"\n`).join(""),
+    };
   });
   const onClose = vi.fn();
   render(<EditAccess vaultId="t1" person="m" onClose={onClose} />);
   const fly = await screen.findByRole("dialog", { name: "Marco" });
-  expect(within(fly).getByRole("radio", { name: "Member" })).toHaveAttribute("aria-checked", "true");
+  const member = within(fly).getByRole("radio", { name: "Member" });
+  expect(member).toHaveAttribute("aria-checked", "true");
+  // Nothing saves before core has checked the rules.
+  expect(within(fly).getByRole("button", { name: "Save" })).toBeDisabled();
+  // The role group is one Tab stop; arrow keys move and choose.
+  expect(member).toHaveAttribute("tabindex", "0");
+  expect(within(fly).getByRole("radio", { name: "Admin" })).toHaveAttribute("tabindex", "-1");
+  member.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(within(fly).getByRole("radio", { name: "Admin" })).toHaveAttribute("aria-checked", "true");
+  expect(within(fly).getByRole("radio", { name: "Admin" })).toHaveFocus();
+  await user.keyboard("{ArrowLeft}");
+  expect(member).toHaveAttribute("aria-checked", "true");
   expect(within(fly).getByRole("combobox", { name: "Access to prod/" })).toHaveValue("viewer");
-  await within(fly).findByText(/Saving re-encrypts 12 secrets so Marco's devices can read them/);
+  // Neutral: an edit can take access away, so never "so Marco can read them".
+  await within(fly).findByText(/Saving changes who can read 12 secrets; they are re-encrypted in the same commit/);
+  expect(fly).not.toHaveTextContent("can read them");
   // A non-ASCII folder: the reason shows, Save is off, and nothing is changed.
   await user.type(within(fly).getByRole("textbox", { name: "Add a folder" }), "café{Enter}");
   expect(await within(fly).findByRole("alert")).toHaveTextContent("plain ASCII letters");
   expect(within(fly).getByRole("button", { name: "Save" })).toBeDisabled();
   await user.click(within(fly).getByRole("button", { name: "Remove café/" }));
   await waitFor(() => expect(within(fly).getByRole("button", { name: "Save" })).toBeEnabled());
-  // Show as access.toml: the file as it is now.
+  // Show as access.toml: the file as Save would leave it.
+  await user.selectOptions(within(fly).getByRole("combobox", { name: "Access to prod/" }), "editor");
   await user.click(within(fly).getByRole("button", { name: "Show as access.toml" }));
-  expect(within(fly).getByText(/level = "viewer"/)).toBeInTheDocument();
+  await waitFor(() =>
+    expect(within(fly).getByLabelText(/access.toml/)).toHaveTextContent('area = "prod/" level = "editor"'),
+  );
+  await user.selectOptions(within(fly).getByRole("combobox", { name: "Access to prod/" }), "viewer");
   await user.selectOptions(within(fly).getByRole("combobox", { name: "Access to staging/" }), "none");
+  await waitFor(() => expect(within(fly).getByRole("button", { name: "Save" })).toBeEnabled());
   await user.click(within(fly).getByRole("button", { name: "Save" }));
   expect(commands.editAccess).toHaveBeenCalledWith("t1", "m", "member", [{ area: "prod/", level: "viewer" }]);
   expect(onClose).toHaveBeenCalled();
@@ -233,6 +255,9 @@ it("add_person_reads_the_key_file_and_adds_with_rules", async () => {
   expect(fly).toHaveTextContent("SHA256:Pq6s Jd0w 3nLx Bv7r");
   expect(fly).toHaveTextContent("Compare the fingerprint with Marco before you add them.");
   await user.type(within(fly).getByRole("textbox", { name: "Add a folder" }), "prod{Enter}");
+  // Waits for core's check of the new rule.
+  expect(within(fly).getByRole("button", { name: "Add Marco" })).toBeDisabled();
+  await waitFor(() => expect(within(fly).getByRole("button", { name: "Add Marco" })).toBeEnabled());
   await user.click(within(fly).getByRole("button", { name: "Add Marco" }));
   expect(commands.addPerson).toHaveBeenCalledWith("t1", "/tmp/marco.hopkeel-keys", "member", [
     { area: "prod/", level: "viewer" },
@@ -253,6 +278,7 @@ it("invite_shows_the_code_and_text_once_and_copies_the_text", async () => {
   expect(fly).toHaveTextContent("First give them access to the repository on your git server.");
   await user.type(within(fly).getByRole("textbox", { name: "Name" }), "Marco");
   await user.type(within(fly).getByRole("textbox", { name: "Add a folder" }), "prod{Enter}");
+  await waitFor(() => expect(within(fly).getByRole("button", { name: "Create invite" })).toBeEnabled());
   await user.click(within(fly).getByRole("button", { name: "Create invite" }));
   expect(commands.createInvite).toHaveBeenCalledWith("t1", [{ area: "prod/", level: "viewer" }]);
   fly = await screen.findByRole("dialog", { name: "Invite for Marco" });
@@ -260,7 +286,8 @@ it("invite_shows_the_code_and_text_once_and_copies_the_text", async () => {
   expect(fly).toHaveTextContent("Valid for 7 days · single use");
   expect(fly).toHaveTextContent("Anyone with this invite can join as this person until you approve them.");
   await user.click(within(fly).getByRole("button", { name: "Copy invite" }));
-  expect(clip.copyText).toHaveBeenCalledWith(expect.stringContaining("hopkeel://join?v=1"));
+  // Cleared from the clipboard after a minute, as the two-step setup key.
+  expect(clip.copyText).toHaveBeenCalledWith(expect.stringContaining("hopkeel://join?v=1"), 60_000);
   await user.click(within(fly).getByRole("button", { name: "Done" }));
   expect(onClose).toHaveBeenCalled();
   unmount();
@@ -291,4 +318,16 @@ it("pending_invites_revoke_is_confirmed", async () => {
   expect(commands.revokeInvite).not.toHaveBeenCalled();
   await user.click(within(d).getByRole("button", { name: "Revoke invite" }));
   expect(commands.revokeInvite).toHaveBeenCalledWith("i1");
+});
+
+it("a_used_invite_offers_no_revoke", async () => {
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  vi.mocked(commands.listInvites).mockResolvedValue([
+    { id: "i2", vault_id: "t1", rules: [], created: 0, expires: 0, state: "used", requests: [] },
+  ]);
+  render(<Members vault={vault} />);
+  const list = await screen.findByRole("region", { name: "Pending invites" });
+  expect(list).toHaveTextContent("Used · approved, waiting to sync");
+  expect(list).toHaveTextContent("Remove from vault");
+  expect(within(list).queryByRole("button", { name: /Revoke/ })).toBeNull();
 });

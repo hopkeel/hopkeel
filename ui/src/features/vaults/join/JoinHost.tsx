@@ -6,6 +6,7 @@ import { errText, useHosts } from "../../../state/hosts";
 import { Confirm } from "../../hosts/common";
 import { brief, notify, useNotices } from "../../notify/store";
 import { bumpMembers } from "../members/Members";
+import { dropJoinPrefill } from "./JoinVault";
 import { LEVELS, PlanNote, granted } from "../members/rules";
 import "../members/members.css";
 import "./join.css";
@@ -134,6 +135,7 @@ export function JoinHost() {
   useEffect(
     () => () => {
       useJoinAsk.setState({ ask: null });
+      dropJoinPrefill();
       for (const n of useNotices.getState().items) if (n.key?.startsWith("join:")) notify.resolve(n.id);
     },
     [],

@@ -266,6 +266,14 @@ pub struct MembersDto {
     pub access_toml: String,
 }
 
+/// What an access change would re-encrypt, and `access.toml` as it would leave it (empty for
+/// someone not yet a member).
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct AccessPreviewDto {
+    pub secrets: u32,
+    pub access_toml: String,
+}
+
 /// What an access change re-encrypted.
 #[derive(Debug, Clone, Serialize, Type)]
 pub struct ReencryptPlanDto {
@@ -585,14 +593,20 @@ impl AppState {
         person: Option<&str>,
         role: MemberRole,
         rules: &[AccessRuleDto],
-    ) -> Result<ReencryptPlanDto> {
+    ) -> Result<AccessPreviewDto> {
         let id = parse_id(vault_id)?;
         let person = person.map(parse_id).transpose()?;
         let rules = rules_of(rules);
         self.with(|u| {
             let v = team_vault(u, id)?;
-            Ok(ReencryptPlanDto {
-                secrets: v.preview_access(person, role.into(), &rules)?,
+            let secrets = v.preview_access(person, role.into(), &rules)?;
+            let access_toml = match person {
+                Some(p) => v.preview_access_toml(p, role.into(), &rules)?,
+                None => String::new(),
+            };
+            Ok(AccessPreviewDto {
+                secrets,
+                access_toml,
             })
         })
     }
@@ -721,7 +735,7 @@ pub async fn preview_access(
     person: Option<String>,
     role: MemberRole,
     rules: Vec<AccessRuleDto>,
-) -> Result<ReencryptPlanDto> {
+) -> Result<AccessPreviewDto> {
     blocking(state.inner(), move |s| {
         s.preview_access(&vault_id, person.as_deref(), role, &rules)
     })
@@ -816,6 +830,21 @@ mod tests {
         );
         assert_eq!(m.rules, vec![rule("prod/", LevelDto::Editor)]);
         assert!(listed.access_toml.contains("prod/"));
+        // "Show as access.toml" shows the file as Save would leave it, not as it is.
+        let next = a
+            .preview_access(
+                &v.id,
+                Some(&ben.to_string()),
+                MemberRole::Member,
+                &[rule("staging", LevelDto::Viewer)],
+            )
+            .unwrap();
+        assert!(
+            next.access_toml.contains("staging/"),
+            "{}",
+            next.access_toml
+        );
+        assert!(!next.access_toml.contains("prod/"), "{}", next.access_toml);
 
         let f = b.add_team_vault(emitter(), form(&url)).await.unwrap();
         let joined = b.trust_first_use(f.vault_id).unwrap();
@@ -840,6 +869,17 @@ mod tests {
             .unwrap_err();
         assert_eq!(e.kind, "Forbidden", "{e:?}");
         let e = b.remove_person(emitter(), &v.id, &admin).unwrap_err();
+        assert_eq!(e.kind, "Forbidden", "{e:?}");
+        // The previews tell a member nothing either (what admins read, what to rotate).
+        let e = b
+            .preview_access(&v.id, Some(&admin), MemberRole::Member, &[])
+            .unwrap_err();
+        assert_eq!(e.kind, "Forbidden", "{e:?}");
+        let e = b
+            .preview_access(&v.id, None, MemberRole::Member, &[])
+            .unwrap_err();
+        assert_eq!(e.kind, "Forbidden", "{e:?}");
+        let e = b.preview_remove(&v.id, &admin).unwrap_err();
         assert_eq!(e.kind, "Forbidden", "{e:?}");
 
         // The admin edits and removes Ben; the last admin can't go.
@@ -1009,6 +1049,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(ok.secrets, 0);
+        // "Show as access.toml" is the file as Save would leave it (nothing for someone new).
+        assert!(ok.access_toml.is_empty());
         for bad in ["café", "a/../b", "con"] {
             let e = a
                 .preview_access(

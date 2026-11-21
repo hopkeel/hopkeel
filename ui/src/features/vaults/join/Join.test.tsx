@@ -34,7 +34,8 @@ import { useUi } from "../../../state/ui";
 import { Panel } from "../../notify/Panel";
 import { useNotices } from "../../notify/store";
 import { JoinHost, onJoin } from "./JoinHost";
-import { JoinVault, openJoin } from "./JoinVault";
+import { JoinVault, openJoin, peekJoinPrefill } from "./JoinVault";
+import { EditorFlyover } from "../../hosts/EditorFlyover";
 
 const TEXT = "hopkeel://join?v=1&url=git%40git.example.com%3Aplatform%2Fv.git&admin=SHA256%3A4dQk&code=K7F4QX92MT";
 const team = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
@@ -240,4 +241,23 @@ it("a_second_join_link_while_join_is_open_takes_the_new_text", () => {
   expect(useUi.getState().editorSeq).toBeGreaterThan(seq);
   render(<JoinVault onClose={vi.fn()} />);
   expect(screen.getByRole("textbox", { name: "Invite" })).toHaveValue(`${TEXT}2`);
+});
+
+it("invite_text_from_a_link_is_dropped_on_lock_and_when_the_discard_prompt_keeps_editing", async () => {
+  // Locked before the flyover took it: the host unmounts and the text goes.
+  openJoin({ text: TEXT });
+  const { unmount } = render(<JoinHost />);
+  unmount();
+  useUi.setState({ editor: null });
+  openJoin();
+  const { unmount: un2 } = render(<JoinVault onClose={vi.fn()} />);
+  expect(screen.getByRole("textbox", { name: "Invite" })).toHaveValue("");
+  un2();
+  // Another editor has unsaved changes: the discard prompt asks; Keep editing drops the text.
+  useUi.setState({ editor: { kind: "identity", id: null }, editorDirty: "New identity", discardAsk: null });
+  openJoin({ text: TEXT });
+  expect(useUi.getState().discardAsk).toEqual({ next: { kind: "join" } });
+  render(<EditorFlyover />);
+  await userEvent.click(await screen.findByRole("button", { name: "Keep editing" }));
+  expect(peekJoinPrefill()).toBeNull();
 });

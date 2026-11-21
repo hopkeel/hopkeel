@@ -5,7 +5,7 @@ import { Icon } from "../../../app/icons";
 import { errText, useHosts } from "../../../state/hosts";
 import { BlockedHint, Flyover, SecCard } from "../../hosts/common";
 import { bumpMembers } from "./Members";
-import { LEVELS, RulesCard, granted, usePreview } from "./rules";
+import { LEVELS, RulesCard, granted, planBlock, usePreview } from "./rules";
 import "./members.css";
 
 /** Invite… (M3Invite 2a, 2b): the admin picks folder access; Hopkeel makes a one-time code and the invite text that
@@ -19,7 +19,7 @@ export function Invite({ vaultId, onClose }: Readonly<{ vaultId: string; onClose
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const plan = usePreview(vaultId, null, "member", rules);
-  const block = plan?.why ? "Fix the folder rules first" : null;
+  const block = planBlock(plan, rules);
   const who = label.trim();
 
   async function create() {
@@ -59,7 +59,7 @@ export function Invite({ vaultId, onClose }: Readonly<{ vaultId: string; onClose
               type="button"
               className="btn btn-sm"
               onClick={() =>
-                void copyText(made.text).then(
+                void copyText(made.text, 60_000).then(
                   () => setCopied(true),
                   () => setCopied(false),
                 )

@@ -16,6 +16,14 @@ let prefill: string | null = null;
 /** The joined vault whose state the flyover follows (waiting, declined), from a link or the Vault tab. */
 let follow: string | null = null;
 
+/** Drops a link's invite text not yet taken (locked, or the discard prompt kept the other editor). */
+export function dropJoinPrefill() {
+  prefill = null;
+  follow = null;
+}
+/** Whether a link's invite text still waits (tests). */
+export const peekJoinPrefill = () => prefill;
+
 /** Opens Join team vault: empty, prefilled with invite text (a `hopkeel://join` link), or showing the state of a join
  * already sent (`vaultId`). */
 export function openJoin(o: { text?: string; vaultId?: string } = {}) {

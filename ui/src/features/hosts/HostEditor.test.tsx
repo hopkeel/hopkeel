@@ -14,6 +14,8 @@ const empty = {
   detect_os: null,
   agent_forward: null,
 };
+const clip = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
+vi.mock("../../app/clipboard", () => ({ copyText: clip.copyText }));
 vi.mock("../../bindings", () => ({
   commands: {
     getHost: vi.fn(async () => ({
@@ -273,4 +275,12 @@ it("the proxy row shows the folder's proxy, sets an own one with a password, or 
   await userEvent.click(screen.getByRole("button", { name: "Reset Proxy to inherited" }));
   await save();
   expect(saved()).toMatchObject({ proxy: null, no_proxy: false });
+});
+
+it("copy_link_gives_the_hosts_connect_link", async () => {
+  const base = await commands.getHost("h1");
+  vi.mocked(commands.getHost).mockResolvedValueOnce({ ...base, vault_id: "01J0VAULT" });
+  await open();
+  await userEvent.click(screen.getByRole("button", { name: "Copy link" }));
+  expect(clip.copyText).toHaveBeenCalledWith("hopkeel://connect/01J0VAULT/h1");
 });

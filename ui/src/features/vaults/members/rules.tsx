@@ -27,6 +27,12 @@ export const rulesText = (role: string, rules: readonly AccessRuleDto[]) =>
         .join(" · ") || "No access";
 
 const PAUSE_MS = 250;
+/** Core's answer for the rules on screen: the count, the resulting access.toml, or why it refuses them. */
+type Plan = { key: string; secrets: number | null; toml: string | null; why: string | null };
+
+/** Why Save (Add, Create) must wait: core refused the rules, or has not answered for these rules yet. */
+export const planBlock = (plan: Plan | null, rules: readonly AccessRuleDto[]) =>
+  plan?.why ? "Fix the folder rules first" : !plan && granted(rules).length > 0 ? "Checking the folder rules…" : null;
 
 /**
  * What saving `rules` would re-encrypt for `person` (null: someone new), asked of core after a pause: its count, or why
@@ -34,13 +40,13 @@ const PAUSE_MS = 250;
  */
 export function usePreview(vaultId: string, person: string | null, role: MemberRole, rules: readonly AccessRuleDto[]) {
   const key = JSON.stringify([vaultId, person, role, granted(rules)]);
-  const [res, setRes] = useState<{ key: string; secrets: number | null; why: string | null } | null>(null);
+  const [res, setRes] = useState<Plan | null>(null);
   useEffect(() => {
     let live = true;
     const t = setTimeout(() => {
       commands.previewAccess(vaultId, person, role, granted(rules)).then(
-        (plan) => live && setRes({ key, secrets: plan.secrets, why: null }),
-        (e: unknown) => live && setRes({ key, secrets: null, why: errText(e) }),
+        (plan) => live && setRes({ key, secrets: plan.secrets, toml: plan.access_toml, why: null }),
+        (e: unknown) => live && setRes({ key, secrets: null, toml: null, why: errText(e) }),
       );
     }, PAUSE_MS);
     return () => {
@@ -139,14 +145,33 @@ export function RulesCard({
   );
 }
 
-/** "Saving re-encrypts N secrets so <who> can read them" (or that nothing needs it), from core's preview. */
+/** What saving re-encrypts, from core's preview. `gain` (Add, Invite, Approve: access only grows) says who can then
+ * read them; `change` (Edit access, which can also take access away) stays neutral. */
 export function PlanNote({
   plan,
   who,
   verb = "Saving",
-}: Readonly<{ plan: { secrets: number | null; why: string | null } | null; who: string; verb?: string }>) {
+  mode = "gain",
+}: Readonly<{
+  plan: { secrets: number | null; why: string | null } | null;
+  who: string;
+  verb?: string;
+  mode?: "gain" | "change";
+}>) {
   if (!plan || plan.why || plan.secrets === null) return null;
   const n = plan.secrets;
+  const secrets = `${n} ${n === 1 ? "secret" : "secrets"}`;
+  if (mode === "change")
+    return (
+      <p className="v-note m-note" role="status">
+        <Icon name="info" />
+        <span>
+          {n === 0
+            ? `${verb} re-encrypts nothing: who can read each secret stays the same.`
+            : `${verb} changes who can read ${secrets}; they are re-encrypted in the same commit.`}
+        </span>
+      </p>
+    );
   return (
     <p className="v-note m-note" role="status">
       <Icon name="info" />

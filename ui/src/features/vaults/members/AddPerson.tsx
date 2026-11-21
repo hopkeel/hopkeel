@@ -4,7 +4,7 @@ import { Icon } from "../../../app/icons";
 import { errText, useHosts } from "../../../state/hosts";
 import { BlockedHint, Flyover, pickFile } from "../../hosts/common";
 import { bumpMembers } from "./Members";
-import { PlanNote, RulesCard, granted, usePreview } from "./rules";
+import { PlanNote, RulesCard, granted, planBlock, usePreview } from "./rules";
 import "./members.css";
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
@@ -18,7 +18,7 @@ export function AddPerson({ vaultId, onClose }: Readonly<{ vaultId: string; onCl
   const [err, setErr] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const plan = usePreview(vaultId, null, "member", rules);
-  const block = !file ? "Choose their key file first" : plan?.why ? "Fix the folder rules first" : null;
+  const block = !file ? "Choose their key file first" : planBlock(plan, rules);
 
   async function choose() {
     setErr(null);

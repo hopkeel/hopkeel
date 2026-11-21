@@ -938,3 +938,7 @@ textarea {
   gap: 6px;
   white-space: nowrap;
 }
+/* Copy link sits at the footer's start, apart from Cancel and Save. */
+.flyover-foot .he-link {
+  margin-right: auto;
+}

@@ -10,7 +10,7 @@ import { IdentityEditor } from "./IdentityEditor";
 import { AddPerson } from "../vaults/members/AddPerson";
 import { EditAccess } from "../vaults/members/EditAccess";
 import { Invite } from "../vaults/members/Invite";
-import { JoinVault } from "../vaults/join/JoinVault";
+import { JoinVault, dropJoinPrefill } from "../vaults/join/JoinVault";
 import { ShareKeys } from "../settings/ShareKeys";
 
 const close = () => requestEditor(null);
@@ -74,7 +74,11 @@ export function EditorFlyover() {
             showEditor(ask.next);
             return null;
           }}
-          onClose={() => useUi.setState({ discardAsk: null })}
+          onClose={() => {
+            // Kept editing: a join link's invite text waiting for this flyover goes.
+            if (ask.next?.kind === "join") dropJoinPrefill();
+            useUi.setState({ discardAsk: null });
+          }}
         />
       )}
     </>

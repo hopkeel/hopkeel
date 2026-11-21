@@ -3,10 +3,12 @@ import { commands, type AccessRuleDto, type MemberRole, type MemberRowDto } from
 import { errText, useHosts } from "../../../state/hosts";
 import { BlockedHint, Flyover, SecCard } from "../../hosts/common";
 import { bumpMembers } from "./Members";
-import { PlanNote, RulesCard, granted, usePreview } from "./rules";
+import { PlanNote, RulesCard, granted, planBlock, usePreview } from "./rules";
 import "./members.css";
 
 type Loaded = { p: MemberRowDto; toml: string };
+const ROLES = ["member", "admin"] as const;
+const STEP: Partial<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
 
 /** Edit access… (M3Members B): a person's role and per-folder rules in plain words; the raw access.toml stays behind
  * "Show as access.toml". Saving is one signed commit with its re-encryption. */
@@ -61,7 +63,7 @@ function Form({
   const [err, setErr] = useState<string | null>(null);
   const plan = usePreview(vaultId, p.id, role, rules);
   const who = p.you ? "you" : p.name;
-  const block = plan?.why ? "Fix the folder rules first" : null;
+  const block = planBlock(plan, role === "admin" ? [] : rules);
   async function save() {
     if (block || busy) return;
     setBusy(true);
@@ -105,8 +107,26 @@ function Form({
       )}
       <SecCard title="Role in this vault">
         <div className="seg m-role" role="radiogroup" aria-label="Role in this vault">
-          {(["member", "admin"] as const).map((r) => (
-            <button key={r} type="button" role="radio" aria-checked={role === r} onClick={() => setRole(r)}>
+          {ROLES.map((r) => (
+            <button
+              key={r}
+              type="button"
+              role="radio"
+              aria-checked={role === r}
+              tabIndex={role === r ? 0 : -1}
+              onClick={() => setRole(r)}
+              onKeyDown={(e) => {
+                // A radio group (A-03): one Tab stop; the arrows move and choose.
+                const step = STEP[e.key];
+                if (!step) return;
+                e.preventDefault();
+                const next = ROLES[(ROLES.indexOf(r) + step + ROLES.length) % ROLES.length] ?? r;
+                setRole(next);
+                const to = e.currentTarget.parentElement?.querySelector<HTMLElement>(`[data-role="${next}"]`);
+                to?.focus();
+              }}
+              data-role={r}
+            >
               {r === "member" ? "Member" : "Admin"}
             </button>
           ))}
@@ -120,13 +140,13 @@ function Form({
         why={plan?.why ?? null}
         disabled={role === "admin"}
       />
-      <PlanNote plan={plan} who={`${p.you ? "your" : `${p.name}'s`} devices`} />
+      <PlanNote plan={plan} mode="change" who={`${p.you ? "your" : `${p.name}'s`} devices`} />
       <button type="button" className="btn btn-sm m-raw" aria-expanded={raw} onClick={() => setRaw(!raw)}>
         Show as access.toml
       </button>
       {raw && (
-        <pre className="m-toml mono" aria-label={`access.toml now (before ${who}'s change)`}>
-          {toml || "# no access rules yet"}
+        <pre className="m-toml mono" aria-label={`access.toml after ${who}'s change`}>
+          {plan?.toml ?? (plan?.why ? `# not valid yet: ${plan.why}\n${toml}` : "# checking…")}
         </pre>
       )}
     </Flyover>

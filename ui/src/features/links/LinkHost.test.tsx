@@ -98,3 +98,19 @@ it("join_link_opens_the_join_flyover_prefilled", async () => {
   await waitFor(() => expect(join.openJoin).toHaveBeenCalledWith({ text: "hopkeel://join?v=1&code=X" }));
   expect(open).not.toHaveBeenCalled();
 });
+
+it("a_join_link_closes_an_open_connect_confirm", async () => {
+  vi.mocked(commands.pendingDeepLink).mockResolvedValueOnce(CONNECT);
+  render(<LinkHost />);
+  await screen.findByRole("dialog", { name: /Open a session/ });
+  vi.mocked(commands.pendingDeepLink).mockResolvedValueOnce({
+    type: "Join",
+    invite: "hopkeel://join?v=1&code=X",
+    url: "git@x:y.git",
+    admin: "SHA256:a",
+  });
+  await act(async () => ev.fire?.());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(join.openJoin).toHaveBeenCalled();
+  expect(open).not.toHaveBeenCalled();
+});

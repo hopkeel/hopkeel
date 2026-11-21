@@ -156,21 +156,24 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
                 <span>{rulesText("member", i.rules)}</span>
                 <span className="dim small">
                   {i.state === "used"
-                    ? "Used · waiting for the approval to sync"
+                    ? "Used · approved, waiting to sync. To undo it, use Remove from vault once they're listed."
                     : i.state === "expired"
                       ? "Expired"
                       : `Valid until ${day(i.expires)}`}
                   {i.requests.length > 0 &&
                     ` · ${i.requests.length} ${i.requests.length === 1 ? "request" : "requests"} to answer`}
                 </span>
-                <button
-                  type="button"
-                  className="btn btn-sm"
-                  aria-label={`Revoke invite for ${rulesText("member", i.rules)}`}
-                  onClick={() => setRevoking(i.id)}
-                >
-                  Revoke…
-                </button>
+                {/* A used invite has an approval: revoking can't turn anyone down any more. */}
+                {i.state !== "used" && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    aria-label={`Revoke invite for ${rulesText("member", i.rules)}`}
+                    onClick={() => setRevoking(i.id)}
+                  >
+                    Revoke…
+                  </button>
+                )}
               </li>
             ))}
           </ul>

@@ -220,7 +220,7 @@ export const commands = {
 	 *  How many secrets Save (`person`), Add or Approve (None) would re-encrypt; refuses the rules
 	 *  the change would refuse, with the reason. Commits nothing.
 	 */
-	previewAccess: (vaultId: string, person: string | null, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("preview_access", { vaultId, person, role, rules }, options),
+	previewAccess: (vaultId: string, person: string | null, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<AccessPreviewDto>("preview_access", { vaultId, person, role, rules }, options),
 	/**  What removing `person` would re-encrypt and what they could read before. Commits nothing. */
 	previewRemove: (vaultId: string, person: string, options?: InvokeOptions) => __TAURI_INVOKE<RemovedDto>("preview_remove", { vaultId, person }, options),
 	/**
@@ -260,6 +260,15 @@ export const VAULT_EVENT = "vault-progress" as const;
 export const VAULT_SETUP_STEPS = 7 as const;
 
 /* Types */
+/**
+ *  What an access change would re-encrypt, and `access.toml` as it would leave it (empty for
+ *  someone not yet a member).
+ */
+export type AccessPreviewDto = {
+	secrets: number,
+	access_toml: string,
+};
+
 /**  One rule: a host folder (`"prod/"`), `"snippets/"` or `"views/"`, and a level. */
 export type AccessRuleDto = {
 	area: string,

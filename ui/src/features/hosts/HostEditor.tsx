@@ -1,3 +1,4 @@
+import { copyText } from "../../app/clipboard";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
@@ -177,6 +178,16 @@ export function HostEditor({
       onClose={onClose}
       footer={
         <>
+          {hostId && f.vault_id && (
+            <button
+              type="button"
+              className="btn he-link"
+              title="A hopkeel:// link that opens a connect confirm for this host"
+              onClick={() => void copyText(`hopkeel://connect/${f.vault_id}/${hostId}`).catch(() => {})}
+            >
+              Copy link
+            </button>
+          )}
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>

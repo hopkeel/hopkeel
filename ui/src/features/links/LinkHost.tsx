@@ -32,6 +32,8 @@ export function LinkHost() {
       if (!l) return;
       switch (l.type) {
         case "Join":
+          // One modal at a time: a join link replaces a connect confirm.
+          setConnect(null);
           return openJoin({ text: l.invite });
         case "Connect":
           setNote(null);

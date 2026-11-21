@@ -247,6 +247,18 @@ impl Vault {
         self.readers_changed(&after, person)
     }
 
+    /// `access.toml` as setting `person`'s `role` and `rules` would leave it ("Show as
+    /// access.toml"). Commits nothing.
+    pub fn preview_access_toml(
+        &self,
+        person: EntityId,
+        role: Role,
+        rules: &[(String, Level)],
+    ) -> Result<String> {
+        self.check_admin()?;
+        crate::policy::access_toml(&self.grants_with(person, role, rules)?)
+    }
+
     /// What removing `person` would re-encrypt (the secrets they read) and what they could read
     /// before, to rotate: the confirm's figures. Commits nothing.
     pub fn preview_remove(&self, person: EntityId) -> Result<(u32, Vec<RotateItem>)> {
