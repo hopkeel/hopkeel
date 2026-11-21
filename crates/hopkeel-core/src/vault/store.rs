@@ -18,8 +18,10 @@ use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
 mod members;
-pub use members::{access_area, DeviceChange};
+pub use members::{access_area, DeviceChange, DeviceReplacement};
+mod recovery;
 mod reseal;
+pub use recovery::PRE_RECOVERY;
 
 const GITIGNORE: &str = ".gitignore";
 const FORMAT_VERSION: &str = "1.0";

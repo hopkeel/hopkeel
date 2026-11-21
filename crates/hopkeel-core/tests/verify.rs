@@ -2301,3 +2301,127 @@ fn approved_in_refuses_a_replayed_manifest_on_its_own_parent() {
     .unwrap();
     assert_eq!(p, w.prod.ks.person());
 }
+
+/// `prod`'s members file with `f` applied, as bytes.
+fn prod_edited(w: &W, f: impl FnOnce(&mut Member)) -> Vec<u8> {
+    let mut m: Member =
+        toml::from_str(std::str::from_utf8(&member_toml(&w.prod, Role::Member)).unwrap()).unwrap();
+    f(&mut m);
+    m.to_toml().unwrap().into_bytes()
+}
+
+fn fresh_recovery() -> String {
+    age::x25519::Identity::generate().to_public().to_string()
+}
+
+/// Task 15r probe sweep (regenerate_recovery widens M3-R7): a person changes their own recovery,
+/// signed by one of their own devices, and nothing else.
+#[test]
+fn own_recovery_change_by_own_device_verifies() {
+    let w = W::new();
+    let rec = fresh_recovery();
+    let c = w.change(
+        &w.prod,
+        &w.team,
+        &[(
+            &member_path(&w.prod),
+            Some(prod_edited(&w, |m| m.recovery = rec)),
+        )],
+    );
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &c);
+    assert_eq!(a.new_head.as_ref(), Some(&c), "{a:?}");
+}
+
+#[test]
+fn cannot_change_another_persons_recovery() {
+    let w = W::new();
+    let c = w.change(
+        &w.staging,
+        &w.team,
+        &[(
+            &member_path(&w.prod),
+            Some(prod_edited(&w, |m| m.recovery = fresh_recovery())),
+        )],
+    );
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &c);
+    assert_eq!(a.new_head.as_ref(), Some(&w.team));
+    assert!(reason_of(&a, &c).is_some(), "{a:?}");
+}
+
+#[test]
+fn a_device_not_in_the_file_cannot_change_the_recovery() {
+    let w = W::new();
+    let phone = person("Prod", "prod-phone");
+    // Manifest names prod's person with the phone's device: not a listed device.
+    let changes = [(
+        member_path(&w.prod).leak() as &str,
+        Some(prod_edited(&w, |m| m.recovery = fresh_recovery())),
+    )];
+    let mut m = w.manifest(
+        &phone,
+        Kind::Change,
+        &[&w.team],
+        w.files_of(&w.team, &changes),
+    );
+    m.person = w.prod.ks.person();
+    let c = w.commit_signed(&phone, m, &[&w.team], &changes);
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &c);
+    assert_eq!(reason_of(&a, &c), Some(Reason::UnknownDevice), "{a:?}");
+}
+
+#[test]
+fn recovery_change_keeps_role_and_name_frozen() {
+    let w = W::new();
+    for f in [
+        (|m: &mut Member| m.role = Role::Admin) as fn(&mut Member),
+        |m: &mut Member| m.name = "Boss".into(),
+    ] {
+        let rec = fresh_recovery();
+        let c = w.change(
+            &w.prod,
+            &w.team,
+            &[(
+                &member_path(&w.prod),
+                Some(prod_edited(&w, |m| {
+                    m.recovery = rec;
+                    f(m);
+                })),
+            )],
+        );
+        let mut t = w.trust.clone();
+        let a = w.adv(&mut t, &c);
+        assert_eq!(a.new_head.as_ref(), Some(&w.team), "{a:?}");
+    }
+}
+
+#[test]
+fn a_revoked_device_cannot_change_the_recovery() {
+    let w = W::new();
+    // The admin revokes prod's only device.
+    let revoked = w.change(
+        &w.admin,
+        &w.team,
+        &[(
+            &member_path(&w.prod),
+            Some(prod_edited(&w, |m| m.devices.clear())),
+        )],
+    );
+    let c = w.change(
+        &w.prod,
+        &revoked,
+        &[(
+            &member_path(&w.prod),
+            Some(prod_edited(&w, |m| {
+                m.devices.clear();
+                m.recovery = fresh_recovery();
+            })),
+        )],
+    );
+    let mut t = w.trust.clone();
+    let a = w.adv(&mut t, &c);
+    assert_eq!(a.new_head.as_ref(), Some(&revoked), "{a:?}");
+    assert_eq!(reason_of(&a, &c), Some(Reason::UnknownDevice), "{a:?}");
+}

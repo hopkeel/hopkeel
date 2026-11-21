@@ -277,6 +277,7 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
     }
     let mut out = SyncOutcome::new(SyncState::UpToDate);
     out.unverified = a.unverified;
+    let pre = store.head()?;
     if let Some(t) = &a.new_head {
         // Writability follows the new trusted head before anything is applied: a newer vault
         // format makes it read-only; a team vault also follows membership there (a removed device
@@ -321,9 +322,18 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
     let mut push_failed = None;
     let refused = matches!(out.state, SyncState::LocalChangesRefused { .. });
     if out.unverified.is_empty() && a.new_head.as_ref() == Some(&tip) && !refused {
+        // An incoming device or recovery change this device may re-seal for (15a C1): a
+        // follow-up signed change, pushed below. Never fails the round: what it can't do is left
+        // for a device that may (shortcut: a failed pass is not retried by later rounds, as they
+        // apply nothing new; the next members change runs it again).
+        if !out.applied.is_empty() {
+            if let Ok(items) = v.reseal_after_incoming(pre.as_ref(), &out.applied) {
+                out.resealed.extend(items);
+            }
+        }
         // Nothing this device queued goes out still sealed to someone the trusted head removed.
         match v.reseal_queued(&tip) {
-            Ok(items) => out.resealed = items,
+            Ok(items) => out.resealed.extend(items),
             Err(CoreError::Conflict(reason)) => {
                 let count = queued(v.git_mut()?, Some(&tip))?;
                 out.state = SyncState::LocalChangesRefused { count, reason };
@@ -365,6 +375,62 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
     out.recovered = v.take_recovered();
     out.kept_aside = v.take_kept_aside();
     Ok(out)
+}
+
+/// Recovery re-enrolment's first step (Task 15 ruling): fetch, verify under `trust` (the
+/// vault's own, pinned on its genesis), and bring the trusted remote head into the local branch
+/// (a fast-forward, or a merge when this device has local changes the remote lacks) so the
+/// lost device's pushed changes are kept. Nothing is pushed. `Offline` when the remote could
+/// not be reached: the caller proceeds with a warning.
+pub fn catch_up<P: SyncProvider<Store = GitStore>>(
+    v: &mut Vault,
+    p: &P,
+    trust: &mut TrustState,
+    signer: &dyn Signer,
+    conflicts_dir: &Path,
+) -> Result<SyncState> {
+    let fetched = match p.fetch(v.git_mut()?) {
+        Ok(t) => t,
+        Err(e) if offline(&e) => return Ok(SyncState::Offline { queued: 0 }),
+        Err(e) => return Err(e),
+    };
+    let Some(tip) = fetched else {
+        return Ok(SyncState::UpToDate);
+    };
+    let store = v.git_mut()?;
+    if let Some(h) = &trust.trusted_head {
+        if !store.is_ancestor(h, &tip)? {
+            return Ok(SyncState::HistoryRewritten);
+        }
+    }
+    if oversized_in(store, trust.trusted_head.as_ref(), &tip)?.is_some() {
+        return Ok(SyncState::WaitingForReview { unverified: 1 });
+    }
+    let a = advance(&*store, trust, &tip)?;
+    if a.rewritten {
+        return Ok(SyncState::HistoryRewritten);
+    }
+    if let Some(t) = &a.new_head {
+        let local = store.head()?;
+        match &local {
+            Some(l) if store.is_ancestor(t, l)? => {}
+            Some(l) if !store.is_ancestor(l, t)? => {
+                merge_in(v, t, signer, conflicts_dir)?;
+                v.reload()?;
+            }
+            _ => {
+                store.fast_forward(t)?;
+                v.reload()?;
+            }
+        }
+    }
+    Ok(if a.unverified.is_empty() {
+        SyncState::UpToDate
+    } else {
+        SyncState::WaitingForReview {
+            unverified: a.unverified.len(),
+        }
+    })
 }
 
 /// The member policy as of change `at` (the trusted head), not the working tree, which may

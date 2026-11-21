@@ -209,12 +209,35 @@ impl GitStore {
     /// The commit tree is built from HEAD in a private in-memory index, so nothing else can
     /// ride along; the repo's real index is then updated for `paths` only. Without `theirs`,
     /// a tree equal to HEAD's makes no commit; with it, a merge commit is always made.
+    /// A new history (recovery re-genesis): a parentless commit of HEAD's tree with `paths`
+    /// taken from the working tree, and the branch HEAD names moved onto it whatever it held. The
+    /// caller keeps a ref to the old history first.
+    pub fn commit_root(
+        &mut self,
+        paths: &[PathBuf],
+        message: &str,
+        gpgsig: GpgSig<'_>,
+    ) -> Result<ChangeId> {
+        self.commit_inner(paths, message, None, gpgsig, true)
+    }
+
     fn commit_paths(
         &self,
         paths: &[PathBuf],
         message: &str,
         theirs: Option<&git2::Commit<'_>>,
         gpgsig: GpgSig<'_>,
+    ) -> Result<ChangeId> {
+        self.commit_inner(paths, message, theirs, gpgsig, false)
+    }
+
+    fn commit_inner(
+        &self,
+        paths: &[PathBuf],
+        message: &str,
+        theirs: Option<&git2::Commit<'_>>,
+        gpgsig: GpgSig<'_>,
+        orphan: bool,
     ) -> Result<ChangeId> {
         let r = &self.repo;
         let root = self.workdir()?;
@@ -258,7 +281,7 @@ impl GitStore {
             }
         }
         index.write()?;
-        if theirs.is_none() {
+        if theirs.is_none() && !orphan {
             if let Some(p) = &parent {
                 if p.tree_id() == tree_id {
                     return Ok(cid(p.id()));
@@ -269,7 +292,29 @@ impl GitStore {
             .signature()
             .or_else(|_| Signature::now("Hopkeel", "hopkeel@localhost"))?;
         let tree = r.find_tree(tree_id)?;
-        let parents: Vec<_> = parent.iter().chain(theirs).collect();
+        let parents: Vec<_> = if orphan {
+            vec![]
+        } else {
+            parent.iter().chain(theirs).collect()
+        };
+        if orphan {
+            let id = match gpgsig {
+                None => r.commit(None, &sig, &sig, message, &tree, &[])?,
+                Some(sign) => {
+                    let buf = r.commit_create_buffer(&sig, &sig, message, &tree, &[])?;
+                    let signature = sign(&buf)?;
+                    r.commit_signed(buf.as_str()?, signature.trim_end(), Some("gpgsig"))?
+                }
+            };
+            let head = r.find_reference("HEAD")?;
+            match head.symbolic_target()? {
+                Some(branch) => {
+                    r.reference(branch, id, true, "hopkeel: new history")?;
+                }
+                None => r.set_head_detached(id)?,
+            }
+            return Ok(cid(id));
+        }
         let Some(sign) = gpgsig else {
             return Ok(cid(r.commit(
                 Some("HEAD"),

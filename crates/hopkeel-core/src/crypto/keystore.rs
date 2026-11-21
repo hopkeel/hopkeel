@@ -41,6 +41,8 @@ const MAGIC: &[u8; 4] = b"HLK1";
 const DEVICE_FILE: &str = "device.age";
 const PUB_FILE: &str = "device.pub.toml";
 const RECOVERY_FILE: &str = "recovery.pub";
+/// The recovery recipient before `set_recovery`, kept until every vault has the new one.
+const RECOVERY_BAK: &str = "recovery.pub.bak";
 
 #[derive(Serialize, Deserialize)]
 struct PubFile {
@@ -58,6 +60,10 @@ struct PubFile {
 pub struct RecoveryKey(Identity);
 
 impl RecoveryKey {
+    /// A new recovery identity (regenerate_recovery): shown once, never stored.
+    pub fn generate() -> Self {
+        Self(Identity::generate())
+    }
     /// The `AGE-SECRET-KEY-1…` string to show the user once.
     pub fn display(&self) -> SecretString {
         self.0.to_string()
@@ -89,7 +95,9 @@ pub struct KeyStore {
     name: String,
     identity: Identity,
     ssh: ssh_key::PrivateKey,
-    recovery: Recipient,
+    /// Replaced in place by `set_recovery` (regenerate_recovery, or adopting the person's new one),
+    /// so every vault signing with this store follows it.
+    recovery: std::sync::Mutex<Recipient>,
 }
 
 impl std::fmt::Debug for KeyStore {
@@ -429,7 +437,7 @@ impl KeyStore {
                 name: name.to_owned(),
                 identity: f.identity,
                 ssh: f.ssh,
-                recovery: rec_pub,
+                recovery: rec_pub.into(),
             },
             recovery,
         ))
@@ -467,7 +475,7 @@ impl KeyStore {
             name: pending.name,
             identity: pending.identity,
             ssh: pending.ssh,
-            recovery,
+            recovery: recovery.into(),
         })
     }
 
@@ -527,7 +535,7 @@ impl KeyStore {
             name: p.name,
             identity,
             ssh,
-            recovery,
+            recovery: recovery.into(),
         };
         Ok((ks, buf))
     }
@@ -671,7 +679,7 @@ impl KeyStore {
             name,
             identity: f.identity,
             ssh: f.ssh,
-            recovery: stored,
+            recovery: stored.into(),
         })
     }
 
@@ -688,7 +696,68 @@ impl KeyStore {
         self.ssh.public_key().clone()
     }
     pub fn recovery_recipient(&self) -> Recipient {
-        self.recovery.clone()
+        self.recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    /// Replace the recovery recipient (`recovery.pub`, then this store's copy). The old file is
+    /// kept as `recovery.pub.bak` until `drop_recovery_backup` (every vault updated). A key store
+    /// made before M3 gets its person id written first, as its person was derived from the old
+    /// recovery key.
+    pub fn set_recovery(&self, dir: &Path, new: &Recipient) -> Result<()> {
+        for p in [
+            dir,
+            &dir.join(PUB_FILE),
+            &dir.join(RECOVERY_FILE),
+            &dir.join(RECOVERY_BAK),
+        ] {
+            refuse_symlink(p)?;
+        }
+        let text = fs::read_to_string(dir.join(PUB_FILE)).map_err(damaged)?;
+        let mut p: PubFile = toml::from_str(&text).map_err(damaged)?;
+        if p.person_id.is_none() {
+            p.person_id = Some(self.person);
+            let body = toml::to_string(&p).map_err(|e| CoreError::Parse(e.to_string()))?;
+            replace(dir, PUB_FILE, body.as_bytes(), |a, b| fs::rename(a, b))?;
+        }
+        let old = fs::read(dir.join(RECOVERY_FILE)).map_err(damaged)?;
+        replace(dir, RECOVERY_BAK, &old, |a, b| fs::rename(a, b))?;
+        replace(dir, RECOVERY_FILE, new.to_string().as_bytes(), |a, b| {
+            fs::rename(a, b)
+        })?;
+        *self
+            .recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = new.clone();
+        Ok(())
+    }
+
+    /// (device id, person id) as `dir` records them, without unlocking: recovery asks about the
+    /// person's other devices before it replaces this one.
+    pub fn stored_ids(dir: &Path) -> Result<(EntityId, EntityId)> {
+        let p: PubFile = toml::from_str(&fs::read_to_string(dir.join(PUB_FILE)).map_err(damaged)?)
+            .map_err(damaged)?;
+        let person = match p.person_id {
+            Some(id) => id,
+            None => derived_person(
+                &fs::read_to_string(dir.join(RECOVERY_FILE))
+                    .map_err(damaged)?
+                    .trim()
+                    .parse()
+                    .map_err(|_| damaged("bad recovery.pub"))?,
+            ),
+        };
+        Ok((p.device_id, person))
+    }
+
+    /// Every vault has the new recovery: the old `recovery.pub.bak` goes. Gone already is fine.
+    pub fn drop_recovery_backup(dir: &Path) -> Result<()> {
+        match fs::remove_file(dir.join(RECOVERY_BAK)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
     }
     /// The decryption identity; for use inside `hopkeel-core` only, never expose to the UI.
     pub fn device_identity(&self) -> &Identity {
@@ -722,7 +791,7 @@ impl crate::change::Signer for KeyStore {
         Some(&self.identity)
     }
     fn recovery(&self) -> Option<Recipient> {
-        Some(self.recovery.clone())
+        Some(self.recovery_recipient())
     }
 }
 
@@ -742,6 +811,46 @@ mod tests {
         replace(d.path(), "f", b"new", |a, b| fs::rename(a, b)).unwrap();
         assert_eq!(fs::read(d.path().join("f")).unwrap(), b"new");
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    /// regenerate_recovery keeps the person: a pre-M3 key store (person derived from the old
+    /// recovery key) gets its id written before `recovery.pub` changes.
+    #[test]
+    fn set_recovery_keeps_the_person_and_a_backup() {
+        let d = tempfile::tempdir().unwrap();
+        let pass = SecretString::from("p");
+        let (_, rk) = KeyStore::create_inner(d.path(), &pass, "laptop", Some(1)).unwrap();
+        // Made before M3: no person id on record.
+        let mut p: PubFile =
+            toml::from_str(&fs::read_to_string(d.path().join(PUB_FILE)).unwrap()).unwrap();
+        p.person_id = None;
+        fs::write(d.path().join(PUB_FILE), toml::to_string(&p).unwrap()).unwrap();
+        let ks = KeyStore::unlock(d.path(), &pass).unwrap();
+        let person = ks.person;
+        assert_eq!(person, derived_person(&rk.recipient()));
+        let new = RecoveryKey::generate();
+        ks.set_recovery(d.path(), &new.recipient()).unwrap();
+        assert_eq!(
+            ks.recovery_recipient().to_string(),
+            new.recipient().to_string()
+        );
+        assert_eq!(
+            fs::read_to_string(d.path().join(RECOVERY_BAK)).unwrap(),
+            rk.recipient().to_string()
+        );
+        let again = KeyStore::unlock(d.path(), &pass).unwrap();
+        assert_eq!(again.person, person, "the person stays");
+        assert_eq!(KeyStore::stored_ids(d.path()).unwrap().1, person);
+        // The old key no longer recovers; the new one does, keeping the person.
+        assert!(matches!(
+            KeyStore::recover_inner(d.path(), rk.display(), &pass, None, Some(1)),
+            Err(CoreError::WrongRecoveryKey)
+        ));
+        let r = KeyStore::recover_inner(d.path(), new.display(), &pass, None, Some(1)).unwrap();
+        assert_eq!(r.person, person);
+        KeyStore::drop_recovery_backup(d.path()).unwrap();
+        KeyStore::drop_recovery_backup(d.path()).unwrap();
+        assert!(!d.path().join(RECOVERY_BAK).exists());
     }
 
     #[test]
@@ -768,7 +877,7 @@ mod tests {
         let again = KeyStore::unlock(d.path(), &pass).unwrap();
         for k in [&got, &again] {
             assert_eq!((k.person, k.id), (person, id));
-            assert_eq!(k.recovery.to_string(), rec.to_string());
+            assert_eq!(k.recovery_recipient().to_string(), rec.to_string());
             assert_eq!(k.signing_public_key(), key);
             assert_eq!(k.device_name(), "phone");
         }

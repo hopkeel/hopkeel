@@ -35,6 +35,21 @@ pub fn access_area(a: &str) -> Result<String> {
     Ok(format!("{t}/"))
 }
 
+/// What "Replace devices from key file" would do to one member (the confirm's figures).
+#[derive(Debug)]
+pub struct DeviceReplacement {
+    /// The member as it would be written.
+    pub member: Member,
+    /// Devices the file adds (not listed before, by id and key).
+    pub added: Vec<Device>,
+    /// Devices it removes.
+    pub removed: Vec<Device>,
+    /// The file names another recovery key than the vault lists.
+    pub recovery_changed: bool,
+    /// What the removed devices could read (to rotate: git history keeps it).
+    pub rotate: Vec<RotateItem>,
+}
+
 /// What adding or removing one of this person's own devices did.
 #[derive(Debug, Default)]
 pub struct DeviceChange {
@@ -177,6 +192,51 @@ impl Vault {
             rotate,
             waiting,
         })
+    }
+
+    /// Sets this person's own recovery recipient to `new` (regenerate_recovery: M3-R7's
+    /// self-service exception, signed by one of their devices; role, name and devices unchanged)
+    /// and re-seals for it, as one change. A non-admin re-seals only what they may write
+    /// (`waiting` counts the rest). None: already `new`, nothing to do.
+    pub fn change_own_recovery(
+        &mut self,
+        new: &age::x25519::Recipient,
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<Option<DeviceChange>> {
+        self.guard.writable()?;
+        let (_, mut m) = self.own_member()?;
+        let new = new.to_string();
+        if m.recovery == new {
+            return Ok(None);
+        }
+        let taken = self
+            .policy
+            .members
+            .iter()
+            .filter(|o| o.id != m.id)
+            .any(|o| o.recovery == new || o.devices.iter().any(|d| d.age == new));
+        if taken {
+            return Err(CoreError::Conflict(
+                "that recovery key belongs to someone else in this vault".into(),
+            ));
+        }
+        m.recovery = new;
+        let mut waiting = 0;
+        let paths = self.batch(
+            |_| "recovery: replace".to_string(),
+            |v| {
+                let mut paths = v.put_members(&m)?;
+                let (more, w) = v.reseal_what_i_may(progress)?;
+                waiting = w;
+                paths.extend(more);
+                Ok(paths)
+            },
+        )?;
+        Ok(Some(DeviceChange {
+            paths,
+            rotate: vec![],
+            waiting,
+        }))
     }
 
     /// Refused unless this device is an admin of this team vault under the trusted policy (the
@@ -328,6 +388,111 @@ impl Vault {
                 Ok(paths)
             },
         )
+    }
+
+    /// What replacing the devices (and recovery recipient) of the member `bundle` names with the
+    /// bundle's would do. Admins only, under the trusted policy; refused when the bundle's person
+    /// isn't a member, for this device's own person (it would replace the devices it signs with),
+    /// and when a new device id or key belongs to another member. Commits nothing.
+    pub fn preview_replace_devices(&self, bundle: &KeyBundle) -> Result<DeviceReplacement> {
+        self.check_admin()?;
+        let me = self
+            .signer
+            .as_ref()
+            .map(|s| s.person())
+            .ok_or(CoreError::ReadOnlyVault)?;
+        let old = self.policy.member(bundle.person).cloned().ok_or_else(|| {
+            CoreError::NotFound(format!(
+                "{} isn't a member of this vault: add them as a person instead",
+                bundle.name
+            ))
+        })?;
+        if old.id == me {
+            return Err(CoreError::Conflict(
+                "Replace your own devices from Settings › Devices on one of them".into(),
+            ));
+        }
+        let taken = self
+            .policy
+            .members
+            .iter()
+            .filter(|o| o.id != old.id)
+            .any(|o| {
+                bundle.recovery == o.recovery
+                    || o.devices.iter().any(|d| {
+                        bundle.devices.iter().any(|b| {
+                            b.id == d.id || same_key_text(&d.ssh, &b.ssh) || b.age == o.recovery
+                        }) || d.age == bundle.recovery
+                    })
+            });
+        if taken {
+            return Err(CoreError::Conflict(
+                "a key in this file already belongs to another member".into(),
+            ));
+        }
+        let by = self
+            .signer
+            .as_ref()
+            .map(|s| s.device())
+            .ok_or(CoreError::ReadOnlyVault)?;
+        let mut member = bundle.member(old.role, by, now());
+        // The person keeps their slug and name; devices that stay keep when and by whom.
+        member.slug.clone_from(&old.slug);
+        member.name.clone_from(&old.name);
+        let same = |a: &Device, b: &Device| a.id == b.id && same_key_text(&a.ssh, &b.ssh);
+        for d in &mut member.devices {
+            if let Some(o) = old.devices.iter().find(|o| same(o, d)) {
+                d.added = o.added;
+                d.added_by = o.added_by;
+            }
+        }
+        let added: Vec<Device> = member
+            .devices
+            .iter()
+            .filter(|d| !old.devices.iter().any(|o| same(o, d)))
+            .cloned()
+            .collect();
+        let removed: Vec<Device> = old
+            .devices
+            .iter()
+            .filter(|o| !member.devices.iter().any(|d| same(o, d)))
+            .cloned()
+            .collect();
+        let mut after = self.policy.clone();
+        for m in after.members.iter_mut().filter(|m| m.id == old.id) {
+            *m = member.clone();
+        }
+        let gone: Vec<EntityId> = removed.iter().map(|d| d.id).collect();
+        let rotate = rotation_list(&self.policy, &after, &gone, self)?;
+        Ok(DeviceReplacement {
+            recovery_changed: old.recovery != member.recovery,
+            member,
+            added,
+            removed,
+            rotate,
+        })
+    }
+
+    /// Replace a member's devices and recovery recipient with `bundle`'s (see
+    /// `preview_replace_devices`) and re-seal, as one change. The admin's gate is comparing the
+    /// fingerprints out of band, as for Add person.
+    pub fn replace_devices(
+        &mut self,
+        bundle: &KeyBundle,
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<(Vec<PathBuf>, DeviceReplacement)> {
+        self.guard.writable()?;
+        let r = self.preview_replace_devices(bundle)?;
+        let m = r.member.clone();
+        let paths = self.batch(
+            |_| format!("member: replace devices of {}", m.name),
+            |v| {
+                let mut paths = v.put_members(&m)?;
+                paths.extend(v.reseal_for_policy(progress)?);
+                Ok(paths)
+            },
+        )?;
+        Ok((paths, r))
     }
 
     /// Remove `person` and re-seal what they could read, as one change; returns the change's paths

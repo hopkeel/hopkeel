@@ -1,0 +1,157 @@
+//! Recovery re-enrolment of a personal vault (Task 15 ruling): a new single-commit history whose
+//! genesis anchor lists only the recovered device, signed by it. An anchor on top of the old
+//! history can't reset trust (M3-R5), and the recovery key can't sign, so the vault starts over;
+//! the old history stays on this computer under [`PRE_RECOVERY`] and is never pushed.
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+use secrecy::SecretSlice;
+
+use super::{embed, now, self_admin_member, sha256_hex, Vault};
+use crate::change::{FileHash, Kind, Manifest, Signed};
+use crate::model::EntityId;
+use crate::policy::{secret_of, Role, MEMBERS_DIR};
+use crate::store::{ChangeId, VaultStore};
+use crate::{CoreError, Result};
+
+/// Where re-genesis keeps the history it replaces, one stamped ref each (never pushed).
+pub const PRE_RECOVERY: &str = "refs/hopkeel/pre-recovery/";
+
+impl Vault {
+    /// Replace this personal vault's history with one genesis anchor (signed by this device): the
+    /// current tree with this person's members file listing only this device (as admin, keeping
+    /// the person's slug and name, with the key store's recovery recipient), and every secret
+    /// opened with `recovery` and re-sealed to its readers under that policy. The old head is
+    /// kept under `PRE_RECOVERY`. Refused for a team vault (never re-genesised). Nothing is
+    /// written unless every secret opens; a failed commit puts the files back.
+    pub fn regenesis(&mut self, recovery: &age::x25519::Identity) -> Result<ChangeId> {
+        if self.team {
+            return Err(CoreError::Conflict(
+                "a team vault is never re-created: ask an admin to re-add this device".into(),
+            ));
+        }
+        self.guard.writable()?;
+        let signer = self.signer.clone().ok_or(CoreError::ReadOnlyVault)?;
+        let rec = signer
+            .recovery()
+            .ok_or_else(|| CoreError::Internal("the signer has no recovery key".into()))?;
+        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let old_head = repo.head()?;
+        let mut member = self_admin_member(&*signer, &rec)?;
+        if let Some(m) = self.policy.member(signer.person()) {
+            member.slug.clone_from(&m.slug);
+            member.name.clone_from(&m.name);
+        }
+        member.role = Role::Admin;
+        let rel = PathBuf::from(MEMBERS_DIR).join(format!("{}.toml", member.slug));
+        // Every secret opened before anything is written.
+        let mut plain: Vec<(PathBuf, EntityId, SecretSlice<u8>)> = vec![];
+        for path in self.list_secrets()? {
+            let Some(id) = secret_of(&path) else { continue };
+            let p = PathBuf::from(&path);
+            let opened =
+                crate::crypto::secrets::open(&self.guard.read(&p)?, recovery).map_err(|_| {
+                    CoreError::Conflict(format!(
+                        "{path} can't be opened with the recovery key: nothing was changed"
+                    ))
+                })?;
+            plain.push((p, id, opened));
+        }
+        if let Some(h) = &old_head {
+            let stamp = ulid::Ulid::generate().to_string().to_lowercase();
+            self.git_mut()?
+                .set_ref(&format!("{PRE_RECOVERY}{stamp}"), Some(h))?;
+        }
+        let prior = self.guard.read(&rel).ok();
+        self.guard.write(&rel, member.to_toml()?)?;
+        self.refresh_policy();
+        let mut paths = vec![rel.clone()];
+        let sealed = (|| -> Result<Vec<PathBuf>> {
+            let mut out = vec![];
+            for (p, id, opened) in &plain {
+                let keys: Vec<age::x25519::Recipient> =
+                    self.new_secret_keys(*id, &[])?.into_values().collect();
+                self.guard
+                    .write(p, crate::crypto::secrets::seal(opened, &keys)?)?;
+                out.push(p.clone());
+            }
+            Ok(out)
+        })();
+        drop(plain);
+        let res = sealed.and_then(|s| {
+            paths.extend(s);
+            self.commit_genesis(&paths, &*signer)
+        });
+        match res {
+            Ok(id) => {
+                self.sealed.clear();
+                self.reload()?;
+                Ok(id)
+            }
+            Err(e) => {
+                self.undo(&paths);
+                if prior.is_none() {
+                    let _ = self.guard.remove(&rel);
+                }
+                Err(e)
+            }
+        }
+    }
+
+    /// The parentless anchor commit of HEAD's tree with `paths` from the working tree, its
+    /// manifest listing every file of that tree (as a genesis anchor must).
+    fn commit_genesis(
+        &mut self,
+        paths: &[PathBuf],
+        signer: &(dyn crate::change::Signer + Send + Sync),
+    ) -> Result<ChangeId> {
+        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let mut files: BTreeMap<String, Option<String>> = BTreeMap::new();
+        if let Some(h) = repo.head()? {
+            for p in repo.list_at(&h)? {
+                let b = repo.read_at(&h, &p)?;
+                files.insert(p, b.map(|b| sha256_hex(&b)));
+            }
+        }
+        for p in paths {
+            let key = p.to_string_lossy().replace('\\', "/");
+            let sha = match self.guard.read(p) {
+                Ok(b) => Some(sha256_hex(&b)),
+                Err(CoreError::NotFound(_)) => None,
+                Err(e) => return Err(e),
+            };
+            match sha {
+                Some(s) => files.insert(key, Some(s)),
+                None => files.remove(&key),
+            };
+        }
+        let summary = "vault: anchor (recovered)".to_string();
+        let manifest = Manifest {
+            format: 1,
+            kind: Kind::Anchor,
+            vault: self.meta.id,
+            person: signer.person(),
+            device: signer.device(),
+            time: now(),
+            summary: summary.clone(),
+            parents: vec![],
+            files: files
+                .into_iter()
+                .map(|(path, sha256)| FileHash { path, sha256 })
+                .collect(),
+            endorses: None,
+        };
+        let signed = Signed::sign(manifest, signer)?;
+        let gpgsig = |buf: &[u8]| -> Result<String> {
+            signer
+                .sign("git", buf)?
+                .to_pem(ssh_key::LineEnding::LF)
+                .map_err(|e| CoreError::Crypto(e.to_string()))
+        };
+        let id = self
+            .git_mut()?
+            .commit_root(paths, &embed(&summary, &signed), Some(&gpgsig))?;
+        self.writes += 1;
+        Ok(id)
+    }
+}

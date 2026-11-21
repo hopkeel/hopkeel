@@ -5,6 +5,6 @@ mod store;
 pub use resolve::{ResolvedHost, TotpSource};
 pub(crate) use store::newer_major;
 pub use store::{
-    access_area, check_copy_items, find_unique, DeviceChange, LoadError, TeamListing, Vault,
-    TEAM_LIST_FILE,
+    access_area, check_copy_items, find_unique, DeviceChange, DeviceReplacement, LoadError,
+    TeamListing, Vault, PRE_RECOVERY, TEAM_LIST_FILE,
 };

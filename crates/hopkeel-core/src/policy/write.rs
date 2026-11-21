@@ -322,9 +322,11 @@ fn node_of(dir: &str, file: &str, bytes: Option<&[u8]>) -> Option<Node> {
     })
 }
 
-/// A person changing only the devices in their own members file: the file exists before and
-/// after, is theirs both times, keeps `role`, `name` and `recovery`, the signing device is
-/// already in it, and no device it lists has a key another person's device has.
+/// A person changing only the devices and the recovery key in their own members file: the file
+/// exists before and after, is theirs both times, keeps `role` and `name`, the signing device is
+/// already in it, no device it lists has a key another person's device has, and a changed
+/// recovery is an age key no other person holds as a recovery or device key (Task 15 ruling:
+/// regenerate_recovery is the same power class as adding an own device).
 fn own_devices_only(
     p: &Policy,
     signer: &Member,
@@ -349,9 +351,15 @@ fn own_devices_only(
         ssh_key::PublicKey::from_openssh(&d.ssh)
             .is_ok_and(|k| others.iter().any(|o| same_key(&o.ssh, &k)))
     };
+    let recovery_ok = a.recovery == b.recovery
+        || (a.recovery.parse::<age::x25519::Recipient>().is_ok()
+            && !p.members.iter().filter(|m| m.id != signer.id).any(|m| {
+                m.recovery == a.recovery || m.devices.iter().any(|d| d.age == a.recovery)
+            }));
     Ok(b.id == signer.id
         && a.id == signer.id
-        && (a.role, &a.name, &a.recovery) == (b.role, &b.name, &b.recovery)
+        && (a.role, &a.name) == (b.role, &b.name)
+        && recovery_ok
         && b.devices
             .iter()
             .any(|d| d.id == device.id && d.ssh == device.ssh)
@@ -884,11 +892,18 @@ mod tests {
             &path,
             edit(&|m| m.name = "Boss".into())
         ));
+        // Another person's recovery key, or a device's age key, is never taken as one's own.
         assert!(!may(
             &w,
             &w.staging,
             &path,
             edit(&|m| m.recovery = w.admin.recovery.clone())
+        ));
+        assert!(!may(
+            &w,
+            &w.staging,
+            &path,
+            edit(&|m| m.recovery = w.prod.devices[0].age.clone())
         ));
         assert!(!may(&w, &w.staging, &path, None), "delete own file");
         // A device key another person already has.
@@ -939,6 +954,76 @@ mod tests {
             &prods,
             Some(other.to_toml().unwrap().into_bytes())
         ));
+    }
+
+    /// regenerate_recovery (Task 15 ruling): a person may change their own `recovery`, signed by
+    /// one of their own devices; role and name stay frozen; never someone else's file.
+    #[test]
+    fn member_may_change_own_recovery_only() {
+        let w = World::new();
+        let path = format!("{MEMBERS_DIR}/{}.toml", w.staging.slug);
+        let mut m = w.staging.clone();
+        m.recovery = age_line();
+        let new_rec = m.to_toml().unwrap().into_bytes();
+        assert!(may(&w, &w.staging, &path, Some(new_rec.clone())));
+        // Together with a device change.
+        let mut both = m.clone();
+        both.devices.clear();
+        assert!(may(
+            &w,
+            &w.staging,
+            &path,
+            Some(both.to_toml().unwrap().into_bytes())
+        ));
+        // Not an age key.
+        let mut junk = w.staging.clone();
+        junk.recovery = "not-a-key".into();
+        assert!(!may(
+            &w,
+            &w.staging,
+            &path,
+            Some(junk.to_toml().unwrap().into_bytes())
+        ));
+        // Role or name with it: still frozen.
+        let mut role = m.clone();
+        role.role = Role::Admin;
+        assert!(!may(
+            &w,
+            &w.staging,
+            &path,
+            Some(role.to_toml().unwrap().into_bytes())
+        ));
+        let mut name = m.clone();
+        name.name = "Boss".into();
+        assert!(!may(
+            &w,
+            &w.staging,
+            &path,
+            Some(name.to_toml().unwrap().into_bytes())
+        ));
+        // Another person's recovery: refused for a member, allowed for an admin.
+        let prods = format!("{MEMBERS_DIR}/{}.toml", w.prod.slug);
+        let mut other = w.prod.clone();
+        other.recovery = age_line();
+        let other = Some(other.to_toml().unwrap().into_bytes());
+        assert!(!may(&w, &w.staging, &prods, other.clone()));
+        assert!(may(&w, &w.admin, &prods, other));
+        // Signed by a device that is not in the file.
+        let mut stranger = w.staging.devices[0].clone();
+        stranger.id = EntityId::new();
+        stranger.ssh = ssh_line();
+        let mut t = w.tree.clone();
+        t.insert(path.clone(), new_rec);
+        assert!(!may_write(
+            &w.policy,
+            &w.staging,
+            &stranger,
+            &path,
+            &w.tree,
+            &t,
+            &w.creator()
+        )
+        .unwrap());
     }
 
     #[test]

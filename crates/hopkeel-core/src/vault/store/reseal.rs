@@ -55,16 +55,18 @@ pub(super) fn is_admin(p: &Policy, s: &dyn Signer) -> bool {
         .is_some_and(|(m, d)| m.role == Role::Admin && m.id == s.person() && d.id == s.device())
 }
 
-/// `t` with `me`'s devices as `working` lists them, when only the devices differ.
+/// `t` with `me`'s devices and recovery as `working` lists them, when only those differ (the
+/// self-service change M3-R7 allows).
 fn with_own_devices<'a>(t: &'a Policy, working: &Policy, me: EntityId) -> Cow<'a, Policy> {
     match (t.member(me), working.member(me)) {
         (Some(a), Some(b))
-            if (a.role, &a.name, &a.recovery) == (b.role, &b.name, &b.recovery)
-                && a.devices != b.devices =>
+            if (a.role, &a.name) == (b.role, &b.name)
+                && (&a.devices, &a.recovery) != (&b.devices, &b.recovery) =>
         {
             let mut p = t.clone();
             for m in p.members.iter_mut().filter(|m| m.id == me) {
                 m.devices.clone_from(&b.devices);
+                m.recovery.clone_from(&b.recovery);
             }
             Cow::Owned(p)
         }
@@ -93,14 +95,20 @@ impl Vault {
     }
 
     /// This device and its recovery key: in a personal vault every secret is sealed to them,
-    /// whatever its members file says (a provisional entry has no age key).
+    /// whatever its members file says (a provisional entry has no age key). The recovery key is
+    /// the one this person's members file names when it parses (regenerate_recovery changes it
+    /// there first, so a retired key is never sealed to), else the key store's.
     fn own_keys(&self, s: &dyn Signer) -> Keys {
         if self.team {
             return Keys::new();
         }
         let r = s.age_recipient();
         let mut out = Keys::from([(r.to_string(), r)]);
-        if let Some(r) = s.recovery() {
+        let listed = self
+            .policy
+            .member(s.person())
+            .and_then(|m| m.recovery.parse::<age::x25519::Recipient>().ok());
+        if let Some(r) = listed.or_else(|| s.recovery()) {
             out.insert(r.to_string(), r);
         }
         out
@@ -132,7 +140,7 @@ impl Vault {
     pub fn reseal_for_policy(&mut self, progress: &dyn Fn(usize, usize)) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
         let paths: Vec<PathBuf> = self
-            .reseal_pass(None, &[], progress)?
+            .reseal_pass(None, &[], progress, false)?
             .0
             .into_iter()
             .map(|(p, _)| p)
@@ -152,7 +160,7 @@ impl Vault {
         progress: &dyn Fn(usize, usize),
     ) -> Result<(Vec<PathBuf>, u32)> {
         self.guard.writable()?;
-        let (done, skipped) = self.reseal_pass(None, &[], progress)?;
+        let (done, skipped) = self.reseal_pass(None, &[], progress, false)?;
         let paths: Vec<PathBuf> = done.into_iter().map(|(p, _)| p).collect();
         if paths.is_empty() {
             return Ok((paths, skipped));
@@ -172,7 +180,7 @@ impl Vault {
             return Ok(vec![]);
         }
         Ok(self
-            .reseal_pass(None, paths, &|_, _| {})?
+            .reseal_pass(None, paths, &|_, _| {}, false)?
             .0
             .into_iter()
             .map(|(p, _)| p)
@@ -189,11 +197,14 @@ impl Vault {
     /// write (a member's viewer folders, M3-R7), is left out and counted: an added device can't
     /// open it, and a revoked one still can, until an admin or editor re-seals it. Refusing would
     /// block the member's self-service change and every later push.
+    /// `only_writable` (the automatic pass after incoming device changes): a secret this device
+    /// may not write, or can't open, is left out instead of refusing.
     pub(super) fn reseal_pass(
         &mut self,
         befores: Option<&BTreeMap<String, ChangeId>>,
         written: &[PathBuf],
         progress: &dyn Fn(usize, usize),
+        only_writable: bool,
     ) -> Result<(Vec<(PathBuf, RotateItem)>, u32)> {
         let Some(signer) = self.signer.clone() else {
             return Ok((vec![], 0));
@@ -203,7 +214,7 @@ impl Vault {
         }
         let mut todo = self.plan(&*signer, befores, written)?;
         let before = todo.len();
-        todo.retain(|p| p.writable || !p.own_delta);
+        todo.retain(|p| p.writable || !(p.own_delta || only_writable));
         let skipped = u32::try_from(before - todo.len()).unwrap_or(u32::MAX);
         let total = todo.len();
         let mut out = Vec::with_capacity(total);
@@ -233,8 +244,11 @@ impl Vault {
             };
             let identity = signer.age_identity().ok_or_else(refused)?;
             let plain: SecretSlice<u8> =
-                crate::crypto::secrets::open(&self.guard.read(&rel)?, identity)
-                    .map_err(|_| refused())?;
+                match crate::crypto::secrets::open(&self.guard.read(&rel)?, identity) {
+                    Ok(p) => p,
+                    Err(_) if only_writable => continue,
+                    Err(_) => return Err(refused()),
+                };
             let keys: Vec<age::x25519::Recipient> = to.values().cloned().collect();
             let blob = crate::crypto::secrets::seal(&plain, &keys)?;
             drop(plain);
@@ -300,13 +314,19 @@ impl Vault {
             readers.insert(c, Readers::new(p, &At { store, at: Some(c) })?);
         }
         let admin = self.team && is_admin(policy, signer);
-        // This person's devices' age keys, as listed anywhere the change is judged.
+        // This person's devices' age keys and recovery keys, as listed anywhere the change is
+        // judged.
         let mine: BTreeSet<String> = std::iter::once(policy)
             .chain(self.trusted.as_ref())
             .chain(std::iter::once(&self.policy))
             .chain(policies.iter().map(|(_, p)| p))
             .filter_map(|p| p.member(signer.person()))
-            .flat_map(|m| m.devices.iter().map(|d| d.age.clone()))
+            .flat_map(|m| {
+                m.devices
+                    .iter()
+                    .map(|d| d.age.clone())
+                    .chain([m.recovery.clone()])
+            })
             .filter(|a| !a.is_empty())
             .collect();
         let mut out = vec![];
@@ -388,9 +408,14 @@ impl Vault {
             }
             let writable =
                 !self.team || admin || self.may_reseal(policy, signer, &path, &mut creator)?;
-            let own_delta = names(&to)
+            // Only this person's own keys move, and they read it before and after (gaining or
+            // losing it entirely is never their own delta).
+            let after_names = names(&to);
+            let own_delta = after_names
                 .symmetric_difference(&before)
-                .all(|k| mine.contains(k));
+                .all(|k| mine.contains(k))
+                && before.iter().any(|k| mine.contains(k))
+                && after_names.iter().any(|k| mine.contains(k));
             out.push(Planned {
                 rel,
                 id,
@@ -454,7 +479,7 @@ impl Vault {
     }
 
     /// Every `secrets/*.age` in the working tree, vault-relative.
-    fn list_secrets(&self) -> Result<Vec<String>> {
+    pub(super) fn list_secrets(&self) -> Result<Vec<String>> {
         let dir = self.guard.root.join(SECRETS_DIR);
         let rd = match std::fs::read_dir(&dir) {
             Ok(rd) => rd,
@@ -509,6 +534,58 @@ impl Vault {
         let _ = self.reload();
     }
 
+    /// After a sync round applied `applied` (oldest first) on top of `before` (the local head
+    /// before it): when any of them changed a members file (a device or recovery key added or
+    /// removed, possibly by a member who could not re-seal the secrets they only view, 15a C1),
+    /// re-seal every secret whose readers moved since the change that last wrote it, as one
+    /// signed change on top. Only what this device may write and can open: the rest is left for
+    /// someone who may. Returns what was re-sealed.
+    pub(crate) fn reseal_after_incoming(
+        &mut self,
+        before: Option<&ChangeId>,
+        applied: &[ChangeId],
+    ) -> Result<Vec<RotateItem>> {
+        if self.signer.is_none() || self.guard.read_only || applied.is_empty() {
+            return Ok(vec![]);
+        }
+        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let mut members = false;
+        let mut befores: BTreeMap<String, ChangeId> = BTreeMap::new();
+        for c in applied {
+            let parent = repo.parents(c)?.into_iter().next();
+            for path in repo.changed_paths(parent.as_ref(), c)? {
+                members |= path.starts_with(crate::policy::MEMBERS_DIR);
+                if secret_of(&path).is_some() {
+                    befores.insert(path, c.clone());
+                }
+            }
+        }
+        if !members {
+            return Ok(vec![]);
+        }
+        for path in self.list_secrets()? {
+            if befores.contains_key(&path) {
+                continue;
+            }
+            if let Some(b) = before {
+                if repo.read_at(b, &path)?.is_some() {
+                    befores.insert(path, b.clone());
+                }
+            }
+        }
+        let (done, _) = self.reseal_pass(Some(&befores), &[], &|_, _| {}, true)?;
+        if done.is_empty() {
+            return Ok(vec![]);
+        }
+        let paths: Vec<PathBuf> = done.iter().map(|(p, _)| p.clone()).collect();
+        let n = paths.len();
+        if let Err(e) = self.commit("secrets", "reseal", paths.clone(), Some(format!("({n})"))) {
+            self.undo(&paths);
+            return Err(e);
+        }
+        Ok(done.into_iter().map(|(_, i)| i).collect())
+    }
+
     /// Before pushing this device's queued local changes on top of the trusted head `trusted`:
     /// re-seal every secret whose readers moved between the two (an incoming removal, grant or
     /// host move under a secret these changes wrote; or a local one over a secret that came in).
@@ -560,7 +637,7 @@ impl Vault {
             befores.entry(path).or_insert_with(|| trusted.clone());
         }
         let stale = self.stale_history(&*signer, &history)?;
-        let (resealed, _) = self.reseal_pass(Some(&befores), &[], &|_, _| {})?;
+        let (resealed, _) = self.reseal_pass(Some(&befores), &[], &|_, _| {}, false)?;
         if resealed.is_empty() && !stale {
             return Ok(vec![]);
         }

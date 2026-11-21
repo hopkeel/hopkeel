@@ -1106,3 +1106,264 @@ fn pairing_reverse_check_stops_when_the_recovery_changed_after_the_add() {
     .unwrap_err();
     assert_eq!(e.kind(), "Forbidden");
 }
+
+// ---- Task 15r: replace devices from a key file; change one's own recovery ----
+
+/// Marco's key file after a recovery: the same person, a new device and a new recovery key.
+fn recovered_bundle(marco: &Dev) -> (Dev, hopkeel_core::keybundle::KeyBundle) {
+    let fresh = dev("marco-new");
+    let mut b = bundle_of(&fresh);
+    b.person = marco.ks.person();
+    b.name = "Marco".into();
+    (fresh, b)
+}
+
+#[test]
+fn replace_devices_is_admin_only_and_one_commit() {
+    let mut t = team();
+    t.v.edit_access(
+        t.marco.ks.person(),
+        Role::Member,
+        &[("prod/".to_string(), Level::Viewer)],
+        &|_, _| {},
+    )
+    .unwrap();
+    let (fresh, b) = recovered_bundle(&t.marco);
+    let trusted = head(&t.v);
+    // A member can't (core check under the trusted policy).
+    let (mut as_ana, _) =
+        Vault::open_clone(t.d.path(), Some(t.ana.ks.clone()), Some(&trusted)).unwrap();
+    assert_eq!(
+        as_ana.replace_devices(&b, &|_, _| {}).unwrap_err().kind(),
+        "Forbidden"
+    );
+    assert_eq!(
+        as_ana.preview_replace_devices(&b).unwrap_err().kind(),
+        "Forbidden"
+    );
+    drop(as_ana);
+    // Not a member: refused; the admin's own person: refused.
+    let mut stranger = b.clone();
+    stranger.person = EntityId::new();
+    assert_eq!(
+        t.v.preview_replace_devices(&stranger).unwrap_err().kind(),
+        "NotFound"
+    );
+    let mut mine = b.clone();
+    mine.person = t.priya.ks.person();
+    assert_eq!(
+        t.v.preview_replace_devices(&mine).unwrap_err().kind(),
+        "Conflict"
+    );
+    // A device key another member has: refused.
+    let mut stolen = b.clone();
+    stolen.devices[0].ssh = t.ana.ks.public_key().to_openssh().unwrap();
+    assert_eq!(
+        t.v.preview_replace_devices(&stolen).unwrap_err().kind(),
+        "Conflict"
+    );
+    assert_eq!(head(&t.v), trusted, "nothing committed");
+    let p = t.v.preview_replace_devices(&b).unwrap();
+    assert_eq!(p.added.len(), 1);
+    assert_eq!(p.removed.len(), 1);
+    assert_eq!(p.removed[0].id, t.marco.ks.device());
+    assert!(p.recovery_changed);
+    let (paths, r) = t.v.replace_devices(&b, &|_, _| {}).unwrap();
+    assert_eq!(parent(&t.v, &head(&t.v)), trusted, "one commit");
+    let files = files_of(&t.v, &head(&t.v));
+    assert!(files.contains(&secret_path(t.secret)), "{files:?}");
+    assert!(secrets_in(&paths) >= 1);
+    let m = t.v.policy().member(t.marco.ks.person()).unwrap();
+    assert_eq!(m.devices.len(), 1);
+    assert_eq!(m.devices[0].id, fresh.ks.device());
+    assert_eq!(m.recovery, fresh.ks.recovery_recipient().to_string());
+    assert_eq!((m.role, m.name.as_str()), (Role::Member, "marco"));
+    let root = t.d.path();
+    assert_eq!(
+        open_as(root, t.secret, fresh.ks.device_identity()).as_deref(),
+        Some("hunter2")
+    );
+    assert_eq!(
+        open_as(root, t.secret, fresh.rk.identity()).as_deref(),
+        Some("hunter2")
+    );
+    assert_eq!(open_as(root, t.secret, t.marco.ks.device_identity()), None);
+    assert_eq!(open_as(root, t.secret, t.marco.rk.identity()), None);
+    assert!(!r.rotate.is_empty());
+    assert_verifies(&t.v, &t.priya.ks);
+}
+
+#[test]
+fn replace_devices_returns_rotation_list() {
+    let mut t = team();
+    t.v.edit_access(
+        t.marco.ks.person(),
+        Role::Member,
+        &[("prod/".to_string(), Level::Viewer)],
+        &|_, _| {},
+    )
+    .unwrap();
+    let (_fresh, b) = recovered_bundle(&t.marco);
+    let (_, r) = t.v.replace_devices(&b, &|_, _| {}).unwrap();
+    assert_eq!(
+        r.rotate
+            .iter()
+            .map(|x| (x.label.as_str(), x.kind.as_str()))
+            .collect::<Vec<_>>(),
+        [("db-admin", "password")]
+    );
+}
+
+#[test]
+fn a_member_changes_their_own_recovery_under_the_self_service_rule() {
+    let mut t = team();
+    let (stage, trusted) = ana_reads_prod_edits_staging(&mut t);
+    drop(t.v);
+    let (mut v, _) = Vault::open_clone(t.d.path(), Some(t.ana.ks.clone()), Some(&trusted)).unwrap();
+    let new = hopkeel_core::crypto::RecoveryKey::generate();
+    let ch = v
+        .change_own_recovery(&new.recipient(), &|_, _| {})
+        .unwrap()
+        .unwrap();
+    assert_eq!(parent(&v, &head(&v)), trusted, "one commit");
+    // Staging (Ana edits) re-sealed to the new key; prod (viewer) waits for an admin.
+    assert_eq!(ch.waiting, 1);
+    let root = t.d.path();
+    assert_eq!(
+        open_as(root, stage, new.identity()).as_deref(),
+        Some("stage-pw")
+    );
+    assert_eq!(open_as(root, stage, t.ana.rk.identity()), None);
+    assert_eq!(
+        v.policy().member(t.ana.ks.person()).unwrap().recovery,
+        new.recipient().to_string()
+    );
+    assert_verifies(&v, &t.priya.ks);
+    // Again with the same key: nothing to do.
+    assert!(v
+        .change_own_recovery(&new.recipient(), &|_, _| {})
+        .unwrap()
+        .is_none());
+    // Someone else's recovery key is refused.
+    let e = v
+        .change_own_recovery(&t.marco.ks.recovery_recipient(), &|_, _| {})
+        .unwrap_err();
+    assert_eq!(e.kind(), "Conflict");
+}
+
+#[test]
+fn personal_recovery_change_retires_the_old_key() {
+    let me = dev("me");
+    let d = TempDir::new().unwrap();
+    let mut v = Vault::create(d.path(), "personal", Some(me.ks.clone())).unwrap();
+    v.anchor_if_needed(&me.ks.recovery_recipient()).unwrap();
+    let (s, _) = v
+        .put_secret(
+            SecretString::from("tok"),
+            &[me.ks.device_recipient(), me.ks.recovery_recipient()],
+        )
+        .unwrap();
+    let new = hopkeel_core::crypto::RecoveryKey::generate();
+    v.change_own_recovery(&new.recipient(), &|_, _| {})
+        .unwrap()
+        .unwrap();
+    assert_eq!(open_as(d.path(), s, new.identity()).as_deref(), Some("tok"));
+    assert_eq!(
+        open_as(d.path(), s, me.rk.identity()),
+        None,
+        "old key retired"
+    );
+    assert_eq!(
+        open_as(d.path(), s, me.ks.device_identity()).as_deref(),
+        Some("tok")
+    );
+    // A secret added later (the key store still names the old key) is not sealed to it either.
+    let (s2, _) = v
+        .put_secret(SecretString::from("later"), &[me.ks.device_recipient()])
+        .unwrap();
+    assert_eq!(
+        open_as(d.path(), s2, new.identity()).as_deref(),
+        Some("later")
+    );
+    assert_eq!(open_as(d.path(), s2, me.rk.identity()), None);
+}
+
+// ---- Task 15r: recovery re-genesis of a personal vault ----
+
+#[test]
+fn regenesis_lists_only_the_new_device_reseals_and_verifies_from_scratch() {
+    let d0 = TempDir::new().unwrap();
+    let (ks, rk) =
+        KeyStore::create_with_work_factor(d0.path(), &SecretString::from("p"), "laptop", 1)
+            .unwrap();
+    let ks = Arc::new(ks);
+    let d = TempDir::new().unwrap();
+    let mut v = Vault::create(d.path(), "personal", Some(ks.clone())).unwrap();
+    v.anchor_if_needed(&ks.recovery_recipient()).unwrap();
+    let phone = dev("phone");
+    v.add_own_device(&pair_dev(&phone), &|_, _| {}).unwrap();
+    let (s, _) = v
+        .put_secret(
+            SecretString::from("tok"),
+            &[ks.device_recipient(), ks.recovery_recipient()],
+        )
+        .unwrap();
+    let old_head = head(&v);
+    drop(v);
+    // This computer recovers: a new device key, the same person and recovery key.
+    let new = Arc::new(
+        KeyStore::recover_with_work_factor(
+            d0.path(),
+            rk.display(),
+            &SecretString::from("q"),
+            None,
+            1,
+        )
+        .unwrap(),
+    );
+    assert_eq!(new.person(), ks.person());
+    let mut v = Vault::open(d.path(), Some(new.clone())).unwrap();
+    let g = v.regenesis(rk.identity()).unwrap();
+    let st = v.store().unwrap();
+    assert!(st.parents(&g).unwrap().is_empty(), "a new history");
+    assert_eq!(st.range(None, &g).unwrap(), vec![g.clone()]);
+    let kept = st.refs_under(hopkeel_core::vault::PRE_RECOVERY).unwrap();
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].1, old_head);
+    let m = v.policy().member(new.person()).unwrap();
+    assert_eq!(m.devices.len(), 1);
+    assert_eq!(m.devices[0].id, new.device());
+    assert_eq!(m.role, Role::Admin);
+    assert_eq!(
+        m.slug,
+        ks.person().to_string(),
+        "the person keeps their file"
+    );
+    assert_eq!(
+        open_as(d.path(), s, new.device_identity()).as_deref(),
+        Some("tok")
+    );
+    assert_eq!(open_as(d.path(), s, rk.identity()).as_deref(), Some("tok"));
+    assert_eq!(open_as(d.path(), s, phone.ks.device_identity()), None);
+    assert_eq!(open_as(d.path(), s, ks.device_identity()), None);
+    // A fresh trust pinned on the new device takes the genesis as trusted, as a paired device will.
+    let mut t = creator_trust(v.id(), &*new);
+    let a = advance(st, &mut t, &g).unwrap();
+    assert_eq!(a.new_head, Some(g.clone()), "{a:?}");
+    // Old history: an old device's trust (pinned on the old genesis) sees a rewrite.
+    let mut old_t = creator_trust(v.id(), &*ks);
+    advance(st, &mut old_t, &old_head).unwrap();
+    assert!(advance(st, &mut old_t, &g).unwrap().rewritten);
+    // Later changes go on top of it as usual.
+    v.put_host(&folder(&["x"]), host("After", None)).unwrap();
+    assert_eq!(parent(&v, &head(&v)), g);
+}
+
+#[test]
+fn team_vault_is_never_regenesised_in_core() {
+    let mut t = team();
+    let before = head(&t.v);
+    let e = t.v.regenesis(t.priya.rk.identity()).unwrap_err();
+    assert_eq!(e.kind(), "Conflict");
+    assert_eq!(head(&t.v), before);
+}
