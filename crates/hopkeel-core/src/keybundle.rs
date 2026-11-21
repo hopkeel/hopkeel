@@ -41,7 +41,7 @@ fn bad(why: impl Into<String>) -> CoreError {
     CoreError::InvalidKey(why.into())
 }
 
-fn check_name(what: &str, n: &str) -> Result<()> {
+pub(crate) fn check_name(what: &str, n: &str) -> Result<()> {
     if n.trim().is_empty() || n.chars().count() > MAX_NAME || n.chars().any(char::is_control) {
         return Err(bad(format!(
             "{what} is 1 to {MAX_NAME} characters, with no control characters"
@@ -50,7 +50,7 @@ fn check_name(what: &str, n: &str) -> Result<()> {
     Ok(())
 }
 
-fn age_key(what: &str, s: &str) -> Result<()> {
+pub(crate) fn age_key(what: &str, s: &str) -> Result<()> {
     s.parse::<age::x25519::Recipient>()
         .map(|_| ())
         .map_err(|_| bad(format!("{what} is not an age public key")))
@@ -58,7 +58,7 @@ fn age_key(what: &str, s: &str) -> Result<()> {
 
 /// The `SHA256:` fingerprint of a device's ssh key, which must be ed25519 (what Hopkeel devices
 /// sign with; nothing else is accepted from a bundle).
-fn ssh_fp(s: &str) -> Result<String> {
+pub(crate) fn ssh_fp(s: &str) -> Result<String> {
     let k = ssh_key::PublicKey::from_openssh(s)
         .map_err(|_| bad("a device's ssh key is not an OpenSSH public key"))?;
     if k.algorithm() != ssh_key::Algorithm::Ed25519 {

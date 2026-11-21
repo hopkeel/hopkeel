@@ -3,17 +3,18 @@
 //! whole. A parsed link only names a screen to open, prefilled: it never acts by itself.
 use crate::invite::{parse_join_query, InviteText};
 use crate::model::EntityId;
+use crate::sync::transport::RemoteUrl;
 use crate::{CoreError, Result};
 
 /// The longest link accepted.
 pub const MAX_LINK: usize = 4096;
-const PAIR_CODE: usize = 6;
 
 pub enum DeepLink {
     /// Opens Join team vault, prefilled (secret: it carries the code).
     Join(InviteText),
-    /// Opens pairing with the code typed in (M3-R15; Task 15 builds the screen).
-    Pair { code: String },
+    /// Opens Pair this device with where to clone the personal vault (M3-R15): `url`, and an
+    /// https server's CA certificate fingerprint. Never a code or a device fingerprint.
+    Pair { url: String, ca: Option<String> },
     /// Opens the connect confirm for this host in this vault, if both match an open vault.
     Connect { vault: EntityId, host: EntityId },
 }
@@ -56,16 +57,27 @@ pub fn parse(url: &str) -> Result<DeepLink> {
     match action {
         "join" => Ok(DeepLink::Join(parse_join_query(q)?)),
         "pair" => {
-            let p = crate::invite::query(q, &["code"])?;
-            let code = p[0].1.replace([' ', '-'], "").to_ascii_uppercase();
-            let ok = code.len() == PAIR_CODE
-                && code
-                    .bytes()
-                    .all(|b| b.is_ascii_uppercase() || (b'2'..=b'7').contains(&b));
-            if !ok {
-                return Err(refuse("a pairing code is 6 letters and digits"));
+            let p = crate::invite::query(q, &["v", "url", "ca"])?;
+            let get = |k: &str| p.iter().find(|(x, _)| x == k).map(|(_, v)| v.clone());
+            if get("v").as_deref() != Some("1") {
+                return Err(refuse("this pair link is for a newer version of Hopkeel"));
             }
-            Ok(DeepLink::Pair { code })
+            let url = get("url").ok_or_else(|| refuse("a pair link names the vault's url"))?;
+            if matches!(RemoteUrl::parse(&url)?, RemoteUrl::Local(_)) {
+                return Err(refuse("a pair link's url is an ssh or https remote"));
+            }
+            let ca = get("ca");
+            let fp_ok = |f: &str| {
+                f.strip_prefix("SHA256:").is_some_and(|b| {
+                    b.len() == 43
+                        && b.bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || c == b'+' || c == b'/')
+                })
+            };
+            if ca.as_deref().is_some_and(|c| !fp_ok(c)) {
+                return Err(refuse("a pair link's ca is a SHA256: fingerprint"));
+            }
+            Ok(DeepLink::Pair { url, ca })
         }
         _ => Err(refuse("unknown action")),
     }
@@ -78,14 +90,20 @@ mod tests {
     use secrecy::ExposeSecret;
 
     const FP: &str = "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+    const PAIR: &str = "hopkeel://pair?v=1&url=ssh%3A%2F%2Fgit%40git.example.com%2Fme.git";
 
     #[test]
     fn deep_link_only_opens_join_pair_or_connect_confirm() {
         let code = InviteCode::generate();
         let join = invite_text("ssh://git@git.example.com/team.git", None, FP, &code);
         assert!(matches!(parse(join.expose_secret()), Ok(DeepLink::Join(t)) if t.admin_fp == FP));
+        assert!(matches!(
+            parse(PAIR),
+            Ok(DeepLink::Pair { url, ca: None }) if url == "ssh://git@git.example.com/me.git"
+        ));
+        let with_ca = format!("{PAIR}&ca=SHA256%3A{}", "A".repeat(43));
         assert!(
-            matches!(parse("hopkeel://pair?code=K7F-4QX"), Ok(DeepLink::Pair { code }) if code == "K7F4QX")
+            matches!(parse(&with_ca), Ok(DeepLink::Pair { ca: Some(c), .. }) if c == format!("SHA256:{}", "A".repeat(43)))
         );
         let (v, h) = (EntityId::new(), EntityId::new());
         assert!(matches!(
@@ -93,22 +111,27 @@ mod tests {
             Ok(DeepLink::Connect { vault, host }) if vault == v && host == h
         ));
         for bad in [
-            "hopkeel://run?cmd=ls",
-            "hopkeel://open?x=1",
-            "hopkeel://join",
-            "https://join?v=1",
-            "hopkeel://pair?code=K7F4QX&run=1",
-            "hopkeel://pair?code=K7F4Q",
-            "hopkeel://pair/?code=K7F4QX",
-            "hopkeel://join///?v=1",
+            "hopkeel://run?cmd=ls".to_string(),
+            "hopkeel://open?x=1".into(),
+            "hopkeel://join".into(),
+            "https://join?v=1".into(),
+            "hopkeel://pair?code=K7F4QX".into(),
+            format!("{PAIR}&code=K7F4QX"),
+            format!("{PAIR}&run=1"),
+            format!("{PAIR}&ca=MD5%3Aab"),
+            PAIR.replace("v=1", "v=2"),
+            "hopkeel://pair?v=1&url=%2Ftmp%2Fvault".into(),
+            "hopkeel://pair?v=1".into(),
+            PAIR.replace("pair?", "pair/?"),
+            "hopkeel://join///?v=1".into(),
         ] {
-            assert!(parse(bad).is_err(), "{bad}");
+            assert!(parse(&bad).is_err(), "{bad}");
         }
     }
 
     #[test]
     fn oversized_or_unknown_links_are_dropped() {
-        let long = format!("hopkeel://pair?code=K7F4QX{}", "&".repeat(MAX_LINK));
+        let long = format!("{PAIR}{}", "&".repeat(MAX_LINK));
         assert!(parse(&long).is_err());
         let (v, h) = (EntityId::new(), EntityId::new());
         let big = format!("hopkeel://connect/{v}/{h}");

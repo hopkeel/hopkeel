@@ -862,3 +862,156 @@ fn previews_count_and_list_without_committing() {
 fn secrets_in(paths: &[PathBuf]) -> u32 {
     u32::try_from(paths.iter().filter(|p| p.starts_with("secrets")).count()).unwrap()
 }
+
+// ---- Own devices (Task 15, M3-R7 self-service exception): pair, rename, revoke ----
+
+fn pair_dev(d: &Dev) -> hopkeel_core::pairing::PairDevice {
+    hopkeel_core::pairing::PairDevice {
+        id: d.ks.device(),
+        name: d.ks.device_name().to_owned(),
+        os: "linux".into(),
+        age: d.ks.age_recipient().to_string(),
+        ssh: d.ks.public_key().to_openssh().unwrap(),
+    }
+}
+
+/// Priya also gives Ana viewer on prod/ and puts a staging host whose password is "stage-pw";
+/// returns (that secret, the trusted head).
+fn ana_reads_prod_edits_staging(t: &mut Team) -> (EntityId, ChangeId) {
+    t.v.edit_access(
+        t.ana.ks.person(),
+        Role::Member,
+        &[
+            ("prod/".to_string(), Level::Viewer),
+            ("staging/".to_string(), Level::Editor),
+        ],
+        &|_, _| {},
+    )
+    .unwrap();
+    let to = [t.priya.ks.device_recipient()];
+    let s =
+        t.v.batch(
+            |_| "add stage".into(),
+            |v| {
+                let (s, _) = v.put_secret(SecretString::from("stage-pw"), &to)?;
+                let i = password_identity("stage-admin", s);
+                let h = host("Stage", Some(i.id));
+                v.put_identity(i)?;
+                v.put_host(&folder(&["staging"]), h)?;
+                Ok(s)
+            },
+        )
+        .unwrap();
+    (s, head(&t.v))
+}
+
+#[test]
+fn a_member_pairs_a_device_under_the_self_service_rule() {
+    let mut t = team();
+    let (stage, trusted) = ana_reads_prod_edits_staging(&mut t);
+    drop(t.v);
+    let (mut v, err) =
+        Vault::open_clone(t.d.path(), Some(t.ana.ks.clone()), Some(&trusted)).unwrap();
+    assert!(err.is_none(), "{err:?}");
+    let phone = dev("ana-phone");
+    let ch = v.add_own_device(&pair_dev(&phone), &|_, _| {}).unwrap();
+    let h = head(&v);
+    assert_eq!(parent(&v, &h), trusted, "one commit");
+    let files = files_of(&v, &h);
+    let mine = format!(".hopkeel/members/{}.toml", t.ana.ks.device_name());
+    assert!(files.contains(&mine), "{files:?}");
+    // What Ana may write (staging) is re-sealed to the phone in the same commit; prod's secret,
+    // which only an admin or a prod editor may rewrite, waits for one.
+    assert!(files.contains(&secret_path(stage)));
+    assert!(!files.contains(&secret_path(t.secret)));
+    assert_eq!(ch.waiting, 1);
+    let root = t.d.path();
+    assert_eq!(
+        open_as(root, stage, phone.ks.device_identity()).as_deref(),
+        Some("stage-pw")
+    );
+    assert_eq!(open_as(root, t.secret, phone.ks.device_identity()), None);
+    let m = v.policy().member(t.ana.ks.person()).unwrap();
+    assert_eq!(m.devices.len(), 2);
+    assert_eq!(m.devices[1].added_by, Some(t.ana.ks.device()));
+    // Peers (the admin's pin) take it as verified: the members-file exception and the editor's
+    // own secret.
+    assert_verifies(&v, &t.priya.ks);
+}
+
+#[test]
+fn own_device_changes_refuse_other_people_and_this_device() {
+    let mut t = team();
+    let before = head(&t.v);
+    // A device key another member already has.
+    let mut stolen = pair_dev(&dev("eve"));
+    stolen.ssh = t.marco.ks.public_key().to_openssh().unwrap();
+    let e = t.v.add_own_device(&stolen, &|_, _| {}).unwrap_err();
+    assert_eq!(e.kind(), "Conflict", "{e}");
+    // Marco's device is not Priya's to rename or revoke.
+    let e = t.v.rename_own_device(t.marco.ks.device(), "x").unwrap_err();
+    assert_eq!(e.kind(), "NotFound", "{e}");
+    let e =
+        t.v.remove_own_device(t.marco.ks.device(), &|_, _| {})
+            .unwrap_err();
+    assert_eq!(e.kind(), "NotFound", "{e}");
+    // This device is never removed from itself.
+    let e =
+        t.v.remove_own_device(t.priya.ks.device(), &|_, _| {})
+            .unwrap_err();
+    assert_eq!(e.kind(), "Conflict", "{e}");
+    // A bad name is refused.
+    let e =
+        t.v.rename_own_device(t.priya.ks.device(), "\u{7}")
+            .unwrap_err();
+    assert_eq!(e.kind(), "InvalidKey", "{e}");
+    assert_eq!(head(&t.v), before, "nothing committed");
+    // Adding the same device twice is refused.
+    let phone = dev("priya-phone");
+    t.v.add_own_device(&pair_dev(&phone), &|_, _| {}).unwrap();
+    let e =
+        t.v.add_own_device(&pair_dev(&phone), &|_, _| {})
+            .unwrap_err();
+    assert_eq!(e.kind(), "Conflict", "{e}");
+}
+
+#[test]
+fn rename_and_revoke_own_device_reseal_and_list_rotations() {
+    let mut t = team();
+    let phone = dev("priya-phone");
+    t.v.add_own_device(&pair_dev(&phone), &|_, _| {}).unwrap();
+    let root = t.d.path().to_owned();
+    assert_eq!(
+        open_as(&root, t.secret, phone.ks.device_identity()).as_deref(),
+        Some("hunter2"),
+        "an admin re-seals everything to the new device"
+    );
+    let before = head(&t.v);
+    t.v.rename_own_device(phone.ks.device(), "Old phone")
+        .unwrap();
+    assert_eq!(parent(&t.v, &head(&t.v)), before, "one commit");
+    let m = t.v.policy().member(t.priya.ks.person()).unwrap().clone();
+    assert_eq!(m.devices[1].name, "Old phone");
+    let ch =
+        t.v.remove_own_device(phone.ks.device(), &|_, _| {})
+            .unwrap();
+    assert_eq!(
+        ch.rotate
+            .iter()
+            .map(|r| (r.label.as_str(), r.kind.as_str()))
+            .collect::<Vec<_>>(),
+        [("db-admin", "password")]
+    );
+    assert_eq!(ch.waiting, 0);
+    assert!(files_of(&t.v, &head(&t.v)).contains(&secret_path(t.secret)));
+    assert_eq!(open_as(&root, t.secret, phone.ks.device_identity()), None);
+    assert_eq!(
+        t.v.policy()
+            .member(t.priya.ks.person())
+            .unwrap()
+            .devices
+            .len(),
+        1
+    );
+    assert_verifies(&t.v, &t.priya.ks);
+}

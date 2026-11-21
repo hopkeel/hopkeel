@@ -3,6 +3,7 @@
 //! the change (at HEAD, or what this pending change already sealed a blob to) against the readers
 //! after it, under the trusted policy (§6.5).
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
@@ -52,6 +53,23 @@ pub(super) fn is_admin(p: &Policy, s: &dyn Signer) -> bool {
         .is_some_and(|(m, d)| m.role == Role::Admin && m.id == s.person() && d.id == s.device())
 }
 
+/// `t` with `me`'s devices as `working` lists them, when only the devices differ.
+fn with_own_devices<'a>(t: &'a Policy, working: &Policy, me: EntityId) -> Cow<'a, Policy> {
+    match (t.member(me), working.member(me)) {
+        (Some(a), Some(b))
+            if (a.role, &a.name, &a.recovery) == (b.role, &b.name, &b.recovery)
+                && a.devices != b.devices =>
+        {
+            let mut p = t.clone();
+            for m in p.members.iter_mut().filter(|m| m.id == me) {
+                m.devices.clone_from(&b.devices);
+            }
+            Cow::Owned(p)
+        }
+        _ => Cow::Borrowed(t),
+    }
+}
+
 fn names(k: &Keys) -> BTreeSet<String> {
     k.keys().cloned().collect()
 }
@@ -60,10 +78,15 @@ impl Vault {
     /// The policy secrets are sealed under. In a team vault that is the trusted head's, plus this
     /// device's own policy edits only when it is an admin there (only then will its edits
     /// verify); a policy read from anything else never chooses a recipient (§6.5).
-    pub(super) fn sealing_policy(&self) -> &Policy {
+    /// A non-admin's own device list from the working tree is applied on top (M3-R7's self-service
+    /// exception: the person's role, name and recovery unchanged), so adding or removing one of
+    /// their own devices re-seals to exactly that delta.
+    pub(super) fn sealing_policy(&self) -> Cow<'_, Policy> {
         match (&self.trusted, &self.signer) {
-            (Some(t), Some(s)) if self.team && !is_admin(t, &**s) => t,
-            _ => &self.policy,
+            (Some(t), Some(s)) if self.team && !is_admin(t, &**s) => {
+                with_own_devices(t, &self.policy, s.person())
+            }
+            _ => Cow::Borrowed(&self.policy),
         }
     }
 
@@ -90,7 +113,8 @@ impl Vault {
     ) -> Result<Keys> {
         let mut out: Keys = given.iter().map(|r| (r.to_string(), r.clone())).collect();
         if let Some(s) = self.signer.clone() {
-            let r = Readers::new(self.sealing_policy(), self)?;
+            let policy = self.sealing_policy();
+            let r = Readers::new(&policy, self)?;
             out.extend(r.keys(&r.people(id, || Ok(Some(s.person())))?));
             out.extend(self.own_keys(&*s));
         }
@@ -106,7 +130,8 @@ impl Vault {
     pub fn reseal_for_policy(&mut self, progress: &dyn Fn(usize, usize)) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
         let paths: Vec<PathBuf> = self
-            .reseal_pass(None, &[], progress)?
+            .reseal_pass(None, &[], progress, false)?
+            .0
             .into_iter()
             .map(|(p, _)| p)
             .collect();
@@ -117,6 +142,27 @@ impl Vault {
         self.commit("secrets", "reseal", paths, Some(format!("({n})")))
     }
 
+    /// `reseal_for_policy` inside a `batch` that leaves out, and counts, the secrets peers would
+    /// refuse this device writing (a member re-sealing for their own devices: only an admin or an
+    /// editor of every folder using a secret may write it). The others are re-sealed.
+    pub(super) fn reseal_what_i_may(
+        &mut self,
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<(Vec<PathBuf>, u32)> {
+        self.guard.writable()?;
+        self.lenient = true;
+        let (done, skipped) = self.reseal_pass(None, &[], progress, true)?;
+        let paths: Vec<PathBuf> = done.into_iter().map(|(p, _)| p).collect();
+        if paths.is_empty() {
+            return Ok((paths, skipped));
+        }
+        let n = paths.len();
+        Ok((
+            self.commit("secrets", "reseal", paths, Some(format!("({n})")))?,
+            skipped,
+        ))
+    }
+
     /// The automatic pass for a pending change writing `paths`: skipped when none of them can move
     /// who reads a secret (tunnels, snippets, views, `known_hosts`).
     pub(super) fn reseal_for(&mut self, paths: &[PathBuf]) -> Result<Vec<PathBuf>> {
@@ -125,7 +171,8 @@ impl Vault {
             return Ok(vec![]);
         }
         Ok(self
-            .reseal_pass(None, paths, &|_, _| {})?
+            .reseal_pass(None, paths, &|_, _| {}, self.lenient)?
+            .0
             .into_iter()
             .map(|(p, _)| p)
             .collect())
@@ -142,14 +189,21 @@ impl Vault {
         befores: Option<&BTreeMap<String, ChangeId>>,
         written: &[PathBuf],
         progress: &dyn Fn(usize, usize),
-    ) -> Result<Vec<(PathBuf, RotateItem)>> {
+        lenient: bool,
+    ) -> Result<(Vec<(PathBuf, RotateItem)>, u32)> {
         let Some(signer) = self.signer.clone() else {
-            return Ok(vec![]);
+            return Ok((vec![], 0));
         };
         if self.guard.read_only {
-            return Ok(vec![]);
+            return Ok((vec![], 0));
         }
-        let todo = self.plan(&*signer, befores, written)?;
+        let mut todo = self.plan(&*signer, befores, written)?;
+        // Lenient: what peers would refuse this device writing is left for someone who may.
+        let before = todo.len();
+        if lenient {
+            todo.retain(|p| p.writable);
+        }
+        let skipped = u32::try_from(before - todo.len()).unwrap_or(u32::MAX);
         let total = todo.len();
         let mut out = Vec::with_capacity(total);
         for (
@@ -197,7 +251,7 @@ impl Vault {
             self.sealed.insert(r.id, r.to);
             done.push((r.rel, r.item));
         }
-        Ok(done)
+        Ok((done, skipped))
     }
 
     /// Which secrets need re-sealing, to what, with each one's label; refuses up front when the
@@ -218,7 +272,8 @@ impl Vault {
         if all.is_empty() {
             return Ok(vec![]);
         }
-        let policy = self.sealing_policy();
+        let sealing = self.sealing_policy();
+        let policy: &Policy = &sealing;
         let after = Readers::new(policy, self)?;
         let own = self.own_keys(signer);
         // The policy and tree each "before" is judged at, loaded once per change.
@@ -490,7 +545,7 @@ impl Vault {
             befores.entry(path).or_insert_with(|| trusted.clone());
         }
         let stale = self.stale_history(&*signer, &history)?;
-        let resealed = self.reseal_pass(Some(&befores), &[], &|_, _| {})?;
+        let (resealed, _) = self.reseal_pass(Some(&befores), &[], &|_, _| {}, false)?;
         if resealed.is_empty() && !stale {
             return Ok(vec![]);
         }
@@ -510,7 +565,8 @@ impl Vault {
         }
         let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
         let store: &dyn VaultStore = repo;
-        let policy = self.sealing_policy();
+        let sealing = self.sealing_policy();
+        let policy: &Policy = &sealing;
         let now = Readers::new(policy, self)?;
         let own = self.own_keys(signer);
         for (path, c) in history {

@@ -14,6 +14,7 @@ pub mod local_exec;
 pub mod merge;
 pub mod model;
 pub mod net;
+pub mod pairing;
 pub mod policy;
 pub mod sftp;
 pub mod shell;

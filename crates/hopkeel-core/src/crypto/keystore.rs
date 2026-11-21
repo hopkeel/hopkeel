@@ -572,6 +572,39 @@ impl KeyStore {
         })
     }
 
+    /// A paired device joins its person (M3-R15): `device.pub.toml` takes `person` and
+    /// `recovery.pub` that person's recovery recipient, read from the verified personal vault. The
+    /// device keys, id and name stay. Each file is replaced atomically, recovery first; a crash in
+    /// between leaves the old person, and pairing's confirm runs it again. Callers hold the
+    /// key-file lock.
+    pub fn adopt(&self, dir: &Path, person: EntityId, recovery: &str) -> Result<KeyStore> {
+        let recovery: Recipient = recovery.trim().parse().map_err(|_| {
+            CoreError::InvalidKey("the recovery key is not an age public key".into())
+        })?;
+        for p in [dir, &dir.join(PUB_FILE), &dir.join(RECOVERY_FILE)] {
+            refuse_symlink(p)?;
+        }
+        let pub_toml = toml::to_string(&PubFile {
+            device_id: self.id,
+            person_id: Some(person),
+            name: self.name.clone(),
+            age_recipient: self.identity.to_public().to_string(),
+            ssh_public_key: self.ssh.public_key().to_openssh().map_err(crypto)?,
+        })
+        .map_err(|e| CoreError::Parse(e.to_string()))?;
+        let rename = |a: &Path, b: &Path| fs::rename(a, b);
+        replace(dir, RECOVERY_FILE, recovery.to_string().as_bytes(), rename)?;
+        replace(dir, PUB_FILE, pub_toml.as_bytes(), rename)?;
+        Ok(KeyStore {
+            id: self.id,
+            person,
+            name: self.name.clone(),
+            identity: self.identity.clone(),
+            ssh: self.ssh.clone(),
+            recovery,
+        })
+    }
+
     pub fn device_recipient(&self) -> Recipient {
         self.identity.to_public()
     }
@@ -639,6 +672,24 @@ mod tests {
         replace(d.path(), "f", b"new", |a, b| fs::rename(a, b)).unwrap();
         assert_eq!(fs::read(d.path().join("f")).unwrap(), b"new");
         assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn adopt_takes_the_person_and_recovery_and_keeps_the_device() {
+        let d = tempfile::tempdir().unwrap();
+        let pass = SecretString::from("p");
+        let (ks, _) = KeyStore::create_inner(d.path(), &pass, "phone", Some(1)).unwrap();
+        let person = EntityId::new();
+        let rec = Identity::generate().to_public();
+        let got = ks.adopt(d.path(), person, &rec.to_string()).unwrap();
+        assert!(ks.adopt(d.path(), person, "nope").is_err());
+        let again = KeyStore::unlock(d.path(), &pass).unwrap();
+        for k in [&got, &again] {
+            assert_eq!((k.person, k.id), (person, ks.id));
+            assert_eq!(k.recovery.to_string(), rec.to_string());
+            assert_eq!(k.signing_public_key(), ks.signing_public_key());
+            assert_eq!(k.device_name(), "phone");
+        }
     }
 
     #[test]

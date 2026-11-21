@@ -18,7 +18,7 @@ use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
 mod members;
-pub use members::access_area;
+pub use members::{access_area, DeviceChange};
 mod reseal;
 
 const GITIGNORE: &str = ".gitignore";
@@ -306,6 +306,9 @@ pub struct Vault {
     trusted: Option<Policy>,
     /// What each secret blob written in the pending change is sealed to (recipient texts).
     sealed: BTreeMap<EntityId, std::collections::BTreeSet<String>>,
+    /// Set by an own-device change for its batch: the batch's re-seal pass leaves out what this
+    /// device may not write instead of refusing (`reseal_what_i_may`).
+    lenient: bool,
     /// Queued changes an interrupted re-encryption left aside were put back (see
     /// `reseal::SQUASHING`); the next sync round reports it once.
     recovered: bool,
@@ -467,6 +470,7 @@ impl Vault {
             writes: 0,
             trusted: None,
             sealed: BTreeMap::new(),
+            lenient: false,
             recovered: false,
             kept_aside: false,
             #[cfg(test)]
@@ -1147,11 +1151,14 @@ impl Vault {
             Ok(o) => o,
             Err(e) => {
                 self.sealed.clear();
+                self.lenient = false;
                 return Err(e);
             }
         };
         // Who may read each secret is settled only now, with every file of the batch written.
-        let more = match self.reseal_for(&paths) {
+        let more = self.reseal_for(&paths);
+        self.lenient = false;
+        let more = match more {
             Ok(more) => more,
             Err(e) => {
                 self.undo(&paths);

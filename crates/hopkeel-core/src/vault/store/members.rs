@@ -4,11 +4,12 @@ use std::path::{Path, PathBuf};
 
 use super::reseal::is_admin;
 use super::{now, Vault};
-use crate::keybundle::KeyBundle;
+use crate::keybundle::{check_name, KeyBundle};
 use crate::model::EntityId;
+use crate::pairing::PairDevice;
 use crate::policy::{
-    rotation_list, same_key_text, secret_of, Grant, Level, Member, Readers, Role, RotateItem, Tree,
-    MEMBERS_DIR,
+    rotation_list, same_key_text, secret_of, Device, Grant, Level, Member, Readers, Role,
+    RotateItem, Tree, MEMBERS_DIR,
 };
 use crate::vault::paths::validate_new_segment;
 use crate::{CoreError, Result};
@@ -34,7 +35,150 @@ pub fn access_area(a: &str) -> Result<String> {
     Ok(format!("{t}/"))
 }
 
+/// What adding or removing one of this person's own devices did.
+#[derive(Debug, Default)]
+pub struct DeviceChange {
+    pub paths: Vec<PathBuf>,
+    /// What the removed device could read before (to rotate); empty for an add.
+    pub rotate: Vec<RotateItem>,
+    /// Secrets this device may not rewrite (a member's viewer folders), left for an admin or an
+    /// editor to re-seal: an added device can't open them yet; a removed one still can.
+    pub waiting: u32,
+}
+
 impl Vault {
+    /// This device's person's entry, which must list this device (id and key): the only one
+    /// whose devices it may change. The working tree's, which own-device changes are made on.
+    fn own_member(&self) -> Result<(EntityId, Member)> {
+        let s = self.signer.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let key = s
+            .public_key()
+            .to_openssh()
+            .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        let m = self
+            .policy
+            .member(s.person())
+            .filter(|m| {
+                m.devices
+                    .iter()
+                    .any(|d| d.id == s.device() && same_key_text(&d.ssh, &key))
+            })
+            .cloned()
+            .ok_or_else(|| {
+                CoreError::Forbidden("this device is not one of your devices in this vault".into())
+            })?;
+        Ok((s.device(), m))
+    }
+
+    /// Adds `d` to this person's own devices (M3-R7: allowed for a non-admin, signed by one of
+    /// their devices) and re-seals for it, as one change. Refused for a device id or key anyone
+    /// here already has. A non-admin re-seals only what they may write (`waiting` counts the rest).
+    pub fn add_own_device(
+        &mut self,
+        d: &PairDevice,
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<DeviceChange> {
+        self.guard.writable()?;
+        d.check()?;
+        let (me, mut m) = self.own_member()?;
+        let taken = self
+            .policy
+            .members
+            .iter()
+            .flat_map(|o| &o.devices)
+            .any(|o| o.id == d.id || same_key_text(&o.ssh, &d.ssh));
+        if taken {
+            return Err(CoreError::Conflict(
+                "that device is already in this vault".into(),
+            ));
+        }
+        m.devices.push(Device {
+            id: d.id,
+            name: d.name.clone(),
+            age: d.age.clone(),
+            ssh: d.ssh.clone(),
+            added: now(),
+            added_by: Some(me),
+        });
+        let name = d.name.clone();
+        let mut waiting = 0;
+        let paths = self.batch(
+            |_| format!("device: add {name}"),
+            |v| {
+                let mut paths = v.put_members(&m)?;
+                let (more, w) = v.reseal_what_i_may(progress)?;
+                waiting = w;
+                paths.extend(more);
+                Ok(paths)
+            },
+        )?;
+        Ok(DeviceChange {
+            paths,
+            rotate: vec![],
+            waiting,
+        })
+    }
+
+    /// Renames one of this person's own devices, as one change.
+    pub fn rename_own_device(&mut self, id: EntityId, name: &str) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let name = name.trim();
+        check_name("a device name", name)?;
+        let (_, mut m) = self.own_member()?;
+        let d = m
+            .devices
+            .iter_mut()
+            .find(|d| d.id == id)
+            .ok_or_else(|| CoreError::NotFound(format!("device {id}")))?;
+        name.clone_into(&mut d.name);
+        self.batch(|_| format!("device: rename {name}"), |v| v.put_members(&m))
+    }
+
+    /// Removes one of this person's own devices, never this one, and re-seals so it can't open
+    /// what is sealed from now on, as one change. Returns what it could read before (to rotate).
+    pub fn remove_own_device(
+        &mut self,
+        id: EntityId,
+        progress: &dyn Fn(usize, usize),
+    ) -> Result<DeviceChange> {
+        self.guard.writable()?;
+        let (me, mut m) = self.own_member()?;
+        if id == me {
+            return Err(CoreError::Conflict(
+                "This is the device you're using. Revoke it from another of your devices.".into(),
+            ));
+        }
+        let gone = m
+            .devices
+            .iter()
+            .find(|d| d.id == id)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("device {id}")))?;
+        m.devices.retain(|d| d.id != id);
+        let before = self.policy.clone();
+        let mut after = before.clone();
+        for x in after.members.iter_mut().filter(|x| x.id == m.id) {
+            x.devices.clone_from(&m.devices);
+        }
+        let rotate = rotation_list(&before, &after, &[id], &*self)?;
+        let mut waiting = 0;
+        let paths = self.batch(
+            |_| format!("device: remove {}", gone.name),
+            |v| {
+                let mut paths = v.put_members(&m)?;
+                let (more, w) = v.reseal_what_i_may(progress)?;
+                waiting = w;
+                paths.extend(more);
+                Ok(paths)
+            },
+        )?;
+        Ok(DeviceChange {
+            paths,
+            rotate,
+            waiting,
+        })
+    }
+
     /// Refused unless this device is an admin of this team vault under the trusted policy (the
     /// working tree's only before a creator's first push, as `open_clone` reads membership).
     pub fn check_admin(&self) -> Result<()> {
