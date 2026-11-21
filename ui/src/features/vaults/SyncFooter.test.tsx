@@ -205,3 +205,22 @@ it("a_discard_confirm_never_names_zero_changes", async () => {
   act(() => useHosts.setState({ vaults: [personal, vault({ state: { type: "UpToDate" } })] }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });
+
+it("personal_with_a_remote_syncs_like_any_vault", async () => {
+  const url = "git@git.example.com:you/hopkeel-personal.git";
+  const vaults = [{ ...personal, remote: url, state: { type: "HistoryRewritten" } as SyncStateDto }, vault()];
+  useHosts.setState({ vaults });
+  const r = render(<SyncFooter />);
+  await userEvent.click(screen.getByRole("button", { name: "What now?" }));
+  const pop = await screen.findByRole("dialog", { name: "Personal sync" });
+  // The owner decides for their own vault (M3-R11), as an admin does for a team vault.
+  expect(within(pop).getByRole("button", { name: "Push my version…" })).toBeInTheDocument();
+  r.unmount();
+  useHosts.setState({ vaults: [{ ...personal, remote: url, state: { type: "UpToDate" } }, vault()] });
+  render(<SyncFooter />);
+  await userEvent.click(screen.getByRole("button", { name: /^Personal sync: Up to date/ }));
+  const up = await screen.findByRole("dialog", { name: "Personal sync" });
+  expect(within(up).getByText(url)).toBeInTheDocument();
+  await userEvent.click(within(up).getByRole("button", { name: "Pause sync" }));
+  expect(commands.pauseSync).toHaveBeenCalledWith("p");
+});

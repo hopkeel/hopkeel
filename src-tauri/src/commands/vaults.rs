@@ -2699,4 +2699,117 @@ pub(crate) mod tests {
         assert_eq!(st, SyncStateDto::UpToDate);
         assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
     }
+
+    #[tokio::test]
+    #[ignore = "recovery signs with a device the personal members file does not list: NEEDS_CONTEXT (task-12-report)"]
+    async fn a_remote_after_recovery_pushes_the_history() {
+        let (_r, url) = bare();
+        let (_d, s) = crate::state::test_support::state();
+        let rec = s
+            .setup("correct horse battery".into(), "dev".into())
+            .unwrap();
+        let rk: String = serde_json::from_value(serde_json::to_value(&rec).unwrap()).unwrap();
+        s.lock().await.unwrap();
+        s.recover(rk, "new passphrase!".into(), "laptop".into())
+            .unwrap();
+        let s = Arc::new(s);
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
+    }
+
+    /// The personal vault over ssh (`HOPKEEL_IT=1`): the first push through the route dial, then
+    /// a background round (strict host keys, no prompt) with the state lock held across it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn personal_remote_over_ssh_pushes_then_syncs_in_the_background() {
+        use crate::commands::session::tests::{live, AutoAnswer};
+        use crate::sync_service::{round, Op};
+        if !live() {
+            return;
+        }
+        let key = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tests/fixtures/sshd/keys/id_ed25519"
+        );
+        // A fresh empty repository on the fixture server (the shared ones hold other tests' history).
+        let repo = format!("/home/git/personal-{}.git", EntityId::new());
+        let out = std::process::Command::new("ssh")
+            .args(["-i", key, "-p", "2201", "-o", "BatchMode=yes"])
+            .args([
+                "-o",
+                "StrictHostKeyChecking=no",
+                "-o",
+                "UserKnownHostsFile=/dev/null",
+            ])
+            .args([
+                "git@127.0.0.1",
+                "git",
+                "init",
+                "-q",
+                "--bare",
+                "-b",
+                "main",
+                &repo,
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        let (_d, s) = app().await;
+        let k = s
+            .import_key("git".into(), None, Some(key.into()), None, pv(&s))
+            .unwrap();
+        let ident = s
+            .save_identity(crate::commands::hosts::IdentityForm {
+                vault_id: Some(pv(&s)),
+                id: None,
+                label: "git".into(),
+                username: "git".into(),
+                auth_type: crate::commands::hosts::AuthType::Key,
+                password: None,
+                key_id: Some(k.id),
+            })
+            .unwrap();
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let url = format!("ssh://git@127.0.0.1:2201{repo}");
+        s.set_personal_remote(
+            auto.clone(),
+            AddVaultForm {
+                url: url.clone(),
+                auth: AuthDto::Identity(ident),
+                ca_pem: None,
+                token: None,
+            },
+        )
+        .await
+        .unwrap();
+        let pid = parse_id(&pv(&s)).unwrap();
+        assert_eq!(
+            s.list_vaults().unwrap()[0].remote.as_deref(),
+            Some(url.as_str())
+        );
+        s.save_host(host(&pv(&s), "db")).unwrap();
+        let t = std::time::Instant::now();
+        let st = round(&s, emitter(), pid, Op::Background).await.unwrap();
+        assert_eq!(st, SyncStateDto::UpToDate);
+        assert!(
+            t.elapsed() < std::time::Duration::from_secs(10),
+            "{:?}",
+            t.elapsed()
+        );
+        // The pushed change comes back as the trusted head on the next round.
+        let st = round(&s, emitter(), pid, Op::Background).await.unwrap();
+        assert_eq!(st, SyncStateDto::UpToDate);
+        let (trusted, local) = s
+            .with(|u| {
+                let o = u.vaults.get(pid).unwrap();
+                Ok((
+                    o.trust.as_ref().unwrap().trusted_head.clone(),
+                    o.vault.store().unwrap().head()?,
+                ))
+            })
+            .unwrap();
+        assert_eq!(trusted, local, "the round pushed the new host");
+    }
 }

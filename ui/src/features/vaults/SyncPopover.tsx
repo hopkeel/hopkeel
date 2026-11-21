@@ -83,7 +83,7 @@ export function SyncPopover({
                   Resume sync
                 </button>
               )}
-              {v.state.type === "HistoryRewritten" && v.role === "admin" && (
+              {v.state.type === "HistoryRewritten" && v.role !== "member" && (
                 <button type="button" className="btn btn-danger" onClick={act(() => onAsk("push"))}>
                   Push my version…
                 </button>
@@ -103,7 +103,7 @@ export function SyncPopover({
                   Sync settings…
                 </button>
               )}
-              {v.remote && !paused && !rewritten && v.role !== "owner" && (
+              {v.remote && !paused && !rewritten && (
                 <button type="button" className="btn" onClick={act(() => void setPaused(v.id, true))}>
                   Pause sync
                 </button>
