@@ -19,7 +19,7 @@ use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
 use hopkeel_core::sync::transport::{
     dial_strict, ApprovedSlot, Credential, HttpsCtx, RemoteUrl, TransportCtx,
 };
-use hopkeel_core::sync::{self as engine, GitRemote, PushOutcome, SyncProvider, SyncState};
+use hopkeel_core::sync::{self as engine, review, GitRemote, PushOutcome, SyncProvider, SyncState};
 use hopkeel_core::vault::paths::SECRETS_DIR;
 use hopkeel_core::vault::{TeamListing, Vault};
 use hopkeel_core::verify::{FirstUse, TrustState};
@@ -1859,7 +1859,9 @@ impl AppState {
             )
             .await
         {
-            // Unreachable before the engine runs: edits stay queued, as the engine says it.
+            // Unreachable before the engine runs: offline first, the last fetch is applied as this
+            // device now trusts it (an accept takes effect at once); edits stay queued.
+            Err(err) if offline(&err) && op != Op::PushMine => None,
             Err(err) if offline(&err) => {
                 return blocking(self, move |s| {
                     s.with(|u| {
@@ -1880,9 +1882,13 @@ impl AppState {
                 })
                 .await;
             }
-            r => r?,
+            r => Some(r?),
         };
         let conflicts = self.conflicts_dir(id);
+        let Some(ctx) = ctx else {
+            let res = self.offline_round(id, conflicts).await?;
+            return self.finish_round(emitter, id, op, &helper, res).await;
+        };
         let personal = blocking(self, move |s| {
             s.with(|u| Ok(u.vaults.personal().id() == id))
         })
@@ -1947,9 +1953,80 @@ impl AppState {
             }
             res
         };
+        // The server went away under the engine (it reported Offline): offline first, as above.
+        let res = match res {
+            Ok(out) if matches!(out.state, SyncState::Offline { .. }) && op != Op::PushMine => {
+                self.offline_round(id, self.conflicts_dir(id)).await?
+            }
+            r => r,
+        };
+        self.finish_round(emitter, id, op, &helper, res).await
+    }
+
+    /// The round when the server can't be reached: the engine over the last fetch with no network
+    /// ([`review::Local`]), so what this device trusts (an accept) is applied now and the state,
+    /// re-seals and notices follow as for any round. Nothing is pushed; the state is Offline.
+    async fn offline_round(
+        self: &Arc<Self>,
+        id: EntityId,
+        conflicts: PathBuf,
+    ) -> Result<Result<engine::SyncOutcome>> {
+        blocking(self, move |s| {
+            s.with(|u| {
+                let keys = u.keys.clone();
+                let o = u
+                    .vaults
+                    .get_mut(id)
+                    .ok_or_else(|| AppError::new("Busy", "this vault is syncing: try again"))?;
+                let fetched = match o.vault.store() {
+                    Some(st) => st.get_ref(engine::INCOMING)?.is_some(),
+                    None => false,
+                };
+                let res = match o.trust.as_mut() {
+                    Some(trust) if fetched => {
+                        engine::sync(&mut o.vault, &review::Local, trust, &*keys, &conflicts)
+                            .map_err(AppError::from)
+                            .and_then(|out| {
+                                trust.save(&s.paths.trust)?;
+                                Ok(out)
+                            })
+                    }
+                    _ => Ok(engine::SyncOutcome::offline(0)),
+                };
+                // Never "up to date" while the server can't be reached.
+                let res = res.and_then(|mut out| {
+                    if matches!(out.state, SyncState::UpToDate | SyncState::PushFailed(_)) {
+                        out.state = SyncState::Offline {
+                            queued: unsynced(o)?,
+                        };
+                    }
+                    Ok(out)
+                });
+                if let Ok(out) = &res {
+                    o.last = Some(LastSync {
+                        state: out.state.clone(),
+                        unverified: out.unverified.len(),
+                    });
+                }
+                Ok(res)
+            })
+        })
+        .await
+    }
+
+    /// What every round ends with: forget refused credentials, tell about recovery-key changes
+    /// it applied, and say whether the remote's history is unrelated.
+    pub(crate) async fn finish_round(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        id: EntityId,
+        op: Op,
+        helper: &ApprovedSlot,
+        res: Result<engine::SyncOutcome>,
+    ) -> Result<Round> {
         // A held credential the server refused is forgotten: the next round asks to sign in.
         if matches!(&res, Err(e) if e.kind == "AuthFailed") && op == Op::Background {
-            *guard(&helper) = None;
+            *guard(helper) = None;
         }
         let out = res?;
         if !out.applied.is_empty() {

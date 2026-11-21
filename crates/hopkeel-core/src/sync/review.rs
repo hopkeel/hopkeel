@@ -268,6 +268,15 @@ pub struct FileDiff {
 /// Every age file starts with this; such bytes are a sealed blob wherever they sit.
 const AGE_HEADER: &[u8] = b"age-encryption.org/";
 
+/// A sealed blob, by name or by content: never read into a diff.
+fn sealed_blob(path: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> bool {
+    path.ends_with(".age")
+        || [before, after]
+            .into_iter()
+            .flatten()
+            .any(|b| b.starts_with(AGE_HEADER))
+}
+
 /// A secret reference shown only as "sealed" / "changed". An identity's `auth.key` names a key
 /// entity (shown by name), not a sealed value.
 fn hidden(k: &[String]) -> bool {
@@ -312,8 +321,7 @@ pub fn change_diff(store: &dyn VaultStore, id: &ChangeId) -> Result<Vec<FileDiff
                 .map(|b| String::from_utf8(b.clone()).ok())
                 .unwrap_or(Some(String::new()))
         };
-        let sealed = |b: &Option<Vec<u8>>| b.as_ref().is_some_and(|b| b.starts_with(AGE_HEADER));
-        let (rows, file_diff) = if path.ends_with(".age") || sealed(&before) || sealed(&after) {
+        let (rows, file_diff) = if sealed_blob(&path, before.as_deref(), after.as_deref()) {
             let what = match change {
                 FileChange::Added => "sealed blob added",
                 FileChange::Removed => "sealed blob removed",
@@ -472,6 +480,32 @@ mod tests {
         let d = line_diff("a = 1\nb = 2\nc = 3\n", "a = 1\nb = 5\nc = 3\nd = 4\n");
         assert_eq!(d, "-b = 2\n+b = 5\n+d = 4");
         assert_eq!(line_diff("", "x"), "+x");
+    }
+
+    #[test]
+    fn age_blobs_are_sealed_by_name_or_header() {
+        assert!(sealed_blob("secrets/x.age", None, Some(b"anything")));
+        assert!(sealed_blob(
+            "notes.toml",
+            None,
+            Some(b"age-encryption.org/v1\n-> X25519")
+        ));
+        assert!(sealed_blob(
+            "notes.toml",
+            Some(b"age-encryption.org/v1"),
+            None
+        ));
+        assert!(!sealed_blob("notes.toml", Some(b"a = 1"), Some(b"a = 2")));
+    }
+
+    #[test]
+    fn an_identity_key_is_shown_by_id_not_sealed() {
+        let b = "[auth]\ntype = \"key\"\nkey = \"01HX0000000000000000000000\"\n";
+        let a = "[auth]\ntype = \"key\"\nkey = \"01J30000000000000000000000\"\n";
+        let rows = field_rows(b, a, Some(&vec![]));
+        let key = rows.iter().find(|r| r.field == "auth.key").unwrap();
+        assert!(!key.sealed && key.security);
+        assert_eq!(key.after, "01J30000000000000000000000");
     }
 
     #[test]

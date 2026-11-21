@@ -180,6 +180,11 @@ impl SyncService {
         })
     }
 
+    /// A round (or a review action) holds vault `id` now: a team vault is out of `Vaults` meanwhile.
+    pub fn running(&self, id: EntityId) -> bool {
+        guard(&self.slots).get(&id).is_some_and(|s| s.running)
+    }
+
     /// Makes `id` due at the next tick (sync resumed).
     pub fn forget(&self, id: EntityId) {
         if let Some(s) = guard(&self.slots).get_mut(&id) {

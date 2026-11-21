@@ -77,6 +77,11 @@ pub struct SyncOutcome {
 }
 
 impl SyncOutcome {
+    /// A round that never reached the server, with `queued` local changes waiting.
+    pub fn offline(queued: usize) -> Self {
+        Self::new(SyncState::Offline { queued })
+    }
+
     fn new(state: SyncState) -> Self {
         SyncOutcome {
             state,
@@ -345,7 +350,17 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
             Err(e) => return Err(e),
         }
         match push_own(v, p, trust, &tip)? {
-            Pushed::Count(n) => out.pushed = n,
+            Pushed::Count(n) => {
+                out.pushed = n;
+                if n > 0 {
+                    // The remote's main is what was just pushed: record it as fetched, so what
+                    // the team now has (an endorse) reads as sent without another fetch.
+                    let st = v.git_mut()?;
+                    if let Some(h) = st.head()? {
+                        st.set_ref(INCOMING, Some(&h))?;
+                    }
+                }
+            }
             Pushed::Refused(count, reason) => {
                 out.state = SyncState::LocalChangesRefused { count, reason }
             }

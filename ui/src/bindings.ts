@@ -207,7 +207,7 @@ export const commands = {
 	/**  The UI holds the settings (device-local) and hands them over at startup and on change. */
 	putSyncSettings: (settings: SyncSettings, options?: InvokeOptions) => __TAURI_INVOKE<null>("put_sync_settings", { settings }, options),
 	listMembers: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<MembersDto>("list_members", { vaultId }, options),
-	listChanges: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<ChangesDto>("list_changes", { vaultId }, options),
+	listChanges: (vaultId: string, showIgnored: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ChangesDto>("list_changes", { vaultId, showIgnored }, options),
 	changeDiff: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<ChangeDiffDto>("change_diff", { vaultId, changeId }, options),
 	acceptChange: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("accept_change", { vaultId, changeId }, options),
 	/**  Returns the endorse change's id. */
@@ -330,6 +330,12 @@ export const VAULT_EVENT = "vault-progress" as const;
 export const VAULT_SETUP_STEPS = 7 as const;
 
 /* Types */
+export type AcceptedDto = {
+	id: string,
+	short: string,
+	summary: string,
+};
+
 /**
  *  What an access change would re-encrypt, and `access.toml` as it would leave it (empty for
  *  someone not yet a member).
@@ -425,9 +431,21 @@ export type ChangeDto = {
 	can_endorse: boolean,
 	/**  Why this device can't endorse it (shown under the greyed button). */
 	endorse_reason: string | null,
+	/**
+	 *  Accept for me only is offered (an unverified change); greyed with `accept_reason` when a
+	 *  change too large for a vault blocks everything fetched.
+	 */
+	can_accept: boolean,
+	accept_reason: string | null,
+	/**  Holds a file too large for a vault: it can only be looked at or ignored. */
+	too_large: boolean,
+	/**  Hidden by Keep ignoring (listed only when asked to show ignored changes). */
+	ignored: boolean,
 };
 
-export type ChangeKind = "verified" | "unverified" | "accepted";
+export type ChangeKind = "verified" | "unverified" | "accepted" | 
+/**  Endorsed on this device; the endorse hasn't reached the team yet (queued for a push). */
+"endorsed";
 
 export type ChangesDto = {
 	/**  Newest first: those waiting for review, then the recent trusted ones. */
@@ -438,6 +456,10 @@ export type ChangesDto = {
 	waiting: number,
 	/**  "You · admin", "You · viewer of prod/, editor of staging/". */
 	me: string,
+	/**  Waiting changes hidden by Keep ignoring (until a newer change arrives). */
+	ignored: number,
+	/**  Changes accepted on this device that no endorse vouches for yet. */
+	accepted: AcceptedDto[],
 };
 
 /**  Why a session's connection ended (never secret). */
@@ -608,6 +630,8 @@ export type FieldRowDto = {
 	incoming: string,
 	changed: boolean,
 	security: boolean,
+	/**  A secret reference: the values read only "sealed" / "changed". */
+	sealed: boolean,
 };
 
 /**  What the first-sync stepper shows before anything is trusted. */
