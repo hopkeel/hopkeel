@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use hopkeel_core::change::{extract, Kind, Signer};
+use hopkeel_core::change::{extract, summary, Kind, Signer};
 use hopkeel_core::crypto::KeyStore;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::policy::{Level, Policy, Role};
@@ -161,7 +161,7 @@ impl Ignored {
     }
 }
 
-fn change_id(s: &str) -> Result<ChangeId> {
+pub(super) fn change_id(s: &str) -> Result<ChangeId> {
     if s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         Ok(ChangeId(s.to_owned()))
     } else {
@@ -169,12 +169,12 @@ fn change_id(s: &str) -> Result<ChangeId> {
     }
 }
 
-fn short(c: &ChangeId) -> String {
+pub(super) fn short(c: &ChangeId) -> String {
     c.0.chars().take(7).collect()
 }
 
 /// A path as the user knows it: `hosts/prod/api-1.toml` → `prod/api-1`.
-fn label(path: &str) -> String {
+pub(super) fn label(path: &str) -> String {
     let p = path.strip_prefix("hosts/").unwrap_or(path);
     p.strip_suffix(".toml").unwrap_or(p).to_owned()
 }
@@ -355,9 +355,9 @@ fn names(v: &Vault, s: &str) -> String {
         .join(sep)
 }
 
-struct Ctx<'a> {
+pub(super) struct Ctx<'a> {
     v: &'a Vault,
-    st: &'a dyn VaultStore,
+    pub(super) st: &'a dyn VaultStore,
     trust: &'a TrustState,
     keys: &'a KeyStore,
     /// What waits for review, from the last fetch.
@@ -368,7 +368,11 @@ struct Ctx<'a> {
 }
 
 impl<'a> Ctx<'a> {
-    fn new(v: &'a Vault, trust: &'a TrustState, keys: &'a KeyStore) -> Result<Option<Self>> {
+    pub(super) fn new(
+        v: &'a Vault,
+        trust: &'a TrustState,
+        keys: &'a KeyStore,
+    ) -> Result<Option<Self>> {
         let Some(st) = v.store() else {
             return Ok(None);
         };
@@ -414,7 +418,7 @@ impl<'a> Ctx<'a> {
     }
 
     /// Verified only once the team has it: an endorse still waiting to be pushed is Endorsed.
-    fn kind_of(&self, c: &ChangeId) -> Result<ChangeKind> {
+    pub(super) fn kind_of(&self, c: &ChangeId) -> Result<ChangeKind> {
         if let Some(r) = self.reason(c) {
             let accepted = self.trust.accepted.contains(c) && !matches!(r, Reason::TooLarge { .. });
             return Ok(if accepted {
@@ -550,7 +554,7 @@ impl<'a> Ctx<'a> {
                 (None, Some(_)) => None,
             },
             time: u32::try_from(st.time(c)?.max(0)).unwrap_or(u32::MAX),
-            summary: diff.iter().map(summary_line).collect(),
+            summary: self.summary(c, &diff),
             security,
             values,
             note,
@@ -564,6 +568,19 @@ impl<'a> Ctx<'a> {
         Ok((dto, diff))
     }
 
+    /// One line per file: the human summary's items ("prod/api-2 · port 22 → 2222"), or the
+    /// file lines when it has none (one file added or removed, a merge).
+    fn summary(&self, c: &ChangeId, diff: &[FileDiff]) -> Vec<String> {
+        match summary::describe(self.st, c, self.trust.trusted_head.as_ref()) {
+            Ok(Some(g)) if !g.items.is_empty() => g
+                .items
+                .iter()
+                .map(|i| format!("{} · {}", label(&i.path), i.text))
+                .collect(),
+            _ => diff.iter().map(summary_line).collect(),
+        }
+    }
+
     /// The changes this device accepted that no endorse vouches for yet.
     fn accepted(&self) -> Result<Vec<AcceptedDto>> {
         let mut out = vec![];
@@ -572,9 +589,11 @@ impl<'a> Ctx<'a> {
             if self.st.parents(c).is_err() || self.kind_of(c)? != ChangeKind::Accepted {
                 continue;
             }
-            let summary = review::change_diff(self.st, c)?
-                .first()
-                .map(summary_line)
+            let diff = review::change_diff(self.st, c)?;
+            let summary = self
+                .summary(c, &diff)
+                .into_iter()
+                .next()
                 .unwrap_or_default();
             out.push(AcceptedDto {
                 id: c.0.clone(),
@@ -591,7 +610,7 @@ const RECENT: usize = 5;
 
 impl AppState {
     /// "The vault is out": a round holds it (`Busy`), or it is gone.
-    fn vault_missing(&self, id: EntityId) -> AppError {
+    pub(super) fn vault_missing(&self, id: EntityId) -> AppError {
         if self.sync.running(id) {
             AppError::new("Busy", "this vault is syncing: try again")
         } else {
@@ -1068,6 +1087,55 @@ mod tests {
         assert_eq!(l.trusted, Some(u[..7].to_string()));
     }
 
+    /// Activity (§6.5) lists what rounds applied, in words, newest round first; an unverified
+    /// change never appears, an accepted one is tagged; the round's event carries one group per
+    /// change for its notice; removing the vault removes the log.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn activity_lists_applied_rounds_never_unverified_and_goes_with_the_vault() {
+        let (_r, _d, s, vid, url) = setup().await;
+        let id = parse_id(&vid).unwrap();
+        assert!(s.list_activity(&vid).unwrap().rounds.is_empty());
+        let u = outside(&url, "db.example.com", "evil.example.com");
+        let r = s.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
+        assert!(r.groups.is_empty(), "unverified: no notice {r:?}");
+        assert!(s.list_activity(&vid).unwrap().rounds.is_empty());
+        s.review_act(id, |_, trust, _, _| {
+            accept(trust, &ChangeId(u.clone()));
+            Ok(())
+        })
+        .unwrap();
+        let r = s.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
+        assert_eq!(r.groups.len(), 1, "{r:?}");
+        let g = &r.groups[0];
+        assert_eq!(
+            (g.change.as_str(), g.text.as_str(), g.security),
+            (u.as_str(), "Someone changed host db", 1)
+        );
+        let a = s.list_activity(&vid).unwrap();
+        assert_eq!(a.rounds.len(), 1, "{a:?}");
+        let g = &a.rounds[0].groups[0];
+        assert_eq!((g.id.as_str(), g.kind), (u.as_str(), ChangeKind::Accepted));
+        assert_eq!(g.folder, Some(vec![]));
+        assert_eq!(g.items.len(), 1);
+        let i = &g.items[0];
+        assert_eq!(
+            (i.file.as_str(), i.text.as_str(), i.security),
+            ("db", "address db.example.com → evil.example.com", true)
+        );
+        let text = serde_json::to_string(&a).unwrap();
+        assert!(!text.contains("sealed") && !text.contains("age-encryption"));
+        // The card's summary is the human one too.
+        let card = s.list_changes(&vid, false).unwrap().changes.remove(0);
+        assert_eq!(
+            card.summary,
+            vec!["db · address db.example.com → evil.example.com"]
+        );
+        let log = super::super::activity::log_path(&s.paths.trust, id);
+        assert!(log.exists());
+        s.remove_vault(vid.clone()).unwrap();
+        assert!(!log.exists(), "the log goes with the vault");
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn keep_ignoring_resets_when_a_newer_change_arrives() {
         let (_r, _d, s, vid, url) = setup().await;
@@ -1233,7 +1301,10 @@ mod tests {
             l.accepted.iter().map(|a| a.id.as_str()).collect::<Vec<_>>(),
             [u1.as_str()]
         );
-        assert_eq!(l.accepted[0].summary, "db · address changed");
+        assert_eq!(
+            l.accepted[0].summary,
+            "db · address db.example.com → one.example.com"
+        );
     }
 
     /// Parks the next round reaching `at`: told on the first channel, released by the second.

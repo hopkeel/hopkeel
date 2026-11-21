@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use hopkeel_core::change::{extract, Signer};
+use hopkeel_core::change::{extract, summary, Signer};
 use hopkeel_core::crypto::KeyStore;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::policy::Role;
@@ -1454,6 +1454,7 @@ impl AppState {
         remove_under(&self.paths.conflicts, &self.conflicts_dir(id));
         let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
         let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.ignored.toml")));
+        let _ = std::fs::remove_file(super::activity::log_path(&self.paths.trust, id));
     }
 
     pub fn vault_overview(&self, vault_id: String) -> Result<VaultOverviewDto> {
@@ -2042,6 +2043,34 @@ impl AppState {
             *guard(helper) = None;
         }
         let out = res?;
+        // The applied changes in words, one notice each, and this round in the Activity log.
+        // Never fails the round.
+        let groups = if out.applied.is_empty() {
+            vec![]
+        } else {
+            let applied = out.applied.clone();
+            blocking(self, move |s| {
+                let groups = s.with(|u| {
+                    let Some(o) = u.vaults.get(id) else {
+                        return Ok(vec![]);
+                    };
+                    let (Some(st), Some(trust)) = (o.vault.store(), o.trust.as_ref()) else {
+                        return Ok(vec![]);
+                    };
+                    Ok(summary::summarise_ids(st, trust, &applied).unwrap_or_default())
+                })?;
+                let ids: Vec<_> = groups.iter().map(|g| g.change.clone()).collect();
+                let _ = super::activity::record(
+                    &s.paths.trust,
+                    id,
+                    crate::sync_service::now_secs(),
+                    &ids,
+                );
+                Ok(groups)
+            })
+            .await
+            .unwrap_or_default()
+        };
         if !out.applied.is_empty() {
             let applied = out.applied.clone();
             let changed = blocking(self, move |s| {
@@ -2082,6 +2111,7 @@ impl AppState {
         Ok(Round {
             state: (&out.state).into(),
             applied: n(out.applied.len()),
+            groups: groups.iter().map(Into::into).collect(),
             resealed: out.resealed.iter().map(Into::into).collect(),
             reseal_refused: out.reseal_refused,
             recovered: out.recovered,
@@ -2296,6 +2326,8 @@ pub(crate) struct Round {
     pub state: SyncStateDto,
     /// Changes it applied.
     pub applied: u32,
+    /// Those changes in words, trusted ones only (merges and endorses left out).
+    pub groups: Vec<super::activity::SyncGroupDto>,
     /// Secrets it re-sealed before the push (§6.4), labels and kinds only.
     pub resealed: Vec<super::members::RotateItemDto>,
     /// The queued changes needed a re-seal this device can't make.
@@ -2316,6 +2348,7 @@ impl Round {
         Self {
             state,
             applied: 0,
+            groups: vec![],
             resealed: vec![],
             reseal_refused: false,
             recovered: false,

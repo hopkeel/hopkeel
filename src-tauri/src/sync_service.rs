@@ -79,8 +79,8 @@ pub struct SyncEvent {
     pub attention: Option<SyncAttention>,
     /// Changes the round applied: a change-group notice when above 0.
     pub applied: u32,
-    /// What those changes were, for the change-group notice; Task 17 fills it.
-    pub summary: Option<String>,
+    /// Those changes in words: one notice per group (§6.5).
+    pub groups: Vec<crate::commands::activity::SyncGroupDto>,
     /// Unix seconds (u32: TypeScript `number`, good to 2106).
     pub at: u32,
 }
@@ -273,12 +273,13 @@ fn event(
         action: None,
         attention: attention(res)?,
         applied: 0,
-        summary: None,
+        groups: vec![],
         at: now_secs(),
     };
     match res {
         Ok(r) => {
             e.applied = r.applied;
+            e.groups = r.groups.clone();
             e.state = r.state.clone();
             e.detail = match &r.state {
                 SyncStateDto::WaitingForReview { unverified } => {

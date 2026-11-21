@@ -119,6 +119,7 @@ const COMMANDS: &[&str] = &[
     "accept_change",
     "endorse_change",
     "keep_ignoring",
+    "list_activity",
     "edit_access",
     "add_person",
     "remove_person",

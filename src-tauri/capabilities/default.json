@@ -133,6 +133,7 @@
     "allow-accept-change",
     "allow-endorse-change",
     "allow-keep-ignoring",
+    "allow-list-activity",
     "allow-edit-access",
     "allow-add-person",
     "allow-remove-person",

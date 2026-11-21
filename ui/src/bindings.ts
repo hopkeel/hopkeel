@@ -213,6 +213,7 @@ export const commands = {
 	/**  Returns the endorse change's id. */
 	endorseChange: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("endorse_change", { vaultId, changeId }, options),
 	keepIgnoring: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("keep_ignoring", { vaultId, changeId }, options),
+	listActivity: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<ActivityDto>("list_activity", { vaultId }, options),
 	/**  Sets a member's role and folder rules (admins only, checked in the core). */
 	editAccess: (vaultId: string, person: string, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("edit_access", { vaultId, person, role, rules }, options),
 	/**  Adds the person a `.hopkeel-keys` file at `path` describes (read and checked again here). */
@@ -349,6 +350,41 @@ export type AccessPreviewDto = {
 export type AccessRuleDto = {
 	area: string,
 	level: LevelDto,
+};
+
+export type ActivityDto = {
+	/**  Newest round first; each round's groups oldest first. */
+	rounds: ActivityRoundDto[],
+};
+
+export type ActivityGroupDto = {
+	id: string,
+	short: string,
+	/**  Verified, Accepted (for this device only) or Endorsed (here, not yet sent). */
+	kind: ChangeKind,
+	text: string,
+	/**  Commit time, Unix seconds. */
+	time: number,
+	items: ActivityItemDto[],
+	/**
+	 *  The folder holding the hosts it touched, for Show hosts in Hosts ([] is the vault's top);
+	 *  None when it touched no host.
+	 */
+	folder: string[] | null,
+};
+
+export type ActivityItemDto = {
+	/**  The file as the user knows it ("prod/api-2"). */
+	file: string,
+	/**  "port 22 → 2222". */
+	text: string,
+	security: boolean,
+};
+
+export type ActivityRoundDto = {
+	/**  When the round ran, Unix seconds. */
+	at: number,
+	groups: ActivityGroupDto[],
 };
 
 /**
@@ -1434,10 +1470,20 @@ export type SyncEvent = {
 	attention: SyncAttention | null,
 	/**  Changes the round applied: a change-group notice when above 0. */
 	applied: number,
-	/**  What those changes were, for the change-group notice; Task 17 fills it. */
-	summary: string | null,
+	/**  Those changes in words: one notice per group (§6.5). */
+	groups: SyncGroupDto[],
 	/**  Unix seconds (u32: TypeScript `number`, good to 2106). */
 	at: number,
+};
+
+/**  A change group in a sync notice (one notice per group). */
+export type SyncGroupDto = {
+	change: string,
+	short: string,
+	/**  "Priya changed 3 hosts in prod/". */
+	text: string,
+	/**  Its security-relevant items, counted in amber. */
+	security: number,
 };
 
 /**
