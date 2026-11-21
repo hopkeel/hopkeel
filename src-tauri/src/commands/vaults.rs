@@ -15,8 +15,8 @@ use hopkeel_core::policy::Role;
 use hopkeel_core::ssh::chain::identity_auth;
 use hopkeel_core::ssh::{ConnLog, ResolvedAuth};
 use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
-use hopkeel_core::sync::transport::{Credential, HttpsCtx, RemoteUrl, TransportCtx};
-use hopkeel_core::sync::{self as engine, GitRemote, SyncProvider, SyncState};
+use hopkeel_core::sync::transport::{dial_strict, Credential, HttpsCtx, RemoteUrl, TransportCtx};
+use hopkeel_core::sync::{self as engine, GitRemote, PushOutcome, SyncProvider, SyncState};
 use hopkeel_core::vault::paths::SECRETS_DIR;
 use hopkeel_core::vault::{TeamListing, Vault};
 use hopkeel_core::verify::{FirstUse, TrustState};
@@ -29,6 +29,7 @@ use super::session::{quick_hop, AppEmitter, SessionEvent, Sink};
 use crate::error::{AppError, Result};
 use crate::registry::{Auth, Entry, Registry};
 use crate::state::{blocking, guard, parse_id, AppState, Emitter, LastSync, OpenVault, Unlocked};
+use crate::sync_service::{offline, Op};
 
 /// Clone and first-sync progress, one event per step reached (`VaultProgress`).
 pub const VAULT_EVENT: &str = "vault-progress";
@@ -503,8 +504,9 @@ impl AppState {
             last: None,
         });
         let reg = match Registry::load(&self.paths.registry) {
-            // A missing registry reads as empty: then nothing is swept, or every clone would go.
-            Ok(reg) if !self.paths.registry.exists() => {
+            // A missing registry reads as empty, and an empty one may be a truncated write: then
+            // nothing is swept, or every clone would go.
+            Ok(reg) if !self.paths.registry.exists() || reg.vaults.is_empty() => {
                 let ids = std::fs::read_dir(&self.paths.teams).map_or(0, |rd| {
                     rd.flatten()
                         .filter(|e| parse_id(&e.file_name().to_string_lossy()).is_ok())
@@ -512,7 +514,7 @@ impl AppState {
                 });
                 if ids > 0 {
                     log_open_failure(
-                        "team vaults (vaults.toml is missing; clones kept)",
+                        "team vaults (vaults.toml is missing or empty; clones kept)",
                         "NotFound",
                     );
                 }
@@ -580,6 +582,7 @@ impl AppState {
         url: &str,
         signin: &Signin,
         ca_pem: Option<String>,
+        prompt: bool,
     ) -> Result<TransportCtx> {
         let parsed = RemoteUrl::parse(url)?;
         let rt = tokio::runtime::Handle::current();
@@ -606,8 +609,17 @@ impl AppState {
                     }
                     _ => return Err(AppError::invalid("an ssh remote needs ssh sign-in")),
                 }
-                progress(&*emitter, url, 1, &format!("Connecting to {host}"));
                 let known = blocking(self, |s| s.known_hosts()).await?;
+                // A background round never asks: strict host keys, no passphrase or code prompts.
+                if !prompt {
+                    return Ok(TransportCtx {
+                        ssh: Some(Arc::new(dial_strict(hop, &known).await?)),
+                        url: parsed,
+                        https: None,
+                        rt,
+                    });
+                }
+                progress(&*emitter, url, 1, &format!("Connecting to {host}"));
                 let prompter = Arc::new(self.prompter(emitter.clone()));
                 let quiet: Sink<SessionEvent> = Arc::new(|_| {});
                 let conn = self
@@ -644,9 +656,9 @@ impl AppState {
         form: AddVaultForm,
     ) -> Result<FirstUseDto> {
         let (url, signin, ca) = check_form(form)?;
-        let keys = self.with(|u| Ok(u.keys.clone()))?;
+        let keys = blocking(self, |s| s.with(|u| Ok(u.keys.clone()))).await?;
         let ctx = self
-            .transport(emitter.clone(), &url, &signin, ca.clone())
+            .transport(emitter.clone(), &url, &signin, ca.clone(), true)
             .await?;
         progress(&*emitter, &url, 3, "Downloading the vault");
         let host = match &ctx.url {
@@ -687,31 +699,35 @@ impl AppState {
             .await?
         };
         progress(&*emitter, &url, 5, "Trust the vault's admins");
-        let mut setups = guard(&self.setups);
-        // Checked under the setups lock: a lock takes `inner` before it drains the setups, so a
-        // lock during the clone never leaves this setup (and its token) behind.
-        if guard(&self.inner).is_none() {
-            drop(setups);
-            remove_under(&self.paths.teams, &dir);
-            return Err(AppError::locked());
-        }
-        if let Some(old) = setups.remove(&cloned.vault) {
-            // A second add of the same vault raced this one: the newer clone wins.
-            discard(&self.paths.teams, old);
-        }
-        setups.insert(
-            cloned.vault,
-            Setup {
-                dir,
-                store: cloned.store,
-                first_use: cloned.first_use,
-                url,
-                signin,
-                ca_pem: ca,
-                dto: dto.clone(),
-            },
-        );
-        Ok(dto)
+        // Deleting a clone is blocking work: off the async thread.
+        blocking(self, move |s| {
+            let mut setups = guard(&s.setups);
+            // Checked under the setups lock: a lock takes `inner` before it drains the setups, so a
+            // lock during the clone never leaves this setup (and its token) behind.
+            if guard(&s.inner).is_none() {
+                drop(setups);
+                remove_under(&s.paths.teams, &dir);
+                return Err(AppError::locked());
+            }
+            if let Some(old) = setups.remove(&cloned.vault) {
+                // A second add of the same vault raced this one: the newer clone wins.
+                discard(&s.paths.teams, old);
+            }
+            setups.insert(
+                cloned.vault,
+                Setup {
+                    dir,
+                    store: cloned.store,
+                    first_use: cloned.first_use,
+                    url,
+                    signin,
+                    ca_pem: ca,
+                    dto: dto.clone(),
+                },
+            );
+            Ok(dto)
+        })
+        .await
     }
 
     /// What the stepper shows for a clone waiting for trust.
@@ -926,9 +942,9 @@ impl AppState {
             return Err(AppError::invalid("a vault name is 1 to 100 characters"));
         }
         let (url, signin, ca) = check_form(form)?;
-        let keys = self.with(|u| Ok(u.keys.clone()))?;
+        let keys = blocking(self, |s| s.with(|u| Ok(u.keys.clone()))).await?;
         let ctx = self
-            .transport(emitter.clone(), &url, &signin, ca.clone())
+            .transport(emitter.clone(), &url, &signin, ca.clone(), true)
             .await?;
         progress(&*emitter, &url, 3, "Setting up the vault");
         let staged = self
@@ -1006,13 +1022,17 @@ impl AppState {
 
     /// Deletes this computer's copy of a team vault, its trust and conflict files, its sealed
     /// token and its line in the personal vault's team list. The remote is never touched.
+    /// A vault out for a sync round is marked instead: the round drops it and deletes its files.
     pub fn remove_vault(&self, vault_id: String) -> Result<()> {
         let id = parse_id(&vault_id)?;
         let path = self.with(|u| {
             if id == u.vaults.personal().id() {
                 return Err(AppError::invalid("the personal vault cannot be removed"));
             }
-            u.vaults.vault(id)?;
+            let held = u.vaults.is_held(id);
+            if !held {
+                u.vaults.vault(id)?;
+            }
             let mut reg = Registry::load(&self.paths.registry)?;
             let entry = reg.get(id).cloned();
             let mut list = u.vaults.personal().team_list()?;
@@ -1030,16 +1050,27 @@ impl AppState {
             reg.vaults.retain(|e| e.id != id);
             reg.save(&self.paths.registry)?;
             // Last, after every write that can fail.
+            if held {
+                u.vaults.mark_removed(id);
+                return Ok(None);
+            }
             let o = u
                 .vaults
                 .remove(id)
                 .ok_or_else(|| AppError::invalid("unknown vault"))?;
-            Ok(o.path)
+            Ok(Some(o.path))
         })?;
-        remove_under(&self.paths.teams, &path);
+        if let Some(path) = path {
+            self.delete_files(id, &path);
+        }
+        Ok(())
+    }
+
+    /// A removed team vault's clone, conflicts and trust file.
+    fn delete_files(&self, id: EntityId, path: &Path) {
+        remove_under(&self.paths.teams, path);
         remove_under(&self.paths.conflicts, &self.conflicts_dir(id));
         let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
-        Ok(())
     }
 
     pub fn vault_overview(&self, vault_id: String) -> Result<VaultOverviewDto> {
@@ -1069,10 +1100,7 @@ impl AppState {
                         }),
                         None => None,
                     };
-                    let unsynced = match (&local, o.trust.is_some()) {
-                        (Some(l), true) => st.range(head.as_ref(), l)?.len(),
-                        _ => 0,
-                    };
+                    let unsynced = unsynced(o)?;
                     let secrets = match &local {
                         Some(l) => counts(st, l)?.2,
                         None => 0,
@@ -1207,16 +1235,16 @@ impl AppState {
     }
 
     /// One sync round for team vault `id`: the vault leaves `Vaults` while the network runs (no
-    /// lock is held across it), returns to its place, and ids are reconciled (M3-R12).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the sync loop and Sync now (Task 11) call it")
-    )]
+    /// lock is held across it), returns to its place, and ids are reconciled (M3-R12). A paused
+    /// vault never reaches the network; an unreachable remote is `Offline`, not an error.
+    /// `Op::Background` never prompts; `Op::PushMine` first force-pushes the admin's trusted head
+    /// (M3-R11). One round per vault at a time is the caller's (`sync_service::round`).
     pub(crate) async fn sync_vault(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
         id: EntityId,
-    ) -> Result<SyncStateDto> {
+        op: Op,
+    ) -> Result<Round> {
         let e = blocking(self, move |s| {
             Registry::load(&s.paths.registry)?
                 .get(id)
@@ -1225,7 +1253,34 @@ impl AppState {
         })
         .await?;
         if e.paused {
-            return Ok(SyncStateDto::Paused);
+            return Ok(Round::of(SyncStateDto::Paused));
+        }
+        if op == Op::PushMine {
+            blocking(self, move |s| {
+                s.with(|u| {
+                    let o = u
+                        .vaults
+                        .get(id)
+                        .ok_or_else(|| AppError::invalid("unknown vault"))?;
+                    if o.vault.read_only() || !is_admin(u, &o.vault) {
+                        return Err(AppError::new(
+                            "Forbidden",
+                            "only an admin can push their version",
+                        ));
+                    }
+                    if !matches!(
+                        o.last.as_ref().map(|l| &l.state),
+                        Some(SyncState::HistoryRewritten)
+                    ) {
+                        return Err(AppError::new(
+                            "Conflict",
+                            "push your version only when the remote's history was rewritten",
+                        ));
+                    }
+                    Ok(())
+                })
+            })
+            .await?;
         }
         let signin = match &e.auth {
             Auth::Agent => Signin::Agent,
@@ -1241,16 +1296,46 @@ impl AppState {
                 )
             }
         };
-        let ctx = self
-            .transport(emitter, &e.url, &signin, e.ca_pem.clone())
-            .await?;
-        let (at, mut o, keys) = self.with(|u| {
-            let (at, o) = u
-                .vaults
-                .take(id)
-                .ok_or_else(|| AppError::invalid("unknown vault"))?;
-            Ok((at, o, u.keys.clone()))
-        })?;
+        let prompt = op != Op::Background;
+        let ctx = match self
+            .transport(emitter, &e.url, &signin, e.ca_pem.clone(), prompt)
+            .await
+        {
+            // Unreachable before the engine runs: edits stay queued, as the engine says it.
+            Err(err) if offline(&err) => {
+                return blocking(self, move |s| {
+                    s.with(|u| {
+                        let o = u
+                            .vaults
+                            .get(id)
+                            .ok_or_else(|| AppError::invalid("unknown vault"))?;
+                        let last = LastSync {
+                            state: SyncState::Offline {
+                                queued: unsynced(o)?,
+                            },
+                            unverified: o.last.as_ref().map_or(0, |l| l.unverified),
+                        };
+                        let state = (&last.state).into();
+                        u.vaults.set_last(id, last);
+                        Ok(Round::of(state))
+                    })
+                })
+                .await;
+            }
+            r => r?,
+        };
+        let (at, mut o, keys) = blocking(self, move |s| {
+            s.with(|u| {
+                let (at, o) = u
+                    .vaults
+                    .take(id)
+                    .ok_or_else(|| AppError::invalid("unknown vault"))?;
+                Ok((at, o, u.keys.clone()))
+            })
+        })
+        .await?;
+        #[cfg(test)]
+        self.park("sync").await;
         let conflicts = self.conflicts_dir(id);
         let (o, res) = blocking(self, move |s| {
             let res: Result<_> = (|| {
@@ -1259,6 +1344,18 @@ impl AppState {
                     .trust
                     .as_mut()
                     .ok_or_else(|| AppError::invalid("not a team vault"))?;
+                if op == Op::PushMine {
+                    match engine::push_my_version(&mut o.vault, &remote, trust)? {
+                        PushOutcome::Pushed => trust.save(&s.paths.trust)?,
+                        PushOutcome::RemoteAhead => {
+                            return Err(AppError::new(
+                                "Conflict",
+                                "the remote changed meanwhile: sync, then look again",
+                            ))
+                        }
+                        PushOutcome::Rejected(m) => return Err(AppError::new("PushFailed", m)),
+                    }
+                }
                 let out = engine::sync(&mut o.vault, &remote, trust, &*keys, &conflicts)?;
                 trust.save(&s.paths.trust)?;
                 Ok(out)
@@ -1274,12 +1371,51 @@ impl AppState {
             });
         }
         // Back in its place even after a failed round; `with` reconciles ids on the way out.
-        self.with(|u| u.vaults.put_back(at, o))?;
-        Ok((&res?.state).into())
+        // Removed while out: dropped, and its files go (the round may have rewritten its trust).
+        let path = o.path.clone();
+        let back = blocking(self, move |s| s.with(|u| u.vaults.put_back(at, o))).await?;
+        if !back {
+            blocking(self, move |s| {
+                s.delete_files(id, &path);
+                Ok(())
+            })
+            .await?;
+            return Err(AppError::new("Removed", "the vault was removed"));
+        }
+        let out = res?;
+        Ok(Round {
+            state: (&out.state).into(),
+            applied: n(out.applied.len()),
+        })
     }
 }
 
-fn is_admin(u: &Unlocked, v: &Vault) -> bool {
+/// What a sync round ended with.
+#[derive(Debug)]
+pub(crate) struct Round {
+    pub state: SyncStateDto,
+    /// Changes it applied.
+    pub applied: u32,
+}
+
+impl Round {
+    fn of(state: SyncStateDto) -> Self {
+        Self { state, applied: 0 }
+    }
+}
+
+/// Local changes not on the remote yet: on top of the trusted head (all of them before one).
+fn unsynced(o: &OpenVault) -> Result<usize> {
+    let (Some(st), Some(t)) = (o.vault.store(), &o.trust) else {
+        return Ok(0);
+    };
+    Ok(match st.head()? {
+        Some(l) => st.range(t.trusted_head.as_ref(), &l)?.len(),
+        None => 0,
+    })
+}
+
+pub(crate) fn is_admin(u: &Unlocked, v: &Vault) -> bool {
     v.policy()
         .device_by_key(&u.keys.public_key())
         .is_some_and(|(m, d)| m.role == Role::Admin && d.id == u.keys.device())
@@ -1381,17 +1517,17 @@ pub async fn put_vault_settings(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::commands::hosts::HostForm;
     use crate::state::test_support::{pv, unlocked, Recorder};
 
-    fn emitter() -> Arc<dyn Emitter> {
+    pub(crate) fn emitter() -> Arc<dyn Emitter> {
         Arc::new(Recorder(Mutex::default()))
     }
 
     /// An empty bare repository: a local remote.
-    fn bare() -> (tempfile::TempDir, String) {
+    pub(crate) fn bare() -> (tempfile::TempDir, String) {
         let d = tempfile::tempdir().unwrap();
         let p = d.path().join("team.git");
         let out = std::process::Command::new("git")
@@ -1403,7 +1539,7 @@ mod tests {
         (d, p.display().to_string())
     }
 
-    fn form(url: &str) -> AddVaultForm {
+    pub(crate) fn form(url: &str) -> AddVaultForm {
         AddVaultForm {
             url: url.into(),
             auth: AuthDto::Agent,
@@ -1412,7 +1548,7 @@ mod tests {
         }
     }
 
-    fn host(vault: &str, label: &str) -> HostForm {
+    pub(crate) fn host(vault: &str, label: &str) -> HostForm {
         serde_json::from_value(serde_json::json!({
             "vault_id": vault, "label": label, "hostname": format!("{label}.example.com"),
             "folder": [], "no_identity": false, "env": {}, "tags": [], "no_proxy": false,
@@ -1420,7 +1556,7 @@ mod tests {
         .unwrap()
     }
 
-    async fn app() -> (tempfile::TempDir, Arc<AppState>) {
+    pub(crate) async fn app() -> (tempfile::TempDir, Arc<AppState>) {
         let (d, s) = unlocked().await;
         (d, Arc::new(s))
     }
@@ -1657,7 +1793,7 @@ mod tests {
             .unwrap();
         a.save_host(host(&team.id, "db")).unwrap();
         let tid = parse_id(&team.id).unwrap();
-        a.sync_vault(emitter(), tid).await.unwrap();
+        a.sync_vault(emitter(), tid, Op::SyncNow).await.unwrap();
 
         let (_d2, b) = app().await;
         let f = b.add_team_vault(emitter(), form(&url)).await.unwrap();
@@ -1715,7 +1851,7 @@ mod tests {
             .await
             .unwrap();
         a.save_host(host(&team.id, "db")).unwrap();
-        a.sync_vault(emitter(), parse_id(&team.id).unwrap())
+        a.sync_vault(emitter(), parse_id(&team.id).unwrap(), Op::SyncNow)
             .await
             .unwrap();
         let (_d2, b) = app().await;
@@ -2041,7 +2177,10 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(
-            s.sync_vault(emitter(), tid).await.unwrap(),
+            s.sync_vault(emitter(), tid, Op::SyncNow)
+                .await
+                .unwrap()
+                .state,
             SyncStateDto::UpToDate
         );
         s.with(|u| {

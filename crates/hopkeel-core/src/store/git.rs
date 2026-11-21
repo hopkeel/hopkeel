@@ -174,6 +174,38 @@ impl GitStore {
         Ok(self.repo.find_commit(oid(id)?)?.tree()?)
     }
 
+    /// Vault files are regular files: never materialise a symlink or submodule, or anything
+    /// under a `.git` name, from a tree that may have come from a remote.
+    fn check_checkout(&self, old: Option<&git2::Tree<'_>>, new: &git2::Tree<'_>) -> Result<()> {
+        let diff = self.repo.diff_tree_to_tree(old, Some(new), None)?;
+        for d in diff.deltas().filter(|d| d.status() != git2::Delta::Deleted) {
+            let f = d.new_file();
+            let path = f
+                .path()
+                .map(|p| p.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            check_path(&path)?;
+            if matches!(f.mode(), git2::FileMode::Link | git2::FileMode::Commit) {
+                return Err(CoreError::InvalidInput(format!(
+                    "refusing {path:?}: not a regular file"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Move HEAD, the index and the working tree to `to`, whatever HEAD was: local changes on
+    /// the branch are dropped, so the caller keeps a ref to them first. Same path checks as
+    /// `fast_forward`.
+    pub fn reset_to(&mut self, to: &ChangeId) -> Result<()> {
+        let commit = self.repo.find_commit(oid(to)?)?;
+        let old = self.head()?.map(|h| self.tree_at(&h)).transpose()?;
+        self.check_checkout(old.as_ref(), &commit.tree()?)?;
+        self.repo
+            .reset(commit.as_object(), git2::ResetType::Hard, None)?;
+        Ok(())
+    }
+
     /// The commit tree is built from HEAD in a private in-memory index, so nothing else can
     /// ride along; the repo's real index is then updated for `paths` only. Without `theirs`,
     /// a tree equal to HEAD's makes no commit; with it, a merge commit is always made.
@@ -409,24 +441,7 @@ impl VaultStore for GitStore {
         }
         let commit = self.repo.find_commit(oid(to)?)?;
         let old = head.as_ref().map(|h| self.tree_at(h)).transpose()?;
-        // Vault files are regular files: never materialise a symlink or submodule, or
-        // anything under a `.git` name, from a tree that may have come from a remote.
-        let diff = self
-            .repo
-            .diff_tree_to_tree(old.as_ref(), Some(&commit.tree()?), None)?;
-        for d in diff.deltas().filter(|d| d.status() != git2::Delta::Deleted) {
-            let f = d.new_file();
-            let path = f
-                .path()
-                .map(|p| p.to_string_lossy().into_owned())
-                .unwrap_or_default();
-            check_path(&path)?;
-            if matches!(f.mode(), git2::FileMode::Link | git2::FileMode::Commit) {
-                return Err(CoreError::InvalidInput(format!(
-                    "refusing {path:?}: not a regular file"
-                )));
-            }
-        }
+        self.check_checkout(old.as_ref(), &commit.tree()?)?;
         // Safe checkout: refuses to overwrite local edits rather than losing them.
         self.repo.checkout_tree(
             commit.as_object(),

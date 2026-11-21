@@ -5,11 +5,12 @@ mod error;
 mod menu;
 mod registry;
 mod state;
+mod sync_service;
 mod transfers;
 
 use commands::{
-    edit, env_clip, ext, hosts, keys, local, prompt, run, session, sftp, snippets, totp, tunnels,
-    two_step, vault, vaults,
+    edit, env_clip, ext, hosts, keys, local, prompt, run, session, sftp, snippets, sync, totp,
+    tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -119,6 +120,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vaults::vault_overview,
             vaults::vault_settings,
             vaults::put_vault_settings,
+            sync::sync_now,
+            sync::pause_sync,
+            sync::resume_sync,
+            sync::push_my_version,
+            sync::discard_local_changes,
+            sync::get_sync_settings,
+            sync::put_sync_settings,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.
         .disable_serde_phases()
@@ -127,10 +135,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<state::RouteTarget>()
         .typ::<tunnels::TunnelStatus>()
         .typ::<vaults::VaultProgress>()
+        .typ::<sync_service::SyncEvent>()
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
         .constant("TUNNEL_EVENT", tunnels::TUNNEL_EVENT)
         .constant("VAULT_EVENT", vaults::VAULT_EVENT)
         .constant("VAULT_SETUP_STEPS", vaults::STEPS)
+        .constant("SYNC_EVENT", sync_service::SYNC_EVENT)
 }
 
 fn main() {
@@ -166,14 +176,22 @@ fn main() {
         .invoke_handler(builder.invoke_handler())
         .build(tauri::generate_context!())
         .expect("error while building Hopkeel");
+    let emitter: std::sync::Arc<dyn state::Emitter> =
+        std::sync::Arc::new(session::AppEmitter(app.handle().clone()));
+    tauri::async_runtime::spawn(sync_service::run(state.clone(), emitter.clone()));
     // Nothing is dropped at process exit, so local shells are ended here rather than left orphaned.
-    app.run(move |_app, ev| {
-        if let tauri::RunEvent::Exit = ev {
+    app.run(move |_app, ev| match ev {
+        tauri::RunEvent::Exit => {
             state.end_local_shells();
             state.stop_edits();
             // A sealed value copied in the last 30 s does not outlive the app.
             env_clip::on_exit(&env_clip::SystemClip, &env_clip::PENDING);
         }
+        tauri::RunEvent::WindowEvent {
+            event: tauri::WindowEvent::Focused(true),
+            ..
+        } => sync_service::tick(&state, &emitter, sync_service::Trigger::Focus),
+        _ => {}
     });
 }
 

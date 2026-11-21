@@ -337,6 +337,77 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
     Ok(out)
 }
 
+/// Where [`discard_local`] keeps the local changes it drops, one ref per discard.
+pub const DISCARDED: &str = "refs/hopkeel/discarded";
+
+/// M3-R11 admin recovery ("Push my version"): force-pushes the trusted head over a remote whose
+/// history was rewritten, with a lease on the tip just fetched, so a remote someone changed since
+/// is never overwritten (`RemoteAhead`). Refused (`Conflict`) unless that tip is still rewritten
+/// for this trust state. `pending_policy` is cleared only after the push succeeded; any other
+/// outcome leaves `trust` untouched. The caller checks the admin role and saves `trust`.
+pub fn push_my_version<P: SyncProvider<Store = GitStore>>(
+    v: &mut Vault,
+    p: &P,
+    trust: &mut TrustState,
+) -> Result<PushOutcome> {
+    let head = trust
+        .trusted_head
+        .clone()
+        .ok_or_else(|| CoreError::Conflict("nothing is trusted yet".into()))?;
+    let store = v.git_mut()?;
+    let tip = p.fetch(store)?;
+    let rewritten = match &tip {
+        None => true,
+        Some(t) if !store.is_ancestor(&head, t)? => true,
+        Some(t) => {
+            // As `sync` judges it: an oversized change waits for review, it is not a rewrite.
+            let mut oversized = false;
+            for c in store.range(Some(&head), t)? {
+                oversized |= store.oversized(&c)?.is_some();
+            }
+            !oversized && advance(&*store, &mut trust.clone(), t)?.rewritten
+        }
+    };
+    if !rewritten {
+        return Err(CoreError::Conflict(
+            "the remote's history is not rewritten any more: sync instead".into(),
+        ));
+    }
+    let out = p.push(store, &head, tip.as_ref())?;
+    if out == PushOutcome::Pushed {
+        trust.pending_policy.clear();
+    }
+    Ok(out)
+}
+
+/// Drops this device's local changes on top of the trusted head (ones that will never verify,
+/// `LocalChangesRefused`): the old local head is kept under `DISCARDED/<stamp>` first (a suffix
+/// keeps an earlier one with the same stamp), then the branch, index and files are reset to the
+/// trusted head and the vault reloads. None when there is nothing local to drop.
+pub fn discard_local(v: &mut Vault, trust: &TrustState, stamp: u64) -> Result<Option<String>> {
+    let head = trust
+        .trusted_head
+        .clone()
+        .ok_or_else(|| CoreError::Conflict("nothing is trusted yet".into()))?;
+    let store = v.git_mut()?;
+    let Some(local) = store.head()? else {
+        return Ok(None);
+    };
+    if store.range(Some(&head), &local)?.is_empty() {
+        return Ok(None);
+    }
+    let mut name = format!("{DISCARDED}/{stamp}");
+    let mut i = 1;
+    while store.get_ref(&name)?.is_some() {
+        name = format!("{DISCARDED}/{stamp}-{i}");
+        i += 1;
+    }
+    store.set_ref(&name, Some(&local))?;
+    store.reset_to(&head)?;
+    v.reload()?;
+    Ok(Some(name))
+}
+
 fn head_of(local: &Option<ChangeId>) -> Result<ChangeId> {
     local
         .clone()

@@ -674,8 +674,8 @@ mod team {
     use hopkeel_core::model::{FolderPath, Host};
     use hopkeel_core::policy::{Device, Grant, Level, Member, Role};
     use hopkeel_core::sync::{
-        checkout_trusted, clone_remote, creator_trust, pending_conflicts, resolve, sync,
-        SyncOutcome, SyncState,
+        checkout_trusted, clone_remote, creator_trust, discard_local, pending_conflicts,
+        push_my_version, resolve, sync, SyncOutcome, SyncState,
     };
     use hopkeel_core::vault::Vault;
     use hopkeel_core::verify::{accept, Reason, TrustState};
@@ -1475,6 +1475,83 @@ mod team {
         );
     }
 
+    /// M3-R11 admin recovery: "Push my version" force-pushes the admin's trusted head over a
+    /// rewritten remote (with a lease on the tip it saw) and only then drops `pending_policy`.
+    pub fn admin_push_my_version_repairs_a_rewritten_remote(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let old = marco.head();
+        priya.vault.put_host(&prod(), host("Later")).unwrap();
+        assert_eq!(priya.sync().pushed, 1);
+        // Her trusted head moves to the pushed change when it comes back from the remote.
+        assert_eq!(priya.sync().state, SyncState::UpToDate);
+        assert_eq!(marco.sync().state, SyncState::UpToDate);
+        // Not rewritten: refused, trust untouched.
+        let before = priya.trust.clone();
+        assert!(matches!(
+            push_my_version(&mut priya.vault, &priya.remote, &mut priya.trust),
+            Err(CoreError::Conflict(_))
+        ));
+        assert_eq!(priya.trust, before);
+        // The remote is force-pushed back to an older state.
+        let mut s = GitStore::open(&priya.root).unwrap();
+        let tip = priya.remote.fetch(&mut s).unwrap().unwrap();
+        assert_eq!(
+            priya.remote.push(&s, &old, Some(&tip)).unwrap(),
+            PushOutcome::Pushed
+        );
+        assert_eq!(priya.sync().state, SyncState::HistoryRewritten);
+        // A policy change seen but not joined: reset only by a successful push.
+        priya.trust.pending_policy = vec![ChangeId("ef".repeat(20))];
+        let head = priya.trust.trusted_head.clone().unwrap();
+        assert_eq!(
+            push_my_version(&mut priya.vault, &priya.remote, &mut priya.trust).unwrap(),
+            PushOutcome::Pushed
+        );
+        assert!(priya.trust.pending_policy.is_empty());
+        assert_eq!(priya.trust.trusted_head.as_ref(), Some(&head));
+        assert_eq!(priya.remote_tip(), Some(head));
+        assert_eq!(priya.sync().state, SyncState::UpToDate);
+        let o = marco.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        assert!(marco.has_host("Later"));
+    }
+
+    /// Local changes a removed device can never push are reset to the trusted head; the old
+    /// local head stays under `refs/hopkeel/discarded/<stamp>`, never deleted.
+    pub fn discard_refused_local_changes_keeps_a_recovery_ref(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let mut m = member_of(&marco.dev.ks, &priya.dev.ks);
+        m.devices.clear();
+        priya.vault.put_members(&m).unwrap();
+        priya.vault.put_access(&[]).unwrap();
+        assert_eq!(priya.sync().pushed, 2);
+        marco.edit("Db", |h| h.port = Some(2002));
+        let mine = marco.head();
+        let o = marco.sync();
+        assert!(
+            matches!(o.state, SyncState::LocalChangesRefused { count: 1, .. }),
+            "{o:?}"
+        );
+        let r = discard_local(&mut marco.vault, &marco.trust, 42).unwrap();
+        assert_eq!(r.as_deref(), Some("refs/hopkeel/discarded/42"));
+        let s = GitStore::open(&marco.root).unwrap();
+        assert_eq!(s.get_ref("refs/hopkeel/discarded/42").unwrap(), Some(mine));
+        assert_eq!(Some(marco.head()), marco.trust.trusted_head);
+        assert_ne!(marco.host("Db").port, Some(2002), "the vault reloaded");
+        // Nothing left to discard.
+        assert_eq!(
+            discard_local(&mut marco.vault, &marco.trust, 42).unwrap(),
+            None
+        );
+        assert!(!matches!(
+            marco.sync().state,
+            SyncState::LocalChangesRefused { .. }
+        ));
+    }
+
     pub fn member_added_then_removed_round_trip(w: Where, rt: tokio::runtime::Handle) {
         let (mut priya, mut marco) = team(&w, &rt);
         marco.edit("Db", |h| h.port = Some(2001));
@@ -1667,6 +1744,14 @@ scenario!(
 scenario!(
     rewritten_remote_history_is_not_applied,
     rewritten_remote_history_is_not_applied_on_gitea
+);
+scenario!(
+    admin_push_my_version_repairs_a_rewritten_remote,
+    admin_push_my_version_repairs_a_rewritten_remote_on_gitea
+);
+scenario!(
+    discard_refused_local_changes_keeps_a_recovery_ref,
+    discard_refused_local_changes_keeps_a_recovery_ref_on_gitea
 );
 scenario!(
     member_added_then_removed_round_trip,

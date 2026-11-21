@@ -650,8 +650,8 @@ impl AppState {
     /// A test holding the rotation at `at` (`before_commit`, `after_commit`): it is told, then
     /// waits to be released.
     #[cfg(test)]
-    async fn park(&self, at: &'static str) {
-        let p = guard(&self.hooks.park_rotate).remove(at);
+    pub(crate) async fn park(&self, at: &'static str) {
+        let p = guard(&self.hooks.park_at).remove(at);
         if let Some((parked, resume)) = p {
             let _ = parked.send(());
             let _ = resume.await;
@@ -1104,7 +1104,7 @@ mod tests {
     ) {
         let (parked_tx, parked_rx) = tokio::sync::oneshot::channel();
         let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
-        guard(&s.hooks.park_rotate).insert(at, (parked_tx, resume_rx));
+        guard(&s.hooks.park_at).insert(at, (parked_tx, resume_rx));
         (parked_rx, resume_tx)
     }
 

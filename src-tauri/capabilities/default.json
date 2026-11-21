@@ -116,6 +116,13 @@
     "allow-remove-vault",
     "allow-vault-overview",
     "allow-vault-settings",
-    "allow-put-vault-settings"
+    "allow-put-vault-settings",
+    "allow-sync-now",
+    "allow-pause-sync",
+    "allow-resume-sync",
+    "allow-push-my-version",
+    "allow-discard-local-changes",
+    "allow-get-sync-settings",
+    "allow-put-sync-settings"
   ]
 }

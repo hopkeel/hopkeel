@@ -103,6 +103,13 @@ const COMMANDS: &[&str] = &[
     "vault_overview",
     "vault_settings",
     "put_vault_settings",
+    "sync_now",
+    "pause_sync",
+    "resume_sync",
+    "push_my_version",
+    "discard_local_changes",
+    "get_sync_settings",
+    "put_sync_settings",
 ];
 
 fn main() {

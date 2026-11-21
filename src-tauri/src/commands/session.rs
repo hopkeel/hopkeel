@@ -880,6 +880,9 @@ impl Emitter for AppEmitter {
     fn vault(&self, p: &super::vaults::VaultProgress) {
         let _ = self.0.emit(super::vaults::VAULT_EVENT, p);
     }
+    fn sync(&self, e: &crate::sync_service::SyncEvent) {
+        let _ = self.0.emit(crate::sync_service::SYNC_EVENT, e);
+    }
 }
 
 #[tauri::command]

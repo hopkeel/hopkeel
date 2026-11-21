@@ -11,6 +11,7 @@ pub mod run;
 pub mod session;
 pub mod sftp;
 pub mod snippets;
+pub mod sync;
 pub mod totp;
 pub mod tunnels;
 pub mod two_step;

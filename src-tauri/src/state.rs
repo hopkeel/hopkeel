@@ -78,6 +78,10 @@ pub struct Vaults {
     /// Team vaults taken out for a while (`take`): (their order, vault id, their ids with
     /// "<name> (<id>)"). Vaults opened after them keep refusing those ids until `put_back`.
     held: Vec<(u64, EntityId, std::collections::BTreeMap<EntityId, String>)>,
+    /// Held vaults removed meanwhile: `put_back` drops them instead of returning them.
+    removed: std::collections::HashSet<EntityId>,
+    /// Team vaults handed out for a change since the sync service last asked (`take_changed`).
+    changed: std::collections::HashSet<EntityId>,
 }
 
 macro_rules! find {
@@ -97,6 +101,8 @@ impl Vaults {
             order: HashMap::new(),
             next: 0,
             held: vec![],
+            removed: Default::default(),
+            changed: Default::default(),
         }
     }
 
@@ -163,11 +169,16 @@ impl Vaults {
         Some((order, o))
     }
 
-    /// Returns a vault `take` took, before every vault opened after it.
-    pub fn put_back(&mut self, order: u64, o: OpenVault) -> Result<()> {
+    /// Returns a vault `take` took, before every vault opened after it. `Ok(false)`: it was
+    /// removed while out (`mark_removed`) and is dropped; the caller deletes its files.
+    pub fn put_back(&mut self, order: u64, o: OpenVault) -> Result<bool> {
         let id = o.vault.id();
         // Cleared first: a refused put-back must not leave its ids reserved for ever.
         self.held.retain(|(_, v, _)| *v != id);
+        if self.removed.remove(&id) {
+            self.reconcile()?;
+            return Ok(false);
+        }
         if self.iter().any(|x| x.vault.id() == id) {
             return Err(AppError::new("Conflict", "that vault is already open"));
         }
@@ -178,7 +189,32 @@ impl Vaults {
             .position(|x| self.order_of(x.vault.id()) > order)
             .unwrap_or(self.teams.len());
         self.teams.insert(at, o);
-        self.reconcile()
+        self.reconcile()?;
+        Ok(true)
+    }
+
+    /// Team vault `id` is out (`take`) and not removed.
+    pub fn is_held(&self, id: EntityId) -> bool {
+        !self.removed.contains(&id) && self.held.iter().any(|(_, v, _)| *v == id)
+    }
+
+    /// A held vault was removed: `put_back` will drop it.
+    pub fn mark_removed(&mut self, id: EntityId) {
+        if self.is_held(id) {
+            self.removed.insert(id);
+        }
+    }
+
+    /// Records a team vault's last sync without counting as a change (`get_mut` would).
+    pub fn set_last(&mut self, id: EntityId, last: LastSync) {
+        if let Some(o) = self.teams.iter_mut().find(|o| o.vault.id() == id) {
+            o.last = Some(last);
+        }
+    }
+
+    /// The team vaults changed since the last call (a debounced sync follows a local change).
+    pub fn take_changed(&mut self) -> Vec<EntityId> {
+        self.changed.drain().collect()
     }
 
     pub fn iter(&self) -> impl Iterator<Item = &OpenVault> {
@@ -189,7 +225,11 @@ impl Vaults {
         self.iter().find(|o| o.vault.id() == id)
     }
 
+    /// Every way to change a vault comes through here, so a team vault is noted as changed.
     pub fn get_mut(&mut self, id: EntityId) -> Option<&mut OpenVault> {
+        if id != self.personal.vault.id() && self.teams.iter().any(|o| o.vault.id() == id) {
+            self.changed.insert(id);
+        }
         std::iter::once(&mut self.personal)
             .chain(&mut self.teams)
             .find(|o| o.vault.id() == id)
@@ -366,6 +406,8 @@ pub trait Emitter: Send + Sync {
     fn tunnel(&self, _s: &crate::commands::tunnels::TunnelStatus) {}
     /// A team vault clone or create reached a step.
     fn vault(&self, _p: &crate::commands::vaults::VaultProgress) {}
+    /// A sync round ended.
+    fn sync(&self, _e: &crate::sync_service::SyncEvent) {}
     /// The emitter beneath a per-attempt wrapper, for work that outlives the attempt (a host's
     /// auto-started tunnels): its prompts must not carry the tab's attempt id. `None`: use this one.
     fn untagged(&self) -> Option<Arc<dyn Emitter>> {
@@ -407,6 +449,8 @@ pub struct AppState {
     pub two_step_setup: Mutex<Option<UnlockCode>>,
     /// Team vault clones waiting for trust on first use, by vault id; lock drops them.
     pub setups: crate::commands::vaults::Setups,
+    /// Background sync: settings, and which vault is syncing (one round at a time per vault).
+    pub sync: crate::sync_service::SyncService,
     #[cfg(test)]
     pub hooks: test_support::Hooks,
 }
@@ -478,6 +522,7 @@ impl AppState {
             code_limit: Mutex::default(),
             two_step_setup: Mutex::new(None),
             setups: Mutex::default(),
+            sync: Default::default(),
             #[cfg(test)]
             hooks: test_support::Hooks::default(),
         }
@@ -527,9 +572,9 @@ pub mod test_support {
         pub lock_steps: std::sync::atomic::AtomicU32,
         /// When set, `recover` fails as if re-sealing the vault failed, after the device key was replaced.
         pub fail_reseal: std::sync::atomic::AtomicBool,
-        /// A rotation reaching a named point sends on the first channel, then waits on the second.
+        /// A rotation or sync round reaching a named point sends on the first channel, then waits on the second.
         #[expect(clippy::type_complexity, reason = "test-only hook table")]
-        pub park_rotate: Mutex<
+        pub park_at: Mutex<
             HashMap<
                 &'static str,
                 (

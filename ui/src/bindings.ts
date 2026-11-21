@@ -182,10 +182,27 @@ export const commands = {
 	vaultOverview: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<VaultOverviewDto>("vault_overview", { vaultId }, options),
 	vaultSettings: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<VaultSettingsDto>("vault_settings", { vaultId }, options),
 	putVaultSettings: (vaultId: string, form: VaultSettingsForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("put_vault_settings", { vaultId, form }, options),
+	/**  Syncs a team vault now (may prompt: the user started it). `Busy` while a round runs. */
+	syncNow: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<SyncStateDto>("sync_now", { vaultId }, options),
+	pauseSync: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("pause_sync", { vaultId }, options),
+	/**  Resumes sync; the next round starts within a second. */
+	resumeSync: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("resume_sync", { vaultId }, options),
+	/**
+	 *  "Push my version" (M3-R11): an admin, after confirming, force-pushes their trusted head over
+	 *  a rewritten remote history, then syncs. Offered only on `HistoryRewritten`.
+	 */
+	pushMyVersion: (vaultId: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<SyncStateDto>("push_my_version", { vaultId, confirm }, options),
+	/**  Drops the local changes a team vault refuses, keeping a recovery ref; returns its name. */
+	discardLocalChanges: (vaultId: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<string>("discard_local_changes", { vaultId, confirm }, options),
+	getSyncSettings: (options?: InvokeOptions) => __TAURI_INVOKE<SyncSettings>("get_sync_settings", undefined, options),
+	/**  The UI holds the settings (device-local) and hands them over at startup and on change. */
+	putSyncSettings: (settings: SyncSettings, options?: InvokeOptions) => __TAURI_INVOKE<null>("put_sync_settings", { settings }, options),
 };
 
 /* Constants */
 export const PROMPT_EVENT = "prompt" as const;
+
+export const SYNC_EVENT = "sync-round" as const;
 
 export const TUNNEL_EVENT = "tunnel" as const;
 
@@ -777,6 +794,43 @@ export type StepDto = {
 };
 
 export type StepState = "Done" | "Current" | "Pending" | "Failed";
+
+/**  What a notice asks of the user. */
+export type SyncAction = 
+/**  The round needed a host-key answer, a key passphrase or a signed-in agent: Sync now asks. */
+"SignIn" | 
+/**  Unverified incoming changes (M3-R16 "Review"). */
+"Review" | 
+/**  Conflicts to resolve (M3-R16 "Resolve…"). */
+"Resolve";
+
+export type SyncEvent = {
+	vault_id: string,
+	/**  After the round; a failed round (sign-in, error) repeats the state before it. */
+	state: SyncStateDto,
+	/**  The notice text; empty when the round needs none (up to date, offline). */
+	detail: string,
+	action: SyncAction | null,
+	/**  The round failed for another reason than being offline or signed out. */
+	error: AppError | null,
+	/**  Changes the round applied: a change-group notice when above 0. */
+	applied: number,
+	/**  What those changes were, for the change-group notice; Task 17 fills it. */
+	summary: string | null,
+	/**  Unix seconds (u32: TypeScript `number`, good to 2106). */
+	at: number,
+};
+
+/**
+ *  Global, device-local sync settings. The UI keeps them (with its other settings) and hands them
+ *  over at startup and on change; until then the defaults apply.
+ */
+export type SyncSettings = {
+	/**  Minutes between background rounds: one of `INTERVALS`. */
+	interval_min: number,
+	/**  Sync when the window gains focus (not within 60 s of the last round). */
+	on_focus: boolean,
+};
 
 /**  Mirrors core's `SyncState`, plus what the app knows on top of it. */
 export type SyncStateDto = { type: "UpToDate" } | { type: "Offline"; queued: number } | { type: "Behind"; incoming: number } | { type: "PushFailed"; reason: string } | { type: "WaitingForReview"; unverified: number } | { type: "Conflicts"; paths: string[] } | { type: "LocalChangesRefused"; count: number; reason: string } | { type: "HistoryRewritten" } | { type: "LocalOnly" } | 
