@@ -662,19 +662,20 @@ impl AppState {
                     }
                     _ => return Err(AppError::invalid("an ssh remote needs ssh sign-in")),
                 }
-                // Before setup (a device pairing) nothing can be pinned: the user's known_hosts
-                // only, strictly.
+                // Before setup (a device pairing) there is no vault: the host keys the user
+                // accepted while pairing (held in memory) and the user's known_hosts.
                 let unlocked = guard(&self.inner).is_some();
                 let known = blocking(self, move |s| {
                     if unlocked {
                         s.known_hosts()
                     } else {
-                        Ok(KnownHosts::new(vec![], s.paths.known_hosts.clone())?)
+                        let held = guard(&s.pairings.host_keys).clone();
+                        Ok(KnownHosts::new(held, s.paths.known_hosts.clone())?)
                     }
                 })
                 .await?;
                 // A background round never asks: strict host keys, no passphrase or code prompts.
-                if !prompt || !unlocked {
+                if !prompt {
                     return Ok(TransportCtx {
                         ssh: Some(Arc::new(dial_strict(hop, &known).await?)),
                         url: parsed,

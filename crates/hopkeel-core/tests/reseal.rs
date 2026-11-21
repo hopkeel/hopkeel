@@ -1027,23 +1027,25 @@ fn pairing_reverse_check_names_the_approving_device() {
     t.v.add_own_device(&pair_dev(&phone), &|_, _| {}).unwrap();
     let h = head(&t.v);
     let fp = |d: &Dev| d.ks.public_key().fingerprint(HashAlg::Sha256).to_string();
+    let vid = t.v.id();
     let store = t.v.store().unwrap();
     let pk = phone.ks.public_key();
     assert_eq!(
-        approved_in(store, &h, phone.ks.device(), &pk, &fp(&t.priya)).unwrap(),
+        approved_in(store, vid, &h, phone.ks.device(), &pk, &fp(&t.priya)).unwrap(),
         (
             t.priya.ks.person(),
             t.priya.ks.recovery_recipient().to_string()
         )
     );
     for wrong in [fp(&t.marco), fp(&phone)] {
-        let e = approved_in(store, &h, phone.ks.device(), &pk, &wrong).unwrap_err();
+        let e = approved_in(store, vid, &h, phone.ks.device(), &pk, &wrong).unwrap_err();
         assert_eq!(e.kind(), "Forbidden");
     }
     // Not listed at all.
     let other = dev("x");
     assert!(approved_in(
         store,
+        vid,
         &h,
         other.ks.device(),
         &other.ks.public_key(),
@@ -1069,7 +1071,7 @@ fn pairing_reverse_check_names_the_approving_device() {
     let store = v.store().unwrap();
     let ek = evil.ks.public_key();
     for who in [fp(&t.marco), fp(&t.priya)] {
-        let e = approved_in(store, &h2, evil.ks.device(), &ek, &who).unwrap_err();
+        let e = approved_in(store, vid, &h2, evil.ks.device(), &ek, &who).unwrap_err();
         assert_eq!(e.kind(), "Forbidden");
     }
 }

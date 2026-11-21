@@ -422,6 +422,7 @@ pub trait Emitter: Send + Sync {
     fn reencrypt(&self, _e: &crate::commands::members::ReencryptEvent) {}
     /// A join request was matched or withdrawn, or a join was approved or declined (M3-R20).
     fn join(&self, _e: &crate::commands::invites::JoinEvent) {}
+    fn pairing(&self, _e: &crate::commands::devices::PairingEvent) {}
     /// The emitter beneath a per-attempt wrapper, for work that outlives the attempt (a host's
     /// auto-started tunnels): its prompts must not carry the tab's attempt id. `None`: use this one.
     fn untagged(&self) -> Option<Arc<dyn Emitter>> {

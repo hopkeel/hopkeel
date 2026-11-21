@@ -2172,3 +2172,132 @@ fn junk_endorses_never_prune_a_pending_revocation() {
         );
     }
 }
+
+/// Review 15a probe: a git host forges a personal vault (its own anchor, signer = `admin`), lists
+/// the real approver (`prod`) with its real public key, and attaches a replayed prod-signed
+/// manifest to a raw commit that adds the new device and swaps prod's recovery recipient. The
+/// forger endorses that commit. Does the trust walk take it, and does `approved_in` pass?
+#[test]
+fn approved_in_refuses_a_replayed_manifest_on_an_endorsed_commit() {
+    let w = W::new();
+    // Any real change prod signed (elsewhere): its message is public to the git host.
+    let real = w.change(
+        &w.prod,
+        &w.team,
+        &[(WEB, Some(host("web", "x.example.com", None)))],
+    );
+    let replayed = w.store.message(&real).unwrap();
+    // The new device.
+    let phone = person("Phone", "phone");
+    let mut m: Member =
+        toml::from_str(std::str::from_utf8(&member_toml(&w.prod, Role::Member)).unwrap()).unwrap();
+    m.recovery = w.admin.ks.recovery_recipient().to_string();
+    m.devices.push(Device {
+        id: phone.ks.device(),
+        name: "phone".into(),
+        age: phone.ks.age_recipient().to_string(),
+        ssh: phone.ks.public_key().to_openssh().unwrap(),
+        added: 2,
+        added_by: None,
+    });
+    // U's real parent is `real` (not the replayed manifest's parent): nothing binds them.
+    let u = w.raw(
+        &[&real],
+        &[(
+            &member_path(&w.prod),
+            Some(m.to_toml().unwrap().into_bytes()),
+        )],
+        &replayed,
+    );
+    let e = w.endorse(&w.admin, &u, &u);
+    // Fresh trust pinned on the forger's anchor, as confirm_pairing does.
+    let mut t = TrustState::new(w.vault);
+    t.admins = vec![fp(&w.admin)];
+    let a = advance(&w.store, &mut t, &e).unwrap();
+    assert_eq!(
+        a.new_head.as_ref(),
+        Some(&e),
+        "the forged history is trusted"
+    );
+    let r = hopkeel_core::pairing::approved_in(
+        &w.store,
+        w.vault,
+        &e,
+        phone.ks.device(),
+        &phone.ks.public_key(),
+        &fp(&w.prod),
+    );
+    assert_eq!(
+        r.map(|_| ()).unwrap_err().kind(),
+        "Forbidden",
+        "a replayed manifest on a forged commit"
+    );
+}
+
+/// The probe's parent variant: the raw commit sits on the replayed manifest's own parent, so the
+/// parents match, but its files are not the manifest's. Stopped.
+#[test]
+fn approved_in_refuses_a_replayed_manifest_on_its_own_parent() {
+    let w = W::new();
+    let real = w.change(
+        &w.prod,
+        &w.team,
+        &[(WEB, Some(host("web", "x.example.com", None)))],
+    );
+    let replayed = w.store.message(&real).unwrap();
+    let phone = person("Phone", "phone");
+    let mut m: Member =
+        toml::from_str(std::str::from_utf8(&member_toml(&w.prod, Role::Member)).unwrap()).unwrap();
+    m.devices.push(Device {
+        id: phone.ks.device(),
+        name: "phone".into(),
+        age: phone.ks.age_recipient().to_string(),
+        ssh: phone.ks.public_key().to_openssh().unwrap(),
+        added: 2,
+        added_by: None,
+    });
+    let u = w.raw(
+        &[&w.team],
+        &[(
+            &member_path(&w.prod),
+            Some(m.to_toml().unwrap().into_bytes()),
+        )],
+        &replayed,
+    );
+    let e = w.endorse(&w.admin, &u, &u);
+    let mut t = TrustState::new(w.vault);
+    t.admins = vec![fp(&w.admin)];
+    let a = advance(&w.store, &mut t, &e).unwrap();
+    assert_eq!(a.new_head.as_ref(), Some(&e));
+    let r = hopkeel_core::pairing::approved_in(
+        &w.store,
+        w.vault,
+        &e,
+        phone.ks.device(),
+        &phone.ks.public_key(),
+        &fp(&w.prod),
+    );
+    assert_eq!(r.unwrap_err().kind(), "Forbidden");
+    // Prod's own signed change adding the phone verifies in its own right: it passes.
+    let own = w.change(
+        &w.prod,
+        &w.team,
+        &[(
+            &member_path(&w.prod),
+            Some(m.to_toml().unwrap().into_bytes()),
+        )],
+    );
+    let mut t = TrustState::new(w.vault);
+    t.admins = vec![fp(&w.admin)];
+    advance(&w.store, &mut t, &own).unwrap();
+    let (p, _) = hopkeel_core::pairing::approved_in(
+        &w.store,
+        w.vault,
+        &own,
+        phone.ks.device(),
+        &phone.ks.public_key(),
+        &fp(&w.prod),
+    )
+    .unwrap();
+    assert_eq!(p, w.prod.ks.person());
+}

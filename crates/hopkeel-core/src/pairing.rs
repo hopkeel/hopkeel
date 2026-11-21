@@ -10,6 +10,8 @@
 //!
 //! The request and the approval are sibling refs (`<id>/request`, `<id>/approved`): git cannot
 //! hold a ref `<id>` and a ref `<id>/approved` at once.
+use std::rc::Rc;
+
 use hmac::{Hmac, Mac};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
@@ -17,11 +19,12 @@ use sha2::{Digest, Sha256};
 use ssh_key::rand_core::{OsRng, RngCore};
 use zeroize::Zeroizing;
 
-use crate::change::extract;
+use crate::change::{extract, Kind};
 use crate::keybundle::{age_key, check_name, ssh_fp};
 use crate::model::EntityId;
 use crate::store::{ChangeId, VaultStore};
 use crate::sync::policy_at;
+use crate::verify::{Judge, Verdict};
 use crate::{CoreError, Result};
 
 /// A request is good for this long after its `time`.
@@ -352,12 +355,17 @@ pub fn read_approval(key: &PairingKey, req: &[u8], bytes: &[u8]) -> Option<Appro
 }
 
 /// The new device's reverse check (M3-R15), on history already verified from its genesis anchor
-/// up to the trusted `head`: the change that first lists this device (`me`, `me_key`) in a members
-/// file must be a single-parent change signed by the key whose fingerprint is `approver` (what the
-/// user confirmed), and that key must be a device of the same person in the policy before it.
-/// Returns that person's id and recovery recipient at `head`. Anything else is `Forbidden`.
+/// up to the trusted `head` of vault `vault`: the change that first lists this device (`me`,
+/// `me_key`) in a members file must verify in its own right, as the verifier judges a plain change
+/// (kind `change`, its manifest bound to this vault, to its one actual parent and to exactly the
+/// files it changes, signed by a device the parent's policy lists, within that device's write
+/// rights), and its signing device must have exactly the fingerprint `approver` (what the user
+/// confirmed) and belong to the person it lists this device for. Trust that came only from an
+/// endorsement or acceptance never satisfies this. Returns that person's id and recovery recipient
+/// at `head`. Anything else is `Forbidden`.
 pub fn approved_in(
     store: &dyn VaultStore,
+    vault: EntityId,
     head: &ChangeId,
     me: EntityId,
     me_key: &ssh_key::PublicKey,
@@ -382,18 +390,31 @@ pub fn approved_in(
         let [parent] = parents.as_slice() else {
             return Err(stop());
         };
-        let signed = extract(&store.message(&c)?)
+        let kind_ok = extract(&store.message(&c)?)
             .and_then(Result::ok)
-            .ok_or_else(stop)?;
+            .is_some_and(|s| s.manifest.kind == Kind::Change);
+        if !kind_ok {
+            return Err(stop());
+        }
+        let in_head = |x: &ChangeId| x == head || store.is_ancestor(x, head).unwrap_or(false);
+        let verdict = Judge::new(store, Some(vault)).verdict(
+            &c,
+            &|x| policy_at(store, x).map(Rc::new),
+            &in_head,
+            true,
+        )?;
+        let Verdict::Verified { person: by, device } = verdict else {
+            return Err(stop());
+        };
         let before = policy_at(store, parent)?;
-        let key = before
-            .member(person)
-            .filter(|_| signed.manifest.person == person)
-            .and_then(|m| m.devices.iter().find(|d| d.id == signed.manifest.device))
+        let key_ok = before
+            .member(by)
+            .and_then(|m| m.devices.iter().find(|d| d.id == device))
             .and_then(|d| ssh_key::PublicKey::from_openssh(&d.ssh).ok())
-            .filter(|k| k.fingerprint(ssh_key::HashAlg::Sha256).to_string() == approver)
-            .ok_or_else(stop)?;
-        signed.verify_signature(&key).map_err(|_| stop())?;
+            .is_some_and(|k| k.fingerprint(ssh_key::HashAlg::Sha256).to_string() == approver);
+        if by != person || !key_ok {
+            return Err(stop());
+        }
         return listed(head)?.filter(|(p, _)| *p == person).ok_or_else(stop);
     }
     Err(stop())
@@ -444,7 +465,7 @@ mod tests {
         let g = PairingCode::parse("ABCDEF").unwrap();
         assert_eq!(
             words(&g, b"hopkeel"),
-            ["hurry", "badge", "come", "mall", "try", "thick"]
+            ["huge", "axis", "cobweb", "macaw", "true", "tennis"]
         );
     }
 

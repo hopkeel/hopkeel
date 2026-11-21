@@ -151,6 +151,7 @@
     "allow-find-pairing",
     "allow-approve-pairing",
     "allow-listed-team-vaults",
+    "allow-add-my-device",
     "allow-pending-deep-link"
   ]
 }

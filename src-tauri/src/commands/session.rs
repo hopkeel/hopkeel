@@ -458,6 +458,11 @@ impl AppState {
         if entries.is_empty() {
             return Ok(());
         }
+        // Before setup (a device pairing) there is no vault yet: held until it is paired.
+        if self.app_status() == super::vault::AppStatus::Setup {
+            self.pairings.hold_host_keys(entries);
+            return Ok(());
+        }
         self.with(|u| {
             let mut seen: Vec<(String, u16)> = u
                 .vaults
@@ -889,6 +894,9 @@ impl Emitter for AppEmitter {
     fn join(&self, e: &super::invites::JoinEvent) {
         let _ = self.0.emit(super::invites::JOIN_EVENT, e);
     }
+    fn pairing(&self, e: &super::devices::PairingEvent) {
+        let _ = self.0.emit(super::devices::PAIRING_EVENT, e);
+    }
 }
 
 #[tauri::command]
@@ -1043,7 +1051,10 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn persist_failure_warns_instead_of_failing() {
-        let (_d, s) = state(); // locked: persisting cannot work
+        // Locked (set up, then locked): persisting cannot work. Before setup the keys are held
+        // for a pairing instead (devices.rs).
+        let (_d, s) = crate::state::test_support::unlocked().await;
+        drop(guard(&s.inner).take());
         let s = Arc::new(s);
         let got = Arc::new(std::sync::Mutex::new(vec![]));
         let sink: Sink<SessionEvent> = {

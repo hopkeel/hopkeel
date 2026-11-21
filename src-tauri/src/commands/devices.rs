@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 use hopkeel_core::change::Signer;
 use hopkeel_core::crypto::{KeyStore, PendingDevice};
 use hopkeel_core::invite;
-use hopkeel_core::model::EntityId;
+use hopkeel_core::model::{EntityId, KnownHostEntry};
 use hopkeel_core::pairing::{self, Approval, Found, PairDevice, PairingCode, PairingKey};
 use hopkeel_core::store::{GitStore, VaultStore};
 use hopkeel_core::sync::transport::ApprovedSlot;
@@ -42,13 +42,29 @@ use crate::error::{AppError, Result};
 use crate::registry::{Auth, Entry, Registry};
 use crate::state::{blocking, guard, AppState, Emitter, Unlocked};
 use crate::sync_service::{round, Op};
+use hopkeel_core::vault::{DeviceChange, Vault};
 
 /// Revoke… is refused on this device with the board's reason (M3Devices A).
 pub const THIS_DEVICE: &str =
     "This is the device you're using. Revoke it from another of your devices.";
 
-fn now() -> i64 {
-    i64::from(crate::sync_service::now_secs())
+/// How long a device change waits for a vault's running sync round before reporting it.
+const ROUND_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// One vault's part of a device change: `(secrets re-encrypted, waiting)`, or None when it doesn't
+/// apply to that vault.
+type VaultChange =
+    dyn Fn(&AppState, &mut Vault, EntityId) -> Result<Option<(u32, u32)>> + Send + Sync;
+
+/// Pairing requests shown and gone (`PairingEvent`).
+pub const PAIRING_EVENT: &str = "pairing";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "type")]
+pub enum PairingEvent {
+    /// A request shown before is gone (left the remote, expired, or replaced by another find):
+    /// drop its card.
+    Withdrawn { request_id: String },
 }
 
 fn secs(t: i64) -> u32 {
@@ -97,6 +113,12 @@ struct Mine {
 pub struct Pairings {
     found: Mutex<HashMap<String, Held>>,
     mine: Mutex<Option<Mine>>,
+    /// Host keys the user accepted (and asked to save) before setup: held here, used by the
+    /// pairing's later dials, and saved into the personal vault once paired.
+    pub(crate) host_keys: Mutex<Vec<KnownHostEntry>>,
+    /// Tests move the clock.
+    #[cfg(test)]
+    pub(crate) skew: std::sync::atomic::AtomicI64,
 }
 
 impl Pairings {
@@ -105,6 +127,27 @@ impl Pairings {
         guard(&self.found).clear();
         if let Some(m) = guard(&self.mine).take() {
             remove_under(teams, &m.dir);
+        }
+    }
+
+    fn now(&self) -> i64 {
+        let t = i64::from(crate::sync_service::now_secs());
+        #[cfg(test)]
+        let t = t + self.skew.load(std::sync::atomic::Ordering::SeqCst);
+        t
+    }
+
+    /// Holds accepted host keys, one per (host, port).
+    pub(crate) fn hold_host_keys(&self, entries: Vec<KnownHostEntry>) {
+        let mut held = guard(&self.host_keys);
+        for e in entries {
+            let k = (e.host.to_ascii_lowercase(), e.port);
+            if !held
+                .iter()
+                .any(|h| (h.host.to_ascii_lowercase(), h.port) == k)
+            {
+                held.push(e);
+            }
         }
     }
 }
@@ -210,16 +253,6 @@ fn this_device(k: &PendingDevice) -> Result<PairDevice> {
     })
 }
 
-/// Vaults where this person is listed and this device may write, personal first.
-fn my_vaults(u: &Unlocked) -> Vec<EntityId> {
-    let me = u.keys.person();
-    u.vaults
-        .iter()
-        .filter(|o| !o.vault.read_only() && o.vault.policy().member(me).is_some())
-        .map(|o| o.vault.id())
-        .collect()
-}
-
 impl AppState {
     /// The personal vault's registry remote: pairing goes through it.
     fn personal_remote(&self) -> Result<(EntityId, Entry)> {
@@ -273,25 +306,134 @@ impl AppState {
         })
     }
 
-    /// Renames one of this person's devices in every vault that lists it, one commit each.
-    pub fn rename_device(&self, id: &str, name: &str) -> Result<()> {
-        let id = crate::state::parse_id(id)?;
+    /// The vaults a device change goes through, personal first: the team vaults on this computer,
+    /// then those the personal vault lists that are not (id, name, here).
+    fn targets(&self) -> Result<Vec<(EntityId, String, bool)>> {
+        let reg = Registry::load(&self.paths.registry)?;
         self.with(|u| {
-            let mut any = false;
-            for vid in my_vaults(u) {
-                let v = u.vaults.vault_mut(vid)?;
-                let me = v.policy().member(u.keys.person());
-                if me.is_some_and(|m| m.devices.iter().any(|d| d.id == id)) {
-                    v.rename_own_device(id, name)?;
-                    any = true;
+            let pid = u.vaults.personal().id();
+            let listed = u.vaults.personal().team_list()?;
+            let name_of = |id: EntityId| {
+                u.vaults
+                    .get(id)
+                    .map(|o| o.vault.name().to_owned())
+                    .or_else(|| listed.iter().find(|l| l.id == id).map(|l| l.name.clone()))
+                    .unwrap_or_default()
+            };
+            let mut out = vec![(pid, name_of(pid), true)];
+            for e in reg.vaults.iter().filter(|e| e.id != pid) {
+                out.push((e.id, name_of(e.id), true));
+            }
+            for l in &listed {
+                if !out.iter().any(|(i, ..)| *i == l.id) {
+                    out.push((l.id, l.name.clone(), false));
                 }
             }
-            if any {
-                Ok(())
-            } else {
-                Err(AppError::not_found("device"))
-            }
+            Ok(out)
         })
+    }
+
+    /// Runs `f` on vault `id` while no sync round can take it, waiting up to `ROUND_WAIT` for one
+    /// that is running.
+    async fn on_vault<T: Send + 'static>(
+        self: &Arc<Self>,
+        id: EntityId,
+        f: impl FnOnce(&AppState, &mut Unlocked) -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        let deadline = std::time::Instant::now() + ROUND_WAIT;
+        let held = loop {
+            if let Some(r) = self.sync.begin(id) {
+                break r;
+            }
+            if std::time::Instant::now() >= deadline {
+                return Err(AppError::new(
+                    "Busy",
+                    "this vault is still syncing: try again in a moment",
+                ));
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        };
+        let out = blocking(self, move |s| s.with(|u| f(s, u))).await;
+        drop(held);
+        out
+    }
+
+    /// Runs `change` on each vault this person may be in (`targets`), one at a time, each held
+    /// from sync rounds, and returns a row per vault it applied to (`change` returned Some) or
+    /// failed in. A vault not on this computer is a failed row. With `personal_first`, a failure
+    /// in the personal vault stops it and is returned.
+    async fn each_vault(
+        self: &Arc<Self>,
+        change: Arc<VaultChange>,
+        personal_first: bool,
+    ) -> Result<Vec<DeviceVaultDto>> {
+        let targets = blocking(self, |s| s.targets()).await?;
+        let mut rows = vec![];
+        for (i, (vid, name, here)) in targets.into_iter().enumerate() {
+            let row = |error: Option<String>, (secrets, waiting): (u32, u32)| DeviceVaultDto {
+                vault_id: vid.to_string(),
+                name: name.clone(),
+                secrets,
+                waiting,
+                error,
+                state: None,
+            };
+            if !here {
+                rows.push(row(
+                    Some("Not on this computer: add the vault here, then add the device from Settings › Devices".into()),
+                    (0, 0),
+                ));
+                continue;
+            }
+            let f = change.clone();
+            let res = self
+                .on_vault(vid, move |s, u| {
+                    let me = u.keys.person();
+                    let v = u.vaults.vault_mut(vid)?;
+                    if v.read_only() || v.policy().member(me).is_none() {
+                        return Ok(None);
+                    }
+                    f(s, v, me)
+                })
+                .await;
+            match res {
+                Ok(Some(n)) => rows.push(row(None, n)),
+                Ok(None) => {}
+                Err(e) if personal_first && i == 0 => return Err(e),
+                Err(e) => rows.push(row(Some(e.message), (0, 0))),
+            }
+        }
+        Ok(rows)
+    }
+
+    /// Renames one of this person's devices in every vault that lists it, one commit each; a row
+    /// per vault, an error in one never stops the others.
+    pub async fn rename_device(
+        self: &Arc<Self>,
+        id: String,
+        name: String,
+    ) -> Result<Vec<DeviceVaultDto>> {
+        let id = crate::state::parse_id(&id)?;
+        let rows = self
+            .each_vault(
+                Arc::new(move |_, v, me| {
+                    let listed = v
+                        .policy()
+                        .member(me)
+                        .is_some_and(|m| m.devices.iter().any(|d| d.id == id));
+                    if !listed {
+                        return Ok(None);
+                    }
+                    v.rename_own_device(id, &name)?;
+                    Ok(Some((0, 0)))
+                }),
+                false,
+            )
+            .await?;
+        if rows.is_empty() {
+            return Err(AppError::not_found("device"));
+        }
+        Ok(rows)
     }
 
     /// Records a committed re-encryption for its vault's next round to report.
@@ -325,66 +467,115 @@ impl AppState {
     }
 
     /// Revokes one of this person's devices: refused for this device; otherwise removed from every
-    /// vault that lists it and re-sealed there, one commit each (pushed by the next rounds).
-    /// Returns what it could read before, to rotate.
-    pub fn revoke_device(&self, emitter: Arc<dyn Emitter>, id: &str) -> Result<RevokedDto> {
-        let id = crate::state::parse_id(id)?;
-        self.with(|u| {
-            if id == u.keys.device() {
-                return Err(AppError::new("Conflict", THIS_DEVICE));
-            }
-            let mut vaults = vec![];
-            let mut rotate: Vec<RotateItemDto> = vec![];
-            for vid in my_vaults(u) {
-                let v = u.vaults.vault_mut(vid)?;
-                let Some(gone) = v
+    /// vault that lists it and re-sealed there, one commit each (pushed by the next rounds). A row
+    /// per vault (a vault it can't reach is a row with its error); what the device could read
+    /// before, to rotate, merged over every vault it was removed from, even when another failed.
+    pub async fn revoke_device(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        id: String,
+    ) -> Result<RevokedDto> {
+        let id = crate::state::parse_id(&id)?;
+        if blocking(self, move |s| s.with(|u| Ok(u.keys.device() == id))).await? {
+            return Err(AppError::new("Conflict", THIS_DEVICE));
+        }
+        let rotate: Arc<Mutex<Vec<RotateItemDto>>> = Arc::default();
+        let merged = rotate.clone();
+        let rows = self
+            .each_vault(
+                Arc::new(move |s, v, me| {
+                    let Some(gone) = v
+                        .policy()
+                        .member(me)
+                        .and_then(|m| m.devices.iter().find(|d| d.id == id))
+                        .map(|d| d.name.clone())
+                    else {
+                        return Ok(None);
+                    };
+                    let vid = v.id();
+                    let ch =
+                        v.remove_own_device(id, &progress(emitter.clone(), base(vid, &gone)))?;
+                    let mine: Vec<RotateItemDto> = ch.rotate.iter().map(Into::into).collect();
+                    let secrets = sealed(&ch);
+                    s.record_reseal(vid, &gone, secrets, v.policy().members.len(), &mine);
+                    let mut all = guard(&merged);
+                    for r in mine {
+                        if !all.iter().any(|x| x.secret == r.secret) {
+                            all.push(r);
+                        }
+                    }
+                    Ok(Some((secrets, ch.waiting)))
+                }),
+                false,
+            )
+            .await?;
+        if rows.is_empty() {
+            return Err(AppError::not_found("device"));
+        }
+        let rotate = std::mem::take(&mut *guard(&rotate));
+        Ok(RevokedDto {
+            vaults: rows,
+            rotate,
+        })
+    }
+
+    /// Adds one of this person's devices (listed in the personal vault) to vault `vault_id`,
+    /// which doesn't list it yet: Settings › Devices' retry after an Approve missed a vault.
+    pub async fn add_my_device(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+        vault_id: String,
+        device_id: String,
+    ) -> Result<DeviceVaultDto> {
+        let (vid, did) = (
+            crate::state::parse_id(&vault_id)?,
+            crate::state::parse_id(&device_id)?,
+        );
+        let device = blocking(self, move |s| {
+            s.with(|u| {
+                let d = u
+                    .vaults
+                    .personal()
                     .policy()
                     .member(u.keys.person())
-                    .and_then(|m| m.devices.iter().find(|d| d.id == id))
-                    .map(|d| d.name.clone())
-                else {
-                    continue;
-                };
-                let base = ReencryptEvent {
-                    vault_id: vid.to_string(),
-                    subject: gone.clone(),
-                    secrets: 0,
-                    people: 0,
-                    rotate: vec![],
-                    queued: false,
-                    recovered: false,
-                    kept_aside: false,
-                    phase: ReencryptPhase::Running { done: 0, total: 0 },
-                };
-                let ch = v.remove_own_device(id, &progress(emitter.clone(), base))?;
-                let secrets = n32(ch
-                    .paths
-                    .iter()
-                    .filter(|p| p.starts_with(hopkeel_core::vault::paths::SECRETS_DIR))
-                    .count());
-                let mine: Vec<RotateItemDto> = ch.rotate.iter().map(Into::into).collect();
-                let people = v.policy().members.len();
-                let name = v.name().to_owned();
-                self.record_reseal(vid, &gone, secrets, people, &mine);
-                for r in mine {
-                    if !rotate.iter().any(|x| x.secret == r.secret) {
-                        rotate.push(r);
-                    }
-                }
-                vaults.push(DeviceVaultDto {
-                    vault_id: vid.to_string(),
-                    name,
-                    secrets,
-                    waiting: ch.waiting,
-                    error: None,
-                    state: None,
-                });
-            }
-            if vaults.is_empty() {
-                return Err(AppError::not_found("device"));
-            }
-            Ok(RevokedDto { vaults, rotate })
+                    .and_then(|m| m.devices.iter().find(|d| d.id == did))
+                    .cloned()
+                    .ok_or_else(|| AppError::not_found("device"))?;
+                Ok(PairDevice {
+                    id: d.id,
+                    name: d.name,
+                    os: "unknown".into(),
+                    age: d.age,
+                    ssh: d.ssh,
+                })
+            })
         })
+        .await?;
+        self.on_vault(vid, move |s, u| {
+            let me = u.keys.person();
+            let v = u.vaults.vault_mut(vid)?;
+            if v.policy()
+                .member(me)
+                .is_some_and(|m| m.devices.iter().any(|d| d.id == did))
+            {
+                return Err(AppError::new(
+                    "Conflict",
+                    "this vault already lists that device",
+                ));
+            }
+            let ch = v.add_own_device(&device, &progress(emitter, base(vid, &device.name)))?;
+            let secrets = sealed(&ch);
+            s.record_reseal(vid, &device.name, secrets, v.policy().members.len(), &[]);
+            Ok(DeviceVaultDto {
+                vault_id: vid.to_string(),
+                name: v.name().to_owned(),
+                secrets,
+                waiting: ch.waiting,
+                error: None,
+                state: None,
+            })
+        })
+        .await
     }
 
     /// Existing device: the pairing requests on the personal vault's remote that `code` checks,
@@ -398,6 +589,7 @@ impl AppState {
         let code = PairingCode::parse(&code)?;
         let (pid, e) = blocking(self, |s| s.personal_remote()).await?;
         let signin = self.signin_of(&e.auth).await?;
+        let tell = emitter.clone();
         let ctx = self
             .transport(
                 emitter,
@@ -414,7 +606,7 @@ impl AppState {
             let remote = GitRemote::new(ctx);
             let mut store = GitStore::open(&s.paths.vault)?;
             let refs = remote.fetch_refs(&mut store, pairing::PAIRING_PREFIX)?;
-            let t = now();
+            let t = s.pairings.now();
             let mut out = vec![];
             // Replaces what an earlier code found: its requests and key don't linger.
             let mut found = HashMap::new();
@@ -462,70 +654,14 @@ impl AppState {
                     Found::Ignore => {}
                 }
             }
-            *guard(&s.pairings.found) = found;
+            let old = std::mem::replace(&mut *guard(&s.pairings.found), found);
+            let now_found = guard(&s.pairings.found);
+            for id in old.into_keys().filter(|id| !now_found.contains_key(id)) {
+                tell.pairing(&PairingEvent::Withdrawn { request_id: id });
+            }
             Ok(out)
         })
         .await
-    }
-
-    /// Adds `device` to this person's devices in every vault they belong to, one commit each with
-    /// its re-encryption; a vault that already lists it is left as it is. The personal vault must
-    /// take it; a team vault that refuses is reported. Returns the personal vault's id.
-    fn add_device_everywhere(
-        &self,
-        emitter: Arc<dyn Emitter>,
-        device: &PairDevice,
-    ) -> Result<(EntityId, Vec<DeviceVaultDto>)> {
-        self.with(|u| {
-            let pid = u.vaults.personal().id();
-            let me = u.keys.person();
-            let mut out = vec![];
-            for vid in my_vaults(u) {
-                let v = u.vaults.vault_mut(vid)?;
-                let name = v.name().to_owned();
-                let has = v
-                    .policy()
-                    .member(me)
-                    .is_some_and(|m| m.devices.iter().any(|d| d.id == device.id));
-                let mut row = DeviceVaultDto {
-                    vault_id: vid.to_string(),
-                    name,
-                    secrets: 0,
-                    waiting: 0,
-                    error: None,
-                    state: None,
-                };
-                if !has {
-                    let base = ReencryptEvent {
-                        vault_id: vid.to_string(),
-                        subject: device.name.clone(),
-                        secrets: 0,
-                        people: 0,
-                        rotate: vec![],
-                        queued: false,
-                        recovered: false,
-                        kept_aside: false,
-                        phase: ReencryptPhase::Running { done: 0, total: 0 },
-                    };
-                    match v.add_own_device(device, &progress(emitter.clone(), base)) {
-                        Ok(ch) => {
-                            row.secrets = n32(ch
-                                .paths
-                                .iter()
-                                .filter(|p| p.starts_with(hopkeel_core::vault::paths::SECRETS_DIR))
-                                .count());
-                            row.waiting = ch.waiting;
-                            let people = v.policy().members.len();
-                            self.record_reseal(vid, &device.name, row.secrets, people, &[]);
-                        }
-                        Err(e) if vid == pid => return Err(e.into()),
-                        Err(e) => row.error = Some(AppError::from(e).message),
-                    }
-                }
-                out.push(row);
-            }
-            Ok((pid, out))
-        })
     }
 
     /// Approves the request `request_id` showing `digest` (what the user compared the words of).
@@ -556,28 +692,57 @@ impl AppState {
                 "this request changed since it was shown: look at it again",
             ));
         }
-        let fresh = matches!(
-            pairing::match_request(&held.name, &held.bytes, &held.key, now()),
-            Found::Match(r) if r.device == held.device
-        );
-        if !fresh {
+        // Expiry, checked again right before the commits.
+        let time =
+            match pairing::match_request(&held.name, &held.bytes, &held.key, self.pairings.now()) {
+                Found::Match(r) if r.device == held.device => Some(r.time),
+                _ => None,
+            };
+        let Some(time) = time else {
+            emitter.pairing(&PairingEvent::Withdrawn { request_id });
             return Err(AppError::new(
                 "Conflict",
                 "this pairing request has expired: start again on the new device",
             ));
-        }
+        };
+        let deadline = time.saturating_add(pairing::EXPIRY_SECS);
         let device = held.device.clone();
         let em = emitter.clone();
-        let added = blocking(self, move |s| s.add_device_everywhere(em, &device)).await;
-        let (pid, mut vaults) = match added {
+        let added = self
+            .each_vault(
+                Arc::new(move |s, v, me| {
+                    if s.pairings.now() >= deadline {
+                        return Err(AppError::new(
+                            "Conflict",
+                            "this pairing request has expired: start again on the new device",
+                        ));
+                    }
+                    if v.policy()
+                        .member(me)
+                        .is_some_and(|m| m.devices.iter().any(|d| d.id == device.id))
+                    {
+                        return Ok(Some((0, 0)));
+                    }
+                    let vid = v.id();
+                    let ch =
+                        v.add_own_device(&device, &progress(em.clone(), base(vid, &device.name)))?;
+                    let secrets = sealed(&ch);
+                    s.record_reseal(vid, &device.name, secrets, v.policy().members.len(), &[]);
+                    Ok(Some((secrets, ch.waiting)))
+                }),
+                true,
+            )
+            .await;
+        let mut vaults = match added {
             Ok(x) => x,
             Err(e) => {
                 put_back(self, held);
                 return Err(e);
             }
         };
+        let pid = blocking(self, |s| s.with(|u| Ok(u.vaults.personal().id()))).await?;
         let mut approved = false;
-        for row in &mut vaults {
+        for row in vaults.iter_mut().filter(|r| r.error.is_none()) {
             let Ok(id) = crate::state::parse_id(&row.vault_id) else {
                 continue;
             };
@@ -612,10 +777,20 @@ impl AppState {
             .await?;
         let (name, req, key) = (h.name.clone(), h.bytes.clone(), h.key.clone());
         blocking(self, move |s| {
+            // The name this device's vaults call it now (Rename), else the key store's.
             let (me, fingerprint) = s.with(|u| {
+                let k = &u.keys;
+                let named = u
+                    .vaults
+                    .personal()
+                    .policy()
+                    .member(k.person())
+                    .and_then(|m| m.devices.iter().find(|d| d.id == k.device()))
+                    .map(|d| d.name.clone())
+                    .filter(|n| !n.is_empty());
                 Ok((
-                    u.keys.device_name().to_owned(),
-                    u.keys.public_key().fingerprint(HashAlg::Sha256).to_string(),
+                    named.unwrap_or_else(|| k.device_name().to_owned()),
+                    k.public_key().fingerprint(HashAlg::Sha256).to_string(),
                 ))
             })?;
             let bytes = pairing::approval(&key, &req, &me, &fingerprint)?;
@@ -649,6 +824,8 @@ impl AppState {
             ));
         }
         let (url, signin, ca) = check_form(form)?;
+        // Host key confirms work before setup (the keys are held, see `hold_host_keys`).
+        guard(&self.prompts).open = true;
         if matches!(signin, Signin::Identity(_)) {
             return Err(AppError::invalid(
                 "a new device signs in with the ssh agent, a token or the credential helper",
@@ -672,13 +849,13 @@ impl AppState {
             .teams
             .join(format!("pending-{}", EntityId::new()));
         let d = dir.clone();
-        let res = blocking(self, move |_| {
+        let res = blocking(self, move |s| {
             let remote = GitRemote::new(ctx);
             let cloned = engine::clone_remote(&remote, &d, Some(&pending.public_key()))?;
             let code = PairingCode::generate();
             // scrypt: on the blocking pool (RS-11).
             let key = code.key()?;
-            let (name, bytes) = pairing::request(&this_device(&pending)?, &key, now())?;
+            let (name, bytes) = pairing::request(&this_device(&pending)?, &key, s.pairings.now())?;
             remote.push_ref(&cloned.store, &name, &bytes)?;
             Ok((pending, cloned.vault, code, key, name, bytes))
         })
@@ -690,7 +867,7 @@ impl AppState {
                 return Err(e);
             }
         };
-        let expires = now().saturating_add(pairing::EXPIRY_SECS);
+        let expires = self.pairings.now().saturating_add(pairing::EXPIRY_SECS);
         let out = PairingStartedDto {
             code: code.shown().expose_secret().to_owned(),
             words: pairing::words(&code, &bytes)
@@ -740,7 +917,7 @@ impl AppState {
                 m.expires,
             )
         };
-        if now() >= expires {
+        if self.pairings.now() >= expires {
             self.drop_pairing(&request);
             return Ok(PairingStatusDto::Expired);
         }
@@ -789,6 +966,7 @@ impl AppState {
             if let Some(m) = mine.take() {
                 remove_under(&self.paths.teams, &m.dir);
             }
+            guard(&self.pairings.host_keys).clear();
         }
     }
 
@@ -869,8 +1047,9 @@ impl AppState {
                     ))
                 })?;
             // The reverse check: added by exactly the device the user confirmed.
-            let (person, recovery) = pairing::approved_in(&store, &head, me, &me_key, &approver)
-                .map_err(|e| pin_failed(e.into()))?;
+            let (person, recovery) =
+                pairing::approved_in(&store, vault, &head, me, &me_key, &approver)
+                    .map_err(|e| pin_failed(e.into()))?;
             Ok((trust, person, recovery))
         })
         .await?;
@@ -909,55 +1088,100 @@ impl AppState {
             remove_under(&self.paths.teams, &dir);
             return Err(AppError::new("Conflict", "Hopkeel is already set up"));
         }
-        // A vault a failed setup left behind is kept aside, never overwritten.
-        if self.paths.vault.exists() {
-            let aside = self
-                .paths
-                .teams
-                .join(format!("personal-before-pairing-{}", EntityId::new()));
+        let vid = trust.vault;
+        // A vault a failed setup left behind is kept aside, and put back if this fails.
+        let aside = self
+            .paths
+            .teams
+            .join(format!("personal-before-pairing-{}", EntityId::new()));
+        let had = self.paths.vault.exists();
+        if had {
             std::fs::rename(&self.paths.vault, &aside)?;
         }
-        std::fs::rename(&dir, &self.paths.vault)?;
-        let new_keys = match KeyStore::create_paired(&self.paths.keys, pending, person, recovery) {
-            Ok(k) => k,
-            Err(e) => {
-                remove_under(&self.paths.teams, &self.paths.vault);
-                return Err(e.into());
+        let undo = |placed: bool| {
+            remove_under(
+                &self.paths.teams,
+                if placed { &self.paths.vault } else { &dir },
+            );
+            if had {
+                let _ = std::fs::rename(&aside, &self.paths.vault);
+            }
+            let _ = std::fs::remove_file(self.paths.trust.join(format!("{vid}.toml")));
+            if let Ok(mut reg) = Registry::load(&self.paths.registry) {
+                if reg.get(vid).is_some() {
+                    reg.vaults.retain(|e| e.id != vid);
+                    let _ = reg.save(&self.paths.registry);
+                }
             }
         };
-        trust.save(&self.paths.trust)?;
+        if let Err(e) = std::fs::rename(&dir, &self.paths.vault) {
+            undo(false);
+            return Err(e.into());
+        }
+        // Trust and the registry entry first: `device.age` is the commit point. A token is sealed
+        // into the vault, which needs the key store: its entry is written after.
+        let entry = |auth: Auth| Entry {
+            id: vid,
+            path: self.paths.vault.clone(),
+            url: url.clone(),
+            auth,
+            ca_pem: ca.clone(),
+            paused: false,
+            joining: None,
+        };
+        let early = match &signin {
+            Signin::Agent => Some(Auth::Agent),
+            Signin::Identity(id) => Some(Auth::Identity { id: *id }),
+            Signin::CredentialHelper => Some(Auth::CredentialHelper),
+            Signin::Token(_) => None,
+        };
+        let saved = trust
+            .save(&self.paths.trust)
+            .map_err(AppError::from)
+            .and_then(|()| {
+                if let Some(auth) = early.clone() {
+                    let mut reg = Registry::load(&self.paths.registry)?;
+                    reg.vaults.retain(|e| e.id != vid);
+                    reg.vaults.push(entry(auth));
+                    reg.save(&self.paths.registry)?;
+                }
+                Ok(())
+            });
+        let new_keys = saved.and_then(|()| {
+            Ok(KeyStore::create_paired(
+                &self.paths.keys,
+                pending,
+                person,
+                recovery,
+            )?)
+        });
+        let new_keys = match new_keys {
+            Ok(k) => k,
+            Err(e) => {
+                undo(true);
+                return Err(e);
+            }
+        };
         self.reopen(Arc::new(new_keys))?;
         self.with(|u| {
             let keys = u.keys.clone();
-            let o = u.vaults.get_mut(trust.vault).ok_or_else(|| {
+            let o = u.vaults.get_mut(vid).ok_or_else(|| {
                 AppError::new("Conflict", "the paired vault is not the personal one")
             })?;
-            let auth = match &signin {
-                Signin::Agent => Auth::Agent,
-                Signin::Identity(id) => Auth::Identity { id: *id },
-                Signin::CredentialHelper => Auth::CredentialHelper,
-                Signin::Token(t) => {
-                    let r = [keys.device_recipient(), keys.recovery_recipient()];
-                    Auth::Token {
-                        secret: o.vault.put_secret(t.clone(), &r)?.0,
-                    }
-                }
-            };
-            let mut reg = Registry::load(&self.paths.registry)?;
-            reg.vaults.retain(|e| e.id != trust.vault);
-            reg.vaults.push(Entry {
-                id: trust.vault,
-                path: self.paths.vault.clone(),
-                url,
-                auth,
-                ca_pem: ca,
-                paused: false,
-                joining: None,
-            });
-            reg.save(&self.paths.registry)?;
+            if let Signin::Token(t) = &signin {
+                let r = [keys.device_recipient(), keys.recovery_recipient()];
+                let secret = o.vault.put_secret(t.clone(), &r)?.0;
+                let mut reg = Registry::load(&self.paths.registry)?;
+                reg.vaults.retain(|e| e.id != vid);
+                reg.vaults.push(entry(Auth::Token { secret }));
+                reg.save(&self.paths.registry)?;
+            }
             o.trust = Some(trust);
             Ok(())
-        })
+        })?;
+        // Host keys the user accepted while pairing: no second confirm after setup.
+        let held = std::mem::take(&mut *guard(&self.pairings.host_keys));
+        self.persist_host_keys(held)
     }
 
     /// Team vaults the personal vault lists (M3-R13) that are not on this computer.
@@ -982,6 +1206,7 @@ impl AppState {
     /// New device: stops pairing; the request is deleted from the remote when it can be.
     pub async fn cancel_pairing(self: &Arc<Self>, emitter: Arc<dyn Emitter>) -> Result<()> {
         let Some(m) = guard(&self.pairings.mine).take() else {
+            guard(&self.pairings.host_keys).clear();
             return Ok(());
         };
         if let Ok(ctx) = self
@@ -992,8 +1217,32 @@ impl AppState {
             let _ = blocking(self, move |_| Ok(GitRemote::new(ctx).delete_ref(&name)?)).await;
         }
         remove_under(&self.paths.teams, &m.dir);
+        guard(&self.pairings.host_keys).clear();
         Ok(())
     }
+}
+
+fn base(vault: EntityId, subject: &str) -> ReencryptEvent {
+    ReencryptEvent {
+        vault_id: vault.to_string(),
+        subject: subject.to_owned(),
+        secrets: 0,
+        people: 0,
+        rotate: vec![],
+        queued: false,
+        recovered: false,
+        kept_aside: false,
+        phase: ReencryptPhase::Running { done: 0, total: 0 },
+    }
+}
+
+/// Secrets a device change re-encrypted.
+fn sealed(ch: &DeviceChange) -> u32 {
+    n32(ch
+        .paths
+        .iter()
+        .filter(|p| p.starts_with(hopkeel_core::vault::paths::SECRETS_DIR))
+        .count())
 }
 
 #[tauri::command]
@@ -1008,8 +1257,8 @@ pub async fn rename_device(
     state: State<'_, Arc<AppState>>,
     id: String,
     name: String,
-) -> Result<()> {
-    blocking(state.inner(), move |s| s.rename_device(&id, &name)).await
+) -> Result<Vec<DeviceVaultDto>> {
+    state.rename_device(id, name).await
 }
 
 /// Revokes one of this person's devices (never this one); returns what to rotate.
@@ -1021,7 +1270,7 @@ pub async fn revoke_device(
     id: String,
 ) -> Result<RevokedDto> {
     let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
-    blocking(state.inner(), move |s| s.revoke_device(emitter, &id)).await
+    state.revoke_device(emitter, id).await
 }
 
 /// New device, from the start screen: make device keys (no recovery key), clone the personal
@@ -1103,6 +1352,19 @@ pub async fn approve_pairing(
 #[specta::specta]
 pub async fn listed_team_vaults(state: State<'_, Arc<AppState>>) -> Result<Vec<ListedVaultDto>> {
     blocking(state.inner(), |s| s.listed_team_vaults()).await
+}
+
+/// Adds one of this person's devices to a vault that doesn't list it (an Approve missed it).
+#[tauri::command]
+#[specta::specta]
+pub async fn add_my_device(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    device_id: String,
+) -> Result<DeviceVaultDto> {
+    let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
+    state.add_my_device(emitter, vault_id, device_id).await
 }
 
 #[cfg(test)]
@@ -1597,7 +1859,8 @@ mod tests {
         assert_eq!(ben_row.devices, 2);
         // Ben revokes the phone: the same rule, and the push goes through.
         let r = ben
-            .revoke_device(emitter(), &phone_dev.to_string())
+            .revoke_device(emitter(), phone_dev.to_string())
+            .await
             .unwrap();
         let team = r.vaults.iter().find(|v| v.vault_id == t.id).unwrap();
         assert_eq!(team.waiting, 1, "{team:?}");
@@ -1699,8 +1962,12 @@ mod tests {
         let code = PairingCode::generate();
         let key = code.key().unwrap();
         let dev = PendingDevice::new_with_work_factor(&SecretString::from("p"), "old", 1).unwrap();
-        let (name, bytes) =
-            pairing::request(&this_device(&dev).unwrap(), &key, now() - 601).unwrap();
+        let (name, bytes) = pairing::request(
+            &this_device(&dev).unwrap(),
+            &key,
+            i64::from(crate::sync_service::now_secs()) - 601,
+        )
+        .unwrap();
         let approved = pairing::approval(&key, &bytes, "x", &fp_of(&w.a)).unwrap();
         let ctx = hopkeel_core::sync::transport::TransportCtx {
             url: hopkeel_core::sync::transport::RemoteUrl::parse(&w.purl).unwrap(),
@@ -1734,13 +2001,14 @@ mod tests {
     async fn cannot_revoke_this_device() {
         let (_d, a) = app().await;
         let me = keys(&a).device().to_string();
-        let e = a.revoke_device(emitter(), &me).unwrap_err();
+        let e = a.revoke_device(emitter(), me).await.unwrap_err();
         assert_eq!(
             (e.kind.as_str(), e.message.as_str()),
             ("Conflict", THIS_DEVICE)
         );
         let e = a
-            .revoke_device(emitter(), &EntityId::new().to_string())
+            .revoke_device(emitter(), EntityId::new().to_string())
+            .await
             .unwrap_err();
         assert_eq!(e.kind, "NotFound");
     }
@@ -1754,7 +2022,11 @@ mod tests {
         let b_dev = keys(&w.b).device();
         let team_dir = w.a.paths.teams.join(&w.tid);
         let before = (commits(&w.a.paths.vault), commits(&team_dir));
-        w.a.rename_device(&b_dev.to_string(), "Old phone").unwrap();
+        let rows =
+            w.a.rename_device(b_dev.to_string(), "Old phone".into())
+                .await
+                .unwrap();
+        assert!(rows.iter().all(|r| r.error.is_none()), "{rows:?}");
         assert_eq!(
             (commits(&w.a.paths.vault), commits(&team_dir)),
             (before.0 + 1, before.1 + 1)
@@ -1765,7 +2037,10 @@ mod tests {
             .unwrap()
             .iter()
             .any(|d| d.name == "Old phone" && !d.this));
-        let r = w.a.revoke_device(emitter(), &b_dev.to_string()).unwrap();
+        let r =
+            w.a.revoke_device(emitter(), b_dev.to_string())
+                .await
+                .unwrap();
         assert_eq!(r.vaults.len(), 2, "{r:?}");
         assert!(
             r.rotate.iter().any(|x| x.secret == w.secret.to_string()),
@@ -1787,7 +2062,366 @@ mod tests {
             })
             .unwrap();
         assert!(!open(newer));
-        let e = w.a.rename_device(&b_dev.to_string(), "x").unwrap_err();
+        let e =
+            w.a.rename_device(b_dev.to_string(), "x".into())
+                .await
+                .unwrap_err();
         assert_eq!(e.kind, "NotFound");
+    }
+
+    /// Records pairing events.
+    #[derive(Default)]
+    struct Rec(Mutex<Vec<PairingEvent>>);
+
+    impl Emitter for Rec {
+        fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
+        fn pairing(&self, e: &PairingEvent) {
+            guard(&self.0).push(e.clone());
+        }
+    }
+
+    /// Pushes `bytes` to ref `name` on the remote at `url` (what a git host can do).
+    async fn push_raw(url: &str, store_dir: PathBuf, name: String, bytes: Vec<u8>) {
+        let ctx = hopkeel_core::sync::transport::TransportCtx {
+            url: hopkeel_core::sync::transport::RemoteUrl::parse(url).unwrap(),
+            ssh: None,
+            https: None,
+            rt: tokio::runtime::Handle::current(),
+        };
+        tokio::task::spawn_blocking(move || {
+            GitRemote::new(ctx)
+                .push_ref(&GitStore::open(&store_dir).unwrap(), &name, &bytes)
+                .unwrap()
+        })
+        .await
+        .unwrap();
+    }
+
+    /// Lists a team vault in Ana's personal vault that is not on this computer.
+    fn list_elsewhere(a: &AppState) -> String {
+        let id = EntityId::new();
+        a.with(|u| {
+            let mut l = u.vaults.personal().team_list()?;
+            l.push(hopkeel_core::vault::TeamListing {
+                id,
+                name: "Ops".into(),
+                url: "ssh://git@git.example.com/ops.git".into(),
+                auth_kind: "agent".into(),
+                ca_pem: None,
+            });
+            u.vaults.personal_mut().put_team_list(&l)?;
+            Ok(())
+        })
+        .unwrap();
+        id.to_string()
+    }
+
+    /// The approval names a device that never added this one: the reverse check stops the new
+    /// device, and nothing is written.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_reverse_check_writes_nothing() {
+        let w = world().await;
+        let (_, req) = found(&w).await;
+        w.a.approve_pairing(emitter(), req.request_id, req.digest, true)
+            .await
+            .unwrap();
+        // The host holds the request; suppose it also learned the code: it rewrites the approval
+        // to name its own key.
+        let (key, bytes, request) = {
+            let m = guard(&w.b.pairings.mine);
+            let m = m.as_ref().unwrap();
+            (m.key.clone(), m.bytes.clone(), m.request.clone())
+        };
+        let evil = PendingDevice::new_with_work_factor(&SecretString::from("p"), "evil", 1)
+            .unwrap()
+            .public_key()
+            .fingerprint(HashAlg::Sha256)
+            .to_string();
+        let forged = pairing::approval(&key, &bytes, "work", &evil).unwrap();
+        push_raw(
+            &w.purl,
+            w.a.paths.vault.clone(),
+            pairing::approved_ref(&request),
+            forged,
+        )
+        .await;
+        assert!(matches!(
+            w.b.pairing_status(emitter()).await.unwrap(),
+            PairingStatusDto::Approved { fingerprint, .. } if fingerprint == evil
+        ));
+        let e =
+            w.b.confirm_pairing(emitter(), evil, true)
+                .await
+                .unwrap_err();
+        assert_eq!(e.kind, "PinMismatch", "{e:?}");
+        assert_eq!(w.b.app_status(), AppStatus::Setup);
+        assert!(!w.b.paths.vault.exists());
+        assert!(!w.b.paths.registry.exists());
+        assert_eq!(
+            std::fs::read_dir(&w.b.paths.trust).map_or(0, |d| d.count()),
+            0
+        );
+    }
+
+    /// Approve waits for a vault that is out for a round, and reports a vault it can't reach
+    /// (listed by the personal vault, not on this computer) as a row. `add_my_device` adds an own
+    /// device to a vault that doesn't list it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn approve_reports_unreachable_vaults_and_add_my_device_retries() {
+        let w = world().await;
+        let ops = list_elsewhere(&w.a);
+        let (_, req) = found(&w).await;
+        let tid = crate::state::parse_id(&w.tid).unwrap();
+        let busy = w.a.sync.begin(tid).unwrap();
+        let release = tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            drop(busy);
+        });
+        let done =
+            w.a.approve_pairing(emitter(), req.request_id, req.digest, true)
+                .await
+                .unwrap();
+        release.await.unwrap();
+        let row = |id: &str| done.vaults.iter().find(|v| v.vault_id == id).unwrap();
+        assert_eq!(row(&w.tid).error, None, "waited for its round: {done:?}");
+        assert!(row(&ops).error.is_some(), "{done:?}");
+        assert_eq!(row(&ops).name, "Ops");
+        assert!(done.approved);
+        let b_dev = pending(&w.b).0.to_string();
+        // A new team vault of Ana's doesn't list the device; Settings › Devices adds it.
+        let (_r2, url2) = bare();
+        let v2 =
+            w.a.create_team_vault(emitter(), "Ops2".into(), form(&url2))
+                .await
+                .unwrap();
+        let r =
+            w.a.add_my_device(emitter(), v2.id.clone(), b_dev.clone())
+                .await
+                .unwrap();
+        assert_eq!(r.error, None, "{r:?}");
+        let n =
+            w.a.list_members(&v2.id)
+                .unwrap()
+                .members
+                .into_iter()
+                .find(|m| m.you)
+                .unwrap()
+                .devices;
+        assert_eq!(n, 2);
+        let e =
+            w.a.add_my_device(emitter(), v2.id.clone(), b_dev)
+                .await
+                .unwrap_err();
+        assert_eq!(e.kind, "Conflict");
+        let e =
+            w.a.add_my_device(emitter(), v2.id, EntityId::new().to_string())
+                .await
+                .unwrap_err();
+        assert_eq!(e.kind, "NotFound");
+    }
+
+    /// Rename and revoke report every vault as a row; a vault they can't reach is a row with an
+    /// error, and revoke still returns the merged rotation list.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn rename_and_revoke_report_rows_and_keep_the_rotation_list_on_partial_failure() {
+        let w = world().await;
+        paired(&w).await;
+        let ops = list_elsewhere(&w.a);
+        let b_dev = keys(&w.b).device().to_string();
+        let rows =
+            w.a.rename_device(b_dev.clone(), "Old".into())
+                .await
+                .unwrap();
+        let ops_row = rows.iter().find(|r| r.vault_id == ops).unwrap();
+        assert!(ops_row.error.is_some());
+        assert_eq!(
+            rows.iter().filter(|r| r.error.is_none()).count(),
+            2,
+            "{rows:?}"
+        );
+        let r = w.a.revoke_device(emitter(), b_dev).await.unwrap();
+        assert!(r
+            .vaults
+            .iter()
+            .any(|v| v.vault_id == ops && v.error.is_some()));
+        assert_eq!(r.vaults.iter().filter(|v| v.error.is_none()).count(), 2);
+        assert!(r.rotate.iter().any(|x| x.secret == w.secret.to_string()));
+    }
+
+    /// A host key the user accepted before setup is held in memory, and saved into the personal
+    /// vault when pairing completes (no second prompt after setup).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_host_key_accepted_while_pairing_is_saved_into_the_personal_vault() {
+        let w = world().await;
+        let k = PendingDevice::new_with_work_factor(&SecretString::from("p"), "h", 1).unwrap();
+        let entry = hopkeel_core::model::KnownHostEntry {
+            id: EntityId::new(),
+            slug: String::new(),
+            host: "git.example.com".into(),
+            port: 22,
+            key_type: "ssh-ed25519".into(),
+            public_key: k.public_key().to_openssh().unwrap(),
+        };
+        w.b.persist_host_keys(vec![entry]).unwrap();
+        assert_eq!(
+            guard(&w.b.pairings.host_keys).len(),
+            1,
+            "held, nothing written"
+        );
+        paired(&w).await;
+        let saved =
+            w.b.list_known_hosts()
+                .unwrap()
+                .iter()
+                .any(|h| h.host == "git.example.com");
+        assert!(saved);
+        assert!(guard(&w.b.pairings.host_keys).is_empty());
+    }
+
+    /// The key store can't be written: the clone goes, a vault left by a failed setup is put
+    /// back, and no trust or registry entry stays. The device is at the start screen.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_key_store_write_rolls_the_pairing_back() {
+        let w = world().await;
+        std::fs::create_dir_all(&w.b.paths.vault).unwrap();
+        std::fs::write(w.b.paths.vault.join("leftover"), b"x").unwrap();
+        std::fs::create_dir_all(w.b.paths.keys.parent().unwrap()).unwrap();
+        std::fs::write(&w.b.paths.keys, b"not a directory").unwrap();
+        let (_, req) = found(&w).await;
+        w.a.approve_pairing(emitter(), req.request_id, req.digest, true)
+            .await
+            .unwrap();
+        let PairingStatusDto::Approved { fingerprint, .. } =
+            w.b.pairing_status(emitter()).await.unwrap()
+        else {
+            panic!("approved");
+        };
+        assert!(w
+            .b
+            .confirm_pairing(emitter(), fingerprint, true)
+            .await
+            .is_err());
+        assert_eq!(w.b.app_status(), AppStatus::Setup);
+        assert!(w.b.paths.vault.join("leftover").exists(), "put back");
+        assert!(
+            !w.b.paths.vault.join(".hopkeel").exists(),
+            "the clone is gone"
+        );
+        assert!(Registry::load(&w.b.paths.registry)
+            .unwrap()
+            .vaults
+            .is_empty());
+        assert_eq!(
+            std::fs::read_dir(&w.b.paths.trust).map_or(0, |d| d.count()),
+            0
+        );
+        let left = std::fs::read_dir(&w.b.paths.teams)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name() != "personal")
+            .count();
+        assert_eq!(left, 0, "nothing else under vaults/");
+    }
+
+    /// Expiry is checked again right before the commits.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn approve_refuses_a_request_that_expired_since_it_was_found() {
+        let w = world().await;
+        let (_, req) = found(&w).await;
+        let before = commits(&w.a.paths.vault);
+        w.a.pairings.skew.store(
+            pairing::EXPIRY_SECS + 1,
+            std::sync::atomic::Ordering::SeqCst,
+        );
+        let rec = Arc::new(Rec::default());
+        let e =
+            w.a.approve_pairing(rec.clone(), req.request_id.clone(), req.digest, true)
+                .await
+                .unwrap_err();
+        assert_eq!(e.kind, "Conflict");
+        assert!(e.message.contains("expired"), "{e:?}");
+        assert_eq!(commits(&w.a.paths.vault), before);
+        assert_eq!(
+            guard(&rec.0).clone(),
+            vec![PairingEvent::Withdrawn {
+                request_id: req.request_id
+            }]
+        );
+    }
+
+    /// The approval names the approving device as its vaults call it now.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_approval_uses_the_devices_current_name() {
+        let w = world().await;
+        let me = keys(&w.a).device().to_string();
+        w.a.rename_device(me, "Work laptop".into()).await.unwrap();
+        let (_, req) = found(&w).await;
+        w.a.approve_pairing(emitter(), req.request_id, req.digest, true)
+            .await
+            .unwrap();
+        assert!(matches!(
+            w.b.pairing_status(emitter()).await.unwrap(),
+            PairingStatusDto::Approved { name, .. } if name == "Work laptop"
+        ));
+    }
+
+    /// A request shown before and gone at the next find is withdrawn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_request_gone_from_the_remote_is_withdrawn() {
+        let w = world().await;
+        let (started, req) = found(&w).await;
+        let name = format!("{}{}/request", pairing::PAIRING_PREFIX, req.request_id);
+        git(std::path::Path::new(&w.purl), &["update-ref", "-d", &name]);
+        let rec = Arc::new(Rec::default());
+        assert!(w
+            .a
+            .find_pairing(rec.clone(), started.code)
+            .await
+            .unwrap()
+            .is_empty());
+        assert_eq!(
+            guard(&rec.0).clone(),
+            vec![PairingEvent::Withdrawn {
+                request_id: req.request_id.clone()
+            }]
+        );
+        let e =
+            w.a.approve_pairing(emitter(), req.request_id, req.digest, true)
+                .await
+                .unwrap_err();
+        assert_eq!(e.kind, "NotFound");
+    }
+
+    /// Before setup an ssh remote asks to confirm its host key once (`HOPKEEL_IT=1`): the key is
+    /// held in memory, and the next dial doesn't ask again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pre_setup_ssh_host_key_is_confirmed_once_and_held() {
+        use crate::commands::session::tests::{live, AutoAnswer};
+        if !live() {
+            return;
+        }
+        let (_d, b) = fresh();
+        let auto = Arc::new(AutoAnswer {
+            pending: b.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let url = "ssh://git@127.0.0.1:2201/home/git/none.git";
+        for _ in 0..2 {
+            // No agent key the server takes: each start fails after the host key step.
+            let _ = b
+                .start_pairing(auto.clone(), PASS.into(), "b".into(), form(url))
+                .await;
+        }
+        assert_eq!(
+            auto.host_key_prompts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        let held = guard(&b.pairings.host_keys).clone();
+        assert!(
+            held.iter().any(|h| h.host == "127.0.0.1" && h.port == 2201),
+            "{held:?}"
+        );
+        assert_eq!(b.app_status(), AppStatus::Setup);
     }
 }

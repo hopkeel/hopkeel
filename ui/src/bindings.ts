@@ -239,7 +239,7 @@ export const commands = {
 	 */
 	joinVault: (invite: string, auth: AuthDto, token: string | null, options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto>("join_vault", { invite, auth, token }, options),
 	listDevices: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceDto[]>("list_devices", undefined, options),
-	renameDevice: (id: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_device", { id, name }, options),
+	renameDevice: (id: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<DeviceVaultDto[]>("rename_device", { id, name }, options),
 	/**  Revokes one of this person's devices (never this one); returns what to rotate. */
 	revokeDevice: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<RevokedDto>("revoke_device", { id }, options),
 	/**
@@ -256,6 +256,8 @@ export const commands = {
 	/**  Existing device: approve the request whose words the user compared. */
 	approvePairing: (requestId: string, digest: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PairingApprovedDto>("approve_pairing", { requestId, digest, confirm }, options),
 	listedTeamVaults: (options?: InvokeOptions) => __TAURI_INVOKE<ListedVaultDto[]>("listed_team_vaults", undefined, options),
+	/**  Adds one of this person's devices to a vault that doesn't list it (an Approve missed it). */
+	addMyDevice: (vaultId: string, deviceId: string, options?: InvokeOptions) => __TAURI_INVOKE<DeviceVaultDto>("add_my_device", { vaultId, deviceId }, options),
 	/**  The pending `hopkeel://` link, resolved (`Locked` while locked: it waits). */
 	pendingDeepLink: (options?: InvokeOptions) => __TAURI_INVOKE<DeepLinkDto | null>("pending_deep_link", undefined, options),
 };
@@ -264,6 +266,8 @@ export const commands = {
 export const JOIN_EVENT = "join-request" as const;
 
 export const LINK_EVENT = "deep-link" as const;
+
+export const PAIRING_EVENT = "pairing" as const;
 
 export const PROMPT_EVENT = "prompt" as const;
 
@@ -890,6 +894,13 @@ export type PairingApprovedDto = {
 	/**  The approval is on the remote (the personal vault's push landed): the new device can go on. */
 	approved: boolean,
 };
+
+export type PairingEvent = 
+/**
+ *  A request shown before is gone (left the remote, expired, or replaced by another find):
+ *  drop its card.
+ */
+{ type: "Withdrawn"; request_id: string };
 
 /**  What Approve compares: the new device and the six words. */
 export type PairingRequestDto = {

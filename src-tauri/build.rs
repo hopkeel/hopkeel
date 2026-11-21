@@ -137,6 +137,7 @@ const COMMANDS: &[&str] = &[
     "find_pairing",
     "approve_pairing",
     "listed_team_vaults",
+    "add_my_device",
     "pending_deep_link",
 ];
 

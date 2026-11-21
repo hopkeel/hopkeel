@@ -154,6 +154,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             devices::find_pairing,
             devices::approve_pairing,
             devices::listed_team_vaults,
+            devices::add_my_device,
             links::pending_deep_link,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.
@@ -166,6 +167,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<sync_service::SyncEvent>()
         .typ::<members::ReencryptEvent>()
         .typ::<invites::JoinEvent>()
+        .typ::<devices::PairingEvent>()
         .typ::<links::LinkEvent>()
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
         .constant("TUNNEL_EVENT", tunnels::TUNNEL_EVENT)
@@ -174,6 +176,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .constant("SYNC_EVENT", sync_service::SYNC_EVENT)
         .constant("REENCRYPT_EVENT", members::REENCRYPT_EVENT)
         .constant("JOIN_EVENT", invites::JOIN_EVENT)
+        .constant("PAIRING_EVENT", devices::PAIRING_EVENT)
         .constant("LINK_EVENT", links::LINK_EVENT)
 }
 
