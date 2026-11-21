@@ -1162,6 +1162,19 @@ fn replace_devices_is_admin_only_and_one_commit() {
         t.v.preview_replace_devices(&stolen).unwrap_err().kind(),
         "Conflict"
     );
+    // So is another member's device age key, as a device's or as the recovery key.
+    let mut age_dev = b.clone();
+    age_dev.devices[0].age = t.ana.ks.age_recipient().to_string();
+    let mut age_rec = b.clone();
+    age_rec.recovery = t.ana.ks.age_recipient().to_string();
+    let mut rec_dev = b.clone();
+    rec_dev.devices[0].age = t.ana.ks.recovery_recipient().to_string();
+    for x in [age_dev, age_rec, rec_dev] {
+        assert_eq!(
+            t.v.preview_replace_devices(&x).unwrap_err().kind(),
+            "Conflict"
+        );
+    }
     assert_eq!(head(&t.v), trusted, "nothing committed");
     let p = t.v.preview_replace_devices(&b).unwrap();
     assert_eq!(p.added.len(), 1);

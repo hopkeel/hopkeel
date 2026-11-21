@@ -492,17 +492,22 @@ pub(crate) fn remove_under(root: &Path, dir: &Path) {
     }
 }
 
-/// A recovery's new history waits to replace the remote's: the remote tip last fetched is the
-/// history a re-genesis kept aside (it clears once the push lands and the tip is the new one).
+/// A recovery's new history waits to replace the remote's: the remote tip last fetched shares
+/// history with what a re-genesis kept aside (the lost device may have pushed on top of it since)
+/// and is not in the local branch. It clears once the push lands (the tip is then the new one).
 fn replace_pending(v: &Vault) -> bool {
     let Some(st) = v.store() else { return false };
-    let Ok(Some(tip)) = st.get_ref(hopkeel_core::sync::INCOMING) else {
+    let (Ok(Some(tip)), Ok(Some(head))) = (st.get_ref(hopkeel_core::sync::INCOMING), st.head())
+    else {
         return false;
     };
+    if st.is_ancestor(&tip, &head).unwrap_or(false) {
+        return false;
+    }
     st.refs_under(hopkeel_core::vault::PRE_RECOVERY)
         .unwrap_or_default()
         .iter()
-        .any(|(_, kept)| st.is_ancestor(&tip, kept).unwrap_or(false))
+        .any(|(_, kept)| matches!(st.merge_base(&tip, kept), Ok(Some(_))))
 }
 
 fn summary(
@@ -3217,8 +3222,11 @@ pub(crate) mod tests {
         GitStore::open(&s.paths.vault).unwrap()
     }
 
-    /// Another device listed in the personal vault (as a pairing would add it).
-    fn list_other_device(s: &AppState) -> hopkeel_core::pairing::PairDevice {
+    /// Another device listed in the personal vault (as a pairing would add it), with its age
+    /// identity.
+    fn list_other_device(
+        s: &AppState,
+    ) -> (hopkeel_core::pairing::PairDevice, age::x25519::Identity) {
         let ssh = ssh_key::PrivateKey::random(
             &mut ssh_key::rand_core::OsRng,
             ssh_key::Algorithm::Ed25519,
@@ -3227,22 +3235,23 @@ pub(crate) mod tests {
         .public_key()
         .to_openssh()
         .unwrap();
+        let ident = age::x25519::Identity::generate();
         let d = hopkeel_core::pairing::PairDevice {
             id: EntityId::new(),
             name: "phone".into(),
             os: "linux".into(),
-            age: age::x25519::Identity::generate().to_public().to_string(),
+            age: ident.to_public().to_string(),
             ssh,
         };
         s.with(|u| Ok(u.vaults.personal_mut().add_own_device(&d, &|_, _| {})?))
             .unwrap();
-        d
+        (d, ident)
     }
 
     #[tokio::test]
     async fn recovery_regenesis_lists_only_the_new_device_and_reseals() {
         let (_d, s, rk) = recoverable();
-        let phone = list_other_device(&s);
+        let (phone, phone_key) = list_other_device(&s);
         let secret = s
             .with(|u| {
                 Ok(u.vaults
@@ -3251,6 +3260,8 @@ pub(crate) mod tests {
                     .0)
             })
             .unwrap();
+        let blob = std::fs::read(s.paths.vault.join(format!("secrets/{secret}.age"))).unwrap();
+        assert!(hopkeel_core::crypto::secrets::open(&blob, &phone_key).is_ok());
         s.lock().await.unwrap();
         // The question first: the phone is listed.
         let others = s.recovery_devices().unwrap();
@@ -3291,12 +3302,9 @@ pub(crate) mod tests {
                 secrecy::ExposeSecret::expose_secret(&v.get_secret(secret, &u.keys)?),
                 "s3cret"
             );
-            // Not sealed to the phone (the lost device) any more.
+            // Not sealed to the phone (the lost device) any more; it opened it before.
             let blob = std::fs::read(s.paths.vault.join(format!("secrets/{secret}.age")))?;
-            assert!(
-                hopkeel_core::crypto::secrets::open(&blob, &age::x25519::Identity::generate())
-                    .is_err()
-            );
+            assert!(hopkeel_core::crypto::secrets::open(&blob, &phone_key).is_err());
             Ok(())
         })
         .unwrap();

@@ -431,6 +431,52 @@ impl AppState {
         .unwrap_or_else(|_| Err(not_reached()))
     }
 
+    /// Every secret the re-created personal vault will hold opens with `rk`: those in the working
+    /// tree and, when a remote tip was fetched, those at the trusted head it verifies to. Checked
+    /// before the device key is replaced, so a recovery key retired on another device (whose new
+    /// one this computer hasn't seen) changes nothing.
+    fn recovery_opens_all(
+        &self,
+        pid: EntityId,
+        rk: &RecoveryKey,
+        fetched: Option<&hopkeel_core::Result<Option<ChangeId>>>,
+    ) -> Result<()> {
+        use hopkeel_core::policy::Tree;
+        use hopkeel_core::store::VaultStore;
+        let is_secret = |p: &str| {
+            p.strip_prefix(hopkeel_core::vault::paths::SECRETS_DIR)
+                .and_then(|r| r.strip_prefix('/'))
+                .is_some_and(|r| r.ends_with(".age") && !r.contains('/'))
+        };
+        let opens = |b: &[u8]| hopkeel_core::crypto::secrets::open(b, rk.identity()).is_ok();
+        let replaced = || {
+            AppError::new(
+                "RecoveryKeyReplaced",
+                "This recovery key was replaced on another of your devices, so it can't open your vault. Nothing was changed.",
+            )
+        };
+        let vault = open_or_create(&self.paths.vault, None)?;
+        for p in Tree::list(&vault)? {
+            if is_secret(&p) && !Tree::read(&vault, &p)?.is_some_and(|b| opens(&b)) {
+                return Err(replaced());
+            }
+        }
+        if let Some(Ok(Some(tip))) = fetched {
+            let store = hopkeel_core::store::GitStore::open(&self.paths.vault)?;
+            let mut trust = TrustState::load(&self.paths.trust, pid)?;
+            if let Ok(a) = hopkeel_core::verify::advance(&store, &mut trust, tip) {
+                if let (Some(t), false) = (a.new_head, a.rewritten) {
+                    for p in store.list_at(&t)? {
+                        if is_secret(&p) && !store.read_at(&t, &p)?.is_some_and(|b| opens(&b)) {
+                            return Err(replaced());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The local part of recovery. Everything that can fail is checked before the device key is
     /// replaced. Works without a one-time code (from `Locked` or `NeedsCode`) and turns two-step
     /// unlock off: right after the device key is replaced, and before re-sealing,
@@ -448,6 +494,7 @@ impl AppState {
     ) -> Result<Recovered> {
         let _writer = guard(&self.key_file_lock);
         let (pid, entry, rk) = self.recover_check(&recovery_key, &passphrase, no_other_device)?;
+        self.recovery_opens_all(pid, &rk, fetched.as_ref())?;
         let name = Some(device_name.trim()).filter(|n| !n.is_empty());
         let two_step_was_on = UnlockCode::is_on(&self.paths.keys)?;
         #[cfg(test)]

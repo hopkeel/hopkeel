@@ -412,17 +412,30 @@ impl Vault {
                 "Replace your own devices from Settings › Devices on one of them".into(),
             ));
         }
+        // Every age key of the file (devices and recovery) against every age key of the others.
+        let mine: Vec<&str> = bundle
+            .devices
+            .iter()
+            .map(|b| b.age.as_str())
+            .chain([bundle.recovery.as_str()])
+            .collect();
         let taken = self
             .policy
             .members
             .iter()
             .filter(|o| o.id != old.id)
             .any(|o| {
-                bundle.recovery == o.recovery
+                let ages = o
+                    .devices
+                    .iter()
+                    .map(|d| d.age.as_str())
+                    .chain([o.recovery.as_str()]);
+                ages.filter(|a| !a.is_empty()).any(|a| mine.contains(&a))
                     || o.devices.iter().any(|d| {
-                        bundle.devices.iter().any(|b| {
-                            b.id == d.id || same_key_text(&d.ssh, &b.ssh) || b.age == o.recovery
-                        }) || d.age == bundle.recovery
+                        bundle
+                            .devices
+                            .iter()
+                            .any(|b| b.id == d.id || same_key_text(&d.ssh, &b.ssh))
                     })
             });
         if taken {

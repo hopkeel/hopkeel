@@ -1056,6 +1056,11 @@ export type ReencryptPlanDto = {
 export type RegeneratedDto = {
 	recovery_key: RecoveryText,
 	vaults: DeviceVaultDto[],
+	/**
+	 *  This computer's `recovery.pub` holds the new key. False: writing it failed after the
+	 *  vaults took the key (the key above is still the one; the next unlock adopts it).
+	 */
+	key_file_saved: boolean,
 };
 
 export type RemoteEntryDto = {

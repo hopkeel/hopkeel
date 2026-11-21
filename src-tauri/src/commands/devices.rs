@@ -210,6 +210,9 @@ pub struct RevokedDto {
 pub struct RegeneratedDto {
     pub recovery_key: super::vault::RecoveryText,
     pub vaults: Vec<DeviceVaultDto>,
+    /// This computer's `recovery.pub` holds the new key. False: writing it failed after the
+    /// vaults took the key (the key above is still the one; the next unlock adopts it).
+    pub key_file_saved: bool,
 }
 
 /// The new device's side, shown once: the code to type on the other device, and the words.
@@ -544,6 +547,27 @@ impl AppState {
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
     ) -> Result<RegeneratedDto> {
+        // The personal vault must take the new key first: refused here when it doesn't list this
+        // device's person, so no team vault is ever sealed to a key the person can't keep.
+        blocking(self, |s| {
+            s.with(|u| {
+                let listed = u
+                    .vaults
+                    .personal()
+                    .policy()
+                    .member(u.keys.person())
+                    .is_some();
+                if listed {
+                    Ok(())
+                } else {
+                    Err(AppError::new(
+                        "Conflict",
+                        "your personal vault doesn't list you yet: unlock again, then retry",
+                    ))
+                }
+            })
+        })
+        .await?;
         let rk = Arc::new(hopkeel_core::crypto::RecoveryKey::generate());
         let new = rk.recipient();
         let to = new.clone();
@@ -566,8 +590,17 @@ impl AppState {
             )
             .await?;
         let all_done = rows.iter().all(|r| r.error.is_none());
-        blocking(self, move |s| {
+        // From here the vaults are sealed to the new key: it is returned whatever happens to the
+        // key file (a failed write is reported; the next unlock adopts it from the personal vault).
+        let saved = blocking(self, move |s| {
             s.with(|u| {
+                #[cfg(test)]
+                if s.hooks
+                    .fail_recovery_file
+                    .load(std::sync::atomic::Ordering::SeqCst)
+                {
+                    return Err(AppError::new("Io", "key file write failed (test hook)"));
+                }
                 u.keys.set_recovery(&s.paths.keys, &new)?;
                 if all_done {
                     KeyStore::drop_recovery_backup(&s.paths.keys)?;
@@ -575,11 +608,13 @@ impl AppState {
                 Ok(())
             })
         })
-        .await?;
+        .await
+        .is_ok();
         let text = rk.display();
         Ok(RegeneratedDto {
             recovery_key: super::vault::RecoveryText::new(text.expose_secret()),
             vaults: rows,
+            key_file_saved: saved,
         })
     }
 
@@ -2350,6 +2385,104 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(e.kind, "WrongRecoveryKey");
+    }
+
+    /// The vaults took the new key; writing the key file then fails: the key is still returned
+    /// (it is the only copy), and the next unlock adopts it from the personal vault.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn regenerate_recovery_returns_the_key_when_the_key_file_fails() {
+        let (_d, a) = app().await;
+        a.hooks
+            .fail_recovery_file
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let r = a.regenerate_recovery(emitter()).await.unwrap();
+        assert!(!r.key_file_saved);
+        let text: String =
+            serde_json::from_value(serde_json::to_value(&r.recovery_key).unwrap()).unwrap();
+        let new =
+            hopkeel_core::crypto::RecoveryKey::from_secret(&SecretString::from(text)).unwrap();
+        assert_ne!(
+            keys(&a).recovery_recipient().to_string(),
+            new.recipient().to_string()
+        );
+        a.hooks
+            .fail_recovery_file
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        a.lock().await.unwrap();
+        a.unlock(PASS.into()).unwrap();
+        assert_eq!(
+            keys(&a).recovery_recipient().to_string(),
+            new.recipient().to_string(),
+            "adopted at unlock"
+        );
+        assert_eq!(
+            std::fs::read_to_string(a.paths.keys.join("recovery.pub")).unwrap(),
+            new.recipient().to_string()
+        );
+    }
+
+    /// The lost device pushed after this computer last fetched, and recovery couldn't fetch: the
+    /// replace is still pending (the remote's history shares the kept one), never automatic.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn replace_pending_when_the_lost_device_pushed_after_the_last_fetch() {
+        let w = world().await;
+        paired(&w).await;
+        let pid = personal_id(&w.a);
+        w.a.lock().await.unwrap();
+        w.b.save_host(host(&pid.to_string(), "late")).unwrap();
+        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        let remote = git(std::path::Path::new(&w.purl), &["rev-parse", "main"]);
+        // No fetch (as offline).
+        w.a.recover(w.rk.clone(), "new passphrase!".into(), "a2".into())
+            .unwrap();
+        assert_eq!(
+            round(&w.a, emitter(), pid, Op::Background).await.unwrap(),
+            SyncStateDto::HistoryRewritten
+        );
+        assert!(w.a.list_vaults().unwrap()[0].replace_remote);
+        assert_eq!(
+            git(std::path::Path::new(&w.purl), &["rev-parse", "main"]),
+            remote
+        );
+    }
+
+    /// B made a new recovery key while A was locked and unsynced. A's recovery with the old key
+    /// can't open what B re-sealed: refused before anything is replaced; the new key isn't
+    /// accepted here (A's recovery.pub is stale; owner ruling needed).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn recovery_with_a_key_retired_elsewhere_changes_nothing() {
+        let w = world().await;
+        paired(&w).await;
+        let pid = personal_id(&w.a);
+        w.a.lock().await.unwrap();
+        let r = w.b.regenerate_recovery(emitter()).await.unwrap();
+        let text: String =
+            serde_json::from_value(serde_json::to_value(&r.recovery_key).unwrap()).unwrap();
+        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        let before = std::fs::read(w.a.paths.keys.join("device.age")).unwrap();
+        let e =
+            w.a.recover_flow(
+                emitter(),
+                w.rk.clone(),
+                "new passphrase!".into(),
+                "a2".into(),
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "RecoveryKeyReplaced", "{e:?}");
+        assert_eq!(w.a.app_status(), AppStatus::Locked);
+        assert_eq!(
+            std::fs::read(w.a.paths.keys.join("device.age")).unwrap(),
+            before
+        );
+        let e =
+            w.a.recover_flow(emitter(), text, "new passphrase!".into(), "a2".into(), true)
+                .await
+                .unwrap_err();
+        assert_eq!(e.kind, "WrongRecoveryKey");
+        // The old passphrase still unlocks: nothing was replaced.
+        w.a.unlock(PASS.into()).unwrap();
     }
 
     /// Any current device of the person may approve: Ben's laptop (itself paired from Ana's

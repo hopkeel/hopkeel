@@ -602,6 +602,8 @@ pub mod test_support {
             Mutex<Option<(std::sync::mpsc::Sender<()>, std::sync::mpsc::Receiver<()>)>>,
         /// Counts `lock` getting past its first step.
         pub lock_steps: std::sync::atomic::AtomicU32,
+        /// When set, `regenerate_recovery` fails writing the key file after the vaults took the key.
+        pub fail_recovery_file: std::sync::atomic::AtomicBool,
         /// When set, `recover` fails as if re-sealing the vault failed, after the device key was replaced.
         pub fail_reseal: std::sync::atomic::AtomicBool,
         /// A rotation or sync round reaching a named point sends on the first channel, then waits on the second.
