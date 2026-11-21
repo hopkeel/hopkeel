@@ -10,6 +10,7 @@ import { useUi } from "../state/ui";
 import { onJoin } from "../features/vaults/join/JoinHost";
 import { openJoin } from "../features/vaults/join/JoinVault";
 import { VISUAL_INVITE_TEXT } from "./ipc";
+import { emitNearby } from "./nearbyIpc";
 
 type Scene = { focus: string | null; after?: (ready: () => void) => void };
 
@@ -252,7 +253,7 @@ function membersScene(scene: string): Scene {
           // Create waits for core's check of the rules: click once it is enabled.
           when<HTMLButtonElement>(
             ".flyover button",
-            (b) => (b.click(), done(".flyover .m-code", ready)()),
+            (b) => (b.click(), done(scene.endsWith("-nearby") ? ".flyover .nb-spin" : ".flyover .m-code", ready)()),
             (b) => text("Create invite")(b) && !b.disabled,
           );
         }),
@@ -283,6 +284,14 @@ function joinScene(scene: string): Scene {
   return {
     focus: null,
     after: (ready) => {
+      // Task 15b (M3Nearby 5, and 2b's "ready" row on the requester): waiting, looking for the admin nearby.
+      if (scene.startsWith("join-nearby")) {
+        openJoin({ vaultId: "t1" });
+        return when(".flyover .nb-spin", () => {
+          if (scene === "join-nearby") return void settled(ready);
+          emitNearby({ type: "Found", peers: 1 }, () => when(".flyover .nb-ok", () => settled(ready)));
+        });
+      }
       if (scene === "join-waiting" || scene === "join-declined") {
         openJoin({ vaultId: "t1" });
         return when(".flyover .j-steps", () => settled(ready));
@@ -318,8 +327,30 @@ const REQUEST: JoinEvent = {
   },
 };
 
+/** Task 15b (M3Nearby 4b): Marco's request arrives over the network while the invite is open; Done; its confirm. */
+function approveNearby(): Scene {
+  return members((ready) => {
+    requestEditor({ kind: "invite", vaultId: "t1" });
+    fill("Name", "Marco", () =>
+      when<HTMLButtonElement>(
+        ".flyover button",
+        (b) => {
+          b.click();
+          when(".flyover .nb-spin", () =>
+            emitNearby({ type: "Request", request_id: "r1" }, () =>
+              click(".flyover button", "Done", () => approveScene("approve-confirm").after?.(ready)),
+            ),
+          );
+        },
+        (b) => text("Create invite")(b) && !b.disabled,
+      ),
+    );
+  });
+}
+
 /** Task 14b (M3Invite 4, 4b): the approve item under Needs an answer, and its confirm. */
 function approveScene(scene: string): Scene {
+  if (scene === "approve-confirm-nearby") return approveNearby();
   return {
     focus: null,
     after: (ready) => {

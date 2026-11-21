@@ -224,6 +224,22 @@ const SCENES: [string, number, number, string?][] = [
     "members-replace",
     "members-oneadmin",
   ].map((s): [string, number, number] => [s, 1400, 820]),
+  // Task 15b UI (M3Nearby 1–7): the setting; Add device listening, a request received nearby, blocked, wrong code;
+  // Pair this device offering and its reverse check; the invite waiting and the approve confirm; Join looking (5) and
+  // its "ready" row (2b, drawn on Add device; only a requester learns a device is nearby).
+  ...[
+    "devices-nearby",
+    "pair-add-nearby",
+    "join-nearby-ready",
+    "pair-add-nearby-found",
+    "pair-new-nearby",
+    "pair-check-nearby",
+    "members-invite-nearby",
+    "approve-confirm-nearby",
+    "join-nearby",
+    "pair-add-nearby-blocked",
+    "pair-add-nearby-wrong",
+  ].map((s): [string, number, number] => [s, 1400, 820]),
 ];
 
 /** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */

@@ -3,6 +3,7 @@
 // devicesIpc.ts; each scene drives the real UI to the board's state and calls `ready`.
 import { openVault } from "../features/vaults/store";
 import { requestEditor, useUi } from "../state/ui";
+import { emitNearby } from "./nearbyIpc";
 
 type Scene = { focus: string | null; after?: (ready: () => void) => void };
 
@@ -63,6 +64,11 @@ function devicesScene(scene: string): Scene {
         }),
       ),
     );
+  // Task 15b (M3Nearby 1): Pairing and invites, with its switch off.
+  if (scene === "devices-nearby")
+    return devices((ready) =>
+      when<HTMLElement>(".dv-nb .set-switch:enabled", (sw) => (sw.scrollIntoView({ block: "center" }), settled(ready))),
+    );
   if (scene === "devices-rename")
     return devices((ready) =>
       menuFor("work-laptop", () => click("[role=menuitem]", "Rename", done("[role=dialog] input", ready))),
@@ -85,8 +91,9 @@ function addScene(scene: string): Scene {
       useUi.getState().openTool("tool:settings");
       click(".set-nav-item", "Devices", () => requestEditor({ kind: "device" }));
       when<HTMLInputElement>(".flyover input", (i) => {
-        type(i, scene === "pair-add-wrong" ? "K7F 4QZ" : "K7F 4QX");
+        type(i, scene === "pair-add-wrong" || scene === "pair-add-nearby-wrong" ? "K7F 4QZ" : "K7F 4QX");
         click(".flyover button", "Find", () => {
+          if (scene.startsWith("pair-add-nearby")) return addNearby(scene, ready);
           if (scene === "pair-add-wrong") return done(".flyover [role=alert]", ready)();
           if (scene === "pair-add") return done(".flyover .dv-words", ready)();
           click(".flyover button", "Approve studio-pc", () =>
@@ -96,6 +103,31 @@ function addScene(scene: string): Scene {
       });
     },
   };
+}
+
+const STUDIO = {
+  request_id: "r1",
+  digest: "d1",
+  words: ["lamp", "orbit", "cedar", "nine", "velvet", "harbor"],
+  name: "studio-pc",
+  os: "Linux",
+  fingerprint: "SHA256:c4Nf 7hQa Rt2m Vx8e",
+};
+
+/** Task 15b (M3Nearby 2a, 2c, 6, 7): Add device listening nearby after Find; a request received nearby; a network
+ * that blocks discovery; a code the listener checked and refused. */
+function addNearby(scene: string, ready: () => void) {
+  if (scene === "pair-add-nearby-blocked") return when(".flyover .nb-notice", () => settled(ready));
+  if (scene === "pair-add-nearby") return when(".flyover .nb-spin", () => settled(ready));
+  const change =
+    scene === "pair-add-nearby-found"
+      ? ({ type: "Pairing", request: STUDIO } as const)
+      : ({ type: "Ended", why: "wrong_code", reason: null } as const);
+  when(".flyover .nb-spin", () =>
+    emitNearby(change, () =>
+      when(scene.endsWith("found") ? ".flyover .nb-chip" : ".flyover .nb-wrong", () => settled(ready)),
+    ),
+  );
 }
 
 /** M3Pairing, new device (start screen), and M3Recovery 8's reverse check. */
@@ -111,6 +143,10 @@ function newScene(scene: string): Scene {
         requestAnimationFrame(() =>
           click(".gate button", "Start pairing", () => {
             if (scene === "pair-new") return done(".pair-big", ready)();
+            // Task 15b (M3Nearby 3a, 3b): also offering the code; delivered nearby, then approved.
+            if (scene === "pair-new-nearby") return done(".nb-offer", ready)();
+            if (scene === "pair-check-nearby")
+              return emitNearby({ type: "Ended", why: "delivered", reason: null }, done(".pair-who .nb-chip", ready));
             if (scene === "pair-check") return done(".pair-who", ready)();
             if (scene === "pair-expired") return done("#pair-exp-h", ready)();
             when(".pair-who", () => click(".gate button", "It matches", done("#pair-done-h", ready)));

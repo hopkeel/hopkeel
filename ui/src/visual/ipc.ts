@@ -1,5 +1,6 @@
 // Dev-only visual harness: fake backend for the mockup comparison. Loaded before the app so its first IPC call is mocked.
 import { DV, NONE, ONE_ADMIN, RECOVERED_TEAM, deviceResult } from "./devicesIpc";
+import { nearbyResult } from "./nearbyIpc";
 import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { HostSummary, LocalInfo, RemoteEntryDto, TunnelDto } from "../bindings";
@@ -604,7 +605,12 @@ const TEAM = {
   unverified: 2,
   conflicts: 0,
   read_only: SCENE.startsWith("join-"),
-  joining: SCENE === "join-waiting" ? "waiting" : SCENE === "join-declined" ? "declined" : null,
+  joining:
+    SCENE === "join-waiting" || SCENE.startsWith("join-nearby")
+      ? "waiting"
+      : SCENE === "join-declined"
+        ? "declined"
+        : null,
   ...(SCENE === "recovered-team" ? RECOVERED_TEAM : {}),
 };
 const FIRST_USE = {
@@ -782,10 +788,9 @@ const M_RESULTS: Record<string, unknown> = {
     can_edit: !MEMBER,
     access_toml: '[[grant]]\nperson = "m-marco"\narea = "prod/"\nlevel = "viewer"\n',
   },
-  list_invites:
-    SCENE === "approve-confirm"
-      ? [{ id: "i1", vault_id: "t1", rules: MARCO_RULES, created: 0, expires: 0, state: "pending", requests: [] }]
-      : [],
+  list_invites: SCENE.startsWith("approve-confirm")
+    ? [{ id: "i1", vault_id: "t1", rules: MARCO_RULES, created: 0, expires: 0, state: "pending", requests: [] }]
+    : [],
   preview_access: { secrets: SCENE.startsWith("approve-") ? 46 : 12 },
   preview_remove: {
     secrets: 31,
@@ -838,6 +843,8 @@ const appError = (kind: string, message: string) => Promise.reject({ kind, messa
 mockWindows("main");
 mockIPC(
   (cmd, args) => {
+    const nb = nearbyResult(cmd, args);
+    if (nb !== NONE) return nb;
     const dv = deviceResult(cmd);
     if (dv !== NONE) return dv;
     if (ONE_ADMIN && cmd === "list_members") {

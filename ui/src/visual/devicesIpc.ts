@@ -12,7 +12,14 @@ export const DV =
   SCENE.startsWith("members-replace") ||
   SCENE === "members-oneadmin";
 /** Scenes before unlock: the start screen (pairing) or the locked screen (recovery). */
-export const PRE_UNLOCK = ["pair-new", "pair-check", "pair-done", "pair-expired"].includes(SCENE)
+export const PRE_UNLOCK = [
+  "pair-new",
+  "pair-check",
+  "pair-done",
+  "pair-expired",
+  "pair-new-nearby",
+  "pair-check-nearby",
+].includes(SCENE)
   ? "Setup"
   : SCENE.startsWith("recover-")
     ? "Locked"
@@ -99,7 +106,7 @@ const RESULTS: Record<string, unknown> = {
     qr_dark: QR_DARK,
   },
   pairing_status:
-    SCENE === "pair-new"
+    SCENE === "pair-new" || SCENE === "pair-new-nearby"
       ? { state: "waiting" }
       : SCENE === "pair-expired"
         ? { state: "expired" }

@@ -22,7 +22,7 @@ type Done = { name: string; fingerprint: string; vaults: DeviceVaultDto[] };
 const NOT_YET =
   "Not approved yet: your personal vault's push didn't land, so the new device keeps waiting. Approve again once it can sync.";
 type Step =
-  | { s: "code"; err?: string; gone?: string }
+  | { s: "code"; err?: string; gone?: string; none?: boolean }
   | { s: "found"; req: PairingRequestDto; more: number; err?: string; nearby?: boolean }
   | { s: "expired"; name: string }
   | { s: "done"; d: Done };
@@ -54,6 +54,12 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
       ),
   });
   const wrong = nearby.view.s === "wrong";
+  // Nothing on the remote yet: said only while nearby is off, else the Nearby section says what happens.
+  const none =
+    step.s === "code" && step.none && nearby.view.s === "off"
+      ? "No device is waiting with this code. Check it on the new device's screen."
+      : undefined;
+  const err = step.s === "code" ? (step.err ?? none ?? step.gone) : undefined;
   // A request shown here that left the remote (expired, cancelled on the new device) closes its card.
   useEffect(() => {
     if (!shownId) return;
@@ -72,14 +78,7 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
     nearby.retry();
     try {
       const [req, ...rest] = await commands.findPairing(code);
-      setStep(
-        req
-          ? { s: "found", req, more: rest.length }
-          : // Nearby on: it keeps listening, so the request may still come over this network.
-            nearby.on
-            ? { s: "code" }
-            : { s: "code", err: "No device is waiting with this code. Check it on the new device's screen." },
-      );
+      setStep(req ? { s: "found", req, more: rest.length } : { s: "code", none: true });
     } catch (x) {
       setStep({ s: "code", err: errText(x) });
     } finally {
@@ -155,7 +154,7 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
                   autoComplete="off"
                   spellCheck={false}
                   aria-describedby={wrong ? "nb-why" : undefined}
-                  aria-invalid={(step.s === "code" && step.err) || wrong ? true : undefined}
+                  aria-invalid={(step.s === "code" && (step.err ?? none)) || wrong ? true : undefined}
                   onChange={(e) => setCode(e.target.value)}
                 />
                 <button type="submit" className="btn btn-sm" disabled={busy || !code.trim()}>
@@ -163,9 +162,9 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
                 </button>
               </span>
             </label>
-            {step.s === "code" && (step.err ?? step.gone) && (
+            {err && (
               <p role="alert" className="err small">
-                {step.err ?? step.gone}
+                {err}
               </p>
             )}
           </form>

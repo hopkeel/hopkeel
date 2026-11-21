@@ -51,6 +51,7 @@
 }
 .nb-chip {
   color: var(--text);
+  font-family: var(--font-ui);
 }
 .nb-chip .icon {
   width: 12px;
