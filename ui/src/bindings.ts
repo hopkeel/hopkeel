@@ -204,6 +204,15 @@ export const commands = {
 	getSyncSettings: (options?: InvokeOptions) => __TAURI_INVOKE<SyncSettings>("get_sync_settings", undefined, options),
 	/**  The UI holds the settings (device-local) and hands them over at startup and on change. */
 	putSyncSettings: (settings: SyncSettings, options?: InvokeOptions) => __TAURI_INVOKE<null>("put_sync_settings", { settings }, options),
+	listMembers: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<MembersDto>("list_members", { vaultId }, options),
+	/**  Sets a member's role and folder rules (admins only, checked in the core). */
+	editAccess: (vaultId: string, person: string, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("edit_access", { vaultId, person, role, rules }, options),
+	/**  Adds the person a `.hopkeel-keys` file at `path` describes (read and checked again here). */
+	addPerson: (vaultId: string, path: string, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("add_person", { vaultId, path, role, rules }, options),
+	/**  Removes a person; returns what they could read before, to rotate. */
+	removePerson: (vaultId: string, person: string, options?: InvokeOptions) => __TAURI_INVOKE<RemovedDto>("remove_person", { vaultId, person }, options),
+	exportMyKeys: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_my_keys", { path }, options),
+	readKeyBundle: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<KeyBundleDto>("read_key_bundle", { path }, options),
 };
 
 /* Constants */
@@ -220,6 +229,12 @@ export const VAULT_EVENT = "vault-progress" as const;
 export const VAULT_SETUP_STEPS = 7 as const;
 
 /* Types */
+/**  One rule: a host folder (`"prod/"`), `"snippets/"` or `"views/"`, and a level. */
+export type AccessRuleDto = {
+	area: string,
+	level: LevelDto,
+};
+
 /**
  *  Add or create a team vault. `token` is sealed into the personal vault and never sent back.
  *  No `Debug`: it can carry a token.
@@ -261,6 +276,11 @@ export type AuthDto = { type: "Agent" } | { type: "Identity"; value: string } | 
 export type AuthType = "password" | "key" | "agent" | "keyboard_interactive" | 
 /**  Username only; no secret. */
 "none";
+
+export type BundleDeviceDto = {
+	name: string,
+	fingerprint: string,
+};
 
 export type ChainProgressDto = {
 	hop_index: number,
@@ -510,6 +530,13 @@ export type ImportReportDto = {
 	notes: ([string, string])[],
 };
 
+/**  A key bundle as Add person shows it: public keys only. */
+export type KeyBundleDto = {
+	name: string,
+	devices: BundleDeviceDto[],
+	fingerprint: string,
+};
+
 /**  What an install or rotation run sends: each host's steps, then `Finished` once, last. */
 export type KeyEvent = { type: "Step"; data: HostStep } | { type: "Finished" };
 
@@ -589,6 +616,9 @@ export type KnownHostSummary = {
 	fingerprint: string,
 };
 
+/**  A folder rule's level (M3-R6). */
+export type LevelDto = "viewer" | "editor" | "none";
+
 export type LoadErrorDto = {
 	path: string,
 	reason: string,
@@ -615,6 +645,29 @@ export type MemberDto = {
 	name: string,
 	role: VaultRole,
 	devices: number,
+};
+
+/**  A member's role as the UI sets it. */
+export type MemberRole = "admin" | "member";
+
+export type MemberRowDto = {
+	id: string,
+	name: string,
+	role: VaultRole,
+	/**  This device's person. */
+	you: boolean,
+	devices: number,
+	/**  The first device's `SHA256:` fingerprint (M3-R17); empty if it has none. */
+	fingerprint: string,
+	rules: AccessRuleDto[],
+};
+
+export type MembersDto = {
+	members: MemberRowDto[],
+	/**  This device may change members and access (an admin under the trusted policy). */
+	can_edit: boolean,
+	/**  `.hopkeel/access.toml` as it is now ("Show as access.toml"). */
+	access_toml: string,
 };
 
 export type MismatchDetails = {
@@ -734,6 +787,11 @@ export type ReencryptPhase = { phase: "running"; done: number; total: number } |
 /**  Committed but not pushed; the reason is for the user. Retry is a sync. */
 { phase: "failed"; reason: string };
 
+/**  What an access change re-encrypted. */
+export type ReencryptPlanDto = {
+	secrets: number,
+};
+
 export type RemoteEntryDto = {
 	/**  Untrusted server text. */
 	name: string,
@@ -744,6 +802,12 @@ export type RemoteEntryDto = {
 	mtime: number | null,
 	/**  Permission bits (`0o7777` at most). */
 	mode: number,
+};
+
+/**  What removing someone re-encrypted, and what they could read before (to rotate). */
+export type RemovedDto = {
+	secrets: number,
+	rotate: RotateItemDto[],
 };
 
 /**  A credential the removed party could read before, to rotate (it stays in git history). */

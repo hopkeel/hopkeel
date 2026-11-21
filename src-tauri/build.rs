@@ -112,6 +112,12 @@ const COMMANDS: &[&str] = &[
     "discard_local_changes",
     "get_sync_settings",
     "put_sync_settings",
+    "list_members",
+    "edit_access",
+    "add_person",
+    "remove_person",
+    "export_my_keys",
+    "read_key_bundle",
 ];
 
 fn main() {

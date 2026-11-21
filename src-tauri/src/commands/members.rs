@@ -1,16 +1,28 @@
-//! Members & access (Task 14 adds the commands). Here: re-encryption progress and outcome
-//! (spec §6.4), sent as `REENCRYPT_EVENT` for the card and the notification panel. Labels and
-//! ids only: never a secret's value.
+//! Members & access (spec §6.4, Task 14): list, edit access, add and remove people, and the
+//! key bundle (M3-R14). Every change is checked in the core (admin under the trusted policy) and is
+//! one signed commit with its re-encryption, whose progress and outcome go out as
+//! `REENCRYPT_EVENT` for the card and the notification panel. Labels and ids only: never a
+//! secret's value.
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use hopkeel_core::model::EntityId;
-use hopkeel_core::policy::RotateItem;
-use serde::Serialize;
-use specta::Type;
+use std::path::{Path, PathBuf};
 
-use super::vaults::SyncStateDto;
-use crate::state::{guard, Emitter};
+use hopkeel_core::change::Signer;
+use hopkeel_core::keybundle::{self, KeyBundle};
+use hopkeel_core::model::EntityId;
+use hopkeel_core::policy::{Device, Level, Member, Role, RotateItem, ACCESS_FILE};
+use hopkeel_core::vault::paths::SECRETS_DIR;
+use hopkeel_core::vault::Vault;
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use ssh_key::HashAlg;
+use tauri::{AppHandle, State};
+
+use super::session::AppEmitter;
+use super::vaults::{SyncStateDto, VaultRole};
+use crate::error::{AppError, Result};
+use crate::state::{blocking, guard, parse_id, AppState, Emitter, Unlocked};
 
 /// One per progress step and per outcome (`ReencryptEvent`).
 pub const REENCRYPT_EVENT: &str = "reencrypt";
@@ -91,13 +103,6 @@ pub struct Reencrypts(Arc<Mutex<HashMap<EntityId, ReencryptEvent>>>);
 
 impl Reencrypts {
     /// Keep `e` until its vault's next round says whether it was pushed.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Task 14's member and device commands start re-encryptions"
-        )
-    )]
     pub fn record(&self, vault: EntityId, e: ReencryptEvent) {
         guard(&self.0).insert(vault, e);
     }
@@ -172,13 +177,6 @@ fn not_pushed(s: &SyncStateDto) -> String {
 }
 
 /// A `progress(done, total)` for `Vault::reseal_for_policy` that sends Running steps of `base`.
-#[cfg_attr(
-    not(test),
-    expect(
-        dead_code,
-        reason = "Task 14's member and device commands start re-encryptions"
-    )
-)]
 pub fn progress(emitter: Arc<dyn Emitter>, base: ReencryptEvent) -> impl Fn(usize, usize) {
     move |done, total| {
         let n = |x: usize| u32::try_from(x).unwrap_or(u32::MAX);
@@ -193,9 +191,549 @@ pub fn progress(emitter: Arc<dyn Emitter>, base: ReencryptEvent) -> impl Fn(usiz
     }
 }
 
+/// A folder rule's level (M3-R6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum LevelDto {
+    Viewer,
+    Editor,
+    None,
+}
+
+impl From<Level> for LevelDto {
+    fn from(l: Level) -> Self {
+        match l {
+            Level::Viewer => Self::Viewer,
+            Level::Editor => Self::Editor,
+            Level::None => Self::None,
+        }
+    }
+}
+
+impl From<LevelDto> for Level {
+    fn from(l: LevelDto) -> Self {
+        match l {
+            LevelDto::Viewer => Self::Viewer,
+            LevelDto::Editor => Self::Editor,
+            LevelDto::None => Self::None,
+        }
+    }
+}
+
+/// One rule: a host folder (`"prod/"`), `"snippets/"` or `"views/"`, and a level.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct AccessRuleDto {
+    pub area: String,
+    pub level: LevelDto,
+}
+
+/// A member's role as the UI sets it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum MemberRole {
+    Admin,
+    Member,
+}
+
+impl From<MemberRole> for Role {
+    fn from(r: MemberRole) -> Self {
+        match r {
+            MemberRole::Admin => Role::Admin,
+            MemberRole::Member => Role::Member,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct MemberRowDto {
+    pub id: String,
+    pub name: String,
+    pub role: VaultRole,
+    /// This device's person.
+    pub you: bool,
+    pub devices: u32,
+    /// The first device's `SHA256:` fingerprint (M3-R17); empty if it has none.
+    pub fingerprint: String,
+    pub rules: Vec<AccessRuleDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct MembersDto {
+    pub members: Vec<MemberRowDto>,
+    /// This device may change members and access (an admin under the trusted policy).
+    pub can_edit: bool,
+    /// `.hopkeel/access.toml` as it is now ("Show as access.toml").
+    pub access_toml: String,
+}
+
+/// What an access change re-encrypted.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct ReencryptPlanDto {
+    pub secrets: u32,
+}
+
+/// What removing someone re-encrypted, and what they could read before (to rotate).
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct RemovedDto {
+    pub secrets: u32,
+    pub rotate: Vec<RotateItemDto>,
+}
+
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct BundleDeviceDto {
+    pub name: String,
+    pub fingerprint: String,
+}
+
+/// A key bundle as Add person shows it: public keys only.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct KeyBundleDto {
+    pub name: String,
+    pub devices: Vec<BundleDeviceDto>,
+    pub fingerprint: String,
+}
+
+fn fp(ssh: &str) -> String {
+    ssh_key::PublicKey::from_openssh(ssh)
+        .map(|k| k.fingerprint(HashAlg::Sha256).to_string())
+        .unwrap_or_default()
+}
+
+pub(crate) fn rules_of(rules: &[AccessRuleDto]) -> Vec<(String, Level)> {
+    rules
+        .iter()
+        .map(|r| (r.area.clone(), r.level.into()))
+        .collect()
+}
+
+fn n32(x: usize) -> u32 {
+    u32::try_from(x).unwrap_or(u32::MAX)
+}
+
+fn secrets_in(paths: &[PathBuf]) -> u32 {
+    n32(paths.iter().filter(|p| p.starts_with(SECRETS_DIR)).count())
+}
+
+/// The bundle `Settings › Share my keys…` saves: this person's devices as the personal vault
+/// lists them, with this device always in it (a provisional entry has no age key).
+pub(crate) fn my_bundle(u: &Unlocked) -> Result<KeyBundle> {
+    let k = &u.keys;
+    let mut m = u
+        .vaults
+        .personal()
+        .policy()
+        .member(k.person())
+        .cloned()
+        .unwrap_or_else(|| Member {
+            id: k.person(),
+            slug: String::new(),
+            name: String::new(),
+            role: Role::Admin,
+            recovery: k.recovery_recipient().to_string(),
+            devices: vec![],
+        });
+    if m.name.trim().is_empty() {
+        m.name = k.device_name().to_owned();
+    }
+    let ssh = k
+        .public_key()
+        .to_openssh()
+        .map_err(|e| AppError::new("Crypto", e.to_string()))?;
+    m.devices.retain(|d| d.id != k.device());
+    m.devices.insert(
+        0,
+        Device {
+            id: k.device(),
+            name: k.device_name().to_owned(),
+            age: k.age_recipient().to_string(),
+            ssh,
+            added: 0,
+            added_by: None,
+        },
+    );
+    Ok(KeyBundle::from_member(&m)?)
+}
+
+/// Reads and checks a `.hopkeel-keys` file (at most 32 KiB).
+pub(crate) fn load_bundle(path: &Path) -> Result<KeyBundle> {
+    let len = std::fs::metadata(path)?.len();
+    if len > keybundle::MAX_BYTES as u64 {
+        return Err(AppError::new(
+            "InvalidKey",
+            "a key bundle is at most 32 KiB",
+        ));
+    }
+    let text = std::fs::read_to_string(path)
+        .map_err(|_| AppError::new("InvalidKey", "not a Hopkeel key bundle (.hopkeel-keys)"))?;
+    Ok(KeyBundle::parse(&text)?)
+}
+
+fn team_vault(u: &mut Unlocked, id: EntityId) -> Result<&mut Vault> {
+    let v = u.vaults.vault_mut(id)?;
+    if !v.is_team() {
+        return Err(AppError::invalid("only a team vault has members"));
+    }
+    Ok(v)
+}
+
+impl AppState {
+    pub fn list_members(&self, vault_id: &str) -> Result<MembersDto> {
+        let id = parse_id(vault_id)?;
+        self.with(|u| {
+            let me = u.keys.person();
+            let v = team_vault(u, id)?;
+            let p = v.policy();
+            let mut members: Vec<MemberRowDto> = p
+                .members
+                .iter()
+                .map(|m| MemberRowDto {
+                    id: m.id.to_string(),
+                    name: m.name.clone(),
+                    role: if m.role == Role::Admin {
+                        VaultRole::Admin
+                    } else {
+                        VaultRole::Member
+                    },
+                    you: m.id == me,
+                    devices: n32(m.devices.len()),
+                    fingerprint: m.devices.first().map(|d| fp(&d.ssh)).unwrap_or_default(),
+                    rules: p
+                        .grants
+                        .iter()
+                        .filter(|g| g.person == m.id)
+                        .map(|g| AccessRuleDto {
+                            area: g.area.clone(),
+                            level: g.level.into(),
+                        })
+                        .collect(),
+                })
+                .collect();
+            members.sort_by_key(|m| m.name.to_lowercase());
+            let access_toml = hopkeel_core::policy::Tree::read(&*v, ACCESS_FILE)?
+                .and_then(|b| String::from_utf8(b).ok())
+                .unwrap_or_default();
+            Ok(MembersDto {
+                members,
+                can_edit: !v.read_only() && v.check_admin().is_ok(),
+                access_toml,
+            })
+        })
+    }
+
+    /// Runs `change` on team vault `id` (the core checks the admin), with re-encryption progress
+    /// sent as `subject`'s Running events; a re-encryption is then kept until a round pushes it.
+    fn member_change<T>(
+        &self,
+        emitter: Arc<dyn Emitter>,
+        id: EntityId,
+        subject: impl FnOnce(&Vault) -> Result<String>,
+        change: impl FnOnce(
+            &mut Vault,
+            &dyn Fn(usize, usize),
+        ) -> Result<(Vec<PathBuf>, Vec<RotateItem>, T)>,
+    ) -> Result<(u32, Vec<RotateItemDto>, T)> {
+        self.with(|u| {
+            let v = team_vault(u, id)?;
+            let base = ReencryptEvent {
+                vault_id: id.to_string(),
+                subject: subject(v)?,
+                secrets: 0,
+                people: 0,
+                rotate: vec![],
+                queued: false,
+                recovered: false,
+                kept_aside: false,
+                phase: ReencryptPhase::Running { done: 0, total: 0 },
+            };
+            let report = progress(emitter, base.clone());
+            let (paths, rotate, out) = change(v, &report)?;
+            let secrets = secrets_in(&paths);
+            let rotate: Vec<RotateItemDto> = rotate.iter().map(Into::into).collect();
+            if secrets > 0 || !rotate.is_empty() {
+                self.reencrypts.record(
+                    id,
+                    ReencryptEvent {
+                        secrets,
+                        people: n32(v.policy().members.len()),
+                        rotate: rotate.clone(),
+                        phase: ReencryptPhase::Running {
+                            done: secrets,
+                            total: secrets,
+                        },
+                        ..base
+                    },
+                );
+            }
+            Ok((secrets, rotate, out))
+        })
+    }
+
+    pub fn edit_access(
+        &self,
+        emitter: Arc<dyn Emitter>,
+        vault_id: &str,
+        person: &str,
+        role: MemberRole,
+        rules: &[AccessRuleDto],
+    ) -> Result<ReencryptPlanDto> {
+        let (id, person) = (parse_id(vault_id)?, parse_id(person)?);
+        let rules = rules_of(rules);
+        let (secrets, _, ()) = self.member_change(
+            emitter,
+            id,
+            |v| name_of(v, person),
+            |v, p| Ok((v.edit_access(person, role.into(), &rules, p)?, vec![], ())),
+        )?;
+        Ok(ReencryptPlanDto { secrets })
+    }
+
+    pub fn add_person(
+        &self,
+        emitter: Arc<dyn Emitter>,
+        vault_id: &str,
+        path: &str,
+        role: MemberRole,
+        rules: &[AccessRuleDto],
+    ) -> Result<ReencryptPlanDto> {
+        let id = parse_id(vault_id)?;
+        let bundle = load_bundle(Path::new(path))?;
+        let rules = rules_of(rules);
+        let (secrets, _, ()) = self.member_change(
+            emitter,
+            id,
+            |_| Ok(bundle.name.clone()),
+            |v, p| Ok((v.add_person(&bundle, role.into(), &rules, p)?, vec![], ())),
+        )?;
+        Ok(ReencryptPlanDto { secrets })
+    }
+
+    pub fn remove_person(
+        &self,
+        emitter: Arc<dyn Emitter>,
+        vault_id: &str,
+        person: &str,
+    ) -> Result<RemovedDto> {
+        let (id, person) = (parse_id(vault_id)?, parse_id(person)?);
+        let (secrets, rotate, ()) = self.member_change(
+            emitter,
+            id,
+            |v| name_of(v, person),
+            |v, p| {
+                let (paths, rotate) = v.remove_person(person, p)?;
+                Ok((paths, rotate, ()))
+            },
+        )?;
+        Ok(RemovedDto { secrets, rotate })
+    }
+
+    /// Saves this person's public keys at `path` (which must end in `.hopkeel-keys`).
+    pub fn export_my_keys(&self, path: &str) -> Result<()> {
+        let path = Path::new(path);
+        if path.extension().and_then(|e| e.to_str()) != Some(keybundle::EXTENSION) {
+            return Err(AppError::invalid("save the keys as a .hopkeel-keys file"));
+        }
+        let text = self.with(|u| Ok(my_bundle(u)?.to_toml()?))?;
+        std::fs::write(path, text)?;
+        Ok(())
+    }
+
+    pub fn read_key_bundle(&self, path: &str) -> Result<KeyBundleDto> {
+        self.with(|_| Ok(()))?;
+        let b = load_bundle(Path::new(path))?;
+        Ok(KeyBundleDto {
+            name: b.name.clone(),
+            devices: b
+                .devices
+                .iter()
+                .map(|d| BundleDeviceDto {
+                    name: d.name.clone(),
+                    fingerprint: fp(&d.ssh),
+                })
+                .collect(),
+            fingerprint: b.fingerprint()?,
+        })
+    }
+}
+
+fn name_of(v: &Vault, person: EntityId) -> Result<String> {
+    v.policy()
+        .member(person)
+        .map(|m| m.name.clone())
+        .ok_or_else(|| AppError::not_found("member"))
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn list_members(state: State<'_, Arc<AppState>>, vault_id: String) -> Result<MembersDto> {
+    blocking(state.inner(), move |s| s.list_members(&vault_id)).await
+}
+
+/// Sets a member's role and folder rules (admins only, checked in the core).
+#[tauri::command]
+#[specta::specta]
+pub async fn edit_access(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    person: String,
+    role: MemberRole,
+    rules: Vec<AccessRuleDto>,
+) -> Result<ReencryptPlanDto> {
+    let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
+    blocking(state.inner(), move |s| {
+        s.edit_access(emitter, &vault_id, &person, role, &rules)
+    })
+    .await
+}
+
+/// Adds the person a `.hopkeel-keys` file at `path` describes (read and checked again here).
+#[tauri::command]
+#[specta::specta]
+pub async fn add_person(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    path: String,
+    role: MemberRole,
+    rules: Vec<AccessRuleDto>,
+) -> Result<ReencryptPlanDto> {
+    let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
+    blocking(state.inner(), move |s| {
+        s.add_person(emitter, &vault_id, &path, role, &rules)
+    })
+    .await
+}
+
+/// Removes a person; returns what they could read before, to rotate.
+#[tauri::command]
+#[specta::specta]
+pub async fn remove_person(
+    app: AppHandle,
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    person: String,
+) -> Result<RemovedDto> {
+    let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
+    blocking(state.inner(), move |s| {
+        s.remove_person(emitter, &vault_id, &person)
+    })
+    .await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn export_my_keys(state: State<'_, Arc<AppState>>, path: String) -> Result<()> {
+    blocking(state.inner(), move |s| s.export_my_keys(&path)).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn read_key_bundle(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+) -> Result<KeyBundleDto> {
+    blocking(state.inner(), move |s| s.read_key_bundle(&path)).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::commands::vaults::tests::{app, bare, emitter, form};
+    use crate::sync_service::{round, Op};
+
+    fn rule(area: &str, level: LevelDto) -> AccessRuleDto {
+        AccessRuleDto {
+            area: area.into(),
+            level,
+        }
+    }
+
+    /// Ana (admin) adds Ben from the key file Ben saved; Ben clones and is a real member who is
+    /// not an admin: "Push my version" and every access change are refused for him.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn push_my_version_refused_for_a_real_non_admin_member() {
+        let (_r, url) = bare();
+        let (_da, a) = app().await;
+        let v = a
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let id = parse_id(&v.id).unwrap();
+        let (db, b) = app().await;
+        let file = db.path().join("ben.hopkeel-keys");
+        let file = file.to_str().unwrap();
+        assert_eq!(
+            b.export_my_keys(&file.replace(".hopkeel-keys", ".txt"))
+                .unwrap_err()
+                .kind,
+            "InvalidInput"
+        );
+        b.export_my_keys(file).unwrap();
+        let shown = a.read_key_bundle(file).unwrap();
+        let ben = b.with(|u| Ok(u.keys.person())).unwrap();
+        let ben_fp = b
+            .with(|u| Ok(u.keys.public_key().fingerprint(HashAlg::Sha256).to_string()))
+            .unwrap();
+        assert_eq!(shown.fingerprint, ben_fp);
+        let plan = a
+            .add_person(
+                emitter(),
+                &v.id,
+                file,
+                MemberRole::Member,
+                &[rule("prod/", LevelDto::Editor)],
+            )
+            .unwrap();
+        assert_eq!(plan.secrets, 0);
+        assert_eq!(
+            round(&a, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        let listed = a.list_members(&v.id).unwrap();
+        assert!(listed.can_edit);
+        assert_eq!(listed.members.len(), 2);
+        let m = listed
+            .members
+            .iter()
+            .find(|m| m.id == ben.to_string())
+            .unwrap();
+        assert_eq!(
+            (m.role, m.fingerprint.as_str()),
+            (VaultRole::Member, ben_fp.as_str())
+        );
+        assert_eq!(m.rules, vec![rule("prod/", LevelDto::Editor)]);
+        assert!(listed.access_toml.contains("prod/"));
+
+        let f = b.add_team_vault(emitter(), form(&url)).await.unwrap();
+        let joined = b.trust_first_use(f.vault_id).unwrap();
+        assert!(!joined.read_only, "a member");
+        assert_eq!(joined.role, VaultRole::Member);
+        let e = b.push_my_version(emitter(), &v.id, true).await.unwrap_err();
+        assert_eq!(e.kind, "Forbidden", "{e:?}");
+        assert!(!b.list_members(&v.id).unwrap().can_edit);
+        let admin = a.with(|u| Ok(u.keys.person())).unwrap().to_string();
+        let e = b
+            .edit_access(emitter(), &v.id, &admin, MemberRole::Member, &[])
+            .unwrap_err();
+        assert_eq!(e.kind, "Forbidden", "{e:?}");
+        let e = b.remove_person(emitter(), &v.id, &admin).unwrap_err();
+        assert_eq!(e.kind, "Forbidden", "{e:?}");
+
+        // The admin edits and removes Ben; the last admin can't go.
+        a.edit_access(
+            emitter(),
+            &v.id,
+            &ben.to_string(),
+            MemberRole::Member,
+            &[rule("prod/", LevelDto::Viewer)],
+        )
+        .unwrap();
+        let e = a.remove_person(emitter(), &v.id, &admin).unwrap_err();
+        assert_eq!(e.kind, "Conflict", "{e:?}");
+        let gone = a.remove_person(emitter(), &v.id, &ben.to_string()).unwrap();
+        assert!(gone.rotate.is_empty(), "no secrets: {gone:?}");
+        assert_eq!(a.list_members(&v.id).unwrap().members.len(), 1);
+    }
 
     fn rr(resealed: &[RotateItemDto], refused: bool) -> RoundReseal<'_> {
         RoundReseal {

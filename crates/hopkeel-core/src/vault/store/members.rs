@@ -12,7 +12,7 @@ use crate::{CoreError, Result};
 
 /// `"Prod"`, `"prod/"`, `"prod/databases"` → `"prod/"`, `"prod/databases/"`. Every segment must be
 /// a valid folder name; the root is not an area (admins only).
-fn area(a: &str) -> Result<String> {
+pub fn access_area(a: &str) -> Result<String> {
     let t = a.trim().trim_end_matches('/').to_lowercase();
     if t.is_empty() {
         return Err(CoreError::InvalidInput(
@@ -28,7 +28,7 @@ fn area(a: &str) -> Result<String> {
 impl Vault {
     /// Refused unless this device is an admin of this team vault under the trusted policy (the
     /// working tree's only before a creator's first push, as `open_clone` reads membership).
-    fn require_admin(&self) -> Result<()> {
+    pub fn check_admin(&self) -> Result<()> {
         if !self.team {
             return Err(CoreError::InvalidInput(
                 "only a team vault has members".into(),
@@ -71,7 +71,7 @@ impl Vault {
         }
         let mut seen = std::collections::BTreeSet::new();
         for (a, level) in rules {
-            let a = area(a)?;
+            let a = access_area(a)?;
             if !seen.insert(a.clone()) {
                 return Err(CoreError::InvalidInput(format!("{a} has two rules")));
             }
@@ -94,7 +94,7 @@ impl Vault {
         rules: &[(String, Level)],
         progress: &dyn Fn(usize, usize),
     ) -> Result<Vec<PathBuf>> {
-        self.require_admin()?;
+        self.check_admin()?;
         self.guard.writable()?;
         let mut m = self
             .policy
@@ -134,7 +134,7 @@ impl Vault {
         rules: &[(String, Level)],
         progress: &dyn Fn(usize, usize),
     ) -> Result<Vec<PathBuf>> {
-        self.require_admin()?;
+        self.check_admin()?;
         self.guard.writable()?;
         let by = self
             .signer
@@ -184,7 +184,7 @@ impl Vault {
         person: EntityId,
         progress: &dyn Fn(usize, usize),
     ) -> Result<(Vec<PathBuf>, Vec<RotateItem>)> {
-        self.require_admin()?;
+        self.check_admin()?;
         self.guard.writable()?;
         let m = self
             .policy

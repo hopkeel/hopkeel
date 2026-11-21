@@ -125,6 +125,12 @@
     "allow-push-my-version",
     "allow-discard-local-changes",
     "allow-get-sync-settings",
-    "allow-put-sync-settings"
+    "allow-put-sync-settings",
+    "allow-list-members",
+    "allow-edit-access",
+    "allow-add-person",
+    "allow-remove-person",
+    "allow-export-my-keys",
+    "allow-read-key-bundle"
   ]
 }

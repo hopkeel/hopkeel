@@ -18,6 +18,7 @@ use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
 mod members;
+pub use members::access_area;
 mod reseal;
 
 const GITIGNORE: &str = ".gitignore";

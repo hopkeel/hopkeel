@@ -129,6 +129,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sync::discard_local_changes,
             sync::get_sync_settings,
             sync::put_sync_settings,
+            members::list_members,
+            members::edit_access,
+            members::add_person,
+            members::remove_person,
+            members::export_my_keys,
+            members::read_key_bundle,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.
         .disable_serde_phases()
