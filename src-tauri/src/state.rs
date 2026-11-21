@@ -71,6 +71,13 @@ pub struct LastSync {
 pub struct Vaults {
     personal: OpenVault,
     teams: Vec<OpenVault>,
+    /// Team vaults taken out for a while (`take`): (their place, vault id, their ids with
+    /// "<name> (<id>)"). The vaults after that place keep refusing those ids until `put_back`.
+    held: Vec<(
+        usize,
+        EntityId,
+        std::collections::BTreeMap<EntityId, String>,
+    )>,
 }
 
 macro_rules! find {
@@ -87,6 +94,7 @@ impl Vaults {
         Self {
             personal,
             teams: vec![],
+            held: vec![],
         }
     }
 
@@ -109,8 +117,12 @@ impl Vaults {
             let earlier: Vec<&Vault> = std::iter::once(&self.personal.vault)
                 .chain(before.iter().map(|o| &o.vault))
                 .collect();
+            let mut held = std::collections::BTreeMap::new();
+            for (_, _, ids) in self.held.iter().filter(|(at, _, _)| *at <= i) {
+                held.extend(ids.iter().map(|(k, v)| (*k, v.clone())));
+            }
             if let Some(o) = rest.first_mut() {
-                o.vault.retake_ids(&earlier)?;
+                o.vault.retake_ids_with(&earlier, &held)?;
             }
         }
         Ok(())
@@ -118,21 +130,27 @@ impl Vaults {
 
     /// Takes team vault `id` out (for a removal); ids are reconciled for the vaults after it.
     pub fn remove(&mut self, id: EntityId) -> Option<OpenVault> {
-        let (_, o) = self.take(id)?;
-        Some(o)
+        let at = self.teams.iter().position(|o| o.vault.id() == id)?;
+        Some(self.teams.remove(at))
     }
 
     /// Takes team vault `id` out with its place, for work that must not hold the state lock
-    /// (a sync's network round); `put_back` returns it there.
+    /// (a sync's network round); `put_back` returns it there. Its ids stay reserved meanwhile, so a
+    /// later vault's copy of one never becomes findable (M3-R12).
     pub fn take(&mut self, id: EntityId) -> Option<(usize, OpenVault)> {
         let at = self.teams.iter().position(|o| o.vault.id() == id)?;
-        Some((at, self.teams.remove(at)))
+        let o = self.teams.remove(at);
+        let by = format!("{} ({})", o.vault.name(), o.vault.id());
+        let ids = o.vault.entity_ids().into_iter().map(|i| (i, by.clone()));
+        self.held.push((at, id, ids.collect()));
+        Some((at, o))
     }
 
     pub fn put_back(&mut self, at: usize, o: OpenVault) -> Result<()> {
         if self.iter().any(|x| x.vault.id() == o.vault.id()) {
             return Err(AppError::new("Conflict", "that vault is already open"));
         }
+        self.held.retain(|(_, v, _)| *v != o.vault.id());
         self.teams.insert(at.min(self.teams.len()), o);
         self.reconcile()
     }
@@ -753,6 +771,45 @@ mod tests {
                 .load_errors()
                 .iter()
                 .any(|e| e.reason.contains("already used")));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_taken_out_vault_keeps_its_ids_reserved_for_later_vaults() {
+        let (_d, s, _, h) = with_host().await;
+        let (_d2, mut a) = second_vault(None);
+        let theirs = Host {
+            id: EntityId::new(),
+            label: "a-host".into(),
+            ..h
+        };
+        a.vault
+            .put_host(&FolderPath::root(), theirs.clone())
+            .unwrap();
+        let (_d3, b) = second_vault(Some(&Host {
+            label: "copy".into(),
+            ..theirs.clone()
+        }));
+        let (aid, bid) = (a.vault.id(), b.vault.id());
+        s.with(|u| {
+            u.vaults.add(a)?;
+            u.vaults.add(b)
+        })
+        .unwrap();
+        // A leaves for a network round: B's copy must stay refused, never findable.
+        let (at, held) = s.with(|u| Ok(u.vaults.take(aid).unwrap())).unwrap();
+        s.with(|u| {
+            assert!(u.vaults.find_host(theirs.id)?.is_none());
+            assert!(u.vaults.vault(bid)?.host(theirs.id).is_none());
+            Ok(())
+        })
+        .unwrap();
+        s.with(|u| u.vaults.put_back(at, held)).unwrap();
+        s.with(|u| {
+            assert_eq!(u.vaults.find_host(theirs.id)?.unwrap().0, aid);
+            assert!(u.vaults.vault(bid)?.host(theirs.id).is_none());
             Ok(())
         })
         .unwrap();

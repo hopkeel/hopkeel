@@ -711,6 +711,11 @@ impl Vault {
             || self.views.get(id).is_some()
     }
 
+    /// Every entity id loaded here, of every kind.
+    pub fn entity_ids(&self) -> Vec<EntityId> {
+        self.all_ids()
+    }
+
     fn all_ids(&self) -> Vec<EntityId> {
         flat(&self.hosts)
             .map(|e| e.id)
@@ -742,7 +747,17 @@ impl Vault {
     /// here again; a newly taken one, or one a write here just added, is unloaded as by
     /// [`Vault::refuse_taken_ids`]. Nothing is read from disk unless a refusal is lifted.
     pub fn retake_ids(&mut self, earlier: &[&Vault]) -> Result<()> {
-        let mut taken = BTreeMap::new();
+        self.retake_ids_with(earlier, &BTreeMap::new())
+    }
+
+    /// [`Vault::retake_ids`], with `held` (id → "<name> (<vault id>)") also taken: the ids of an
+    /// earlier vault that is briefly out of the set (a sync's network round).
+    pub fn retake_ids_with(
+        &mut self,
+        earlier: &[&Vault],
+        held: &BTreeMap<EntityId, String>,
+    ) -> Result<()> {
+        let mut taken = held.clone();
         for v in earlier {
             for id in v.all_ids() {
                 taken
@@ -1275,11 +1290,12 @@ impl Vault {
     /// Each segment of `f` that names no folder yet is a new name, so it must pass
     /// `validate_new_segment` and must not differ only in case from a folder that exists; folders
     /// already in the vault keep whatever names they have.
-    /// A new folder segment in a team vault where this device is not an admin must be ASCII:
-    /// the team write rule (`policy::may_write`) refuses a non-admin any new path with a non-ASCII
-    /// segment, so it is refused here up front, not left for every other device to reject.
+    /// A folder segment written anew in a team vault where this device is not an admin must pass
+    /// the team write rule's test (`policy::may_write`: ASCII and `validate_new_segment`), so it
+    /// is refused here up front, not left for every other device to reject.
     fn check_team_name(&self, seg: &str) -> Result<()> {
-        if !self.team || seg.is_ascii() {
+        let plain = seg.is_ascii() && validate_new_segment(seg).is_ok();
+        if !self.team || plain {
             return Ok(());
         }
         let admin = self.signer.as_ref().is_some_and(|s| {
@@ -1292,8 +1308,12 @@ impl Vault {
         if admin {
             return Ok(());
         }
+        let why = match validate_new_segment(seg) {
+            Err(e) => e.to_string(),
+            Ok(()) => "the name is not plain ASCII".into(),
+        };
         Err(CoreError::InvalidInput(format!(
-            "{seg:?}: in a team vault only an admin can add a folder whose name is not plain ASCII"
+            "{seg:?}: in a team vault only an admin can write this folder name ({why})"
         )))
     }
 

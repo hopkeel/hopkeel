@@ -2738,6 +2738,45 @@ mod team_open {
     }
 
     #[test]
+    fn a_non_admin_cannot_move_or_copy_a_folder_whose_name_policy_refuses_anew() {
+        let (_ka, admin) = keys("admin");
+        let (_km, marco) = keys("marco");
+        let (d, _, _) = with_marco(&admin, &marco);
+        // Legacy names only an old version could write: `aux` and a trailing dot.
+        let (mut v, _) = Vault::open_clone(d.path(), Some(admin.clone()), None).unwrap();
+        for bad in ["aux", "logs."] {
+            let rel = std::path::Path::new("hosts").join("prod").join(bad);
+            std::fs::create_dir_all(d.path().join(&rel)).unwrap();
+            std::fs::write(
+                d.path().join(rel.join("db.toml")),
+                format!(
+                    "id = \"{}\"\nslug = \"db\"\nlabel = \"db {bad}\"\nhostname = \"db\"\n",
+                    EntityId::new()
+                ),
+            )
+            .unwrap();
+        }
+        drop(v);
+        v = Vault::open_clone(d.path(), Some(admin.clone()), None)
+            .unwrap()
+            .0;
+        assert_eq!(v.hosts().count(), 2, "{:?}", v.load_errors());
+        let at = v.store().unwrap().head().unwrap().unwrap();
+        drop(v);
+        let (mut v, _) = Vault::open_clone(d.path(), Some(marco.clone()), Some(&at)).unwrap();
+        for bad in ["aux", "logs."] {
+            let e = v
+                .move_folder(&folder(&["prod", bad]), &FolderPath::root())
+                .unwrap_err();
+            assert!(matches!(e, CoreError::InvalidInput(_)), "{bad}: {e:?}");
+            let e = v
+                .copy_entries(&[], &[folder(&["prod", bad])], &FolderPath::root(), &marco)
+                .unwrap_err();
+            assert!(matches!(e, CoreError::InvalidInput(_)), "{bad}: {e:?}");
+        }
+    }
+
+    #[test]
     fn the_team_vault_list_round_trips_in_the_personal_vault() {
         let (dp, mut p) = new_vault();
         assert!(p.team_list().unwrap().is_empty());

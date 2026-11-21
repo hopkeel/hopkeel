@@ -502,10 +502,26 @@ impl AppState {
             path: self.paths.vault.clone(),
             last: None,
         });
-        let reg = Registry::load(&self.paths.registry).unwrap_or_else(|e| {
-            log_open_failure("registry", &e.kind);
-            Registry::default()
-        });
+        let reg = match Registry::load(&self.paths.registry) {
+            Ok(reg) => {
+                // A clone a crash left between its rename and its registry entry: named by a
+                // vault id, not registered. Only swept when the registry read cleanly.
+                if let Ok(rd) = std::fs::read_dir(&self.paths.teams) {
+                    for e in rd.flatten() {
+                        let orphan = parse_id(&e.file_name().to_string_lossy())
+                            .is_ok_and(|id| reg.get(id).is_none());
+                        if orphan && e.path() != self.paths.vault {
+                            remove_under(&self.paths.teams, &e.path());
+                        }
+                    }
+                }
+                reg
+            }
+            Err(e) => {
+                log_open_failure("registry", &e.kind);
+                Registry::default()
+            }
+        };
         for e in reg.vaults {
             let opened = TrustState::load(&self.paths.trust, e.id)
                 .map_err(AppError::from)
@@ -657,6 +673,13 @@ impl AppState {
         };
         progress(&*emitter, &url, 5, "Trust the vault's admins");
         let mut setups = guard(&self.setups);
+        // Checked under the setups lock: a lock takes `inner` before it drains the setups, so a
+        // lock during the clone never leaves this setup (and its token) behind.
+        if guard(&self.inner).is_none() {
+            drop(setups);
+            remove_under(&self.paths.teams, &dir);
+            return Err(AppError::locked());
+        }
         if let Some(old) = setups.remove(&cloned.vault) {
             // A second add of the same vault raced this one: the newer clone wins.
             discard(&self.paths.teams, old);
@@ -763,7 +786,23 @@ impl AppState {
             let signer: Arc<dyn Signer + Send + Sync> = u.keys.clone();
             let (vault, _) = Vault::open_clone(dir, Some(signer), trust.trusted_head.as_ref())?;
             let id = vault.id();
-            let mut list = u.vaults.personal().team_list()?;
+            // Before any write: the files must name the vault that was trusted, and one already on
+            // this computer is never replaced (a hostile remote could name it to take its place).
+            if id != trust.vault {
+                return Err(AppError::new(
+                    "Conflict",
+                    "the vault's files name another vault than the one trusted",
+                ));
+            }
+            if u.vaults.get(id).is_some() || reg.get(id).is_some() {
+                return Err(AppError::new(
+                    "Conflict",
+                    "that vault is already on this computer",
+                ));
+            }
+            let old_list = u.vaults.personal().team_list()?;
+            // A line another device of this person wrote (M3-R13) is replaced by this one.
+            let mut list = old_list.clone();
             list.retain(|l| l.id != id);
             list.push(TeamListing {
                 id,
@@ -791,22 +830,47 @@ impl AppState {
                     Ok(auth)
                 },
             )?;
-            reg.vaults.retain(|e| e.id != id);
+            // All or nothing from here: a later failure restores the team list and drops the
+            // sealed token (one commit), and the registry entry.
+            let undo = |u: &mut Unlocked, reg: &mut Registry, auth: &Auth| {
+                reg.vaults.retain(|e| e.id != id);
+                let _ = reg.save(&self.paths.registry);
+                let _ = u.vaults.personal_mut().batch(
+                    |_| "vaults: undo adding a team vault".to_string(),
+                    |v| {
+                        if let Auth::Token { secret } = auth {
+                            v.delete_secret(*secret)?;
+                        }
+                        v.put_team_list(&old_list)?;
+                        Ok(())
+                    },
+                );
+            };
             reg.vaults.push(Entry {
                 id,
                 path: dir.to_path_buf(),
                 url: url.to_owned(),
-                auth,
+                auth: auth.clone(),
                 ca_pem,
                 paused: false,
             });
-            reg.save(&self.paths.registry)?;
-            u.vaults.add(OpenVault {
+            if let Err(e) = reg.save(&self.paths.registry) {
+                undo(u, &mut reg, &auth);
+                return Err(e);
+            }
+            let added = u.vaults.add(OpenVault {
                 vault,
                 trust: Some(trust),
                 path: dir.to_path_buf(),
                 last,
-            })?;
+            });
+            if let Err(e) = added {
+                // In `Vaults` despite the error (a failed reconcile): listed, keep it.
+                if u.vaults.get(id).is_none() {
+                    undo(u, &mut reg, &auth);
+                    return Err(e);
+                }
+            }
             let o = u
                 .vaults
                 .get(id)
@@ -1413,6 +1477,77 @@ mod tests {
         let list = s.with(|u| Ok(u.vaults.personal().team_list()?)).unwrap();
         assert_eq!(list[0].auth_kind, "token");
         assert!(!serde_json::to_string(&v).unwrap().contains("tok-at-create"));
+    }
+
+    /// A trusted remote whose tree names a vault already on this computer (or another vault than
+    /// the one trusted) is refused before anything is written; the existing vault is untouched.
+    #[tokio::test]
+    async fn register_refuses_a_tree_naming_an_existing_or_other_vault() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let a = s
+            .create_team_vault(emitter(), "A".into(), form(&url))
+            .await
+            .unwrap();
+        let aid = parse_id(&a.id).unwrap();
+        // A second copy of A, as a hostile remote at another URL would deliver it.
+        let keys = s.with(|u| Ok(u.keys.clone())).unwrap();
+        let copy = s.paths.teams.join(format!("pending-{}", EntityId::new()));
+        let r = GitRemote::new(TransportCtx {
+            url: RemoteUrl::parse(&url).unwrap(),
+            ssh: None,
+            https: None,
+            rt: tokio::runtime::Handle::current(),
+        });
+        let (copy2, keys2) = (copy.clone(), keys.clone());
+        let trust = tokio::task::spawn_blocking(move || {
+            let mut c = engine::clone_remote(&r, &copy2, Some(&keys2.public_key())).unwrap();
+            let mut trust = TrustState::new(c.vault);
+            trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
+            let _ = engine::checkout_trusted(&mut c.store, &mut trust).unwrap();
+            trust
+        })
+        .await
+        .unwrap();
+        let reg = std::fs::read_to_string(&s.paths.registry).unwrap();
+        let list = s.with(|u| Ok(u.vaults.personal().team_list()?)).unwrap();
+        let before = commits(&s);
+        let e = s
+            .register_team(
+                trust.clone(),
+                &copy,
+                "https://evil.example.com/a.git",
+                &Signin::CredentialHelper,
+                None,
+                None,
+            )
+            .unwrap_err();
+        assert_eq!(e.kind, "Conflict", "{e:?}");
+        // Trust for another vault than the tree names.
+        let mut other = trust;
+        other.vault = EntityId::new();
+        let e = s
+            .register_team(other, &copy, "x", &Signin::Agent, None, None)
+            .unwrap_err();
+        assert_eq!(e.kind, "Conflict", "{e:?}");
+        assert_eq!(std::fs::read_to_string(&s.paths.registry).unwrap(), reg);
+        assert_eq!(
+            s.with(|u| Ok(u.vaults.personal().team_list()?)).unwrap(),
+            list
+        );
+        assert_eq!(commits(&s), before);
+        assert!(s.vault_overview(aid.to_string()).is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_unregistered_clone_left_by_a_crash_is_swept_at_unlock() {
+        let (_d, s) = app().await;
+        let orphan = s.paths.teams.join(EntityId::new().to_string());
+        std::fs::create_dir_all(orphan.join("x")).unwrap();
+        s.lock().await.unwrap();
+        s.unlock("correct horse battery".into()).unwrap();
+        assert!(!orphan.exists());
+        assert!(s.paths.vault.exists(), "the personal vault is never swept");
     }
 
     #[tokio::test]
