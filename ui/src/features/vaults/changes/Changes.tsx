@@ -14,6 +14,10 @@ import "./changes.css";
  * `rev` is the action's: only a list loaded at or after it counts. */
 type Want = { to: "view"; id: string } | { to: "after"; id: string; order: string[]; rev: number };
 
+/** Whether a list reload made at `at` that failed cancels the pending focus move: only a reload made at or after the
+ * action stands for it, so a stale one failing late keeps the move the action just asked for. */
+export const failedFor = (w: Want | null, at: number) => w?.to === "after" && at >= w.rev;
+
 /** Vault › Changes (M3Review A, C): the changes waiting for review and the recent trusted ones, newest first, beside
  * what this device uses and what it accepted for itself only. View diff opens M3Review B in place. */
 export function Changes({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
@@ -40,7 +44,7 @@ export function Changes({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
       (e: unknown) => {
         if (!live) return;
         setErr(errText(e));
-        if (want.current?.to === "after") want.current = null;
+        if (failedFor(want.current, at)) want.current = null;
       },
     );
     return () => {

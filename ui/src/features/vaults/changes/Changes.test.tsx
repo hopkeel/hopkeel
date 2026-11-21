@@ -14,7 +14,7 @@ vi.mock("../../../bindings", () => ({
   },
 }));
 import { commands } from "../../../bindings";
-import { Changes } from "./Changes";
+import { Changes, failedFor } from "./Changes";
 import { useChangesRev } from "./actions";
 
 const vault: VaultSummaryDto = {
@@ -295,4 +295,13 @@ it("a_failed_reload_drops_the_focus_move_and_another_vaults_outcome_is_not_shown
   rerender(<Changes vault={{ ...vault, unverified: 0 }} />);
   await screen.findByRole("article", { name: /^Accepted for you/ });
   expect(screen.getByRole("article", { name: /^Accepted for you/ })).not.toHaveFocus();
+});
+
+it("only_a_reload_made_at_or_after_the_action_cancels_its_focus_move", () => {
+  const w = { to: "after" as const, id: U, order: [U], rev: 3 };
+  expect(failedFor(w, 2)).toBe(false);
+  expect(failedFor(w, 3)).toBe(true);
+  expect(failedFor(w, 4)).toBe(true);
+  expect(failedFor({ to: "view", id: U }, 9)).toBe(false);
+  expect(failedFor(null, 9)).toBe(false);
 });

@@ -325,7 +325,8 @@ impl SyncProvider for GitRemote {
         if out == PushOutcome::Pushed {
             // Confirmed: the remote's main is `head` now. Recorded as fetched, so what the team has
             // (an endorse) reads as sent without another fetch; only a confirmed push writes it.
-            repo.reference(INCOMING, head, true, "hopkeel: pushed")?;
+            // Best effort: the push landed either way, and the next fetch rewrites this ref.
+            let _ = repo.reference(INCOMING, head, true, "hopkeel: pushed");
         }
         Ok(out)
     }
