@@ -1,5 +1,5 @@
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import {
   NEARBY_EVENT,
@@ -26,8 +26,15 @@ export type NearbyView =
   | { s: "wrong" }
   | { s: "expired" };
 
-/** `on`: the setting is on (known). */
-export type Nearby = { on: boolean; view: NearbyView; stop: () => void; retry: () => void };
+/** `on`: the setting is on (known). `focusAt`: a ref callback for the section (or line) focus returns to after Stop
+ * or Try again, whose own button goes away. */
+export type Nearby = {
+  on: boolean;
+  view: NearbyView;
+  stop: () => void;
+  retry: () => void;
+  focusAt: (el: HTMLElement | null) => void;
+};
 type Hooks = { onPairing?: (r: PairingRequestDto) => void; onDelivered?: () => void };
 
 let last = 0;
@@ -104,6 +111,18 @@ export function useNearby(screen: NearbyScreen | null, hooks: Hooks = {}, optedI
   useEffect(() => {
     hooksRef.current = hooks;
   });
+  const focusRef = useRef<HTMLElement | null>(null);
+  const focusAt = useCallback((el: HTMLElement | null) => {
+    focusRef.current = el;
+  }, []);
+  // Stop or Try again removed the button that had focus: once the section shows again, focus goes there.
+  const refocus = useRef(false);
+  useEffect(() => {
+    if (refocus.current && focusRef.current) {
+      refocus.current = false;
+      focusRef.current.focus();
+    }
+  });
   // The screen as a value (a new object with the same fields is the same session), and which try this is.
   const key = enabled && screen && !halted ? JSON.stringify([attempt, screen]) : null;
   // A new session starts from nothing shown (adjusted during render, R-03).
@@ -149,7 +168,9 @@ export function useNearby(screen: NearbyScreen | null, hooks: Hooks = {}, optedI
       .then(
         () => live && setView((v) => (v.s === "starting" ? { s: "looking", peers: 0, since: Date.now() } : v)),
         (e: unknown) => {
-          if (!live || !isAppError(e) || e.kind === "Conflict") return;
+          if (!live || !isAppError(e)) return;
+          // Refused as stopped (a lock, the setting off, or its stop came first): it says it isn't looking.
+          if (e.kind === "Conflict") return setView({ s: "stopped" });
           // Off since, nothing to send (a join from before a restart), a bad code: nothing shows.
           setView(NETWORK.has(e.kind) ? { s: "blocked", reason: null } : { s: "off" });
         },
@@ -165,8 +186,13 @@ export function useNearby(screen: NearbyScreen | null, hooks: Hooks = {}, optedI
   return {
     on: enabled === true,
     view: shown,
-    stop: () => setHalted(true),
+    focusAt,
+    stop: () => {
+      refocus.current = true;
+      setHalted(true);
+    },
     retry: () => {
+      refocus.current = true;
       setHalted(false);
       setAttempt((a) => a + 1);
     },

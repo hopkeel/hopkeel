@@ -7,7 +7,7 @@
 //! Off by default (Settings › Devices › "Find nearby devices while pairing or inviting"). Off,
 //! nothing here opens a socket. One nearby session runs at a time; opening a screen's session
 //! stops the last, and lock stops it.
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
@@ -30,6 +30,8 @@ use crate::state::{blocking, guard, parse_id, AppState, Emitter};
 pub const NEARBY_EVENT: &str = "nearby";
 /// How long a requester looks each time before trying what it saw.
 const LOOK: Duration = Duration::from_secs(3);
+/// Stopped sessions remembered, so a start that arrives after its stop is refused.
+const STOPPED_KEPT: usize = 32;
 /// What a listener answers a request it holds with.
 const HELD: &[u8] = b"held";
 
@@ -126,6 +128,9 @@ pub struct Nearby {
     /// The session a screen last asked for; its stop clears it, so a start that finishes after
     /// its own stop is not kept.
     want: Mutex<Option<u32>>,
+    /// Sessions their screens stopped, newest last: a start that arrives after its own stop is
+    /// refused. A few are enough (a window runs one session at a time).
+    stopped: Mutex<VecDeque<u32>>,
     /// Bumped by lock and by turning the setting off: a session started before is not kept.
     era: AtomicU64,
     pub(crate) join: Mutex<Option<OutgoingJoin>>,
@@ -144,6 +149,13 @@ impl Nearby {
     /// The screen that started `session` closed: stops it if it is the one running (or being
     /// started). Another screen's newer session is left alone.
     pub fn stop_session(&self, session: u32) {
+        {
+            let mut gone = guard(&self.stopped);
+            if gone.len() >= STOPPED_KEPT {
+                gone.pop_front();
+            }
+            gone.push_back(session);
+        }
         {
             let mut w = guard(&self.want);
             if *w == Some(session) {
@@ -164,7 +176,8 @@ impl Nearby {
     /// screen already stopped it; dropped otherwise. Replaces (and so stops) the last session.
     fn keep(&self, session: u32, era: u64, running: Running) -> Result<()> {
         let mut slot = guard(&self.running);
-        let wanted = *guard(&self.want) == Some(session);
+        let wanted =
+            *guard(&self.want) == Some(session) && !guard(&self.stopped).contains(&session);
         if self.era.load(Ordering::SeqCst) != era || !wanted {
             drop(slot);
             drop(running);
@@ -242,6 +255,13 @@ impl AppState {
         screen: NearbyScreen,
         session: u32,
     ) -> Result<()> {
+        // A stop for this session already came (the calls crossed): nothing starts.
+        if guard(&self.nearby.stopped).contains(&session) {
+            return Err(AppError::new(
+                "Conflict",
+                "this nearby session was already stopped",
+            ));
+        }
         // Before any await: a stop for this session sent after it clears it.
         *guard(&self.nearby.want) = Some(session);
         let opted_in = matches!(screen, NearbyScreen::PairThisDevice { opted_in: true });
@@ -804,5 +824,33 @@ mod tests {
         assert_eq!(e.kind, "NotFound", "past the setting: {}", e.message);
         assert!(!setting_path(&a.paths.root).exists(), "nothing saved");
         assert!(!a.nearby_enabled());
+    }
+
+    /// A screen's stop that reaches the app before its own start: the start is refused, so no
+    /// session runs that nobody will stop.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stop_before_its_start_refuses_that_start() {
+        let (_d, a) = app().await;
+        a.nearby.stop_session(9);
+        let e = a
+            .start_nearby(
+                emitter(),
+                NearbyScreen::PairThisDevice { opted_in: true },
+                9,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "Conflict", "{}", e.message);
+        assert!(guard(&a.nearby.running).is_none());
+        // Another session is not refused (it reaches the pairing check).
+        let e = a
+            .start_nearby(
+                emitter(),
+                NearbyScreen::PairThisDevice { opted_in: true },
+                10,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "NotFound");
     }
 }

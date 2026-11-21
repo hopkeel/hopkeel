@@ -77,9 +77,18 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
     nearby.retry();
     try {
       const [req, ...rest] = await commands.findPairing(code);
-      setStep(req ? { s: "found", req, more: rest.length } : { s: "code", none: true });
+      // A card nearby already showed stays (with its chip): a late find only adds how many more there are.
+      setStep((st) =>
+        st.s === "found"
+          ? req && st.req.request_id === req.request_id
+            ? { ...st, more: rest.length }
+            : st
+          : req
+            ? { s: "found", req, more: rest.length }
+            : { s: "code", none: true },
+      );
     } catch (x) {
-      setStep({ s: "code", err: errText(x) });
+      setStep((st) => (st.s === "found" ? st : { s: "code", err: errText(x) }));
     } finally {
       setBusy(false);
     }

@@ -46,9 +46,6 @@
   --notice-bg: #1f1a0e;
   --notice-line: #5a4a1f;
   --notice-text: #e8d9a8;
-  /* Error boxes (M3Nearby 7: a code that didn't match). */
-  --danger-line: #7f1d1d;
-  --danger-bg: #1d1012;
   /* Selected host row. */
   --selected-bg: #13312d;
   --selected-line: #1f5a52;
@@ -90,8 +87,6 @@
   --notice-bg: #fdf6e3;
   --notice-line: #c9a24a;
   --notice-text: #5c3a00;
-  --danger-line: #b91c1c;
-  --danger-bg: #fdecec;
   --selected-bg: #d9f0ec;
   --selected-line: #2f8f82;
   --shadow-menu: 0 12px 28px rgba(16, 24, 40, 0.16);

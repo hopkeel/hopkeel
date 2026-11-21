@@ -18,9 +18,10 @@ const BLOCKED = "Couldn't reach devices on this network — it may block discove
 /** N1: a listener that stalls after our confirmation can't be told from a wrong code, so this never says "wrong". */
 const NO_ACCEPT =
   "No nearby device accepted the code — check it, or wait: the request still goes through your git server.";
-const WRONG = "That code didn't match the nearby device. The connection was closed.";
-/** Add device: the listener can't know whose code failed (a neighbour's try counts too), so nothing is marked. */
-const TRIED = "A nearby device tried a different code. If it was yours, check the code on the new device.";
+/** A listener can't know whose code failed (a neighbour's try counts too), so its note is neutral and marks nothing. */
+const TRIED_DEVICE = "A nearby device tried a different code. If it was yours, check the code on the new device.";
+const TRIED_INVITE =
+  "A nearby device tried a different code. If it was the person you invited, ask them to check their invite.";
 
 /** "The Received over your network" chip (M3Nearby 2c, 3b, 4b). */
 export function ReceivedChip() {
@@ -46,28 +47,22 @@ export function NearbyNotice({
   const v = n.view;
   if (v.s !== "blocked" && v.s !== "wrong") return null;
   const wrong = v.s === "wrong";
-  // Add device (it has a field to go back to): a neutral note, nothing marked wrong.
-  if (wrong && side === "listen" && onEnterCode)
+  // A listener (Add device, with a field to go back to; Invite): a neutral note, nothing marked wrong.
+  if (wrong && side === "listen")
     return (
       <div className="v-note v-note-i nb-notice" role="status">
         <Icon name="info" />
         <span className="nb-notice-t">
-          <span>{TRIED}</span>
-          <button type="button" className="btn btn-sm" onClick={onEnterCode}>
-            Enter code again
+          <span>{onEnterCode ? TRIED_DEVICE : TRIED_INVITE}</span>
+          <button type="button" className="btn btn-sm" onClick={onEnterCode ?? n.retry}>
+            {onEnterCode ? "Enter code again" : "Try again"}
           </button>
         </span>
       </div>
     );
-  const text = !wrong
-    ? v.reason
-      ? `${v.reason}. Hopkeel keeps using your git server.`
-      : BLOCKED
-    : side === "listen"
-      ? WRONG
-      : NO_ACCEPT;
+  const text = wrong ? NO_ACCEPT : v.reason ? `${v.reason}. Hopkeel keeps using your git server.` : BLOCKED;
   return (
-    <div className={`v-note warn nb-notice${wrong && side === "listen" ? " nb-wrong" : ""}`} role="alert">
+    <div className="v-note warn nb-notice" role="alert">
       <Icon name="alert" />
       <span className="nb-notice-t">
         <span>{text}</span>
@@ -119,10 +114,10 @@ const CHIP: Record<NearbyView["s"], string> = {
 
 /** A screen's Nearby section (M3Nearby): what the session is doing, with Stop while it runs. Nothing when off. */
 export function NearbySection({ n, copy, side }: Readonly<{ n: Nearby; copy: NearbyCopy; side: "listen" | "look" }>) {
-  const v = n.view;
+  const { view: v, focusAt, stop: onStop } = n;
   if (v.s === "off" || v.s === "starting") return null;
   const stop = (
-    <button type="button" className="btn btn-sm" onClick={n.stop}>
+    <button type="button" className="btn btn-sm" aria-label="Stop looking nearby" onClick={onStop}>
       Stop
     </button>
   );
@@ -158,7 +153,7 @@ export function NearbySection({ n, copy, side }: Readonly<{ n: Nearby; copy: Nea
       <p className="dim small nb-plain">{notLooking}</p>
     );
   return (
-    <section className="sec-card nb-sec" aria-label="Nearby">
+    <section className="sec-card nb-sec" aria-label="Nearby" tabIndex={-1} ref={focusAt}>
       <div className="sec-head">
         <h3>Nearby</h3>
         <span className="v-chip">{CHIP[v.s]}</span>

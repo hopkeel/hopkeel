@@ -11,10 +11,12 @@ export function NearbySetting() {
   async function flip() {
     if (on === null) return;
     const want = !on;
-    setNearbySetting(want);
     setErr(null);
+    // Off at once (nothing may keep running); on only once it is saved.
+    if (!want) setNearbySetting(false);
     try {
       await commands.putNearbySetting(want);
+      if (want) setNearbySetting(true);
     } catch (e) {
       setNearbySetting(!want);
       setErr(errText(e));
