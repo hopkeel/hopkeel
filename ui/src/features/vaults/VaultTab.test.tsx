@@ -86,11 +86,10 @@ it("vault_tab_sections_and_overview_cards", async () => {
   expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute("aria-current", "page");
   expect(within(nav).getByRole("button", { name: "Vault settings" })).toBeEnabled();
   expect(within(nav).getByRole("button", { name: "Members & access" })).toBeEnabled();
-  for (const n of ["Changes", "Activity"]) {
-    const b = within(nav).getByRole("button", { name: new RegExp(n) });
-    expect(b).toBeDisabled();
-    expect(b).toHaveAttribute("title", "Arrives in a later update");
-  }
+  expect(within(nav).getByRole("button", { name: /^Changes/ })).toBeEnabled();
+  const activity = within(nav).getByRole("button", { name: /Activity/ });
+  expect(activity).toBeDisabled();
+  expect(activity).toHaveAttribute("title", "Arrives in a later update");
   // Cards: needs review, using, members, this vault.
   expect(await screen.findByText("2 unverified changes")).toBeInTheDocument();
   expect(screen.getByText("e03aa91")).toBeInTheDocument();

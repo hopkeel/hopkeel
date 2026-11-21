@@ -164,6 +164,10 @@ fn field_word(f: &str) -> &str {
     match f {
         "hostname" => "address",
         "jump" => "jump hosts",
+        "proxy.password" => "proxy password",
+        "auth.secret" => "password",
+        "auth.key" => "key",
+        "totp.secret" => "one-time code secret",
         _ => f,
     }
 }

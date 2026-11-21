@@ -210,6 +210,27 @@ function members(then?: (ready: () => void) => void): Scene {
 const MORE = (el: Element) => (el.getAttribute("aria-label") ?? "") === "More actions for Marco";
 const done = (sel: string, ready: () => void) => () => when(sel, () => settled(ready));
 
+/** Task 16 (M3Review A–C): Vault › Changes for an admin, its first card's ⋯ menu, the change's diff, and the same
+ * list for a viewer of prod/. */
+function review(scene: string): Scene {
+  return {
+    focus: null,
+    after: (ready) => {
+      openVault("t1", "changes");
+      when(".ch-card", () => {
+        if (scene === "review-menu")
+          return when<HTMLElement>(
+            ".ch-card button",
+            (b) => (b.click(), done("[role=menu]", ready)()),
+            (el) => (el.getAttribute("aria-label") ?? "").startsWith("More actions for 9c1e04a"),
+          );
+        if (scene === "review-diff") return click(".ch-card button", "View diff", done(".ch-kv", ready));
+        settled(ready);
+      });
+    },
+  };
+}
+
 /** Task 14b (M3Members A–D, M3Invite 2a, 2b): the page for an admin and a member, a person's menu, Edit access, Add
  * person, the remove confirm, and Invite… before and after Create invite. */
 function membersScene(scene: string): Scene {
@@ -404,6 +425,7 @@ export function vaultScene(scene: string): Scene | null {
         settled(ready);
       },
     };
+  if (scene.startsWith("review-")) return review(scene);
   if (scene.startsWith("vault-add") || scene.startsWith("vault-create")) return add(scene);
   if (scene === "vault-overview") return tab("overview");
   if (scene === "vault-settings-admin" || scene === "vault-settings-member") return tab("settings");

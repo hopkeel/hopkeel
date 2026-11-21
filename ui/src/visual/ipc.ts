@@ -1,6 +1,7 @@
 // Dev-only visual harness: fake backend for the mockup comparison. Loaded before the app so its first IPC call is mocked.
 import { DV, NONE, ONE_ADMIN, RECOVERED_TEAM, deviceResult } from "./devicesIpc";
 import { nearbyResult } from "./nearbyIpc";
+import { REVIEW, reviewResult } from "./reviewIpc";
 import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { HostSummary, LocalInfo, RemoteEntryDto, TunnelDto } from "../bindings";
@@ -560,6 +561,7 @@ const VS =
   SCENE.startsWith("link-") ||
   SCENE === "share-keys" ||
   SCENE === "hosts-team" ||
+  REVIEW ||
   DV;
 /** A member's view of the team vault (not an admin's): vault-settings-member, members-member. */
 const MEMBER = SCENE.endsWith("-member");
@@ -845,6 +847,8 @@ mockIPC(
   (cmd, args) => {
     const nb = nearbyResult(cmd, args);
     if (nb !== NONE) return nb;
+    const rv = reviewResult(cmd);
+    if (rv !== NONE) return rv;
     const dv = deviceResult(cmd);
     if (dv !== NONE) return dv;
     if (ONE_ADMIN && cmd === "list_members") {

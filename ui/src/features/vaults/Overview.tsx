@@ -5,7 +5,7 @@ import { Confirm } from "../hosts/common";
 import { openJoin } from "./join/JoinVault";
 import { NoticeRow } from "./NoticeRow";
 import { pushMine, runSyncNow } from "./sync";
-import { LATER_WHY, openVault } from "./store";
+import { openVault } from "./store";
 
 const ROLE: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
 const when = (secs: number) =>
@@ -33,12 +33,6 @@ function Card({
   );
 }
 
-const later = (label: string) => (
-  <button type="button" className="btn btn-sm" disabled title={LATER_WHY}>
-    {label}
-  </button>
-);
-
 /** The Vault tab's Overview: what needs review, the trusted version in use, members and the vault's own facts. */
 export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
   const { summary: s } = o;
@@ -64,7 +58,15 @@ export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
         </Card>
       )}
       {s.unverified > 0 && (
-        <Card title="Needs review" warn action={later("Review")}>
+        <Card
+          title="Needs review"
+          warn
+          action={
+            <button type="button" className="btn btn-sm" onClick={() => openVault(s.id, "changes")}>
+              Review
+            </button>
+          }
+        >
           <span className="v-ls">
             {s.unverified} unverified {s.unverified === 1 ? "change" : "changes"}
           </span>

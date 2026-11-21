@@ -12,7 +12,7 @@ export const SECTIONS: readonly { id: VaultSection; label: string }[] = [
   { id: "settings", label: "Vault settings" },
 ];
 /** Until their tasks land: shown greyed with this reason (P88), never hidden. */
-export const LATER: ReadonlySet<VaultSection> = new Set(["changes", "activity"]);
+export const LATER: ReadonlySet<VaultSection> = new Set(["activity"]);
 export const LATER_WHY = "Arrives in a later update";
 
 type Store = {

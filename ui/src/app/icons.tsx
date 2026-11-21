@@ -144,6 +144,27 @@ const GLYPHS = {
       <path d="M5 9.2a4.2 4.2 0 0 1 6 0M2.6 6.6a7.6 7.6 0 0 1 10.8 0" />
     </>
   ),
+  // Status: a change that isn't verified (M3Review's Unverified and Accepted tags).
+  shieldAlert: (
+    <>
+      <path d="M8 1.8l5 2v4c0 3.2-2.2 5.3-5 6.4-2.8-1.1-5-3.2-5-6.4v-4z" />
+      <path d="M8 5.2v3.3M8 10.6v.1" />
+    </>
+  ),
+  // Status: a verified change (M3Review's Verified tag).
+  shieldOk: (
+    <>
+      <path d="M8 1.8l5 2v4c0 3.2-2.2 5.3-5 6.4-2.8-1.1-5-3.2-5-6.4v-4z" />
+      <path d="M5.6 8.2l1.7 1.7 3.2-3.4" />
+    </>
+  ),
+  // Status: a security-relevant change (M3Review's amber flag).
+  warn: (
+    <>
+      <path d="M8 2.2l6.2 11H1.8z" />
+      <path d="M8 6.5v3M8 11.4v.1" />
+    </>
+  ),
   // Status: a field's inline error (with its text).
   alert: (
     <>

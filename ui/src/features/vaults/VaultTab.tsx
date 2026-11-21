@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { commands, type VaultOverviewDto } from "../../bindings";
 import { errText, useHosts } from "../../state/hosts";
 import { Icon } from "../../app/icons";
+import { Changes } from "./changes/Changes";
 import { Members } from "./members/Members";
 import { Overview } from "./Overview";
 import { SECTIONS, LATER, LATER_WHY, useVaultTab, type VaultSection } from "./store";
@@ -47,6 +48,11 @@ export function VaultTab() {
               onClick={() => go(s.id)}
             >
               {s.label}
+              {s.id === "changes" && vault.unverified > 0 && (
+                <span className="v-cnt" aria-label={`${vault.unverified} waiting for review`}>
+                  {vault.unverified}
+                </span>
+              )}
               {later && <span className="v-sronly"> ({LATER_WHY})</span>}
             </button>
           );
@@ -55,6 +61,10 @@ export function VaultTab() {
       {section === "members" ? (
         <section className="v-page" aria-label={`${vault.name} members and access`}>
           <Members vault={vault} />
+        </section>
+      ) : section === "changes" ? (
+        <section className="v-page" aria-label={`${vault.name} changes`}>
+          <Changes key={vault.id} vault={vault} />
         </section>
       ) : (
         <section className="v-page" aria-label={`${vault.name} ${section === "settings" ? "settings" : "overview"}`}>

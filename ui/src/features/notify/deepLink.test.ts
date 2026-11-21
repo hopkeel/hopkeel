@@ -12,6 +12,9 @@ it("a vault link opens the Vault tab on its vault and section, not Hosts", () =>
 });
 
 it("a section that has not landed opens Overview", () => {
-  openDeepLink({ vault: { id: "t1", section: "changes", change: "e03aa91" } });
+  openDeepLink({ vault: { id: "t1", section: "activity" } });
   expect(useVaultTab.getState().tab).toEqual({ id: "t1", section: "overview" });
+  // Changes has landed (Task 16).
+  openDeepLink({ vault: { id: "t1", section: "changes", change: "e03aa91" } });
+  expect(useVaultTab.getState().tab).toEqual({ id: "t1", section: "changes" });
 });

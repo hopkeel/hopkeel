@@ -177,6 +177,17 @@
   opacity: 0.6;
   cursor: default;
 }
+.v-cnt {
+  min-width: 18px;
+  height: 18px;
+  box-sizing: border-box;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--warning) 18%, transparent);
+  color: var(--warning);
+  font: 600 11px/18px var(--font-ui);
+  text-align: center;
+}
 .v-navi:focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: -2px;

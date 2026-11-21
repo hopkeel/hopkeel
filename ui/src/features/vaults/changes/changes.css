@@ -1,0 +1,223 @@
+/* Vault › Changes (M3Review A–C): cards, the trust side panel and one change's diff. Tokens only (light and dark). */
+.ch-page {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  min-width: 0;
+}
+.ch-ph {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-height: 30px;
+}
+.ch-ph h2 {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  font: 600 20px/26px var(--font-head);
+  white-space: nowrap;
+}
+.ch-sp {
+  flex-grow: 1;
+}
+.ch-meta,
+.ch-crumb {
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 16px;
+}
+.ch-cols {
+  display: flex;
+  align-items: flex-start;
+  gap: 24px;
+  min-width: 0;
+}
+.ch-list {
+  display: flex;
+  flex-direction: column;
+  flex-grow: 1;
+  gap: 14px;
+  min-width: 0;
+}
+.ch-side {
+  display: flex;
+  flex: 0 0 300px;
+  flex-direction: column;
+  gap: 14px;
+}
+.ch-h3 {
+  margin: 0;
+  color: var(--text-dim);
+  font: 600 12px/16px var(--font-ui);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.ch-card {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--bar);
+}
+.ch-card.warn {
+  border-color: var(--warning-line);
+  background: var(--notice-bg);
+}
+.ch-pad {
+  gap: 8px;
+  padding: 14px;
+}
+.ch-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 0 10px 0 14px;
+  white-space: nowrap;
+}
+.ch-h h3 {
+  min-width: 0;
+  margin: 0 auto 0 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font: 600 13px/18px var(--font-ui);
+}
+.ch-stamp {
+  color: var(--text-dim);
+  font-size: 12px;
+}
+.ch-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 20px;
+  box-sizing: border-box;
+  padding: 0 7px;
+  border-radius: 5px;
+  font: 600 11.5px/20px var(--font-ui);
+  white-space: nowrap;
+}
+.ch-tag .icon {
+  width: 12px;
+  height: 12px;
+}
+.ch-tag[data-kind="unverified"] {
+  background: color-mix(in srgb, var(--warning) 18%, transparent);
+  color: var(--warning);
+}
+.ch-tag[data-kind="verified"] {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  color: var(--accent-text);
+}
+.ch-tag[data-kind="accepted"] {
+  background: color-mix(in srgb, var(--focus) 16%, transparent);
+  color: var(--focus);
+}
+.ch-b {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 0 14px 14px;
+}
+.ch-note {
+  line-height: 18px;
+}
+.ch-box,
+.ch-diff {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--input-bg);
+  font: 12.5px/20px var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.ch-diff {
+  margin: 0 14px 14px;
+  white-space: pre-wrap;
+}
+.ch-flag {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--warning);
+  font: 500 12px/16px var(--font-ui);
+}
+.ch-box .ch-flag {
+  display: flex;
+  margin-top: 4px;
+}
+.ch-ul {
+  margin: 0;
+  padding-left: 18px;
+  line-height: 20px;
+}
+.ch-acts {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.ch-why {
+  flex-basis: 100%;
+  color: var(--text-dim);
+  font-size: 12px;
+  line-height: 16px;
+  text-align: right;
+}
+.ch-ph .ch-why {
+  flex-basis: 100%;
+}
+.ch-using {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.ch-head {
+  color: var(--accent-text);
+  font-size: 12px;
+}
+.ch-kv {
+  display: grid;
+  grid-template-columns: 150px minmax(0, 1fr) minmax(0, 1fr);
+  border-top: 1px solid var(--line);
+}
+.ch-kr {
+  display: contents;
+}
+.ch-kr > span {
+  padding: 9px 12px;
+  overflow: hidden;
+  border-bottom: 1px solid var(--line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ch-kr:first-child > span {
+  color: var(--text-dim);
+  font: 600 12px/16px var(--font-ui);
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+.ch-kr .mono {
+  font-size: 12.5px;
+}
+.ch-kv .ch-kr:last-child > span {
+  border-bottom: 0;
+}
+.ch-amb {
+  color: var(--warning);
+}
+.ch-sec {
+  color: var(--text-dim);
+  font-style: italic;
+}
+.ch-del {
+  color: var(--danger);
+}
+.ch-add {
+  color: var(--accent-text);
+}
