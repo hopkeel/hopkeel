@@ -1607,6 +1607,82 @@ mod tests {
         assert_eq!(o.members.len(), 1);
     }
 
+    /// ssh remotes dial through the app's route code: the unknown git host key goes through the
+    /// UI prompt (answered here), is pinned in the personal vault, and the identity signs in.
+    /// The fixture remote already holds history, so create is refused before anything is written.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn ssh_remote_dials_through_the_route_and_create_refuses_a_non_empty_remote() {
+        use crate::commands::session::tests::{live, AutoAnswer};
+        if !live() {
+            return;
+        }
+        let (_d, s) = app().await;
+        let key = s
+            .import_key(
+                "git".into(),
+                None,
+                Some(
+                    concat!(
+                        env!("CARGO_MANIFEST_DIR"),
+                        "/../tests/fixtures/sshd/keys/id_ed25519"
+                    )
+                    .into(),
+                ),
+                None,
+                pv(&s),
+            )
+            .unwrap();
+        let ident = s
+            .save_identity(crate::commands::hosts::IdentityForm {
+                vault_id: Some(pv(&s)),
+                id: None,
+                label: "git".into(),
+                username: "git".into(),
+                auth_type: crate::commands::hosts::AuthType::Key,
+                password: None,
+                key_id: Some(key.id),
+            })
+            .unwrap();
+        let auto = Arc::new(AutoAnswer {
+            pending: s.prompts.clone(),
+            host_key_prompts: Default::default(),
+        });
+        let before = commits(&s);
+        let e = s
+            .create_team_vault(
+                auto.clone(),
+                "T".into(),
+                AddVaultForm {
+                    url: "ssh://git@127.0.0.1:2201/home/git/vault.git".into(),
+                    auth: AuthDto::Identity(ident),
+                    ca_pem: None,
+                    token: None,
+                },
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "NotEmpty", "{e:?}");
+        assert_eq!(
+            auto.host_key_prompts
+                .load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        // The accepted key is pinned in the personal vault (one commit), nothing else written.
+        let pins = s
+            .with(|u| {
+                Ok(u.vaults
+                    .personal()
+                    .known_hosts()
+                    .map(|k| (k.host.clone(), k.port))
+                    .collect::<Vec<_>>())
+            })
+            .unwrap();
+        assert_eq!(pins, vec![("127.0.0.1".to_string(), 2201)]);
+        assert_eq!(commits(&s), before + 1);
+        assert_eq!(pending_dirs(&s), 0);
+        assert_eq!(s.list_vaults().unwrap().len(), 1);
+    }
+
     #[tokio::test]
     async fn a_synced_copy_of_a_personal_id_is_refused_and_lifted_on_delete() {
         let (_r, url) = bare();
