@@ -293,8 +293,20 @@ pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
     };
     let mine: Vec<Invite> = mine.into_iter().filter(|i| i.vault == vault).collect();
     // The approval is on the remote: its request goes.
+    // Only once the joiner is in the trusted policy: an Approve between its reserve and its commit
+    // leaves both for a later round.
+    let trusted = o
+        .trust
+        .as_ref()
+        .and_then(|t| t.trusted_head.as_ref())
+        .zip(v.store())
+        .and_then(|(h, st)| hopkeel_core::sync::policy_at(st, h).ok());
+    let committed = |p: Option<EntityId>| {
+        p.zip(trusted.as_ref())
+            .is_some_and(|(p, t)| t.member(p).is_some())
+    };
     if pushed {
-        for inv in mine.iter().filter(|i| i.used) {
+        for inv in mine.iter().filter(|i| i.used && committed(i.joiner)) {
             if let Some(name) = &inv.request {
                 if remote.delete_ref(name).is_ok() {
                     let _ = s.joins.edit(&s.paths.invites, |all| {
@@ -625,6 +637,7 @@ impl AppState {
             }
             inv.used = true;
             inv.request = Some(name.clone());
+            inv.joiner = Some(chosen.1.person);
             Ok((inv.clone(), true))
         });
         let inv = match reserved {
@@ -635,8 +648,18 @@ impl AppState {
             }
         };
         let rules = rules_dto(&inv.grants);
-        match self.add_person_bundle(emitter, vault, &chosen.1, Role::Member, &rules) {
-            Ok(plan) => Ok(plan),
+        match self.add_person_bundle(emitter.clone(), vault, &chosen.1, Role::Member, &rules) {
+            Ok(plan) => {
+                // The invite's other requests are no longer offered.
+                for (n, h) in held.iter().filter(|(n, _)| *n != name) {
+                    emitter.join(&JoinEvent::Withdrawn {
+                        vault_id: vault.to_string(),
+                        invite_id: h.invite.to_string(),
+                        request_id: self::request_id(n),
+                    });
+                }
+                Ok(plan)
+            }
             Err(e) => {
                 // Not committed: the invite and its requests are as they were. Should even this
                 // write fail, the invite stays used (closed, never reusable).
@@ -644,6 +667,7 @@ impl AppState {
                     for i in all.iter_mut().filter(|i| i.id == id) {
                         i.used = false;
                         i.request = None;
+                        i.joiner = None;
                     }
                     Ok(((), true))
                 });
@@ -711,8 +735,13 @@ impl AppState {
         // Already listed in the vault (another device of this person was added): nothing to ask.
         let mut request = None;
         if !member {
-            let bundle = blocking(self, |s| s.with(|u| my_bundle(u))).await?;
-            let (name, bytes) = invite::join_request(&bundle, &invite.code, now())?;
+            // scrypt (K(code)) is blocking work: off the async thread with the bundle.
+            let code = invite.code.clone();
+            let (name, bytes) = blocking(self, move |s| {
+                let bundle = s.with(|u| my_bundle(u))?;
+                Ok(invite::join_request(&bundle, &code, now())?)
+            })
+            .await?;
             let ctx = self
                 .transport(emitter, &url, &signin, ca, true, &helper)
                 .await?;
@@ -1086,7 +1115,10 @@ mod tests {
         let members = a.list_members(&v.id).unwrap().members;
         let m = members.iter().find(|m| m.id == ben.to_string()).unwrap();
         assert_eq!(m.rules[0].area, "prod/");
-        // The round pushes the approval, then deletes the request.
+        // The round pushes the approval; the request stays until the approval is the trusted
+        // head (the next round), then goes.
+        round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
+        assert_ne!(git(&url, &["for-each-ref", "refs/hopkeel/join/"]), "");
         round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
         assert_eq!(git(&url, &["for-each-ref", "refs/hopkeel/join/"]), "");
         // Ben's round: a member now, told Approved, the marker gone.
@@ -1136,7 +1168,9 @@ mod tests {
         let e = approve(&w.a, &w.vid, &w.inv, by(b)).unwrap_err();
         assert!(matches!(e.kind.as_str(), "NotFound" | "Conflict"), "{e:?}");
         assert!(w.a.list_invites(&w.vid).unwrap()[0].requests.is_empty());
-        // Ben's request goes at the next round (the invite is used); he is told Declined.
+        // Ben's request goes at the next round (the invite is used), Cleo's once her approval is
+        // the trusted head; Ben is told Declined.
+        round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
         round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
         assert_eq!(git(&w.url, &["for-each-ref", "refs/hopkeel/join/"]), "");
         let brec = Arc::new(Rec::default());
@@ -1348,5 +1382,90 @@ mod tests {
         round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
         round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
         assert_eq!(rec.count(|e| matches!(e, JoinEvent::Failed { .. })), 1);
+    }
+
+    /// The reserve passes but the commit fails (Ben was added outside the invite flow): the
+    /// invite is Pending again, its requests are back, and the next Approve adds exactly one
+    /// person; the dropped request's card is withdrawn.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failed_commit_rolls_back_the_reserve() {
+        let w = world(2).await;
+        let b = &w.joiners[0].1;
+        let rb = w
+            .reqs
+            .iter()
+            .find(|r| r.devices[0].fingerprint == fp_of(b))
+            .unwrap()
+            .clone();
+        let rc = w
+            .reqs
+            .iter()
+            .find(|r| r.request_id != rb.request_id)
+            .unwrap()
+            .clone();
+        let bundle = b.with(|u| my_bundle(u)).unwrap();
+        w.a.add_person_bundle(emitter(), w.id, &bundle, Role::Member, &[])
+            .unwrap();
+        let e = approve(&w.a, &w.vid, &w.inv, &rb).unwrap_err();
+        assert_eq!(e.kind, "Conflict", "{e:?}");
+        let l = w.a.list_invites(&w.vid).unwrap();
+        assert_eq!((l[0].state, l[0].requests.len()), (InviteState::Pending, 2));
+        let at_rest = load(&w.a.paths.invites).unwrap();
+        assert!(!at_rest[0].used && at_rest[0].request.is_none() && at_rest[0].joiner.is_none());
+        let rec = Arc::new(Rec::default());
+        w.a.approve_join(
+            rec.clone(),
+            &w.vid,
+            &w.inv,
+            &rc.request_id,
+            &rc.digest,
+            true,
+        )
+        .unwrap();
+        assert_eq!(
+            members(&w),
+            3,
+            "Ben (outside the flow) and exactly one by the invite"
+        );
+        assert_eq!(
+            rec.count(|e| matches!(e, JoinEvent::Withdrawn { request_id, .. } if *request_id == rb.request_id)),
+            1
+        );
+        assert!(approve(&w.a, &w.vid, &w.inv, &rb).is_err());
+    }
+
+    /// Between an Approve's reserve and its commit, a round must not delete the request or forget
+    /// it: only once the joiner is in the trusted policy.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn reserved_but_uncommitted_request_is_kept() {
+        let w = world(1).await;
+        let b = &w.joiners[0].1;
+        let name = format!("{}{}/request", invite::JOIN_PREFIX, w.reqs[0].request_id);
+        let person = b.with(|u| Ok(u.keys.person())).unwrap();
+        let inv_id = parse_id(&w.inv).unwrap();
+        w.a.joins
+            .edit(&w.a.paths.invites, |all| {
+                for i in all.iter_mut().filter(|i| i.id == inv_id) {
+                    i.used = true;
+                    i.request = Some(name.clone());
+                    i.joiner = Some(person);
+                }
+                Ok(((), true))
+            })
+            .unwrap();
+        round(&w.a, emitter(), w.id, Op::SyncNow).await.unwrap();
+        assert!(!git(&w.url, &["for-each-ref", &name]).is_empty(), "kept");
+        assert_eq!(
+            load(&w.a.paths.invites).unwrap()[0].request.as_deref(),
+            Some(name.as_str())
+        );
+        // Committed and pushed: now it goes.
+        let bundle = b.with(|u| my_bundle(u)).unwrap();
+        w.a.add_person_bundle(emitter(), w.id, &bundle, Role::Member, &[])
+            .unwrap();
+        round(&w.a, emitter(), w.id, Op::SyncNow).await.unwrap();
+        round(&w.a, emitter(), w.id, Op::SyncNow).await.unwrap();
+        assert_eq!(git(&w.url, &["for-each-ref", &name]), "");
+        assert!(load(&w.a.paths.invites).unwrap()[0].request.is_none());
     }
 }

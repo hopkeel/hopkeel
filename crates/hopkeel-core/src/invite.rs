@@ -47,6 +47,7 @@ fn bad(why: impl Into<String>) -> CoreError {
 }
 
 /// A one-time code, canonical (10 uppercase base32 characters, no dash). No `Debug`: it is secret.
+#[derive(Clone)]
 pub struct InviteCode(SecretString);
 
 impl InviteCode {
@@ -143,6 +144,9 @@ pub struct Invite {
     /// The approved request's ref, deleted from the remote once the approval is pushed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub request: Option<String>,
+    /// Who that request adds: the ref goes only once they are in the trusted policy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joiner: Option<EntityId>,
 }
 
 impl Invite {
@@ -161,6 +165,7 @@ impl Invite {
             expires: now.saturating_add(LIFETIME_SECS),
             used: false,
             request: None,
+            joiner: None,
         })
     }
 
