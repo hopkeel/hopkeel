@@ -19,16 +19,13 @@ const day = (secs: number) =>
 type Open = { kind: "rename" | "revoke"; d: DeviceDto } | { kind: "regenerate" } | null;
 
 /** Settings › Devices (M3Devices A, M3Recovery 5): this person's devices with their key fingerprints, Add device,
- * Share my keys…, each device's Rename…, Copy fingerprint and Revoke…, and the recovery key's Regenerate…. */
+ * Share my keys…, each device's Rename…, Copy fingerprint and Revoke…, and the recovery key's Regenerate…. The list
+ * and the recovery section load on mount; a change here remounts them (their `key`) to load again. */
 export function Devices() {
-  const [devices, setDevices] = useState<DeviceDto[] | null>(null);
-  const [mine, setMine] = useState<KeyBundleDto | null>(null);
-  const [pending, setPending] = useState<ListedVaultDto[]>([]);
-  const [err, setErr] = useState<string | null>(null);
   const [rev, setRev] = useState(0);
+  const [checkRev, setCheckRev] = useState(0);
   const [open, setOpen] = useState<Open>(null);
   const vaults = useHosts(useShallow((s) => s.vaults.map((v) => v.name)));
-  const menu = useItemMenu();
   // A recovery-key notice's Make new key… asks for the confirm: open it (adjusted during render), then clear it.
   const asked = useUi((s) =>
     s.settingsFocus === "devices" || s.settingsFocus === "regenerate" ? s.settingsFocus : null,
@@ -37,53 +34,9 @@ export function Devices() {
   useEffect(() => {
     if (asked) useUi.setState({ settingsFocus: null });
   }, [asked]);
-  useEffect(() => {
-    let live = true;
-    commands.listDevices().then(
-      (d) => live && (setDevices(d), setErr(null)),
-      (e: unknown) => live && setErr(errText(e)),
-    );
-    commands.myKeys().then(
-      (b) => live && setMine(b),
-      () => {},
-    );
-    return () => {
-      live = false;
-    };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- rev is the trigger: reload after a change here
-  }, [rev]);
   const reload = () => setRev((r) => r + 1);
-  // Vaults still on the previous recovery key. It syncs the personal vault first (another device may have made the
-  // key), so it runs on open and after Regenerate or an update only, never after every dialog.
-  const [checkRev, setCheckRev] = useState(0);
-  const [check, setCheck] = useState<"running" | "done" | { err: string }>("running");
-  useEffect(() => {
-    let live = true;
-    commands.pendingRecoveryUpdates().then(
-      (p) => live && (setPending(p), setCheck("done")),
-      (e: unknown) => live && setCheck({ err: errText(e) }),
-    );
-    return () => {
-      live = false;
-    };
-    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- checkRev is the trigger: re-check after Regenerate
-  }, [checkRev]);
-  const recheck = () => {
-    setCheck("running");
-    setCheckRev((r) => r + 1);
-  };
-  const items = (d: DeviceDto): MenuItem[] => [
-    { id: "rename", label: "Rename…", onClick: () => setOpen({ kind: "rename", d }) },
-    { id: "copy", label: "Copy fingerprint", onClick: () => void copyText(d.fingerprint).catch(() => {}) },
-    {
-      id: "revoke",
-      label: "Revoke…",
-      danger: true,
-      sep: true,
-      ...(d.this ? { disabled: THIS_DEVICE } : {}),
-      onClick: () => setOpen({ kind: "revoke", d }),
-    },
-  ];
+  // The recovery check syncs the personal vault first: only on open and after Regenerate or an update.
+  const recheck = () => setCheckRev((r) => r + 1);
   return (
     <section aria-label="Devices settings" className="set-page dv-page">
       <div className="set-head">
@@ -100,80 +53,8 @@ export function Devices() {
         Each device has its own keys; private keys never leave it. A device you approve joins every vault you belong to
         {vaults.length ? `: ${andList(vaults)}` : ""}.
       </p>
-      {err && (
-        <p role="alert" className="err">
-          {err}
-        </p>
-      )}
-      {devices && (
-        <table className="m-t" aria-label="Devices">
-          <thead>
-            <tr>
-              <th>Device</th>
-              <th>Added</th>
-              <th>Key fingerprint</th>
-              <th>
-                <span className="v-sronly">Actions</span>
-              </th>
-            </tr>
-          </thead>
-          <tbody>
-            {devices.map((d) => (
-              <tr
-                key={d.id}
-                onContextMenu={menu.onContextMenu(d.id)}
-                onKeyDown={(e) => isMenuKey(e) && menu.onKey(d.id, e)}
-              >
-                <td>
-                  {d.name}
-                  {d.this && <span className="v-tag set-this dv-this">This device</span>}
-                </td>
-                <td>{day(d.added)}</td>
-                <td className="mono">{d.fingerprint}</td>
-                <td className="m-act">
-                  <ItemMenu m={menu} id={d.id} items={items(d)} label={`More actions for ${d.name}`} />
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
-      )}
-      <section aria-labelledby="dv-rk">
-        <h3 id="dv-rk">Recovery key</h3>
-        <div className="dv-rk">
-          <span className="dv-rk-t">
-            <span className="mono">{mine?.recovery ?? ""}</span>
-            <span className="set-note">
-              Reads everything your devices can, if you lose your passphrase or every device.
-            </span>
-          </span>
-          <button type="button" className="btn btn-sm" onClick={() => setOpen({ kind: "regenerate" })}>
-            Regenerate…
-          </button>
-        </div>
-        {check === "running" && (
-          <p role="status" className="set-note">
-            Checking your vaults…
-          </p>
-        )}
-        {typeof check === "object" && (
-          <p role="alert" className="err small">
-            Couldn't check your vaults' recovery keys: {check.err}
-          </p>
-        )}
-        {pending.length > 0 && (
-          <ul className="dv-rows" aria-label="Vaults on the old recovery key">
-            {pending.map((p) => (
-              <li key={p.id}>
-                <Icon name="alert" />
-                <span className="dv-rn">{p.name}</span>
-                <span className="dv-rd dim small">Still on your previous recovery key.</span>
-                <UpdateRecovery row={{ vault_id: p.id, name: p.name }} onDone={recheck} />
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <DeviceTable key={rev} onOpen={setOpen} />
+      <RecoveryKey key={checkRev} onRegenerate={() => setOpen({ kind: "regenerate" })} onUpdated={recheck} />
       {open?.kind === "rename" && <RenameDevice device={open.d} onClose={() => setOpen(null)} onDone={reload} />}
       {open?.kind === "revoke" && (
         <RevokeDevice
@@ -193,6 +74,135 @@ export function Devices() {
             recheck();
           }}
         />
+      )}
+    </section>
+  );
+}
+
+/** The device list, loaded on mount (the page remounts it after a change). */
+function DeviceTable({ onOpen }: Readonly<{ onOpen: (o: Open) => void }>) {
+  const [devices, setDevices] = useState<DeviceDto[] | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  const menu = useItemMenu();
+  useEffect(() => {
+    let live = true;
+    commands.listDevices().then(
+      (d) => live && setDevices(d),
+      (e: unknown) => live && setErr(errText(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  const items = (d: DeviceDto): MenuItem[] => [
+    { id: "rename", label: "Rename…", onClick: () => onOpen({ kind: "rename", d }) },
+    { id: "copy", label: "Copy fingerprint", onClick: () => void copyText(d.fingerprint).catch(() => {}) },
+    {
+      id: "revoke",
+      label: "Revoke…",
+      danger: true,
+      sep: true,
+      ...(d.this ? { disabled: THIS_DEVICE } : {}),
+      onClick: () => onOpen({ kind: "revoke", d }),
+    },
+  ];
+  if (err)
+    return (
+      <p role="alert" className="err">
+        {err}
+      </p>
+    );
+  if (!devices) return null;
+  return (
+    <table className="m-t" aria-label="Devices">
+      <thead>
+        <tr>
+          <th>Device</th>
+          <th>Added</th>
+          <th>Key fingerprint</th>
+          <th>
+            <span className="v-sronly">Actions</span>
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        {devices.map((d) => (
+          <tr
+            key={d.id}
+            onContextMenu={menu.onContextMenu(d.id)}
+            onKeyDown={(e) => isMenuKey(e) && menu.onKey(d.id, e)}
+          >
+            <td>
+              {d.name}
+              {d.this && <span className="v-tag set-this dv-this">This device</span>}
+            </td>
+            <td>{day(d.added)}</td>
+            <td className="mono">{d.fingerprint}</td>
+            <td className="m-act">
+              <ItemMenu m={menu} id={d.id} items={items(d)} label={`More actions for ${d.name}`} />
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+/** The recovery key's row and the vaults still on the previous key, checked on mount: the check syncs the personal
+ * vault first (another device may have made the key), so the page remounts this only after Regenerate or an update. */
+function RecoveryKey({ onRegenerate, onUpdated }: Readonly<{ onRegenerate: () => void; onUpdated: () => void }>) {
+  const [mine, setMine] = useState<KeyBundleDto | null>(null);
+  const [pending, setPending] = useState<ListedVaultDto[]>([]);
+  const [check, setCheck] = useState<"running" | "done" | { err: string }>("running");
+  useEffect(() => {
+    let live = true;
+    commands.myKeys().then(
+      (b) => live && setMine(b),
+      () => {}, // the fingerprint line stays empty; the page still works
+    );
+    commands.pendingRecoveryUpdates().then(
+      (p) => live && (setPending(p), setCheck("done")),
+      (e: unknown) => live && setCheck({ err: errText(e) }),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  return (
+    <section aria-labelledby="dv-rk">
+      <h3 id="dv-rk">Recovery key</h3>
+      <div className="dv-rk">
+        <span className="dv-rk-t">
+          <span className="mono">{mine?.recovery ?? ""}</span>
+          <span className="set-note">
+            Reads everything your devices can, if you lose your passphrase or every device.
+          </span>
+        </span>
+        <button type="button" className="btn btn-sm" onClick={onRegenerate}>
+          Regenerate…
+        </button>
+      </div>
+      {check === "running" && (
+        <p role="status" className="set-note">
+          Checking your vaults…
+        </p>
+      )}
+      {typeof check === "object" && (
+        <p role="alert" className="err small">
+          Couldn't check your vaults' recovery keys: {check.err}
+        </p>
+      )}
+      {pending.length > 0 && (
+        <ul className="dv-rows" aria-label="Vaults on the old recovery key">
+          {pending.map((p) => (
+            <li key={p.id}>
+              <Icon name="alert" />
+              <span className="dv-rn">{p.name}</span>
+              <span className="dv-rd dim small">Still on your previous recovery key.</span>
+              <UpdateRecovery row={{ vault_id: p.id, name: p.name }} onDone={onUpdated} />
+            </li>
+          ))}
+        </ul>
       )}
     </section>
   );

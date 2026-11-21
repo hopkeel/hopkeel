@@ -296,3 +296,44 @@ it("the pending-key check says it is running, shows its error, and doesn't re-ru
   render(<Devices />);
   expect(await screen.findByText(/Couldn't check your vaults' recovery keys: offline/)).toBeInTheDocument();
 });
+
+it("the revoke preview: a non-admin vault re-encrypts only what they may change; a failed vault shows its row", async () => {
+  vi.mocked(commands.previewRevokeDevice).mockResolvedValueOnce({
+    vaults: [
+      row({ secrets: 4 }),
+      row({ vault_id: "t1", name: "Platform team", secrets: 9, limited: true }),
+      row({ vault_id: "o1", name: "Ops", secrets: 0, error: "Not on this computer: add the vault here" }),
+    ],
+    rotate: [],
+  });
+  render(<Devices />);
+  const m = await menuOf("old-laptop");
+  await userEvent.click(within(m).getByRole("menuitem", { name: "Revoke…" }));
+  const dlg = screen.getByRole("dialog", { name: "Revoke old-laptop?" });
+  expect(
+    await within(dlg).findByText(
+      /removed from Personal and Platform team, and the secrets it could read are re-encrypted where you may change them; the rest wait for an editor/,
+    ),
+  ).toBeInTheDocument();
+  expect(within(dlg).getByRole("list", { name: "Vaults" })).toHaveTextContent("OpsNot on this computer");
+});
+
+it("a failed revoke preview keeps the plain explanation and its error; Revoke still works", async () => {
+  vi.mocked(commands.previewRevokeDevice).mockRejectedValueOnce({
+    kind: "Io",
+    message: "can't read Platform",
+    details: null,
+  });
+  vi.mocked(commands.revokeDevice).mockResolvedValueOnce({ vaults: [row({})], rotate: [] });
+  render(<Devices />);
+  const m = await menuOf("old-laptop");
+  await userEvent.click(within(m).getByRole("menuitem", { name: "Revoke…" }));
+  const dlg = screen.getByRole("dialog", { name: "Revoke old-laptop?" });
+  expect(await within(dlg).findByRole("alert")).toHaveTextContent("can't read Platform");
+  expect(dlg).toHaveTextContent(
+    "old-laptop is removed from Personal and Platform team, and the secrets it could read are re-encrypted without it.",
+  );
+  expect(dlg).toHaveTextContent("git history keeps the old versions");
+  await userEvent.click(within(dlg).getByRole("button", { name: "Revoke old-laptop" }));
+  expect(commands.revokeDevice).toHaveBeenCalledWith("old");
+});

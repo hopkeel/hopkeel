@@ -80,7 +80,8 @@ export function PairThisDevice({
   }, [waiting]);
 
   // Expiry, ticked here: waiting, it shows "This code expired"; on the reverse check, back to the start screen.
-  const deadline = step.s === "code" || step.s === "check" ? expires : null;
+  // While It matches is being confirmed, the confirm's result decides (it may have paired this device).
+  const deadline = step.s === "code" || (step.s === "check" && !busy) ? expires : null;
   const onCheck = step.s === "check";
   useEffect(() => {
     if (deadline === null) return;

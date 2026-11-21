@@ -444,6 +444,11 @@ export type DeviceVaultDto = {
 	 *  know it: make a new recovery key next.
 	 */
 	recovery_set_by_revoked?: boolean,
+	/**
+	 *  Revoke…'s preview only: this device isn't an admin here, so it re-encrypts only what it may
+	 *  change; the rest waits for an admin or an editor.
+	 */
+	limited?: boolean,
 };
 
 export type EditEvent = 

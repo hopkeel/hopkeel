@@ -182,6 +182,11 @@ pub struct DeviceVaultDto {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     #[specta(optional)]
     pub recovery_set_by_revoked: bool,
+    /// Revoke…'s preview only: this device isn't an admin here, so it re-encrypts only what it may
+    /// change; the rest waits for an admin or an editor.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    #[specta(optional)]
+    pub limited: bool,
 }
 
 /// What Approve compares: the new device and the six words.
@@ -256,6 +261,22 @@ pub struct ListedVaultDto {
     pub auth_kind: String,
     pub ca_pem: Option<String>,
 }
+
+/// Why a device change can't be made in read-only vault `v` (a row's error).
+fn read_only_row(s: &AppState, v: &Vault) -> AppError {
+    let why = if v.newer_format() {
+        "this vault is read-only here (written by a newer version of Hopkeel)"
+    } else if KeyStore::recovered_pending(&s.paths.keys, v.id()) {
+        super::vaults::RECOVERED
+    } else {
+        "this device isn't listed in this vault any more: ask an admin to re-add it"
+    };
+    AppError::new("ReadOnlyVault", why)
+}
+
+/// A vault the personal vault lists that isn't on this computer (a device change's row).
+const NOT_HERE: &str =
+    "Not on this computer: add the vault here, then add the device from Settings › Devices";
 
 /// The pairing device's request payload.
 fn this_device(k: &PendingDevice) -> Result<PairDevice> {
@@ -396,12 +417,10 @@ impl AppState {
                 error,
                 state: None,
                 recovery_set_by_revoked: false,
+                limited: false,
             };
             if !here {
-                rows.push(row(
-                    Some("Not on this computer: add the vault here, then add the device from Settings › Devices".into()),
-                    (0, 0),
-                ));
+                rows.push(row(Some(NOT_HERE.into()), (0, 0)));
                 continue;
             }
             let f = change.clone();
@@ -413,14 +432,7 @@ impl AppState {
                         return Ok(None);
                     }
                     if v.read_only() {
-                        let why = if v.newer_format() {
-                            "this vault is read-only here (written by a newer version of Hopkeel)"
-                        } else if KeyStore::recovered_pending(&s.paths.keys, vid) {
-                            super::vaults::RECOVERED
-                        } else {
-                            "this device isn't listed in this vault any more: ask an admin to re-add it"
-                        };
-                        return Err(AppError::new("ReadOnlyVault", why));
+                        return Err(read_only_row(s, v));
                     }
                     f(s, v, me)
                 })
@@ -570,43 +582,53 @@ impl AppState {
     /// and kind only. Refused for this device, like the revoke.
     pub fn preview_revoke_device(&self, id: &str) -> Result<RevokedDto> {
         let id = crate::state::parse_id(id)?;
+        if self.with(|u| Ok(u.keys.device() == id))? {
+            return Err(AppError::new("Conflict", THIS_DEVICE));
+        }
+        // The vaults the revoke goes through, in its order.
+        let targets = self.targets()?;
         self.with(|u| {
-            if u.keys.device() == id {
-                return Err(AppError::new("Conflict", THIS_DEVICE));
-            }
             let me = u.keys.person();
-            let (mut vaults, mut rotate) = (vec![], Vec::<RotateItemDto>::new());
-            for o in u.vaults.iter() {
-                let v = &o.vault;
-                let listed = v
-                    .policy()
-                    .member(me)
-                    .is_some_and(|m| m.devices.iter().any(|d| d.id == id));
-                if !listed {
-                    continue;
-                }
-                let (secrets, error) = match v.preview_remove_own_device(id) {
-                    Ok((n, rot)) => {
-                        for r in rot.iter().map(RotateItemDto::from) {
-                            if !rotate.iter().any(|x| x.secret == r.secret) {
-                                rotate.push(r);
-                            }
-                        }
-                        (n, None)
-                    }
-                    Err(e) => (0, Some(AppError::from(e).message)),
-                };
-                vaults.push(DeviceVaultDto {
-                    vault_id: v.id().to_string(),
-                    name: v.name().to_owned(),
+            let (mut vaults, mut rotate, mut found) = (vec![], Vec::<RotateItemDto>::new(), false);
+            for (vid, name, here) in targets {
+                let row = |secrets, error, limited| DeviceVaultDto {
+                    vault_id: vid.to_string(),
+                    name: name.clone(),
                     secrets,
                     waiting: 0,
                     error,
                     state: None,
                     recovery_set_by_revoked: false,
+                    limited,
+                };
+                let Some(v) = here.then(|| u.vaults.get(vid)).flatten().map(|o| &o.vault) else {
+                    vaults.push(row(0, Some(NOT_HERE.to_owned()), false));
+                    continue;
+                };
+                let Some(m) = v.policy().member(me) else {
+                    continue;
+                };
+                if !m.devices.iter().any(|d| d.id == id) && !v.read_only() {
+                    continue;
+                }
+                found = true;
+                if v.read_only() {
+                    vaults.push(row(0, Some(read_only_row(self, v).message), false));
+                    continue;
+                }
+                vaults.push(match v.preview_remove_own_device(id) {
+                    Ok((n, rot, all)) => {
+                        for r in rot.iter().map(RotateItemDto::from) {
+                            if !rotate.iter().any(|x| x.secret == r.secret) {
+                                rotate.push(r);
+                            }
+                        }
+                        row(n, None, !all)
+                    }
+                    Err(e) => row(0, Some(AppError::from(e).message), false),
                 });
             }
-            if vaults.is_empty() {
+            if !found {
                 return Err(AppError::not_found("device"));
             }
             Ok(RevokedDto { vaults, rotate })
@@ -833,6 +855,7 @@ impl AppState {
                     error: None,
                     state: None,
                     recovery_set_by_revoked: false,
+                    limited: false,
                 })
             })
             .await?;
@@ -901,6 +924,7 @@ impl AppState {
                 error: None,
                 state: None,
                 recovery_set_by_revoked: false,
+                limited: false,
             })
         })
         .await
@@ -2433,6 +2457,18 @@ mod tests {
         assert!(!opens_all(&a, tid, new_rk.identity()));
         round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
         assert!(opens_all(&a, tid, new_rk.identity()));
+        // Ben's Revoke… confirm: a non-admin re-encrypts only where they may change things.
+        let p = ben
+            .preview_revoke_device(&phone_keys.device().to_string())
+            .unwrap();
+        let row = |id: EntityId| {
+            p.vaults
+                .iter()
+                .find(|v| v.vault_id == id.to_string())
+                .unwrap()
+        };
+        assert!(row(tid).limited, "{p:?}");
+        assert!(!row(personal_id(&ben)).limited, "{p:?}");
         // Ben revokes the phone: after Ana's round the phone can't open the new version.
         ben.revoke_device(emitter(), phone_keys.device().to_string())
             .await
@@ -3661,6 +3697,17 @@ mod tests {
         let row = |id: &str| done.vaults.iter().find(|v| v.vault_id == id).unwrap();
         assert_eq!(row(&w.tid).error, None, "waited for its round: {done:?}");
         assert!(row(&ops).error.is_some(), "{done:?}");
+        // Revoke…'s preview covers the same vaults: the one not on this computer is a row too.
+        let new_dev =
+            w.a.list_devices()
+                .unwrap()
+                .into_iter()
+                .find(|d| !d.this)
+                .unwrap();
+        let p = w.a.preview_revoke_device(&new_dev.id).unwrap();
+        let prow = |id: &str| p.vaults.iter().find(|v| v.vault_id == id).unwrap();
+        assert_eq!(prow(&ops).error, row(&ops).error, "{p:?}");
+        assert_eq!(prow(&w.tid).error, None, "{p:?}");
         assert_eq!(row(&ops).name, "Ops");
         assert!(done.approved);
         let b_dev = pending(&w.b).0.to_string();
@@ -3924,5 +3971,15 @@ mod tests {
         let team = rows.iter().find(|r| r.vault_id == w.tid).unwrap();
         assert!(team.error.is_some(), "{rows:?}");
         assert!(rows.iter().any(|r| r.error.is_none()), "{rows:?}");
+        // Revoke…'s preview marks it the same way as the revoke would.
+        let p =
+            w.a.preview_revoke_device(&keys(&w.b).device().to_string())
+                .unwrap();
+        let team = p.vaults.iter().find(|r| r.vault_id == w.tid).unwrap();
+        assert_eq!(
+            team.error,
+            rows.iter().find(|r| r.vault_id == w.tid).unwrap().error,
+            "{p:?}"
+        );
     }
 }

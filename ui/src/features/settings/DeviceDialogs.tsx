@@ -163,22 +163,31 @@ export function RevokeDevice({
         </div>
       </Modal>
     );
-  const n = plan?.vaults.reduce((a, v) => a + v.secrets, 0) ?? 0;
+  const ok = plan?.vaults.filter((v) => !v.error) ?? [];
+  const failed = plan?.vaults.filter((v) => v.error) ?? [];
+  const n = ok.reduce((a, v) => a + v.secrets, 0);
+  const limited = ok.some((v) => v.limited);
   const rot = plan?.rotate ?? [];
+  // Without the preview (it failed), the confirm still says what revoking does, without figures.
+  const what = !plan
+    ? ", and the secrets it could read are re-encrypted without it."
+    : limited
+      ? ", and the secrets it could read are re-encrypted where you may change them; the rest wait for an editor."
+      : n > 0
+        ? `, and the ${n} ${n === 1 ? "secret" : "secrets"} it could read are re-encrypted without it.`
+        : ".";
   return (
     // While the revoke runs, nothing closes: its rows, rotation list and recovery step must show.
     <Modal title={`Revoke ${who}?`} onClose={() => !busy && onClose()}>
       {!plan && !err && <p className="dim">Working out what {who} could read…</p>}
-      {plan && (
+      {(plan || err) && (
         <p>
-          {who} is removed from {andList(plan.vaults.map((v) => v.name)) || andList(vaults)}
-          {n > 0
-            ? `, and the ${n} ${n === 1 ? "secret" : "secrets"} it could read are re-encrypted without it.`
-            : "."}{" "}
-          It can't read anything changed after this.
+          {who} is removed from {andList((plan ? ok : []).map((v) => v.name)) || andList(vaults)}
+          {what} It can't read anything changed after this.
         </p>
       )}
-      {plan && (
+      {failed.length > 0 && <VaultRows rows={failed} />}
+      {(plan || err) && (
         <div className="v-note warn m-note m-rot">
           <Icon name="alert" />
           <div>

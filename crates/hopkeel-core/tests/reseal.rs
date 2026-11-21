@@ -983,7 +983,8 @@ fn preview_remove_own_device_matches_the_revoke_and_changes_nothing() {
     let phone = dev("priya-phone");
     t.v.add_own_device(&pair_dev(&phone), &|_, _| {}).unwrap();
     let before = head(&t.v);
-    let (n, rotate) = t.v.preview_remove_own_device(phone.ks.device()).unwrap();
+    let (n, rotate, all) = t.v.preview_remove_own_device(phone.ks.device()).unwrap();
+    assert!(all, "an admin re-encrypts everything");
     assert_eq!(head(&t.v), before, "a preview commits nothing");
     assert!(n >= 1, "{n}");
     assert!(

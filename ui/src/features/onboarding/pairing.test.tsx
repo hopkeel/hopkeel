@@ -255,3 +255,21 @@ it("the code expiring on the reverse check goes back to the start screen; the co
   expect(onExit).toHaveBeenCalledWith(expect.stringMatching(/code expired/));
   expect(commands.cancelPairing).toHaveBeenCalled();
 });
+
+it("the code expiring while It matches is being confirmed never says nothing was trusted: the confirm decides", async () => {
+  const u = user();
+  vi.mocked(commands.startPairing).mockResolvedValue({ ...STARTED, expires: Math.floor(Date.now() / 1000) + 5 });
+  let settle: (v: never[]) => void = () => {};
+  vi.mocked(commands.confirmPairing).mockReturnValueOnce(new Promise((r) => (settle = r)));
+  const onExit = vi.fn();
+  render(<PairThisDevice link={null} onPaired={() => {}} onExit={onExit} />);
+  await newDeviceStarts(u);
+  await screen.findByLabelText("Pairing code");
+  await poll({ state: "approved", name: "work-laptop", fingerprint: "SHA256:x" });
+  await u.click(await screen.findByRole("button", { name: "It matches" }));
+  await act(() => vi.advanceTimersByTimeAsync(4000));
+  expect(onExit).not.toHaveBeenCalled();
+  await act(async () => settle([]));
+  expect(await screen.findByRole("heading", { name: "Paired with work-laptop" })).toBeInTheDocument();
+  expect(onExit).not.toHaveBeenCalled();
+});

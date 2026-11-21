@@ -8,9 +8,10 @@ use crate::keybundle::{check_name, KeyBundle};
 use crate::model::EntityId;
 use crate::pairing::PairDevice;
 use crate::policy::{
-    canon_age, rotation_list, same_key_text, secret_of, Device, Grant, Level, Member, Readers,
-    Role, RotateItem, Tree, MEMBERS_DIR,
+    canon_age, creator_of, rotation_list, same_key_text, secret_of, Device, Grant, Level, Member,
+    Readers, Role, RotateItem, Tree, MEMBERS_DIR,
 };
+use crate::store::VaultStore;
 use crate::vault::paths::validate_new_segment;
 use crate::{CoreError, Result};
 
@@ -201,19 +202,36 @@ impl Vault {
     }
 
     /// What revoking own device `id` here would do, without changing anything: the secrets this
-    /// person reads (each is re-encrypted without the device) and what the device could read, to
-    /// rotate.
-    pub fn preview_remove_own_device(&self, id: EntityId) -> Result<(u32, Vec<RotateItem>)> {
+    /// person reads (each is re-encrypted without the device; a secret's creator is looked up
+    /// as the verifier does), what the device could read, to rotate, and whether this device may
+    /// re-encrypt all of them (an admin) or only what it may change (the rest wait).
+    pub fn preview_remove_own_device(&self, id: EntityId) -> Result<(u32, Vec<RotateItem>, bool)> {
         let (m, _, after) = self.own_removal(id)?;
         let rotate = rotation_list(&self.policy, &after, &[id], self)?;
         let readers = Readers::new(&self.policy, self)?;
+        let head = match &self.repo {
+            Some(r) => r.head()?,
+            None => None,
+        };
         let mut n = 0u32;
         for path in Tree::list(self)? {
-            if let Some(secret) = secret_of(&path) {
-                n += u32::from(readers.people(secret, || Ok(None))?.contains(&m.id));
-            }
+            let Some(secret) = secret_of(&path) else {
+                continue;
+            };
+            let creator = || -> Result<Option<EntityId>> {
+                Ok(match (&self.repo, &head) {
+                    // As the verifier: a creator that can't be established is none (admins only).
+                    (Some(r), Some(h)) => creator_of(&self.policy, r, h, &path).ok().flatten(),
+                    _ => None,
+                })
+            };
+            n += u32::from(readers.people(secret, creator)?.contains(&m.id));
         }
-        Ok((n, rotate))
+        let all = self
+            .signer
+            .as_ref()
+            .is_some_and(|s| is_admin(&self.policy, &**s));
+        Ok((n, rotate, all))
     }
 
     /// Sets this person's own recovery recipient to `new` (regenerate_recovery: M3-R7's
