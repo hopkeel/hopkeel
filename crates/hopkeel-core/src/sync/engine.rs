@@ -74,6 +74,8 @@ pub struct SyncOutcome {
     /// Unsynced changes an interrupted re-encryption set aside are kept aside: the branch had
     /// moved on, so they were not put back (they stay under their ref).
     pub kept_aside: bool,
+    /// The fetch reached the remote (an `Offline` state then means only the push could not).
+    pub fetched: bool,
 }
 
 impl SyncOutcome {
@@ -93,6 +95,7 @@ impl SyncOutcome {
             reseal_refused: false,
             recovered: false,
             kept_aside: false,
+            fetched: false,
         }
     }
 }
@@ -254,6 +257,20 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
         }
         Err(e) => return Err(e),
     };
+    let mut out = after_fetch(v, p, trust, signer, conflicts_dir, fetched)?;
+    out.fetched = true;
+    Ok(out)
+}
+
+/// [`sync`] once the fetch reached the remote and gave `fetched`.
+fn after_fetch<P: SyncProvider<Store = GitStore>>(
+    v: &mut Vault,
+    p: &P,
+    trust: &mut TrustState,
+    signer: &dyn Signer,
+    conflicts_dir: &Path,
+    fetched: Option<ChangeId>,
+) -> Result<SyncOutcome> {
     let Some(tip) = fetched else {
         // A remote that lost everything we trusted is a rewrite, not a first push.
         if trust.trusted_head.is_some() {
@@ -350,17 +367,7 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
             Err(e) => return Err(e),
         }
         match push_own(v, p, trust, &tip)? {
-            Pushed::Count(n) => {
-                out.pushed = n;
-                if n > 0 {
-                    // The remote's main is what was just pushed: record it as fetched, so what
-                    // the team now has (an endorse) reads as sent without another fetch.
-                    let st = v.git_mut()?;
-                    if let Some(h) = st.head()? {
-                        st.set_ref(INCOMING, Some(&h))?;
-                    }
-                }
-            }
+            Pushed::Count(n) => out.pushed = n,
             Pushed::Refused(count, reason) => {
                 out.state = SyncState::LocalChangesRefused { count, reason }
             }

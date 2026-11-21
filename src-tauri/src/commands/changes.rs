@@ -1236,6 +1236,147 @@ mod tests {
         assert_eq!(l.accepted[0].summary, "db · address changed");
     }
 
+    /// Parks the next round reaching `at`: told on the first channel, released by the second.
+    fn park_at(
+        s: &AppState,
+        at: &'static str,
+    ) -> (
+        tokio::sync::oneshot::Receiver<()>,
+        tokio::sync::oneshot::Sender<()>,
+    ) {
+        let (parked_tx, parked) = tokio::sync::oneshot::channel();
+        let (resume, resume_rx) = tokio::sync::oneshot::channel();
+        crate::state::guard(&s.hooks.park_at).insert(at, (parked_tx, resume_rx));
+        (parked, resume)
+    }
+
+    /// A personal vault with a remote and one local edit not pushed yet; its id.
+    async fn personal_with_edit(s: &Arc<AppState>, url: &str) -> (EntityId, String) {
+        s.set_personal_remote(emitter(), form(url)).await.unwrap();
+        let pid = s.list_vaults().unwrap()[0].id.clone();
+        s.save_host(host(&pid, "edit")).unwrap();
+        (parse_id(&pid).unwrap(), pid)
+    }
+
+    /// C-1: the personal vault's push is sent after its engine round. When that push is lost
+    /// (net-down), nothing may record the unsent head as the remote's: an offline round must not
+    /// trust it, and reconnecting syncs normally, never "history rewritten".
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_lost_personal_push_then_an_offline_round_never_rewrites_history() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let (id, _) = personal_with_edit(&s, &url).await;
+        let (parked, resume) = park_at(&s, "personal-push");
+        let first = tokio::spawn({
+            let s = s.clone();
+            async move { round(&s, emitter(), id, Op::SyncNow).await }
+        });
+        parked.await.unwrap();
+        let back = unplug(&url);
+        resume.send(()).unwrap();
+        assert!(matches!(
+            first.await.unwrap().unwrap(),
+            SyncStateDto::Offline { .. }
+        ));
+        // Still offline: the edit stays queued.
+        assert_eq!(
+            round(&s, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::Offline { queued: 1 }
+        );
+        back();
+        assert_eq!(
+            round(&s, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        let local = git(&s.paths.vault, &["rev-parse", "HEAD"]);
+        assert_eq!(
+            git(Path::new(&url), &["rev-parse", "main"]),
+            local,
+            "the edit went out"
+        );
+    }
+
+    /// C-1, the remote moved on meanwhile: the push is refused (RemoteAhead), an offline round
+    /// follows, and the next round reaching the server judges the newer remote as such.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_refused_personal_push_then_an_offline_round_never_rewrites_history() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let (id, _) = personal_with_edit(&s, &url).await;
+        let (parked, resume) = park_at(&s, "personal-push");
+        let first = tokio::spawn({
+            let s = s.clone();
+            async move { round(&s, emitter(), id, Op::SyncNow).await }
+        });
+        parked.await.unwrap();
+        // Someone else's (outside) commit lands on the remote first.
+        let d = tempfile::tempdir().unwrap();
+        let c = d.path().join("c");
+        git(d.path(), &["clone", "-q", &url, c.to_str().unwrap()]);
+        std::fs::write(c.join("notes.txt"), "x").unwrap();
+        git(&c, &["add", "notes.txt"]);
+        let who = ["-c", "user.name=web", "-c", "user.email=web@example.com"];
+        git(&c, &[&who[..], &["commit", "-qm", "web"]].concat());
+        git(&c, &["push", "-q", "origin", "HEAD:main"]);
+        resume.send(()).unwrap();
+        assert!(matches!(
+            first.await.unwrap().unwrap(),
+            SyncStateDto::PushFailed { .. }
+        ));
+        let back = unplug(&url);
+        let off = round(&s, emitter(), id, Op::SyncNow).await.unwrap();
+        assert!(
+            matches!(off, SyncStateDto::Offline { queued: 1 }),
+            "{off:?}"
+        );
+        back();
+        let on = round(&s, emitter(), id, Op::SyncNow).await.unwrap();
+        assert_ne!(on, SyncStateDto::HistoryRewritten);
+        assert_eq!(
+            on,
+            SyncStateDto::WaitingForReview { unverified: 1 },
+            "the web commit waits"
+        );
+    }
+
+    /// I-1: when only the push was offline, the round keeps what it fetched and applied (its
+    /// applied changes and take-once notices), and no second, local pass replaces it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_push_only_offline_round_still_reports_what_it_applied() {
+        let (_r, _d, s, vid, url) = setup().await;
+        let id = parse_id(&vid).unwrap();
+        let u = outside(&url, "db.example.com", "acc.example.com");
+        let _ = sync(&s, &vid).await;
+        s.save_host(host(&vid, "local")).unwrap();
+        s.review_act(id, |_, t, _, _| {
+            accept(t, &ChangeId(u.clone()));
+            Ok(())
+        })
+        .unwrap();
+        let back = std::sync::Mutex::new(None);
+        let url2 = url.clone();
+        let hook: Arc<dyn Fn() + Send + Sync> = Arc::new(move || {
+            crate::state::guard(&back).replace(unplug(&url2));
+        });
+        *crate::state::guard(&s.hooks.before_push) = Some(hook.clone());
+        let r = s.sync_vault(emitter(), id, Op::SyncNow).await.unwrap();
+        *crate::state::guard(&s.hooks.before_push) = None;
+        assert!(
+            matches!(r.state, SyncStateDto::Offline { .. }),
+            "{:?}",
+            r.state
+        );
+        assert!(
+            r.applied >= 1,
+            "the accepted change it applied is reported: {}",
+            r.applied
+        );
+        let restore = std::path::PathBuf::from(format!("{url}.away"));
+        std::fs::rename(restore, &url).unwrap();
+        drop(hook);
+        assert_eq!(sync(&s, &vid).await, SyncStateDto::UpToDate);
+    }
+
     #[test]
     fn viewer_reason_names_the_area_and_who_to_ask() {
         let me = EntityId::new();

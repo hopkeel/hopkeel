@@ -258,7 +258,7 @@ impl SyncProvider for GitRemote {
     ) -> Result<PushOutcome> {
         let repo = s.repo();
         let head = Oid::from_str(&head.0)?;
-        self.call(|url| {
+        let out = self.call(|url| {
             // One connection for the check and the push: libgit2 sends the advertised id as the
             // old value, so receive-pack refuses if `main` moved in between (compare-and-swap).
             // A local-path remote gets the same guarantee through `local_cas`.
@@ -321,7 +321,13 @@ impl SyncProvider for GitRemote {
                 }
                 Ok(None) => Ok(PushOutcome::Pushed),
             }
-        })
+        })?;
+        if out == PushOutcome::Pushed {
+            // Confirmed: the remote's main is `head` now. Recorded as fetched, so what the team has
+            // (an endorse) reads as sent without another fetch; only a confirmed push writes it.
+            repo.reference(INCOMING, head, true, "hopkeel: pushed")?;
+        }
+        Ok(out)
     }
 
     fn clone_into(&self, dir: &Path) -> Result<GitStore> {

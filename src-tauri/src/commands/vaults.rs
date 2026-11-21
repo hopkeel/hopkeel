@@ -1705,6 +1705,8 @@ impl AppState {
         })
         .await?;
         if let (Ok(out), Some((head, _))) = (&mut res, d.take_push()) {
+            #[cfg(test)]
+            self.park("personal-push").await;
             let r = remote.clone();
             let pushed = blocking(self, move |s| {
                 Ok(GitStore::open(&s.paths.vault).and_then(|st| r.push(&st, &head, None)))
@@ -1925,7 +1927,13 @@ impl AppState {
             self.park("sync").await;
             let (mut o, res) = blocking(self, move |s| {
                 let mut o = o;
-                let res = engine_round(s, &mut o, &keys, &GitRemote::new(ctx), op, &conflicts);
+                let remote = GitRemote::new(ctx);
+                #[cfg(test)]
+                let remote = match guard(&s.hooks.before_push).clone() {
+                    Some(f) => remote.before_push(move || f()),
+                    None => remote,
+                };
+                let res = engine_round(s, &mut o, &keys, &remote, op, &conflicts);
                 Ok((o, res))
             })
             .await?;
@@ -1953,9 +1961,14 @@ impl AppState {
             }
             res
         };
-        // The server went away under the engine (it reported Offline): offline first, as above.
+        // The fetch couldn't reach the server (the engine stopped there): offline first, as above.
+        // When only the push was offline, the round already applied what it fetched: keep it.
         let res = match res {
-            Ok(out) if matches!(out.state, SyncState::Offline { .. }) && op != Op::PushMine => {
+            Ok(out)
+                if matches!(out.state, SyncState::Offline { .. })
+                    && !out.fetched
+                    && op != Op::PushMine =>
+            {
                 self.offline_round(id, self.conflicts_dir(id)).await?
             }
             r => r,
@@ -3999,6 +4012,7 @@ pub(crate) mod tests {
             unverified: vec![],
             conflicts: vec![],
             pushed: 0,
+            fetched: true,
         };
         assert_eq!(
             setup_state(&out, false).unwrap_err().kind,

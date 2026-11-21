@@ -613,6 +613,8 @@ pub mod test_support {
         pub fail_recovery_file: std::sync::atomic::AtomicBool,
         /// When set, `recover` fails as if re-sealing the vault failed, after the device key was replaced.
         pub fail_reseal: std::sync::atomic::AtomicBool,
+        /// Runs just before a team vault's round pushes (after its fetch and apply).
+        pub before_push: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
         /// A rotation or sync round reaching a named point sends on the first channel, then waits on the second.
         #[expect(clippy::type_complexity, reason = "test-only hook table")]
         pub park_at: Mutex<
