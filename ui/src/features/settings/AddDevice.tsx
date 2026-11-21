@@ -96,8 +96,9 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
       ) : step.s === "expired" ? (
         <div className="v-note warn m-note" role="alert">
           <Icon name="alert" />
-          <span>
-            <b>Code {code.trim().toUpperCase()} expired.</b> Ask for a new code on {step.name} and enter it again.
+          <span className="dv-stack">
+            <b>Code {code.trim().toUpperCase()} expired</b>
+            <span>Ask for a new code on {step.name} and enter it again.</span>
           </span>
         </div>
       ) : (

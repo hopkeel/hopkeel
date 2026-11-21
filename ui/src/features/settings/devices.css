@@ -104,3 +104,18 @@
   flex: 1;
   min-width: 0;
 }
+/* A checkbox beside its text (outranks prompts.css's .dlg label, a column). */
+.dlg .dv-check {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+.dlg .dv-check input {
+  height: auto;
+  padding: 0;
+}
+.dv-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}

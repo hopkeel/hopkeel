@@ -148,7 +148,7 @@ function ShowOnce({ shown, onClose }: Readonly<{ shown: Shown; onClose: () => vo
           <VaultRows rows={failed} retry={{ label: (r) => `Update recovery key in ${r.name}`, run: update }} />
         </>
       )}
-      <label className="chk">
+      <label className="dv-check">
         <input type="checkbox" checked={ok} onChange={(e) => setOk(e.target.checked)} />I saved it somewhere safe
       </label>
       <div className="dlg-actions">

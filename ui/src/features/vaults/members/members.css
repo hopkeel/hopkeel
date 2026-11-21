@@ -25,7 +25,7 @@
   border-collapse: collapse;
 }
 .m-t th {
-  padding: 8px 10px;
+  padding: 8px 8px;
   border-bottom: 1px solid var(--line);
   color: var(--text-dim);
   font: 500 11px/14px var(--font-ui);
@@ -36,7 +36,7 @@
 }
 .m-t td {
   height: 44px;
-  padding: 0 10px;
+  padding: 0 8px;
   border-bottom: 1px solid var(--border-soft);
   white-space: nowrap;
 }

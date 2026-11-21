@@ -164,9 +164,9 @@ it("expired on both sides: the new device offers a new code, the existing one sa
   await u.type(screen.getByLabelText("Code on the new device"), "k7f 4qx");
   await u.click(screen.getByRole("button", { name: "Find" }));
   await u.click(await screen.findByRole("button", { name: "Approve studio-pc" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Code K7F 4QX expired. Ask for a new code on studio-pc and enter it again.",
-  );
+  const gone = await screen.findByRole("alert");
+  expect(gone).toHaveTextContent("Code K7F 4QX expired");
+  expect(gone).toHaveTextContent("Ask for a new code on studio-pc and enter it again.");
 });
 
 it("a withdrawn request closes its card; a vault that missed the device retries add_my_device", async () => {

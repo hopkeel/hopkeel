@@ -102,3 +102,34 @@
   outline: 2px solid var(--focus);
   outline-offset: 2px;
 }
+/* Recovery's questions (M3Recovery 1, 2a, 2b). */
+.card .row.rec-end {
+  justify-content: flex-end;
+}
+.rec-devs {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.rec-devs li {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+}
+.rec-devs li + li {
+  border-top: 1px solid var(--border);
+}
+.rec-devs li > .dim {
+  margin-left: auto;
+}
+.rec-list {
+  margin: 0;
+  padding-left: 18px;
+  line-height: 1.5;
+}
+.rec-list li + li {
+  margin-top: 6px;
+}

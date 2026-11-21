@@ -1,0 +1,178 @@
+// Task 15u: harness scenes for M3Devices (A, B), M3Pairing (both sides, wrong code, expired, success) and M3Recovery
+// (1, 2a, 2b, 3, 4a, 4b, 5, 5a, 5b, 6, 7, 8), checked by scripts/visual-check.ts. The mocked backend is in
+// devicesIpc.ts; each scene drives the real UI to the board's state and calls `ready`.
+import { openVault } from "../features/vaults/store";
+import { requestEditor, useUi } from "../state/ui";
+
+type Scene = { focus: string | null; after?: (ready: () => void) => void };
+
+const waiting = (what: string) => void (document.documentElement.dataset.visualWaiting = what);
+function when<T extends Element>(sel: string, then: (el: T) => void, pick: (el: T) => boolean = () => true): void {
+  const el = [...document.querySelectorAll<T>(sel)].find(pick);
+  if (el) return then(el);
+  waiting(sel);
+  requestAnimationFrame(() => when(sel, then, pick));
+}
+const text = (t: string) => (el: Element) => (el.textContent ?? "").trim().startsWith(t);
+const label = (t: string) => (el: Element) => el.getAttribute("aria-label") === t;
+const settled = (ready: () => void) => requestAnimationFrame(() => requestAnimationFrame(ready));
+const done = (sel: string, ready: () => void) => () => when(sel, () => settled(ready));
+const click = (sel: string, t: string, then: () => void) =>
+  when<HTMLElement>(sel, (b) => (b.click(), requestAnimationFrame(then)), text(t));
+function type(input: HTMLInputElement | HTMLTextAreaElement, value: string) {
+  const proto = input instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+  Object.getOwnPropertyDescriptor(proto, "value")?.set?.call(input, value);
+  input.dispatchEvent(new Event("input", { bubbles: true }));
+}
+/** Types into the input or textarea whose label starts with `name`. */
+const fill = (name: string, value: string) => {
+  const el = [...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>("input, textarea")].find(
+    (i) => i.closest("label")?.textContent?.startsWith(name) ?? false,
+  );
+  if (el) type(el, value);
+};
+
+/** Settings › Devices, then `then` on the page. */
+function devices(then?: (ready: () => void) => void): Scene {
+  return {
+    focus: null,
+    after: (ready) => {
+      useUi.getState().openTool("tool:settings");
+      click(".set-nav-item", "Devices", () =>
+        when(".dv-page .m-t tbody tr", () => (then ? then(ready) : settled(ready))),
+      );
+    },
+  };
+}
+const menuFor = (name: string, then: () => void) =>
+  when<HTMLElement>(
+    ".dv-page .m-t button",
+    (b) => (b.click(), when("[role=menu]", then)),
+    label(`More actions for ${name}`),
+  );
+
+/** M3Devices A, B; M3Recovery 5, 5a, 5b, 6. */
+function devicesScene(scene: string): Scene {
+  if (scene === "devices-menu") return devices((ready) => menuFor("work-laptop", () => settled(ready)));
+  if (scene === "devices-revoke" || scene === "devices-revoked")
+    return devices((ready) =>
+      menuFor("old-laptop", () =>
+        click("[role=menuitem]", "Revoke", () => {
+          if (scene === "devices-revoke") return done("[role=dialog] .m-note", ready)();
+          click("[role=dialog] button", "Revoke old-laptop", done("[role=dialog] .dv-rows", ready));
+        }),
+      ),
+    );
+  if (scene === "devices-rename")
+    return devices((ready) =>
+      menuFor("work-laptop", () => click("[role=menuitem]", "Rename", done("[role=dialog] input", ready))),
+    );
+  if (scene === "devices-regen" || scene === "devices-regen-once")
+    return devices((ready) =>
+      click(".dv-page button", "Regenerate", () => {
+        if (scene === "devices-regen") return done("[role=dialog] .m-note", ready)();
+        click("[role=dialog] button", "Make new key", done("[role=dialog] .dv-key", ready));
+      }),
+    );
+  return devices();
+}
+
+/** M3Pairing, existing device: Add device with the code typed and found (or not, or expired, or approved). */
+function addScene(scene: string): Scene {
+  return {
+    focus: null,
+    after: (ready) => {
+      useUi.getState().openTool("tool:settings");
+      click(".set-nav-item", "Devices", () => requestEditor({ kind: "device" }));
+      when<HTMLInputElement>(".flyover input", (i) => {
+        type(i, scene === "pair-add-wrong" ? "K7F 4QZ" : "K7F 4QX");
+        click(".flyover button", "Find", () => {
+          if (scene === "pair-add-wrong") return done(".flyover [role=alert]", ready)();
+          if (scene === "pair-add") return done(".flyover .dv-words", ready)();
+          click(".flyover button", "Approve studio-pc", () =>
+            done(scene === "pair-added" ? ".flyover .dv-rows" : ".flyover [role=alert]", ready)(),
+          );
+        });
+      });
+    },
+  };
+}
+
+/** M3Pairing, new device (start screen), and M3Recovery 8's reverse check. */
+function newScene(scene: string): Scene {
+  return {
+    focus: null,
+    after: (ready) =>
+      click(".gate button", "Pair this device", () => {
+        fill("Personal vault repository", "git@git.example.com:you/hopkeel-personal.git");
+        fill("Passphrase for this device", "correct horse battery staple");
+        fill("Confirm passphrase", "correct horse battery staple");
+        fill("Device name", "studio-pc");
+        requestAnimationFrame(() =>
+          click(".gate button", "Start pairing", () => {
+            if (scene === "pair-new") return done(".pair-big", ready)();
+            if (scene === "pair-check") return done(".pair-who", ready)();
+            if (scene === "pair-expired") return done("#pair-exp-h", ready)();
+            when(".pair-who", () => click(".gate button", "It matches", done("#pair-done-h", ready)));
+          }),
+        );
+      }),
+  };
+}
+
+/** M3Recovery 1, 2a, 2b: the recovery key accepted, another device listed; then the confirm (offline too). */
+function recoverScene(scene: string): Scene {
+  return {
+    focus: null,
+    after: (ready) => {
+      // 2b: this computer knows it is offline.
+      if (scene === "recover-offline") Object.defineProperty(navigator, "onLine", { get: () => false });
+      click(".gate button", "Use recovery key", () => {
+        fill("Recovery key", "AGE-SECRET-KEY-1K7F4Q9XM2HTWR8DNV3ZCL6PYB5GAX2JEM9URT4SKW7QDF1NHZ8CVP3LBG6YAD5M");
+        fill("New passphrase", "correct horse battery staple");
+        fill("Confirm new passphrase", "correct horse battery staple");
+        requestAnimationFrame(() =>
+          click(".gate button", "Reset passphrase", () => {
+            if (scene === "recover-ask") return done("#rec-ask-h", ready)();
+            click(".gate button", "None of them work", done("#rec-conf-h", ready));
+          }),
+        );
+      });
+    },
+  };
+}
+
+export function deviceScene(scene: string): Scene | null {
+  if (scene.startsWith("devices-")) return devicesScene(scene);
+  if (scene.startsWith("pair-add")) return addScene(scene);
+  if (scene.startsWith("pair-")) return newScene(scene);
+  if (scene.startsWith("recover-")) return recoverScene(scene);
+  // M3Recovery 3: the team vault this device can't read since it was recovered.
+  if (scene === "recovered-team")
+    return { focus: null, after: (ready) => (openVault("t1", "overview"), when(".v-nrow", () => settled(ready))) };
+  // M3Recovery 4a, 4b, 7: Members & access.
+  if (scene.startsWith("members-replace") || scene === "members-oneadmin")
+    return {
+      focus: null,
+      after: (ready) => {
+        openVault("t1", "members");
+        when(".m-t", () => {
+          if (scene === "members-oneadmin") return done(".v-nrow", ready)();
+          when<HTMLElement>(
+            ".m-t button",
+            (b) => {
+              b.click();
+              when("[role=menu]", () => {
+                if (scene === "members-replace-menu") return void settled(ready);
+                click("[role=menuitem]", "Replace devices", () =>
+                  click(".flyover button", "Choose file", done(".flyover .m-match", ready)),
+                );
+              });
+            },
+            label("More actions for Marco"),
+          );
+        });
+      },
+    };
+  return null;
+}

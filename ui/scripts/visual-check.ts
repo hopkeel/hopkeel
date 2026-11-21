@@ -196,6 +196,34 @@ const SCENES: [string, number, number, string?][] = [
     "link-nohost",
     "share-keys",
   ].map((s): [string, number, number] => [s, 1400, 820]),
+  // Task 15u (M3Devices A, B; M3Pairing both sides; M3Recovery 1–8): Settings › Devices, its menu, Revoke… and its
+  // result, Rename…, Regenerate… and the show-once key; Add device found, wrong, expired and added; Pair this device's
+  // code, reverse check, done and expired; recovery's question and confirm (online, offline); the recovered team
+  // vault; Replace devices from key file (menu, flyover); the only-one-admin warning.
+  ...[
+    "devices-page",
+    "devices-menu",
+    "devices-revoke",
+    "devices-revoked",
+    "devices-rename",
+    "devices-regen",
+    "devices-regen-once",
+    "pair-add",
+    "pair-add-wrong",
+    "pair-add-expired",
+    "pair-added",
+    "pair-new",
+    "pair-check",
+    "pair-done",
+    "pair-expired",
+    "recover-ask",
+    "recover-confirm",
+    "recover-offline",
+    "recovered-team",
+    "members-replace-menu",
+    "members-replace",
+    "members-oneadmin",
+  ].map((s): [string, number, number] => [s, 1400, 820]),
 ];
 
 /** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */

@@ -1,4 +1,5 @@
 // Dev-only visual harness: fake backend for the mockup comparison. Loaded before the app so its first IPC call is mocked.
+import { DV, NONE, ONE_ADMIN, RECOVERED_TEAM, deviceResult } from "./devicesIpc";
 import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { HostSummary, LocalInfo, RemoteEntryDto, TunnelDto } from "../bindings";
@@ -557,7 +558,8 @@ const VS =
   SCENE.startsWith("approve-") ||
   SCENE.startsWith("link-") ||
   SCENE === "share-keys" ||
-  SCENE === "hosts-team";
+  SCENE === "hosts-team" ||
+  DV;
 /** A member's view of the team vault (not an admin's): vault-settings-member, members-member. */
 const MEMBER = SCENE.endsWith("-member");
 // Task 12: the personal vault's remote (M3PersonalRemote2): set in the after-setup menu and the remove confirm.
@@ -603,6 +605,7 @@ const TEAM = {
   conflicts: 0,
   read_only: SCENE.startsWith("join-"),
   joining: SCENE === "join-waiting" ? "waiting" : SCENE === "join-declined" ? "declined" : null,
+  ...(SCENE === "recovered-team" ? RECOVERED_TEAM : {}),
 };
 const FIRST_USE = {
   vault_id: "t2",
@@ -829,6 +832,12 @@ const appError = (kind: string, message: string) => Promise.reject({ kind, messa
 mockWindows("main");
 mockIPC(
   (cmd, args) => {
+    const dv = deviceResult(cmd);
+    if (dv !== NONE) return dv;
+    if (ONE_ADMIN && cmd === "list_members") {
+      const all = M_RESULTS.list_members as { members: { id: string }[] };
+      return { ...all, members: all.members.filter((m) => m.id !== "m-priya") };
+    }
     if (cmd === "open_local_session") {
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       const data = a.onData;

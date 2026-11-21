@@ -74,7 +74,6 @@ export function ConfirmReplace({
   const names = devices.map((d) => d.name);
   return (
     <section className="card" aria-labelledby="rec-conf-h">
-      <GateMark busy={busy} />
       <h1 id="rec-conf-h">Start your personal vault again on this computer?</h1>
       <ul className="rec-list">
         <li>
@@ -100,7 +99,7 @@ export function ConfirmReplace({
           Cancel
         </button>
         <button className="btn btn-danger" type="button" disabled={busy} onClick={onReplace}>
-          Replace history
+          {busy ? "Replacing…" : "Replace history"}
         </button>
       </div>
     </section>
