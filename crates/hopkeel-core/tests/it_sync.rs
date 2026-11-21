@@ -1979,14 +1979,7 @@ mod team {
         assert_eq!(o.pushed, 2, "{o:?}");
         let _ = marco.sync();
         let st = marco.vault.store().unwrap();
-        let groups = summarise(
-            st,
-            &marco.trust,
-            Some(&from),
-            &marco.head(),
-            marco.vault.policy(),
-        )
-        .unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &marco.head()).unwrap();
         let p = name_of(&priya);
         let texts: Vec<&str> = groups.iter().map(|g| g.text.as_str()).collect();
         assert_eq!(
@@ -2027,7 +2020,7 @@ mod team {
         let st = marco.vault.store().unwrap();
         let tip = st.get_ref(INCOMING).unwrap().unwrap();
         assert_eq!(tip, u);
-        let groups = summarise(st, &marco.trust, Some(&from), &tip, marco.vault.policy()).unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &tip).unwrap();
         assert!(groups.is_empty(), "{groups:?}");
         let _ = review::accept_change(
             &mut marco.vault,
@@ -2038,7 +2031,7 @@ mod team {
         )
         .unwrap();
         let st = marco.vault.store().unwrap();
-        let groups = summarise(st, &marco.trust, Some(&from), &tip, marco.vault.policy()).unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &tip).unwrap();
         assert_eq!(groups.len(), 1, "{groups:?}");
         assert_eq!(groups[0].change, u);
         assert_eq!(groups[0].text, "Someone changed host prod/web");
@@ -2123,7 +2116,7 @@ mod team {
         )
         .unwrap();
         let st = marco.vault.store().unwrap();
-        let groups = summarise(st, &marco.trust, Some(&from), &u, marco.vault.policy()).unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &u).unwrap();
         assert_eq!(groups.len(), 1, "{groups:?}");
         let text = format!("{groups:?}");
         for bad in [
@@ -2158,6 +2151,64 @@ mod team {
                 .all(|i| !i.path.starts_with("secrets/")),
             "a sealed value riding along with its host is said by the host's line: {text}"
         );
+    }
+
+    /// An accepted change whose manifest claims Priya but that she never signed (another key
+    /// signed it) is never summarised as hers: only a change the verifier vouches for names anyone.
+    pub fn forged_manifest_is_not_summarised_as_its_claimed_signer(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (priya, mut marco) = team(&w, &rt);
+        let from = marco.head();
+        let mallory = dev("mallory-laptop");
+        let d = TempDir::new().unwrap();
+        let root = d.path().join("c");
+        let r = remote(&w, "priya", &rt);
+        let mut s = r.clone_into(&root).unwrap();
+        let tip = s.get_ref(INCOMING).unwrap().unwrap();
+        s.fast_forward(&tip).unwrap();
+        let rel = "hosts/prod/web.toml";
+        let web = std::fs::read_to_string(root.join(rel))
+            .unwrap()
+            .replace("web.example.com", "forged.example.com");
+        std::fs::write(root.join(rel), &web).unwrap();
+        let m = Manifest {
+            format: 1,
+            kind: Kind::Change,
+            vault: priya.vault.id(),
+            person: priya.dev.ks.person(),
+            device: priya.dev.ks.device(),
+            time: 1,
+            summary: "edit Web".into(),
+            parents: vec![tip.0.clone()],
+            files: vec![FileHash {
+                path: rel.into(),
+                sha256: Some(hex(web.as_bytes())),
+            }],
+            endorses: None,
+        };
+        let forged = Signed::sign(m, &*mallory.ks).unwrap();
+        let u = s
+            .commit(&[PathBuf::from(rel)], &embed("edit Web", &forged), None)
+            .unwrap();
+        assert_eq!(r.push(&s, &u, None).unwrap(), PushOutcome::Pushed);
+        let o = marco.sync();
+        assert_eq!(o.unverified.len(), 1, "{o:?}");
+        let _ = review::accept_change(
+            &mut marco.vault,
+            &mut marco.trust,
+            &u,
+            &*marco.dev.ks,
+            &marco.conflicts,
+        )
+        .unwrap();
+        let st = marco.vault.store().unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &u).unwrap();
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        let p = name_of(&priya);
+        assert_eq!(groups[0].who, "Someone", "{groups:?}");
+        assert!(!groups[0].text.contains(&p), "{groups:?}");
     }
 
     pub fn rewritten_remote_history_is_not_applied(w: Where, rt: tokio::runtime::Handle) {
@@ -3059,6 +3110,10 @@ scenario!(
 scenario!(
     summary_never_contains_secret_values,
     summary_never_contains_secret_values_on_gitea
+);
+scenario!(
+    forged_manifest_is_not_summarised_as_its_claimed_signer,
+    forged_manifest_is_not_summarised_as_its_claimed_signer_on_gitea
 );
 scenario!(
     rewritten_remote_history_is_not_applied,

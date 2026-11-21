@@ -6,13 +6,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{extract, Kind};
 use crate::model::EntityId;
-use crate::policy::Policy;
 use crate::store::{ChangeId, VaultStore};
 use crate::sync::policy_at;
 use crate::sync::review::{self, FileChange, FileDiff};
-use crate::verify::TrustState;
+use crate::verify::{verify_change, TrustState, Verdict};
 use crate::{CoreError, Result};
 
 /// One file of a change, in words.
@@ -30,7 +28,8 @@ pub struct Item {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Group {
     pub change: ChangeId,
-    /// The person's name from the policy at that change; "Someone" for an outside change.
+    /// The signer's name from the policy at that change, when the verifier vouches for it;
+    /// "Someone" otherwise (an accepted or endorsed outside change).
     pub who: String,
     /// "Priya changed 3 hosts in prod/".
     pub text: String,
@@ -38,7 +37,8 @@ pub struct Group {
     pub items: Vec<Item>,
 }
 
-/// Who wrote an unsigned change trusted here (accepted, or endorsed by a member).
+/// Who wrote a change the verifier did not vouch for: an outside change accepted here or endorsed
+/// by a member, or one whose manifest doesn't check out (it may name anyone).
 const SOMEONE: &str = "Someone";
 
 /// The trusted changes in `from..to`, oldest first. See [`summarise_ids`].
@@ -47,9 +47,8 @@ pub fn summarise(
     trust: &TrustState,
     from: Option<&ChangeId>,
     to: &ChangeId,
-    people: &Policy,
 ) -> Result<Vec<Group>> {
-    summarise_ids(store, trust, &store.range(from, to)?, people)
+    summarise_ids(store, trust, &store.range(from, to)?)
 }
 
 /// `ids` in words, leaving out every change not on the line this device trusts (an unverified
@@ -58,7 +57,6 @@ pub fn summarise_ids(
     store: &dyn VaultStore,
     trust: &TrustState,
     ids: &[ChangeId],
-    people: &Policy,
 ) -> Result<Vec<Group>> {
     let Some(head) = &trust.trusted_head else {
         return Ok(vec![]);
@@ -67,23 +65,38 @@ pub fn summarise_ids(
     for c in ids {
         // An id this history no longer holds is not on the trusted line either.
         if store.is_ancestor(c, head).unwrap_or(false) {
-            out.extend(describe(store, c, people)?);
+            out.extend(describe(store, c, Some(head))?);
         }
     }
     Ok(out)
 }
 
+/// The signer's name, only when the verifier vouches for the change itself under the policy at
+/// its parent (signature, device, parents and files): an accepted change's manifest may be forged
+/// and name anyone. `head`: the trusted head, for the parent's trust.
+fn signer(store: &dyn VaultStore, id: &ChangeId, head: Option<&ChangeId>) -> Option<String> {
+    let parent = store.parents(id).ok()?.into_iter().next()?;
+    let policy = policy_at(store, &parent).ok()?;
+    let trusted = |x: &ChangeId| head.is_some_and(|h| store.is_ancestor(x, h).unwrap_or(false));
+    match verify_change(store, id, &|_| Ok(policy.clone()), &trusted).ok()? {
+        Verdict::Verified { person, .. } => policy
+            .member(person)
+            .map(|m| m.name.clone())
+            .filter(|n| !n.is_empty()),
+        Verdict::Unverified(_) => None,
+    }
+}
+
 /// Change `id` in words, trusted or not (a Changes card describes waiting ones too). None for a
-/// merge (its sides are listed on their own), an endorse or anchor, or a change with no files.
-/// `people` names a signer the policy at the change no longer lists.
-pub fn describe(store: &dyn VaultStore, id: &ChangeId, people: &Policy) -> Result<Option<Group>> {
+/// merge (its sides are listed on their own) or a change with no files (an endorse). `head`: the
+/// trusted head; the signer is named only for a change the verifier vouches for.
+pub fn describe(
+    store: &dyn VaultStore,
+    id: &ChangeId,
+    head: Option<&ChangeId>,
+) -> Result<Option<Group>> {
     let parents = store.parents(id)?;
-    let signed = extract(&store.message(id)?).and_then(|s| s.ok());
-    if parents.len() > 1
-        || signed
-            .as_ref()
-            .is_some_and(|s| s.manifest.kind != Kind::Change)
-    {
+    if parents.len() > 1 {
         return Ok(None);
     }
     let diff = review::change_diff(store, id)?;
@@ -96,17 +109,7 @@ pub fn describe(store: &dyn VaultStore, id: &ChangeId, people: &Policy) -> Resul
         return Ok(None);
     }
     let names = Names::new(store, id, parents.first())?;
-    let who = signed
-        .and_then(|s| {
-            let p = s.manifest.person;
-            let at = policy_at(store, id).ok();
-            at.as_ref()
-                .and_then(|a| a.member(p))
-                .or_else(|| people.member(p))
-                .map(|m| m.name.clone())
-        })
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| SOMEONE.to_owned());
+    let who = signer(store, id, head).unwrap_or_else(|| SOMEONE.to_owned());
     let items = if files.len() == 1 && files[0].change != FileChange::Changed {
         vec![]
     } else {
