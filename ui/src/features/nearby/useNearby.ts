@@ -90,10 +90,13 @@ const NETWORK = new Set(["Unavailable", "Io", "Timeout"]);
 /**
  * Runs `screen`'s nearby session while it is given and the setting is on (M3-R21): it starts when the screen opens
  * and stops when it closes, changes or the screen presses Stop. Off, no nearby command that opens a socket is called.
+ * A screen with its own opt-in (`optedIn`) runs on that instead, when `screen` is given.
  * Events from any other session (a stop and a quick start) are dropped.
  */
-export function useNearby(screen: NearbyScreen | null, hooks: Hooks = {}): Nearby {
-  const enabled = useNearbySetting();
+export function useNearby(screen: NearbyScreen | null, hooks: Hooks = {}, optedIn = false): Nearby {
+  // `optedIn`: the screen's own per-session opt-in (Pair this device's box) stands in for the setting.
+  const setting = useNearbySetting();
+  const enabled = optedIn || setting;
   const [view, setView] = useState<NearbyView>({ s: "starting" });
   const [halted, setHalted] = useState(false);
   const [attempt, setAttempt] = useState(0);

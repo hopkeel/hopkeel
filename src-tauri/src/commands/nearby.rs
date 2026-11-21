@@ -43,8 +43,10 @@ pub enum NearbyScreen {
     AddDevice { code: String },
     /// Invitee: waiting for approval after Join (sends the join request).
     Join { vault_id: String },
-    /// New device: Pair this device, while the code is shown (sends the pairing request).
-    PairThisDevice,
+    /// New device: Pair this device, while the code is shown (sends the pairing request). Before
+    /// setup there is no setting to turn on: `opted_in` is the pairing form's per-session "Also
+    /// look on this network" box, and nothing is saved from it. Unticked, the setting decides.
+    PairThisDevice { opted_in: bool },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -232,7 +234,8 @@ impl AppState {
     }
 
     /// Starts `screen`'s nearby session, replacing any running one. Refused while the setting
-    /// is off: nothing is opened. A lock or the setting turned off while it starts ends it.
+    /// is off (unless Pair this device's box was ticked): nothing is opened. A lock or the setting
+    /// turned off while it starts ends it.
     pub async fn start_nearby(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
@@ -241,10 +244,11 @@ impl AppState {
     ) -> Result<()> {
         // Before any await: a stop for this session sent after it clears it.
         *guard(&self.nearby.want) = Some(session);
-        let era = blocking(self, |s| {
+        let opted_in = matches!(screen, NearbyScreen::PairThisDevice { opted_in: true });
+        let era = blocking(self, move |s| {
             // Before the check: a setting-off after it bumps past this.
             let era = s.nearby.era.load(Ordering::SeqCst);
-            if !s.nearby_enabled() {
+            if !opted_in && !s.nearby_enabled() {
                 return Err(AppError::new(
                     "Disabled",
                     "finding nearby devices is off (Settings › Devices)",
@@ -279,7 +283,7 @@ impl AppState {
                 let (pw, payload) = self.outgoing_join(parse_id(&vault_id)?)?;
                 self.look(emitter, session, pw, payload)?
             }
-            NearbyScreen::PairThisDevice => {
+            NearbyScreen::PairThisDevice { .. } => {
                 let (pw, payload) = self.outgoing_pairing()?;
                 self.look(emitter, session, pw, payload)?
             }
@@ -635,7 +639,7 @@ mod tests {
             NearbyScreen::Join {
                 vault_id: EntityId::new().to_string(),
             },
-            NearbyScreen::PairThisDevice,
+            NearbyScreen::PairThisDevice { opted_in: false },
         ];
         for s in screens {
             let e = a.start_nearby(emitter(), s, 1).await.unwrap_err();
@@ -781,5 +785,24 @@ mod tests {
             ),
             "{got:?}"
         );
+    }
+
+    /// Pair this device's box ticked: it starts with the setting off (here it then needs the
+    /// pairing's request, so NotFound), and nothing is saved.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn pair_this_device_opt_in_starts_with_the_setting_off_and_saves_nothing() {
+        let (_d, a) = app().await;
+        assert!(!a.nearby_enabled());
+        let e = a
+            .start_nearby(
+                emitter(),
+                NearbyScreen::PairThisDevice { opted_in: true },
+                1,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "NotFound", "past the setting: {}", e.message);
+        assert!(!setting_path(&a.paths.root).exists(), "nothing saved");
+        assert!(!a.nearby_enabled());
     }
 }

@@ -125,7 +125,7 @@ function addNearby(scene: string, ready: () => void) {
       : ({ type: "Ended", why: "wrong_code", reason: null } as const);
   when(".flyover .nb-spin", () =>
     emitNearby(change, () =>
-      when(scene.endsWith("found") ? ".flyover .nb-chip" : ".flyover .nb-wrong", () => settled(ready)),
+      when(scene.endsWith("found") ? ".flyover .nb-chip" : ".flyover .nb-notice", () => settled(ready)),
     ),
   );
 }
@@ -140,6 +140,8 @@ function newScene(scene: string): Scene {
         fill("Passphrase for this device", "correct horse battery staple");
         fill("Confirm passphrase", "correct horse battery staple");
         fill("Device name", "studio-pc");
+        // M3Nearby 3a, 3b: this pairing also looks on the network (the form's box).
+        if (scene.endsWith("-nearby")) document.querySelector<HTMLInputElement>(".gate input[type=checkbox]")?.click();
         requestAnimationFrame(() =>
           click(".gate button", "Start pairing", () => {
             if (scene === "pair-new") return done(".pair-big", ready)();

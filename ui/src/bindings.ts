@@ -971,8 +971,12 @@ export type NearbyScreen =
 { screen: "AddDevice"; code: string } | 
 /**  Invitee: waiting for approval after Join (sends the join request). */
 { screen: "Join"; vault_id: string } | 
-/**  New device: Pair this device, while the code is shown (sends the pairing request). */
-{ screen: "PairThisDevice" };
+/**
+ *  New device: Pair this device, while the code is shown (sends the pairing request). Before
+ *  setup there is no setting to turn on: `opted_in` is the pairing form's per-session "Also
+ *  look on this network" box, and nothing is saved from it. Unticked, the setting decides.
+ */
+{ screen: "PairThisDevice"; opted_in: boolean };
 
 /**  The key a rotation generates. No `Debug`: it carries the passphrase (RS-10). */
 export type NewKeyForm = {

@@ -53,7 +53,6 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
             : st,
       ),
   });
-  const wrong = nearby.view.s === "wrong";
   // Nothing on the remote yet: said only while nearby is off, else the Nearby section says what happens.
   const none =
     step.s === "code" && step.none && nearby.view.s === "off"
@@ -148,13 +147,12 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
               <span className="dv-code">
                 <input
                   ref={input}
-                  className={wrong ? "mono nb-bad" : "mono"}
+                  className="mono"
                   value={code}
                   autoFocus
                   autoComplete="off"
                   spellCheck={false}
-                  aria-describedby={wrong ? "nb-why" : undefined}
-                  aria-invalid={(step.s === "code" && (step.err ?? none)) || wrong ? true : undefined}
+                  aria-invalid={step.s === "code" && (step.err ?? none) ? true : undefined}
                   onChange={(e) => setCode(e.target.value)}
                 />
                 <button type="submit" className="btn btn-sm" disabled={busy || !code.trim()}>

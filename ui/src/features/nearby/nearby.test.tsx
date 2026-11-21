@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { NearbyChange, NearbyScreen, PairingRequestDto, VaultSummaryDto } from "../../bindings";
@@ -193,16 +193,20 @@ it("a network that blocks discovery: one notice with Try again, which starts a n
   expect(await screen.findByRole("region", { name: "Nearby" })).toHaveTextContent("Looking on this network…");
 });
 
-it("Add device, wrong code (the listener checked it): frame 7's words, the field marked, Enter code again", async () => {
+it("Add device, a nearby device tried another code: a neutral note, no field error (whose code failed is unknown)", async () => {
   const { u } = await addDeviceFinds("K7F 4QZ");
   await screen.findByRole("region", { name: "Nearby" });
   const [, session] = lastStart();
   emit(session, { type: "Ended", why: "wrong_code", reason: null });
-  const notice = screen.getByRole("alert");
-  expect(notice).toHaveTextContent("That code didn't match the nearby device. The connection was closed.");
+  expect(screen.queryByRole("alert")).toBeNull();
+  const notice = screen.getByRole("status");
+  expect(notice).toHaveTextContent(
+    "A nearby device tried a different code. If it was yours, check the code on the new device.",
+  );
+  expect(notice).not.toHaveTextContent(/didn't match/);
   const code = screen.getByLabelText("Code on the new device");
-  expect(code).toHaveAttribute("aria-invalid", "true");
-  expect(code).toHaveAccessibleDescription("That code didn't match the nearby device. The connection was closed.");
+  expect(code).not.toHaveAttribute("aria-invalid");
+  expect(code).not.toHaveAccessibleDescription();
   expect(screen.getByRole("region", { name: "Nearby" })).toHaveTextContent(
     "ClosedConnection closedNothing was approved. Requests still arrive through git.",
   );
@@ -259,8 +263,9 @@ it("Join with nothing kept to send (after a restart): no Nearby section", async 
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-/** Pair this device up to its code (fake timers: the status poll is driven by the test). */
-async function pairStarts() {
+/** Pair this device up to its code, with "Also look on this network" ticked or not (fake timers: the status poll is
+ * driven by the test). */
+async function pairStarts(look = false) {
   vi.useFakeTimers({ shouldAdvanceTime: true });
   const u = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
   vi.mocked(commands.startPairing).mockResolvedValue({
@@ -275,22 +280,54 @@ async function pairStarts() {
   await u.type(screen.getByLabelText("Passphrase for this device"), "a long new passphrase");
   await u.type(screen.getByLabelText("Confirm passphrase"), "a long new passphrase");
   await u.type(screen.getByLabelText("Device name"), "studio-pc");
+  const box = screen.getByRole("checkbox", { name: "Also look on this network" });
+  expect(box).not.toBeChecked();
+  if (look) await u.click(box);
   await u.click(screen.getByRole("button", { name: "Start pairing" }));
+  return u;
 }
+const poll = (st: { state: "waiting" | "expired" } | { state: "approved"; name: string; fingerprint: string }) => {
+  vi.mocked(commands.pairingStatus).mockResolvedValue(st);
+  return act(() => vi.advanceTimersByTimeAsync(3100));
+};
+
+it("Pair this device, box unticked: no nearby call even with the setting on", async () => {
+  await pairStarts(false);
+  expect(await screen.findByLabelText("Pairing code")).toBeVisible();
+  await act(async () => {});
+  expect(commands.startNearby).not.toHaveBeenCalled();
+  expect(screen.queryByText("Also offering this code on your network")).toBeNull();
+});
+
+it("Pair this device, box ticked: starts with the setting off, saves nothing; Cancel and expiry stop it", async () => {
+  vi.mocked(commands.getNearbySetting).mockResolvedValue(false);
+  let u = await pairStarts(true);
+  expect(await screen.findByText("Also offering this code on your network")).toBeVisible();
+  let [scr, session] = lastStart();
+  expect(scr).toEqual({ screen: "PairThisDevice", opted_in: true });
+  await u.click(screen.getByRole("button", { name: "Cancel" }));
+  await waitFor(() => expect(commands.stopNearby).toHaveBeenCalledWith(session));
+  cleanup();
+  vi.useRealTimers();
+  u = await pairStarts(true);
+  await screen.findByText("Also offering this code on your network");
+  [, session] = lastStart();
+  await poll({ state: "expired" });
+  await screen.findByRole("heading", { name: "This code expired" });
+  expect(commands.stopNearby).toHaveBeenCalledWith(session);
+  expect(screen.queryByText("Also offering this code on your network")).toBeNull();
+  expect(commands.putNearbySetting).not.toHaveBeenCalled();
+  void u;
+});
 
 it("Pair this device: also offering the code; delivered nearby shows on the reverse check", async () => {
-  await pairStarts();
+  await pairStarts(true);
   expect(await screen.findByText("Also offering this code on your network")).toBeVisible();
   const [scr, session] = lastStart();
-  expect(scr).toEqual({ screen: "PairThisDevice" });
+  expect(scr).toEqual({ screen: "PairThisDevice", opted_in: true });
   emit(session, { type: "Ended", why: "delivered", reason: null });
   expect(screen.getByText("Request delivered over your network")).toBeVisible();
-  vi.mocked(commands.pairingStatus).mockResolvedValue({
-    state: "approved",
-    name: "work-laptop",
-    fingerprint: "SHA256:a9Tm Wq4L 7yKd zE1s",
-  });
-  await act(() => vi.advanceTimersByTimeAsync(3100));
+  await poll({ state: "approved", name: "work-laptop", fingerprint: "SHA256:a9Tm Wq4L 7yKd zE1s" });
   const check = await screen.findByRole("region", { name: "Check who approved this computer" });
   expect(check).toHaveTextContent("RequestReceived over your network");
   // The reverse check is unchanged: It matches / It doesn't match.

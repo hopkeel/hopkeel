@@ -4,7 +4,13 @@ import { SignIn, effectiveChoice, isHttps, signInGap, toAuth, type SignInValue }
 import { length, MIN } from "../unlock/passphrase";
 
 /** What starting a pairing needs: this device's passphrase and name, and where the personal vault's remote is. */
-export type PairStart = { passphrase: string; deviceName: string; form: AddVaultForm };
+export type PairStart = {
+  passphrase: string;
+  deviceName: string;
+  form: AddVaultForm;
+  /** "Also look on this network": this pairing only (M3-R21); nothing is saved from it. */
+  nearby: boolean;
+};
 
 /** `SHA256:<base64, no padding>` of the PEM's first certificate (the pair link's `ca`); null when it isn't one. */
 export async function caFingerprint(pem: string): Promise<string | null> {
@@ -41,6 +47,7 @@ export function PairForm({
   const [pass, setPass] = useState("");
   const [again, setAgain] = useState("");
   const [device, setDevice] = useState("");
+  const [nearby, setNearby] = useState(false);
   const [gapErr, setGapErr] = useState<string | null>(null);
   const caWanted = link?.ca ?? null;
   const gap =
@@ -61,6 +68,7 @@ export function PairForm({
       passphrase: pass,
       deviceName: device.trim(),
       form: { url: url.trim(), auth, ca_pem: isHttps(url) ? (pem?.text ?? null) : null, token },
+      nearby,
     });
   }
   const shown = gapErr ?? err;
@@ -120,6 +128,10 @@ export function PairForm({
       <label>
         Device name
         <input type="text" placeholder="e.g. Studio PC" value={device} onChange={(e) => setDevice(e.target.value)} />
+      </label>
+      <label className="check">
+        <input type="checkbox" checked={nearby} onChange={(e) => setNearby(e.target.checked)} />
+        Also look on this network
       </label>
       {shown && (
         <p role="alert" className="err">

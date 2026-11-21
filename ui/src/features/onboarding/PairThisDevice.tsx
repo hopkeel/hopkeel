@@ -49,9 +49,12 @@ export function PairThisDevice({
   const [expires, setExpires] = useState(0);
   // While the code shows, the request also goes to devices on this network (M3-R21); the reverse check says so.
   const [viaNearby, setViaNearby] = useState(false);
-  const nearby = useNearby(step.s === "code" ? { screen: "PairThisDevice" } : null, {
-    onDelivered: () => setViaNearby(true),
-  });
+  // Before setup there is no setting: only the form's box, for this pairing.
+  const nearby = useNearby(
+    step.s === "code" && held?.nearby ? { screen: "PairThisDevice", opted_in: true } : null,
+    { onDelivered: () => setViaNearby(true) },
+    true,
+  );
   // A pairing still open when this goes (unmount, lock): its request and clone go too.
   const open = useRef(false);
   useEffect(

@@ -81,9 +81,6 @@
 .v-note.nb-wrong .icon {
   color: var(--danger);
 }
-input.nb-bad {
-  border-color: var(--danger-line);
-}
 /* Pair this device (3a): one line under the code. */
 .nb-offer {
   display: flex;

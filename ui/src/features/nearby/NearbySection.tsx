@@ -19,6 +19,8 @@ const BLOCKED = "Couldn't reach devices on this network — it may block discove
 const NO_ACCEPT =
   "No nearby device accepted the code — check it, or wait: the request still goes through your git server.";
 const WRONG = "That code didn't match the nearby device. The connection was closed.";
+/** Add device: the listener can't know whose code failed (a neighbour's try counts too), so nothing is marked. */
+const TRIED = "A nearby device tried a different code. If it was yours, check the code on the new device.";
 
 /** "The Received over your network" chip (M3Nearby 2c, 3b, 4b). */
 export function ReceivedChip() {
@@ -33,7 +35,8 @@ export function ReceivedChip() {
 /**
  * The notice a nearby session that failed or met another code leaves (M3Nearby 6, 7): words, a shape and one text
  * button. `side`: an advertiser checked the code itself (`listen`, frame 7); a requester can't tell (`look`, N1).
- * `onEnterCode`: Add device's "Enter code again" in place of Try again.
+ * `onEnterCode`: Add device, whose other code gets a neutral note with "Enter code again" (owner's ruling: the
+ * listener can't know whose code failed).
  */
 export function NearbyNotice({
   n,
@@ -43,6 +46,19 @@ export function NearbyNotice({
   const v = n.view;
   if (v.s !== "blocked" && v.s !== "wrong") return null;
   const wrong = v.s === "wrong";
+  // Add device (it has a field to go back to): a neutral note, nothing marked wrong.
+  if (wrong && side === "listen" && onEnterCode)
+    return (
+      <div className="v-note v-note-i nb-notice" role="status">
+        <Icon name="info" />
+        <span className="nb-notice-t">
+          <span>{TRIED}</span>
+          <button type="button" className="btn btn-sm" onClick={onEnterCode}>
+            Enter code again
+          </button>
+        </span>
+      </div>
+    );
   const text = !wrong
     ? v.reason
       ? `${v.reason}. Hopkeel keeps using your git server.`
@@ -50,14 +66,13 @@ export function NearbyNotice({
     : side === "listen"
       ? WRONG
       : NO_ACCEPT;
-  const enter = wrong && side === "listen" ? onEnterCode : undefined;
   return (
     <div className={`v-note warn nb-notice${wrong && side === "listen" ? " nb-wrong" : ""}`} role="alert">
       <Icon name="alert" />
       <span className="nb-notice-t">
-        <span id="nb-why">{text}</span>
-        <button type="button" className="btn btn-sm" onClick={enter ?? n.retry}>
-          {enter ? "Enter code again" : "Try again"}
+        <span>{text}</span>
+        <button type="button" className="btn btn-sm" onClick={n.retry}>
+          Try again
         </button>
       </span>
     </div>
