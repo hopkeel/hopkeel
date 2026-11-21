@@ -213,9 +213,25 @@ export const commands = {
 	removePerson: (vaultId: string, person: string, options?: InvokeOptions) => __TAURI_INVOKE<RemovedDto>("remove_person", { vaultId, person }, options),
 	exportMyKeys: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_my_keys", { path }, options),
 	readKeyBundle: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<KeyBundleDto>("read_key_bundle", { path }, options),
+	createInvite: (vaultId: string, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<InviteCreatedDto>("create_invite", { vaultId, rules }, options),
+	listInvites: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<InviteDto[]>("list_invites", { vaultId }, options),
+	revokeInvite: (inviteId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("revoke_invite", { inviteId }, options),
+	/**  Approves a matched join request, after the admin confirmed the name, device and fingerprint. */
+	approveJoin: (vaultId: string, inviteId: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("approve_join", { vaultId, inviteId, confirm }, options),
+	/**
+	 *  Join team vault: `invite` is the pasted invite text (parsed and checked in Rust, the same
+	 *  parser a `hopkeel://join` link goes through); the user clicked Join.
+	 */
+	joinVault: (invite: string, auth: AuthDto, token: string | null, options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto>("join_vault", { invite, auth, token }, options),
+	/**  The pending `hopkeel://` link, resolved (`Locked` while locked: it waits). */
+	pendingDeepLink: (options?: InvokeOptions) => __TAURI_INVOKE<DeepLinkDto | null>("pending_deep_link", undefined, options),
 };
 
 /* Constants */
+export const JOIN_EVENT = "join-request" as const;
+
+export const LINK_EVENT = "deep-link" as const;
+
 export const PROMPT_EVENT = "prompt" as const;
 
 export const REENCRYPT_EVENT = "reencrypt" as const;
@@ -305,6 +321,24 @@ export type CodeOutcome = { type: "Unlocked" } | { type: "Wrong" } |
 export type ConflictChoice = "Replace" | "Skip" | 
 /**  `name (1).ext`. */
 "KeepBoth";
+
+/**  What the UI opens for the pending link. */
+export type DeepLinkDto = 
+/**
+ *  Join team vault, prefilled. `invite` is the invite text (secret: it carries the code); Join
+ *  sends it back through `join_vault`, which parses it again.
+ */
+{ type: "Join"; invite: string; url: string; admin: string } | 
+/**  Pairing, with the code typed in. */
+{ type: "Pair"; code: string } | 
+/**  The connect confirm: "Open a session to <label> in <vault> (<target>, via <via>)?". */
+{ type: "Connect"; vault_id: string; host_id: string; label: string; vault: string; 
+/**  `user@address[:port]`. */
+target: string; 
+/**  The first jump host's label. */
+via: string | null } | 
+/**  Nothing to open: "No host with this link in your vaults". */
+{ type: "Notice"; message: string };
 
 export type EditEvent = 
 /**  A change reached the server; `at` is seconds since the Unix epoch. */
@@ -530,6 +564,48 @@ export type ImportReportDto = {
 	notes: ([string, string])[],
 };
 
+/**  Shown once, at creation: the code and the invite text carrying it (both secret). */
+export type InviteCreatedDto = {
+	id: string,
+	/**  `XXXXX-XXXXX`. */
+	code: string,
+	/**  `hopkeel://join?v=1&url=…&admin=…&code=…`. */
+	text: string,
+	/**  Unix seconds. */
+	expires: number,
+};
+
+/**  A pending invite: never its code. */
+export type InviteDto = {
+	id: string,
+	vault_id: string,
+	rules: AccessRuleDto[],
+	created: number,
+	expires: number,
+	state: InviteState,
+	/**  A matched join request waiting for Approve. */
+	request: JoinRequestDto | null,
+};
+
+export type InviteState = "pending" | "used" | "expired";
+
+/**  Who asks to join, for the admin to confirm (M3-R20): name, device and fingerprint. */
+export type JoinRequestDto = {
+	name: string,
+	device: string,
+	devices: number,
+	/**  The first device's `SHA256:` fingerprint. */
+	fingerprint: string,
+};
+
+/**  "<name> wants to join <vault> · Approve". */
+export type JoinRequestEvent = {
+	vault_id: string,
+	vault_name: string,
+	invite_id: string,
+	request: JoinRequestDto,
+};
+
 /**  A key bundle as Add person shows it: public keys only. */
 export type KeyBundleDto = {
 	name: string,
@@ -618,6 +694,10 @@ export type KnownHostSummary = {
 
 /**  A folder rule's level (M3-R6). */
 export type LevelDto = "viewer" | "editor" | "none";
+
+export type LinkEvent = { type: "Ready" } | 
+/**  Refused whole; the reason is for a notice. */
+{ type: "Dropped"; reason: string };
 
 export type LoadErrorDto = {
 	path: string,

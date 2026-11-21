@@ -886,6 +886,9 @@ impl Emitter for AppEmitter {
     fn reencrypt(&self, e: &super::members::ReencryptEvent) {
         let _ = self.0.emit(super::members::REENCRYPT_EVENT, e);
     }
+    fn join(&self, e: &super::invites::JoinRequestEvent) {
+        let _ = self.0.emit(super::invites::JOIN_EVENT, e);
+    }
 }
 
 #[tauri::command]

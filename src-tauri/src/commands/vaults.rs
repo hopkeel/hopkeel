@@ -256,6 +256,7 @@ pub struct VaultSettingsForm {
 }
 
 /// Sign-in as the commands hold it: a token is secret from receipt on.
+#[derive(Clone)]
 pub enum Signin {
     Agent,
     Identity(EntityId),
@@ -265,15 +266,15 @@ pub enum Signin {
 
 /// A clone waiting for trust on first use. Nothing in it is listed or opened.
 pub struct Setup {
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     store: GitStore,
-    first_use: FirstUse,
-    url: String,
-    signin: Signin,
-    ca_pem: Option<String>,
+    pub(crate) first_use: FirstUse,
+    pub(crate) url: String,
+    pub(crate) signin: Signin,
+    pub(crate) ca_pem: Option<String>,
     dto: FirstUseDto,
     /// Credentials the helper gave for the clone, kept once the vault is trusted.
-    helper: ApprovedSlot,
+    pub(crate) helper: ApprovedSlot,
 }
 
 pub type Setups = Mutex<HashMap<EntityId, Setup>>;
@@ -799,7 +800,16 @@ impl AppState {
     /// Pins every admin device the stepper showed (held here, never taken from the webview),
     /// checks out the trusted head, saves the trust state and lists the vault.
     pub fn trust_first_use(&self, vault_id: String) -> Result<VaultSummaryDto> {
-        let id = parse_id(&vault_id)?;
+        self.trust_setup(parse_id(&vault_id)?, None)
+    }
+
+    /// `trust_first_use`, or with `pin` (a joiner's trust pinned to the invite's admin, M3-R20)
+    /// in place of every admin the stepper showed.
+    pub(crate) fn trust_setup(
+        &self,
+        id: EntityId,
+        pin: Option<TrustState>,
+    ) -> Result<VaultSummaryDto> {
         self.with(|_| Ok(()))?;
         let Setup {
             mut dir,
@@ -829,8 +839,11 @@ impl AppState {
         }
         let mut saved = false;
         let res: Result<_> = (|| {
-            let mut trust = TrustState::new(id);
-            trust.admins = first_use.admins.iter().map(|a| a.2.clone()).collect();
+            let mut trust = pin.unwrap_or_else(|| {
+                let mut t = TrustState::new(id);
+                t.admins = first_use.admins.iter().map(|a| a.2.clone()).collect();
+                t
+            });
             let out = engine::checkout_trusted(&mut store, &mut trust)?;
             // Closed before the directory moves (an open repository cannot be renamed on Windows).
             drop(store);
@@ -1836,6 +1849,8 @@ fn engine_round<P: SyncProvider<Store = GitStore>>(
     }
     let out = engine::sync(&mut o.vault, remote, trust, keys, conflicts)?;
     trust.save(&s.paths.trust)?;
+    // An admin's round also looks for join requests (M3-R20); never fails the round.
+    super::invites::after_sync(s, o, remote, out.state == SyncState::UpToDate);
     Ok(out)
 }
 

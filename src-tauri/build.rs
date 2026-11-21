@@ -118,6 +118,12 @@ const COMMANDS: &[&str] = &[
     "remove_person",
     "export_my_keys",
     "read_key_bundle",
+    "create_invite",
+    "list_invites",
+    "revoke_invite",
+    "approve_join",
+    "join_vault",
+    "pending_deep_link",
 ];
 
 fn main() {

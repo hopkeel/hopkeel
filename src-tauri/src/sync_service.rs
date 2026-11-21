@@ -334,6 +334,9 @@ pub async fn round(
     })
     .await?;
     let res = s.sync_vault(emitter.clone(), id, op).await;
+    for j in s.joins.take_fresh() {
+        emitter.join(&j);
+    }
     if let Some(att) = attention(&res) {
         // Kept for `list_vaults`; a vault removed meanwhile has nowhere to keep it.
         let _ = blocking(s, move |s| {

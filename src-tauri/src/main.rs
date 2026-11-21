@@ -9,8 +9,8 @@ mod sync_service;
 mod transfers;
 
 use commands::{
-    edit, env_clip, ext, hosts, keys, local, members, prompt, run, session, sftp, snippets, sync,
-    totp, tunnels, two_step, vault, vaults,
+    edit, env_clip, ext, hosts, invites, keys, links, local, members, prompt, run, session, sftp,
+    snippets, sync, totp, tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -135,6 +135,12 @@ fn specta_builder() -> Builder<tauri::Wry> {
             members::remove_person,
             members::export_my_keys,
             members::read_key_bundle,
+            invites::create_invite,
+            invites::list_invites,
+            invites::revoke_invite,
+            invites::approve_join,
+            invites::join_vault,
+            links::pending_deep_link,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.
         .disable_serde_phases()
@@ -145,12 +151,16 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<vaults::VaultProgress>()
         .typ::<sync_service::SyncEvent>()
         .typ::<members::ReencryptEvent>()
+        .typ::<invites::JoinRequestEvent>()
+        .typ::<links::LinkEvent>()
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
         .constant("TUNNEL_EVENT", tunnels::TUNNEL_EVENT)
         .constant("VAULT_EVENT", vaults::VAULT_EVENT)
         .constant("VAULT_SETUP_STEPS", vaults::STEPS)
         .constant("SYNC_EVENT", sync_service::SYNC_EVENT)
         .constant("REENCRYPT_EVENT", members::REENCRYPT_EVENT)
+        .constant("JOIN_EVENT", invites::JOIN_EVENT)
+        .constant("LINK_EVENT", links::LINK_EVENT)
 }
 
 fn main() {
@@ -172,6 +182,7 @@ fn main() {
     commands::edit::sweep(&app_state.paths.edit);
     let state = std::sync::Arc::new(app_state);
     let builder = specta_builder();
+    let forwarded = state.clone();
     let app = tauri::Builder::default();
     #[cfg(target_os = "macos")]
     let app = app.menu(menu::app_menu);
@@ -180,12 +191,24 @@ fn main() {
         reason = "startup: if the Tauri runtime cannot start there is no app, and the panic says why"
     )]
     let app = app
+        // First: a second launch exits here, its arguments forwarded to this window.
+        .plugin(tauri_plugin_single_instance::init(
+            move |app, argv, _cwd| {
+                links::handle_args(&forwarded.links, &links::AppSink(app.clone()), &argv);
+                if let Some(w) = tauri::Manager::get_webview_window(app, "main") {
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            },
+        ))
+        .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(state.clone())
         .invoke_handler(builder.invoke_handler())
         .build(tauri::generate_context!())
         .expect("error while building Hopkeel");
+    links::listen(app.handle(), &state);
     let emitter: std::sync::Arc<dyn state::Emitter> =
         std::sync::Arc::new(session::AppEmitter(app.handle().clone()));
     tauri::async_runtime::spawn(sync_service::run(state.clone(), emitter.clone()));

@@ -497,12 +497,24 @@ impl AppState {
     ) -> Result<ReencryptPlanDto> {
         let id = parse_id(vault_id)?;
         let bundle = load_bundle(Path::new(path))?;
+        self.add_person_bundle(emitter, id, &bundle, role.into(), rules)
+    }
+
+    /// Adds the person `bundle` (checked) describes: Add person, or an approved join request.
+    pub(crate) fn add_person_bundle(
+        &self,
+        emitter: Arc<dyn Emitter>,
+        id: EntityId,
+        bundle: &KeyBundle,
+        role: Role,
+        rules: &[AccessRuleDto],
+    ) -> Result<ReencryptPlanDto> {
         let rules = rules_of(rules);
         let (secrets, _, ()) = self.member_change(
             emitter,
             id,
             |_| Ok(bundle.name.clone()),
-            |v, p| Ok((v.add_person(&bundle, role.into(), &rules, p)?, vec![], ())),
+            |v, p| Ok((v.add_person(bundle, role, &rules, p)?, vec![], ())),
         )?;
         Ok(ReencryptPlanDto { secrets })
     }

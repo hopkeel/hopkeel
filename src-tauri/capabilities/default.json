@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for the main window: the app's own commands, events, the open-file and save-file dialogs, and the custom window frame",
+  "description": "Default capability for the main window: the app's own commands, events, the open-file and save-file dialogs, and the custom window frame. No deep-link or single-instance permission: hopkeel:// links are parsed and kept in Rust, and the webview only takes the parsed result (pending_deep_link)",
   "windows": [
     "main"
   ],
@@ -131,6 +131,12 @@
     "allow-add-person",
     "allow-remove-person",
     "allow-export-my-keys",
-    "allow-read-key-bundle"
+    "allow-read-key-bundle",
+    "allow-create-invite",
+    "allow-list-invites",
+    "allow-revoke-invite",
+    "allow-approve-join",
+    "allow-join-vault",
+    "allow-pending-deep-link"
   ]
 }

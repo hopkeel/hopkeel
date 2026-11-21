@@ -38,6 +38,8 @@ pub struct Paths {
     pub conflicts: PathBuf,
     /// Where team vault clones live (`<vault-id>/`, and `pending-…/` before trust).
     pub teams: PathBuf,
+    /// Pending invites this device made (M3-R20), codes hashed; never committed.
+    pub invites: PathBuf,
     /// Where `import_ssh_dir` and the default `import_ssh_config` look.
     pub ssh_dir: PathBuf,
     /// Private temp copies of files being edited in a local app; never inside `root`.
@@ -418,6 +420,8 @@ pub trait Emitter: Send + Sync {
     fn sync(&self, _e: &crate::sync_service::SyncEvent) {}
     /// Re-encryption moved on, finished or failed (spec §6.4).
     fn reencrypt(&self, _e: &crate::commands::members::ReencryptEvent) {}
+    /// A join request matched one of this device's invites (M3-R20).
+    fn join(&self, _e: &crate::commands::invites::JoinRequestEvent) {}
     /// The emitter beneath a per-attempt wrapper, for work that outlives the attempt (a host's
     /// auto-started tunnels): its prompts must not carry the tab's attempt id. `None`: use this one.
     fn untagged(&self) -> Option<Arc<dyn Emitter>> {
@@ -466,6 +470,10 @@ pub struct AppState {
     pub helper_creds: Mutex<HashMap<EntityId, hopkeel_core::sync::transport::ApprovedSlot>>,
     /// Re-encryptions committed but not pushed yet; lock drops them.
     pub reencrypts: crate::commands::members::Reencrypts,
+    /// Join requests matched to this device's invites; lock drops them.
+    pub joins: crate::commands::invites::Joins,
+    /// The latest `hopkeel://` link, parsed, waiting for the UI (behind unlock).
+    pub links: crate::commands::links::Links,
     #[cfg(test)]
     pub hooks: test_support::Hooks,
 }
@@ -515,6 +523,7 @@ impl AppState {
                 trust: root.join("trust"),
                 conflicts: root.join("conflicts"),
                 teams: root.join("vaults"),
+                invites: root.join("invites.toml"),
                 known_hosts: None,
                 ssh_dir,
                 edit: root.with_extension("edit"),
@@ -540,6 +549,8 @@ impl AppState {
             sync: Default::default(),
             helper_creds: Mutex::default(),
             reencrypts: Default::default(),
+            joins: Default::default(),
+            links: Default::default(),
             #[cfg(test)]
             hooks: test_support::Hooks::default(),
         }

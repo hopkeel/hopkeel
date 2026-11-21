@@ -12,6 +12,14 @@ tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
 # Opens the edit temp copy with the OS default app; called from Rust only, so no webview permission.
 tauri-plugin-opener = "=2.5.4"
+# hopkeel:// links (M3-R22): registers the scheme (Info.plist, Windows registry, Linux .desktop) and
+# hands URLs to Rust, which parses them (`commands::links`). Used from Rust only: no webview
+# permission is granted (TB-04).
+tauri-plugin-deep-link = "=2.6.3"
+# Forwards a second launch's URL to the running window and focuses it (M3-R22); Rust only, no
+# webview permission. Without its deep-link feature: the raw argument is parsed, never a
+# normalised URL (which would fold `a/./b` into `a/b`).
+tauri-plugin-single-instance = "=2.5.5"
 # Copies a sealed env value from Rust (P100), marked secret so clipboard history skips it (P102);
 # no webview clipboard permission is granted. Wayland via data-control, as the Tauri plugin it replaces.
 arboard = { version = "=3.7.0", default-features = false, features = ["wayland-data-control"] }
