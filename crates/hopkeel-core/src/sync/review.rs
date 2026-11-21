@@ -279,7 +279,7 @@ fn sealed_blob(path: &str, before: Option<&[u8]>, after: Option<&[u8]>) -> bool 
 
 /// A secret reference shown only as "sealed" / "changed". An identity's `auth.key` names a key
 /// entity (shown by name), not a sealed value.
-fn hidden(k: &[String]) -> bool {
+pub(crate) fn hidden(k: &[String]) -> bool {
     is_secret_ref(k) && k != ["auth", "key"]
 }
 
@@ -344,7 +344,7 @@ pub fn change_diff(store: &dyn VaultStore, id: &ChangeId) -> Result<Vec<FileDiff
     Ok(out)
 }
 
-fn flatten(
+pub(crate) fn flatten(
     prefix: &mut Vec<String>,
     t: &toml::Table,
     out: &mut BTreeMap<Vec<String>, toml::Value>,
@@ -429,7 +429,7 @@ fn field_rows(before: &str, after: &str, sec: Option<&Vec<String>>) -> Vec<Field
 }
 
 /// Changed lines only: an LCS diff, `-` lines then `+` lines per hunk.
-fn line_diff(before: &str, after: &str) -> String {
+pub(crate) fn line_diff(before: &str, after: &str) -> String {
     let (b, a): (Vec<&str>, Vec<&str>) = (before.lines().collect(), after.lines().collect());
     // shortcut: quadratic LCS; vault files are small TOML. Past ~4M cells, show all as replaced.
     if b.len().saturating_mul(a.len()) > 4_000_000 {

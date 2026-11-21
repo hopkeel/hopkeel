@@ -2,6 +2,7 @@
 //! signed by the device's Ed25519 key. Later verification reads these, never git's own signatures.
 
 mod manifest;
+pub mod summary;
 
 pub use manifest::{embed, extract, FileHash, Kind, Manifest, Signed, NAMESPACE};
 

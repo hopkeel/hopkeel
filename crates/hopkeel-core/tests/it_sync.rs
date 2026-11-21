@@ -668,6 +668,7 @@ async fn https_cross_host_redirect_is_refused() {
 
 mod team {
     use super::*;
+    use hopkeel_core::change::summary::summarise;
     use hopkeel_core::change::{embed, FileHash, Kind, Manifest, Signed, Signer};
     use hopkeel_core::crypto::KeyStore;
     use hopkeel_core::merge::Choice;
@@ -1917,6 +1918,248 @@ mod team {
         assert_eq!(f("snippets/x.toml").change, FileChange::Added);
     }
 
+    fn staging() -> FolderPath {
+        FolderPath::new(vec!["staging".into()]).unwrap()
+    }
+
+    fn name_of(p: &Peer) -> String {
+        p.vault
+            .policy()
+            .member(p.dev.ks.person())
+            .unwrap()
+            .name
+            .clone()
+    }
+
+    /// One group per change (§6.5): "Priya changed 3 hosts in prod/" with one item per host, ids
+    /// shown by name, security flags from the review diff; an added host is one line, no items.
+    pub fn summary_groups_by_change_and_counts_security(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        priya
+            .vault
+            .batch(
+                |_| "setup".to_string(),
+                |v| {
+                    v.put_host(&prod(), host("Edge"))?;
+                    let mut web = v
+                        .hosts()
+                        .map(|(_, h)| h)
+                        .find(|h| h.label == "Web")
+                        .cloned();
+                    if let Some(web) = web.as_mut() {
+                        web.port = Some(22);
+                        v.put_host(&prod(), web.clone())?;
+                    }
+                    Ok(())
+                },
+            )
+            .unwrap();
+        let _ = priya.sync();
+        let _ = marco.sync();
+        let from = marco.head();
+        let edge = priya.host("Edge");
+        let (mut db, mut web, mut e) = (priya.host("Db"), priya.host("Web"), edge.clone());
+        priya
+            .vault
+            .batch(
+                |_| "three hosts".to_string(),
+                |v| {
+                    web.port = Some(2222);
+                    db.jump = Some(vec![edge.id]);
+                    e.tags = vec!["replica".into()];
+                    v.put_host(&prod(), web)?;
+                    v.put_host(&prod(), db)?;
+                    v.put_host(&prod(), e)?;
+                    Ok(())
+                },
+            )
+            .unwrap();
+        priya.vault.put_host(&staging(), host("Worker")).unwrap();
+        let o = priya.sync();
+        assert_eq!(o.pushed, 2, "{o:?}");
+        let _ = marco.sync();
+        let st = marco.vault.store().unwrap();
+        let groups = summarise(
+            st,
+            &marco.trust,
+            Some(&from),
+            &marco.head(),
+            marco.vault.policy(),
+        )
+        .unwrap();
+        let p = name_of(&priya);
+        let texts: Vec<&str> = groups.iter().map(|g| g.text.as_str()).collect();
+        assert_eq!(
+            texts,
+            vec![
+                format!("{p} changed 3 hosts in prod/"),
+                format!("{p} added host staging/worker")
+            ]
+        );
+        assert!(groups.iter().all(|g| g.who == p));
+        let items: Vec<(&str, &str, bool)> = groups[0]
+            .items
+            .iter()
+            .map(|i| (i.path.as_str(), i.text.as_str(), i.security))
+            .collect();
+        assert_eq!(
+            items,
+            vec![
+                ("hosts/prod/db.toml", "jump through + Edge", true),
+                ("hosts/prod/edge.toml", "tags + #replica", false),
+                ("hosts/prod/web.toml", "port 22 → 2222", true),
+            ]
+        );
+        assert_eq!(groups[0].items.iter().filter(|i| i.security).count(), 2);
+        assert!(groups[1].items.is_empty(), "{:?}", groups[1]);
+        let text = format!("{groups:?}");
+        assert!(!text.contains(&edge.id.to_string()), "no raw id: {text}");
+    }
+
+    /// An unverified change is never summarised; once accepted on this device it is, and an outside
+    /// change has no member to name.
+    pub fn unverified_never_summarised(w: Where, rt: tokio::runtime::Handle) {
+        let (_priya, mut marco) = team(&w, &rt);
+        let from = marco.head();
+        let u = outside_edit(&w, &rt);
+        let o = marco.sync();
+        assert_eq!(o.unverified.len(), 1, "{o:?}");
+        let st = marco.vault.store().unwrap();
+        let tip = st.get_ref(INCOMING).unwrap().unwrap();
+        assert_eq!(tip, u);
+        let groups = summarise(st, &marco.trust, Some(&from), &tip, marco.vault.policy()).unwrap();
+        assert!(groups.is_empty(), "{groups:?}");
+        let _ = review::accept_change(
+            &mut marco.vault,
+            &mut marco.trust,
+            &u,
+            &*marco.dev.ks,
+            &marco.conflicts,
+        )
+        .unwrap();
+        let st = marco.vault.store().unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &tip, marco.vault.policy()).unwrap();
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        assert_eq!(groups[0].change, u);
+        assert_eq!(groups[0].text, "Someone changed host prod/web");
+        assert_eq!(
+            groups[0].items[0].text,
+            "address web.example.com → forge.example.com"
+        );
+    }
+
+    /// No secret value, ciphertext or secret id in a summary: a repointed secret reference reads
+    /// "proxy password changed", sealed blobs (by name or by header) only "secret changed", and a
+    /// snippet body only its changed line count.
+    pub fn summary_never_contains_secret_values(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let to = [
+            priya.dev.ks.device_recipient(),
+            priya.dev.ks.recovery_recipient(),
+        ];
+        let snip = hopkeel_core::model::Snippet {
+            id: EntityId::new(),
+            slug: String::new(),
+            label: "rotate-logs".into(),
+            body: "a\nb\nc\nd\n".into(),
+        };
+        let (s1, s2) = priya
+            .vault
+            .batch(
+                |_| "add Vault".to_string(),
+                |v| {
+                    let (s1, _) = v.put_secret(SecretString::from("hunter2-pw"), &to)?;
+                    let (s2, _) = v.put_secret(SecretString::from("other-pw"), &to)?;
+                    let mut h = host("Vault");
+                    h.proxy = Some(hopkeel_core::model::Proxy {
+                        kind: hopkeel_core::model::ProxyKind::Socks5,
+                        host: "proxy.example.com".into(),
+                        port: 1080,
+                        username: None,
+                        password: Some(s1),
+                    });
+                    v.put_host(&prod(), h)?;
+                    v.put_snippet(snip.clone())?;
+                    Ok((s1, s2))
+                },
+            )
+            .unwrap();
+        let _ = priya.sync();
+        let _ = marco.sync();
+        let from = marco.head();
+        let st = priya.vault.store().unwrap();
+        let head = priya.head();
+        let read = |p: &str| st.read_at(&head, p).unwrap().unwrap();
+        let blob1 = read(&format!("secrets/{s1}.age"));
+        let blob2 = read(&format!("secrets/{s2}.age"));
+        let host_toml = String::from_utf8(read("hosts/prod/vault.toml")).unwrap();
+        let snip_toml = String::from_utf8(read("snippets/rotate-logs.toml")).unwrap();
+        let u = outside_files(
+            &w,
+            &rt,
+            &[
+                (
+                    "hosts/prod/vault.toml",
+                    host_toml
+                        .replace(&s1.to_string(), &s2.to_string())
+                        .into_bytes(),
+                ),
+                (&format!("secrets/{s1}.age"), blob2.clone()),
+                ("hosts/prod/blob.toml", blob1.clone()),
+                ("snippets/rotate-logs.toml", {
+                    let mut t: toml::Table = snip_toml.parse().unwrap();
+                    t.insert("body".into(), "x\ny\nz\nd\n".into());
+                    toml::to_string(&t).unwrap().into_bytes()
+                }),
+            ],
+        );
+        let _ = marco.sync();
+        let _ = review::accept_change(
+            &mut marco.vault,
+            &mut marco.trust,
+            &u,
+            &*marco.dev.ks,
+            &marco.conflicts,
+        )
+        .unwrap();
+        let st = marco.vault.store().unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &u, marco.vault.policy()).unwrap();
+        assert_eq!(groups.len(), 1, "{groups:?}");
+        let text = format!("{groups:?}");
+        for bad in [
+            "hunter2-pw",
+            "other-pw",
+            "age-encryption",
+            &s1.to_string(),
+            &s2.to_string(),
+        ] {
+            assert!(!text.contains(bad), "{bad} leaked: {text}");
+        }
+        for blob in [&blob1, &blob2] {
+            let lossy = String::from_utf8_lossy(&blob[blob.len() - 32..]).into_owned();
+            assert!(!text.contains(&lossy));
+        }
+        let item = |p: &str| {
+            groups[0]
+                .items
+                .iter()
+                .find(|i| i.path == p)
+                .unwrap_or_else(|| panic!("no item {p}: {text}"))
+                .text
+                .clone()
+        };
+        assert_eq!(item("hosts/prod/vault.toml"), "proxy password changed");
+        assert_eq!(item("hosts/prod/blob.toml"), "secret added");
+        assert_eq!(item("snippets/rotate-logs.toml"), "body changed (3 lines)");
+        assert!(
+            groups[0]
+                .items
+                .iter()
+                .all(|i| !i.path.starts_with("secrets/")),
+            "a sealed value riding along with its host is said by the host's line: {text}"
+        );
+    }
+
     pub fn rewritten_remote_history_is_not_applied(w: Where, rt: tokio::runtime::Handle) {
         let (mut priya, mut marco) = team(&w, &rt);
         let old = marco.head();
@@ -2804,6 +3047,18 @@ scenario!(
 scenario!(
     policy_touching_change_is_security_relevant,
     policy_touching_change_is_security_relevant_on_gitea
+);
+scenario!(
+    summary_groups_by_change_and_counts_security,
+    summary_groups_by_change_and_counts_security_on_gitea
+);
+scenario!(
+    unverified_never_summarised,
+    unverified_never_summarised_on_gitea
+);
+scenario!(
+    summary_never_contains_secret_values,
+    summary_never_contains_secret_values_on_gitea
 );
 scenario!(
     rewritten_remote_history_is_not_applied,
