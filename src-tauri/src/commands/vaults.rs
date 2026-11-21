@@ -1146,7 +1146,8 @@ impl AppState {
                     .vaults
                     .get_mut(pid)
                     .ok_or_else(|| AppError::invalid("unknown vault"))?;
-                setup_state(&engine::sync(&mut o.vault, &*d2, &mut trust, &*keys, &c)?.state)?;
+                let out = engine::sync(&mut o.vault, &*d2, &mut trust, &*keys, &c)?;
+                setup_state(&out, listed(&o.vault, &keys))?;
                 Ok(trust)
             })
         })
@@ -1177,9 +1178,8 @@ impl AppState {
                     .get_mut(pid)
                     .ok_or_else(|| AppError::invalid("unknown vault"))?;
                 // A change made meanwhile stays for the first round to push.
-                setup_state(
-                    &engine::sync(&mut o.vault, &d, &mut trust, &*keys, &conflicts)?.state,
-                )?;
+                let out = engine::sync(&mut o.vault, &d, &mut trust, &*keys, &conflicts)?;
+                setup_state(&out, listed(&o.vault, &keys))?;
                 if trust.trusted_head.is_none() {
                     return Err(AppError::new(
                         "PushFailed",
@@ -1534,15 +1534,15 @@ impl AppState {
 
     /// A round for the personal vault, which cannot leave `Vaults` (every connection reads its pins
     /// and identities): the fetch runs before the state lock on a separate handle, the engine
-    /// under it with its push only recorded, and the push after it (a fast-forward, or a lease).
-    /// `.1`: a "Push my version" force-push went through, and the caller syncs again.
+    /// under it with its push only recorded, and the push after it (a fast-forward). None: a
+    /// "Push my version" force-push went through, and the caller syncs again.
     async fn personal_round(
         self: &Arc<Self>,
         id: EntityId,
         ctx: TransportCtx,
         op: Op,
         conflicts: PathBuf,
-    ) -> Result<(Result<engine::SyncOutcome>, bool)> {
+    ) -> Result<Option<Result<engine::SyncOutcome>>> {
         let remote = Arc::new(GitRemote::new(ctx));
         #[cfg(test)]
         self.park("sync").await;
@@ -1553,27 +1553,28 @@ impl AppState {
         })
         .await?;
         let d = Arc::new(Deferred::new(fetched));
+        if op == Op::PushMine {
+            self.personal_push_mine(id, remote, d).await?;
+            return Ok(None);
+        }
         let d2 = d.clone();
-        let (mut res, before) = blocking(self, move |s| {
+        let mut res = blocking(self, move |s| {
             s.with(|u| {
                 let keys = u.keys.clone();
                 let o = u
                     .vaults
                     .get_mut(id)
                     .ok_or_else(|| AppError::invalid("unknown vault"))?;
-                let before = o.trust.clone();
-                Ok((engine_round(s, o, &keys, &*d2, op, &conflicts), before))
+                Ok(engine_round(s, o, &keys, &*d2, op, &conflicts))
             })
         })
         .await?;
-        let mut forced = false;
-        if let (Ok(out), Some((head, lease))) = (&mut res, d.take_push()) {
+        if let (Ok(out), Some((head, _))) = (&mut res, d.take_push()) {
             let r = remote.clone();
             let pushed = blocking(self, move |s| {
-                let store = GitStore::open(&s.paths.vault)?;
-                Ok(r.push(&store, &head, lease.as_ref()))
+                Ok(GitStore::open(&s.paths.vault).and_then(|st| r.push(&st, &head, None)))
             })
-            .await?;
+            .await;
             let failed = |out: &mut engine::SyncOutcome, m: String| {
                 out.pushed = 0;
                 if matches!(out.state, SyncState::UpToDate | SyncState::Conflicts { .. }) {
@@ -1581,36 +1582,86 @@ impl AppState {
                 }
             };
             match pushed {
-                Ok(PushOutcome::Pushed) => forced = op == Op::PushMine,
-                Ok(PushOutcome::RemoteAhead) => failed(out, "remote ahead".into()),
-                Ok(PushOutcome::Rejected(m)) => failed(out, m),
-                Err(e) if net_down(&e) => {
+                Ok(Ok(PushOutcome::Pushed)) => {}
+                Ok(Ok(PushOutcome::RemoteAhead)) => failed(out, "remote ahead".into()),
+                Ok(Ok(PushOutcome::Rejected(m))) => failed(out, m),
+                Ok(Err(e)) if net_down(&e) => {
                     out.state = SyncState::Offline { queued: out.pushed };
                     out.pushed = 0;
                 }
-                Err(e) => res = Err(e.into()),
+                Ok(Err(e)) => res = Err(e.into()),
+                Err(e) => res = Err(e),
             }
         }
         blocking(self, move |s| {
             s.with(|u| {
-                let o = u
-                    .vaults
-                    .get_mut(id)
-                    .ok_or_else(|| AppError::invalid("unknown vault"))?;
-                // "Push my version" cleared its pending policy for a push that never happened.
-                if op == Op::PushMine && !forced {
-                    if let Some(t) = &before {
-                        t.save(&s.paths.trust)?;
-                    }
-                    o.trust = before;
-                }
-                if let Ok(out) = &res {
+                if let (Some(o), Ok(out)) = (u.vaults.get_mut(id), &res) {
                     o.last = Some(LastSync {
                         state: out.state.clone(),
                         unverified: out.unverified.len(),
                     });
                 }
-                Ok((res, forced))
+                Ok(Some(res))
+            })
+        })
+        .await
+    }
+
+    /// "Push my version" (M3-R11) on the personal vault, and nothing else in this round: checked
+    /// under the lock on what was fetched before it, force-pushed after it with a lease on that
+    /// tip. The trust state with its pending policy cleared is only staged, and saved once the
+    /// push has landed: until then nothing on disk or in the branch changes.
+    async fn personal_push_mine(
+        self: &Arc<Self>,
+        id: EntityId,
+        remote: Arc<GitRemote>,
+        d: Arc<Deferred>,
+    ) -> Result<()> {
+        let d2 = d.clone();
+        let staged = blocking(self, move |s| {
+            s.with(|u| {
+                let o = u
+                    .vaults
+                    .get_mut(id)
+                    .ok_or_else(|| AppError::invalid("unknown vault"))?;
+                let mut t = o
+                    .trust
+                    .clone()
+                    .ok_or_else(|| AppError::new("Removed", "the vault has no remote"))?;
+                // `Deferred` records the push and answers Pushed: it is sent below.
+                let _ = engine::push_my_version(&mut o.vault, &*d2, &mut t)?;
+                Ok(t)
+            })
+        })
+        .await?;
+        let (head, lease) = d
+            .take_push()
+            .ok_or_else(|| AppError::new("Internal", "no push was asked for"))?;
+        #[cfg(test)]
+        self.park("push").await;
+        let r = remote.clone();
+        let pushed = blocking(self, move |s| {
+            let store = GitStore::open(&s.paths.vault)?;
+            Ok(r.push(&store, &head, lease.as_ref()))
+        })
+        .await?;
+        match pushed? {
+            PushOutcome::Pushed => {}
+            PushOutcome::RemoteAhead => {
+                return Err(AppError::new(
+                    "Conflict",
+                    "the remote changed meanwhile: sync, then look again",
+                ))
+            }
+            PushOutcome::Rejected(m) => return Err(AppError::new("PushFailed", m)),
+        }
+        blocking(self, move |s| {
+            s.with(|u| {
+                staged.save(&s.paths.trust)?;
+                if let Some(o) = u.vaults.get_mut(id) {
+                    o.trust = Some(staged);
+                }
+                Ok(())
             })
         })
         .await
@@ -1697,12 +1748,11 @@ impl AppState {
         })
         .await?;
         let res = if personal {
-            let (res, forced) = self.personal_round(id, ctx, op, conflicts).await?;
-            if forced {
-                // "Push my version" went through: now sync on top of it.
-                return Box::pin(self.sync_vault(emitter, id, Op::SyncNow)).await;
+            match self.personal_round(id, ctx, op, conflicts).await? {
+                Some(res) => res,
+                // "Push my version" went through: now a full round on top of it.
+                None => return Box::pin(self.sync_vault(emitter, id, Op::SyncNow)).await,
             }
-            res
         } else {
             let (at, o, keys) = blocking(self, move |s| {
                 s.with(|u| {
@@ -1809,17 +1859,30 @@ fn net_error(e: hopkeel_core::CoreError) -> AppError {
     }
 }
 
-/// A personal remote's setup round that did not end up to date, in plain words.
-fn setup_state(s: &SyncState) -> Result<()> {
-    match s {
+/// A personal remote's setup round that did not end up to date, in plain words. Waiting for
+/// review means re-enrolment when this device's key is not among the vault's devices (`listed`:
+/// a recovered device, whose history the trust it starts with cannot reach).
+fn setup_state(out: &engine::SyncOutcome, listed: bool) -> Result<()> {
+    match &out.state {
         SyncState::UpToDate => Ok(()),
-        SyncState::WaitingForReview { .. } => Err(AppError::new("NeedsReEnrolment", RE_ENROL)),
+        SyncState::WaitingForReview { .. } if !listed => {
+            Err(AppError::new("NeedsReEnrolment", RE_ENROL))
+        }
+        SyncState::WaitingForReview { .. } => Err(AppError::new(
+            "NeedsReview",
+            "Your vault has changes that need review before it can be pushed.",
+        )),
         SyncState::Offline { .. } => Err(unreachable()),
         _ => Err(AppError::new(
             "PushFailed",
             "Your vault couldn't be set up for syncing. Try again.",
         )),
     }
+}
+
+/// This device's key is among the vault's devices (its members as of the working tree).
+fn listed(v: &Vault, keys: &KeyStore) -> bool {
+    v.policy().device_by_key(&keys.public_key()).is_some()
 }
 
 /// The setup's first push, sent after the state lock, in plain words.
@@ -3217,5 +3280,102 @@ pub(crate) mod tests {
             .unwrap();
         assert_eq!(st, SyncStateDto::UpToDate);
         assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
+    }
+
+    /// M3-R11 on the personal vault: until the force-push lands, the trust on disk keeps its
+    /// pending policy and the branch stays where it was (a tip dropping it is never applied).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn personal_push_my_version_moves_nothing_until_the_push_lands() {
+        use crate::sync_service::{round, Op};
+        use hopkeel_core::store::ChangeId;
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let pid = parse_id(&pv(&s)).unwrap();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        // A signed change of this person on top of the trusted head, pushed from another clone.
+        let other = tempfile::tempdir().unwrap();
+        let dir = other.path().join("c");
+        let ok = std::process::Command::new("git")
+            .args(["clone", "-q", &url])
+            .arg(&dir)
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        let keys = s.with(|u| Ok(u.keys.clone())).unwrap();
+        let signer: Arc<dyn Signer + Send + Sync> = keys;
+        Vault::open(&dir, Some(signer))
+            .unwrap()
+            .rename("Elsewhere")
+            .unwrap();
+        let ok = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&dir)
+            .args(["push", "-q", "origin", "HEAD:main"])
+            .status()
+            .unwrap();
+        assert!(ok.success());
+        // The remote's tip drops a policy change this device waits for.
+        let pending = ChangeId("ef".repeat(20));
+        s.with(|u| {
+            let t = u.vaults.get_mut(pid).unwrap().trust.as_mut().unwrap();
+            t.pending_policy = vec![pending.clone()];
+            t.save(&s.paths.trust)?;
+            Ok(())
+        })
+        .unwrap();
+        let st = round(&s, emitter(), pid, Op::SyncNow).await.unwrap();
+        assert_eq!(st, SyncStateDto::HistoryRewritten);
+        let before = personal_head(&s);
+        let (parked_tx, parked_rx) = tokio::sync::oneshot::channel();
+        let (resume_tx, resume_rx) = tokio::sync::oneshot::channel();
+        guard(&s.hooks.park_at).insert("push", (parked_tx, resume_rx));
+        let task = tokio::spawn({
+            let s = s.clone();
+            async move { s.push_my_version(emitter(), &pid.to_string(), true).await }
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), parked_rx)
+            .await
+            .expect("the push never started")
+            .unwrap();
+        let on_disk = TrustState::load(&s.paths.trust, pid).unwrap();
+        assert_eq!(on_disk.pending_policy, vec![pending.clone()]);
+        assert_eq!(personal_head(&s), before, "the branch did not move");
+        assert_ne!(
+            s.with(|u| Ok(u.vaults.personal().name().to_owned()))
+                .unwrap(),
+            "Elsewhere"
+        );
+        resume_tx.send(()).unwrap();
+        assert_eq!(task.await.unwrap().unwrap(), SyncStateDto::UpToDate);
+        assert!(TrustState::load(&s.paths.trust, pid)
+            .unwrap()
+            .pending_policy
+            .is_empty());
+        let st = round(&s, emitter(), pid, Op::Background).await.unwrap();
+        assert_eq!(st, SyncStateDto::UpToDate);
+        assert_eq!(git_out(&url, &["rev-parse", "main"]), personal_head(&s));
+    }
+
+    #[test]
+    fn only_an_unlisted_device_needs_re_enrolment() {
+        let out = engine::SyncOutcome {
+            state: SyncState::WaitingForReview { unverified: 1 },
+            applied: vec![],
+            unverified: vec![],
+            conflicts: vec![],
+            pushed: 0,
+        };
+        assert_eq!(
+            setup_state(&out, false).unwrap_err().kind,
+            "NeedsReEnrolment"
+        );
+        let e = setup_state(&out, true).unwrap_err();
+        assert_eq!(
+            (e.kind.as_str(), e.message.as_str()),
+            (
+                "NeedsReview",
+                "Your vault has changes that need review before it can be pushed."
+            )
+        );
     }
 }

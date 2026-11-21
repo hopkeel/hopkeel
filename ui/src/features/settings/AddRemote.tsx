@@ -8,7 +8,7 @@ import { SignIn, effectiveChoice, isHttps, signInGap, toAuth, type SignInValue }
 import "../vaults/vaults.css";
 
 /** Refusals whose backend text says it all (no URL advice). */
-const OWN_TEXT = new Set(["NeedsReEnrolment", "Offline", "RemoteAhead", "PushFailed"]);
+const OWN_TEXT = new Set(["NeedsReEnrolment", "NeedsReview", "Offline", "RemoteAhead", "PushFailed"]);
 
 const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 
