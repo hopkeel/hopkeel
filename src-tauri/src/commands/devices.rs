@@ -2014,7 +2014,7 @@ mod tests {
     /// bound to that digest, pairs it. A payload the code doesn't check, or a changed digest, is
     /// refused.
     #[tokio::test(flavor = "multi_thread")]
-    async fn nearby_pairing_payload_equals_repo_path_and_approves_unchanged() {
+    async fn nearby_join_and_pairing_payloads_equal_repo_path_payloads_pairing() {
         let w = world().await;
         let started = start(&w.b, &w.purl).await;
         let (_pw, payload) = w.b.outgoing_pairing().unwrap();

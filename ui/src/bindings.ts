@@ -921,12 +921,10 @@ export type MismatchDetails = {
 export type NearbyEnd = 
 /**  The request reached the other device (or, listening, one arrived). */
 "delivered" | 
-/**  Devices nearby had another code. */
+/**  Devices nearby had another code (`MAX_WRONG` of them). */
 "wrong_code" | 
 /**  10 minutes passed. */
 "expired" | 
-/**  The screen closed (or another opened, or the app locked). */
-"stopped" | 
 /**  No network that carries discovery, or it could not start. */
 "failed";
 

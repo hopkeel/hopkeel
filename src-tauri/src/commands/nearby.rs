@@ -9,7 +9,7 @@
 //! stops the last, and lock stops it.
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -52,12 +52,10 @@ pub enum NearbyScreen {
 pub enum NearbyEnd {
     /// The request reached the other device (or, listening, one arrived).
     Delivered,
-    /// Devices nearby had another code.
+    /// Devices nearby had another code (`MAX_WRONG` of them).
     WrongCode,
     /// 10 minutes passed.
     Expired,
-    /// The screen closed (or another opened, or the app locked).
-    Stopped,
     /// No network that carries discovery, or it could not start.
     Failed,
 }
@@ -99,6 +97,8 @@ pub(crate) struct OutgoingJoin {
 #[derive(Default)]
 pub struct Nearby {
     running: Mutex<Option<Running>>,
+    /// Bumped by lock and by turning the setting off: a session started before is not kept.
+    era: AtomicU64,
     pub(crate) join: Mutex<Option<OutgoingJoin>>,
     /// Sessions that reached the network layer (a test checks none does when off).
     #[cfg(test)]
@@ -112,9 +112,15 @@ impl Nearby {
         drop(r);
     }
 
+    /// Ends the running session and any being started.
+    fn end_all(&self) {
+        self.era.fetch_add(1, Ordering::SeqCst);
+        self.stop();
+    }
+
     /// Lock: the session stops and the kept request goes.
     pub fn clear(&self) {
-        self.stop();
+        self.end_all();
         guard(&self.join).take();
     }
 }
@@ -129,17 +135,18 @@ fn setting_path(root: &Path) -> PathBuf {
     root.join("nearby.toml")
 }
 
-fn ended(why: Ended) -> NearbyEnd {
+/// `None`: stopped by its screen, which needs no telling.
+fn ended(why: Ended) -> Option<NearbyEnd> {
     match why {
-        Ended::Delivered => NearbyEnd::Delivered,
-        Ended::WrongCode => NearbyEnd::WrongCode,
-        Ended::Expired => NearbyEnd::Expired,
-        Ended::Stopped => NearbyEnd::Stopped,
+        Ended::Delivered => Some(NearbyEnd::Delivered),
+        Ended::WrongCode => Some(NearbyEnd::WrongCode),
+        Ended::Expired => Some(NearbyEnd::Expired),
+        Ended::Stopped => None,
     }
 }
 
 impl AppState {
-    /// The setting; a missing or unreadable file is off.
+    /// The setting; a missing or unreadable file is off. Reads a file (RS-11: off the runtime).
     pub fn nearby_enabled(&self) -> bool {
         std::fs::read_to_string(setting_path(&self.paths.root))
             .ok()
@@ -147,39 +154,44 @@ impl AppState {
             .is_some_and(|f| f.enabled)
     }
 
-    /// Turning it off stops a running session at once.
+    /// Turning it off ends a running session at once (and one being started).
     pub fn set_nearby_enabled(&self, enabled: bool) -> Result<()> {
         let t = toml::to_string(&SettingFile { enabled })
             .map_err(|e| AppError::new("Internal", e.to_string()))?;
         std::fs::write(setting_path(&self.paths.root), t)
             .map_err(|e| AppError::new("Io", format!("couldn't save the setting: {e}")))?;
         if !enabled {
-            self.nearby.stop();
+            self.nearby.end_all();
         }
         Ok(())
     }
 
     /// Starts `screen`'s nearby session, replacing any running one. Refused while the setting
-    /// is off: nothing is opened.
+    /// is off: nothing is opened. A lock or the setting turned off while it starts ends it.
     pub async fn start_nearby(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
         screen: NearbyScreen,
     ) -> Result<()> {
-        if !self.nearby_enabled() {
-            return Err(AppError::new(
-                "Disabled",
-                "finding nearby devices is off (Settings › Devices)",
-            ));
-        }
-        self.nearby.stop();
+        let era = blocking(self, |s| {
+            if !s.nearby_enabled() {
+                return Err(AppError::new(
+                    "Disabled",
+                    "finding nearby devices is off (Settings › Devices)",
+                ));
+            }
+            let era = s.nearby.era.load(Ordering::SeqCst);
+            s.nearby.stop();
+            Ok(era)
+        })
+        .await?;
         let running = match screen {
             NearbyScreen::Invite {
                 vault_id,
                 invite_id,
             } => {
                 let (vault, invite) = (parse_id(&vault_id)?, parse_id(&invite_id)?);
-                let key = self.live_invite_key(vault, invite)?;
+                let key = blocking(self, move |s| s.live_invite_key(vault, invite)).await?;
                 let handle = self.join_handler(emitter.clone(), vault, invite);
                 self.advertise(emitter, Password::invite(&key), handle)
                     .await?
@@ -203,8 +215,23 @@ impl AppState {
                 self.look(emitter, pw, payload)?
             }
         };
-        *guard(&self.nearby.running) = Some(running);
-        Ok(())
+        // Dropping a session joins its thread: on the blocking pool (RS-11).
+        blocking(self, move |s| {
+            let mut slot = guard(&s.nearby.running);
+            if s.nearby.era.load(Ordering::SeqCst) != era {
+                drop(slot);
+                drop(running);
+                return Err(AppError::new(
+                    "Conflict",
+                    "nearby was turned off or the app locked",
+                ));
+            }
+            let old = slot.replace(running);
+            drop(slot);
+            drop(old);
+            Ok(())
+        })
+        .await
     }
 
     async fn advertise(
@@ -219,7 +246,9 @@ impl AppState {
             password,
             handle,
             ended: Box::new(move |why| {
-                emitter.nearby(&NearbyEvent::Ended { why: ended(why) });
+                if let Some(why) = ended(why) {
+                    emitter.nearby(&NearbyEvent::Ended { why });
+                }
             }),
         };
         // Sockets and the mDNS daemon: blocking setup.
@@ -228,7 +257,8 @@ impl AppState {
     }
 
     /// The requester's loop, on its own thread: look, try each device seen (each once if it has
-    /// another code), until one takes the request, the screen closes, or `LIFETIME` passes.
+    /// another code), until one takes the request, `MAX_WRONG` had another code, the screen
+    /// closes, or `LIFETIME` passes.
     fn look(
         &self,
         emitter: Arc<dyn Emitter>,
@@ -242,13 +272,16 @@ impl AppState {
         std::thread::Builder::new()
             .name("hopkeel-nearby-look".into())
             .spawn(move || {
-                let why = look_loop(&*emitter, &st, &password, &payload);
-                emitter.nearby(&NearbyEvent::Ended { why });
+                // Stopped by its screen: says nothing (the next session's events are its own).
+                if let Some(why) = look_loop(&*emitter, &st, &password, &payload) {
+                    emitter.nearby(&NearbyEvent::Ended { why });
+                }
             })
             .map_err(|e| AppError::new("Internal", e.to_string()))?;
         Ok(Running::Look(StopFlag(stop)))
     }
 
+    /// Reads `invites.toml`: blocking.
     fn live_invite_key(&self, vault: EntityId, invite: EntityId) -> Result<InviteKey> {
         self.with(|_| Ok(()))?;
         let all = super::invites::load(&self.paths.invites)?;
@@ -307,17 +340,23 @@ impl AppState {
     }
 }
 
-fn look_loop(emitter: &dyn Emitter, stop: &AtomicBool, pw: &Password, payload: &[u8]) -> NearbyEnd {
+/// `None`: stopped by its screen.
+fn look_loop(
+    emitter: &dyn Emitter,
+    stop: &AtomicBool,
+    pw: &Password,
+    payload: &[u8],
+) -> Option<NearbyEnd> {
     let end = Instant::now() + nearby::LIFETIME;
     let mut other_code: HashSet<String> = HashSet::new();
     let mut seen = None;
     while !stop.load(Ordering::SeqCst) {
         if Instant::now() >= end {
-            return NearbyEnd::Expired;
+            return Some(NearbyEnd::Expired);
         }
         let peers = match nearby::browse(LOOK) {
             Ok(p) => p,
-            Err(_) => return NearbyEnd::Failed,
+            Err(_) => return Some(NearbyEnd::Failed),
         };
         let n = u32::try_from(peers.len()).unwrap_or(u32::MAX);
         if seen != Some(n) {
@@ -332,30 +371,34 @@ fn look_loop(emitter: &dyn Emitter, stop: &AtomicBool, pw: &Password, payload: &
                 continue;
             }
             match nearby::exchange(p, pw, payload) {
-                Ok(r) if r == HELD => return NearbyEnd::Delivered,
+                Ok(r) if r == HELD => return Some(NearbyEnd::Delivered),
+                // Each try is a guess at someone's code: a few, however many names they use.
                 Err(hopkeel_core::CoreError::Forbidden(_)) => {
                     other_code.insert(p.id.clone());
+                    if other_code.len() >= usize::try_from(nearby::MAX_WRONG).unwrap_or(3) {
+                        return Some(NearbyEnd::WrongCode);
+                    }
                 }
                 // Busy, refused or gone: tried again next look.
                 _ => {}
             }
         }
     }
-    NearbyEnd::Stopped
+    None
 }
 
 /// Settings › Devices › "Find nearby devices while pairing or inviting" (off by default).
 #[tauri::command]
 #[specta::specta]
 pub async fn get_nearby_setting(state: State<'_, Arc<AppState>>) -> Result<bool> {
-    Ok(state.nearby_enabled())
+    blocking(state.inner(), |s| Ok(s.nearby_enabled())).await
 }
 
 /// Saves the setting on this device; off stops a running session.
 #[tauri::command]
 #[specta::specta]
 pub async fn put_nearby_setting(state: State<'_, Arc<AppState>>, enabled: bool) -> Result<()> {
-    state.set_nearby_enabled(enabled)
+    blocking(state.inner(), move |s| s.set_nearby_enabled(enabled)).await
 }
 
 /// A screen opened (Invite…, Add device once the code is typed, Join while waiting, Pair this
@@ -375,8 +418,7 @@ pub async fn start_nearby(
 #[tauri::command]
 #[specta::specta]
 pub async fn stop_nearby(state: State<'_, Arc<AppState>>) -> Result<()> {
-    let s = state.inner().clone();
-    blocking(&s, |s| {
+    blocking(state.inner(), |s| {
         s.nearby.stop();
         Ok(())
     })

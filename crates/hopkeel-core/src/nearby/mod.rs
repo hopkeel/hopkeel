@@ -117,14 +117,14 @@ pub struct Session {
 }
 
 /// A running advertisement: dropping it withdraws the advertisement, ends a connection in
-/// progress and closes the listener before `drop` returns.
+/// progress and closes the listener before `drop` returns. An advertisement that ends by itself
+/// is withdrawn and closed as it ends.
 #[must_use = "dropping the guard stops advertising"]
 pub struct AdvertiseGuard {
     stop: Arc<AtomicBool>,
     current: Arc<Mutex<Option<TcpStream>>>,
     thread: Option<JoinHandle<()>>,
     addr: SocketAddr,
-    _announcer: Option<mdns::Announcer>,
 }
 
 impl AdvertiseGuard {
@@ -183,7 +183,8 @@ fn listen(ip: Ipv4Addr, mdns_port: Option<u16>, session: Session) -> Result<Adve
         .name("hopkeel-nearby".into())
         .spawn(move || {
             let why = serve(&listener, &st, &cur, session.password, session.handle);
-            // Closed before anyone is told it ended.
+            // Withdrawn and closed however it ended, before anyone is told.
+            drop(announcer);
             drop(listener);
             (session.ended)(why);
         })?;
@@ -192,7 +193,6 @@ fn listen(ip: Ipv4Addr, mdns_port: Option<u16>, session: Session) -> Result<Adve
         current,
         thread: Some(thread),
         addr,
-        _announcer: announcer,
     })
 }
 
@@ -431,5 +431,9 @@ mod tests {
             Ok(Ended::Delivered)
         );
         assert_eq!(*lock(&got), vec![payload]);
+        // Ended by itself: the advertisement is gone too, not only the listener.
+        let after = mdns::browse_on(Ipv4Addr::LOCALHOST, port, Duration::from_secs(2)).unwrap();
+        assert!(!after.iter().any(|q| q.addr == p.addr), "{after:?}");
+        assert!(TcpStream::connect(p.addr).is_err());
     }
 }

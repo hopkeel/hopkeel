@@ -496,7 +496,13 @@ impl AppState {
         bytes: Vec<u8>,
     ) -> Option<JoinEvent> {
         let vault_name = self
-            .with(|u| Ok(u.vaults.get(vault).map(|o| o.vault.name().to_owned())))
+            .with(|u| {
+                // As a round: only an admin's writable copy matches requests.
+                Ok(u.vaults
+                    .get(vault)
+                    .filter(|o| !o.vault.read_only() && o.vault.check_admin().is_ok())
+                    .map(|o| o.vault.name().to_owned()))
+            })
             .ok()??;
         let inv = load(&self.paths.invites)
             .ok()?
@@ -1085,7 +1091,7 @@ mod tests {
     /// unchanged Approve, bound to that digest, adds him. Junk, or another invite's listener,
     /// refuses it.
     #[tokio::test(flavor = "multi_thread")]
-    async fn nearby_join_payload_equals_repo_path_and_approves_unchanged() {
+    async fn nearby_join_and_pairing_payloads_equal_repo_path_payloads_join() {
         let (_r, url) = bare();
         let (_da, a) = app().await;
         let v = a
