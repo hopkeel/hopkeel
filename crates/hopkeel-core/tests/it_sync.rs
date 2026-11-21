@@ -170,14 +170,14 @@ fn exercise(a: &GitRemote, b: &GitRemote, big: Option<usize>) {
     assert_eq!(
         got,
         vec![
-            (format!("{prefix}approved"), b"ok2".to_vec()),
-            (format!("{prefix}request"), b"req".to_vec()),
+            (format!("{prefix}approved"), Some(b"ok2".to_vec())),
+            (format!("{prefix}request"), Some(b"req".to_vec())),
         ]
     );
     b.delete_ref(&format!("{prefix}approved")).unwrap();
     assert_eq!(
         a.fetch_refs(&mut sa, &prefix).unwrap(),
-        vec![(format!("{prefix}request"), b"req".to_vec())]
+        vec![(format!("{prefix}request"), Some(b"req".to_vec()))]
     );
     a.delete_ref(&format!("{prefix}request")).unwrap();
     assert!(b.fetch_refs(&mut sb, &prefix).unwrap().is_empty());
@@ -2106,7 +2106,7 @@ mod team {
             area: "prod/".into(),
             level: Level::Viewer,
         }];
-        let mut invites = vec![Invite::new(priya.vault.id(), &code, grants, now)];
+        let mut invites = vec![Invite::new(priya.vault.id(), &code, grants, now).unwrap()];
         let url = match &w {
             Where::Bare(p) => p.display().to_string(),
             Where::Gitea => GITEA.to_string(),
@@ -2159,7 +2159,7 @@ mod team {
         assert_eq!(refs.len(), 2);
         let mut matched = None;
         for (n, b) in &refs {
-            match match_request(n, b, &invites, now + 120) {
+            match match_request(n, b.as_deref().unwrap(), &invites, now + 120) {
                 Match::Invite(0, req) => matched = Some(req),
                 Match::Ignore => assert_eq!(n, &fname),
                 m => panic!("{m:?}"),

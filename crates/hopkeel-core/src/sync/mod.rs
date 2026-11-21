@@ -15,6 +15,9 @@ pub use git_remote::GitRemote;
 use crate::store::{ChangeId, VaultStore};
 use crate::Result;
 
+/// A ref's name and its `push_ref` payload; None when it holds none (or an oversized one).
+pub type RefPayload = (String, Option<Vec<u8>>);
+
 /// Where the remote's `main` lands on fetch; `main` itself moves only to verified changes (M3-R3).
 pub const INCOMING: &str = "refs/hopkeel/incoming";
 
@@ -52,9 +55,10 @@ pub trait SyncProvider: Send + Sync {
     /// Store `bytes` on the remote at ref `name` (under `refs/hopkeel/`), replacing what is there.
     fn push_ref(&self, s: &Self::Store, name: &str, bytes: &[u8]) -> Result<()>;
     /// Every remote ref under `prefix` (`refs/hopkeel/…/`) with the bytes `push_ref` stored.
-    /// Refs that do not hold a `push_ref` payload, or hold one over `MAX_REF_BYTES`, are skipped
-    /// (they read as "no request"); more than `MAX_REFS` refs under the prefix is an error.
-    fn fetch_refs(&self, s: &mut Self::Store, prefix: &str) -> Result<Vec<(String, Vec<u8>)>>;
+    /// A ref that does not hold a `push_ref` payload, or holds one over `MAX_REF_BYTES`, comes
+    /// back with `None` (rejected unread: the caller may delete it); more than `MAX_REFS` refs
+    /// under the prefix is an error.
+    fn fetch_refs(&self, s: &mut Self::Store, prefix: &str) -> Result<Vec<RefPayload>>;
     /// Delete ref `name` (under `refs/hopkeel/`) on the remote.
     fn delete_ref(&self, name: &str) -> Result<()>;
 }

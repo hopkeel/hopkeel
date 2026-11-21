@@ -151,7 +151,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<vaults::VaultProgress>()
         .typ::<sync_service::SyncEvent>()
         .typ::<members::ReencryptEvent>()
-        .typ::<invites::JoinRequestEvent>()
+        .typ::<invites::JoinEvent>()
         .typ::<links::LinkEvent>()
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
         .constant("TUNNEL_EVENT", tunnels::TUNNEL_EVENT)

@@ -36,6 +36,7 @@ const team: VaultSummaryDto = {
   conflicts: 0,
   read_only: false,
   attention: null,
+  joining: null,
 };
 beforeEach(() => {
   vi.clearAllMocks();

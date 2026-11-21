@@ -146,6 +146,15 @@ pub struct VaultSummaryDto {
     pub read_only: bool,
     /// What the last round left for the user: sign in, or its error (shown beside `state`).
     pub attention: Option<SyncAttention>,
+    /// Joined with an invite: waiting for an admin's approval, or the request was declined.
+    pub joining: Option<JoinStatus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum JoinStatus {
+    Waiting,
+    Declined,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -486,6 +495,13 @@ fn summary(u: &Unlocked, o: &OpenVault, reg: &Registry, conflicts: &Path) -> Vau
         conflicts: n(pending),
         read_only: v.read_only(),
         attention: o.attention.clone(),
+        joining: entry.and_then(|e| e.joining.as_ref()).map(|j| {
+            if j.declined {
+                JoinStatus::Declined
+            } else {
+                JoinStatus::Waiting
+            }
+        }),
     }
 }
 
@@ -788,6 +804,27 @@ impl AppState {
             .ok_or_else(|| AppError::not_found("vault setup"))
     }
 
+    /// Verifies the history fetched for setup `id` under `trust` (an invite's pin) without
+    /// checking anything out: something must be trusted, and the history must not be rewritten.
+    pub(crate) fn verify_setup(&self, id: EntityId, trust: &TrustState) -> Result<()> {
+        let setups = guard(&self.setups);
+        let s = setups
+            .get(&id)
+            .ok_or_else(|| AppError::not_found("vault setup"))?;
+        let tip = s
+            .store
+            .get_ref(engine::INCOMING)?
+            .ok_or_else(|| AppError::not_found("nothing fetched"))?;
+        let a = hopkeel_core::verify::advance(&s.store, &mut trust.clone(), &tip)?;
+        if a.rewritten || a.new_head.is_none() {
+            return Err(AppError::new(
+                "Forbidden",
+                "this vault's history isn't signed by the admin who sent the invite. Don't join it: ask the admin for a new invite",
+            ));
+        }
+        Ok(())
+    }
+
     /// Drops a clone waiting for trust; nothing of it stays.
     pub fn cancel_vault_setup(&self, vault_id: String) -> Result<()> {
         let id = parse_id(&vault_id)?;
@@ -965,6 +1002,7 @@ impl AppState {
                 auth: auth.clone(),
                 ca_pem,
                 paused: false,
+                joining: None,
             });
             if let Err(e) = reg.save(&self.paths.registry) {
                 undo(u, &mut reg, &auth);
@@ -1222,6 +1260,7 @@ impl AppState {
                             auth: auth.clone(),
                             ca_pem: ca,
                             paused: false,
+                            joining: None,
                         });
                         reg.save(&s.paths.registry)
                     });
@@ -1978,7 +2017,7 @@ impl SyncProvider for Deferred {
         &self,
         _: &mut GitStore,
         _: &str,
-    ) -> hopkeel_core::Result<Vec<(String, Vec<u8>)>> {
+    ) -> hopkeel_core::Result<Vec<hopkeel_core::sync::RefPayload>> {
         Err(no_network())
     }
 

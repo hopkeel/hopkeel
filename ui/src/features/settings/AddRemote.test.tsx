@@ -31,6 +31,7 @@ const PERSONAL: VaultSummaryDto = {
   conflicts: 0,
   read_only: false,
   attention: null,
+  joining: null,
 };
 const URL = "git@git.example.com:you/hopkeel-personal.git";
 

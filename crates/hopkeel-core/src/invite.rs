@@ -5,12 +5,13 @@
 //! holding their key bundle and `check = HMAC-SHA256(key = K(code), body)`. The admin's device
 //! matches `check` against its pending invites. The code never travels in the repo.
 //!
-//! Codes are kept hashed at rest: the admin's device stores `K(code) = SHA-256(domain ‖ code)`,
+//! Codes are kept hashed at rest: the admin's device stores `K(code) = scrypt(code, domain)`,
 //! never the code, and the HMAC is keyed by `K(code)` on both sides so the stored hash can check it.
+//! scrypt makes guessing a code from a request's `check` (or a stolen `invites.toml`) costly.
 use hmac::{Hmac, Mac};
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+use sha2::Sha256;
 use ssh_key::rand_core::{OsRng, RngCore};
 use zeroize::Zeroizing;
 
@@ -33,6 +34,11 @@ const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 /// A request stamped further than this in the future is not believed.
 const SKEW_SECS: i64 = 3600;
 const DOMAIN: &[u8] = b"hopkeel invite code v1\0";
+/// scrypt work factor for `K(code)`: 2^15 × 8 × 128 B = 32 MiB, about 0.1 s.
+#[cfg(not(feature = "test-kdf"))]
+const KDF_LOG_N: u8 = 15;
+#[cfg(feature = "test-kdf")]
+const KDF_LOG_N: u8 = 4;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -78,11 +84,13 @@ impl InviteCode {
     }
 
     /// `K(code)`: what the admin's device keeps instead of the code, and the HMAC key.
-    pub fn key(&self) -> InviteKey {
-        let mut h = Sha256::new();
-        h.update(DOMAIN);
-        h.update(self.0.expose_secret().as_bytes());
-        InviteKey(Zeroizing::new(h.finalize().into()))
+    pub fn key(&self) -> Result<InviteKey> {
+        let params = scrypt::Params::new(KDF_LOG_N, 8, 1, 32)
+            .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        let mut k = Zeroizing::new([0u8; 32]);
+        scrypt::scrypt(self.0.expose_secret().as_bytes(), DOMAIN, &params, &mut *k)
+            .map_err(|e| CoreError::Crypto(e.to_string()))?;
+        Ok(InviteKey(k))
     }
 }
 
@@ -138,17 +146,22 @@ pub struct Invite {
 }
 
 impl Invite {
-    pub fn new(vault: EntityId, code: &InviteCode, grants: Vec<InviteGrant>, now: i64) -> Invite {
-        Invite {
+    pub fn new(
+        vault: EntityId,
+        code: &InviteCode,
+        grants: Vec<InviteGrant>,
+        now: i64,
+    ) -> Result<Invite> {
+        Ok(Invite {
             id: EntityId::new(),
             vault,
-            key: code.key().to_hex(),
+            key: code.key()?.to_hex(),
             grants,
             created: now,
             expires: now.saturating_add(LIFETIME_SECS),
             used: false,
             request: None,
-        }
+        })
     }
 
     /// Not used and not expired.
@@ -326,7 +339,7 @@ pub fn join_request(bundle: &KeyBundle, code: &InviteCode, now: i64) -> Result<(
     })
     .map_err(|e| CoreError::Parse(e.to_string()))?;
     let check =
-        data_encoding::HEXLOWER.encode(&code.key().mac(body.as_bytes())?.finalize().into_bytes());
+        data_encoding::HEXLOWER.encode(&code.key()?.mac(body.as_bytes())?.finalize().into_bytes());
     let wire =
         toml::to_string(&Wire { body, check }).map_err(|e| CoreError::Parse(e.to_string()))?;
     let mut id = [0u8; 16];
@@ -435,13 +448,13 @@ mod tests {
         assert_eq!(shown.len(), 11);
         assert_eq!(&shown[5..6], "-");
         let again = InviteCode::parse(&shown.to_lowercase()).unwrap();
-        assert_eq!(again.key().to_hex(), c.key().to_hex());
+        assert_eq!(again.key().unwrap().to_hex(), c.key().unwrap().to_hex());
         for bad in ["ABCDE-FGH2", "ABCDE-FGH201", "ABCDE-FGH21", ""] {
             assert!(InviteCode::parse(bad).is_err(), "{bad}");
         }
         assert_ne!(
-            InviteCode::generate().key().to_hex(),
-            c.key().to_hex(),
+            InviteCode::generate().key().unwrap().to_hex(),
+            c.key().unwrap().to_hex(),
             "random"
         );
     }
@@ -454,7 +467,7 @@ mod tests {
         assert_eq!(p.url, "https://git.example.com/team/vault.git");
         assert_eq!(p.admin_fp, FP);
         assert!(p.ca.unwrap().contains("MIIB"));
-        assert_eq!(p.code.key().to_hex(), c.key().to_hex());
+        assert_eq!(p.code.key().unwrap().to_hex(), c.key().unwrap().to_hex());
         for t in [
             t.replace("v=1", "v=2"),
             format!("{t}&run=ls"),
@@ -472,7 +485,7 @@ mod tests {
         let c = InviteCode::generate();
         let b = bundle("ana");
         let now = 1_000_000;
-        let mut inv = Invite::new(EntityId::new(), &c, vec![], now);
+        let mut inv = Invite::new(EntityId::new(), &c, vec![], now).unwrap();
         let (name, bytes) = join_request(&b, &c, now + 10).unwrap();
         match match_request(&name, &bytes, std::slice::from_ref(&inv), now + 20) {
             Match::Invite(0, r) => {
@@ -509,7 +522,7 @@ mod tests {
             canon.as_str(),
             shown.as_str(),
             &canon.to_lowercase(),
-            &c.key().to_hex(),
+            &c.key().unwrap().to_hex(),
         ] {
             assert!(!hay.contains(needle), "{needle} in the request");
         }
@@ -520,7 +533,7 @@ mod tests {
     fn wrong_code_request_is_ignored() {
         let right = InviteCode::generate();
         let b = bundle("ana");
-        let inv = Invite::new(EntityId::new(), &right, vec![], 100);
+        let inv = Invite::new(EntityId::new(), &right, vec![], 100).unwrap();
         let (name, bytes) = join_request(&b, &InviteCode::generate(), 110).unwrap();
         assert_eq!(
             match_request(&name, &bytes, std::slice::from_ref(&inv), 120),

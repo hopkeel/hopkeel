@@ -28,6 +28,8 @@ russh-sftp = "=3.0.1"
 russh = { version = "0.65.2", default-features = false, features = ["ring", "rsa", "flate2"] }
 # Two-step unlock setup (Task 32): the module matrix only; the UI draws it. No image or svg features.
 qrcode = { version = "=0.14.1", default-features = false }
+# The invite code's key K(code) (M3-R20): the 0.11 age already pulls in; no default features.
+scrypt = { version = "=0.11.0", default-features = false }
 secrecy = "0.10"
 ssh-key = { version = "0.6", default-features = false, features = ["ecdsa", "ed25519", "encryption", "p256", "rsa", "rand_core", "std"] }
 zeroize = "1"

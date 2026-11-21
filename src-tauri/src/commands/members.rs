@@ -279,7 +279,7 @@ pub struct RemovedDto {
     pub rotate: Vec<RotateItemDto>,
 }
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct BundleDeviceDto {
     pub name: String,
     pub fingerprint: String,
@@ -291,6 +291,19 @@ pub struct KeyBundleDto {
     pub name: String,
     pub devices: Vec<BundleDeviceDto>,
     pub fingerprint: String,
+    /// The recovery key's fingerprint.
+    pub recovery: String,
+}
+
+/// Every device of `b` with its fingerprint.
+pub(crate) fn bundle_devices(b: &KeyBundle) -> Vec<BundleDeviceDto> {
+    b.devices
+        .iter()
+        .map(|d| BundleDeviceDto {
+            name: d.name.clone(),
+            fingerprint: fp(&d.ssh),
+        })
+        .collect()
 }
 
 fn fp(ssh: &str) -> String {
@@ -554,15 +567,9 @@ impl AppState {
         let b = load_bundle(Path::new(path))?;
         Ok(KeyBundleDto {
             name: b.name.clone(),
-            devices: b
-                .devices
-                .iter()
-                .map(|d| BundleDeviceDto {
-                    name: d.name.clone(),
-                    fingerprint: fp(&d.ssh),
-                })
-                .collect(),
+            devices: bundle_devices(&b),
             fingerprint: b.fingerprint()?,
+            recovery: b.recovery_fingerprint(),
         })
     }
 }
@@ -720,6 +727,16 @@ mod tests {
         let joined = b.trust_first_use(f.vault_id).unwrap();
         assert!(!joined.read_only, "a member");
         assert_eq!(joined.role, VaultRole::Member);
+        // Ben writes himself in as an admin locally: every check reads the trusted policy, which
+        // still says member, so nothing below is let through.
+        b.with(|u| {
+            let v = u.vaults.vault_mut(id)?;
+            let mut me = v.policy().member(ben).cloned().unwrap();
+            me.role = Role::Admin;
+            v.put_members(&me)?;
+            Ok(())
+        })
+        .unwrap();
         let e = b.push_my_version(emitter(), &v.id, true).await.unwrap_err();
         assert_eq!(e.kind, "Forbidden", "{e:?}");
         assert!(!b.list_members(&v.id).unwrap().can_edit);

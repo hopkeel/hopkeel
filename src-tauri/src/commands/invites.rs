@@ -1,13 +1,14 @@
 //! One-time invites (M3-R20). The admin's device keeps its pending invites in
 //! `<data>/invites.toml`, codes hashed (`K(code)`), never committed. Each admin sync round looks
 //! for join requests on the remote and matches them; a match becomes a "<name> wants to join"
-//! action item (`JOIN_EVENT`) carrying the joiner's name, device and fingerprint. Approve is one
-//! signed change (member, grants and re-encryption), then the invite is marked used, then the
-//! request ref is deleted once the change is pushed. The joiner's side is `join_vault`.
+//! action item (`JOIN_EVENT`) carrying the joiner's name, every device with its fingerprint, the
+//! recovery key's fingerprint and a digest of exactly that bundle. Approve reserves the invite
+//! (marks it used) before one signed change (member, grants and re-encryption), and the request
+//! ref is deleted once the change is pushed. The joiner's side is `join_vault`; its registry entry
+//! keeps an "awaiting approval" marker until the vault lets it in or the request disappears.
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use hopkeel_core::invite::{self, Invite, InviteCode, InviteGrant, InviteText, Match};
 use hopkeel_core::keybundle::KeyBundle;
@@ -19,17 +20,18 @@ use hopkeel_core::vault::access_area;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use ssh_key::HashAlg;
 use tauri::{AppHandle, State};
 
-use super::members::{my_bundle, rules_of, AccessRuleDto, ReencryptPlanDto};
+use super::members::{
+    bundle_devices, my_bundle, rules_of, AccessRuleDto, BundleDeviceDto, ReencryptPlanDto,
+};
 use super::session::AppEmitter;
 use super::vaults::{AddVaultForm, AuthDto, VaultSummaryDto};
 use crate::error::{AppError, Result};
-use crate::registry::Registry;
+use crate::registry::{Joining, Registry};
 use crate::state::{blocking, guard, parse_id, AppState, Emitter, OpenVault};
 
-/// One per join request newly matched to this device's invite (`JoinRequestEvent`).
+/// Join requests and their outcomes (`JoinEvent`).
 pub const JOIN_EVENT: &str = "join-request";
 
 #[derive(Default, Serialize, Deserialize)]
@@ -49,29 +51,46 @@ fn load(path: &Path) -> Result<Vec<Invite>> {
     }
 }
 
-/// Written to a temp file and renamed over, owner-only on Unix.
+/// Written to a fresh owner-only temp file, synced, renamed over, and the directory synced: a
+/// crash leaves the old file or the new one, never half of one.
 fn save(path: &Path, invites: &[Invite]) -> Result<()> {
     let body = toml::to_string(&InviteFile {
         invites: invites.to_vec(),
     })
     .map_err(|e| AppError::new("Internal", e.to_string()))?;
-    if let Some(d) = path.parent() {
-        std::fs::create_dir_all(d)?;
-    }
+    let dir = path
+        .parent()
+        .ok_or_else(|| AppError::new("Internal", "invites.toml has no directory"))?;
+    std::fs::create_dir_all(dir)?;
     let tmp = path.with_extension("toml.tmp");
+    // A leftover temp file may have other permissions: `mode` applies only on create.
+    match std::fs::remove_file(&tmp) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+        _ => {}
+    }
     let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
+    o.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
-    std::io::Write::write_all(&mut o.open(&tmp)?, body.as_bytes())?;
+    let mut f = o.open(&tmp)?;
+    std::io::Write::write_all(&mut f, body.as_bytes())?;
+    f.sync_all()?;
+    drop(f);
     std::fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
     Ok(())
 }
 
 fn now() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+    i64::from(crate::sync_service::now_secs())
+}
+
+/// A revoked invite's `expires`.
+const REVOKED: i64 = 0;
+
+fn revoked(i: &Invite) -> bool {
+    i.expires == REVOKED
 }
 
 fn secs(t: i64) -> u32 {
@@ -96,23 +115,30 @@ fn request_id(name: &str) -> String {
 
 #[derive(Default)]
 pub struct Joins {
-    /// Serialises the read-modify-write of `invites.toml`.
+    /// Serialises the read-modify-write of `invites.toml`. Never held across `AppState::with`.
     file: Mutex<()>,
     /// By request ref: one invite can have several (its text reached more than one person).
     matched: Mutex<HashMap<String, Held>>,
-    /// Matched since the last round's events went out.
-    fresh: Mutex<Vec<JoinRequestEvent>>,
+    /// Events since the last round's went out.
+    fresh: Mutex<Vec<JoinEvent>>,
+    /// The last join-request read failure told per vault (told again only when it changes).
+    failed: Mutex<HashMap<EntityId, String>>,
 }
 
 impl Joins {
     pub fn clear(&self) {
         guard(&self.matched).clear();
         guard(&self.fresh).clear();
+        guard(&self.failed).clear();
     }
 
-    /// The events of requests matched since the last call.
-    pub fn take_fresh(&self) -> Vec<JoinRequestEvent> {
+    /// The events since the last call.
+    pub fn take_fresh(&self) -> Vec<JoinEvent> {
         std::mem::take(&mut *guard(&self.fresh))
+    }
+
+    fn tell(&self, e: JoinEvent) {
+        guard(&self.fresh).push(e);
     }
 
     /// Reads `invites.toml`, lets `f` change it, and saves it when `f` says so.
@@ -128,6 +154,11 @@ impl Joins {
             save(path, &all)?;
         }
         Ok(out)
+    }
+
+    /// Puts requests taken out by an Approve back (it did not go through).
+    fn put_back(&self, held: Vec<(String, Held)>) {
+        guard(&self.matched).extend(held);
     }
 }
 
@@ -151,16 +182,18 @@ pub enum InviteState {
     Expired,
 }
 
-/// Who asks to join, for the admin to confirm (M3-R20): name, device and fingerprint.
+/// Who asks to join, for the admin to confirm (M3-R20).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct JoinRequestDto {
     /// Which request Approve adds.
     pub request_id: String,
+    /// SHA-256 of exactly this bundle: Approve passes it back and is refused if it changed.
+    pub digest: String,
     pub name: String,
-    pub device: String,
-    pub devices: u32,
-    /// The first device's `SHA256:` fingerprint.
-    pub fingerprint: String,
+    /// Every device, with its `SHA256:` fingerprint.
+    pub devices: Vec<BundleDeviceDto>,
+    /// The recovery key's fingerprint.
+    pub recovery: String,
 }
 
 /// A pending invite: never its code.
@@ -176,26 +209,48 @@ pub struct InviteDto {
     pub requests: Vec<JoinRequestDto>,
 }
 
-/// "<name> wants to join <vault> · Approve".
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-pub struct JoinRequestEvent {
-    pub vault_id: String,
-    pub vault_name: String,
-    pub invite_id: String,
-    pub request: JoinRequestDto,
+#[serde(tag = "type")]
+pub enum JoinEvent {
+    /// Admin: "<name> wants to join <vault> · Approve".
+    Request {
+        vault_id: String,
+        vault_name: String,
+        invite_id: String,
+        request: JoinRequestDto,
+    },
+    /// Admin: a request shown before is gone (left the remote, or its invite was used, revoked
+    /// or expired): drop its card.
+    Withdrawn {
+        vault_id: String,
+        invite_id: String,
+        request_id: String,
+    },
+    /// Admin: join requests could not be read this round (the reason is for a notice).
+    Failed {
+        vault_id: String,
+        vault_name: String,
+        reason: String,
+    },
+    /// Joiner: the admin approved; this device is a member now.
+    Approved {
+        vault_id: String,
+        vault_name: String,
+    },
+    /// Joiner: the request is gone without approval (declined, revoked or expired).
+    Declined {
+        vault_id: String,
+        vault_name: String,
+    },
 }
 
 fn request_dto(name: &str, b: &KeyBundle) -> JoinRequestDto {
-    let first = b.devices.first();
     JoinRequestDto {
         request_id: request_id(name),
+        digest: b.digest().unwrap_or_default(),
         name: b.name.clone(),
-        device: first.map(|d| d.name.clone()).unwrap_or_default(),
-        devices: u32::try_from(b.devices.len()).unwrap_or(u32::MAX),
-        fingerprint: first
-            .and_then(|d| ssh_key::PublicKey::from_openssh(&d.ssh).ok())
-            .map(|k| k.fingerprint(HashAlg::Sha256).to_string())
-            .unwrap_or_default(),
+        devices: bundle_devices(b),
+        recovery: b.recovery_fingerprint(),
     }
 }
 
@@ -208,11 +263,13 @@ fn rules_dto(g: &[InviteGrant]) -> Vec<AccessRuleDto> {
         .collect()
 }
 
-/// After an admin's sync round of `o`: deletes the request refs of approvals now pushed
-/// (`pushed`), then fetches join requests and matches them against this device's live invites
-/// for the vault. Out-of-date, junk, and used- or expired-invite requests are deleted; requests no
-/// invite of this device's matches are left alone (another admin's). Fetches nothing without a
-/// live invite here. Never fails the round: a problem is left for the next one.
+/// After a sync round of `o`. For a joiner waiting on approval: a member now is Approved; a
+/// request no longer on the remote is Declined. For an admin: deletes the request refs of
+/// approvals now pushed (`pushed`), then fetches join requests and matches them against this
+/// device's live invites for the vault. Rejected payloads, junk, stale requests and requests for a
+/// used or expired invite are deleted; requests no invite of this device's matches are left alone
+/// (another admin's). Fetches nothing without a live invite here. Never fails the round; a read
+/// failure is told once (`Failed`).
 pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
     s: &AppState,
     o: &OpenVault,
@@ -220,10 +277,16 @@ pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
     pushed: bool,
 ) {
     let v = &o.vault;
+    let vault = v.id();
+    let joining = Registry::load(&s.paths.registry)
+        .ok()
+        .and_then(|r| r.get(vault).and_then(|e| e.joining.clone()));
+    if let Some(j) = joining {
+        joiner_check(s, o, remote, &j);
+    }
     if v.read_only() || v.check_admin().is_err() {
         return;
     }
-    let vault = v.id();
     let t = now();
     let Ok(mine) = load(&s.paths.invites) else {
         return;
@@ -244,26 +307,50 @@ pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
             }
         }
     }
-    if !mine.iter().any(|i| i.live(t)) {
+    let live = |id: EntityId| mine.iter().any(|i| i.id == id && i.live(t));
+    withdraw(s, vault, |_, h| !live(h.invite));
+    // Kept invites (live, or ended within the last week) are all there is to match against.
+    if mine.is_empty() {
         return;
     }
-    let Ok(mut store) = GitStore::open(&o.path) else {
-        return;
+    let refs =
+        GitStore::open(&o.path).and_then(|mut st| remote.fetch_refs(&mut st, invite::JOIN_PREFIX));
+    let refs = match refs {
+        Ok(r) => {
+            guard(&s.joins.failed).remove(&vault);
+            r
+        }
+        Err(e) => {
+            let reason = format!("Couldn't read join requests: {e}");
+            let told = guard(&s.joins.failed).insert(vault, reason.clone());
+            if told.as_deref() != Some(reason.as_str()) {
+                s.joins.tell(JoinEvent::Failed {
+                    vault_id: vault.to_string(),
+                    vault_name: v.name().to_owned(),
+                    reason,
+                });
+            }
+            return;
+        }
     };
-    let Ok(refs) = remote.fetch_refs(&mut store, invite::JOIN_PREFIX) else {
-        return;
-    };
-    // Requests gone from the remote are no longer offered.
-    guard(&s.joins.matched).retain(|n, h| h.vault != vault || refs.iter().any(|(r, _)| r == n));
+    // Requests gone from the remote, or whose invite is no longer live, are no longer offered.
+    withdraw(s, vault, |n, h| {
+        !live(h.invite) || !refs.iter().any(|(r, _)| r == n)
+    });
     for (name, bytes) in refs {
-        match invite::match_request(&name, &bytes, &mine, t) {
+        let m = match &bytes {
+            Some(b) => invite::match_request(&name, b, &mine, t),
+            // Not a request payload, or an oversized one: rejected unread.
+            None => Match::Delete,
+        };
+        match m {
             Match::Invite(i, req) => {
                 let inv = &mine[i];
                 let mut matched = guard(&s.joins.matched);
                 if matched.contains_key(&name) {
                     continue;
                 }
-                guard(&s.joins.fresh).push(JoinRequestEvent {
+                s.joins.tell(JoinEvent::Request {
                     vault_id: vault.to_string(),
                     vault_name: v.name().to_owned(),
                     invite_id: inv.id.to_string(),
@@ -274,7 +361,7 @@ pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
                     Held {
                         vault,
                         invite: inv.id,
-                        bytes,
+                        bytes: bytes.unwrap_or_default(),
                         bundle: req.bundle,
                     },
                 );
@@ -285,6 +372,74 @@ pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
                 let _ = remote.delete_ref(&name);
             }
             Match::Ignore => {}
+        }
+    }
+}
+
+/// Drops the held requests of `vault` that `gone` picks, each with a Withdrawn event.
+fn withdraw(s: &AppState, vault: EntityId, gone: impl Fn(&str, &Held) -> bool) {
+    guard(&s.joins.matched).retain(|n, h| {
+        let drop = h.vault == vault && gone(n, h);
+        if drop {
+            s.joins.tell(JoinEvent::Withdrawn {
+                vault_id: vault.to_string(),
+                invite_id: h.invite.to_string(),
+                request_id: request_id(n),
+            });
+        }
+        !drop
+    });
+}
+
+/// The joiner's "awaiting approval" marker for `o`: a member now clears it (Approved); a request
+/// no longer on the remote marks it declined (Declined, once).
+fn joiner_check<P: SyncProvider<Store = GitStore>>(
+    s: &AppState,
+    o: &OpenVault,
+    remote: &P,
+    j: &Joining,
+) {
+    let v = &o.vault;
+    let mark = |joining: Option<Joining>| {
+        s.with(|_| {
+            let mut reg = Registry::load(&s.paths.registry)?;
+            if let Some(e) = reg.get_mut(v.id()) {
+                e.joining = joining;
+                reg.save(&s.paths.registry)?;
+            }
+            Ok(())
+        })
+    };
+    let names = || (v.id().to_string(), v.name().to_owned());
+    if !v.read_only() {
+        if mark(None).is_ok() {
+            let (vault_id, vault_name) = names();
+            s.joins.tell(JoinEvent::Approved {
+                vault_id,
+                vault_name,
+            });
+        }
+        return;
+    }
+    if j.declined {
+        return;
+    }
+    let prefix = format!("{}/", j.request.trim_end_matches("/request"));
+    let gone = GitStore::open(&o.path)
+        .ok()
+        .and_then(|mut st| remote.fetch_refs(&mut st, &prefix).ok())
+        .is_some_and(|r| r.is_empty());
+    if gone {
+        let declined = Joining {
+            request: j.request.clone(),
+            declined: true,
+        };
+        if mark(Some(declined)).is_ok() {
+            let (vault_id, vault_name) = names();
+            s.joins.tell(JoinEvent::Declined {
+                vault_id,
+                vault_name,
+            });
         }
     }
 }
@@ -339,7 +494,7 @@ impl AppState {
                 })
         })?;
         let code = InviteCode::generate();
-        let inv = Invite::new(id, &code, grants, now());
+        let inv = Invite::new(id, &code, grants, now())?;
         let out = InviteCreatedDto {
             id: inv.id.to_string(),
             code: code.shown().expose_secret().to_owned(),
@@ -352,7 +507,8 @@ impl AppState {
             // Expired or used invites older than a week are no longer worth keeping.
             let t = now();
             all.retain(|i| {
-                i.expires.saturating_add(invite::LIFETIME_SECS) > t || i.request.is_some()
+                let ended = if revoked(i) { i.created } else { i.expires };
+                ended.saturating_add(invite::LIFETIME_SECS) > t || i.request.is_some()
             });
             all.push(inv);
             Ok(((), true))
@@ -368,7 +524,7 @@ impl AppState {
         let matched = guard(&self.joins.matched);
         Ok(all
             .iter()
-            .filter(|i| i.vault == id)
+            .filter(|i| i.vault == id && !revoked(i))
             .map(|i| InviteDto {
                 id: i.id.to_string(),
                 vault_id: i.vault.to_string(),
@@ -391,51 +547,75 @@ impl AppState {
             .collect())
     }
 
-    /// Deletes an invite: its code stops working at once.
+    /// Revokes an invite: its code stops working at once, it leaves the list, and the next
+    /// round deletes its requests (the joiner sees Declined). Kept as expired until then.
     pub fn revoke_invite(&self, invite_id: &str) -> Result<()> {
         let id = parse_id(invite_id)?;
         self.with(|_| Ok(()))?;
         guard(&self.joins.matched).retain(|_, h| h.invite != id);
         self.joins.edit(&self.paths.invites, |all| {
-            let n = all.len();
-            all.retain(|i| i.id != id);
-            if all.len() == n {
-                return Err(AppError::not_found("invite"));
-            }
+            let i = all
+                .iter_mut()
+                .find(|i| i.id == id && !revoked(i))
+                .ok_or_else(|| AppError::not_found("invite"))?;
+            i.expires = REVOKED;
             Ok(((), true))
         })
     }
 
-    /// Approves join request `request_id` (the one whose name, device and fingerprint the admin
-    /// confirmed), matched to invite `invite_id`: re-checked here against the held bytes, then one
-    /// signed change (member, the invite's grants and re-encryption), then the invite is marked
-    /// used and its other requests dropped. The request ref is deleted after the next round
-    /// pushes the change.
+    /// Approves join request `request_id` showing bundle `digest` (what the admin confirmed),
+    /// matched to invite `invite_id`. Every held request of the invite is taken out at once (a
+    /// concurrent Approve finds none), the held bytes are re-checked, and the invite is marked used
+    /// with this request **before** the signed change (member, the invite's grants and
+    /// re-encryption) is made; if that change fails, both are put back. The request ref is deleted
+    /// after the next round pushes the change.
     pub fn approve_join(
         &self,
         emitter: Arc<dyn Emitter>,
         vault_id: &str,
         invite_id: &str,
         request_id: &str,
+        digest: &str,
         confirm: bool,
     ) -> Result<ReencryptPlanDto> {
         let (vault, id) = (parse_id(vault_id)?, parse_id(invite_id)?);
         if !confirm {
             return Err(AppError::invalid("confirm who is joining first"));
         }
-        let inv = load(&self.paths.invites)?
-            .into_iter()
-            .find(|i| i.id == id && i.vault == vault)
-            .ok_or_else(|| AppError::not_found("invite"))?;
-        let (name, bundle) = {
-            let name = format!("{}{request_id}/request", invite::JOIN_PREFIX);
-            let matched = guard(&self.joins.matched);
-            let h = matched
-                .get(&name)
-                .filter(|h| h.vault == vault && h.invite == id)
-                .ok_or_else(|| AppError::not_found("join request"))?;
-            match invite::match_request(&name, &h.bytes, std::slice::from_ref(&inv), now()) {
-                Match::Invite(_, r) if r.bundle == h.bundle => (name.clone(), r.bundle),
+        let name = format!("{}{request_id}/request", invite::JOIN_PREFIX);
+        let held: Vec<(String, Held)> = {
+            let mut m = guard(&self.joins.matched);
+            let mine: Vec<String> = m
+                .iter()
+                .filter(|(_, h)| h.vault == vault && h.invite == id)
+                .map(|(n, _)| n.clone())
+                .collect();
+            mine.into_iter()
+                .filter_map(|n| m.remove(&n).map(|h| (n, h)))
+                .collect()
+        };
+        let chosen = match held.iter().find(|(n, _)| *n == name) {
+            None => {
+                self.joins.put_back(held);
+                return Err(AppError::not_found("join request"));
+            }
+            Some((_, h)) if h.bundle.digest().ok().as_deref() != Some(digest) => {
+                self.joins.put_back(held);
+                return Err(AppError::new(
+                    "Conflict",
+                    "this request changed since it was shown: look at it again",
+                ));
+            }
+            Some((_, h)) => (h.bytes.clone(), h.bundle.clone()),
+        };
+        // Reserve: re-checked and marked used under the file lock, before anything is committed.
+        let reserved = self.joins.edit(&self.paths.invites, |all| {
+            let inv = all
+                .iter_mut()
+                .find(|i| i.id == id && i.vault == vault)
+                .ok_or_else(|| AppError::not_found("invite"))?;
+            match invite::match_request(&name, &chosen.0, std::slice::from_ref(inv), now()) {
+                Match::Invite(_, r) if r.bundle == chosen.1 => {}
                 _ => {
                     return Err(AppError::new(
                         "Conflict",
@@ -443,23 +623,40 @@ impl AppState {
                     ))
                 }
             }
-        };
-        let rules: Vec<AccessRuleDto> = rules_dto(&inv.grants);
-        let plan = self.add_person_bundle(emitter, vault, &bundle, Role::Member, &rules)?;
-        guard(&self.joins.matched).retain(|_, h| h.invite != id);
-        self.joins.edit(&self.paths.invites, |all| {
-            for i in all.iter_mut().filter(|i| i.id == id) {
-                i.used = true;
-                i.request = Some(name.clone());
+            inv.used = true;
+            inv.request = Some(name.clone());
+            Ok((inv.clone(), true))
+        });
+        let inv = match reserved {
+            Ok(inv) => inv,
+            Err(e) => {
+                self.joins.put_back(held);
+                return Err(e);
             }
-            Ok(((), true))
-        })?;
-        Ok(plan)
+        };
+        let rules = rules_dto(&inv.grants);
+        match self.add_person_bundle(emitter, vault, &chosen.1, Role::Member, &rules) {
+            Ok(plan) => Ok(plan),
+            Err(e) => {
+                // Not committed: the invite and its requests are as they were. Should even this
+                // write fail, the invite stays used (closed, never reusable).
+                let _ = self.joins.edit(&self.paths.invites, |all| {
+                    for i in all.iter_mut().filter(|i| i.id == id) {
+                        i.used = false;
+                        i.request = None;
+                    }
+                    Ok(((), true))
+                });
+                self.joins.put_back(held);
+                Err(e)
+            }
+        }
     }
 
-    /// Joins the team vault an invite names: clones it with the user's own git sign-in, stops
-    /// unless the vault's anchor was signed by the invite's admin, pushes the join request (the
-    /// code never leaves this device), then trusts and lists the vault, read-only until approved.
+    /// Joins the team vault an invite names: clones it with the user's own git sign-in, checks
+    /// the fetched history verifies from an anchor signed by the invite's admin (else it stops:
+    /// `PinMismatch`), pushes the join request (the code never leaves this device), then trusts
+    /// and lists the vault, read-only and marked awaiting approval.
     pub async fn join_vault(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
@@ -488,13 +685,14 @@ impl AppState {
         id: EntityId,
         invite: &InviteText,
     ) -> Result<VaultSummaryDto> {
+        let pin_failed = |e: AppError| AppError::new("PinMismatch", e.message);
         let (pin, member, url, signin, ca, helper, dir) = {
             let setups = guard(&self.setups);
             let s = setups
                 .get(&id)
                 .ok_or_else(|| AppError::not_found("vault setup"))?;
             let pin = invite::pin_trust(id, &s.first_use, &invite.admin_fp)
-                .map_err(|e| AppError::new("PinMismatch", e.to_string()))?;
+                .map_err(|e| pin_failed(e.into()))?;
             (
                 pin,
                 s.first_use.me.is_some(),
@@ -505,21 +703,46 @@ impl AppState {
                 s.dir.clone(),
             )
         };
+        // The history must verify under the pin before anything is sent.
+        let check = pin.clone();
+        blocking(self, move |s| s.verify_setup(id, &check))
+            .await
+            .map_err(pin_failed)?;
         // Already listed in the vault (another device of this person was added): nothing to ask.
+        let mut request = None;
         if !member {
             let bundle = blocking(self, |s| s.with(|u| my_bundle(u))).await?;
             let (name, bytes) = invite::join_request(&bundle, &invite.code, now())?;
             let ctx = self
                 .transport(emitter, &url, &signin, ca, true, &helper)
                 .await?;
+            let pushed = name.clone();
             blocking(self, move |_| {
                 let store = GitStore::open(&dir)?;
                 Ok(GitRemote::new(ctx).push_ref(&store, &name, &bytes)?)
             })
             .await?;
+            request = Some(pushed);
         }
-        let s = self.clone();
-        blocking(&s, move |s| s.trust_setup(id, Some(pin))).await
+        blocking(self, move |s| {
+            let mut summary = s.trust_setup(id, Some(pin))?;
+            if let Some(request) = request {
+                s.with(|_| {
+                    let mut reg = Registry::load(&s.paths.registry)?;
+                    if let Some(e) = reg.get_mut(id) {
+                        e.joining = Some(Joining {
+                            request,
+                            declined: false,
+                        });
+                        reg.save(&s.paths.registry)?;
+                    }
+                    Ok(())
+                })?;
+                summary.joining = Some(super::vaults::JoinStatus::Waiting);
+            }
+            Ok(summary)
+        })
+        .await
     }
 }
 
@@ -557,11 +780,19 @@ pub async fn approve_join(
     vault_id: String,
     invite_id: String,
     request_id: String,
+    digest: String,
     confirm: bool,
 ) -> Result<ReencryptPlanDto> {
     let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
     blocking(state.inner(), move |s| {
-        s.approve_join(emitter, &vault_id, &invite_id, &request_id, confirm)
+        s.approve_join(
+            emitter,
+            &vault_id,
+            &invite_id,
+            &request_id,
+            &digest,
+            confirm,
+        )
     })
     .await
 }
@@ -589,16 +820,36 @@ mod tests {
     use crate::commands::members::LevelDto;
     use crate::commands::prompt::PromptRequest;
     use crate::commands::vaults::tests::{app, bare, emitter, form};
+    use crate::commands::vaults::JoinStatus;
     use crate::sync_service::{round, Op};
     use hopkeel_core::change::Signer;
+    use ssh_key::HashAlg;
 
     #[derive(Default)]
-    struct Rec(Mutex<Vec<JoinRequestEvent>>);
+    struct Rec(Mutex<Vec<JoinEvent>>);
 
     impl Emitter for Rec {
         fn prompt(&self, _: &PromptRequest) {}
-        fn join(&self, e: &JoinRequestEvent) {
+        fn join(&self, e: &JoinEvent) {
             guard(&self.0).push(e.clone());
+        }
+    }
+
+    impl Rec {
+        /// The Request events: (invite id, request).
+        fn requests(&self) -> Vec<(String, JoinRequestDto)> {
+            guard(&self.0)
+                .iter()
+                .filter_map(|e| match e {
+                    JoinEvent::Request {
+                        invite_id, request, ..
+                    } => Some((invite_id.clone(), request.clone())),
+                    _ => None,
+                })
+                .collect()
+        }
+        fn count(&self, f: impl Fn(&JoinEvent) -> bool) -> usize {
+            guard(&self.0).iter().filter(|e| f(e)).count()
         }
     }
 
@@ -622,10 +873,92 @@ mod tests {
         }
     }
 
+    fn fp_of(s: &Arc<AppState>) -> String {
+        s.with(|u| Ok(u.keys.public_key().fingerprint(HashAlg::Sha256).to_string()))
+            .unwrap()
+    }
+
+    fn approve(
+        a: &AppState,
+        vault: &str,
+        invite: &str,
+        r: &JoinRequestDto,
+    ) -> Result<ReencryptPlanDto> {
+        a.approve_join(emitter(), vault, invite, &r.request_id, &r.digest, true)
+    }
+
+    fn summary_of(s: &AppState, vault: &str) -> VaultSummaryDto {
+        s.list_vaults()
+            .unwrap()
+            .into_iter()
+            .find(|x| x.id == vault)
+            .unwrap()
+    }
+
+    /// Ana's team vault with one invite, and `n` people who joined with it, matched by Ana's
+    /// round: (remote, url, Ana, vault id, invite id, the Request events, the joiners).
+    struct World {
+        _r: tempfile::TempDir,
+        url: String,
+        a: Arc<AppState>,
+        _da: tempfile::TempDir,
+        vid: String,
+        id: EntityId,
+        inv: String,
+        code: String,
+        reqs: Vec<JoinRequestDto>,
+        joiners: Vec<(tempfile::TempDir, Arc<AppState>)>,
+    }
+
+    async fn world(n: usize) -> World {
+        let (r, url) = bare();
+        let (da, a) = app().await;
+        let v = a
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let id = parse_id(&v.id).unwrap();
+        let made = a.create_invite(&v.id, &[]).unwrap();
+        let admin_fp = fp_of(&a);
+        let mut joiners = vec![];
+        for _ in 0..n {
+            let (d, j) = app().await;
+            j.join_vault(
+                emitter(),
+                text_for(&url, &admin_fp, &made.code),
+                AuthDto::Agent,
+                None,
+            )
+            .await
+            .unwrap();
+            joiners.push((d, j));
+        }
+        let rec = Arc::new(Rec::default());
+        round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
+        let reqs: Vec<_> = rec.requests().into_iter().map(|(_, r)| r).collect();
+        assert_eq!(reqs.len(), n);
+        World {
+            _r: r,
+            url,
+            a,
+            _da: da,
+            vid: v.id,
+            id,
+            inv: made.id,
+            code: made.code,
+            reqs,
+            joiners,
+        }
+    }
+
+    fn members(w: &World) -> usize {
+        w.a.list_members(&w.vid).unwrap().members.len()
+    }
+
     /// Ana invites; Ben joins with the invite (a wrong admin pin stops first); Ana's next round
-    /// raises the action item with Ben's name, device and fingerprint; Approve adds him in one
-    /// change, the invite is used, and the request ref is gone after the push; Ben's next round
-    /// makes him a member.
+    /// raises the action item with Ben's name, devices and fingerprints; Approve adds him in one
+    /// change, the invite is used, and the request ref is gone after the push; Ben, marked
+    /// waiting, is a member after his next round (Approved).
     #[tokio::test(flavor = "multi_thread")]
     async fn invite_join_approve_round_trip() {
         let (_r, url) = bare();
@@ -643,16 +976,23 @@ mod tests {
         assert_eq!((made.code.len(), &made.code[5..6]), (11, "-"));
         assert!(made.text.starts_with("hopkeel://join?v=1&url="));
         assert!(made.text.ends_with(&made.code.replace('-', "")));
-        // The code is never at rest: only K(code).
+        // The code is never at rest: only K(code). The file is owner-only.
         let at_rest = std::fs::read_to_string(&a.paths.invites).unwrap();
         assert!(!at_rest.contains(&made.code.replace('-', "")) && !at_rest.contains(&made.code));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(&a.paths.invites)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         let listed = a.list_invites(&v.id).unwrap();
         assert_eq!((listed.len(), listed[0].state), (1, InviteState::Pending));
         assert_eq!(listed[0].rules[0].area, "prod/");
         assert!(listed[0].requests.is_empty());
-        let admin_fp = a
-            .with(|u| Ok(u.keys.public_key().fingerprint(HashAlg::Sha256).to_string()))
-            .unwrap();
+        let admin_fp = fp_of(&a);
         assert!(made.text.contains(
             &admin_fp
                 .replace(':', "%3A")
@@ -689,47 +1029,58 @@ mod tests {
             .await
             .unwrap();
         assert!(joined.read_only, "read-only until approved");
+        assert_eq!(joined.joining, Some(JoinStatus::Waiting));
+        assert_eq!(summary_of(&b, &v.id).joining, Some(JoinStatus::Waiting));
         assert_eq!(
             git(&url, &["for-each-ref", "refs/hopkeel/join/"])
                 .lines()
                 .count(),
             1
         );
+        // Ben's own round while waiting: still waiting.
+        round(&b, emitter(), id, Op::SyncNow).await.unwrap();
+        assert_eq!(summary_of(&b, &v.id).joining, Some(JoinStatus::Waiting));
 
         // Ana's round: the action item, with what she confirms.
         let rec = Arc::new(Rec::default());
         round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
-        let ev = guard(&rec.0).clone();
+        let ev = rec.requests();
         assert_eq!(ev.len(), 1, "{ev:?}");
-        let ben_fp = b
-            .with(|u| Ok(u.keys.public_key().fingerprint(HashAlg::Sha256).to_string()))
-            .unwrap();
         let ben_device = b.with(|u| Ok(u.keys.device_name().to_owned())).unwrap();
-        assert_eq!(ev[0].invite_id, made.id);
-        assert_eq!(ev[0].vault_name, "Platform");
+        let (inv, req) = &ev[0];
+        assert_eq!(inv, &made.id);
+        assert_eq!(req.devices[0].fingerprint, fp_of(&b));
+        assert_eq!(req.devices[0].name, ben_device);
+        let ben_recovery = b
+            .with(|u| Ok(u.keys.recovery_recipient().to_string()))
+            .unwrap();
         assert_eq!(
-            (
-                ev[0].request.fingerprint.as_str(),
-                ev[0].request.device.as_str()
-            ),
-            (ben_fp.as_str(), ben_device.as_str())
+            req.recovery,
+            KeyBundle {
+                recovery: ben_recovery,
+                ..b.with(|u| my_bundle(u)).unwrap()
+            }
+            .recovery_fingerprint()
         );
         // Raised once, not every round.
         round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
-        assert_eq!(guard(&rec.0).len(), 1);
+        assert_eq!(rec.requests().len(), 1);
         assert_eq!(a.list_invites(&v.id).unwrap()[0].requests.len(), 1);
-        let req = ev[0].request.request_id.clone();
 
         let e = a
-            .approve_join(emitter(), &v.id, &made.id, &req, false)
+            .approve_join(
+                emitter(),
+                &v.id,
+                &made.id,
+                &req.request_id,
+                &req.digest,
+                false,
+            )
             .unwrap_err();
         assert_eq!(e.kind, "InvalidInput");
-        a.approve_join(emitter(), &v.id, &made.id, &req, true)
-            .unwrap();
+        approve(&a, &v.id, &made.id, req).unwrap();
         assert_eq!(a.list_invites(&v.id).unwrap()[0].state, InviteState::Used);
-        let e = a
-            .approve_join(emitter(), &v.id, &made.id, &req, true)
-            .unwrap_err();
+        let e = approve(&a, &v.id, &made.id, req).unwrap_err();
         assert_eq!(e.kind, "NotFound", "single use: {e:?}");
         let ben = b.with(|u| Ok(u.keys.person())).unwrap();
         let members = a.list_members(&v.id).unwrap().members;
@@ -738,14 +1089,18 @@ mod tests {
         // The round pushes the approval, then deletes the request.
         round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
         assert_eq!(git(&url, &["for-each-ref", "refs/hopkeel/join/"]), "");
-        // Ben's round: a member now.
-        round(&b, emitter(), id, Op::SyncNow).await.unwrap();
-        let mine = b.list_vaults().unwrap();
-        assert!(!mine.iter().find(|x| x.id == v.id).unwrap().read_only);
+        // Ben's round: a member now, told Approved, the marker gone.
+        let brec = Arc::new(Rec::default());
+        round(&b, brec.clone(), id, Op::SyncNow).await.unwrap();
+        let mine = summary_of(&b, &v.id);
+        assert!(!mine.read_only);
+        assert_eq!(mine.joining, None);
+        assert_eq!(brec.count(|e| matches!(e, JoinEvent::Approved { .. })), 1);
         // Revoke removes an invite; a member can't make one.
         let other = a.create_invite(&v.id, &[]).unwrap();
         a.revoke_invite(&other.id).unwrap();
         assert_eq!(a.list_invites(&v.id).unwrap().len(), 1);
+        assert_eq!(a.revoke_invite(&other.id).unwrap_err().kind, "NotFound");
         let Err(e) = b.create_invite(&v.id, &[]) else {
             panic!("a member made an invite");
         };
@@ -754,64 +1109,244 @@ mod tests {
             "{e:?}"
         );
     }
+
     /// The invite text leaked: two people join with one invite. Each request is its own action
     /// item, raised once; Approve adds exactly the confirmed one, and the other is then refused.
     #[tokio::test(flavor = "multi_thread")]
     async fn two_requests_for_one_invite_approve_only_the_confirmed_one() {
-        let (_r, url) = bare();
+        let w = world(2).await;
+        let (b, c) = (&w.joiners[0].1, &w.joiners[1].1);
+        let rec = Arc::new(Rec::default());
+        round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
+        assert!(rec.requests().is_empty(), "already raised");
+        assert_eq!(w.a.list_invites(&w.vid).unwrap()[0].requests.len(), 2);
+        let by = |s: &Arc<AppState>| {
+            w.reqs
+                .iter()
+                .find(|r| r.devices[0].fingerprint == fp_of(s))
+                .unwrap()
+        };
+        approve(&w.a, &w.vid, &w.inv, by(c)).unwrap();
+        let members = w.a.list_members(&w.vid).unwrap().members;
+        assert!(members.iter().any(|m| m.fingerprint == fp_of(c)));
+        assert!(
+            !members.iter().any(|m| m.fingerprint == fp_of(b)),
+            "never the other"
+        );
+        let e = approve(&w.a, &w.vid, &w.inv, by(b)).unwrap_err();
+        assert!(matches!(e.kind.as_str(), "NotFound" | "Conflict"), "{e:?}");
+        assert!(w.a.list_invites(&w.vid).unwrap()[0].requests.is_empty());
+        // Ben's request goes at the next round (the invite is used); he is told Declined.
+        round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
+        assert_eq!(git(&w.url, &["for-each-ref", "refs/hopkeel/join/"]), "");
+        let brec = Arc::new(Rec::default());
+        round(b, brec.clone(), w.id, Op::SyncNow).await.unwrap();
+        assert_eq!(brec.count(|e| matches!(e, JoinEvent::Declined { .. })), 1);
+        assert_eq!(summary_of(b, &w.vid).joining, Some(JoinStatus::Declined));
+        round(b, brec.clone(), w.id, Op::SyncNow).await.unwrap();
+        assert_eq!(
+            brec.count(|e| matches!(e, JoinEvent::Declined { .. })),
+            1,
+            "once"
+        );
+    }
+
+    /// Two Approves of one invite at once (its two requests): exactly one person is added.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn concurrent_approvals_add_one_person() {
+        let w = world(2).await;
+        let mut hs = vec![];
+        for r in w.reqs.clone() {
+            let (a, vid, inv) = (w.a.clone(), w.vid.clone(), w.inv.clone());
+            hs.push(std::thread::spawn(move || {
+                approve(&a, &vid, &inv, &r).map(|_| ())
+            }));
+        }
+        let res: Vec<_> = hs.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(res.iter().filter(|r| r.is_ok()).count(), 1, "{res:?}");
+        assert_eq!(members(&w), 2, "the admin and one joiner");
+    }
+
+    /// The invite can't be reserved (invites.toml unwritable): nothing is committed, and once it
+    /// can be, the invite still adds exactly one person.
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread")]
+    async fn failed_reserve_commits_nothing_and_invite_stays_single_use() {
+        use std::os::unix::fs::PermissionsExt;
+        let w = world(2).await;
+        let dir = w.a.paths.invites.parent().unwrap().to_owned();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let r1 = approve(&w.a, &w.vid, &w.inv, &w.reqs[0]);
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert!(r1.is_err());
+        assert_eq!(members(&w), 1, "nothing committed");
+        assert_eq!(
+            w.a.list_invites(&w.vid).unwrap()[0].state,
+            InviteState::Pending
+        );
+        let rec = Arc::new(Rec::default());
+        round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
+        approve(&w.a, &w.vid, &w.inv, &w.reqs[1]).unwrap();
+        assert!(approve(&w.a, &w.vid, &w.inv, &w.reqs[0]).is_err());
+        round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
+        assert!(approve(&w.a, &w.vid, &w.inv, &w.reqs[0]).is_err());
+        assert_eq!(members(&w), 2);
+    }
+
+    /// A request shown to the admin is replaced at the same ref by another bundle (after a round
+    /// without it): the card is withdrawn, and Approve with the digest the admin saw is refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn approve_refuses_a_bundle_swapped_at_the_same_ref() {
+        let w = world(1).await;
+        let seen = w.reqs[0].clone();
+        let name = format!("{}{}/request", invite::JOIN_PREFIX, seen.request_id);
+        git(&w.url, &["update-ref", "-d", &name]);
+        let rec = Arc::new(Rec::default());
+        round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
+        assert_eq!(
+            rec.count(|e| matches!(e, JoinEvent::Withdrawn { request_id, .. } if *request_id == seen.request_id)),
+            1
+        );
+        assert!(w.a.list_invites(&w.vid).unwrap()[0].requests.is_empty());
+        // Eve, holding the leaked text, pushes her bundle under the same code at the same ref.
+        let (_de, eve) = app().await;
+        let bundle = eve.with(|u| my_bundle(u)).unwrap();
+        let c = InviteCode::parse(&w.code).unwrap();
+        let eve_bytes = invite::join_request(&bundle, &c, now()).unwrap();
+        let r = GitRemote::new(hopkeel_core::sync::transport::TransportCtx {
+            url: hopkeel_core::sync::transport::RemoteUrl::parse(&w.url).unwrap(),
+            ssh: None,
+            https: None,
+            rt: tokio::runtime::Handle::current(),
+        });
+        let (n2, b2) = (name.clone(), eve_bytes.1);
+        let store_dir = w.a.paths.teams.join(&w.vid);
+        tokio::task::spawn_blocking(move || {
+            r.push_ref(&GitStore::open(&store_dir).unwrap(), &n2, &b2)
+                .unwrap()
+        })
+        .await
+        .unwrap();
+        round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
+        let fresh = rec.requests();
+        let (_, now_shown) = fresh.last().unwrap();
+        assert_eq!(now_shown.request_id, seen.request_id, "same ref");
+        assert_ne!(now_shown.digest, seen.digest);
+        let e = approve(&w.a, &w.vid, &w.inv, &seen).unwrap_err();
+        assert!(matches!(e.kind.as_str(), "NotFound" | "Conflict"), "{e:?}");
+        assert_eq!(members(&w), 1);
+    }
+
+    /// A forger signs an anchor whose tree names the real admin's key (its device entry), so the
+    /// anchor "signer" looked up in the tree is the real admin. The history doesn't verify under
+    /// the pin: the join stops (PinMismatch) before any request is pushed.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn forged_anchor_naming_the_real_admin_stops_before_any_request() {
+        struct Forger {
+            me: Arc<hopkeel_core::crypto::KeyStore>,
+            shown: ssh_key::PublicKey,
+        }
+        impl Signer for Forger {
+            fn person(&self) -> EntityId {
+                self.me.person()
+            }
+            fn device(&self) -> EntityId {
+                self.me.device()
+            }
+            fn public_key(&self) -> ssh_key::PublicKey {
+                self.shown.clone()
+            }
+            fn device_name(&self) -> &str {
+                self.me.device_name()
+            }
+            fn age_recipient(&self) -> age::x25519::Recipient {
+                self.me.age_recipient()
+            }
+            fn sign(&self, ns: &str, msg: &[u8]) -> hopkeel_core::Result<ssh_key::SshSig> {
+                self.me.sign(ns, msg)
+            }
+        }
         let (_da, a) = app().await;
-        let v = a
-            .create_team_vault(emitter(), "Platform".into(), form(&url))
-            .await
-            .unwrap();
-        let id = parse_id(&v.id).unwrap();
-        let made = a.create_invite(&v.id, &[]).unwrap();
-        let admin_fp = a
-            .with(|u| Ok(u.keys.public_key().fingerprint(HashAlg::Sha256).to_string()))
-            .unwrap();
+        let real = a.with(|u| Ok(u.keys.public_key())).unwrap();
+        let kd = tempfile::tempdir().unwrap();
+        let (mallory, _) = hopkeel_core::crypto::KeyStore::create_with_work_factor(
+            kd.path(),
+            &secrecy::SecretString::from("p"),
+            "mallory",
+            1,
+        )
+        .unwrap();
+        let mallory = Arc::new(mallory);
+        let recovery = mallory.recovery_recipient();
+        let forger = Arc::new(Forger {
+            me: mallory,
+            shown: real,
+        });
+        let (_r, url) = bare();
+        let vd = tempfile::tempdir().unwrap();
+        let root = vd.path().join("v");
+        let v =
+            hopkeel_core::vault::Vault::create_team(&root, "Platform", forger, &recovery).unwrap();
+        drop(v);
+        let ctx = hopkeel_core::sync::transport::TransportCtx {
+            url: hopkeel_core::sync::transport::RemoteUrl::parse(&url).unwrap(),
+            ssh: None,
+            https: None,
+            rt: tokio::runtime::Handle::current(),
+        };
+        let root2 = root.clone();
+        tokio::task::spawn_blocking(move || {
+            let st = GitStore::open(&root2).unwrap();
+            let head = hopkeel_core::store::VaultStore::head(&st).unwrap().unwrap();
+            let out = GitRemote::new(ctx).push(&st, &head, None).unwrap();
+            assert_eq!(out, hopkeel_core::sync::PushOutcome::Pushed);
+        })
+        .await
+        .unwrap();
         let (_db, b) = app().await;
-        let (_dc, c) = app().await;
-        for j in [&b, &c] {
-            j.join_vault(
+        let e = b
+            .join_vault(
                 emitter(),
-                text_for(&url, &admin_fp, &made.code),
+                text_for(&url, &fp_of(&a), "ABCDEFGH23"),
                 AuthDto::Agent,
                 None,
             )
             .await
-            .unwrap();
-        }
-        let fp_of = |s: &Arc<AppState>| {
-            s.with(|u| Ok(u.keys.public_key().fingerprint(HashAlg::Sha256).to_string()))
-                .unwrap()
-        };
-        let rec = Arc::new(Rec::default());
-        round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
-        round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
-        let ev = guard(&rec.0).clone();
-        assert_eq!(ev.len(), 2, "one item per request, once: {ev:?}");
-        let listed = a.list_invites(&v.id).unwrap();
-        assert_eq!(listed[0].requests.len(), 2);
-        let ce = ev
-            .iter()
-            .find(|e| e.request.fingerprint == fp_of(&c))
-            .unwrap();
-        let be = ev
-            .iter()
-            .find(|e| e.request.fingerprint == fp_of(&b))
-            .unwrap();
-        a.approve_join(emitter(), &v.id, &made.id, &ce.request.request_id, true)
-            .unwrap();
-        let members = a.list_members(&v.id).unwrap().members;
-        assert!(members.iter().any(|m| m.fingerprint == fp_of(&c)));
-        assert!(
-            !members.iter().any(|m| m.fingerprint == fp_of(&b)),
-            "never the other"
-        );
-        let e = a
-            .approve_join(emitter(), &v.id, &made.id, &be.request.request_id, true)
             .unwrap_err();
-        assert!(matches!(e.kind.as_str(), "NotFound" | "Conflict"), "{e:?}");
-        assert!(a.list_invites(&v.id).unwrap()[0].requests.is_empty());
+        assert_eq!(e.kind, "PinMismatch", "{e:?}");
+        assert_eq!(git(&url, &["for-each-ref", "refs/hopkeel/join/"]), "");
+        assert_eq!(b.list_vaults().unwrap().len(), 1);
+    }
+
+    /// Rejected payloads (not a request) and requests for a revoked invite are deleted at the
+    /// admin's next round; a fetch failure is told once as a notice.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn junk_and_revoked_requests_are_deleted_and_a_read_failure_is_told() {
+        let w = world(1).await;
+        // A ref that is no request payload.
+        let head = git(&w.url, &["rev-parse", "refs/heads/main"]);
+        let junk = format!("{}{}/request", invite::JOIN_PREFIX, "ab".repeat(16));
+        git(&w.url, &["update-ref", &junk, head.trim()]);
+        w.a.revoke_invite(&w.inv).unwrap();
+        let rec = Arc::new(Rec::default());
+        round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
+        assert_eq!(git(&w.url, &["for-each-ref", "refs/hopkeel/join/"]), "");
+        // (Revoke itself dropped the card: the UI made that change.)
+        assert!(w.a.list_invites(&w.vid).unwrap().is_empty());
+        // More than 64 refs: the read fails, told once.
+        let _ = w.a.create_invite(&w.vid, &[]).unwrap();
+        for i in 0..65 {
+            git(
+                &w.url,
+                &[
+                    "update-ref",
+                    &format!("{}{:032x}/request", invite::JOIN_PREFIX, i),
+                    head.trim(),
+                ],
+            );
+        }
+        round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
+        round(&w.a, rec.clone(), w.id, Op::SyncNow).await.unwrap();
+        assert_eq!(rec.count(|e| matches!(e, JoinEvent::Failed { .. })), 1);
     }
 }

@@ -46,6 +46,19 @@ pub struct Entry {
     pub ca_pem: Option<String>,
     #[serde(default)]
     pub paused: bool,
+    /// Joined with an invite and not approved yet (M3-R20).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joining: Option<Joining>,
+}
+
+/// The joiner's "awaiting approval" marker: the join request's ref, and whether it disappeared
+/// without the approval (declined, revoked or expired).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Joining {
+    pub request: String,
+    #[serde(default)]
+    pub declined: bool,
 }
 
 /// Team vaults in opening order (M3-R12: personal first, then these).
@@ -108,6 +121,7 @@ mod tests {
                     },
                     ca_pem: None,
                     paused: false,
+                    joining: None,
                 },
                 Entry {
                     id: EntityId::new(),
@@ -118,6 +132,7 @@ mod tests {
                     },
                     ca_pem: Some("-----BEGIN CERTIFICATE-----".into()),
                     paused: true,
+                    joining: None,
                 },
             ],
         };

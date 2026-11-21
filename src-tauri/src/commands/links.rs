@@ -103,7 +103,10 @@ impl LinkSink for AppSink {
 /// `tauri dev` on Linux and Windows the scheme is registered at runtime (a bundle registers it at
 /// install).
 pub fn listen(app: &tauri::AppHandle, state: &Arc<AppState>) {
-    let args: Vec<String> = std::env::args().collect();
+    // Never `args()`: it panics on a non-UTF-8 argument. Such an argument is no link.
+    let args: Vec<String> = std::env::args_os()
+        .map(|a| a.into_string().unwrap_or_default())
+        .collect();
     handle_args(&state.links, &AppSink(app.clone()), &args);
     #[cfg(all(debug_assertions, any(target_os = "linux", windows)))]
     {

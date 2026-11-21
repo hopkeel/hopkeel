@@ -56,10 +56,15 @@ fn age_key(what: &str, s: &str) -> Result<()> {
         .map_err(|_| bad(format!("{what} is not an age public key")))
 }
 
+/// The `SHA256:` fingerprint of a device's ssh key, which must be ed25519 (what Hopkeel devices
+/// sign with; nothing else is accepted from a bundle).
 fn ssh_fp(s: &str) -> Result<String> {
-    ssh_key::PublicKey::from_openssh(s)
-        .map(|k| k.fingerprint(HashAlg::Sha256).to_string())
-        .map_err(|_| bad("a device's ssh key is not an OpenSSH public key"))
+    let k = ssh_key::PublicKey::from_openssh(s)
+        .map_err(|_| bad("a device's ssh key is not an OpenSSH public key"))?;
+    if k.algorithm() != ssh_key::Algorithm::Ed25519 {
+        return Err(bad("a device's ssh key must be ed25519"));
+    }
+    Ok(k.fingerprint(HashAlg::Sha256).to_string())
 }
 
 impl KeyBundle {
@@ -151,6 +156,21 @@ impl KeyBundle {
         }
     }
 
+    /// The recovery key's fingerprint: `SHA256:` and the unpadded base64 of the SHA-256 of its
+    /// recipient text, to compare by eye.
+    pub fn recovery_fingerprint(&self) -> String {
+        use sha2::Digest;
+        let d = sha2::Sha256::digest(self.recovery.as_bytes());
+        format!("SHA256:{}", data_encoding::BASE64_NOPAD.encode(&d))
+    }
+
+    /// A digest of the whole bundle (SHA-256 of its canonical TOML, hex): Approve names the exact
+    /// bundle the admin was shown.
+    pub fn digest(&self) -> Result<String> {
+        use sha2::Digest;
+        Ok(data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(self.to_toml()?.as_bytes())))
+    }
+
     /// The `SHA256:` fingerprint of the first device's ssh key (what Members shows, M3-R17).
     pub fn fingerprint(&self) -> Result<String> {
         let d = self
@@ -165,6 +185,8 @@ impl KeyBundle {
 pub(crate) mod tests {
     use super::*;
     use ssh_key::rand_core::OsRng;
+
+    const RSA: &str = "ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAAgQC9XCRBGUGqfzLiYkqrT3V9yaYcckFFQW8SEToy41+K2PLB/K1YtV25LJ0lY7wZKLkHuxc0DSqwMsXAjdDEDRlUjCoV+MhgAvUN6UkEIv/MWAFBuaEkRs/jza0bE016+PAGFB3a6gw8hI7cJOEUAtC37D7xFsPrM9o3+NTkFWUB/w==";
 
     pub(crate) fn bundle(name: &str) -> KeyBundle {
         let ssh = ssh_key::PrivateKey::random(&mut OsRng, ssh_key::Algorithm::Ed25519)
@@ -209,6 +231,7 @@ pub(crate) mod tests {
             ),
             ("format", Box::new(|b| b.format = 2)),
             ("name", Box::new(|b| b.name = " ".into())),
+            ("rsa", Box::new(|b| b.devices[0].ssh = RSA.into())),
             ("devices", Box::new(|b| b.devices.clear())),
             (
                 "twice",

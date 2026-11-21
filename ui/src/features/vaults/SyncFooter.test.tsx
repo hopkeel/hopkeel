@@ -38,6 +38,7 @@ const vault = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
   conflicts: 0,
   read_only: false,
   attention: null,
+  joining: null,
   ...over,
 });
 const personal = vault({

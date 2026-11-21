@@ -217,7 +217,7 @@ export const commands = {
 	listInvites: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<InviteDto[]>("list_invites", { vaultId }, options),
 	revokeInvite: (inviteId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("revoke_invite", { inviteId }, options),
 	/**  Approves a matched join request, after the admin confirmed the name, device and fingerprint. */
-	approveJoin: (vaultId: string, inviteId: string, requestId: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("approve_join", { vaultId, inviteId, requestId, confirm }, options),
+	approveJoin: (vaultId: string, inviteId: string, requestId: string, digest: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("approve_join", { vaultId, inviteId, requestId, digest, confirm }, options),
 	/**
 	 *  Join team vault: `invite` is the pasted invite text (parsed and checked in Rust, the same
 	 *  parser a `hopkeel://join` link goes through); the user clicked Join.
@@ -589,30 +589,43 @@ export type InviteDto = {
 
 export type InviteState = "pending" | "used" | "expired";
 
-/**  Who asks to join, for the admin to confirm (M3-R20): name, device and fingerprint. */
+export type JoinEvent = 
+/**  Admin: "<name> wants to join <vault> · Approve". */
+{ type: "Request"; vault_id: string; vault_name: string; invite_id: string; request: JoinRequestDto } | 
+/**
+ *  Admin: a request shown before is gone (left the remote, or its invite was used, revoked
+ *  or expired): drop its card.
+ */
+{ type: "Withdrawn"; vault_id: string; invite_id: string; request_id: string } | 
+/**  Admin: join requests could not be read this round (the reason is for a notice). */
+{ type: "Failed"; vault_id: string; vault_name: string; reason: string } | 
+/**  Joiner: the admin approved; this device is a member now. */
+{ type: "Approved"; vault_id: string; vault_name: string } | 
+/**  Joiner: the request is gone without approval (declined, revoked or expired). */
+{ type: "Declined"; vault_id: string; vault_name: string };
+
+/**  Who asks to join, for the admin to confirm (M3-R20). */
 export type JoinRequestDto = {
 	/**  Which request Approve adds. */
 	request_id: string,
+	/**  SHA-256 of exactly this bundle: Approve passes it back and is refused if it changed. */
+	digest: string,
 	name: string,
-	device: string,
-	devices: number,
-	/**  The first device's `SHA256:` fingerprint. */
-	fingerprint: string,
+	/**  Every device, with its `SHA256:` fingerprint. */
+	devices: BundleDeviceDto[],
+	/**  The recovery key's fingerprint. */
+	recovery: string,
 };
 
-/**  "<name> wants to join <vault> · Approve". */
-export type JoinRequestEvent = {
-	vault_id: string,
-	vault_name: string,
-	invite_id: string,
-	request: JoinRequestDto,
-};
+export type JoinStatus = "waiting" | "declined";
 
 /**  A key bundle as Add person shows it: public keys only. */
 export type KeyBundleDto = {
 	name: string,
 	devices: BundleDeviceDto[],
 	fingerprint: string,
+	/**  The recovery key's fingerprint. */
+	recovery: string,
 };
 
 /**  What an install or rotation run sends: each host's steps, then `Finished` once, last. */
@@ -1263,6 +1276,8 @@ export type VaultSummaryDto = {
 	read_only: boolean,
 	/**  What the last round left for the user: sign in, or its error (shown beside `state`). */
 	attention: SyncAttention | null,
+	/**  Joined with an invite: waiting for an admin's approval, or the request was declined. */
+	joining: JoinStatus | null,
 };
 
 export type ViewForm = {

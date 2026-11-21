@@ -13,6 +13,7 @@ const v = (state: SyncStateDto, attention: SyncAttention | null = null, over: Pa
     conflicts: 0,
     read_only: false,
     attention,
+    joining: null,
     ...over,
   }) satisfies VaultSummaryDto;
 const NOW = 1_000_000_000_000;

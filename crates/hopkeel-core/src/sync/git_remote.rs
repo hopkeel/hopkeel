@@ -361,7 +361,7 @@ impl SyncProvider for GitRemote {
         }
     }
 
-    fn fetch_refs(&self, s: &mut GitStore, prefix: &str) -> Result<Vec<(String, Vec<u8>)>> {
+    fn fetch_refs(&self, s: &mut GitStore, prefix: &str) -> Result<Vec<super::RefPayload>> {
         if !prefix.ends_with('/') {
             return Err(CoreError::InvalidInput(format!(
                 "ref prefix must end in '/': {prefix:?}"
@@ -394,7 +394,10 @@ impl SyncProvider for GitRemote {
         })?;
         let mut out: Vec<_> = heads
             .into_iter()
-            .filter_map(|(name, id)| payload(repo, id).map(|b| (name, b)))
+            .map(|(name, id)| {
+                let b = payload(repo, id);
+                (name, b)
+            })
             .collect();
         out.sort();
         // The landing refs were only needed to bring the objects in.
@@ -497,10 +500,13 @@ mod tests {
             DATA,
             &vec![b'x'; MAX_REF_BYTES + 1],
         );
-        // An oversized payload is left out, like any other non-payload.
+        // An oversized payload is rejected unread, like any other non-payload.
         assert_eq!(
             r.fetch_refs(&mut s, p).unwrap(),
-            vec![(format!("{p}small"), b"ok".to_vec())]
+            vec![
+                (format!("{p}big"), None),
+                (format!("{p}small"), Some(b"ok".to_vec()))
+            ]
         );
         // And never pushed.
         let e = r.push_ref(&s, &format!("{p}x"), &vec![0; MAX_REF_BYTES + 1]);
@@ -558,7 +564,10 @@ mod tests {
         assert!(!fits(&odb, blob, ObjectType::Commit, usize::MAX));
         assert!(fits(&odb, id, ObjectType::Commit, MAX_REF_BYTES));
         let mut s = GitStore::init(&tmp.path().join("s")).unwrap();
-        assert!(r.fetch_refs(&mut s, p).unwrap().is_empty());
+        assert_eq!(
+            r.fetch_refs(&mut s, p).unwrap(),
+            vec![(format!("{p}zeros"), None)]
+        );
     }
 
     #[tokio::test]

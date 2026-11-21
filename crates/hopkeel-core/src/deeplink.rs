@@ -52,7 +52,8 @@ pub fn parse(url: &str) -> Result<DeepLink> {
     let (action, q) = rest
         .split_once('?')
         .ok_or_else(|| refuse("unknown action"))?;
-    match action.trim_end_matches('/') {
+    // Exactly the action: `join/`, `join///` or `pair/` are refused like any other.
+    match action {
         "join" => Ok(DeepLink::Join(parse_join_query(q)?)),
         "pair" => {
             let p = crate::invite::query(q, &["code"])?;
@@ -98,6 +99,8 @@ mod tests {
             "https://join?v=1",
             "hopkeel://pair?code=K7F4QX&run=1",
             "hopkeel://pair?code=K7F4Q",
+            "hopkeel://pair/?code=K7F4QX",
+            "hopkeel://join///?v=1",
         ] {
             assert!(parse(bad).is_err(), "{bad}");
         }
