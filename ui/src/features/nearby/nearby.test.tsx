@@ -1,0 +1,294 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import type { NearbyChange, NearbyScreen, PairingRequestDto, VaultSummaryDto } from "../../bindings";
+
+// Every listener a name has (the screen's own and the nearby one), so a test can say what the backend emits.
+const ev = vi.hoisted(() => ({ handlers: new Map<string, Set<(e: { payload: unknown }) => void>>() }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, h: (e: { payload: unknown }) => void) => {
+    const set = ev.handlers.get(name) ?? new Set();
+    set.add(h);
+    ev.handlers.set(name, set);
+    return () => set.delete(h);
+  },
+}));
+vi.mock("../../bindings", () => ({
+  NEARBY_EVENT: "nearby",
+  PAIRING_EVENT: "pairing",
+  commands: {
+    getNearbySetting: vi.fn(async () => true),
+    putNearbySetting: vi.fn(async () => null),
+    startNearby: vi.fn(async () => null),
+    stopNearby: vi.fn(async () => null),
+    findPairing: vi.fn(async () => []),
+    approvePairing: vi.fn(),
+    listDevices: vi.fn(async () => []),
+    addMyDevice: vi.fn(),
+    startPairing: vi.fn(),
+    pairingStatus: vi.fn(async () => ({ state: "waiting" })),
+    confirmPairing: vi.fn(),
+    cancelPairing: vi.fn(async () => null),
+    myKeys: vi.fn(async () => ({ name: "Marco", devices: [], fingerprint: "SHA256:x", recovery: "SHA256:r" })),
+  },
+}));
+import { commands } from "../../bindings";
+import { useHosts } from "../../state/hosts";
+import { PairThisDevice } from "../onboarding/PairThisDevice";
+import { AddDevice } from "../settings/AddDevice";
+import { NearbySetting } from "../settings/NearbySetting";
+import { JoinVault, openJoin } from "../vaults/join/JoinVault";
+import { receivedNearby, useNearby } from "./useNearby";
+
+/** Invite's session alone (its flyover is tested in Members.test). */
+function InviteNearby() {
+  useNearby({ screen: "Invite", vault_id: "t1", invite_id: "i1" });
+  return null;
+}
+
+const REQ: PairingRequestDto = {
+  request_id: "r1",
+  digest: "d1",
+  words: ["lamp", "orbit", "cedar", "nine", "velvet", "harbor"],
+  name: "studio-pc",
+  os: "Linux",
+  fingerprint: "SHA256:c4Nf 7hQa Rt2m Vx8e",
+};
+const team: VaultSummaryDto = {
+  id: "t1",
+  name: "Platform team",
+  remote: "git@git.example.com:platform/v.git",
+  role: "member",
+  state: { type: "UpToDate" },
+  unverified: 0,
+  conflicts: 0,
+  read_only: true,
+  attention: null,
+  joining: "waiting",
+};
+
+/** The backend says `change` as `session`'s. */
+const emit = (session: number, change: NearbyChange) =>
+  act(() => ev.handlers.get("nearby")?.forEach((h) => h({ payload: { session, change } })));
+/** The session the last start_nearby asked for, and its screen. */
+const lastStart = (): [NearbyScreen, number] => {
+  const calls = vi.mocked(commands.startNearby).mock.calls;
+  const c = calls[calls.length - 1];
+  if (!c) throw new Error("start_nearby was never called");
+  return [c[0], c[1]];
+};
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  ev.handlers.clear();
+  vi.mocked(commands.getNearbySetting).mockResolvedValue(true);
+  useHosts.setState({ vaults: [{ id: "v1", name: "Personal" }] as never }); // why: names only
+});
+afterEach(() => vi.useRealTimers());
+
+async function addDeviceFinds(code = "K7F 4QX") {
+  const u = userEvent.setup();
+  const r = render(<AddDevice onClose={() => {}} />);
+  await u.type(screen.getByLabelText("Code on the new device"), code);
+  await u.click(screen.getByRole("button", { name: "Find" }));
+  return { u, r };
+}
+
+it("nearby off: no nearby command that opens a socket is called and nothing nearby shows, on any screen", async () => {
+  vi.mocked(commands.getNearbySetting).mockResolvedValue(false);
+  await addDeviceFinds();
+  expect(await screen.findByRole("alert")).toHaveTextContent("No device is waiting with this code.");
+  expect(screen.queryByRole("region", { name: "Nearby" })).toBeNull();
+  useHosts.setState({ vaults: [team] });
+  openJoin({ vaultId: "t1" });
+  render(<JoinVault onClose={vi.fn()} />);
+  await screen.findByRole("region", { name: "Joining" });
+  await act(async () => {});
+  expect(commands.startNearby).not.toHaveBeenCalled();
+  expect(commands.stopNearby).not.toHaveBeenCalled();
+  expect(screen.queryByRole("region", { name: "Nearby" })).toBeNull();
+});
+
+it("Add device: Find also listens nearby with the code; a request received nearby shows with the chip", async () => {
+  await addDeviceFinds("k7f 4qx");
+  await waitFor(() => expect(commands.startNearby).toHaveBeenCalled());
+  const [scr, session] = lastStart();
+  expect(scr).toEqual({ screen: "AddDevice", code: "k7f 4qx" });
+  const sec = await screen.findByRole("region", { name: "Nearby" });
+  expect(sec).toHaveTextContent("On this network");
+  expect(sec).toHaveTextContent(/Looking on this network… · stops in (10:00|9:5\d)/);
+  // Nothing found over git: no error, the request may still come nearby.
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.getByText("If nothing is found, the request still arrives through your git server.")).toBeVisible();
+  // Another session's event (a stop and a quick start): ignored.
+  emit(session + 1, { type: "Pairing", request: REQ });
+  expect(screen.queryByRole("region", { name: "Found: studio-pc" })).toBeNull();
+  emit(session, { type: "Pairing", request: REQ });
+  const found = await screen.findByRole("region", { name: "Found: studio-pc" });
+  expect(found).toHaveTextContent("Received over your network");
+  expect(found).toHaveTextContent("lamp · orbit · cedar · nine · velvet · harbor");
+  // The card shows: the session stops.
+  await waitFor(() => expect(commands.stopNearby).toHaveBeenCalledWith(session));
+});
+
+it("Stop stops that session and says nearby is off for now; closing stops it too", async () => {
+  const { u, r } = await addDeviceFinds();
+  const sec = await screen.findByRole("region", { name: "Nearby" });
+  const [, session] = lastStart();
+  await u.click(within(sec).getByRole("button", { name: "Stop" }));
+  expect(commands.stopNearby).toHaveBeenCalledWith(session);
+  expect(screen.getByRole("region", { name: "Nearby" })).toHaveTextContent(
+    "Off for nowNot looking. Requests still arrive through git.",
+  );
+  // Find again starts a new session.
+  await u.click(screen.getByRole("button", { name: "Find" }));
+  await waitFor(() => expect(commands.startNearby).toHaveBeenCalledTimes(2));
+  const [, again] = lastStart();
+  expect(again).not.toBe(session);
+  r.unmount();
+  expect(commands.stopNearby).toHaveBeenCalledWith(again);
+});
+
+it("a network that blocks discovery: one notice with Try again, which starts a new session", async () => {
+  vi.mocked(commands.startNearby).mockRejectedValueOnce({ kind: "Unavailable", message: "no mDNS", details: null });
+  const { u } = await addDeviceFinds();
+  const notice = await screen.findByRole("alert");
+  expect(notice).toHaveTextContent(
+    "Couldn't reach devices on this network — it may block discovery. Hopkeel keeps using your git server.",
+  );
+  expect(notice).not.toHaveTextContent(/retr/i);
+  expect(screen.getByRole("region", { name: "Nearby" })).toHaveTextContent("Off for now");
+  await u.click(within(notice).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(commands.startNearby).toHaveBeenCalledTimes(2));
+  expect(await screen.findByRole("region", { name: "Nearby" })).toHaveTextContent("Looking on this network…");
+});
+
+it("Add device, wrong code (the listener checked it): frame 7's words, the field marked, Enter code again", async () => {
+  const { u } = await addDeviceFinds("K7F 4QZ");
+  await screen.findByRole("region", { name: "Nearby" });
+  const [, session] = lastStart();
+  emit(session, { type: "Ended", why: "wrong_code", reason: null });
+  const notice = screen.getByRole("alert");
+  expect(notice).toHaveTextContent("That code didn't match the nearby device. The connection was closed.");
+  const code = screen.getByLabelText("Code on the new device");
+  expect(code).toHaveAttribute("aria-invalid", "true");
+  expect(code).toHaveAccessibleDescription("That code didn't match the nearby device. The connection was closed.");
+  expect(screen.getByRole("region", { name: "Nearby" })).toHaveTextContent(
+    "ClosedConnection closedNothing was approved. Requests still arrive through git.",
+  );
+  code.blur();
+  await u.click(within(notice).getByRole("button", { name: "Enter code again" }));
+  expect(code).toHaveFocus();
+});
+
+it("an unreadable network says why (N3)", async () => {
+  await addDeviceFinds();
+  await screen.findByRole("region", { name: "Nearby" });
+  const [, session] = lastStart();
+  emit(session, { type: "Ended", why: "failed", reason: "Couldn't read this network's settings" });
+  expect(screen.getByRole("alert")).toHaveTextContent(
+    "Couldn't read this network's settings. Hopkeel keeps using your git server.",
+  );
+});
+
+it("Join, waiting: looks for the admin; no device accepting the code is N1's words with Try again", async () => {
+  const u = userEvent.setup();
+  useHosts.setState({ vaults: [team] });
+  openJoin({ vaultId: "t1" });
+  render(<JoinVault onClose={vi.fn()} />);
+  const sec = await screen.findByRole("region", { name: "Nearby" });
+  expect(sec).toHaveTextContent("Looking for the admin's computer on this network…");
+  expect(sec).toHaveTextContent("You can also wait for the request to sync.");
+  const [scr, session] = lastStart();
+  expect(scr).toEqual({ screen: "Join", vault_id: "t1" });
+  emit(session, { type: "Found", peers: 1 });
+  expect(sec).toHaveTextContent("A device nearby is ready");
+  emit(session, { type: "Ended", why: "wrong_code", reason: null });
+  const notice = screen.getByRole("alert");
+  expect(notice).toHaveTextContent(
+    "No nearby device accepted the code — check it, or wait: the request still goes through your git server.",
+  );
+  expect(notice).not.toHaveTextContent(/wrong code|didn't match/i);
+  await u.click(within(notice).getByRole("button", { name: "Try again" }));
+  await waitFor(() => expect(commands.startNearby).toHaveBeenCalledTimes(2));
+  expect(lastStart()[1]).not.toBe(session);
+  // Once in, nothing to send: the session stops.
+  act(() => useHosts.setState({ vaults: [{ ...team, joining: null }] }));
+  await waitFor(() => expect(commands.stopNearby).toHaveBeenCalledWith(lastStart()[1]));
+  expect(screen.queryByRole("region", { name: "Nearby" })).toBeNull();
+});
+
+it("Join with nothing kept to send (after a restart): no Nearby section", async () => {
+  vi.mocked(commands.startNearby).mockRejectedValueOnce({ kind: "NotFound", message: "join request", details: null });
+  useHosts.setState({ vaults: [team] });
+  openJoin({ vaultId: "t1" });
+  render(<JoinVault onClose={vi.fn()} />);
+  await waitFor(() => expect(commands.startNearby).toHaveBeenCalled());
+  await act(async () => {});
+  expect(screen.queryByRole("region", { name: "Nearby" })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("Pair this device: also offering the code; delivered nearby shows on the reverse check", async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  const u = userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
+  vi.mocked(commands.startPairing).mockResolvedValue({
+    code: "K7F 4QX",
+    words: REQ.words,
+    expires: 4_000_000_000,
+    qr_width: 2,
+    qr_dark: [true, false, false, true],
+  });
+  render(<PairThisDevice link={null} onPaired={() => {}} onExit={() => {}} />);
+  await u.type(screen.getByLabelText("Personal vault repository"), "git@git.example.com:you/hopkeel-personal.git");
+  await u.type(screen.getByLabelText("Passphrase for this device"), "a long new passphrase");
+  await u.type(screen.getByLabelText("Confirm passphrase"), "a long new passphrase");
+  await u.type(screen.getByLabelText("Device name"), "studio-pc");
+  await u.click(screen.getByRole("button", { name: "Start pairing" }));
+  expect(await screen.findByText("Also offering this code on your network")).toBeVisible();
+  const [scr, session] = lastStart();
+  expect(scr).toEqual({ screen: "PairThisDevice" });
+  emit(session, { type: "Ended", why: "delivered", reason: null });
+  expect(screen.getByText("Request delivered over your network")).toBeVisible();
+  vi.mocked(commands.pairingStatus).mockResolvedValue({
+    state: "approved",
+    name: "work-laptop",
+    fingerprint: "SHA256:a9Tm Wq4L 7yKd zE1s",
+  });
+  await act(() => vi.advanceTimersByTimeAsync(3100));
+  const check = await screen.findByRole("region", { name: "Check who approved this computer" });
+  expect(check).toHaveTextContent("RequestReceived over your network");
+  // The reverse check is unchanged: It matches / It doesn't match.
+  expect(within(check).getByRole("button", { name: "It matches" })).toBeVisible();
+  expect(commands.stopNearby).toHaveBeenCalledWith(session);
+});
+
+it("the setting: off by default, turned on and saved, and back off when saving fails", async () => {
+  const u = userEvent.setup();
+  vi.mocked(commands.getNearbySetting).mockResolvedValue(false);
+  render(<NearbySetting />);
+  const sw = screen.getByRole("switch", { name: "Find nearby devices while pairing or inviting" });
+  await waitFor(() => expect(sw).toBeEnabled());
+  expect(sw).toHaveAttribute("aria-checked", "false");
+  expect(screen.getByText("Off")).toBeVisible();
+  expect(screen.getByText("Off by default. Your git server is always used, with or without this.")).toBeVisible();
+  await u.click(sw);
+  expect(commands.putNearbySetting).toHaveBeenCalledWith(true);
+  expect(sw).toHaveAttribute("aria-checked", "true");
+  expect(screen.getByText("On")).toBeVisible();
+  vi.mocked(commands.putNearbySetting).mockRejectedValueOnce({ kind: "Io", message: "disk full", details: null });
+  await u.click(sw);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't save the setting: disk full");
+  expect(sw).toHaveAttribute("aria-checked", "true");
+});
+
+it("Invite: a join request received nearby is marked for its approve card; another session's is not", async () => {
+  render(<InviteNearby />);
+  await waitFor(() => expect(commands.startNearby).toHaveBeenCalled());
+  const [, session] = lastStart();
+  emit(session + 1, { type: "Request", request_id: "r-stale" });
+  emit(session, { type: "Request", request_id: "r1" });
+  expect(receivedNearby.has("r1")).toBe(true);
+  expect(receivedNearby.has("r-stale")).toBe(false);
+  receivedNearby.clear();
+});

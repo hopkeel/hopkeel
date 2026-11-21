@@ -1,21 +1,29 @@
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { PAIRING_EVENT, commands, type DeviceVaultDto, type PairingRequestDto } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import { Icon } from "../../app/icons";
 import { errText, useHosts } from "../../state/hosts";
 import { Flyover } from "../hosts/common";
+import { NearbyNotice, NearbySection, ReceivedChip, type NearbyCopy } from "../nearby/NearbySection";
+import { useNearby } from "../nearby/useNearby";
 import { andList } from "./DeviceDialogs";
 import { VaultRows } from "./VaultRows";
 import "../vaults/members/members.css";
 import "./devices.css";
+
+const COPY: NearbyCopy = {
+  looking: "Looking on this network…",
+  countdown: true,
+  delivered: "A request arrived on this network",
+};
 
 type Done = { name: string; fingerprint: string; vaults: DeviceVaultDto[] };
 const NOT_YET =
   "Not approved yet: your personal vault's push didn't land, so the new device keeps waiting. Approve again once it can sync.";
 type Step =
   | { s: "code"; err?: string; gone?: string }
-  | { s: "found"; req: PairingRequestDto; more: number; err?: string }
+  | { s: "found"; req: PairingRequestDto; more: number; err?: string; nearby?: boolean }
   | { s: "expired"; name: string }
   | { s: "done"; d: Done };
 
@@ -31,6 +39,21 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
   const [step, setStep] = useState<Step>({ s: "code" });
   const vaults = useHosts((s) => s.vaults).map((v) => v.name);
   const shownId = step.s === "found" ? step.req.request_id : null;
+  // The code Find was pressed with: Nearby listens for it while no request is shown (M3-R21).
+  const [sent, setSent] = useState<string | null>(null);
+  const input = useRef<HTMLInputElement>(null);
+  const nearby = useNearby(sent && step.s === "code" ? { screen: "AddDevice", code: sent } : null, {
+    // The same request found both ways is one card; nearby marks it received over the network.
+    onPairing: (req) =>
+      setStep((st) =>
+        st.s !== "found"
+          ? { s: "found", req, more: 0, nearby: true }
+          : st.req.request_id === req.request_id
+            ? { ...st, nearby: true }
+            : st,
+      ),
+  });
+  const wrong = nearby.view.s === "wrong";
   // A request shown here that left the remote (expired, cancelled on the new device) closes its card.
   useEffect(() => {
     if (!shownId) return;
@@ -45,12 +68,17 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
     e.preventDefault();
     if (busy || !code.trim()) return;
     setBusy(true);
+    setSent(code);
+    nearby.retry();
     try {
       const [req, ...rest] = await commands.findPairing(code);
       setStep(
         req
           ? { s: "found", req, more: rest.length }
-          : { s: "code", err: "No device is waiting with this code. Check it on the new device's screen." },
+          : // Nearby on: it keeps listening, so the request may still come over this network.
+            nearby.on
+            ? { s: "code" }
+            : { s: "code", err: "No device is waiting with this code. Check it on the new device's screen." },
       );
     } catch (x) {
       setStep({ s: "code", err: errText(x) });
@@ -107,17 +135,27 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
             Type the code from the new device. Nothing goes through a Hopkeel server: the request travels in your
             personal vault's git remote.
           </p>
+          <NearbyNotice
+            n={nearby}
+            side="listen"
+            onEnterCode={() => {
+              input.current?.focus();
+              input.current?.select();
+            }}
+          />
           <form className="dv-form" onSubmit={(e) => void find(e)}>
             <label>
               Code on the new device
               <span className="dv-code">
                 <input
-                  className="mono"
+                  ref={input}
+                  className={wrong ? "mono nb-bad" : "mono"}
                   value={code}
                   autoFocus
                   autoComplete="off"
                   spellCheck={false}
-                  aria-invalid={step.s === "code" && step.err ? true : undefined}
+                  aria-describedby={wrong ? "nb-why" : undefined}
+                  aria-invalid={(step.s === "code" && step.err) || wrong ? true : undefined}
                   onChange={(e) => setCode(e.target.value)}
                 />
                 <button type="submit" className="btn btn-sm" disabled={busy || !code.trim()}>
@@ -131,7 +169,19 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
               </p>
             )}
           </form>
-          {step.s === "found" && <Found req={step.req} more={step.more} err={step.err} vaults={vaults} />}
+          {step.s === "found" ? (
+            <Found req={step.req} more={step.more} err={step.err} vaults={vaults} nearby={step.nearby} />
+          ) : (
+            <>
+              <NearbySection n={nearby} copy={COPY} side="listen" />
+              {nearby.view.s === "looking" && (
+                <p className="v-note v-note-i m-note">
+                  <Icon name="info" />
+                  <span>If nothing is found, the request still arrives through your git server.</span>
+                </p>
+              )}
+            </>
+          )}
         </>
       )}
     </Flyover>
@@ -143,13 +193,14 @@ function Found({
   more,
   err,
   vaults,
-}: Readonly<{ req: PairingRequestDto; more: number; err?: string; vaults: readonly string[] }>) {
+  nearby,
+}: Readonly<{ req: PairingRequestDto; more: number; err?: string; vaults: readonly string[]; nearby?: boolean }>) {
   return (
     <>
       <section className="sec-card" aria-label={`Found: ${req.name}`}>
         <div className="sec-head">
           <h3>Found: {req.name}</h3>
-          <span className="v-chip">{req.os}</span>
+          {nearby ? <ReceivedChip /> : <span className="v-chip">{req.os}</span>}
         </div>
         <div className="sec-body">
           <span>Do these words match the new device's screen?</span>

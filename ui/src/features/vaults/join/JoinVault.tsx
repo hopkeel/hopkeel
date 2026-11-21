@@ -5,6 +5,8 @@ import { Icon } from "../../../app/icons";
 import { errText, useHosts } from "../../../state/hosts";
 import { requestEditor, showEditor, useUi } from "../../../state/ui";
 import { BlockedHint, Flyover, SecCard } from "../../hosts/common";
+import { NearbyNotice, NearbySection, type NearbyCopy } from "../../nearby/NearbySection";
+import { useNearby } from "../../nearby/useNearby";
 import { SignIn, effectiveChoice, signInGap, toAuth, type SignInValue } from "../SignIn";
 import { openVault } from "../store";
 import "../members/members.css";
@@ -35,6 +37,12 @@ export function openJoin(o: { text?: string; vaultId?: string } = {}) {
 }
 
 const PAUSE_MS = 250;
+const NEARBY: NearbyCopy = {
+  looking: "Looking for the admin's computer on this network…",
+  note: "You can also wait for the request to sync.",
+  ready: "Sending your request…",
+  delivered: "Your request reached the admin's computer",
+};
 type Stop = { invite: string };
 
 /** Hosts › New… › Join team vault… (M3Invite 3a, 3b, 3c): paste the invite, check it, sign in, Join. Then the vault
@@ -236,6 +244,8 @@ function Joining({ vaultId, onClose }: Readonly<{ vaultId: string; onClose: () =
   }, []);
   const name = v?.name ?? "The vault";
   const status = !v ? "gone" : (v.joining ?? "in");
+  // Waiting: the request also goes to the admin's computer if it is on this network (M3-R21).
+  const nearby = useNearby(status === "waiting" ? { screen: "Join", vault_id: vaultId } : null);
   return (
     <Flyover
       title="Join team vault"
@@ -262,6 +272,8 @@ function Joining({ vaultId, onClose }: Readonly<{ vaultId: string; onClose: () =
       }
     >
       <JoinSteps status={status} me={me} />
+      <NearbyNotice n={nearby} side="look" />
+      <NearbySection n={nearby} copy={NEARBY} side="look" />
       <p className="v-note m-note" role="status">
         <Icon name={status === "declined" ? "alert" : "info"} />
         <span>

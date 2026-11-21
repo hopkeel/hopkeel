@@ -21,6 +21,8 @@ const REQ: PairingRequestDto = {
 vi.mock("../../bindings", () => ({
   PAIRING_EVENT: "pairing",
   commands: {
+    // Nearby off (its default): the screens call nothing that opens a socket.
+    getNearbySetting: vi.fn(async () => false),
     findPairing: vi.fn(),
     approvePairing: vi.fn(),
     listDevices: vi.fn(async () => [

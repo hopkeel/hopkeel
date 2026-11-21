@@ -7,6 +7,8 @@ const link = vi.fn(async (): Promise<unknown> => null);
 vi.mock("../../bindings", () => ({
   LINK_EVENT: "deep-link",
   commands: {
+    // Nearby off (its default): the screens call nothing that opens a socket.
+    getNearbySetting: vi.fn(async () => false),
     setup: (p: string, d: string) => setup(p, d),
     pendingDeepLink: () => link(),
     cancelPairing: async () => null,

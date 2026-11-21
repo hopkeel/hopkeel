@@ -1,0 +1,99 @@
+/* The Nearby section, its notices and the received chip (M3Nearby). */
+.nb-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  gap: 10px;
+  align-items: start;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  line-height: 18px;
+}
+.nb-mark {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+}
+.nb-t {
+  font-weight: 500;
+}
+.nb-in {
+  font-weight: 400;
+}
+.nb-n {
+  margin-top: 2px;
+  line-height: 17px;
+}
+.nb-plain {
+  margin: 0;
+  padding: 10px 14px;
+  border-top: 1px solid var(--line);
+  line-height: 17px;
+}
+.nb-spin {
+  width: 10px;
+  height: 10px;
+  box-sizing: border-box;
+  border: 1.6px solid var(--accent);
+  border-radius: 50%;
+}
+.nb-sd {
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  border-radius: 50%;
+}
+.nb-ok {
+  background: var(--accent);
+}
+.nb-off {
+  border: 1.4px dashed var(--idle);
+}
+.nb-chip {
+  color: var(--text);
+}
+.nb-chip .icon {
+  width: 12px;
+  height: 12px;
+}
+.v-note.nb-notice {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  padding: 12px;
+}
+.nb-notice .icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.nb-notice-t {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  line-height: 17px;
+}
+.v-note.nb-wrong {
+  border-color: var(--danger-line);
+  background: var(--danger-bg);
+}
+.v-note.nb-wrong .icon {
+  color: var(--danger);
+}
+input.nb-bad {
+  border-color: var(--danger-line);
+}
+/* Pair this device (3a): one line under the code. */
+.nb-offer {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--ground);
+}
+.nb-offer .btn {
+  margin-left: 6px;
+}

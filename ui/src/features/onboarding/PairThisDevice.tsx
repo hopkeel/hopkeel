@@ -3,6 +3,9 @@ import { commands, type ListedVaultDto, type PairingStartedDto } from "../../bin
 import { isAppError } from "../../app/guards";
 import { errText } from "../../state/hosts";
 import { ScanCode } from "../settings/TwoStepSetupPanel";
+import { NearbyOffer } from "../nearby/NearbyOffer";
+import { ReceivedChip } from "../nearby/NearbySection";
+import { useNearby } from "../nearby/useNearby";
 import { PairForm, type PairStart } from "./PairForm";
 import "../settings/settings.css";
 import "../vaults/vaults.css";
@@ -44,6 +47,11 @@ export function PairThisDevice({
   const [now, setNow] = useState(Date.now);
   // When the code expires (Unix seconds): checked here too, so the countdown never sits at 0:00.
   const [expires, setExpires] = useState(0);
+  // While the code shows, the request also goes to devices on this network (M3-R21); the reverse check says so.
+  const [viaNearby, setViaNearby] = useState(false);
+  const nearby = useNearby(step.s === "code" ? { screen: "PairThisDevice" } : null, {
+    onDelivered: () => setViaNearby(true),
+  });
   // A pairing still open when this goes (unmount, lock): its request and clone go too.
   const open = useRef(false);
   useEffect(
@@ -108,6 +116,7 @@ export function PairThisDevice({
       open.current = true;
       setNow(Date.now());
       setExpires(started.expires);
+      setViaNearby(false);
       setStep({ s: "code", started });
     } catch (e) {
       setStep({ s: "form", err: errText(e) });
@@ -172,6 +181,7 @@ export function PairThisDevice({
             </span>
           </div>
         </div>
+        <NearbyOffer n={nearby} />
         <p role="status" className="pair-wait">
           <span className="pair-ring" aria-hidden="true" />
           Waiting for approval…
@@ -192,6 +202,14 @@ export function PairThisDevice({
           <dd>{step.name}</dd>
           <dt>Fingerprint</dt>
           <dd className="mono">{step.fingerprint}</dd>
+          {viaNearby && (
+            <>
+              <dt>Request</dt>
+              <dd>
+                <ReceivedChip />
+              </dd>
+            </>
+          )}
         </dl>
         <p>Check this matches Settings › Devices on {step.name}.</p>
         {step.err && (

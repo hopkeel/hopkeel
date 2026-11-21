@@ -15,6 +15,10 @@ vi.mock("../../hosts/common", async (orig) => ({
 vi.mock("../../files/useOsDrop", () => ({ useOsDrop: () => {} }));
 vi.mock("../../../bindings", () => ({
   commands: {
+    // Nearby off (its default): the screens call nothing that opens a socket.
+    getNearbySetting: vi.fn(async () => false),
+    startNearby: vi.fn(async () => null),
+    stopNearby: vi.fn(async () => null),
     listMembers: vi.fn(),
     editAccess: vi.fn(async () => ({ secrets: 12 })),
     addPerson: vi.fn(async () => ({ secrets: 3 })),
@@ -39,6 +43,7 @@ vi.mock("../../../bindings", () => ({
   },
   REENCRYPT_EVENT: "reencrypt",
   SYNC_EVENT: "sync-round",
+  NEARBY_EVENT: "nearby",
 }));
 import { commands } from "../../../bindings";
 import { useHosts } from "../../../state/hosts";
@@ -437,4 +442,32 @@ it("replace_devices_shows_other_errors_as_they_are", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent("a device in the file belongs to another member");
   expect(screen.queryByText(/This is the new preview/)).toBeNull();
   expect(commands.previewReplaceDevices).toHaveBeenCalledTimes(1);
+});
+
+it("invite_waits_nearby_while_open_when_the_setting_is_on", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.getNearbySetting).mockResolvedValueOnce(true);
+  vi.mocked(commands.createInvite).mockResolvedValue({
+    id: "i1",
+    code: "K7F4Q-X92MT",
+    text: "hopkeel://join?v=1&url=git%40git.example.com&admin=SHA256%3Aabc&code=K7F4QX92MT",
+    expires: 1_800_000_000,
+  });
+  const { unmount } = render(<Invite vaultId="t1" onClose={vi.fn()} />);
+  const form = screen.getByRole("dialog", { name: "Invite someone" });
+  await user.type(within(form).getByRole("textbox", { name: "Name" }), "Marco");
+  await waitFor(() => expect(within(form).getByRole("button", { name: "Create invite" })).toBeEnabled());
+  // Nothing nearby before the invite exists.
+  expect(commands.startNearby).not.toHaveBeenCalled();
+  await user.click(within(form).getByRole("button", { name: "Create invite" }));
+  const fly = await screen.findByRole("dialog", { name: "Invite for Marco" });
+  await waitFor(() => expect(commands.startNearby).toHaveBeenCalled());
+  const [scr, session] = vi.mocked(commands.startNearby).mock.calls[0] ?? [];
+  expect(scr).toEqual({ screen: "Invite", vault_id: "t1", invite_id: "i1" });
+  const sec = await within(fly).findByRole("region", { name: "Nearby" });
+  expect(sec).toHaveTextContent("On this network");
+  expect(sec).toHaveTextContent("Nearby: waiting for Marco's computer on this network");
+  expect(sec).toHaveTextContent("Stops when you close this panel.");
+  unmount();
+  expect(commands.stopNearby).toHaveBeenCalledWith(session);
 });

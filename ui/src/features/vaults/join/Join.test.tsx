@@ -5,6 +5,8 @@ import type { JoinRequestDto, VaultSummaryDto } from "../../../bindings";
 
 vi.mock("../../../bindings", () => ({
   commands: {
+    // Nearby off (its default): the screens call nothing that opens a socket.
+    getNearbySetting: vi.fn(async () => false),
     readInvite: vi.fn(),
     joinVault: vi.fn(),
     myKeys: vi.fn(async () => ({
@@ -36,6 +38,7 @@ import { useNotices } from "../../notify/store";
 import { JoinHost, onJoin } from "./JoinHost";
 import { JoinVault, openJoin, peekJoinPrefill } from "./JoinVault";
 import { EditorFlyover } from "../../hosts/EditorFlyover";
+import { receivedNearby } from "../../nearby/useNearby";
 
 const TEXT = "hopkeel://join?v=1&url=git%40git.example.com%3Aplatform%2Fv.git&admin=SHA256%3A4dQk&code=K7F4QX92MT";
 const team = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
@@ -169,6 +172,8 @@ it("approve_card_and_confirm_show_every_device_and_send_the_digest", async () =>
   for (const t of ["marco-laptop", "SHA256:Pq6s Jd0w 3nLx Bv7r", "marco-desktop", "SHA256:Lk2P 0vNa 8sGe qW5c"])
     expect(d).toHaveTextContent(t);
   expect(d).toHaveTextContent("Recovery keySHA256:Rc9x");
+  // Not received nearby: no Request row.
+  expect(d).not.toHaveTextContent("Received over your network");
   await waitFor(() => expect(d).toHaveTextContent("prod/Viewer"));
   expect(d).toHaveTextContent("staging/Editor");
   await within(d).findByText(/Saving re-encrypts 46 secrets so Marco's devices can read them/);
@@ -260,4 +265,22 @@ it("invite_text_from_a_link_is_dropped_on_lock_and_when_the_discard_prompt_keeps
   render(<EditorFlyover />);
   await userEvent.click(await screen.findByRole("button", { name: "Keep editing" }));
   expect(peekJoinPrefill()).toBeNull();
+});
+
+it("a request received over the network says so on its confirm, and nothing else changes", async () => {
+  const user = userEvent.setup();
+  vi.spyOn(receivedNearby, "has").mockImplementation((id) => id === "r1");
+  render(
+    <>
+      <JoinHost />
+      <Panel right={0} anchor={{ current: null }} onClose={vi.fn()} />
+    </>,
+  );
+  act(() => onJoin({ type: "Request", vault_id: "t1", vault_name: "Platform team", invite_id: "i1", request: REQ }));
+  await user.click(await screen.findByRole("button", { name: "Approve…" }));
+  const d = await screen.findByRole("dialog", { name: "Add Marco to Platform team?" });
+  expect(d).toHaveTextContent("RequestReceived over your network");
+  await user.click(within(d).getByRole("button", { name: "Approve Marco" }));
+  expect(commands.approveJoin).toHaveBeenCalledWith("t1", "i1", "r1", "d1", true);
+  vi.restoreAllMocks();
 });

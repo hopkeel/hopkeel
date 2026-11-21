@@ -4,6 +4,8 @@ import { copyText } from "../../../app/clipboard";
 import { Icon } from "../../../app/icons";
 import { errText, useHosts } from "../../../state/hosts";
 import { BlockedHint, Flyover, SecCard } from "../../hosts/common";
+import { NearbyNotice, NearbySection } from "../../nearby/NearbySection";
+import { useNearby } from "../../nearby/useNearby";
 import { bumpMembers } from "./Members";
 import { LEVELS, RulesCard, granted, planBlock, usePreview } from "./rules";
 import "./members.css";
@@ -21,6 +23,8 @@ export function Invite({ vaultId, onClose }: Readonly<{ vaultId: string; onClose
   const plan = usePreview(vaultId, null, "member", rules);
   const block = planBlock(plan, rules);
   const who = label.trim();
+  // The created invite also waits on this network while this panel is open (M3-R21).
+  const nearby = useNearby(made ? { screen: "Invite", vault_id: vaultId, invite_id: made.id } : null);
 
   async function create() {
     if (block || busy) return;
@@ -74,6 +78,16 @@ export function Invite({ vaultId, onClose }: Readonly<{ vaultId: string; onClose
             )}
           </span>
         </SecCard>
+        <NearbyNotice n={nearby} side="listen" />
+        <NearbySection
+          n={nearby}
+          side="listen"
+          copy={{
+            looking: `Nearby: waiting for ${who ? `${who}'s` : "their"} computer on this network`,
+            note: "Stops when you close this panel.",
+            delivered: "Their request arrived on this network",
+          }}
+        />
         <SecCard title={who ? `Access for ${who}` : "Access"}>
           {granted(rules).length === 0 && (
             <span className="dim small">No folders: they see nothing until you add some.</span>

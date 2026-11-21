@@ -10,6 +10,8 @@ vi.mock("../hosts/common", async (orig) => ({
 }));
 vi.mock("../../bindings", () => ({
   commands: {
+    // Nearby off (its default): the screens call nothing that opens a socket.
+    getNearbySetting: vi.fn(async () => false),
     myKeys: vi.fn(async () => ({
       name: "Marco",
       devices: [

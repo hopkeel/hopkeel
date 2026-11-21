@@ -1,0 +1,161 @@
+import { listen } from "@tauri-apps/api/event";
+import { useEffect, useRef, useState } from "react";
+import {
+  NEARBY_EVENT,
+  commands,
+  type NearbyChange,
+  type NearbyEvent,
+  type NearbyScreen,
+  type PairingRequestDto,
+} from "../../bindings";
+import { isAppError } from "../../app/guards";
+
+/** A nearby session's life in seconds (core's `LIFETIME`): Add device's "stops in" counts down from it. */
+export const LIFETIME_S = 600;
+
+/** What a screen's Nearby section shows (M3Nearby). `off`: the setting is off or there is nothing to offer, so
+ * nothing nearby shows and nothing opened a socket. `starting`: asked, not yet running (nothing shows yet). */
+export type NearbyView =
+  | { s: "off" }
+  | { s: "starting" }
+  | { s: "looking"; peers: number; since: number }
+  | { s: "delivered" }
+  | { s: "stopped" }
+  | { s: "blocked"; reason: string | null }
+  | { s: "wrong" }
+  | { s: "expired" };
+
+/** `on`: the setting is on (known). */
+export type Nearby = { on: boolean; view: NearbyView; stop: () => void; retry: () => void };
+type Hooks = { onPairing?: (r: PairingRequestDto) => void; onDelivered?: () => void };
+
+let last = 0;
+/** This window's next session number (u32); a random start, so a reload never reuses a session still ending. */
+function nextSession(): number {
+  if (last === 0) last = crypto.getRandomValues(new Uint32Array(1))[0] ?? 1;
+  last = (last % 0xffff_fff0) + 1;
+  return last;
+}
+
+/** Join requests that arrived nearby this unlock: their approve card shows "Received over your network". */
+const received = new Set<string>();
+export const receivedNearby = {
+  has: (requestId: string) => received.has(requestId),
+  clear: () => received.clear(),
+};
+
+type Obj = Record<string, unknown>;
+const isObj = (x: unknown): x is Obj => typeof x === "object" && x !== null;
+const isStr = (x: unknown): x is string => typeof x === "string";
+const isPairing = (r: unknown): r is PairingRequestDto =>
+  isObj(r) &&
+  [r.request_id, r.digest, r.name, r.os, r.fingerprint].every(isStr) &&
+  Array.isArray(r.words) &&
+  r.words.every(isStr);
+function isChange(c: unknown): c is NearbyChange {
+  if (!isObj(c)) return false;
+  if (c.type === "Found") return typeof c.peers === "number";
+  if (c.type === "Pairing") return isPairing(c.request);
+  if (c.type === "Request") return isStr(c.request_id);
+  return c.type === "Ended" && isStr(c.why) && (c.reason === null || isStr(c.reason));
+}
+const isNearbyEvent = (p: unknown): p is NearbyEvent => isObj(p) && typeof p.session === "number" && isChange(p.change);
+
+/** The setting (Settings › Devices), read once on mount; `null` until known. */
+export function useNearbySetting(): boolean | null {
+  const [on, setOn] = useState<boolean | null>(null);
+  useEffect(() => {
+    let live = true;
+    commands.getNearbySetting().then(
+      (v) => live && setOn(v),
+      () => live && setOn(false),
+    );
+    return () => {
+      live = false;
+    };
+  }, []);
+  return on;
+}
+
+/**
+ * Runs `screen`'s nearby session while it is given and the setting is on (M3-R21): it starts when the screen opens
+ * and stops when it closes, changes or the screen presses Stop. Off, no nearby command that opens a socket is called.
+ * Events from any other session (a stop and a quick start) are dropped.
+ */
+export function useNearby(screen: NearbyScreen | null, hooks: Hooks = {}): Nearby {
+  const enabled = useNearbySetting();
+  const [view, setView] = useState<NearbyView>({ s: "starting" });
+  const [halted, setHalted] = useState(false);
+  const [attempt, setAttempt] = useState(0);
+  const hooksRef = useRef(hooks);
+  useEffect(() => {
+    hooksRef.current = hooks;
+  });
+  // The screen as a value (a new object with the same fields is the same session), and which try this is.
+  const key = enabled && screen && !halted ? JSON.stringify([attempt, screen]) : null;
+  // A new session starts from nothing shown (adjusted during render, R-03).
+  const [shownKey, setShownKey] = useState(key);
+  if (shownKey !== key) {
+    setShownKey(key);
+    setView({ s: "starting" });
+  }
+
+  useEffect(() => {
+    if (!key) return;
+    // why: `key` is JSON.stringify([attempt, screen]), just above
+    const [, scr] = JSON.parse(key) as [number, NearbyScreen];
+    const session = nextSession();
+    let live = true;
+    const apply = (c: NearbyChange) => {
+      switch (c.type) {
+        case "Found":
+          return setView((v) => (v.s === "looking" ? { ...v, peers: c.peers } : v));
+        case "Pairing":
+          return hooksRef.current.onPairing?.(c.request);
+        case "Request":
+          return void received.add(c.request_id);
+        case "Ended":
+          if (c.why === "delivered") hooksRef.current.onDelivered?.();
+          return setView(
+            c.why === "delivered"
+              ? { s: "delivered" }
+              : c.why === "wrong_code"
+                ? { s: "wrong" }
+                : c.why === "expired"
+                  ? { s: "expired" }
+                  : { s: "blocked", reason: c.reason },
+          );
+      }
+    };
+    // Listening first, so nothing the session says is missed.
+    const un = listen<unknown>(NEARBY_EVENT, ({ payload }) => {
+      if (live && isNearbyEvent(payload) && payload.session === session) apply(payload.change);
+    }).catch(() => null);
+    void un
+      .then(() => (live ? commands.startNearby(scr, session) : null))
+      .then(
+        () => live && setView((v) => (v.s === "starting" ? { s: "looking", peers: 0, since: Date.now() } : v)),
+        (e: unknown) => {
+          if (!live || !isAppError(e) || e.kind === "Conflict") return;
+          // Off since, or nothing to send (a join from before a restart): nothing shows.
+          setView(e.kind === "Disabled" || e.kind === "NotFound" ? { s: "off" } : { s: "blocked", reason: null });
+        },
+      );
+    return () => {
+      live = false;
+      void un.then((f) => f?.());
+      void commands.stopNearby(session).catch(() => {});
+    };
+  }, [key]);
+
+  const shown: NearbyView = !enabled || !screen ? { s: "off" } : halted ? { s: "stopped" } : view;
+  return {
+    on: enabled === true,
+    view: shown,
+    stop: () => setHalted(true),
+    retry: () => {
+      setHalted(false);
+      setAttempt((a) => a + 1);
+    },
+  };
+}

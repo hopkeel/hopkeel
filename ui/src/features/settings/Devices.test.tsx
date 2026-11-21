@@ -21,6 +21,8 @@ const DEVICES: DeviceDto[] = [
 const KEY = "AGE-SECRET-KEY-1QQQQRRRRSSSS";
 vi.mock("../../bindings", () => ({
   commands: {
+    // Nearby off (its default): the screens call nothing that opens a socket.
+    getNearbySetting: vi.fn(async () => false),
     listDevices: vi.fn(async () => DEVICES),
     myKeys: vi.fn(async () => ({ name: "Marco", devices: [], fingerprint: "", recovery: "SHA256:Rc7v" })),
     pendingRecoveryUpdates: vi.fn(async () => []),

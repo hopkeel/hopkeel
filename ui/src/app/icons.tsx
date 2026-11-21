@@ -137,6 +137,13 @@ const GLYPHS = {
   check: <path d="M3 8.5 6.5 12 13 4.5" />,
   cross: <path d="M4 4l8 8M12 4l-8 8" />,
   spinner: <path d="M8 2a6 6 0 1 1-6 6" />,
+  // Status: received over the local network (M3Nearby's chip).
+  network: (
+    <>
+      <circle cx="8" cy="12" r="1.2" />
+      <path d="M5 9.2a4.2 4.2 0 0 1 6 0M2.6 6.6a7.6 7.6 0 0 1 10.8 0" />
+    </>
+  ),
   // Status: a field's inline error (with its text).
   alert: (
     <>

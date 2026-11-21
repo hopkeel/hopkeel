@@ -8,6 +8,8 @@ import { brief, notify, useNotices } from "../../notify/store";
 import { bumpMembers } from "../members/Members";
 import { dropJoinPrefill } from "./JoinVault";
 import { LEVELS, PlanNote, granted } from "../members/rules";
+import { ReceivedChip } from "../../nearby/NearbySection";
+import { receivedNearby } from "../../nearby/useNearby";
 import "../members/members.css";
 import "./join.css";
 
@@ -136,6 +138,7 @@ export function JoinHost() {
     () => () => {
       useJoinAsk.setState({ ask: null });
       dropJoinPrefill();
+      receivedNearby.clear();
       for (const n of useNotices.getState().items) if (n.key?.startsWith("join:")) notify.resolve(n.id);
     },
     [],
@@ -219,6 +222,14 @@ function Approve({ a, onClose }: Readonly<{ a: Asked; onClose: () => void }>) {
                       </span>
                     ))}
             </dd>
+            {receivedNearby.has(r.request_id) && (
+              <>
+                <dt>Request</dt>
+                <dd>
+                  <ReceivedChip />
+                </dd>
+              </>
+            )}
           </dl>
           {plan?.why && (
             <p role="alert" className="err small">

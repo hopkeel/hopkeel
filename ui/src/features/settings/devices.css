@@ -119,3 +119,17 @@
   flex-direction: column;
   gap: 4px;
 }
+/* Pairing and invites (M3Nearby 1): the nearby switch, its state as text beside it. */
+.dv-nb {
+  display: flex;
+  flex-direction: column;
+  max-width: 760px;
+}
+.dv-nb .set-note {
+  max-width: 600px;
+}
+.dv-nb-sw {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}

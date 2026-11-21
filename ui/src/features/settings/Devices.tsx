@@ -8,6 +8,7 @@ import { requestEditor, useUi } from "../../state/ui";
 import { useShallow } from "zustand/react/shallow";
 import { andList, RenameDevice, RevokeDevice } from "./DeviceDialogs";
 import { Regenerate, UpdateRecovery } from "./Regenerate";
+import { NearbySetting } from "./NearbySetting";
 import "../vaults/members/members.css";
 import "./devices.css";
 
@@ -54,6 +55,7 @@ export function Devices() {
         {vaults.length ? `: ${andList(vaults)}` : ""}.
       </p>
       <DeviceTable key={rev} onOpen={setOpen} />
+      <NearbySetting />
       <RecoveryKey key={checkRev} onRegenerate={() => setOpen({ kind: "regenerate" })} onUpdated={recheck} />
       {open?.kind === "rename" && <RenameDevice device={open.d} onClose={() => setOpen(null)} onDone={reload} />}
       {open?.kind === "revoke" && (
