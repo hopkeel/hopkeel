@@ -659,7 +659,8 @@ impl AppState {
     /// The personal vault synced (when it has a remote) and its recovery key adopted, so this
     /// computer's key store is the person's current one before anything is compared with it. A
     /// failed round only leaves the key store as it was.
-    async fn refresh_recovery(self: &Arc<Self>, emitter: Arc<dyn Emitter>) -> Result<()> {
+    /// Ok(true): the personal vault synced, so the key store now holds the person's current key.
+    async fn refresh_recovery(self: &Arc<Self>, emitter: Arc<dyn Emitter>) -> Result<bool> {
         let (pid, remote) = blocking(self, |s| {
             s.with(|u| {
                 let p = u.vaults.personal().id();
@@ -667,16 +668,19 @@ impl AppState {
             })
         })
         .await?;
-        if remote {
-            let _ = round(self, emitter, pid, Op::SyncNow).await;
-        }
+        let synced = remote
+            && matches!(
+                round(self, emitter, pid, Op::SyncNow).await,
+                Ok(SyncStateDto::UpToDate)
+            );
         blocking(self, |s| {
             s.with(|u| {
                 s.adopt_recovery(&u.keys, u.vaults.personal());
                 Ok(())
             })
         })
-        .await
+        .await?;
+        Ok(synced)
     }
 
     /// The vaults on this computer that list this device but still name another recovery key for
@@ -685,13 +689,15 @@ impl AppState {
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
     ) -> Result<Vec<ListedVaultDto>> {
-        self.refresh_recovery(emitter).await?;
-        blocking(self, |s| s.pending_now()).await
+        let synced = self.refresh_recovery(emitter).await?;
+        blocking(self, move |s| s.pending_now(!synced)).await
     }
 
     /// Why vault `v`'s recovery key for this person isn't this device's to replace: it was set by
-    /// another of their devices (adopt theirs, never push mine back over it).
-    fn set_elsewhere(u: &Unlocked, v: &Vault) -> Result<Option<String>> {
+    /// another of their devices (adopt theirs, never push mine back over it). `strict` (the
+    /// personal vault couldn't be synced, so this key store may be stale): set by any signer but
+    /// this device, an admin's Replace devices included.
+    fn set_elsewhere(u: &Unlocked, v: &Vault, strict: bool) -> Result<Option<String>> {
         let (me, person) = (u.keys.device(), u.keys.person());
         let Some(st) = v.store() else { return Ok(None) };
         let Some(h) = st.head()? else { return Ok(None) };
@@ -707,11 +713,11 @@ impl AppState {
             .flat_map(|m| m.devices.iter())
             .find(|d| d.id == by)
             .map(|d| d.name.clone());
-        Ok(own)
+        Ok(own.or_else(|| strict.then(|| "another device".to_owned())))
     }
 
-    /// `pending_recovery_updates` without the refresh.
-    fn pending_now(&self) -> Result<Vec<ListedVaultDto>> {
+    /// `pending_recovery_updates` without the refresh (`strict`: see `set_elsewhere`).
+    fn pending_now(&self, strict: bool) -> Result<Vec<ListedVaultDto>> {
         let reg = Registry::load(&self.paths.registry)?;
         self.with(|u| {
             let (me, person) = (u.keys.device(), u.keys.person());
@@ -722,7 +728,7 @@ impl AppState {
                     o.vault.policy().member(person).is_some_and(|m| {
                         m.devices.iter().any(|d| d.id == me) && m.recovery != current
                     });
-                if !stale || Self::set_elsewhere(u, &o.vault)?.is_some() {
+                if !stale || Self::set_elsewhere(u, &o.vault, strict)?.is_some() {
                     continue;
                 }
                 let e = reg.get(o.vault.id());
@@ -747,11 +753,11 @@ impl AppState {
         vault_id: String,
     ) -> Result<DeviceVaultDto> {
         let vid = crate::state::parse_id(&vault_id)?;
-        self.refresh_recovery(emitter.clone()).await?;
+        let strict = !self.refresh_recovery(emitter.clone()).await?;
         let row = self
             .on_vault(vid, move |s, u| {
                 let current = u.keys.recovery_recipient();
-                if let Some(by) = Self::set_elsewhere(u, u.vaults.vault(vid)?)? {
+                if let Some(by) = Self::set_elsewhere(u, u.vaults.vault(vid)?, strict)? {
                     return Err(AppError::new(
                         "Conflict",
                         format!(
@@ -778,8 +784,8 @@ impl AppState {
                 })
             })
             .await?;
-        blocking(self, |s| {
-            if s.pending_now()?.is_empty() {
+        blocking(self, move |s| {
+            if s.pending_now(strict)?.is_empty() {
                 KeyStore::drop_recovery_backup(&s.paths.keys)?;
             }
             Ok(())
@@ -3112,6 +3118,126 @@ mod tests {
         .await
         .unwrap();
         assert_ne!(incoming(), before);
+    }
+
+    /// Without a personal remote to learn the current key from, a recovery key any other signer
+    /// set (here an admin's Replace devices) is not this device's to replace: not pending, and
+    /// retry refuses.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn without_a_personal_sync_any_other_signer_counts_as_set_elsewhere() {
+        let m = member_world().await;
+        round(&m.a, emitter(), m.tid, Op::SyncNow).await.unwrap();
+        // Ana replaces Ben's devices from a key file naming another recovery key (his devices
+        // stay): Ben's key store still has his own.
+        let mut b = m
+            .ben
+            .with(|u| crate::commands::members::my_bundle(u))
+            .unwrap();
+        b.recovery = hopkeel_core::crypto::RecoveryKey::generate()
+            .recipient()
+            .to_string();
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("ben.hopkeel-keys");
+        std::fs::write(&file, b.to_toml().unwrap()).unwrap();
+        let file = file.to_str().unwrap();
+        let p =
+            m.a.preview_replace_devices(&m.tid.to_string(), file)
+                .unwrap();
+        m.a.replace_devices(emitter(), &m.tid.to_string(), file, &p.digest)
+            .unwrap();
+        round(&m.a, emitter(), m.tid, Op::SyncNow).await.unwrap();
+        round(&m.ben, emitter(), m.tid, Op::SyncNow).await.unwrap();
+        // Ben's personal vault has a remote that can't be reached now.
+        let pid = personal_id(&m.ben);
+        let mut reg = crate::registry::Registry::load(&m.ben.paths.registry).unwrap();
+        reg.get_mut(pid).unwrap().url = "/nonexistent/personal.git".into();
+        reg.save(&m.ben.paths.registry).unwrap();
+        let listed = m
+            .ben
+            .with(|u| {
+                let v = &u.vaults.get(m.tid).unwrap().vault;
+                Ok((
+                    v.read_only(),
+                    v.policy().member(u.keys.person()).unwrap().recovery.clone(),
+                ))
+            })
+            .unwrap();
+        assert_eq!(listed, (false, b.recovery.clone()), "the admin's key is in");
+        assert_ne!(listed.1, keys(&m.ben).recovery_recipient().to_string());
+        let pending = m.ben.pending_recovery_updates(emitter()).await.unwrap();
+        assert!(pending.is_empty(), "{pending:?}");
+        assert_eq!(
+            m.ben
+                .retry_recovery_update(emitter(), m.tid.to_string())
+                .await
+                .unwrap_err()
+                .kind,
+            "Conflict"
+        );
+    }
+
+    /// A key file spelling Ben's keys in uppercase lands them canonical: no false "pending
+    /// recovery update" on Ben's device.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_uppercase_key_file_lands_canonical_keys() {
+        let (_rt, turl) = bare();
+        let (_rp, purl) = bare();
+        let (_da, a) = app().await;
+        let t = a
+            .create_team_vault(emitter(), "Platform".into(), form(&turl))
+            .await
+            .unwrap();
+        let (_db, ben) = app().await;
+        ben.set_personal_remote(emitter(), form(&purl))
+            .await
+            .unwrap();
+        let mut b = ben
+            .with(|u| crate::commands::members::my_bundle(u))
+            .unwrap();
+        b.recovery = b.recovery.to_uppercase();
+        b.devices[0].age = b.devices[0].age.to_uppercase();
+        let d = tempfile::tempdir().unwrap();
+        let file = d.path().join("ben.hopkeel-keys");
+        std::fs::write(&file, b.to_toml().unwrap()).unwrap();
+        a.add_person(
+            emitter(),
+            &t.id,
+            file.to_str().unwrap(),
+            crate::commands::members::MemberRole::Member,
+            &[],
+        )
+        .unwrap();
+        let tid = crate::state::parse_id(&t.id).unwrap();
+        round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
+        ben.add_team_vault(emitter(), form(&turl)).await.unwrap();
+        ben.trust_first_use(t.id.clone()).unwrap();
+        let listed = ben
+            .with(|u| {
+                let m = u
+                    .vaults
+                    .get(tid)
+                    .unwrap()
+                    .vault
+                    .policy()
+                    .member(u.keys.person())
+                    .unwrap()
+                    .clone();
+                Ok((m.recovery, m.devices[0].age.clone()))
+            })
+            .unwrap();
+        let k = keys(&ben);
+        assert_eq!(
+            listed,
+            (
+                k.recovery_recipient().to_string(),
+                k.age_recipient().to_string()
+            )
+        );
+        assert!(ben
+            .pending_recovery_updates(emitter())
+            .await
+            .unwrap()
+            .is_empty());
     }
 
     /// Any current device of the person may approve: Ben's laptop (itself paired from Ana's

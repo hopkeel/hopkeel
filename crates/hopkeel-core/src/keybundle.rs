@@ -74,9 +74,14 @@ impl KeyBundle {
         if text.len() > MAX_BYTES {
             return Err(bad("a key bundle is at most 32 KiB"));
         }
-        let b: KeyBundle =
+        let mut b: KeyBundle =
             toml::from_str(text).map_err(|_| bad("not a Hopkeel key bundle (.hopkeel-keys)"))?;
         b.check()?;
+        // Age keys in their canonical form: a vault never lands another spelling of a key.
+        b.recovery = crate::policy::canon_age(&b.recovery);
+        for d in &mut b.devices {
+            d.age = crate::policy::canon_age(&d.age);
+        }
         Ok(b)
     }
 
@@ -206,6 +211,20 @@ pub(crate) mod tests {
                 ssh,
             }],
         }
+    }
+
+    /// A key file may spell its age keys in uppercase (bech32 allows it): they are stored in
+    /// the canonical form, and the recovery fingerprint is the canonical key's.
+    #[test]
+    fn age_keys_are_stored_canonical() {
+        let b = bundle("Ben");
+        let mut up = b.clone();
+        up.recovery = b.recovery.to_uppercase();
+        up.devices[0].age = b.devices[0].age.to_uppercase();
+        let parsed = KeyBundle::parse(&up.to_toml().unwrap()).unwrap();
+        assert_eq!(parsed.recovery, b.recovery);
+        assert_eq!(parsed.devices[0].age, b.devices[0].age);
+        assert_eq!(parsed.recovery_fingerprint(), b.recovery_fingerprint());
     }
 
     #[test]
