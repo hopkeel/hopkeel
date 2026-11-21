@@ -120,3 +120,14 @@ it("sync_settings_default_to_5_minutes_and_on_front_and_persist_and_push", async
     on_focus: false,
   });
 });
+
+it("the_sync_cell_uses_the_footer_mapping_and_shows_the_last_sync", async () => {
+  const { useSync } = await import("../vaults/sync");
+  useSync.setState({ lastAt: { t1: Date.now() / 1000 - 120 } });
+  const r = render(<Vaults />);
+  expect(screen.getByText("· 2 min ago")).toBeInTheDocument();
+  r.unmount();
+  useHosts.setState({ vaults: [{ ...team, state: { type: "WaitingForReview", unverified: 2 } }] });
+  render(<Vaults />);
+  expect(document.querySelector(".set-vt .sdot.fail")).toBeNull();
+});

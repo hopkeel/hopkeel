@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import type { SyncAttention, SyncStateDto, VaultSummaryDto } from "../../bindings";
@@ -196,4 +196,12 @@ it("refused_changes_discard_needs_a_destructive_confirm_with_the_ruled_body", as
   expect(commands.discardLocalChanges).not.toHaveBeenCalled();
   await userEvent.click(within(dlg).getByRole("button", { name: "Discard" }));
   expect(commands.discardLocalChanges).toHaveBeenCalledWith("t1", true);
+});
+
+it("a_discard_confirm_never_names_zero_changes", async () => {
+  show({ type: "LocalChangesRefused", count: 3, reason: "r" });
+  await userEvent.click(screen.getByRole("button", { name: "Discard…" }));
+  await screen.findByRole("dialog", { name: "Discard 3 changes on this computer?" });
+  act(() => useHosts.setState({ vaults: [personal, vault({ state: { type: "UpToDate" } })] }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
 });

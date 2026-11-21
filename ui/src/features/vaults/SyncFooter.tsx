@@ -78,7 +78,6 @@ export function SyncFooter() {
             key={v.id}
             type="button"
             className="v-sr"
-
             aria-label={`${v.name} sync: ${text}`}
             aria-haspopup="dialog"
             onClick={(e) => setPop({ id: v.id, el: e.currentTarget })}
@@ -117,9 +116,9 @@ export function SyncFooter() {
           onConfirm={() => pushMine(asked.id)}
         />
       )}
-      {asked && ask?.kind === "discard" && (
+      {asked && ask?.kind === "discard" && asked.state.type === "LocalChangesRefused" && asked.state.count > 0 && (
         <Confirm
-          title={`Discard ${asked.state.type === "LocalChangesRefused" ? asked.state.count : 0} changes on this computer?`}
+          title={`Discard ${asked.state.count} ${asked.state.count === 1 ? "change" : "changes"} on this computer?`}
           body="They're removed from your vault and kept in a recovery copy on this computer."
           action="Discard"
           onClose={() => setAsk(null)}

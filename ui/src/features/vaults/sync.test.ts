@@ -135,6 +135,32 @@ it("errors_are_one_keyed_notice_each_and_offline_is_never_a_notice", () => {
   expect(items()).toEqual([]);
 });
 
+it("history_rewritten_and_refused_are_keyed_action_items_deduped_and_resolved_on_clear", () => {
+  const hist = ev({ state: { type: "HistoryRewritten" }, detail: "Platform team: the remote's history was rewritten" });
+  onSyncEvent(hist);
+  onSyncEvent(hist);
+  expect(items()).toHaveLength(1);
+  expect(items()[0]).toMatchObject({
+    kind: "action",
+    key: "sync-history:t1",
+    title: "Remote history rewritten in Platform team",
+    actions: [{ label: "What now?" }],
+    link: { vault: { id: "t1", section: "overview" } },
+  });
+  const refused = ev({ state: { type: "LocalChangesRefused", count: 3, reason: "no write access" } });
+  onSyncEvent(refused);
+  onSyncEvent(refused);
+  expect(items()).toHaveLength(1);
+  expect(items()[0]).toMatchObject({
+    kind: "action",
+    key: "sync-refused:t1",
+    title: "3 of your changes weren't accepted in Platform team",
+    actions: [{ label: "Details" }],
+  });
+  onSyncEvent(ev({ state: { type: "PushFailed", reason: "remote ahead" } }));
+  expect(items()).toEqual([]);
+});
+
 it("applied_changes_post_a_notice", () => {
   onSyncEvent(ev({ applied: 3 }));
   expect(items()).toMatchObject([{ kind: "notice", title: "3 changes synced in Platform team" }]);

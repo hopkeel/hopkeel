@@ -15,6 +15,7 @@ const ROLE = { owner: "Owner", admin: "Admin", member: "Member" } as const;
 export function Vaults() {
   const vaults = useHosts((s) => s.vaults);
   const running = useSync((s) => s.running);
+  const lastAt = useSync((s) => s.lastAt);
   const every = useSyncSettings((s) => s.interval_min);
   const onFocus = useSyncSettings((s) => s.on_focus);
   const now = useNow();
@@ -54,6 +55,7 @@ export function Vaults() {
             const row = footerRow(v, {
               now,
               running: !!running[v.id],
+              ...(lastAt[v.id] ? { lastAt: lastAt[v.id] } : {}),
             });
             return (
               <tr key={v.id}>
@@ -64,8 +66,17 @@ export function Vaults() {
                 <td>{ROLE[v.role]}</td>
                 <td>
                   <span className="v-srs">
-                    {row.kind === "quiet" ? <Dot dot={row.dot} /> : <Dot dot="fail" />}
+                    {row.kind === "quiet" ? (
+                      <Dot dot={row.dot} />
+                    ) : row.tone === "danger" ? (
+                      <Dot dot="fail" />
+                    ) : (
+                      <Icon name="alert" size={14} />
+                    )}
                     <span className="v-srt">{row.kind === "quiet" ? row.label : row.title}</span>
+                    {row.kind === "quiet" && row.dot === "ok" && row.detail && (
+                      <span className="v-srd">· {row.detail}</span>
+                    )}
                   </span>
                 </td>
                 <td>

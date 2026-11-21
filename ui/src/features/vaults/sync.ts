@@ -68,7 +68,10 @@ export function onSyncEvent(ev: SyncEvent) {
     review: `sync-review:${id}`,
     conflict: `sync-conflict:${id}`,
     signin: `sync-signin:${id}`,
+    history: `sync-history:${id}`,
+    refused: `sync-refused:${id}`,
   };
+  const toOverview = () => openDeepLink({ vault: { id, section: "overview" } });
   if (ev.state.type === "WaitingForReview")
     notify.post({
       ...base,
@@ -91,6 +94,29 @@ export function onSyncEvent(ev: SyncEvent) {
       actions: [{ label: "Resolve…", primary: true, run: toChanges(id) }],
     });
   else clear(k.conflict);
+  // The footer lives in the Hosts nav only: these two must reach the person from any tab.
+  if (ev.state.type === "HistoryRewritten")
+    notify.post({
+      ...base,
+      key: k.history,
+      kind: "action",
+      title: `Remote history rewritten in ${brief(name)}`,
+      link: { vault: { id, section: "overview" } },
+      place: `${name} › Overview`,
+      actions: [{ label: "What now?", primary: true, run: toOverview }],
+    });
+  else clear(k.history);
+  if (ev.state.type === "LocalChangesRefused")
+    notify.post({
+      ...base,
+      key: k.refused,
+      kind: "action",
+      title: `${ev.state.count} of your changes weren't accepted in ${brief(name)}`,
+      link: { vault: { id, section: "overview" } },
+      place: `${name} › Overview`,
+      actions: [{ label: "Details", primary: true, run: toOverview }],
+    });
+  else clear(k.refused);
   if (ev.attention?.type === "SignIn")
     notify.post({
       ...base,
