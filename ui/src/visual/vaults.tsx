@@ -5,8 +5,11 @@ import { requestEditor } from "../state/ui";
 import { openVault, type VaultSection } from "../features/vaults/store";
 import { useSync } from "../features/vaults/sync";
 import { onReencrypt } from "../features/vaults/members/reencrypt";
-import type { ReencryptEvent } from "../bindings";
+import type { JoinEvent, ReencryptEvent } from "../bindings";
 import { useUi } from "../state/ui";
+import { onJoin } from "../features/vaults/join/JoinHost";
+import { openJoin } from "../features/vaults/join/JoinVault";
+import { VISUAL_INVITE_TEXT } from "./ipc";
 
 type Scene = { focus: string | null; after?: (ready: () => void) => void };
 
@@ -177,7 +180,7 @@ function reencrypt(scene: string): Scene {
             phase: "failed",
             reason: "The remote moved on: Priya pushed 2 changes at 18:03. Nothing was lost.",
           };
-  return tab("overview", (ready) => {
+  return members((ready) => {
     onReencrypt({
       vault_id: "t1",
       subject: "old-laptop",
@@ -193,7 +196,163 @@ function reencrypt(scene: string): Scene {
   });
 }
 
+/** The Vault tab at Members & access, once its table is in. */
+function members(then?: (ready: () => void) => void): Scene {
+  return {
+    focus: null,
+    after: (ready) => {
+      openVault("t1", "members");
+      when(".m-t", () => (then ? then(ready) : settled(ready)));
+    },
+  };
+}
+const MORE = (el: Element) => (el.getAttribute("aria-label") ?? "") === "More actions for Marco";
+const done = (sel: string, ready: () => void) => () => when(sel, () => settled(ready));
+
+/** Task 14b (M3Members A–D, M3Invite 2a, 2b): the page for an admin and a member, a person's menu, Edit access, Add
+ * person, the remove confirm, and Invite… before and after Create invite. */
+function membersScene(scene: string): Scene {
+  if (scene === "members-admin" || scene === "members-member") return members();
+  if (scene === "members-menu")
+    return members((ready) => when<HTMLElement>(".m-t button", (b) => (b.click(), done("[role=menu]", ready)()), MORE));
+  if (scene === "members-remove")
+    return members((ready) =>
+      when<HTMLElement>(
+        ".m-t button",
+        (b) => {
+          b.click();
+          click("[role=menuitem]", "Remove from vault", () => when(".m-rot", () => settled(ready)));
+        },
+        MORE,
+      ),
+    );
+  if (scene === "members-edit")
+    // The board's frame: staging/ given as Editor, and the re-encryption it causes.
+    return members((ready) => {
+      requestEditor({ kind: "access", vaultId: "t1", person: "m-marco" });
+      addRule("staging", () => (setLevel("staging/", "editor"), when(".flyover .m-note", () => settled(ready))));
+    });
+  if (scene === "members-add")
+    return members((ready) => {
+      requestEditor({ kind: "person", vaultId: "t1" });
+      click(".flyover button", "Choose file", () =>
+        addRule("prod", () =>
+          addRule("staging", () => (setLevel("staging/", "editor"), when(".flyover .m-note", () => settled(ready)))),
+        ),
+      );
+    });
+  // Invite… and its created state.
+  return members((ready) => {
+    requestEditor({ kind: "invite", vaultId: "t1" });
+    fill("Name", "Marco", () =>
+      addRule("prod", () =>
+        addRule("staging", () => {
+          setLevel("staging/", "editor");
+          if (scene === "members-invite") return void requestAnimationFrame(() => settled(ready));
+          requestAnimationFrame(() => click(".flyover button", "Create invite", done(".flyover .m-code", ready)));
+        }),
+      ),
+    );
+  });
+}
+
+/** Types `area` into the flyover's Add a folder field and presses Enter. */
+const addRule = (area: string, then: () => void) =>
+  when<HTMLInputElement>(".flyover .m-add input", (i) => {
+    type(i, area);
+    i.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    requestAnimationFrame(then);
+  });
+/** Sets the rule for `area` to `level` through its select. */
+function setLevel(area: string, level: string) {
+  const st = [...document.querySelectorAll<HTMLSelectElement>(".flyover select")].find(
+    (x) => x.getAttribute("aria-label") === `Access to ${area}`,
+  );
+  if (!st) return;
+  Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(st, level);
+  st.dispatchEvent(new Event("change", { bubbles: true }));
+}
+
+/** Task 14b (M3Invite 3a–3c): Join team vault pasted and checked, waiting, declined, and the admin key stop. */
+function joinScene(scene: string): Scene {
+  return {
+    focus: null,
+    after: (ready) => {
+      if (scene === "join-waiting" || scene === "join-declined") {
+        openJoin({ vaultId: "t1" });
+        return when(".flyover .j-steps", () => settled(ready));
+      }
+      openJoin({ text: VISUAL_INVITE_TEXT });
+      when(".flyover .j-valid", () =>
+        click(".flyover [role=radio]", "Identity from the Keychain", () =>
+          when<HTMLSelectElement>(".flyover select", (sel) => {
+            Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set?.call(sel, "i-git");
+            sel.dispatchEvent(new Event("change", { bubbles: true }));
+            requestAnimationFrame(() => {
+              if (scene === "join-paste") return void settled(ready);
+              click(".flyover button", "Join", done(".flyover .j-stop", ready));
+            });
+          }),
+        ),
+      );
+    },
+  };
+}
+
+const REQUEST: JoinEvent = {
+  type: "Request",
+  vault_id: "t1",
+  vault_name: "Platform team",
+  invite_id: "i1",
+  request: {
+    request_id: "r1",
+    digest: "d1",
+    name: "Marco",
+    devices: [{ name: "marco-laptop", fingerprint: "SHA256:Pq6s Jd0w 3nLx Bv7r" }],
+    recovery: "SHA256:Rc7v Hn2q 9pXe 4LmT",
+  },
+};
+
+/** Task 14b (M3Invite 4, 4b): the approve item under Needs an answer, and its confirm. */
+function approveScene(scene: string): Scene {
+  return {
+    focus: null,
+    after: (ready) => {
+      useUi.setState({ railOpen: false });
+      when(".bell", (b: HTMLElement) => {
+        onJoin(REQUEST);
+        b.click();
+        when(".np", () => {
+          if (scene === "approve-item") return void settled(ready);
+          click(".np button", "Approve…", done("[role=dialog] .j-ask", ready));
+        });
+      });
+    },
+  };
+}
+
+/** Task 14b (M3Invite 1): Settings › Devices › Share my keys…. */
+function shareScene(): Scene {
+  return {
+    focus: null,
+    after: (ready) => {
+      useUi.getState().openTool("tool:settings");
+      click(".set-nav-item", "Devices", () =>
+        click(".set-page button", "Share my keys", () => when(".flyover .m-fp", () => settled(ready))),
+      );
+    },
+  };
+}
+
 export function vaultScene(scene: string): Scene | null {
+  if (scene.startsWith("members-")) return membersScene(scene);
+  if (scene.startsWith("join-")) return joinScene(scene);
+  if (scene.startsWith("approve-")) return approveScene(scene);
+  if (scene === "share-keys") return shareScene();
+  // M3Invite 5, 5b: the link is taken when the window is ready; the confirm or the notice shows.
+  if (scene === "link-connect")
+    return { focus: null, after: (ready) => when("[role=dialog] .lk-target", () => settled(ready)) };
+  if (scene === "link-nohost") return { focus: null, after: (ready) => when(".lk-note", () => settled(ready)) };
   if (scene.startsWith("sync-")) return sync(scene);
   if (scene.startsWith("remote-")) return remote(scene);
   if (scene.startsWith("reencrypt-")) return reencrypt(scene);

@@ -52,7 +52,7 @@ export function RemovePerson({
             </p>
           )}
           {plan && (
-            <div className="v-note warn m-rot">
+            <div className="v-note warn m-note m-rot">
               <Icon name="alert" />
               <div>
                 {who} keeps every secret they could read until now: git history has the old versions. Removing them

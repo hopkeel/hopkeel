@@ -16,10 +16,10 @@ type Ask = (Asked & { kind: "approve" | "decline" }) | null;
 export const useJoinAsk = create<{ ask: Ask }>(() => ({ ask: null }));
 
 const key = (requestId: string) => `join:${requestId}`;
-/** "SHA256:Pq6s…Bv7r": enough to recognise on the card; the confirm shows it whole. */
+/** "Pq6s…Bv7r": enough to recognise on the card beside its actions; the confirm shows it whole. */
 const shortFp = (fp: string) => {
   const t = fp.replace(/^SHA256:/, "").replace(/\s+/g, "");
-  return t.length > 10 ? `SHA256:${t.slice(0, 4)}…${t.slice(-4)}` : fp;
+  return t.length > 10 ? `${t.slice(0, 4)}…${t.slice(-4)}` : fp;
 };
 
 /** The admin's action item for a request (M3Invite 4): Approve… and Decline, as text; each asks first. */
@@ -30,14 +30,19 @@ function post(a: Asked) {
     key: key(r.request_id),
     kind: "action",
     title: `${brief(r.name)} wants to join ${brief(a.vault_name)}`,
-    source: a.vault_name,
+    // The device that asked leads the line, as on the board; the vault is in the title.
+    source: dev ? `${dev.name} · ${shortFp(dev.fingerprint)}` : a.vault_name,
     glyph: "lock",
-    meta: dev ? [`${dev.name} · ${shortFp(dev.fingerprint)}`] : [],
     link: { vault: { id: a.vault_id, section: "members" } },
     place: `${a.vault_name} › Members & access`,
     actions: [
-      { label: "Approve…", primary: true, run: () => useJoinAsk.setState({ ask: { ...a, kind: "approve" } }) },
-      { label: "Decline", run: () => useJoinAsk.setState({ ask: { ...a, kind: "decline" } }) },
+      {
+        label: "Approve…",
+        primary: true,
+        dialog: true,
+        run: () => useJoinAsk.setState({ ask: { ...a, kind: "approve" } }),
+      },
+      { label: "Decline", dialog: true, run: () => useJoinAsk.setState({ ask: { ...a, kind: "decline" } }) },
     ],
   });
 }

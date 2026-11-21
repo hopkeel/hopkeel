@@ -174,6 +174,28 @@ const SCENES: [string, number, number, string?][] = [
   ["reencrypt-running", 1400, 820],
   ["reencrypt-done", 1400, 820],
   ["reencrypt-failed", 1400, 820],
+  // Task 14b (M3Members A–D, M3Invite 1–5b): Members & access for an admin and a member, a person's menu, Edit access,
+  // Add person, the remove confirm, Invite… and its created code; Join pasted, waiting, declined and stopped; the
+  // approve item and its confirm; the connect confirm and the no-host notice; Share my keys.
+  ...[
+    "members-admin",
+    "members-member",
+    "members-menu",
+    "members-edit",
+    "members-add",
+    "members-remove",
+    "members-invite",
+    "members-invite-created",
+    "join-paste",
+    "join-waiting",
+    "join-declined",
+    "join-mismatch",
+    "approve-item",
+    "approve-confirm",
+    "link-connect",
+    "link-nohost",
+    "share-keys",
+  ].map((s): [string, number, number] => [s, 1400, 820]),
 ];
 
 /** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */

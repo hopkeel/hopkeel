@@ -125,7 +125,7 @@ export function JoinVault({ onClose }: Readonly<{ onClose: () => void }>) {
         Invite
         <textarea
           className="mono j-text"
-          rows={3}
+          rows={4}
           spellCheck={false}
           autoComplete="off"
           value={text}

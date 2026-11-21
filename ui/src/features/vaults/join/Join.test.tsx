@@ -149,19 +149,21 @@ it("approve_card_and_confirm_show_every_device_and_send_the_digest", async () =>
       requests: [],
     },
   ]);
+  const closePanel = vi.fn();
   render(
     <>
       <JoinHost />
-      <Panel right={0} anchor={{ current: null }} onClose={vi.fn()} />
+      <Panel right={0} anchor={{ current: null }} onClose={closePanel} />
     </>,
   );
   act(() => onJoin({ type: "Request", vault_id: "t1", vault_name: "Platform team", invite_id: "i1", request: REQ }));
   const ask = await screen.findByRole("region", { name: "Needs an answer" });
   expect(ask).toHaveTextContent("Marco wants to join Platform team");
-  expect(ask).toHaveTextContent("marco-laptop · SHA256:Pq6s…Bv7r");
+  expect(ask).toHaveTextContent("marco-laptop · Pq6s…Bv7r");
   expect(within(ask).getByRole("button", { name: "Decline" })).toBeInTheDocument();
   await user.click(within(ask).getByRole("button", { name: "Approve…" }));
   const d = await screen.findByRole("dialog", { name: "Add Marco to Platform team?" });
+  expect(closePanel).toHaveBeenCalled(); // the confirm is on top, not under the panel
   for (const t of ["marco-laptop", "SHA256:Pq6s Jd0w 3nLx Bv7r", "marco-desktop", "SHA256:Lk2P 0vNa 8sGe qW5c"])
     expect(d).toHaveTextContent(t);
   expect(d).toHaveTextContent("Recovery keySHA256:Rc9x");

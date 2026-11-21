@@ -197,6 +197,9 @@
   font-size: 12px;
   color: var(--text-dim);
 }
+.m-role {
+  align-self: flex-start;
+}
 .m-rot ul {
   margin: 6px 0 2px;
   padding-left: 18px;
@@ -205,4 +208,10 @@
 .flyover .m-note,
 .flyover .m-raw {
   margin-top: 10px;
+}
+/* A field in a card (Invite…'s Name, Share my keys' Your name): the label over its input, as in the editors. */
+.flyover .sec-body > label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
 }

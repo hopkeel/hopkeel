@@ -552,7 +552,14 @@ const VS =
   SCENE.startsWith("sync-") ||
   SCENE.startsWith("remote-") ||
   SCENE.startsWith("reencrypt-") ||
+  SCENE.startsWith("members-") ||
+  SCENE.startsWith("join-") ||
+  SCENE.startsWith("approve-") ||
+  SCENE.startsWith("link-") ||
+  SCENE === "share-keys" ||
   SCENE === "hosts-team";
+/** A member's view of the team vault (not an admin's): vault-settings-member, members-member. */
+const MEMBER = SCENE.endsWith("-member");
 // Task 12: the personal vault's remote (M3PersonalRemote2): set in the after-setup menu and the remove confirm.
 const PERSONAL_REMOTE =
   SCENE === "remote-menu-set" || SCENE === "remote-confirm" ? "git@git.example.com:you/hopkeel-personal.git" : null;
@@ -589,16 +596,13 @@ const TEAM = {
   id: "t1",
   name: "Platform team",
   remote: "git@git.example.com:platform/hopkeel-vault.git",
-  role: SCENE.includes("member") ? "member" : "admin",
-  state: SCENE.startsWith("sync-")
-    ? SYNC_NOW?.[0]
-    : SCENE.includes("member")
-      ? { type: "Paused" }
-      : { type: "UpToDate" },
+  role: MEMBER || SCENE.startsWith("join-") ? "member" : "admin",
+  state: SCENE.startsWith("sync-") ? SYNC_NOW?.[0] : MEMBER ? { type: "Paused" } : { type: "UpToDate" },
   attention: SCENE.startsWith("sync-") ? (SYNC_NOW?.[1] ?? null) : null,
   unverified: 2,
   conflicts: 0,
-  read_only: false,
+  read_only: SCENE.startsWith("join-"),
+  joining: SCENE === "join-waiting" ? "waiting" : SCENE === "join-declined" ? "declined" : null,
 };
 const FIRST_USE = {
   vault_id: "t2",
@@ -711,12 +715,115 @@ const V_RESULTS: Record<string, unknown> = {
     name: "Platform team",
     url: TEAM.remote,
     auth: { type: "Identity", value: "i-git" },
-    ca_pem: SCENE.includes("member") ? "-----BEGIN CERTIFICATE-----" : null,
-    paused: SCENE.includes("member"),
-    can_rename: !SCENE.includes("member"),
+    ca_pem: MEMBER ? "-----BEGIN CERTIFICATE-----" : null,
+    paused: MEMBER,
+    can_rename: !MEMBER,
     format: "version 1",
   },
 };
+// Task 14b: Members & access (M3Members), the invite and join (M3Invite), Share my keys, the hopkeel:// confirms.
+const FP = {
+  priya: "SHA256:4dQk 9Fz2 mT7e Lw0a",
+  you: "SHA256:a9Tm Wq4L 7yKd zE1s",
+  marco: "SHA256:Pq6s Jd0w 3nLx Bv7r",
+  desk: "SHA256:Lk2P 0vNa 8sGe qW5c",
+};
+const member = (
+  id: string,
+  name: string,
+  role: string,
+  devices: number,
+  fingerprint: string,
+  rules: unknown[] = [],
+) => ({
+  id,
+  name,
+  role,
+  you: id === "m-you",
+  devices,
+  fingerprint,
+  rules,
+});
+const MARCO_RULES = [
+  { area: "prod/", level: "viewer" },
+  { area: "staging/", level: "editor" },
+];
+// The boards' Add person and Invite… frames show the list before Marco is in it.
+const WITH_MARCO = !["members-add", "members-invite", "members-invite-created"].includes(SCENE);
+const MARCO_BUNDLE = {
+  name: "Marco",
+  devices: [{ name: "marco-laptop", fingerprint: FP.marco }],
+  fingerprint: FP.marco,
+  recovery: "SHA256:Rc7v Hn2q 9pXe 4LmT",
+};
+const INVITE_TEXT =
+  "hopkeel://join?v=1&url=git%40git.example.com%3Aplatform%2Fhopkeel-vault.git&admin=SHA256%3A4dQk9Fz2mT7eLw0a&code=K7F4QX92MT";
+const M_RESULTS: Record<string, unknown> = {
+  list_members: {
+    members: [
+      member("m-priya", "Priya", "admin", 2, FP.priya),
+      member("m-you", "You", MEMBER ? "member" : "admin", 2, FP.you, MEMBER ? MARCO_RULES : []),
+      ...(WITH_MARCO
+        ? [
+            member(
+              "m-marco",
+              "Marco",
+              "member",
+              1,
+              FP.marco,
+              SCENE === "members-edit" ? MARCO_RULES.slice(0, 1) : MARCO_RULES,
+            ),
+          ]
+        : []),
+    ],
+    can_edit: !MEMBER,
+    access_toml: '[[grant]]\nperson = "m-marco"\narea = "prod/"\nlevel = "viewer"\n',
+  },
+  list_invites:
+    SCENE === "approve-confirm"
+      ? [{ id: "i1", vault_id: "t1", rules: MARCO_RULES, created: 0, expires: 0, state: "pending", requests: [] }]
+      : [],
+  preview_access: { secrets: SCENE.startsWith("approve-") ? 46 : 12 },
+  preview_remove: {
+    secrets: 31,
+    rotate: [
+      ["prod-ro", "password"],
+      ["staging-deploy", "SSH key"],
+      ["stg-db", "password"],
+      ["stg-cache", "password"],
+      ["ci-runner", "SSH key"],
+      ["grafana", "password"],
+    ].map(([label, kind], i) => ({ secret: `s${i}`, label, kind })),
+  },
+  read_key_bundle: MARCO_BUNDLE,
+  "plugin:dialog|open": "/home/you/Downloads/marco.hopkeel-keys",
+  create_invite: { id: "i1", code: "K7F4Q-X92MT", text: INVITE_TEXT, expires: 1_764_200_000 },
+  read_invite: { url: "git@git.example.com:platform/hopkeel-vault.git", admin: FP.priya, ca: false },
+  my_keys: {
+    name: "Marco",
+    devices: [
+      { name: "marco-laptop", fingerprint: FP.marco },
+      { name: "marco-desktop", fingerprint: FP.desk },
+    ],
+    fingerprint: FP.marco,
+    recovery: "SHA256:Rc7v Hn2q 9pXe 4LmT",
+  },
+  pending_deep_link:
+    SCENE === "link-connect"
+      ? {
+          type: "Connect",
+          vault_id: "t1",
+          host_id: "h-team-api",
+          label: "prod-db",
+          vault: "Platform team",
+          target: "deploy@10.0.4.20",
+          via: "bastion-eu",
+        }
+      : SCENE === "link-nohost"
+        ? { type: "Notice", message: "No host with this link in your vaults" }
+        : null,
+};
+export const VISUAL_INVITE_TEXT = INVITE_TEXT;
 const appError = (kind: string, message: string) => Promise.reject({ kind, message, details: null });
 
 mockWindows("main");
@@ -775,6 +882,11 @@ mockIPC(
             secrets: 4,
           };
       }
+      if (cmd === "join_vault")
+        return SCENE === "join-mismatch"
+          ? appError("PinMismatch", "this vault was not created by the admin who sent the invite")
+          : TEAM;
+      if (cmd in M_RESULTS) return M_RESULTS[cmd];
       if (cmd in V_RESULTS) return V_RESULTS[cmd];
     }
     if (M2 && cmd in M2_RESULTS) return M2_RESULTS[cmd];

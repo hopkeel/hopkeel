@@ -188,6 +188,10 @@
 .ni.btns .nm {
   min-height: 24px;
 }
+/* A long source line ends before the actions beside it, never under them. */
+.nm {
+  overflow: hidden;
+}
 .nmp {
   display: inline-flex;
   gap: 6px;

@@ -6,6 +6,8 @@ export type NoticeAction = {
   label: string;
   icon?: "retry" | "play";
   primary?: boolean;
+  /** It opens a dialog (a confirm): the panel closes first so the dialog is on top. */
+  dialog?: boolean;
   run: () => void;
 };
 /** One thing the app wants to tell the person. `action`: waits for an answer (pinned, counted, never dismissed);

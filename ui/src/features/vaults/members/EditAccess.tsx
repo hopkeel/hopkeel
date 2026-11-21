@@ -104,7 +104,7 @@ function Form({
         </p>
       )}
       <SecCard title="Role in this vault">
-        <div className="seg" role="radiogroup" aria-label="Role in this vault">
+        <div className="seg m-role" role="radiogroup" aria-label="Role in this vault">
           {(["member", "admin"] as const).map((r) => (
             <button key={r} type="button" role="radio" aria-checked={role === r} onClick={() => setRole(r)}>
               {r === "member" ? "Member" : "Admin"}

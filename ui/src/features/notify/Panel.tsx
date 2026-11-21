@@ -157,7 +157,14 @@ function Row({ n, now, close }: { n: Notice; now: number; close: () => void }) {
                 }}
               />
             ) : (
-              <button key={a.label} className={a.primary ? "tb pri" : "tb"} onClick={a.run}>
+              <button
+                key={a.label}
+                className={a.primary ? "tb pri" : "tb"}
+                onClick={() => {
+                  if (a.dialog) close();
+                  a.run();
+                }}
+              >
                 {a.label}
               </button>
             ),
