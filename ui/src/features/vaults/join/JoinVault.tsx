@@ -3,7 +3,7 @@ import { commands, type BundleDeviceDto, type InviteSummaryDto } from "../../../
 import { isAppError } from "../../../app/guards";
 import { Icon } from "../../../app/icons";
 import { errText, useHosts } from "../../../state/hosts";
-import { requestEditor } from "../../../state/ui";
+import { requestEditor, showEditor, useUi } from "../../../state/ui";
 import { BlockedHint, Flyover, SecCard } from "../../hosts/common";
 import { SignIn, effectiveChoice, signInGap, toAuth, type SignInValue } from "../SignIn";
 import { openVault } from "../store";
@@ -21,7 +21,9 @@ let follow: string | null = null;
 export function openJoin(o: { text?: string; vaultId?: string } = {}) {
   prefill = o.text ?? null;
   follow = o.vaultId ?? null;
-  requestEditor({ kind: "join" });
+  // Already open (a second link, or Show join): remount it so it takes the new text or vault.
+  if (useUi.getState().editor?.kind === "join") showEditor({ kind: "join" });
+  else requestEditor({ kind: "join" });
 }
 
 const PAUSE_MS = 250;

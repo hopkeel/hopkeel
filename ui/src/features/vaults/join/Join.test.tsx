@@ -30,6 +30,7 @@ vi.mock("../../../bindings", () => ({
 }));
 import { commands } from "../../../bindings";
 import { useHosts } from "../../../state/hosts";
+import { useUi } from "../../../state/ui";
 import { Panel } from "../../notify/Panel";
 import { useNotices } from "../../notify/store";
 import { JoinHost, onJoin } from "./JoinHost";
@@ -213,4 +214,30 @@ it("pending_requests_are_seeded_from_invites_once_unlocked", async () => {
   ]);
   render(<JoinHost />);
   await waitFor(() => expect(useNotices.getState().items[0]?.title).toBe("Marco wants to join Platform team"));
+});
+
+it("join_cards_leave_on_lock_and_a_reraised_request_shows_its_new_bundle", () => {
+  const { unmount } = render(<JoinHost />);
+  const req = { type: "Request", vault_id: "t1", vault_name: "Platform team", invite_id: "i1", request: REQ } as const;
+  act(() => onJoin(req));
+  // The same ref raised again with another bundle: the card (and what Approve sends) is the new one.
+  act(() =>
+    onJoin({ ...req, request: { ...REQ, digest: "d2", devices: [{ name: "eve-pc", fingerprint: "SHA256:Ev3" }] } }),
+  );
+  const items = useNotices.getState().items;
+  expect(items).toHaveLength(1);
+  expect(items[0]?.source).toContain("eve-pc");
+  unmount();
+  expect(useNotices.getState().items).toHaveLength(0);
+});
+
+it("a_second_join_link_while_join_is_open_takes_the_new_text", () => {
+  useUi.setState({ editor: null });
+  openJoin({ text: TEXT });
+  const seq = useUi.getState().editorSeq;
+  openJoin({ text: `${TEXT}2` });
+  expect(useUi.getState().editor).toEqual({ kind: "join" });
+  expect(useUi.getState().editorSeq).toBeGreaterThan(seq);
+  render(<JoinVault onClose={vi.fn()} />);
+  expect(screen.getByRole("textbox", { name: "Invite" })).toHaveValue(`${TEXT}2`);
 });

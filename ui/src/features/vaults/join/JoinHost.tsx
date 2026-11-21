@@ -4,7 +4,7 @@ import { create } from "zustand";
 import { JOIN_EVENT, commands, type AccessRuleDto, type JoinEvent, type JoinRequestDto } from "../../../bindings";
 import { errText, useHosts } from "../../../state/hosts";
 import { Confirm } from "../../hosts/common";
-import { brief, notify } from "../../notify/store";
+import { brief, notify, useNotices } from "../../notify/store";
 import { bumpMembers } from "../members/Members";
 import { LEVELS, PlanNote, granted } from "../members/rules";
 import "../members/members.css";
@@ -26,6 +26,9 @@ const shortFp = (fp: string) => {
 function post(a: Asked) {
   const r = a.request;
   const dev = r.devices[0];
+  // Re-raised (after a lock, or the same ref with another bundle): the card shows this request, never an older one.
+  const old = notify.find(key(r.request_id));
+  if (old) notify.resolve(old);
   notify.post({
     key: key(r.request_id),
     kind: "action",
@@ -127,7 +130,14 @@ export function JoinHost() {
   useEffect(() => {
     if (loaded) void seed();
   }, [loaded]);
-  useEffect(() => () => useJoinAsk.setState({ ask: null }), []);
+  // Locked (unmounted): Rust drops what it held and raises it again later, so no card outlives this host.
+  useEffect(
+    () => () => {
+      useJoinAsk.setState({ ask: null });
+      for (const n of useNotices.getState().items) if (n.key?.startsWith("join:")) notify.resolve(n.id);
+    },
+    [],
+  );
   const close = () => useJoinAsk.setState({ ask: null });
   if (!ask) return null;
   return ask.kind === "approve" ? (

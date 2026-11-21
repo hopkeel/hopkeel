@@ -847,7 +847,18 @@ fn previews_count_and_list_without_committing() {
             .collect::<Vec<_>>(),
         [("db-admin", "password")]
     );
-    // And it matches what the removal itself reports.
-    let (_, done) = t.v.remove_person(t.ana.ks.person(), &|_, _| {}).unwrap();
+    // And it matches what the removal itself re-seals and reports.
+    let (paths, done) = t.v.remove_person(t.ana.ks.person(), &|_, _| {}).unwrap();
     assert_eq!(done, rotate);
+    assert_eq!(secrets_in(&paths), n);
+    // The count a Save shows is what the save then re-seals.
+    let shown = t.v.preview_access(marco, Role::Member, &prod).unwrap();
+    let paths =
+        t.v.edit_access(t.marco.ks.person(), Role::Member, &prod, &|_, _| {})
+            .unwrap();
+    assert_eq!(secrets_in(&paths), shown);
+}
+
+fn secrets_in(paths: &[PathBuf]) -> u32 {
+    u32::try_from(paths.iter().filter(|p| p.starts_with("secrets")).count()).unwrap()
 }
