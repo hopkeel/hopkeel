@@ -44,6 +44,7 @@ const ev = (phase: ReencryptEvent["phase"], over: Partial<ReencryptEvent> = {}):
     return { secret: `s${i}`, label, kind };
   }),
   queued: false,
+  recovered: false,
   phase,
   ...over,
 });
@@ -131,4 +132,15 @@ it("reencrypt_card_progress_done_failed", async () => {
   expect(useNotices.getState().items.find((n) => n.kind === "action")?.title).toBe(
     "Re-encryption not pushed in the vault",
   );
+
+  // An interrupted re-encryption's changes were put back: a notice, and no empty card.
+  useNotices.setState({ items: [] });
+  act(() => useReencrypt.setState({ byVault: {} }));
+  act(() =>
+    onReencrypt(ev({ phase: "done", at: 2 }, { subject: "", secrets: 0, rotate: [], queued: true, recovered: true })),
+  );
+  expect(screen.queryByRole("region", { name: "Re-encryption" })).toBeNull();
+  expect(useNotices.getState().items.map((n) => n.title)).toEqual([
+    "Recovered your unsynced changes after an interrupted re-encryption",
+  ]);
 });

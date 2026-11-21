@@ -178,7 +178,16 @@ function reencrypt(scene: string): Scene {
             reason: "The remote moved on: Priya pushed 2 changes at 18:03. Nothing was lost.",
           };
   return tab("overview", (ready) => {
-    onReencrypt({ vault_id: "t1", subject: "old-laptop", secrets: 42, people: 3, rotate, queued: false, phase });
+    onReencrypt({
+      vault_id: "t1",
+      subject: "old-laptop",
+      secrets: 42,
+      people: 3,
+      rotate,
+      queued: false,
+      recovered: false,
+      phase,
+    });
     when(".v-re", () => settled(ready));
   });
 }

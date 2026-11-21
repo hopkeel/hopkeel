@@ -718,6 +718,8 @@ export type ReencryptEvent = {
 	rotate: RotateItemDto[],
 	/**  This device's queued local changes were re-sealed before their push. */
 	queued: boolean,
+	/**  Unsynced changes an interrupted re-encryption had set aside were put back first. */
+	recovered: boolean,
 	phase: ReencryptPhase,
 };
 

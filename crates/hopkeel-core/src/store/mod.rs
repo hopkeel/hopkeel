@@ -69,6 +69,8 @@ pub trait VaultStore: Send {
 
     /// Named pointers (git: full ref names such as `refs/hopkeel/x`).
     fn get_ref(&self, name: &str) -> Result<Option<ChangeId>>;
+    /// Every ref whose full name starts with `prefix`, sorted by name.
+    fn refs_under(&self, prefix: &str) -> Result<Vec<(String, ChangeId)>>;
     /// Point `name` at `to`; `None` deletes it.
     fn set_ref(&mut self, name: &str, to: Option<&ChangeId>) -> Result<()>;
 }

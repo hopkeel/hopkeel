@@ -304,6 +304,12 @@ pub struct Vault {
     trusted: Option<Policy>,
     /// What each secret blob written in the pending change is sealed to (recipient texts).
     sealed: BTreeMap<EntityId, std::collections::BTreeSet<String>>,
+    /// Queued changes an interrupted re-encryption left aside were put back (see
+    /// `reseal::SQUASHING`); the next sync round reports it once.
+    recovered: bool,
+    /// Tests: stop a squash right after the branch moved, as a crash would.
+    #[cfg(test)]
+    crash_after_reset: bool,
 }
 
 fn refuse_in<T: Entity>(
@@ -456,9 +462,21 @@ impl Vault {
             writes: 0,
             trusted: None,
             sealed: BTreeMap::new(),
+            recovered: false,
+            #[cfg(test)]
+            crash_after_reset: false,
         };
         v.refresh_policy();
         v.check_refs();
+        // An interrupted re-encryption's queued changes come back before anything else runs.
+        if v.signer.is_some() && !v.guard.read_only && v.repo.is_some() {
+            if let Err(e) = v.recover_squash() {
+                v.errors.push(LoadError {
+                    path: PathBuf::from(".git"),
+                    reason: format!("could not put back unsynced changes after an interrupted re-encryption: {e}"),
+                });
+            }
+        }
         Ok(v)
     }
 

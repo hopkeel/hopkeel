@@ -69,6 +69,8 @@ pub struct SyncOutcome {
     pub resealed: Vec<crate::policy::RotateItem>,
     /// The queued changes needed a re-seal this device can't make: nothing was pushed.
     pub reseal_refused: bool,
+    /// Unsynced changes an interrupted re-encryption had set aside were put back.
+    pub recovered: bool,
 }
 
 impl SyncOutcome {
@@ -81,6 +83,7 @@ impl SyncOutcome {
             pushed: 0,
             resealed: vec![],
             reseal_refused: false,
+            recovered: false,
         }
     }
 }
@@ -321,10 +324,12 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
                 let count = queued(v.git_mut()?, Some(&tip))?;
                 out.state = SyncState::LocalChangesRefused { count, reason };
                 out.reseal_refused = true;
+                out.recovered = v.take_recovered();
                 return Ok(out);
             }
             Err(e) => return Err(e),
         }
+        out.recovered = v.take_recovered();
         match push_own(v, p, trust, &tip)? {
             Pushed::Count(n) => out.pushed = n,
             Pushed::Refused(count, reason) => {

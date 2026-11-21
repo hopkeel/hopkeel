@@ -466,6 +466,18 @@ impl VaultStore for GitStore {
         Ok(())
     }
 
+    fn refs_under(&self, prefix: &str) -> Result<Vec<(String, ChangeId)>> {
+        let mut out = vec![];
+        for r in self.repo.references_glob(&format!("{prefix}*"))? {
+            let r = r?;
+            if let Ok(name) = r.name() {
+                out.push((name.to_owned(), cid(r.peel_to_commit()?.id())));
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
     fn get_ref(&self, name: &str) -> Result<Option<ChangeId>> {
         match self.repo.find_reference(name) {
             Ok(r) => Ok(Some(cid(r.peel_to_commit()?.id()))),

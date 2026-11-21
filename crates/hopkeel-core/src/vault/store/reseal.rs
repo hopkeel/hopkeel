@@ -12,13 +12,16 @@ use super::{prune_empty_dirs, Vault};
 use crate::change::Signer;
 use crate::model::EntityId;
 use crate::policy::{creator_of, may_write, Policy, Role, RotateItem};
-use crate::policy::{secret_of, Readers};
+use crate::policy::{secret_of, Readers, Tree};
 use crate::store::{ChangeId, VaultStore};
 use crate::vault::paths::{HOSTS_DIR, IDENTITIES_DIR, KEYS_DIR, SECRETS_DIR};
 use crate::verify::At;
 use crate::{CoreError, Result};
 
 type Keys = BTreeMap<String, age::x25519::Recipient>;
+
+/// Where a squash keeps the queued changes it is replacing, one stamped ref each, until done.
+pub(crate) const SQUASHING: &str = "refs/hopkeel/squashing/";
 
 /// One blob to rewrite: where, the new ciphertext, and what it is sealed to.
 struct Resealed {
@@ -265,7 +268,9 @@ impl Vault {
             };
             let before: BTreeSet<String> = match (self.sealed.get(&id), befores) {
                 (Some(s), _) => s.clone(),
-                (None, _) if written.contains(&rel) => BTreeSet::new(),
+                (None, _) if written.contains(&rel) && self.differs_from_head(&path)? => {
+                    BTreeSet::new()
+                }
                 (None, Some(b)) => match b.get(&path).and_then(|c| readers.get(c)) {
                     Some(r) => names(&r.keys(&r.people(id, &mut creator)?)),
                     None => BTreeSet::new(),
@@ -366,6 +371,16 @@ impl Vault {
         )
     }
 
+    /// The working tree's `path` is not what HEAD has.
+    fn differs_from_head(&self, path: &str) -> Result<bool> {
+        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let at_head = match repo.head()? {
+            Some(h) => repo.read_at(&h, path)?,
+            None => None,
+        };
+        Ok(Tree::read(self, path)? != at_head)
+    }
+
     /// Every `secrets/*.age` in the working tree, vault-relative.
     fn list_secrets(&self) -> Result<Vec<String>> {
         let dir = self.guard.root.join(SECRETS_DIR);
@@ -437,6 +452,7 @@ impl Vault {
         if self.guard.read_only {
             return Ok(vec![]);
         }
+        self.recover_squash()?;
         let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
         let Some(head) = repo.head()? else {
             return Ok(vec![]);
@@ -511,41 +527,57 @@ impl Vault {
         Ok(false)
     }
 
-    /// Replace the queued changes on top of `trusted` with one signed change holding the working
-    /// tree (with `resealed` written but not committed). The old head is kept under a ref until
-    /// that change is made; on failure the branch goes back to it.
+    /// Replace the queued changes on top of `trusted` with one signed change: their content as
+    /// HEAD has it, plus the `resealed` blobs (written, not committed). Nothing else in the
+    /// working tree rides along. The old head is kept under a stamped `SQUASHING` ref first and
+    /// the ref is deleted only once the change is made or the branch is back on the old head;
+    /// anything else (a crash) leaves it for `recover_squash`.
     fn squash_onto(
         &mut self,
         trusted: &ChangeId,
         resealed: &[PathBuf],
         count: usize,
     ) -> Result<()> {
-        const KEEP: &str = "refs/hopkeel/squashing";
-        let repo = self.git_mut()?;
+        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
         let head = repo
             .head()?
             .ok_or_else(|| CoreError::Internal("no local head to squash".into()))?;
+        let fresh: BTreeSet<String> = resealed
+            .iter()
+            .map(|p| p.to_string_lossy().replace('\\', "/"))
+            .collect();
         let mut paths: BTreeSet<String> = repo
             .changed_paths(Some(trusted), &head)?
             .into_iter()
             .collect();
-        paths.extend(
-            resealed
-                .iter()
-                .map(|p| p.to_string_lossy().replace('\\', "/")),
-        );
+        paths.extend(fresh.iter().cloned());
         let mut files = vec![];
         for p in paths {
             let rel = PathBuf::from(&p);
-            match self.guard.read(&rel) {
-                Ok(b) => files.push((rel, Some(b))),
-                Err(CoreError::NotFound(_)) => files.push((rel, None)),
-                Err(e) => return Err(e),
-            }
+            let bytes = if fresh.contains(&p) {
+                Some(self.guard.read(&rel)?)
+            } else {
+                repo.read_at(&head, &p)?
+            };
+            files.push((rel, bytes));
+        }
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default();
+        let mut name = format!("{SQUASHING}{stamp}");
+        let mut i = 1;
+        while repo.get_ref(&name)?.is_some() {
+            name = format!("{SQUASHING}{stamp}-{i}");
+            i += 1;
         }
         let repo = self.git_mut()?;
-        repo.set_ref(KEEP, Some(&head))?;
+        repo.set_ref(&name, Some(&head))?;
         repo.reset_to(trusted)?;
+        #[cfg(test)]
+        if self.crash_after_reset {
+            return Err(CoreError::Internal("injected crash".into()));
+        }
         let res = (|| -> Result<ChangeId> {
             for (rel, b) in &files {
                 match b {
@@ -563,13 +595,166 @@ impl Vault {
             )
         })();
         self.sealed.clear();
-        let repo = self.git_mut()?;
-        if res.is_err() {
-            let _ = repo.reset_to(&head);
+        let settled = match &res {
+            Ok(_) => true,
+            Err(_) => self.git_mut().and_then(|r| r.reset_to(&head)).is_ok(),
+        };
+        if settled {
+            if let Ok(r) = self.git_mut() {
+                let _ = r.set_ref(&name, None);
+            }
         }
-        let _ = repo.set_ref(KEEP, None);
         let reloaded = self.reload();
         res?;
         reloaded
+    }
+
+    /// Put back the queued changes an interrupted squash left under a `SQUASHING` ref: the branch,
+    /// index and files go to the newest one, then every such ref is deleted. True when it did.
+    pub(super) fn recover_squash(&mut self) -> Result<bool> {
+        let repo = self.git_mut()?;
+        let left = repo.refs_under(SQUASHING)?;
+        let Some((_, to)) = left.last().cloned() else {
+            return Ok(false);
+        };
+        repo.reset_to(&to)?;
+        for (n, _) in &left {
+            repo.set_ref(n, None)?;
+        }
+        self.sealed.clear();
+        self.recovered = true;
+        self.reload()?;
+        Ok(true)
+    }
+
+    /// Whether queued changes were put back after an interrupted re-encryption since the last
+    /// call ("Recovered your unsynced changes after an interrupted re-encryption").
+    pub fn take_recovered(&mut self) -> bool {
+        std::mem::take(&mut self.recovered)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use secrecy::SecretString;
+
+    use super::*;
+    use crate::crypto::KeyStore;
+    use crate::model::{FolderPath, Host, Proxy, ProxyKind};
+    use crate::policy::{Device, Grant, Level, Member};
+
+    fn keys(name: &str) -> (tempfile::TempDir, Arc<KeyStore>) {
+        let d = tempfile::TempDir::new().unwrap();
+        let (ks, _) =
+            KeyStore::create_with_work_factor(d.path(), &SecretString::from("p"), name, 1).unwrap();
+        (d, Arc::new(ks))
+    }
+
+    fn proxied(v: &mut Vault, label: &str, to: &[age::x25519::Recipient]) {
+        v.batch(
+            |_| format!("add {label}"),
+            |v| {
+                let (s, _) = v.put_secret(SecretString::from("pw"), to)?;
+                let h = Host {
+                    detect_os: None,
+                    agent_forward: None,
+                    totp: None,
+                    id: EntityId::new(),
+                    slug: String::new(),
+                    label: label.into(),
+                    hostname: "h.example.com".into(),
+                    port: None,
+                    username: None,
+                    identity: None,
+                    no_identity: false,
+                    proxy: Some(Proxy {
+                        kind: ProxyKind::Socks5,
+                        host: "p.example.com".into(),
+                        port: 1080,
+                        username: None,
+                        password: Some(s),
+                    }),
+                    no_proxy: false,
+                    jump: None,
+                    env: Default::default(),
+                    startup_snippet: None,
+                    tags: vec![],
+                    terminal: None,
+                };
+                v.put_host(&FolderPath::new(vec!["prod".into()])?, h)
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_squash_puts_the_queued_changes_back_at_open() {
+        let (_kp, priya) = keys("priya");
+        let (_ka, ana) = keys("ana");
+        let d = tempfile::TempDir::new().unwrap();
+        let mut v =
+            Vault::create_team(d.path(), "team", priya.clone(), &priya.recovery_recipient())
+                .unwrap();
+        v.put_members(&Member {
+            id: ana.person(),
+            slug: "ana".into(),
+            name: "Ana".into(),
+            role: Role::Member,
+            recovery: ana.recovery_recipient().to_string(),
+            devices: vec![Device {
+                id: ana.device_id(),
+                name: "ana".into(),
+                age: ana.device_recipient().to_string(),
+                ssh: ana.signing_public_key().to_openssh().unwrap(),
+                added: 1,
+                added_by: None,
+            }],
+        })
+        .unwrap();
+        v.put_access(&[Grant {
+            person: ana.person(),
+            area: "prod/".into(),
+            level: Level::Viewer,
+        }])
+        .unwrap();
+        let to = [priya.device_recipient()];
+        proxied(&mut v, "Web", &to);
+        let trusted = v.store().unwrap().head().unwrap().unwrap();
+        // Queued: a host whose secret is sealed to Ana, then Ana's removal.
+        proxied(&mut v, "Cache", &to);
+        v.remove_member(ana.person()).unwrap();
+        let queued = v.store().unwrap().head().unwrap().unwrap();
+
+        v.crash_after_reset = true;
+        assert!(v.reseal_queued(&trusted).is_err());
+        let st = v.store().unwrap();
+        assert_eq!(
+            st.head().unwrap(),
+            Some(trusted.clone()),
+            "the branch had moved"
+        );
+        assert_eq!(st.refs_under(SQUASHING).unwrap().len(), 1);
+        drop(v);
+
+        let signer: Arc<dyn Signer + Send + Sync> = priya.clone();
+        let mut v = Vault::open(d.path(), Some(signer)).unwrap();
+        let st = v.store().unwrap();
+        assert_eq!(st.head().unwrap(), Some(queued.clone()));
+        assert!(st.refs_under(SQUASHING).unwrap().is_empty());
+        assert!(
+            v.hosts().any(|(_, h)| h.label == "Cache"),
+            "files are back too"
+        );
+        assert!(v.take_recovered());
+        assert!(!v.take_recovered(), "reported once");
+
+        // The next try squashes, and leaves no ref behind.
+        v.reseal_queued(&trusted).unwrap();
+        let st = v.store().unwrap();
+        let head = st.head().unwrap().unwrap();
+        assert_eq!(st.range(Some(&trusted), &head).unwrap().len(), 1);
+        assert!(st.refs_under(SQUASHING).unwrap().is_empty());
     }
 }

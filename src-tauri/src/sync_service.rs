@@ -352,10 +352,16 @@ pub async fn round(
         emitter.sync(&e);
     }
     if let Ok(r) = &res {
-        if let Some(e) =
-            s.reencrypts
-                .after_round(id, &r.state, &r.resealed, r.reseal_refused, now_secs())
-        {
+        if let Some(e) = s.reencrypts.after_round(
+            id,
+            &r.state,
+            &crate::commands::members::RoundReseal {
+                resealed: &r.resealed,
+                refused: r.reseal_refused,
+                recovered: r.recovered,
+            },
+            now_secs(),
+        ) {
             emitter.reencrypt(&e);
         }
     }

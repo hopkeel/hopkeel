@@ -1802,6 +1802,7 @@ impl AppState {
             applied: n(out.applied.len()),
             resealed: out.resealed.iter().map(Into::into).collect(),
             reseal_refused: out.reseal_refused,
+            recovered: out.recovered,
         })
     }
 }
@@ -1984,6 +1985,8 @@ pub(crate) struct Round {
     pub resealed: Vec<super::members::RotateItemDto>,
     /// The queued changes needed a re-seal this device can't make.
     pub reseal_refused: bool,
+    /// Unsynced changes an interrupted re-encryption set aside were put back.
+    pub recovered: bool,
 }
 
 impl Round {
@@ -1993,6 +1996,7 @@ impl Round {
             applied: 0,
             resealed: vec![],
             reseal_refused: false,
+            recovered: false,
         }
     }
 }
@@ -3372,6 +3376,7 @@ pub(crate) mod tests {
         let out = engine::SyncOutcome {
             resealed: vec![],
             reseal_refused: false,
+            recovered: false,
             state: SyncState::WaitingForReview { unverified: 1 },
             applied: vec![],
             unverified: vec![],

@@ -1797,8 +1797,12 @@ mod team {
 
     /// Marco rewrites a secret (still sealed to Ana) while Priya removes Ana: the conflict keeps
     /// theirs, his queued version never goes out, and resolving "Mine" re-seals it.
-    pub fn resolve_mine_after_removal_reseals(w: Where, rt: tokio::runtime::Handle) {
-        let (mut priya, mut marco) = team(&w, &rt);
+    /// Marco's secret conflict after Priya removed Ana: (priya, marco, ana, secret, path, trusted).
+    fn conflicted_secret(
+        w: &Where,
+        rt: &tokio::runtime::Handle,
+    ) -> (Peer, Peer, Dev, EntityId, String, ChangeId) {
+        let (mut priya, mut marco) = team(w, rt);
         let ana = dev("ana-laptop");
         priya
             .vault
@@ -1868,6 +1872,11 @@ mod team {
         assert_eq!(marco.remote_tip().unwrap(), marco.head());
         assert_eq!(marco.head(), trusted);
 
+        (priya, marco, ana, s, path, trusted)
+    }
+
+    pub fn resolve_mine_after_removal_reseals(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco, ana, s, path, trusted) = conflicted_secret(&w, &rt);
         // Mine: his saved value, re-sealed for the current members in the resolving change.
         resolve(
             &mut marco.vault,
@@ -1895,6 +1904,25 @@ mod team {
         assert_eq!(
             open_at(&priya, &priya.head(), s, priya.dev.ks.device_identity()).as_deref(),
             Some("m-pw")
+        );
+    }
+
+    /// "Theirs" keeps the trusted version as is: no change, nothing to re-seal.
+    pub fn resolve_theirs_after_removal_makes_no_change(w: Where, rt: tokio::runtime::Handle) {
+        let (_priya, mut marco, _ana, _s, path, trusted) = conflicted_secret(&w, &rt);
+        resolve(
+            &mut marco.vault,
+            &marco.conflicts,
+            &path,
+            &[(vec![], Choice::Theirs)],
+        )
+        .unwrap();
+        assert_eq!(marco.head(), trusted);
+        let o = marco.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 0),
+            "{o:?}"
         );
     }
 
@@ -2110,6 +2138,10 @@ scenario!(
 scenario!(
     resolve_mine_after_removal_reseals,
     resolve_mine_after_removal_reseals_on_gitea
+);
+scenario!(
+    resolve_theirs_after_removal_makes_no_change,
+    resolve_theirs_after_removal_makes_no_change_on_gitea
 );
 scenario!(
     member_added_then_removed_round_trip,

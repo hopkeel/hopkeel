@@ -18,12 +18,22 @@ export const peopleText = (n: number) => plural(n, "person", "people");
 /** Keeps the card's event, and raises the notification: a notice when done, an action item (Retry) when not pushed. */
 export function onReencrypt(ev: ReencryptEvent) {
   const id = ev.vault_id;
-  useReencrypt.setState((s) => ({ byVault: { ...s.byVault, [id]: ev } }));
+  // A round that only put changes back (nothing re-sealed) has no card of its own.
+  const empty = ev.phase.phase === "done" && ev.secrets === 0;
+  if (!empty) useReencrypt.setState((s) => ({ byVault: { ...s.byVault, [id]: ev } }));
   const name = useHosts.getState().vaults.find((v) => v.id === id)?.name ?? "the vault";
   const failedKey = `reencrypt-failed:${id}`;
   const base = { source: name, glyph: "lock", link: { vault: { id, section: "overview" } } } as const;
   const place = `${name} › Overview`;
-  if (ev.phase.phase === "done") {
+  if (ev.recovered)
+    notify.post({
+      ...base,
+      kind: "notice",
+      title: "Recovered your unsynced changes after an interrupted re-encryption",
+      place,
+      actions: [],
+    });
+  if (ev.phase.phase === "done" && !empty) {
     const old = notify.find(failedKey);
     if (old) notify.resolve(old);
     const what = ev.queued

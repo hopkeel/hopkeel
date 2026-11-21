@@ -64,7 +64,19 @@ pub struct ReencryptEvent {
     pub rotate: Vec<RotateItemDto>,
     /// This device's queued local changes were re-sealed before their push.
     pub queued: bool,
+    /// Unsynced changes an interrupted re-encryption had set aside were put back first.
+    pub recovered: bool,
     pub phase: ReencryptPhase,
+}
+
+/// What a sync round did about re-encryption itself.
+pub struct RoundReseal<'a> {
+    /// Re-sealed before its push (the rotation list).
+    pub resealed: &'a [RotateItemDto],
+    /// A needed re-seal this device can't make: nothing pushed.
+    pub refused: bool,
+    /// Unsynced changes an interrupted re-encryption had set aside were put back.
+    pub recovered: bool,
 }
 
 /// Re-encryptions committed but not yet pushed, by vault: the next round of that vault reports
@@ -94,24 +106,26 @@ impl Reencrypts {
         &self,
         vault: EntityId,
         state: &SyncStateDto,
-        resealed: &[RotateItemDto],
-        refused: bool,
+        r: &RoundReseal<'_>,
         at: u32,
     ) -> Option<ReencryptEvent> {
+        let (resealed, refused) = (r.resealed, r.refused);
         let mut pending = guard(&self.0);
         let mut e = match pending.remove(&vault) {
             Some(e) => e,
-            None if !resealed.is_empty() || refused => ReencryptEvent {
+            None if !resealed.is_empty() || refused || r.recovered => ReencryptEvent {
                 vault_id: vault.to_string(),
                 subject: String::new(),
                 secrets: u32::try_from(resealed.len()).unwrap_or(u32::MAX),
                 people: 0,
                 rotate: resealed.to_vec(),
                 queued: true,
+                recovered: false,
                 phase: ReencryptPhase::Done { at },
             },
             None => return None,
         };
+        e.recovered = r.recovered;
         e.phase = match state {
             // A round left with conflicts still pushed (theirs kept, mine saved aside).
             SyncStateDto::UpToDate | SyncStateDto::Conflicts { .. } if !refused => {
@@ -174,6 +188,31 @@ pub fn progress(emitter: Arc<dyn Emitter>, base: ReencryptEvent) -> impl Fn(usiz
 mod tests {
     use super::*;
 
+    fn rr(resealed: &[RotateItemDto], refused: bool) -> RoundReseal<'_> {
+        RoundReseal {
+            resealed,
+            refused,
+            recovered: false,
+        }
+    }
+
+    #[test]
+    fn a_recovery_is_reported_once() {
+        let r = Reencrypts::default();
+        let v = EntityId::new();
+        let rec = RoundReseal {
+            resealed: &[],
+            refused: false,
+            recovered: true,
+        };
+        let e = r.after_round(v, &SyncStateDto::UpToDate, &rec, 5).unwrap();
+        assert!(e.recovered && e.secrets == 0);
+        assert_eq!(
+            r.after_round(v, &SyncStateDto::UpToDate, &rr(&[], false), 6),
+            None
+        );
+    }
+
     fn removal(v: EntityId) -> ReencryptEvent {
         ReencryptEvent {
             vault_id: v.to_string(),
@@ -186,6 +225,7 @@ mod tests {
                 kind: "SSH key".into(),
             }],
             queued: false,
+            recovered: false,
             phase: ReencryptPhase::Running {
                 done: 42,
                 total: 42,
@@ -198,7 +238,7 @@ mod tests {
         let r = Reencrypts::default();
         let v = EntityId::new();
         assert_eq!(
-            r.after_round(v, &SyncStateDto::UpToDate, &[], false, 1),
+            r.after_round(v, &SyncStateDto::UpToDate, &rr(&[], false), 1),
             None
         );
         r.record(v, removal(v));
@@ -208,8 +248,7 @@ mod tests {
                 &SyncStateDto::PushFailed {
                     reason: "remote ahead".into(),
                 },
-                &[],
-                false,
+                &rr(&[], false),
                 2,
             )
             .unwrap();
@@ -218,11 +257,11 @@ mod tests {
         );
         assert_eq!(e.rotate.len(), 1, "the rotation list stays with it");
         let e = r
-            .after_round(v, &SyncStateDto::UpToDate, &[], false, 3)
+            .after_round(v, &SyncStateDto::UpToDate, &rr(&[], false), 3)
             .unwrap();
         assert_eq!(e.phase, ReencryptPhase::Done { at: 3 });
         assert_eq!(
-            r.after_round(v, &SyncStateDto::UpToDate, &[], false, 4),
+            r.after_round(v, &SyncStateDto::UpToDate, &rr(&[], false), 4),
             None
         );
     }
@@ -233,7 +272,7 @@ mod tests {
         let v = EntityId::new();
         let items = removal(v).rotate;
         let e = r
-            .after_round(v, &SyncStateDto::UpToDate, &items, false, 9)
+            .after_round(v, &SyncStateDto::UpToDate, &rr(&items, false), 9)
             .unwrap();
         assert!(e.queued && e.subject.is_empty());
         assert_eq!(e.rotate, items, "what was re-sealed is what to rotate");
@@ -244,14 +283,14 @@ mod tests {
             reason: "Only an admin or someone who can read x can make this change".into(),
         };
         for _ in 0..2 {
-            let e = r.after_round(v, &refused, &[], true, 10).unwrap();
+            let e = r.after_round(v, &refused, &rr(&[], true), 10).unwrap();
             assert!(
                 matches!(&e.phase, ReencryptPhase::Failed { reason } if reason.contains("Only an admin")),
                 "{e:?}"
             );
         }
         assert_eq!(
-            r.after_round(v, &SyncStateDto::UpToDate, &[], false, 11),
+            r.after_round(v, &SyncStateDto::UpToDate, &rr(&[], false), 11),
             None
         );
     }
