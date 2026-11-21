@@ -21,7 +21,7 @@ mod members;
 pub use members::{access_area, DeviceChange, DeviceReplacement};
 mod recovery;
 mod reseal;
-pub use recovery::PRE_RECOVERY;
+pub use recovery::{recovery_changes, recovery_set_by, RecoveryChange, PRE_RECOVERY};
 
 const GITIGNORE: &str = ".gitignore";
 const FORMAT_VERSION: &str = "1.0";
@@ -317,6 +317,9 @@ pub struct Vault {
     /// Tests: stop a squash right after the branch moved, as a crash would.
     #[cfg(test)]
     crash_after_reset: bool,
+    /// Tests (feature `test-kdf`): the next automatic re-seal fails as an I/O error would.
+    #[cfg(feature = "test-kdf")]
+    pub(crate) fail_auto_reseal: bool,
 }
 
 fn refuse_in<T: Entity>(
@@ -473,6 +476,8 @@ impl Vault {
             kept_aside: false,
             #[cfg(test)]
             crash_after_reset: false,
+            #[cfg(feature = "test-kdf")]
+            fail_auto_reseal: false,
         };
         v.refresh_policy();
         v.check_refs();

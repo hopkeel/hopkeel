@@ -149,6 +149,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             invites::join_vault,
             devices::list_devices,
             devices::regenerate_recovery,
+            devices::pending_recovery_updates,
+            devices::retry_recovery_update,
             devices::rename_device,
             devices::revoke_device,
             devices::start_pairing,
@@ -172,6 +174,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .typ::<members::ReencryptEvent>()
         .typ::<invites::JoinEvent>()
         .typ::<devices::PairingEvent>()
+        .typ::<vaults::RecoveryChangedEvent>()
         .typ::<links::LinkEvent>()
         .constant("PROMPT_EVENT", prompt::PROMPT_EVENT)
         .constant("TUNNEL_EVENT", tunnels::TUNNEL_EVENT)
@@ -181,6 +184,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
         .constant("REENCRYPT_EVENT", members::REENCRYPT_EVENT)
         .constant("JOIN_EVENT", invites::JOIN_EVENT)
         .constant("PAIRING_EVENT", devices::PAIRING_EVENT)
+        .constant("RECOVERY_EVENT", vaults::RECOVERY_EVENT)
         .constant("LINK_EVENT", links::LINK_EVENT)
 }
 

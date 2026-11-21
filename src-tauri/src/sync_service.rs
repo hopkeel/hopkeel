@@ -287,6 +287,9 @@ fn event(
                     e.action = Some(SyncAction::Resolve);
                     format!("{} in {name}", plural(paths.len(), "conflict"))
                 }
+                SyncStateDto::HistoryRewritten if r.unrelated => {
+                    format!("{name}: {}", crate::commands::vaults::UNRELATED)
+                }
                 SyncStateDto::HistoryRewritten => {
                     format!("{name}: the remote's history was rewritten")
                 }

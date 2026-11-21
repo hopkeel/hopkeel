@@ -456,9 +456,10 @@ fn change_passphrase_keeps_recover_backup_and_removes_stale_temps() {
     assert!(!kd.path().join(".device.age.01JUNK.tmp").exists());
     assert_eq!(
         listing(kd.path()).len(),
-        4,
-        "the three key files and the backup"
+        5,
+        "the three key files, the backup and the recovered marker"
     );
+    assert!(kd.path().join("recovered.toml").exists());
 }
 
 /// The person id an old key store (no `person_id` in `device.pub.toml`) falls back to.

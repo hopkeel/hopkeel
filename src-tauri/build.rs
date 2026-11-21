@@ -132,6 +132,8 @@ const COMMANDS: &[&str] = &[
     "join_vault",
     "list_devices",
     "regenerate_recovery",
+    "pending_recovery_updates",
+    "retry_recovery_update",
     "rename_device",
     "revoke_device",
     "start_pairing",

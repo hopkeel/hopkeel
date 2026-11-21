@@ -155,3 +155,111 @@ impl Vault {
         Ok(id)
     }
 }
+
+/// A change to a person's recovery key, by whom (for the "your recovery key was changed" notice
+/// and the revoke check).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveryChange {
+    pub change: ChangeId,
+    pub device: EntityId,
+    pub device_name: String,
+    /// `SHA256:` fingerprint of the signing device's key.
+    pub fingerprint: String,
+}
+
+/// `person`'s recovery as `c` lists it.
+fn recovery_at(store: &dyn VaultStore, c: &ChangeId, person: EntityId) -> Result<Option<String>> {
+    let p = crate::policy::Policy::load(&crate::verify::At { store, at: Some(c) })?;
+    Ok(p.member(person).map(|m| m.recovery.clone()))
+}
+
+/// Who signed change `c`, as the policy at its first parent lists the device.
+fn signer_of(store: &dyn VaultStore, c: &ChangeId) -> Result<Option<RecoveryChange>> {
+    let Some(Ok(s)) = crate::change::extract(&store.message(c)?) else {
+        return Ok(None);
+    };
+    let at = store.parents(c)?.into_iter().next();
+    let p = crate::policy::Policy::load(&crate::verify::At {
+        store,
+        at: at.as_ref(),
+    })?;
+    let d = p
+        .member(s.manifest.person)
+        .and_then(|m| m.devices.iter().find(|d| d.id == s.manifest.device));
+    let fingerprint = d
+        .and_then(|d| ssh_key::PublicKey::from_openssh(&d.ssh).ok())
+        .map(|k| k.fingerprint(ssh_key::HashAlg::Sha256).to_string())
+        .unwrap_or_default();
+    Ok(Some(RecoveryChange {
+        change: c.clone(),
+        device: s.manifest.device,
+        device_name: d.map(|d| d.name.clone()).unwrap_or_default(),
+        fingerprint,
+    }))
+}
+
+/// The changes among `applied` (oldest first) that changed `person`'s recovery key against every
+/// parent (a merge carrying one side's change doesn't count again), with who signed each.
+pub fn recovery_changes(
+    store: &dyn VaultStore,
+    applied: &[ChangeId],
+    person: EntityId,
+) -> Result<Vec<RecoveryChange>> {
+    let mut out = vec![];
+    for c in applied {
+        let parents = store.parents(c)?;
+        if parents.is_empty() {
+            continue;
+        }
+        let touched = parents.iter().any(|p| {
+            store
+                .changed_paths(Some(p), c)
+                .is_ok_and(|ps| ps.iter().any(|x| x.starts_with(MEMBERS_DIR)))
+        });
+        if !touched {
+            continue;
+        }
+        let now = recovery_at(store, c, person)?;
+        if now.is_none() {
+            continue;
+        }
+        let mut changed = true;
+        for p in &parents {
+            let was = recovery_at(store, p, person)?;
+            changed &= was.is_some() && was != now;
+        }
+        if changed {
+            out.extend(signer_of(store, c)?);
+        }
+    }
+    Ok(out)
+}
+
+/// The device whose signed change last set `person`'s current recovery key at `head` (walking
+/// back while a parent already had it). None: set by a genesis anchor (the person's own key from
+/// setup or a recovery), or not found.
+pub fn recovery_set_by(
+    store: &dyn VaultStore,
+    head: &ChangeId,
+    person: EntityId,
+) -> Result<Option<EntityId>> {
+    let Some(now) = recovery_at(store, head, person)? else {
+        return Ok(None);
+    };
+    let mut c = head.clone();
+    loop {
+        let parents = store.parents(&c)?;
+        let mut next = None;
+        for p in &parents {
+            if recovery_at(store, p, person)?.as_ref() == Some(&now) {
+                next = Some(p.clone());
+                break;
+            }
+        }
+        match next {
+            Some(p) => c = p,
+            None if parents.is_empty() => return Ok(None),
+            None => return Ok(signer_of(store, &c)?.map(|r| r.device)),
+        }
+    }
+}

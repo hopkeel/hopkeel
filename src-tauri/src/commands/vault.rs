@@ -43,6 +43,18 @@ pub struct Recovered {
     pub remote_not_reached: bool,
 }
 
+/// Why recovery takes a recovery key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Accepted {
+    /// `recovery.pub` names it.
+    File,
+    /// The person's personal vault (its local branch: trusted changes and this device's own)
+    /// lists it: made on another device after this one last wrote `recovery.pub`.
+    Listed,
+    /// Neither: only if the fetched, verified personal remote head lists it.
+    AtRemoteHead,
+}
+
 /// Recovery's refusal when the personal vault lists another of this person's devices.
 const OTHER_DEVICES: &str = "Another of your devices is listed. If one still works, pair this computer from it instead; otherwise confirm none of them works.";
 
@@ -287,7 +299,12 @@ impl AppState {
         recovery_key: &SecretString,
         passphrase: &SecretString,
         no_other_device: bool,
-    ) -> Result<(EntityId, Option<crate::registry::Entry>, RecoveryKey)> {
+    ) -> Result<(
+        EntityId,
+        Option<crate::registry::Entry>,
+        RecoveryKey,
+        Accepted,
+    )> {
         if !matches!(self.app_status(), AppStatus::Locked | AppStatus::NeedsCode) {
             return Err(AppError::new(
                 "Conflict",
@@ -297,21 +314,53 @@ impl AppState {
         check_new_passphrase(passphrase)?;
         let rk = RecoveryKey::from_secret(recovery_key)
             .map_err(|_| AppError::from(CoreError::WrongRecoveryKey))?;
-        if !KeyStore::is_recovery_key(&self.paths.keys, &rk)? {
-            return Err(CoreError::WrongRecoveryKey.into());
-        }
         let vault = open_or_create(&self.paths.vault, None)?;
+        let pid = vault.id();
+        let entry = crate::registry::Registry::load(&self.paths.registry)?
+            .get(pid)
+            .cloned();
+        // The key `recovery.pub` names, or the one the person's personal vault lists (made on
+        // another device, Task 15r ruling); with a remote, the fetched trusted head decides.
+        let (_, person) = KeyStore::stored_ids(&self.paths.keys)?;
+        let accepted = if KeyStore::is_recovery_key(&self.paths.keys, &rk)? {
+            Accepted::File
+        } else if vault
+            .policy()
+            .member(person)
+            .is_some_and(|m| m.recovery == rk.recipient().to_string())
+        {
+            Accepted::Listed
+        } else if entry.is_some() {
+            Accepted::AtRemoteHead
+        } else {
+            return Err(CoreError::WrongRecoveryKey.into());
+        };
         if vault.read_only() {
             return Err(CoreError::ReadOnlyVault.into());
         }
         if !no_other_device && !self.other_devices(&vault)?.is_empty() {
             return Err(AppError::new("OtherDevices", OTHER_DEVICES));
         }
-        let pid = vault.id();
-        let entry = crate::registry::Registry::load(&self.paths.registry)?
-            .get(pid)
-            .cloned();
-        Ok((pid, entry, rk))
+        Ok((pid, entry, rk, accepted))
+    }
+
+    /// The trusted head the fetched personal remote tip verifies to under this vault's trust
+    /// (nothing changed), and the store it is read from.
+    fn fetched_head(
+        &self,
+        pid: EntityId,
+        fetched: Option<&hopkeel_core::Result<Option<ChangeId>>>,
+    ) -> Option<(hopkeel_core::store::GitStore, ChangeId)> {
+        let Some(Ok(Some(tip))) = fetched else {
+            return None;
+        };
+        let store = hopkeel_core::store::GitStore::open(&self.paths.vault).ok()?;
+        let mut trust = TrustState::load(&self.paths.trust, pid).ok()?;
+        let a = hopkeel_core::verify::advance(&store, &mut trust, tip).ok()?;
+        if a.rewritten {
+            return None;
+        }
+        a.new_head.map(|t| (store, t))
     }
 
     /// This person's devices the personal vault lists, other than this computer's (whose key
@@ -368,7 +417,7 @@ impl AppState {
         let recovery_key = SecretString::from(recovery_key);
         let passphrase = SecretString::from(new_passphrase);
         let (rk2, pass2) = (recovery_key.clone(), passphrase.clone());
-        let (pid, entry, rk) = blocking(self, move |s| {
+        let (pid, entry, rk, _) = blocking(self, move |s| {
             s.recover_check(&rk2, &pass2, no_other_device)
         })
         .await?;
@@ -437,9 +486,8 @@ impl AppState {
     /// one this computer hasn't seen) changes nothing.
     fn recovery_opens_all(
         &self,
-        pid: EntityId,
         rk: &RecoveryKey,
-        fetched: Option<&hopkeel_core::Result<Option<ChangeId>>>,
+        head: Option<&(hopkeel_core::store::GitStore, ChangeId)>,
     ) -> Result<()> {
         use hopkeel_core::policy::Tree;
         use hopkeel_core::store::VaultStore;
@@ -455,23 +503,22 @@ impl AppState {
                 "This recovery key was replaced on another of your devices, so it can't open your vault. Nothing was changed.",
             )
         };
-        let vault = open_or_create(&self.paths.vault, None)?;
-        for p in Tree::list(&vault)? {
-            if is_secret(&p) && !Tree::read(&vault, &p)?.is_some_and(|b| opens(&b)) {
-                return Err(replaced());
+        // The trusted head's version of a secret replaces the working tree's once caught up.
+        if let Some((store, t)) = head {
+            for p in store.list_at(t)? {
+                if is_secret(&p) && !store.read_at(t, &p)?.is_some_and(|b| opens(&b)) {
+                    return Err(replaced());
+                }
             }
         }
-        if let Some(Ok(Some(tip))) = fetched {
-            let store = hopkeel_core::store::GitStore::open(&self.paths.vault)?;
-            let mut trust = TrustState::load(&self.paths.trust, pid)?;
-            if let Ok(a) = hopkeel_core::verify::advance(&store, &mut trust, tip) {
-                if let (Some(t), false) = (a.new_head, a.rewritten) {
-                    for p in store.list_at(&t)? {
-                        if is_secret(&p) && !store.read_at(&t, &p)?.is_some_and(|b| opens(&b)) {
-                            return Err(replaced());
-                        }
-                    }
-                }
+        let vault = open_or_create(&self.paths.vault, None)?;
+        for p in Tree::list(&vault)? {
+            let at_head = match head {
+                Some((store, t)) => store.read_at(t, &p)?.is_some(),
+                None => false,
+            };
+            if is_secret(&p) && !at_head && !Tree::read(&vault, &p)?.is_some_and(|b| opens(&b)) {
+                return Err(replaced());
             }
         }
         Ok(())
@@ -493,8 +540,26 @@ impl AppState {
         fetched: Option<hopkeel_core::Result<Option<ChangeId>>>,
     ) -> Result<Recovered> {
         let _writer = guard(&self.key_file_lock);
-        let (pid, entry, rk) = self.recover_check(&recovery_key, &passphrase, no_other_device)?;
-        self.recovery_opens_all(pid, &rk, fetched.as_ref())?;
+        let (pid, entry, rk, accepted) =
+            self.recover_check(&recovery_key, &passphrase, no_other_device)?;
+        let (_, person) = KeyStore::stored_ids(&self.paths.keys)?;
+        let head = self.fetched_head(pid, fetched.as_ref());
+        if accepted == Accepted::AtRemoteHead {
+            let listed = head.as_ref().is_some_and(|(st, t)| {
+                hopkeel_core::sync::policy_at(st, t).is_ok_and(|p| {
+                    p.member(person)
+                        .is_some_and(|m| m.recovery == rk.recipient().to_string())
+                })
+            });
+            if !listed {
+                return Err(CoreError::WrongRecoveryKey.into());
+            }
+        }
+        self.recovery_opens_all(&rk, head.as_ref())?;
+        if accepted != Accepted::File {
+            // The person's newer recovery key becomes this computer's, the person id kept.
+            KeyStore::write_recovery(&self.paths.keys, person, &rk.recipient())?;
+        }
         let name = Some(device_name.trim()).filter(|n| !n.is_empty());
         let two_step_was_on = UnlockCode::is_on(&self.paths.keys)?;
         #[cfg(test)]

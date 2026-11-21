@@ -897,6 +897,9 @@ impl Emitter for AppEmitter {
     fn pairing(&self, e: &super::devices::PairingEvent) {
         let _ = self.0.emit(super::devices::PAIRING_EVENT, e);
     }
+    fn recovery_changed(&self, e: &super::vaults::RecoveryChangedEvent) {
+        let _ = self.0.emit(super::vaults::RECOVERY_EVENT, e);
+    }
 }
 
 #[tauri::command]

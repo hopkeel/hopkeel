@@ -974,6 +974,34 @@ mod tests {
             .find(|r| r.id == v.id)
             .unwrap();
         assert!(!row.read_only && row.read_only_reason.is_none(), "{row:?}");
+        // The recovered marker is cleared for this vault: a later removal of this device here
+        // is no longer called a recovery.
+        assert!(!hopkeel_core::crypto::KeyStore::recovered_pending(
+            &b.paths.keys,
+            id
+        ));
+        let (dc, other) = app().await;
+        let mut third = other.with(|u| my_bundle(u)).unwrap();
+        third.person = b.with(|u| Ok(u.keys.person())).unwrap();
+        let file3 = dc.path().join("third.hopkeel-keys");
+        std::fs::write(&file3, third.to_toml().unwrap()).unwrap();
+        let file3 = file3.to_str().unwrap();
+        let p = a.preview_replace_devices(&v.id, file3).unwrap();
+        a.replace_devices(emitter(), &v.id, file3, &p.digest)
+            .unwrap();
+        round(&a, emitter(), id, Op::SyncNow).await.unwrap();
+        round(&b, emitter(), id, Op::SyncNow).await.unwrap();
+        let row = b
+            .list_vaults()
+            .unwrap()
+            .into_iter()
+            .find(|r| r.id == v.id)
+            .unwrap();
+        assert_eq!(
+            row.read_only_reason,
+            Some(super::super::vaults::ReadOnlyReason::NotAMember),
+            "{row:?}"
+        );
     }
 
     /// Ana (admin) adds Ben from the key file Ben saved; Ben clones and is a real member who is

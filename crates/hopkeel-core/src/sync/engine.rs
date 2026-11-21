@@ -323,14 +323,10 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
     let refused = matches!(out.state, SyncState::LocalChangesRefused { .. });
     if out.unverified.is_empty() && a.new_head.as_ref() == Some(&tip) && !refused {
         // An incoming device or recovery change this device may re-seal for (15a C1): a
-        // follow-up signed change, pushed below. Never fails the round: what it can't do is left
-        // for a device that may (shortcut: a failed pass is not retried by later rounds, as they
-        // apply nothing new; the next members change runs it again).
-        if !out.applied.is_empty() {
-            if let Ok(items) = v.reseal_after_incoming(pre.as_ref(), &out.applied) {
-                out.resealed.extend(items);
-            }
-        }
+        // follow-up signed change, pushed below. Never fails the round; one that fails stays
+        // pending (`RESEAL_PENDING`) and is retried every round.
+        out.resealed
+            .extend(reseal_incoming(v, pre.as_ref(), &out.applied)?);
         // Nothing this device queued goes out still sealed to someone the trusted head removed.
         match v.reseal_queued(&tip) {
             Ok(items) => out.resealed.extend(items),
@@ -431,6 +427,64 @@ pub fn catch_up<P: SyncProvider<Store = GitStore>>(
             unverified: a.unverified.len(),
         }
     })
+}
+
+/// The local head before a round whose incoming device or recovery change still needs this
+/// device's re-seal (it failed): every later round retries from there until it succeeds, or
+/// can't ever (refused, or the history no longer holds it).
+pub const RESEAL_PENDING: &str = "refs/hopkeel/reseal-pending";
+
+/// The automatic re-seal after `applied` (on top of `pre`), plus any still pending from an
+/// earlier round. A transient failure keeps (or sets) the pending ref; success or a refusal
+/// clears it.
+fn reseal_incoming(
+    v: &mut Vault,
+    pre: Option<&ChangeId>,
+    applied: &[ChangeId],
+) -> Result<Vec<crate::policy::RotateItem>> {
+    let store = v.git_mut()?;
+    let pending = match store.get_ref(RESEAL_PENDING)? {
+        Some(p)
+            if store
+                .head()?
+                .is_some_and(|h| store.is_ancestor(&p, &h).unwrap_or(false)) =>
+        {
+            Some(p)
+        }
+        Some(_) => {
+            store.set_ref(RESEAL_PENDING, None)?;
+            None
+        }
+        None => None,
+    };
+    let (from, range) = match (&pending, store.head()?) {
+        (Some(p), Some(h)) => (Some(p.clone()), store.range(Some(p), &h)?),
+        _ => (pre.cloned(), applied.to_vec()),
+    };
+    if range.is_empty() {
+        return Ok(vec![]);
+    }
+    let res = v.reseal_after_incoming(from.as_ref(), &range);
+    let store = v.git_mut()?;
+    match res {
+        Ok(items) => {
+            store.set_ref(RESEAL_PENDING, None)?;
+            Ok(items)
+        }
+        // Refused for good (this device can't make it): nothing to retry.
+        Err(CoreError::Conflict(_)) => {
+            store.set_ref(RESEAL_PENDING, None)?;
+            Ok(vec![])
+        }
+        Err(_) => {
+            if pending.is_none() {
+                if let Some(f) = &from {
+                    store.set_ref(RESEAL_PENDING, Some(f))?;
+                }
+            }
+            Ok(vec![])
+        }
+    }
 }
 
 /// The member policy as of change `at` (the trusted head), not the working tree, which may
@@ -665,6 +719,9 @@ fn merge_in(
         let t = store.read_at(theirs, &path)?;
         let result = match merge3(&path, b.as_deref(), m.as_deref(), t.as_deref()) {
             Merged::Clean(x) => x,
+            // Both sides re-sealed the same value (two devices re-sealing for one incoming
+            // device change): theirs, not a conflict; who reads it is settled before the push.
+            Merged::Conflict { .. } if same_secret(signer, m.as_deref(), t.as_deref()) => t,
             Merged::Conflict { .. } => {
                 save_conflict(
                     conflicts_dir,
@@ -686,6 +743,21 @@ fn merge_in(
     }
     v.commit_merge(theirs, &files, signer, "vault: merge")?;
     Ok(conflicts)
+}
+
+/// Both are sealed secrets this device opens to the same value.
+fn same_secret(signer: &dyn Signer, a: Option<&[u8]>, b: Option<&[u8]>) -> bool {
+    use secrecy::ExposeSecret;
+    let (Some(a), Some(b), Some(id)) = (a, b, signer.age_identity()) else {
+        return false;
+    };
+    match (
+        crate::crypto::secrets::open(a, id),
+        crate::crypto::secrets::open(b, id),
+    ) {
+        (Ok(x), Ok(y)) => x.expose_secret() == y.expose_secret(),
+        _ => false,
+    }
 }
 
 /// One conflicted file as kept on this device: each side's bytes (sealed blobs stay sealed),
@@ -920,6 +992,34 @@ pub fn resolve(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Two devices re-sealing one secret for the same device change merge without a conflict:
+    /// same value (theirs taken); a different value stays a conflict.
+    #[test]
+    fn same_secret_is_judged_by_value() {
+        let d = tempfile::tempdir().unwrap();
+        let (ks, _) = crate::crypto::KeyStore::create_with_work_factor(
+            d.path(),
+            &secrecy::SecretString::from("p"),
+            "laptop",
+            1,
+        )
+        .unwrap();
+        let other = age::x25519::Identity::generate().to_public();
+        let seal = |v: &str, to: &[age::x25519::Recipient]| {
+            crate::crypto::secrets::seal(&secrecy::SecretSlice::from(v.as_bytes().to_vec()), to)
+                .unwrap()
+        };
+        let me = ks.device_recipient();
+        let a = seal("pw", std::slice::from_ref(&me));
+        let b = seal("pw", &[me.clone(), other]);
+        let c = seal("other", std::slice::from_ref(&me));
+        assert!(same_secret(&ks, Some(&a), Some(&b)));
+        assert!(!same_secret(&ks, Some(&a), Some(&c)));
+        assert!(!same_secret(&ks, Some(&a), None));
+        let stranger = seal("pw", &[age::x25519::Identity::generate().to_public()]);
+        assert!(!same_secret(&ks, Some(&a), Some(&stranger)));
+    }
 
     #[test]
     fn conflict_paths_stay_under_the_conflicts_dir() {

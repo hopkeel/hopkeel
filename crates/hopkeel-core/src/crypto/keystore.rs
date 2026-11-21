@@ -41,6 +41,18 @@ const MAGIC: &[u8; 4] = b"HLK1";
 const DEVICE_FILE: &str = "device.age";
 const PUB_FILE: &str = "device.pub.toml";
 const RECOVERY_FILE: &str = "recovery.pub";
+/// Written by `recover`: this device key came from a recovery (see `recovered_pending`).
+const RECOVERED_FILE: &str = "recovered.toml";
+
+#[derive(Serialize, Deserialize)]
+struct RecoveredFile {
+    /// Unix seconds.
+    at: i64,
+    /// Team vaults that list this device again.
+    #[serde(default)]
+    cleared: Vec<EntityId>,
+}
+
 /// The recovery recipient before `set_recovery`, kept until every vault has the new one.
 const RECOVERY_BAK: &str = "recovery.pub.bak";
 
@@ -673,6 +685,19 @@ impl KeyStore {
         let _ = fs::remove_file(&new_age);
         let _ = fs::remove_file(&new_pub);
         res?;
+        // The device key is replaced: team vaults name the reason until an admin re-adds it. A
+        // failed marker write only loses the named reason (they still read as not a member).
+        let at = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
+        if let Ok(body) = toml::to_string(&RecoveredFile {
+            at,
+            cleared: vec![],
+        }) {
+            let _ = replace(dir, RECOVERED_FILE, body.as_bytes(), |a, b| {
+                fs::rename(a, b)
+            });
+        }
         Ok(KeyStore {
             id: f.id,
             person,
@@ -707,6 +732,18 @@ impl KeyStore {
     /// made before M3 gets its person id written first, as its person was derived from the old
     /// recovery key.
     pub fn set_recovery(&self, dir: &Path, new: &Recipient) -> Result<()> {
+        Self::write_recovery(dir, self.person, new)?;
+        *self
+            .recovery
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = new.clone();
+        Ok(())
+    }
+
+    /// `set_recovery` on the files alone, for `person` (written into a pre-M3 `device.pub.toml`
+    /// first). Recovery uses it, while locked, to accept the recovery key the person's verified
+    /// personal vault names when this computer's `recovery.pub` is older.
+    pub fn write_recovery(dir: &Path, person: EntityId, new: &Recipient) -> Result<()> {
         for p in [
             dir,
             &dir.join(PUB_FILE),
@@ -718,7 +755,7 @@ impl KeyStore {
         let text = fs::read_to_string(dir.join(PUB_FILE)).map_err(damaged)?;
         let mut p: PubFile = toml::from_str(&text).map_err(damaged)?;
         if p.person_id.is_none() {
-            p.person_id = Some(self.person);
+            p.person_id = Some(person);
             let body = toml::to_string(&p).map_err(|e| CoreError::Parse(e.to_string()))?;
             replace(dir, PUB_FILE, body.as_bytes(), |a, b| fs::rename(a, b))?;
         }
@@ -727,10 +764,6 @@ impl KeyStore {
         replace(dir, RECOVERY_FILE, new.to_string().as_bytes(), |a, b| {
             fs::rename(a, b)
         })?;
-        *self
-            .recovery
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = new.clone();
         Ok(())
     }
 
@@ -777,15 +810,30 @@ impl KeyStore {
         Ok(stored.to_string() == rk.recipient().to_string())
     }
 
-    /// A recovery replaced this device key here once (its old key file is kept as `.bak`).
-    pub fn was_recovered(dir: &Path) -> bool {
-        fs::read_dir(dir).is_ok_and(|rd| {
-            rd.flatten().any(|e| {
-                let n = e.file_name();
-                let n = n.to_string_lossy();
-                n.starts_with(&format!("{DEVICE_FILE}.")) && n.ends_with(".bak")
-            })
-        })
+    /// This device key was made by a recovery, and team vault `vault` hasn't listed it since
+    /// (an admin re-adding it clears that vault: `clear_recovered`). Read from `recovered.toml`.
+    pub fn recovered_pending(dir: &Path, vault: EntityId) -> bool {
+        Self::read_recovered(dir).is_some_and(|m| !m.cleared.contains(&vault))
+    }
+
+    /// Team vault `vault` lists this (recovered) device again.
+    pub fn clear_recovered(dir: &Path, vault: EntityId) -> Result<()> {
+        let Some(mut m) = Self::read_recovered(dir) else {
+            return Ok(());
+        };
+        if m.cleared.contains(&vault) {
+            return Ok(());
+        }
+        m.cleared.push(vault);
+        let body = toml::to_string(&m).map_err(|e| CoreError::Parse(e.to_string()))?;
+        Ok(replace(dir, RECOVERED_FILE, body.as_bytes(), |a, b| {
+            fs::rename(a, b)
+        })?)
+    }
+
+    fn read_recovered(dir: &Path) -> Option<RecoveredFile> {
+        let text = fs::read_to_string(dir.join(RECOVERED_FILE)).ok()?;
+        toml::from_str(&text).ok()
     }
 
     /// Every vault has the new recovery: the old `recovery.pub.bak` goes. Gone already is fine.

@@ -252,7 +252,11 @@ export const commands = {
 	joinVault: (invite: string, auth: AuthDto, token: string | null, options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto>("join_vault", { invite, auth, token }, options),
 	listDevices: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceDto[]>("list_devices", undefined, options),
 	/**  Makes a new recovery key for every vault this person belongs to; the key is shown once. */
-	regenerateRecovery: (options?: InvokeOptions) => __TAURI_INVOKE<RegeneratedDto>("regenerate_recovery", undefined, options),
+	regenerateRecovery: (confirmPending: boolean, options?: InvokeOptions) => __TAURI_INVOKE<RegeneratedDto>("regenerate_recovery", { confirmPending }, options),
+	/**  The vaults here still on the previous recovery key (a regenerate failed there). */
+	pendingRecoveryUpdates: (options?: InvokeOptions) => __TAURI_INVOKE<ListedVaultDto[]>("pending_recovery_updates", undefined, options),
+	/**  Writes the current recovery key into a vault a regenerate missed (no new key). */
+	retryRecoveryUpdate: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<DeviceVaultDto>("retry_recovery_update", { vaultId }, options),
 	renameDevice: (id: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<DeviceVaultDto[]>("rename_device", { id, name }, options),
 	/**  Revokes one of this person's devices (never this one); returns what to rotate. */
 	revokeDevice: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<RevokedDto>("revoke_device", { id }, options),
@@ -284,6 +288,8 @@ export const LINK_EVENT = "deep-link" as const;
 export const PAIRING_EVENT = "pairing" as const;
 
 export const PROMPT_EVENT = "prompt" as const;
+
+export const RECOVERY_EVENT = "recovery-changed" as const;
 
 export const REENCRYPT_EVENT = "reencrypt" as const;
 
@@ -428,6 +434,11 @@ export type DeviceVaultDto = {
 	error: string | null,
 	/**  After its push (Approve only); None when not synced here. */
 	state: SyncStateDto | null,
+	/**
+	 *  Revoke only: this person's recovery key here was last set by the revoked device, so it may
+	 *  know it: make a new recovery key next.
+	 */
+	recovery_set_by_revoked?: boolean,
 };
 
 export type EditEvent = 
@@ -1009,6 +1020,15 @@ export type Recovered = {
 	 *  lost device pushed stay only on the remote, and replacing its history drops them.
 	 */
 	remote_not_reached: boolean,
+};
+
+export type RecoveryChangedEvent = {
+	/**  The change's id: one notice per change. */
+	key: string,
+	vault_id: string,
+	device_name: string,
+	fingerprint: string,
+	message: string,
 };
 
 /**

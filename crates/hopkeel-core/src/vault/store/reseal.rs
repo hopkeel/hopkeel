@@ -548,6 +548,10 @@ impl Vault {
         if self.signer.is_none() || self.guard.read_only || applied.is_empty() {
             return Ok(vec![]);
         }
+        #[cfg(feature = "test-kdf")]
+        if std::mem::take(&mut self.fail_auto_reseal) {
+            return Err(CoreError::Io(std::io::Error::other("injected")));
+        }
         let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
         let mut members = false;
         for c in applied {
@@ -606,6 +610,12 @@ impl Vault {
             return Err(e);
         }
         Ok(done.into_iter().map(|(_, i)| i).collect())
+    }
+
+    /// Tests (feature `test-kdf`): the next automatic re-seal fails as an I/O error would.
+    #[cfg(feature = "test-kdf")]
+    pub fn fail_next_auto_reseal(&mut self) {
+        self.fail_auto_reseal = true;
     }
 
     /// Before pushing this device's queued local changes on top of the trusted head `trusted`:

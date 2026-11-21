@@ -542,7 +542,7 @@ fn summary(
         } else if !personal
             && v.policy().member(me).is_some()
             && v.policy().device_by_key(&u.keys.public_key()).is_none()
-            && KeyStore::was_recovered(keys_dir)
+            && KeyStore::recovered_pending(keys_dir, v.id())
         {
             ReadOnlyReason::Recovered {
                 message: RECOVERED.into(),
@@ -663,6 +663,9 @@ impl AppState {
                         Vault::open_clone(&e.path, Some(signer), trust.trusted_head.as_ref())?;
                     if vault.id() != e.id {
                         return Err(AppError::new("Conflict", "the clone is another vault"));
+                    }
+                    if !vault.read_only() {
+                        let _ = KeyStore::clear_recovered(&self.paths.keys, e.id);
                     }
                     vaults.add(OpenVault {
                         vault,
@@ -1925,6 +1928,10 @@ impl AppState {
                     unverified: out.unverified.len(),
                 });
             }
+            // A recovered device an admin re-added here: this vault no longer names the reason.
+            if !o.vault.read_only() {
+                let _ = KeyStore::clear_recovered(&self.paths.keys, id);
+            }
             // Back in its place even after a failed round; `with` reconciles ids on the way out.
             // Removed while out: dropped, and its files go (the round may have rewritten its trust).
             let path = o.path.clone();
@@ -1944,6 +1951,43 @@ impl AppState {
             *guard(&helper) = None;
         }
         let out = res?;
+        if !out.applied.is_empty() {
+            let applied = out.applied.clone();
+            let changed = blocking(self, move |s| {
+                s.with(|u| {
+                    let (me, person) = (u.keys.device(), u.keys.person());
+                    let Some(st) = u.vaults.get(id).and_then(|o| o.vault.store()) else {
+                        return Ok(vec![]);
+                    };
+                    let mut c = hopkeel_core::vault::recovery_changes(st, &applied, person)?;
+                    c.retain(|r| r.device != me);
+                    Ok(c)
+                })
+            })
+            .await
+            .unwrap_or_default();
+            for r in changed {
+                emitter.recovery_changed(&RecoveryChangedEvent::new(id, &r));
+            }
+        }
+        // A remote that holds no history in common with this vault (an old device pushed the
+        // history a recovery replaced) is named as such, not as a rewrite.
+        let unrelated = out.state == SyncState::HistoryRewritten
+            && blocking(self, move |s| {
+                s.with(|u| {
+                    let Some(st) = u.vaults.get(id).and_then(|o| o.vault.store()) else {
+                        return Ok(false);
+                    };
+                    Ok(
+                        match (st.get_ref(hopkeel_core::sync::INCOMING)?, st.head()?) {
+                            (Some(t), Some(h)) => st.merge_base(&t, &h)?.is_none(),
+                            _ => false,
+                        },
+                    )
+                })
+            })
+            .await
+            .unwrap_or(false);
         Ok(Round {
             state: (&out.state).into(),
             applied: n(out.applied.len()),
@@ -1951,6 +1995,7 @@ impl AppState {
             reseal_refused: out.reseal_refused,
             recovered: out.recovered,
             kept_aside: out.kept_aside,
+            unrelated,
         })
     }
 }
@@ -2125,6 +2170,35 @@ fn no_network() -> hopkeel_core::CoreError {
     hopkeel_core::CoreError::Internal("no network under the state lock".into())
 }
 
+/// "Your recovery key was changed" (Task 15r ruling): a round applied a change, signed by
+/// another device, that replaced this person's recovery key. Sent once, for that round.
+pub const RECOVERY_EVENT: &str = "recovery-changed";
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct RecoveryChangedEvent {
+    /// The change's id: one notice per change.
+    pub key: String,
+    pub vault_id: String,
+    pub device_name: String,
+    pub fingerprint: String,
+    pub message: String,
+}
+
+impl RecoveryChangedEvent {
+    fn new(vault: EntityId, r: &hopkeel_core::vault::RecoveryChange) -> Self {
+        Self {
+            key: r.change.0.clone(),
+            vault_id: vault.to_string(),
+            device_name: r.device_name.clone(),
+            fingerprint: r.fingerprint.clone(),
+            message: format!(
+                "Your recovery key was changed by {} \u{b7} {}. If that wasn't you, revoke that device and make a new recovery key.",
+                r.device_name, r.fingerprint
+            ),
+        }
+    }
+}
+
 /// What a sync round ended with.
 #[derive(Debug)]
 pub(crate) struct Round {
@@ -2139,7 +2213,12 @@ pub(crate) struct Round {
     pub recovered: bool,
     /// ... or are kept aside, the branch having moved on.
     pub kept_aside: bool,
+    /// The remote's history shares nothing with this vault's (see `UNRELATED`).
+    pub unrelated: bool,
 }
+
+/// Why a vault refuses a remote whose history shares nothing with its own.
+pub const UNRELATED: &str = "the remote holds an unrelated history (another device pushed a vault history this one replaced): nothing was applied";
 
 impl Round {
     fn of(state: SyncStateDto) -> Self {
@@ -2150,6 +2229,7 @@ impl Round {
             reseal_refused: false,
             recovered: false,
             kept_aside: false,
+            unrelated: false,
         }
     }
 }
