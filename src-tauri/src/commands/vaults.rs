@@ -574,7 +574,7 @@ fn summary(
 }
 
 impl AppState {
-    fn conflicts_dir(&self, vault: EntityId) -> PathBuf {
+    pub(crate) fn conflicts_dir(&self, vault: EntityId) -> PathBuf {
         self.paths.conflicts.join(vault.to_string())
     }
 
@@ -1453,6 +1453,7 @@ impl AppState {
         remove_under(&self.paths.teams, path);
         remove_under(&self.paths.conflicts, &self.conflicts_dir(id));
         let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
+        let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.ignored.toml")));
     }
 
     pub fn vault_overview(&self, vault_id: String) -> Result<VaultOverviewDto> {

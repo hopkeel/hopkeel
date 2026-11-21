@@ -17,7 +17,7 @@ use crate::{CoreError, Result};
 /// The incoming changes not trusted on this device, oldest first, each with why. Judged afresh
 /// from the last fetch (`trust` is not changed); empty when nothing was fetched or the remote's
 /// history was rewritten (the round reports that).
-pub fn pending(store: &GitStore, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>> {
+pub fn pending(store: &dyn VaultStore, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>> {
     let Some(tip) = store.get_ref(INCOMING)? else {
         return Ok(vec![]);
     };

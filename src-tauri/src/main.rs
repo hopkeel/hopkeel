@@ -9,8 +9,8 @@ mod sync_service;
 mod transfers;
 
 use commands::{
-    devices, edit, env_clip, ext, hosts, invites, keys, links, local, members, nearby, prompt, run,
-    session, sftp, snippets, sync, totp, tunnels, two_step, vault, vaults,
+    changes, devices, edit, env_clip, ext, hosts, invites, keys, links, local, members, nearby,
+    prompt, run, session, sftp, snippets, sync, totp, tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -131,6 +131,11 @@ fn specta_builder() -> Builder<tauri::Wry> {
             sync::get_sync_settings,
             sync::put_sync_settings,
             members::list_members,
+            changes::list_changes,
+            changes::change_diff,
+            changes::accept_change,
+            changes::endorse_change,
+            changes::keep_ignoring,
             members::edit_access,
             members::add_person,
             members::remove_person,

@@ -207,6 +207,12 @@ export const commands = {
 	/**  The UI holds the settings (device-local) and hands them over at startup and on change. */
 	putSyncSettings: (settings: SyncSettings, options?: InvokeOptions) => __TAURI_INVOKE<null>("put_sync_settings", { settings }, options),
 	listMembers: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<MembersDto>("list_members", { vaultId }, options),
+	listChanges: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<ChangesDto>("list_changes", { vaultId }, options),
+	changeDiff: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<ChangeDiffDto>("change_diff", { vaultId, changeId }, options),
+	acceptChange: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("accept_change", { vaultId, changeId }, options),
+	/**  Returns the endorse change's id. */
+	endorseChange: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("endorse_change", { vaultId, changeId }, options),
+	keepIgnoring: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("keep_ignoring", { vaultId, changeId }, options),
 	/**  Sets a member's role and folder rules (admins only, checked in the core). */
 	editAccess: (vaultId: string, person: string, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("edit_access", { vaultId, person, role, rules }, options),
 	/**  Adds the person a `.hopkeel-keys` file at `path` describes (read and checked again here). */
@@ -392,6 +398,46 @@ export type ChainProgressDto = {
 	state: HopStateDto,
 };
 
+export type ChangeDiffDto = {
+	change: ChangeDto,
+	parents: ParentDto[],
+	files: FieldDiffDto[],
+};
+
+export type ChangeDto = {
+	id: string,
+	short: string,
+	kind: ChangeKind,
+	/**  "Priya · laptop-2" when a member signed it. */
+	who: string | null,
+	/**  Why it is not verified, in plain words; None when it is. */
+	reason: string | null,
+	/**  Unix seconds. */
+	time: number,
+	/**  One line per file it changed (names and fields, no values). */
+	summary: string[],
+	/**  Security-relevant changes, e.g. "prod/api-1: address changed". */
+	security: string[],
+	/**  What Hopkeel keeps using meanwhile (unverified, security-relevant changes). */
+	note: string | null,
+	can_endorse: boolean,
+	/**  Why this device can't endorse it (shown under the greyed button). */
+	endorse_reason: string | null,
+};
+
+export type ChangeKind = "verified" | "unverified" | "accepted";
+
+export type ChangesDto = {
+	/**  Newest first: those waiting for review, then the recent trusted ones. */
+	changes: ChangeDto[],
+	/**  The short id of the trusted head in use. */
+	trusted: string | null,
+	/**  Changes waiting for review (hidden ones included). */
+	waiting: number,
+	/**  "You · admin", "You · viewer of prod/, editor of staging/". */
+	me: string,
+};
+
 /**  Why a session's connection ended (never secret). */
 export type CloseReasonDto = {
 	reason: string,
@@ -543,6 +589,23 @@ export type ExportReportDto = {
 	skipped: ExportNoteDto[],
 	/**  For example a proxy that ssh_config cannot express. */
 	warnings: ExportNoteDto[],
+};
+
+export type FieldDiffDto = {
+	/**  What the file is, e.g. "prod/api-1". */
+	host: string,
+	path: string,
+	security: boolean,
+	rows: FieldRowDto[],
+	file_diff: string,
+};
+
+export type FieldRowDto = {
+	field: string,
+	trusted: string,
+	incoming: string,
+	changed: boolean,
+	security: boolean,
 };
 
 /**  What the first-sync stepper shows before anything is trusted. */
@@ -1041,6 +1104,11 @@ export type PairingStatusDto = { state: "waiting" } |
 { state: "approved"; name: string; fingerprint: string } | 
 /**  The request is gone without an approval, or expired. */
 { state: "expired" };
+
+export type ParentDto = {
+	short: string,
+	trusted: boolean,
+};
 
 /**  Mirrors the core `PinSource`. */
 export type PinSource = 
