@@ -1,13 +1,21 @@
 import { useEffect } from "react";
+import { LinkHost } from "../links/LinkHost";
+import { JoinHost } from "./join/JoinHost";
 import { listenReencrypt } from "./members/reencrypt";
 import { listenSync } from "./sync";
 import { pushSyncSettings } from "./syncSettings";
 
-/** Hands the device's sync settings to the backend (now and on change) and follows each round's and re-encryption's
- * events. Mount once. */
+/** Hands the device's sync settings to the backend (now and on change), follows each round's and re-encryption's
+ * events, and hosts what vault events and `hopkeel://` links ask (join requests, the connect confirm). Mount once,
+ * while unlocked. */
 export function SyncHost() {
   useEffect(listenSync, []);
   useEffect(listenReencrypt, []);
   useEffect(pushSyncSettings, []);
-  return null;
+  return (
+    <>
+      <JoinHost />
+      <LinkHost />
+    </>
+  );
 }

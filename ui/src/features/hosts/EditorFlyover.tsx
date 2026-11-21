@@ -7,6 +7,11 @@ import { HostEditor } from "./HostEditor";
 import { AddVault } from "../vaults/AddVault";
 import { AddRemote } from "../settings/AddRemote";
 import { IdentityEditor } from "./IdentityEditor";
+import { AddPerson } from "../vaults/members/AddPerson";
+import { EditAccess } from "../vaults/members/EditAccess";
+import { Invite } from "../vaults/members/Invite";
+import { JoinVault } from "../vaults/join/JoinVault";
+import { ShareKeys } from "../settings/ShareKeys";
 
 const close = () => requestEditor(null);
 const closeSaved = () => showEditor(null);
@@ -22,15 +27,7 @@ export function EditorFlyover() {
     const check = () => {
       const e = useUi.getState().editor;
       const h = useHosts.getState();
-      if (
-        !h.loaded ||
-        useUi.getState().editorGone ||
-        !e ||
-        e.kind === "folder" ||
-        e.kind === "vault" ||
-        e.kind === "remote" ||
-        !e.id
-      )
+      if (!h.loaded || useUi.getState().editorGone || !e || (e.kind !== "host" && e.kind !== "identity") || !e.id)
         return;
       const list: readonly { id: string }[] = e.kind === "host" ? h.hosts : h.identities;
       if (!list.some((x) => x.id === e.id))
@@ -62,6 +59,11 @@ export function EditorFlyover() {
       {t?.kind === "vault" && <AddVault key={seq} mode={t.mode} onClose={closeSaved} />}
       {t?.kind === "remote" && <AddRemote key={seq} onClose={closeSaved} />}
       {t?.kind === "identity" && <IdentityEditor key={seq} target={t} onClose={close} onSaved={closeSaved} />}
+      {t?.kind === "access" && <EditAccess key={seq} vaultId={t.vaultId} person={t.person} onClose={closeSaved} />}
+      {t?.kind === "person" && <AddPerson key={seq} vaultId={t.vaultId} onClose={closeSaved} />}
+      {t?.kind === "invite" && <Invite key={seq} vaultId={t.vaultId} onClose={closeSaved} />}
+      {t?.kind === "join" && <JoinVault key={seq} onClose={closeSaved} />}
+      {t?.kind === "share" && <ShareKeys key={seq} onClose={closeSaved} />}
       {ask && (
         <Confirm
           title={`Discard your changes to ${dirty ?? "this editor"}?`}

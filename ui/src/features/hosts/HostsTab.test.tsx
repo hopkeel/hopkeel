@@ -559,7 +559,16 @@ it("a host row's context menu has the ⋯ menu's items; Delete… asks, and Del 
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   fireEvent.contextMenu(web);
   expect(await menuItems()).toEqual(dots);
-  expect(dots).toEqual(["ConnectEnter", "Edit…", "Duplicate", "CutCtrl+X", "CopyCtrl+C", "Browse files", "Delete…Del"]);
+  expect(dots).toEqual([
+    "ConnectEnter",
+    "Edit…",
+    "Duplicate",
+    "CutCtrl+X",
+    "CopyCtrl+C",
+    "Browse files",
+    "Copy link",
+    "Delete…Del",
+  ]);
   await userEvent.click(screen.getByRole("menuitem", { name: "Delete…" }));
   expect(await screen.findByRole("dialog", { name: "Delete web?" })).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Cancel" }));

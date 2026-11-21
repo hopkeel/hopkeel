@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { commands, type VaultOverviewDto } from "../../bindings";
 import { errText, useHosts } from "../../state/hosts";
+import { Members } from "./members/Members";
 import { Overview } from "./Overview";
 import { SECTIONS, LATER, LATER_WHY, useVaultTab, type VaultSection } from "./store";
 import { VaultSettings } from "./VaultSettings";
@@ -50,29 +51,35 @@ export function VaultTab() {
           );
         })}
       </nav>
-      <section className="v-page" aria-label={`${vault.name} ${section === "settings" ? "settings" : "overview"}`}>
-        <div className="v-ph">
-          <h2>{vault.name}</h2>
-          <span className="v-tag" data-role={vault.role}>
-            {ROLE[vault.role] ?? vault.role}
-          </span>
-          <span className="v-state" data-tone={st.tone}>
-            <span className="v-sd" aria-hidden="true" />
-            {st.label}
-            {st.detail && <span className="dim"> · {st.detail}</span>}
-          </span>
-          <button
-            type="button"
-            className="btn btn-sm"
-            disabled={!canSync(vault) || running}
-            title={paused ? "Sync is paused for this vault" : !vault.remote ? "This vault has no remote" : undefined}
-            onClick={() => void runSyncNow(id)}
-          >
-            {running ? "Syncing…" : "Sync now"}
-          </button>
-        </div>
-        {section === "settings" ? <VaultSettings vault={vault} /> : <OverviewLoader id={id} />}
-      </section>
+      {section === "members" ? (
+        <section className="v-page" aria-label={`${vault.name} members and access`}>
+          <Members vault={vault} />
+        </section>
+      ) : (
+        <section className="v-page" aria-label={`${vault.name} ${section === "settings" ? "settings" : "overview"}`}>
+          <div className="v-ph">
+            <h2>{vault.name}</h2>
+            <span className="v-tag" data-role={vault.role}>
+              {ROLE[vault.role] ?? vault.role}
+            </span>
+            <span className="v-state" data-tone={st.tone}>
+              <span className="v-sd" aria-hidden="true" />
+              {st.label}
+              {st.detail && <span className="dim"> · {st.detail}</span>}
+            </span>
+            <button
+              type="button"
+              className="btn btn-sm"
+              disabled={!canSync(vault) || running}
+              title={paused ? "Sync is paused for this vault" : !vault.remote ? "This vault has no remote" : undefined}
+              onClick={() => void runSyncNow(id)}
+            >
+              {running ? "Syncing…" : "Sync now"}
+            </button>
+          </div>
+          {section === "settings" ? <VaultSettings vault={vault} /> : <OverviewLoader id={id} />}
+        </section>
+      )}
     </div>
   );
 }

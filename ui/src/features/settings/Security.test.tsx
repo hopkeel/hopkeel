@@ -42,6 +42,7 @@ it("Security sits between General and About and shows the passphrase row", async
   expect([...nav.querySelectorAll("button")].map((b) => b.textContent)).toEqual([
     "General",
     "Security",
+    "Devices",
     "Extensions",
     "Vaults",
     "About",

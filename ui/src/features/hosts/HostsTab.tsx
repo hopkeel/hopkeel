@@ -26,10 +26,11 @@ import { ExportDialog } from "./ExportDialog";
 import { ImportDialog } from "./ImportDialog";
 import { LoadErrorsBanner } from "./LoadErrorsBanner";
 import { ViewEditor } from "./ViewEditor";
+import { NewMenu } from "./NewMenu";
 import { matchesView, parseViewQuery } from "./viewQuery";
 import "./hosts.css";
 import { useRuns } from "../snippets/runs";
-import { Icon, IconButton } from "../../app/icons";
+import { IconButton } from "../../app/icons";
 import { openVault } from "../vaults/store";
 
 type Dlg =
@@ -380,15 +381,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
               label="New folder"
               onClick={() => setDlg({ k: "newfolder", parent: path, vault: curVault })}
             />
-            <button
-              className="btn btn-sm btn-primary"
-              disabled={!!create.block}
-              title={create.block ?? undefined}
-              onClick={() => requestEditor({ kind: "host", id: null, folder: path, vaultId: create.id })}
-            >
-              <Icon name="add" />
-              New host
-            </button>
+            <NewMenu folder={path} vaultId={create.id} block={create.block} />
           </div>
         </header>
         <input

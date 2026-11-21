@@ -1,0 +1,60 @@
+/* Join team vault (M3Invite 3a–3c). */
+.j-field {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 10px;
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+.j-text {
+  box-sizing: border-box;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--input-bg);
+  color: var(--text);
+  font-size: 12.5px;
+  line-height: 18px;
+  resize: vertical;
+  overflow-wrap: anywhere;
+}
+.j-valid {
+  gap: 4px;
+  color: var(--accent-text);
+}
+.j-kv {
+  padding: 0 14px 4px;
+}
+.j-stop {
+  margin-top: 10px;
+}
+.j-steps > li[data-state="Current"] .v-mark {
+  border-color: var(--accent);
+  background: transparent;
+}
+.j-steps > li[data-state="Current"] .v-st {
+  color: var(--text);
+}
+/* Not approved: a filled diamond, as the failed state everywhere (A-07). */
+.j-steps > li[data-state="Failed"] .v-mark {
+  border-radius: 1px;
+  transform: rotate(45deg) scale(0.8);
+}
+/* The approve confirm's facts (M3Invite 4b). */
+.j-ask {
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+.j-ask dt:first-of-type,
+.j-ask dt:first-of-type + dd {
+  border-top: 0;
+}
+.j-rule {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-right: 8px;
+}

@@ -116,15 +116,17 @@ it("new host sends the vault the nav is in, and waits while the vault is unknown
   vi.mocked(commands.vaultInfo).mockRejectedValueOnce(new Error("locked"));
   vi.mocked(commands.listVaults).mockRejectedValueOnce(new Error("locked"));
   const { unmount } = render(<HostsTab onOpenTool={() => {}} />);
-  // Nothing loaded: Create is disabled with the reason, and nothing opens.
-  const add = await screen.findByRole("button", { name: /New host/ });
-  expect(add).toBeDisabled();
-  expect(add).toHaveAttribute("title", "Choose a vault");
+  // Nothing loaded: New host is greyed with the reason, and nothing opens.
+  fireEvent.click(await screen.findByRole("button", { name: "New…" }));
+  const add = await screen.findByRole("menuitem", { name: /New host/ });
+  expect(add).toHaveAttribute("aria-disabled", "true");
+  expect(add).toHaveTextContent("Choose a vault");
   unmount();
   render(<HostsTab onOpenTool={() => {}} />);
   fireEvent.click(await teamAll());
   await waitFor(() => expect(useHosts.getState().navVault).toBe("t1"));
-  fireEvent.click(screen.getByRole("button", { name: /New host/ }));
+  fireEvent.click(screen.getByRole("button", { name: "New…" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: /New host/ }));
   expect(useUi.getState().editor).toEqual({ kind: "host", id: null, folder: [], vaultId: "t1" });
 });
 
@@ -187,4 +189,17 @@ it("copying a team host and pasting into a personal folder makes no copyEntries 
     await screen.findByText("Hosts can't move or be copied between vaults. Create the host again in the other vault."),
   ).toBeInTheDocument();
   expect(commands.copyEntries).not.toHaveBeenCalled();
+});
+
+it("hosts_new_menu_offers_join_team_vault", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "New…" }));
+  const items = await screen.findAllByRole("menuitem");
+  expect(items.map((i) => i.textContent?.replace(/Ctrl.*$/, ""))).toEqual([
+    "New host",
+    "Add team vault…",
+    "Join team vault…",
+  ]);
+  fireEvent.click(screen.getByRole("menuitem", { name: "Join team vault…" }));
+  expect(useUi.getState().editor).toEqual({ kind: "join" });
 });

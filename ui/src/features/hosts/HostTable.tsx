@@ -1,6 +1,7 @@
 import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { HostSummary } from "../../bindings";
 import { viaBackdrop } from "../../app/menus";
+import { copyText } from "../../app/clipboard";
 import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { OS_DROP_ATTR } from "../../app/platform";
 import { STATUS_LABEL } from "../../app/tabInfo";
@@ -269,6 +270,12 @@ export function HostTable(p: Props) {
           })
         : []),
       { id: "files", label: "Browse files", onClick: () => browseFiles(h.id, h.label) },
+      // M3-R22: a link that opens this host's connect confirm; it carries the two ids, nothing else.
+      {
+        id: "link",
+        label: "Copy link",
+        onClick: () => void copyText(`hopkeel://connect/${h.vault_id}/${h.id}`).catch(() => {}),
+      },
       {
         id: "delete",
         label: many ? `Delete ${sel.size} hosts…` : "Delete…",

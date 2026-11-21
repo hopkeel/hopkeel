@@ -784,3 +784,16 @@
   text-overflow: ellipsis;
   vertical-align: middle;
 }
+
+/* Settings › Devices (M3Invite 1): the heading with Share my keys… beside it. */
+.set-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.set-head h2 {
+  margin-right: auto;
+}
+.set-this {
+  margin-left: 8px;
+}

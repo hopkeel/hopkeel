@@ -1,0 +1,294 @@
+import { act, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import type * as Common from "../../hosts/common";
+import type { MembersDto, MemberRowDto, VaultSummaryDto } from "../../../bindings";
+
+const clip = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
+vi.mock("../../../app/clipboard", () => ({ copyText: clip.copyText }));
+const dlg = vi.hoisted(() => ({ pickFile: vi.fn(async (): Promise<string | null> => "/tmp/marco.hopkeel-keys") }));
+vi.mock("../../hosts/common", async (orig) => ({
+  ...(await orig<typeof Common>()),
+  pickFile: dlg.pickFile,
+}));
+vi.mock("../../../bindings", () => ({
+  commands: {
+    listMembers: vi.fn(),
+    editAccess: vi.fn(async () => ({ secrets: 12 })),
+    addPerson: vi.fn(async () => ({ secrets: 3 })),
+    removePerson: vi.fn(async () => ({ secrets: 31, rotate: [] })),
+    previewAccess: vi.fn(async () => ({ secrets: 12 })),
+    previewRemove: vi.fn(),
+    readKeyBundle: vi.fn(),
+    createInvite: vi.fn(),
+    listInvites: vi.fn(async () => []),
+    revokeInvite: vi.fn(async () => null),
+    syncNow: vi.fn(async () => ({ type: "UpToDate" })),
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    listVaults: vi.fn(async () => []),
+    vaultLoadErrors: vi.fn(async () => []),
+    vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+  },
+  REENCRYPT_EVENT: "reencrypt",
+  SYNC_EVENT: "sync-round",
+}));
+import { commands } from "../../../bindings";
+import { useHosts } from "../../../state/hosts";
+import { useUi } from "../../../state/ui";
+import { AddPerson } from "./AddPerson";
+import { EditAccess } from "./EditAccess";
+import { Invite } from "./Invite";
+import { Members } from "./Members";
+import { onReencrypt } from "./reencrypt";
+
+const vault: VaultSummaryDto = {
+  id: "t1",
+  name: "Platform team",
+  remote: "git@git.example.com:platform/hopkeel-vault.git",
+  role: "admin",
+  state: { type: "UpToDate" },
+  unverified: 0,
+  conflicts: 0,
+  read_only: false,
+  attention: null,
+  joining: null,
+};
+const row = (over: Partial<MemberRowDto>): MemberRowDto => ({
+  id: "p",
+  name: "Priya",
+  role: "admin",
+  you: false,
+  devices: 2,
+  fingerprint: "SHA256:4dQk 9Fz2 mT7e Lw0a",
+  rules: [],
+  ...over,
+});
+const MARCO = row({
+  id: "m",
+  name: "Marco",
+  role: "member",
+  devices: 1,
+  fingerprint: "SHA256:Pq6s Jd0w 3nLx Bv7r",
+  rules: [
+    { area: "prod/", level: "viewer" },
+    { area: "staging/", level: "editor" },
+  ],
+});
+const members = (can_edit: boolean): MembersDto => ({
+  members: [row({}), row({ id: "y", name: "You", you: true }), MARCO],
+  can_edit,
+  access_toml: '[[grant]]\nperson = "m"\narea = "prod/"\nlevel = "viewer"\n',
+});
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  useHosts.setState({ vaults: [vault] });
+  useUi.setState({ editor: null });
+});
+
+it("members_page_admin_sees_actions_member_sees_a_read_only_list", async () => {
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  const { unmount } = render(<Members vault={vault} />);
+  const table = await screen.findByRole("table", { name: "Members" });
+  const rows = within(table).getAllByRole("row").slice(1);
+  expect(rows.map((r) => within(r).getAllByRole("cell")[0]?.textContent)).toEqual(["Priya", "You", "Marco"]);
+  // Role is a word, never colour alone (A-07); folders in plain words.
+  expect(rows[2]).toHaveTextContent("Member");
+  expect(rows[2]).toHaveTextContent("prod/ viewer · staging/ editor");
+  expect(rows[0]).toHaveTextContent("Everything");
+  expect(rows[2]).toHaveTextContent("SHA256:Pq6s Jd0w 3nLx Bv7r");
+  expect(screen.getByRole("button", { name: "Invite…" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: /Add person/ })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "More actions for Marco" })).toBeInTheDocument();
+  unmount();
+
+  // A member: the same list, every action hidden (not greyed).
+  vi.mocked(commands.listMembers).mockResolvedValue(members(false));
+  render(<Members vault={{ ...vault, role: "member" }} />);
+  await screen.findByRole("table", { name: "Members" });
+  expect(screen.queryByRole("button", { name: "Invite…" })).toBeNull();
+  expect(screen.queryByRole("button", { name: /Add person/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /More actions/ })).toBeNull();
+  expect(screen.getByText(/Only an admin can change members and access/)).toBeInTheDocument();
+});
+
+it("remove_confirm_lists_what_to_rotate_and_names_the_person", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  vi.mocked(commands.previewRemove).mockResolvedValue({
+    secrets: 31,
+    rotate: [
+      { secret: "a", label: "prod-ro", kind: "password" },
+      { secret: "b", label: "staging-deploy", kind: "SSH key" },
+      { secret: "c", label: "stg-db", kind: "password" },
+      { secret: "d", label: "x", kind: "password" },
+    ],
+  });
+  render(<Members vault={vault} />);
+  await user.click(await screen.findByRole("button", { name: "More actions for Marco" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Remove from vault…" }));
+  const d = await screen.findByRole("dialog", { name: "Remove Marco from Platform team?" });
+  await within(d).findByText(/the 31 secrets Marco could read are re-encrypted/);
+  expect(commands.previewRemove).toHaveBeenCalledWith("t1", "m");
+  // Plain words: removal doesn't take back what they already saw; label and kind only.
+  expect(d).toHaveTextContent("Marco keeps every secret they could read until now");
+  expect(d).toHaveTextContent("Rotate these 4 credentials after removing Marco:");
+  expect(
+    within(d)
+      .getAllByRole("listitem")
+      .map((l) => l.textContent),
+  ).toEqual(["prod-ro · password", "staging-deploy · SSH key", "stg-db · password"]);
+  expect(d).toHaveTextContent("and 1 more.");
+  expect(commands.removePerson).not.toHaveBeenCalled();
+  await user.click(within(d).getByRole("button", { name: "Remove Marco" }));
+  expect(commands.removePerson).toHaveBeenCalledWith("t1", "m");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("remove_confirm_escape_cancels_and_nothing_is_removed", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  vi.mocked(commands.previewRemove).mockResolvedValue({ secrets: 0, rotate: [] });
+  render(<Members vault={vault} />);
+  await user.click(await screen.findByRole("button", { name: "More actions for Marco" }));
+  await user.click(await screen.findByRole("menuitem", { name: "Remove from vault…" }));
+  const d = await screen.findByRole("dialog", { name: "Remove Marco from Platform team?" });
+  await waitFor(() => expect(d.contains(document.activeElement)).toBe(true));
+  await user.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(commands.removePerson).not.toHaveBeenCalled();
+});
+
+it("reencrypt_card_sits_on_members_and_access", async () => {
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  render(<Members vault={vault} />);
+  await screen.findByRole("table", { name: "Members" });
+  act(() =>
+    onReencrypt({
+      vault_id: "t1",
+      subject: "Marco",
+      secrets: 31,
+      people: 2,
+      rotate: [],
+      queued: false,
+      recovered: false,
+      kept_aside: false,
+      phase: { phase: "running", done: 3, total: 31 },
+    }),
+  );
+  expect(screen.getByRole("region", { name: "Re-encryption" })).toHaveTextContent("Re-encrypting 31 secrets");
+});
+
+it("edit_access_refuses_a_bad_folder_up_front_and_previews_the_reencryption", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  vi.mocked(commands.previewAccess).mockImplementation(async (_v, _p, _r, rules) => {
+    if (rules.some((r) => !/^[\x20-\x7e]*$/.test(r.area)))
+      return Promise.reject({
+        kind: "InvalidInput",
+        message: "an access rule takes a folder name in plain ASCII letters",
+        details: null,
+      });
+    return { secrets: 12 };
+  });
+  const onClose = vi.fn();
+  render(<EditAccess vaultId="t1" person="m" onClose={onClose} />);
+  const fly = await screen.findByRole("dialog", { name: "Marco" });
+  expect(within(fly).getByRole("radio", { name: "Member" })).toHaveAttribute("aria-checked", "true");
+  expect(within(fly).getByRole("combobox", { name: "Access to prod/" })).toHaveValue("viewer");
+  await within(fly).findByText(/Saving re-encrypts 12 secrets so Marco's devices can read them/);
+  // A non-ASCII folder: the reason shows, Save is off, and nothing is changed.
+  await user.type(within(fly).getByRole("textbox", { name: "Add a folder" }), "café{Enter}");
+  expect(await within(fly).findByRole("alert")).toHaveTextContent("plain ASCII letters");
+  expect(within(fly).getByRole("button", { name: "Save" })).toBeDisabled();
+  await user.click(within(fly).getByRole("button", { name: "Remove café/" }));
+  await waitFor(() => expect(within(fly).getByRole("button", { name: "Save" })).toBeEnabled());
+  // Show as access.toml: the file as it is now.
+  await user.click(within(fly).getByRole("button", { name: "Show as access.toml" }));
+  expect(within(fly).getByText(/level = "viewer"/)).toBeInTheDocument();
+  await user.selectOptions(within(fly).getByRole("combobox", { name: "Access to staging/" }), "none");
+  await user.click(within(fly).getByRole("button", { name: "Save" }));
+  expect(commands.editAccess).toHaveBeenCalledWith("t1", "m", "member", [{ area: "prod/", level: "viewer" }]);
+  expect(onClose).toHaveBeenCalled();
+});
+
+it("add_person_reads_the_key_file_and_adds_with_rules", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.readKeyBundle).mockResolvedValue({
+    name: "Marco",
+    devices: [{ name: "marco-laptop", fingerprint: "SHA256:Pq6s Jd0w 3nLx Bv7r" }],
+    fingerprint: "SHA256:Pq6s Jd0w 3nLx Bv7r",
+    recovery: "SHA256:Rr1 Rr2",
+  });
+  const onClose = vi.fn();
+  render(<AddPerson vaultId="t1" onClose={onClose} />);
+  const fly = screen.getByRole("dialog", { name: "Add person" });
+  expect(within(fly).getByRole("button", { name: "Add" })).toBeDisabled();
+  await user.click(within(fly).getByRole("button", { name: "Choose file…" }));
+  await within(fly).findByText("marco-laptop");
+  expect(fly).toHaveTextContent("SHA256:Pq6s Jd0w 3nLx Bv7r");
+  expect(fly).toHaveTextContent("Compare the fingerprint with Marco before you add them.");
+  await user.type(within(fly).getByRole("textbox", { name: "Add a folder" }), "prod{Enter}");
+  await user.click(within(fly).getByRole("button", { name: "Add Marco" }));
+  expect(commands.addPerson).toHaveBeenCalledWith("t1", "/tmp/marco.hopkeel-keys", "member", [
+    { area: "prod/", level: "viewer" },
+  ]);
+});
+
+it("invite_shows_the_code_and_text_once_and_copies_the_text", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.createInvite).mockResolvedValue({
+    id: "i1",
+    code: "K7F4Q-X92MT",
+    text: "hopkeel://join?v=1&url=git%40git.example.com&admin=SHA256%3Aabc&code=K7F4QX92MT",
+    expires: 1_800_000_000,
+  });
+  const onClose = vi.fn();
+  const { unmount } = render(<Invite vaultId="t1" onClose={onClose} />);
+  let fly = screen.getByRole("dialog", { name: "Invite someone" });
+  expect(fly).toHaveTextContent("First give them access to the repository on your git server.");
+  await user.type(within(fly).getByRole("textbox", { name: "Name" }), "Marco");
+  await user.type(within(fly).getByRole("textbox", { name: "Add a folder" }), "prod{Enter}");
+  await user.click(within(fly).getByRole("button", { name: "Create invite" }));
+  expect(commands.createInvite).toHaveBeenCalledWith("t1", [{ area: "prod/", level: "viewer" }]);
+  fly = await screen.findByRole("dialog", { name: "Invite for Marco" });
+  expect(fly).toHaveTextContent("K7F4Q-X92MT");
+  expect(fly).toHaveTextContent("Valid for 7 days · single use");
+  expect(fly).toHaveTextContent("Anyone with this invite can join as this person until you approve them.");
+  await user.click(within(fly).getByRole("button", { name: "Copy invite" }));
+  expect(clip.copyText).toHaveBeenCalledWith(expect.stringContaining("hopkeel://join?v=1"));
+  await user.click(within(fly).getByRole("button", { name: "Done" }));
+  expect(onClose).toHaveBeenCalled();
+  unmount();
+  // Opened again: the form, never the code.
+  render(<Invite vaultId="t1" onClose={onClose} />);
+  expect(screen.queryByText("K7F4Q-X92MT")).toBeNull();
+});
+
+it("pending_invites_revoke_is_confirmed", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.listMembers).mockResolvedValue(members(true));
+  vi.mocked(commands.listInvites).mockResolvedValue([
+    {
+      id: "i1",
+      vault_id: "t1",
+      rules: [{ area: "prod/", level: "viewer" }],
+      created: 1_700_000_000,
+      expires: 1_700_600_000,
+      state: "pending",
+      requests: [],
+    },
+  ]);
+  render(<Members vault={vault} />);
+  const list = await screen.findByRole("region", { name: "Pending invites" });
+  expect(list).toHaveTextContent("prod/ viewer");
+  await user.click(within(list).getByRole("button", { name: /^Revoke/ }));
+  const d = await screen.findByRole("dialog", { name: "Revoke this invite?" });
+  expect(commands.revokeInvite).not.toHaveBeenCalled();
+  await user.click(within(d).getByRole("button", { name: "Revoke invite" }));
+  expect(commands.revokeInvite).toHaveBeenCalledWith("i1");
+});

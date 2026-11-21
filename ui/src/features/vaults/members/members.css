@@ -1,0 +1,208 @@
+/* Members & access (M3Members, M3Invite): the page, its table, and the rule rows of its flyovers. */
+.m-page {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.m-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+}
+.m-title {
+  margin: 0 auto 0 0;
+  font: 600 20px/26px var(--font-head);
+  white-space: nowrap;
+}
+.m-lead {
+  max-width: 760px;
+  margin: 0;
+  line-height: 1.6;
+}
+.m-t {
+  width: 100%;
+  border-collapse: collapse;
+}
+.m-t th {
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--line);
+  color: var(--text-dim);
+  font: 500 11px/14px var(--font-ui);
+  letter-spacing: 0.06em;
+  text-align: left;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.m-t td {
+  height: 44px;
+  padding: 0 10px;
+  border-bottom: 1px solid var(--border-soft);
+  white-space: nowrap;
+}
+.m-t tr:hover td {
+  background: var(--hover);
+}
+.m-name {
+  font-weight: 600;
+}
+.m-act {
+  width: 1%;
+  text-align: right;
+}
+.m-inv .v-ch {
+  padding: 0 14px;
+}
+.m-il {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.m-il li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 14px;
+  border-top: 1px solid var(--border-soft);
+}
+
+/* Rule rows (Edit access, Add person, Invite…): dot, folder and what the level means, the level, remove. */
+.m-rl {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.m-rr {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 56px;
+  box-sizing: border-box;
+  padding: 8px 8px 8px 14px;
+  border-top: 1px solid var(--border-soft);
+}
+.m-rr select {
+  width: 120px;
+}
+.m-ra {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+.m-add {
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+}
+.m-dot {
+  width: 8px;
+  height: 8px;
+  box-sizing: border-box;
+  border-radius: 50%;
+  background: var(--accent);
+}
+/* Shape as well as colour (A-07): no access is a hollow ring, a row being added a dashed one. */
+.m-dot[data-level="none"] {
+  border: 1.5px solid var(--text-dim);
+  background: transparent;
+}
+.m-dot[data-level="new"] {
+  border: 1.5px dashed var(--text-dim);
+  background: transparent;
+}
+.m-why {
+  margin: 0;
+  padding: 8px 14px 12px;
+}
+.m-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 17px;
+}
+.m-note .icon {
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+.v-note.warn {
+  border-color: var(--warning-line);
+  background: var(--notice-bg);
+}
+.v-note.warn .icon {
+  color: var(--warning);
+}
+.m-raw {
+  align-self: flex-start;
+  margin-top: 12px;
+}
+.m-toml,
+.m-text {
+  margin: 0;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--input-bg);
+  font-size: 12.5px;
+  line-height: 20px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.m-code {
+  font-size: 30px;
+  font-weight: 600;
+  line-height: 40px;
+  letter-spacing: 0.04em;
+}
+.m-copy {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.m-acc {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.m-acc li {
+  display: grid;
+  grid-template-columns: 8px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 36px;
+}
+.m-file {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.m-kv {
+  display: grid;
+  grid-template-columns: 110px minmax(0, 1fr);
+  margin: 0;
+}
+.m-kv dt,
+.m-kv dd {
+  margin: 0;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-soft);
+}
+.m-kv dt {
+  color: var(--text-dim);
+}
+.m-fp {
+  display: block;
+  font-size: 12px;
+  color: var(--text-dim);
+}
+.m-rot ul {
+  margin: 6px 0 2px;
+  padding-left: 18px;
+  line-height: 20px;
+}
+.flyover .m-note,
+.flyover .m-raw {
+  margin-top: 10px;
+}

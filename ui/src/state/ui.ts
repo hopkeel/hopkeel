@@ -49,7 +49,12 @@ export type EditorTarget =
   | { kind: "folder"; folder: string[]; vaultId?: string | null }
   | { kind: "vault"; mode: "clone" | "create" }
   | { kind: "remote" }
-  | { kind: "identity"; id: string | null };
+  | { kind: "identity"; id: string | null }
+  | { kind: "access"; vaultId: string; person: string }
+  | { kind: "person"; vaultId: string }
+  | { kind: "invite"; vaultId: string }
+  | { kind: "join" }
+  | { kind: "share" };
 
 const RAIL_KEY = "hopkeel.rail.open";
 const OLD_KEY = "hopkeel.details.open";

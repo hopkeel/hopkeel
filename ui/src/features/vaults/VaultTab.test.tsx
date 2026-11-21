@@ -83,7 +83,8 @@ it("vault_tab_sections_and_overview_cards", async () => {
   const nav = screen.getByRole("navigation", { name: "Vault sections" });
   expect(within(nav).getByRole("button", { name: "Overview" })).toHaveAttribute("aria-current", "page");
   expect(within(nav).getByRole("button", { name: "Vault settings" })).toBeEnabled();
-  for (const n of ["Changes", "Activity", "Members & access"]) {
+  expect(within(nav).getByRole("button", { name: "Members & access" })).toBeEnabled();
+  for (const n of ["Changes", "Activity"]) {
     const b = within(nav).getByRole("button", { name: new RegExp(n) });
     expect(b).toBeDisabled();
     expect(b).toHaveAttribute("title", "Arrives in a later update");
@@ -155,4 +156,18 @@ it("remove_confirm_without_unsynced_has_no_warning", async () => {
   await userEvent.click(await screen.findByRole("button", { name: "Remove from this computer…" }));
   const dlg = await screen.findByRole("dialog");
   expect(within(dlg).queryByText(/never synced/)).toBeNull();
+});
+
+it("a_joined_vault_shows_its_waiting_or_declined_state_after_a_restart", async () => {
+  vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: summary({ joining: "waiting" }) }));
+  const { unmount } = render(<VaultTab />);
+  expect(await screen.findByRole("region", { name: "Waiting for approval" })).toHaveTextContent(
+    "Nothing is readable until an admin approves",
+  );
+  unmount();
+  vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: summary({ joining: "declined" }) }));
+  render(<VaultTab />);
+  expect(await screen.findByRole("region", { name: "Not approved" })).toHaveTextContent(
+    "Ask the admin for a new invite.",
+  );
 });

@@ -197,6 +197,7 @@ export function Confirm({
   cancel = "Cancel",
   actionsClass,
   tone = "danger",
+  ready = true,
   onConfirm,
   onClose,
 }: {
@@ -206,6 +207,8 @@ export function Confirm({
   cancel?: string;
   /** "primary" when the action deletes nothing (Remove remote: the vault and the repository stay). */
   tone?: "danger" | "primary";
+  /** False while what the confirm must show is still loading: the action waits for it. */
+  ready?: boolean;
   /** Extra class for the button row (the dialog is portaled, so a caller's CSS cannot reach it by ancestor). */
   actionsClass?: string;
   onConfirm: () => Promise<string | null>;
@@ -228,7 +231,7 @@ export function Confirm({
         </button>
         <button
           className={`btn btn-${tone}`}
-          disabled={busy}
+          disabled={busy || !ready}
           onClick={async () => {
             setBusy(true);
             const e = await onConfirm().finally(() => setBusy(false));

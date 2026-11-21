@@ -24,8 +24,8 @@ export function onReencrypt(ev: ReencryptEvent) {
   if (!empty) useReencrypt.setState((s) => ({ byVault: { ...s.byVault, [id]: ev } }));
   const name = useHosts.getState().vaults.find((v) => v.id === id)?.name ?? "the vault";
   const failedKey = `reencrypt-failed:${id}`;
-  const base = { source: name, glyph: "lock", link: { vault: { id, section: "overview" } } } as const;
-  const place = `${name} › Overview`;
+  const base = { source: name, glyph: "lock", link: { vault: { id, section: "members" } } } as const;
+  const place = `${name} › Members & access`;
   if (ev.recovered)
     notify.post({
       ...base,

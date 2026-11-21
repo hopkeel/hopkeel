@@ -7,11 +7,12 @@ import "./settings.css";
 import { Extensions } from "./Extensions";
 import { Security } from "./Security";
 import { Vaults } from "./Vaults";
+import { Devices } from "./Devices";
 import { Shortcuts } from "./Shortcuts";
 import { TerminalInput } from "./TerminalInput";
 import { TermThemePicker } from "./TermThemePicker";
 
-const SECTIONS = ["General", "Security", "Extensions", "Vaults", "About"] as const;
+const SECTIONS = ["General", "Security", "Devices", "Extensions", "Vaults", "About"] as const;
 type Section = (typeof SECTIONS)[number];
 const THEMES: readonly [ThemeChoice, string][] = [
   ["system", "System"],
@@ -49,6 +50,8 @@ export function Settings() {
         <Extensions />
       ) : section === "Vaults" ? (
         <Vaults />
+      ) : section === "Devices" ? (
+        <Devices />
       ) : (
         <About />
       )}

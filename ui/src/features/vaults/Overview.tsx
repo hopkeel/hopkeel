@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import type { VaultOverviewDto } from "../../bindings";
-import { ReencryptCard } from "./members/ReencryptCard";
-import { LATER_WHY } from "./store";
+import { openJoin } from "./join/JoinVault";
+import { LATER_WHY, openVault } from "./store";
 
 const ROLE: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
 const when = (secs: number) =>
@@ -40,8 +40,23 @@ export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
   const { summary: s } = o;
   return (
     <div className="v-cards">
-      {/* Members & access (Task 14) takes this card; until then it leads the Overview. */}
-      <ReencryptCard vaultId={s.id} />
+      {s.joining && (
+        <Card
+          title={s.joining === "waiting" ? "Waiting for approval" : "Not approved"}
+          warn={s.joining === "declined"}
+          action={
+            <button type="button" className="btn btn-sm" onClick={() => openJoin({ vaultId: s.id })}>
+              Show join
+            </button>
+          }
+        >
+          <span className="dim small">
+            {s.joining === "waiting"
+              ? `You asked to join with an invite. Nothing is readable until an admin approves; Hopkeel finishes joining on its own.`
+              : `Your request was declined, or its invite was revoked or ran out. Ask the admin for a new invite.`}
+          </span>
+        </Card>
+      )}
       {s.unverified > 0 && (
         <Card title="Needs review" warn action={later("Review")}>
           <span className="v-ls">
@@ -63,7 +78,7 @@ export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
       <Card
         title="Members"
         action={
-          <button type="button" className="btn btn-sm" disabled title={LATER_WHY}>
+          <button type="button" className="btn btn-sm" onClick={() => openVault(s.id, "members")}>
             Members &amp; access
           </button>
         }
