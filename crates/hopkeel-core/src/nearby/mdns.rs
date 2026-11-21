@@ -94,11 +94,15 @@ pub(super) fn announce(ip: Ipv4Addr, mdns_port: u16, port: u16) -> Result<Announ
     Ok(Announcer { daemon, fullname })
 }
 
+/// A browse whose interface netmask can't be read fails with this (`Unavailable`), rather than
+/// finding nothing: the screen says it.
+pub const NO_NETWORK_SETTINGS: &str = "Couldn't read this network's settings";
+
 /// Peers kept from one browse at most.
 const MAX_PEERS: usize = 16;
 
-/// `ip`'s interface netmask (`/32` when it can't be read: only `ip` itself is on-link).
-fn netmask(ip: Ipv4Addr) -> Ipv4Addr {
+/// `ip`'s interface netmask; `NO_NETWORK_SETTINGS` when it can't be read.
+fn netmask(ip: Ipv4Addr) -> Result<Ipv4Addr> {
     if_addrs::get_if_addrs()
         .ok()
         .and_then(|all| {
@@ -107,7 +111,7 @@ fn netmask(ip: Ipv4Addr) -> Ipv4Addr {
                 _ => None,
             })
         })
-        .unwrap_or(Ipv4Addr::BROADCAST)
+        .ok_or_else(|| CoreError::Unavailable(NO_NETWORK_SETTINGS.into()))
 }
 
 /// `a` is on `ip`'s subnet.
@@ -118,6 +122,7 @@ fn on_link(ip: Ipv4Addr, mask: Ipv4Addr, a: Ipv4Addr) -> bool {
 /// Hopkeel advertisements seen on `ip`'s interface within `timeout`, one per instance, at an
 /// address on that interface's subnet, at most `MAX_PEERS`.
 pub(super) fn browse_on(ip: Ipv4Addr, mdns_port: u16, timeout: Duration) -> Result<Vec<Peer>> {
+    let mask = netmask(ip)?;
     let daemon = daemon_on(ip, mdns_port)?;
     let rx = match daemon.browse(SERVICE) {
         Ok(rx) => rx,
@@ -126,7 +131,6 @@ pub(super) fn browse_on(ip: Ipv4Addr, mdns_port: u16, timeout: Duration) -> Resu
             return Err(unavailable(e));
         }
     };
-    let mask = netmask(ip);
     let end = Instant::now() + timeout;
     let mut out: Vec<Peer> = vec![];
     while out.len() < MAX_PEERS {
@@ -198,6 +202,20 @@ mod tests {
         assert!(on_link(ip, mask, Ipv4Addr::new(192, 168, 0, 7)));
         assert!(!on_link(ip, mask, Ipv4Addr::new(10, 0, 0, 7)));
         assert!(!on_link(ip, mask, Ipv4Addr::new(192, 168, 1, 7)));
-        assert_eq!(netmask(Ipv4Addr::LOCALHOST), Ipv4Addr::new(255, 0, 0, 0));
+        assert_eq!(
+            netmask(Ipv4Addr::LOCALHOST).unwrap(),
+            Ipv4Addr::new(255, 0, 0, 0)
+        );
+    }
+
+    /// No interface holds this address: its netmask can't be read, and that is an error with a
+    /// reason, not a /32 that quietly finds no one (N3).
+    #[test]
+    fn unreadable_netmask_is_an_error_with_a_reason() {
+        let e = netmask(Ipv4Addr::new(203, 0, 113, 9)).unwrap_err();
+        assert!(
+            matches!(&e, CoreError::Unavailable(m) if m == NO_NETWORK_SETTINGS),
+            "{e:?}"
+        );
     }
 }

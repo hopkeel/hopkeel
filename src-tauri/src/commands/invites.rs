@@ -967,12 +967,18 @@ mod tests {
     use ssh_key::HashAlg;
 
     #[derive(Default)]
-    struct Rec(Mutex<Vec<JoinEvent>>);
+    /// Join events, and the request ids nearby said arrived (`NearbyChange::Request`).
+    struct Rec(Mutex<Vec<JoinEvent>>, Mutex<Vec<String>>);
 
     impl Emitter for Rec {
         fn prompt(&self, _: &PromptRequest) {}
         fn join(&self, e: &JoinEvent) {
             guard(&self.0).push(e.clone());
+        }
+        fn nearby(&self, e: &crate::commands::nearby::NearbyEvent) {
+            if let crate::commands::nearby::NearbyChange::Request { request_id } = &e.change {
+                guard(&self.1).push(request_id.clone());
+            }
         }
     }
 
@@ -1137,9 +1143,9 @@ mod tests {
 
         let rec = Arc::new(Rec::default());
         let inv = parse_id(&made.id).unwrap();
-        let mut wrong = a.join_handler(rec.clone(), id, parse_id(&other.id).unwrap());
+        let mut wrong = a.join_handler(rec.clone(), 1, id, parse_id(&other.id).unwrap());
         assert_eq!(wrong(&payload), None);
-        let mut listen = a.join_handler(rec.clone(), id, inv);
+        let mut listen = a.join_handler(rec.clone(), 1, id, inv);
         assert_eq!(listen(b"junk"), None);
         assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
         // Sent again (a retry after a lost answer): delivered, no second card.
@@ -1149,6 +1155,8 @@ mod tests {
         assert_eq!(reqs.len(), 1);
         assert_eq!(reqs[0].0, made.id);
         let r = reqs[0].1.clone();
+        // The card's request is marked as received nearby, once.
+        assert_eq!(*guard(&rec.1), vec![r.request_id.clone()]);
         // Ana's round finds the same ref on the remote: held already, no second card.
         round(&a, rec.clone(), id, Op::SyncNow).await.unwrap();
         assert_eq!(rec.requests().len(), 1);
@@ -1171,10 +1179,11 @@ mod tests {
         let (name, bytes) = hopkeel_core::nearby::read_request(&payload).unwrap();
         let rec = Arc::new(Rec::default());
         let mut listen =
-            w.a.join_handler(rec.clone(), w.id, parse_id(&w.inv).unwrap());
+            w.a.join_handler(rec.clone(), 1, w.id, parse_id(&w.inv).unwrap());
         assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
         assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));
         assert!(rec.requests().is_empty(), "held by the round: no new card");
+        assert!(guard(&rec.1).is_empty(), "nor a nearby mark");
         // A valid request for the same invite, under the held request's name.
         let bundle = j.with(|u| crate::commands::members::my_bundle(u)).unwrap();
         let code = InviteCode::parse(&w.code).unwrap();

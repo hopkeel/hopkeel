@@ -26,6 +26,7 @@ use sha2::Sha256;
 use zeroize::Zeroizing;
 
 pub use channel::MAX_PAYLOAD;
+pub use mdns::NO_NETWORK_SETTINGS;
 
 use crate::invite::InviteKey;
 use crate::pairing::PairingKey;

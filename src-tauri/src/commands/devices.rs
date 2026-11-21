@@ -2012,7 +2012,7 @@ mod tests {
     impl Emitter for Near {
         fn prompt(&self, _: &crate::commands::prompt::PromptRequest) {}
         fn nearby(&self, e: &crate::commands::nearby::NearbyEvent) {
-            if let crate::commands::nearby::NearbyEvent::Pairing { request } = e {
+            if let crate::commands::nearby::NearbyChange::Pairing { request } = &e.change {
                 guard(&self.0).push(request.clone());
             }
         }
@@ -2037,11 +2037,16 @@ mod tests {
         let code = PairingCode::parse(&started.code).unwrap();
         let key = Arc::new(code.key().unwrap());
         let rec = Arc::new(Near::default());
-        let mut listen = w.a.pairing_handler(rec.clone(), code.clone(), key.clone());
+        let mut listen =
+            w.a.pairing_handler(rec.clone(), 1, code.clone(), key.clone());
         // Another code's key: not this pairing's request.
         let other = PairingCode::generate();
-        let mut wrong =
-            w.a.pairing_handler(rec.clone(), other.clone(), Arc::new(other.key().unwrap()));
+        let mut wrong = w.a.pairing_handler(
+            rec.clone(),
+            1,
+            other.clone(),
+            Arc::new(other.key().unwrap()),
+        );
         assert_eq!(wrong(&payload), None);
         assert_eq!(listen(b"junk"), None);
         assert_eq!(listen(&payload).as_deref(), Some(&b"held"[..]));

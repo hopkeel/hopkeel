@@ -287,11 +287,15 @@ export const commands = {
 	putNearbySetting: (enabled: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("put_nearby_setting", { enabled }, options),
 	/**
 	 *  A screen opened (Invite…, Add device once the code is typed, Join while waiting, Pair this
-	 *  device): starts its nearby session. Events: `NEARBY_EVENT` (and `JOIN_EVENT` for an invite).
+	 *  device): starts its nearby session as `session` (the screen's own number; its events carry
+	 *  it). Events: `NEARBY_EVENT` (and `JOIN_EVENT` for an invite).
 	 */
-	startNearby: (screen: NearbyScreen, options?: InvokeOptions) => __TAURI_INVOKE<null>("start_nearby", { screen }, options),
-	/**  The screen closed or succeeded: the session stops. */
-	stopNearby: (options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_nearby", undefined, options),
+	startNearby: (screen: NearbyScreen, session: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("start_nearby", { screen, session }, options),
+	/**
+	 *  The screen that started `session` closed, succeeded or pressed Stop: that session stops (a
+	 *  newer one, from another screen, is left alone).
+	 */
+	stopNearby: (session: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_nearby", { session }, options),
 	/**  The pending `hopkeel://` link, resolved (`Locked` while locked: it waits). */
 	pendingDeepLink: (options?: InvokeOptions) => __TAURI_INVOKE<DeepLinkDto | null>("pending_deep_link", undefined, options),
 };
@@ -918,26 +922,46 @@ export type MismatchDetails = {
 	sources: PinSource[],
 };
 
+export type NearbyChange = 
+/**  Requester: how many Hopkeel devices are advertising nearby. */
+{ type: "Found"; peers: number } | 
+/**
+ *  Add device: a request the typed code checks arrived nearby (as `find_pairing` returns
+ *  them).
+ */
+{ type: "Pairing"; request: PairingRequestDto } | 
+/**
+ *  Invite: this join request arrived nearby (its card comes as a `JoinEvent::Request`, as
+ *  from a sync round, right after).
+ */
+{ type: "Request"; request_id: string } | 
+/**  The session ended. `reason`: why it failed, for the screen to say (`Failed` only). */
+{ type: "Ended"; why: NearbyEnd; reason: string | null };
+
 export type NearbyEnd = 
 /**  The request reached the other device (or, listening, one arrived). */
 "delivered" | 
-/**  Devices nearby had another code (`MAX_WRONG` of them). */
+/**
+ *  Requester: no device nearby accepted the code, `MAX_WRONG` times. A wrong code and a
+ *  listener that stalls after our confirmation can't be told apart, so this is not "your code
+ *  is wrong": the request still goes through the git server. Listener: `MAX_WRONG`
+ *  connections had another code (there the code truly didn't match).
+ */
 "wrong_code" | 
 /**  10 minutes passed. */
 "expired" | 
 /**  No network that carries discovery, or it could not start. */
 "failed";
 
-export type NearbyEvent = 
-/**  Requester: how many Hopkeel devices are advertising nearby. */
-{ type: "Found"; peers: number } | 
 /**
- *  Add device: a request the typed code checks arrived nearby (as `find_pairing` returns
- *  them). An invite's arrives as a `JoinEvent::Request`, as from a sync round.
+ *  What a nearby session says, tagged with the session the screen started it as (`start_nearby`'s
+ *  `session`): a screen drops events from any other, so a stop and a quick start never show a
+ *  stale `Found` or `Ended`.
  */
-{ type: "Pairing"; request: PairingRequestDto } | 
-/**  The session ended. */
-{ type: "Ended"; why: NearbyEnd };
+export type NearbyEvent = {
+	session: number,
+	change: NearbyChange,
+};
 
 /**  Which screen is open, with what its session needs. No `Debug`: `AddDevice` carries the code. */
 export type NearbyScreen = 

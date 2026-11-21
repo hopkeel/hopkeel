@@ -52,7 +52,10 @@ pub enum NearbyScreen {
 pub enum NearbyEnd {
     /// The request reached the other device (or, listening, one arrived).
     Delivered,
-    /// Devices nearby had another code (`MAX_WRONG` of them).
+    /// Requester: no device nearby accepted the code, `MAX_WRONG` times. A wrong code and a
+    /// listener that stalls after our confirmation can't be told apart, so this is not "your code
+    /// is wrong": the request still goes through the git server. Listener: `MAX_WRONG`
+    /// connections had another code (there the code truly didn't match).
     WrongCode,
     /// 10 minutes passed.
     Expired,
@@ -60,16 +63,36 @@ pub enum NearbyEnd {
     Failed,
 }
 
+/// What a nearby session says, tagged with the session the screen started it as (`start_nearby`'s
+/// `session`): a screen drops events from any other, so a stop and a quick start never show a
+/// stale `Found` or `Ended`.
+#[derive(Debug, Clone, Serialize, Type)]
+pub struct NearbyEvent {
+    pub session: u32,
+    pub change: NearbyChange,
+}
+
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(tag = "type")]
-pub enum NearbyEvent {
+pub enum NearbyChange {
     /// Requester: how many Hopkeel devices are advertising nearby.
     Found { peers: u32 },
     /// Add device: a request the typed code checks arrived nearby (as `find_pairing` returns
-    /// them). An invite's arrives as a `JoinEvent::Request`, as from a sync round.
+    /// them).
     Pairing { request: PairingRequestDto },
-    /// The session ended.
-    Ended { why: NearbyEnd },
+    /// Invite: this join request arrived nearby (its card comes as a `JoinEvent::Request`, as
+    /// from a sync round, right after).
+    Request { request_id: String },
+    /// The session ended. `reason`: why it failed, for the screen to say (`Failed` only).
+    Ended {
+        why: NearbyEnd,
+        reason: Option<String>,
+    },
+}
+
+/// Emits `change` as `session`'s.
+fn tell(emitter: &dyn Emitter, session: u32, change: NearbyChange) {
+    emitter.nearby(&NearbyEvent { session, change });
 }
 
 /// Ends a requester's loop when dropped, and shuts down its dial in progress (so nothing is
@@ -97,7 +120,10 @@ pub(crate) struct OutgoingJoin {
 
 #[derive(Default)]
 pub struct Nearby {
-    running: Mutex<Option<Running>>,
+    running: Mutex<Option<(u32, Running)>>,
+    /// The session a screen last asked for; its stop clears it, so a start that finishes after
+    /// its own stop is not kept.
+    want: Mutex<Option<u32>>,
     /// Bumped by lock and by turning the setting off: a session started before is not kept.
     era: AtomicU64,
     pub(crate) join: Mutex<Option<OutgoingJoin>>,
@@ -111,6 +137,44 @@ impl Nearby {
     pub fn stop(&self) {
         let r = guard(&self.running).take();
         drop(r);
+    }
+
+    /// The screen that started `session` closed: stops it if it is the one running (or being
+    /// started). Another screen's newer session is left alone.
+    pub fn stop_session(&self, session: u32) {
+        {
+            let mut w = guard(&self.want);
+            if *w == Some(session) {
+                *w = None;
+            }
+        }
+        let mut slot = guard(&self.running);
+        let r = if slot.as_ref().is_some_and(|(id, _)| *id == session) {
+            slot.take()
+        } else {
+            None
+        };
+        drop(slot);
+        drop(r);
+    }
+
+    /// Keeps `running` as `session` unless a lock or setting-off came since `era`, or the
+    /// screen already stopped it; dropped otherwise. Replaces (and so stops) the last session.
+    fn keep(&self, session: u32, era: u64, running: Running) -> Result<()> {
+        let mut slot = guard(&self.running);
+        let wanted = *guard(&self.want) == Some(session);
+        if self.era.load(Ordering::SeqCst) != era || !wanted {
+            drop(slot);
+            drop(running);
+            return Err(AppError::new(
+                "Conflict",
+                "nearby was stopped, turned off, or the app locked",
+            ));
+        }
+        let old = slot.replace((session, running));
+        drop(slot);
+        drop(old);
+        Ok(())
     }
 
     /// Ends the running session and any being started.
@@ -173,7 +237,10 @@ impl AppState {
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
         screen: NearbyScreen,
+        session: u32,
     ) -> Result<()> {
+        // Before any await: a stop for this session sent after it clears it.
+        *guard(&self.nearby.want) = Some(session);
         let era = blocking(self, |s| {
             // Before the check: a setting-off after it bumps past this.
             let era = s.nearby.era.load(Ordering::SeqCst);
@@ -194,8 +261,8 @@ impl AppState {
             } => {
                 let (vault, invite) = (parse_id(&vault_id)?, parse_id(&invite_id)?);
                 let key = blocking(self, move |s| s.live_invite_key(vault, invite)).await?;
-                let handle = self.join_handler(emitter.clone(), vault, invite);
-                self.advertise(emitter, Password::invite(&key)?, handle)
+                let handle = self.join_handler(emitter.clone(), session, vault, invite);
+                self.advertise(emitter, session, Password::invite(&key)?, handle)
                     .await?
             }
             NearbyScreen::AddDevice { code } => {
@@ -204,41 +271,27 @@ impl AppState {
                 // scrypt: on the blocking pool (RS-11).
                 let c = code.clone();
                 let key = Arc::new(blocking(self, move |_| Ok(c.key()?)).await?);
-                let handle = self.pairing_handler(emitter.clone(), code, key.clone());
-                self.advertise(emitter, Password::pairing(&key)?, handle)
+                let handle = self.pairing_handler(emitter.clone(), session, code, key.clone());
+                self.advertise(emitter, session, Password::pairing(&key)?, handle)
                     .await?
             }
             NearbyScreen::Join { vault_id } => {
                 let (pw, payload) = self.outgoing_join(parse_id(&vault_id)?)?;
-                self.look(emitter, pw, payload)?
+                self.look(emitter, session, pw, payload)?
             }
             NearbyScreen::PairThisDevice => {
                 let (pw, payload) = self.outgoing_pairing()?;
-                self.look(emitter, pw, payload)?
+                self.look(emitter, session, pw, payload)?
             }
         };
         // Dropping a session joins its thread: on the blocking pool (RS-11).
-        blocking(self, move |s| {
-            let mut slot = guard(&s.nearby.running);
-            if s.nearby.era.load(Ordering::SeqCst) != era {
-                drop(slot);
-                drop(running);
-                return Err(AppError::new(
-                    "Conflict",
-                    "nearby was turned off or the app locked",
-                ));
-            }
-            let old = slot.replace(running);
-            drop(slot);
-            drop(old);
-            Ok(())
-        })
-        .await
+        blocking(self, move |s| s.nearby.keep(session, era, running)).await
     }
 
     async fn advertise(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
+        session: u32,
         password: Password,
         handle: Handler,
     ) -> Result<Running> {
@@ -249,7 +302,11 @@ impl AppState {
             handle,
             ended: Box::new(move |why| {
                 if let Some(why) = ended(why) {
-                    emitter.nearby(&NearbyEvent::Ended { why });
+                    tell(
+                        &*emitter,
+                        session,
+                        NearbyChange::Ended { why, reason: None },
+                    );
                 }
             }),
         };
@@ -264,16 +321,18 @@ impl AppState {
     fn look(
         &self,
         emitter: Arc<dyn Emitter>,
+        session: u32,
         password: Password,
         payload: Vec<u8>,
     ) -> Result<Running> {
-        self.look_with(emitter, password, payload, nearby::browse)
+        self.look_with(emitter, session, password, payload, nearby::browse)
     }
 
     /// `look`, with how it browses given (tests pass a fixed peer list).
     fn look_with(
         &self,
         emitter: Arc<dyn Emitter>,
+        session: u32,
         password: Password,
         payload: Vec<u8>,
         mut browse: impl FnMut(Duration) -> hopkeel_core::Result<Vec<Peer>> + Send + 'static,
@@ -285,10 +344,10 @@ impl AppState {
         std::thread::Builder::new()
             .name("hopkeel-nearby-look".into())
             .spawn(move || {
-                let why = look_loop(&*emitter, &c, &password, &payload, &mut browse);
+                let why = look_loop(&*emitter, session, &c, &password, &payload, &mut browse);
                 // Stopped by its screen: says nothing (the next session's events are its own).
-                if let Some(why) = why.filter(|_| !c.cancelled()) {
-                    emitter.nearby(&NearbyEvent::Ended { why });
+                if let Some((why, reason)) = why.filter(|_| !c.cancelled()) {
+                    tell(&*emitter, session, NearbyChange::Ended { why, reason });
                 }
             })
             .map_err(|e| AppError::new("Internal", e.to_string()))?;
@@ -310,6 +369,7 @@ impl AppState {
     pub(crate) fn join_handler(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
+        session: u32,
         vault: EntityId,
         invite: EntityId,
     ) -> Handler {
@@ -318,6 +378,11 @@ impl AppState {
             let s = me.upgrade()?;
             let (name, bytes) = nearby::read_request(p)?;
             if let Some(e) = s.receive_join(vault, invite, &name, bytes)? {
+                // First, so the card that follows knows it came nearby.
+                if let super::invites::JoinEvent::Request { request, .. } = &e {
+                    let request_id = request.request_id.clone();
+                    tell(&*emitter, session, NearbyChange::Request { request_id });
+                }
                 emitter.join(&e);
             }
             Some(HELD.to_vec())
@@ -328,6 +393,7 @@ impl AppState {
     pub(crate) fn pairing_handler(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
+        session: u32,
         code: PairingCode,
         key: Arc<hopkeel_core::pairing::PairingKey>,
     ) -> Handler {
@@ -336,7 +402,7 @@ impl AppState {
             let s = me.upgrade()?;
             let (name, bytes) = nearby::read_request(p)?;
             if let Some(request) = s.receive_pairing(&code, &key, &name, bytes)? {
-                emitter.nearby(&NearbyEvent::Pairing { request });
+                tell(&*emitter, session, NearbyChange::Pairing { request });
             }
             Some(HELD.to_vec())
         })
@@ -356,32 +422,41 @@ impl AppState {
     }
 }
 
+/// How the look ended, with why it failed (for `Failed`).
+type LookEnd = (NearbyEnd, Option<String>);
+
 /// `None`: stopped by its screen. Every emit and every dial checks `stop` first.
 fn look_loop(
     emitter: &dyn Emitter,
+    session: u32,
     stop: &Cancel,
     pw: &Password,
     payload: &[u8],
     browse: &mut dyn FnMut(Duration) -> hopkeel_core::Result<Vec<Peer>>,
-) -> Option<NearbyEnd> {
+) -> Option<LookEnd> {
     let end = Instant::now() + nearby::LIFETIME;
     let mut other_code: HashSet<String> = HashSet::new();
     let mut seen = None;
     while !stop.cancelled() {
         if Instant::now() >= end {
-            return Some(NearbyEnd::Expired);
+            return Some((NearbyEnd::Expired, None));
         }
         let peers = browse(LOOK);
         if stop.cancelled() {
             return None;
         }
-        let Ok(peers) = peers else {
-            return Some(NearbyEnd::Failed);
+        let peers = match peers {
+            Ok(p) => p,
+            // The reason the screen shows (an unreadable netmask is not "0 devices").
+            Err(hopkeel_core::CoreError::Unavailable(why)) => {
+                return Some((NearbyEnd::Failed, Some(why)))
+            }
+            Err(_) => return Some((NearbyEnd::Failed, None)),
         };
         let n = u32::try_from(peers.len()).unwrap_or(u32::MAX);
         if seen != Some(n) {
             seen = Some(n);
-            emitter.nearby(&NearbyEvent::Found { peers: n });
+            tell(emitter, session, NearbyChange::Found { peers: n });
         }
         for p in &peers {
             if stop.cancelled() {
@@ -391,13 +466,13 @@ fn look_loop(
                 continue;
             }
             match nearby::exchange_with(p, pw, payload, stop) {
-                Ok(r) if r == HELD => return Some(NearbyEnd::Delivered),
+                Ok(r) if r == HELD => return Some((NearbyEnd::Delivered, None)),
                 // Each try is a guess at someone's code (a listener that stalls after our
                 // confirmation counts too): a few, however many names they use.
                 Err(hopkeel_core::CoreError::Forbidden(_)) => {
                     other_code.insert(p.id.clone());
                     if other_code.len() >= usize::try_from(nearby::MAX_WRONG).unwrap_or(3) {
-                        return Some(NearbyEnd::WrongCode);
+                        return Some((NearbyEnd::WrongCode, None));
                     }
                 }
                 // Busy, refused or gone: tried again next look.
@@ -423,24 +498,27 @@ pub async fn put_nearby_setting(state: State<'_, Arc<AppState>>, enabled: bool) 
 }
 
 /// A screen opened (Invite…, Add device once the code is typed, Join while waiting, Pair this
-/// device): starts its nearby session. Events: `NEARBY_EVENT` (and `JOIN_EVENT` for an invite).
+/// device): starts its nearby session as `session` (the screen's own number; its events carry
+/// it). Events: `NEARBY_EVENT` (and `JOIN_EVENT` for an invite).
 #[tauri::command]
 #[specta::specta]
 pub async fn start_nearby(
     app: AppHandle,
     state: State<'_, Arc<AppState>>,
     screen: NearbyScreen,
+    session: u32,
 ) -> Result<()> {
     let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
-    state.start_nearby(emitter, screen).await
+    state.start_nearby(emitter, screen, session).await
 }
 
-/// The screen closed or succeeded: the session stops.
+/// The screen that started `session` closed, succeeded or pressed Stop: that session stops (a
+/// newer one, from another screen, is left alone).
 #[tauri::command]
 #[specta::specta]
-pub async fn stop_nearby(state: State<'_, Arc<AppState>>) -> Result<()> {
-    blocking(state.inner(), |s| {
-        s.nearby.stop();
+pub async fn stop_nearby(state: State<'_, Arc<AppState>>, session: u32) -> Result<()> {
+    blocking(state.inner(), move |s| {
+        s.nearby.stop_session(session);
         Ok(())
     })
     .await
@@ -488,7 +566,7 @@ mod tests {
         let rec = Arc::new(Rec::default());
         let peers = vec![Peer::new("x".into(), addr)];
         let run = a
-            .look_with(rec.clone(), pw(), b"payload".to_vec(), move |_| {
+            .look_with(rec.clone(), 1, pw(), b"payload".to_vec(), move |_| {
                 Ok(peers.clone())
             })
             .unwrap();
@@ -519,14 +597,14 @@ mod tests {
         let (_d, a) = app().await;
         let rec = Arc::new(Rec::default());
         let join = a
-            .look_with(rec.clone(), pw(), vec![], |_| {
+            .look_with(rec.clone(), 1, pw(), vec![], |_| {
                 std::thread::sleep(Duration::from_millis(300));
                 Err(hopkeel_core::CoreError::Unavailable("gone".into()))
             })
             .unwrap();
         drop(join);
         let _pair = a
-            .look_with(rec.clone(), pw(), vec![], |_| {
+            .look_with(rec.clone(), 1, pw(), vec![], |_| {
                 std::thread::sleep(Duration::from_millis(50));
                 Ok(vec![])
             })
@@ -534,7 +612,7 @@ mod tests {
         std::thread::sleep(Duration::from_millis(600));
         let ended = guard(&rec.0)
             .iter()
-            .filter(|e| matches!(e, NearbyEvent::Ended { .. }))
+            .filter(|e| matches!(e.change, NearbyChange::Ended { .. }))
             .count();
         assert_eq!(ended, 0, "{:?}", guard(&rec.0));
     }
@@ -557,7 +635,7 @@ mod tests {
             NearbyScreen::PairThisDevice,
         ];
         for s in screens {
-            let e = a.start_nearby(emitter(), s).await.unwrap_err();
+            let e = a.start_nearby(emitter(), s, 1).await.unwrap_err();
             assert_eq!(e.kind, "Disabled");
         }
         assert_eq!(a.nearby.opened.load(Ordering::SeqCst), 0);
@@ -572,10 +650,104 @@ mod tests {
         let at_rest = std::fs::read_to_string(setting_path(&a.paths.root)).unwrap();
         assert!(at_rest.contains("enabled = true"));
         let flag = Cancel::default();
-        *guard(&a.nearby.running) = Some(Running::Look(StopFlag(flag.clone())));
+        *guard(&a.nearby.running) = Some((1, Running::Look(StopFlag(flag.clone()))));
         a.set_nearby_enabled(false).unwrap();
         assert!(!a.nearby_enabled());
         assert!(flag.cancelled(), "turning it off stops the session");
         assert!(guard(&a.nearby.running).is_none());
+    }
+
+    /// Every event names the session it belongs to (N2).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn events_carry_their_session() {
+        let (_d, a) = app().await;
+        let rec = Arc::new(Rec::default());
+        let _run = a
+            .look_with(rec.clone(), 7, pw(), vec![], |_| {
+                std::thread::sleep(Duration::from_millis(20));
+                Ok(vec![])
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let got = guard(&rec.0).clone();
+        assert!(
+            matches!(
+                got.first(),
+                Some(NearbyEvent {
+                    session: 7,
+                    change: NearbyChange::Found { peers: 0 }
+                })
+            ),
+            "{got:?}"
+        );
+        assert!(got.iter().all(|e| e.session == 7));
+    }
+
+    /// Screen A's late stop leaves screen B's newer session running (N2).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_old_sessions_stop_leaves_the_new_one() {
+        let (_d, a) = app().await;
+        let flag = Cancel::default();
+        *guard(&a.nearby.want) = Some(2);
+        *guard(&a.nearby.running) = Some((2, Running::Look(StopFlag(flag.clone()))));
+        a.nearby.stop_session(1);
+        assert!(!flag.cancelled());
+        assert!(guard(&a.nearby.running).is_some());
+        a.nearby.stop_session(2);
+        assert!(flag.cancelled());
+        assert!(guard(&a.nearby.running).is_none());
+    }
+
+    /// A stop that reaches the app before its own start finished: the start is not kept (N2).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_start_stopped_before_it_finished_is_not_kept() {
+        let (_d, a) = app().await;
+        let era = a.nearby.era.load(Ordering::SeqCst);
+        *guard(&a.nearby.want) = Some(3);
+        a.nearby.stop_session(3);
+        let flag = Cancel::default();
+        let e = a
+            .nearby
+            .keep(3, era, Running::Look(StopFlag(flag.clone())))
+            .unwrap_err();
+        assert_eq!(e.kind, "Conflict");
+        assert!(flag.cancelled());
+        assert!(guard(&a.nearby.running).is_none());
+        // Wanted and in its era: kept.
+        *guard(&a.nearby.want) = Some(4);
+        a.nearby
+            .keep(4, era, Running::Look(StopFlag(Cancel::default())))
+            .unwrap();
+        assert!(guard(&a.nearby.running)
+            .as_ref()
+            .is_some_and(|(id, _)| *id == 4));
+    }
+
+    /// A browse that can't read the network's settings ends Failed with that reason, never as
+    /// "0 devices found" (N3).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unreadable_network_settings_end_failed_with_a_reason() {
+        let (_d, a) = app().await;
+        let rec = Arc::new(Rec::default());
+        let _run = a
+            .look_with(rec.clone(), 5, pw(), vec![], |_| {
+                Err(hopkeel_core::CoreError::Unavailable(
+                    hopkeel_core::nearby::NO_NETWORK_SETTINGS.into(),
+                ))
+            })
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(300));
+        let got = guard(&rec.0).clone();
+        assert_eq!(got.len(), 1, "{got:?}");
+        match &got[0].change {
+            NearbyChange::Ended { why, reason } => {
+                assert_eq!(*why, NearbyEnd::Failed);
+                assert_eq!(
+                    reason.as_deref(),
+                    Some("Couldn't read this network's settings")
+                );
+            }
+            e => panic!("{e:?}"),
+        }
     }
 }
