@@ -931,6 +931,19 @@ mod tests {
                 toml::Value::Array(vec![toml::Value::String(w.db.clone())])
             );
             assert!(edit_value(v, "port", "0").is_err());
+            // The merged host is checked as the host editor checks a save.
+            let now = std::fs::read_to_string(u.vaults.get(w.id).unwrap().path.join(DB)).unwrap();
+            assert!(check_host(v, now.as_bytes()).is_ok());
+            let id = hopkeel_core::model::EntityId::new();
+            let bad = [
+                now.replace("cara.example.com", " "),
+                format!("identity = \"{id}\"\n{now}"),
+                format!("username = \"a b\"\n{now}"),
+                now.replace("hostname", "host_name"),
+            ];
+            for b in bad {
+                assert!(check_host(v, b.as_bytes()).is_err(), "{b}");
+            }
             Ok(())
         })
         .unwrap();
