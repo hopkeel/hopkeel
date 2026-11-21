@@ -157,25 +157,8 @@ impl Vault {
         progress: &dyn Fn(usize, usize),
     ) -> Result<DeviceChange> {
         self.guard.writable()?;
-        let (me, mut m) = self.own_member()?;
-        if id == me {
-            return Err(CoreError::Conflict(
-                "This is the device you're using. Revoke it from another of your devices.".into(),
-            ));
-        }
-        let gone = m
-            .devices
-            .iter()
-            .find(|d| d.id == id)
-            .cloned()
-            .ok_or_else(|| CoreError::NotFound(format!("device {id}")))?;
-        m.devices.retain(|d| d.id != id);
-        let before = self.policy.clone();
-        let mut after = before.clone();
-        for x in after.members.iter_mut().filter(|x| x.id == m.id) {
-            x.devices.clone_from(&m.devices);
-        }
-        let rotate = rotation_list(&before, &after, &[id], &*self)?;
+        let (m, gone, after) = self.own_removal(id)?;
+        let rotate = rotation_list(&self.policy, &after, &[id], &*self)?;
         let mut waiting = 0;
         let paths = self.batch(
             |_| format!("device: remove {}", gone.name),
@@ -192,6 +175,45 @@ impl Vault {
             rotate,
             waiting,
         })
+    }
+
+    /// This person's members entry without device `id` (never this device), the removed device,
+    /// and the policy after: what `remove_own_device` writes and `preview_remove_own_device` shows.
+    fn own_removal(&self, id: EntityId) -> Result<(Member, Device, crate::policy::Policy)> {
+        let (me, mut m) = self.own_member()?;
+        if id == me {
+            return Err(CoreError::Conflict(
+                "This is the device you're using. Revoke it from another of your devices.".into(),
+            ));
+        }
+        let gone = m
+            .devices
+            .iter()
+            .find(|d| d.id == id)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound(format!("device {id}")))?;
+        m.devices.retain(|d| d.id != id);
+        let mut after = self.policy.clone();
+        for x in after.members.iter_mut().filter(|x| x.id == m.id) {
+            x.devices.clone_from(&m.devices);
+        }
+        Ok((m, gone, after))
+    }
+
+    /// What revoking own device `id` here would do, without changing anything: the secrets this
+    /// person reads (each is re-encrypted without the device) and what the device could read, to
+    /// rotate.
+    pub fn preview_remove_own_device(&self, id: EntityId) -> Result<(u32, Vec<RotateItem>)> {
+        let (m, _, after) = self.own_removal(id)?;
+        let rotate = rotation_list(&self.policy, &after, &[id], self)?;
+        let readers = Readers::new(&self.policy, self)?;
+        let mut n = 0u32;
+        for path in Tree::list(self)? {
+            if let Some(secret) = secret_of(&path) {
+                n += u32::from(readers.people(secret, || Ok(None))?.contains(&m.id));
+            }
+        }
+        Ok((n, rotate))
     }
 
     /// Sets this person's own recovery recipient to `new` (regenerate_recovery: M3-R7's

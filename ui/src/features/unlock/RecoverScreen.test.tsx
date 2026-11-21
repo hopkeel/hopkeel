@@ -126,3 +126,19 @@ it("mismatched passphrases are caught before calling the backend", async () => {
   expect(await screen.findByRole("alert")).toHaveTextContent(/do not match/i);
   expect(recover).not.toHaveBeenCalled();
 });
+
+it("a failed device check stops: nothing is sent without the other-devices question", async () => {
+  devices.mockRejectedValueOnce({ kind: "Io", message: "can't read the vault", details: null });
+  render(<RecoverScreen onUnlocked={() => {}} onCancel={() => {}} />);
+  await fill();
+  expect(await screen.findByRole("alert")).toHaveTextContent("can't read the vault");
+  expect(recover).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: "Replace history" })).toBeNull();
+});
+
+it("the replace confirm focuses Cancel, not the danger button", async () => {
+  render(<RecoverScreen onUnlocked={() => {}} onCancel={() => {}} />);
+  await fill();
+  await screen.findByRole("button", { name: "Replace history" });
+  expect(screen.getByRole("button", { name: "Cancel" })).toHaveFocus();
+});

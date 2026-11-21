@@ -68,7 +68,8 @@ export function Regenerate({ vaults, onClose }: Readonly<{ vaults: number; onClo
   }
   if (shown) return <ShowOnce shown={shown} onClose={onClose} />;
   return (
-    <Modal title="Make a new recovery key?" onClose={onClose}>
+    // While the key is being made it is already committed: closing now would lose it, so nothing closes.
+    <Modal title="Make a new recovery key?" onClose={() => !busy && onClose()}>
       <p>
         Your old recovery key stops working once every vault is updated ({vaults} {vaults === 1 ? "vault" : "vaults"}).
       </p>
@@ -88,7 +89,7 @@ export function Regenerate({ vaults, onClose }: Readonly<{ vaults: number; onClo
         </p>
       )}
       <div className="dlg-actions">
-        <button type="button" className="btn" onClick={onClose}>
+        <button type="button" className="btn" disabled={busy} onClick={onClose}>
           Cancel
         </button>
         <button type="button" className="btn btn-primary" disabled={busy} onClick={() => void make(!!pending)}>

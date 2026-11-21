@@ -153,6 +153,7 @@ fn specta_builder() -> Builder<tauri::Wry> {
             devices::retry_recovery_update,
             devices::rename_device,
             devices::revoke_device,
+            devices::preview_revoke_device,
             devices::start_pairing,
             devices::pairing_status,
             devices::confirm_pairing,

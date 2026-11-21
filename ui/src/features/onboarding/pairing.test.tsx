@@ -224,3 +224,34 @@ it("a confirm that can't reach the remote keeps the pairing; It matches can be p
   await u.click(screen.getByRole("button", { name: "It matches" }));
   expect(await screen.findByRole("heading", { name: "Paired with work-laptop" })).toBeInTheDocument();
 });
+
+it("Back waits while the pairing starts", async () => {
+  const u = user();
+  vi.mocked(commands.startPairing).mockReturnValueOnce(new Promise(() => {}));
+  render(<PairThisDevice link={null} onPaired={() => {}} onExit={() => {}} />);
+  await newDeviceStarts(u);
+  expect(screen.getByRole("button", { name: "Back" })).toBeDisabled();
+});
+
+it("the code expiring on the reverse check goes back to the start screen; the countdown never sits at 0:00", async () => {
+  const u = user();
+  const now = Math.floor(Date.now() / 1000);
+  vi.mocked(commands.startPairing).mockResolvedValue({ ...STARTED, expires: now + 4 });
+  vi.mocked(commands.pairingStatus).mockResolvedValue({ state: "waiting" });
+  const onExit = vi.fn();
+  const { unmount } = render(<PairThisDevice link={null} onPaired={() => {}} onExit={onExit} />);
+  await newDeviceStarts(u);
+  await screen.findByLabelText("Pairing code");
+  await act(() => vi.advanceTimersByTimeAsync(5000));
+  expect(await screen.findByRole("heading", { name: "This code expired" })).toBeInTheDocument();
+  unmount();
+  vi.mocked(commands.startPairing).mockResolvedValue({ ...STARTED, expires: Math.floor(Date.now() / 1000) + 5 });
+  render(<PairThisDevice link={null} onPaired={() => {}} onExit={onExit} />);
+  await newDeviceStarts(u);
+  await screen.findByLabelText("Pairing code");
+  await poll({ state: "approved", name: "work-laptop", fingerprint: "SHA256:x" });
+  await screen.findByRole("button", { name: "It matches" });
+  await act(() => vi.advanceTimersByTimeAsync(3000));
+  expect(onExit).toHaveBeenCalledWith(expect.stringMatching(/code expired/));
+  expect(commands.cancelPairing).toHaveBeenCalled();
+});

@@ -42,6 +42,8 @@ export function PairThisDevice({
   const [busy, setBusy] = useState(false);
   const [held, setHeld] = useState<PairStart | null>(null);
   const [now, setNow] = useState(Date.now);
+  // When the code expires (Unix seconds): checked here too, so the countdown never sits at 0:00.
+  const [expires, setExpires] = useState(0);
   // A pairing still open when this goes (unmount, lock): its request and clone go too.
   const open = useRef(false);
   useEffect(
@@ -77,6 +79,26 @@ export function PairThisDevice({
     };
   }, [waiting]);
 
+  // Expiry, ticked here: waiting, it shows "This code expired"; on the reverse check, back to the start screen.
+  const deadline = step.s === "code" || step.s === "check" ? expires : null;
+  const onCheck = step.s === "check";
+  useEffect(() => {
+    if (deadline === null) return;
+    const t = setTimeout(
+      () => {
+        open.current = false;
+        void commands.cancelPairing().catch(() => {});
+        if (onCheck) {
+          setHeld(null);
+          onExit("This code expired before it was confirmed. Nothing was trusted on this computer.");
+        } else setStep({ s: "expired" });
+      },
+      // setTimeout's longest delay; a later deadline fires early otherwise.
+      Math.min(Math.max(0, deadline * 1000 - Date.now()), 2 ** 31 - 1),
+    );
+    return () => clearTimeout(t);
+  }, [deadline, onCheck, onExit]);
+
   async function begin(s: PairStart) {
     setHeld(s);
     setBusy(true);
@@ -84,6 +106,7 @@ export function PairThisDevice({
       const started = await commands.startPairing(s.passphrase, s.deviceName, s.form);
       open.current = true;
       setNow(Date.now());
+      setExpires(started.expires);
       setStep({ s: "code", started });
     } catch (e) {
       setStep({ s: "form", err: errText(e) });

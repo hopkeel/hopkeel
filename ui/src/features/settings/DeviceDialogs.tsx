@@ -1,9 +1,12 @@
-import { useState, type FormEvent } from "react";
+import { useEffect, useState, type FormEvent } from "react";
 import { commands, type DeviceDto, type DeviceVaultDto, type RevokedDto } from "../../bindings";
 import { Icon } from "../../app/icons";
 import { errText } from "../../state/hosts";
 import { Modal } from "../hosts/common";
 import { VaultRows } from "./VaultRows";
+
+/** Rotation rows shown before "and N more." (as Remove from vault…). */
+const SHOWN = 4;
 
 /** "Personal and Platform team", "A, B and C". */
 export const andList = (names: readonly string[]) =>
@@ -92,7 +95,19 @@ export function RevokeDevice({
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
   const [done, setDone] = useState<RevokedDto | null>(null);
+  const [plan, setPlan] = useState<RevokedDto | null>(null);
   const who = device.name;
+  // What the revoke will do, before anything changes (M3Devices B).
+  useEffect(() => {
+    let live = true;
+    commands.previewRevokeDevice(device.id).then(
+      (p) => live && setPlan(p),
+      (e: unknown) => live && setErr(errText(e)),
+    );
+    return () => {
+      live = false;
+    };
+  }, [device.id]);
   async function revoke() {
     setBusy(true);
     setErr(null);
@@ -148,29 +163,58 @@ export function RevokeDevice({
         </div>
       </Modal>
     );
+  const n = plan?.vaults.reduce((a, v) => a + v.secrets, 0) ?? 0;
+  const rot = plan?.rotate ?? [];
   return (
-    <Modal title={`Revoke ${who}?`} onClose={onClose}>
-      <p>
-        {who} is removed from {andList(vaults) || "every vault you belong to"}, and the secrets it could read are
-        re-encrypted without it. It can't read anything changed after this.
-      </p>
-      <div className="v-note warn m-note">
-        <Icon name="alert" />
-        <span>
-          It still has every secret it could read until now: git history keeps the old versions. Once it's revoked,
-          Hopkeel lists the credentials to rotate.
-        </span>
-      </div>
+    // While the revoke runs, nothing closes: its rows, rotation list and recovery step must show.
+    <Modal title={`Revoke ${who}?`} onClose={() => !busy && onClose()}>
+      {!plan && !err && <p className="dim">Working out what {who} could read…</p>}
+      {plan && (
+        <p>
+          {who} is removed from {andList(plan.vaults.map((v) => v.name)) || andList(vaults)}
+          {n > 0
+            ? `, and the ${n} ${n === 1 ? "secret" : "secrets"} it could read are re-encrypted without it.`
+            : "."}{" "}
+          It can't read anything changed after this.
+        </p>
+      )}
+      {plan && (
+        <div className="v-note warn m-note m-rot">
+          <Icon name="alert" />
+          <div>
+            It still has every secret it could read until now: git history keeps the old versions.
+            {rot.length > 0 && (
+              <>
+                {" "}
+                Rotate these {rot.length} {rot.length === 1 ? "credential" : "credentials"}:
+                <ul>
+                  {rot.slice(0, SHOWN).map((r) => (
+                    <li key={r.secret} className="mono">
+                      {r.label} · {r.kind}
+                    </li>
+                  ))}
+                </ul>
+                {rot.length > SHOWN && <span>and {rot.length - SHOWN} more.</span>}
+              </>
+            )}
+          </div>
+        </div>
+      )}
       {err && (
         <p role="alert" className="err">
           {err}
         </p>
       )}
       <div className="dlg-actions">
-        <button type="button" className="btn" onClick={onClose}>
+        <button type="button" className="btn" disabled={busy} onClick={onClose}>
           Cancel
         </button>
-        <button type="button" className="btn btn-danger" disabled={busy} onClick={() => void revoke()}>
+        <button
+          type="button"
+          className="btn btn-danger"
+          disabled={busy || (!plan && !err)}
+          onClick={() => void revoke()}
+        >
           {busy ? "Revoking…" : `Revoke ${who}`}
         </button>
       </div>

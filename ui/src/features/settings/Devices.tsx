@@ -47,17 +47,31 @@ export function Devices() {
       (b) => live && setMine(b),
       () => {},
     );
-    // Syncs the personal vault first (another device may have made the key): it can take a moment.
-    commands.pendingRecoveryUpdates().then(
-      (p) => live && setPending(p),
-      () => {},
-    );
     return () => {
       live = false;
     };
     // oxlint-disable-next-line react/exhaustive-effect-dependencies -- rev is the trigger: reload after a change here
   }, [rev]);
   const reload = () => setRev((r) => r + 1);
+  // Vaults still on the previous recovery key. It syncs the personal vault first (another device may have made the
+  // key), so it runs on open and after Regenerate or an update only, never after every dialog.
+  const [checkRev, setCheckRev] = useState(0);
+  const [check, setCheck] = useState<"running" | "done" | { err: string }>("running");
+  useEffect(() => {
+    let live = true;
+    commands.pendingRecoveryUpdates().then(
+      (p) => live && (setPending(p), setCheck("done")),
+      (e: unknown) => live && setCheck({ err: errText(e) }),
+    );
+    return () => {
+      live = false;
+    };
+    // oxlint-disable-next-line react/exhaustive-effect-dependencies -- checkRev is the trigger: re-check after Regenerate
+  }, [checkRev]);
+  const recheck = () => {
+    setCheck("running");
+    setCheckRev((r) => r + 1);
+  };
   const items = (d: DeviceDto): MenuItem[] => [
     { id: "rename", label: "Rename…", onClick: () => setOpen({ kind: "rename", d }) },
     { id: "copy", label: "Copy fingerprint", onClick: () => void copyText(d.fingerprint).catch(() => {}) },
@@ -137,6 +151,16 @@ export function Devices() {
             Regenerate…
           </button>
         </div>
+        {check === "running" && (
+          <p role="status" className="set-note">
+            Checking your vaults…
+          </p>
+        )}
+        {typeof check === "object" && (
+          <p role="alert" className="err small">
+            Couldn't check your vaults' recovery keys: {check.err}
+          </p>
+        )}
         {pending.length > 0 && (
           <ul className="dv-rows" aria-label="Vaults on the old recovery key">
             {pending.map((p) => (
@@ -144,7 +168,7 @@ export function Devices() {
                 <Icon name="alert" />
                 <span className="dv-rn">{p.name}</span>
                 <span className="dv-rd dim small">Still on your previous recovery key.</span>
-                <UpdateRecovery row={{ vault_id: p.id, name: p.name }} onDone={reload} />
+                <UpdateRecovery row={{ vault_id: p.id, name: p.name }} onDone={recheck} />
               </li>
             ))}
           </ul>
@@ -166,6 +190,7 @@ export function Devices() {
           onClose={() => {
             setOpen(null);
             reload();
+            recheck();
           }}
         />
       )}

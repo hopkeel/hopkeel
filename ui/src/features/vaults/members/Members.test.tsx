@@ -367,7 +367,11 @@ it("replace_devices_flyover_shows_new_and_removed_devices_and_re_previews_on_con
     .mockResolvedValueOnce(PREVIEW)
     .mockResolvedValueOnce({ ...PREVIEW, digest: "dg2" });
   vi.mocked(commands.replaceDevices)
-    .mockRejectedValueOnce({ kind: "Conflict", message: "the vault changed since the preview", details: null })
+    .mockRejectedValueOnce({
+      kind: "Conflict",
+      message: "the key file or the vault changed since it was shown: open it again",
+      details: null,
+    })
     .mockResolvedValueOnce({ secrets: 12, rotate: [] });
   render(<ReplaceDevices vaultId="t1" person="m" name="Marco" onClose={onClose} />);
   const fly = screen.getByRole("dialog", { name: "Replace devices" });
@@ -417,4 +421,20 @@ it("only_one_admin_warns_and_make_someone_admin_opens_edit_access", async () => 
   render(<Members vault={vault} />);
   await screen.findByRole("table", { name: "Members" });
   expect(screen.queryByText(/Only one admin/)).toBeNull();
+});
+
+it("replace_devices_shows_other_errors_as_they_are", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.previewReplaceDevices).mockResolvedValueOnce(PREVIEW);
+  vi.mocked(commands.replaceDevices).mockRejectedValueOnce({
+    kind: "Conflict",
+    message: "a device in the file belongs to another member",
+    details: null,
+  });
+  render(<ReplaceDevices vaultId="t1" person="m" name="Marco" onClose={() => {}} />);
+  await user.click(screen.getByRole("button", { name: "Choose file…" }));
+  await user.click(await screen.findByRole("button", { name: "Replace Marco's devices" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("a device in the file belongs to another member");
+  expect(screen.queryByText(/This is the new preview/)).toBeNull();
+  expect(commands.previewReplaceDevices).toHaveBeenCalledTimes(1);
 });

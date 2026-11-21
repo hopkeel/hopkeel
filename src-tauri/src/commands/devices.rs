@@ -564,6 +564,55 @@ impl AppState {
         })
     }
 
+    /// What Revoke… would do (M3Devices B), changing nothing: a row per vault on this computer
+    /// that lists the device (the secrets this person reads there, each re-encrypted without it;
+    /// a vault that can't preview is a row with its error) and the merged rotation list, label
+    /// and kind only. Refused for this device, like the revoke.
+    pub fn preview_revoke_device(&self, id: &str) -> Result<RevokedDto> {
+        let id = crate::state::parse_id(id)?;
+        self.with(|u| {
+            if u.keys.device() == id {
+                return Err(AppError::new("Conflict", THIS_DEVICE));
+            }
+            let me = u.keys.person();
+            let (mut vaults, mut rotate) = (vec![], Vec::<RotateItemDto>::new());
+            for o in u.vaults.iter() {
+                let v = &o.vault;
+                let listed = v
+                    .policy()
+                    .member(me)
+                    .is_some_and(|m| m.devices.iter().any(|d| d.id == id));
+                if !listed {
+                    continue;
+                }
+                let (secrets, error) = match v.preview_remove_own_device(id) {
+                    Ok((n, rot)) => {
+                        for r in rot.iter().map(RotateItemDto::from) {
+                            if !rotate.iter().any(|x| x.secret == r.secret) {
+                                rotate.push(r);
+                            }
+                        }
+                        (n, None)
+                    }
+                    Err(e) => (0, Some(AppError::from(e).message)),
+                };
+                vaults.push(DeviceVaultDto {
+                    vault_id: v.id().to_string(),
+                    name: v.name().to_owned(),
+                    secrets,
+                    waiting: 0,
+                    error,
+                    state: None,
+                    recovery_set_by_revoked: false,
+                });
+            }
+            if vaults.is_empty() {
+                return Err(AppError::not_found("device"));
+            }
+            Ok(RevokedDto { vaults, rotate })
+        })
+    }
+
     /// Makes a new recovery key (Task 15 ruling): this person's recovery recipient is replaced
     /// in the personal vault and in every team vault they belong to, one signed commit each with
     /// its re-encryption (M3-R7's self-service exception), a row per vault. The personal vault
@@ -1586,6 +1635,17 @@ pub async fn rename_device(
     name: String,
 ) -> Result<Vec<DeviceVaultDto>> {
     state.rename_device(id, name).await
+}
+
+/// What revoking one of this person's devices would re-encrypt and what it could read, per vault.
+/// Commits nothing.
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_revoke_device(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+) -> Result<RevokedDto> {
+    blocking(state.inner(), move |s| s.preview_revoke_device(&id)).await
 }
 
 /// Revokes one of this person's devices (never this one); returns what to rotate.
@@ -3419,11 +3479,45 @@ mod tests {
             .unwrap()
             .iter()
             .any(|d| d.name == "Old phone" && !d.this));
+        // The confirm's preview: every vault, the counts and the rotation list; nothing changes.
+        let heads = (commits(&w.a.paths.vault), commits(&team_dir));
+        let p = w.a.preview_revoke_device(&b_dev.to_string()).unwrap();
+        assert_eq!(p.vaults.len(), 2, "{p:?}");
+        assert!(p.vaults.iter().all(|v| v.error.is_none()), "{p:?}");
+        assert_eq!(
+            p.vaults[0].secrets, 1,
+            "the personal vault's one secret: {p:?}"
+        );
+        assert!(
+            p.rotate.iter().any(|x| x.secret == w.secret.to_string()),
+            "{p:?}"
+        );
+        assert_eq!(
+            (commits(&w.a.paths.vault), commits(&team_dir)),
+            heads,
+            "a preview commits nothing"
+        );
+        let this = w.a.with(|u| Ok(u.keys.device().to_string())).unwrap();
+        assert_eq!(
+            w.a.preview_revoke_device(&this).unwrap_err().kind,
+            "Conflict"
+        );
         let r =
             w.a.revoke_device(emitter(), b_dev.to_string())
                 .await
                 .unwrap();
         assert_eq!(r.vaults.len(), 2, "{r:?}");
+        let ids = |x: &RevokedDto| {
+            x.rotate
+                .iter()
+                .map(|r| r.secret.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ids(&p),
+            ids(&r),
+            "the preview lists what the revoke returns"
+        );
         assert!(
             r.rotate.iter().any(|x| x.secret == w.secret.to_string()),
             "{r:?}"

@@ -261,6 +261,11 @@ export const commands = {
 	/**  Revokes one of this person's devices (never this one); returns what to rotate. */
 	revokeDevice: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<RevokedDto>("revoke_device", { id }, options),
 	/**
+	 *  What revoking one of this person's devices would re-encrypt and what it could read, per vault.
+	 *  Commits nothing.
+	 */
+	previewRevokeDevice: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<RevokedDto>("preview_revoke_device", { id }, options),
+	/**
 	 *  New device, from the start screen: make device keys (no recovery key), clone the personal
 	 *  vault's remote and push the pairing request.
 	 */

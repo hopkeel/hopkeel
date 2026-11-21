@@ -59,6 +59,9 @@ const REVOKE_ROTATE = [
   ["grafana", "API token"],
   ["ci-runner", "SSH key"],
   ["stg-db", "password"],
+  ["stg-cache", "password"],
+  ["vpn-eu", "password"],
+  ["backup-s3", "API token"],
 ].map(([label, kind], i) => ({ secret: `r${i}`, label, kind }));
 const RECOVERED_MSG = "This device was recovered. Ask an admin to re-add it — send them your key file.";
 
@@ -70,6 +73,10 @@ const RESULTS: Record<string, unknown> = {
   ],
   my_keys: { name: "You", devices: [], fingerprint: FP.work, recovery: "SHA256:Rc7v Hn2q 9pXe 4LmT" },
   pending_recovery_updates: [],
+  preview_revoke_device: {
+    vaults: [ROW("v1", "Personal", 4), ROW("t1", "Platform team", 42)],
+    rotate: REVOKE_ROTATE,
+  },
   revoke_device: {
     vaults: [ROW("v1", "Personal", 4), ROW("t1", "Platform team", 42)],
     rotate: REVOKE_ROTATE,

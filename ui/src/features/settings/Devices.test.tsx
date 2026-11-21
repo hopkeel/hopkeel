@@ -26,6 +26,7 @@ vi.mock("../../bindings", () => ({
     pendingRecoveryUpdates: vi.fn(async () => []),
     renameDevice: vi.fn(async () => [row({})]),
     revokeDevice: vi.fn(),
+    previewRevokeDevice: vi.fn(async () => ({ vaults: [], rotate: [] })),
     regenerateRecovery: vi.fn(),
     retryRecoveryUpdate: vi.fn(),
   },
@@ -215,4 +216,83 @@ it("Escape never loses the shown-once key: it stays until I saved it is ticked",
   await userEvent.click(within(once).getByRole("checkbox", { name: "I saved it somewhere safe" }));
   await userEvent.keyboard("{Escape}");
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+/** A promise this test settles itself. */
+function later<T>() {
+  let settle: (v: T) => void = () => {};
+  const p = new Promise<T>((r) => (settle = r));
+  return { p, settle };
+}
+
+it("cancel or Escape while a new key is being made never loses it: the key still shows", async () => {
+  const d = later<{ recovery_key: string; vaults: DeviceVaultDto[]; key_file_saved: boolean }>();
+  vi.mocked(commands.regenerateRecovery).mockReturnValueOnce(d.p);
+  render(<Devices />);
+  await userEvent.click(await screen.findByRole("button", { name: "Regenerate…" }));
+  await userEvent.click(screen.getByRole("button", { name: "Make new key" }));
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await userEvent.keyboard("{Escape}");
+  expect(screen.getByRole("dialog", { name: "Make a new recovery key?" })).toBeInTheDocument();
+  d.settle({ recovery_key: KEY, vaults: [], key_file_saved: true });
+  expect(await screen.findByRole("dialog", { name: "Your new recovery key" })).toBeInTheDocument();
+});
+
+it("Escape while a revoke runs keeps the dialog: its rows and rotation list still show", async () => {
+  const d = later<{ vaults: DeviceVaultDto[]; rotate: { secret: string; label: string; kind: string }[] }>();
+  vi.mocked(commands.revokeDevice).mockReturnValueOnce(d.p);
+  render(<Devices />);
+  const m = await menuOf("old-laptop");
+  await userEvent.click(within(m).getByRole("menuitem", { name: "Revoke…" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Revoke old-laptop" }));
+  expect(screen.getByRole("button", { name: "Cancel" })).toBeDisabled();
+  await userEvent.keyboard("{Escape}");
+  d.settle({ vaults: [row({ recovery_set_by_revoked: true })], rotate: [] });
+  expect(await screen.findByRole("dialog", { name: "old-laptop revoked" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Make a new recovery key…" })).toBeInTheDocument();
+});
+
+it("revoke_confirm_shows_counts_and_what_to_rotate_before_revoking", async () => {
+  vi.mocked(commands.previewRevokeDevice).mockResolvedValueOnce({
+    vaults: [row({ secrets: 4 }), row({ vault_id: "t1", name: "Platform team", secrets: 42 })],
+    rotate: ["prod-deploy", "db-admin", "bastion-eu", "grafana", "ci-runner", "stg-db"].map((label, i) => ({
+      secret: `s${i}`,
+      label,
+      kind: "password",
+    })),
+  });
+  render(<Devices />);
+  const m = await menuOf("old-laptop");
+  await userEvent.click(within(m).getByRole("menuitem", { name: "Revoke…" }));
+  const dlg = screen.getByRole("dialog", { name: "Revoke old-laptop?" });
+  expect(await within(dlg).findByText(/the 46 secrets it could read are re-encrypted without it/)).toBeInTheDocument();
+  expect(commands.previewRevokeDevice).toHaveBeenCalledWith("old");
+  expect(dlg).toHaveTextContent("Rotate these 6 credentials:");
+  expect(dlg).toHaveTextContent("grafana · password");
+  expect(dlg).not.toHaveTextContent("ci-runner");
+  expect(dlg).toHaveTextContent("and 2 more.");
+  expect(commands.revokeDevice).not.toHaveBeenCalled();
+});
+
+it("the pending-key check says it is running, shows its error, and doesn't re-run on a dialog close", async () => {
+  const d = later<never[]>();
+  vi.mocked(commands.pendingRecoveryUpdates).mockReturnValueOnce(d.p);
+  const { unmount } = render(<Devices />);
+  expect(await screen.findByText("Checking your vaults…")).toBeInTheDocument();
+  d.settle([]);
+  await waitFor(() => expect(screen.queryByText("Checking your vaults…")).toBeNull());
+  // A rename doesn't re-run the check (it syncs the personal vault).
+  const m = await menuOf("old-laptop");
+  await userEvent.click(within(m).getByRole("menuitem", { name: "Rename…" }));
+  await userEvent.click(screen.getByRole("button", { name: "Rename" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(commands.pendingRecoveryUpdates).toHaveBeenCalledTimes(1);
+  unmount();
+  vi.mocked(commands.pendingRecoveryUpdates).mockRejectedValueOnce({
+    kind: "Offline",
+    message: "offline",
+    details: null,
+  });
+  render(<Devices />);
+  expect(await screen.findByText(/Couldn't check your vaults' recovery keys: offline/)).toBeInTheDocument();
 });

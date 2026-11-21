@@ -136,6 +136,7 @@ const COMMANDS: &[&str] = &[
     "retry_recovery_update",
     "rename_device",
     "revoke_device",
+    "preview_revoke_device",
     "start_pairing",
     "pairing_status",
     "confirm_pairing",

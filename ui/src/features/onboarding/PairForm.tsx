@@ -130,7 +130,7 @@ export function PairForm({
         <button className="btn btn-primary" type="submit" disabled={busy}>
           {busy ? "Reaching your remote…" : "Start pairing"}
         </button>
-        <button className="btn" type="button" onClick={onBack}>
+        <button className="btn" type="button" disabled={busy} onClick={onBack}>
           Back
         </button>
       </div>

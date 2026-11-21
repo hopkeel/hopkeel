@@ -95,7 +95,7 @@ export function ConfirmReplace({
         </p>
       )}
       <div className="row rec-end">
-        <button className="btn" type="button" onClick={onCancel}>
+        <button className="btn" type="button" autoFocus onClick={onCancel}>
           Cancel
         </button>
         <button className="btn btn-danger" type="button" disabled={busy} onClick={onReplace}>

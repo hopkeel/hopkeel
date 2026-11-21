@@ -975,6 +975,30 @@ fn own_device_changes_refuse_other_people_and_this_device() {
     assert_eq!(e.kind(), "Conflict", "{e}");
 }
 
+/// Revoke… shows what it will do before anything changes: the person's secrets and the
+/// rotation list the revoke itself returns, with no commit.
+#[test]
+fn preview_remove_own_device_matches_the_revoke_and_changes_nothing() {
+    let mut t = team();
+    let phone = dev("priya-phone");
+    t.v.add_own_device(&pair_dev(&phone), &|_, _| {}).unwrap();
+    let before = head(&t.v);
+    let (n, rotate) = t.v.preview_remove_own_device(phone.ks.device()).unwrap();
+    assert_eq!(head(&t.v), before, "a preview commits nothing");
+    assert!(n >= 1, "{n}");
+    assert!(
+        t.v.preview_remove_own_device(t.priya.ks.device()).is_err(),
+        "never this device"
+    );
+    let ch =
+        t.v.remove_own_device(phone.ks.device(), &|_, _| {})
+            .unwrap();
+    assert_eq!(
+        rotate.iter().map(|r| &r.label).collect::<Vec<_>>(),
+        ch.rotate.iter().map(|r| &r.label).collect::<Vec<_>>()
+    );
+}
+
 #[test]
 fn rename_and_revoke_own_device_reseal_and_list_rotations() {
     let mut t = team();

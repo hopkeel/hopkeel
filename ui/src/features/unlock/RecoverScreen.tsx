@@ -59,7 +59,13 @@ export function RecoverScreen({ onUnlocked, onCancel }: { onUnlocked: () => void
     setKey("");
     setPass("");
     setAgain("");
-    const devices = await commands.recoveryDevices().catch((): DeviceDto[] => []);
+    let devices: DeviceDto[];
+    try {
+      devices = await commands.recoveryDevices();
+    } catch (x) {
+      // Without the list the other-devices question can't be asked: stop; nothing was sent.
+      return fail(x);
+    }
     if (devices.length === 0) {
       setBusy(false);
       return setStep({ s: "confirm", devices });

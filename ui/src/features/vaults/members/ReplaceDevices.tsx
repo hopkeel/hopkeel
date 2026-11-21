@@ -10,6 +10,8 @@ import "./members.css";
 
 const baseName = (path: string) => path.split(/[\\/]/).pop() ?? path;
 const SHOWN = 3;
+/** replace_devices' refusal when the file or the vault changed since the preview (other Conflicts show as they are). */
+const STALE = /changed since it was shown/;
 
 /** Replace devices from key file… (M3Recovery 4b): a person whose devices were lost sends their new key file; the
  * preview shows the new devices and the removed ones to compare out of band. Only the file of the person whose row was
@@ -57,7 +59,7 @@ export function ReplaceDevices({
       onClose();
     } catch (e) {
       // The vault changed since the preview: show the new one; the admin compares again and presses again.
-      if (isAppError(e) && e.kind === "Conflict") {
+      if (isAppError(e) && e.kind === "Conflict" && STALE.test(e.message)) {
         await load(file.path);
         setAgain(true);
       } else setErr(errText(e));
