@@ -7,7 +7,10 @@ import { useEdits } from "../files/useEdits";
 import { transferAction, useFiles, type Row } from "../files/useSftp";
 import { isFailed, endedBadly, isEnded, rerunFailed, useRuns } from "../snippets/runs";
 import { useTunnels } from "../tunnels/store";
-import { prefsOf, useExtStore } from "../../extensions/prefs";
+import { LOCAL_ANSWER, answerAsk, prefsOf, useExtStore, useExtVersion } from "../../extensions/prefs";
+import { listExtensions } from "../../extensions/registry";
+import { place } from "../../extensions/session";
+import { useHosts } from "../../state/hosts";
 import { openDeepLink } from "./deepLink";
 import { brief, notify, useNotices } from "./store";
 
@@ -209,13 +212,47 @@ useUi.subscribe((s, p) => {
     });
 });
 
-// An extension question leaves when it is answered, or when its extension no longer asks (switched off, or "where it
-// runs" changed): not when the prompt that showed it unmounts.
-useExtStore.subscribe((all) => {
-  for (const n of useNotices.getState().items) {
-    if (!n.key?.startsWith("ask:")) continue;
-    const [, ext = "", answer = ""] = n.key.match(/^ask:(.*):([^:]*)$/) ?? [];
-    const p = prefsOf(all, ext);
-    if (!p.on || p.where.mode !== "ask" || p.answers[answer] !== undefined) notify.resolve(n.id);
+// Extension questions come from state, not from a prompt being on screen: for every open session whose host (or this
+// computer) an "ask" extension has no answer for, one action item. It leaves on the answer, when the extension stops
+// asking, when the host is deleted, or when no session on it is open.
+function syncAsks() {
+  const { hosts } = useHosts.getState();
+  const prefs = useExtStore.getState();
+  const want = new Map<string, { ext: string; name: string; label: string; answer: string }>();
+  for (const m of listExtensions()) {
+    const p = prefsOf(prefs, m.id);
+    if (!p.on || p.where.mode !== "ask") continue;
+    for (const s of Object.values(useSessions.getState().sessions)) {
+      const local = !!s.target.local;
+      const host = local ? null : hosts.find((h) => h.id === s.hostId);
+      if (!local && !host) continue;
+      const answer = local ? LOCAL_ANSWER : (host?.id ?? "");
+      if (p.answers[answer] === undefined)
+        want.set(`ask:${m.id}:${answer}`, {
+          ext: m.id,
+          name: m.name,
+          label: local ? place(true) : (host?.label ?? ""),
+          answer,
+        });
+    }
   }
-});
+  for (const n of useNotices.getState().items) if (n.key?.startsWith("ask:") && !want.has(n.key)) notify.resolve(n.id);
+  for (const [key, q] of want)
+    notify.post({
+      key,
+      kind: "action",
+      title: `Allow ${q.name} on ${brief(q.label)}?`,
+      source: q.label,
+      meta: [q.name],
+      link: { settings: ["extensions", q.ext] },
+      place: `Settings › Extensions › ${q.name}`,
+      actions: [
+        { label: "Allow", run: () => answerAsk(q.ext, q.answer, true) },
+        { label: "Not here", run: () => answerAsk(q.ext, q.answer, false) },
+      ],
+    });
+}
+useExtStore.subscribe(syncAsks);
+useExtVersion.subscribe(syncAsks);
+useSessions.subscribe((s, p) => s.sessions !== p.sessions && syncAsks());
+useHosts.subscribe((s, p) => s.hosts !== p.hosts && syncAsks());
