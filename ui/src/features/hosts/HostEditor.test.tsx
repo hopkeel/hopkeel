@@ -35,7 +35,9 @@ vi.mock("../../bindings", () => ({
       detect_os: null,
       agent_forward: null,
     })),
-    getFolderSettings: vi.fn(async (f: string[]) => (f.join("/") === "prod" ? { ...empty, identity: "i1" } : empty)),
+    getFolderSettings: vi.fn(async (_v: string, f: string[]) =>
+      f.join("/") === "prod" ? { ...empty, identity: "i1" } : empty,
+    ),
     saveHost: vi.fn(async () => "h1"),
     totpCode: vi.fn(async () => null),
     listHosts: vi.fn(async () => []),
@@ -141,7 +143,7 @@ it("HostEditor saves a trimmed username and hints when nothing resolves", async 
 
 it("a folder's no_identity is the inherited identity; picking the root identity is kept", async () => {
   const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
-  vi.mocked(commands.getFolderSettings).mockImplementation(async (f: string[]) =>
+  vi.mocked(commands.getFolderSettings).mockImplementation(async (_v: string, f: string[]) =>
     f.length === 1 ? { ...empty, identity: "i1" } : f.length === 2 ? { ...empty, no_identity: true } : empty,
   );
   onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
@@ -167,7 +169,7 @@ it("None — username only is kept when nothing is inherited", async () => {
 
 it("a jump route equal to the inherited one saves as inherited", async () => {
   const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
-  vi.mocked(commands.getFolderSettings).mockImplementation(async (f: string[]) =>
+  vi.mocked(commands.getFolderSettings).mockImplementation(async (_v: string, f: string[]) =>
     f.length === 1 ? { ...empty, jump: ["b1"] } : empty,
   );
   onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
@@ -194,7 +196,7 @@ it("terminal settings: encoding is read-only UTF-8, and the editor says changes 
 
 it("the OS probe inherits the nearest folder, then Settings, and saves Inherit/On/Off", async () => {
   const orig = vi.mocked(commands.getFolderSettings).getMockImplementation();
-  vi.mocked(commands.getFolderSettings).mockImplementation(async (f: string[]) =>
+  vi.mocked(commands.getFolderSettings).mockImplementation(async (_v: string, f: string[]) =>
     f.length === 1 ? { ...empty, detect_os: false } : empty,
   );
   onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));
@@ -243,7 +245,7 @@ it("the proxy row shows the folder's proxy, sets an own one with a password, or 
     password: null,
     has_password: false,
   };
-  vi.mocked(commands.getFolderSettings).mockImplementation(async (f: string[]) =>
+  vi.mocked(commands.getFolderSettings).mockImplementation(async (_v: string, f: string[]) =>
     f.join("/") === "prod" ? { ...empty, proxy: folderProxy } : empty,
   );
   onTestFinished(() => void vi.mocked(commands.getFolderSettings).mockImplementation(orig!));

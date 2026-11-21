@@ -1,7 +1,7 @@
 import { commands } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import { moveFolderPrefs } from "../../extensions/prefs";
-import { bulk, errText, useHosts } from "../../state/hosts";
+import { bulk, errText, personalVaultId, useHosts } from "../../state/hosts";
 import { editorFolderMoved, editorHostMoved } from "../../state/ui";
 import { parseViewQuery } from "./viewQuery";
 
@@ -10,12 +10,22 @@ import { parseViewQuery } from "./viewQuery";
  * or that a saved view still names the old path (views are not rewritten); null on a quiet success.
  */
 export function moveFolderTo(from: string[], toParent: string[]): Promise<{ msg: string | null; to?: string[] }> {
-  return relocate(from, [...toParent, ...from.slice(-1)], () => commands.moveFolder(from, toParent), "Moved");
+  return relocate(
+    from,
+    [...toParent, ...from.slice(-1)],
+    () => commands.moveFolder(personalVaultId(), from, toParent),
+    "Moved",
+  );
 }
 
 /** Renames folder `from` to `name` in its parent, as `moveFolderTo` moves it (same notices). */
 export function renameFolderTo(from: string[], name: string): Promise<{ msg: string | null; to?: string[] }> {
-  return relocate(from, [...from.slice(0, -1), name], () => commands.renameFolder(from, name), "Renamed");
+  return relocate(
+    from,
+    [...from.slice(0, -1), name],
+    () => commands.renameFolder(personalVaultId(), from, name),
+    "Renamed",
+  );
 }
 
 async function relocate(

@@ -42,6 +42,7 @@ beforeEach(() => {
   vi.mocked(commands.moveHost).mockClear();
   vi.mocked(commands.moveFolder).mockReset().mockResolvedValue(null);
   useHosts.setState({
+    vault: { id: "v", name: "personal" },
     hosts: [h("a", ["prod", "db"]), h("b", ["staging"])],
     views: [],
     dragging: [],
@@ -69,7 +70,7 @@ it("drag folder onto folder calls moveFolder", async () => {
   const dataTransfer = fakeTransfer();
   fireEvent.dragStart(prod, { dataTransfer });
   fireEvent.drop(screen.getByRole("treeitem", { name: /^staging/ }), { dataTransfer });
-  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["prod"], ["staging"]));
+  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith("v", ["prod"], ["staging"]));
   expect(commands.moveHost).not.toHaveBeenCalled();
 });
 
@@ -86,7 +87,7 @@ it("a folder dragged to the top level moves there", async () => {
   const dataTransfer = fakeTransfer();
   fireEvent.dragStart(screen.getByRole("treeitem", { name: /^db/ }), { dataTransfer });
   fireEvent.drop(screen.getByRole("treeitem", { name: /^All hosts/ }), { dataTransfer });
-  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["prod", "db"], []));
+  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith("v", ["prod", "db"], []));
 });
 
 it("a folder cannot be dropped on itself or a descendant, and dropping on its parent does nothing", () => {

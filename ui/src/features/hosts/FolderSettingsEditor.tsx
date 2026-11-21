@@ -54,7 +54,11 @@ export function FolderSettingsEditor({
   const [overriding, setOverriding] = useState<string[] | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [initial, setInitial] = useState<unknown>(null);
-  const totpTarget = useMemo<TotpTarget>(() => ({ type: "Folder", value: folder }), [folder]);
+  const vaultId = useHosts((s) => s.vault?.id ?? "");
+  const totpTarget = useMemo<TotpTarget>(
+    () => ({ type: "Folder", value: { vault_id: vaultId, path: folder } }),
+    [vaultId, folder],
+  );
   const inside = hosts.filter((h) => under(folder, h.folder));
   const subfolders = new Set(inside.filter((h) => h.folder.length > folder.length).map((h) => h.folder[folder.length]))
     .size;
@@ -115,7 +119,7 @@ export function FolderSettingsEditor({
       jump: f.jump && same(f.jump, inhJump?.value ?? []) ? null : f.jump,
       terminal: f.terminal && same(f.terminal, inhTerm?.value ?? EMPTY_TERM) ? null : f.terminal,
     };
-    const e = await mutate(() => commands.saveFolderSettings(folder, form));
+    const e = await mutate(() => commands.saveFolderSettings(vaultId, folder, form));
     if (e) setErr(e);
     else onSaved();
   }
@@ -173,7 +177,12 @@ export function FolderSettingsEditor({
           >
             <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
           </RouteSection>
-          <EnvSection ed={env} owner={{ type: "Folder", value: folder }} inherited={mergedEnv(chain)} where="folder" />
+          <EnvSection
+            ed={env}
+            owner={{ type: "Folder", value: { vault_id: vaultId, path: folder } }}
+            inherited={mergedEnv(chain)}
+            where="folder"
+          />
           <SecCard title="Terminal">
             <InheritRow
               label="Terminal"

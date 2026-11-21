@@ -123,7 +123,7 @@ it("the folder editor saves in the flyover", async () => {
   await userEvent.click(await screen.findByRole("checkbox", { name: "Forward my SSH agent" }));
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
   await waitFor(() => expect(useUi.getState().editor).toBeNull());
-  expect(vi.mocked(commands.saveFolderSettings).mock.lastCall?.[1]).toMatchObject({ agent_forward: true });
+  expect(vi.mocked(commands.saveFolderSettings).mock.lastCall?.[2]).toMatchObject({ agent_forward: true });
 });
 
 it("the identity editor: a pasted key is dirty, and a fresh new identity starts empty", async () => {

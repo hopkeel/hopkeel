@@ -71,6 +71,16 @@ export const useHosts = create<Store>((set) => ({
   },
 }));
 
+/**
+ * The personal vault's id. Folder commands name their vault; until the Hosts tab has a section per
+ * vault (Task 10b), its folders are the personal vault's. Throws while the vault info is not loaded.
+ */
+export function personalVaultId(): string {
+  const id = useHosts.getState().vault?.id;
+  if (!id) throw new Error("Choose a vault");
+  return id;
+}
+
 /** Runs a mutation, refreshes the store, and returns an error message or null. */
 export async function mutate(f: () => Promise<unknown>): Promise<string | null> {
   try {

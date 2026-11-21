@@ -62,7 +62,7 @@ vi.mock("../../bindings", () => ({
           })
         : null,
     ),
-    checkNewFolder: vi.fn(async (p: string[]) =>
+    checkNewFolder: vi.fn(async (_v: string, p: string[]) =>
       p.join("/") === "staging/Prod"
         ? Promise.reject({ kind: "Conflict", message: "staging/Prod already exists as staging/prod", details: null })
         : p.includes("aux")
@@ -267,7 +267,7 @@ it("a folder's menu has Cut and Copy; Paste appears only once something is marke
     "Delete…Del",
   ]);
   await userEvent.click(screen.getByRole("menuitem", { name: "Paste" }));
-  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["staging"], ["prod"]));
+  await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith("v1", ["staging"], ["prod"]));
   // Cut-paste clears the clipboard.
   await waitFor(() => expect(tree("staging")).not.toHaveAttribute("data-cut"));
 });
@@ -322,7 +322,7 @@ it("multi-select Copy says how many; Paste copies them and the clipboard stays f
   await userEvent.click(await screen.findByRole("menuitem", { name: "Copy 2 hosts" }));
   expect(screen.getByText("2 hosts copied")).toHaveAttribute("role", "status");
   await press(tree("prod"), "{Control>}v{/Control}");
-  await waitFor(() => expect(commands.copyEntries).toHaveBeenCalledWith(["h1", "h2"], [], ["prod"]));
+  await waitFor(() => expect(commands.copyEntries).toHaveBeenCalledWith("v1", ["h1", "h2"], [], ["prod"]));
   expect(screen.getByText("2 hosts copied")).toBeInTheDocument();
   await press(tree("prod"), "{Control>}v{/Control}");
   await waitFor(() => expect(commands.copyEntries).toHaveBeenCalledTimes(2));
@@ -516,7 +516,7 @@ it("Rename (menu or F2) renames the folder in place; Esc cancels", async () => {
   expect(screen.getByRole("alert")).toHaveTextContent("A folder name can't contain / or \\.");
   await userEvent.clear(screen.getByRole("textbox", { name: "Folder name" }));
   await userEvent.keyboard("stage{Enter}");
-  await waitFor(() => expect(commands.renameFolder).toHaveBeenCalledWith(["staging"], "stage"));
+  await waitFor(() => expect(commands.renameFolder).toHaveBeenCalledWith("v1", ["staging"], "stage"));
 });
 
 it("Delete… (menu or Del) asks first, then deletes the folder", async () => {
@@ -535,7 +535,7 @@ it("Delete… (menu or Del) asks first, then deletes the folder", async () => {
   fireEvent.contextMenu(tree("staging"));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
   await userEvent.click(await screen.findByRole("button", { name: "Delete folder" }));
-  await waitFor(() => expect(commands.deleteFolder).toHaveBeenCalledWith(["staging"]));
+  await waitFor(() => expect(commands.deleteFolder).toHaveBeenCalledWith("v1", ["staging"]));
 });
 
 it("Folder settings… opens the folder's editor", async () => {
@@ -622,7 +622,7 @@ it("after a folder delete the tab shows its parent, and an editor on the folder 
   fireEvent.contextMenu(tree("staging"));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
   await userEvent.click(await screen.findByRole("button", { name: "Delete folder" }));
-  await waitFor(() => expect(commands.deleteFolder).toHaveBeenCalledWith(["staging"]));
+  await waitFor(() => expect(commands.deleteFolder).toHaveBeenCalledWith("v1", ["staging"]));
   await waitFor(() =>
     expect(screen.getByRole("treeitem", { name: /^All hosts/ })).toHaveAttribute("aria-selected", "true"),
   );
@@ -635,7 +635,7 @@ it("Duplicate copies the host in Rust (secrets re-sealed there), into its own fo
   fireEvent.contextMenu(await screen.findByRole("row", { name: /^db-1\b/ }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Duplicate" }));
   // getHost/saveHost would carry a sealed variable's `keep` to a new owner, which the backend refuses.
-  await waitFor(() => expect(commands.copyEntries).toHaveBeenCalledWith(["h1"], [], ["prod"]));
+  await waitFor(() => expect(commands.copyEntries).toHaveBeenCalledWith("v", ["h1"], [], ["prod"]));
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
@@ -663,7 +663,7 @@ it("a cut folder pasted elsewhere reports its note as a status, not an error", a
     await screen.findByRole("treeitem", { name: /^Prod view/ });
     await press(tree("prod"), "{Control>}x{/Control}");
     await press(tree("staging"), "{Control>}v{/Control}");
-    await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith(["prod"], ["staging"]));
+    await waitFor(() => expect(commands.moveFolder).toHaveBeenCalledWith("v1", ["prod"], ["staging"]));
     expect(await screen.findByText(/Prod view still filters on prod/)).toHaveAttribute("role", "status");
     expect(screen.queryByRole("alert")).toBeNull();
   } finally {
@@ -687,5 +687,5 @@ it("New folder… refuses a name that differs only in case from a sibling as you
   await userEvent.click(await screen.findByRole("menuitem", { name: "New folder…" }));
   await userEvent.type(screen.getByLabelText("Name, inside staging"), "Prod");
   expect(await screen.findByRole("alert")).toHaveTextContent("staging/Prod already exists as staging/prod");
-  expect(commands.checkNewFolder).toHaveBeenCalledWith(["staging", "Prod"]);
+  expect(commands.checkNewFolder).toHaveBeenCalledWith("v1", ["staging", "Prod"]);
 });

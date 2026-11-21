@@ -16,7 +16,9 @@ const empty = {
 };
 vi.mock("../../bindings", () => ({
   commands: {
-    getFolderSettings: vi.fn(async (f: string[]) => (f.length === 1 ? { ...empty, agent_forward: true } : empty)),
+    getFolderSettings: vi.fn(async (_v: string, f: string[]) =>
+      f.length === 1 ? { ...empty, agent_forward: true } : empty,
+    ),
     saveFolderSettings: vi.fn(async () => null),
     totpCode: vi.fn(async () => null),
     listHosts: vi.fn(async () => []),
@@ -42,5 +44,5 @@ it("the agent row inherits from the folder above, shows the warning, and saves a
   await userEvent.click(box);
   expect(screen.queryByText(/Anyone with root on this host/)).toBeNull();
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
-  expect(vi.mocked(commands.saveFolderSettings).mock.lastCall![1]).toMatchObject({ agent_forward: false });
+  expect(vi.mocked(commands.saveFolderSettings).mock.lastCall![2]).toMatchObject({ agent_forward: false });
 });

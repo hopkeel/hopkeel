@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { commands } from "../../bindings";
-import { errText } from "../../state/hosts";
+import { errText, personalVaultId } from "../../state/hosts";
 
 const PAUSE_MS = 250;
 
@@ -22,7 +22,9 @@ export function useFolderNameCheck(names: readonly string[], parent?: readonly s
       const ask =
         under === undefined
           ? Promise.all(segs.map((s) => commands.checkFolderName(s)))
-          : commands.checkNewFolder([...(under ? under.split("/") : []), ...segs]);
+          : Promise.resolve().then(() =>
+              commands.checkNewFolder(personalVaultId(), [...(under ? under.split("/") : []), ...segs]),
+            );
       ask.then(
         () => live && setRes({ key, why: null }),
         (e: unknown) => live && setRes({ key, why: errText(e) }),

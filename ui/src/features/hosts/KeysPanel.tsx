@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { copyText } from "../../app/clipboard";
 import { commands, type ImportReportDto, type KeySummary, type KeyType } from "../../bindings";
-import { errText, mutate, useHosts } from "../../state/hosts";
+import { errText, mutate, personalVaultId, useHosts } from "../../state/hosts";
 import { Confirm, Modal, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
 import { InstallKeyDialog } from "./InstallKeyDialog";
@@ -73,7 +73,7 @@ export function KeysPanel() {
   async function importDir() {
     setErr(null);
     try {
-      setReport(await commands.importSshDir());
+      setReport(await commands.importSshDir(personalVaultId()));
     } catch (e) {
       setErr(errText(e));
     }

@@ -3,7 +3,7 @@ import { commands, type HostSummary } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import type { MenuItem } from "../../app/ItemMenu";
 import { IS_MAC } from "../../app/platform";
-import { errText, useHosts } from "../../state/hosts";
+import { errText, personalVaultId, useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { moveFolderTo, moveHostsTo, within } from "./moves";
 
@@ -112,6 +112,7 @@ export function useHostClipboard({
     if (clip.mode === "copy") {
       try {
         await commands.copyEntries(
+          personalVaultId(),
           [...clip.hosts],
           clip.folders.map((f) => [...f]),
           to,

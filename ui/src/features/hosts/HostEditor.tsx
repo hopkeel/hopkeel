@@ -99,7 +99,7 @@ export function HostEditor({
         setFolderText(h.folder.join("/"));
         resetEnv(h.env);
         setInitial({ f: h, folderText: h.folder.join("/") });
-        loadChain(h.folder).then(setChain, (e) => setErr(errText(e)));
+        loadChain(h.folder, h.vault_id).then(setChain, (e) => setErr(errText(e)));
       },
       (e) => {
         if (!live) return;
@@ -211,7 +211,8 @@ export function HostEditor({
                 const next = splitPath(folderText);
                 set({ folder: next });
                 // The inherited values come from the folder chain, so a new folder reloads it.
-                if (next.join("/") !== f.folder.join("/")) loadChain(next).then(setChain, (e) => setErr(errText(e)));
+                if (next.join("/") !== f.folder.join("/"))
+                  loadChain(next, f.vault_id).then(setChain, (e) => setErr(errText(e)));
               }}
             />
           </label>

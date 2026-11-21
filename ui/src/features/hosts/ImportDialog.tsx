@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { commands, type ImportReportDto } from "../../bindings";
 import { tracked } from "../../state/busy";
-import { errText, useHosts } from "../../state/hosts";
+import { errText, personalVaultId, useHosts } from "../../state/hosts";
 import { Modal, pickFile } from "./common";
 
 export function ReportView({ r }: { r: ImportReportDto }) {
@@ -53,7 +53,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setErr(null);
     try {
-      setReport(await tracked(() => commands.importSshConfig(path)));
+      setReport(await tracked(() => commands.importSshConfig(personalVaultId(), path)));
     } catch (e) {
       setErr(errText(e));
     }

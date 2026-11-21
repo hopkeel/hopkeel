@@ -1,7 +1,7 @@
 import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { commands, type FolderSettingsForm, type KeyType, type TerminalForm } from "../../bindings";
-import { useHosts } from "../../state/hosts";
+import { personalVaultId, useHosts } from "../../state/hosts";
 import { useSettings } from "../../state/tabs";
 import { setFlyoverWidth, showEditor, useUi } from "../../state/ui";
 import { IconButton } from "../../app/icons";
@@ -239,13 +239,13 @@ export function Confirm({
 export type Level = { path: string[]; s: FolderSettingsForm };
 export type Inherited<T> = { value: T; from: string } | null;
 
-/** Folder settings from the root down to `folder`, root first (mirrors core `Vault::chain`). */
-export const loadChain = (folder: string[]): Promise<Level[]> =>
+/** Folder settings from the root down to `folder` in vault `vaultId` (default personal), root first (mirrors core `Vault::chain`). */
+export const loadChain = (folder: string[], vaultId?: string | null): Promise<Level[]> =>
   Promise.all(
     folder
       .concat("")
       .map((_, n) => folder.slice(0, n))
-      .map(async (path) => ({ path, s: await commands.getFolderSettings(path) })),
+      .map(async (path) => ({ path, s: await commands.getFolderSettings(vaultId ?? personalVaultId(), path) })),
   );
 
 export const levelName = (path: string[]) => path[path.length - 1] ?? useHosts.getState().vault?.name ?? "vault root";

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useShallow } from "zustand/shallow";
 import { commands, type HostSummary, type ViewForm } from "../../bindings";
-import { bulk, mutate, useHosts } from "../../state/hosts";
+import { bulk, mutate, personalVaultId, useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { editorFolderDeleted, onOpenEditor, requestEditor } from "../../state/ui";
 import { isAppError } from "../../app/guards";
@@ -245,7 +245,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   async function duplicate(id: string) {
     const h = hosts.find((x) => x.id === id);
     if (!h) return;
-    setErr(await mutate(() => commands.copyEntries([id], [], h.folder)));
+    setErr(await mutate(() => commands.copyEntries(h.vault_id, [id], [], h.folder)));
   }
 
   return (
@@ -435,7 +435,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           onConfirm={async () => {
             const gone = dlg.path;
             const e = await mutate(() =>
-              commands.deleteFolder(gone).catch((x: unknown) => {
+              commands.deleteFolder(personalVaultId(), gone).catch((x: unknown) => {
                 // A folder that exists only in this tab has nothing stored to delete.
                 if (!(isAppError(x) && x.kind === "NotFound")) throw x;
               }),
