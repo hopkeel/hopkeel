@@ -4,6 +4,8 @@
 import { requestEditor } from "../state/ui";
 import { openVault, type VaultSection } from "../features/vaults/store";
 import { useSync } from "../features/vaults/sync";
+import { onReencrypt } from "../features/vaults/members/reencrypt";
+import type { ReencryptEvent } from "../bindings";
 import { useUi } from "../state/ui";
 
 type Scene = { focus: string | null; after?: (ready: () => void) => void };
@@ -153,9 +155,38 @@ function remote(scene: string): Scene {
 }
 const URL_ME = "git@git.example.com:you/hopkeel-personal.git";
 
+/** Task 13 (M3Reencrypt): the re-encryption card in progress, done with its rotation list, and not pushed. */
+function reencrypt(scene: string): Scene {
+  const rotate = [
+    ["prod-deploy", "SSH key"],
+    ["db-admin", "password"],
+    ["bastion-eu", "password"],
+    ["ci-runner", "password"],
+    ["grafana", "password"],
+    ["s3-backup", "variable AWS_SECRET"],
+    ["pager", "one-time code"],
+    ["vpn", "proxy password"],
+    ["jump-eu", "key passphrase"],
+  ].map(([label = "", kind = ""], i) => ({ secret: `s${i}`, label, kind }));
+  const phase: ReencryptEvent["phase"] =
+    scene === "reencrypt-running"
+      ? { phase: "running", done: 26, total: 42 }
+      : scene === "reencrypt-done"
+        ? { phase: "done", at: Math.floor(new Date(2026, 10, 20, 18, 4).getTime() / 1000) }
+        : {
+            phase: "failed",
+            reason: "The remote moved on: Priya pushed 2 changes at 18:03. Nothing was lost.",
+          };
+  return tab("overview", (ready) => {
+    onReencrypt({ vault_id: "t1", subject: "old-laptop", secrets: 42, people: 3, rotate, queued: false, phase });
+    when(".v-re", () => settled(ready));
+  });
+}
+
 export function vaultScene(scene: string): Scene | null {
   if (scene.startsWith("sync-")) return sync(scene);
   if (scene.startsWith("remote-")) return remote(scene);
+  if (scene.startsWith("reencrypt-")) return reencrypt(scene);
   if (scene === "hosts-team")
     return {
       focus: null,

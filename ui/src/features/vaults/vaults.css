@@ -555,3 +555,57 @@
   flex-shrink: 0;
   margin-top: 1px;
 }
+/* Re-encryption card (M3Reencrypt). */
+.v-card.v-re {
+  gap: 8px;
+  padding: 14px 16px;
+}
+.v-re-h {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.v-re-h .sdot.fail {
+  margin: 0 3px;
+}
+.v-re-ok {
+  display: inline-flex;
+  color: var(--accent);
+}
+.v-re-amb {
+  display: inline-flex;
+  flex-shrink: 0;
+  margin-top: 1px;
+  color: var(--warning);
+}
+.v-bar {
+  height: 6px;
+  margin-top: 6px;
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--line);
+}
+.v-bar > div {
+  height: 100%;
+  background: var(--accent);
+}
+.v-re-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--warning-line);
+  border-radius: 8px;
+  background: var(--notice-bg);
+  font-size: 12px;
+  line-height: 17px;
+}
+.v-re-note ul {
+  margin: 6px 0 0;
+  padding-left: 18px;
+  line-height: 20px;
+}
+.v-re-acts {
+  display: flex;
+  gap: 8px;
+}

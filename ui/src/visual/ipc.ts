@@ -548,7 +548,11 @@ const keyStep = (host_id: string, step: unknown) => ({
 // Task 10b: the team-vault scenes (visual/vaults.tsx). A team vault "Platform team" beside the personal one; an
 // identity for the ssh sign-in; the clone's first-sync rows; the overview and settings of an admin or a member.
 const VS =
-  SCENE.startsWith("vault-") || SCENE.startsWith("sync-") || SCENE.startsWith("remote-") || SCENE === "hosts-team";
+  SCENE.startsWith("vault-") ||
+  SCENE.startsWith("sync-") ||
+  SCENE.startsWith("remote-") ||
+  SCENE.startsWith("reencrypt-") ||
+  SCENE === "hosts-team";
 // Task 12: the personal vault's remote (M3PersonalRemote2): set in the after-setup menu and the remove confirm.
 const PERSONAL_REMOTE =
   SCENE === "remote-menu-set" || SCENE === "remote-confirm" ? "git@git.example.com:you/hopkeel-personal.git" : null;

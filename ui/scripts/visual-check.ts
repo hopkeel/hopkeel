@@ -171,6 +171,9 @@ const SCENES: [string, number, number, string?][] = [
   ["remote-menu-set", 1400, 820],
   ["remote-fail", 1400, 820],
   ["remote-confirm", 1400, 820],
+  ["reencrypt-running", 1400, 820],
+  ["reencrypt-done", 1400, 820],
+  ["reencrypt-failed", 1400, 820],
 ];
 
 /** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */

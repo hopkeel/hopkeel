@@ -1,0 +1,111 @@
+import { act, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, expect, it, vi } from "vitest";
+import type { ReencryptEvent } from "../../../bindings";
+
+const clip = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
+vi.mock("../../../app/clipboard", () => ({ copyText: clip.copyText }));
+vi.mock("../../../bindings", () => ({
+  commands: {
+    syncNow: vi.fn(async () => ({ type: "UpToDate" })),
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    listVaults: vi.fn(async () => []),
+    vaultLoadErrors: vi.fn(async () => []),
+    vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+  },
+  SYNC_EVENT: "sync-round",
+  REENCRYPT_EVENT: "reencrypt",
+}));
+import { commands } from "../../../bindings";
+import { useHosts } from "../../../state/hosts";
+import { useUi } from "../../../state/ui";
+import { useNotices } from "../../notify/store";
+import { ReencryptCard } from "./ReencryptCard";
+import { onReencrypt, useReencrypt } from "./reencrypt";
+
+const ROTATE = [
+  "prod-deploy · SSH key",
+  "db-admin · password",
+  "bastion-eu · password",
+  "ci · password",
+  "s3 · variable KEY",
+];
+const ev = (phase: ReencryptEvent["phase"], over: Partial<ReencryptEvent> = {}): ReencryptEvent => ({
+  vault_id: "t1",
+  subject: "old-laptop",
+  secrets: 42,
+  people: 3,
+  rotate: ROTATE.map((r, i) => {
+    const [label = "", kind = ""] = r.split(" · ");
+    return { secret: `s${i}`, label, kind };
+  }),
+  queued: false,
+  phase,
+  ...over,
+});
+
+beforeEach(() => {
+  useReencrypt.setState({ byVault: {} });
+  useNotices.setState({ items: [] });
+  useHosts.setState({ vaults: [] });
+  vi.clearAllMocks();
+});
+
+it("reencrypt_card_progress_done_failed", async () => {
+  const user = userEvent.setup();
+  const openTool = vi.fn();
+  useUi.setState({ openTool });
+  const { container } = render(<ReencryptCard vaultId="t1" />);
+  expect(container).toBeEmptyDOMElement();
+
+  // Progress.
+  act(() => onReencrypt(ev({ phase: "running", done: 26, total: 42 })));
+  const card = screen.getByRole("region", { name: "Re-encryption" });
+  expect(card).toHaveTextContent("Re-encrypting 42 secrets for 3 people…");
+  expect(card).toHaveTextContent("After revoking old-laptop.");
+  expect(within(card).getByRole("progressbar", { name: "Secrets re-encrypted" })).toHaveAttribute(
+    "aria-valuenow",
+    "26",
+  );
+  expect(card).toHaveTextContent("26 of 42");
+  expect(useNotices.getState().items).toHaveLength(0);
+
+  // Not pushed: the reason, who stays listed, Retry syncs; an action item with Retry.
+  act(() => onReencrypt(ev({ phase: "failed", reason: "The push failed: remote ahead" })));
+  expect(card).toHaveTextContent("Re-encryption not pushed");
+  expect(card).toHaveTextContent("remote ahead old-laptop stays on the member list until this succeeds.");
+  await user.click(within(card).getByRole("button", { name: "Retry" }));
+  expect(commands.syncNow).toHaveBeenCalledWith("t1");
+  const [failed] = useNotices.getState().items;
+  expect(failed).toMatchObject({ kind: "action", title: "Re-encryption not pushed in the vault" });
+  expect(failed?.actions.map((a) => a.label)).toEqual(["Retry"]);
+
+  // Done: pushed, three credentials named and the rest counted; the failed item resolves, a notice follows.
+  act(() => onReencrypt(ev({ phase: "done", at: 1_700_000_000 })));
+  expect(card).toHaveTextContent(/Re-encrypted 42 secrets for 3 people · pushed \d/);
+  expect(card).toHaveTextContent("old-laptop still has the versions it could read before. Rotate these 5 credentials:");
+  expect(
+    within(card)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent),
+  ).toEqual(ROTATE.slice(0, 3));
+  expect(card).toHaveTextContent("and 2 more.");
+  await user.click(within(card).getByRole("button", { name: "Copy list" }));
+  expect(clip.copyText).toHaveBeenCalledWith(ROTATE.join("\n"));
+  await user.click(within(card).getByRole("button", { name: "Open Keychain" }));
+  expect(openTool).toHaveBeenCalledWith("tool:keychain");
+  const items = useNotices.getState().items;
+  expect(items.map((n) => [n.kind, n.title])).toEqual([["notice", "old-laptop removed · 42 secrets re-encrypted"]]);
+
+  // Another admin's removal re-sealed this device's queued changes: no rotation list, a notice saying so.
+  act(() =>
+    onReencrypt(ev({ phase: "done", at: 1 }, { subject: "", people: 0, secrets: 2, rotate: [], queued: true })),
+  );
+  expect(card).toHaveTextContent(/^Re-encrypted 2 secrets · pushed/);
+  expect(within(card).queryByRole("button", { name: "Copy list" })).toBeNull();
+  expect(useNotices.getState().items[0]?.title).toBe("2 queued secrets re-encrypted before push");
+});

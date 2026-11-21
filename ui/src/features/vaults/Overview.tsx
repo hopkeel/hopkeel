@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { VaultOverviewDto } from "../../bindings";
+import { ReencryptCard } from "./members/ReencryptCard";
 import { LATER_WHY } from "./store";
 
 const ROLE: Record<string, string> = { owner: "Owner", admin: "Admin", member: "Member" };
@@ -39,6 +40,8 @@ export function Overview({ o }: Readonly<{ o: VaultOverviewDto }>) {
   const { summary: s } = o;
   return (
     <div className="v-cards">
+      {/* Members & access (Task 14) takes this card; until then it leads the Overview. */}
+      <ReencryptCard vaultId={s.id} />
       {s.unverified > 0 && (
         <Card title="Needs review" warn action={later("Review")}>
           <span className="v-ls">
