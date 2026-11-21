@@ -417,7 +417,7 @@ impl AppState {
         let recovery_key = SecretString::from(recovery_key);
         let passphrase = SecretString::from(new_passphrase);
         let (rk2, pass2) = (recovery_key.clone(), passphrase.clone());
-        let (pid, entry, rk, _) = blocking(self, move |s| {
+        let (pid, entry, rk, accepted) = blocking(self, move |s| {
             s.recover_check(&rk2, &pass2, no_other_device)
         })
         .await?;
@@ -426,7 +426,7 @@ impl AppState {
             .begin(pid)
             .ok_or_else(|| AppError::new("Busy", "the personal vault is syncing: try again"))?;
         let fetched = match entry {
-            Some(e) => Some(self.recovery_fetch(emitter, e, rk).await),
+            Some(e) => Some(self.recovery_fetch(emitter, e, rk, accepted).await),
             None => None,
         };
         blocking(self, move |s| {
@@ -448,12 +448,17 @@ impl AppState {
         emitter: Arc<dyn crate::state::Emitter>,
         e: crate::registry::Entry,
         rk: RecoveryKey,
+        accepted: Accepted,
     ) -> hopkeel_core::Result<Option<ChangeId>> {
         use crate::commands::vaults::Signin;
         use crate::registry::Auth;
         let not_reached = || CoreError::Timeout;
         let signin = match &e.auth {
             Auth::Agent => Signin::Agent,
+            // The credential helper never runs for a key not proven yet.
+            Auth::CredentialHelper if accepted == Accepted::AtRemoteHead => {
+                return Err(not_reached())
+            }
             Auth::CredentialHelper => Signin::CredentialHelper,
             Auth::Identity { .. } => return Err(not_reached()),
             Auth::Token { secret } => {
@@ -472,9 +477,15 @@ impl AppState {
             .await
             .map_err(|_| not_reached())?;
         let remote = hopkeel_core::sync::GitRemote::new(ctx);
+        // Fetched aside: `refs/hopkeel/incoming` keeps its value until the key is proven
+        // (`recover_with` moves it then).
         blocking(self, move |s| {
+            use hopkeel_core::store::VaultStore;
             let mut store = hopkeel_core::store::GitStore::open(&s.paths.vault)?;
-            Ok(hopkeel_core::sync::SyncProvider::fetch(&remote, &mut store))
+            let kept = store.get_ref(hopkeel_core::sync::INCOMING)?;
+            let got = hopkeel_core::sync::SyncProvider::fetch(&remote, &mut store);
+            store.set_ref(hopkeel_core::sync::INCOMING, kept.as_ref())?;
+            Ok(got)
         })
         .await
         .unwrap_or_else(|_| Err(not_reached()))
@@ -556,6 +567,12 @@ impl AppState {
             }
         }
         self.recovery_opens_all(&rk, head.as_ref())?;
+        // The key is proven: what was fetched becomes the remote tip on record.
+        if let Some(Ok(Some(tip))) = &fetched {
+            use hopkeel_core::store::VaultStore;
+            hopkeel_core::store::GitStore::open(&self.paths.vault)?
+                .set_ref(hopkeel_core::sync::INCOMING, Some(tip))?;
+        }
         if accepted != Accepted::File {
             // The person's newer recovery key becomes this computer's, the person id kept.
             KeyStore::write_recovery(&self.paths.keys, person, &rk.recipient())?;

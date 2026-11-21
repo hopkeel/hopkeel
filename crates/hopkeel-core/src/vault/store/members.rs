@@ -8,8 +8,8 @@ use crate::keybundle::{check_name, KeyBundle};
 use crate::model::EntityId;
 use crate::pairing::PairDevice;
 use crate::policy::{
-    rotation_list, same_key_text, secret_of, Device, Grant, Level, Member, Readers, Role,
-    RotateItem, Tree, MEMBERS_DIR,
+    canon_age, rotation_list, same_key_text, secret_of, Device, Grant, Level, Member, Readers,
+    Role, RotateItem, Tree, MEMBERS_DIR,
 };
 use crate::vault::paths::validate_new_segment;
 use crate::{CoreError, Result};
@@ -214,7 +214,9 @@ impl Vault {
             .members
             .iter()
             .filter(|o| o.id != m.id)
-            .any(|o| o.recovery == new || o.devices.iter().any(|d| d.age == new));
+            .any(|o| {
+                canon_age(&o.recovery) == new || o.devices.iter().any(|d| canon_age(&d.age) == new)
+            });
         if taken {
             return Err(CoreError::Conflict(
                 "that recovery key belongs to someone else in this vault".into(),
@@ -413,11 +415,11 @@ impl Vault {
             ));
         }
         // Every age key of the file (devices and recovery) against every age key of the others.
-        let mine: Vec<&str> = bundle
+        let mine: Vec<String> = bundle
             .devices
             .iter()
-            .map(|b| b.age.as_str())
-            .chain([bundle.recovery.as_str()])
+            .map(|b| canon_age(&b.age))
+            .chain([canon_age(&bundle.recovery)])
             .collect();
         let taken = self
             .policy
@@ -425,12 +427,9 @@ impl Vault {
             .iter()
             .filter(|o| o.id != old.id)
             .any(|o| {
-                let ages = o
-                    .devices
-                    .iter()
-                    .map(|d| d.age.as_str())
-                    .chain([o.recovery.as_str()]);
-                ages.filter(|a| !a.is_empty()).any(|a| mine.contains(&a))
+                let ages = o.devices.iter().map(|d| &d.age).chain([&o.recovery]);
+                ages.filter(|a| !a.is_empty())
+                    .any(|a| mine.contains(&canon_age(a)))
                     || o.devices.iter().any(|d| {
                         bundle
                             .devices

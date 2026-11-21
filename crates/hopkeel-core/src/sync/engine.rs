@@ -278,6 +278,8 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
     let mut out = SyncOutcome::new(SyncState::UpToDate);
     out.unverified = a.unverified;
     let pre = store.head()?;
+    // The merge kept the other side's re-seal of a value this side re-sealed too.
+    let mut took_theirs = false;
     if let Some(t) = &a.new_head {
         // Writability follows the new trusted head before anything is applied: a newer vault
         // format makes it read-only; a team vault also follows membership there (a removed device
@@ -311,7 +313,9 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
             };
             out.state = SyncState::LocalChangesRefused { count, reason };
         } else if diverged {
-            out.conflicts = merge_in(v, t, signer, conflicts_dir)?;
+            let (conflicts, took) = merge_in(v, t, signer, conflicts_dir)?;
+            out.conflicts = conflicts;
+            took_theirs = took;
         } else if !out.applied.is_empty() {
             store.fast_forward(t)?;
         }
@@ -326,7 +330,7 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
         // follow-up signed change, pushed below. Never fails the round; one that fails stays
         // pending (`RESEAL_PENDING`) and is retried every round.
         out.resealed
-            .extend(reseal_incoming(v, pre.as_ref(), &out.applied)?);
+            .extend(reseal_incoming(v, pre.as_ref(), &out.applied, took_theirs));
         // Nothing this device queued goes out still sealed to someone the trusted head removed.
         match v.reseal_queued(&tip) {
             Ok(items) => out.resealed.extend(items),
@@ -411,7 +415,7 @@ pub fn catch_up<P: SyncProvider<Store = GitStore>>(
         match &local {
             Some(l) if store.is_ancestor(t, l)? => {}
             Some(l) if !store.is_ancestor(l, t)? => {
-                merge_in(v, t, signer, conflicts_dir)?;
+                let _ = merge_in(v, t, signer, conflicts_dir)?;
                 v.reload()?;
             }
             _ => {
@@ -441,9 +445,38 @@ fn reseal_incoming(
     v: &mut Vault,
     pre: Option<&ChangeId>,
     applied: &[ChangeId],
+    force: bool,
+) -> Vec<crate::policy::RotateItem> {
+    match try_reseal_incoming(v, pre, applied, force) {
+        Ok(items) => items,
+        // Never fails the round: kept pending from before this round when it can be.
+        Err(_) => {
+            if let (Ok(store), Some(p)) = (v.git_mut(), pre) {
+                if !matches!(store.get_ref(RESEAL_PENDING), Ok(Some(_))) {
+                    let _ = store.set_ref(RESEAL_PENDING, Some(p));
+                }
+            }
+            vec![]
+        }
+    }
+}
+
+fn try_reseal_incoming(
+    v: &mut Vault,
+    pre: Option<&ChangeId>,
+    applied: &[ChangeId],
+    force: bool,
 ) -> Result<Vec<crate::policy::RotateItem>> {
     let store = v.git_mut()?;
-    let pending = match store.get_ref(RESEAL_PENDING)? {
+    // A pending ref that doesn't resolve is dropped: this round's changes still run.
+    let found = match store.get_ref(RESEAL_PENDING) {
+        Ok(p) => p,
+        Err(_) => {
+            store.set_ref(RESEAL_PENDING, None)?;
+            None
+        }
+    };
+    let pending = match found {
         Some(p)
             if store
                 .head()?
@@ -464,7 +497,7 @@ fn reseal_incoming(
     if range.is_empty() {
         return Ok(vec![]);
     }
-    let res = v.reseal_after_incoming(from.as_ref(), &range);
+    let res = v.reseal_after_incoming(from.as_ref(), &range, force);
     let store = v.git_mut()?;
     match res {
         Ok(items) => {
@@ -703,7 +736,7 @@ fn merge_in(
     theirs: &ChangeId,
     signer: &dyn Signer,
     conflicts_dir: &Path,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, bool)> {
     let store = v.git_mut()?;
     let head = store
         .head()?
@@ -713,6 +746,7 @@ fn merge_in(
         .ok_or_else(|| CoreError::Conflict("the remote's history is unrelated".into()))?;
     let mut files = BTreeMap::new();
     let mut conflicts = vec![];
+    let mut took_theirs = false;
     for path in store.changed_paths(Some(&base), theirs)? {
         let b = store.read_at(&base, &path)?;
         let m = store.read_at(&head, &path)?;
@@ -721,7 +755,10 @@ fn merge_in(
             Merged::Clean(x) => x,
             // Both sides re-sealed the same value (two devices re-sealing for one incoming
             // device change): theirs, not a conflict; who reads it is settled before the push.
-            Merged::Conflict { .. } if same_secret(signer, m.as_deref(), t.as_deref()) => t,
+            Merged::Conflict { .. } if same_secret(signer, m.as_deref(), t.as_deref()) => {
+                took_theirs = true;
+                t
+            }
             Merged::Conflict { .. } => {
                 save_conflict(
                     conflicts_dir,
@@ -742,7 +779,7 @@ fn merge_in(
         }
     }
     v.commit_merge(theirs, &files, signer, "vault: merge")?;
-    Ok(conflicts)
+    Ok((conflicts, took_theirs))
 }
 
 /// Both are sealed secrets this device opens to the same value.

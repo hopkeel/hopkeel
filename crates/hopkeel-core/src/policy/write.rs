@@ -351,10 +351,17 @@ fn own_devices_only(
         ssh_key::PublicKey::from_openssh(&d.ssh)
             .is_ok_and(|k| others.iter().any(|o| same_key(&o.ssh, &k)))
     };
+    // A changed recovery must be a canonical age key no other person holds (compared parsed).
     let recovery_ok = a.recovery == b.recovery
-        || (a.recovery.parse::<age::x25519::Recipient>().is_ok()
+        || (a
+            .recovery
+            .parse::<age::x25519::Recipient>()
+            .is_ok_and(|r| r.to_string() == a.recovery)
             && !p.members.iter().filter(|m| m.id != signer.id).any(|m| {
-                m.recovery == a.recovery || m.devices.iter().any(|d| d.age == a.recovery)
+                super::canon_age(&m.recovery) == a.recovery
+                    || m.devices
+                        .iter()
+                        .any(|d| super::canon_age(&d.age) == a.recovery)
             }));
     Ok(b.id == signer.id
         && a.id == signer.id
@@ -974,6 +981,28 @@ mod tests {
             &w.staging,
             &path,
             Some(both.to_toml().unwrap().into_bytes())
+        ));
+        // Another member's key written another way (uppercase bech32 parses to the same key),
+        // and any key not in its canonical form, are refused.
+        let mut upper = w.staging.clone();
+        upper.recovery = w.admin.recovery.to_uppercase();
+        assert!(
+            upper.recovery.parse::<age::x25519::Recipient>().is_ok(),
+            "uppercase parses"
+        );
+        assert!(!may(
+            &w,
+            &w.staging,
+            &path,
+            Some(upper.to_toml().unwrap().into_bytes())
+        ));
+        let mut odd = w.staging.clone();
+        odd.recovery = age_line().to_uppercase();
+        assert!(!may(
+            &w,
+            &w.staging,
+            &path,
+            Some(odd.to_toml().unwrap().into_bytes())
         ));
         // Not an age key.
         let mut junk = w.staging.clone();

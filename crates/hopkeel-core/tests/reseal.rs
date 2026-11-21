@@ -1169,7 +1169,10 @@ fn replace_devices_is_admin_only_and_one_commit() {
     age_rec.recovery = t.ana.ks.age_recipient().to_string();
     let mut rec_dev = b.clone();
     rec_dev.devices[0].age = t.ana.ks.recovery_recipient().to_string();
-    for x in [age_dev, age_rec, rec_dev] {
+    // Written another way (uppercase bech32 is the same key): still refused.
+    let mut upper = b.clone();
+    upper.recovery = t.ana.ks.recovery_recipient().to_string().to_uppercase();
+    for x in [age_dev, age_rec, rec_dev, upper] {
         assert_eq!(
             t.v.preview_replace_devices(&x).unwrap_err().kind(),
             "Conflict"

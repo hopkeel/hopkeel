@@ -53,3 +53,11 @@ impl Tree for BTreeMap<String, Vec<u8>> {
 
 #[cfg(test)]
 pub(crate) mod fixture;
+
+/// An age recipient text in its canonical form (parsed, then printed), so two spellings of one
+/// key compare equal; text that doesn't parse is kept as it is.
+pub(crate) fn canon_age(s: &str) -> String {
+    s.trim()
+        .parse::<age::x25519::Recipient>()
+        .map_or_else(|_| s.to_owned(), |r| r.to_string())
+}

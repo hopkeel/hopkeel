@@ -324,8 +324,8 @@ impl Vault {
             .flat_map(|m| {
                 m.devices
                     .iter()
-                    .map(|d| d.age.clone())
-                    .chain([m.recovery.clone()])
+                    .map(|d| crate::policy::canon_age(&d.age))
+                    .chain([crate::policy::canon_age(&m.recovery)])
             })
             .filter(|a| !a.is_empty())
             .collect();
@@ -540,10 +540,13 @@ impl Vault {
     /// re-seal every secret whose readers moved since the change that last wrote it, as one
     /// signed change on top. Only what this device may write and can open: the rest is left for
     /// someone who may. Returns what was re-sealed.
+    /// `force`: run even without a members change (a merge kept the other side's re-seal of a
+    /// value this side had re-sealed: its recipients are judged again under the merged policy).
     pub(crate) fn reseal_after_incoming(
         &mut self,
         before: Option<&ChangeId>,
         applied: &[ChangeId],
+        force: bool,
     ) -> Result<Vec<RotateItem>> {
         if self.signer.is_none() || self.guard.read_only || applied.is_empty() {
             return Ok(vec![]);
@@ -561,7 +564,7 @@ impl Vault {
                 .iter()
                 .any(|p| p.starts_with(crate::policy::MEMBERS_DIR));
         }
-        if !members {
+        if !members && !force {
             return Ok(vec![]);
         }
         let Some(head) = repo.head()? else {

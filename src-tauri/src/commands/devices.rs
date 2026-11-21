@@ -573,7 +573,7 @@ impl AppState {
         confirm_pending: bool,
     ) -> Result<RegeneratedDto> {
         // Vaults still on the previous key: retry them first, or confirm making another one.
-        let pending = blocking(self, |s| s.pending_recovery_updates()).await?;
+        let pending = self.pending_recovery_updates(emitter.clone()).await?;
         if !pending.is_empty() && !confirm_pending {
             return Err(AppError::new(
                 "PendingRecoveryUpdate",
@@ -656,32 +656,85 @@ impl AppState {
         })
     }
 
+    /// The personal vault synced (when it has a remote) and its recovery key adopted, so this
+    /// computer's key store is the person's current one before anything is compared with it. A
+    /// failed round only leaves the key store as it was.
+    async fn refresh_recovery(self: &Arc<Self>, emitter: Arc<dyn Emitter>) -> Result<()> {
+        let (pid, remote) = blocking(self, |s| {
+            s.with(|u| {
+                let p = u.vaults.personal().id();
+                Ok((p, u.vaults.get(p).is_some_and(|o| o.trust.is_some())))
+            })
+        })
+        .await?;
+        if remote {
+            let _ = round(self, emitter, pid, Op::SyncNow).await;
+        }
+        blocking(self, |s| {
+            s.with(|u| {
+                s.adopt_recovery(&u.keys, u.vaults.personal());
+                Ok(())
+            })
+        })
+        .await
+    }
+
     /// The vaults on this computer that list this device but still name another recovery key for
-    /// this person than the key store's (a regenerate that failed there).
-    pub fn pending_recovery_updates(&self) -> Result<Vec<ListedVaultDto>> {
+    /// this person than the key store's (a regenerate that failed there), after `refresh_recovery`.
+    pub async fn pending_recovery_updates(
+        self: &Arc<Self>,
+        emitter: Arc<dyn Emitter>,
+    ) -> Result<Vec<ListedVaultDto>> {
+        self.refresh_recovery(emitter).await?;
+        blocking(self, |s| s.pending_now()).await
+    }
+
+    /// Why vault `v`'s recovery key for this person isn't this device's to replace: it was set by
+    /// another of their devices (adopt theirs, never push mine back over it).
+    fn set_elsewhere(u: &Unlocked, v: &Vault) -> Result<Option<String>> {
+        let (me, person) = (u.keys.device(), u.keys.person());
+        let Some(st) = v.store() else { return Ok(None) };
+        let Some(h) = st.head()? else { return Ok(None) };
+        let Some(by) = hopkeel_core::vault::recovery_set_by(st, &h, person)? else {
+            return Ok(None);
+        };
+        if by == me {
+            return Ok(None);
+        }
+        let own = [v.policy(), u.vaults.personal().policy()]
+            .into_iter()
+            .filter_map(|p| p.member(person))
+            .flat_map(|m| m.devices.iter())
+            .find(|d| d.id == by)
+            .map(|d| d.name.clone());
+        Ok(own)
+    }
+
+    /// `pending_recovery_updates` without the refresh.
+    fn pending_now(&self) -> Result<Vec<ListedVaultDto>> {
         let reg = Registry::load(&self.paths.registry)?;
         self.with(|u| {
             let (me, person) = (u.keys.device(), u.keys.person());
             let current = u.keys.recovery_recipient().to_string();
-            Ok(u.vaults
-                .iter()
-                .filter(|o| !o.vault.read_only())
-                .filter(|o| {
+            let mut out = vec![];
+            for o in u.vaults.iter().filter(|o| !o.vault.read_only()) {
+                let stale =
                     o.vault.policy().member(person).is_some_and(|m| {
                         m.devices.iter().any(|d| d.id == me) && m.recovery != current
-                    })
-                })
-                .map(|o| {
-                    let e = reg.get(o.vault.id());
-                    ListedVaultDto {
-                        id: o.vault.id().to_string(),
-                        name: o.vault.name().to_owned(),
-                        url: e.map(|e| e.url.clone()).unwrap_or_default(),
-                        auth_kind: e.map(|e| e.auth.kind().to_owned()).unwrap_or_default(),
-                        ca_pem: e.and_then(|e| e.ca_pem.clone()),
-                    }
-                })
-                .collect())
+                    });
+                if !stale || Self::set_elsewhere(u, &o.vault)?.is_some() {
+                    continue;
+                }
+                let e = reg.get(o.vault.id());
+                out.push(ListedVaultDto {
+                    id: o.vault.id().to_string(),
+                    name: o.vault.name().to_owned(),
+                    url: e.map(|e| e.url.clone()).unwrap_or_default(),
+                    auth_kind: e.map(|e| e.auth.kind().to_owned()).unwrap_or_default(),
+                    ca_pem: e.and_then(|e| e.ca_pem.clone()),
+                });
+            }
+            Ok(out)
         })
     }
 
@@ -694,9 +747,18 @@ impl AppState {
         vault_id: String,
     ) -> Result<DeviceVaultDto> {
         let vid = crate::state::parse_id(&vault_id)?;
+        self.refresh_recovery(emitter.clone()).await?;
         let row = self
             .on_vault(vid, move |s, u| {
                 let current = u.keys.recovery_recipient();
+                if let Some(by) = Self::set_elsewhere(u, u.vaults.vault(vid)?)? {
+                    return Err(AppError::new(
+                        "Conflict",
+                        format!(
+                            "Your recovery key here was set on {by}: sync your personal vault to take it. Nothing was changed."
+                        ),
+                    ));
+                }
                 let v = u.vaults.vault_mut(vid)?;
                 let ch = v
                     .change_own_recovery(&current, &progress(emitter, base(vid, "recovery key")))?
@@ -717,7 +779,7 @@ impl AppState {
             })
             .await?;
         blocking(self, |s| {
-            if s.pending_recovery_updates()?.is_empty() {
+            if s.pending_now()?.is_empty() {
                 KeyStore::drop_recovery_backup(&s.paths.keys)?;
             }
             Ok(())
@@ -1472,9 +1534,11 @@ pub async fn regenerate_recovery(
 #[tauri::command]
 #[specta::specta]
 pub async fn pending_recovery_updates(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
 ) -> Result<Vec<ListedVaultDto>> {
-    blocking(state.inner(), |s| s.pending_recovery_updates()).await
+    let emitter: Arc<dyn Emitter> = Arc::new(AppEmitter(app));
+    state.inner().pending_recovery_updates(emitter).await
 }
 
 /// Writes the current recovery key into a vault a regenerate missed (no new key).
@@ -1683,6 +1747,7 @@ mod tests {
         _rp: tempfile::TempDir,
         _rt: tempfile::TempDir,
         purl: String,
+        turl: String,
         a: Arc<AppState>,
         _da: tempfile::TempDir,
         tid: String,
@@ -1721,6 +1786,7 @@ mod tests {
             _rp: rp,
             _rt: rt,
             purl,
+            turl,
             a,
             _da: da,
             tid: t.id,
@@ -2728,7 +2794,7 @@ mod tests {
         assert!(flag("personal"), "{:?}", r.vaults);
         assert!(!flag("Platform"), "{:?}", r.vaults);
         // A adopted B's key; Platform (not on B's computer) still has the old one: pending.
-        let pending = w.a.pending_recovery_updates().unwrap();
+        let pending = w.a.pending_recovery_updates(emitter()).await.unwrap();
         assert_eq!(pending.len(), 1);
         assert_eq!(pending[0].name, "Platform");
         // A key A sets itself: A's own round announces nothing.
@@ -2772,13 +2838,29 @@ mod tests {
     async fn retry_recovery_update_writes_the_current_key_and_regenerate_warns_first() {
         let w = world().await;
         let tid = crate::state::parse_id(&w.tid).unwrap();
-        assert!(w.a.pending_recovery_updates().unwrap().is_empty());
-        let current = hopkeel_core::crypto::RecoveryKey::generate();
-        keys(&w.a)
-            .set_recovery(&w.a.paths.keys, &current.recipient())
-            .unwrap();
-        let pending = w.a.pending_recovery_updates().unwrap();
-        assert_eq!(pending.len(), 2, "{pending:?}");
+        assert!(w
+            .a
+            .pending_recovery_updates(emitter())
+            .await
+            .unwrap()
+            .is_empty());
+        let old = keys(&w.a).recovery_recipient();
+        let r = w.a.regenerate_recovery(emitter(), false).await.unwrap();
+        let text: String =
+            serde_json::from_value(serde_json::to_value(&r.recovery_key).unwrap()).unwrap();
+        let current =
+            hopkeel_core::crypto::RecoveryKey::from_secret(&SecretString::from(text)).unwrap();
+        // As if Platform had missed it: it still names the old key (set by this device).
+        w.a.with(|u| {
+            u.vaults
+                .vault_mut(tid)?
+                .change_own_recovery(&old, &|_, _| {})?;
+            Ok(())
+        })
+        .unwrap();
+        let pending = w.a.pending_recovery_updates(emitter()).await.unwrap();
+        assert_eq!(pending.len(), 1, "{pending:?}");
+        assert_eq!(pending[0].name, "Platform");
         let e =
             w.a.regenerate_recovery(emitter(), false)
                 .await
@@ -2793,7 +2875,12 @@ mod tests {
                     .unwrap();
             assert!(row.error.is_none());
         }
-        assert!(w.a.pending_recovery_updates().unwrap().is_empty());
+        assert!(w
+            .a
+            .pending_recovery_updates(emitter())
+            .await
+            .unwrap()
+            .is_empty());
         assert!(!w.a.paths.keys.join("recovery.pub.bak").exists());
         w.a.with(|u| {
             let o = u.vaults.get(tid).unwrap();
@@ -2848,6 +2935,57 @@ mod tests {
         assert!(pending.is_none());
     }
 
+    /// Nothing in the automatic re-seal fails a round: a damaged pending ref (pointing at a
+    /// commit the clone lacks) is still an up-to-date round, and the re-seal still happens.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn auto_reseal_errors_never_fail_the_round() {
+        let m = member_world().await;
+        let pk = keys(&m.phone);
+        let dir = team_dir(&m.a, m.tid);
+        std::fs::create_dir_all(dir.join(".git/refs/hopkeel")).unwrap();
+        std::fs::write(
+            dir.join(".git/refs/hopkeel/reseal-pending"),
+            "1234567890123456789012345678901234567890\n",
+        )
+        .unwrap();
+        assert_eq!(
+            round(&m.a, emitter(), m.tid, Op::Background).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        round(&m.a, emitter(), m.tid, Op::Background).await.unwrap();
+        assert!(opens_all(&m.a, m.tid, pk.device_identity()));
+    }
+
+    /// A merge that keeps the other side's re-seal of the same value (same_secret) must not keep
+    /// its recipients when this side's policy change narrowed them: Ana takes Ben off prod/
+    /// (re-sealing without him) while Cara re-seals the prod secret for Ben's new phone; after
+    /// Ana's merge neither Ben's laptop nor his phone opens it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_merged_reseal_never_keeps_a_removed_reader() {
+        let m = member_world().await;
+        let (pk, bk) = (keys(&m.phone), keys(&m.ben));
+        round(&m.cara, emitter(), m.tid, Op::Background)
+            .await
+            .unwrap();
+        assert!(opens_all(&m.cara, m.tid, pk.device_identity()));
+        m.a.edit_access(
+            emitter(),
+            &m.tid.to_string(),
+            &bk.person().to_string(),
+            crate::commands::members::MemberRole::Member,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            round(&m.a, emitter(), m.tid, Op::SyncNow).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert!(!opens_all(&m.a, m.tid, pk.device_identity()), "phone");
+        assert!(!opens_all(&m.a, m.tid, bk.device_identity()), "laptop");
+        round(&m.cara, emitter(), m.tid, Op::SyncNow).await.unwrap();
+        assert!(!opens_all(&m.cara, m.tid, pk.device_identity()));
+    }
+
     /// Two admins apply the same incoming device change: the first re-seals and pushes; the
     /// second finds nothing more to do (no commit of its own, no conflict).
     #[tokio::test(flavor = "multi_thread")]
@@ -2872,6 +3010,108 @@ mod tests {
             round(&m.a, emitter(), m.tid, Op::SyncNow).await.unwrap(),
             SyncStateDto::UpToDate
         );
+    }
+
+    /// A regenerates K1→K2; B syncs Platform before its personal vault, still holding K1. B
+    /// never lists Platform as pending and never writes K1 back: it adopts A's key.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_stale_device_never_writes_its_old_recovery_key_back() {
+        let w = world().await;
+        paired(&w).await;
+        let (pid, tid) = (personal_id(&w.a), crate::state::parse_id(&w.tid).unwrap());
+        w.b.add_team_vault(emitter(), form(&w.turl)).await.unwrap();
+        w.b.trust_first_use(w.tid.clone()).unwrap();
+        let k1 = keys(&w.b).recovery_recipient().to_string();
+        let r = w.a.regenerate_recovery(emitter(), false).await.unwrap();
+        let text: String =
+            serde_json::from_value(serde_json::to_value(&r.recovery_key).unwrap()).unwrap();
+        let k2 = hopkeel_core::crypto::RecoveryKey::from_secret(&SecretString::from(text))
+            .unwrap()
+            .recipient()
+            .to_string();
+        round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
+        round(&w.a, emitter(), tid, Op::SyncNow).await.unwrap();
+        // B: Platform first; its key store still says K1.
+        round(&w.b, emitter(), tid, Op::SyncNow).await.unwrap();
+        assert_eq!(keys(&w.b).recovery_recipient().to_string(), k1);
+        let pending = w.b.pending_recovery_updates(emitter()).await.unwrap();
+        assert!(pending.is_empty(), "{pending:?}");
+        assert_eq!(keys(&w.b).recovery_recipient().to_string(), k2, "adopted");
+        let _ = w.b.retry_recovery_update(emitter(), w.tid.clone()).await;
+        let listed =
+            w.b.with(|u| {
+                Ok(u.vaults
+                    .get(tid)
+                    .unwrap()
+                    .vault
+                    .policy()
+                    .member(u.keys.person())
+                    .unwrap()
+                    .recovery
+                    .clone())
+            })
+            .unwrap();
+        assert_eq!(listed, k2, "K1 never written back");
+    }
+
+    /// The key set by another of this person's devices is theirs to adopt: while this device
+    /// can't learn it (its personal vault not synced), retry refuses rather than push its own.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn retry_refuses_a_key_another_own_device_set() {
+        let w = world().await;
+        paired(&w).await;
+        let tid = crate::state::parse_id(&w.tid).unwrap();
+        w.b.add_team_vault(emitter(), form(&w.turl)).await.unwrap();
+        w.b.trust_first_use(w.tid.clone()).unwrap();
+        w.a.regenerate_recovery(emitter(), false).await.unwrap();
+        round(&w.a, emitter(), tid, Op::SyncNow).await.unwrap();
+        round(&w.b, emitter(), tid, Op::SyncNow).await.unwrap();
+        // A's personal change never reaches B (A didn't push its personal vault).
+        let pending = w.b.pending_recovery_updates(emitter()).await.unwrap();
+        assert!(pending.is_empty(), "{pending:?}");
+        let e =
+            w.b.retry_recovery_update(emitter(), w.tid.clone())
+                .await
+                .unwrap_err();
+        assert_eq!(e.kind, "Conflict", "{e:?}");
+    }
+
+    /// A recovery key nothing lists may make recovery fetch (to look at the remote's verified
+    /// head), but the tip it fetched never becomes `refs/hopkeel/incoming`.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_wrong_recovery_key_leaves_incoming_untouched() {
+        let w = world().await;
+        paired(&w).await;
+        let pid = personal_id(&w.a);
+        w.a.lock().await.unwrap();
+        w.b.save_host(host(&pid.to_string(), "late")).unwrap();
+        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        let incoming = || git(&w.a.paths.vault, &["rev-parse", "refs/hopkeel/incoming"]);
+        let before = incoming();
+        let wrong = hopkeel_core::crypto::RecoveryKey::generate();
+        let e =
+            w.a.recover_flow(
+                emitter(),
+                wrong.display().expose_secret().to_owned(),
+                "new passphrase!".into(),
+                "a2".into(),
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "WrongRecoveryKey");
+        assert_eq!(incoming(), before);
+        // The right key moves it, once proven.
+        w.a.recover_flow(
+            emitter(),
+            w.rk.clone(),
+            "new passphrase!".into(),
+            "a2".into(),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_ne!(incoming(), before);
     }
 
     /// Any current device of the person may approve: Ben's laptop (itself paired from Ana's

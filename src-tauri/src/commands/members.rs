@@ -663,7 +663,7 @@ impl AppState {
                 fingerprint: fp(&d.ssh),
             };
             Ok(ReplaceDevicesPreviewDto {
-                digest: bundle.digest()?,
+                digest: replace_digest(&bundle, team_vault(u, id)?)?,
                 person: bundle.person.to_string(),
                 name: r.member.name.clone(),
                 added: r.added.iter().map(dev).collect(),
@@ -687,17 +687,18 @@ impl AppState {
     ) -> Result<RemovedDto> {
         let id = parse_id(vault_id)?;
         let bundle = load_bundle(Path::new(path))?;
-        if bundle.digest()? != digest {
-            return Err(AppError::new(
-                "Conflict",
-                "the key file changed since it was shown: open it again",
-            ));
-        }
         let (secrets, rotate, ()) = self.member_change(
             emitter,
             id,
             |v| name_of(v, bundle.person),
             |v, p| {
+                // Bound to what was shown: the same file and the same vault state.
+                if replace_digest(&bundle, v)? != digest {
+                    return Err(AppError::new(
+                        "Conflict",
+                        "the key file or the vault changed since it was shown: open it again",
+                    ));
+                }
                 let (paths, r) = v.replace_devices(&bundle, p)?;
                 Ok((paths, r.rotate, ()))
             },
@@ -709,6 +710,22 @@ impl AppState {
         self.with(|_| Ok(()))?;
         bundle_dto(&load_bundle(Path::new(path))?)
     }
+}
+
+/// What "Replace devices" binds to: the key file's digest and the vault's head, so a file or a
+/// vault change after the preview is refused (the preview's figures are those of that head).
+fn replace_digest(b: &KeyBundle, v: &Vault) -> Result<String> {
+    use sha2::Digest;
+    let head = match v.store() {
+        Some(st) => st.head()?.map(|h| h.0).unwrap_or_default(),
+        None => String::new(),
+    };
+    let d = sha2::Sha256::new()
+        .chain_update(b.digest()?.as_bytes())
+        .chain_update(b"\0")
+        .chain_update(head.as_bytes())
+        .finalize();
+    Ok(format!("{d:x}"))
 }
 
 fn bundle_dto(b: &KeyBundle) -> Result<KeyBundleDto> {
@@ -961,6 +978,17 @@ mod tests {
             "Conflict",
             "bound to the file shown"
         );
+        // A vault change between the preview and the replace: refused, shown again.
+        a.save_host(crate::commands::vaults::tests::host(&v.id, "meanwhile"))
+            .unwrap();
+        assert_eq!(
+            a.replace_devices(emitter(), &v.id, &file, &p.digest)
+                .unwrap_err()
+                .kind,
+            "Conflict",
+            "the vault changed since the preview"
+        );
+        let p = a.preview_replace_devices(&v.id, &file).unwrap();
         let out = a
             .replace_devices(emitter(), &v.id, &file, &p.digest)
             .unwrap();
