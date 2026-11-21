@@ -651,6 +651,35 @@ impl Vault {
         self.apply_taken();
     }
 
+    /// M3-R12 after any change to any vault: the taken ids become exactly those `earlier` holds
+    /// now. An id no longer taken (its entity was deleted there) is re-read from disk, so it loads
+    /// here again; a newly taken one, or one a write here just added, is unloaded as by
+    /// [`Vault::refuse_taken_ids`]. Nothing is read from disk unless a refusal is lifted.
+    pub fn retake_ids(&mut self, earlier: &[&Vault]) -> Result<()> {
+        let mut taken = BTreeMap::new();
+        for v in earlier {
+            for id in v.all_ids() {
+                taken
+                    .entry(id)
+                    .or_insert_with(|| format!("{} ({})", v.name(), v.id()));
+            }
+        }
+        if taken == self.taken {
+            if self.all_ids().iter().any(|i| taken.contains_key(i)) {
+                self.apply_taken();
+            }
+            return Ok(());
+        }
+        let lifted = self.taken.keys().any(|k| !taken.contains_key(k));
+        self.taken = taken;
+        if lifted {
+            self.reload()
+        } else {
+            self.apply_taken();
+            Ok(())
+        }
+    }
+
     fn apply_taken(&mut self) {
         let taken = &self.taken;
         let errs = &mut self.errors;

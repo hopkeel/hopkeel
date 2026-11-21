@@ -84,14 +84,28 @@ impl Vaults {
     }
 
     /// Adds a vault opened after the others. An id an earlier vault holds is refused as a load error in this one.
-    pub fn add(&mut self, mut v: OpenVault) -> Result<()> {
+    pub fn add(&mut self, v: OpenVault) -> Result<()> {
         let id = v.vault.id();
         if self.iter().any(|o| o.vault.id() == id) {
             return Err(AppError::new("Conflict", "that vault is already open"));
         }
-        let earlier: Vec<&Vault> = self.iter().map(|o| &o.vault).collect();
-        v.vault.refuse_taken_ids(&earlier);
         self.teams.push(v);
+        self.reconcile()
+    }
+
+    /// M3-R12 after every mutation and sync: each team vault refuses exactly the ids the vaults
+    /// opened before it hold now (a refusal whose original was deleted is lifted). Free with no
+    /// team vaults; a vault re-reads from disk only when what it must refuse changed.
+    pub fn reconcile(&mut self) -> Result<()> {
+        for i in 0..self.teams.len() {
+            let (before, rest) = self.teams.split_at_mut(i);
+            let earlier: Vec<&Vault> = std::iter::once(&self.personal.vault)
+                .chain(before.iter().map(|o| &o.vault))
+                .collect();
+            if let Some(o) = rest.first_mut() {
+                o.vault.retake_ids(&earlier)?;
+            }
+        }
         Ok(())
     }
 
@@ -379,9 +393,15 @@ impl AppState {
         }
     }
 
+    /// Runs `f` on the unlocked state, then reconciles ids across vaults (M3-R12), whatever `f`
+    /// returned: a failed write may have changed part of a vault. Every mutation goes through here.
     pub fn with<T>(&self, f: impl FnOnce(&mut Unlocked) -> Result<T>) -> Result<T> {
         match guard(&self.inner).as_mut() {
-            Some(u) => f(u),
+            Some(u) => {
+                let r = f(u);
+                u.vaults.reconcile()?;
+                r
+            }
             None => Err(AppError::locked()),
         }
     }
@@ -628,6 +648,57 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reconcile_refuses_a_later_personal_id_and_lifts_it_on_delete() {
+        let (_d, s) = unlocked().await;
+        let (_d2, team) = second_vault(None);
+        let tid = team.vault.id();
+        s.with(|u| u.vaults.add(team)).unwrap();
+        // A personal host created after the team vault was added...
+        let id = parse_id(&s.save_host(host_form("mine", pid(&s))).unwrap()).unwrap();
+        let h = s
+            .with(|u| Ok(u.vaults.find_host(id)?.map(|(_, h)| h.clone())))
+            .unwrap()
+            .unwrap();
+        // ...whose id then arrives in the team vault (as a sync writes it).
+        let theirs = Host {
+            label: "theirs".into(),
+            ..h
+        };
+        s.with(|u| {
+            u.vaults
+                .vault_mut(tid)?
+                .put_host(&FolderPath::root(), theirs.clone())?;
+            Ok(())
+        })
+        .unwrap();
+        s.with(|u| {
+            assert_eq!(u.vaults.find_host(id)?.unwrap().0, u.vaults.personal().id());
+            let team = u.vaults.vault(tid)?;
+            assert!(team.host(id).is_none());
+            assert!(team
+                .load_errors()
+                .iter()
+                .any(|e| e.reason.starts_with("theirs: id already used by personal")));
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.get_host(id.to_string()).unwrap().label, "mine");
+        // Deleting the personal host lifts the refusal.
+        s.delete_host(id.to_string()).unwrap();
+        s.with(|u| {
+            assert_eq!(u.vaults.find_host(id)?.unwrap().0, tid);
+            assert!(!u
+                .vaults
+                .vault(tid)?
+                .load_errors()
+                .iter()
+                .any(|e| e.reason.contains("already used")));
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[tokio::test]
     async fn find_returns_conflict_on_duplicate_ids() {
         let (_d, s, id, h) = with_host().await;
         let (_d2, dup) = second_vault(Some(&h));
@@ -639,6 +710,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        assert_eq!(s.get_host(id.to_string()).unwrap_err().kind, "Conflict");
+        // The next pass through `with` reconciles: the later copy is refused, personal wins.
+        assert_eq!(s.get_host(id.to_string()).unwrap().label, "mine");
     }
 }
