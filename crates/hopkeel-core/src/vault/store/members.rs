@@ -6,12 +6,16 @@ use super::reseal::is_admin;
 use super::{now, Vault};
 use crate::keybundle::KeyBundle;
 use crate::model::EntityId;
-use crate::policy::{rotation_list, same_key_text, Grant, Level, Role, RotateItem, MEMBERS_DIR};
-use crate::vault::paths::validate_segment;
+use crate::policy::{
+    rotation_list, same_key_text, secret_of, Grant, Level, Member, Readers, Role, RotateItem, Tree,
+    MEMBERS_DIR,
+};
+use crate::vault::paths::validate_new_segment;
 use crate::{CoreError, Result};
 
 /// `"Prod"`, `"prod/"`, `"prod/databases"` → `"prod/"`, `"prod/databases/"`. Every segment must be
-/// a valid folder name; the root is not an area (admins only).
+/// a valid new folder name in ASCII (case folding alone can't tell non-ASCII names apart); the
+/// root is not an area (admins only).
 pub fn access_area(a: &str) -> Result<String> {
     let t = a.trim().trim_end_matches('/').to_lowercase();
     if t.is_empty() {
@@ -19,8 +23,13 @@ pub fn access_area(a: &str) -> Result<String> {
             "an access rule names a folder, snippets/ or views/".into(),
         ));
     }
+    if !t.is_ascii() {
+        return Err(CoreError::InvalidInput(format!(
+            "{a:?}: an access rule takes a folder name in plain ASCII letters"
+        )));
+    }
     for seg in t.split('/') {
-        validate_segment(seg)?;
+        validate_new_segment(seg)?;
     }
     Ok(format!("{t}/"))
 }
@@ -210,5 +219,62 @@ impl Vault {
             },
         )?;
         Ok((paths, rotate))
+    }
+
+    /// How many secrets `person` (None: someone not yet a member) would newly read or stop
+    /// reading with `role` and `rules`: what Save, Add or Approve re-encrypts. Commits nothing.
+    pub fn preview_access(
+        &self,
+        person: Option<EntityId>,
+        role: Role,
+        rules: &[(String, Level)],
+    ) -> Result<u32> {
+        self.check_admin()?;
+        let person = person.unwrap_or_default();
+        let mut after = self.policy.clone();
+        match after.members.iter_mut().find(|m| m.id == person) {
+            Some(m) => m.role = role,
+            None => after.members.push(Member {
+                id: person,
+                slug: String::new(),
+                name: String::new(),
+                role,
+                recovery: String::new(),
+                devices: vec![],
+            }),
+        }
+        after.grants = self.grants_with(person, role, rules)?;
+        self.readers_changed(&after, person)
+    }
+
+    /// What removing `person` would re-encrypt (the secrets they read) and what they could read
+    /// before, to rotate: the confirm's figures. Commits nothing.
+    pub fn preview_remove(&self, person: EntityId) -> Result<(u32, Vec<RotateItem>)> {
+        self.check_admin()?;
+        let before = &self.policy;
+        let mut after = before.clone();
+        after.members.retain(|m| m.id != person);
+        after.grants.retain(|g| g.person != person);
+        let n = self.readers_changed(&after, person)?;
+        Ok((n, rotation_list(before, &after, &[person], self)?))
+    }
+
+    /// The secrets whose readers gain or lose `person` going from the working policy to `after`.
+    /// A secret nothing references is judged without its creator (the admins only).
+    fn readers_changed(&self, after: &crate::policy::Policy, person: EntityId) -> Result<u32> {
+        let (was, will) = (
+            Readers::new(&self.policy, self)?,
+            Readers::new(after, self)?,
+        );
+        let mut n = 0u32;
+        for path in Tree::list(self)? {
+            let Some(secret) = secret_of(&path) else {
+                continue;
+            };
+            let a = was.people(secret, || Ok(None))?.contains(&person);
+            let b = will.people(secret, || Ok(None))?.contains(&person);
+            n += u32::from(a != b);
+        }
+        Ok(n)
     }
 }

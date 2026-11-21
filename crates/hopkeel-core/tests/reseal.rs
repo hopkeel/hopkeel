@@ -812,3 +812,42 @@ fn last_admin_cannot_be_removed_or_demoted() {
     .unwrap();
     assert_eq!(t.v.policy().member(me).unwrap().role, Role::Member);
 }
+
+#[test]
+fn previews_count_and_list_without_committing() {
+    let mut t = team();
+    let before = head(&t.v);
+    let prod = [("prod/".to_string(), Level::Viewer)];
+    let staging = [("staging/".to_string(), Level::Editor)];
+    let marco = Some(t.marco.ks.person());
+    // Marco gains prod/ (db-admin's host): one secret to re-encrypt; staging/ holds none.
+    assert_eq!(t.v.preview_access(marco, Role::Member, &prod).unwrap(), 1);
+    assert_eq!(
+        t.v.preview_access(marco, Role::Member, &staging).unwrap(),
+        0
+    );
+    // A new person (Add person, an invite): the same rules count the same.
+    assert_eq!(t.v.preview_access(None, Role::Member, &prod).unwrap(), 1);
+    assert_eq!(t.v.preview_access(None, Role::Admin, &[]).unwrap(), 1);
+    // Bad folder names are refused as the change itself refuses them.
+    let bad = [("café/".to_string(), Level::Viewer)];
+    assert!(t.v.preview_access(marco, Role::Member, &bad).is_err());
+    // Removing someone who reads nothing: no re-encryption, nothing to rotate.
+    let (n, rotate) = t.v.preview_remove(t.ana.ks.person()).unwrap();
+    assert_eq!((n, rotate.len()), (0, 0));
+    assert_eq!(head(&t.v), before, "previews commit nothing");
+    t.v.edit_access(t.ana.ks.person(), Role::Member, &prod, &|_, _| {})
+        .unwrap();
+    let (n, rotate) = t.v.preview_remove(t.ana.ks.person()).unwrap();
+    assert_eq!(n, 1);
+    assert_eq!(
+        rotate
+            .iter()
+            .map(|r| (r.label.as_str(), r.kind.as_str()))
+            .collect::<Vec<_>>(),
+        [("db-admin", "password")]
+    );
+    // And it matches what the removal itself reports.
+    let (_, done) = t.v.remove_person(t.ana.ks.person(), &|_, _| {}).unwrap();
+    assert_eq!(done, rotate);
+}

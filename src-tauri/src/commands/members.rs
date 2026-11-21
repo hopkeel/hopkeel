@@ -551,27 +551,78 @@ impl AppState {
         Ok(RemovedDto { secrets, rotate })
     }
 
-    /// Saves this person's public keys at `path` (which must end in `.hopkeel-keys`).
-    pub fn export_my_keys(&self, path: &str) -> Result<()> {
+    /// Saves this person's public keys at `path` (which must end in `.hopkeel-keys`), named
+    /// `name` when one is given (the name the admin sees; checked as the bundle checks it).
+    pub fn export_my_keys(&self, path: &str, name: Option<&str>) -> Result<()> {
         let path = Path::new(path);
         if path.extension().and_then(|e| e.to_str()) != Some(keybundle::EXTENSION) {
             return Err(AppError::invalid("save the keys as a .hopkeel-keys file"));
         }
-        let text = self.with(|u| Ok(my_bundle(u)?.to_toml()?))?;
+        let text = self.with(|u| {
+            let mut b = my_bundle(u)?;
+            if let Some(n) = name.map(str::trim).filter(|n| !n.is_empty()) {
+                n.clone_into(&mut b.name);
+            }
+            let text = b.to_toml()?;
+            // The same checks a reader runs: a bad name never reaches the file.
+            KeyBundle::parse(&text)?;
+            Ok(text)
+        })?;
         std::fs::write(path, text)?;
         Ok(())
     }
 
-    pub fn read_key_bundle(&self, path: &str) -> Result<KeyBundleDto> {
-        self.with(|_| Ok(()))?;
-        let b = load_bundle(Path::new(path))?;
-        Ok(KeyBundleDto {
-            name: b.name.clone(),
-            devices: bundle_devices(&b),
-            fingerprint: b.fingerprint()?,
-            recovery: b.recovery_fingerprint(),
+    /// What Share my keys… would save: this person's name and devices (public keys only).
+    pub fn my_keys(&self) -> Result<KeyBundleDto> {
+        self.with(|u| bundle_dto(&my_bundle(u)?))
+    }
+
+    /// What Save (`person`) or Add/Approve (None: a new person) would re-encrypt with `role`
+    /// and `rules`, which are checked as the change checks them. Admins only; commits nothing.
+    pub fn preview_access(
+        &self,
+        vault_id: &str,
+        person: Option<&str>,
+        role: MemberRole,
+        rules: &[AccessRuleDto],
+    ) -> Result<ReencryptPlanDto> {
+        let id = parse_id(vault_id)?;
+        let person = person.map(parse_id).transpose()?;
+        let rules = rules_of(rules);
+        self.with(|u| {
+            let v = team_vault(u, id)?;
+            Ok(ReencryptPlanDto {
+                secrets: v.preview_access(person, role.into(), &rules)?,
+            })
         })
     }
+
+    /// What removing `person` would re-encrypt, and what they could read before (to rotate):
+    /// the Remove confirm's figures. Admins only; commits nothing.
+    pub fn preview_remove(&self, vault_id: &str, person: &str) -> Result<RemovedDto> {
+        let (id, person) = (parse_id(vault_id)?, parse_id(person)?);
+        self.with(|u| {
+            let (secrets, rotate) = team_vault(u, id)?.preview_remove(person)?;
+            Ok(RemovedDto {
+                secrets,
+                rotate: rotate.iter().map(Into::into).collect(),
+            })
+        })
+    }
+
+    pub fn read_key_bundle(&self, path: &str) -> Result<KeyBundleDto> {
+        self.with(|_| Ok(()))?;
+        bundle_dto(&load_bundle(Path::new(path))?)
+    }
+}
+
+fn bundle_dto(b: &KeyBundle) -> Result<KeyBundleDto> {
+    Ok(KeyBundleDto {
+        name: b.name.clone(),
+        devices: bundle_devices(b),
+        fingerprint: b.fingerprint()?,
+        recovery: b.recovery_fingerprint(),
+    })
 }
 
 fn name_of(v: &Vault, person: EntityId) -> Result<String> {
@@ -639,10 +690,53 @@ pub async fn remove_person(
     .await
 }
 
+/// Saves this person's public keys at `path`; `name` is what the admin sees (None: as listed).
 #[tauri::command]
 #[specta::specta]
-pub async fn export_my_keys(state: State<'_, Arc<AppState>>, path: String) -> Result<()> {
-    blocking(state.inner(), move |s| s.export_my_keys(&path)).await
+pub async fn export_my_keys(
+    state: State<'_, Arc<AppState>>,
+    path: String,
+    name: Option<String>,
+) -> Result<()> {
+    blocking(state.inner(), move |s| {
+        s.export_my_keys(&path, name.as_deref())
+    })
+    .await
+}
+
+/// What Share my keys… saves: this person's name and devices, public keys only.
+#[tauri::command]
+#[specta::specta]
+pub async fn my_keys(state: State<'_, Arc<AppState>>) -> Result<KeyBundleDto> {
+    blocking(state.inner(), |s| s.my_keys()).await
+}
+
+/// How many secrets Save (`person`), Add or Approve (None) would re-encrypt; refuses the rules
+/// the change would refuse, with the reason. Commits nothing.
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_access(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    person: Option<String>,
+    role: MemberRole,
+    rules: Vec<AccessRuleDto>,
+) -> Result<ReencryptPlanDto> {
+    blocking(state.inner(), move |s| {
+        s.preview_access(&vault_id, person.as_deref(), role, &rules)
+    })
+    .await
+}
+
+/// What removing `person` would re-encrypt and what they could read before. Commits nothing.
+#[tauri::command]
+#[specta::specta]
+pub async fn preview_remove(
+    state: State<'_, Arc<AppState>>,
+    vault_id: String,
+    person: String,
+) -> Result<RemovedDto> {
+    blocking(state.inner(), move |s| s.preview_remove(&vault_id, &person)).await
 }
 
 #[tauri::command]
@@ -682,12 +776,12 @@ mod tests {
         let file = db.path().join("ben.hopkeel-keys");
         let file = file.to_str().unwrap();
         assert_eq!(
-            b.export_my_keys(&file.replace(".hopkeel-keys", ".txt"))
+            b.export_my_keys(&file.replace(".hopkeel-keys", ".txt"), None)
                 .unwrap_err()
                 .kind,
             "InvalidInput"
         );
-        b.export_my_keys(file).unwrap();
+        b.export_my_keys(file, None).unwrap();
         let shown = a.read_key_bundle(file).unwrap();
         let ben = b.with(|u| Ok(u.keys.person())).unwrap();
         let ben_fp = b
@@ -893,5 +987,74 @@ mod tests {
         assert_eq!(got.len(), 2);
         assert_eq!(got[0].phase, ReencryptPhase::Running { done: 1, total: 2 });
         assert_eq!(got[1].secrets, 2);
+    }
+
+    /// The figures the confirms show before anything is committed, the rule check behind them,
+    /// Share my keys…'s preview and name, and the invite summary Join shows.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn previews_share_my_keys_and_invite_summary() {
+        let (_r, url) = bare();
+        let (_da, a) = app().await;
+        let v = a
+            .create_team_vault(emitter(), "Platform".into(), form(&url))
+            .await
+            .unwrap();
+        let me = a.with(|u| Ok(u.keys.person().to_string())).unwrap();
+        let ok = a
+            .preview_access(
+                &v.id,
+                None,
+                MemberRole::Member,
+                &[rule("prod", LevelDto::Viewer)],
+            )
+            .unwrap();
+        assert_eq!(ok.secrets, 0);
+        for bad in ["café", "a/../b", "con"] {
+            let e = a
+                .preview_access(
+                    &v.id,
+                    Some(&me),
+                    MemberRole::Member,
+                    &[rule(bad, LevelDto::Viewer)],
+                )
+                .unwrap_err();
+            assert!(
+                matches!(e.kind.as_str(), "InvalidInput" | "Parse"),
+                "{bad}: {e:?}"
+            );
+        }
+        let gone = a.preview_remove(&v.id, &me).unwrap();
+        assert_eq!((gone.secrets, gone.rotate.len()), (0, 0));
+        assert_eq!(
+            a.list_members(&v.id).unwrap().members.len(),
+            1,
+            "nothing committed"
+        );
+        // Share my keys…: the preview, then the file under the name typed.
+        let (db, b) = app().await;
+        let mine = b.my_keys().unwrap();
+        assert_eq!(mine.devices.len(), 1);
+        let file = db.path().join("m.hopkeel-keys");
+        let file = file.to_str().unwrap();
+        b.export_my_keys(file, Some("  Marco ")).unwrap();
+        let read = a.read_key_bundle(file).unwrap();
+        assert_eq!(read.name, "Marco");
+        assert_eq!(read.fingerprint, mine.fingerprint);
+        b.export_my_keys(file, Some("")).unwrap();
+        assert_eq!(a.read_key_bundle(file).unwrap().name, mine.name);
+        // Join's summary: the url and admin, never the code; junk says why.
+        let made = a.create_invite(&v.id, &[]).unwrap();
+        let code = hopkeel_core::invite::InviteCode::parse(&made.code).unwrap();
+        let remote = "git@git.example.com:platform/vault.git";
+        let text = hopkeel_core::invite::invite_text(remote, None, &mine.fingerprint, &code);
+        let text = secrecy::ExposeSecret::expose_secret(&text).to_owned();
+        let sum = crate::commands::invites::read_invite(text).unwrap();
+        assert_eq!(
+            (sum.url.as_str(), sum.admin.as_str()),
+            (remote, mine.fingerprint.as_str())
+        );
+        assert!(!sum.ca);
+        assert!(!format!("{sum:?}").contains(&made.code.replace('-', "")));
+        assert!(crate::commands::invites::read_invite("hello".into()).is_err());
     }
 }

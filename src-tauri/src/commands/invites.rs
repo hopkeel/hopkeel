@@ -162,6 +162,17 @@ impl Joins {
     }
 }
 
+/// What Join team vault shows of pasted invite text before Join: never the code.
+#[derive(Debug, Serialize, Type)]
+pub struct InviteSummaryDto {
+    /// The repository to clone.
+    pub url: String,
+    /// The `SHA256:` fingerprint of the admin who signed the vault (the pin).
+    pub admin: String,
+    /// The invite carries a CA certificate for an https remote.
+    pub ca: bool,
+}
+
 /// Shown once, at creation: the code and the invite text carrying it (both secret).
 #[derive(Serialize, Type)]
 pub struct InviteCreatedDto {
@@ -571,6 +582,11 @@ impl AppState {
                 .find(|i| i.id == id && !revoked(i))
                 .ok_or_else(|| AppError::not_found("invite"))?;
             i.expires = REVOKED;
+            // A used invite's approval may never land (its commit discarded): without the
+            // request the next round deletes it, and the joiner is told Declined. One that did
+            // land is unaffected: the joiner is a member, and the request still goes.
+            i.request = None;
+            i.joiner = None;
             Ok(((), true))
         })
     }
@@ -824,6 +840,19 @@ pub async fn approve_join(
         )
     })
     .await
+}
+
+/// Join team vault's summary of pasted invite text, checked by the parser `join_vault` uses;
+/// the error says why the text is not an invite.
+#[tauri::command]
+#[specta::specta]
+pub fn read_invite(invite: String) -> Result<InviteSummaryDto> {
+    let t = invite::parse_invite_text(&invite)?;
+    Ok(InviteSummaryDto {
+        url: t.url,
+        admin: t.admin_fp,
+        ca: t.ca.is_some(),
+    })
 }
 
 /// Join team vault: `invite` is the pasted invite text (parsed and checked in Rust, the same
@@ -1467,5 +1496,59 @@ mod tests {
         round(&w.a, emitter(), w.id, Op::SyncNow).await.unwrap();
         assert_eq!(git(&w.url, &["for-each-ref", &name]), "");
         assert!(load(&w.a.paths.invites).unwrap()[0].request.is_none());
+    }
+
+    /// An approval that never reached the remote (reserved, no commit) and then a Revoke: the
+    /// next round deletes the request, and the joiner is told Declined. Not held forever.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn revoking_a_used_invite_whose_approval_never_landed_declines() {
+        let w = world(1).await;
+        let b = &w.joiners[0].1;
+        let name = format!("{}{}/request", invite::JOIN_PREFIX, w.reqs[0].request_id);
+        // Reserved as Approve reserves (used, with the request and joiner), but its commit never
+        // landed: the state a crash between the reserve and the commit, or a lost commit, leaves.
+        let person = b.with(|u| Ok(u.keys.person())).unwrap();
+        let inv_id = parse_id(&w.inv).unwrap();
+        w.a.joins
+            .edit(&w.a.paths.invites, |all| {
+                for i in all.iter_mut().filter(|i| i.id == inv_id) {
+                    i.used = true;
+                    i.request = Some(name.clone());
+                    i.joiner = Some(person);
+                }
+                Ok(((), true))
+            })
+            .unwrap();
+        round(&w.a, emitter(), w.id, Op::SyncNow).await.unwrap();
+        assert!(!git(&w.url, &["for-each-ref", &name]).is_empty(), "held");
+        assert_eq!(members(&w), 1);
+        w.a.revoke_invite(&w.inv).unwrap();
+        let i = &load(&w.a.paths.invites).unwrap()[0];
+        assert!(i.request.is_none() && i.joiner.is_none(), "cleared");
+        round(&w.a, emitter(), w.id, Op::SyncNow).await.unwrap();
+        assert_eq!(git(&w.url, &["for-each-ref", &name]), "", "deleted");
+        let brec = Arc::new(Rec::default());
+        round(b, brec.clone(), w.id, Op::SyncNow).await.unwrap();
+        assert_eq!(brec.count(|e| matches!(e, JoinEvent::Declined { .. })), 1);
+        assert_eq!(summary_of(b, &w.vid).joining, Some(JoinStatus::Declined));
+    }
+
+    /// Revoking a used invite whose approval did land: the request still goes, and the joiner is
+    /// told Approved, never Declined.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn revoking_a_used_invite_after_its_approval_landed_still_approves() {
+        let w = world(1).await;
+        let b = &w.joiners[0].1;
+        approve(&w.a, &w.vid, &w.inv, &w.reqs[0]).unwrap();
+        round(&w.a, emitter(), w.id, Op::SyncNow).await.unwrap();
+        w.a.revoke_invite(&w.inv).unwrap();
+        round(&w.a, emitter(), w.id, Op::SyncNow).await.unwrap();
+        round(&w.a, emitter(), w.id, Op::SyncNow).await.unwrap();
+        assert_eq!(git(&w.url, &["for-each-ref", "refs/hopkeel/join/"]), "");
+        let brec = Arc::new(Rec::default());
+        round(b, brec.clone(), w.id, Op::SyncNow).await.unwrap();
+        assert_eq!(brec.count(|e| matches!(e, JoinEvent::Approved { .. })), 1);
+        assert_eq!(brec.count(|e| matches!(e, JoinEvent::Declined { .. })), 0);
+        assert_eq!(members(&w), 2);
     }
 }

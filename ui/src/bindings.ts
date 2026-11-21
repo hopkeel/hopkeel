@@ -211,8 +211,23 @@ export const commands = {
 	addPerson: (vaultId: string, path: string, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("add_person", { vaultId, path, role, rules }, options),
 	/**  Removes a person; returns what they could read before, to rotate. */
 	removePerson: (vaultId: string, person: string, options?: InvokeOptions) => __TAURI_INVOKE<RemovedDto>("remove_person", { vaultId, person }, options),
-	exportMyKeys: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_my_keys", { path }, options),
+	/**  Saves this person's public keys at `path`; `name` is what the admin sees (None: as listed). */
+	exportMyKeys: (path: string, name: string | null, options?: InvokeOptions) => __TAURI_INVOKE<null>("export_my_keys", { path, name }, options),
 	readKeyBundle: (path: string, options?: InvokeOptions) => __TAURI_INVOKE<KeyBundleDto>("read_key_bundle", { path }, options),
+	/**  What Share my keys… saves: this person's name and devices, public keys only. */
+	myKeys: (options?: InvokeOptions) => __TAURI_INVOKE<KeyBundleDto>("my_keys", undefined, options),
+	/**
+	 *  How many secrets Save (`person`), Add or Approve (None) would re-encrypt; refuses the rules
+	 *  the change would refuse, with the reason. Commits nothing.
+	 */
+	previewAccess: (vaultId: string, person: string | null, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("preview_access", { vaultId, person, role, rules }, options),
+	/**  What removing `person` would re-encrypt and what they could read before. Commits nothing. */
+	previewRemove: (vaultId: string, person: string, options?: InvokeOptions) => __TAURI_INVOKE<RemovedDto>("preview_remove", { vaultId, person }, options),
+	/**
+	 *  Join team vault's summary of pasted invite text, checked by the parser `join_vault` uses;
+	 *  the error says why the text is not an invite.
+	 */
+	readInvite: (invite: string, options?: InvokeOptions) => __TAURI_INVOKE<InviteSummaryDto>("read_invite", { invite }, options),
 	createInvite: (vaultId: string, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<InviteCreatedDto>("create_invite", { vaultId, rules }, options),
 	listInvites: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<InviteDto[]>("list_invites", { vaultId }, options),
 	revokeInvite: (inviteId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("revoke_invite", { inviteId }, options),
@@ -588,6 +603,16 @@ export type InviteDto = {
 };
 
 export type InviteState = "pending" | "used" | "expired";
+
+/**  What Join team vault shows of pasted invite text before Join: never the code. */
+export type InviteSummaryDto = {
+	/**  The repository to clone. */
+	url: string,
+	/**  The `SHA256:` fingerprint of the admin who signed the vault (the pin). */
+	admin: string,
+	/**  The invite carries a CA certificate for an https remote. */
+	ca: boolean,
+};
 
 export type JoinEvent = 
 /**  Admin: "<name> wants to join <vault> · Approve". */

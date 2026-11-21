@@ -56,9 +56,11 @@ pub enum DeepLinkDto {
     Notice { message: String },
 }
 
-/// The latest link, parsed; a newer one replaces it (one pending connect confirm at most).
+/// The latest link, parsed, or why the latest was refused; a newer one replaces it (one pending
+/// connect confirm at most). A refusal is kept too: at cold start its `Dropped` event comes before
+/// the window listens, so the notice is taken like a link once the UI is ready.
 #[derive(Default)]
-pub struct Links(Mutex<Option<DeepLink>>);
+pub struct Links(Mutex<Option<std::result::Result<DeepLink, String>>>);
 
 /// Hears what a link did: the app emits `LINK_EVENT`; tests record.
 pub trait LinkSink {
@@ -81,12 +83,14 @@ pub fn handle_args(links: &Links, sink: &dyn LinkSink, args: &[String]) {
 pub fn handle(links: &Links, sink: &dyn LinkSink, url: &str) {
     match deeplink::parse(url) {
         Ok(l) => {
-            *guard(&links.0) = Some(l);
+            *guard(&links.0) = Some(Ok(l));
             sink.link(&LinkEvent::Ready);
         }
-        Err(e) => sink.link(&LinkEvent::Dropped {
-            reason: e.to_string(),
-        }),
+        Err(e) => {
+            let reason = e.to_string();
+            *guard(&links.0) = Some(Err(reason.clone()));
+            sink.link(&LinkEvent::Dropped { reason });
+        }
     }
 }
 
@@ -133,8 +137,10 @@ impl AppState {
     /// is a notice and nothing is dialled.
     pub fn pending_deep_link(&self) -> Result<Option<DeepLinkDto>> {
         self.with(|u| {
-            let Some(l) = guard(&self.links.0).take() else {
-                return Ok(None);
+            let l = match guard(&self.links.0).take() {
+                None => return Ok(None),
+                Some(Err(message)) => return Ok(Some(DeepLinkDto::Notice { message })),
+                Some(Ok(l)) => l,
             };
             Ok(Some(match l {
                 DeepLink::Join(t) => DeepLinkDto::Join {
@@ -249,7 +255,39 @@ mod tests {
         let ev = guard(&rec.0).clone();
         assert_eq!(ev.len(), 2, "non-links are ignored: {ev:?}");
         assert!(ev.iter().all(|e| matches!(e, LinkEvent::Dropped { .. })));
+        // The latest refusal waits to be told, once.
+        assert!(matches!(
+            s.pending_deep_link().unwrap(),
+            Some(DeepLinkDto::Notice { .. })
+        ));
         assert_eq!(s.pending_deep_link().unwrap(), None);
+    }
+
+    /// A link refused at cold start emits `Dropped` before the window listens: its notice waits
+    /// behind unlock like a kept link, and is told once.
+    #[tokio::test]
+    async fn link_refused_at_cold_start_is_told_once_ready() {
+        let (_d, s) = app().await;
+        handle_args(&s.links, &Rec::default(), &args(&["hopkeel://run?cmd=ls"]));
+        let keep = guard(&s.inner).take();
+        assert_eq!(s.pending_deep_link().unwrap_err().kind, "Locked");
+        *guard(&s.inner) = keep;
+        let Some(DeepLinkDto::Notice { message }) = s.pending_deep_link().unwrap() else {
+            panic!("a notice");
+        };
+        assert!(message.contains("unknown action"), "{message}");
+        assert_eq!(s.pending_deep_link().unwrap(), None, "once");
+        // A kept link after it replaces the notice.
+        handle_args(&s.links, &Rec::default(), &args(&["hopkeel://run?x"]));
+        handle_args(
+            &s.links,
+            &Rec::default(),
+            &args(&["hopkeel://pair?code=K7F4QX"]),
+        );
+        assert!(matches!(
+            s.pending_deep_link().unwrap(),
+            Some(DeepLinkDto::Pair { .. })
+        ));
     }
 
     /// The single-instance callback hands a second launch's argv to `handle_args`: the newest
