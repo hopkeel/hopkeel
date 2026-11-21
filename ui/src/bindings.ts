@@ -238,6 +238,21 @@ export const commands = {
 	 *  parser a `hopkeel://join` link goes through); the user clicked Join.
 	 */
 	joinVault: (invite: string, auth: AuthDto, token: string | null, options?: InvokeOptions) => __TAURI_INVOKE<VaultSummaryDto>("join_vault", { invite, auth, token }, options),
+	listDevices: (options?: InvokeOptions) => __TAURI_INVOKE<DeviceDto[]>("list_devices", undefined, options),
+	renameDevice: (id: string, name: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("rename_device", { id, name }, options),
+	/**  Revokes one of this person's devices (never this one); returns what to rotate. */
+	revokeDevice: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<RevokedDto>("revoke_device", { id }, options),
+	/**  New device: clone the personal vault's remote and push the pairing request. */
+	startPairing: (form: AddVaultForm, options?: InvokeOptions) => __TAURI_INVOKE<PairingStartedDto>("start_pairing", { form }, options),
+	pairingStatus: (options?: InvokeOptions) => __TAURI_INVOKE<PairingStatusDto>("pairing_status", undefined, options),
+	/**  New device: the user confirmed the approver's fingerprint; trust and become paired. */
+	confirmPairing: (fingerprint: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ListedVaultDto[]>("confirm_pairing", { fingerprint, confirm }, options),
+	cancelPairing: (options?: InvokeOptions) => __TAURI_INVOKE<null>("cancel_pairing", undefined, options),
+	/**  Existing device: the requests the typed code checks, with their words. */
+	findPairing: (code: string, options?: InvokeOptions) => __TAURI_INVOKE<PairingRequestDto[]>("find_pairing", { code }, options),
+	/**  Existing device: approve the request whose words the user compared. */
+	approvePairing: (requestId: string, digest: string, confirm: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PairingApprovedDto>("approve_pairing", { requestId, digest, confirm }, options),
+	listedTeamVaults: (options?: InvokeOptions) => __TAURI_INVOKE<ListedVaultDto[]>("listed_team_vaults", undefined, options),
 	/**  The pending `hopkeel://` link, resolved (`Locked` while locked: it waits). */
 	pendingDeepLink: (options?: InvokeOptions) => __TAURI_INVOKE<DeepLinkDto | null>("pending_deep_link", undefined, options),
 };
@@ -353,8 +368,11 @@ export type DeepLinkDto =
  *  sends it back through `join_vault`, which parses it again.
  */
 { type: "Join"; invite: string; url: string; admin: string } | 
-/**  Pairing, with the code typed in. */
-{ type: "Pair"; code: string } | 
+/**
+ *  Pair this device, cloning the personal vault from `url` (`ca`: the https server's CA
+ *  certificate fingerprint, to compare with the PEM the user gives). No code in a link.
+ */
+{ type: "Pair"; url: string; ca: string | null } | 
 /**  The connect confirm: "Open a session to <label> in <vault> (<target>, via <via>)?". */
 { type: "Connect"; vault_id: string; host_id: string; label: string; vault: string; 
 /**  `user@address[:port]`. */
@@ -363,6 +381,33 @@ target: string;
 via: string | null } | 
 /**  Nothing to open: "No host with this link in your vaults". */
 { type: "Notice"; message: string };
+
+export type DeviceDto = {
+	id: string,
+	name: string,
+	fingerprint: string,
+	/**  The device this is. */
+	this: boolean,
+	/**  Unix seconds; 0 when not recorded. */
+	added: number,
+};
+
+/**  What a vault did for a device change. */
+export type DeviceVaultDto = {
+	vault_id: string,
+	name: string,
+	/**  Secrets re-encrypted in its commit. */
+	secrets: number,
+	/**
+	 *  Secrets only an admin or an editor may re-encrypt (a member's viewer folders), left for
+	 *  one: a new device can't open them yet; a revoked one still can.
+	 */
+	waiting: number,
+	/**  Why the change failed in this vault; None when it was made. */
+	error: string | null,
+	/**  After its push (Approve only); None when not synced here. */
+	state: SyncStateDto | null,
+};
 
 export type EditEvent = 
 /**  A change reached the server; `at` is seconds since the Unix epoch. */
@@ -748,6 +793,15 @@ export type LinkEvent = { type: "Ready" } |
 /**  Refused whole; the reason is for a notice. */
 { type: "Dropped"; reason: string };
 
+/**  A team vault the personal vault lists that is not on this computer: "Sign in to sync" (M3-R13). */
+export type ListedVaultDto = {
+	id: string,
+	name: string,
+	url: string,
+	auth_kind: string,
+	ca_pem: string | null,
+};
+
 export type LoadErrorDto = {
 	path: string,
 	reason: string,
@@ -827,6 +881,41 @@ export type OsInfoDto = {
 	kernel: string | null,
 	arch: string | null,
 };
+
+export type PairingApprovedDto = {
+	vaults: DeviceVaultDto[],
+	/**  The approval is on the remote (the personal vault's push landed): the new device can go on. */
+	approved: boolean,
+};
+
+/**  What Approve compares: the new device and the six words. */
+export type PairingRequestDto = {
+	request_id: string,
+	/**  SHA-256 of exactly the request compared: Approve passes it back. */
+	digest: string,
+	words: string[],
+	name: string,
+	os: string,
+	fingerprint: string,
+};
+
+/**  The new device's side, shown once: the code to type on the other device, and the words. */
+export type PairingStartedDto = {
+	/**  `K7F 4QX`. */
+	code: string,
+	words: string[],
+	/**  Unix seconds. */
+	expires: number,
+};
+
+export type PairingStatusDto = { state: "waiting" } | 
+/**
+ *  "Approved by <name> · <fingerprint>": the user confirms it matches Settings › Devices on
+ *  that device before anything is trusted.
+ */
+{ state: "approved"; name: string; fingerprint: string } | 
+/**  The request is gone without an approval, or expired. */
+{ state: "expired" };
 
 /**  Mirrors the core `PinSource`. */
 export type PinSource = 
@@ -936,6 +1025,12 @@ export type RemoteEntryDto = {
 /**  What removing someone re-encrypted, and what they could read before (to rotate). */
 export type RemovedDto = {
 	secrets: number,
+	rotate: RotateItemDto[],
+};
+
+export type RevokedDto = {
+	vaults: DeviceVaultDto[],
+	/**  What the device could read before, to rotate (git history keeps it). */
 	rotate: RotateItemDto[],
 };
 

@@ -360,12 +360,18 @@ pub(crate) fn my_bundle(u: &Unlocked) -> Result<KeyBundle> {
         .public_key()
         .to_openssh()
         .map_err(|e| AppError::new("Crypto", e.to_string()))?;
+    // Renamed in Settings › Devices: the vault's name for this device, not the key store's.
+    let name = m
+        .devices
+        .iter()
+        .find(|d| d.id == k.device() && !d.name.is_empty())
+        .map_or_else(|| k.device_name().to_owned(), |d| d.name.clone());
     m.devices.retain(|d| d.id != k.device());
     m.devices.insert(
         0,
         Device {
             id: k.device(),
-            name: k.device_name().to_owned(),
+            name,
             age: k.age_recipient().to_string(),
             ssh,
             added: 0,

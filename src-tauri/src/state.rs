@@ -472,6 +472,8 @@ pub struct AppState {
     pub reencrypts: crate::commands::members::Reencrypts,
     /// Join requests matched to this device's invites; lock drops them.
     pub joins: crate::commands::invites::Joins,
+    /// Pairing requests found by a typed code, and this device's own pairing; lock drops them.
+    pub pairings: crate::commands::devices::Pairings,
     /// The latest `hopkeel://` link, parsed, waiting for the UI (behind unlock).
     pub links: crate::commands::links::Links,
     #[cfg(test)]
@@ -550,6 +552,7 @@ impl AppState {
             helper_creds: Mutex::default(),
             reencrypts: Default::default(),
             joins: Default::default(),
+            pairings: Default::default(),
             links: Default::default(),
             #[cfg(test)]
             hooks: test_support::Hooks::default(),

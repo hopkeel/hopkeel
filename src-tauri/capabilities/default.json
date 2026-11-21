@@ -141,6 +141,16 @@
     "allow-revoke-invite",
     "allow-approve-join",
     "allow-join-vault",
+    "allow-list-devices",
+    "allow-rename-device",
+    "allow-revoke-device",
+    "allow-start-pairing",
+    "allow-pairing-status",
+    "allow-confirm-pairing",
+    "allow-cancel-pairing",
+    "allow-find-pairing",
+    "allow-approve-pairing",
+    "allow-listed-team-vaults",
     "allow-pending-deep-link"
   ]
 }

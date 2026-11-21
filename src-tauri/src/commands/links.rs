@@ -39,8 +39,9 @@ pub enum DeepLinkDto {
         url: String,
         admin: String,
     },
-    /// Pairing, with the code typed in.
-    Pair { code: String },
+    /// Pair this device, cloning the personal vault from `url` (`ca`: the https server's CA
+    /// certificate fingerprint, to compare with the PEM the user gives). No code in a link.
+    Pair { url: String, ca: Option<String> },
     /// The connect confirm: "Open a session to <label> in <vault> (<target>, via <via>)?".
     Connect {
         vault_id: String,
@@ -155,7 +156,7 @@ impl AppState {
                     url: t.url,
                     admin: t.admin_fp,
                 },
-                DeepLink::Pair { code } => DeepLinkDto::Pair { code },
+                DeepLink::Pair { url, ca } => DeepLinkDto::Pair { url, ca },
                 DeepLink::Connect { vault, host } => {
                     let found = u.vaults.get(vault).and_then(|o| {
                         let v = &o.vault;
@@ -217,6 +218,8 @@ mod tests {
         }
     }
 
+    const PAIR_A: &str = "hopkeel://pair?v=1&url=ssh%3A%2F%2Fgit%40h.example%2Fa.git";
+
     fn args(a: &[&str]) -> Vec<String> {
         std::iter::once("hopkeel")
             .chain(a.iter().copied())
@@ -228,7 +231,7 @@ mod tests {
     async fn link_while_locked_waits_for_unlock() {
         let (_d, s) = app().await;
         let rec = Rec::default();
-        handle_args(&s.links, &rec, &args(&["hopkeel://pair?code=K7F4QX"]));
+        handle_args(&s.links, &rec, &args(&[PAIR_A]));
         assert_eq!(guard(&rec.0).clone(), vec![LinkEvent::Ready]);
         let keep = guard(&s.inner).take();
         assert_eq!(s.pending_deep_link().unwrap_err().kind, "Locked");
@@ -236,7 +239,8 @@ mod tests {
         assert_eq!(
             s.pending_deep_link().unwrap(),
             Some(DeepLinkDto::Pair {
-                code: "K7F4QX".into()
+                url: "ssh://git@h.example/a.git".into(),
+                ca: None
             })
         );
         assert_eq!(s.pending_deep_link().unwrap(), None, "taken once");
@@ -246,7 +250,7 @@ mod tests {
     async fn oversized_or_unknown_links_are_dropped_with_a_notice() {
         let (_d, s) = app().await;
         let rec = Rec::default();
-        let long = format!("hopkeel://pair?code={}", "A".repeat(5000));
+        let long = format!("{PAIR_A}&x={}", "A".repeat(5000));
         handle_args(
             &s.links,
             &rec,
@@ -279,11 +283,7 @@ mod tests {
         assert_eq!(s.pending_deep_link().unwrap(), None, "once");
         // A kept link after it replaces the notice.
         handle_args(&s.links, &Rec::default(), &args(&["hopkeel://run?x"]));
-        handle_args(
-            &s.links,
-            &Rec::default(),
-            &args(&["hopkeel://pair?code=K7F4QX"]),
-        );
+        handle_args(&s.links, &Rec::default(), &args(&[PAIR_A]));
         assert!(matches!(
             s.pending_deep_link().unwrap(),
             Some(DeepLinkDto::Pair { .. })
@@ -296,12 +296,17 @@ mod tests {
     async fn second_launch_forwards_to_running_instance() {
         let (_d, s) = app().await;
         let rec = Rec::default();
-        handle_args(&s.links, &rec, &args(&["hopkeel://pair?code=AAAAAA"]));
-        handle_args(&s.links, &rec, &args(&["hopkeel://pair?code=BBBBBB"]));
+        handle_args(&s.links, &rec, &args(&[PAIR_A]));
+        handle_args(
+            &s.links,
+            &rec,
+            &args(&[PAIR_A.replace("a.git", "b.git").as_str()]),
+        );
         assert_eq!(
             s.pending_deep_link().unwrap(),
             Some(DeepLinkDto::Pair {
-                code: "BBBBBB".into()
+                url: "ssh://git@h.example/b.git".into(),
+                ca: None
             })
         );
     }

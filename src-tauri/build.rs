@@ -127,6 +127,16 @@ const COMMANDS: &[&str] = &[
     "revoke_invite",
     "approve_join",
     "join_vault",
+    "list_devices",
+    "rename_device",
+    "revoke_device",
+    "start_pairing",
+    "pairing_status",
+    "confirm_pairing",
+    "cancel_pairing",
+    "find_pairing",
+    "approve_pairing",
+    "listed_team_vaults",
     "pending_deep_link",
 ];
 

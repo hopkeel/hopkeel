@@ -9,8 +9,8 @@ mod sync_service;
 mod transfers;
 
 use commands::{
-    edit, env_clip, ext, hosts, invites, keys, links, local, members, prompt, run, session, sftp,
-    snippets, sync, totp, tunnels, two_step, vault, vaults,
+    devices, edit, env_clip, ext, hosts, invites, keys, links, local, members, prompt, run,
+    session, sftp, snippets, sync, totp, tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -144,6 +144,16 @@ fn specta_builder() -> Builder<tauri::Wry> {
             invites::revoke_invite,
             invites::approve_join,
             invites::join_vault,
+            devices::list_devices,
+            devices::rename_device,
+            devices::revoke_device,
+            devices::start_pairing,
+            devices::pairing_status,
+            devices::confirm_pairing,
+            devices::cancel_pairing,
+            devices::find_pairing,
+            devices::approve_pairing,
+            devices::listed_team_vaults,
             links::pending_deep_link,
         ])
         // Not in any command signature, but the UI needs them: errors and the `prompt` event.

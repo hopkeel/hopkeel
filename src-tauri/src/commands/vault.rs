@@ -222,7 +222,11 @@ impl AppState {
 
     /// Opens the vault with `keys` and becomes `Unlocked`.
     pub(crate) fn open_unlocked(&self, keys: KeyStore) -> Result<()> {
-        let keys = Arc::new(keys);
+        self.reopen(Arc::new(keys))
+    }
+
+    /// `open_unlocked` with a key store already shared (pairing swaps the personal vault).
+    pub(crate) fn reopen(&self, keys: Arc<KeyStore>) -> Result<()> {
         let vault = open_signed(&self.paths.vault, &keys)?;
         *guard(&self.inner) = Some(self.open_all(keys, vault));
         guard(&self.prompts).open = true;
@@ -356,6 +360,7 @@ impl AppState {
         guard(&self.helper_creds).clear();
         self.reencrypts.clear();
         self.joins.clear();
+        self.pairings.clear(&self.paths.teams);
         // Before the closes below, so a stalled close cannot delay rejecting a connect.
         *guard(&self.pool) = Arc::new(ConnectionPool::new());
         {

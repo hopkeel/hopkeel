@@ -301,7 +301,7 @@ fn role_of(r: Role) -> VaultRole {
 }
 
 /// Checks the form against the URL's scheme; the token is wrapped at once.
-fn check_form(f: AddVaultForm) -> Result<(String, Signin, Option<String>)> {
+pub(crate) fn check_form(f: AddVaultForm) -> Result<(String, Signin, Option<String>)> {
     let url = f.url.trim().to_owned();
     let parsed = RemoteUrl::parse(&url)?;
     if f.ca_pem.as_ref().is_some_and(|c| c.len() > CA_MAX) {
@@ -460,7 +460,7 @@ fn first_use_dto(
 }
 
 /// `dir` removed, best effort: only under `root`, so a bad path can never delete elsewhere.
-fn remove_under(root: &Path, dir: &Path) {
+pub(crate) fn remove_under(root: &Path, dir: &Path) {
     if dir.starts_with(root) && dir != root {
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -1724,6 +1724,24 @@ impl AppState {
     /// vault never reaches the network; an unreachable remote is `Offline`, not an error.
     /// `Op::Background` never prompts; `Op::PushMine` first force-pushes the admin's trusted head
     /// (M3-R11). One round per vault at a time is the caller's (`sync_service::round`).
+    /// How a registry remote signs in; a sealed token is opened from the personal vault.
+    pub(crate) async fn signin_of(self: &Arc<Self>, auth: &Auth) -> Result<Signin> {
+        Ok(match auth {
+            Auth::Agent => Signin::Agent,
+            Auth::Identity { id } => Signin::Identity(*id),
+            Auth::CredentialHelper => Signin::CredentialHelper,
+            Auth::Token { secret } => {
+                let secret = *secret;
+                Signin::Token(
+                    blocking(self, move |s| {
+                        s.with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys)?))
+                    })
+                    .await?,
+                )
+            }
+        })
+    }
+
     pub(crate) async fn sync_vault(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
@@ -1744,20 +1762,7 @@ impl AppState {
         if e.paused {
             return Ok(Round::of(SyncStateDto::Paused));
         }
-        let signin = match &e.auth {
-            Auth::Agent => Signin::Agent,
-            Auth::Identity { id } => Signin::Identity(*id),
-            Auth::CredentialHelper => Signin::CredentialHelper,
-            Auth::Token { secret } => {
-                let secret = *secret;
-                Signin::Token(
-                    blocking(self, move |s| {
-                        s.with(|u| Ok(u.vaults.personal().get_secret(secret, &u.keys)?))
-                    })
-                    .await?,
-                )
-            }
-        };
+        let signin = self.signin_of(&e.auth).await?;
         let prompt = op != Op::Background;
         let helper = self.helper_slot(id);
         let ctx = match self
