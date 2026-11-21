@@ -4,6 +4,8 @@ import { NONE } from "./devicesIpc";
 
 const SCENE = new URLSearchParams(location.search).get("s") ?? "";
 export const REVIEW = SCENE.startsWith("review-");
+/** Task 17 (M3Summaries A–B): the notices after a sync and Vault › Activity. */
+export const SUMMARY = SCENE.startsWith("summary-");
 const VIEWER = SCENE === "review-viewer";
 /** The endorse of the merge is made here and not sent yet (it waits behind the snippet change). */
 const QUEUED = SCENE === "review-queued";
@@ -163,7 +165,37 @@ const RESULTS: Record<string, unknown> = {
   keep_ignoring: null,
 };
 
+const item = (file: string, text: string, security: boolean) => ({ file, text, security });
+const group = (short: string, text: string, h: number, m: number, items: ReturnType<typeof item>[] = []) => ({
+  id: short + "2".repeat(33),
+  short,
+  kind: "verified",
+  text,
+  time: today(h, m),
+  items,
+  folder: [text.includes("prod/") ? "prod" : "staging"],
+});
+/** M3Summaries B: two sync rounds, the first group the notice links to. */
+export const ACTIVITY_LINK = "a41c9e2" + "2".repeat(33);
+const ACTIVITY = {
+  rounds: [
+    {
+      at: today(16, 16),
+      groups: [
+        group("a41c9e2", "Priya changed 3 hosts in prod/", 15, 52, [
+          item("prod/api-2", "port 22 → 2222", true),
+          item("prod/api-3", "jump through + edge-1", true),
+          item("prod/db-1", "tags + #replica", false),
+        ]),
+        group("e03aa91", "Priya added host staging/worker", 16, 15),
+      ],
+    },
+    { at: today(15, 35), groups: [group("5be0d17", "Marco added host staging/cache", 15, 30)] },
+  ],
+};
+
 export function reviewResult(cmd: string): unknown {
+  if (SUMMARY && cmd === "list_activity") return ACTIVITY;
   if (!REVIEW) return NONE;
   return cmd in RESULTS ? RESULTS[cmd] : NONE;
 }

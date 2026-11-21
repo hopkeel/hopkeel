@@ -2,10 +2,11 @@ import { useEffect, useState } from "react";
 import { commands, type VaultOverviewDto } from "../../bindings";
 import { errText, useHosts } from "../../state/hosts";
 import { Icon } from "../../app/icons";
+import { Activity } from "./activity/Activity";
 import { Changes } from "./changes/Changes";
 import { Members } from "./members/Members";
 import { Overview } from "./Overview";
-import { SECTIONS, LATER, LATER_WHY, useVaultTab, type VaultSection } from "./store";
+import { SECTIONS, useVaultTab, type VaultSection } from "./store";
 import { VaultSettings } from "./VaultSettings";
 import { syncText } from "./syncText";
 import { runSyncNow, useSync } from "./sync";
@@ -16,7 +17,7 @@ const ROLE: Record<string, string> = { owner: "Owner", admin: "Admin", member: "
 
 /** The Vault tab: a section nav (M3VaultHome) and the section's page. */
 export function VaultTab() {
-  const { id, section } = useVaultTab((s) => s.tab);
+  const { id, section, change } = useVaultTab((s) => s.tab);
   const running = useSync((s) => !!s.running[id]);
   const vault = useHosts((s) => s.vaults.find((v) => v.id === id));
   const go = (next: VaultSection) => useVaultTab.setState({ tab: { id, section: next } });
@@ -35,32 +36,31 @@ export function VaultTab() {
           <span className="v-vhn">{vault.name}</span>
           {vault.remote && <span className="v-vhr mono">{vault.remote}</span>}
         </div>
-        {SECTIONS.map((s) => {
-          const later = LATER.has(s.id);
-          return (
-            <button
-              key={s.id}
-              type="button"
-              className="v-navi"
-              aria-current={section === s.id ? "page" : undefined}
-              disabled={later}
-              title={later ? LATER_WHY : undefined}
-              onClick={() => go(s.id)}
-            >
-              {s.label}
-              {s.id === "changes" && vault.unverified > 0 && (
-                <span className="v-cnt" aria-label={`${vault.unverified} waiting for review`}>
-                  {vault.unverified}
-                </span>
-              )}
-              {later && <span className="v-sronly"> ({LATER_WHY})</span>}
-            </button>
-          );
-        })}
+        {SECTIONS.map((s) => (
+          <button
+            key={s.id}
+            type="button"
+            className="v-navi"
+            aria-current={section === s.id ? "page" : undefined}
+            onClick={() => go(s.id)}
+          >
+            {s.label}
+            {s.id === "changes" && vault.unverified > 0 && (
+              <span className="v-cnt" aria-label={`${vault.unverified} waiting for review`}>
+                {vault.unverified}
+              </span>
+            )}
+          </button>
+        ))}
       </nav>
       {section === "members" ? (
         <section className="v-page" aria-label={`${vault.name} members and access`}>
           <Members vault={vault} />
+        </section>
+      ) : section === "activity" ? (
+        <section className="v-page" aria-label={`${vault.name} activity`}>
+          {/* A new link remounts it, so the linked group is outlined and focused once per link. */}
+          <Activity key={`${vault.id}:${change ?? ""}`} vault={vault} change={change} />
         </section>
       ) : section === "changes" ? (
         <section className="v-page" aria-label={`${vault.name} changes`}>

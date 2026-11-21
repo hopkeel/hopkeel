@@ -53,6 +53,8 @@ export async function runSyncNow(id: string): Promise<void> {
 const toChanges = (id: string) => () => openDeepLink({ vault: { id, section: "changes" } });
 
 const UNRELATED = /unrelated history/;
+/** More change groups than this in one round get one notice for the lot. */
+const MAX_GROUP_NOTICES = 5;
 
 /** Footer state, then the notices each round raises: one keyed action item per vault for review, conflicts and sign-in
  * (a repeated round never stacks a second), one notice per distinct error, and a notice for applied changes. Offline
@@ -144,19 +146,31 @@ export function onSyncEvent(ev: SyncEvent) {
       place: `${name} › Overview`,
       actions: [],
     });
-  if (ev.applied > 0) {
+  // One notice per change group (M3Summaries A), the round's first on top; a round that applied many says so once.
+  const groups = ev.groups.length > MAX_GROUP_NOTICES ? [] : [...ev.groups].reverse();
+  for (const g of groups)
     notify.post({
       ...base,
       kind: "notice",
-      title: ev.summary
-        ? brief(ev.summary)
-        : `${ev.applied} ${ev.applied === 1 ? "change" : "changes"} synced in ${name}`,
-      link,
-      place: `${name} › Changes`,
+      title: brief(g.text),
+      warn: g.security > 0 ? `${g.security} security-relevant` : undefined,
+      link: { vault: { id, section: "activity", change: g.change } },
+      place: `${name} › Activity › ${g.short}`,
       actions: [],
     });
-    void useHosts.getState().refresh();
+  if (ev.groups.length > MAX_GROUP_NOTICES) {
+    const security = ev.groups.reduce((n, g) => n + g.security, 0);
+    notify.post({
+      ...base,
+      kind: "notice",
+      title: `${ev.groups.length} changes synced in ${brief(name)}`,
+      warn: security > 0 ? `${security} security-relevant` : undefined,
+      link: { vault: { id, section: "activity" } },
+      place: `${name} › Activity`,
+      actions: [],
+    });
   }
+  if (ev.applied > 0) void useHosts.getState().refresh();
 }
 
 function isSyncEvent(p: unknown): p is SyncEvent {
@@ -166,7 +180,8 @@ function isSyncEvent(p: unknown): p is SyncEvent {
     typeof r.vault_id === "string" &&
     typeof r.state === "object" &&
     typeof r.at === "number" &&
-    typeof r.applied === "number"
+    typeof r.applied === "number" &&
+    Array.isArray(r.groups)
   );
 }
 

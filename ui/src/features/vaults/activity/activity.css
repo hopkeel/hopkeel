@@ -1,0 +1,22 @@
+/* Vault › Activity (M3Summaries B): sync rounds, change groups and their item rows. Tokens only (light and dark). */
+.ac-card[aria-current="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.ac-row {
+  display: grid;
+  grid-template-columns: minmax(90px, 150px) minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 34px;
+  padding: 0 14px;
+  border-top: 1px solid var(--line);
+}
+.ac-row > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ac-file {
+  font-size: 12.5px;
+}

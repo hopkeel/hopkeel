@@ -91,7 +91,7 @@ function Row({ n, now, close }: { n: Notice; now: number; close: () => void }) {
         aria-label={[
           !ask && !n.read && "Unread:",
           `${n.title},`,
-          [n.source, ...(n.meta ?? []), ago(n.at, now)].join(", "),
+          [n.source, n.warn, ...(n.meta ?? []), ago(n.at, now)].filter(Boolean).join(", "),
         ]
           .filter(Boolean)
           .join(" ")}
@@ -108,12 +108,15 @@ function Row({ n, now, close }: { n: Notice; now: number; close: () => void }) {
         </span>
         <span className="nm">
           <Lead n={n} />
-          {[n.source, ...(n.meta ?? []), ago(n.at, now)].map((p, i) => (
-            <span key={i} className="nmp">
-              {i > 0 && <span className="sep2">·</span>}
-              {p}
-            </span>
-          ))}
+          {[n.source, n.warn, ...(n.meta ?? []), ago(n.at, now)].map(
+            (p, i) =>
+              p && (
+                <span key={i} className={i === 1 ? "nmp nmw" : "nmp"}>
+                  {i > 0 && <span className="sep2">·</span>}
+                  {p}
+                </span>
+              ),
+          )}
         </span>
         <span className="nopen" aria-hidden="true">
           <span className="ol">Open</span>

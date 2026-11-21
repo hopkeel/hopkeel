@@ -31,6 +31,8 @@ export type Notice = {
   glyph?: "run" | "key" | "lock" | "app";
   /** Source-line parts between the source and the age: "Docker", "4 hosts". */
   meta?: string[];
+  /** A source-line part shown in amber, right after the source: "2 security-relevant". */
+  warn?: string;
   /** Where the link goes, in words: the row's tooltip ("Opens prod-db › Files"). */
   place?: string;
 };

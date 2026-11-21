@@ -199,6 +199,10 @@
 .sep2 {
   color: var(--idle);
 }
+/* "2 security-relevant" (M3Summaries A). */
+.nmw {
+  color: var(--warning);
+}
 .src {
   display: inline-flex;
   flex-shrink: 0;

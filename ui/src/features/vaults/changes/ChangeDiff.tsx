@@ -98,12 +98,14 @@ function FileCard({ f, base, incoming }: Readonly<{ f: FieldDiffDto; base: strin
   );
 }
 
-/** M3Review B: one change, field view first, then the file diff. Secrets read only "sealed" / "changed". */
+/** M3Review B: one change, field view first, then the file diff. Secrets read only "sealed" / "changed". `crumb` names
+ * the page it was opened from (Changes, Activity). */
 export function ChangeDiff({
   vaultId,
   id,
   onBack,
-}: Readonly<{ vaultId: string; id: string; onBack: (ignored: boolean) => void }>) {
+  crumb = "Changes",
+}: Readonly<{ vaultId: string; id: string; onBack: (ignored: boolean) => void; crumb?: string }>) {
   const rev = useChangesRev((s) => s.rev);
   const { err: actErr, status } = useOutcome(vaultId);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -138,7 +140,7 @@ export function ChangeDiff({
     <div className="ch-page">
       <div className="ch-crumb small">
         <button type="button" className="link-btn" onClick={() => onBack(false)}>
-          Changes
+          {crumb}
         </button>{" "}
         › {d?.change.short ?? id.slice(0, 7)}
       </div>

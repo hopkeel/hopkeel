@@ -11,10 +11,9 @@ it("a vault link opens the Vault tab on its vault and section, not Hosts", () =>
   expect(useVaultTab.getState().tab).toEqual({ id: "t1", section: "settings" });
 });
 
-it("a section that has not landed opens Overview", () => {
-  openDeepLink({ vault: { id: "t1", section: "activity" } });
-  expect(useVaultTab.getState().tab).toEqual({ id: "t1", section: "overview" });
-  // Changes has landed (Task 16).
-  openDeepLink({ vault: { id: "t1", section: "changes", change: "e03aa91" } });
+it("an activity link lands on Activity with its change; Changes lands too", () => {
+  openDeepLink({ vault: { id: "t1", section: "activity", change: "a41c9e2" } });
+  expect(useVaultTab.getState().tab).toEqual({ id: "t1", section: "activity", change: "a41c9e2" });
+  openDeepLink({ vault: { id: "t1", section: "changes" } });
   expect(useVaultTab.getState().tab).toEqual({ id: "t1", section: "changes" });
 });

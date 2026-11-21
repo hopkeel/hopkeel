@@ -3,7 +3,9 @@
 // in ipc.ts (VS); each scene drives the real UI to the board's state and calls `ready`.
 import { requestEditor } from "../state/ui";
 import { openVault, type VaultSection } from "../features/vaults/store";
-import { useSync } from "../features/vaults/sync";
+import { onSyncEvent, useSync } from "../features/vaults/sync";
+import { useNotices } from "../features/notify/store";
+import { ACTIVITY_LINK } from "./reviewIpc";
 import { onReencrypt } from "../features/vaults/members/reencrypt";
 import type { JoinEvent, ReencryptEvent } from "../bindings";
 import { useUi } from "../state/ui";
@@ -231,6 +233,48 @@ function review(scene: string): Scene {
   };
 }
 
+/** Task 17 (M3Summaries A–B): the notices a sync posts, one per change group (the security-relevant count in amber);
+ * and Vault › Activity deep-linked to the first group, outlined and focused. */
+function summary(scene: string): Scene {
+  if (scene === "summary-activity")
+    return {
+      focus: null,
+      after: (ready) => {
+        openVault("t1", "activity", ACTIVITY_LINK);
+        when(".ac-card[aria-current]", () => settled(ready));
+      },
+    };
+  return {
+    focus: null,
+    after: (ready) => {
+      const ev = (groups: { short: string; text: string; security: number }[]) =>
+        onSyncEvent({
+          vault_id: "t1",
+          state: { type: "UpToDate" },
+          detail: "",
+          action: null,
+          attention: null,
+          applied: groups.length,
+          groups: groups.map((g) => ({ ...g, change: g.short + "2".repeat(33) })),
+          at: Math.floor(Date.now() / 1000),
+        });
+      const age = (min: number, read: boolean) =>
+        useNotices.setState((x) => ({
+          items: x.items.map((i) => (i.at > Date.now() - 1000 ? { ...i, at: Date.now() - min * 60_000, read } : i)),
+        }));
+      useNotices.setState({ items: [] });
+      ev([{ short: "5be0d17", text: "Marco added host staging/cache", security: 0 }]);
+      age(50, true);
+      ev([
+        { short: "a41c9e2", text: "Priya changed 3 hosts in prod/", security: 2 },
+        { short: "e03aa91", text: "Priya added host staging/worker", security: 0 },
+      ]);
+      age(6, false);
+      when<HTMLElement>(".bell", (b) => (b.click(), when(".np", () => settled(ready))));
+    },
+  };
+}
+
 /** Task 14b (M3Members A–D, M3Invite 2a, 2b): the page for an admin and a member, a person's menu, Edit access, Add
  * person, the remove confirm, and Invite… before and after Create invite. */
 function membersScene(scene: string): Scene {
@@ -426,6 +470,7 @@ export function vaultScene(scene: string): Scene | null {
       },
     };
   if (scene.startsWith("review-")) return review(scene);
+  if (scene.startsWith("summary-")) return summary(scene);
   if (scene.startsWith("vault-add") || scene.startsWith("vault-create")) return add(scene);
   if (scene === "vault-overview") return tab("overview");
   if (scene === "vault-settings-admin" || scene === "vault-settings-member") return tab("settings");

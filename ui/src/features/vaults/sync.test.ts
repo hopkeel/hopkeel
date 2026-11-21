@@ -42,7 +42,7 @@ const ev = (over: Partial<SyncEvent>): SyncEvent => ({
   action: null,
   attention: null,
   applied: 0,
-  summary: null,
+  groups: [],
   at: 1_700_000_000,
   ...over,
 });
@@ -162,9 +162,40 @@ it("history_rewritten_and_refused_are_keyed_action_items_deduped_and_resolved_on
   expect(items()).toEqual([]);
 });
 
-it("applied_changes_post_a_notice", () => {
-  onSyncEvent(ev({ applied: 3 }));
-  expect(items()).toMatchObject([{ kind: "notice", title: "3 changes synced in Platform team" }]);
+it("each_applied_change_group_posts_a_notice_that_opens_activity", () => {
+  const g = (short: string, text: string, security: number) => ({
+    change: short + "0".repeat(33),
+    short,
+    text,
+    security,
+  });
+  onSyncEvent(
+    ev({
+      applied: 3,
+      groups: [g("a41c9e2", "Priya changed 3 hosts in prod/", 2), g("e03aa91", "Priya added host staging/worker", 0)],
+    }),
+  );
+  expect(items()).toMatchObject([
+    {
+      kind: "notice",
+      title: "Priya changed 3 hosts in prod/",
+      warn: "2 security-relevant",
+      place: "Platform team › Activity › a41c9e2",
+    },
+    {
+      kind: "notice",
+      title: "Priya added host staging/worker",
+      warn: undefined,
+      link: { vault: { id: "t1", section: "activity", change: "e03aa91" + "0".repeat(33) } },
+    },
+  ]);
+  // A round that applied many: one notice for the lot. Nothing to tell (only endorses): no notice.
+  useNotices.setState({ items: [] });
+  onSyncEvent(ev({ applied: 6, groups: [1, 2, 3, 4, 5, 6].map((i) => g(`000000${i}`, `change ${i}`, 1)) }));
+  expect(items()).toMatchObject([{ title: "6 changes synced in Platform team", warn: "6 security-relevant" }]);
+  useNotices.setState({ items: [] });
+  onSyncEvent(ev({ applied: 1 }));
+  expect(items()).toEqual([]);
 });
 
 it("sync_now_shows_syncing_while_it_runs_and_ignores_a_second_press", async () => {

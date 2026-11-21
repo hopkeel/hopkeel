@@ -23,6 +23,7 @@ import { splitPath } from "./HostEditor";
 import { useFolderNameCheck } from "./useFolderNameCheck";
 import { HostTable } from "./HostTable";
 import { ExportDialog } from "./ExportDialog";
+import { onShowInHosts } from "./reveal";
 import { ImportDialog } from "./ImportDialog";
 import { LoadErrorsBanner } from "./LoadErrorsBanner";
 import { ViewEditor } from "./ViewEditor";
@@ -175,6 +176,15 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           if (ids.length) setDlg({ k: "export", ids: [...ids] });
         }
       }),
+    [],
+  );
+
+  // Activity's "Show hosts in Hosts": that vault's folder (the personal vault has no `vault` in the nav).
+  useEffect(
+    () =>
+      onShowInHosts((v, path) =>
+        setSel({ kind: "folder", path: [...path], vault: teamIds(useHosts.getState().vaults).has(v) ? v : undefined }),
+      ),
     [],
   );
 

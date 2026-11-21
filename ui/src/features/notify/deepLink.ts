@@ -7,7 +7,7 @@ import { openVault } from "../vaults/store";
 import { openExtensionSettings, requestEditor, setActive, useUi } from "../../state/ui";
 
 /** Where a notification's body takes you. On the Hosts tab, `section: "host:<id>"` is that host's editor. A vault link
- * opens the Vault tab on that vault and section (a section that has not landed opens Overview). */
+ * opens the Vault tab on that vault and section; Activity outlines and focuses `change`. */
 export type DeepLink = {
   tab?: string;
   pane?: string;
@@ -34,7 +34,7 @@ export function openDeepLink(l: DeepLink) {
       setMax(tab, null);
     }
     if (l.path) setFiles(tab, { path: l.path });
-  } else if (l.vault) openVault(l.vault.id, l.vault.section);
+  } else if (l.vault) openVault(l.vault.id, l.vault.section, l.vault.change);
   else if (tab === "hosts") setActive("hosts");
   if (tab === "hosts" && l.section?.startsWith("host:"))
     requestEditor({ kind: "host", id: l.section.slice(5), folder: [] });
