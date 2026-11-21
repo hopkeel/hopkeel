@@ -91,3 +91,6 @@ export const ago = (at: number, now: number) => {
   const m = Math.floor((now - at) / 60_000);
   return m < 1 ? "now" : m < 60 ? `${m} min` : `${Math.floor(m / 60)} h`;
 };
+
+/** Backend or remote text in a title: its first line, at most 120 characters (it feeds aria-labels). */
+export const brief = (t: string) => (t.split("\n")[0] ?? "").trim().slice(0, 120);

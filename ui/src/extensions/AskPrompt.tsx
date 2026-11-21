@@ -3,18 +3,14 @@ import { notify } from "../features/notify/store";
 import { answerAsk } from "./prefs";
 import "./extensions.css";
 
-const shown = new Map<string, number>();
-
 /** "Run Docker on prod-db? Allow · Not here", in place of a card or view body until answered for this host (`answer`:
  * its host id, or `LOCAL_ANSWER` for This device). */
 export function AskPrompt({ ext, name, label, answer }: { ext: string; name: string; label: string; answer: string }) {
-  // The question waits in the notification panel while it is on screen unanswered (the card may be collapsed or hidden).
+  // The question also waits in the notification panel. Unmounting (a tab switch, a collapsed card) does not answer it:
+  // it leaves on the answer, or when the extension stops asking (features/notify/sources.ts).
   useEffect(() => {
-    const key = `ask:${ext}:${answer}`;
-    // A card and its collapsed summary can show the same question: it leaves with the last of them.
-    shown.set(key, (shown.get(key) ?? 0) + 1);
-    const id = notify.post({
-      key,
+    notify.post({
+      key: `ask:${ext}:${answer}`,
       kind: "action",
       title: `Allow ${name} on ${label}?`,
       source: label,
@@ -26,11 +22,6 @@ export function AskPrompt({ ext, name, label, answer }: { ext: string; name: str
         { label: "Not here", run: () => answerAsk(ext, answer, false) },
       ],
     });
-    return () => {
-      const n = (shown.get(key) ?? 1) - 1;
-      shown.set(key, n);
-      if (!n) notify.resolve(id);
-    };
   }, [ext, name, label, answer]);
   return (
     <span className="ext-ask">

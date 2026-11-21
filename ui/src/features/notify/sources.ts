@@ -7,8 +7,9 @@ import { useEdits } from "../files/useEdits";
 import { transferAction, useFiles, type Row } from "../files/useSftp";
 import { isFailed, endedBadly, isEnded, rerunFailed, useRuns } from "../snippets/runs";
 import { useTunnels } from "../tunnels/store";
+import { prefsOf, useExtStore } from "../../extensions/prefs";
 import { openDeepLink } from "./deepLink";
-import { notify } from "./store";
+import { brief, notify, useNotices } from "./store";
 
 const sessionOfTab = (tab: string): Session | undefined =>
   Object.values(useSessions.getState().sessions).find((s) => s.tab === tab);
@@ -28,7 +29,9 @@ export function transferNotices(rows: Record<string, Row>, prev: Record<string, 
     const t = r.state.type;
     if (t === prev[r.id]?.state.type) continue;
     // Any other state ends a conflict's wait (answered in the dialog or here): its item leaves.
-    if (prev[r.id]?.state.type === "Conflict" && t !== "Conflict") clear(`xfer:${r.id}`);
+    const was = prev[r.id]?.state.type;
+    if (was === "Conflict") clear(`xfer-conflict:${r.id}`);
+    if (was === "Failed") clear(`xfer-fail:${r.id}`);
     const s = sessionOfTab(r.tabId);
     const where = {
       source: s?.title ?? r.who,
@@ -38,9 +41,9 @@ export function transferNotices(rows: Record<string, Row>, prev: Record<string, 
     if (t === "Conflict" && r.state.type === "Conflict") {
       const name = r.state.data.name;
       notify.post({
-        key: `xfer:${r.id}`,
+        key: `xfer-conflict:${r.id}`,
         kind: "action",
-        title: `${name} already exists`,
+        title: `${brief(name)} already exists`,
         ...where,
         link: { tab: r.tabId, view: "core.files", ...(path ? { path } : {}) },
         place: `${where.source} › Files${path ? ` › ${path}` : ""}`,
@@ -52,9 +55,9 @@ export function transferNotices(rows: Record<string, Row>, prev: Record<string, 
       });
     } else if (t === "Failed") {
       notify.post({
-        key: `xfer:${r.id}`,
+        key: `xfer-fail:${r.id}`,
         kind: "notice",
-        title: `${r.dir === "Up" ? "Upload" : "Download"} failed: ${r.label}`,
+        title: `${r.dir === "Up" ? "Upload" : "Download"} failed: ${brief(r.label)}`,
         ...where,
         link: { tab: r.tabId, view: "core.files", ...(path ? { path } : {}) },
         place: `${where.source} › Files › Transfers`,
@@ -68,7 +71,11 @@ export function transferNotices(rows: Record<string, Row>, prev: Record<string, 
       });
     }
   }
-  for (const id of Object.keys(prev)) if (!rows[id]) clear(`xfer:${id}`);
+  for (const id of Object.keys(prev)) {
+    if (rows[id]) continue;
+    clear(`xfer-conflict:${id}`);
+    clear(`xfer-fail:${id}`);
+  }
 }
 useFiles.subscribe((s, p) => s.rows !== p.rows && transferNotices(s.rows, p.rows));
 
@@ -100,7 +107,7 @@ useSessions.subscribe((s, p) => {
       notify.post({
         key: `hostkey:${id}`,
         kind: "action",
-        title: `Host key of ${x.error.details?.host ?? x.title} changed · blocked`,
+        title: `Host key of ${brief(x.error.details?.host ?? x.title)} changed · blocked`,
         source: x.title,
         ...(x.hostId ? { hostId: x.hostId } : {}),
         link: x.hostId ? { tab: "hosts", section: `host:${x.hostId}` } : { tab: x.tab, pane: id },
@@ -130,7 +137,7 @@ useTunnels.subscribe((s, p) => {
     if (r.state !== "error" || was?.state === "error" || !was) continue;
     notify.post({
       kind: "notice",
-      title: `Tunnel ${r.bind_port} → ${r.target_host ?? "remote"}${r.target_port ? `:${r.target_port}` : ""} stopped${r.error ? `: ${r.error}` : ""}`,
+      title: `Tunnel ${r.bind_port} → ${r.target_host ?? "remote"}${r.target_port ? `:${r.target_port}` : ""} stopped${r.error ? `: ${brief(r.error)}` : ""}`,
       source: r.through_host ?? r.label,
       ...(r.host_id ? { hostId: r.host_id } : {}),
       link: r.host_id ? { tab: "hosts", section: `host:${r.host_id}` } : {},
@@ -176,7 +183,7 @@ useEdits.subscribe((s, p) => {
         ...base,
         key: `edit:${key}`,
         kind: "notice",
-        title: `Edit synced: ${r.name}`,
+        title: `Edit synced: ${brief(r.name)}`,
       });
     else if (r.note.includes("Changed on the server"))
       notify.post({
@@ -200,4 +207,15 @@ useUi.subscribe((s, p) => {
       link: {},
       actions: [],
     });
+});
+
+// An extension question leaves when it is answered, or when its extension no longer asks (switched off, or "where it
+// runs" changed): not when the prompt that showed it unmounts.
+useExtStore.subscribe((all) => {
+  for (const n of useNotices.getState().items) {
+    if (!n.key?.startsWith("ask:")) continue;
+    const [, ext = "", answer = ""] = n.key.match(/^ask:(.*):([^:]*)$/) ?? [];
+    const p = prefsOf(all, ext);
+    if (!p.on || p.where.mode !== "ask" || p.answers[answer] !== undefined) notify.resolve(n.id);
+  }
 });

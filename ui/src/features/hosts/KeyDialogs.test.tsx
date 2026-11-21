@@ -28,6 +28,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 import { useHosts } from "../../state/hosts";
+import { useNotices } from "../notify/store";
 import { InstallKeyDialog } from "./InstallKeyDialog";
 import { RotateKeyDialog } from "./RotateKeyDialog";
 import { isHostStep, isKeyEvent } from "./keySteps";
@@ -62,6 +63,7 @@ const finish = () => act(() => channels[channels.length - 1]!.onmessage({ type: 
 
 beforeEach(() => {
   channels.length = 0;
+  useNotices.setState({ items: [] });
   Object.values(commands).forEach((f) => f.mockClear());
   // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test fixture: only the fields the dialogs read
   useHosts.setState({ hosts: [hostRow("h1", "web-1"), hostRow("h2", "db-1")] as never });
@@ -144,6 +146,10 @@ it("RotateKeyDialog confirms with the key and host count, then shows each step",
   await finish();
   // A finished rotation reloads keys and identities.
   expect(commands.listKeys).toHaveBeenCalled();
+  // And says so in the notification panel.
+  expect(useNotices.getState().items).toMatchObject([
+    { kind: "notice", title: "Rotate ops-2020 finished", source: "Keychain" },
+  ]);
 });
 
 it("RotateKeyDialog reports a switch whose old line stayed", async () => {
