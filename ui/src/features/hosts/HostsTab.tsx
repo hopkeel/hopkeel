@@ -12,7 +12,7 @@ import {
   useHosts,
 } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
-import { editorFolderDeleted, onOpenEditor, requestEditor } from "../../state/ui";
+import { editorFolderDeleted, onOpenEditor, requestEditor, useUi } from "../../state/ui";
 import { isAppError } from "../../app/guards";
 import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
@@ -234,9 +234,12 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const viewVault = viewForm?.vault_id && teams.has(viewForm.vault_id) ? viewForm.vault_id : undefined;
   // Creates (hosts, identities, keys, snippets, tunnels, views, folders) go in the vault the nav is in.
   const navVault = sel.kind === "view" ? viewVault : curVault;
+  // Only while Hosts is the tab in view: a create started from Keychain, Snippets or Tunnels goes to the personal vault.
+  const here = useUi((s) => s.active === "hosts");
   useEffect(() => {
-    useHosts.setState({ navVault: navVault ?? null });
-  }, [navVault]);
+    useHosts.setState({ navVault: here ? (navVault ?? null) : null });
+  }, [navVault, here]);
+  useEffect(() => () => useHosts.setState({ navVault: null }), []);
   useEffect(() => {
     pathNow.current = path;
   }, [path]);

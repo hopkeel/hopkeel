@@ -175,3 +175,27 @@ it("progress_events_show_step_n_of_7_while_cloning", async () => {
   act(() => handlers.forEach((h) => h({ payload: { nonsense: true } })));
   expect(screen.getByRole("status")).toHaveTextContent("step 3 of 7");
 });
+
+it("closing the flyover during the clone clears the nav's Setting up row, also when the clone lands later", async () => {
+  const { useVaultTab } = await import("./store");
+  let land: (d: FirstUseDto) => void = () => {};
+  vi.mocked(commands.addTeamVault).mockReturnValueOnce(new Promise<FirstUseDto>((r) => (land = r)));
+  const { unmount } = render(<AddVault mode="clone" onClose={() => {}} />);
+  await userEvent.type(url(), "git@git.example.com:p/v.git");
+  await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
+  expect(useVaultTab.getState().setup).not.toBeNull();
+  unmount();
+  expect(useVaultTab.getState().setup).toBeNull();
+  await act(async () => land(FIRST));
+  expect(commands.cancelVaultSetup).toHaveBeenCalledWith("t1");
+  expect(useVaultTab.getState().setup).toBeNull();
+});
+
+it("the flyover subtitle names the mode, then the repository at first sync", async () => {
+  vi.mocked(commands.addTeamVault).mockResolvedValueOnce(FIRST);
+  render(<AddVault mode="clone" onClose={() => {}} />);
+  expect(screen.getByText("clone from a URL")).toBeInTheDocument();
+  await userEvent.type(url(), "git@git.example.com:platform/hopkeel-vault.git");
+  await userEvent.click(screen.getByRole("button", { name: "Clone vault" }));
+  expect(await screen.findByText("git.example.com:platform/hopkeel-vault")).toBeInTheDocument();
+});

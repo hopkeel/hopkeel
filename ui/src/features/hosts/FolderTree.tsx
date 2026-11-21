@@ -4,7 +4,7 @@ import { ItemMenu, isMenuKey, useItemMenu } from "../../app/ItemMenu";
 import { teamIds, useHosts } from "../../state/hosts";
 import { requestEditor } from "../../state/ui";
 import { FOLDER_MIME } from "./HostTable";
-import { moveFolderTo, moveHostsTo, within } from "./moves";
+import { crossesVaults, moveFolderTo, moveHostsTo, within } from "./moves";
 import { Icon } from "../../app/icons";
 import { CUT_DESC, clipKey, type HostClipboard } from "./clipboard";
 import { useVaultTab } from "../vaults/store";
@@ -55,10 +55,10 @@ function folderPayload(raw: string): string[] | null {
 }
 
 /** Moves the dragged host rows into `target`. */
-export async function dropOn(target: string[]) {
+export async function dropOn(target: string[], vault?: string) {
   const { dragging } = useHosts.getState();
   useHosts.setState({ dragging: [] });
-  return dragging.length ? moveHostsTo(dragging, target) : null;
+  return dragging.length ? moveHostsTo(dragging, target, vault) : null;
 }
 
 type Props = {
@@ -100,6 +100,7 @@ export function FolderTree({
   const views = useHosts((s) => s.views);
   const vault = useHosts((s) => s.vault);
   const vaults = useHosts((s) => s.vaults);
+  const dragging = useHosts((s) => s.dragging);
   const teams = vaults.filter((v) => v.role !== "owner");
   const teamSet = teamIds(vaults);
   // The personal tree: every host outside the team sections.
@@ -182,7 +183,10 @@ export function FolderTree({
     const open = n ? !collapsed.has(k) : undefined;
     const drop = tv ? undefined : opts.drop;
     const menuDrop = opts.drop;
-    const refused = !!drop && !!dragFolder && within(drop, dragFolder);
+    const refused =
+      (!!drop && !!dragFolder && within(drop, dragFolder)) ||
+      // Hosts dragged from another vault cannot land here: no drop cursor, no highlight.
+      (!!drop && crossesVaults(dragging, tv));
     const cut = !!n && !!clip?.isCut({ folder: n.path });
     const dropProps = drop && {
       onDragOver: (e: DragEvent) => {
@@ -195,7 +199,7 @@ export function FolderTree({
         e.preventDefault();
         setOver(null);
         const raw = e.dataTransfer?.getData(FOLDER_MIME);
-        if (!raw) return onError(await dropOn(drop));
+        if (!raw) return onError(await dropOn(drop, tv));
         const from = folderPayload(raw);
         // Malformed, onto itself or a descendant, or already in that folder: nothing to do.
         if (!from || within(drop, from) || from.slice(0, -1).join("/") === drop.join("/")) return;
@@ -211,7 +215,7 @@ export function FolderTree({
         aria-expanded={n && n.children.length ? open : undefined}
         aria-level={opts.level ?? 1}
         tabIndex={tabStop === k ? 0 : -1}
-        className={`ti${opts.drop ? " drop-target" : ""}`}
+        className={`ti${drop && !refused ? " drop-target" : ""}`}
         // Not while its name is being edited: the field's text selection must not start a drag.
         draggable={n && !tv && renaming !== k ? true : undefined}
         onDragStart={

@@ -3,7 +3,7 @@ import { commands, type AuthType, type KeyType, type TotpTarget } from "../../bi
 import { TotpField } from "../totp/TotpField";
 import { errText, mutate, useCreateVault, useHosts } from "../../state/hosts";
 import { markEditorGone, reloadFailed, reloadLanded, useUi } from "../../state/ui";
-import { BlockedHint, Flyover, isKeyType, pickFile, same, useEditorDirty } from "./common";
+import { BlockedHint, SavedIn, Flyover, isKeyType, pickFile, same, useEditorDirty } from "./common";
 
 const METHODS: [AuthType, string, string][] = [
   ["key", "SSH key", "Recommended"],
@@ -113,7 +113,8 @@ export function IdentityEditor({
   }, [target]);
 
   // A new identity, or a key made here, goes in the vault the user is in; unknown: Save waits.
-  const block = !identityId || (auth === "key" && keyMode !== "saved") ? cv.block : null;
+  const creating = !identityId || (auth === "key" && keyMode !== "saved");
+  const block = creating ? cv.block : null;
 
   async function save() {
     if (block) return;
@@ -162,6 +163,7 @@ export function IdentityEditor({
             Cancel
           </button>
           <BlockedHint reason={block} />
+          <SavedIn id={creating ? cv.id : null} />
           <button type="submit" form={formId} className="btn btn-primary" disabled={!!block} title={block ?? undefined}>
             Save
           </button>

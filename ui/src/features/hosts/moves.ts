@@ -1,7 +1,7 @@
 import { commands } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import { moveFolderPrefs } from "../../extensions/prefs";
-import { bulk, errText, personalVaultId, useHosts } from "../../state/hosts";
+import { bulk, errText, inVault, personalVaultId, teamIds, useHosts } from "../../state/hosts";
 import { editorFolderMoved, editorHostMoved } from "../../state/ui";
 import { parseViewQuery } from "./viewQuery";
 
@@ -76,7 +76,21 @@ export const within = (p: string[], base: string[]) => base.every((x, i) => p[i]
 
 /** Moves hosts into `target` (a drop or a Cut-paste); an editor open on one of them follows it (P83). A host already
  * there is left alone, so its editor is not told it moved. */
-export function moveHostsTo(ids: string[], target: string[]) {
+export const CROSS_VAULT = "Hosts can't move between vaults — use Duplicate to copy one into another vault";
+
+/** Whether dragging or pasting `ids` into a folder of `targetVault` (absent: personal) would cross vaults. */
+export function crossesVaults(ids: readonly string[], targetVault?: string): boolean {
+  const { hosts, vaults } = useHosts.getState();
+  const teams = teamIds(vaults);
+  return ids.some((id) => {
+    const h = hosts.find((x) => x.id === id);
+    return !!h && !inVault(h, targetVault, teams);
+  });
+}
+
+export async function moveHostsTo(ids: string[], target: string[], targetVault?: string): Promise<string | null> {
+  // move_host resolves the host's own vault, so a cross-vault move would commit the folder into the wrong repository.
+  if (crossesVaults(ids, targetVault)) return CROSS_VAULT;
   const { hosts } = useHosts.getState();
   const moving = ids.filter((id) => hosts.find((h) => h.id === id)?.folder.join("/") !== target.join("/"));
   return bulk(moving, (id) => commands.moveHost(id, target).then(() => editorHostMoved(id, target)));

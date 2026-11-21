@@ -2,7 +2,7 @@ import { useState } from "react";
 import { commands, type SnippetDto } from "../../bindings";
 import { errText, useCreateVault } from "../../state/hosts";
 import { useSnippets } from "../../state/snippets";
-import { Confirm } from "../hosts/common";
+import { Confirm, SavedIn } from "../hosts/common";
 
 /** Create, edit or delete a snippet. `snippet` null is a new one; the parent keys this by snippet id. `asking`: the
  * delete confirm is open (the list's context menu opens it too). */
@@ -86,6 +86,7 @@ export function SnippetEditor({
             onClose={() => setAsking(false)}
           />
         )}
+        <SavedIn id={snippet ? null : createIn} />
         <button
           type="submit"
           className="btn btn-primary"

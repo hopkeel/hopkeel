@@ -11,6 +11,15 @@
   outline: 2px solid var(--focus);
   outline-offset: -2px;
 }
+.flyover-sub {
+  flex: 0 1 auto;
+  max-width: 50%;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+}
 .v-sronly {
   position: absolute;
   width: 1px;

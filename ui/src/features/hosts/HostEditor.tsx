@@ -18,6 +18,7 @@ import {
   inheritedJump,
   loadChain,
   BlockedHint,
+  SavedIn,
   nearest,
   normaliseIdentity,
   mergedEnv,
@@ -180,6 +181,7 @@ export function HostEditor({
             Cancel
           </button>
           <BlockedHint reason={block} />
+          <SavedIn id={hostId ? null : f.vault_id} />
           <button type="submit" form={formId} className="btn btn-primary" disabled={!!block} title={block ?? undefined}>
             Save
           </button>

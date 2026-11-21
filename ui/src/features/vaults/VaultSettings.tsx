@@ -189,7 +189,11 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
         </Row>
         <Row>
           <span className="dim small">
-            Sync interval and sync on focus apply to every vault. Change them in Settings › Vaults.
+            Sync interval and sync on focus apply to every vault. Change them in{" "}
+            <button type="button" className="link-btn" onClick={() => useUi.getState().openTool("tool:settings")}>
+              Settings › Vaults
+            </button>
+            .
           </span>
         </Row>
       </Card>

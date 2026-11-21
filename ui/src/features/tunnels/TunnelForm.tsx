@@ -1,6 +1,7 @@
 import { useId, useState } from "react";
 import { commands, type TunnelKindDto } from "../../bindings";
 import { Icon } from "../../app/icons";
+import { SavedIn } from "../hosts/common";
 import { createVaultId, errText, useCreateVault } from "../../state/hosts";
 import { parseHostPort, type HostPort } from "./hostPort";
 import { KIND_LABEL, isLoopback, startTunnel, useTunnels } from "./store";
@@ -36,7 +37,7 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
   const [tried, setTried] = useState(false);
   const [auto, setAuto] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const { block } = useCreateVault();
+  const { id: createIn, block } = useCreateVault();
   const dynamic = kind === "dynamic";
   const remote = kind === "remote";
   const forward = parseHostPort(forwardText, 1);
@@ -138,6 +139,7 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
         <button type="button" className="btn btn-sm" onClick={p.onDone}>
           Cancel
         </button>
+        <SavedIn id={createIn} />
         {/* Always inside an editor flyover: the editor's own Save is the one primary. */}
         <button
           type="button"

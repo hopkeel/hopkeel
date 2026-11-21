@@ -2,7 +2,7 @@ import { useState } from "react";
 import { commands, type ImportReportDto } from "../../bindings";
 import { tracked } from "../../state/busy";
 import { createVaultId, errText, useCreateVault, useHosts } from "../../state/hosts";
-import { Modal, pickFile } from "./common";
+import { Modal, SavedIn, pickFile } from "./common";
 
 export function ReportView({ r }: { r: ImportReportDto }) {
   const counts = [
@@ -49,7 +49,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   const [report, setReport] = useState<ImportReportDto | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  const { block } = useCreateVault();
+  const { id: createIn, block } = useCreateVault();
 
   async function run() {
     const vaultId = createVaultId();
@@ -95,6 +95,7 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
         <button className="btn" onClick={onClose}>
           {report ? "Close" : "Cancel"}
         </button>
+        {!report && <SavedIn id={createIn} />}
         {!report && (
           <button className="btn btn-primary" disabled={busy || !!block} title={block ?? undefined} onClick={run}>
             {busy ? "Importing…" : "Import"}

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { commands, type ViewForm } from "../../bindings";
 import { mutate, useCreateVault, useHosts } from "../../state/hosts";
-import { Confirm, Modal } from "./common";
+import { Confirm, Modal, SavedIn } from "./common";
 import { matchesView, parseViewQuery } from "./viewQuery";
 
 /** Create or edit a saved view (virtual folder). */
@@ -90,6 +90,7 @@ export function ViewEditor({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
+          <SavedIn id={view ? null : createIn} />
           <button
             type="submit"
             className="btn btn-primary"

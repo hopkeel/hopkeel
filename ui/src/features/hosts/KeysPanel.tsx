@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { copyText } from "../../app/clipboard";
 import { commands, type ImportReportDto, type KeySummary, type KeyType } from "../../bindings";
 import { createVaultId, errText, mutate, useCreateVault, useHosts } from "../../state/hosts";
-import { Confirm, Modal, isKeyType, pickFile } from "./common";
+import { Confirm, Modal, SavedIn, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
 import { InstallKeyDialog } from "./InstallKeyDialog";
 import { RotateKeyDialog } from "./RotateKeyDialog";
@@ -416,6 +416,7 @@ function NewKeyDialog({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
+          <SavedIn id={vaultId} />
           <button
             type="submit"
             className="btn btn-primary"

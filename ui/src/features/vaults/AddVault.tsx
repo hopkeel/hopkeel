@@ -50,6 +50,8 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
     }).catch(() => null);
     return () => {
       live.current = false;
+      // Closed while a clone or create ran: the nav's "Setting up…" row goes with it.
+      setSetup(null);
       void un.then((f) => f?.());
       // Closed some other way (another editor opened) while a clone waited for trust: nothing of it stays.
       if (waiting.current) void commands.cancelVaultSetup(waiting.current).catch(() => {});
@@ -74,7 +76,10 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
     try {
       if (mode === "clone") {
         const dto = await commands.addTeamVault(form);
-        if (!live.current) return void commands.cancelVaultSetup(dto.vault_id).catch(() => {});
+        if (!live.current) {
+          setSetup(null);
+          return void commands.cancelVaultSetup(dto.vault_id).catch(() => {});
+        }
         waiting.current = dto.vault_id;
         setSetup({ label: dto.name || (lastSegment(url) ?? "New vault") });
         setPending(dto);
@@ -126,6 +131,11 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
     return (
       <Flyover
         title="Add team vault"
+        subtitle={url
+          .trim()
+          .replace(/^[a-z+]+:\/\//i, "")
+          .replace(/^[^@/]*@/, "")
+          .replace(/\.git$/, "")}
         onClose={() => void cancelSetup()}
         footer={
           <>
@@ -145,6 +155,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
   return (
     <Flyover
       title="Add team vault"
+      subtitle={mode === "clone" ? "clone from a URL" : "create a new one"}
       onClose={onClose}
       footer={
         <>

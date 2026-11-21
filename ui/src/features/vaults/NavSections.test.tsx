@@ -30,7 +30,12 @@ const TEAM = {
 vi.mock("../../bindings", () => ({
   commands: {
     localInfo: async () => ({ os: null, shell: "/bin/sh", home: "/home/me" }),
-    listHosts: vi.fn(async () => [host("h1", "mine", "p", ["lab"]), host("h2", "team-db", "t1", ["prod"])]),
+    listHosts: vi.fn(async () => [
+      host("h1", "mine", "p", ["lab"]),
+      host("h2", "team-db", "t1", ["prod"]),
+      host("h3", "ops-box", "p", ["ops"]),
+    ]),
+    moveHost: vi.fn(async () => null),
     listViews: vi.fn(async () => []),
     recentHosts: vi.fn(async () => []),
     listIdentities: vi.fn(async () => []),
@@ -63,7 +68,7 @@ import { useVaultTab } from "./store";
 beforeEach(() => {
   vi.clearAllMocks();
   useHosts.setState({ vaults: [], navVault: null, vault: null, hosts: [] });
-  useUi.setState({ openTool: vi.fn() });
+  useUi.setState({ openTool: vi.fn(), active: "hosts" });
   showEditor(null);
 });
 
@@ -106,7 +111,7 @@ it("new host sends the vault the nav is in, and waits while the vault is unknown
   unmount();
   render(<HostsTab onOpenTool={() => {}} />);
   fireEvent.click(await teamAll());
-  await waitFor(() => expect(screen.getByRole("button", { name: /New host/ })).toBeEnabled());
+  await waitFor(() => expect(useHosts.getState().navVault).toBe("t1"));
   fireEvent.click(screen.getByRole("button", { name: /New host/ }));
   expect(useUi.getState().editor).toEqual({ kind: "host", id: null, folder: [], vaultId: "t1" });
 });
@@ -118,4 +123,41 @@ it("a refused folder name in a team vault shows the backend's reason inline", as
   await userEvent.type(screen.getByRole("textbox"), "ünï");
   expect(await screen.findByRole("alert")).toHaveTextContent("only an admin can create a folder with a non-ASCII name");
   expect(commands.checkNewFolder).toHaveBeenLastCalledWith("t1", ["ünï"]);
+});
+
+it("a team host dropped on a personal folder makes no moveHost call and says why", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await teamAll());
+  const row = await screen.findByRole("row", { name: /^team-db\b/ });
+  const target = screen.getByRole("treeitem", { name: /^lab/ });
+  fireEvent.dragStart(row);
+  // A refusing folder neither accepts the drag nor shows as a target.
+  const over = fireEvent.dragOver(target);
+  expect(over).toBe(true);
+  expect(target.className).not.toContain("drop-target");
+  fireEvent.drop(target);
+  expect(
+    await screen.findByText(/Hosts can't move between vaults — use Duplicate to copy one into another vault/),
+  ).toBeInTheDocument();
+  expect(commands.moveHost).not.toHaveBeenCalled();
+});
+
+it("a same-vault drop still moves", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  const row = await screen.findByRole("row", { name: /^mine\b/ });
+  const target = screen.getByRole("treeitem", { name: /^ops/ });
+  fireEvent.dragStart(row);
+  fireEvent.dragOver(target);
+  fireEvent.drop(target);
+  await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", ["ops"]));
+});
+
+it("cut and paste of a team host into a personal folder is refused the same way", async () => {
+  const { moveHostsTo } = await import("../hosts/moves");
+  useHosts.setState({
+    hosts: [host("h2", "team-db", "t1", ["prod"])] as never,
+    vaults: [{ ...TEAM, id: "p", role: "owner" }, TEAM] as never,
+  });
+  expect(await moveHostsTo(["h2"], ["lab"])).toMatch(/can't move between vaults/);
+  expect(commands.moveHost).not.toHaveBeenCalled();
 });

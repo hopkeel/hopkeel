@@ -65,11 +65,14 @@ const focusBack = (mounted: HTMLElement | null) =>
  */
 export function Flyover({
   title,
+  subtitle,
   onClose,
   footer,
   children,
 }: {
   title: string;
+  /** Dim text after the title (the boards' path line: "clone from a URL"). */
+  subtitle?: string;
   onClose: () => void;
   footer?: ReactNode;
   children: ReactNode;
@@ -154,6 +157,7 @@ export function Flyover({
       />
       <header className="flyover-head">
         <h2 id={titleId}>{title}</h2>
+        {subtitle && <span className="flyover-sub dim small">{subtitle}</span>}
         <IconButton icon="close" label="Close editor" onClick={onClose} />
       </header>
       <div className="flyover-body">
@@ -241,6 +245,16 @@ export function BlockedHint({ reason }: Readonly<{ reason: string | null }>) {
   return reason ? (
     <span className="hint dim small" role="note">
       {reason}
+    </span>
+  ) : null;
+}
+
+/** "Saved in: <vault>" beside a create's primary button when the target is a team vault (never silent: P88). */
+export function SavedIn({ id }: Readonly<{ id: string | null }>) {
+  const v = useHosts((s) => s.vaults.find((x) => x.id === id));
+  return v && v.role !== "owner" ? (
+    <span className="hint dim small" role="note">
+      Saved in: {v.name}
     </span>
   ) : null;
 }
