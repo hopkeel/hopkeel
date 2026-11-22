@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { commands, type ViewForm } from "../../bindings";
-import { mutate, useCreateVault, useHosts } from "../../state/hosts";
+import { mutate, useCreateTarget, useHosts } from "../../state/hosts";
 import { Confirm, Modal, SavedIn } from "./common";
 import { matchesView, parseViewQuery } from "./viewQuery";
 
@@ -18,7 +18,8 @@ export function ViewEditor({
 }) {
   const hosts = useHosts((s) => s.hosts);
   const vault = useHosts((s) => s.vault);
-  const { id: createIn, block } = useCreateVault();
+  // Taken when the dialog opened: a vault switch meanwhile never moves the save (owner R1 review F1).
+  const { id: createIn, block } = useCreateTarget();
   const [label, setLabel] = useState(view?.label ?? "");
   const [query, setQuery] = useState(view?.query ?? "");
   const [err, setErr] = useState<string | null>(null);

@@ -170,6 +170,8 @@ registerCommand({
       identities: [],
       keys: [],
       vault: null,
+      // Personal comes back into view after unlock, as after a restart (one rule; owner R1 review F11).
+      navVault: null,
       loadErrors: [],
       error: null,
       loaded: false,

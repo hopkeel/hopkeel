@@ -221,7 +221,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       <div className="work">
         {/* Before the panels in one fixed place, so switching modes never remounts a session's view (R-19). */}
         {mode === "left" && (
-          <LeftBar active={current} onActivate={activateTab} onClose={closeTab} onNew={onOpenPalette} />
+          <LeftBar active={current} onActivate={activateTab} onClose={closeTab} onNew={onOpenPalette} tools={tools} />
         )}
         <div className="panels">
           <div

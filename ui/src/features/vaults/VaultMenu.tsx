@@ -33,7 +33,12 @@ export function VaultMenu({ className }: Readonly<{ className: string }>) {
   const { root, finalFocus } = useMenu();
   return (
     <Menu.Root {...root}>
-      <Menu.Trigger className={className} aria-label={`Vault: ${look.name}, switch vault`} title="Switch vault">
+      {/* The name is the tooltip too: below 1100 px the tab shows only the dot (owner R1 review F8). */}
+      <Menu.Trigger
+        className={className}
+        aria-label={`${look.name}, switch vault`}
+        title={`${look.name}, switch vault`}
+      >
         <span className="vdot" style={vaultInk(look.colour)} aria-hidden="true" />
         <span className="vault-name">{look.name}</span>
         <Icon name="chevronDown" />

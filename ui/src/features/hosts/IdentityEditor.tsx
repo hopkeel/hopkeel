@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type AuthType, type KeyType, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
-import { errText, mutate, useCreateVault, useHosts, useSameVault } from "../../state/hosts";
+import { errText, mutate, useCreateTarget, useHosts, useSameVault } from "../../state/hosts";
 import { markEditorGone, reloadFailed, reloadLanded, useUi } from "../../state/ui";
 import { BlockedHint, SavedIn, Flyover, isKeyType, pickFile, same, useEditorDirty } from "./common";
 
@@ -49,7 +49,8 @@ export function IdentityEditor({
   const identityId = target.id;
   const formId = useId();
   const identities = useHosts((s) => s.identities);
-  const cv = useCreateVault();
+  // Taken when the editor opened: a vault switch meanwhile never moves the save (owner R1 review F1).
+  const cv = useCreateTarget();
   const totpTarget = useMemo<TotpTarget | null>(
     () => (identityId ? { type: "Identity", value: identityId } : null),
     [identityId],
@@ -167,7 +168,6 @@ export function IdentityEditor({
             Cancel
           </button>
           <BlockedHint reason={block} />
-          <SavedIn id={creating ? cv.id : null} />
           <button type="submit" form={formId} className="btn btn-primary" disabled={!!block} title={block ?? undefined}>
             Save
           </button>
@@ -183,6 +183,7 @@ export function IdentityEditor({
           save();
         }}
       >
+        <SavedIn id={identityId ? (ownVault ?? null) : cv.id} />
         <p className="dim">
           An identity is a username plus how to prove it. Give it to a folder once and every host inside uses it.
         </p>

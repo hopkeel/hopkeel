@@ -51,6 +51,8 @@ vi.mock("../bindings", () => ({
     vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
     vaultLoadErrors: vi.fn(async () => []),
     pendingDeepLink: async () => null,
+    lock: vi.fn(async () => null),
+    listKnownHosts: vi.fn(async () => []),
   },
 }));
 const mounts = vi.fn(),
@@ -136,7 +138,7 @@ it("vault_tab_switches_hosts_and_keychain_scope_not_sessions", async () => {
   const list = await screen.findByRole("grid", { name: /hosts/i });
   await waitFor(() => expect(within(list).getByText("mine")).toBeInTheDocument());
   expect(within(list).queryByText("team-db")).toBeNull();
-  await userEvent.click(screen.getByRole("button", { name: "Vault: Personal, switch vault" }));
+  await userEvent.click(screen.getByRole("button", { name: "Personal, switch vault" }));
   const item = await screen.findByRole("menuitemradio", { name: /Platform team/ });
   // Each vault says its state in words; Add and Join follow.
   expect(item).toHaveTextContent("Up to date");
@@ -144,7 +146,7 @@ it("vault_tab_switches_hosts_and_keychain_scope_not_sessions", async () => {
   expect(screen.getByRole("menuitem", { name: "Join team vault…" })).toBeInTheDocument();
   await userEvent.click(item);
   expect(useHosts.getState().navVault).toBe("t1");
-  expect(screen.getByRole("button", { name: "Vault: Platform team, switch vault" })).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Platform team, switch vault" })).toBeInTheDocument();
   await waitFor(() => expect(within(screen.getByRole("grid", { name: /hosts/i })).getByText("team-db")).toBeVisible());
   expect(within(screen.getByRole("grid", { name: /hosts/i })).queryByText("mine")).toBeNull();
   await userEvent.click(screen.getByRole("tab", { name: "Keychain" }));
@@ -350,4 +352,128 @@ it("left_rows_close_by_x_and_middle_click_and_open_the_tab_menu", async () => {
   expect(within(bar).getByRole("tab", { name: /alpha/ })).toBeInTheDocument();
   // A right-click on another control in the bar opens nothing, the browser's menu included.
   expect(fireEvent.contextMenu(within(bar).getByRole("button", { name: "New tab" }))).toBe(false);
+});
+
+// ── Review round 1 ──────────────────────────────────────────────────────────────────────────────────────────────
+
+it("tool_tabs_get_rows_in_left_mode_with_a_close_and_their_panel_label", async () => {
+  setSetting({ tabMode: "left" });
+  render(<Shell />);
+  act(() => useUi.getState().openTool("tool:settings"));
+  const { bar } = leftBar();
+  const row = within(bar).getByRole("tab", { name: "Settings" });
+  expect(row).toHaveAttribute("aria-selected", "true");
+  expect(row).toHaveAttribute("tabindex", "0");
+  // The panel is labelled by that row.
+  const panel = document.getElementById("panel-tool:settings");
+  expect(panel?.getAttribute("aria-labelledby")).toBe(row.id);
+  await userEvent.click(within(bar).getByRole("button", { name: "Close Settings" }));
+  expect(within(bar).queryByRole("tab", { name: "Settings" })).toBeNull();
+  expect(within(bar).getByRole("tab", { name: "Hosts" })).toHaveAttribute("aria-selected", "true");
+});
+
+it("arrow_keys_skip_rows_in_a_folded_group", async () => {
+  setSetting({ tabMode: "left", groupByVault: true });
+  const team = openUp("h2", "team-db");
+  const mine = openUp("h1", "mine");
+  useUi.setState({ active: mine });
+  render(<Shell />);
+  const { bar } = leftBar();
+  // Personal is open, so its group comes first; fold the team's.
+  await userEvent.click(within(bar).getByRole("button", { name: "Platform team" }));
+  within(bar).getByRole("tab", { name: /mine/ }).focus();
+  await userEvent.keyboard("{ArrowDown}");
+  // Past the last visible row it wraps to Hosts; the hidden team session is never activated.
+  expect(useUi.getState().active).not.toBe(team);
+  expect(within(bar).getByRole("tab", { name: "Hosts" })).toHaveFocus();
+  await userEvent.keyboard("{End}");
+  expect(within(bar).getByRole("tab", { name: /mine/ })).toHaveFocus();
+});
+
+it("collapsed_group_headings_keep_the_vault_name", () => {
+  setSetting({ tabMode: "left", groupByVault: true, barCollapsed: true });
+  openUp("h2", "team-db");
+  render(<Shell />);
+  const head = within(leftBar().bar).getByRole("button", { name: "Platform team" });
+  expect(head).toHaveAttribute("title", "Platform team");
+});
+
+it("peek_closes_after_a_menu_and_on_collapse", async () => {
+  setSetting({ tabMode: "left", barCollapsed: true, expandOnHover: true });
+  render(<Shell />);
+  const { bar } = leftBar();
+  vi.useFakeTimers();
+  fireEvent.pointerEnter(bar);
+  act(() => void vi.advanceTimersByTime(200));
+  expect(bar).toHaveAttribute("data-peek");
+  vi.useRealTimers();
+  // A bar menu open while the pointer leaves keeps the peek; once it closes, the next move outside ends it.
+  fireEvent.click(within(bar).getByRole("button", { name: "Session options" }));
+  await screen.findByRole("menuitemcheckbox", { name: "Group by vault" });
+  fireEvent.pointerLeave(bar);
+  expect(bar).toHaveAttribute("data-peek");
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  fireEvent.pointerMove(document.body);
+  expect(bar).not.toHaveAttribute("data-peek");
+  // Expand then collapse again (the shortcut): no peek comes back by itself.
+  vi.useFakeTimers();
+  fireEvent.pointerEnter(bar);
+  act(() => void vi.advanceTimersByTime(200));
+  vi.useRealTimers();
+  expect(bar).toHaveAttribute("data-peek");
+  act(() => setSetting({ barCollapsed: false }));
+  act(() => setSetting({ barCollapsed: true }));
+  expect(bar).not.toHaveAttribute("data-peek");
+});
+
+it("vault_tab_names_the_vault_in_its_tooltip", () => {
+  render(<Shell />);
+  const tab = screen.getByRole("button", { name: "Personal, switch vault" });
+  expect(tab).toHaveAttribute("title", "Personal, switch vault");
+});
+
+it("known_hosts_hide_the_vault_line", async () => {
+  render(<Shell />);
+  await userEvent.click(screen.getByRole("tab", { name: "Keychain" }));
+  expect(await screen.findByText("In Personal")).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("tab", { name: "Known hosts" }));
+  expect(screen.getByRole("heading", { name: "Keychain" })).toBeVisible();
+  expect(screen.queryByText("In Personal")).toBeNull();
+});
+
+it("lock_brings_personal_back_into_view", async () => {
+  useHosts.setState({ navVault: "t1" });
+  render(<Shell />);
+  await act(async () => {
+    await listCommands()
+      .find((c) => c.id === "vault.lock")
+      ?.run();
+  });
+  expect(useHosts.getState().navVault).toBeNull();
+});
+
+it("ctrl_shift_b_is_left_alone_with_tabs_on_top", () => {
+  render(<Shell />);
+  // Not swallowed: the terminal (and the shell) get it.
+  expect(fireEvent.keyDown(window, { key: "B", ctrlKey: true, shiftKey: true })).toBe(true);
+  expect(useSettings.getState().barCollapsed).toBe(false);
+});
+
+it("reopen_closed_tab_reopens_a_team_host_in_its_own_vault_while_personal_is_open", async () => {
+  useClosedTabs.setState({ tabs: [] });
+  setSetting({ tabMode: "left" });
+  openUp("h2", "team-db");
+  render(<Shell />);
+  const { bar } = leftBar();
+  await userEvent.click(within(bar).getByRole("button", { name: "Close team-db" }));
+  expect(useHosts.getState().navVault).toBeNull();
+  act(() => {
+    void listCommands()
+      .find((c) => c.id === "tabs.reopen")
+      ?.run();
+  });
+  const row = within(bar).getByRole("tab", { name: /team-db/ });
+  expect(row).toHaveTextContent("Platform, ");
+  expect(Object.values(st().sessions).map((s) => s.hostId)).toEqual(["h2"]);
 });

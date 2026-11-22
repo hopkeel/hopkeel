@@ -269,6 +269,7 @@ const SCENES: [string, number, number, string?][] = [
     "owner-left",
     "owner-left-grouped",
     "owner-left-collapsed",
+    "owner-left-collapsed-grouped",
     "owner-settings-tabs",
     "owner-strip-menu",
     "owner-keychain",

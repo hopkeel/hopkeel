@@ -192,13 +192,13 @@ export function HostEditor({
             Cancel
           </button>
           <BlockedHint reason={block} />
-          <SavedIn id={hostId ? null : f.vault_id} />
           <button type="submit" form={formId} className="btn btn-primary" disabled={!!block} title={block ?? undefined}>
             Save
           </button>
         </>
       }
     >
+      <SavedIn id={f.vault_id} />
       <p>Values from the folders above are shown dimmed; change one to set it for this host only.</p>
       <form
         id={formId}

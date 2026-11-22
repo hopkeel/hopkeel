@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { setSetting, tabOrder, useSettings } from "../state/tabs";
 import { VaultMenu } from "../features/vaults/VaultMenu";
 import { Icon, IconButton, type IconName } from "./icons";
@@ -9,7 +9,8 @@ import { Row, SessionList, type RowActs } from "./LeftRows";
 import { claimMenu, releaseMenu } from "./menus";
 import { TabMenu, type TabMenuTarget } from "./TabMenu";
 import { useStripMenu } from "./StripMenu";
-import { HOSTS, KEYCHAIN } from "./Tabs";
+import { HOSTS, KEYCHAIN, TOOLS, type ToolId } from "./Tabs";
+import { CLOSE_KEY } from "./platform";
 import { useBarResize } from "./useBarResize";
 import { keyOf } from "./shortcuts";
 
@@ -23,6 +24,17 @@ export type BarProps = {
   /** Closing a session tab (×, middle-click, the tab menu), through the Shell's one close path. */
   onClose: (id: string) => void;
   onNew?: () => void;
+  /** The open tool tabs (Snippets, Tunnels, Run, Settings, a vault's page): rows under Keychain, each with its ×. */
+  tools?: readonly ToolId[];
+};
+
+const TOOL_ICON: Readonly<Record<ToolId, IconName>> = {
+  "tool:keychain": "key",
+  "tool:snippets": "copy",
+  "tool:tunnels": "network",
+  "tool:run": "play",
+  "tool:settings": "settings",
+  "tool:vault": "lock",
 };
 
 /**
@@ -30,13 +42,19 @@ export type BarProps = {
  * collapse button at the bottom. The slot holds the column the terminal gives up; the bar sits in it, and while
  * peeking (collapsed + "Expand on hover") it is drawn wider over the terminal without resizing the slot.
  */
-export function LeftBar({ active, onActivate, onClose, onNew }: Readonly<BarProps>) {
+export function LeftBar({ active, onActivate, onClose, onNew, tools = [] }: Readonly<BarProps>) {
   const collapsed = useSettings((s) => s.barCollapsed);
   const hoverOn = useSettings((s) => s.expandOnHover);
   const { width, props: grip } = useBarResize();
   const [peek, setPeek] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(timer.current), []);
+  // Collapsing or expanding again never brings an old peek back (adjusted during render, R-03).
+  const [seenCollapsed, setSeenCollapsed] = useState(collapsed);
+  if (seenCollapsed !== collapsed) {
+    setSeenCollapsed(collapsed);
+    setPeek(false);
+  }
   const peeking = peek && collapsed;
   const full = !collapsed || peeking;
   const strip = useStripMenu(onNew);
@@ -57,9 +75,23 @@ export function LeftBar({ active, onActivate, onClose, onNew }: Readonly<BarProp
     },
   };
 
-  // Every visible tab row in the bar, top to bottom: arrows move between them (APG tabs, vertical), Home / End.
+  // A menu opened from the peek kept it open as the pointer left: once no menu is open, a move outside ends it.
+  useEffect(() => {
+    if (!peeking) return;
+    const onMove = (e: PointerEvent) => {
+      const inside = e.target instanceof Node && !!list.current?.contains(e.target);
+      if (!inside && !document.querySelector('[role="menu"][data-open]')) setPeek(false);
+    };
+    document.addEventListener("pointermove", onMove);
+    return () => document.removeEventListener("pointermove", onMove);
+  }, [peeking]);
+
+  // Every visible tab row in the bar, top to bottom (rows in a folded group are skipped): arrows move between them
+  // (APG tabs, vertical), Home / End.
   function onKey(e: KeyboardEvent) {
-    const rows = [...(list.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])];
+    const rows = [...(list.current?.querySelectorAll<HTMLElement>('[role="tab"]') ?? [])].filter(
+      (x) => !x.closest("[hidden]"),
+    );
     const i = rows.findIndex((x) => x === document.activeElement);
     // Shift+F10 or the Menu key on a session row (or its ×): that tab's menu.
     const focused = document.activeElement?.closest(".lb-wrap")?.querySelector<HTMLElement>('[role="tab"]')
@@ -105,6 +137,27 @@ export function LeftBar({ active, onActivate, onClose, onNew }: Readonly<BarProp
         <div role="tablist" aria-label="Tabs" aria-orientation="vertical" className="lb-fixed">
           <FixedRow id={HOSTS} label="Hosts" icon="home" active={active} onActivate={onActivate} />
           <FixedRow id={KEYCHAIN} label="Keychain" icon="key" active={active} onActivate={onActivate} />
+          {tools
+            .filter((id) => id !== KEYCHAIN)
+            .map((id) => (
+              <FixedRow
+                key={id}
+                id={id}
+                label={TOOLS[id]}
+                icon={TOOL_ICON[id]}
+                active={active}
+                onActivate={onActivate}
+                close={
+                  <IconButton
+                    icon="close"
+                    label={`Close ${TOOLS[id]}`}
+                    shortcut={CLOSE_KEY}
+                    className="lb-x"
+                    onClick={() => onClose(id)}
+                  />
+                }
+              />
+            ))}
         </div>
         <SessionList active={active} onActivate={onActivate} full={full} acts={acts} />
         <div className="lb-foot">
@@ -141,9 +194,23 @@ export function LeftBar({ active, onActivate, onClose, onNew }: Readonly<BarProp
   );
 }
 
-function FixedRow(p: { id: string; label: string; icon: IconName; active: string; onActivate: (id: string) => void }) {
+function FixedRow(p: {
+  id: string;
+  label: string;
+  icon: IconName;
+  active: string;
+  onActivate: (id: string) => void;
+  close?: ReactNode;
+}) {
   return (
-    <Row id={p.id} label={p.label} active={p.active === p.id} onActivate={p.onActivate} className="lb-fixrow">
+    <Row
+      id={p.id}
+      label={p.label}
+      active={p.active === p.id}
+      onActivate={p.onActivate}
+      className="lb-fixrow"
+      close={p.close}
+    >
       <Icon name={p.icon} size={16} />
       <span className="lb-text lb-name">{p.label}</span>
     </Row>

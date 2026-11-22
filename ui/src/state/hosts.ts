@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { create } from "zustand";
 import { tracked } from "./busy";
 import {
@@ -124,20 +125,40 @@ export function useInView(): (e: { vault_id: string }) => boolean {
   return (e) => inVault(e, nav, teams);
 }
 
-/** Why a create cannot go ahead now (null: it can). */
-export function createBlock(): string | null {
-  const id = createVaultId();
+/** Why a create into vault `id` cannot go ahead now (null: it can). */
+function blockFor(id: string | null): string | null {
   if (!id) return "Choose a vault";
-  return useHosts.getState().vaults.find((v) => v.id === id)?.read_only ? "This vault is read-only for you" : null;
+  const { vault, vaults } = useHosts.getState();
+  const v = vaults.find((x) => x.id === id);
+  if (!v && id !== vault?.id) return "This vault is no longer open";
+  return v?.read_only ? "This vault is read-only for you" : null;
 }
 
-/** Re-renders when the create target changes. */
+/** Why a create cannot go ahead now (null: it can). */
+export const createBlock = (): string | null => blockFor(createVaultId());
+
+/** Re-renders when the create target changes: the live target, for what offers a create (toolbars, menus). */
 export const useCreateVault = (): { id: string | null; block: string | null } => {
   useHosts((s) => s.navVault);
   useHosts((s) => s.vault);
   useHosts((s) => s.vaults);
   return { id: createVaultId(), block: createBlock() };
 };
+
+/**
+ * The vault an open create saves into: taken when its editor or dialog opened (the first known target, while the
+ * vaults load), so switching the open vault meanwhile never moves the save (owner R1 review F1).
+ */
+export function useCreateTarget(): { id: string | null; block: string | null } {
+  useHosts((s) => s.navVault);
+  useHosts((s) => s.vault);
+  useHosts((s) => s.vaults);
+  const [id, setId] = useState<string | null>(createVaultId);
+  const now = createVaultId();
+  if (id === null && now !== null) setId(now);
+  const target = id ?? now;
+  return { id: target, block: blockFor(target) };
+}
 
 /** Runs a mutation, refreshes the store, and returns an error message or null. */
 export async function mutate(f: () => Promise<unknown>): Promise<string | null> {

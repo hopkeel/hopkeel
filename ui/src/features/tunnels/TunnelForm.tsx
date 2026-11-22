@@ -2,7 +2,7 @@ import { useId, useState } from "react";
 import { commands, type TunnelKindDto } from "../../bindings";
 import { Icon } from "../../app/icons";
 import { SavedIn } from "../hosts/common";
-import { createVaultId, errText, useCreateVault, useHosts } from "../../state/hosts";
+import { errText, useCreateTarget, useHosts } from "../../state/hosts";
 import { parseHostPort, type HostPort } from "./hostPort";
 import { KIND_LABEL, isLoopback, startTunnel, useTunnels } from "./store";
 
@@ -37,7 +37,8 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
   const [tried, setTried] = useState(false);
   const [auto, setAuto] = useState(false);
   const [err, setErr] = useState<string | null>(null);
-  const create = useCreateVault();
+  // Taken when the form opened: a vault switch meanwhile never moves the save (owner R1 review F1).
+  const create = useCreateTarget();
   // A host's tunnel lives in the host's own vault, so it never references a host across vaults.
   const hostVault = useHosts((s) => (host ? s.hosts.find((x) => x.id === host.hostId)?.vault_id : undefined));
   const createIn = hostVault ?? create.id;
@@ -59,7 +60,7 @@ export function TunnelForm(p: Owner & { onDone: () => void }) {
   async function save() {
     setTried(true);
     if (!listen.ok || (!dynamic && !forward.ok)) return;
-    const vaultId = hostVault ?? createVaultId();
+    const vaultId = hostVault ?? create.id;
     if (!vaultId) return setErr("Choose a vault");
     try {
       const id = await commands.saveTunnel({

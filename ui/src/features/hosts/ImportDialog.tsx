@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { commands, type ImportReportDto } from "../../bindings";
 import { tracked } from "../../state/busy";
-import { createVaultId, errText, useCreateVault, useHosts } from "../../state/hosts";
+import { errText, useCreateTarget, useHosts } from "../../state/hosts";
 import { Modal, SavedIn, pickFile } from "./common";
 
 export function ReportView({ r }: { r: ImportReportDto }) {
@@ -49,10 +49,11 @@ export function ImportDialog({ onClose }: { onClose: () => void }) {
   const [report, setReport] = useState<ImportReportDto | null>(null);
   const [err, setErr] = useState<string | null>(null);
 
-  const { id: createIn, block } = useCreateVault();
+  // Taken when the dialog opened: a vault switch meanwhile never moves the save (owner R1 review F1).
+  const { id: createIn, block } = useCreateTarget();
 
   async function run() {
-    const vaultId = createVaultId();
+    const vaultId = createIn;
     if (!vaultId) return setErr("Choose a vault");
     setBusy(true);
     setErr(null);

@@ -134,6 +134,20 @@ it("new host sends the vault the nav is in, and waits while the vault is unknown
   expect(useUi.getState().editor).toEqual({ kind: "host", id: null, folder: [], vaultId: "t1" });
 });
 
+it("new_folder_and_folder_settings_from_recent_go_to_the_open_vault", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await teamAll();
+  // From Recent (not a folder of any vault): the open vault still decides, never the selection.
+  fireEvent.click(screen.getByRole("treeitem", { name: /^Recent/ }));
+  fireEvent.click(await screen.findByRole("button", { name: "New folder" }));
+  await userEvent.type(screen.getByRole("textbox"), "edge");
+  await waitFor(() => expect(commands.checkNewFolder).toHaveBeenLastCalledWith("t1", ["edge"]));
+  await userEvent.click(screen.getByRole("button", { name: "Create" }));
+  // The new folder opens in the team vault, and its settings are the team vault's.
+  await userEvent.click(await screen.findByRole("button", { name: "Folder settings" }));
+  expect(useUi.getState().editor).toMatchObject({ kind: "folder", folder: ["edge"], vaultId: "t1" });
+});
+
 it("a refused folder name in a team vault shows the backend's reason inline", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   fireEvent.click(await teamAll());

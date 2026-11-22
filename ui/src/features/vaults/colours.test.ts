@@ -1,5 +1,5 @@
 import { beforeEach, expect, it } from "vitest";
-import { SETTINGS_KEY, readSettings } from "../../state/tabs";
+import { SETTINGS_KEY, readSettings, setSetting } from "../../state/tabs";
 import { PERSONAL_COLOUR, TEAM_COLOURS, assignColours, shortName } from "./colours";
 
 beforeEach(() => localStorage.clear());
@@ -49,4 +49,16 @@ it("tab settings read back validated: bad modes, widths and colours fall back en
     groupByVault: true,
     vaultColours: { a: "#c4b5fd" },
   });
+});
+
+it("tab settings saved on this device read back as saved", () => {
+  setSetting({ tabMode: "left", barWidth: 333, barCollapsed: true, groupByVault: true, expandOnHover: false });
+  expect(readSettings()).toMatchObject({
+    tabMode: "left",
+    barWidth: 333,
+    barCollapsed: true,
+    groupByVault: true,
+    expandOnHover: false,
+  });
+  setSetting({ tabMode: "top", barWidth: 300, barCollapsed: false, groupByVault: false, expandOnHover: true });
 });

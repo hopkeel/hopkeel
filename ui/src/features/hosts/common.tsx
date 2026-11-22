@@ -292,12 +292,14 @@ export function BlockedHint({ reason }: Readonly<{ reason: string | null }>) {
   ) : null;
 }
 
-/** "Saved in: <vault>" beside a create's primary button when the target is a team vault (never silent: P88). */
+/** "In <vault>": where a create saves, Personal included (never blank; owner R1). A create editor puts it first. */
 export function SavedIn({ id }: Readonly<{ id: string | null }>) {
-  const v = useHosts((s) => s.vaults.find((x) => x.id === id));
-  return v && v.role !== "owner" ? (
-    <span className="hint dim small" role="note">
-      Saved in: {v.name}
+  const name = useHosts(
+    (s) => s.vaults.find((x) => x.id === id)?.name ?? (id && s.vault?.id === id ? s.vault.name : null),
+  );
+  return name ? (
+    <span className="hint dim small saved-in" role="note">
+      In {name}
     </span>
   ) : null;
 }

@@ -142,9 +142,10 @@
   text-overflow: ellipsis;
   color: var(--text-dim);
 }
+/* An env or state tag: its colour on a faint fill of that colour, weight, never an outline (owner rule; R1 review F6). */
 .env {
   padding: 0 5px;
-  border: 1px solid;
+  background: color-mix(in srgb, currentColor 14%, transparent);
   border-radius: 4px;
   font-size: 10px;
   font-weight: 600;
@@ -154,11 +155,9 @@
 }
 .env[data-env="PROD"] {
   color: var(--warning);
-  border-color: var(--warning-line);
 }
 .tab-bc {
   color: var(--warning);
-  border-color: var(--warning-line);
 }
 /* The Broadcast tag widens its tab by its own width, so the host name keeps the room it had. */
 .tab:has(.tab-bc) {
@@ -166,7 +165,6 @@
 }
 .env[data-env="STG"] {
   color: var(--focus);
-  border-color: var(--focus-line);
 }
 /* A-08 title-bar spec: a 30 px hit target with a 16 px icon (the button's own box, so nothing overhangs the tab). */
 .tab-x {
@@ -469,7 +467,8 @@
   padding: 0 6px 0 10px;
   background: var(--ground);
   color: var(--text-dim);
-  border: 1px solid var(--border-soft);
+  /* Filled, never outlined (owner rule; R1 review F6): the transparent edge keeps its size. */
+  border: 1px solid transparent;
   border-radius: 14px;
   cursor: pointer;
   font: 12.5px var(--font-ui);
@@ -477,7 +476,6 @@
 .cmd-pill kbd {
   margin-left: auto;
   padding: 1px 6px;
-  border: 1px solid var(--border);
   border-radius: 8px;
   font: 11px var(--font-mono);
 }

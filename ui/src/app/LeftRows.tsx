@@ -72,6 +72,9 @@ export function SessionList({ active, onActivate, full, acts }: Readonly<ListPro
                 type="button"
                 className="lb-ghead vault-ink"
                 aria-expanded={!shut}
+                // Collapsed, the heading shows only its chevron: the name stays its label and tooltip (review F5).
+                aria-label={v.name}
+                title={v.name}
                 aria-controls={`lb-g-${v.id}`}
                 style={vaultInk(colours[v.id] ?? PERSONAL_COLOUR)}
                 onClick={() =>

@@ -1,7 +1,15 @@
 import { useEffect, useState } from "react";
 import { copyText } from "../../app/clipboard";
 import { commands, type ImportReportDto, type KeySummary, type KeyType } from "../../bindings";
-import { createVaultId, errText, mutate, useCreateVault, useHosts, useInView } from "../../state/hosts";
+import {
+  createVaultId,
+  errText,
+  mutate,
+  useCreateTarget,
+  useCreateVault,
+  useHosts,
+  useInView,
+} from "../../state/hosts";
 import { Confirm, Modal, SavedIn, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
 import { InstallKeyDialog } from "./InstallKeyDialog";
@@ -340,7 +348,8 @@ function NewKeyDialog({
   onClose: () => void;
   onCreated: (id: string) => void;
 }) {
-  const { id: vaultId, block } = useCreateVault();
+  // Taken when the dialog opened: a vault switch meanwhile never moves the save (owner R1 review F1).
+  const { id: vaultId, block } = useCreateTarget();
   const [label, setLabel] = useState("");
   const [type, setType] = useState<KeyType>("ed25519");
   const [path, setPath] = useState<string | null>(null);
@@ -379,6 +388,7 @@ function NewKeyDialog({
           submit();
         }}
       >
+        <SavedIn id={vaultId} />
         {mode === "import" && (
           <div className="row">
             <button type="button" className="btn btn-sm" onClick={choose}>
@@ -419,7 +429,6 @@ function NewKeyDialog({
           <button type="button" className="btn" onClick={onClose}>
             Cancel
           </button>
-          <SavedIn id={vaultId} />
           <button
             type="submit"
             className="btn btn-primary"

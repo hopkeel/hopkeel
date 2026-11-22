@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { commands, type SnippetDto } from "../../bindings";
-import { errText, useCreateVault } from "../../state/hosts";
+import { errText, useCreateTarget } from "../../state/hosts";
 import { useSnippets } from "../../state/snippets";
 import { Confirm, SavedIn } from "../hosts/common";
 
@@ -18,7 +18,8 @@ export function SnippetEditor({
   setAsking: (asking: boolean) => void;
 }) {
   const refresh = useSnippets((s) => s.refresh);
-  const { id: createIn, block } = useCreateVault();
+  // Taken when the editor opened: a vault switch meanwhile never moves the save (owner R1 review F1).
+  const { id: createIn, block } = useCreateTarget();
   const [label, setLabel] = useState(snippet?.label ?? "");
   const [body, setBody] = useState(snippet?.body ?? "");
   const [err, setErr] = useState<string | null>(null);
@@ -44,6 +45,7 @@ export function SnippetEditor({
       }}
     >
       <h2>{snippet ? snippet.label : "New snippet"}</h2>
+      <SavedIn id={snippet ? snippet.vault_id : createIn} />
       <label>
         Name
         <input required maxLength={80} value={label} onChange={(e) => setLabel(e.target.value)} />
@@ -86,7 +88,6 @@ export function SnippetEditor({
             onClose={() => setAsking(false)}
           />
         )}
-        <SavedIn id={snippet ? null : createIn} />
         <button
           type="submit"
           className="btn btn-primary"

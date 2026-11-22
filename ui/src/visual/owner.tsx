@@ -71,9 +71,9 @@ export function ownerScene(scene: string): Scene | null {
   useSettings.setState({
     tabMode: left ? "left" : "top",
     barWidth: 300,
-    barCollapsed: scene === "owner-left-collapsed" || scene === "owner-left-peek",
+    barCollapsed: scene.startsWith("owner-left-collapsed") || scene === "owner-left-peek",
     expandOnHover: true,
-    groupByVault: scene === "owner-left-grouped",
+    groupByVault: scene === "owner-left-grouped" || scene === "owner-left-collapsed-grouped",
   });
   if (scene === "owner-settings-tabs")
     return {

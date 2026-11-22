@@ -63,14 +63,15 @@ it("the open vault outlives the Hosts tab; a team vault that is gone targets not
   expect(createVaultId()).toBeNull();
 });
 
-it("a create whose target is a team vault says where it is saved", async () => {
+it("a create says where it is saved, and keeps saying it after a vault switch", async () => {
   useHosts.setState({
     vault: { id: "p", name: "Personal" },
     vaults: [{ ...TEAM, id: "p", name: "Personal", role: "owner" }, TEAM] as never,
     navVault: "t1",
   });
   render(<SnippetEditor snippet={null} onDone={() => {}} asking={false} setAsking={() => {}} />);
-  expect(screen.getByText("Saved in: Platform team")).toBeInTheDocument();
+  expect(screen.getByText("In Platform team")).toBeInTheDocument();
+  // Taken when the editor opened (owner R1 review F1): Personal coming into view does not move the save.
   act(() => useHosts.setState({ navVault: null }));
-  expect(screen.queryByText(/Saved in:/)).toBeNull();
+  expect(screen.getByText("In Platform team")).toBeInTheDocument();
 });

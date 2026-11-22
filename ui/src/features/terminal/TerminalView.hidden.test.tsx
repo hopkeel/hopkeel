@@ -448,6 +448,18 @@ it("marks keys, paste, text input and IME commits as the user's input (what broa
   expect(isUserInput(id, "語")).toBe(false);
 });
 
+it("ctrl_shift_b_reaches_the_shell_with_tabs_on_top_and_the_app_with_tabs_on_the_left", async () => {
+  const id = useSessions.getState().open({ quick: "a@b" });
+  render(<TerminalView sessionId={id} />);
+  await screen.findByRole("region", { name: "Terminal" });
+  const b = () => new KeyboardEvent("keydown", { key: "B", ctrlKey: true, shiftKey: true });
+  act(() => setSetting({ tabMode: "top" }));
+  expect(keyHandlers[0]?.(b())).toBe(true);
+  act(() => setSetting({ tabMode: "left" }));
+  expect(keyHandlers[0]?.(b())).toBe(false);
+  act(() => setSetting({ tabMode: "top" }));
+});
+
 it("a pending IME commit match ends with the next key, or after a second", async () => {
   vi.useFakeTimers();
   try {

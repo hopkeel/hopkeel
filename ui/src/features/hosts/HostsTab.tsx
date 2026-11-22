@@ -269,7 +269,9 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const railIds = picked.sel.length ? picked.sel : picked.current ? [picked.current] : [];
   const open = (id: string) => useSessions.getState().open({ hostId: id }, hosts.find((h) => h.id === id)?.label);
   const path = sel.kind === "folder" ? sel.path : ROOT;
-  const curVault = sel.kind === "folder" ? sel.vault : undefined;
+  // One vault in view: the open vault decides New folder, Folder settings and the crumbs, never the selection (a
+  // Recent, Connected or view selection has no vault of its own; owner R1 review F2).
+  const curVault = nav ?? undefined;
   useEffect(() => {
     pathNow.current = path;
   }, [path]);

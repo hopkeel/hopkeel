@@ -228,11 +228,6 @@
 .lbar[data-collapsed] .lb-x {
   display: none;
 }
-/* The env tag in a row: its colour and weight, no outline (owner: no outlined chips). */
-.lb-name .env {
-  padding: 0;
-  border: 0;
-}
 .lb-sub {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -309,10 +304,14 @@
   cursor: col-resize;
   touch-action: none;
 }
-.lb-grip:hover,
-.lb-grip:focus-visible {
+.lb-grip:hover {
   background: var(--line);
-  outline: none;
+}
+/* Keyboard focus: the whole edge in the focus colour, so it shows on a 5 px strip (R1 review F10). */
+.lb-grip:focus-visible {
+  background: var(--focus);
+  outline: 2px solid var(--focus);
+  outline-offset: 0;
 }
 /* Collapsed: 48 px of icons (each row keeps its name and tooltip). */
 .lbar[data-collapsed] .lb-text,
@@ -398,9 +397,6 @@
   border-color: transparent;
   border-radius: 8px;
   pointer-events: auto;
-}
-.bar-centre > .cmd-pill kbd {
-  border-color: transparent;
 }
 .titlebar[data-lead] > .bar-actions,
 .titlebar[data-lead] > .wc-group {

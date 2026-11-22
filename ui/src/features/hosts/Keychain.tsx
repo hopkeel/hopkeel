@@ -67,11 +67,14 @@ export function Keychain() {
             </button>
           ))}
         </div>
-        {/* One vault in view: which one, said once and quietly. Known hosts belong to this device, not a vault. */}
-        <p className="kc-in dim small">
-          <span className="vdot" style={vaultInk(look.colour)} aria-hidden="true" />
-          In {look.name}
-        </p>
+        {/* One vault in view: which one, said once and quietly. Known hosts belong to this device, not a vault, so
+            their list says none (owner R1 review F9). */}
+        {sub !== "Known hosts" && (
+          <p className="kc-in dim small">
+            <span className="vdot" style={vaultInk(look.colour)} aria-hidden="true" />
+            In {look.name}
+          </p>
+        )}
       </header>
       <div
         role="tabpanel"
