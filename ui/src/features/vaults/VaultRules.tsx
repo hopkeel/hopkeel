@@ -124,6 +124,12 @@ export function VaultRules({
         </div>
       </Section>
       <Section title="Sending changes">
+        {/* The device's choices can't be read: they fail safe (every change waits) until the file is fixed. */}
+        {settings.prefs_error && (
+          <p role="alert" className="err">
+            {settings.prefs_error}
+          </p>
+        )}
         <Switch
           label="Ask before sending changes"
           sub="Other changes wait in Ready to send too. Keys and passwords always wait."

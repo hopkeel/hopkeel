@@ -259,6 +259,7 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
     };
     let mut out = after_fetch(v, p, trust, signer, conflicts_dir, fetched)?;
     out.fetched = true;
+    v.note_trusted_head(trust.trusted_head.as_ref());
     Ok(out)
 }
 

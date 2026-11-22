@@ -4823,6 +4823,14 @@ mod team {
         )
         .is_err());
         assert_eq!(marco.head(), theirs, "nothing reset");
+        // The security refusal counts exactly the list: nothing.
+        let st = GitStore::open(&marco.root).unwrap();
+        let scope = outbox::Scope {
+            team: true,
+            hold_all: marco.vault.hold_all(),
+            trusted: trusted.as_ref(),
+        };
+        outbox::refuse_if_waiting(&st, &*marco.dev.ks, scope).unwrap();
         // Without the trusted head to bound it, only this device's own changes are ever listed.
         assert!(outbox::waiting(&marco.vault, &*marco.dev.ks, None)
             .unwrap()
@@ -4900,6 +4908,77 @@ mod team {
             "{o:?}"
         );
         assert_eq!(marco.remote_tip(), tip);
+    }
+
+    // ---- R2 fix round 2 (re-review 1) ----
+
+    /// An unverified outside commit on the remote (Waiting for review) never hides this device's
+    /// own waiting change: it is listed, the security refusal counts exactly the list, Send pushes
+    /// it, and a revoke then goes ahead.
+    pub fn waiting_for_review_still_lists_and_sends_own_changes(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, marco) = team(&w, &rt);
+        priya
+            .vault
+            .put_secret(SecretString::from("pw"), &to_me(&priya))
+            .unwrap();
+        let mine = priya.head();
+        let u = outside_edit(&w, &rt);
+        let o = priya.sync();
+        assert!(
+            matches!(o.state, SyncState::WaitingForReview { .. }),
+            "{o:?}"
+        );
+        assert_eq!(rows(&priya), vec![mine.clone()]);
+        let e = priya
+            .vault
+            .remove_member(marco.dev.ks.person())
+            .unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            format!(
+                "Send or discard the {} change waiting to be sent first.",
+                rows(&priya).len()
+            )
+        );
+        // Send marks it sent; the engine pushes nothing past an unverified change, so it goes out
+        // once the review clears, and is no longer the person's to send meanwhile.
+        let o = priya.send();
+        assert_eq!(o.pushed, 0, "{o:?}");
+        assert!(rows(&priya).is_empty());
+        priya.vault.remove_member(marco.dev.ks.person()).unwrap();
+        accept_here(&mut priya, &u);
+        let o = priya.sync();
+        assert!(o.pushed >= 2, "the secret and the removal went out: {o:?}");
+        assert_eq!(priya.remote_tip(), Some(priya.head()));
+    }
+
+    /// One change that touches `.hopkeel/` and adds a new secret still waits: the security-change
+    /// exemption covers same-value re-seals only.
+    pub fn a_hopkeel_change_adding_a_secret_waits(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, marco) = team(&w, &rt);
+        let to = to_me(&priya);
+        let person = marco.dev.ks.person();
+        priya
+            .vault
+            .batch(
+                |_| "access and a secret".into(),
+                |v| {
+                    v.put_secret(SecretString::from("pw"), &to)?;
+                    v.put_access(&[Grant {
+                        person,
+                        area: "prod/".into(),
+                        level: Level::Viewer,
+                    }])
+                },
+            )
+            .unwrap();
+        let both = priya.head();
+        let o = priya.sync();
+        assert_eq!(o.pushed, 0, "{o:?}");
+        assert_eq!(rows(&priya), vec![both]);
     }
 
     /// Discarding a waiting change drops it from this device (a recovery ref keeps it); it never
@@ -5338,4 +5417,12 @@ scenario!(
 scenario!(
     the_verifier_refuses_a_members_rules_change,
     the_verifier_refuses_a_members_rules_change_on_gitea
+);
+scenario!(
+    waiting_for_review_still_lists_and_sends_own_changes,
+    waiting_for_review_still_lists_and_sends_own_changes_on_gitea
+);
+scenario!(
+    a_hopkeel_change_adding_a_secret_waits,
+    a_hopkeel_change_adding_a_secret_waits_on_gitea
 );

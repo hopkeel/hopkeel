@@ -114,11 +114,15 @@ pub struct Prefs {
 
 /// `<data>/vault-prefs.toml`: [`Prefs`] by vault id, kept apart from `vaults.toml` so a build
 /// that predates them still reads the registry (its entries reject unknown fields). Unknown keys
-/// here are ignored; a missing or unreadable file is every vault's defaults.
+/// here are ignored; a missing file is every vault's defaults. A file that can't be read or parsed
+/// is kept as it is (never rewritten) and fails safe: "Ask before sending" on, the confirm asks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VaultPrefs {
     #[serde(default, rename = "vault")]
     vaults: std::collections::BTreeMap<String, Prefs>,
+    /// Why the file couldn't be read; set only by `load`.
+    #[serde(skip)]
+    broken: Option<String>,
 }
 
 impl VaultPrefs {
@@ -127,27 +131,57 @@ impl VaultPrefs {
         registry.with_file_name("vault-prefs.toml")
     }
 
-    /// Never fails: anything but a readable file is the defaults (the confirm then asks again;
-    /// "Ask before sending" is off, as for a new vault).
+    /// Never fails: a missing file is the defaults; one that can't be read or parsed is noted
+    /// ([`VaultPrefs::error`]) and every vault reads fail-safe from it.
     pub fn load(registry: &Path) -> VaultPrefs {
-        std::fs::read_to_string(Self::path(registry))
-            .ok()
-            .and_then(|t| toml::from_str(&t).ok())
-            .unwrap_or_default()
+        match std::fs::read_to_string(Self::path(registry)) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => VaultPrefs::default(),
+            Err(e) => VaultPrefs::broken(e.to_string()),
+            Ok(t) => toml::from_str(&t)
+                .unwrap_or_else(|e: toml::de::Error| VaultPrefs::broken(e.message().to_owned())),
+        }
+    }
+
+    fn broken(why: String) -> VaultPrefs {
+        VaultPrefs {
+            broken: Some(why),
+            ..VaultPrefs::default()
+        }
+    }
+
+    /// Why the file can't be read, for Vault settings; None when it reads (or is missing).
+    pub fn error(&self) -> Option<String> {
+        self.broken
+            .as_ref()
+            .map(|why| format!("This device's vault choices can't be read ({why}). Until vault-prefs.toml is fixed or removed, every change waits in Ready to send."))
     }
 
     pub fn get(&self, id: EntityId) -> Prefs {
+        if self.broken.is_some() {
+            return Prefs {
+                ask_before_sending: true,
+                first_secret_ok: false,
+            };
+        }
         self.vaults
             .get(&id.to_string())
             .copied()
             .unwrap_or_default()
     }
 
-    /// Changes vault `id`'s prefs with `f` and saves the file (atomic replace).
+    /// Changes vault `id`'s prefs with `f` and saves the file (atomic replace). Refused, with the
+    /// file untouched, while it can't be read: rewriting it would drop every other vault's.
     pub fn update(registry: &Path, id: EntityId, f: impl FnOnce(&mut Prefs)) -> Result<()> {
         let mut all = Self::load(registry);
+        if let Some(e) = all.error() {
+            return Err(AppError::new("Parse", e));
+        }
         f(all.vaults.entry(id.to_string()).or_default());
-        let body = toml::to_string(&all).map_err(|e| AppError::new("Internal", e.to_string()))?;
+        all.save(registry)
+    }
+
+    fn save(&self, registry: &Path) -> Result<()> {
+        let body = toml::to_string(self).map_err(|e| AppError::new("Internal", e.to_string()))?;
         let path = Self::path(registry);
         let tmp = path.with_extension("toml.tmp");
         let io = |e: std::io::Error| AppError::from(hopkeel_core::CoreError::from(e));
@@ -158,13 +192,12 @@ impl VaultPrefs {
         std::fs::rename(&tmp, path).map_err(io)
     }
 
-    /// A removed vault's choices go with it (best effort).
+    /// A removed vault's choices go with it (best effort, atomic; a file that can't be read is
+    /// left alone).
     pub fn forget(registry: &Path, id: EntityId) {
         let mut all = Self::load(registry);
-        if all.vaults.remove(&id.to_string()).is_some() {
-            let _ = toml::to_string(&all)
-                .ok()
-                .map(|b| std::fs::write(Self::path(registry), b));
+        if all.broken.is_none() && all.vaults.remove(&id.to_string()).is_some() {
+            let _ = all.save(registry);
         }
     }
 }

@@ -66,6 +66,7 @@ const settings = (over: Partial<VaultSettingsDto> = {}): VaultSettingsDto => ({
   paused: false,
   can_rename: true,
   ask_before_sending: false,
+  prefs_error: null,
   format: "version 1",
   ...over,
 });

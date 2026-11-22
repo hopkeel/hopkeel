@@ -818,6 +818,7 @@ const V_RESULTS: Record<string, unknown> = {
     can_rename: !MEMBER,
     format: "version 1",
     ask_before_sending: SCENE === "owner-r2-settings",
+    prefs_error: null,
   },
 };
 // Task 14b: Members & access (M3Members), the invite and join (M3Invite), Share my keys, the hopkeel:// confirms.

@@ -70,8 +70,8 @@ pub struct Key {
 pub struct Counts(Mutex<HashMap<EntityId, (Key, u32)>>);
 
 /// A team vault, as read under the lock for work done outside it: None while nothing can be
-/// listed (Personal, no trust, or a state that isn't verified: History rewritten, waiting for
-/// review).
+/// listed (Personal, no trust, or History rewritten). Waiting for review still lists this device's
+/// own waiting changes: they are the person's to send or discard.
 struct Snap {
     id: EntityId,
     path: PathBuf,
@@ -86,7 +86,7 @@ fn snap(o: &OpenVault) -> Option<Snap> {
     }
     if matches!(
         o.last.as_ref().map(|l| &l.state),
-        Some(SyncState::HistoryRewritten | SyncState::WaitingForReview { .. })
+        Some(SyncState::HistoryRewritten)
     ) {
         return None;
     }
@@ -223,7 +223,7 @@ impl AppState {
                 let o = u.vaults.get_mut(id).ok_or_else(|| s.vault_missing(id))?;
                 if snap(o).is_none() {
                     return Err(AppError::invalid(
-                        "nothing can be sent while sync can't verify",
+                        "nothing can be sent while the remote's history is rewritten",
                     ));
                 }
                 let trusted = o.trust.as_ref().and_then(|t| t.trusted_head.clone());
@@ -253,7 +253,7 @@ impl AppState {
             let o = u.vaults.get_mut(id).ok_or_else(|| self.vault_missing(id))?;
             if snap(o).is_none() {
                 return Err(AppError::invalid(
-                    "nothing can be discarded while sync can't verify",
+                    "nothing can be discarded while the remote's history is rewritten",
                 ));
             }
             let trusted = o.trust.as_ref().and_then(|t| t.trusted_head.clone());
@@ -613,6 +613,86 @@ mod tests {
         );
         let e = a.set_admin_only_secrets(&vid, true).unwrap_err();
         assert_eq!(e.kind, "WaitingToSend");
+    }
+
+    /// An unsigned commit pushed straight to the remote: every round then waits for review.
+    fn outside_commit(url: &str) {
+        let d = tempfile::tempdir().unwrap();
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(d.path())
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "{out:?}");
+        };
+        run(&["clone", "-q", url, "c"]);
+        std::fs::write(d.path().join("c/outside.txt"), "x").unwrap();
+        let c = d.path().join("c");
+        let c = c.to_str().unwrap();
+        run(&["-C", c, "add", "outside.txt"]);
+        run(&[
+            "-C",
+            c,
+            "-c",
+            "user.name=o",
+            "-c",
+            "user.email=o@x",
+            "commit",
+            "-q",
+            "-m",
+            "outside",
+        ]);
+        run(&["-C", c, "push", "-q", "origin", "HEAD:main"]);
+    }
+
+    /// R1-1: Waiting for review never hides this device's own waiting change: it is listed and
+    /// counted, Send marks it sent (it goes out once the review clears), and a revoke then works.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn waiting_for_review_lists_own_changes_and_send_works() {
+        let (_r, url) = bare();
+        let (_d, a, id, cara) = pair(&url).await;
+        let vid = id.to_string();
+        put_secret(&a, id);
+        outside_commit(&url);
+        assert!(matches!(
+            round(&a, emitter(), id, Op::SyncNow).await.unwrap(),
+            SyncStateDto::WaitingForReview { .. }
+        ));
+        let rows = a.ready_to_send(&vid).unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(a.list_vaults().unwrap()[1].ready_to_send, 1);
+        let e = a.remove_person(emitter(), &vid, &cara).unwrap_err();
+        assert_eq!(e.kind, "WaitingToSend");
+        a.send_changes(emitter(), &vid, &rows[0].id).await.unwrap();
+        assert!(a.ready_to_send(&vid).unwrap().is_empty());
+        a.remove_person(emitter(), &vid, &cara).unwrap();
+    }
+
+    /// R1-3: a `vault-prefs.toml` that doesn't parse is kept as it is, fails safe ("Ask before
+    /// sending" on, the first-secret confirm asks), and Vault settings says so.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn unreadable_vault_prefs_fail_safe_and_are_kept() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let id = team(&s, &url).await;
+        let vid = id.to_string();
+        round(&s, emitter(), id, Op::SyncNow).await.unwrap();
+        let path = VaultPrefs::path(&s.paths.registry);
+        std::fs::write(&path, "not [toml").unwrap();
+        assert!(s.set_send_review(&vid, false).is_err());
+        assert!(s.first_secret_done(&vid).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not [toml");
+        let set = s.vault_settings(vid.clone()).unwrap();
+        assert!(set.ask_before_sending);
+        assert!(set.prefs_error.is_some());
+        assert!(s.first_secret(&vid, None).unwrap().is_some());
+        // The engine holds a plain edit too.
+        s.save_host(crate::commands::vaults::tests::host(&vid, "web"))
+            .unwrap();
+        round(&s, emitter(), id, Op::Background).await.unwrap();
+        assert_eq!(s.ready_to_send(&vid).unwrap().len(), 1);
     }
 
     #[tokio::test(flavor = "multi_thread")]

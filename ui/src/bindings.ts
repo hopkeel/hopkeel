@@ -1882,6 +1882,8 @@ export type VaultSettingsDto = {
 	format: string,
 	/**  "Ask before sending changes" on this device (owner R2). */
 	ask_before_sending: boolean,
+	/**  This device's vault choices can't be read: the text says so (they fail safe meanwhile). */
+	prefs_error: string | null,
 };
 
 /**  `token` replaces the sealed token (required when switching to `Token`). No `Debug`. */

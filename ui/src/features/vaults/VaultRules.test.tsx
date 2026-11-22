@@ -35,6 +35,7 @@ const settings = (over: Partial<VaultSettingsDto> = {}): VaultSettingsDto => ({
   can_rename: true,
   format: "1",
   ask_before_sending: false,
+  prefs_error: null,
   ...over,
 });
 const vault = (over: Partial<VaultSummaryDto> = {}) =>
@@ -100,4 +101,13 @@ it("credential_helper_sync_says_background_sync_cant_use_it", async () => {
   ).toBeInTheDocument();
   await userEvent.click(screen.getByRole("button", { name: "Add a token…" }));
   await waitFor(() => expect(screen.getByRole("dialog", { name: "Change sign-in" })).toBeInTheDocument());
+});
+
+it("unreadable_device_choices_are_said_and_ask_before_sending_shows_on", async () => {
+  const why =
+    "This device's vault choices can't be read (x). Until vault-prefs.toml is fixed or removed, every change waits in Ready to send.";
+  vi.mocked(commands.vaultSettings).mockResolvedValue(settings({ ask_before_sending: true, prefs_error: why }));
+  render(<VaultSettings vault={vault()} />);
+  expect(await screen.findByText(why)).toHaveAttribute("role", "alert");
+  expect(screen.getByRole("switch", { name: "Ask before sending changes" })).toHaveAttribute("aria-checked", "true");
 });

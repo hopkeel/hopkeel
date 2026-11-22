@@ -288,6 +288,8 @@ pub struct VaultSettingsDto {
     pub format: String,
     /// "Ask before sending changes" on this device (owner R2).
     pub ask_before_sending: bool,
+    /// This device's vault choices can't be read: the text says so (they fail safe meanwhile).
+    pub prefs_error: Option<String>,
 }
 
 /// `token` replaces the sealed token (required when switching to `Token`). No `Debug`.
@@ -1571,6 +1573,7 @@ impl AppState {
         let e = reg
             .get(id)
             .ok_or_else(|| AppError::invalid("only a team vault has settings here"))?;
+        let prefs = VaultPrefs::load(&self.paths.registry);
         self.with(|u| {
             let v = u.vaults.vault(id)?;
             Ok(VaultSettingsDto {
@@ -1582,9 +1585,8 @@ impl AppState {
                 paused: e.paused,
                 can_rename: !v.read_only() && is_admin(u, v),
                 format: v.format_version().to_owned(),
-                ask_before_sending: VaultPrefs::load(&self.paths.registry)
-                    .get(id)
-                    .ask_before_sending,
+                ask_before_sending: prefs.get(id).ask_before_sending,
+                prefs_error: prefs.error(),
             })
         })
     }

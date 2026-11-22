@@ -168,11 +168,17 @@ pub fn waiting_in(
         return Ok(vec![]);
     }
     let remote = store.get_ref(INCOMING)?;
+    // Never fetched (a vault not published yet): no one else holds it, nothing waits on anyone.
+    if remote.is_none() && scope.trusted.is_none() {
+        return Ok(vec![]);
+    }
     let bounds: Vec<&ChangeId> = remote.iter().chain(scope.trusted).collect();
     let line = line(store, &bounds)?;
     let point = point_on(store, signer, scope.hold_all, &line, remote.as_ref())?;
-    // A point the remote doesn't build on can't be pushed: the whole line waits.
-    let pushable = match (&point, &remote) {
+    // A point the trusted head (else the last fetch) doesn't build on can't go out: the whole line
+    // waits. Unverified changes past the trusted head (Waiting for review) hold every push back, but
+    // that wait isn't the person's to send: a change sent meanwhile is no longer listed.
+    let pushable = match (&point, scope.trusted.or(remote.as_ref())) {
         (Some(p), Some(r)) => store.is_ancestor(r, p)?,
         (Some(_), None) => true,
         (None, _) => false,
@@ -210,7 +216,8 @@ pub fn waiting(
 }
 
 /// Refused (`WaitingToSend`, naming the count) while any change waits to be sent: a security
-/// change made now would sit behind it, unsent, while the UI said it was done.
+/// change made now would sit behind it, unsent, while the UI said it was done. Counts exactly what
+/// [`waiting_in`] lists for `scope`: nothing while the history is rewritten.
 pub fn refuse_if_waiting(
     store: &dyn VaultStore,
     signer: &dyn Signer,

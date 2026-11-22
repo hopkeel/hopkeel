@@ -317,6 +317,9 @@ pub struct Vault {
     kept_aside: bool,
     /// "Ask before sending changes" (see `set_hold_all`).
     hold_all: bool,
+    /// This device's trusted head as last known (open, then each sync round): bounds what the
+    /// security actions count as waiting, exactly as Ready to send does.
+    trusted_head: Option<ChangeId>,
     /// Tests: stop a squash right after the branch moved, as a crash would.
     #[cfg(test)]
     crash_after_reset: bool,
@@ -478,6 +481,7 @@ impl Vault {
             recovered: false,
             kept_aside: false,
             hold_all: false,
+            trusted_head: None,
             #[cfg(test)]
             crash_after_reset: false,
             #[cfg(feature = "test-kdf")]
@@ -538,6 +542,7 @@ impl Vault {
             v.signer.as_ref().is_some_and(|s| is_member(policy, &**s))
         };
         v.trusted = at_head;
+        v.trusted_head = trusted_head.cloned();
         if member {
             return Ok((v, None));
         }
@@ -900,14 +905,11 @@ impl Vault {
         let (Some(s), Some(repo), true) = (&self.signer, &self.repo, self.team) else {
             return Ok(());
         };
-        // Never fetched (a vault not published yet): no one else holds it, nothing to fall behind.
-        if repo.get_ref(crate::sync::INCOMING)?.is_none() {
-            return Ok(());
-        }
+        // The same scope as Ready to send: one count, one list.
         let scope = crate::sync::outbox::Scope {
             team: true,
             hold_all: self.hold_all,
-            trusted: None,
+            trusted: self.trusted_head.as_ref(),
         };
         crate::sync::outbox::refuse_if_waiting(repo, &**s, scope)
     }
@@ -940,6 +942,11 @@ impl Vault {
     /// See [`Vault::set_hold_all`].
     pub fn hold_all(&self) -> bool {
         self.hold_all
+    }
+
+    /// The trusted head the sync engine just settled on (see the `trusted_head` field).
+    pub(crate) fn note_trusted_head(&mut self, h: Option<&ChangeId>) {
+        self.trusted_head = h.cloned();
     }
 
     /// The policy a new secret is sealed under (see `reseal::sealing_policy`).
