@@ -25,8 +25,14 @@ pub struct GitStore {
     repo: Repository,
 }
 
+/// The git engine judges its own ids: exactly 40 lowercase hex digits. libgit2 alone would also
+/// take a short or upper-case form and name a real commit under a second spelling.
 fn oid(id: &ChangeId) -> Result<Oid> {
-    Ok(Oid::from_str(&id.0)?)
+    let s = &id.0;
+    if s.len() != 40 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(CoreError::InvalidInput("not a change id".into()));
+    }
+    Ok(Oid::from_str(s)?)
 }
 
 fn cid(o: Oid) -> ChangeId {
@@ -625,6 +631,18 @@ mod tests {
         assert_eq!(s.merge_base(&c2, &s1).unwrap(), Some(c1.clone()));
         assert!(s.is_ancestor(&c1, &c2).unwrap() && !s.is_ancestor(&c2, &c1).unwrap());
         assert!(!s.is_ancestor(&c2, &s1).unwrap());
+    }
+
+    #[test]
+    fn only_the_canonical_id_names_a_change() {
+        let d = TempDir::new().unwrap();
+        let mut s = GitStore::init(d.path()).unwrap();
+        let c = s.commit(&[put(&d, "a", "1")], "c1", None).unwrap();
+        assert!(s.is_ancestor(&c, &c).unwrap());
+        for other in [c.0[..7].to_owned(), c.0.to_uppercase(), format!("{}0", c.0)] {
+            let e = s.message(&ChangeId(other.clone())).unwrap_err();
+            assert!(matches!(e, CoreError::InvalidInput(_)), "{other}: {e:?}");
+        }
     }
 
     #[test]

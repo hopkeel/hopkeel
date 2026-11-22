@@ -41,7 +41,7 @@ const FIRST: FirstUseDto = {
     { label: "Downloaded the vault", detail: null, state: "Done" },
     { label: "Found you in the member list", detail: null, state: "Done" },
     { label: "Trust the vault's admins", detail: null, state: "Current" },
-    { label: "Check 212 commits", detail: null, state: "Pending" },
+    { label: "Check 212 changes", detail: null, state: "Pending" },
     { label: "Unlock the hosts you can read", detail: null, state: "Pending" },
     { label: "Finish", detail: null, state: "Pending" },
   ],

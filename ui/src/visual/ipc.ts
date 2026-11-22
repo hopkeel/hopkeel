@@ -673,7 +673,7 @@ const FIRST_USE = {
     },
     { label: "Trust the vault's admins", detail: null, state: "Current" },
     {
-      label: "Check 212 commits against the trusted list",
+      label: "Check 212 changes against the trusted list",
       detail: "Unverified ones wait for review; they never change what you use",
       state: "Pending",
     },

@@ -43,7 +43,7 @@ impl AppState {
     ) -> Result<SyncStateDto> {
         let id = parse_id(vault_id)?;
         if !confirm {
-            return Err(AppError::invalid("confirm pushing your version"));
+            return Err(AppError::invalid("confirm sending your version"));
         }
         // Refused before the round, so a refusal is the caller's error, not a notice.
         blocking(self, move |s| s.can_push_mine(id)).await?;

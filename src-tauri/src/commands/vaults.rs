@@ -449,7 +449,7 @@ fn first_use_dto(
         step("Signed in".into(), None, StepState::Done),
         step(
             "Downloaded the vault".into(),
-            Some(format!("{commits} commits")),
+            Some(format!("{commits} changes")),
             StepState::Done,
         ),
         match &me {
@@ -466,7 +466,7 @@ fn first_use_dto(
         },
         step("Trust the vault's admins".into(), None, StepState::Current),
         step(
-            format!("Check {commits} commits against the trusted list"),
+            format!("Check {commits} changes against the trusted list"),
             Some("Unverified ones wait for review; they never change what you use".into()),
             StepState::Pending,
         ),
@@ -1277,7 +1277,7 @@ impl AppState {
             Err(e) if offline(&e) => return Err(unreachable()),
             r => r?,
         };
-        progress(&*emitter, &url, 3, "Pushing the vault");
+        progress(&*emitter, &url, 3, "Sending the vault");
         let remote = Arc::<dyn SyncProvider>::from(engine::remote(ctx, None));
         let r = remote.clone();
         let tip = blocking(self, move |s| {
@@ -1825,7 +1825,7 @@ impl AppState {
         .await?;
         let (head, lease) = d
             .take_push()
-            .ok_or_else(|| AppError::new("Internal", "no push was asked for"))?;
+            .ok_or_else(|| AppError::new("Internal", "no send was asked for"))?;
         #[cfg(test)]
         self.park("push").await;
         let r = remote.clone();

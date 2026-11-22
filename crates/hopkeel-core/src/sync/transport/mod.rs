@@ -139,7 +139,7 @@ impl RemoteUrl {
                     }
                     let (host, port) = host_port(hp)?;
                     if path.len() < 2 {
-                        return Err(bad("no repository path"));
+                        return Err(bad("the address has no path"));
                     }
                     Ok(RemoteUrl::Ssh {
                         user,
@@ -176,7 +176,7 @@ impl RemoteUrl {
                 }
                 // git-upload-pack would read it as an option.
                 if path.starts_with('-') {
-                    return Err(bad("repository path must not start with '-'"));
+                    return Err(bad("the address's path must not start with '-'"));
                 }
                 Ok(RemoteUrl::Ssh {
                     user,
