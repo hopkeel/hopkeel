@@ -18,7 +18,7 @@ use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
 mod copy;
-pub use copy::{copy_between, CopyOutcome, CopyPlan, CopySummary, NotCopied, Selection};
+pub use copy::{copy_between, CopyOutcome, CopyPlan, CopySummary, Held, NotCopied, Selection};
 mod members;
 pub use members::{access_area, DeviceChange, DeviceReplacement};
 mod recovery;
@@ -1917,6 +1917,7 @@ impl Vault {
             hosts,
             folders,
             also: &[],
+            held: &[],
         };
         let plan = self.plan_copy(self, &sel, target, ks)?;
         Ok(self.write_copy(plan)?.0)

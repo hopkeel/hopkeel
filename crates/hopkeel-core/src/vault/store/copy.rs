@@ -17,12 +17,25 @@ use crate::vault::paths::{folder_settings_file, SECRETS_DIR};
 use crate::{CoreError, Result};
 
 /// What to copy: `hosts` and `folders` (moved too, in a move) and `also`, hosts copied with them
-/// but never removed (a jump host the selection uses: "Also copy bastion-eu").
+/// but never removed (a jump host the selection uses: "Also copy bastion-eu"). `held`: what uses
+/// this vault's entities from outside it, so a move keeps them (see [`Held`]).
 #[derive(Debug, Clone, Copy)]
 pub struct Selection<'a> {
     pub hosts: &'a [EntityId],
     pub folders: &'a [FolderPath],
     pub also: &'a [EntityId],
+    pub held: &'a [Held],
+}
+
+/// A use of a vault's entity from outside the vault, which a move must not break: the identity
+/// is copied and kept, never removed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Held {
+    /// A device-local setting names this identity; `why` says which ("it signs in to ARIA's
+    /// sync").
+    Identity { id: EntityId, why: String },
+    /// A session is running on this host: the identity it signs in with stays.
+    Session { host: EntityId },
 }
 
 /// Something a cross-vault copy leaves out or changes, for the confirm and the outcome.
@@ -149,7 +162,7 @@ pub fn copy_between(
         ));
     }
     let removal = if remove {
-        Some(src.check_move_out(sel.hosts, sel.folders)?)
+        Some(src.check_move_out(sel)?)
     } else {
         None
     };
@@ -483,6 +496,7 @@ impl Vault {
             hosts,
             folders,
             also,
+            ..
         } = *sel;
         check_copy_items(hosts, folders)?;
         let cross = self.id() != dst.id();
@@ -964,9 +978,14 @@ impl Vault {
     }
 
     /// The people who can read what is stored in folder `f` (admins, and members with a grant
-    /// there), by name, under the trusted policy when known.
+    /// there), by name. In a team vault only under the trusted policy (what the team verifier
+    /// accepted); with no trusted head yet, none: not known until this vault syncs.
     fn folder_readers(&self, f: &FolderPath) -> Vec<String> {
-        let p = self.trusted.as_ref().unwrap_or(&self.policy);
+        let p = match (&self.trusted, self.team) {
+            (Some(t), _) => t,
+            (None, false) => &self.policy,
+            (None, true) => return vec![],
+        };
         let area = f.segments().join("/");
         p.members
             .iter()
@@ -999,7 +1018,8 @@ impl Vault {
     /// identities and keys nothing else here uses, and the secrets of all those. Conflict when a
     /// folder holds a file that did not load, or a host or folder that stays jumps through a host
     /// that would go.
-    fn removal(&self, hosts: &[EntityId], folders: &[FolderPath]) -> Result<Removal> {
+    fn removal(&self, sel: &Selection<'_>) -> Result<Removal> {
+        let (hosts, folders) = (sel.hosts, sel.folders);
         let under = |g: &FolderPath| {
             folders
                 .iter()
@@ -1066,6 +1086,19 @@ impl Vault {
                 .filter(|(_, s)| s.identity == Some(id))
                 .count();
             let Some(i) = self.identity(id) else { continue };
+            // Used from outside the vault: a device-local setting, or a running session.
+            let outside = sel.held.iter().find_map(|h| match h {
+                Held::Identity { id: x, why } if *x == id => Some(why.clone()),
+                Held::Session { host } if ids.contains(host) => self
+                    .host(*host)
+                    .filter(|h| self.effective_identity(h) == Some(id))
+                    .map(|h| format!("a running session on {} uses it", h.label)),
+                _ => None,
+            });
+            if let Some(why) = outside {
+                still_used.push(format!("identity {}: copied, kept here ({why})", i.label));
+                continue;
+            }
             if nh + nf == 0 {
                 identities.push(id);
                 continue;
@@ -1193,9 +1226,9 @@ impl Vault {
     /// through one that goes (Conflict), a removal this vault's team would refuse from this
     /// device (Forbidden, M3-R7), or a re-seal of what stays that would be refused. Returns what
     /// the move would remove.
-    fn check_move_out(&self, hosts: &[EntityId], folders: &[FolderPath]) -> Result<Removal> {
+    fn check_move_out(&self, sel: &Selection<'_>) -> Result<Removal> {
         self.guard.writable()?;
-        let r = self.removal(hosts, folders)?;
+        let r = self.removal(sel)?;
         let files = r.files.iter().map(|p| (rel_text(p), None)).collect();
         if self.team {
             if let Some(p) = self.refused_write(&files)? {
@@ -1212,8 +1245,29 @@ impl Vault {
 
     /// `check_move_out` for a preview: Ok with the identities and keys a move would copy but keep
     /// here because something here still uses them.
-    pub fn may_move_out(&self, hosts: &[EntityId], folders: &[FolderPath]) -> Result<Vec<String>> {
-        Ok(self.check_move_out(hosts, folders)?.still_used)
+    pub fn may_move_out(&self, sel: &Selection<'_>) -> Result<Vec<String>> {
+        Ok(self.check_move_out(sel)?.still_used)
+    }
+
+    /// The identity host `h` signs in with: its own, else the nearest folder's above it (none
+    /// where `no_identity` stops inheritance).
+    fn effective_identity(&self, h: &Host) -> Option<EntityId> {
+        if h.identity.is_some() || h.no_identity {
+            return h.identity;
+        }
+        let (f, _) = self.hosts().find(|(_, x)| x.id == h.id)?;
+        let segs = f.segments();
+        for n in (0..=segs.len()).rev() {
+            let Ok(p) = FolderPath::new(segs[..n].to_vec()) else {
+                continue;
+            };
+            if let Some(s) = self.folders.get(&p) {
+                if s.identity.is_some() || s.no_identity {
+                    return s.identity;
+                }
+            }
+        }
+        None
     }
 
     /// Removes what [`Vault::removal`] listed as one change (`msg`). On any failure, recording

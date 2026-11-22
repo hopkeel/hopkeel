@@ -1455,6 +1455,7 @@ impl AppState {
         remove_under(&self.paths.conflicts, &self.conflicts_dir(id));
         let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));
         let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.ignored.toml")));
+        let _ = std::fs::remove_file(super::hosts::pending_move_path(&self.paths.trust, id));
         let log = super::activity::log_path(&self.paths.trust, id);
         let _ = std::fs::remove_file(log.with_extension("toml.tmp"));
         let _ = std::fs::remove_file(log);

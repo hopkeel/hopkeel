@@ -73,8 +73,11 @@ export const commands = {
 	 *  `AppState::copy_to_vault`.
 	 */
 	copyToVault: (form: CopyToVaultForm, mode: CopyMode, options?: InvokeOptions) => __TAURI_INVOKE<CopyToVaultDto>("copy_to_vault", { form, mode }, options),
-	/**  A move between vaults that started and did not finish, if any; `clear` forgets it. */
-	pendingMove: (clear: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PendingMoveDto | null>("pending_move", { clear }, options),
+	/**
+	 *  Moves between vaults that started and did not finish; `clear` (a source vault id) forgets
+	 *  that one first.
+	 */
+	pendingMoves: (clear: string | null, options?: InvokeOptions) => __TAURI_INVOKE<PendingMoveDto[]>("pending_moves", { clear }, options),
 	/**  Whether this device may add hosts to a folder of a vault (the picker's greyed folders). */
 	checkWriteInto: (vaultId: string, path: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("check_write_into", { vaultId, path }, options),
 	getFolderSettings: (vaultId: string, folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<FolderSettingsForm>("get_folder_settings", { vaultId, folder }, options),

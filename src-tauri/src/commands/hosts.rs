@@ -1047,7 +1047,7 @@ impl AppState {
     /// and whether it may go ahead, writing nothing; both previews judge the target's write rule
     /// and re-seal, and a move's preview the source's. Secrets are decrypted and re-sealed in
     /// core and never leave it. Both vaults sync after a write (their local-change rounds). A
-    /// move leaves a device-local marker until it finishes (`pending_move`).
+    /// move leaves a device-local marker until it finishes (`pending_moves`).
     pub fn copy_to_vault(&self, form: CopyToVaultForm, mode: CopyMode) -> Result<CopyToVaultDto> {
         let (fid, tid) = (parse_id(&form.from)?, parse_id(&form.to)?);
         if fid == tid {
@@ -1072,11 +1072,12 @@ impl AppState {
             .collect::<Result<Vec<_>>>()?;
         let target = folder(form.target.clone())?;
         hopkeel_core::vault::check_copy_items(&hosts, &folders)?;
-        let sel = hopkeel_core::vault::Selection {
-            hosts: &hosts,
-            folders: &folders,
-            also: &also,
-        };
+        // Hosts with a running session: a move keeps the identity they sign in with. Read before
+        // the state lock, never inside it.
+        let sessions: Vec<EntityId> = crate::state::guard(&self.sessions)
+            .values()
+            .filter_map(|x| x.host)
+            .collect();
         let missing = |u: &crate::state::Unlocked| {
             let gone = if u.vaults.get(fid).is_none() {
                 fid
@@ -1089,10 +1090,17 @@ impl AppState {
             let (Some(a), Some(b)) = (u.vaults.get(fid), u.vaults.get(tid)) else {
                 return Err(missing(u));
             };
+            let held = held_outside(self, u, &sessions)?;
+            let sel = hopkeel_core::vault::Selection {
+                hosts: &hosts,
+                folders: &folders,
+                also: &also,
+                held: &held,
+            };
             if let CopyMode::PreviewCopy | CopyMode::PreviewMove = mode {
                 // A move that would be refused says so now, before the confirm.
                 let still = match mode {
-                    CopyMode::PreviewMove => a.vault.may_move_out(&hosts, &folders)?,
+                    CopyMode::PreviewMove => a.vault.may_move_out(&sel)?,
                     _ => vec![],
                 };
                 let plan = a.vault.plan_copy(&b.vault, &sel, &target, &u.keys)?;
@@ -1107,7 +1115,7 @@ impl AppState {
                 folders: form.folders.clone(),
             });
             if let Some(m) = &marker {
-                self.write_pending_move(m)?;
+                self.write_pending_move(fid, m)?;
             }
             let Some((a, b)) = u.vaults.pair_mut(fid, tid) else {
                 return Err(AppError::invalid("unknown vault"));
@@ -1122,7 +1130,7 @@ impl AppState {
             );
             // Kept while duplicates may exist: the copy landed and the originals stayed.
             if marker.is_some() && !matches!(&res, Ok(o) if o.kept.is_some()) {
-                self.clear_pending_move();
+                self.clear_pending_move(fid);
             }
             let o = res?;
             Ok(CopyToVaultDto::new(o.summary, o.still_used, o.kept))
@@ -1133,35 +1141,41 @@ impl AppState {
         Ok(out)
     }
 
-    fn pending_move_file(&self) -> std::path::PathBuf {
-        self.paths.root.join("pending-move.toml")
-    }
-
     /// Written before a move's first change, so a crash between the copy and the removal leaves
-    /// a trace; atomic (temp file, then rename).
-    fn write_pending_move(&self, m: &PendingMoveDto) -> Result<()> {
+    /// a trace; one per source vault, atomic (temp file, then rename).
+    fn write_pending_move(&self, from: EntityId, m: &PendingMoveDto) -> Result<()> {
         let body = toml::to_string(m).map_err(|e| AppError::new("Internal", e.to_string()))?;
-        let path = self.pending_move_file();
+        let path = pending_move_path(&self.paths.trust, from);
         let tmp = path.with_extension("toml.tmp");
-        std::fs::write(&tmp, body)
+        std::fs::create_dir_all(&self.paths.trust)
+            .and_then(|()| std::fs::write(&tmp, body))
             .and_then(|()| std::fs::rename(&tmp, &path))
             .map_err(|e| AppError::new("Internal", format!("cannot note the move: {e}")))
     }
 
-    fn clear_pending_move(&self) {
+    fn clear_pending_move(&self, from: EntityId) {
         // Best effort: a stale marker only offers a check that finds nothing to do.
-        let _ = std::fs::remove_file(self.pending_move_file());
+        let _ = std::fs::remove_file(pending_move_path(&self.paths.trust, from));
     }
 
-    /// The move that started and did not finish, if any (offered at unlock); `clear` forgets it.
-    pub fn pending_move(&self, clear: bool) -> Result<Option<PendingMoveDto>> {
-        let found = std::fs::read_to_string(self.pending_move_file())
-            .ok()
-            .and_then(|t| toml::from_str::<PendingMoveDto>(&t).ok());
-        if clear {
-            self.clear_pending_move();
-        }
-        Ok(found)
+    /// The moves out of each open vault that started and did not finish (offered at unlock);
+    /// `clear` forgets the one out of that vault first. Only while unlocked.
+    pub fn pending_moves(&self, clear: Option<String>) -> Result<Vec<PendingMoveDto>> {
+        let clear = clear.as_deref().map(parse_id).transpose()?;
+        self.with(|u| {
+            if let Some(v) = clear {
+                self.clear_pending_move(v);
+            }
+            Ok(u.vaults
+                .iter()
+                .filter_map(|o| {
+                    let t =
+                        std::fs::read_to_string(pending_move_path(&self.paths.trust, o.vault.id()))
+                            .ok()?;
+                    toml::from_str::<PendingMoveDto>(&t).ok()
+                })
+                .collect())
+        })
     }
 
     /// Whether this device may add hosts at `path` in vault `vault_id`, as that vault's peers
@@ -1581,6 +1595,43 @@ pub async fn copy_entries(
     .await
 }
 
+/// Where the unfinished-move marker of moves out of vault `from` lives (device-local, beside its
+/// trust file; removed with the vault).
+pub(crate) fn pending_move_path(trust: &std::path::Path, from: EntityId) -> std::path::PathBuf {
+    trust.join(format!("{from}.pending-move.toml"))
+}
+
+/// What uses the vaults' identities from outside them, so a move keeps those: a team vault's sync
+/// sign-in (device-local registry), and the hosts with a running session. Hopkeel never loads a
+/// key into the ssh agent, so there is nothing to find there.
+fn held_outside(
+    s: &AppState,
+    u: &crate::state::Unlocked,
+    sessions: &[EntityId],
+) -> Result<Vec<hopkeel_core::vault::Held>> {
+    use hopkeel_core::vault::Held;
+    let reg = crate::registry::Registry::load(&s.paths.registry)?;
+    let mut out: Vec<Held> = reg
+        .vaults
+        .iter()
+        .filter_map(|e| match e.auth {
+            crate::registry::Auth::Identity { id } => {
+                let name = u
+                    .vaults
+                    .get(e.id)
+                    .map_or_else(|| "a team vault".to_owned(), |o| o.vault.name().to_owned());
+                Some(Held::Identity {
+                    id,
+                    why: format!("it signs in to {name}'s sync"),
+                })
+            }
+            _ => None,
+        })
+        .collect();
+    out.extend(sessions.iter().map(|&host| Held::Session { host }));
+    Ok(out)
+}
+
 /// Copies or moves hosts and folders between vaults, or previews it; see
 /// `AppState::copy_to_vault`.
 // shortcut: into a team vault this sends at the next sync with no review-before-sending sheet; the
@@ -1596,14 +1647,15 @@ pub async fn copy_to_vault(
     blocking(state.inner(), move |s| s.copy_to_vault(form, mode)).await
 }
 
-/// A move between vaults that started and did not finish, if any; `clear` forgets it.
+/// Moves between vaults that started and did not finish; `clear` (a source vault id) forgets
+/// that one first.
 #[tauri::command]
 #[specta::specta]
-pub async fn pending_move(
+pub async fn pending_moves(
     state: State<'_, Arc<AppState>>,
-    clear: bool,
-) -> Result<Option<PendingMoveDto>> {
-    blocking(state.inner(), move |s| s.pending_move(clear)).await
+    clear: Option<String>,
+) -> Result<Vec<PendingMoveDto>> {
+    blocking(state.inner(), move |s| s.pending_moves(clear)).await
 }
 
 /// Whether this device may add hosts to a folder of a vault (the picker's greyed folders).
@@ -1752,8 +1804,8 @@ mod tests {
         assert_eq!(hosts[0].folder, ["aria", "prod"]);
         assert_ne!(hosts[0].id, id, "a new id in the team vault");
         assert_eq!(
-            s.pending_move(false).unwrap(),
-            None,
+            s.pending_moves(None).unwrap(),
+            vec![],
             "a finished move leaves no marker"
         );
         // The team vault syncs after (its local-change round).
@@ -1813,11 +1865,84 @@ mod tests {
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
         let kept = r.unwrap().kept.unwrap();
         assert!(kept.contains("the originals are still in"), "{kept}");
-        let m = s.pending_move(false).unwrap().unwrap();
+        let ms = s.pending_moves(None).unwrap();
+        assert_eq!(ms.len(), 1);
+        let m = &ms[0];
         assert_eq!((m.from.as_str(), m.to.as_str()), (p.as_str(), tid.as_str()));
         assert_eq!(m.folders, [["prod"]]);
-        assert_eq!(s.pending_move(true).unwrap(), Some(m));
-        assert_eq!(s.pending_move(false).unwrap(), None);
+        // One marker per source vault, beside its trust file.
+        assert!(pending_move_path(&s.paths.trust, parse_id(&p).unwrap()).exists());
+        // Only while unlocked.
+        s.lock().await.unwrap();
+        assert_eq!(s.pending_moves(None).unwrap_err().kind, "Locked");
+        s.unlock("correct horse battery".into()).unwrap();
+        assert_eq!(s.pending_moves(Some(p.clone())).unwrap(), vec![]);
+        assert!(!pending_move_path(&s.paths.trust, parse_id(&p).unwrap()).exists());
+    }
+
+    #[tokio::test]
+    async fn a_removed_vaults_move_marker_goes_with_it() {
+        let (_d, s, _, tid) = personal_and_team().await;
+        let t = parse_id(&tid).unwrap();
+        let m = PendingMoveDto {
+            from: tid.clone(),
+            from_name: "ARIA".into(),
+            to: pv(&s),
+            to_name: "Personal".into(),
+            hosts: vec![],
+            folders: vec![vec!["x".into()]],
+        };
+        s.write_pending_move(t, &m).unwrap();
+        assert_eq!(s.pending_moves(None).unwrap(), vec![m]);
+        s.remove_vault(tid).unwrap();
+        assert!(!pending_move_path(&s.paths.trust, t).exists());
+        assert_eq!(s.pending_moves(None).unwrap(), vec![]);
+    }
+
+    #[tokio::test]
+    async fn a_move_keeps_the_identity_a_team_vault_signs_in_with() {
+        let (_d, s, _, tid) = personal_and_team().await;
+        let p = pv(&s);
+        // The team vault's sync signs in with a personal identity that a prod host also uses.
+        let ident = s
+            .save_identity(IdentityForm {
+                vault_id: Some(p.clone()),
+                id: None,
+                label: "git-ssh".into(),
+                username: "git".into(),
+                auth_type: AuthType::Agent,
+                password: None,
+                key_id: None,
+            })
+            .unwrap();
+        let mut f = host_form("app").in_vault(&s);
+        f.identity = Some(ident.clone());
+        s.save_host(f).unwrap();
+        let mut reg = crate::registry::Registry::load(&s.paths.registry).unwrap();
+        let t = parse_id(&tid).unwrap();
+        for e in reg.vaults.iter_mut().filter(|e| e.id == t) {
+            e.auth = crate::registry::Auth::Identity {
+                id: parse_id(&ident).unwrap(),
+            };
+        }
+        reg.save(&s.paths.registry).unwrap();
+        let pre = s
+            .copy_to_vault(
+                cf(&p, &[], &[&["prod"]], &tid, &["aria"]),
+                CopyMode::PreviewMove,
+            )
+            .unwrap();
+        assert_eq!(
+            pre.still_used,
+            ["identity git-ssh: copied, kept here (it signs in to ARIA's sync)"]
+        );
+        s.copy_to_vault(cf(&p, &[], &[&["prod"]], &tid, &["aria"]), CopyMode::Move)
+            .unwrap();
+        assert!(s
+            .list_identities()
+            .unwrap()
+            .iter()
+            .any(|i| i.id == ident && i.vault_id == p));
     }
 
     #[tokio::test]

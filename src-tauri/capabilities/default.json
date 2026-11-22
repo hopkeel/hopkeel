@@ -53,7 +53,7 @@
     "allow-delete-folder",
     "allow-copy-entries",
     "allow-copy-to-vault",
-    "allow-pending-move",
+    "allow-pending-moves",
     "allow-check-write-into",
     "allow-get-folder-settings",
     "allow-save-folder-settings",

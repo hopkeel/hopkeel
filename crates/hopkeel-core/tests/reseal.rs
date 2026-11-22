@@ -1411,7 +1411,7 @@ fn team_vault_is_never_regenesised_in_core() {
 
 // ---- Copy and move between vaults (owner fix 2) ----
 
-use hopkeel_core::vault::{copy_between, NotCopied, Selection};
+use hopkeel_core::vault::{copy_between, Held, NotCopied, Selection};
 
 /// Every file in the working tree but the repository's own, with its bytes: "nothing written"
 /// compares these.
@@ -1448,6 +1448,7 @@ fn sel<'a>(hosts: &'a [EntityId], folders: &'a [FolderPath]) -> Selection<'a> {
         hosts,
         folders,
         also: &[],
+        held: &[],
     }
 }
 
@@ -1566,11 +1567,6 @@ fn copy_personal_to_team_reseals_for_team_readers() {
         }]
     );
     assert!(out.kept.is_none());
-    // Who will be able to read what lands, per folder written.
-    let (f, readers) = &out.summary.readers[0];
-    assert_eq!(f, &folder(&["aria", "gpus"]));
-    assert!(readers.contains(&"marco".to_string()), "{readers:?}");
-    assert!(!readers.contains(&"ana".to_string()), "{readers:?}");
 
     // One signed change in the team vault, new ids, nothing left pointing outside it.
     assert_eq!(parent(&t.v, &head(&t.v)), before);
@@ -1628,6 +1624,20 @@ fn copy_personal_to_team_reseals_for_team_readers() {
     // A copy leaves the source as it was.
     assert_eq!(head(&p), p_head);
     assert_eq!(tree(dp.path()), p_tree);
+
+    // Who will be able to read what lands, per folder written, once the team's head is trusted
+    // (as after the vault's first sync).
+    let trusted = head(&t.v);
+    drop(t.v);
+    let (tv, _) = Vault::open_clone(t.d.path(), Some(t.priya.ks.clone()), Some(&trusted)).unwrap();
+    let plan = p
+        .plan_copy(&tv, &sel(&[], &gpus), &folder(&["aria"]), &t.priya.ks)
+        .unwrap();
+    let (f, readers) = &plan.summary().readers[0];
+    assert_eq!(f, &folder(&["aria", "gpus (copy)"]));
+    assert!(readers.contains(&"marco".to_string()), "{readers:?}");
+    assert!(readers.contains(&"priya".to_string()), "{readers:?}");
+    assert!(!readers.contains(&"ana".to_string()), "{readers:?}");
 }
 
 #[test]
@@ -1835,7 +1845,7 @@ fn a_move_copies_but_keeps_an_identity_still_used_here() {
     p.put_host(&folder(&["other"]), host("web", Some(ident)))
         .unwrap();
     let gpus = [folder(&["do", "gpus"])];
-    let said = p.may_move_out(&[], &gpus).unwrap();
+    let said = p.may_move_out(&sel(&[], &gpus)).unwrap();
     let out = copy_between(
         &mut p,
         &mut t.v,
@@ -1983,7 +1993,7 @@ fn a_move_whose_reseal_peers_would_refuse_is_refused_up_front() {
     // Moving stg out narrows who reads db-admin's password, which Ana may not re-seal (Web is
     // in prod/): refused in the preview and in the move, with nothing written anywhere.
     let ids = [stg.id];
-    let e = team_v.may_move_out(&ids, &[]).unwrap_err();
+    let e = team_v.may_move_out(&sel(&ids, &[])).unwrap_err();
     assert!(e.to_string().contains("db-admin"), "{e}");
     let e = copy_between(
         &mut team_v,
@@ -2155,6 +2165,7 @@ fn jump_host_outside_selection_reported_not_copied() {
             hosts: &[],
             folders: &dof,
             also: &also,
+            held: &[],
         },
         &folder(&["eu"]),
         &t.priya.ks,
@@ -2374,4 +2385,69 @@ fn a_copy_peers_would_refuse_for_one_item_names_it_before_any_write() {
     assert_eq!(head(&team_v), trusted);
     assert_eq!(tree(t.d.path()), team_tree);
     assert_eq!(tree(dp.path()), p_tree);
+}
+
+#[test]
+fn readers_are_unknown_until_the_team_vault_has_a_trusted_head() {
+    let t = team();
+    drop(t.v);
+    let (team_v, err) = Vault::open_clone(t.d.path(), Some(t.priya.ks.clone()), None).unwrap();
+    assert!(err.is_none(), "{err:?}");
+    let (_dp, mut p) = personal(&t.priya);
+    owner_folder(&mut p, &t.priya.ks);
+    let gpus = [folder(&["do", "gpus"])];
+    let plan = p
+        .plan_copy(&team_v, &sel(&[], &gpus), &folder(&["aria"]), &t.priya.ks)
+        .unwrap();
+    // Names come only from what the team verifier accepted: nothing yet.
+    assert_eq!(
+        plan.summary().readers,
+        vec![(folder(&["aria", "gpus"]), vec![])]
+    );
+}
+
+#[test]
+fn a_move_keeps_an_identity_used_from_outside_the_vault() {
+    let gpus = [folder(&["do", "gpus"])];
+    // A running session on gpu-1, which signs in with the folder's identity.
+    let mut t = team();
+    let (_dp, mut p) = personal(&t.priya);
+    let (_, _, g1, _) = owner_folder(&mut p, &t.priya.ks);
+    let held = [Held::Session { host: g1.id }];
+    let s = Selection {
+        hosts: &[],
+        folders: &gpus,
+        also: &[],
+        held: &held,
+    };
+    let want = vec![
+        "identity digitalocean-generic: copied, kept here (a running session on gpu-1 uses it)"
+            .to_string(),
+    ];
+    assert_eq!(p.may_move_out(&s).unwrap(), want);
+    let out = copy_between(&mut p, &mut t.v, &s, &folder(&["aria"]), &t.priya.ks, true).unwrap();
+    assert_eq!(out.still_used, want);
+    assert_eq!((p.identities().count(), p.keys().count()), (1, 1));
+    assert_eq!(p.hosts().count(), 0);
+    assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
+
+    // A device-local setting naming the identity (a team vault's sync sign-in).
+    let mut t = team();
+    let (_dp, mut p) = personal(&t.priya);
+    owner_folder(&mut p, &t.priya.ks);
+    let ident = p.identities().next().unwrap().id;
+    let held = [Held::Identity {
+        id: ident,
+        why: "it signs in to ARIA's sync".into(),
+    }];
+    let s = Selection { held: &held, ..s };
+    let out = copy_between(&mut p, &mut t.v, &s, &folder(&["aria"]), &t.priya.ks, true).unwrap();
+    assert_eq!(
+        out.still_used,
+        vec![
+            "identity digitalocean-generic: copied, kept here (it signs in to ARIA's sync)"
+                .to_string()
+        ]
+    );
+    assert!(p.identity(ident).is_some());
 }
