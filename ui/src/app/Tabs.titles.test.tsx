@@ -20,6 +20,8 @@ const HOST: HostSummary = {
   vault_id: "v",
   totp: false,
   startup_snippet: null,
+  unverified_change: null,
+  unverified_waiting: 0,
   username: null,
   identity: null,
   auth: null,
@@ -114,4 +116,18 @@ it("the route card shows the full title on its own line, as text", () => {
   const line = screen.getByText(/^Running: /);
   expect(line).toHaveTextContent(`Running: ${long}`);
   expect(line.querySelector("b")).toBeNull();
+});
+
+it("an unverified change waiting on the tab's host: the tab's name says so and the route card has the line", () => {
+  useHosts.setState({ hosts: [{ ...HOST, unverified_change: "A newer version…", unverified_waiting: 1 }] });
+  const id = openUp();
+  strip(id);
+  expect(screen.getByRole("tab", { name: "Connected prod-db, unverified change waiting" })).toBeInTheDocument();
+  render(<RouteCard id="rc" tabId={id} top={0} left={0} />);
+  expect(screen.getByText("Using the trusted version · 1 unverified change waiting")).toBeInTheDocument();
+  act(() => useHosts.setState({ hosts: [{ ...HOST, unverified_change: "…", unverified_waiting: 2 }] }));
+  expect(screen.getByText("Using the trusted version · 2 unverified changes waiting")).toBeInTheDocument();
+  act(() => useHosts.setState({ hosts: [HOST] }));
+  expect(screen.queryByText(/Using the trusted version/)).toBeNull();
+  expect(screen.getByRole("tab", { name: "Connected prod-db" })).toBeInTheDocument();
 });

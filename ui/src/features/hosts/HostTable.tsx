@@ -15,6 +15,7 @@ import { useShallow } from "zustand/shallow";
 import { runningByHost, useTunnels } from "../tunnels/store";
 import { openRunDialog } from "../snippets/runs";
 import { Icon, IconButton } from "../../app/icons";
+import { InfoTip } from "../../app/InfoTip";
 import { useConflicts } from "../vaults/conflicts/store";
 import { CUT_DESC, clipItems, clipKey, pasteShown, type HostClipboard } from "./clipboard";
 
@@ -61,6 +62,9 @@ export function guardExternalDrops(doc: Document) {
     doc.removeEventListener("drop", block);
   };
 }
+
+/** The badge's name and its tooltip's heading. */
+export const UNVERIFIED = "Unverified change waiting";
 
 export const route = (h: HostSummary) => [...h.chain_labels, h.hostname].join(" › ");
 
@@ -190,7 +194,7 @@ export function HostTable(p: Props) {
     ref: (el: HTMLElement | null) => {
       rows.current[i] = el;
     },
-    "aria-label": `${h.label}, ${route(h)}${conflicted.has(h.id) ? ", conflict waits" : ""}`,
+    "aria-label": `${h.label}, ${route(h)}${conflicted.has(h.id) ? ", conflict waits" : ""}${h.unverified_change ? `, ${UNVERIFIED.toLowerCase()}` : ""}`,
     "data-host": h.id,
     "aria-selected": sel.has(h.id),
     // The rail's host when nothing is checked: drawn like a selected row.
@@ -242,6 +246,13 @@ export function HostTable(p: Props) {
       <span className="ht-conflict" role="img" aria-label="Conflict" title="Conflict: resolve to sync">
         <Icon name="warn" />
       </span>
+    ) : null;
+  // An unverified change waits for review (board M3Signing): the shield, its tooltip on hover and focus.
+  const unverified = (h: HostSummary) =>
+    h.unverified_change ? (
+      <InfoTip label={UNVERIFIED} icon="shieldAlert" className="ht-unv">
+        {h.unverified_change}
+      </InfoTip>
     ) : null;
   const tunnels = (h: HostSummary) => {
     const n = running[h.id];
@@ -361,6 +372,7 @@ export function HostTable(p: Props) {
                       {h.label}
                     </span>
                     {conflict(h)}
+                    {unverified(h)}
                     {tunnels(h)}
                   </span>
                 </td>
@@ -383,6 +395,7 @@ export function HostTable(p: Props) {
                 <span className="ht-name">
                   {h.label}
                   {conflict(h)}
+                  {unverified(h)}
                   {tunnels(h)}
                 </span>
                 {actions(h)}

@@ -2,9 +2,10 @@ import { useEffect, useState } from "react";
 import { commands } from "../../bindings";
 import { useUi } from "../../state/ui";
 import { ChangePassphraseDialog } from "./ChangePassphraseDialog";
+import { CommitSigning } from "./CommitSigning";
 import { TwoStep } from "./TwoStep";
 
-/** Settings › Security: the vault passphrase and two-step unlock. */
+/** Settings › Security: the vault passphrase, two-step unlock and commit signing. */
 export function Security() {
   const [open, setOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -50,6 +51,7 @@ export function Security() {
         </div>
       </div>
       <TwoStep onToast={setToast} />
+      <CommitSigning onToast={setToast} />
       {open && (
         <ChangePassphraseDialog
           onClose={() => setOpen(false)}

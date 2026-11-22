@@ -4,9 +4,19 @@ import { useHostOs } from "../features/os/osCache";
 import { osName } from "../features/os/osGlyph";
 import { useFocused } from "../features/panes/panes";
 import { useSessions } from "../state/sessions";
-import { hopStatus, hopText, isDirect, routeLine, useChainHops, useProgramTitle } from "./tabInfo";
+import { Icon } from "./icons";
+import {
+  hopStatus,
+  hopText,
+  isDirect,
+  routeLine,
+  unverifiedLine,
+  useChainHops,
+  useProgramTitle,
+  useUnverified,
+} from "./tabInfo";
 
-/** Hover/focus card for a session tab: status line, the OS once detected, then (multi-hop only) hop line and one row per hop, from the session's progress. A split tab shows its focused pane's. */
+/** Hover/focus card for a session tab: status line, the OS once detected, the unverified-change line (M3Signing), then (multi-hop only) hop line and one row per hop, from the session's progress. A split tab shows its focused pane's. */
 export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string; top: number; left: number }) {
   const sessionId = useFocused(tabId) ?? tabId;
   const s = useSessions((st) => st.sessions[sessionId]);
@@ -14,6 +24,7 @@ export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string;
   const cached = useHostOs(s?.hostId);
   const localOs = useLocalInfo((x) => x.info?.os ?? null);
   const program = useProgramTitle(sessionId);
+  const unverified = useUnverified(s?.hostId);
   if (!s) return null;
   const route = isDirect(s, hops) ? [] : s.progress;
   const os = s.target.local ? localOs : (s.os ?? cached);
@@ -22,6 +33,12 @@ export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string;
       <span className="route-status">{routeLine(s, hops)}</span>
       {os && <span className="route-os">{osName(os)}</span>}
       {program && <span className="route-run">Running: {program}</span>}
+      {unverified > 0 && (
+        <span className="route-unv">
+          <Icon name="shieldAlert" />
+          {unverifiedLine(unverified)}
+        </span>
+      )}
       {route.length > 0 && (
         <span className="route-line" aria-hidden="true">
           {route.map((p, i) => (

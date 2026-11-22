@@ -9,6 +9,7 @@ vi.mock("../../bindings", () => ({
     changePassphrase: (c: string, n: string) => change(c, n),
     passphraseAgeDays: () => age(),
     twoStepStatus: async () => ({ on: false, set_up_at: null }),
+    commitSigning: async () => ({ algorithm: "ed25519", fingerprint: "SHA256:x", vaults: [] }),
   },
 }));
 import { useUi } from "../../state/ui";

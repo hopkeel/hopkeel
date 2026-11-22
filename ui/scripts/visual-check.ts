@@ -252,6 +252,11 @@ const SCENES: [string, number, number, string?][] = [
   // Task 17 (M3Summaries A–B): the notification panel after a sync (one row per change group, the security-relevant
   // count in amber) and Vault › Activity deep-linked to a group.
   ...["summary-notices", "summary-activity"].map((s): [string, number, number] => [s, 1400, 820]),
+  // Task 19 (M3Signing): prod-db's shield with its tooltip open (pointer over it), a session tab's route card with the
+  // unverified line, and Settings › Security › Commit signing.
+  ["signing-badge", 1400, 820, "pointer:.ht-unv"],
+  ["signing-route", 1400, 820, "pointer:.tab-wrap[data-active=true] [role=tab]"],
+  ["signing-security", 1400, 820],
 ];
 
 /** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */

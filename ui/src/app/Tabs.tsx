@@ -95,7 +95,8 @@ export function Tabs({
   // Fixed position from the tab's rect: the scrolling tablist would clip an absolute child.
   const show = (id: string, el: Element | null) => {
     const r = el?.getBoundingClientRect();
-    if (r) setPeek({ id, top: r.bottom + 4, left: r.left });
+    // Whole pixels: a tab after a fractional-width one starts off the pixel grid.
+    if (r) setPeek({ id, top: Math.round(r.bottom + 4), left: Math.round(r.left) });
   };
   const hide = () => setPeek(null);
   // Esc dismisses the card wherever focus is, including when the mouse opened it (WCAG 1.4.13).

@@ -254,3 +254,16 @@ it("the_recovered_device_names_why_it_refuses_an_unrelated_history", () => {
   expect(n?.title).toContain("the remote holds an unrelated history");
   expect(n?.actions.map((a) => a.label)).toEqual(["What now?"]);
 });
+
+it("host badges reload while changes wait for review and when they stop, though nothing was applied", () => {
+  const list = vi.mocked(commands.listHosts);
+  onSyncEvent(ev({ state: { type: "UpToDate" } }));
+  expect(list).not.toHaveBeenCalled();
+  onSyncEvent(ev({ state: { type: "WaitingForReview", unverified: 1 } }));
+  expect(list).toHaveBeenCalledTimes(1);
+  // Accepted (or endorsed) elsewhere: nothing waits any more, so the badge goes.
+  onSyncEvent(ev({ state: { type: "UpToDate" } }));
+  expect(list).toHaveBeenCalledTimes(2);
+  onSyncEvent(ev({ state: { type: "UpToDate" } }));
+  expect(list).toHaveBeenCalledTimes(2);
+});

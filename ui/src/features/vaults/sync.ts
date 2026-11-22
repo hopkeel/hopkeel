@@ -62,7 +62,11 @@ const MAX_GROUP_NOTICES = 5;
  * is never a notice. */
 export function onSyncEvent(ev: SyncEvent) {
   const id = ev.vault_id;
-  const name = useHosts.getState().vaults.find((v) => v.id === id)?.name ?? "the vault";
+  const before = useHosts.getState().vaults.find((v) => v.id === id);
+  const name = before?.name ?? "the vault";
+  // Host badges follow what waits for review (M3Signing): a round that only fetches applies nothing, so reload hosts
+  // while anything waits or just stopped waiting, as well as after applied changes.
+  const reviewMoved = before?.state?.type === "WaitingForReview" || ev.state.type === "WaitingForReview";
   useHosts.setState((s) => ({
     vaults: s.vaults.map((v) => (v.id === id ? { ...v, state: ev.state, attention: ev.attention } : v)),
   }));
@@ -171,7 +175,7 @@ export function onSyncEvent(ev: SyncEvent) {
       actions: [],
     });
   }
-  if (ev.applied > 0) void useHosts.getState().refresh();
+  if (ev.applied > 0 || reviewMoved) void useHosts.getState().refresh();
 }
 
 function isSyncEvent(p: unknown): p is SyncEvent {

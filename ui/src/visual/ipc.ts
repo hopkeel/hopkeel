@@ -2,6 +2,7 @@
 import { DV, NONE, ONE_ADMIN, RECOVERED_TEAM, deviceResult } from "./devicesIpc";
 import { nearbyResult } from "./nearbyIpc";
 import { REVIEW, SUMMARY, reviewResult } from "./reviewIpc";
+import { signingResult } from "./signingIpc";
 import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { HostSummary, LocalInfo, RemoteEntryDto, TunnelDto } from "../bindings";
@@ -59,6 +60,8 @@ const host = (h: Partial<HostSummary> & Pick<HostSummary, "id" | "label" | "host
   vault_id: "v",
   totp: false,
   startup_snippet: null,
+  unverified_change: null,
+  unverified_waiting: 0,
   username: null,
   identity: null,
   auth: null,
@@ -199,6 +202,8 @@ const TOTP_RESULTS: Record<string, unknown> = {
     jump: null,
     env: {},
     startup_snippet: null,
+    unverified_change: null,
+    unverified_waiting: 0,
     tags: ["postgres", "eu-west", "prod"],
     terminal: null,
   },
@@ -501,6 +506,8 @@ const M2_RESULTS: Record<string, unknown> = {
     jump: null,
     env: null,
     startup_snippet: null,
+    unverified_change: null,
+    unverified_waiting: 0,
     terminal: null,
   },
   list_tunnels: TUNNELS.map((t) => ({
@@ -913,6 +920,8 @@ mockIPC(
     if (nb !== NONE) return nb;
     const rv = reviewResult(cmd);
     if (rv !== NONE) return rv;
+    const sg = signingResult(cmd);
+    if (sg !== NONE) return sg;
     const dv = deviceResult(cmd);
     if (dv !== NONE) return dv;
     if (ONE_ADMIN && cmd === "list_members") {
@@ -1031,6 +1040,8 @@ mockIPC(
         jump: null,
         env: null,
         startup_snippet: null,
+        unverified_change: null,
+        unverified_waiting: 0,
         terminal: null,
       };
     }

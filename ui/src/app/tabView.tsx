@@ -10,7 +10,7 @@ import { useHosts } from "../state/hosts";
 import { useBroadcast } from "../features/panes/Broadcast";
 import { useFocused } from "../features/panes/panes";
 import { isTabPinned, useSessions } from "../state/sessions";
-import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle } from "./tabInfo";
+import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle, useUnverified } from "./tabInfo";
 
 /** What a tab shows, for its tab in the strip and its row in the "+N" menu. */
 export type TabFaceProps = {
@@ -70,6 +70,7 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
     return host ? envTag(host.tags) : null;
   });
   const cached = useHostOs(hostId);
+  const unverified = useUnverified(hostId) > 0;
   const localOs = useLocalInfo((x) => x.info?.os ?? null);
   if (!s) return null;
   const st = sessionStatus(s);
@@ -99,8 +100,10 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
     name:
       osText || program
         ? [pinned && "Pinned", s.title, program, osText, state.toLowerCase(), env].filter(Boolean).join(", ") +
-          (broadcast ? ", broadcast on" : "")
-        : [pinned && "Pinned", state, s.title, env, broadcast && "Broadcast"].filter(Boolean).join(" "),
+          (broadcast ? ", broadcast on" : "") +
+          (unverified ? ", unverified change waiting" : "")
+        : [pinned && "Pinned", state, s.title, env, broadcast && "Broadcast"].filter(Boolean).join(" ") +
+          (unverified ? ", unverified change waiting" : ""),
   };
 }
 

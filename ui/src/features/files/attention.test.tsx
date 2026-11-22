@@ -51,6 +51,8 @@ const HOST = {
   vault_id: "v",
   totp: false,
   startup_snippet: null,
+  unverified_change: null,
+  unverified_waiting: 0,
   username: "deploy",
   identity: null,
   auth: null,

@@ -9,6 +9,7 @@ import { ACTIVITY_LINK } from "./reviewIpc";
 import { onReencrypt } from "../features/vaults/members/reencrypt";
 import type { JoinEvent, ReencryptEvent } from "../bindings";
 import { useUi } from "../state/ui";
+import { useSessions } from "../state/sessions";
 import { onJoin } from "../features/vaults/join/JoinHost";
 import { openJoin } from "../features/vaults/join/JoinVault";
 import { VISUAL_INVITE_TEXT } from "./ipc";
@@ -454,7 +455,44 @@ function shareScene(): Scene {
   };
 }
 
+/** Task 19 (M3Signing): prod-db's shield with its tooltip open, a session tab's route card with the
+ * unverified line, and Settings › Security › Commit signing. */
+function signing(scene: string): Scene {
+  if (scene === "signing-route")
+    return {
+      focus: null,
+      after: (ready) => {
+        const s = useSessions.getState();
+        const id = s.open({ hostId: "h-prod-db" }, "prod-db");
+        s.markUp(id, "b-sig");
+        // The check moves a real pointer over the active tab: its route card opens on hover.
+        when<HTMLElement>(`[id="tab-${id}"]`, (t) => (t.click(), settled(ready)));
+      },
+    };
+  if (scene === "signing-security")
+    return {
+      focus: null,
+      after: (ready) => {
+        useUi.getState().openTool("tool:settings");
+        when<HTMLButtonElement>(
+          ".set-nav-item",
+          (b) => {
+            b.click();
+            when<HTMLElement>(".cs-fp", (fp) => (fp.scrollIntoView({ block: "center" }), settled(ready)));
+          },
+          text("Security"),
+        );
+      },
+    };
+  return {
+    focus: null,
+    // The check moves a real pointer over the shield: its tooltip opens on hover (and on keyboard focus).
+    after: (ready) => when(".ht-unv", () => settled(ready)),
+  };
+}
+
 export function vaultScene(scene: string): Scene | null {
+  if (scene.startsWith("signing-")) return signing(scene);
   if (scene.startsWith("members-")) return membersScene(scene);
   if (scene.startsWith("join-")) return joinScene(scene);
   if (scene.startsWith("approve-")) return approveScene(scene);

@@ -14,6 +14,8 @@ const h = (id: string, tags: string[], folder: string[] = ["prod"], label = id):
   vault_id: "v",
   totp: false,
   startup_snippet: null,
+  unverified_change: null,
+  unverified_waiting: 0,
   username: null,
   identity: null,
   auth: null,
