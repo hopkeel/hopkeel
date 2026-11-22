@@ -182,7 +182,8 @@ export function FolderTree({
   }
 
   function item(s: Sel, label: ReactNode, opts: { count?: number; level?: number; drop?: string[]; node?: Node } = {}) {
-    // A team vault's folders take menu actions but not drops or the clipboard (moves stay inside the personal vault).
+    // A team vault's folders take menu actions but not drops (moves stay inside the personal vault); the clipboard
+    // marks there, and pastes from another vault through the confirm (owner R3).
     const tv = s.kind === "folder" ? s.vault : undefined;
     const k = selKey(s);
     const n = opts.node;
@@ -266,12 +267,12 @@ export function FolderTree({
           } else if (n && act && e.key === "Delete") {
             e.preventDefault();
             act.onDelete(n.path, tv);
-          } else if (drop && clip && key) {
+          } else if (menuDrop && clip && key) {
             e.preventDefault();
-            const marked = { hosts: [], folders: [drop] };
-            if (key === "v") void clip.paste(drop);
+            const marked = { hosts: [], folders: [menuDrop] };
+            if (key === "v") void clip.paste(menuDrop);
             // The top level itself can't be cut or copied.
-            else if (drop.length) (key === "x" ? clip.cut : clip.copy)(marked);
+            else if (menuDrop.length) (key === "x" ? clip.cut : clip.copy)(marked);
           } else if (clip && key === "v") {
             // Not a folder (Recent, Connected, a view): nothing to paste into, so the top level (P81).
             e.preventDefault();
@@ -441,7 +442,7 @@ export function FolderTree({
       {act && (
         <ItemMenu
           m={menu}
-          items={treeItems(menuPath, act, menuVault ? undefined : clip, menuVault)}
+          items={treeItems(menuPath, act, clip, menuVault)}
           menuLabel={menuPath.length ? `Actions for folder ${menuPath.join("/")}` : "Folder actions"}
         />
       )}

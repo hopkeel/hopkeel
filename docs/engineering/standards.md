@@ -568,10 +568,14 @@ A suppression uses the directive syntax and always carries a reason after `--`:
     `aria-describedby` (ruling P88; WebKit shows no tooltip on a disabled item), or as a tooltip
     where the item stays hoverable.
   - **Clipboard.** Where items can be moved or duplicated (hosts, folders, snippets, files), Cut,
-    Copy and Paste work file-explorer style, with Cmd/Ctrl+X/C/V, instead of a "Move to…" dialog.
-    A cut item looks dimmed until it is pasted or Esc cancels. A pasted copy gets new ids and its own
-    re-sealed secrets, but its jump hosts, identity and snippets still point at the originals (shared
-    references, not copies).
+    Copy and Paste work file-explorer style, with Cmd/Ctrl+X/C/V. A cut item looks dimmed until it is
+    pasted or Esc cancels. A pasted copy gets new ids and its own re-sealed secrets, but its jump
+    hosts, identity and snippets still point at the originals (shared references, not copies).
+    **Between vaults** (owner R3, board OwnerCopyMove), hosts and folders also have Copy to… and
+    Move to… after the clipboard items, which open a destination picker and then a confirm; a Paste
+    in another vault opens that same confirm pre-filled (Cut = Move, Copy = Copy), never a silent
+    paste. Inside a team vault there is no Paste of its own items (no moves there); drags never
+    cross vaults.
   - **One list.** A surface's ⋯ menu and its context menu render from one item list
     (`ui/src/app/ItemMenu.tsx`: `useItemMenu` + `ItemMenu`, through the one-menu registry); never a
     second array of the same items.

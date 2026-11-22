@@ -18,7 +18,8 @@ import { Rail } from "../rail/Rail";
 import { Confirm, Modal, SavedIn } from "./common";
 import { dropOn, FolderTree, selKey, type ExtraFolder, type Sel } from "./FolderTree";
 import { hostsMayLand, renameFolderTo, takesDrops, within } from "./moves";
-import { useClipActions, useHostClipboard } from "./clipboard";
+import { useClipActions, useHostClipboard, type CopyMove } from "./clipboard";
+import { CopyMoveDialog, CopyMoveResult, type CopyMoveDone } from "./CopyMoveDialog";
 import { splitPath } from "./HostEditor";
 import { useFolderNameCheck } from "./useFolderNameCheck";
 import { HostTable } from "./HostTable";
@@ -161,12 +162,13 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const [extraFolders, setExtraFolders] = useState<ExtraFolder[]>([]);
   const create = useCreateVault();
   const teams = useMemo(() => teamIds(vaults), [vaults]);
-  // The personal tree's hosts: the clipboard and its folder list stay inside the personal vault.
-  const personalHosts = useMemo(() => hosts.filter((h) => !teams.has(h.vault_id)), [hosts, teams]);
   const [picked, setPicked] = useState<{ sel: readonly string[]; current: string | null }>({ sel: [], current: null });
   const [dlg, setDlg] = useState<Dlg | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  // Copy to… / Move to… or a Paste in another vault (owner R3), and its outcome line, kept until dismissed.
+  const [copyMove, setCopyMove] = useState<CopyMove | null>(null);
+  const [moved, setMoved] = useState<CopyMoveDone | null>(null);
   // The folder opened from a folder row of the list: its listing takes focus (the row that had it is gone).
   const [focusIn, setFocusIn] = useState<string | null>(null);
   const dragging = useHosts((s) => s.dragging);
@@ -278,14 +280,18 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   useEffect(() => {
     pathNow.current = path;
   }, [path]);
-  const allFolders = [
-    ...new Set([
-      ...personalHosts.map((h) => h.folder.join("/")),
-      ...extraFolders.filter((f) => !f.vault).map((f) => f.path.join("/")),
-    ]),
-  ]
-    .filter(Boolean)
-    .sort();
+  // Every folder of vault `id` (the personal one or a team), as "a/b" paths, for the clipboard.
+  const foldersOf = (id: string) => {
+    const team = teams.has(id) ? id : undefined;
+    return [
+      ...new Set([
+        ...hosts.filter((h) => inVault(h, team, teams)).map((h) => h.folder.join("/")),
+        ...extraFolders.filter((f) => f.vault === team).map((f) => f.path.join("/")),
+      ]),
+    ]
+      .filter(Boolean)
+      .sort();
+  };
   const title =
     sel.kind === "recent"
       ? "Recent"
@@ -311,13 +317,22 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     );
   }
 
-  const clip = useHostClipboard({ hosts, folders: allFolders, follow, onError: setErr, onNotice: setNotice });
+  const clip = useHostClipboard({
+    hosts,
+    here: nav ?? vault?.id ?? null,
+    personal: vault?.id ?? null,
+    foldersOf,
+    follow,
+    onError: setErr,
+    onNotice: setNotice,
+    onCopyMove: setCopyMove,
+  });
   // The palette's Cut / Copy take the checked hosts, else the current row, else the folder open in the tab.
   const marked = picked.sel.length
     ? { hosts: picked.sel, folders: [] }
     : picked.current
       ? { hosts: [picked.current], folders: [] }
-      : path.length && !curVault
+      : path.length
         ? { hosts: [], folders: [path] }
         : null;
   useClipActions(clip, marked, path);
@@ -327,7 +342,6 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     onDelete: (folder, v) => setDlg({ k: "delfolder", path: folder, vault: v }),
   };
   // The open folder's subfolders head the list (folders first, as a file manager), while no filter narrows it.
-  const subClip = curVault ? undefined : clip;
   const subs: SubFolders | undefined =
     sel.kind === "folder" && !filter.trim()
       ? {
@@ -350,11 +364,11 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
                 onRename: () => {},
                 onDelete: (folder, v) => setDlg({ k: "delfolder", path: folder, vault: v, fromList: true }),
               },
-              subClip,
+              clip,
               curVault,
             ).filter((i) => i.id !== "rename"),
-          isCut: (name) => !!subClip?.isCut({ folder: [...path, name] }),
-          clearCut: subClip?.clip ? subClip.clear : undefined,
+          isCut: (name) => !!clip.isCut({ folder: [...path, name] }),
+          clearCut: clip.clip ? clip.clear : undefined,
           drop: takesDrops(curVault) ? async (name) => setNotice(await dropOn([...path, name], curVault)) : undefined,
           dropOk: dragging.length > 0 && hostsMayLand(dragging, curVault),
         }
@@ -473,6 +487,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
             {notice} <IconButton icon="close" label="Dismiss notice" onClick={() => setNotice(null)} />
           </p>
         )}
+        {moved && <CopyMoveResult done={moved} onDismiss={() => setMoved(null)} />}
         <HostTable
           hosts={listed}
           // This device is fixed on top of the whole list (the vault root), filtered or not.
@@ -499,6 +514,30 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         </p>
       </main>
       <Rail tabId="hosts" hostId={railIds.length === 1 ? (railIds[0] ?? null) : null} />
+      {copyMove && (
+        <CopyMoveDialog
+          req={copyMove}
+          onClose={() => setCopyMove(null)}
+          onSameVault={(mode, to) =>
+            void clip.pasteIn(
+              {
+                hosts: copyMove.hosts,
+                folders: copyMove.folders,
+                mode: mode === "move" ? "cut" : "copy",
+                vault: copyMove.from,
+              },
+              to,
+            )
+          }
+          onDone={(d) => {
+            setCopyMove(null);
+            setMoved(d);
+            // A cut that landed is done; a copy stays on the clipboard to paste again.
+            if (d.mode === "move") clip.clear();
+            void refresh();
+          }}
+        />
+      )}
 
       {dlg?.k === "view" && (
         <ViewEditor

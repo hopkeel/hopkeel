@@ -17,7 +17,7 @@ import { openRunDialog } from "../snippets/runs";
 import { Icon, IconButton } from "../../app/icons";
 import { InfoTip } from "../../app/InfoTip";
 import { useConflicts } from "../vaults/conflicts/store";
-import { CUT_DESC, clipItems, clipKey, pasteShown, type HostClipboard } from "./clipboard";
+import { CUT_DESC, clipItems, clipKey, type HostClipboard } from "./clipboard";
 import { FolderRow, type SubFolders } from "./FolderRow";
 
 type Props = {
@@ -325,9 +325,8 @@ export function HostTable(p: Props) {
             what: many ? `${sel.size} hosts` : undefined,
             onCut: () => clip.cut({ hosts: picked(h.id), folders: [] }),
             onCopy: () => clip.copy({ hosts: picked(h.id), folders: [] }),
-            onPaste: pasteShown(clip.clip, { folder: h.folder, host: h.id })
-              ? () => void clip.paste(h.folder)
-              : undefined,
+            onPaste: clip.canPaste({ folder: h.folder, host: h.id }) ? () => void clip.paste(h.folder) : undefined,
+            onSend: (mode) => clip.send(mode, { hosts: picked(h.id), folders: [] }),
           })
         : []),
       { id: "files", label: "Browse files", onClick: () => browseFiles(h.id, h.label) },

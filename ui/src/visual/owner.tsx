@@ -140,8 +140,78 @@ function r2Scene(scene: string): Scene {
   };
 }
 
+/** Runs `then` once `find` finds something (a tree folder or a menu item by its text). */
+function whenFound<T extends Element>(what: string, find: () => T | null | undefined, then: (el: T) => void): void {
+  const el = find();
+  if (el) return then(el);
+  waiting(what);
+  requestAnimationFrame(() => whenFound(what, find, then));
+}
+const byText = <T extends HTMLElement>(sel: string, text: string) =>
+  // A tree item starts with its caret (▸) and icon: the name is the first letters.
+  [...document.querySelectorAll<T>(sel)].find((e) => e.textContent?.replace(/^[^\p{L}]+/u, "").startsWith(text));
+
+/** Owner R3 (OwnerCopyMove), Personal in view: A Personal's prod/ menu, B the picker on Platform team › prod, C the
+ * confirm with the jump host ticked, D1 the result line, D2 Ready to send in the team vault, E a refusal in the picker,
+ * F the confirm with an identity still used here. */
+function r3Scene(scene: string): Scene {
+  const menu = (then: () => void) =>
+    loaded(() =>
+      whenFound(
+        "Personal's prod folder",
+        () => byText<HTMLElement>(".tree [role=treeitem]", "prod"),
+        (prod) => {
+          const r = prod.getBoundingClientRect();
+          const at = { clientX: r.left + 40, clientY: r.top + r.height / 2 };
+          prod.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, ...at }));
+          when(".menu[data-open]", then);
+        },
+      ),
+    );
+  const picker = (then: () => void) =>
+    menu(() =>
+      whenFound(
+        "Move to…",
+        () => byText<HTMLElement>(".menu [role=menuitem]", "Move to…"),
+        (item) => {
+          item.click();
+          when<HTMLInputElement>('.cm-dests input[aria-label="Platform team › prod"]', (r) => {
+            r.click();
+            when(".cm-dest[data-on=true]", then);
+          });
+        },
+      ),
+    );
+  const next = (sel: string, then: () => void) =>
+    when<HTMLButtonElement>(".dlg .dlg-actions .btn-primary:not(:disabled)", (b) => {
+      b.click();
+      when(sel, then);
+    });
+  return {
+    focus: null,
+    after: (ready) => {
+      if (scene === "owner-r3-a") return menu(() => settled(ready));
+      if (scene === "owner-r3-b") return picker(() => settled(ready));
+      if (scene === "owner-r3-e") return picker(() => next(".dlg [role=alert]", () => settled(ready)));
+      if (scene === "owner-r3-c" || scene === "owner-r3-f")
+        return picker(() => next(".cm-also input:checked", () => settled(ready)));
+      return picker(() =>
+        next(".cm-also input:checked", () =>
+          next(".cm-done", () => {
+            if (scene === "owner-r3-d1") return settled(ready);
+            showVault("t1");
+            openSendSheet("t1");
+            return when(".rs-row", () => settled(ready));
+          }),
+        ),
+      );
+    },
+  };
+}
+
 export function ownerScene(scene: string): Scene | null {
   if (scene.startsWith("owner-r2-")) return r2Scene(scene);
+  if (scene.startsWith("owner-r3-")) return r3Scene(scene);
   if (!scene.startsWith("owner-")) return null;
   const left = scene.startsWith("owner-left");
   useSettings.setState({

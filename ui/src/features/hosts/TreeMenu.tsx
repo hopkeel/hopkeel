@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import type { MenuItem } from "../../app/ItemMenu";
-import { clipItems, pasteShown, type HostClipboard } from "./clipboard";
+import { clipItems, type HostClipboard } from "./clipboard";
 import { useFolderNameCheck } from "./useFolderNameCheck";
 
 /** What the folder tree's menu can do; the Hosts tab owns the dialogs and the editor. */
@@ -15,7 +15,8 @@ export type FolderActions = {
 
 /**
  * The folder tree's item list at `path` (`[]`: All hosts or the blank area, the top level): New folder… inside it,
- * Rename, Cut, Copy, Folder settings… and Delete… on a folder, and Paste wherever a paste could work (P81).
+ * Rename, Cut, Copy, Copy to…, Move to…, Folder settings… and Delete… on a folder, and Paste wherever a paste could
+ * work (P81).
  */
 export function treeItems(path: string[], act: FolderActions, clip?: HostClipboard, vault?: string): MenuItem[] {
   const folder = path.length > 0;
@@ -29,7 +30,8 @@ export function treeItems(path: string[], act: FolderActions, clip?: HostClipboa
       ? clipItems({
           onCut: folder ? () => clip.cut(sel) : undefined,
           onCopy: folder ? () => clip.copy(sel) : undefined,
-          onPaste: pasteShown(clip.clip, { folder: path }) ? () => void clip.paste(path) : undefined,
+          onPaste: clip.canPaste({ folder: path }) ? () => void clip.paste(path) : undefined,
+          onSend: folder ? (mode) => clip.send(mode, sel) : undefined,
         })
       : []),
     ...(folder

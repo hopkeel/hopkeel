@@ -220,12 +220,11 @@ const press = (el: HTMLElement, keys: string) => {
   return userEvent.keyboard(keys);
 };
 
-it("no Move folder… or Move to… remains", async () => {
+// Owner R3 brought Move to… back as the picker between vaults (board OwnerCopyMove); no Move folder… button.
+it("no Move folder… button remains", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   fireEvent.click(await screen.findByRole("treeitem", { name: /^staging/ }));
   expect(screen.queryByRole("button", { name: "Move folder…" })).toBeNull();
-  fireEvent.contextMenu(await screen.findByRole("row", { name: /^web\b/ }));
-  expect(await menuItems()).not.toContain("Move to…");
 });
 
 it("a folder's menu has Cut and Copy; Paste appears only once something is marked, never on the cut folder", async () => {
@@ -237,6 +236,8 @@ it("a folder's menu has Cut and Copy; Paste appears only once something is marke
     "RenameF2",
     "CutCtrl+X",
     "CopyCtrl+C",
+    "Copy to…",
+    "Move to…",
     "Folder settings…",
     "Delete…Del",
   ]);
@@ -252,6 +253,8 @@ it("a folder's menu has Cut and Copy; Paste appears only once something is marke
     "RenameF2",
     "CutCtrl+X",
     "CopyCtrl+C",
+    "Copy to…",
+    "Move to…",
     "Folder settings…",
     "Delete…Del",
   ]);
@@ -264,6 +267,8 @@ it("a folder's menu has Cut and Copy; Paste appears only once something is marke
     "CutCtrl+X",
     "CopyCtrl+C",
     "PasteCtrl+V",
+    "Copy to…",
+    "Move to…",
     "Folder settings…",
     "Delete…Del",
   ]);
@@ -608,6 +613,8 @@ it("a host row's context menu has the ⋯ menu's items; Delete… asks, and Del 
     "Duplicate",
     "CutCtrl+X",
     "CopyCtrl+C",
+    "Copy to…",
+    "Move to…",
     "Browse files",
     "Copy link",
     "Delete…Del",
@@ -866,6 +873,8 @@ it("folder rows: their menu is the tree's, and its keys (Del, cut, copy, Esc) wo
       "New folder…",
       "CutCtrl+X",
       "CopyCtrl+C",
+      "Copy to…",
+      "Move to…",
       "Folder settings…",
       "Delete…Del",
     ]);

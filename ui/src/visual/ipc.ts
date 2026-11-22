@@ -612,6 +612,21 @@ const CONFLICT = SCENE.startsWith("sync-conflict-");
 // Owner R2 (OwnerVaultFocus): Ready to send, the admin-only rule, the credential-helper sign-in.
 const R2 = SCENE.startsWith("owner-r2-");
 const R2_RULE = R2 && (SCENE.endsWith("-member") || SCENE === "owner-r2-settings");
+// Owner R3 (OwnerCopyMove): copy and move between vaults; the team vault gets a view-only staging/.
+const R3 = SCENE.startsWith("owner-r3-");
+/** What a move of Personal's prod/ into Platform team › prod would bring (the preview and the move alike). */
+const r3Copy = (alsoCopy: readonly string[]) => ({
+  hosts: 3 + alsoCopy.length,
+  identities: 1,
+  keys: 1,
+  secrets: 2,
+  not_copied: alsoCopy.length ? [] : [{ kind: "JumpHost", id: "h-bastion", label: "bastion-eu" }],
+  reused: [],
+  readers: [],
+  still_used: SCENE === "owner-r3-f" ? ["identity prod-deploy: copied, still used by 1 host here"] : [],
+  kept: null,
+  encrypted_for: ["Priya", "Marco", "Ben"],
+});
 const SYNC_NOW = SYNC_AT[SYNC_FOR[SCENE] ?? SCENE.slice(5)] ?? SYNC_AT.uptodate;
 const TEAM = {
   id: "t1",
@@ -629,7 +644,7 @@ const TEAM = {
       : SCENE === "join-declined"
         ? "declined"
         : null,
-  ready_to_send: SCENE === "owner-r2-ready" ? 2 : 0,
+  ready_to_send: SCENE === "owner-r2-ready" ? 2 : SCENE === "owner-r3-d1" || SCENE === "owner-r3-d2" ? 1 : 0,
   admin_only_secrets: R2_RULE,
   helper_sign_in: SCENE === "owner-r2-helper",
   ...(SCENE === "recovered-team" ? RECOVERED_TEAM : {}),
@@ -766,10 +781,18 @@ const V_RESULTS: Record<string, unknown> = {
     },
     TEAM,
   ],
-  ready_to_send: [
-    { id: "a".repeat(40), text: "You added key ARIA-GPU-Deploy", detail: null },
-    { id: "b".repeat(40), text: "You added host ARIA-PROD-MI300x8-1536GB-ATL1", detail: "address 198.51.100.140" },
-  ],
+  ready_to_send: R3
+    ? [
+        {
+          id: "c".repeat(40),
+          text: "You added 3 hosts, identity prod-deploy and key prod-deploy",
+          detail: "hosts prod-db, prod-db-replica, staging-web · 2 secrets",
+        },
+      ]
+    : [
+        { id: "a".repeat(40), text: "You added key ARIA-GPU-Deploy", detail: null },
+        { id: "b".repeat(40), text: "You added host ARIA-PROD-MI300x8-1536GB-ATL1", detail: "address 198.51.100.140" },
+      ],
   first_secret: { vault: "Platform team", names: ["Priya", "Marco", "Ben"] },
   list_snippets: [],
   list_hosts: [
@@ -783,6 +806,9 @@ const V_RESULTS: Record<string, unknown> = {
       username: "deploy",
     }),
     ...(CONFLICT ? CONFLICT_HOSTS : []),
+    ...(R3
+      ? [host({ id: "h-team-stg", label: "stage-1", hostname: "10.1.2.5", folder: ["staging"], vault_id: "t1" })]
+      : []),
   ],
   ...(CONFLICT ? CONFLICT_RESULTS : {}),
   list_identities: [
@@ -1003,6 +1029,19 @@ mockIPC(
         return SCENE === "join-mismatch"
           ? appError("PinMismatch", "this vault was not created by the admin who sent the invite")
           : TEAM;
+      if (R3 && (cmd === "check_write_into" || cmd === "copy_to_vault")) {
+        const a =
+          args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
+        if (cmd === "check_write_into")
+          return a.vaultId === "t1" && Array.isArray(a.path) && a.path.join("/") === "staging"
+            ? appError("Forbidden", "You can view staging but not edit it")
+            : null;
+        // E: the right to write into prod/ went away after it was chosen (a sync); refused before anything is written.
+        if (SCENE === "owner-r3-e")
+          return appError("Forbidden", "You can't add hosts to prod in Platform team. Only its editors can.");
+        const form = a.form && typeof a.form === "object" && "also_copy" in a.form ? a.form.also_copy : [];
+        return r3Copy(Array.isArray(form) ? form : []);
+      }
       if (cmd in M_RESULTS) return M_RESULTS[cmd];
       if (cmd in V_RESULTS) return V_RESULTS[cmd];
     }

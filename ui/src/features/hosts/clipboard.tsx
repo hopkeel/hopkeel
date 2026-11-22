@@ -3,12 +3,26 @@ import { commands, type HostSummary } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import type { MenuItem } from "../../app/ItemMenu";
 import { IS_MAC } from "../../app/platform";
-import { errText, personalVaultId, useHosts } from "../../state/hosts";
+import { errText, useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
-import { CROSS_VAULT, crossesVaults, moveFolderTo, moveHostsTo, within } from "./moves";
+import { moveFolderTo, moveHostsTo, within } from "./moves";
 
-/** File-explorer Cut / Copy / Paste of hosts and folders (P81, P82). */
-export type Clip = { mode: "cut" | "copy"; hosts: readonly string[]; folders: readonly (readonly string[])[] };
+/** File-explorer Cut / Copy / Paste of hosts and folders (P81, P82), marked in `vault` (the vault in view then). */
+export type Clip = {
+  mode: "cut" | "copy";
+  hosts: readonly string[];
+  folders: readonly (readonly string[])[];
+  vault: string;
+};
+/** A copy or move between vaults for the confirm (owner R3): what, from where, and where to when already known (a
+ * Paste); without `dest` the picker asks. */
+export type CopyMove = {
+  mode: "copy" | "move";
+  from: string;
+  hosts: readonly string[];
+  folders: readonly (readonly string[])[];
+  dest?: { vault: string; path: readonly string[] };
+};
 /** What a Paste lands on: a folder (the tree; [] is the top level) or a host row (into that host's folder). */
 export type PasteAt = { folder: readonly string[]; host?: string };
 
@@ -71,52 +85,78 @@ export function clipKey(e: KeyboardEvent): "x" | "c" | "v" | null {
  */
 export function useHostClipboard({
   hosts,
-  folders,
+  here,
+  personal,
+  foldersOf,
   follow,
   onError,
   onNotice,
+  onCopyMove,
 }: {
   hosts: readonly HostSummary[];
-  /** Every folder that exists, as "a/b" paths. */
-  folders: readonly string[];
+  /** The vault in view (one vault at a time): what is marked comes from it, a Paste lands in it. Null while unknown. */
+  here: string | null;
+  /** The personal vault's id: inside a team vault Paste stays out, as before (no moves there). */
+  personal: string | null;
+  /** Every folder that exists in vault `id`, as "a/b" paths. */
+  foldersOf: (id: string) => readonly string[];
   follow: (from: string[], to: string[]) => void;
   onError: (msg: string | null) => void;
   /** A move that worked but has something to say (a view still filters on the old path). */
   onNotice: (msg: string) => void;
+  /** Copy to… / Move to…, and a Paste in another vault: the confirm takes over (never a silent paste). */
+  onCopyMove: (req: CopyMove) => void;
 }) {
   const [clip, setClip] = useState<Clip | null>(null);
   const locks = useUi((s) => s.locks);
   const root = useHosts((s) => s.vault?.name) ?? "the top level";
-  // Adjusted during render, as the tab's selection is: a lock, or a marked item gone from the listing.
+  // Adjusted during render, as the tab's selection is: a lock, or a marked item gone from the listing. Switching the
+  // vault in view keeps it: a Paste in another vault opens the confirm.
   const [seenLocks, setSeenLocks] = useState(locks);
   const live =
     !clip ||
     (clip.hosts.every((id) => hosts.some((h) => h.id === id)) &&
-      clip.folders.every((f) => folders.some((x) => within(x.split("/"), [...f]))));
+      clip.folders.every((f) => foldersOf(clip.vault).some((x) => within(x.split("/"), [...f]))));
   if (seenLocks !== locks || !live) {
     setSeenLocks(locks);
     setClip(null);
   }
 
   const mark = (mode: Clip["mode"], sel: Pick<Clip, "hosts" | "folders">) => {
+    if (!here) return;
     onError(null);
-    setClip({ mode, ...sel });
+    setClip({ mode, ...sel, vault: here });
   };
 
   async function paste(target: readonly string[]) {
-    if (!clip) return;
-    const why = pasteRefusal(clip, target, folders, root);
+    if (!clip || !here) return;
+    if (clip.vault !== here) {
+      const { mode, hosts: h, folders: f, vault } = clip;
+      return onCopyMove({
+        mode: mode === "cut" ? "move" : "copy",
+        from: vault,
+        hosts: h,
+        folders: f,
+        dest: { vault: here, path: target },
+      });
+    }
+    // Inside a team vault there is no paste, as before (no moves there); the key does nothing.
+    if (here !== personal) return;
+    await pasteIn(clip, target);
+  }
+
+  /** Copies or moves `c` into folder `target` of its own vault (Paste, or the picker's same-vault choice). */
+  async function pasteIn(c: Clip, target: readonly string[]) {
+    const why = pasteRefusal(c, target, foldersOf(c.vault), root);
     if (why) return onError(why);
-    // Pastes land in the personal vault (team folders take no clipboard), so a team host is refused, copy or cut.
-    if (crossesVaults(clip.hosts)) return onError(CROSS_VAULT);
     onError(null);
     const to = [...target];
-    if (clip.mode === "copy") {
+    if (c.mode === "copy") {
       try {
         await commands.copyEntries(
-          personalVaultId(),
-          [...clip.hosts],
-          clip.folders.map((f) => [...f]),
+          c.vault,
+          [...c.hosts],
+          c.folders.map((f) => [...f]),
           to,
         );
       } catch (e) {
@@ -132,15 +172,16 @@ export function useHostClipboard({
     setClip(null);
     const msgs: string[] = [];
     const notes: string[] = [];
-    for (const f of clip.folders) {
+    for (const f of c.folders) {
       if (same(parent(f), to)) continue;
-      const r = await moveFolderTo([...f], to);
+      const r = await moveFolderTo([...f], to, c.vault);
       // With `to` the move worked, and its msg is a note; without it the msg is the failure.
       if (r.msg) (r.to ? notes : msgs).push(r.msg);
       if (r.to) follow([...f], r.to);
     }
-    if (clip.hosts.length) {
-      const r = await moveHostsTo([...clip.hosts], to);
+    if (c.hosts.length) {
+      // moveHostsTo names the personal vault by its absence.
+      const r = await moveHostsTo([...c.hosts], to, c.vault === personal ? undefined : c.vault);
       if (r) msgs.push(r);
     }
     onError(msgs.join(" ") || null);
@@ -153,6 +194,14 @@ export function useHostClipboard({
     cut: (sel: Pick<Clip, "hosts" | "folders">) => mark("cut", sel),
     copy: (sel: Pick<Clip, "hosts" | "folders">) => mark("copy", sel),
     paste,
+    pasteIn,
+    /** Whether Paste works at `at` in the vault in view: always across vaults (the confirm opens); inside the personal
+     * vault where `pasteShown` allows it; never inside a team vault (no moves there, as before). */
+    canPaste: (at: PasteAt) => !!clip && !!here && (clip.vault !== here || (here === personal && pasteShown(clip, at))),
+    /** Copy to… / Move to… for `sel`, marked in the vault in view: the picker asks where. */
+    send: (mode: CopyMove["mode"], sel: Pick<Clip, "hosts" | "folders">) => {
+      if (here) onCopyMove({ mode, from: here, ...sel });
+    },
     clear: () => setClip(null),
     isCut: (x: { host?: string; folder?: readonly string[] }) =>
       clip?.mode === "cut" &&
@@ -161,25 +210,35 @@ export function useHostClipboard({
 }
 export type HostClipboard = ReturnType<typeof useHostClipboard>;
 
-/** Cut, Copy and (where it can work) Paste, for a row's or a folder's item list. `what` names a multi-selection. */
+/** Cut, Copy, (where it can work) Paste, then Copy to… and Move to… (owner R3), for a row's or a folder's item list.
+ * `what` names a multi-selection. */
 export function clipItems({
   what,
   onCut,
   onCopy,
   onPaste,
+  onSend,
 }: {
   what?: string;
   onCut?: () => void;
   onCopy?: () => void;
   /** Left out when Paste can't work here. */
   onPaste?: () => void;
+  /** Copy to… / Move to…: the picker. */
+  onSend?: (mode: CopyMove["mode"]) => void;
 }): MenuItem[] {
   const item = (id: "x" | "c" | "v", label: string, onClick?: () => void): MenuItem[] =>
     onClick ? [{ id: `clip-${id}`, label, onClick, kbd: KEYS[id], keys: `${ARIA_MOD}+${id.toUpperCase()}` }] : [];
+  const send = (mode: CopyMove["mode"], verb: string): MenuItem[] =>
+    onSend
+      ? [{ id: `${mode}-to`, label: what ? `${verb} ${what} to…` : `${verb} to…`, onClick: () => onSend(mode) }]
+      : [];
   return [
     ...item("x", what ? `Cut ${what}` : "Cut", onCut),
     ...item("c", what ? `Copy ${what}` : "Copy", onCopy),
     ...item("v", "Paste", onPaste),
+    ...send("copy", "Copy"),
+    ...send("move", "Move"),
   ];
 }
 
@@ -198,7 +257,7 @@ export function useClipActions(clip: HostClipboard, marked: Pick<Clip, "hosts" |
     actions = {
       cut: marked ? () => clip.cut(marked) : undefined,
       copy: marked ? () => clip.copy(marked) : undefined,
-      paste: pasteShown(clip.clip, { folder: target }) ? () => void clip.paste(target) : undefined,
+      paste: clip.canPaste({ folder: target }) ? () => void clip.paste(target) : undefined,
     };
   });
   useEffect(

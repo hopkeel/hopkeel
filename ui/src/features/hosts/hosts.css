@@ -972,3 +972,121 @@ textarea {
   color: var(--warning);
   vertical-align: -4px;
 }
+
+/* Copy to… / Move to… (owner R3, board OwnerCopyMove): fill and spacing, no outlines. */
+.cm-mode {
+  display: inline-flex;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 6px;
+  background: var(--line);
+}
+.cm-mode button {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-dim);
+  font: inherit;
+  font-size: 12px;
+  cursor: pointer;
+}
+.cm-mode button[aria-pressed="true"] {
+  background: var(--surface);
+  color: var(--text);
+  font-weight: 600;
+}
+.cm-dests {
+  margin: 12px 0 0;
+  padding: 0;
+  border: 0;
+}
+.cm-dests ul {
+  max-height: 260px;
+  overflow: auto;
+  margin: 6px 0 0;
+  padding: 4px;
+  list-style: none;
+  border-radius: 8px;
+  background: var(--ground);
+}
+/* Outranks prompts.css's `.dlg label` (a column): the radio's row reads across. */
+.dlg .cm-dest label {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+  padding-right: 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+/* Chosen: fill and weight, never colour alone. */
+.dlg .cm-dest[data-on="true"] label {
+  background: var(--selected-bg);
+  font-weight: 600;
+}
+.dlg .cm-dest label:has(input:disabled) {
+  color: var(--text-dim);
+  cursor: default;
+}
+.dlg .cm-dest label:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: -2px;
+}
+.dlg .cm-dest input {
+  position: absolute;
+  opacity: 0;
+  width: 1px;
+  height: 1px;
+}
+.cm-why {
+  margin-left: auto;
+}
+.cm-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 10px;
+}
+.cm-items {
+  margin: 12px 0;
+  padding: 4px 12px;
+  list-style: none;
+  border-radius: 8px;
+  background: var(--ground);
+}
+.cm-items li {
+  display: flex;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 7px 0;
+}
+.dlg .cm-also {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 8px 0;
+}
+.cm-also input {
+  height: auto;
+  margin-top: 3px;
+  padding: 0;
+}
+.cm-sub {
+  display: block;
+}
+.cm-done {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--selected-bg);
+}
+.cm-done > span {
+  flex: 1;
+}

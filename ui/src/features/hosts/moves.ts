@@ -74,10 +74,9 @@ async function relocate(
 /** Whether `p` is `base` or inside it. */
 export const within = (p: string[], base: string[]) => base.every((x, i) => p[i] === x);
 
-/** Moves hosts into `target` (a drop or a Cut-paste); an editor open on one of them follows it (P83). A host already
- * there is left alone, so its editor is not told it moved. */
-/** No cross-vault move or copy in M3: a host's folder, secrets and references live in its own vault. */
-export const CROSS_VAULT = "Hosts can't move or be copied between vaults. Create the host again in the other vault.";
+/** A drag never crosses vaults (one vault is in view; a host's secrets and references live in its own vault): between
+ * vaults the confirm does it, from Copy to… / Move to… or a Paste (owner R3). */
+export const CROSS_VAULT = "Hosts aren't dragged between vaults. Use Copy to… or Move to…, or Cut and Paste.";
 
 /** Whether dragging or pasting `ids` into a folder of `targetVault` (absent: personal) would cross vaults. */
 export function crossesVaults(ids: readonly string[], targetVault?: string): boolean {
@@ -96,6 +95,8 @@ export const takesDrops = (vault?: string) => !vault;
 /** Whether host rows `ids` (being dragged; none for a folder drag) may land in a folder of `vault`. */
 export const hostsMayLand = (ids: readonly string[], vault?: string) => takesDrops(vault) && !crossesVaults(ids, vault);
 
+/** Moves hosts into `target` (a drop or a Cut-paste); an editor open on one of them follows it (P83). A host already
+ * there is left alone, so its editor is not told it moved. */
 export async function moveHostsTo(ids: string[], target: string[], targetVault?: string): Promise<string | null> {
   // move_host resolves the host's own vault, so a cross-vault move would commit the folder into the wrong repository.
   if (crossesVaults(ids, targetVault)) return CROSS_VAULT;

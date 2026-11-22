@@ -37,6 +37,19 @@ vi.mock("../../bindings", () => ({
     ]),
     moveHost: vi.fn(async () => null),
     copyEntries: vi.fn(async () => null),
+    checkWriteInto: vi.fn(async () => null),
+    copyToVault: vi.fn(async () => ({
+      hosts: 1,
+      identities: 0,
+      keys: 0,
+      secrets: 0,
+      not_copied: [],
+      reused: [],
+      readers: [],
+      still_used: [],
+      kept: null,
+      encrypted_for: [],
+    })),
     listViews: vi.fn(async () => []),
     recentHosts: vi.fn(async () => []),
     listIdentities: vi.fn(async () => []),
@@ -171,7 +184,7 @@ it("a team host dropped on a personal folder makes no moveHost call and says why
   expect(target.className).not.toContain("drop-target");
   fireEvent.drop(target);
   expect(
-    await screen.findByText(/Hosts can't move or be copied between vaults. Create the host again in the other vault./),
+    await screen.findByText("Hosts aren't dragged between vaults. Use Copy to… or Move to…, or Cut and Paste."),
   ).toBeInTheDocument();
   expect(commands.moveHost).not.toHaveBeenCalled();
 });
@@ -204,11 +217,11 @@ it("cut and paste of a team host into a personal folder is refused the same way"
     hosts: [host("h2", "team-db", "t1", ["prod"])] as never,
     vaults: [{ ...TEAM, id: "p", role: "owner" }, TEAM] as never,
   });
-  expect(await moveHostsTo(["h2"], ["lab"])).toMatch(/can't move or be copied between vaults/);
+  expect(await moveHostsTo(["h2"], ["lab"])).toMatch(/aren't dragged between vaults/);
   expect(commands.moveHost).not.toHaveBeenCalled();
 });
 
-it("copying a team host and pasting into a personal folder makes no copyEntries call and says why", async () => {
+it("copying a team host and pasting into a personal folder opens the copy confirm, never copyEntries", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   fireEvent.click(await teamAll());
   const row = await screen.findByRole("row", { name: /^team-db\b/ });
@@ -218,9 +231,12 @@ it("copying a team host and pasting into a personal folder makes no copyEntries 
   const target = await screen.findByRole("treeitem", { name: /^lab/ });
   target.focus();
   await userEvent.keyboard("{Control>}v{/Control}");
-  expect(
-    await screen.findByText("Hosts can't move or be copied between vaults. Create the host again in the other vault."),
-  ).toBeInTheDocument();
+  // Owner R3: a Paste in another vault opens the confirm, pre-filled with Copy (never a silent paste).
+  expect(await screen.findByRole("dialog", { name: "Copy 1 host to Personal › lab?" })).toBeInTheDocument();
+  expect(commands.copyToVault).toHaveBeenCalledWith(
+    { from: "t1", hosts: ["h2"], folders: [], also_copy: [], to: "p", target: ["lab"] },
+    "preview_copy",
+  );
   expect(commands.copyEntries).not.toHaveBeenCalled();
 });
 

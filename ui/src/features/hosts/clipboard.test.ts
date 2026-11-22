@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { copiedText, pasteRefusal, pasteShown, type Clip } from "./clipboard";
 
-const cut = (folders: string[][], hosts: string[] = []): Clip => ({ mode: "cut", hosts, folders });
+const cut = (folders: string[][], hosts: string[] = []): Clip => ({ mode: "cut", hosts, folders, vault: "p" });
 
 it("Paste is hidden on the cut item, inside a marked folder and its hosts, and when nothing is marked", () => {
   const c = cut([["prod"]], []);
@@ -12,7 +12,9 @@ it("Paste is hidden on the cut item, inside a marked folder and its hosts, and w
   expect(pasteShown(c, { folder: ["production"] })).toBe(true);
   expect(pasteShown(c, { folder: [] })).toBe(true);
   expect(pasteShown(cut([], ["h1"]), { folder: ["prod"], host: "h1" })).toBe(false);
-  expect(pasteShown({ mode: "copy", hosts: ["h1"], folders: [] }, { folder: ["prod"], host: "h1" })).toBe(true);
+  expect(pasteShown({ mode: "copy", hosts: ["h1"], folders: [], vault: "p" }, { folder: ["prod"], host: "h1" })).toBe(
+    true,
+  );
 });
 
 it("refusals: into itself or below it; a cut folder onto a same-named one, the top level by the vault's name", () => {
@@ -29,13 +31,13 @@ it("refusals: into itself or below it; a cut folder onto a same-named one, the t
   // Its own parent is a no-op, not a clash; a copy takes a " (copy)" name instead.
   expect(pasteRefusal(cut([["staging", "databases"]]), ["staging"], folders, "personal")).toBeNull();
   expect(
-    pasteRefusal({ mode: "copy", hosts: [], folders: [["prod", "databases"]] }, ["staging"], folders, "p"),
+    pasteRefusal({ mode: "copy", hosts: [], folders: [["prod", "databases"]], vault: "p" }, ["staging"], folders, "p"),
   ).toBeNull();
 });
 
 it("the copied status counts folders and hosts", () => {
-  expect(copiedText({ mode: "copy", hosts: [], folders: [["a"]] })).toBe("1 folder copied");
-  expect(copiedText({ mode: "copy", hosts: ["a", "b", "c"], folders: [] })).toBe("3 hosts copied");
+  expect(copiedText({ mode: "copy", hosts: [], folders: [["a"]], vault: "p" })).toBe("1 folder copied");
+  expect(copiedText({ mode: "copy", hosts: ["a", "b", "c"], folders: [], vault: "p" })).toBe("3 hosts copied");
   expect(copiedText(cut([["a"]]))).toBe("");
 });
 
