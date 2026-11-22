@@ -18,7 +18,7 @@ use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
 mod copy;
-pub use copy::{copy_between, CopyOutcome, CopyPlan, CopySummary};
+pub use copy::{copy_between, CopyOutcome, CopyPlan, CopySummary, NotCopied, Selection};
 mod members;
 pub use members::{access_area, DeviceChange, DeviceReplacement};
 mod recovery;
@@ -260,6 +260,31 @@ impl<T: Entity> Store<T> {
             None => self.items.push((folder.clone(), e)),
         }
         Ok(changed)
+    }
+
+    /// The slug `put` gives a new entity labelled `label` in `folder`, also avoiding `taken` (paths
+    /// other new files of the same change will use); its path is added to `taken`. Set it on the
+    /// entity and `put` keeps it, so a change's paths are known before anything is written.
+    pub(super) fn plan_slug(
+        &self,
+        g: &Guard,
+        folder: &FolderPath,
+        label: &str,
+        taken: &mut std::collections::HashSet<PathBuf>,
+    ) -> Result<String> {
+        let base = slugify(label);
+        let mut slug = base.clone();
+        for n in 2.. {
+            let r = self.rel(folder, &slug);
+            if !g.occupied(&r) && !taken.contains(&r) {
+                break;
+            }
+            let head = base[..base.len().min(60)].trim_end_matches('-');
+            slug = format!("{head}-{n}");
+        }
+        validate_slug(&slug)?;
+        taken.insert(self.rel(folder, &slug));
+        Ok(slug)
     }
 
     pub(super) fn delete(&mut self, g: &Guard, id: EntityId) -> Result<Vec<PathBuf>> {
@@ -1472,8 +1497,18 @@ impl Vault {
         value: SecretString,
         recipients: &[age::x25519::Recipient],
     ) -> Result<(EntityId, Vec<PathBuf>)> {
-        self.guard.writable()?;
         let id = EntityId::new();
+        Ok((id, self.put_secret_as(id, value, recipients)?))
+    }
+
+    /// `put_secret` under an id chosen beforehand (a change whose paths are planned first).
+    pub(super) fn put_secret_as(
+        &mut self,
+        id: EntityId,
+        value: SecretString,
+        recipients: &[age::x25519::Recipient],
+    ) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
         let to = self.new_secret_keys(id, recipients)?;
         let keys: Vec<age::x25519::Recipient> = to.values().cloned().collect();
         let blob = crate::crypto::secrets::seal(
@@ -1483,8 +1518,7 @@ impl Vault {
         let rel = PathBuf::from(SECRETS_DIR).join(format!("{id}.age"));
         self.guard.write(&rel, blob)?;
         self.sealed.insert(id, to.into_keys().collect());
-        let paths = self.commit("secret", "add", vec![rel], Some(id.to_string()))?;
-        Ok((id, paths))
+        self.commit("secret", "add", vec![rel], Some(id.to_string()))
     }
 
     /// Remove `secrets/<id>.age` (already gone counts as removed). Git history keeps the
@@ -1879,7 +1913,12 @@ impl Vault {
         ks: &crate::crypto::KeyStore,
     ) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
-        let plan = self.plan_copy(self, hosts, folders, target, ks)?;
+        let sel = copy::Selection {
+            hosts,
+            folders,
+            also: &[],
+        };
+        let plan = self.plan_copy(self, &sel, target, ks)?;
         Ok(self.write_copy(plan)?.0)
     }
     /// Re-reads every entity from disk (after a move that touched files outside the usual puts,

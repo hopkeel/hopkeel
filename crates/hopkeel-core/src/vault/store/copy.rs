@@ -1,35 +1,101 @@
 //! Copying hosts and folders, inside one vault or into another (owner fix 2), and moving them
-//! between vaults. Everything is planned first, every secret decrypted, then written as one change.
-use std::collections::{BTreeMap, HashMap};
+//! between vaults. Everything is planned first (every secret decrypted, every path chosen, both
+//! vaults' write rules and re-seals judged in memory), then written as one change per vault.
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 
 use secrecy::SecretString;
+use serde::Serialize;
 
-use super::{check_copy_items, folder_label, prune_empty_dirs, under_any_case, Vault};
+use super::{
+    check_copy_items, folder_label, prune_empty_dirs, under_any_case, Entity, Store, Vault,
+};
 use crate::crypto::KeyStore;
 use crate::model::*;
+use crate::policy::{Level, Role};
 use crate::vault::paths::{folder_settings_file, SECRETS_DIR};
 use crate::{CoreError, Result};
+
+/// What to copy: `hosts` and `folders` (moved too, in a move) and `also`, hosts copied with them
+/// but never removed (a jump host the selection uses: "Also copy bastion-eu").
+#[derive(Debug, Clone, Copy)]
+pub struct Selection<'a> {
+    pub hosts: &'a [EntityId],
+    pub folders: &'a [FolderPath],
+    pub also: &'a [EntityId],
+}
+
+/// Something a cross-vault copy leaves out or changes, for the confirm and the outcome.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NotCopied {
+    /// A jump host outside the selection: the copies' reference to it is left out.
+    JumpHost { id: EntityId, label: String },
+    /// A known host left out: the target knows another key of that type for it
+    /// (`different_key`), or the copy goes from a team vault into the personal one, whose host
+    /// keys are trusted only from this device.
+    KnownHost {
+        host: String,
+        port: u16,
+        different_key: bool,
+    },
+    /// Settings the copies inherited from this folder, which is outside the selection.
+    InheritedSettings { folder: FolderPath },
+    /// A tunnel that started with its host: the copy does not (the original holds the port).
+    AutoStart { tunnel: String },
+}
+
+impl NotCopied {
+    /// One line for a person: "jump host bastion-eu".
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Self::JumpHost { label, .. } => format!("jump host {label}"),
+            Self::KnownHost {
+                host,
+                port,
+                different_key: true,
+            } => format!("known host {host}:{port} (the target has a different key for it)"),
+            Self::KnownHost { host, port, .. } => {
+                format!("known host {host}:{port} (connect once to trust its key here)")
+            }
+            Self::InheritedSettings { folder } => format!(
+                "settings inherited from folder {} (set them on the copy)",
+                folder_label(folder)
+            ),
+            Self::AutoStart { tunnel } => {
+                format!("tunnel {tunnel} won't start on its own (the original does)")
+            }
+        }
+    }
+}
 
 /// What a copy writes, for a confirm or an outcome: counts and labels, never a value.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CopySummary {
-    /// Hosts written (the selected ones and every one inside a selected folder).
+    /// Hosts written (the selected ones, every one inside a selected folder, and `also`).
     pub hosts: usize,
-    /// Identities copied anew (an equivalent one already in the target is reused, not counted).
+    /// Identities copied anew.
     pub identities: usize,
-    /// SSH keys copied anew (a key with the same public key in the target is reused).
+    /// SSH keys copied anew.
     pub keys: usize,
     /// Saved secrets sealed anew for the target's readers.
     pub secrets: usize,
-    /// What was left out, e.g. "jump host bastion-eu".
-    pub not_copied: Vec<String>,
+    /// What was left out or changed.
+    pub not_copied: Vec<NotCopied>,
+    /// What the target already had and the copies use instead: "identity ops-agent",
+    /// "snippet deploy", "known host gpu-1.example.com:22". Never anything carrying a secret.
+    pub reused: Vec<String>,
+    /// For each folder written, the people who will be able to read what lands there.
+    pub readers: Vec<(FolderPath, Vec<String>)>,
 }
 
 /// The result of [`copy_between`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CopyOutcome {
     pub summary: CopySummary,
+    /// A move: identities and keys copied but kept in the source because something there still
+    /// uses them ("identity db-admin: copied, still used by 2 hosts here").
+    pub still_used: Vec<String>,
     /// A move whose copy landed but whose originals could not be removed: why, in a sentence that
     /// says both. None for a copy, or a move that removed them.
     pub kept: Option<String>,
@@ -39,7 +105,6 @@ pub struct CopyOutcome {
 /// decrypted secrets, so it has no `Debug`; drop it once written.
 pub struct CopyPlan {
     to: EntityId,
-    cross: bool,
     msg: String,
     recipients: Vec<age::x25519::Recipient>,
     hosts: Vec<(FolderPath, Host)>,
@@ -49,7 +114,10 @@ pub struct CopyPlan {
     keys: Vec<SshKey>,
     snippets: Vec<Snippet>,
     known: Vec<KnownHostEntry>,
+    /// Under their new ids.
     secrets: Vec<(EntityId, SecretString)>,
+    /// Every file the copy writes (all new).
+    paths: Vec<PathBuf>,
     summary: CopySummary,
 }
 
@@ -61,17 +129,16 @@ impl CopyPlan {
     }
 }
 
-/// Copies `hosts` and `folders` from `src` into folder `target` of `dst` (see
-/// [`Vault::plan_copy`]); with `remove` it is a move: the originals are removed from `src`, as
-/// one change, only after `dst`'s change is made. Both vaults' write rules are checked before
-/// either is written: a move that `src`'s team would refuse, or that would leave a host in `src`
-/// jumping through a moved one, fails with nothing written. If removing the originals fails after
-/// the copy landed, the outcome says so in `kept` and they stay where they were.
+/// Copies `sel` from `src` into folder `target` of `dst` (see [`Vault::plan_copy`]); with
+/// `remove` it is a move: the selected hosts and folders, and the identities and keys nothing
+/// else in `src` uses, are removed from `src` as one change, only after `dst`'s change is made.
+/// Everything is judged before either vault is written: both write rules (M3-R7), both
+/// re-seals, and a host left behind jumping through a moved one. If removing the originals still
+/// fails after the copy landed, the outcome says so in `kept`, having checked what is on disk.
 pub fn copy_between(
     src: &mut Vault,
     dst: &mut Vault,
-    hosts: &[EntityId],
-    folders: &[FolderPath],
+    sel: &Selection<'_>,
     target: &FolderPath,
     ks: &KeyStore,
     remove: bool,
@@ -82,29 +149,33 @@ pub fn copy_between(
         ));
     }
     let removal = if remove {
-        Some(src.check_move_out(hosts, folders)?)
+        Some(src.check_move_out(sel.hosts, sel.folders)?)
     } else {
         None
     };
-    let plan = src.plan_copy(dst, hosts, folders, target, ks)?;
+    let plan = src.plan_copy(dst, sel, target, ks)?;
     let (_, summary) = dst.write_copy(plan)?;
-    let kept = removal.and_then(|r| {
-        let n = hosts.len() + folders.len();
-        let msg = format!(
-            "move: {n} {} to {} → {}",
-            if n == 1 { "item" } else { "items" },
-            dst.name(),
-            folder_label(target)
-        );
-        src.remove_entries(r, msg).err().map(|e| {
-            format!(
-                "Copied to {}; the originals are still in {}: {e}",
-                dst.name(),
-                src.name()
-            )
-        })
-    });
-    Ok(CopyOutcome { summary, kept })
+    let Some(r) = removal else {
+        return Ok(CopyOutcome {
+            summary,
+            still_used: vec![],
+            kept: None,
+        });
+    };
+    let still_used = r.still_used.clone();
+    let n = sel.hosts.len() + sel.folders.len();
+    let msg = format!(
+        "move: {n} {} to {} → {}",
+        if n == 1 { "item" } else { "items" },
+        dst.name(),
+        folder_label(target)
+    );
+    let kept = src.finish_move(r, msg, dst.name());
+    Ok(CopyOutcome {
+        summary,
+        still_used,
+        kept,
+    })
 }
 
 /// The same public key: key type and base64 equal, the comment aside.
@@ -113,27 +184,57 @@ fn same_public(a: &str, b: &str) -> bool {
     x.len() == 2 && b.split_whitespace().take(2).eq(x.iter().copied())
 }
 
-/// What a cross-vault copy brings along: every reference resolved to an entity of the target,
-/// reused when the target has an equivalent one, else copied with a new id.
+/// `label`, else "label (copy)", "label (copy 2)"… whichever `taken` doesn't hold.
+fn free_label(label: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut l = label.to_owned();
+    for n in 2.. {
+        if !taken(&l) {
+            break;
+        }
+        l = match n {
+            2 => format!("{label} (copy)"),
+            _ => format!("{label} (copy {})", n - 1),
+        };
+    }
+    l
+}
+
+fn plural(n: usize, one: &str) -> String {
+    format!("{n} {one}{}", if n == 1 { "" } else { "s" })
+}
+
+fn rel_text(p: &std::path::Path) -> String {
+    p.to_string_lossy().replace('\\', "/")
+}
+
+/// What a cross-vault copy brings along: every reference resolved to an entity of the target.
+/// Anything carrying a secret is copied with a new id; a key-less identity with the same
+/// fields, or a snippet with the same label and body, is reused.
 struct Deps<'a> {
     src: &'a Vault,
     dst: &'a Vault,
     /// Copied hosts, old id → new.
     ids: &'a HashMap<EntityId, EntityId>,
     identities: HashMap<EntityId, EntityId>,
-    /// old id → (id in the target, reused).
-    keys: HashMap<EntityId, (EntityId, bool)>,
+    keys: HashMap<EntityId, EntityId>,
     snippets: HashMap<EntityId, EntityId>,
     new_identities: Vec<Identity>,
     new_keys: Vec<SshKey>,
     new_snippets: Vec<Snippet>,
-    not_copied: Vec<String>,
+    not_copied: Vec<NotCopied>,
+    reused: Vec<String>,
 }
 
 impl Deps<'_> {
-    fn note(&mut self, s: String) {
-        if !self.not_copied.contains(&s) {
-            self.not_copied.push(s);
+    fn note(&mut self, n: NotCopied) {
+        if !self.not_copied.contains(&n) {
+            self.not_copied.push(n);
+        }
+    }
+
+    fn reuse(&mut self, s: String) {
+        if !self.reused.contains(&s) {
+            self.reused.push(s);
         }
     }
 
@@ -149,14 +250,14 @@ impl Deps<'_> {
                         .src
                         .host(id)
                         .map_or_else(|| id.to_string(), |h| h.label.clone());
-                    self.note(format!("jump host {label}"));
+                    self.note(NotCopied::JumpHost { id, label });
                 }
             }
         }
         *jump = (!kept.is_empty()).then_some(kept);
     }
 
-    fn key(&mut self, id: EntityId) -> Result<(EntityId, bool)> {
+    fn key(&mut self, id: EntityId) -> Result<EntityId> {
         if let Some(k) = self.keys.get(&id) {
             return Ok(*k);
         }
@@ -164,29 +265,23 @@ impl Deps<'_> {
             .src
             .key(id)
             .ok_or_else(|| CoreError::NotFound(format!("key {id}")))?;
-        let out = match self
-            .dst
-            .keys()
-            .find(|d| same_public(&d.public_key, &k.public_key))
-        {
-            Some(d) => (d.id, true),
-            None => {
-                let n = SshKey {
-                    id: EntityId::new(),
-                    slug: String::new(),
-                    ..k.clone()
-                };
-                let out = (n.id, false);
-                self.new_keys.push(n);
-                out
-            }
+        let label = free_label(&k.label, |l| {
+            self.dst.keys().any(|d| d.label == l) || self.new_keys.iter().any(|d| d.label == l)
+        });
+        let n = SshKey {
+            id: EntityId::new(),
+            slug: String::new(),
+            label,
+            ..k.clone()
         };
+        let out = n.id;
+        self.new_keys.push(n);
         self.keys.insert(id, out);
         Ok(out)
     }
 
-    /// An equivalent identity: same username and sign-in, no one-time codes on either, and for a
-    /// key the target's own key with that public key. A password identity is never equivalent.
+    /// A key-less identity (agent, keyboard-interactive, none) with the same label and
+    /// username and no one-time codes is reused; any other is copied.
     fn identity(&mut self, id: EntityId) -> Result<EntityId> {
         if let Some(n) = self.identities.get(&id) {
             return Ok(*n);
@@ -196,33 +291,44 @@ impl Deps<'_> {
             .identity(id)
             .ok_or_else(|| CoreError::NotFound(format!("identity {id}")))?
             .clone();
-        let key = match i.auth {
-            AuthMethod::Key { key } => Some(self.key(key)?),
-            _ => None,
-        };
-        let same = self.dst.identities().find(|d| {
-            i.totp.is_none()
-                && d.totp.is_none()
-                && d.username == i.username
-                && match (&i.auth, &d.auth) {
-                    (AuthMethod::Key { .. }, AuthMethod::Key { key: k }) => key == Some((*k, true)),
-                    (AuthMethod::Agent, AuthMethod::Agent)
-                    | (AuthMethod::KeyboardInteractive, AuthMethod::KeyboardInteractive)
-                    | (AuthMethod::None, AuthMethod::None) => true,
-                    _ => false,
-                }
-        });
+        let keyless = matches!(
+            i.auth,
+            AuthMethod::Agent | AuthMethod::KeyboardInteractive | AuthMethod::None
+        ) && i.totp.is_none();
+        let same = keyless
+            .then(|| {
+                self.dst.identities().find(|d| {
+                    d.totp.is_none()
+                        && d.label == i.label
+                        && d.username == i.username
+                        && d.auth == i.auth
+                })
+            })
+            .flatten()
+            .map(|d| d.id);
         let n = match same {
-            Some(d) => d.id,
+            Some(d) => {
+                self.reuse(format!("identity {}", i.label));
+                d
+            }
             None => {
-                let mut c = Identity {
+                let auth = match i.auth {
+                    AuthMethod::Key { key } => AuthMethod::Key {
+                        key: self.key(key)?,
+                    },
+                    ref a => a.clone(),
+                };
+                let label = free_label(&i.label, |l| {
+                    self.dst.identities().any(|d| d.label == l)
+                        || self.new_identities.iter().any(|d| d.label == l)
+                });
+                let c = Identity {
                     id: EntityId::new(),
                     slug: String::new(),
+                    label,
+                    auth,
                     ..i
                 };
-                if let (AuthMethod::Key { key: k }, Some((n, _))) = (&mut c.auth, key) {
-                    *k = n;
-                }
                 let n = c.id;
                 self.new_identities.push(c);
                 n
@@ -240,18 +346,28 @@ impl Deps<'_> {
         let s = self
             .src
             .snippet(id)
-            .ok_or_else(|| CoreError::NotFound(format!("snippet {id}")))?;
+            .ok_or_else(|| CoreError::NotFound(format!("snippet {id}")))?
+            .clone();
         let n = match self
             .dst
             .snippets()
             .find(|d| d.label == s.label && d.body == s.body)
         {
-            Some(d) => d.id,
+            Some(d) => {
+                let d = d.id;
+                self.reuse(format!("snippet {}", s.label));
+                d
+            }
             None => {
+                let label = free_label(&s.label, |l| {
+                    self.dst.snippets().any(|d| d.label == l)
+                        || self.new_snippets.iter().any(|d| d.label == l)
+                });
                 let c = Snippet {
                     id: EntityId::new(),
                     slug: String::new(),
-                    ..s.clone()
+                    label,
+                    ..s
                 };
                 let n = c.id;
                 self.new_snippets.push(c);
@@ -279,60 +395,117 @@ impl Deps<'_> {
     }
 }
 
+/// Every file of a planned change with its bytes (a new secret: a placeholder, only its path
+/// matters to the write rule), and what each is called for a person.
+#[derive(Default)]
+struct Planned {
+    files: BTreeMap<String, Option<Vec<u8>>>,
+    names: BTreeMap<String, String>,
+    paths: Vec<PathBuf>,
+    taken: HashSet<PathBuf>,
+}
+
+impl Planned {
+    fn add(&mut self, rel: PathBuf, bytes: Option<Vec<u8>>, name: String) {
+        let k = rel_text(&rel);
+        self.files.insert(k.clone(), bytes);
+        self.names.insert(k, name);
+        self.paths.push(rel);
+    }
+
+    /// Picks `e`'s slug in `store` at `folder`, as `put` would, and adds its file.
+    fn entity<T: Entity + Serialize>(
+        &mut self,
+        dst: &Vault,
+        store: &Store<T>,
+        folder: &FolderPath,
+        e: &mut T,
+        name: String,
+    ) -> Result<()> {
+        let slug = store.plan_slug(&dst.guard, folder, e.label(), &mut self.taken)?;
+        e.set_slug(slug);
+        let body = toml::to_string(e).map_err(|x| CoreError::Parse(x.to_string()))?;
+        self.add(store.rel(folder, e.slug()), Some(body.into_bytes()), name);
+        Ok(())
+    }
+}
+
 /// What a move removes from its source, worked out before anything is written.
 struct Removal {
     hosts: Vec<EntityId>,
     settings: Vec<FolderPath>,
+    identities: Vec<EntityId>,
+    keys: Vec<EntityId>,
     secrets: Vec<EntityId>,
     tunnels: Vec<EntityId>,
     /// Folder directories to prune once empty.
     dirs: Vec<PathBuf>,
     files: Vec<PathBuf>,
+    names: BTreeMap<String, String>,
+    still_used: Vec<String>,
 }
 
 impl Vault {
-    /// Works out copying `hosts` and `folders` (nested folders, folder settings, folder tunnels,
-    /// and each host's own tunnels) from this vault into `target` of `dst`, which may be this
-    /// vault. Copies get new ids, and every secret they name is decrypted here, so a missing or
-    /// unreadable one fails before anything is written; [`Vault::write_copy`] seals them anew. A
-    /// folder or host whose name is taken in `target` becomes "name (copy)", then "name (copy
-    /// 2)". Copied tunnels do not auto-start.
+    /// Works out copying `sel` (hosts, folders with their nested folders, folder settings and
+    /// folder tunnels, each host's own tunnels, and the `also` hosts) from this vault into
+    /// `target` of `dst`, which may be this vault, without writing anything. Copies get new ids;
+    /// every secret they name is decrypted here, so a missing or unreadable one fails now, and
+    /// [`Vault::write_copy`] seals them anew. A folder, host, identity, key or snippet whose name
+    /// is taken becomes "name (copy)", then "name (copy 2)". Copied tunnels do not auto-start.
     ///
     /// Inside one vault, jump hosts, identities and snippets stay shared references. Into another
-    /// vault nothing can stay shared: identities, keys and snippets come along, reusing an
-    /// equivalent one `dst` already has (the same public key; for an identity the same username
-    /// and sign-in), known hosts for the copied hosts come along unless `dst` already knows that
-    /// key (or knows another key of that type for the host: left out and noted), and a jump host
-    /// outside the selection is left out and noted ("jump host bastion-eu").
+    /// vault nothing can stay shared:
+    /// - keys, and identities carrying a secret (a password, a key, one-time codes), are always
+    ///   copied: reusing one would widen who reads a value already there;
+    /// - a key-less identity with the same fields, a snippet with the same label and body, and a
+    ///   known host with the same key are reused (`summary.reused`);
+    /// - a known host for which `dst` has another key of that type is left out, and so is every
+    ///   known host going from a team vault into the personal one;
+    /// - a jump host outside the selection is left out, and so are settings inherited from
+    ///   folders outside it (`summary.not_copied`).
+    ///
+    /// Into another vault the whole change is then judged as `dst`'s peers will judge it: may
+    /// this device add hosts at `target` ([`Vault::may_write_into`]), may it write every file
+    /// (M3-R7), are the new folder names allowed, and would the re-seal go through. Forbidden,
+    /// InvalidInput or Conflict otherwise, naming the item.
     ///
     /// Conflict if `target` is a copied folder or inside one (same vault); not found if a host or
     /// folder is missing; read-only if `dst` is.
     pub fn plan_copy(
         &self,
         dst: &Vault,
-        hosts: &[EntityId],
-        folders: &[FolderPath],
+        sel: &Selection<'_>,
         target: &FolderPath,
         ks: &KeyStore,
     ) -> Result<CopyPlan> {
         dst.guard.writable()?;
+        let Selection {
+            hosts,
+            folders,
+            also,
+        } = *sel;
         check_copy_items(hosts, folders)?;
         let cross = self.id() != dst.id();
-        if !cross {
+        if cross {
+            dst.may_write_into(target)?;
+        } else {
             for f in folders {
                 self.check_team_subtree(f, false)?;
             }
         }
         let under = |f: &FolderPath, base: &FolderPath| f.segments().starts_with(base.segments());
-        if let Some((f, h)) = self
-            .hosts()
-            .find(|(f, h)| hosts.contains(&h.id) && folders.iter().any(|g| under(f, g)))
-        {
+        if let Some((f, h)) = self.hosts().find(|(f, h)| {
+            (hosts.contains(&h.id) || also.contains(&h.id)) && folders.iter().any(|g| under(f, g))
+        }) {
             return Err(CoreError::InvalidInput(format!(
                 "{} is inside {}, which is also listed",
                 h.label,
                 folder_label(f)
             )));
+        }
+        let mut seen = HashSet::new();
+        if let Some(id) = hosts.iter().chain(also).find(|id| !seen.insert(**id)) {
+            return Err(CoreError::InvalidInput(format!("{id} is listed twice")));
         }
         let exists = |f: &FolderPath| {
             self.hosts().any(|(g, _)| under(g, f)) || self.folders.keys().any(|g| under(g, f))
@@ -392,27 +565,17 @@ impl Vault {
             }
         }
         let mut labels: Vec<String> = vec![];
-        for &id in hosts {
+        for &id in hosts.iter().chain(also) {
             let h = self
                 .host(id)
                 .cloned()
                 .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
-            let taken = |l: &str| {
+            let label = free_label(&h.label, |l| {
                 labels.iter().any(|x| x.eq_ignore_ascii_case(l))
                     || dst
                         .hosts()
                         .any(|(f, o)| f == target && o.label.eq_ignore_ascii_case(l))
-            };
-            let mut label = h.label.clone();
-            for n in 2.. {
-                if !taken(&label) {
-                    break;
-                }
-                label = match n {
-                    2 => format!("{} (copy)", h.label),
-                    _ => format!("{} (copy {})", h.label, n - 1),
-                };
-            }
+            });
             labels.push(label.clone());
             new_hosts.push((target.clone(), Host { label, ..h }));
         }
@@ -435,6 +598,7 @@ impl Vault {
             new_keys: vec![],
             new_snippets: vec![],
             not_copied: vec![],
+            reused: vec![],
         };
         if cross {
             // Settings the copies inherited from folders outside the selection don't come along.
@@ -444,6 +608,7 @@ impl Vault {
                 .chain(
                     hosts
                         .iter()
+                        .chain(also)
                         .filter_map(|id| self.hosts().find(|(_, h)| h.id == *id))
                         .map(|(f, _)| f.segments()),
                 );
@@ -455,10 +620,7 @@ impl Vault {
                         .get(&f)
                         .is_some_and(|s| *s != FolderSettings::default())
                     {
-                        deps.note(format!(
-                            "settings inherited from folder {} (set them on the copy)",
-                            folder_label(&f)
-                        ));
+                        deps.note(NotCopied::InheritedSettings { folder: f });
                     }
                 }
             }
@@ -475,28 +637,34 @@ impl Vault {
                     // Host keys are trusted only from the personal vault: a team's never become
                     // this device's pins by a copy out of it (M3).
                     if self.team && !dst.team {
-                        deps.note(format!(
-                            "known host {}:{} (connect once to trust its key here)",
-                            k.host, k.port
-                        ));
+                        deps.note(NotCopied::KnownHost {
+                            host: k.host.clone(),
+                            port: k.port,
+                            different_key: false,
+                        });
                         continue;
                     }
                     let there: Vec<&KnownHostEntry> = dst.known_hosts().filter(at).collect();
                     if there
                         .iter()
-                        .copied()
-                        .chain(known.iter().filter(at))
+                        .any(|d| same_public(&d.public_key, &k.public_key))
+                    {
+                        deps.reuse(format!("known host {}:{}", k.host, k.port));
+                        continue;
+                    }
+                    if known
+                        .iter()
+                        .filter(at)
                         .any(|d| same_public(&d.public_key, &k.public_key))
                     {
                         continue;
                     }
                     if there.iter().any(|d| d.key_type == k.key_type) {
-                        deps.note(format!(
-                            "known host {}:{} ({} has a different key for it)",
-                            k.host,
-                            k.port,
-                            dst.name()
-                        ));
+                        deps.note(NotCopied::KnownHost {
+                            host: k.host.clone(),
+                            port: k.port,
+                            different_key: true,
+                        });
                         continue;
                     }
                     known.push(KnownHostEntry {
@@ -515,37 +683,123 @@ impl Vault {
             }
         }
         for t in &mut new_tunnels {
+            if t.auto_start {
+                deps.note(NotCopied::AutoStart {
+                    tunnel: t.label.clone(),
+                });
+            }
             t.id = EntityId::new();
             t.slug = String::new();
             t.auto_start = false;
             t.host = t.host.and_then(|h| ids.get(&h).copied());
         }
         let Deps {
-            new_identities,
-            new_keys,
-            new_snippets,
+            new_identities: mut identities,
+            new_keys: mut keys,
+            new_snippets: mut snippets,
             not_copied,
+            reused,
             ..
         } = deps;
-        // Decrypt every secret first: a missing or unreadable one fails before anything is written.
+        // Decrypt every secret first, each under its new id: a missing or unreadable one fails
+        // before anything is written.
         let mut want: Vec<EntityId> = vec![];
         want.extend(new_hosts.iter().flat_map(|(_, h)| h.secret_ids()));
         want.extend(new_settings.iter().flat_map(|(_, s)| s.secret_ids()));
-        for i in &new_identities {
+        for i in &identities {
             if let AuthMethod::Password { secret } = i.auth {
                 want.push(secret);
             }
             want.extend(i.totp.as_ref().map(|t| t.secret));
         }
-        for k in &new_keys {
+        for k in &keys {
             want.push(k.secret);
             want.extend(k.passphrase);
         }
+        let mut renamed: HashMap<EntityId, EntityId> = HashMap::new();
         let mut secrets: Vec<(EntityId, SecretString)> = vec![];
         for id in want {
-            if !secrets.iter().any(|(o, _)| *o == id) {
-                secrets.push((id, self.get_secret(id, ks)?));
+            if let std::collections::hash_map::Entry::Vacant(e) = renamed.entry(id) {
+                let n = EntityId::new();
+                e.insert(n);
+                secrets.push((n, self.get_secret(id, ks)?));
             }
+        }
+        let remap = |id: &mut EntityId| {
+            if let Some(n) = renamed.get(id) {
+                *id = *n;
+            }
+        };
+        for (_, h) in &mut new_hosts {
+            h.remap_secrets(remap);
+        }
+        for (_, s) in &mut new_settings {
+            s.remap_secrets(remap);
+        }
+        for i in &mut identities {
+            if let AuthMethod::Password { secret } = &mut i.auth {
+                remap(secret);
+            }
+            i.totp.iter_mut().for_each(|t| remap(&mut t.secret));
+        }
+        for k in &mut keys {
+            remap(&mut k.secret);
+            k.passphrase.iter_mut().for_each(remap);
+        }
+        // Every path, as `put` will choose it, and every file's bytes.
+        let root = FolderPath::root();
+        let mut p = Planned::default();
+        for (id, _) in &secrets {
+            p.add(
+                PathBuf::from(SECRETS_DIR).join(format!("{id}.age")),
+                Some(b"sealed".to_vec()),
+                "a saved secret".into(),
+            );
+        }
+        for k in &mut keys {
+            let name = format!("key {}", k.label);
+            p.entity(dst, &dst.keys, &root, k, name)?;
+        }
+        for i in &mut identities {
+            let name = format!("identity {}", i.label);
+            p.entity(dst, &dst.identities, &root, i, name)?;
+        }
+        for s in &mut snippets {
+            let name = format!("snippet {}", s.label);
+            p.entity(dst, &dst.snippets, &root, s, name)?;
+        }
+        for k in &mut known {
+            let name = format!("known host {}", k.host);
+            p.entity(dst, &dst.known_hosts, &root, k, name)?;
+        }
+        for (f, h) in &mut new_hosts {
+            let name = format!("host {}", h.label);
+            p.entity(dst, &dst.hosts, f, h, name)?;
+        }
+        for (f, s) in &new_settings {
+            let body = toml::to_string(s).map_err(|e| CoreError::Parse(e.to_string()))?;
+            p.add(
+                folder_settings_file(f),
+                Some(body.into_bytes()),
+                format!("the settings of folder {}", folder_label(f)),
+            );
+        }
+        for t in &mut new_tunnels {
+            let name = format!("tunnel {}", t.label);
+            p.entity(dst, &dst.tunnels, &root, t, name)?;
+        }
+        let mut written: Vec<FolderPath> = new_hosts
+            .iter()
+            .map(|(f, _)| f.clone())
+            .chain(new_settings.iter().map(|(f, _)| f.clone()))
+            .collect();
+        written.sort();
+        written.dedup();
+        if cross {
+            for f in &written {
+                dst.check_new_folder(f)?;
+            }
+            dst.check_incoming(&p.files, &p.names)?;
         }
         let n = folders.len() + hosts.len();
         let items = if n == 1 { "item" } else { "items" };
@@ -560,33 +814,37 @@ impl Vault {
         };
         let summary = CopySummary {
             hosts: new_hosts.len(),
-            identities: new_identities.len(),
-            keys: new_keys.len(),
+            identities: identities.len(),
+            keys: keys.len(),
             secrets: secrets.len(),
             not_copied,
+            reused,
+            readers: written
+                .iter()
+                .map(|f| (f.clone(), dst.folder_readers(f)))
+                .collect(),
         };
         Ok(CopyPlan {
             to: dst.id(),
-            cross,
             msg,
             recipients: vec![ks.device_recipient(), ks.recovery_recipient()],
             hosts: new_hosts,
             settings: new_settings,
             tunnels: new_tunnels,
-            identities: new_identities,
-            keys: new_keys,
-            snippets: new_snippets,
+            identities,
+            keys,
+            snippets,
             known,
             secrets,
+            paths: p.paths,
             summary,
         })
     }
 
     /// Writes a [`Vault::plan_copy`] made for this vault as one change, every secret sealed anew
-    /// (and re-sealed for its readers here when the change is made, §6.4). Into a team vault from
-    /// another, the change must pass this device's write rule (M3-R7) as peers will judge it:
-    /// otherwise Forbidden, naming the file. A failure removes every file written, so the vault
-    /// is left as it was. Returns the paths written and the plan's summary.
+    /// (and re-sealed for its readers here when the change is made, §6.4). If anything fails,
+    /// recording the change included, every file it wrote is removed: no change is made and
+    /// nothing is left for a later change to pick up. Returns the paths written and the summary.
     pub fn write_copy(&mut self, plan: CopyPlan) -> Result<(Vec<PathBuf>, CopySummary)> {
         if plan.to != self.id() {
             return Err(CoreError::InvalidInput(
@@ -594,7 +852,6 @@ impl Vault {
             ));
         }
         let CopyPlan {
-            cross,
             msg,
             recipients,
             hosts,
@@ -605,111 +862,143 @@ impl Vault {
             snippets,
             known,
             secrets,
+            paths,
             summary,
             ..
         } = plan;
-        let paths = self.batch(
+        let res = self.batch(
             |_| msg,
             |v| {
                 let start = v.batch.as_ref().map_or(0, Vec::len);
-                let res = (|| -> Result<()> {
-                    let mut sealed = HashMap::new();
-                    for (old, value) in secrets {
-                        sealed.insert(old, v.put_secret(value, &recipients)?.0);
-                    }
-                    let remap = |id: &mut EntityId| {
-                        if let Some(n) = sealed.get(id) {
-                            *id = *n;
-                        }
-                    };
-                    for mut k in keys {
-                        remap(&mut k.secret);
-                        k.passphrase.iter_mut().for_each(remap);
-                        v.put_key(k)?;
-                    }
-                    for mut i in identities {
-                        if let AuthMethod::Password { secret } = &mut i.auth {
-                            remap(secret);
-                        }
-                        i.totp.iter_mut().for_each(|t| remap(&mut t.secret));
-                        v.put_identity(i)?;
-                    }
-                    for s in snippets {
-                        v.put_snippet(s)?;
-                    }
-                    for k in known {
-                        v.put_known_host(k)?;
-                    }
-                    for (f, mut h) in hosts {
-                        h.remap_secrets(remap);
-                        v.put_host(&f, h)?;
-                    }
-                    for (f, mut s) in settings {
-                        s.remap_secrets(remap);
-                        v.put_folder_settings(&f, s)?;
-                    }
-                    for t in tunnels {
-                        v.put_tunnel(t)?;
-                    }
-                    if cross && v.team {
-                        let written = v.batch.as_ref().map(|b| b[start..].to_vec()).unwrap_or_default();
-                        if let Some(p) = v.refused_paths(&written)? {
-                            return Err(CoreError::Forbidden(format!(
-                                "{} wouldn't accept this from you: you can't write {p} there",
-                                v.name()
-                            )));
-                        }
-                    }
-                    Ok(())
-                })();
-                if let Err(e) = res {
-                    // Every path written here is a new file: removing them restores the vault.
-                    let written = v.batch.as_ref().map(|b| b[start..].to_vec()).unwrap_or_default();
-                    let stuck: Vec<_> = written
-                        .iter()
-                        .filter(|p| v.guard.remove(p).is_err())
-                        .map(|p| p.display().to_string())
-                        .collect();
-                    if let Some(b) = &mut v.batch {
-                        b.truncate(start);
-                    }
-                    for p in &written {
-                        if let Some(dir) = p.parent() {
-                            prune_empty_dirs(&v.guard.root.join(dir));
-                        }
-                    }
-                    let _ = v.reload();
-                    if stuck.is_empty() {
-                        return Err(e);
-                    }
-                    return Err(CoreError::Conflict(format!(
-                        "The copy failed and could not be fully undone: {}. Close and reopen the vault.",
-                        stuck.join(", ")
-                    )));
+                for (id, value) in secrets {
+                    v.put_secret_as(id, value, &recipients)?;
                 }
-                Ok(v.batch.as_ref().map(|b| b[start..].to_vec()).unwrap_or_default())
+                for k in keys {
+                    v.put_key(k)?;
+                }
+                for i in identities {
+                    v.put_identity(i)?;
+                }
+                for s in snippets {
+                    v.put_snippet(s)?;
+                }
+                for k in known {
+                    v.put_known_host(k)?;
+                }
+                for (f, h) in hosts {
+                    v.put_host(&f, h)?;
+                }
+                for (f, s) in settings {
+                    v.put_folder_settings(&f, s)?;
+                }
+                for t in tunnels {
+                    v.put_tunnel(t)?;
+                }
+                Ok(v.batch
+                    .as_ref()
+                    .map(|b| b[start..].to_vec())
+                    .unwrap_or_default())
             },
-        )?;
-        Ok((paths, summary))
-    }
-
-    /// `refused_write` over `paths` as they are in the working tree (gone: a deletion).
-    fn refused_paths(&self, paths: &[PathBuf]) -> Result<Option<String>> {
-        let mut files = BTreeMap::new();
-        for p in paths {
-            let bytes = match self.guard.read(p) {
-                Ok(b) => Some(b),
-                Err(CoreError::NotFound(_)) => None,
-                Err(e) => return Err(e),
-            };
-            files.insert(p.to_string_lossy().replace('\\', "/"), bytes);
+        );
+        match res {
+            Ok(written) => Ok((written, summary)),
+            Err(e) => {
+                // Every planned path is new: back to HEAD removes them.
+                self.undo(&paths);
+                let stuck = paths.iter().filter(|p| self.guard.occupied(p)).count();
+                if stuck == 0 {
+                    return Err(e);
+                }
+                Err(CoreError::Conflict(format!(
+                    "The copy failed ({e}) and {} could not be removed. Close and reopen the vault.",
+                    plural(stuck, "of its files")
+                )))
+            }
         }
-        self.refused_write(&files)
     }
 
-    /// What moving `hosts` and `folders` out removes: their hosts, folder settings, the secrets
-    /// those name and their tunnels. Conflict when a folder holds a file that did not load, or
-    /// when a host or folder that stays jumps through a host that would go.
+    /// Whether this device may add hosts at `target`, as this vault's peers will judge it
+    /// (M3-R7), without writing anything: read-only, a refused new folder name, or Forbidden with
+    /// the reason. The folder picker greys out a folder this refuses.
+    pub fn may_write_into(&self, target: &FolderPath) -> Result<()> {
+        self.guard.writable()?;
+        self.check_new_folder(target)?;
+        if !self.team {
+            return Ok(());
+        }
+        let probe = Host {
+            id: EntityId::new(),
+            slug: "new-host".into(),
+            label: "new host".into(),
+            hostname: "new-host".into(),
+            port: None,
+            username: None,
+            identity: None,
+            no_identity: false,
+            jump: None,
+            env: BTreeMap::new(),
+            startup_snippet: None,
+            tags: vec![],
+            terminal: None,
+            totp: None,
+            detect_os: None,
+            agent_forward: None,
+            proxy: None,
+            no_proxy: false,
+        };
+        let body = toml::to_string(&probe).map_err(|e| CoreError::Parse(e.to_string()))?;
+        let rel = self.hosts.rel(target, &format!("new-host-{}", probe.id));
+        let files = BTreeMap::from([(rel_text(&rel), Some(body.into_bytes()))]);
+        if self.refused_write(&files)?.is_some() {
+            let place = if target.segments().is_empty() {
+                "the top level".to_owned()
+            } else {
+                folder_label(target)
+            };
+            return Err(CoreError::Forbidden(format!(
+                "You can't add hosts to {place} in {}",
+                self.name()
+            )));
+        }
+        Ok(())
+    }
+
+    /// The people who can read what is stored in folder `f` (admins, and members with a grant
+    /// there), by name, under the trusted policy when known.
+    fn folder_readers(&self, f: &FolderPath) -> Vec<String> {
+        let p = self.trusted.as_ref().unwrap_or(&self.policy);
+        let area = f.segments().join("/");
+        p.members
+            .iter()
+            .filter(|m| m.role == Role::Admin || p.level(m.id, &area) != Level::None)
+            .map(|m| m.name.clone())
+            .collect()
+    }
+
+    /// A change writing `files` (None: removed) that this team's peers would refuse from this
+    /// device (Forbidden, naming the item from `names`), or whose re-seal would be refused.
+    /// Personal vaults: re-seal only.
+    fn check_incoming(
+        &self,
+        files: &BTreeMap<String, Option<Vec<u8>>>,
+        names: &BTreeMap<String, String>,
+    ) -> Result<()> {
+        if self.team {
+            if let Some(p) = self.refused_write(files)? {
+                let what = names.get(&p).map_or("this change", String::as_str);
+                return Err(CoreError::Forbidden(format!(
+                    "{} wouldn't accept {what} from you",
+                    self.name()
+                )));
+            }
+        }
+        self.reseal_dry_run(files)
+    }
+
+    /// What moving `hosts` and `folders` out removes: their hosts, folder settings, tunnels, the
+    /// identities and keys nothing else here uses, and the secrets of all those. Conflict when a
+    /// folder holds a file that did not load, or a host or folder that stays jumps through a host
+    /// that would go.
     fn removal(&self, hosts: &[EntityId], folders: &[FolderPath]) -> Result<Removal> {
         let under = |g: &FolderPath| {
             folders
@@ -730,14 +1019,19 @@ impl Vault {
         ids.dedup();
         let settings: Vec<FolderPath> = self.folders.keys().filter(|g| under(g)).cloned().collect();
         let gone = |id: &EntityId| ids.contains(id);
-        let stays = self
+        let staying_hosts: Vec<&Host> = self
             .hosts()
             .filter(|(_, h)| !gone(&h.id))
-            .map(|(_, h)| (h.label.clone(), &h.jump))
+            .map(|(_, h)| h)
+            .collect();
+        let staying_settings: Vec<(&FolderPath, &FolderSettings)> =
+            self.folders.iter().filter(|(g, _)| !under(g)).collect();
+        let stays = staying_hosts
+            .iter()
+            .map(|h| (h.label.clone(), &h.jump))
             .chain(
-                self.folders
+                staying_settings
                     .iter()
-                    .filter(|(g, _)| !under(g))
                     .map(|(g, s)| (format!("folder {}", folder_label(g)), &s.jump)),
             );
         for (label, jump) in stays {
@@ -746,6 +1040,71 @@ impl Vault {
                 return Err(CoreError::Conflict(format!(
                     "{label} jumps through {through}, which would no longer be here: move it too, or copy instead"
                 )));
+            }
+        }
+        // Identities and keys go too when nothing that stays uses them; else they stay, and say so.
+        let mut still_used = vec![];
+        let mut used: Vec<EntityId> = ids
+            .iter()
+            .filter_map(|id| self.host(*id).and_then(|h| h.identity))
+            .chain(
+                settings
+                    .iter()
+                    .filter_map(|g| self.folders.get(g).and_then(|s| s.identity)),
+            )
+            .collect();
+        used.sort();
+        used.dedup();
+        let mut identities = vec![];
+        for id in used {
+            let nh = staying_hosts
+                .iter()
+                .filter(|h| h.identity == Some(id))
+                .count();
+            let nf = staying_settings
+                .iter()
+                .filter(|(_, s)| s.identity == Some(id))
+                .count();
+            let Some(i) = self.identity(id) else { continue };
+            if nh + nf == 0 {
+                identities.push(id);
+                continue;
+            }
+            let by = match (nh, nf) {
+                (n, 0) => plural(n, "host"),
+                (0, n) => plural(n, "folder"),
+                (h, f) => format!("{} and {}", plural(h, "host"), plural(f, "folder")),
+            };
+            still_used.push(format!(
+                "identity {}: copied, still used by {by} here",
+                i.label
+            ));
+        }
+        let mut wanted_keys: Vec<EntityId> = identities
+            .iter()
+            .filter_map(|id| match self.identity(*id).map(|i| &i.auth) {
+                Some(AuthMethod::Key { key }) => Some(*key),
+                _ => None,
+            })
+            .collect();
+        wanted_keys.sort();
+        wanted_keys.dedup();
+        let mut keys = vec![];
+        for k in wanted_keys {
+            let users = self
+                .identities()
+                .filter(|i| !identities.contains(&i.id))
+                .filter(|i| matches!(i.auth, AuthMethod::Key { key } if key == k))
+                .count();
+            let Some(key) = self.key(k) else { continue };
+            if users == 0 {
+                keys.push(k);
+            } else {
+                still_used.push(format!(
+                    "key {}: copied, still used by {} here",
+                    key.label,
+                    plural(users, "identity")
+                ));
             }
         }
         let mut secrets: Vec<EntityId> = ids
@@ -759,6 +1118,16 @@ impl Vault {
                     .flat_map(FolderSettings::secret_ids),
             )
             .collect();
+        for i in identities.iter().filter_map(|id| self.identity(*id)) {
+            if let AuthMethod::Password { secret } = i.auth {
+                secrets.push(secret);
+            }
+            secrets.extend(i.totp.as_ref().map(|t| t.secret));
+        }
+        for k in keys.iter().filter_map(|id| self.key(*id)) {
+            secrets.push(k.secret);
+            secrets.extend(k.passphrase);
+        }
         secrets.sort();
         secrets.dedup();
         let tunnels: Vec<EntityId> = self
@@ -768,60 +1137,106 @@ impl Vault {
             .collect();
         // In path order, so a failure part way is deterministic.
         ids.sort_by_key(|id| self.hosts.path_of(*id));
-        let mut files: Vec<PathBuf> = ids
+        let mut named: Vec<(PathBuf, String)> = vec![];
+        for id in &ids {
+            if let (Some(p), Some(h)) = (self.hosts.path_of(*id), self.host(*id)) {
+                named.push((p, format!("host {}", h.label)));
+            }
+        }
+        for g in &settings {
+            named.push((
+                folder_settings_file(g),
+                format!("the settings of folder {}", folder_label(g)),
+            ));
+        }
+        for id in &identities {
+            if let (Some(p), Some(i)) = (self.identities.path_of(*id), self.identity(*id)) {
+                named.push((p, format!("identity {}", i.label)));
+            }
+        }
+        for id in &keys {
+            if let (Some(p), Some(k)) = (self.keys.path_of(*id), self.key(*id)) {
+                named.push((p, format!("key {}", k.label)));
+            }
+        }
+        for s in &secrets {
+            named.push((
+                PathBuf::from(SECRETS_DIR).join(format!("{s}.age")),
+                "a saved secret".into(),
+            ));
+        }
+        for id in &tunnels {
+            if let (Some(p), Some(t)) = (self.tunnels.path_of(*id), self.tunnel(*id)) {
+                named.push((p, format!("tunnel {}", t.label)));
+            }
+        }
+        let names = named
             .iter()
-            .filter_map(|id| self.hosts.path_of(*id))
+            .map(|(p, n)| (rel_text(p), n.clone()))
             .collect();
-        files.extend(settings.iter().map(folder_settings_file));
-        files.extend(
-            secrets
-                .iter()
-                .map(|s| PathBuf::from(SECRETS_DIR).join(format!("{s}.age"))),
-        );
-        files.extend(tunnels.iter().filter_map(|t| self.tunnels.path_of(*t)));
         Ok(Removal {
             hosts: ids,
             settings,
+            identities,
+            keys,
             secrets,
             tunnels,
             dirs,
-            files,
+            files: named.into_iter().map(|(p, _)| p).collect(),
+            names,
+            still_used,
         })
     }
 
     /// Whether `hosts` and `folders` may be moved out of this vault, judged before anything is
     /// written: read-only, a folder holding a file that did not load, a host left behind jumping
-    /// through one that goes (Conflict), or a removal this vault's team would refuse from this
-    /// device (Forbidden, M3-R7). Returns what the move would remove.
+    /// through one that goes (Conflict), a removal this vault's team would refuse from this
+    /// device (Forbidden, M3-R7), or a re-seal of what stays that would be refused. Returns what
+    /// the move would remove.
     fn check_move_out(&self, hosts: &[EntityId], folders: &[FolderPath]) -> Result<Removal> {
         self.guard.writable()?;
         let r = self.removal(hosts, folders)?;
-        self.check_removal(&r)?;
+        let files = r.files.iter().map(|p| (rel_text(p), None)).collect();
+        if self.team {
+            if let Some(p) = self.refused_write(&files)? {
+                let what = r.names.get(&p).map_or("the originals", String::as_str);
+                return Err(CoreError::Forbidden(format!(
+                    "{} wouldn't let you remove {what}",
+                    self.name()
+                )));
+            }
+        }
+        self.reseal_dry_run(&files)?;
         Ok(r)
     }
 
-    /// `check_move_out` for a preview: Ok when the move may go ahead.
-    pub fn may_move_out(&self, hosts: &[EntityId], folders: &[FolderPath]) -> Result<()> {
-        self.check_move_out(hosts, folders).map(|_| ())
+    /// `check_move_out` for a preview: Ok with the identities and keys a move would copy but keep
+    /// here because something here still uses them.
+    pub fn may_move_out(&self, hosts: &[EntityId], folders: &[FolderPath]) -> Result<Vec<String>> {
+        Ok(self.check_move_out(hosts, folders)?.still_used)
     }
 
-    /// A removal this vault's team would refuse from this device (M3-R7): Forbidden.
-    fn check_removal(&self, r: &Removal) -> Result<()> {
-        if !self.team {
-            return Ok(());
-        }
-        let files = r
-            .files
+    /// Removes what [`Vault::removal`] listed as one change (`msg`). On any failure, recording
+    /// the change included, every file is put back as HEAD has it; the sentence returned says
+    /// whether the originals are all back on disk, having looked.
+    fn finish_move(&mut self, r: Removal, msg: String, to: &str) -> Option<String> {
+        let files = r.files.clone();
+        let present: Vec<PathBuf> = files
             .iter()
-            .map(|p| (p.to_string_lossy().replace('\\', "/"), None))
+            .filter(|p| self.guard.occupied(p))
+            .cloned()
             .collect();
-        match self.refused_write(&files)? {
-            Some(p) => Err(CoreError::Forbidden(format!(
-                "{} wouldn't let you remove the originals: you can't change {p} there",
-                self.name()
-            ))),
-            None => Ok(()),
-        }
+        let e = self.remove_entries(r, msg).err()?;
+        self.undo(&files);
+        let from = self.name().to_owned();
+        Some(if present.iter().all(|p| self.guard.occupied(p)) {
+            format!("Copied to {to}; the originals are still in {from}: {e}")
+        } else {
+            format!(
+                "Copied to {to}, but removing the originals from {from} failed part way: {e}. \
+                 Close and reopen {from} to see what is left."
+            )
+        })
     }
 
     /// Removes what [`Vault::removal`] listed as one change (`msg`), all or nothing.
@@ -829,10 +1244,13 @@ impl Vault {
         let Removal {
             hosts,
             settings,
+            identities,
+            keys,
             secrets,
             tunnels,
             dirs,
             files,
+            ..
         } = r;
         self.remove_or_restore(files, msg, |v| {
             for id in hosts {
@@ -843,6 +1261,12 @@ impl Vault {
                 v.guard.remove(&rel)?;
                 v.folders.remove(g);
                 v.commit("folder", "delete", vec![rel], None)?;
+            }
+            for id in identities {
+                v.delete_identity(id)?;
+            }
+            for id in keys {
+                v.delete_key(id)?;
             }
             for s in secrets {
                 v.delete_secret(s)?;
