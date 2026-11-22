@@ -436,6 +436,33 @@ impl Vault {
             new_snippets: vec![],
             not_copied: vec![],
         };
+        if cross {
+            // Settings the copies inherited from folders outside the selection don't come along.
+            let chains = folders
+                .iter()
+                .map(|f| &f.segments()[..f.segments().len().saturating_sub(1)])
+                .chain(
+                    hosts
+                        .iter()
+                        .filter_map(|id| self.hosts().find(|(_, h)| h.id == *id))
+                        .map(|(f, _)| f.segments()),
+                );
+            for segs in chains {
+                for n in 0..=segs.len() {
+                    let f = FolderPath::new(segs[..n].to_vec())?;
+                    if self
+                        .folders
+                        .get(&f)
+                        .is_some_and(|s| *s != FolderSettings::default())
+                    {
+                        deps.note(format!(
+                            "settings inherited from folder {} (set them on the copy)",
+                            folder_label(&f)
+                        ));
+                    }
+                }
+            }
+        }
         let mut known: Vec<KnownHostEntry> = vec![];
         for (_, h) in &mut new_hosts {
             if cross {

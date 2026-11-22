@@ -1598,6 +1598,11 @@ fn copy_personal_to_team_reseals_for_team_readers() {
 #[test]
 fn copy_reuses_equivalent_identity_and_known_host() {
     let mut t = team();
+    t.v.put_access(&[
+        grant(&t.ana.ks, "staging/", Level::Editor),
+        grant(&t.marco.ks, "aria/", Level::Viewer),
+    ])
+    .unwrap();
     let (_dp, mut p) = personal(&t.priya);
     owner_folder(&mut p, &t.priya.ks);
     // The team already has the same key (another label and comment), an identity on it, and the
@@ -1694,7 +1699,12 @@ fn copy_reuses_equivalent_identity_and_known_host() {
             .identity,
         Some(team_ident)
     );
-    assert!(t.v.key(team_key).is_some());
+    // The reused key's value is now sealed for aria/'s readers too.
+    let team_secret = t.v.key(team_key).unwrap().secret;
+    assert_eq!(
+        open_as(t.d.path(), team_secret, t.marco.ks.device_identity()).as_deref(),
+        Some("PRIVATE-KEY")
+    );
     assert_eq!(
         out.summary.not_copied.len(),
         1,
@@ -1953,4 +1963,101 @@ fn copy_out_of_a_team_never_plants_host_keys() {
         Some("hunter2")
     );
     assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
+}
+
+#[test]
+fn copy_notes_settings_inherited_from_outside_the_selection() {
+    let mut t = team();
+    let (_dp, mut p) = personal(&t.priya);
+    owner_folder(&mut p, &t.priya.ks);
+    p.put_folder_settings(
+        &folder(&["do"]),
+        FolderSettings {
+            agent_forward: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let gpu1 = p.hosts().map(|(_, h)| h.id).next().unwrap();
+    let note = "settings inherited from folder do (set them on the copy)".to_string();
+    for (hosts, folders) in [
+        (vec![], vec![folder(&["do", "gpus"])]),
+        (vec![gpu1], vec![]),
+    ] {
+        let out = copy_between(
+            &mut p,
+            &mut t.v,
+            &hosts,
+            &folders,
+            &folder(&["aria"]),
+            &t.priya.ks,
+            false,
+        )
+        .unwrap();
+        assert!(
+            out.summary.not_copied.contains(&note),
+            "{:?}",
+            out.summary.not_copied
+        );
+    }
+    // Copying `do` itself takes its settings along: nothing to say.
+    let out = copy_between(
+        &mut p,
+        &mut t.v,
+        &[],
+        &[folder(&["do"])],
+        &folder(&["aria"]),
+        &t.priya.ks,
+        false,
+    )
+    .unwrap();
+    assert!(
+        out.summary.not_copied.is_empty(),
+        "{:?}",
+        out.summary.not_copied
+    );
+}
+
+#[test]
+fn an_editor_copies_into_their_own_folder_and_peers_accept_it() {
+    let mut t = team();
+    t.v.put_access(&[grant(&t.ana.ks, "staging/", Level::Editor)])
+        .unwrap();
+    let trusted = head(&t.v);
+    drop(t.v);
+    let (mut team_v, err) =
+        Vault::open_clone(t.d.path(), Some(t.ana.ks.clone()), Some(&trusted)).unwrap();
+    assert!(err.is_none(), "{err:?}");
+    let (_dp, mut p) = personal(&t.ana);
+    owner_folder(&mut p, &t.ana.ks);
+    let out = copy_between(
+        &mut p,
+        &mut team_v,
+        &[],
+        &[folder(&["do", "gpus"])],
+        &folder(&["staging"]),
+        &t.ana.ks,
+        false,
+    )
+    .unwrap();
+    assert_eq!((out.summary.hosts, out.summary.secrets), (2, 2));
+    assert_eq!(parent(&team_v, &head(&team_v)), trusted);
+    assert!(
+        team_v.load_errors().is_empty(),
+        "{:?}",
+        team_v.load_errors()
+    );
+    assert_verifies(&team_v, &t.priya.ks);
+    let s = team_v
+        .folder_settings(&folder(&["staging", "gpus"]))
+        .unwrap();
+    let AuthMethod::Key { key } = team_v.identity(s.identity.unwrap()).unwrap().auth else {
+        panic!("not a key identity")
+    };
+    let ksec = team_v.key(key).unwrap().secret;
+    let root = t.d.path().to_owned();
+    for who in [t.priya.ks.device_identity(), t.ana.ks.device_identity()] {
+        assert_eq!(open_as(&root, ksec, who).as_deref(), Some("PRIVATE-KEY"));
+    }
+    assert_eq!(open_as(&root, ksec, t.marco.ks.device_identity()), None);
 }
