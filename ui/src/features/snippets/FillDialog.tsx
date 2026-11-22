@@ -3,7 +3,7 @@ import { useState } from "react";
 import { DIALOG_MODAL } from "../prompts/dialog";
 import "../prompts/prompts.css";
 import { useFill, writeText } from "./run";
-import { fillTemplate, parseTemplate } from "./template";
+import { fillTemplate, parseTemplate, varLabel } from "./template";
 
 /** Mounted once in the shell: asks for a pending snippet's variables, then writes it. */
 export function FillHost() {
@@ -33,7 +33,7 @@ function FillDialog({ snippet, backendId }: { snippet: { label: string; body: st
           >
             {vars.map((v) => (
               <label key={v.name}>
-                {v.name}
+                {varLabel(v.name)}
                 <input
                   value={values[v.name] ?? ""}
                   onChange={(e) => setValues({ ...values, [v.name]: e.target.value })}

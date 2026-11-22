@@ -1266,6 +1266,22 @@ mod copy {
         assert_eq!(v.tunnels().count(), 2);
     }
 
+    /// Run on connect's None travels with a host: a copy and a move keep it.
+    #[test]
+    fn copy_and_move_keep_run_on_connect_none() {
+        let (_d, mut v) = new_vault();
+        let ks = keys(&TempDir::new().unwrap());
+        let mut h = host("Quiet");
+        h.no_startup_snippet = true;
+        v.put_host(&folder(&["prod"]), h.clone()).unwrap();
+        v.copy_entries(&[h.id], &[], &folder(&["staging"]), &ks)
+            .unwrap();
+        let c = at(&v, &folder(&["staging"])).pop().unwrap();
+        assert!(c.no_startup_snippet && c.startup_snippet.is_none());
+        v.move_host(h.id, &folder(&["lab"])).unwrap();
+        assert!(v.host(h.id).unwrap().no_startup_snippet);
+    }
+
     #[test]
     fn name_clashes_get_copy_suffixes() {
         let (d, mut v) = new_vault();
@@ -2620,6 +2636,63 @@ fn an_id_reused_across_kinds_is_refused() {
         .load_errors()
         .iter()
         .any(|e| e.reason.starts_with("sneaky: id already used by")));
+}
+
+/// Run on connect (Task 20 review F3): a snippet and None at one level contradict each other; a
+/// put keeps None. A clean field merge can still produce both (two members, two keys), and then
+/// None wins too, so nothing is typed while the editor says None.
+#[test]
+fn run_on_connect_snippet_and_none_together_mean_none() {
+    let (d, mut v) = new_vault();
+    let snip = Snippet {
+        id: EntityId::new(),
+        slug: String::new(),
+        label: "Load env".into(),
+        body: "source env\n".into(),
+    };
+    v.put_snippet(snip.clone()).unwrap();
+    let mut both = host("both");
+    both.startup_snippet = Some(snip.id);
+    both.no_startup_snippet = true;
+    v.put_host(&folder(&["gpu"]), both.clone()).unwrap();
+    assert_eq!(v.host(both.id).unwrap().startup_snippet, None);
+    let both_folder = FolderSettings {
+        startup_snippet: Some(snip.id),
+        no_startup_snippet: true,
+        ..Default::default()
+    };
+    v.put_folder_settings(&folder(&["gpu"]), both_folder)
+        .unwrap();
+    let f = v.folder_settings(&folder(&["gpu"])).unwrap();
+    assert!(f.startup_snippet.is_none() && f.no_startup_snippet);
+
+    let h = host("web");
+    v.put_host(&folder(&["gpu"]), h.clone()).unwrap();
+    let file = d.path().join("hosts/gpu/_folder.toml");
+    let base = b"".to_vec();
+    let mine = toml::to_string(&FolderSettings {
+        startup_snippet: Some(snip.id),
+        ..Default::default()
+    })
+    .unwrap();
+    let theirs = toml::to_string(&FolderSettings {
+        no_startup_snippet: true,
+        ..Default::default()
+    })
+    .unwrap();
+    let hopkeel_core::merge::Merged::Clean(Some(merged)) = hopkeel_core::merge::merge3(
+        "hosts/gpu/_folder.toml",
+        Some(&base),
+        Some(mine.as_bytes()),
+        Some(theirs.as_bytes()),
+    ) else {
+        panic!("the two keys merge cleanly");
+    };
+    fs::write(&file, &merged).unwrap();
+    let v = Vault::open(d.path(), None).unwrap();
+    let f = v.folder_settings(&folder(&["gpu"])).unwrap();
+    assert!(f.startup_snippet.is_some() && f.no_startup_snippet, "{f:?}");
+    assert_eq!(v.resolve_host(h.id).unwrap().startup_snippet, None);
 }
 
 // --- M3 Task 10a: opening clones, team folder names, the team-vault list ---

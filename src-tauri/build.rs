@@ -72,6 +72,8 @@ const COMMANDS: &[&str] = &[
     "session_resize",
     "session_ack",
     "session_close",
+    "run_on_connect",
+    "trust_run_on_connect",
     "start_output_save",
     "stop_output_save",
     "cancel_connect",

@@ -178,7 +178,8 @@ fn key_label(k: &[String]) -> String {
         "tags" => "Tags".into(),
         "proxy.password" | "auth.secret" => "Password".into(),
         "totp.secret" => "One-time code secret".into(),
-        "startup_snippet" => "Startup snippet".into(),
+        "startup_snippet" => "Run on connect".into(),
+        "no_startup_snippet" => "No Run on connect".into(),
         other => {
             let mut c = other.replace(['_', '.'], " ");
             if let Some(f) = c.get(..1) {

@@ -86,6 +86,8 @@
     "allow-session-resize",
     "allow-session-ack",
     "allow-session-close",
+    "allow-run-on-connect",
+    "allow-trust-run-on-connect",
     "allow-start-output-save",
     "allow-stop-output-save",
     "allow-cancel-connect",

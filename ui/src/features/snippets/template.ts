@@ -20,3 +20,9 @@ export function fillTemplate(body: string, values: Record<string, string>): stri
     name === undefined ? "{{" : (values[name] ?? defs.get(name) ?? ""),
   );
 }
+
+/** A variable's name as a field label: `run_name` reads "Run name". */
+export const varLabel = (name: string) => {
+  const words = name.replace(/_+/g, " ").trim();
+  return words.charAt(0).toUpperCase() + words.slice(1);
+};

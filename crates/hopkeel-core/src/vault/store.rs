@@ -1268,6 +1268,11 @@ impl Vault {
     pub fn snippet(&self, id: EntityId) -> Option<&Snippet> {
         self.snippets.get(id)
     }
+    /// Where snippet `id`'s file is, relative to the vault root.
+    #[must_use]
+    pub fn snippet_path(&self, id: EntityId) -> Option<PathBuf> {
+        self.snippets.path_of(id)
+    }
     pub fn tunnels(&self) -> impl Iterator<Item = &Tunnel> {
         flat(&self.tunnels)
     }
@@ -1769,10 +1774,11 @@ impl Vault {
         }
         Ok(())
     }
-    pub fn put_host(&mut self, folder: &FolderPath, h: Host) -> Result<Vec<PathBuf>> {
+    pub fn put_host(&mut self, folder: &FolderPath, mut h: Host) -> Result<Vec<PathBuf>> {
         self.check_new_folder(folder)?;
         check_identity_choice(h.identity, h.no_identity)?;
         check_proxy_choice(&h.proxy, h.no_proxy)?;
+        none_wins(&mut h.startup_snippet, h.no_startup_snippet);
         let old = self.hosts.path_of(h.id);
         let p = self.hosts.put(&self.guard, folder, h)?;
         self.committed("host", old, p)
@@ -2221,11 +2227,12 @@ impl Vault {
     pub fn put_folder_settings(
         &mut self,
         f: &FolderPath,
-        s: FolderSettings,
+        mut s: FolderSettings,
     ) -> Result<Vec<PathBuf>> {
         self.check_new_folder(f)?;
         check_identity_choice(s.identity, s.no_identity)?;
         check_proxy_choice(&s.proxy, s.no_proxy)?;
+        none_wins(&mut s.startup_snippet, s.no_startup_snippet);
         self.guard.writable()?;
         let rel = folder_settings_file(f);
         if !self.folders.contains_key(f) && self.guard.occupied(&rel) {
@@ -2620,6 +2627,15 @@ fn check_identity_choice(identity: Option<EntityId>, no_identity: bool) -> Resul
         ));
     }
     Ok(())
+}
+
+/// A Run on connect snippet and None at one level contradict each other: None wins, as resolve
+/// reads it, so a file merged with both (two members' edits) heals on its next write (a code
+/// change, a copy) instead of refusing it.
+fn none_wins(snippet: &mut Option<EntityId>, none: bool) {
+    if none {
+        *snippet = None;
+    }
 }
 
 /// A proxy and "no proxy" at one level contradict each other.

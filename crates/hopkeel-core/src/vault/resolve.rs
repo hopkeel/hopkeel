@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 
+use std::path::PathBuf;
+
 use super::Vault;
 use crate::model::*;
+use crate::store::{ChangeId, VaultStore};
 use crate::{CoreError, Result};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -14,7 +17,8 @@ pub struct ResolvedHost {
     pub proxy: Option<Proxy>,
     /// Merged per name, root first, the host last; sealed values are still sealed.
     pub env: BTreeMap<String, EnvValue>,
-    /// Host, then the nearest folder that sets one; `no_startup_snippet` stops the walk.
+    /// Host, then the nearest folder that sets one; `no_startup_snippet` stops the walk, and wins
+    /// over a snippet at the same level.
     pub startup_snippet: Option<EntityId>,
     /// Nearest-wins as a whole; fields are not merged.
     pub terminal: Option<TerminalPrefs>,
@@ -26,6 +30,52 @@ pub struct ResolvedHost {
     /// Host, then the resolved identity's own (a code key belongs to an account), then the folders nearest first;
     /// the secret is still sealed.
     pub totp: Option<(TotpSource, TotpConfig)>,
+}
+
+/// Where host's Run on connect comes from: the snippet, its file, and the host or folder file
+/// whose `startup_snippet` points at it (relative to the vault root).
+#[derive(Debug, Clone, PartialEq)]
+pub struct StartupSource {
+    pub snippet: Snippet,
+    pub snippet_file: PathBuf,
+    pub setting_file: PathBuf,
+}
+
+/// History steps a blame walks at most; past it the change reached is taken as the setter.
+const BLAME_MAX: usize = 10_000;
+
+/// The change that last set `field` of `path` to its value at `head`: walking back, a change keeps
+/// the blame only when no parent already had the same value (a merge carrying a teammate's edit
+/// is not its setter). A file missing at a parent counts as a different value.
+pub fn last_set(
+    store: &dyn VaultStore,
+    head: &ChangeId,
+    path: &str,
+    field: &str,
+) -> Result<ChangeId> {
+    let get = |c: &ChangeId| -> Result<Option<toml::Value>> {
+        Ok(store
+            .read_at(c, path)?
+            .and_then(|b| String::from_utf8(b).ok())
+            .and_then(|t| t.parse::<toml::Table>().ok())
+            .and_then(|t| t.get(field).cloned()))
+    };
+    let want = get(head)?;
+    let mut cur = head.clone();
+    for _ in 0..BLAME_MAX {
+        let mut next = None;
+        for p in store.parents(&cur)? {
+            if get(&p)? == want {
+                next = Some(p);
+                break;
+            }
+        }
+        match next {
+            Some(p) => cur = p,
+            None => break,
+        }
+    }
+    Ok(cur)
 }
 
 /// Where a resolved one-time-code config was set.
@@ -116,6 +166,44 @@ impl Vault {
             .and_then(|(i, _)| i)
     }
 
+    /// Where host `id`'s Run on connect comes from, walked as [`Self::resolve_host`] walks it;
+    /// None when nothing runs.
+    pub fn startup_source(&self, id: EntityId) -> Result<Option<StartupSource>> {
+        let host = self
+            .host(id)
+            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
+        let folder = self
+            .host_folder(id)
+            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
+        let host_file = self
+            .host_path(id)
+            .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
+        let level = std::iter::once((host.startup_snippet, host.no_startup_snippet, host_file))
+            .chain(self.chain_paths(folder).into_iter().rev().map(|(p, s)| {
+                (
+                    s.startup_snippet,
+                    s.no_startup_snippet,
+                    super::paths::folder_settings_file(&p),
+                )
+            }))
+            .find(|(s, n, _)| s.is_some() || *n);
+        let Some((Some(sid), false, setting_file)) = level else {
+            return Ok(None);
+        };
+        let snippet = self
+            .snippet(sid)
+            .ok_or(CoreError::DanglingRef { from: id, to: sid })?
+            .clone();
+        let snippet_file = self
+            .snippet_path(sid)
+            .ok_or(CoreError::DanglingRef { from: id, to: sid })?;
+        Ok(Some(StartupSource {
+            snippet,
+            snippet_file,
+            setting_file,
+        }))
+    }
+
     pub fn resolve_host(&self, id: EntityId) -> Result<ResolvedHost> {
         let host = self
             .host(id)
@@ -145,7 +233,8 @@ impl Vault {
                     .map(|s| (s.startup_snippet, s.no_startup_snippet)),
             )
             .find(|(s, n)| s.is_some() || *n)
-            .and_then(|(s, _)| s);
+            // Both set (a clean merge of two members' edits): None wins, so nothing is typed.
+            .and_then(|(s, none)| if none { None } else { s });
         if let Some(s) = startup_snippet.filter(|s| self.snippet(*s).is_none()) {
             return Err(dangling(s));
         }

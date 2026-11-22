@@ -25,6 +25,11 @@ it("inherits the nearest folder's snippet; a folder's None stops the walk", () =
     from: "quiet",
   });
   expect(inheritedSnippet([level([], {})])).toBeNull();
+  // Both at one level (a clean merge of two members' edits): None wins, as core resolves it.
+  expect(inheritedSnippet([level(["gpu"], { startup_snippet: "s1", no_startup_snippet: true })])).toEqual({
+    value: null,
+    from: "gpu",
+  });
 });
 
 it("Run on connect: shows the inherited snippet, offers None and this vault's snippets, and sets the choice", async () => {

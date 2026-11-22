@@ -11,8 +11,9 @@ const NONE = "none";
 /** Like core: the nearest folder setting a snippet or None decides; value null means None. */
 export function inheritedSnippet(chain: Level[]): Inherited<string | null> {
   for (const l of [...chain].reverse()) {
-    if (l.s.startup_snippet) return { value: l.s.startup_snippet, from: levelName(l.path) };
+    // None first: both at one level (a clean merge) means None, as core resolves it.
     if (l.s.no_startup_snippet) return { value: null, from: levelName(l.path) };
+    if (l.s.startup_snippet) return { value: l.s.startup_snippet, from: levelName(l.path) };
   }
   return null;
 }

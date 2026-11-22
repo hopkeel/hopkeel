@@ -1,5 +1,6 @@
 import { create } from "zustand";
-import { commands, type SnippetDto } from "../../bindings";
+import { commands, type RunOnConnectDto, type SnippetDto } from "../../bindings";
+import { toAppError } from "../../app/guards";
 import { useSessions } from "../../state/sessions";
 import { focusedOf } from "../panes/panes";
 import { useUi } from "../../state/ui";
@@ -33,9 +34,16 @@ export const runInActive = (snippet: SnippetDto) => {
 };
 
 /** Run on connect snippets waiting in their pane for the blanks (StartupAsk), by the pane's session id. */
-export const useStartupAsk = create<{ asks: Readonly<Record<string, { snippet: SnippetDto; backendId: string }>> }>(
-  () => ({ asks: {} }),
-);
+export type StartupAskEntry = {
+  hostId: string;
+  backendId: string;
+  /** Exactly what the backend judged: shown, filled and typed as is. */
+  run: RunOnConnectDto;
+};
+export const useStartupAsk = create<{ asks: Readonly<Record<string, StartupAskEntry>> }>(() => ({ asks: {} }));
+
+/** Whether session `id` has a Run on connect waiting on its card. */
+export const asking = (id: string) => id in useStartupAsk.getState().asks;
 
 /** Drops session `id`'s ask: Skip, Run, or its attempt ended. */
 export const dropAsk = (id: string) =>
@@ -46,19 +54,31 @@ export const dropAsk = (id: string) =>
   });
 
 /**
- * A host's Run on connect snippet, filled with defaults; one with a blank (a variable without a default) asks first in
- * session `sessionId`'s pane. A missing snippet is skipped, and so is the result when `live` says the attempt ended
- * while the list was loading.
+ * A host's Run on connect, as the backend judged it: run at once when it is the user's own (or the personal vault's)
+ * and has no blank; otherwise it asks first on a card in session `sessionId`'s pane (blanks to fill, and for a
+ * teammate's snippet who set it and the full command). Nothing runs when the check fails (it says why), or when `live`
+ * says the attempt ended meanwhile.
  */
 export async function runStartup(
-  snippetId: string,
+  hostId: string,
   backendId: string,
   sessionId: string,
   live: () => boolean = () => true,
 ) {
-  const s = (await commands.listSnippets().catch(() => [])).find((x) => x.id === snippetId);
-  if (!s || !live()) return;
-  if (parseTemplate(s.body).vars.some((v) => v.def === null))
-    return void useStartupAsk.setState((a) => ({ asks: { ...a.asks, [sessionId]: { snippet: s, backendId } } }));
-  await writeText(backendId, fillTemplate(s.body, {}));
+  let run: RunOnConnectDto | null;
+  try {
+    run = await commands.runOnConnect(hostId);
+  } catch (e) {
+    if (live())
+      useSessions
+        .getState()
+        .applyEvent(sessionId, { type: "Warning", data: `Run on connect didn't run: ${toAppError(e).message}` });
+    return;
+  }
+  if (!run || !live()) return;
+  if (run.ask || parseTemplate(run.body).vars.some((v) => v.def === null)) {
+    const entry = { hostId, backendId, run };
+    return void useStartupAsk.setState((a) => ({ asks: { ...a.asks, [sessionId]: entry } }));
+  }
+  await writeText(backendId, fillTemplate(run.body, {}));
 }

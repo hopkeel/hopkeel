@@ -8,7 +8,7 @@ import { useSettings } from "../../state/tabs";
 import { useHosts } from "../../state/hosts";
 import { rememberOs } from "../os/osCache";
 import { isUserInput, registerWriter, sendInput } from "../panes/panes";
-import { dropAsk, runStartup, writeText } from "../snippets/run";
+import { asking, dropAsk, runStartup, writeText } from "../snippets/run";
 import { dismissAttempt } from "../prompts/dismiss";
 import { createFrameBatcher } from "./frameBatcher";
 
@@ -57,7 +57,7 @@ export function useSession(tabId: string, term: Terminal | null) {
       const id = backendId;
       const live = () => !disposed;
       void (async () => {
-        if (startup) await runStartup(startup, id, tabId, live);
+        if (startup && target.hostId) await runStartup(target.hostId, id, tabId, live);
         if (!initial || !live()) return;
         useSessions.getState().clearInitialInput(tabId);
         await writeText(id, initial);
@@ -75,6 +75,8 @@ export function useSession(tabId: string, term: Terminal | null) {
     onEvent.onmessage = (ev) => {
       if (disposed) return;
       useSessions.getState().applyEvent(tabId, ev, attempt);
+      // A Run on connect still asking goes with the session.
+      if (ev.type === "Closed" || ev.type === "Exit") dropAsk(tabId);
       // Quick-connect targets are not cached.
       if (ev.type === "OsDetected" && target.hostId) rememberOs(target.hostId, ev.data);
     };
@@ -87,9 +89,15 @@ export function useSession(tabId: string, term: Terminal | null) {
     };
     // Input goes through sendInput, which fans what the user typed out to the tab's broadcast targets (each on its own
     // chain); the terminal's own replies (reports) stay with this session.
-    const unregister = registerWriter(tabId, send);
+    // While Run on connect asks, nothing is typed into the shell (the user's keys, another pane's broadcast): the line
+    // must be empty when it runs. The terminal's own replies still go out.
+    const unregister = registerWriter(tabId, (bytes) => void (asking(tabId) || send(bytes)));
     const subs = [
-      term.onData((d) => sendInput(tabId, Array.from(enc.encode(d)), isUserInput(tabId, d))),
+      term.onData((d) => {
+        const user = isUserInput(tabId, d);
+        if (!asking(tabId)) return sendInput(tabId, Array.from(enc.encode(d)), user);
+        if (!user) send(Array.from(enc.encode(d)));
+      }),
       term.onBinary((d) => send(Array.from(d, (c) => c.charCodeAt(0)))),
     ];
     let timer: ReturnType<typeof setTimeout> | undefined;

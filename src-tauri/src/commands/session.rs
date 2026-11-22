@@ -154,21 +154,34 @@ pub type Sink<T> = Arc<dyn Fn(T) + Send + Sync>;
 /// and writes it. Only the output stream is fed, never what is typed, so text typed at a
 /// hidden-echo prompt is never written. Dropping it (Stop, or the session going) ends the thread.
 pub struct OutputSave {
-    tx: std::sync::mpsc::Sender<Vec<u8>>,
+    tx: std::sync::mpsc::SyncSender<Vec<u8>>,
     done: std::thread::JoinHandle<()>,
+    /// Upgradable while the writer thread runs (tests check it ends with the session).
+    #[cfg_attr(not(test), expect(dead_code, reason = "read by tests only"))]
+    alive: std::sync::Weak<()>,
 }
 
 pub type SaveSlot = Arc<Mutex<Option<OutputSave>>>;
 
+/// Chunks queued for the writer; more than this and the disk is not keeping up, so the save stops
+/// rather than hold output in memory or slow the session.
+const SAVE_QUEUE: usize = 256;
+/// How long Stop waits for queued output to be written; a stalled disk never holds it longer.
+const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+pub const SAVE_TOO_SLOW: &str = "Saving stopped: the disk couldn't keep up";
+
 impl OutputSave {
-    fn start(mut file: std::fs::File, on_event: Sink<SessionEvent>) -> Result<Self> {
-        // shortcut: an unbounded queue; output is already capped by the credit gate (HIGH_WATER
-        // unacked) and a local disk outpaces a shell. Bound it if saves ever go to slow storage.
-        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+    fn start(
+        mut file: impl std::io::Write + Send + 'static,
+        on_event: Sink<SessionEvent>,
+    ) -> Result<Self> {
+        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(SAVE_QUEUE);
+        let token = Arc::new(());
+        let alive = Arc::downgrade(&token);
         let done = std::thread::Builder::new()
             .name("output-save".into())
             .spawn(move || {
-                use std::io::Write as _;
+                let _token = token;
                 let (mut plain, mut out) = (hopkeel_core::plain_text::PlainText::default(), vec![]);
                 for chunk in rx {
                     out.clear();
@@ -182,15 +195,86 @@ impl OutputSave {
                 }
             })
             .map_err(|e| AppError::new("Internal", e.to_string()))?;
-        Ok(Self { tx, done })
+        Ok(Self { tx, done, alive })
     }
 
-    /// Stops feeding it and waits until everything sent is written.
+    /// Hands one output chunk to session's save, if it has one. A full queue stops the save and
+    /// says so (after the lock is released); the session never waits on the disk.
+    fn feed(slot: &SaveSlot, chunk: &[u8], on_event: &Sink<SessionEvent>) {
+        let slow = {
+            let mut g = guard(slot);
+            match g.as_ref().map(|s| s.tx.try_send(chunk.to_vec())) {
+                None | Some(Ok(())) => false,
+                Some(Err(std::sync::mpsc::TrySendError::Full(_))) => g.take().is_some(),
+                // The writer stopped on an error and said why.
+                Some(Err(std::sync::mpsc::TrySendError::Disconnected(_))) => {
+                    g.take();
+                    false
+                }
+            }
+        };
+        if slow {
+            on_event(SessionEvent::SaveStopped(SAVE_TOO_SLOW.into()));
+        }
+    }
+
+    /// Stops feeding it and waits, at most `STOP_WAIT`, until everything sent is written.
     async fn finish(self) {
         drop(self.tx);
+        // Joined on a thread of its own, not the blocking pool: one stuck on a stalled disk must
+        // not hold the runtime (or its shutdown).
+        let (tx, rx) = tokio::sync::oneshot::channel();
         let done = self.done;
-        let _ = tokio::task::spawn_blocking(move || done.join()).await;
+        let _ = std::thread::Builder::new()
+            .name("output-save-stop".into())
+            .spawn(move || {
+                let _ = done.join();
+                let _ = tx.send(());
+            });
+        let _ = tokio::time::timeout(STOP_WAIT, rx).await;
     }
+}
+
+/// Opens the file Save output writes to, checked as `export_hosts` checks its target (ruling 10):
+/// absolute and at most `PATH_MAX`; not a symlink, folder or special file (a FIFO would hang the
+/// open); outside Hopkeel's own data. Owner-only (0600), emptied only once it is known to be a
+/// regular file.
+fn open_save_file(protected: &[std::path::PathBuf], path: &str) -> Result<std::fs::File> {
+    use super::sftp::{absolute, outside, resolve};
+    let target = absolute(path)?;
+    let choose = || {
+        AppError::invalid(format!(
+            "{path:?} is a symlink, folder or special file; choose a file"
+        ))
+    };
+    if target.file_name().is_none() {
+        return Err(AppError::invalid(format!("{path:?} is not a file path")));
+    }
+    if target.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+        return Err(choose());
+    }
+    outside(protected, &resolve(&target))?;
+    let mut o = std::fs::OpenOptions::new();
+    o.write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        o.mode(0o600)
+            .custom_flags(nix::libc::O_NOFOLLOW | nix::libc::O_NONBLOCK);
+    }
+    let f = o
+        .open(&target)
+        .map_err(|e| AppError::new("Io", format!("could not open {}: {e}", target.display())))?;
+    if !f.metadata()?.is_file() {
+        return Err(choose());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    f.set_len(0)?;
+    Ok(f)
 }
 
 /// Terminal output sent as a raw IPC body: the UI's channel receives an `ArrayBuffer`
@@ -842,11 +926,9 @@ impl AppState {
         let save: SaveSlot = Arc::default();
         let on_data: Sink<Vec<u8>> = {
             let save = save.clone();
+            let on_event = on_event.clone();
             Arc::new(move |b: Vec<u8>| {
-                if let Some(s) = guard(&save).as_ref() {
-                    // A failed send means the writer stopped; it said why with SaveStopped.
-                    let _ = s.tx.send(b.clone());
-                }
+                OutputSave::feed(&save, &b, &on_event);
                 on_data(b);
             })
         };
@@ -900,10 +982,6 @@ impl AppState {
     /// the user picked; created or replaced), until `stop_output_save` or the session ends. A save
     /// already running for it stops first.
     pub async fn start_output_save(self: &Arc<Self>, id: String, path: String) -> Result<()> {
-        let path = std::path::PathBuf::from(path);
-        if !path.is_absolute() || path.file_name().is_none() {
-            return Err(AppError::invalid("choose a file to save the output to"));
-        }
         let (slot, on_event) = {
             let sessions = guard(&self.sessions);
             let s = sessions
@@ -911,10 +989,8 @@ impl AppState {
                 .ok_or_else(|| AppError::not_found("session"))?;
             (s.save.clone(), s.on_event.clone())
         };
-        let file = blocking(self, move |_| {
-            std::fs::File::create(&path).map_err(|e| {
-                AppError::new("Io", format!("could not create {}: {e}", path.display()))
-            })
+        let file = blocking(self, move |s| {
+            open_save_file(&super::sftp::protected(&s.paths), &path)
         })
         .await?;
         let old = guard(&slot).replace(OutputSave::start(file, on_event)?);
@@ -922,6 +998,14 @@ impl AppState {
             old.finish().await;
         }
         Ok(())
+    }
+
+    /// The running save's writer-thread token, for tests that check the thread ends.
+    #[cfg(test)]
+    pub(crate) fn save_alive(&self, id: &str) -> Option<std::sync::Weak<()>> {
+        let slot = guard(&self.sessions).get(id)?.save.clone();
+        let alive = guard(&slot).as_ref().map(|s| s.alive.clone());
+        alive
     }
 
     /// Stops session `id`'s Save output once everything received so far is written.
@@ -1273,7 +1357,7 @@ pub(crate) mod tests {
         if !live() {
             return;
         }
-        let (d, s) = unlocked().await;
+        let (_d, s) = unlocked().await;
         let s = Arc::new(s);
         let vid = s
             .with(|u| Ok(u.vaults.personal().id().to_string()))
@@ -1392,7 +1476,8 @@ pub(crate) mod tests {
         })
         .await;
         // P96 over SSH: the saved output holds what the server sent, never the typed password.
-        let file = d.path().join("ssh-out.txt");
+        let out = tempfile::tempdir().unwrap();
+        let file = out.path().join("ssh-out.txt");
         s.start_output_save(id.clone(), file.to_string_lossy().into_owned())
             .await
             .unwrap();
@@ -1439,7 +1524,9 @@ pub(crate) mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn saved_output_is_plain_text_and_stops_on_close() {
-        let (d, s) = unlocked().await;
+        let (_data, s) = unlocked().await;
+        // Outside Hopkeel's data folder (ruling 10).
+        let d = tempfile::tempdir().unwrap();
         let s = Arc::new(s);
         let (id, (data, ..)) = crate::commands::local::tests::open(&s, &[], None).await;
         let file = d.path().join("out.txt");
@@ -1490,9 +1577,138 @@ pub(crate) mod tests {
                 .contains("last-10")
         })
         .await;
+        let alive = s.save_alive(&id).unwrap();
         s.session_close(id.clone()).await.unwrap();
         until("session removed", || guard(&s.sessions).is_empty()).await;
+        until("writer ended", || alive.upgrade().is_none()).await;
         assert_eq!(s.stop_output_save(id).await.unwrap_err().kind, "NotFound");
+    }
+
+    /// The save ends with the session however it ends: the shell exiting, and the vault locking.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_writer_ends_on_exit_and_on_lock() {
+        let (_data, s) = unlocked().await;
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(s);
+        let path = |n: &str| d.path().join(n).to_string_lossy().into_owned();
+        let (id, _) =
+            crate::commands::local::tests::open(&s, &["-c", "read x; exit 3"], None).await;
+        s.start_output_save(id.clone(), path("exit.txt"))
+            .await
+            .unwrap();
+        let alive = s.save_alive(&id).unwrap();
+        s.session_write(id.clone(), b"go\n".to_vec()).await.unwrap();
+        until("writer ended on exit", || alive.upgrade().is_none()).await;
+
+        let (id, _) = crate::commands::local::tests::open(&s, &["-c", "sleep 300"], None).await;
+        s.start_output_save(id.clone(), path("lock.txt"))
+            .await
+            .unwrap();
+        let alive = s.save_alive(&id).unwrap();
+        s.lock().await.unwrap();
+        until("writer ended on lock", || alive.upgrade().is_none()).await;
+    }
+
+    /// Ruling 10 for the saved file: inside Hopkeel's data, a symlink, a folder, a FIFO, a relative
+    /// or too-long path are refused before anything is touched; a new or existing file ends up 0600.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn save_path_is_checked_like_an_export() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (_data, s) = unlocked().await;
+        let d = tempfile::tempdir().unwrap();
+        let s = Arc::new(s);
+        let (id, _) = crate::commands::local::tests::open(&s, &["-c", "sleep 300"], None).await;
+        let refused = |p: String| {
+            let (s, id) = (s.clone(), id.clone());
+            async move { s.start_output_save(id, p).await.unwrap_err().kind }
+        };
+        // A file in the data dir keeps its bytes.
+        let own = s.paths.root.join("keep.txt");
+        std::fs::write(&own, b"precious").unwrap();
+        assert_eq!(
+            refused(own.to_string_lossy().into_owned()).await,
+            "InvalidInput"
+        );
+        assert_eq!(std::fs::read(&own).unwrap(), b"precious");
+        let real = d.path().join("real.txt");
+        std::fs::write(&real, b"keep").unwrap();
+        let link = d.path().join("link.txt");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert_eq!(
+            refused(link.to_string_lossy().into_owned()).await,
+            "InvalidInput"
+        );
+        assert_eq!(std::fs::read(&real).unwrap(), b"keep");
+        assert_eq!(
+            refused(d.path().to_string_lossy().into_owned()).await,
+            "InvalidInput"
+        );
+        let fifo = d.path().join("fifo");
+        assert!(std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap()
+            .success());
+        assert_eq!(
+            refused(fifo.to_string_lossy().into_owned()).await,
+            "InvalidInput"
+        );
+        assert_eq!(refused("relative.txt".into()).await, "InvalidInput");
+        assert_eq!(
+            refused(format!("/{}", "a".repeat(5000))).await,
+            "InvalidInput"
+        );
+        // New: created 0600. Existing (0644, with content): emptied and made 0600.
+        let new = d.path().join("new.txt");
+        s.start_output_save(id.clone(), new.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&new), 0o600);
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o644)).unwrap();
+        s.start_output_save(id.clone(), real.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        assert_eq!(mode(&real), 0o600);
+        assert_eq!(std::fs::read(&real).unwrap(), b"");
+    }
+
+    /// A writer that never returns, like a stalled network mount.
+    struct Stalled;
+    impl std::io::Write for Stalled {
+        fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+            Ok(0)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// A disk that can't keep up stops the save with a reason instead of queueing output without
+    /// bound or slowing the session; Stop returns even while the writer is stuck.
+    #[tokio::test]
+    async fn a_stalled_disk_stops_the_save_and_never_blocks_stop() {
+        let (_data, events, _on_data, on_event) = capture();
+        let slot: SaveSlot = Arc::default();
+        *guard(&slot) = Some(OutputSave::start(Stalled, on_event.clone()).unwrap());
+        for _ in 0..SAVE_QUEUE + 2 {
+            OutputSave::feed(&slot, b"line\n", &on_event);
+        }
+        assert!(guard(&slot).is_none(), "the save stopped");
+        assert_eq!(
+            *events.lock().unwrap(),
+            vec![SessionEvent::SaveStopped(SAVE_TOO_SLOW.into())]
+        );
+        let stuck = OutputSave::start(Stalled, on_event.clone()).unwrap();
+        *guard(&slot) = Some(stuck);
+        OutputSave::feed(&slot, b"x", &on_event);
+        let save = guard(&slot).take().unwrap();
+        let t = std::time::Instant::now();
+        save.finish().await;
+        assert!(t.elapsed() < STOP_WAIT + std::time::Duration::from_secs(2));
     }
 
     /// I3: with the OS probe off (a folder's override over the Settings default), no `OsDetected`

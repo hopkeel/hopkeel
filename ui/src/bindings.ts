@@ -135,6 +135,10 @@ export const commands = {
 	/**  Acknowledges output the terminal has written, so the backend keeps sending. */
 	sessionAck: (id: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_ack", { id, bytes }, options),
 	sessionClose: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_close", { id }, options),
+	/**  A host's Run on connect as it would run now, and whether to ask first (owner 2026-11-22). */
+	runOnConnect: (hostId: string, options?: InvokeOptions) => __TAURI_INVOKE<RunOnConnectDto | null>("run_on_connect", { hostId }, options),
+	/**  "Always run this version" of host's Run on connect, on this device. */
+	trustRunOnConnect: (hostId: string, version: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("trust_run_on_connect", { hostId, version }, options),
 	/**  Save output: from now on session `id`'s output goes to `path` as plain text (P96). */
 	startOutputSave: (id: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("start_output_save", { id, path }, options),
 	stopOutputSave: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_output_save", { id }, options),
@@ -1671,9 +1675,33 @@ export type RouteTarget =
 /**  A vault host id. */
 ({ Host: string }) & { Session?: never };
 
+export type RunAskDto = {
+	/**
+	 *  The verified member who set it; None for anyone else (someone outside the team's
+	 *  verified members, a change from outside Hopkeel, or history that couldn't be read).
+	 */
+	by: string | null,
+	/**  This version's key, for "Always run this version". */
+	version: string,
+};
+
 export type RunEvent = {
 	host_id: string,
 	state: RunState,
+};
+
+/**
+ *  A host's Run on connect as it would run now: the snippet (its body is exactly what is typed,
+ *  after the UI fills its blanks), and whether to ask first.
+ */
+export type RunOnConnectDto = {
+	label: string,
+	body: string,
+	/**
+	 *  Set or changed by someone else in a team vault, and not marked "Always run this version"
+	 *  on this device: ask before it runs.
+	 */
+	ask: RunAskDto | null,
 };
 
 /**  One host's place in a run. Ends in `Done` or `Failed`. */

@@ -38,13 +38,28 @@ export function sessionScene(scene: string): Scene | null {
         );
       },
     };
-  if (scene === "sess-ask") {
+  if (scene === "sess-ask" || scene === "sess-ask-team") {
+    // sess-ask-team (owner 2026-11-22, no board frame yet): a teammate's snippet with a blank, asking once per version.
+    const team = scene === "sess-ask-team";
     return {
       focus: id,
       after: (ready) => {
         // Once the terminal is mounted: its first (StrictMode) attempt's cleanup drops asks.
         const tail = SESSION_SNIPPETS[1];
-        if (tail) useStartupAsk.setState({ asks: { [id]: { snippet: tail, backendId: "b-sess" } } });
+        if (tail)
+          useStartupAsk.setState({
+            asks: {
+              [id]: {
+                hostId: "h-prod-db",
+                backendId: "b-sess",
+                run: {
+                  label: tail.label,
+                  body: tail.body,
+                  ask: team ? { by: "Priya", version: "v1" } : null,
+                },
+              },
+            },
+          });
         when<HTMLInputElement>(".startup-ask input", (input) => {
           Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "run-0412");
           input.dispatchEvent(new Event("input", { bubbles: true }));

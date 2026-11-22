@@ -976,7 +976,11 @@ impl AppState {
                 no_identity: h.no_identity,
                 jump: strs(&h.jump),
                 env: load_env(&h.env),
-                startup_snippet: h.startup_snippet.map(|i| i.to_string()),
+                // None wins over a snippet merged in beside it: the editor shows what runs.
+                startup_snippet: h
+                    .startup_snippet
+                    .filter(|_| !h.no_startup_snippet)
+                    .map(|i| i.to_string()),
                 tags: h.tags.clone(),
                 terminal: h.terminal.clone().map(Into::into),
                 detect_os: h.detect_os,
@@ -1409,7 +1413,10 @@ impl AppState {
                 no_identity: s.no_identity,
                 jump: strs(&s.jump),
                 env: s.env.as_ref().map(load_env),
-                startup_snippet: s.startup_snippet.map(|i| i.to_string()),
+                startup_snippet: s
+                    .startup_snippet
+                    .filter(|_| !s.no_startup_snippet)
+                    .map(|i| i.to_string()),
                 terminal: s.terminal.map(Into::into),
                 detect_os: s.detect_os,
                 agent_forward: s.agent_forward,

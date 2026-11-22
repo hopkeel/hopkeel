@@ -519,6 +519,8 @@ pub fn endorse_refusal(
 /// Who signed a change the verifier vouches for in its own right, as the team sees it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SignedBy {
+    /// The member's id: compare people by this, never by name.
+    pub id: EntityId,
     pub person: String,
     pub device: String,
 }
@@ -665,6 +667,7 @@ impl TeamView {
         };
         Ok(match policy.member(person) {
             Some(m) => Ok(SignedBy {
+                id: m.id,
                 person: m.name.clone(),
                 device: m
                     .devices
