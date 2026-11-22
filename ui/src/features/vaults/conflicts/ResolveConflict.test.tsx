@@ -346,3 +346,20 @@ it("any failure but a stale view shows its own reason and never reloads as if th
   expect(within(fly).queryByText(/changed since it was shown/)).toBeNull();
   expect(commands.conflictDetail).toHaveBeenCalledTimes(1);
 });
+
+it("a conflict resolved elsewhere meanwhile is announced, and the next one waiting opens", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.conflictDetail).mockResolvedValue(one(field("hostname", "Address", "a", "b", 1000)));
+  vi.mocked(commands.listConflicts).mockResolvedValueOnce([{ path: "hosts/web.toml", label: "web", host_id: null }]);
+  const fly = await open();
+  await user.click(within(keep("Address")).getByRole("radio", { name: "Mine" }));
+  vi.mocked(commands.resolveConflict).mockRejectedValueOnce({
+    kind: "NotFound",
+    message: "no conflict",
+    details: null,
+  });
+  await user.click(push(fly));
+  await waitFor(() => expect(useConflicts.getState().status).toBe("db-1 was already resolved."));
+  expect(useUi.getState().editor).toEqual({ kind: "conflict", vaultId: "t1", path: "hosts/web.toml" });
+  expect(within(fly).queryByRole("alert")).toBeNull();
+});

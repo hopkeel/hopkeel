@@ -1156,6 +1156,22 @@ fn sealed_refs(bytes: &[u8]) -> Vec<(Vec<String>, String)> {
         .collect()
 }
 
+/// The field a write-rule refusal of `p` comes from: the key referencing a restored sealed file,
+/// else the edited field, else the first field chosen.
+fn refused_key(
+    p: &str,
+    restored: &BTreeMap<String, Vec<String>>,
+    edited: Option<Vec<String>>,
+    choices: &[(Vec<String>, Choice)],
+) -> Vec<String> {
+    restored
+        .get(p)
+        .cloned()
+        .or(edited)
+        .or_else(|| choices.first().map(|(k, _)| k.clone()))
+        .unwrap_or_default()
+}
+
 /// The file `resolve` writes for `choices`, with `theirs` the file as it is now.
 pub(super) fn resolved(
     path: &str,
@@ -1277,12 +1293,7 @@ pub fn resolve_checked(
     if let Some(p) = v.refused_write(&files)? {
         // The field it comes from: a restored sealed file's reference, else the edit, else the
         // first field chosen.
-        let key = restored
-            .get(&p)
-            .cloned()
-            .or(edited)
-            .or_else(|| choices.first().map(|(k, _)| k.clone()))
-            .unwrap_or_default();
+        let key = refused_key(&p, &restored, edited, choices);
         return Ok(Resolved::Refused(Refusal {
             key,
             message: format!("The team wouldn't accept this: you can't change {p} this way"),
@@ -1292,7 +1303,7 @@ pub fn resolve_checked(
         Ok(id) => id,
         // Re-sealing a restored value failed (this device can't open it, or can't seal it for
         // today's readers): nothing was written; say why on that field.
-        Err(e) if !restored.is_empty() => {
+        Err(e @ (CoreError::Conflict(_) | CoreError::Crypto(_))) if !restored.is_empty() => {
             return Ok(Resolved::Refused(Refusal {
                 key: restored.into_values().next().unwrap_or_default(),
                 message: format!("This password's sealed value can't be brought back: {e}"),
@@ -1376,6 +1387,26 @@ mod tests {
     /// Each earlier local version keeps the head it was saved at (for its time in the flyover),
     /// newest first, at most five, with the drop counted; a file from before heads were kept
     /// still loads.
+    /// M-a: a refused restored sealed file is named by the key that references it.
+    #[test]
+    fn a_refused_restored_sealed_file_names_its_key() {
+        let k = |s: &str| vec![s.to_string()];
+        let restored = BTreeMap::from([("secrets/x.age".to_string(), k("pw"))]);
+        let choices = [(k("hostname"), Choice::Mine)];
+        assert_eq!(
+            refused_key("secrets/x.age", &restored, Some(k("jump")), &choices),
+            k("pw")
+        );
+        assert_eq!(
+            refused_key("hosts/h.toml", &restored, Some(k("jump")), &choices),
+            k("jump")
+        );
+        assert_eq!(
+            refused_key("hosts/h.toml", &restored, None, &choices),
+            k("hostname")
+        );
+    }
+
     #[test]
     fn earlier_mine_exposed_and_bounded() {
         let d = tempfile::tempdir().unwrap();

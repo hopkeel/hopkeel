@@ -1466,6 +1466,31 @@ mod team {
         assert_eq!(marco.head(), before);
     }
 
+    /// M-b: a resolve that leaves the file byte-identical to HEAD (Theirs on a whole-file
+    /// conflict) is never refused by the write check, even for a device the policy doesn't know.
+    pub fn a_resolve_that_changes_nothing_is_not_refused_by_the_write_check(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        priya.edit("Db", |h| h.hostname = "priya-db.example.com".into());
+        let _ = priya.sync();
+        let db_id = marco.host("Db").id;
+        marco.vault.delete_hosts(&[db_id]).unwrap();
+        let db = "hosts/prod/db.toml";
+        assert_eq!(marco.sync().conflicts, vec![db.to_string()]);
+        let stranger = dev("stranger-laptop");
+        marco.vault = Vault::open(&marco.root, Some(stranger.ks.clone())).unwrap();
+        let r = resolve_checked(
+            &mut marco.vault,
+            &marco.conflicts,
+            db,
+            &[(vec![], Choice::Theirs)],
+            None,
+        );
+        assert!(!matches!(r, Ok(Resolved::Refused(_))), "{r:?}");
+    }
+
     /// The newest saved local version and the earlier ones, from the conflict file.
     fn saved_versions(dir: &Path, path: &str) -> (String, Vec<String>) {
         let text = std::fs::read_to_string(dir.join(format!("{path}.toml"))).unwrap();
@@ -3769,6 +3794,10 @@ scenario!(
 scenario!(
     the_write_check_judges_by_heads_policy_and_known_devices,
     the_write_check_judges_by_heads_policy_and_known_devices_on_gitea
+);
+scenario!(
+    a_resolve_that_changes_nothing_is_not_refused_by_the_write_check,
+    a_resolve_that_changes_nothing_is_not_refused_by_the_write_check_on_gitea
 );
 scenario!(
     a_resolve_never_restores_a_sealed_value_the_other_side_pointed_at,

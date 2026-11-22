@@ -80,7 +80,13 @@ export function ResolveConflict({
       });
     } catch (e) {
       // Changed since it was shown (a sync moved it): show it again to choose against what is there now.
-      if (isAppError(e) && e.kind === "Stale") {
+      // Resolved elsewhere meanwhile: say so, and go on to the next one waiting (or close).
+      if (isAppError(e) && e.kind === "NotFound") {
+        announceResolved(`${d.host_label} was already resolved.`);
+        void useHosts.getState().refresh();
+        const next = (await loadConflicts(vaultId)).find((c) => c.path !== path)?.path;
+        showEditor(next ? { kind: "conflict", vaultId, path: next } : null);
+      } else if (isAppError(e) && e.kind === "Stale") {
         setErr("This conflict changed since it was shown. Check it again.");
         void commands.conflictDetail(vaultId, path).then(reloaded, (x: unknown) => setErr(errText(x)));
       } else setErr(errText(e));
