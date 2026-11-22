@@ -218,14 +218,16 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     else if (sel.kind === "view")
       base = viewForm ? hosts.filter((h) => matchesView(h, parseViewQuery(viewForm.query), ctx)) : [];
     // A folder lists only the hosts directly in it, after its subfolders, as a file manager does (owner ruling);
-    // All hosts (the vault's top) lists every host of the vault.
-    else
+    // All hosts (the vault's top) lists every host of the vault, and a filter searches the folder's whole subtree.
+    else {
+      const deep = sel.path.length === 0 || !!filter.trim();
       base = hosts.filter(
         (h) =>
           inVault(h, sel.vault, teams) &&
-          (sel.path.length === 0 ||
-            (h.folder.length === sel.path.length && sel.path.every((s, i) => h.folder[i] === s))),
+          (deep || h.folder.length === sel.path.length) &&
+          sel.path.every((s, i) => h.folder[i] === s),
       );
+    }
     const q = parseViewQuery(filter);
     return base.filter((h) => matchesView(h, q, ctx));
   }, [hosts, teams, recent, connected, sel, viewForm, filter, vaultName]);
@@ -546,9 +548,15 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           )}
           action="Delete folder"
           onClose={() => setDlg(null)}
+          // Back to the folder's row while it is still listed (Cancel, Esc), else to the list's tab stop.
           finalFocus={
             dlg.fromList
-              ? () => document.querySelector<HTMLElement>('.hosts-main [role="row"][tabindex="0"]') ?? true
+              ? () =>
+                  [...document.querySelectorAll<HTMLElement>(".hosts-main [data-folder]")].find(
+                    (r) => r.dataset.folder === dlg.path[dlg.path.length - 1],
+                  ) ??
+                  document.querySelector<HTMLElement>('.hosts-main [role="row"][tabindex="0"]') ??
+                  true
               : undefined
           }
           onConfirm={async () => {

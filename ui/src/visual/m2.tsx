@@ -351,19 +351,25 @@ function longName(): Scene {
 const treeNamed = (name: string) => (el: Element) => (el.textContent ?? "").replace(/^\W+|\d+$/g, "").trim() === name;
 function subfolders(scene: string): Scene {
   const grid = scene.endsWith("-grid");
-  // One step at a time: the view first (it outlives the list), then the folder, then its rows.
-  const openProd = (ready: () => void) =>
-    when<HTMLElement>(
-      "[role=treeitem]",
-      (f) => (f.click(), when(`${grid ? ".tile" : "tr"}[aria-label^="databases, folder"]`, () => settled(ready))),
-      treeNamed("prod"),
-    );
+  // The folder first, until its rows show; then, for the grid, Grid, pressed again on any frame the list is not a
+  // grid (whatever order the list's remount and the press land in), until its tile shows.
+  const toGrid = (ready: () => void): void => {
+    if (document.querySelector('.tile[aria-label^="databases, folder"]')) {
+      settled(ready);
+      return;
+    }
+    if (!document.querySelector(".ht-grid")) document.querySelector<HTMLElement>('button[aria-label="Grid"]')?.click();
+    waiting("the databases folder tile");
+    requestAnimationFrame(() => toGrid(ready));
+  };
   return {
     focus: null,
     after: (ready) =>
-      grid
-        ? when<HTMLElement>('button[aria-label="Grid"]', (b) => (b.click(), when(".ht-grid", () => openProd(ready))))
-        : openProd(ready),
+      when<HTMLElement>(
+        "[role=treeitem]",
+        (f) => (f.click(), when('tr[aria-label^="databases, folder"]', () => (grid ? toGrid(ready) : settled(ready)))),
+        treeNamed("prod"),
+      ),
   };
 }
 
@@ -395,14 +401,16 @@ function renameFromMenu(): Scene {
             (item) =>
               frames(3, () => {
                 tap(item);
-                // Past the menu's close and its return of focus.
-                frames(10, () => {
-                  waiting("the Folder name field, focused, after the menu closed");
-                  const kept = () =>
-                    document.activeElement?.getAttribute("aria-label") === "Folder name" &&
-                    !document.querySelector(".menu[data-open]");
-                  if (kept()) settled(ready);
-                });
+                // The popup stays mounted through its exit transition, and the focus it would steal back comes as it
+                // unmounts: wait for it to be gone, then a few frames more, and only then look.
+                const gone = () =>
+                  document.querySelector('[role="menu"]')
+                    ? requestAnimationFrame(gone)
+                    : frames(5, () => {
+                        waiting("the Folder name field, focused, after the menu unmounted");
+                        if (document.activeElement?.getAttribute("aria-label") === "Folder name") settled(ready);
+                      });
+                gone();
               }),
             text("Rename"),
           );

@@ -438,7 +438,9 @@ export function HostTable(p: Props) {
         </div>
       )}
       {/* Under This device, an empty listing still says so. */}
-      {hosts.length === 0 && np > 0 && <p className="empty">No hosts here.</p>}
+      {hosts.length === 0 && np > 0 && (
+        <p className="empty">{subs.length ? "No hosts directly in this folder." : "No hosts here."}</p>
+      )}
     </div>
   );
 }

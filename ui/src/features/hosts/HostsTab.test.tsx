@@ -780,6 +780,40 @@ it("a folder lists its subfolders first, then only the hosts directly in it; All
   });
 });
 
+it("a filter inside a folder searches its whole subtree: in prod, filter eu lists eu-1", async () => {
+  await withNested(async () => {
+    await waitFor(() => expect(names()).toEqual(["eu", "us", "db-1"]));
+    fireEvent.change(screen.getByRole("searchbox", { name: "Filter hosts" }), { target: { value: "eu" } });
+    await waitFor(() => expect(names()).toEqual(["eu-1"]));
+  });
+});
+
+it("a folder holding only subfolders says no host sits directly in it", async () => {
+  const listHosts = vi.mocked(commands.listHosts);
+  const was = listHosts.getMockImplementation();
+  const deep = (await nested()).filter((h) => h.label !== "db-1");
+  listHosts.mockImplementation(async () => deep);
+  try {
+    render(<HostsTab onOpenTool={() => {}} />);
+    fireEvent.click(await screen.findByRole("treeitem", { name: /^prod\b/ }));
+    await waitFor(() => expect(names()).toEqual(["eu", "us"]));
+    expect(screen.getByText("No hosts directly in this folder.")).toBeInTheDocument();
+    expect(screen.queryByText("No hosts here.")).toBeNull();
+  } finally {
+    listHosts.mockImplementation(was ?? (async () => []));
+  }
+});
+
+it("Cancel on Delete… from a folder row's ⋯ gives focus back to that row", async () => {
+  await withNested(async () => {
+    await waitFor(() => expect(names()).toEqual(["eu", "us", "db-1"]));
+    await userEvent.click(within(listRow(/^eu, folder/)).getByRole("button", { name: "Actions for folder eu" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Delete…" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(listRow(/^eu, folder/)).toHaveFocus());
+  });
+});
+
 it("a folder row opens on click, Enter or its menu's Open, and focus lands on the new listing", async () => {
   await withNested(async () => {
     await waitFor(() => expect(names()).toEqual(["eu", "us", "db-1"]));

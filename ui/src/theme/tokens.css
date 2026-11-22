@@ -98,11 +98,13 @@ body {
   color: var(--text);
   font-family: var(--font-ui);
   font-size: 13px;
-}
-/* Names people type show as typed: Inter's contextual alternates would draw "MI300x1" as "MI300×1". Host rows, the
-   tree, tab titles, the breadcrumb, an inline rename and every field (the editors). */
-:is(.ht-name, .ti-label, .tab-name, .crumbs, .rn-t, input, textarea) {
+  /* Names people type show as typed, wherever they appear: Inter's contextual alternates would draw "MI300x1" as
+     "MI300×1". It inherits, into fields too. */
   font-feature-settings: "calt" 0;
+}
+/* The terminal's text is the program's, and its ligatures setting is its own: the font's defaults stand there. */
+.xterm {
+  font-feature-settings: normal;
 }
 :focus-visible {
   outline: 2px solid var(--focus);

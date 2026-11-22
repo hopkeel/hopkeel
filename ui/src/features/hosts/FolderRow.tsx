@@ -71,10 +71,11 @@ export function FolderRow({ view, folder, folders, tabIndex, rowRef, onNavigate,
   const menu = useItemMenu();
   const [over, setOver] = useState(false);
   const open = () => folders.open(folder.name);
+  // Acting on the row (from its ⋯ too) makes it the list's tab stop, so a dialog that closes can hand focus back to it.
   const items: MenuItem[] = [
     { id: "open", label: "Open", kbd: "Enter", keys: "Enter", onClick: open },
     ...folders.items(folder.name),
-  ];
+  ].map((it) => ({ ...it, onClick: () => (onCurrent(), it.onClick()) }));
   const actions = <ItemMenu m={menu} items={items} label={`Actions for folder ${folder.name}`} stopClick />;
   const hosts = hostCount(folder);
   const cut = folders.isCut(folder.name);
@@ -84,6 +85,7 @@ export function FolderRow({ view, folder, folders, tabIndex, rowRef, onNavigate,
     ref: rowRef,
     tabIndex,
     "aria-label": `${folder.name}, folder, ${hosts}`,
+    "data-folder": folder.name,
     // A grid row in a multi-select grid, but never part of a selection.
     "aria-selected": false,
     "data-cut": cut || undefined,
