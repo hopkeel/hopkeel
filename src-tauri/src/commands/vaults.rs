@@ -1451,6 +1451,7 @@ impl AppState {
 
     /// A removed team vault's clone, conflicts and trust file.
     fn delete_files(&self, id: EntityId, path: &Path) {
+        self.badges.forget(id);
         remove_under(&self.paths.teams, path);
         remove_under(&self.paths.conflicts, &self.conflicts_dir(id));
         let _ = std::fs::remove_file(self.paths.trust.join(format!("{id}.toml")));

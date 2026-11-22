@@ -3,6 +3,7 @@
 
 mod manifest;
 pub mod summary;
+pub mod waiting;
 
 pub use manifest::{embed, extract, FileHash, Kind, Manifest, Signed, NAMESPACE};
 

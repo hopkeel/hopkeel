@@ -616,6 +616,10 @@ pub mod test_support {
         pub fail_recovery_file: std::sync::atomic::AtomicBool,
         /// When set, `recover` fails as if re-sealing the vault failed, after the device key was replaced.
         pub fail_reseal: std::sync::atomic::AtomicBool,
+        /// When set, host badges are read as if the repo couldn't be read (nothing is kept).
+        pub fail_badges: std::sync::atomic::AtomicBool,
+        /// Runs after host badges are read, just before they are kept.
+        pub before_keep_badges: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
         /// Runs just before a team vault's round pushes (after its fetch and apply).
         pub before_push: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
         /// A rotation or sync round reaching a named point sends on the first channel, then waits on the second.

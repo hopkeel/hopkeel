@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::merge::{merge3, Merged};
 use crate::model::EntityId;
-use crate::store::{ChangeId, GitStore, VaultStore};
+use crate::store::{ChangeId, VaultStore};
 use crate::sync::review::{self, FileChange, FileDiff};
-use crate::verify::{security_relevant_from, Reason, TeamView, TrustState};
+use crate::verify::{security_relevant_from, TeamView, TrustState};
 use crate::Result;
 
 /// One file of a change, in words.
@@ -223,7 +223,7 @@ fn counts(f: &FileDiff) -> bool {
 }
 
 /// Entity ids by label, read only when a value holds one (once per change).
-struct Names<'a> {
+pub(crate) struct Names<'a> {
     src: Option<(&'a dyn VaultStore, Vec<ChangeId>)>,
     map: RefCell<Option<BTreeMap<String, String>>>,
 }
@@ -231,8 +231,13 @@ struct Names<'a> {
 impl<'a> Names<'a> {
     /// As of the change and its parent (for one it removed).
     fn new(store: &'a dyn VaultStore, id: &ChangeId, parent: Option<&ChangeId>) -> Self {
+        Self::at(store, parent.into_iter().chain([id]).cloned().collect())
+    }
+
+    /// Labels as of `at`, a later change's label winning for the same id.
+    pub(crate) fn at(store: &'a dyn VaultStore, at: Vec<ChangeId>) -> Self {
         Self {
-            src: Some((store, parent.into_iter().chain([id]).cloned().collect())),
+            src: Some((store, at)),
             map: RefCell::new(None),
         }
     }
@@ -268,7 +273,7 @@ impl<'a> Names<'a> {
     }
 
     /// The label of entity `id`, reading the change's files the first time one is needed.
-    fn label(&self, id: &str) -> Option<String> {
+    pub(crate) fn label(&self, id: &str) -> Option<String> {
         let mut map = self.map.borrow_mut();
         let m = map.get_or_insert_with(|| match &self.src {
             Some((store, at)) => Self::build(*store, at),
@@ -429,7 +434,11 @@ fn item(
     })
 }
 
-fn table(store: &dyn VaultStore, at: Option<&ChangeId>, path: &str) -> Result<Option<toml::Table>> {
+pub(crate) fn table(
+    store: &dyn VaultStore,
+    at: Option<&ChangeId>,
+    path: &str,
+) -> Result<Option<toml::Table>> {
     let Some(at) = at else {
         return Ok(Some(toml::Table::new()));
     };
@@ -464,7 +473,7 @@ fn fields(
         // The id never changes; a slug follows its label, which is said instead.
         .filter(|k| !matches!(k.as_slice(), [x] if x == "id" || x == "slug"))
         .filter(|k| bf.get(*k) != af.get(*k))
-        .map(|k| field(k, bf.get(k), af.get(k), names))
+        .map(|k| field(k, bf.get(k), af.get(k), names, false))
         .collect();
     Ok(if parts.is_empty() {
         "changed".to_owned()
@@ -473,8 +482,90 @@ fn fields(
     })
 }
 
+/// Text from a vault file shown to a person: no control or invisible formatting characters
+/// (Unicode Cc / Cf: bidi overrides, zero-width marks), which could reorder or hide what's around.
+pub fn clean(s: &str) -> String {
+    s.chars()
+        .filter(|c| !c.is_control() && !is_format(*c))
+        .collect()
+}
+
+/// Unicode general category Cf.
+fn is_format(c: char) -> bool {
+    matches!(c as u32,
+        0xAD | 0x600..=0x605 | 0x61C | 0x6DD | 0x70F | 0x890..=0x891 | 0x8E2 | 0x180E
+        | 0x200B..=0x200F | 0x202A..=0x202E | 0x2060..=0x2064 | 0x2066..=0x206F | 0xFEFF
+        | 0xFFF9..=0xFFFB | 0x110BD | 0x110CD | 0x13430..=0x1343F | 0x1BCA0..=0x1BCA3
+        | 0x1D173..=0x1D17A | 0xE0001 | 0xE0020..=0xE007F)
+}
+
+/// `s` cleaned and cut to `max` characters ("…" marks a cut).
+pub fn bounded(s: &str, max: usize) -> String {
+    let s = clean(s);
+    if s.chars().count() > max {
+        format!("{}…", s.chars().take(max - 1).collect::<String>())
+    } else {
+        s
+    }
+}
+
+/// The longest a field's name may read (a key comes from the file, so from whoever wrote it).
+const LONGEST_KEY: usize = 40;
+
 /// A field in words: `hostname` → "address", `auth.secret` → "password".
-fn word(k: &[String]) -> String {
+pub(crate) fn word(k: &[String]) -> String {
+    bounded(&raw_word(k), LONGEST_KEY)
+}
+
+/// [`word`], in quotes unless Hopkeel knows the field: a key a change made up reads as a name, never
+/// as part of the sentence around it.
+pub(crate) fn quoted_word(k: &[String]) -> String {
+    let w = word(k);
+    if known(k) {
+        w
+    } else {
+        format!("“{w}”")
+    }
+}
+
+/// A field Hopkeel itself writes.
+fn known(k: &[String]) -> bool {
+    const TOP: &[&str] = &[
+        "label",
+        "hostname",
+        "port",
+        "username",
+        "identity",
+        "no_identity",
+        "proxy",
+        "no_proxy",
+        "jump",
+        "env",
+        "startup_snippet",
+        "tags",
+        "terminal",
+        "detect_os",
+        "agent_forward",
+        "totp",
+        "auth",
+        "body",
+        "name",
+        "description",
+    ];
+    match k {
+        [top] => TOP.contains(&top.as_str()),
+        [top, _] if top == "env" => k[1].chars().all(|c| c.is_ascii_alphanumeric() || c == '_'),
+        [top, rest @ ..] => {
+            TOP.contains(&top.as_str())
+                && rest.iter().all(|r| {
+                    r.len() <= 20 && r.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+                })
+        }
+        [] => false,
+    }
+}
+
+fn raw_word(k: &[String]) -> String {
     let p: Vec<&str> = k.iter().map(String::as_str).collect();
     match p.as_slice() {
         ["hostname"] => "address".into(),
@@ -490,25 +581,34 @@ fn word(k: &[String]) -> String {
 
 const LONGEST: usize = 60;
 
-fn value(v: &toml::Value, names: &Names) -> String {
+/// A value in words, cleaned and cut; `q` puts it in quotes so it can't run on into the sentence
+/// around it (a badge's tooltip).
+pub(crate) fn value(v: &toml::Value, names: &Names, q: bool) -> String {
     let s = match v {
         toml::Value::String(s) => names.of(s),
         toml::Value::Array(a) => a
             .iter()
-            .map(|x| value(x, names))
+            .map(|x| value(x, names, false))
             .collect::<Vec<_>>()
             .join(", "),
         other => other.to_string(),
     };
-    if s.chars().count() > LONGEST {
-        format!("{}…", s.chars().take(LONGEST - 1).collect::<String>())
+    let s = bounded(&s, LONGEST);
+    if q {
+        format!("“{s}”")
     } else {
         s
     }
 }
 
-fn field(k: &[String], x: Option<&toml::Value>, y: Option<&toml::Value>, names: &Names) -> String {
-    let w = word(k);
+pub(crate) fn field(
+    k: &[String],
+    x: Option<&toml::Value>,
+    y: Option<&toml::Value>,
+    names: &Names,
+    q: bool,
+) -> String {
+    let w = if q { quoted_word(k) } else { word(k) };
     if review::hidden(k) {
         // A secret reference: never its value, nor the id it points at.
         return match (x, y) {
@@ -542,9 +642,14 @@ fn field(k: &[String], x: Option<&toml::Value>, y: Option<&toml::Value>, names: 
     if let (Some(lb), Some(la)) = (list(x), list(y)) {
         if x.is_some() || y.is_some() {
             let tag = |v: &toml::Value| {
-                let s = value(v, names);
-                if k == ["tags"] && !s.starts_with('#') {
+                let s = value(v, names, false);
+                let s = if k == ["tags"] && !s.starts_with('#') {
                     format!("#{s}")
+                } else {
+                    s
+                };
+                if q {
+                    format!("“{s}”")
                 } else {
                     s
                 }
@@ -566,171 +671,11 @@ fn field(k: &[String], x: Option<&toml::Value>, y: Option<&toml::Value>, names: 
         }
     }
     match (x, y) {
-        (None, Some(b)) => format!("{w} set to {}", value(b, names)),
+        (None, Some(b)) => format!("{w} set to {}", value(b, names, q)),
         (Some(_), None) => format!("{w} removed"),
-        (Some(a), Some(b)) => format!("{w} {} → {}", value(a, names), value(b, names)),
+        (Some(a), Some(b)) => format!("{w} {} → {}", value(a, names, q), value(b, names, q)),
         (None, None) => format!("{w} changed"),
     }
-}
-
-/// A host that an unverified change waiting for review touches: the badge on its row (§6.5).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Waiting {
-    /// The host's entity id.
-    pub host: String,
-    pub change: ChangeId,
-    /// Why it waits, as Vault › Changes lists it.
-    pub reason: Reason,
-    /// The member whose signature the team's verifier finds valid but whose write it refuses
-    /// (outside their grants): the only name a badge may show. Never read from the manifest.
-    pub refused: Option<String>,
-    /// "address set to 10.20.1.50, password changed": a value only for a security-relevant field
-    /// that is not a secret, a secret only as changed, any other field by its name alone.
-    pub text: String,
-}
-
-/// The hosts the changes waiting for review touch, oldest change first: the same set as Vault ›
-/// Changes ([`review::pending_in`]), less what this device accepted (a change it accepted that
-/// still waits on an untrusted parent is not waiting for this device's review). A host file too
-/// large to read names no host. Reads the repo only; `trust` is not changed.
-pub fn waiting_hosts(store: &GitStore, trust: &TrustState) -> Result<Vec<Waiting>> {
-    let pending = review::pending_in(store, trust)?;
-    if pending.is_empty() {
-        return Ok(vec![]);
-    }
-    let view = TeamView::new(store, trust);
-    let mut out = vec![];
-    for (c, reason) in pending {
-        if trust.accepted.contains(&c) {
-            continue;
-        }
-        let refused = match view.signer(store, &c) {
-            Ok(Err(Reason::OutsideGrants { person, .. })) => Some(person),
-            _ => None,
-        };
-        for (host, parts) in touched_hosts(store, &c)? {
-            out.push(Waiting {
-                host,
-                change: c.clone(),
-                reason: reason.clone(),
-                refused: refused.clone(),
-                text: parts.join(", "),
-            });
-        }
-    }
-    Ok(out)
-}
-
-fn is_host_file(path: &str) -> bool {
-    path.starts_with("hosts/") && path.ends_with(".toml") && !path.ends_with("_folder.toml")
-}
-
-/// Host id → what change `id` does to it: its own file's fields, and any sealed value its file
-/// points at that the change re-seals ("password changed").
-fn touched_hosts(store: &dyn VaultStore, id: &ChangeId) -> Result<BTreeMap<String, Vec<String>>> {
-    let parent = store.parents(id)?.into_iter().next();
-    let names = Names::new(store, id, parent.as_ref());
-    let diff = review::change_diff(store, id)?;
-    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut add = |host: String, part: String| {
-        let parts = out.entry(host).or_default();
-        if !parts.contains(&part) {
-            parts.push(part);
-        }
-    };
-    for f in diff.iter().filter(|f| is_host_file(&f.path)) {
-        // The host as this device has it: its id from the trusted side (the first parent), so an
-        // edit that leaves the file unreadable or unparsable still badges it. A host added here
-        // isn't in the list yet; one whose old file can't be read has no id to show.
-        let Some(host) = parent
-            .as_ref()
-            .and_then(|p| table(store, Some(p), &f.path).ok().flatten())
-            .and_then(|t| match t.get("id") {
-                Some(toml::Value::String(h)) if h.parse::<EntityId>().is_ok() => Some(h.clone()),
-                _ => None,
-            })
-        else {
-            continue;
-        };
-        let parts = match f.change {
-            FileChange::Added => continue,
-            FileChange::Removed => vec!["host removed".to_owned()],
-            FileChange::Changed if f.file_diff == "file too large to show" => {
-                vec!["too large to show".to_owned()]
-            }
-            FileChange::Changed => badge_fields(store, id, parent.as_ref(), f, &names)?,
-        };
-        if parts.is_empty() {
-            // Only formatting, a comment or the slug changed: still a change waiting on it.
-            add(host.clone(), "host changed".to_owned());
-        }
-        for p in parts {
-            add(host.clone(), p);
-        }
-    }
-    let resealed: BTreeSet<&str> = diff
-        .iter()
-        .filter_map(|f| f.path.strip_prefix("secrets/")?.strip_suffix(".age"))
-        .collect();
-    if !resealed.is_empty() {
-        for path in store.list_at(id)?.iter().filter(|p| is_host_file(p)) {
-            let Ok(Some(t)) = table(store, Some(id), path) else {
-                continue;
-            };
-            let Some(toml::Value::String(host)) = t.get("id") else {
-                continue;
-            };
-            let mut flat = BTreeMap::new();
-            review::flatten(&mut vec![], &t, &mut flat);
-            for (k, v) in &flat {
-                if let toml::Value::String(s) = v {
-                    if review::hidden(k) && resealed.contains(s.as_str()) {
-                        add(host.clone(), format!("{} changed", word(k)));
-                    }
-                }
-            }
-        }
-    }
-    Ok(out)
-}
-
-/// A changed host file's fields for its badge. Values only where the review diff flags the row
-/// security-relevant and it is not a secret: the new value alone ("address set to …"), since the
-/// first parent may itself be untrusted.
-fn badge_fields(
-    store: &dyn VaultStore,
-    id: &ChangeId,
-    parent: Option<&ChangeId>,
-    f: &FileDiff,
-    names: &Names,
-) -> Result<Vec<String>> {
-    let (Some(b), Some(a)) = (
-        table(store, parent, &f.path)?,
-        table(store, Some(id), &f.path)?,
-    ) else {
-        return Ok(vec!["host changed".to_owned()]);
-    };
-    let (mut bf, mut af) = (BTreeMap::new(), BTreeMap::new());
-    review::flatten(&mut vec![], &b, &mut bf);
-    review::flatten(&mut vec![], &a, &mut af);
-    let keys: BTreeSet<&Vec<String>> = bf.keys().chain(af.keys()).collect();
-    Ok(keys
-        .into_iter()
-        .filter(|k| !matches!(k.as_slice(), [x] if x == "id" || x == "slug"))
-        .filter(|k| bf.get(*k) != af.get(*k))
-        .map(|k| {
-            let security = f
-                .rows
-                .iter()
-                .any(|r| r.security && !r.sealed && r.field == k.join("."));
-            match af.get(k) {
-                _ if review::hidden(k) => field(k, bf.get(k), af.get(k), names),
-                Some(v) if security => field(k, None, Some(v), names),
-                None if security => format!("{} removed", word(k)),
-                _ => format!("{} changed", word(k)),
-            }
-        })
-        .collect())
 }
 
 #[cfg(test)]
@@ -752,22 +697,22 @@ mod tests {
         };
         let v = |s: &str| toml::Value::String(s.into());
         assert_eq!(
-            field(&k("port"), Some(&22.into()), Some(&2222.into()), &n),
+            field(&k("port"), Some(&22.into()), Some(&2222.into()), &n, false),
             "port 22 → 2222"
         );
         let jump = toml::Value::Array(vec![v("01HZZZZZZZZZZZZZZZZZZZZZZZ")]);
         assert_eq!(
-            field(&k("jump"), None, Some(&jump), &n),
+            field(&k("jump"), None, Some(&jump), &n, false),
             "jump through + edge-1"
         );
         let tags = toml::Value::Array(vec![v("a"), v("replica")]);
         let was = toml::Value::Array(vec![v("a"), v("old")]);
         assert_eq!(
-            field(&k("tags"), Some(&was), Some(&tags), &n),
+            field(&k("tags"), Some(&was), Some(&tags), &n, false),
             "tags + #replica − #old"
         );
         assert_eq!(
-            field(&k("auth.secret"), Some(&v("x")), Some(&v("y")), &n),
+            field(&k("auth.secret"), Some(&v("x")), Some(&v("y")), &n, false),
             "password changed"
         );
         assert_eq!(
@@ -775,12 +720,19 @@ mod tests {
                 &k("identity"),
                 None,
                 Some(&v("01HYYYYYYYYYYYYYYYYYYYYYYY")),
-                &n
+                &n,
+                false
             ),
             "identity set to an unknown entry"
         );
         assert_eq!(
-            field(&k("body"), Some(&v("a\nb\nc\n")), Some(&v("a\nx\nc\n")), &n),
+            field(
+                &k("body"),
+                Some(&v("a\nb\nc\n")),
+                Some(&v("a\nx\nc\n")),
+                &n,
+                false
+            ),
             "body changed (1 line)"
         );
     }

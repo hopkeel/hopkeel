@@ -1604,6 +1604,11 @@ export type SyncEvent = {
 	groups: SyncGroupDto[],
 	/**  Unix seconds (u32: TypeScript `number`, good to 2106). */
 	at: number,
+	/**
+	 *  Moves when what waits for review may have changed (the last fetch, the trusted head or this
+	 *  device's acceptances): the host list reloads its badges only then.
+	 */
+	review: string,
 };
 
 /**  A change group in a sync notice (one notice per group). */
@@ -1709,7 +1714,10 @@ export type TransferState = { type: "Queued" } | { type: "Running"; data: {
 export type TrustedAdminsDto = {
 	vault_id: string,
 	vault: string,
-	/**  "Priya (2 devices), You": the admin devices this device pinned on first use, by person. */
+	/**
+	 *  "Priya (2 devices), You": the admin devices this device pinned on first use, by person,
+	 *  named as the team's head names them.
+	 */
 	admins: string,
 };
 

@@ -1,20 +1,24 @@
 //! Commit signing (§6.5, board M3Signing): the shield badge on a host an unverified change waiting
-//! for review touches, and Settings › Security › Commit signing (this device's signing key and
-//! each vault's trusted admins). Badges come from the same pending set as Vault › Changes, read
-//! outside the state lock and kept per vault until the last fetch or the trust state changes. A
-//! badge names a member only when the team's verifier finds their signature valid; it never holds
-//! a secret value or ciphertext.
+//! for review touches (or uses something it touches), and Settings › Security › Commit signing
+//! (this device's signing key and each team vault's trusted admins). Badges come from the same
+//! pending set as Vault › Changes, read outside the state lock and kept per vault until the last
+//! fetch, the trusted head or the acceptances change. A badge names a member only when the team's
+//! verifier finds their signature valid; it never holds a secret value or ciphertext.
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
+use std::hash::{Hash, Hasher};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use hopkeel_core::change::summary::{waiting_hosts, Waiting};
+use hopkeel_core::change::summary::bounded;
+use hopkeel_core::change::waiting::{waiting_hosts, Waiting, WaitingSet};
 use hopkeel_core::change::Signer;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::policy::Policy;
 use hopkeel_core::store::{ChangeId, GitStore};
 use hopkeel_core::sync::INCOMING;
-use hopkeel_core::verify::{Reason, TrustState};
+use hopkeel_core::verify::{Reason, TeamView, TrustState};
 use serde::Serialize;
 use specta::Type;
 use ssh_key::HashAlg;
@@ -22,25 +26,78 @@ use tauri::State;
 
 use super::changes::reason_text;
 use crate::error::Result;
-use crate::state::{blocking, guard, AppState};
+use crate::state::{blocking, guard, AppState, OpenVault};
 
-/// What a vault's badges were read at: the last fetch and the whole trust state.
-type Key = (Option<ChangeId>, TrustState);
-/// One vault's badges, with the state they were read at.
-type Entry = (Key, Arc<Vec<Waiting>>);
+/// What a vault's badges were read at: the last fetch, the trusted head, a hash of this device's
+/// acceptances and the vault's name (in the text). Cheap to take under the state lock.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Key {
+    tip: Option<ChangeId>,
+    head: Option<ChangeId>,
+    accepted: u64,
+    name: String,
+}
 
-/// Per vault, the hosts its waiting changes touch, with the state they were read at. Lock drops
-/// them.
+impl Key {
+    fn of(o: &OpenVault) -> Option<Key> {
+        let t = o.trust.as_ref()?;
+        let mut h = DefaultHasher::new();
+        t.accepted.hash(&mut h);
+        Some(Key {
+            tip: o.vault.store()?.get_ref(INCOMING).ok()?,
+            head: t.trusted_head.clone(),
+            accepted: h.finish(),
+            name: o.vault.name().to_owned(),
+        })
+    }
+
+    /// A short token the UI compares across rounds: the host list reloads only when it moves.
+    pub fn token(&self) -> String {
+        let mut h = DefaultHasher::new();
+        self.hash(&mut h);
+        format!("{:016x}", h.finish())
+    }
+}
+
+/// One vault's badges by host, with what they were read at.
+type Entry = (Key, Arc<HashMap<String, Badge>>);
+
+/// Per vault, its host badges. Lock and removing a vault drop them and move the generation, so a
+/// computation started before either is never kept.
 #[derive(Default)]
-pub struct Badges(pub(crate) Mutex<HashMap<EntityId, Entry>>);
+pub struct Badges {
+    pub(crate) map: Mutex<HashMap<EntityId, Entry>>,
+    generation: AtomicU64,
+}
 
 impl Badges {
     pub fn clear(&self) {
-        guard(&self.0).clear();
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        guard(&self.map).clear();
+    }
+
+    pub fn forget(&self, id: EntityId) {
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        guard(&self.map).remove(&id);
+    }
+
+    fn generation(&self) -> u64 {
+        self.generation.load(Ordering::SeqCst)
+    }
+
+    /// Keeps `entry` only if nothing dropped the badges since `generation` was read.
+    fn keep(&self, generation: u64, id: EntityId, entry: Entry) -> bool {
+        let mut m = guard(&self.map);
+        if self.generation() != generation {
+            return false;
+        }
+        m.insert(id, entry);
+        true
     }
 }
 
 /// A host row's badge: the tooltip text and how many waiting changes touch the host.
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Badge {
     pub text: String,
     pub waiting: u32,
@@ -49,7 +106,10 @@ pub struct Badge {
 /// Who the change is by, as a badge may say it (board M3Signing: "not signed by a member",
 /// "outside Marco's write access"). A name only from the team's verifier (`refused`).
 fn lead(w: &Waiting) -> String {
-    match (&w.reason, &w.refused) {
+    let Some(reason) = &w.reason else {
+        return "A newer version waits for review".to_owned();
+    };
+    match (reason, &w.refused) {
         (Reason::OutsideGrants { .. }, Some(n)) => {
             format!("A newer version, outside {n}'s write access")
         }
@@ -88,12 +148,25 @@ pub fn badge_of(ws: &[&Waiting], vault: &str) -> Option<Badge> {
     };
     Some(Badge {
         text: format!(
-            "{}: {}. Hopkeel keeps using the trusted version.{more} Review in {vault} › Changes.",
+            "{}: {}. Hopkeel keeps using the trusted version.{more} Review in {} › Changes.",
             lead(w),
-            w.text
+            w.text,
+            bounded(vault, 60)
         ),
         waiting: u32::try_from(ws.len()).unwrap_or(u32::MAX),
     })
+}
+
+/// A vault's badges by host, worded once.
+fn by_host(set: &WaitingSet, vault: &str) -> HashMap<String, Badge> {
+    let mut hosts: HashMap<&str, Vec<&Waiting>> = HashMap::new();
+    for w in &set.hosts {
+        hosts.entry(w.host.as_str()).or_default().push(w);
+    }
+    hosts
+        .into_iter()
+        .filter_map(|(h, ws)| Some((h.to_owned(), badge_of(&ws, vault)?)))
+        .collect()
 }
 
 /// Device count per trusted admin, named by `p`: "Priya (2 devices), You".
@@ -116,7 +189,7 @@ fn admins_text(p: &Policy, pins: &[String], me: EntityId) -> String {
                     } else if m.name.is_empty() {
                         "An unnamed member".to_owned()
                     } else {
-                        m.name.clone()
+                        bounded(&m.name, 40)
                     };
                     people.push((m.id, name, 1));
                 }
@@ -147,7 +220,8 @@ fn admins_text(p: &Policy, pins: &[String], me: EntityId) -> String {
 pub struct TrustedAdminsDto {
     pub vault_id: String,
     pub vault: String,
-    /// "Priya (2 devices), You": the admin devices this device pinned on first use, by person.
+    /// "Priya (2 devices), You": the admin devices this device pinned on first use, by person,
+    /// named as the team's head names them.
     pub admins: String,
 }
 
@@ -162,71 +236,111 @@ pub struct CommitSigningDto {
 }
 
 impl AppState {
-    /// Per vault with a remote, the hosts its waiting changes touch. Read outside the state lock
-    /// (a read-only open of the repo) and kept until the last fetch or the trust state changes, so
-    /// a host list costs one lookup per vault. Never fails: a vault it can't read badges nothing.
-    pub fn waiting(&self) -> HashMap<EntityId, Arc<Vec<Waiting>>> {
-        let snap: Vec<(EntityId, PathBuf, Key)> = self
-            .with(|u| {
-                Ok(u.vaults
-                    .iter()
-                    .filter_map(|o| {
-                        let trust = o.trust.clone()?;
-                        let tip = o.vault.store()?.get_ref(INCOMING).ok()?;
-                        Some((o.vault.id(), o.path.clone(), (tip, trust)))
-                    })
-                    .collect())
-            })
-            .unwrap_or_default();
+    /// Per vault with a remote, its host badges. Read outside the state lock (a read-only open of
+    /// the repo) and kept until the vault's [`Key`] moves, so a host list costs one lookup per
+    /// vault. Never fails: a vault it can't read badges nothing this time, and a failed or
+    /// partial read is never kept.
+    pub fn waiting(&self) -> HashMap<EntityId, Arc<HashMap<String, Badge>>> {
+        let generation = self.badges.generation();
         let mut out = HashMap::new();
-        for (id, path, key) in snap {
-            let cached = guard(&self.badges.0)
-                .get(&id)
-                .filter(|(k, _)| *k == key)
-                .map(|(_, w)| w.clone());
-            let w = match cached {
-                Some(w) => w,
-                None => {
-                    let w = Arc::new(
-                        GitStore::open(&path)
-                            .and_then(|st| waiting_hosts(&st, &key.1))
-                            .unwrap_or_default(),
-                    );
-                    guard(&self.badges.0).insert(id, (key, w.clone()));
-                    w
+        let mut misses: Vec<(EntityId, PathBuf, Key, TrustState)> = vec![];
+        let _ = self.with(|u| {
+            let mut m = guard(&self.badges.map);
+            m.retain(|id, _| u.vaults.get(*id).is_some());
+            for o in u.vaults.iter() {
+                let (Some(key), Some(t)) = (Key::of(o), o.trust.as_ref()) else {
+                    continue;
+                };
+                let id = o.vault.id();
+                match m.get(&id).filter(|(k, _)| *k == key) {
+                    Some((_, b)) => {
+                        out.insert(id, b.clone());
+                    }
+                    None => misses.push((id, o.path.clone(), key, t.clone())),
                 }
+            }
+            Ok(())
+        });
+        for (id, path, key, trust) in misses {
+            #[cfg(test)]
+            if self
+                .hooks
+                .fail_badges
+                .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                continue;
+            }
+            let Ok(set) = GitStore::open(&path).and_then(|st| waiting_hosts(&st, &trust)) else {
+                continue;
             };
-            out.insert(id, w);
+            let b = Arc::new(by_host(&set, &key.name));
+            #[cfg(test)]
+            if let Some(f) = guard(&self.hooks.before_keep_badges).clone() {
+                f();
+            }
+            if !set.partial {
+                self.badges.keep(generation, id, (key, b.clone()));
+            }
+            out.insert(id, b);
         }
-        guard(&self.badges.0).retain(|id, _| out.contains_key(id));
         out
     }
 
+    /// The vault's review token after a round (see [`Key::token`]); empty without a remote.
+    pub fn review_token(&self, id: EntityId) -> String {
+        self.with(|u| Ok(u.vaults.get(id).and_then(Key::of).map(|k| k.token())))
+            .ok()
+            .flatten()
+            .unwrap_or_default()
+    }
+
     pub fn commit_signing(&self) -> Result<CommitSigningDto> {
-        self.with(|u| {
+        // The pins and names are read under the lock; the team's head policy outside it.
+        let (algorithm, fingerprint, me, vaults) = self.with(|u| {
             let k = u.keys.signing_public_key();
-            let me = u.keys.person();
             let algorithm = match k.algorithm() {
                 ssh_key::Algorithm::Ed25519 => "ed25519".to_owned(),
                 a => a.as_str().to_owned(),
             };
-            Ok(CommitSigningDto {
+            let vaults: Vec<(EntityId, String, PathBuf, TrustState)> = u
+                .vaults
+                .iter()
+                .filter(|o| o.vault.is_team())
+                .filter_map(|o| {
+                    Some((
+                        o.vault.id(),
+                        o.vault.name().to_owned(),
+                        o.path.clone(),
+                        o.trust.clone()?,
+                    ))
+                })
+                .collect();
+            Ok((
                 algorithm,
-                fingerprint: k.fingerprint(HashAlg::Sha256).to_string(),
-                vaults: u
-                    .vaults
-                    .iter()
-                    .filter(|o| o.vault.is_team())
-                    .filter_map(|o| {
-                        let t = o.trust.as_ref()?;
-                        Some(TrustedAdminsDto {
-                            vault_id: o.vault.id().to_string(),
-                            vault: o.vault.name().to_owned(),
-                            admins: admins_text(o.vault.policy(), &t.admins, me),
-                        })
-                    })
-                    .collect(),
-            })
+                k.fingerprint(HashAlg::Sha256).to_string(),
+                u.keys.person(),
+                vaults,
+            ))
+        })?;
+        Ok(CommitSigningDto {
+            algorithm,
+            fingerprint,
+            vaults: vaults
+                .into_iter()
+                .map(|(id, name, path, t)| {
+                    // Named as the team's head names them, never a change only this device
+                    // accepted; a history that can't be read names no one.
+                    let policy = GitStore::open(&path)
+                        .ok()
+                        .and_then(|st| TeamView::new(&st, &t).team_policy(&st).ok().flatten())
+                        .unwrap_or_default();
+                    TrustedAdminsDto {
+                        vault_id: id.to_string(),
+                        vault: bounded(&name, 60),
+                        admins: admins_text(&policy, &t.admins, me),
+                    }
+                })
+                .collect(),
         })
     }
 }
@@ -330,8 +444,8 @@ mod lead_tests {
     fn w(reason: Reason, refused: Option<&str>) -> Waiting {
         Waiting {
             host: "h".into(),
-            change: ChangeId("0".repeat(40)),
-            reason,
+            change: Some(ChangeId("0".repeat(40))),
+            reason: Some(reason),
             refused: refused.map(str::to_owned),
             text: "address set to 10.20.1.50".into(),
         }

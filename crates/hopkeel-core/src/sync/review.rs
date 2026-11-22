@@ -11,7 +11,7 @@ use crate::change::Signer;
 use crate::merge::is_secret_ref;
 use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::vault::Vault;
-use crate::verify::{accept, advance, endorse_refusal, security_relevant, Reason, TrustState};
+use crate::verify::{accept, advance, endorse_refusal, security_relevant_from, Reason, TrustState};
 use crate::{CoreError, Result};
 
 /// The incoming changes not trusted on this device, oldest first, each with why. Judged afresh
@@ -293,12 +293,28 @@ pub(crate) fn hidden(k: &[String]) -> bool {
 /// What change `id` did against its first parent, per file, with no secret value and no
 /// ciphertext anywhere in it.
 pub fn change_diff(store: &dyn VaultStore, id: &ChangeId) -> Result<Vec<FileDiff>> {
-    let parent = store.parents(id)?.into_iter().next();
+    change_diff_or(store, id, None)
+}
+
+/// [`change_diff`], but a change with no parent is diffed against `base` (the trusted head): a
+/// parentless change in the fetch is a whole tree, and "everything added" would hide what it
+/// changes against what this device uses.
+pub fn change_diff_or(
+    store: &dyn VaultStore,
+    id: &ChangeId,
+    base: Option<&ChangeId>,
+) -> Result<Vec<FileDiff>> {
+    let parent = store
+        .parents(id)?
+        .into_iter()
+        .next()
+        .or_else(|| base.cloned());
     // A change holding a file too large to read is shown as such, never read (it can't be endorsed).
-    let security: BTreeMap<String, Vec<String>> = match security_relevant(store, id) {
-        Err(CoreError::InvalidInput(_)) => BTreeMap::new(),
-        r => r?.into_iter().collect(),
-    };
+    let security: BTreeMap<String, Vec<String>> =
+        match security_relevant_from(store, parent.as_ref(), id) {
+            Err(CoreError::InvalidInput(_)) => BTreeMap::new(),
+            r => r?.into_iter().collect(),
+        };
     let mut out = vec![];
     for path in store.changed_paths(parent.as_ref(), id)? {
         let read = |c: &ChangeId| match store.read_at(c, &path) {

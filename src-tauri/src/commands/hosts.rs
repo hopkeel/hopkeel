@@ -644,11 +644,7 @@ impl AppState {
                 .iter()
                 .flat_map(|o| o.vault.hosts().map(move |(f, h)| (&o.vault, f, h)))
                 .map(|(v, f, h)| {
-                    let badge = waiting.get(&v.id()).and_then(|ws| {
-                        let id = h.id.to_string();
-                        let mine: Vec<_> = ws.iter().filter(|w| w.host == id).collect();
-                        super::signing::badge_of(&mine, v.name())
-                    });
+                    let badge = waiting.get(&v.id()).and_then(|b| b.get(&h.id.to_string()));
                     let mut jumps = vec![];
                     chain(v, h.id, &mut jumps);
                     // An unresolvable host (dangling ref) lists without login details.
@@ -686,8 +682,8 @@ impl AppState {
                         terminal,
                         totp,
                         startup_snippet,
-                        unverified_waiting: badge.as_ref().map_or(0, |b| b.waiting),
-                        unverified_change: badge.map(|b| b.text),
+                        unverified_waiting: badge.map_or(0, |b| b.waiting),
+                        unverified_change: badge.map(|b| b.text.clone()),
                     }
                 })
                 .collect())

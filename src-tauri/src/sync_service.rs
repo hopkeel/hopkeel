@@ -83,6 +83,9 @@ pub struct SyncEvent {
     pub groups: Vec<crate::commands::activity::SyncGroupDto>,
     /// Unix seconds (u32: TypeScript `number`, good to 2106).
     pub at: u32,
+    /// Moves when what waits for review may have changed (the last fetch, the trusted head or this
+    /// device's acceptances): the host list reloads its badges only then.
+    pub review: String,
 }
 
 /// What started a round, and what it may do.
@@ -265,8 +268,10 @@ fn event(
     name: &str,
     before: SyncStateDto,
     res: &Result<crate::commands::vaults::Round>,
+    review: String,
 ) -> Option<SyncEvent> {
     let mut e = SyncEvent {
+        review,
         vault_id: id.to_string(),
         state: before,
         detail: String::new(),
@@ -360,7 +365,10 @@ pub async fn round(
     }
     // A paused vault did nothing in the background: nothing to tell.
     let quiet = op == Op::Background && matches!(&res, Ok(r) if r.state == SyncStateDto::Paused);
-    if let Some(e) = event(id, &name, before, &res).filter(|_| !quiet) {
+    let review = blocking(s, move |s| Ok(s.review_token(id)))
+        .await
+        .unwrap_or_default();
+    if let Some(e) = event(id, &name, before, &res, review).filter(|_| !quiet) {
         emitter.sync(&e);
     }
     if let Ok(r) = &res {
@@ -495,7 +503,14 @@ mod tests {
             assert!(!needs_sign_in(&e(k)) && !offline(&e(k)), "{k}");
         }
         let id = EntityId::new();
-        let ev = event(id, "T", SyncStateDto::UpToDate, &Err(e("HostKeyRejected"))).unwrap();
+        let ev = event(
+            id,
+            "T",
+            SyncStateDto::UpToDate,
+            &Err(e("HostKeyRejected")),
+            String::new(),
+        )
+        .unwrap();
         assert_eq!(
             (ev.action, ev.detail.as_str(), ev.attention),
             (
@@ -504,9 +519,23 @@ mod tests {
                 Some(SyncAttention::SignIn)
             )
         );
-        let ev = event(id, "T", SyncStateDto::UpToDate, &Err(e("HostKeyMismatch"))).unwrap();
+        let ev = event(
+            id,
+            "T",
+            SyncStateDto::UpToDate,
+            &Err(e("HostKeyMismatch")),
+            String::new(),
+        )
+        .unwrap();
         assert!(matches!(ev.attention, Some(SyncAttention::Error { .. })) && ev.action.is_none());
-        assert!(event(id, "T", SyncStateDto::UpToDate, &Err(e("Busy"))).is_none());
+        assert!(event(
+            id,
+            "T",
+            SyncStateDto::UpToDate,
+            &Err(e("Busy")),
+            String::new()
+        )
+        .is_none());
     }
 
     #[test]

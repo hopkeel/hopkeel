@@ -15,7 +15,7 @@ use hopkeel_core::store::{ChangeId, VaultStore};
 use hopkeel_core::sync::review::{self, Endorsed, FileChange, FileDiff};
 use hopkeel_core::sync::INCOMING;
 use hopkeel_core::vault::Vault;
-use hopkeel_core::verify::{accept, security_relevant, Reason, TeamView, TrustState};
+use hopkeel_core::verify::{accept, security_relevant_from, Reason, TeamView, TrustState};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{AppHandle, State};
@@ -488,10 +488,13 @@ impl<'a> Ctx<'a> {
             Err(hopkeel_core::CoreError::InvalidInput(_)) => Err(Reason::ManifestMismatch),
             Err(e) => return Err(e.into()),
         };
-        let diff = review::change_diff(st, c)?;
+        // A parentless change (a whole tree) is shown against the trusted head, never as all new.
+        let head = self.trust.trusted_head.as_ref();
+        let diff = review::change_diff_or(st, c, head)?;
+        let base = st.parents(c)?.into_iter().next().or_else(|| head.cloned());
         let one = diff.len() == 1;
         // A change with a file too large to read can't be checked: say so, never fail the list.
-        let security: Vec<String> = match security_relevant(st, c) {
+        let security: Vec<String> = match security_relevant_from(st, base.as_ref(), c) {
             Ok(sec) => sec
                 .into_iter()
                 .map(|(path, fields)| {
@@ -619,7 +622,7 @@ impl<'a> Ctx<'a> {
             if self.st.parents(c).is_err() || self.kind_of(c)? != ChangeKind::Accepted {
                 continue;
             }
-            let diff = review::change_diff(self.st, c)?;
+            let diff = review::change_diff_or(self.st, c, self.trust.trusted_head.as_ref())?;
             let summary = self
                 .summary(c, &diff)
                 .into_iter()
@@ -1624,7 +1627,7 @@ mod tests {
         assert!(badges(&s).iter().all(|b| b.1.is_none() && b.2 == 0));
         let u = outside(&url, "db.example.com", "evil.example.com");
         let _ = sync(&s, &vid).await;
-        let want = "A newer version, not signed by a member: address set to evil.example.com. \
+        let want = "A newer version, not signed by a member: address set to “evil.example.com”. \
                     Hopkeel keeps using the trusted version. Review in Platform team › Changes.";
         let b = badges(&s);
         assert!(b.contains(&("db".into(), Some(want.into()), 1)), "{b:?}");
@@ -1652,7 +1655,79 @@ mod tests {
             "accepted for me: no badge"
         );
         s.lock().await.unwrap();
-        assert!(guard(&s.badges.0).is_empty(), "lock drops them");
+        assert!(guard(&s.badges.map).is_empty(), "lock drops them");
+    }
+
+    /// I-4 / I-5: a read that fails is never kept (the next list badges); a read that a lock or
+    /// a removal overtook is never kept either.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn badges_are_kept_only_when_whole_and_current() {
+        use std::sync::atomic::Ordering;
+        let (_r, _d, s, vid, url) = setup().await;
+        let id = parse_id(&vid).unwrap();
+        let _ = outside(&url, "db.example.com", "evil.example.com");
+        let _ = sync(&s, &vid).await;
+        let db = |s: &AppState| {
+            s.list_hosts()
+                .unwrap()
+                .into_iter()
+                .find(|h| h.label == "db")
+                .unwrap()
+                .unverified_change
+        };
+        s.hooks.fail_badges.store(true, Ordering::SeqCst);
+        assert_eq!(db(&s), None, "this read failed");
+        assert!(
+            guard(&s.badges.map).get(&id).is_none(),
+            "and nothing was kept"
+        );
+        s.hooks.fail_badges.store(false, Ordering::SeqCst);
+        // Overtaken: the vault's badges are dropped while this read runs.
+        *guard(&s.hooks.before_keep_badges) = Some(Arc::new({
+            let s = s.clone();
+            move || s.badges.forget(id)
+        }));
+        assert!(db(&s).is_some(), "shown this time");
+        assert!(guard(&s.badges.map).get(&id).is_none(), "but not kept");
+        *guard(&s.hooks.before_keep_badges) = None;
+        assert!(db(&s).is_some());
+        assert!(guard(&s.badges.map).get(&id).is_some(), "kept now");
+        // Removing the vault drops them.
+        s.remove_vault(vid.clone()).unwrap();
+        assert!(guard(&s.badges.map).get(&id).is_none());
+    }
+
+    /// C3: the personal vault with a remote badges too, and its "Review in Personal › Changes"
+    /// leads to a working Changes page for it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn personal_vault_badges_and_its_changes_page_works() {
+        use crate::state::test_support::pv;
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let p = pv(&s);
+        s.save_host(host(&p, "db")).unwrap();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        let name = s.vault_info().unwrap().name;
+        let u = outside(&url, "db.example.com", "evil.example.com");
+        assert_eq!(
+            sync(&s, &p).await,
+            SyncStateDto::WaitingForReview { unverified: 1 }
+        );
+        let badge = s
+            .list_hosts()
+            .unwrap()
+            .into_iter()
+            .find(|h| h.label == "db")
+            .unwrap()
+            .unverified_change
+            .unwrap();
+        assert!(
+            badge.ends_with(&format!("Review in {name} › Changes.")),
+            "{badge}"
+        );
+        let l = s.list_changes(&p, false).unwrap();
+        assert_eq!((l.waiting, l.changes[0].id.as_str()), (1, u.as_str()));
+        assert!(!s.change_diff(&p, &u).unwrap().files.is_empty());
     }
 
     #[test]

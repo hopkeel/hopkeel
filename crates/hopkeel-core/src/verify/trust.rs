@@ -597,6 +597,15 @@ impl TeamView {
     /// use). The signer when it verifies, else why not. A change trusted here only because it was
     /// accepted or endorsed may carry a forged manifest naming anyone: never name a manifest's
     /// person without this.
+    /// The policy at the team's head, for naming what the whole team trusts (never this device's
+    /// accepted-only changes); None when nothing is trusted for the team.
+    pub fn team_policy(&self, store: &dyn VaultStore) -> Result<Option<Policy>> {
+        self.h0
+            .as_ref()
+            .map(|h| Policy::load(&At { store, at: Some(h) }))
+            .transpose()
+    }
+
     pub fn signer(
         &self,
         store: &dyn VaultStore,
