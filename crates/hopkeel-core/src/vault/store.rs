@@ -944,8 +944,9 @@ impl Vault {
         self.hold_all
     }
 
-    /// The trusted head the sync engine just settled on (see the `trusted_head` field).
-    pub(crate) fn note_trusted_head(&mut self, h: Option<&ChangeId>) {
+    /// The trusted head this device just settled on (see the `trusted_head` field): the engine
+    /// sets it each round; whoever else moves or saves the trust state sets it too.
+    pub fn note_trusted_head(&mut self, h: Option<&ChangeId>) {
         self.trusted_head = h.cloned();
     }
 

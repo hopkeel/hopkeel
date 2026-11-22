@@ -83,6 +83,19 @@ it("row_buttons_wait_while_a_send_runs", async () => {
   );
 });
 
+it("a_send_while_review_waits_is_announced_and_said_in_the_sheet", async () => {
+  vi.mocked(commands.sendChanges).mockResolvedValueOnce({ type: "WaitingForReview", unverified: 1 });
+  render(<ReadyToSend />);
+  openSendSheet("t1");
+  const sheet = await screen.findByRole("dialog", { name: "Ready to send" });
+  const status = within(sheet).getByTestId("send-status");
+  expect(status).toHaveAttribute("role", "status");
+  expect(status).toBeEmptyDOMElement();
+  const [first] = await within(sheet).findAllByRole("listitem");
+  await userEvent.click(within(first as HTMLElement).getByRole("button", { name: "Send You added key deploy" }));
+  await waitFor(() => expect(status).toHaveTextContent("Sent. It goes out once the review in Changes clears."));
+});
+
 it("view_diff_shows_the_change_and_discard_asks_first", async () => {
   render(<ReadyToSend />);
   openSendSheet("t1");

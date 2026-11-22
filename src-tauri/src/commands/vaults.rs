@@ -1845,9 +1845,12 @@ impl AppState {
         }
         blocking(self, move |s| {
             s.with(|u| {
-                staged.save(&s.paths.trust)?;
-                if let Some(o) = u.vaults.get_mut(id) {
-                    o.trust = Some(staged);
+                match u.vaults.get_mut(id) {
+                    Some(o) => {
+                        o.trust = Some(staged);
+                        o.keep_trust(&s.paths.trust)?;
+                    }
+                    None => staged.save(&s.paths.trust)?,
                 }
                 Ok(())
             })
@@ -2048,12 +2051,10 @@ impl AppState {
                 };
                 let res = match o.trust.as_mut() {
                     Some(trust) if fetched => {
-                        engine::sync(&mut o.vault, &review::Local, trust, &*keys, &conflicts)
-                            .map_err(AppError::from)
-                            .and_then(|out| {
-                                trust.save(&s.paths.trust)?;
-                                Ok(out)
-                            })
+                        let out =
+                            engine::sync(&mut o.vault, &review::Local, trust, &*keys, &conflicts)
+                                .map_err(AppError::from);
+                        o.keep_trust(&s.paths.trust).and(out)
                     }
                     _ => Ok(engine::SyncOutcome::offline(0)),
                 };
@@ -2185,13 +2186,11 @@ fn engine_round<P: SyncProvider<Store = GitStore>>(
     op: Op,
     conflicts: &Path,
 ) -> Result<engine::SyncOutcome> {
-    let trust = o
-        .trust
-        .as_mut()
-        .ok_or_else(|| AppError::new("Removed", "the vault has no remote"))?;
+    let no_remote = || AppError::new("Removed", "the vault has no remote");
     if op == Op::PushMine {
+        let trust = o.trust.as_mut().ok_or_else(no_remote)?;
         match engine::push_my_version(&mut o.vault, remote, trust)? {
-            PushOutcome::Pushed => trust.save(&s.paths.trust)?,
+            PushOutcome::Pushed => o.keep_trust(&s.paths.trust)?,
             PushOutcome::RemoteAhead => {
                 return Err(AppError::new(
                     "Conflict",
@@ -2206,8 +2205,11 @@ fn engine_round<P: SyncProvider<Store = GitStore>>(
         .get(o.vault.id())
         .ask_before_sending;
     o.vault.set_hold_all(ask);
-    let out = engine::sync(&mut o.vault, remote, trust, keys, conflicts)?;
-    trust.save(&s.paths.trust)?;
+    let trust = o.trust.as_mut().ok_or_else(no_remote)?;
+    let out = engine::sync(&mut o.vault, remote, trust, keys, conflicts);
+    // Saved even when the round failed after moving the trusted head.
+    o.keep_trust(&s.paths.trust)?;
+    let out = out?;
     // An admin's round also looks for join requests (M3-R20); never fails the round.
     super::invites::after_sync(s, o, remote, out.state == SyncState::UpToDate);
     Ok(out)

@@ -673,9 +673,10 @@ impl AppState {
                 .trust
                 .as_mut()
                 .ok_or_else(|| AppError::invalid("this vault has no remote"))?;
-            let out = f(&mut o.vault, trust, &keys, &conflicts)?;
-            trust.save(&self.paths.trust)?;
-            Ok(out)
+            let out = f(&mut o.vault, trust, &keys, &conflicts);
+            // Saved even when `f` failed after moving the trusted head.
+            o.keep_trust(&self.paths.trust)?;
+            out
         })
     }
 

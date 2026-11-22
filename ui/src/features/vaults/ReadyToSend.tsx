@@ -102,6 +102,7 @@ function Sheet({ vaultId }: Readonly<{ vaultId: string }>) {
   const [err, setErr] = useState<string | null>(null);
   const [discard, setDiscard] = useState<{ o: OutgoingDto; n: number } | null>(null);
   const [busy, setBusy] = useState(false);
+  const [sent, setSent] = useState("");
   const load = useCallback(
     () =>
       commands.readyToSend(vaultId).then(
@@ -114,8 +115,11 @@ function Sheet({ vaultId }: Readonly<{ vaultId: string }>) {
   async function send(upto: string) {
     setBusy(true);
     setErr(null);
+    setSent("");
     try {
-      await commands.sendChanges(vaultId, upto);
+      const state = await commands.sendChanges(vaultId, upto);
+      // Nothing goes out past an unverified change: say where the sent ones wait (owner R2, A-05).
+      if (state.type === "WaitingForReview") setSent("Sent. It goes out once the review in Changes clears.");
     } catch (e) {
       setErr(errText(e));
     } finally {
@@ -128,6 +132,10 @@ function Sheet({ vaultId }: Readonly<{ vaultId: string }>) {
     <Modal title="Ready to send" wide onClose={closeSheet}>
       <p className="hint dim small saved-in">In {name}</p>
       <p>Nothing leaves this device until you send it.</p>
+      {/* Always mounted, so what a Send did is announced (A-05). */}
+      <p role="status" className="dim small" data-testid="send-status">
+        {sent}
+      </p>
       {err && (
         <p role="alert" className="err">
           {err}

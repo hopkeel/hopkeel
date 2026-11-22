@@ -65,6 +65,19 @@ pub struct OpenVault {
     pub attention: Option<crate::sync_service::SyncAttention>,
 }
 
+impl OpenVault {
+    /// Saves this vault's trust state to `dir`, keeping the vault's copy of its trusted head in
+    /// step: the security refusal then counts exactly what Ready to send lists (owner R2). The one
+    /// way the app saves a trust state it holds.
+    pub fn keep_trust(&mut self, dir: &std::path::Path) -> Result<()> {
+        if let Some(t) = &self.trust {
+            self.vault.note_trusted_head(t.trusted_head.as_ref());
+            t.save(dir)?;
+        }
+        Ok(())
+    }
+}
+
 pub struct LastSync {
     pub state: hopkeel_core::sync::SyncState,
     pub unverified: usize,

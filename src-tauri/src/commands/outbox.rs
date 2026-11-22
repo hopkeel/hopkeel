@@ -670,6 +670,43 @@ mod tests {
         a.remove_person(emitter(), &vid, &cara).unwrap();
     }
 
+    /// R2-1: right after an accept (which moves and saves the trusted head) the revoke refusal
+    /// counts exactly what Ready to send lists.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_revoke_refusal_after_an_accept_counts_the_list() {
+        let (_r, url) = bare();
+        let (_d, a, id, cara) = pair(&url).await;
+        let vid = id.to_string();
+        put_secret(&a, id);
+        outside_commit(&url);
+        round(&a, emitter(), id, Op::SyncNow).await.unwrap();
+        let u = a.list_changes(&vid, false).unwrap().changes[0].id.clone();
+        a.accept_change_flow(emitter(), &vid, &u).await.unwrap();
+        let trusted = a
+            .with(|u| {
+                Ok(u.vaults
+                    .get(id)
+                    .unwrap()
+                    .trust
+                    .as_ref()
+                    .unwrap()
+                    .trusted_head
+                    .clone())
+            })
+            .unwrap();
+        assert!(
+            trusted.is_some_and(|t| t.0 == u),
+            "the accept moved the trusted head"
+        );
+        let n = a.ready_to_send(&vid).unwrap().len();
+        assert_eq!(n, 1);
+        let e = a.remove_person(emitter(), &vid, &cara).unwrap_err();
+        assert_eq!(
+            e.message,
+            format!("Send or discard the {n} change waiting to be sent first.")
+        );
+    }
+
     /// R1-3: a `vault-prefs.toml` that doesn't parse is kept as it is, fails safe ("Ask before
     /// sending" on, the first-secret confirm asks), and Vault settings says so.
     #[tokio::test(flavor = "multi_thread")]
