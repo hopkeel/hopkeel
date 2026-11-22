@@ -213,7 +213,9 @@ it("while the ask is open the terminal takes no typing; its own replies still go
   await tick();
   output();
   await tick();
-  await screen.findByRole("dialog");
+  const card = await screen.findByRole("dialog");
+  // Swallowed keys are no mystery: the card says typing waits.
+  expect(within(card).getByRole("status")).toHaveTextContent("Typing is paused until you choose Run or Skip.");
   markUserInput(id);
   t.data("half-typed");
   // The user's mark lasts until the task's microtasks run; the reply comes later.
@@ -252,7 +254,7 @@ it("a snippet set by no verified member says so", async () => {
   output();
   await tick();
   const card = await screen.findByRole("dialog");
-  expect(card).toHaveTextContent("Set by someone outside your team's verified members");
+  expect(card).toHaveTextContent("Set by someone else");
   await userEvent.click(within(card).getByRole("button", { name: "Skip" }));
   expect(sessionWrite).not.toHaveBeenCalled();
   expect(trustRunOnConnect).not.toHaveBeenCalled();

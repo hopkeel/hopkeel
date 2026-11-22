@@ -2695,6 +2695,40 @@ fn run_on_connect_snippet_and_none_together_mean_none() {
     assert_eq!(v.resolve_host(h.id).unwrap().startup_snippet, None);
 }
 
+/// Blame for "Set by" is capped: past the step limit it names no change at all.
+#[test]
+fn blame_past_its_step_limit_names_no_one() {
+    let (_d, mut v) = new_vault();
+    let s = Snippet {
+        id: EntityId::new(),
+        slug: String::new(),
+        label: "Env".into(),
+        body: "source env\n".into(),
+    };
+    v.put_snippet(s.clone()).unwrap();
+    let set = v.store().unwrap().head().unwrap().unwrap();
+    // Three later changes elsewhere keep the body.
+    for n in 0..3 {
+        v.put_host(&FolderPath::root(), host(&format!("h{n}")))
+            .unwrap();
+    }
+    let path = v
+        .snippet_path(s.id)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/");
+    let store = v.store().unwrap();
+    let head = store.head().unwrap().unwrap();
+    assert_eq!(
+        hopkeel_core::vault::last_set(store, &head, &path, "body", 100).unwrap(),
+        Some(set)
+    );
+    assert_eq!(
+        hopkeel_core::vault::last_set(store, &head, &path, "body", 2).unwrap(),
+        None
+    );
+}
+
 // --- M3 Task 10a: opening clones, team folder names, the team-vault list ---
 
 mod team_open {

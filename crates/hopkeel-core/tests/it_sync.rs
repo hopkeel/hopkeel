@@ -5009,6 +5009,7 @@ mod team {
             folders: &[],
             also: &[],
             held: &[],
+            keep_run: None,
         };
         let out = copy_between(
             &mut mine,

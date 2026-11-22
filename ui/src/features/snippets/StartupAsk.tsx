@@ -7,7 +7,8 @@ import { dropAsk, useStartupAsk, writeText, type StartupAskEntry } from "./run";
 import { fillTemplate, parseTemplate, varLabel } from "./template";
 import "./run.css";
 
-export const OUTSIDE = "someone outside your team's verified members";
+/** Who set it when history can't name a verified member with confidence. */
+export const SOMEONE = "someone else";
 
 /** "A snippet that needs input asks first", and a teammate's Run on connect asks once per version (owner 2026-11-22):
  * a small card over session `sessionId`'s terminal. Skip opens the shell without it; Run types it once. */
@@ -68,7 +69,7 @@ function AskCard({ sessionId, hostId, backendId, run }: { sessionId: string } & 
       }}
     >
       <b id={id}>Run on connect: {run.label}</b>
-      {run.ask && <p className="startup-by">Set by {run.ask.by ?? OUTSIDE}</p>}
+      {run.ask && <p className="startup-by">Set by {run.ask.by ?? SOMEONE}</p>}
       {vars.map((v) => (
         <label key={v.name}>
           {varLabel(v.name)}
@@ -87,6 +88,10 @@ function AskCard({ sessionId, hostId, backendId, run }: { sessionId: string } & 
           {visible(command)}
         </pre>
       )}
+      {/* The terminal under the card takes no keys meanwhile (useSession): say so. */}
+      <p className="startup-paused" role="status">
+        Typing is paused until you choose Run or Skip.
+      </p>
       <div className="startup-ask-acts">
         <button type="button" className="btn" onClick={done}>
           Skip

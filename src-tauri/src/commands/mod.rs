@@ -18,6 +18,7 @@ pub mod nearby;
 pub mod outbox;
 pub mod prompt;
 pub mod run;
+pub mod run_on_connect;
 pub mod session;
 pub mod sftp;
 pub mod signing;

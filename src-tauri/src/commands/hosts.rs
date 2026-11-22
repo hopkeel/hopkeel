@@ -132,6 +132,9 @@ pub enum NotCopiedDto {
     InheritedSettings { folder: Vec<String> },
     /// A tunnel that started with its host; the copy does not.
     AutoStart { tunnel: String },
+    /// Into Personal: a Run on connect set by others (not approved on this device) is not copied;
+    /// `host` is the host or folder that set it.
+    RunOnConnect { host: String },
 }
 
 /// Who will be able to read what lands in `folder`.
@@ -221,6 +224,7 @@ impl CopyToVaultDto {
                         folder: folder.segments().to_vec(),
                     },
                     NotCopied::AutoStart { tunnel } => NotCopiedDto::AutoStart { tunnel },
+                    NotCopied::RunOnConnect { on } => NotCopiedDto::RunOnConnect { host: on },
                 })
                 .collect(),
             reused: s.reused,
@@ -993,6 +997,36 @@ impl AppState {
     }
 
     pub fn save_host(&self, form: HostForm) -> Result<String> {
+        use super::run_on_connect::Saved;
+        let host = opt_id(form.id.clone())?;
+        // Approved here before this save: this device's own edit (an address, a label) keeps it.
+        let was = host.and_then(|h| self.with(|u| Ok(self.approved_key(u, h))).ok().flatten());
+        // Setting the pointer approves; saving the editor with it unchanged (a rename) doesn't.
+        let before = host.and_then(|h| {
+            self.with(|u| Ok(u.vaults.find_host(h)?.and_then(|(_, h)| h.startup_snippet)))
+                .ok()
+                .flatten()
+        });
+        let sets = form.startup_snippet.is_some()
+            && opt_id(form.startup_snippet.clone()).ok().flatten() != before;
+        let id = self.save_host_now(form)?;
+        let hid = parse_id(&id)?;
+        let vid = self.with(|u| {
+            u.vaults
+                .find_host(hid)?
+                .map(|(v, _)| v)
+                .ok_or_else(|| AppError::not_found("host"))
+        })?;
+        if sets {
+            self.approve_saved(vid, Saved::Host(hid))?;
+        }
+        if was.is_some() {
+            self.approve_saved(vid, Saved::This(hid))?;
+        }
+        Ok(id)
+    }
+
+    fn save_host_now(&self, form: HostForm) -> Result<String> {
         let id = opt_id(form.id)?;
         let vault_id = form.vault_id;
         let identity = opt_id(form.identity)?;
@@ -1240,11 +1274,18 @@ impl AppState {
                 return Err(missing(u));
             };
             let held = held_outside(self, u, &sessions)?;
+            // Into Personal, which never asks: only Run on connect approved on this device comes.
+            let approved = if a.vault.is_team() && !b.vault.is_team() {
+                Some(self.approved_levels(u, fid)?)
+            } else {
+                None
+            };
             let sel = hopkeel_core::vault::Selection {
                 hosts: &hosts,
                 folders: &folders,
                 also: &also,
                 held: &held,
+                keep_run: approved.as_ref().map(|(h, f)| (h.as_slice(), f.as_slice())),
             };
             let moving = matches!(mode, CopyMode::PreviewMove | CopyMode::Move);
             // A move that would be refused says so now, before anything is written.
@@ -1435,6 +1476,17 @@ impl AppState {
     ) -> Result<()> {
         let vid = parse_id(&vault_id)?;
         let path = folder(path)?;
+        let before = self
+            .with(|u| {
+                Ok(u.vaults
+                    .vault(vid)?
+                    .folder_settings(&path)
+                    .and_then(|s| s.startup_snippet))
+            })
+            .ok()
+            .flatten();
+        let sets = form.startup_snippet.is_some()
+            && opt_id(form.startup_snippet.clone()).ok().flatten() != before;
         let identity = opt_id(form.identity)?;
         if identity.is_some() && form.no_identity {
             return Err(AppError::invalid("choose an identity or none, not both"));
@@ -1481,7 +1533,12 @@ impl AppState {
                 },
             )?;
             Ok(())
-        })
+        })?;
+        if sets {
+            // This device set the folder's pointer: the hosts it reaches are approved here.
+            self.approve_saved(vid, super::run_on_connect::Saved::Folder(&path))?;
+        }
+        Ok(())
     }
 
     /// The sealed value of variable `name` that `owner` sets itself, for `copy_env_value` (P100: it stays in Rust).

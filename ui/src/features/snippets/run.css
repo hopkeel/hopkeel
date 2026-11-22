@@ -150,9 +150,13 @@
 
 /* A teammate's Run on connect: who set it, and the whole command as it will be typed (owner 2026-11-22). A fill
    block, scrolling when long, never cut. */
-.startup-by {
+.startup-by,
+.startup-paused {
   margin: 0;
   color: var(--text-dim);
+}
+.startup-paused {
+  font-size: 12px;
 }
 .startup-cmd {
   max-height: 160px;

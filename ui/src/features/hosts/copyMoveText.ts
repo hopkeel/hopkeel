@@ -21,6 +21,8 @@ export function notCopiedText(x: NotCopiedDto): string {
       return `settings inherited from folder ${x.folder.join("/")} (set them on the copy)`;
     case "AutoStart":
       return `tunnel ${x.tunnel} won't start on its own (the original does)`;
+    case "RunOnConnect":
+      return `Run on connect on ${x.host}: set by others is not copied`;
   }
 }
 

@@ -25,6 +25,9 @@ pub struct Selection<'a> {
     pub folders: &'a [FolderPath],
     pub also: &'a [EntityId],
     pub held: &'a [Held],
+    /// Some: only these hosts' and folders' Run on connect pointers come along (approved on this
+    /// device); any other is left out and noted. None: all of them (Task 20 review round 2).
+    pub keep_run: Option<(&'a [EntityId], &'a [FolderPath])>,
 }
 
 /// A use of a vault's entity from outside the vault, which a move must not break: the identity
@@ -55,6 +58,9 @@ pub enum NotCopied {
     InheritedSettings { folder: FolderPath },
     /// A tunnel that started with its host: the copy does not (the original holds the port).
     AutoStart { tunnel: String },
+    /// A Run on connect not approved on this device, left out of a copy into the personal vault
+    /// (which never asks): `on` is the host or folder that set it.
+    RunOnConnect { on: String },
 }
 
 impl NotCopied {
@@ -77,6 +83,9 @@ impl NotCopied {
             ),
             Self::AutoStart { tunnel } => {
                 format!("tunnel {tunnel} won't start on its own (the original does)")
+            }
+            Self::RunOnConnect { on } => {
+                format!("Run on connect on {on}: set by others is not copied")
             }
         }
     }
@@ -333,6 +342,7 @@ pub fn remove_moved(
         });
     }
     let less = Selection {
+        keep_run: None,
         hosts: &hosts,
         folders: &folders,
         also: &[],
@@ -700,6 +710,7 @@ impl Vault {
         };
         let mut new_hosts: Vec<(FolderPath, Host)> = vec![];
         let mut new_settings: Vec<(FolderPath, FolderSettings)> = vec![];
+        let mut run_dropped: Vec<String> = vec![];
         let mut new_tunnels: Vec<Tunnel> = vec![];
         let mut used: Vec<FolderPath> = vec![];
         for from in folders {
@@ -737,7 +748,14 @@ impl Vault {
                 new_hosts.push((rebase(f)?, h.clone()));
             }
             for (f, s) in self.folders.iter().filter(|(f, _)| under(f, from)) {
-                new_settings.push((rebase(f)?, s.clone()));
+                let mut s = s.clone();
+                if s.startup_snippet.is_some()
+                    && sel.keep_run.is_some_and(|(_, keep)| !keep.contains(f))
+                {
+                    s.startup_snippet = None;
+                    run_dropped.push(folder_label(f));
+                }
+                new_settings.push((rebase(f)?, s));
             }
             for t in self
                 .tunnels()
@@ -763,6 +781,14 @@ impl Vault {
             labels.push(label.clone());
             new_hosts.push((target.clone(), Host { label, ..h }));
         }
+        if let Some((keep, _)) = sel.keep_run {
+            for (_, h) in &mut new_hosts {
+                if h.startup_snippet.is_some() && !keep.contains(&h.id) {
+                    h.startup_snippet = None;
+                    run_dropped.push(h.label.clone());
+                }
+            }
+        }
         // Each copied host takes its own tunnels along.
         for (_, h) in &new_hosts {
             new_tunnels.extend(self.tunnels().filter(|t| t.host == Some(h.id)).cloned());
@@ -781,7 +807,10 @@ impl Vault {
             new_identities: vec![],
             new_keys: vec![],
             new_snippets: vec![],
-            not_copied: vec![],
+            not_copied: run_dropped
+                .into_iter()
+                .map(|on| NotCopied::RunOnConnect { on })
+                .collect(),
             reused: vec![],
         };
         if cross {

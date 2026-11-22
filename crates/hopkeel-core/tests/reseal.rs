@@ -1450,6 +1450,7 @@ fn sel<'a>(hosts: &'a [EntityId], folders: &'a [FolderPath]) -> Selection<'a> {
         folders,
         also: &[],
         held: &[],
+        keep_run: None,
     }
 }
 
@@ -2167,6 +2168,7 @@ fn jump_host_outside_selection_reported_not_copied() {
             folders: &dof,
             also: &also,
             held: &[],
+            keep_run: None,
         },
         &folder(&["eu"]),
         &t.priya.ks,
@@ -2420,6 +2422,7 @@ fn a_move_keeps_an_identity_used_from_outside_the_vault() {
         folders: &gpus,
         also: &[],
         held: &held,
+        keep_run: None,
     };
     let want = vec![
         "identity digitalocean-generic: copied, kept here (a running session on gpu-1 uses it)"

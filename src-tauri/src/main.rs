@@ -10,8 +10,8 @@ mod transfers;
 
 use commands::{
     activity, changes, conflicts, devices, edit, env_clip, ext, hosts, invites, keys, links, local,
-    members, nearby, outbox, prompt, run, session, sftp, signing, snippets, sync, totp, tunnels,
-    two_step, vault, vaults,
+    members, nearby, outbox, prompt, run, run_on_connect, session, sftp, signing, snippets, sync,
+    totp, tunnels, two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -90,8 +90,8 @@ fn specta_builder() -> Builder<tauri::Wry> {
             session::session_resize,
             session::session_ack,
             session::session_close,
-            snippets::run_on_connect,
-            snippets::trust_run_on_connect,
+            run_on_connect::run_on_connect,
+            run_on_connect::trust_run_on_connect,
             session::start_output_save,
             session::stop_output_save,
             session::cancel_connect,

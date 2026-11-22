@@ -1375,7 +1375,12 @@ export type NotCopiedDto =
 /**  Settings the copies inherited from this folder, outside the selection. */
 { kind: "InheritedSettings"; folder: string[] } | 
 /**  A tunnel that started with its host; the copy does not. */
-{ kind: "AutoStart"; tunnel: string };
+{ kind: "AutoStart"; tunnel: string } | 
+/**
+ *  Into Personal: a Run on connect set by others (not approved on this device) is not copied;
+ *  `host` is the host or folder that set it.
+ */
+{ kind: "RunOnConnect"; host: string };
 
 /**  Probed from the remote host: untrusted text, already filtered and capped by the core. */
 export type OsInfoDto = {
@@ -1677,8 +1682,8 @@ export type RouteTarget =
 
 export type RunAskDto = {
 	/**
-	 *  The verified member who set it; None for anyone else (someone outside the team's
-	 *  verified members, a change from outside Hopkeel, or history that couldn't be read).
+	 *  Who last set it, shown only when history says so with confidence and the change verifies
+	 *  as a team member's; None: "someone else".
 	 */
 	by: string | null,
 	/**  This version's key, for "Always run this version". */
@@ -1697,10 +1702,7 @@ export type RunEvent = {
 export type RunOnConnectDto = {
 	label: string,
 	body: string,
-	/**
-	 *  Set or changed by someone else in a team vault, and not marked "Always run this version"
-	 *  on this device: ask before it runs.
-	 */
+	/**  A team vault's Run on connect this device has no approval for: ask before it runs. */
 	ask: RunAskDto | null,
 };
 

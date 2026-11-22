@@ -2031,6 +2031,7 @@ impl Vault {
             folders,
             also: &[],
             held: &[],
+            keep_run: None,
         };
         let plan = self.plan_copy(self, &sel, target, ks)?;
         Ok(self.write_copy(plan)?.0)

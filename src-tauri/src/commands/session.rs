@@ -154,7 +154,10 @@ pub type Sink<T> = Arc<dyn Fn(T) + Send + Sync>;
 /// and writes it. Only the output stream is fed, never what is typed, so text typed at a
 /// hidden-echo prompt is never written. Dropping it (Stop, or the session going) ends the thread.
 pub struct OutputSave {
-    tx: std::sync::mpsc::SyncSender<Vec<u8>>,
+    /// Each chunk travels with its share of `room`, given back once it is written.
+    tx: std::sync::mpsc::Sender<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)>,
+    /// Bytes the writer may still be handed: `SAVE_BYTES` when it is caught up.
+    room: Arc<tokio::sync::Semaphore>,
     done: std::thread::JoinHandle<()>,
     /// Upgradable while the writer thread runs (tests check it ends with the session).
     #[cfg_attr(not(test), expect(dead_code, reason = "read by tests only"))]
@@ -163,10 +166,11 @@ pub struct OutputSave {
 
 pub type SaveSlot = Arc<Mutex<Option<OutputSave>>>;
 
-/// Chunks queued for the writer; more than this and the disk is not keeping up, so the save stops
-/// rather than hold output in memory or slow the session.
-const SAVE_QUEUE: usize = 256;
-/// How long Stop waits for queued output to be written; a stalled disk never holds it longer.
+/// Output bytes queued for the writer at most. A full queue makes the session wait for room (up to
+/// `STOP_WAIT`, riding out a writeback stall); a disk still not keeping up then stops the save,
+/// rather than hold output in memory or hold the session longer.
+const SAVE_BYTES: usize = 8 << 20;
+/// How long output waits for room, and Stop for queued output to be written.
 const STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
 pub const SAVE_TOO_SLOW: &str = "Saving stopped: the disk couldn't keep up";
 
@@ -175,7 +179,8 @@ impl OutputSave {
         mut file: impl std::io::Write + Send + 'static,
         on_event: Sink<SessionEvent>,
     ) -> Result<Self> {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(SAVE_QUEUE);
+        let (tx, rx) = std::sync::mpsc::channel::<(Vec<u8>, tokio::sync::OwnedSemaphorePermit)>();
+        let room = Arc::new(tokio::sync::Semaphore::new(SAVE_BYTES));
         let token = Arc::new(());
         let alive = Arc::downgrade(&token);
         let done = std::thread::Builder::new()
@@ -183,7 +188,8 @@ impl OutputSave {
             .spawn(move || {
                 let _token = token;
                 let (mut plain, mut out) = (hopkeel_core::plain_text::PlainText::default(), vec![]);
-                for chunk in rx {
+                // Each chunk's permit is dropped after its write: that room is free again.
+                for (chunk, _room) in rx {
                     out.clear();
                     plain.feed(&chunk, &mut out);
                     if let Err(e) = file.write_all(&out) {
@@ -195,22 +201,38 @@ impl OutputSave {
                 }
             })
             .map_err(|e| AppError::new("Internal", e.to_string()))?;
-        Ok(Self { tx, done, alive })
+        Ok(Self {
+            tx,
+            room,
+            done,
+            alive,
+        })
     }
 
-    /// Hands one output chunk to session's save, if it has one. A full queue stops the save and
-    /// says so (after the lock is released); the session never waits on the disk.
-    fn feed(slot: &SaveSlot, chunk: &[u8], on_event: &Sink<SessionEvent>) {
+    /// Hands one output chunk to session's save, if it has one, waiting up to `STOP_WAIT` for
+    /// room. Still no room: the save stops and says so (after the lock is released).
+    async fn feed(slot: &SaveSlot, chunk: &[u8], on_event: &Sink<SessionEvent>) {
+        let Some(room) = guard(slot).as_ref().map(|s| s.room.clone()) else {
+            return;
+        };
+        let n = u32::try_from(chunk.len().min(SAVE_BYTES)).unwrap_or(u32::MAX);
+        let permit = tokio::time::timeout(STOP_WAIT, room.clone().acquire_many_owned(n)).await;
         let slow = {
             let mut g = guard(slot);
-            match g.as_ref().map(|s| s.tx.try_send(chunk.to_vec())) {
-                None | Some(Ok(())) => false,
-                Some(Err(std::sync::mpsc::TrySendError::Full(_))) => g.take().is_some(),
-                // The writer stopped on an error and said why.
-                Some(Err(std::sync::mpsc::TrySendError::Disconnected(_))) => {
-                    g.take();
+            // Only the save this chunk waited for: a Stop or a new save meanwhile is left alone.
+            let same = g.as_ref().is_some_and(|s| Arc::ptr_eq(&s.room, &room));
+            match permit {
+                _ if !same => false,
+                Ok(Ok(p)) => {
+                    // A failed send means the writer stopped on an error and said why.
+                    if g.as_ref()
+                        .is_some_and(|s| s.tx.send((chunk.to_vec(), p)).is_err())
+                    {
+                        g.take();
+                    }
                     false
                 }
+                _ => g.take().is_some(),
             }
         };
         if slow {
@@ -383,6 +405,7 @@ async fn forward(
     on_data: Sink<Vec<u8>>,
     on_event: Sink<SessionEvent>,
     probe: impl Future<Output = Option<OsInfo>>,
+    save: Option<SaveSlot>,
 ) {
     let report = {
         let on_event = on_event.clone();
@@ -406,6 +429,9 @@ async fn forward(
         let Some(ev) = ev else { break };
         match ev {
             ShellEvent::Data(b) => {
+                if let Some(save) = &save {
+                    OutputSave::feed(save, &b, &on_event).await;
+                }
                 credit.sent(b.len());
                 on_data(b.to_vec());
             }
@@ -924,16 +950,9 @@ impl AppState {
         let credit = Arc::new(Credit::new());
         let c = credit.clone();
         let save: SaveSlot = Arc::default();
-        let on_data: Sink<Vec<u8>> = {
-            let save = save.clone();
-            let on_event = on_event.clone();
-            Arc::new(move |b: Vec<u8>| {
-                OutputSave::feed(&save, &b, &on_event);
-                on_data(b);
-            })
-        };
+        let feeds = save.clone();
         let pump = tokio::spawn(async move {
-            forward(events, c, on_data, on_event, probe).await;
+            forward(events, c, on_data, on_event, probe, Some(feeds)).await;
             // Drops the session's shell (an SSH session's Arc<Connection>, letting the pool evict it).
             guard(&all).remove(&sid);
             release_host(&all, &tunnels, host);
@@ -1694,21 +1713,50 @@ pub(crate) mod tests {
         let (_data, events, _on_data, on_event) = capture();
         let slot: SaveSlot = Arc::default();
         *guard(&slot) = Some(OutputSave::start(Stalled, on_event.clone()).unwrap());
-        for _ in 0..SAVE_QUEUE + 2 {
-            OutputSave::feed(&slot, b"line\n", &on_event);
+        let mib = vec![b'x'; 1 << 20];
+        let t = std::time::Instant::now();
+        for _ in 0..(SAVE_BYTES >> 20) + 2 {
+            OutputSave::feed(&slot, &mib, &on_event).await;
         }
         assert!(guard(&slot).is_none(), "the save stopped");
+        assert!(t.elapsed() >= STOP_WAIT, "it waited for room first");
         assert_eq!(
             *events.lock().unwrap(),
             vec![SessionEvent::SaveStopped(SAVE_TOO_SLOW.into())]
         );
         let stuck = OutputSave::start(Stalled, on_event.clone()).unwrap();
         *guard(&slot) = Some(stuck);
-        OutputSave::feed(&slot, b"x", &on_event);
+        OutputSave::feed(&slot, b"x", &on_event).await;
         let save = guard(&slot).take().unwrap();
         let t = std::time::Instant::now();
         save.finish().await;
         assert!(t.elapsed() < STOP_WAIT + std::time::Duration::from_secs(2));
+    }
+
+    /// A disk that is only slow (a writeback stall) keeps the save: output waits for room.
+    struct Slow(std::time::Duration);
+    impl std::io::Write for Slow {
+        fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+            std::thread::sleep(self.0);
+            Ok(b.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn a_slow_disk_keeps_saving() {
+        let (_data, events, _on_data, on_event) = capture();
+        let slot: SaveSlot = Arc::default();
+        let slow = Slow(std::time::Duration::from_millis(50));
+        *guard(&slot) = Some(OutputSave::start(slow, on_event.clone()).unwrap());
+        let mib = vec![b'x'; 1 << 20];
+        for _ in 0..(SAVE_BYTES >> 20) + 4 {
+            OutputSave::feed(&slot, &mib, &on_event).await;
+        }
+        assert!(guard(&slot).is_some(), "still saving");
+        assert!(events.lock().unwrap().is_empty());
     }
 
     /// I3: with the OS probe off (a folder's override over the Settings default), no `OsDetected`
@@ -2042,9 +2090,14 @@ pub(crate) mod tests {
         tx.send(ShellEvent::Closed(None)).await.unwrap();
         let (data, events, on_data, on_event) = capture();
         let credit = Arc::new(Credit::new());
-        let task = tokio::spawn(forward(rx, credit.clone(), on_data, on_event, async {
-            None
-        }));
+        let task = tokio::spawn(forward(
+            rx,
+            credit.clone(),
+            on_data,
+            on_event,
+            async { None },
+            None,
+        ));
         let got = || data.lock().unwrap().len();
         let settle = || tokio::time::sleep(std::time::Duration::from_millis(50));
         until("first pause", || got() == HIGH_WATER + MIB).await;
@@ -2083,6 +2136,7 @@ pub(crate) mod tests {
             on_data,
             on_event,
             async move { Some(o) },
+            None,
         ));
         until("os", || events.lock().unwrap().len() == 1).await;
         tx.send(ShellEvent::Closed(None)).await.unwrap();
@@ -2108,6 +2162,7 @@ pub(crate) mod tests {
             on_data,
             on_event,
             slow,
+            None,
         ));
         tx.send(ShellEvent::Closed(None)).await.unwrap();
         task.await.unwrap();
@@ -2125,9 +2180,14 @@ pub(crate) mod tests {
             .unwrap();
         tx.send(ShellEvent::Foreground(None)).await.unwrap();
         tx.send(ShellEvent::Closed(None)).await.unwrap();
-        forward(rx, Arc::new(Credit::new()), on_data, on_event, async {
-            None
-        })
+        forward(
+            rx,
+            Arc::new(Credit::new()),
+            on_data,
+            on_event,
+            async { None },
+            None,
+        )
         .await;
         assert_eq!(
             *events.lock().unwrap(),
@@ -2152,9 +2212,14 @@ pub(crate) mod tests {
         })))
         .await
         .unwrap();
-        forward(rx, Arc::new(Credit::new()), on_data, on_event, async {
-            None
-        })
+        forward(
+            rx,
+            Arc::new(Credit::new()),
+            on_data,
+            on_event,
+            async { None },
+            None,
+        )
         .await;
         assert_eq!(
             *events.lock().unwrap(),

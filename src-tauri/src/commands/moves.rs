@@ -419,6 +419,7 @@ impl AppState {
                 folders: &folders,
                 also: &[],
                 held: &held,
+                keep_run: None,
             };
             let keep: Vec<EntityId> = lost.iter().map(|(h, _)| *h).collect();
             match hopkeel_core::vault::remove_moved(src, &sel, &m.to_name, at.as_ref(), rest, &keep)
