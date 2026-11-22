@@ -99,6 +99,11 @@ body {
   font-family: var(--font-ui);
   font-size: 13px;
 }
+/* Names people type show as typed: Inter's contextual alternates would draw "MI300x1" as "MI300×1". Host rows, the
+   tree, tab titles, the breadcrumb, an inline rename and every field (the editors). */
+:is(.ht-name, .ti-label, .tab-name, .crumbs, .rn-t, input, textarea) {
+  font-feature-settings: "calt" 0;
+}
 :focus-visible {
   outline: 2px solid var(--focus);
   outline-offset: 2px;
