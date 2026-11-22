@@ -888,7 +888,7 @@ pub(super) struct EarlierMine {
 const B64: data_encoding::Encoding = data_encoding::BASE64;
 
 /// A vault path that can be joined under `conflicts_dir`: plain relative segments only.
-fn check_rel(path: &str) -> Result<()> {
+pub(super) fn check_rel(path: &str) -> Result<()> {
     let ok = !path.is_empty()
         && !path.contains(['\\', ':'])
         && Path::new(path)
@@ -914,7 +914,9 @@ pub(super) fn load_conflict(dir: &Path, path: &str) -> Result<Saved> {
         }
         Err(e) => return Err(e.into()),
     };
-    let f: ConflictFile = toml::from_str(&text)?;
+    // Never the parser's text: it quotes the damaged line.
+    let f: ConflictFile = toml::from_str(&text)
+        .map_err(|_| CoreError::Parse(format!("conflict file for {path} is damaged")))?;
     if f.path != path {
         return Err(CoreError::Parse(format!(
             "conflict file for {path} names another path"
@@ -927,30 +929,24 @@ pub(super) fn load_conflict(dir: &Path, path: &str) -> Result<Saved> {
         })
         .transpose()
     };
-    let head = |s: Option<String>| -> Result<Option<ChangeId>> {
-        match s {
-            Some(h) if h.len() == 40 && h.bytes().all(|b| b.is_ascii_hexdigit()) => {
-                Ok(Some(ChangeId(h)))
-            }
-            Some(_) => Err(CoreError::Parse(format!(
-                "conflict file for {path} is damaged"
-            ))),
-            None => Ok(None),
-        }
+    // A head only names and times the sides: a malformed one is simply unknown.
+    let head = |s: Option<String>| {
+        s.filter(|h| h.len() == 40 && h.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')))
+            .map(ChangeId)
     };
     Ok(Saved {
         base: dec(f.base)?,
         mine: dec(f.mine)?,
         theirs: dec(f.theirs)?,
-        mine_head: head(f.mine_head)?,
-        theirs_head: head(f.theirs_head)?,
+        mine_head: head(f.mine_head),
+        theirs_head: head(f.theirs_head),
         earlier: f
             .earlier_mine
             .into_iter()
             .map(|e| {
                 Ok(EarlierMine {
                     bytes: dec(e.bytes)?,
-                    head: head(e.head)?,
+                    head: head(e.head),
                 })
             })
             .collect::<Result<_>>()?,
@@ -1059,6 +1055,105 @@ pub fn pending_conflicts(conflicts_dir: &Path) -> Result<Vec<PendingConflict>> {
     Ok(out)
 }
 
+/// Why a resolve was refused before anything was written: the field (its key path; empty for the
+/// file as a whole) and why, in words.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Refusal {
+    pub key: Vec<String>,
+    pub message: String,
+}
+
+/// What [`resolve_checked`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Resolved {
+    /// The resolution, committed as one change.
+    Made(ChangeId),
+    /// Nothing was written.
+    Refused(Refusal),
+}
+
+fn refusal(key: &[String], message: &str) -> Option<Refusal> {
+    Some(Refusal {
+        key: key.to_vec(),
+        message: message.to_owned(),
+    })
+}
+
+/// The choices' shape against the conflict as it is now: every field chosen once, none chosen
+/// that doesn't conflict, no edit (or clearing) of a secret reference, and a whole-file conflict
+/// takes exactly mine or theirs.
+fn refuse_choices(
+    path: &str,
+    s: &Saved,
+    theirs: Option<&[u8]>,
+    choices: &[(Vec<String>, Choice)],
+) -> Option<Refusal> {
+    let fields = match merge3(path, s.base.as_deref(), s.mine.as_deref(), theirs) {
+        Merged::Clean(_) => vec![],
+        Merged::Conflict {
+            whole_file: true, ..
+        } => {
+            return match choices {
+                [(k, Choice::Mine | Choice::Theirs)] if k.is_empty() => None,
+                _ => refusal(&[], "Choose mine or theirs for the whole file"),
+            }
+        }
+        Merged::Conflict { fields, .. } => fields,
+    };
+    for (i, (k, c)) in choices.iter().enumerate() {
+        if !fields.iter().any(|f| f.key_path == *k) || choices[..i].iter().any(|(x, _)| x == k) {
+            return refusal(k, "That field has no conflict to resolve");
+        }
+        let secret = match c {
+            Choice::Edit(v) => crate::merge::edit_refused(k, v),
+            Choice::Clear => crate::merge::edit_refused(k, &toml::Value::Boolean(false)),
+            Choice::Mine | Choice::Theirs => false,
+        };
+        if secret {
+            return refusal(k, "A secret can't be edited here: choose mine or theirs");
+        }
+    }
+    fields
+        .iter()
+        .find(|f| !choices.iter().any(|(k, _)| *k == f.key_path))
+        .and_then(|f| refusal(&f.key_path, "Choose mine, theirs or an edit"))
+}
+
+/// The digest of a conflict as shown: this device's version and the file as it is now.
+pub(super) fn digest(s: &Saved, theirs: Option<&[u8]>) -> String {
+    let mut b = vec![];
+    for x in [s.mine.as_deref(), theirs] {
+        match x {
+            None => b.push(0),
+            Some(v) => {
+                b.push(1);
+                b.extend((v.len() as u64).to_be_bytes());
+                b.extend(v);
+            }
+        }
+    }
+    crate::verify::sha256_hex(&b)
+}
+
+/// The secret references `bytes` holds, as (key path, sealed file).
+fn sealed_refs(bytes: &[u8]) -> Vec<(Vec<String>, String)> {
+    let Some(t) = std::str::from_utf8(bytes)
+        .ok()
+        .and_then(|s| s.parse::<toml::Table>().ok())
+    else {
+        return vec![];
+    };
+    let mut flat = BTreeMap::new();
+    super::review::flatten(&mut vec![], &t, &mut flat);
+    flat.into_iter()
+        .filter(|(k, _)| super::review::hidden(k))
+        .filter_map(|(k, v)| {
+            let id: EntityId = v.as_str()?.parse().ok()?;
+            Some((k, format!("secrets/{id}.age")))
+        })
+        .collect()
+}
+
 /// The file `resolve` writes for `choices`, with `theirs` the file as it is now.
 pub(super) fn resolved(
     path: &str,
@@ -1094,10 +1189,83 @@ pub fn resolve(
     path: &str,
     choices: &[(Vec<String>, Choice)],
 ) -> Result<ChangeId> {
+    match resolve_checked(v, conflicts_dir, path, choices, None)? {
+        Resolved::Made(id) => Ok(id),
+        Resolved::Refused(r) => Err(CoreError::InvalidInput(format!(
+            "{}: {}",
+            if r.key.is_empty() {
+                path.to_owned()
+            } else {
+                r.key.join(".")
+            },
+            r.message
+        ))),
+    }
+}
+
+/// [`resolve`], with every refusal before the commit given as data:
+/// - `seen` (the digest the conflict was shown with): a conflict that changed since is
+///   `Conflict`, nothing written;
+/// - the choices' shape (every field once, no edit of a secret, mine or theirs for a whole file);
+/// - every secret reference the result holds must have its sealed file: one the merge left
+///   missing (the other side deleted it with its host) is restored from the side that has it and
+///   committed with the file, so it is re-sealed for today's readers; one neither side has is
+///   refused;
+/// - peers must accept this device writing the result (M3-R7).
+pub fn resolve_checked(
+    v: &mut Vault,
+    conflicts_dir: &Path,
+    path: &str,
+    choices: &[(Vec<String>, Choice)],
+    seen: Option<&str>,
+) -> Result<Resolved> {
     let s = load_conflict(conflicts_dir, path)?;
     let theirs = Tree::read(&*v, path)?;
+    if seen.is_some_and(|seen| digest(&s, theirs.as_deref()) != seen) {
+        return Err(CoreError::Conflict(
+            "this conflict changed since it was shown".into(),
+        ));
+    }
+    if let Some(r) = refuse_choices(path, &s, theirs.as_deref(), choices) {
+        return Ok(Resolved::Refused(r));
+    }
+    let edited: Vec<String> = choices
+        .iter()
+        .find(|(_, c)| matches!(c, Choice::Edit(_) | Choice::Clear))
+        .map(|(k, _)| k.clone())
+        .unwrap_or_default();
     let bytes = resolved(path, &s, theirs, choices)?;
-    let id = v.put_file(path, bytes.as_deref(), &format!("conflict: resolve {path}"))?;
+    let mut files = BTreeMap::from([(path.to_owned(), bytes.clone())]);
+    for (key, rel) in bytes.as_deref().map(sealed_refs).unwrap_or_default() {
+        if files.contains_key(&rel) || Tree::read(&*v, &rel)?.is_some() {
+            continue;
+        }
+        let st = v
+            .store()
+            .ok_or_else(|| CoreError::InvalidInput("this vault has no history".into()))?;
+        let found = [&s.mine_head, &s.theirs_head]
+            .into_iter()
+            .flatten()
+            .find_map(|h| st.read_at(h, &rel).ok().flatten());
+        match found {
+            Some(blob) => {
+                files.insert(rel, Some(blob));
+            }
+            None => {
+                return Ok(Resolved::Refused(Refusal {
+                    key,
+                    message: "Its sealed value is gone on both sides: choose the other side".into(),
+                }))
+            }
+        }
+    }
+    if let Some(p) = v.refused_write(&files)? {
+        return Ok(Resolved::Refused(Refusal {
+            key: edited,
+            message: format!("The team wouldn't accept this: you can't change {p} this way"),
+        }));
+    }
+    let id = v.put_files(&files, &format!("conflict: resolve {path}"))?;
     let file = conflict_file(conflicts_dir, path)?;
     std::fs::remove_file(&file)?;
     // Best effort: empty folders left by the removed file.
@@ -1108,7 +1276,7 @@ pub fn resolve(
         }
         dir = d.parent();
     }
-    Ok(id)
+    Ok(Resolved::Made(id))
 }
 
 #[cfg(test)]

@@ -1,17 +1,16 @@
 //! Resolve conflict (§6.6, P112; board M3Conflicts): the files a sync left in conflict, one
 //! file's fields (mine, theirs, and what merged on its own), and the resolve: Mine, Theirs or an
-//! edit per field, written as one signed change through the core's `resolve`, then a sync round
-//! (offline, the change queues). A secret field never shows a value or its sealed id, and an edit
-//! of one is refused in core; the other side is named only as the team's verifier names it.
+//! edit per field, written as one signed change through the core's `resolve_checked`, then a sync
+//! round (offline, the change queues). A secret field never shows a value or its sealed id, and an
+//! edit of one is refused in core; the other side is named only as the team's verifier names it.
 use std::path::Path;
 use std::sync::Arc;
 
-use hopkeel_core::change::Signer;
 use hopkeel_core::merge::Choice;
 use hopkeel_core::model::{EntityId, Host};
-use hopkeel_core::store::VaultStore;
+use hopkeel_core::store::{GitStore, VaultStore};
 use hopkeel_core::sync::conflict::{conflict_detail as detail_of, ConflictDetail, Took};
-use hopkeel_core::sync::engine;
+use hopkeel_core::sync::{engine, Resolved};
 use hopkeel_core::vault::Vault;
 use hopkeel_core::verify::{TeamView, TrustState};
 use serde::{Deserialize, Serialize};
@@ -39,12 +38,16 @@ pub struct ConflictItemDto {
 /// A field to choose.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct ConflictFieldDto {
-    /// Dotted key path; empty for a file that conflicts as a whole.
-    pub key: String,
+    /// The key path; empty for a file that conflicts as a whole.
+    pub key: Vec<String>,
     pub label: String,
     /// As shown: names for entity ids; "changed" for a secret, "removed" when the side has none.
     pub mine: String,
     pub theirs: String,
+    /// The value as an edit starts from (names for ids); None when the side has none, or for a
+    /// secret.
+    pub mine_raw: Option<String>,
+    pub theirs_raw: Option<String>,
     pub secret: bool,
     /// Edit is offered (host fields the host editor validates); never for a secret.
     pub editable: bool,
@@ -65,7 +68,7 @@ pub enum AutoFrom {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct ConflictAutoDto {
-    pub key: String,
+    pub key: Vec<String>,
     pub label: String,
     /// The merged value as shown ("sealed" for a secret); None when the field is gone.
     pub value: Option<String>,
@@ -102,8 +105,11 @@ pub struct ConflictDto {
     pub auto: Vec<ConflictAutoDto>,
     /// Unix seconds of the local change, when known.
     pub mine_at: Option<u32>,
-    /// The other side as the team's verifier names it ("Priya"); None: say "from the server".
+    /// The other side as the team's verifier names it: the person ("Priya"), or in the personal
+    /// vault the other device ("laptop-2", `theirs_own`). None: say "from the server".
     pub theirs_by: Option<String>,
+    /// `theirs_by` is another of this person's devices.
+    pub theirs_own: bool,
     pub theirs_at: Option<u32>,
     pub earlier_mine: Vec<EarlierMineDto>,
     pub earlier_dropped: u32,
@@ -116,19 +122,20 @@ pub struct ConflictDto {
 pub enum ChoiceDto {
     Mine,
     Theirs,
+    /// The typed value; empty clears an optional field.
     Edit(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
 pub struct ResolveChoiceDto {
-    pub key: String,
+    pub key: Vec<String>,
     pub choice: ChoiceDto,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 pub struct FieldErrorDto {
-    /// The field's key; empty for the file as a whole.
-    pub key: String,
+    /// The field's key path; empty for the file as a whole.
+    pub key: Vec<String>,
     pub message: String,
 }
 
@@ -153,6 +160,10 @@ const ORDER: [&str; 10] = [
 
 fn is_host(path: &str) -> bool {
     path.starts_with("hosts/") && !path.ends_with("_folder.toml")
+}
+
+fn editable(path: &str, key: &[String]) -> bool {
+    is_host(path) && matches!(key, [k] if EDITABLE.contains(&k.as_str()))
 }
 
 fn key_label(k: &[String]) -> String {
@@ -210,41 +221,39 @@ fn item(v: &Vault, path: String) -> ConflictItemDto {
     }
 }
 
-/// "Priya" when every change the other side made to the file verifies for the team as hers;
-/// "you on laptop-2" for another of this person's devices; None otherwise.
+/// Who wrote the other side, as the team's verifier names it: every change the other side made to
+/// the file must verify for the team under one person (one device, in the personal vault, where
+/// the other side is another device of this person's). None when any doesn't, or the walk couldn't
+/// see them all.
 fn theirs_by(
     st: &dyn VaultStore,
     trust: Option<&TrustState>,
     d: &ConflictDetail,
-    me: Option<&str>,
+    personal: bool,
 ) -> Option<String> {
-    let trust = trust?;
-    let view = TeamView::new(st, trust);
-    let mut who: Option<(String, String)> = None;
+    if !d.theirs_complete {
+        return None;
+    }
+    let view = TeamView::new(st, trust?);
+    let mut who: Option<String> = None;
     for c in &d.theirs_changes {
         let s = view.signer(st, c).ok()?.ok()?;
-        if s.person.is_empty() || who.as_ref().is_some_and(|(p, _)| *p != s.person) {
+        let name = if personal { s.device } else { s.person };
+        if name.is_empty() || who.as_ref().is_some_and(|w| *w != name) {
             return None;
         }
-        who = Some((s.person, s.device));
+        who = Some(name);
     }
-    let (person, device) = who?;
-    Some(if Some(person.as_str()) == me {
-        format!("you on {device}")
-    } else {
-        person
-    })
+    who
 }
 
 fn detail_dto(
     v: &Vault,
-    trust: Option<&TrustState>,
-    me: Option<&str>,
+    st: Option<&dyn VaultStore>,
     d: &ConflictDetail,
-) -> Result<ConflictDto> {
-    let st = v
-        .store()
-        .ok_or_else(|| AppError::invalid("this vault has no history"))?;
+    by: Option<String>,
+    personal: bool,
+) -> ConflictDto {
     let host_label = item(v, d.path.clone()).label;
     let folders: Vec<&str> = d
         .path
@@ -258,32 +267,29 @@ fn detail_dto(
         .collect::<Vec<_>>()
         .join(" / ");
     let show = |s: &Option<String>, secret: bool| match (s, secret) {
+        _ if d.whole_file => s.clone().unwrap_or_default(),
         (None, _) => "removed".to_owned(),
         (Some(_), true) => "changed".to_owned(),
         (Some(x), false) => names(v, x),
     };
+    let raw = |s: &Option<String>, secret: bool| {
+        s.as_ref()
+            .filter(|_| !secret && !d.whole_file)
+            .map(|x| names(v, x))
+    };
     let mut fields = vec![];
     let mut auto = vec![];
     for (i, r) in d.rows.iter().enumerate() {
-        let key = r.key.join(".");
         let (lbl, at) = (key_label(&r.key), pos(&r.key, i));
         if r.took == Took::Choose {
-            let mine = if d.whole_file {
-                r.mine.clone().unwrap_or_default()
-            } else {
-                show(&r.mine, r.secret)
-            };
-            let theirs = if d.whole_file {
-                r.theirs.clone().unwrap_or_default()
-            } else {
-                show(&r.theirs, r.secret)
-            };
             fields.push(ConflictFieldDto {
-                editable: !r.secret && is_host(&d.path) && EDITABLE.contains(&key.as_str()),
-                key,
+                editable: !r.secret && !d.whole_file && editable(&d.path, &r.key),
+                key: r.key.clone(),
                 label: lbl,
-                mine,
-                theirs,
+                mine: show(&r.mine, r.secret),
+                theirs: show(&r.theirs, r.secret),
+                mine_raw: raw(&r.mine, r.secret),
+                theirs_raw: raw(&r.theirs, r.secret),
                 secret: r.secret,
                 pos: at,
             });
@@ -293,7 +299,7 @@ fn detail_dto(
                 _ => &r.theirs,
             };
             auto.push(ConflictAutoDto {
-                key,
+                key: r.key.clone(),
                 label: lbl,
                 value: value.as_ref().map(|x| {
                     if r.secret {
@@ -315,11 +321,12 @@ fn detail_dto(
     }
     fields.sort_by_key(|f| f.pos);
     auto.sort_by_key(|a| a.pos);
+    let at = |c| st.and_then(|st| secs(st, c));
     let earlier_mine = d
         .earlier
         .iter()
         .map(|e| EarlierMineDto {
-            at: secs(st, e.change.as_ref()),
+            at: at(e.change.as_ref()),
             deleted: e.deleted,
             fields: e
                 .fields
@@ -335,7 +342,7 @@ fn detail_dto(
                 .collect(),
         })
         .collect();
-    Ok(ConflictDto {
+    ConflictDto {
         vault_id: v.id().to_string(),
         path: d.path.clone(),
         host_label,
@@ -343,13 +350,14 @@ fn detail_dto(
         whole_file: d.whole_file,
         fields,
         auto,
-        mine_at: secs(st, d.mine_change.as_ref()),
-        theirs_by: theirs_by(st, trust, d, me),
-        theirs_at: secs(st, d.theirs_changes.first()),
+        mine_at: at(d.mine_change.as_ref()),
+        theirs_own: personal && by.is_some(),
+        theirs_by: by,
+        theirs_at: at(d.theirs_changes.first()),
         earlier_mine,
         earlier_dropped: u32::try_from(d.earlier_dropped).unwrap_or(u32::MAX),
         seen: d.seen.clone(),
-    })
+    }
 }
 
 /// The unique entity called `name` (or with that id) among `all`.
@@ -371,39 +379,43 @@ fn by_name(
     }
 }
 
-/// An edit's text as the field's value, checked as the host editor checks it.
-fn edit_value(v: &Vault, key: &str, text: &str) -> std::result::Result<toml::Value, String> {
+/// An edit's text as the field's value, checked as the host editor checks it; None clears an
+/// optional field (the text was empty).
+fn edit_value(
+    v: &Vault,
+    key: &str,
+    text: &str,
+) -> std::result::Result<Option<toml::Value>, String> {
     let t = text.trim();
     let s = |x: &str| toml::Value::String(x.to_owned());
     match key {
-        "label" | "hostname" if t.is_empty() => {
-            Err("Enter a value, or choose mine or theirs".into())
+        "label" if t.is_empty() => Err("Enter a name, or choose mine or theirs".into()),
+        "hostname" if t.is_empty() => Err("Enter an address, or choose mine or theirs".into()),
+        "label" | "hostname" => Ok(Some(s(t))),
+        _ if t.is_empty() => Ok(None),
+        "username" if t.contains(char::is_whitespace) => {
+            Err("A username can't contain spaces".into())
         }
-        "label" | "hostname" => Ok(s(t)),
-        "username" if t.is_empty() || t.contains(char::is_whitespace) => {
-            Err("A username has no spaces".into())
-        }
-        "username" => Ok(s(t)),
+        "username" => Ok(Some(s(t))),
         "port" => match t.parse::<u16>() {
-            Ok(p) if p > 0 => Ok(toml::Value::Integer(i64::from(p))),
+            Ok(p) if p > 0 => Ok(Some(toml::Value::Integer(i64::from(p)))),
             _ => Err("A port is a number from 1 to 65535".into()),
         },
-        "tags" => Ok(toml::Value::Array(
+        "tags" => Ok(Some(toml::Value::Array(
             t.split([' ', ','])
                 .map(|x| x.trim().trim_start_matches('#'))
                 .filter(|x| !x.is_empty())
                 .map(s)
                 .collect(),
-        )),
-        "jump" | "identity" => {
-            let all: Vec<(EntityId, String)> = if key == "jump" {
-                v.hosts().map(|(_, h)| (h.id, h.label.clone())).collect()
-            } else {
-                v.identities().map(|i| (i.id, i.label.clone())).collect()
-            };
-            if key == "identity" {
-                return by_name(&all, t, "identity").map(|id| s(&id.to_string()));
-            }
+        ))),
+        "identity" => {
+            let all: Vec<(EntityId, String)> =
+                v.identities().map(|i| (i.id, i.label.clone())).collect();
+            by_name(&all, t, "identity").map(|id| Some(s(&id.to_string())))
+        }
+        "jump" => {
+            let all: Vec<(EntityId, String)> =
+                v.hosts().map(|(_, h)| (h.id, h.label.clone())).collect();
             let sep = if t.contains('›') { '›' } else { ',' };
             let hops = t
                 .split(sep)
@@ -411,10 +423,7 @@ fn edit_value(v: &Vault, key: &str, text: &str) -> std::result::Result<toml::Val
                 .filter(|x| !x.is_empty())
                 .map(|n| by_name(&all, n, "host").map(|id| s(&id.to_string())))
                 .collect::<std::result::Result<Vec<_>, _>>()?;
-            if hops.is_empty() {
-                return Err("Name at least one host, or choose mine or theirs".into());
-            }
-            Ok(toml::Value::Array(hops))
+            Ok(Some(toml::Value::Array(hops)))
         }
         _ => Err("Choose mine or theirs for this field".into()),
     }
@@ -433,80 +442,70 @@ fn check_host(v: &Vault, bytes: &[u8]) -> Result<()> {
     check_refs(v, h.identity, &h.jump, h.startup_snippet)
 }
 
-fn key_path(key: &str) -> Vec<String> {
-    if key.is_empty() {
-        vec![]
-    } else {
-        key.split('.').map(str::to_owned).collect()
+/// Key paths are a few short segments (TB-06).
+fn check_key(k: &[String]) -> Result<()> {
+    if k.len() > 8 || k.iter().any(|s| s.is_empty() || s.len() > 128) {
+        return Err(AppError::invalid("not a field"));
     }
+    Ok(())
 }
 
 /// The choices as the core takes them, or the field errors that refuse them (nothing written).
+/// The core checks their shape again (and refuses an edit of a secret); this adds the host
+/// editor's checks to an edit.
 fn choices(
     v: &Vault,
     d: &ConflictDetail,
-    dto: &ConflictDto,
     picked: Vec<ResolveChoiceDto>,
 ) -> std::result::Result<Vec<(Vec<String>, Choice)>, Vec<FieldErrorDto>> {
     let mut out = vec![];
     let mut errs = vec![];
     for c in picked {
-        let Some(f) = dto.fields.iter().find(|f| f.key == c.key) else {
-            errs.push(FieldErrorDto {
-                message: "That field has no conflict".into(),
-                key: c.key,
-            });
-            continue;
-        };
-        let choice = match c.choice {
-            ChoiceDto::Mine => Choice::Mine,
-            ChoiceDto::Theirs => Choice::Theirs,
-            // A secret goes to the core as typed, which refuses it (the webview is untrusted).
-            ChoiceDto::Edit(text) if f.secret => Choice::Edit(toml::Value::String(text)),
-            ChoiceDto::Edit(text) if f.editable => match edit_value(v, &f.key, &text) {
-                Ok(x) => Choice::Edit(x),
-                Err(message) => {
-                    errs.push(FieldErrorDto {
-                        key: c.key,
-                        message,
-                    });
-                    continue;
+        let row = d
+            .rows
+            .iter()
+            .find(|r| r.key == c.key && r.took == Took::Choose);
+        let choice = match (c.choice, row) {
+            (ChoiceDto::Mine, _) => Choice::Mine,
+            (ChoiceDto::Theirs, _) => Choice::Theirs,
+            // A secret (or a key with no conflict) goes to the core as typed, which refuses it.
+            (ChoiceDto::Edit(text), Some(r)) if !r.secret && editable(&d.path, &r.key) => {
+                match edit_value(v, &r.key.join("."), &text) {
+                    Ok(Some(x)) => Choice::Edit(x),
+                    Ok(None) => Choice::Clear,
+                    Err(message) => {
+                        errs.push(FieldErrorDto {
+                            key: c.key,
+                            message,
+                        });
+                        continue;
+                    }
                 }
-            },
-            ChoiceDto::Edit(_) => {
+            }
+            (ChoiceDto::Edit(_), Some(r)) if !r.secret && !d.whole_file => {
                 errs.push(FieldErrorDto {
                     key: c.key,
                     message: "Choose mine or theirs for this field".into(),
                 });
                 continue;
             }
+            (ChoiceDto::Edit(text), _) => Choice::Edit(toml::Value::String(text)),
         };
-        out.push((key_path(&f.key), choice));
+        out.push((c.key, choice));
     }
     // Only an edit is checked as the editor checks a save: Mine and Theirs keep a version someone
     // already wrote, so a check of fields nobody was asked about can never dead-end a resolve.
-    let edited = out.iter().any(|(_, c)| matches!(c, Choice::Edit(_)));
-    if errs.is_empty() {
-        match d.preview(&out) {
-            Ok(Some(b)) if edited && is_host(&d.path) => {
-                if let Err(e) = check_host(v, &b) {
-                    errs.push(FieldErrorDto {
-                        key: String::new(),
-                        message: e.message,
-                    });
-                }
-            }
-            Ok(_) => {}
-            Err(e) => {
-                let message = e.to_string();
-                // The core names the refused key path.
-                let key = dto
-                    .fields
-                    .iter()
-                    .find(|f| !f.key.is_empty() && message.contains(&format!("{} ", f.key)))
-                    .map(|f| f.key.clone())
-                    .unwrap_or_default();
-                errs.push(FieldErrorDto { key, message });
+    let edited = out
+        .iter()
+        .find(|(_, c)| matches!(c, Choice::Edit(_) | Choice::Clear))
+        .map(|(k, _)| k.clone());
+    if let (true, Some(key)) = (errs.is_empty() && is_host(&d.path), edited) {
+        if let Ok(Some(b)) = d.preview(&out) {
+            if let Err(e) = check_host(v, &b) {
+                errs.push(FieldErrorDto {
+                    key,
+                    message: format!("With this edit the host isn't valid: {}", e.message),
+                });
             }
         }
     }
@@ -518,15 +517,6 @@ fn choices(
 }
 
 impl AppState {
-    /// This person's name, in the personal vault only: there the other side is always another of
-    /// their devices (in a team vault two people may share a name).
-    fn me_name(u: &crate::state::Unlocked, v: &Vault) -> Option<String> {
-        if v.id() != u.vaults.personal().id() {
-            return None;
-        }
-        v.policy().member(u.keys.person()).map(|m| m.name.clone())
-    }
-
     /// The files of vault `vault_id` waiting for a resolution, in path order.
     pub fn list_conflicts(&self, vault_id: &str) -> Result<Vec<ConflictItemDto>> {
         let id = parse_id(vault_id)?;
@@ -540,20 +530,32 @@ impl AppState {
         })
     }
 
+    /// One conflict as the flyover shows it. The history walks and the team's verifier run
+    /// outside the state lock, on a read-only open of the vault's repository; only the names are
+    /// read under it.
     pub fn conflict_detail(&self, vault_id: &str, path: &str) -> Result<ConflictDto> {
         let id = parse_id(vault_id)?;
         let dir = self.conflicts_dir(id);
+        let (root, trust, personal) = self.with(|u| {
+            let o = u.vaults.get(id).ok_or_else(|| self.vault_missing(id))?;
+            Ok((
+                o.path.clone(),
+                o.trust.clone(),
+                id == u.vaults.personal().id(),
+            ))
+        })?;
+        let st = GitStore::open(&root)?;
+        let d = detail_of(&root, Some(&st), &dir, path)?;
+        let by = theirs_by(&st, trust.as_ref(), &d, personal);
         self.with(|u| {
             let o = u.vaults.get(id).ok_or_else(|| self.vault_missing(id))?;
-            let d = detail_of(&o.vault, &dir, path)?;
-            let me = Self::me_name(u, &o.vault);
-            detail_dto(&o.vault, o.trust.as_ref(), me.as_deref(), &d)
+            Ok(detail_dto(&o.vault, Some(&st), &d, by, personal))
         })
     }
 
     /// Resolve and push: under the vault's sync slot (`Busy` while a round runs), the choices are
-    /// checked (field errors write nothing), the resolution is committed as one signed change, then
-    /// a round pushes it; offline it queues.
+    /// checked (field errors write nothing; a view that changed since is `Conflict`), the
+    /// resolution is committed as one signed change, then a round pushes it; offline it queues.
     pub async fn resolve_conflict_flow(
         self: &Arc<Self>,
         emitter: Arc<dyn Emitter>,
@@ -566,6 +568,9 @@ impl AppState {
         if picked.len() > 1000 {
             return Err(AppError::invalid("too many choices"));
         }
+        for c in &picked {
+            check_key(&c.key)?;
+        }
         let mut out = blocking(self, move |s| {
             let _run = s
                 .sync
@@ -573,41 +578,37 @@ impl AppState {
                 .ok_or_else(|| AppError::new("Busy", "this vault is syncing: try again"))?;
             let dir = s.conflicts_dir(id);
             s.with(|u| {
-                let me = Self::me_name(
-                    u,
-                    &u.vaults
-                        .get(id)
-                        .ok_or_else(|| AppError::invalid("unknown vault"))?
-                        .vault,
-                );
                 let o = u
                     .vaults
                     .get_mut(id)
                     .ok_or_else(|| AppError::invalid("unknown vault"))?;
-                let d = detail_of(&o.vault, &dir, &path)?;
+                let d = detail_of(&o.path, None, &dir, &path)?;
                 if d.seen != seen {
                     return Err(AppError::new(
                         "Conflict",
                         "this conflict changed since it was shown",
                     ));
                 }
-                let dto = detail_dto(&o.vault, o.trust.as_ref(), me.as_deref(), &d)?;
-                let ch = match choices(&o.vault, &d, &dto, picked) {
-                    Ok(c) => c,
-                    Err(field_errors) => {
-                        return Ok(ResolveDto {
-                            field_errors,
-                            next: None,
-                            state: None,
-                        })
-                    }
-                };
-                engine::resolve(&mut o.vault, &dir, &path, &ch)?;
-                Ok(ResolveDto {
-                    field_errors: vec![],
-                    next: next_conflict(&dir)?,
+                let refused = |field_errors| ResolveDto {
+                    field_errors,
+                    next: None,
                     state: None,
-                })
+                };
+                let ch = match choices(&o.vault, &d, picked) {
+                    Ok(c) => c,
+                    Err(e) => return Ok(refused(e)),
+                };
+                match engine::resolve_checked(&mut o.vault, &dir, &path, &ch, Some(&seen))? {
+                    Resolved::Refused(r) => Ok(refused(vec![FieldErrorDto {
+                        key: r.key,
+                        message: r.message,
+                    }])),
+                    Resolved::Made(_) => Ok(ResolveDto {
+                        field_errors: vec![],
+                        next: next_conflict(&dir)?,
+                        state: None,
+                    }),
+                }
             })
         })
         .await?;
@@ -663,9 +664,11 @@ pub async fn resolve_conflict(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::commands::members::{my_bundle, AccessRuleDto};
-    use crate::commands::vaults::tests::{app, bare, emitter, form};
+    use crate::commands::members::{my_bundle, AccessRuleDto, LevelDto};
+    use crate::commands::vaults::tests::{bare, emitter, form};
+    use hopkeel_core::change::Signer;
     use hopkeel_core::policy::Role;
+    use secrecy::ExposeSecret;
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
@@ -678,6 +681,14 @@ mod tests {
         String::from_utf8(out.stdout).unwrap().trim().to_owned()
     }
 
+    /// A set-up app whose person and device are named `name`.
+    fn named(name: &str) -> (tempfile::TempDir, Arc<AppState>) {
+        let (d, s) = crate::state::test_support::state();
+        s.setup("correct horse battery".into(), name.into())
+            .unwrap();
+        (d, Arc::new(s))
+    }
+
     struct World {
         _dirs: Vec<tempfile::TempDir>,
         url: String,
@@ -688,16 +699,16 @@ mod tests {
         db: String,
     }
 
-    /// A (admin) and Cara (admin) share "Platform" holding prod/db, with a sealed DB_PW.
+    /// Anna (admin) and Cara (admin) share "Platform" holding prod/db, with a sealed DB_PW.
     async fn world() -> World {
         let (rt, url) = bare();
-        let (da, a) = app().await;
+        let (da, a) = named("anna");
         let t = a
             .create_team_vault(emitter(), "Platform".into(), form(&url))
             .await
             .unwrap();
         let id = parse_id(&t.id).unwrap();
-        let (dc, cara) = app().await;
+        let (dc, cara) = named("cara");
         let cb = cara.with(|u| my_bundle(u)).unwrap();
         a.add_person_bundle(emitter(), id, &cb, Role::Admin, &[] as &[AccessRuleDto])
             .unwrap();
@@ -737,16 +748,30 @@ mod tests {
         move |j| j["env"] = serde_json::json!({"DB_PW": {"value": v, "sealed": true, "keep": null, "unseal": false}})
     }
 
+    fn root(s: &AppState, id: EntityId) -> std::path::PathBuf {
+        s.with(|u| Ok(u.vaults.get(id).unwrap().path.clone()))
+            .unwrap()
+    }
+
     fn file(s: &AppState, id: EntityId, rel: &str) -> String {
-        let p = s
-            .with(|u| Ok(u.vaults.get(id).unwrap().path.clone()))
-            .unwrap();
-        std::fs::read_to_string(p.join(rel)).unwrap()
+        std::fs::read_to_string(root(s, id).join(rel)).unwrap()
     }
 
     fn sealed_id(text: &str) -> String {
         let t: toml::Table = text.parse().unwrap();
         t["env"]["DB_PW"]["sealed"].as_str().unwrap().to_owned()
+    }
+
+    /// The DB_PW value `s` opens with its own key, from its copy of the vault.
+    fn opens(s: &AppState, id: EntityId) -> String {
+        let rel = format!("secrets/{}.age", sealed_id(&file(s, id, DB)));
+        let blob = std::fs::read(root(s, id).join(rel)).unwrap();
+        s.with(|u| {
+            let v =
+                hopkeel_core::crypto::secrets::open(&blob, u.keys.age_identity().unwrap()).unwrap();
+            Ok(String::from_utf8(v.expose_secret().to_vec()).unwrap())
+        })
+        .unwrap()
     }
 
     async fn sync(s: &Arc<AppState>, id: EntityId) -> SyncStateDto {
@@ -755,25 +780,46 @@ mod tests {
 
     const DB: &str = "hosts/prod/db.toml";
 
+    fn kp(key: &str) -> Vec<String> {
+        if key.is_empty() {
+            vec![]
+        } else {
+            key.split('.').map(str::to_owned).collect()
+        }
+    }
+
     fn choose(key: &str, choice: ChoiceDto) -> Vec<ResolveChoiceDto> {
         vec![ResolveChoiceDto {
-            key: key.into(),
+            key: kp(key),
             choice,
         }]
     }
 
-    fn cara_name(w: &World) -> String {
-        w.cara
-            .with(|u| {
-                let v = &u.vaults.get(w.id).unwrap().vault;
-                Ok(v.policy().member(u.keys.person()).unwrap().name.clone())
-            })
-            .unwrap()
+    fn name_in(s: &AppState, id: EntityId) -> String {
+        s.with(|u| {
+            let v = &u.vaults.get(id).unwrap().vault;
+            Ok(v.policy().member(u.keys.person()).unwrap().name.clone())
+        })
+        .unwrap()
+    }
+
+    fn head(s: &AppState, id: &str) -> String {
+        git(&s.paths.teams.join(id), &["rev-parse", "HEAD"])
+    }
+
+    impl World {
+        async fn resolve(&self, key: &str, c: ChoiceDto, seen: String) -> ResolveDto {
+            self.a
+                .resolve_conflict_flow(emitter(), &self.vid, DB.into(), choose(key, c), seen)
+                .await
+                .unwrap()
+        }
     }
 
     /// Both change the sealed DB_PW: the field reads "changed" on both sides, offers no Edit,
     /// and neither sealed id nor value reaches the DTO. An edit is refused by the core and
-    /// writes nothing; Mine moves only the sealed reference.
+    /// writes nothing; Mine moves only the sealed reference. The next time, Theirs moves it the
+    /// other way, and both members open the value it names.
     #[tokio::test(flavor = "multi_thread")]
     async fn secret_field_has_no_edit_and_never_shows_value() {
         let w = world().await;
@@ -791,9 +837,13 @@ mod tests {
         let d = w.a.conflict_detail(&w.vid, DB).unwrap();
         assert_eq!(d.fields.len(), 1, "{d:?}");
         let f = &d.fields[0];
-        assert_eq!(f.key, "env.DB_PW.sealed");
+        assert_eq!(f.key, kp("env.DB_PW.sealed"));
         assert!(f.secret && !f.editable, "{f:?}");
         assert_eq!((f.mine.as_str(), f.theirs.as_str()), ("changed", "changed"));
+        assert_eq!(
+            (f.mine_raw.as_deref(), f.theirs_raw.as_deref()),
+            (None, None)
+        );
         let json = serde_json::to_string(&d).unwrap();
         for leak in [
             &mine_id,
@@ -805,39 +855,20 @@ mod tests {
         ] {
             assert!(!json.contains(leak), "{leak} in {json}");
         }
-        let head = git(&w.a.paths.teams.join(&w.vid), &["rev-parse", "HEAD"]);
-        let r =
-            w.a.resolve_conflict_flow(
-                emitter(),
-                &w.vid,
-                DB.into(),
-                choose(&f.key, ChoiceDto::Edit("plain".into())),
-                d.seen.clone(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(r.field_errors.len(), 1, "{r:?}");
-        assert!(
-            r.field_errors[0].message.contains("secret reference"),
-            "refused by the core: {r:?}"
-        );
-        assert_eq!(r.field_errors[0].key, f.key);
-        assert_eq!(
-            git(&w.a.paths.teams.join(&w.vid), &["rev-parse", "HEAD"]),
-            head,
-            "nothing written"
-        );
+        let before = head(&w.a, &w.vid);
+        let key = "env.DB_PW.sealed";
+        for c in [
+            ChoiceDto::Edit("plain".into()),
+            ChoiceDto::Edit(String::new()),
+        ] {
+            let r = w.resolve(key, c, d.seen.clone()).await;
+            assert_eq!(r.field_errors.len(), 1, "{r:?}");
+            assert_eq!(r.field_errors[0].key, kp(key), "refused by the core: {r:?}");
+            assert!(r.field_errors[0].message.contains("secret"), "{r:?}");
+        }
+        assert_eq!(head(&w.a, &w.vid), before, "nothing written");
         assert_eq!(w.a.list_conflicts(&w.vid).unwrap().len(), 1);
-        let r =
-            w.a.resolve_conflict_flow(
-                emitter(),
-                &w.vid,
-                DB.into(),
-                choose(&f.key, ChoiceDto::Mine),
-                d.seen,
-            )
-            .await
-            .unwrap();
+        let r = w.resolve(key, ChoiceDto::Mine, d.seen).await;
         assert!(r.field_errors.is_empty(), "{r:?}");
         assert_eq!(
             sealed_id(&file(&w.a, w.id, DB)),
@@ -845,6 +876,27 @@ mod tests {
             "mine's sealed reference"
         );
         assert_eq!(r.state, Some(SyncStateDto::UpToDate));
+
+        // Theirs, the next time.
+        sync(&w.cara, w.id).await;
+        edit(&w.cara, &w.db, sealed("cara-pw-2"));
+        edit(&w.a, &w.db, sealed("anna-pw-2"));
+        sync(&w.cara, w.id).await;
+        let theirs_id = sealed_id(&file(&w.cara, w.id, DB));
+        sync(&w.a, w.id).await;
+        let d = w.a.conflict_detail(&w.vid, DB).unwrap();
+        let r = w.resolve(key, ChoiceDto::Theirs, d.seen).await;
+        assert!(r.field_errors.is_empty(), "{r:?}");
+        assert_eq!(
+            sealed_id(&file(&w.a, w.id, DB)),
+            theirs_id,
+            "theirs' sealed reference"
+        );
+        sync(&w.cara, w.id).await;
+        assert_eq!(
+            (opens(&w.a, w.id), opens(&w.cara, w.id)),
+            ("cara-pw-2".into(), "cara-pw-2".into())
+        );
     }
 
     /// Resolve and push writes one change, clears the conflict, and the round pushes it: the
@@ -876,21 +928,22 @@ mod tests {
         let f = &d.fields[0];
         assert_eq!(
             (
-                f.key.as_str(),
+                f.key.clone(),
                 f.label.as_str(),
                 f.mine.as_str(),
                 f.theirs.as_str()
             ),
             (
-                "hostname",
+                kp("hostname"),
                 "Address",
                 "anna.example.com",
                 "cara.example.com"
             )
         );
+        assert_eq!(f.theirs_raw.as_deref(), Some("cara.example.com"));
         assert!(f.editable && !f.secret);
         assert!(d.mine_at.is_some() && d.theirs_at.is_some());
-        let port = d.auto.iter().find(|a| a.key == "port").unwrap();
+        let port = d.auto.iter().find(|a| a.key == kp("port")).unwrap();
         assert_eq!(
             (port.from, port.value.as_deref()),
             (AutoFrom::You, Some("2222"))
@@ -898,31 +951,31 @@ mod tests {
         assert!(d
             .auto
             .iter()
-            .any(|a| a.key == "label" && a.from == AutoFrom::Same));
+            .any(|a| a.key == kp("label") && a.from == AutoFrom::Same));
         assert!(d.earlier_mine.is_empty());
 
         let dir = w.a.paths.teams.join(&w.vid);
-        let head = git(&dir, &["rev-parse", "HEAD"]);
-        let go = |c: Vec<ResolveChoiceDto>, seen: String| {
-            w.a.resolve_conflict_flow(emitter(), &w.vid, DB.into(), c, seen)
-        };
-        let r = go(
-            choose("hostname", ChoiceDto::Edit(" ".into())),
-            d.seen.clone(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(r.field_errors[0].key, "hostname", "{r:?}");
-        let r = go(choose("label", ChoiceDto::Mine), d.seen.clone())
-            .await
-            .unwrap();
-        assert_eq!(r.field_errors[0].message, "That field has no conflict");
-        let e = go(choose("hostname", ChoiceDto::Mine), "0".repeat(64))
+        let before = head(&w.a, &w.vid);
+        let r = w
+            .resolve("hostname", ChoiceDto::Edit(" ".into()), d.seen.clone())
+            .await;
+        assert_eq!(r.field_errors[0].key, kp("hostname"), "{r:?}");
+        let r = w.resolve("label", ChoiceDto::Mine, d.seen.clone()).await;
+        assert_eq!(r.field_errors[0].key, kp("label"), "{r:?}");
+        let e =
+            w.a.resolve_conflict_flow(
+                emitter(),
+                &w.vid,
+                DB.into(),
+                choose("hostname", ChoiceDto::Mine),
+                "0".repeat(64),
+            )
             .await
             .unwrap_err();
         assert_eq!(e.kind, "Conflict");
-        assert_eq!(git(&dir, &["rev-parse", "HEAD"]), head, "nothing written");
-        // An edit of a reference can't name a missing entity.
+        assert_eq!(head(&w.a, &w.vid), before, "nothing written");
+        // An edit of a reference can't name a missing entity; the merged host is checked as the
+        // host editor checks a save.
         w.a.with(|u| {
             let v = &u.vaults.get(w.id).unwrap().vault;
             assert!(edit_value(v, "jump", "nowhere")
@@ -931,13 +984,17 @@ mod tests {
             assert!(edit_value(v, "identity", "nobody").is_err());
             assert_eq!(
                 edit_value(v, "jump", "db").unwrap(),
-                toml::Value::Array(vec![toml::Value::String(w.db.clone())])
+                Some(toml::Value::Array(vec![toml::Value::String(w.db.clone())]))
             );
             assert!(edit_value(v, "port", "0").is_err());
-            // The merged host is checked as the host editor checks a save.
+            assert_eq!(edit_value(v, "port", "").unwrap(), None, "clears");
+            assert_eq!(
+                edit_value(v, "username", "a b").unwrap_err(),
+                "A username can't contain spaces"
+            );
             let now = std::fs::read_to_string(u.vaults.get(w.id).unwrap().path.join(DB)).unwrap();
             assert!(check_host(v, now.as_bytes()).is_ok());
-            let id = hopkeel_core::model::EntityId::new();
+            let id = EntityId::new();
             let bad = [
                 now.replace("cara.example.com", " "),
                 format!("identity = \"{id}\"\n{now}"),
@@ -951,25 +1008,26 @@ mod tests {
         })
         .unwrap();
 
-        let r = go(
-            choose("hostname", ChoiceDto::Edit("both.example.com".into())),
-            d.seen,
-        )
-        .await
-        .unwrap();
+        let r = w
+            .resolve(
+                "hostname",
+                ChoiceDto::Edit("both.example.com".into()),
+                d.seen,
+            )
+            .await;
         assert!(r.field_errors.is_empty(), "{r:?}");
         assert_eq!(
             (r.next.clone(), r.state.clone()),
             (None, Some(SyncStateDto::UpToDate))
         );
         assert_eq!(
-            git(&dir, &["rev-list", "--count", &format!("{head}..HEAD")]),
+            git(&dir, &["rev-list", "--count", &format!("{before}..HEAD")]),
             "1",
             "one change"
         );
         assert_eq!(
             git(Path::new(&w.url), &["rev-parse", "main"]),
-            git(&dir, &["rev-parse", "HEAD"])
+            head(&w.a, &w.vid)
         );
         assert!(w.a.list_conflicts(&w.vid).unwrap().is_empty());
         assert!(w.a.conflict_detail(&w.vid, DB).is_err());
@@ -981,11 +1039,44 @@ mod tests {
         );
     }
 
+    /// An edit starts from the side's value, never from "removed": a side with no value has no
+    /// raw value, and an empty edit clears the optional field.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn an_empty_edit_clears_an_optional_field() {
+        let w = world().await;
+        edit(&w.a, &w.db, |j| j["username"] = "u0".into());
+        sync(&w.a, w.id).await;
+        sync(&w.cara, w.id).await;
+        edit(&w.cara, &w.db, |j| j["username"] = serde_json::Value::Null);
+        edit(&w.a, &w.db, |j| j["username"] = "anna".into());
+        sync(&w.cara, w.id).await;
+        sync(&w.a, w.id).await;
+        let d = w.a.conflict_detail(&w.vid, DB).unwrap();
+        let f = &d.fields[0];
+        assert_eq!(f.key, kp("username"));
+        assert_eq!(
+            (f.theirs.as_str(), f.theirs_raw.as_deref()),
+            ("removed", None)
+        );
+        assert_eq!(f.mine_raw.as_deref(), Some("anna"));
+        let r = w
+            .resolve("username", ChoiceDto::Edit(String::new()), d.seen)
+            .await;
+        assert!(r.field_errors.is_empty(), "{r:?}");
+        let text = file(&w.a, w.id, DB);
+        assert!(
+            !text.contains("username") && !text.contains("removed"),
+            "{text}"
+        );
+    }
+
     /// The other side is named only when the team's verifier names it: Cara's signed change
-    /// names her; an outside edit this device accepted names no one ("from the server").
+    /// names her (not Anna); an outside edit this device accepted names no one.
     #[tokio::test(flavor = "multi_thread")]
     async fn theirs_name_only_when_team_verified() {
         let w = world().await;
+        let (anna, cara) = (name_in(&w.a, w.id), name_in(&w.cara, w.id));
+        assert_ne!(anna, cara);
         edit(&w.cara, &w.db, |j| {
             j["hostname"] = "cara.example.com".into()
         });
@@ -993,17 +1084,8 @@ mod tests {
         sync(&w.cara, w.id).await;
         sync(&w.a, w.id).await;
         let d = w.a.conflict_detail(&w.vid, DB).unwrap();
-        assert_eq!(d.theirs_by, Some(cara_name(&w)));
-        let r =
-            w.a.resolve_conflict_flow(
-                emitter(),
-                &w.vid,
-                DB.into(),
-                choose("hostname", ChoiceDto::Mine),
-                d.seen,
-            )
-            .await
-            .unwrap();
+        assert_eq!((d.theirs_by.clone(), d.theirs_own), (Some(cara), false));
+        let r = w.resolve("hostname", ChoiceDto::Mine, d.seen).await;
         assert!(r.field_errors.is_empty());
         sync(&w.cara, w.id).await;
 
@@ -1068,6 +1150,40 @@ mod tests {
         assert_eq!(d.earlier_dropped, 0);
     }
 
+    /// The view changes under the flyover (the other side edits again and a round brings it):
+    /// the resolve made for the old view is refused, nothing written; the new view shows it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resolve_for_a_view_that_changed_is_refused() {
+        let w = world().await;
+        edit(&w.cara, &w.db, |j| {
+            j["hostname"] = "cara.example.com".into()
+        });
+        edit(&w.a, &w.db, |j| j["hostname"] = "anna.example.com".into());
+        sync(&w.cara, w.id).await;
+        sync(&w.a, w.id).await;
+        let d = w.a.conflict_detail(&w.vid, DB).unwrap();
+        edit(&w.cara, &w.db, |j| {
+            j["hostname"] = "cara-2.example.com".into()
+        });
+        sync(&w.cara, w.id).await;
+        sync(&w.a, w.id).await;
+        let before = head(&w.a, &w.vid);
+        let e =
+            w.a.resolve_conflict_flow(
+                emitter(),
+                &w.vid,
+                DB.into(),
+                choose("hostname", ChoiceDto::Theirs),
+                d.seen,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(e.kind, "Conflict");
+        assert_eq!(head(&w.a, &w.vid), before);
+        let d = w.a.conflict_detail(&w.vid, DB).unwrap();
+        assert_eq!(d.fields[0].theirs, "cara-2.example.com");
+    }
+
     fn unplug(url: &str) -> impl FnOnce() {
         let (from, to) = (
             std::path::PathBuf::from(url),
@@ -1079,7 +1195,7 @@ mod tests {
 
     /// Offline first: the resolve is committed and queued, the conflict cleared; the next round
     /// that reaches the server pushes it. Mine / Theirs are never refused for a field nobody was
-    /// asked about (Cara's jump to a host A deleted rides along with Theirs).
+    /// asked about (Cara's jump to a host Anna deleted rides along with Theirs).
     #[tokio::test(flavor = "multi_thread")]
     async fn offline_resolve_queues_and_mine_or_theirs_is_never_dead_ended() {
         let w = world().await;
@@ -1099,25 +1215,16 @@ mod tests {
         let d = w.a.conflict_detail(&w.vid, DB).unwrap();
         assert_eq!(d.fields.len(), 1, "{d:?}");
         let dir = w.a.paths.teams.join(&w.vid);
-        let head = git(&dir, &["rev-parse", "HEAD"]);
+        let before = head(&w.a, &w.vid);
         let back = unplug(&w.url);
-        let r =
-            w.a.resolve_conflict_flow(
-                emitter(),
-                &w.vid,
-                DB.into(),
-                choose("hostname", ChoiceDto::Theirs),
-                d.seen,
-            )
-            .await
-            .unwrap();
+        let r = w.resolve("hostname", ChoiceDto::Theirs, d.seen).await;
         assert!(r.field_errors.is_empty(), "{r:?}");
         assert!(
             matches!(r.state, Some(SyncStateDto::Offline { .. })),
             "{r:?}"
         );
         assert_eq!(
-            git(&dir, &["rev-list", "--count", &format!("{head}..HEAD")]),
+            git(&dir, &["rev-list", "--count", &format!("{before}..HEAD")]),
             "1",
             "committed, queued"
         );
@@ -1126,7 +1233,7 @@ mod tests {
         assert_eq!(sync(&w.a, w.id).await, SyncStateDto::UpToDate);
         assert_eq!(
             git(Path::new(&w.url), &["rev-parse", "main"]),
-            git(&dir, &["rev-parse", "HEAD"])
+            head(&w.a, &w.vid)
         );
     }
 
@@ -1147,29 +1254,172 @@ mod tests {
         let f = &d.fields[0];
         assert_eq!(
             (
-                f.key.as_str(),
+                f.key.clone(),
                 f.mine.as_str(),
                 f.theirs.as_str(),
                 f.editable
             ),
-            ("", "deleted", "changed", false)
+            (vec![], "deleted", "changed", false)
         );
         assert!(!serde_json::to_string(&d)
             .unwrap()
             .contains("cara.example.com"));
-        let r =
-            w.a.resolve_conflict_flow(
-                emitter(),
-                &w.vid,
-                DB.into(),
-                choose("", ChoiceDto::Mine),
-                d.seen,
-            )
-            .await
-            .unwrap();
+        let r = w.resolve("", ChoiceDto::Mine, d.seen).await;
         assert!(r.field_errors.is_empty(), "{r:?}");
         assert_eq!(r.state, Some(SyncStateDto::UpToDate));
         assert!(w.a.get_host(w.db.clone()).is_err(), "deleted, as mine");
+    }
+
+    /// Delete against edit with a sealed value: the delete took the host's sealed file with it.
+    /// Keeping the edited host (Mine here, Theirs the other way round) brings the sealed file
+    /// back from that side, re-sealed for today's readers: the other member opens it. With the
+    /// sealed file on neither side, the resolve is refused and nothing written.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn keeping_an_edited_host_brings_back_its_sealed_value() {
+        // Mine: Cara deletes, Anna edits and keeps hers.
+        let w = world().await;
+        w.cara.delete_host(w.db.clone()).unwrap();
+        edit(&w.a, &w.db, |j| j["hostname"] = "anna.example.com".into());
+        sync(&w.cara, w.id).await;
+        sync(&w.a, w.id).await;
+        let d = w.a.conflict_detail(&w.vid, DB).unwrap();
+        assert!(d.whole_file, "{d:?}");
+        let r = w.resolve("", ChoiceDto::Mine, d.seen).await;
+        assert!(r.field_errors.is_empty(), "{r:?}");
+        assert_eq!(r.state, Some(SyncStateDto::UpToDate));
+        assert_eq!(opens(&w.a, w.id), "s3cret");
+        assert_eq!(sync(&w.cara, w.id).await, SyncStateDto::UpToDate);
+        assert_eq!(
+            opens(&w.cara, w.id),
+            "s3cret",
+            "Cara opens the restored value"
+        );
+
+        // Theirs: Anna deletes, Cara edits; Anna keeps Cara's.
+        let w = world().await;
+        edit(&w.cara, &w.db, |j| {
+            j["hostname"] = "cara.example.com".into()
+        });
+        w.a.delete_host(w.db.clone()).unwrap();
+        sync(&w.cara, w.id).await;
+        sync(&w.a, w.id).await;
+        let d = w.a.conflict_detail(&w.vid, DB).unwrap();
+        let r = w.resolve("", ChoiceDto::Theirs, d.seen).await;
+        assert!(r.field_errors.is_empty(), "{r:?}");
+        assert_eq!(opens(&w.a, w.id), "s3cret");
+        sync(&w.cara, w.id).await;
+        assert_eq!(opens(&w.cara, w.id), "s3cret");
+
+        // Gone on both sides: the saved heads point before the host existed.
+        let w = world().await;
+        w.cara.delete_host(w.db.clone()).unwrap();
+        edit(&w.a, &w.db, |j| j["hostname"] = "anna.example.com".into());
+        sync(&w.cara, w.id).await;
+        sync(&w.a, w.id).await;
+        let dir = w.a.paths.teams.join(&w.vid);
+        let first = git(&dir, &["rev-list", "--max-parents=0", "HEAD"]);
+        let kept = w.a.conflicts_dir(w.id).join(format!("{DB}.toml"));
+        let text = std::fs::read_to_string(&kept).unwrap();
+        let t: toml::Table = text.parse().unwrap();
+        let text = text
+            .replace(t["mine_head"].as_str().unwrap(), &first)
+            .replace(t["theirs_head"].as_str().unwrap(), &first);
+        std::fs::write(&kept, text).unwrap();
+        let d = w.a.conflict_detail(&w.vid, DB).unwrap();
+        let before = head(&w.a, &w.vid);
+        let r = w.resolve("", ChoiceDto::Mine, d.seen).await;
+        assert_eq!(r.field_errors.len(), 1, "{r:?}");
+        assert_eq!(r.field_errors[0].key, kp("env.DB_PW.sealed"));
+        assert_eq!(head(&w.a, &w.vid), before, "nothing written");
+    }
+
+    /// A choice peers would refuse (M3-R7) is a field error before any commit: Ben, an editor of
+    /// prod/ only, can't make his edit jump through a staging host; through a prod host he can.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_choice_the_team_would_refuse_is_a_field_error() {
+        let w = world().await;
+        let mut ids = vec![];
+        for (label, folder) in [("p1", "prod"), ("p2", "prod"), ("stg", "staging")] {
+            let mut h = crate::commands::vaults::tests::host(&w.vid, label);
+            h.folder = vec![folder.into()];
+            ids.push(w.a.save_host(h).unwrap());
+        }
+        let (_dben, ben) = named("ben");
+        let bb = ben.with(|u| my_bundle(u)).unwrap();
+        let rules = [AccessRuleDto {
+            area: "prod".into(),
+            level: LevelDto::Editor,
+        }];
+        w.a.add_person_bundle(emitter(), w.id, &bb, Role::Member, &rules)
+            .unwrap();
+        sync(&w.a, w.id).await;
+        ben.add_team_vault(emitter(), form(&w.url)).await.unwrap();
+        ben.trust_first_use(w.vid.clone()).unwrap();
+        assert_eq!(sync(&ben, w.id).await, SyncStateDto::UpToDate);
+        edit(&w.a, &w.db, |j| j["jump"] = serde_json::json!([ids[0]]));
+        edit(&ben, &w.db, |j| j["jump"] = serde_json::json!([ids[1]]));
+        sync(&w.a, w.id).await;
+        assert!(matches!(
+            sync(&ben, w.id).await,
+            SyncStateDto::Conflicts { .. }
+        ));
+        let d = ben.conflict_detail(&w.vid, DB).unwrap();
+        assert_eq!(d.fields[0].key, kp("jump"));
+        let before = head(&ben, &w.vid);
+        let go = |c: ChoiceDto| {
+            ben.resolve_conflict_flow(
+                emitter(),
+                &w.vid,
+                DB.into(),
+                choose("jump", c),
+                d.seen.clone(),
+            )
+        };
+        let r = go(ChoiceDto::Edit("stg".into())).await.unwrap();
+        assert_eq!(r.field_errors.len(), 1, "{r:?}");
+        assert_eq!(r.field_errors[0].key, kp("jump"));
+        assert!(
+            r.field_errors[0].message.contains("team wouldn't accept"),
+            "{r:?}"
+        );
+        assert_eq!(head(&ben, &w.vid), before, "nothing written");
+        let r = go(ChoiceDto::Edit("p1 › p2".into())).await.unwrap();
+        assert!(r.field_errors.is_empty(), "{r:?}");
+        assert_eq!(r.state, Some(SyncStateDto::UpToDate), "peers accept it");
+    }
+
+    /// A malformed or unknown saved head only leaves a side untimed and unnamed: the detail, the
+    /// list and the resolve still work. A damaged file never quotes its text in the error.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_bad_saved_head_never_breaks_the_conflict() {
+        let w = world().await;
+        edit(&w.cara, &w.db, |j| {
+            j["hostname"] = "cara.example.com".into()
+        });
+        edit(&w.a, &w.db, |j| j["hostname"] = "anna.example.com".into());
+        sync(&w.cara, w.id).await;
+        sync(&w.a, w.id).await;
+        let kept = w.a.conflicts_dir(w.id).join(format!("{DB}.toml"));
+        let text = std::fs::read_to_string(&kept).unwrap();
+        let t: toml::Table = text.parse().unwrap();
+        let text = text
+            .replace(t["mine_head"].as_str().unwrap(), &"0".repeat(40))
+            .replace(t["theirs_head"].as_str().unwrap(), "zz");
+        std::fs::write(&kept, &text).unwrap();
+        assert_eq!(w.a.list_conflicts(&w.vid).unwrap().len(), 1);
+        let d = w.a.conflict_detail(&w.vid, DB).unwrap();
+        assert_eq!(
+            (d.theirs_by.clone(), d.mine_at, d.theirs_at),
+            (None, None, None)
+        );
+        let r = w.resolve("hostname", ChoiceDto::Theirs, d.seen).await;
+        assert!(r.field_errors.is_empty(), "{r:?}");
+        // Damaged: the error is the fixed text.
+        std::fs::create_dir_all(kept.parent().unwrap()).unwrap();
+        std::fs::write(&kept, "path = \"hosts/prod/db.toml\"\nmine = SECRET-LINE\n").unwrap();
+        let e = w.a.conflict_detail(&w.vid, DB).unwrap_err();
+        assert!(!e.message.contains("SECRET-LINE"), "{e:?}");
+        assert!(e.message.contains("is damaged"), "{e:?}");
     }
 
     /// While a round holds the vault, every conflict command is Busy, never "unknown vault".

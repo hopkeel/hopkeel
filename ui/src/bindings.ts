@@ -508,7 +508,9 @@ export type ChangesDto = {
 	accepted: AcceptedDto[],
 };
 
-export type ChoiceDto = "mine" | "theirs" | { edit: string };
+export type ChoiceDto = "mine" | "theirs" | 
+/**  The typed value; empty clears an optional field. */
+{ edit: string };
 
 /**  Why a session's connection ended (never secret). */
 export type CloseReasonDto = {
@@ -525,7 +527,7 @@ export type CodeOutcome = { type: "Unlocked" } | { type: "Wrong" } |
 { type: "StartOver" };
 
 export type ConflictAutoDto = {
-	key: string,
+	key: string[],
 	label: string,
 	/**  The merged value as shown ("sealed" for a secret); None when the field is gone. */
 	value: string | null,
@@ -549,8 +551,13 @@ export type ConflictDto = {
 	auto: ConflictAutoDto[],
 	/**  Unix seconds of the local change, when known. */
 	mine_at: number | null,
-	/**  The other side as the team's verifier names it ("Priya"); None: say "from the server". */
+	/**
+	 *  The other side as the team's verifier names it: the person ("Priya"), or in the personal
+	 *  vault the other device ("laptop-2", `theirs_own`). None: say "from the server".
+	 */
 	theirs_by: string | null,
+	/**  `theirs_by` is another of this person's devices. */
+	theirs_own: boolean,
 	theirs_at: number | null,
 	earlier_mine: EarlierMineDto[],
 	earlier_dropped: number,
@@ -560,12 +567,18 @@ export type ConflictDto = {
 
 /**  A field to choose. */
 export type ConflictFieldDto = {
-	/**  Dotted key path; empty for a file that conflicts as a whole. */
-	key: string,
+	/**  The key path; empty for a file that conflicts as a whole. */
+	key: string[],
 	label: string,
 	/**  As shown: names for entity ids; "changed" for a secret, "removed" when the side has none. */
 	mine: string,
 	theirs: string,
+	/**
+	 *  The value as an edit starts from (names for ids); None when the side has none, or for a
+	 *  secret.
+	 */
+	mine_raw: string | null,
+	theirs_raw: string | null,
 	secret: boolean,
 	/**  Edit is offered (host fields the host editor validates); never for a secret. */
 	editable: boolean,
@@ -741,8 +754,8 @@ export type FieldDiffDto = {
 };
 
 export type FieldErrorDto = {
-	/**  The field's key; empty for the file as a whole. */
-	key: string,
+	/**  The field's key path; empty for the file as a whole. */
+	key: string[],
 	message: string,
 };
 
@@ -1422,7 +1435,7 @@ export type ReplaceDevicesPreviewDto = {
 };
 
 export type ResolveChoiceDto = {
-	key: string,
+	key: string[],
 	choice: ChoiceDto,
 };
 

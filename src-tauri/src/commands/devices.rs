@@ -1991,6 +1991,41 @@ mod tests {
             .unwrap()
     }
 
+    /// A conflict in the personal vault is with another of this person's devices: the flyover
+    /// names that device ("b-laptop"), never "you".
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_personal_conflict_names_the_other_device() {
+        let w = world().await;
+        paired(&w).await;
+        let pid = personal_id(&w.a);
+        let host =
+            w.a.save_host(crate::commands::vaults::tests::host(
+                &pid.to_string(),
+                "web",
+            ))
+            .unwrap();
+        round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
+        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        for (s, name) in [(&w.b, "b.example.com"), (&w.a, "a.example.com")] {
+            let mut f = s.get_host(host.clone()).unwrap();
+            f.hostname = name.into();
+            s.save_host(f).unwrap();
+        }
+        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        assert!(matches!(
+            round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap(),
+            SyncStateDto::Conflicts { .. }
+        ));
+        let d =
+            w.a.conflict_detail(&pid.to_string(), "hosts/web.toml")
+                .unwrap();
+        assert_eq!(
+            (d.theirs_by.as_deref(), d.theirs_own),
+            (Some("b-laptop"), true),
+            "{d:?}"
+        );
+    }
+
     /// The bytes at a ref of bare remote `url`: the one file `push_ref` stored.
     fn ref_bytes(url: &str, name: &str) -> Vec<u8> {
         let dir = std::path::Path::new(url);

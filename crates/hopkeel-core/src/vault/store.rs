@@ -646,20 +646,28 @@ impl Vault {
         repo.commit_empty(&embed(&signed.manifest.summary, signed), Some(&gpgsig))
     }
 
-    /// Write (`Some`) or delete one vault file as a normal change, then reload.
-    pub(crate) fn put_file(
+    /// Write (`Some`) or delete several vault files as one normal change, then reload. A sealed
+    /// file among them has unknown recipients, so the reseal pass seals it for today's readers.
+    pub(crate) fn put_files(
         &mut self,
-        rel: &str,
-        bytes: Option<&[u8]>,
+        files: &BTreeMap<String, Option<Vec<u8>>>,
         summary: &str,
     ) -> Result<ChangeId> {
         self.guard.writable()?;
-        let path = PathBuf::from(rel);
-        match bytes {
-            Some(b) => self.guard.write(&path, b)?,
-            None => self.guard.remove(&path)?,
+        let mut paths = vec![];
+        for (rel, bytes) in files {
+            let path = PathBuf::from(rel);
+            let r = match bytes {
+                Some(b) => self.guard.write(&path, b),
+                None => self.guard.remove(&path),
+            };
+            if let Err(e) = r {
+                self.undo(&paths);
+                return Err(e);
+            }
+            paths.push(path);
         }
-        let mut paths = vec![path];
+        let n = paths.len();
         let more = match self.reseal_for(&paths) {
             Ok(m) => m,
             Err(e) => {
@@ -670,12 +678,48 @@ impl Vault {
         paths.extend(more.iter().cloned());
         let id = self.record(Kind::Change, &paths, None, summary);
         if id.is_err() {
-            self.undo_resealed(&more, &paths[..1]);
+            self.undo_resealed(&more, &paths[..n]);
         }
         self.sealed.clear();
         let id = id?;
         self.reload()?;
         Ok(id)
+    }
+
+    /// The first of `files` peers would refuse this device writing (M3-R7), from HEAD to HEAD with
+    /// `files` in place; None when all may be written (or nothing is signed here to judge).
+    pub(crate) fn refused_write(
+        &self,
+        files: &BTreeMap<String, Option<Vec<u8>>>,
+    ) -> Result<Option<String>> {
+        let (Some(signer), Some(repo)) = (&self.signer, &self.repo) else {
+            return Ok(None);
+        };
+        let Some(head) = repo.head()? else {
+            return Ok(None);
+        };
+        let policy = self.policy();
+        let Some((member, device)) = policy.device_by_key(&signer.public_key()) else {
+            return Ok(None);
+        };
+        let before = (repo as &dyn VaultStore, &head);
+        let after = WithFiles {
+            base: (repo as &dyn VaultStore, &head),
+            files,
+        };
+        let creator = |id: EntityId| -> Result<Option<EntityId>> {
+            Ok(
+                crate::policy::creator_of(policy, repo, &head, &format!("secrets/{id}.age"))
+                    .ok()
+                    .flatten(),
+            )
+        };
+        for path in files.keys() {
+            if !crate::policy::may_write(policy, member, device, path, &before, &after, &creator)? {
+                return Ok(Some(path.clone()));
+            }
+        }
+        Ok(None)
     }
 
     /// A team vault (made by `create_team` or opened by `open_clone`, marked device-locally):
@@ -2421,6 +2465,31 @@ pub(crate) fn self_admin_member(
 
 /// The working tree as a policy [`Tree`]: every file under the root except `.git`, symlinks
 /// never followed.
+/// HEAD's tree with some files replaced (`None`: removed).
+struct WithFiles<'a> {
+    base: (&'a dyn VaultStore, &'a ChangeId),
+    files: &'a BTreeMap<String, Option<Vec<u8>>>,
+}
+
+impl Tree for WithFiles<'_> {
+    fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+        match self.files.get(path) {
+            Some(f) => Ok(f.clone()),
+            None => self.base.read(path),
+        }
+    }
+    fn list(&self) -> Result<Vec<String>> {
+        let mut all: std::collections::BTreeSet<String> = self.base.list()?.into_iter().collect();
+        for (p, f) in self.files {
+            match f {
+                Some(_) => all.insert(p.clone()),
+                None => all.remove(p),
+            };
+        }
+        Ok(all.into_iter().collect())
+    }
+}
+
 impl Tree for Vault {
     fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
         match self.guard.read(Path::new(path)) {

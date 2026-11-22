@@ -34,6 +34,8 @@ pub enum Choice {
     Mine,
     Theirs,
     Edit(Value),
+    /// Remove the field (an optional one the person emptied).
+    Clear,
 }
 
 enum Inner {
@@ -71,7 +73,7 @@ pub fn is_secret_ref(key_path: &[String]) -> bool {
 
 /// True when `Edit(v)` at `key_path` could write a secret reference: the path is one, a parent of
 /// one (`totp`, `proxy`, `auth`, `env`, `env.<NAME>`, the root), or `v` holds one below it.
-fn edit_refused(key_path: &[String], v: &Value) -> bool {
+pub(crate) fn edit_refused(key_path: &[String], v: &Value) -> bool {
     let p: Vec<&str> = key_path.iter().map(String::as_str).collect();
     if is_secret_ref(key_path)
         || matches!(
@@ -259,7 +261,12 @@ pub fn apply_resolution(
     choices: &[(Vec<String>, Choice)],
 ) -> Result<Vec<u8>> {
     for (k, c) in choices {
-        if matches!(c, Choice::Edit(v) if edit_refused(k, v)) {
+        let refused = match c {
+            Choice::Edit(v) => edit_refused(k, v),
+            Choice::Clear => edit_refused(k, &Value::Boolean(false)),
+            Choice::Mine | Choice::Theirs => false,
+        };
+        if refused {
             return Err(CoreError::InvalidInput(format!(
                 "{} is a secret reference and cannot be edited",
                 dotted(k)
@@ -296,6 +303,7 @@ pub fn apply_resolution(
             Choice::Mine => f.mine,
             Choice::Theirs => f.theirs,
             Choice::Edit(v) => Some(v.clone()),
+            Choice::Clear => None,
         };
         set_path(&mut merged, &f.key_path, v);
     }

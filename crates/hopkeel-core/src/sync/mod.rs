@@ -10,8 +10,8 @@ use std::path::Path;
 
 pub use engine::{
     catch_up, checkout_trusted, clone_remote, creator_trust, discard_local, pending_conflicts,
-    policy_at, push_my_version, resolve, sync, Cloned, PendingConflict, SyncOutcome, SyncState,
-    DISCARDED,
+    policy_at, push_my_version, resolve, resolve_checked, sync, Cloned, PendingConflict, Refusal,
+    Resolved, SyncOutcome, SyncState, DISCARDED,
 };
 pub use git_remote::GitRemote;
 pub(crate) use git_remote::MAX_REF_BYTES;

@@ -9,12 +9,10 @@ use std::path::Path;
 
 use toml::Value;
 
-use super::engine::{load_conflict, resolved, Saved};
+use super::engine::{check_rel, digest, load_conflict, resolved, Saved};
 use super::review::{flatten, hidden, show};
 use crate::merge::{merge3, Choice, Merged};
-use crate::policy::Tree;
-use crate::store::{ChangeId, VaultStore};
-use crate::vault::Vault;
+use crate::store::{ChangeId, VaultStore, MAX_FILE_BYTES};
 use crate::{CoreError, Result};
 
 /// The most changes walked when looking for the ones that wrote a side.
@@ -68,6 +66,9 @@ pub struct ConflictDetail {
     pub mine_change: Option<ChangeId>,
     /// The other side's changes to the file since, newest first.
     pub theirs_changes: Vec<ChangeId>,
+    /// `theirs_changes` is every one of them (the walk wasn't cut short, and the saved head is on
+    /// this branch): only then may the other side be named.
+    pub theirs_complete: bool,
     /// Newest first, at most five.
     pub earlier: Vec<EarlierVersion>,
     /// Older local versions dropped beyond those.
@@ -111,36 +112,23 @@ fn shown(k: &[String], v: Option<&Value>, secret: bool) -> Option<String> {
     v.map(|v| if secret { "sealed".into() } else { show(k, v) })
 }
 
-fn digest(s: &Saved, theirs: Option<&[u8]>) -> String {
-    let mut b = vec![];
-    for x in [s.mine.as_deref(), theirs] {
-        match x {
-            None => b.push(0),
-            Some(v) => {
-                b.push(1);
-                b.extend((v.len() as u64).to_be_bytes());
-                b.extend(v);
-            }
-        }
-    }
-    crate::verify::sha256_hex(&b)
-}
-
 /// Changes in `range(from, to)`, newest first, that wrote `path`: its file there differs from
-/// every parent's (a merge that took one side as it was wrote nothing).
+/// every parent's (a merge that took one side as it was wrote nothing). True with them when the
+/// walk saw the whole range.
 fn writers(
     st: &dyn VaultStore,
     from: Option<&ChangeId>,
     to: &ChangeId,
     path: &str,
-) -> Result<Vec<ChangeId>> {
+) -> Result<(Vec<ChangeId>, bool)> {
     let read = |c: &ChangeId| match st.read_at(c, path) {
         Err(CoreError::InvalidInput(_)) => Ok(None),
         r => r,
     };
     let mut out = vec![];
+    let all = st.range(from, to)?;
     // shortcut: only the newest WALK changes are looked at; a side written longer ago is unnamed.
-    for c in st.range(from, to)?.iter().rev().take(WALK) {
+    for c in all.iter().rev().take(WALK) {
         let f = read(c)?;
         let mut fresh = true;
         for p in st.parents(c)? {
@@ -153,7 +141,25 @@ fn writers(
             out.push(c.clone());
         }
     }
-    Ok(out)
+    Ok((out, all.len() <= WALK))
+}
+
+/// The file as it is now in the working tree at `root` (as `resolve` reads it): None when absent.
+fn read_now(root: &Path, path: &str) -> Result<Option<Vec<u8>>> {
+    check_rel(path)?;
+    let p = root.join(path);
+    match std::fs::symlink_metadata(&p) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+        Ok(m) if !m.is_file() => {
+            return Err(CoreError::InvalidInput(format!("{path} is not a file")))
+        }
+        Ok(m) if m.len() > MAX_FILE_BYTES as u64 => {
+            return Err(CoreError::InvalidInput(format!("{path} is too large")))
+        }
+        Ok(_) => {}
+    }
+    Ok(Some(std::fs::read(p)?))
 }
 
 fn rows(path: &str, s: &Saved, theirs: Option<&[u8]>) -> (bool, Vec<Row>) {
@@ -224,46 +230,45 @@ fn rows(path: &str, s: &Saved, theirs: Option<&[u8]>) -> (bool, Vec<Row>) {
     (false, out)
 }
 
-/// The kept conflict on `path` in `v`, against the file as it is now. `NotFound` when none is
-/// kept for it.
-pub fn conflict_detail(v: &Vault, conflicts_dir: &Path, path: &str) -> Result<ConflictDetail> {
+/// The kept conflict on `path`, against the file as it is now in the working tree at `root`;
+/// `st` is that vault's history, read only to time and name the sides (best effort: a head it
+/// can't follow leaves a side untimed and unnamed); None reads no history at all (the fields
+/// only, as a resolve checks them). `NotFound` when none is kept.
+pub fn conflict_detail(
+    root: &Path,
+    st: Option<&dyn VaultStore>,
+    conflicts_dir: &Path,
+    path: &str,
+) -> Result<ConflictDetail> {
     let s = load_conflict(conflicts_dir, path)?;
-    let theirs = Tree::read(v, path)?;
-    let st = v
-        .store()
-        .ok_or_else(|| CoreError::InvalidInput("this vault has no history".into()))?;
+    let theirs = read_now(root, path)?;
     let (whole_file, rows) = rows(path, &s, theirs.as_deref());
-    let mine_change = match (&s.mine_head, &s.theirs_head) {
-        (Some(mh), Some(th)) => {
-            let base = st.merge_base(mh, th)?;
-            writers(st, base.as_ref(), mh, path)?.into_iter().next()
-        }
+    let mine_change = match (st, &s.mine_head, &s.theirs_head) {
+        (Some(st), Some(mh), Some(th)) => st
+            .merge_base(mh, th)
+            .ok()
+            .and_then(|base| writers(st, base.as_ref(), mh, path).ok())
+            .and_then(|(w, _)| w.into_iter().next()),
         _ => None,
     };
-    let theirs_changes = match (&s.mine_head, st.head()?) {
-        (Some(mh), Some(h)) => writers(st, Some(mh), &h, path)?,
-        _ => vec![],
+    let head = st.and_then(|st| st.head().ok().flatten());
+    let (theirs_changes, theirs_complete) = match (st, &s.mine_head, &head) {
+        // The saved head must be on this branch, or the range would hold this device's own history.
+        (Some(st), Some(mh), Some(h)) if st.is_ancestor(mh, h).unwrap_or(false) => {
+            writers(st, Some(mh), h, path).unwrap_or_default()
+        }
+        _ => (vec![], false),
     };
     let now = parse(s.mine.as_deref());
     let mut earlier = vec![];
     for e in &s.earlier {
-        let change = match &e.head {
-            Some(h) => {
-                let mut found = None;
-                for c in writers(st, None, h, path)? {
-                    let at = match st.read_at(&c, path) {
-                        Err(CoreError::InvalidInput(_)) => None,
-                        r => r?,
-                    };
-                    if at == e.bytes {
-                        found = Some(c);
-                        break;
-                    }
-                }
-                found
-            }
-            None => None,
-        };
+        let change = st.zip(e.head.as_ref()).and_then(|(st, h)| {
+            writers(st, None, h, path)
+                .ok()?
+                .0
+                .into_iter()
+                .find(|c| matches!(st.read_at(c, path), Ok(at) if at == e.bytes))
+        });
         let fields = parse(e.bytes.as_deref())
             .into_iter()
             .filter(|(k, x)| now.get(k) != Some(x))
@@ -285,6 +290,7 @@ pub fn conflict_detail(v: &Vault, conflicts_dir: &Path, path: &str) -> Result<Co
         rows,
         mine_change,
         theirs_changes,
+        theirs_complete,
         earlier,
         earlier_dropped: s.dropped,
         seen: digest(&s, theirs.as_deref()),

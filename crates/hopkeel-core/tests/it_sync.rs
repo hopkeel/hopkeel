@@ -1168,7 +1168,13 @@ mod team {
         assert_eq!(s(&f.theirs).as_deref(), Some("priya-web-2.example.com"));
 
         // The flyover's view: every field, the earlier local version, and who wrote each side.
-        let d = conflict_detail(&marco.vault, &marco.conflicts, web).unwrap();
+        let d = conflict_detail(
+            &marco.root,
+            Some(marco.vault.store().unwrap()),
+            &marco.conflicts,
+            web,
+        )
+        .unwrap();
         assert!(!d.whole_file);
         let host = d.rows.iter().find(|r| r.key == ["hostname"]).unwrap();
         assert_eq!(host.took, Took::Choose);
