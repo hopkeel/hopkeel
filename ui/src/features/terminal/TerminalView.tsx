@@ -69,10 +69,9 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
   // Stable, and reads the loader at call time, so the ligatures effect never reads a ref's `.current` itself (R-02).
   const [reloadLigatures] = useState(() => () => reloadGl.current());
   const tab = useSessions((x) => x.sessions[sessionId]?.tab ?? null);
-  // A closing text menu gives focus back to the terminal, unless an item moved it on (the find bar, the paste dialog).
-  const menu = useItemMenu(() =>
-    document.activeElement?.closest('[role="dialog"], .tv-search') ? false : (term?.textarea ?? false),
-  );
+  // A closing text menu gives focus back to the terminal; an item that moved it on (the find bar, the paste dialog)
+  // keeps it, as ItemMenu leaves focus that already left the menu.
+  const menu = useItemMenu(() => term?.textarea ?? false);
   // Shift+F10 / the Menu key, from xterm's key handler (set up once per terminal): opens this render's menu.
   // The text menu's items, taken as it opens (the selection then), never during render.
   const [menuItems, setMenuItems] = useState<readonly MenuItem[]>([]);

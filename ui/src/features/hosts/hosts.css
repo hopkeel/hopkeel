@@ -298,6 +298,10 @@ textarea {
   padding: 8px 10px;
   border-top: 1px solid var(--line);
 }
+/* The OS is a short phrase ("Not detected yet"); it never breaks, the route wraps at its hops instead. */
+.ht-list .ht-os {
+  white-space: nowrap;
+}
 .ht-list tr[role="row"] {
   cursor: default;
 }

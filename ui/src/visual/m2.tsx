@@ -348,15 +348,66 @@ function longName(): Scene {
 }
 
 // ── A folder open in the list: its subfolders first (folder rows), then its hosts (owner-fixes-1) ──────────────
-function subfolders(): Scene {
-  const prod = (el: Element) => (el.textContent ?? "").replace(/^\W+|\d+$/g, "").trim() === "prod";
+const treeNamed = (name: string) => (el: Element) => (el.textContent ?? "").replace(/^\W+|\d+$/g, "").trim() === name;
+function subfolders(scene: string): Scene {
+  const grid = scene.endsWith("-grid");
+  // One step at a time: the view first (it outlives the list), then the folder, then its rows.
+  const openProd = (ready: () => void) =>
+    when<HTMLElement>(
+      "[role=treeitem]",
+      (f) => (f.click(), when(`${grid ? ".tile" : "tr"}[aria-label^="databases, folder"]`, () => settled(ready))),
+      treeNamed("prod"),
+    );
+  return {
+    focus: null,
+    after: (ready) =>
+      grid
+        ? when<HTMLElement>('button[aria-label="Grid"]', (b) => (b.click(), when(".ht-grid", () => openProd(ready))))
+        : openProd(ready),
+  };
+}
+
+/** Runs `then` after `n` frames. */
+const frames = (n: number, then: () => void): void =>
+  void (n ? requestAnimationFrame(() => frames(n - 1, then)) : then());
+// ── Bug 1 guard (owner-fixes-1): the selected folder › right-click › Rename keeps its field open and focused once the
+// menu has closed. A quick click as a mouse gives it (press and release in one go); ready only if the field has focus.
+function renameFromMenu(): Scene {
+  const tap = (el: Element) => {
+    const at = { bubbles: true, cancelable: true, button: 0, pointerType: "mouse", isPrimary: true };
+    el.dispatchEvent(new PointerEvent("pointerdown", at));
+    el.dispatchEvent(new MouseEvent("mousedown", at));
+    el.dispatchEvent(new PointerEvent("pointerup", at));
+    el.dispatchEvent(new MouseEvent("mouseup", at));
+    (el as HTMLElement).click(); // why: a menu item is an HTMLElement; click() is the trusted path's last step
+  };
   return {
     focus: null,
     after: (ready) =>
       when<HTMLElement>(
         "[role=treeitem]",
-        (f) => (f.click(), when('[role=row][aria-label^="databases, folder"]', () => settled(ready))),
-        prod,
+        (f) => {
+          f.click();
+          f.focus();
+          rightClick(f);
+          when<HTMLElement>(
+            ".menu[data-open] [role=menuitem]",
+            (item) =>
+              frames(3, () => {
+                tap(item);
+                // Past the menu's close and its return of focus.
+                frames(10, () => {
+                  waiting("the Folder name field, focused, after the menu closed");
+                  const kept = () =>
+                    document.activeElement?.getAttribute("aria-label") === "Folder name" &&
+                    !document.querySelector(".menu[data-open]");
+                  if (kept()) settled(ready);
+                });
+              }),
+            text("Rename"),
+          );
+        },
+        treeNamed("lab"),
       ),
   };
 }
@@ -890,7 +941,8 @@ export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("keys-")) return keys(scene);
   if (scene.startsWith("clip-")) return clip(scene);
   if (scene === "hosts-long") return longName();
-  if (scene === "hosts-subfolders") return subfolders();
+  if (scene.startsWith("hosts-subfolders")) return subfolders(scene);
+  if (scene === "menu-rename-folder") return renameFromMenu();
   if (scene === "menu-term") return terminal(scene);
   if (scene.startsWith("menu-")) return menus(scene);
   if (scene.startsWith("ed-")) return editors(scene);

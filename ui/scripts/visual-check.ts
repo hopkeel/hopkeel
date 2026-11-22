@@ -56,6 +56,7 @@ const SCENES: [string, number, number, string?][] = [
   ["clip-refused", 1400, 820],
   ["hosts-long", 1400, 820],
   ["hosts-subfolders", 1400, 820],
+  ["hosts-subfolders-grid", 1400, 820],
   ["status-run", 1400, 820],
   ["status-keys", 1400, 820],
   ["docker-logs", 1400, 820],
@@ -92,6 +93,8 @@ const SCENES: [string, number, number, string?][] = [
   // Task M (A-09): a right-click's context menu on each kind of surface, at the pointer, on whole pixels.
   ["menu-host", 1400, 820],
   ["menu-folder", 1400, 820],
+  // Bug 1 guard: never ready unless Rename's field still has focus once the menu has closed.
+  ["menu-rename-folder", 1400, 820],
   ["menu-key", 1400, 820],
   ["menu-file", 1400, 820],
   ["menu-card", 1400, 820],
@@ -296,12 +299,7 @@ const ACCEPTED: [RegExp, string][] = [
   [/^WRAP: td\.mono\.ht-route /, "a route wraps at its hop separators when the flyover narrows the list"],
 ];
 /** Real findings another task owns: printed, not failing until that task lands; then delete the entry. */
-const EXPECTED: [RegExp, string][] = [
-  [
-    /^WRAP: td\.dim "Not detected yet" /,
-    "on main too: the host table's columns at prod's three-hop routes with the rail open (owner-fixes-1 concern)",
-  ],
-];
+const EXPECTED: [RegExp, string][] = [];
 
 /** The selftest fixture's must-fire and must-not-fire findings. */
 const MUST = [

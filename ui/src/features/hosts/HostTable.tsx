@@ -1,4 +1,4 @@
-import { useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import type { HostSummary } from "../../bindings";
 import { viaBackdrop } from "../../app/menus";
 import { copyText } from "../../app/clipboard";
@@ -41,6 +41,8 @@ type Props = {
   clip?: HostClipboard;
   /** The open folder's subfolders, as rows above the hosts (below This device). */
   folders?: SubFolders;
+  /** Focus the tab-stop row once mounted: the listing was opened from a folder row of the list before it. */
+  autoFocus?: boolean;
 };
 
 /** Marks drags that carry host rows; anything else (a file from the OS) is external. */
@@ -88,8 +90,24 @@ export function HostTable(p: Props) {
   const subs = p.folders?.list ?? [];
   const np = (p.local ? 1 : 0) + subs.length;
   const first = -np;
-  /** A row above the hosts is the tab stop when focused there, or (the first) when there is no host row. */
-  const preTab = (i: number) => (i === focus || (i === first && hosts.length === 0 && focus >= 0) ? 0 : -1);
+  // The tab stop, kept on a row that exists however the rows above the hosts or the hosts change.
+  const stop = Math.max(first, Math.min(focus, Math.max(hosts.length - 1, first)));
+  const preTab = (i: number) => (i === stop ? 0 : -1);
+  // A focused row that goes away (deleted, opened, filtered out) leaves focus on the page: it goes to the tab stop.
+  const refocus = useRef(!!p.autoFocus);
+  const keep = (which: "pre" | "rows", i: number) => (el: HTMLElement | null) => {
+    const list = which === "pre" ? pre : rows;
+    const was = list.current[i];
+    if (!el && was && was === document.activeElement) refocus.current = true;
+    list.current[i] = el;
+  };
+  useEffect(() => {
+    if (!refocus.current) return;
+    refocus.current = false;
+    // A row merely re-rendered keeps its focus; only a lost one is moved.
+    if (document.activeElement && document.activeElement !== document.body) return;
+    (stop < 0 ? pre.current[stop + np] : rows.current[stop])?.focus();
+  });
 
   // Drop selections that left the current listing (folder switch, filter, delete); adjusted during render.
   const key = hosts.map((h) => h.id).join();
@@ -188,9 +206,7 @@ export function HostTable(p: Props) {
   // The row is the grid's tab stop when focused there, or when there is no host row to hold it.
   const local = {
     tabIndex: preTab(first),
-    rowRef: (el: HTMLElement | null) => {
-      pre.current[0] = el;
-    },
+    rowRef: keep("pre", 0),
     onNavigate: (to: "first" | "last") => moveFocus(to === "first" ? first + 1 : hosts.length - 1),
   };
   const { folders } = p;
@@ -205,24 +221,21 @@ export function HostTable(p: Props) {
           folder={f}
           folders={folders}
           tabIndex={preTab(i)}
-          rowRef={(el) => {
-            pre.current[i + np] = el;
-          }}
+          rowRef={keep("pre", i + np)}
           onNavigate={(to) => moveFocus(to === "first" ? first : to === "last" ? hosts.length - 1 : i + to)}
+          onCurrent={() => setFocus(i)}
         />
       );
     });
   const rowProps = (h: HostSummary, i: number) => ({
     role: "row",
-    ref: (el: HTMLElement | null) => {
-      rows.current[i] = el;
-    },
+    ref: keep("rows", i),
     "aria-label": `${h.label}, ${route(h)}${conflicted.has(h.id) ? ", conflict waits" : ""}`,
     "data-host": h.id,
     "aria-selected": sel.has(h.id),
     // The rail's host when nothing is checked: drawn like a selected row.
     "aria-current": (!sel.size && current === h.id) || undefined,
-    tabIndex: i === focus ? 0 : -1,
+    tabIndex: i === stop ? 0 : -1,
     "data-cut": p.clip?.isCut({ host: h.id }) || undefined,
     "aria-description": p.clip?.isCut({ host: h.id }) ? CUT_DESC : undefined,
     draggable: true,
@@ -393,7 +406,7 @@ export function HostTable(p: Props) {
                   </span>
                 </td>
                 <td className="mono ht-route">{route(h)}</td>
-                <td className="dim">{osText(h)}</td>
+                <td className="dim ht-os">{osText(h)}</td>
                 <td>{tags(h)}</td>
                 <td className="ht-act">{actions(h)}</td>
               </tr>

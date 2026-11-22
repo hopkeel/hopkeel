@@ -156,6 +156,18 @@ it("a team host dropped on a personal folder makes no moveHost call and says why
   expect(commands.moveHost).not.toHaveBeenCalled();
 });
 
+it("a team vault's folder rows in the list take no drop, as its tree folders take none", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  fireEvent.click(await teamAll());
+  const row = await screen.findByRole("row", { name: /^team-db\b/ });
+  const target = await screen.findByRole("row", { name: /^prod, folder/ });
+  fireEvent.dragStart(row);
+  expect(fireEvent.dragOver(target)).toBe(true);
+  expect(target.className).not.toContain("drop-target");
+  fireEvent.drop(target);
+  expect(commands.moveHost).not.toHaveBeenCalled();
+});
+
 it("a same-vault drop still moves", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   const row = await screen.findByRole("row", { name: /^mine\b/ });
