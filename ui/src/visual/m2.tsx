@@ -51,7 +51,8 @@ function rightClick(el: Element, x?: number, y?: number) {
 }
 /** Opens a tool tab, retrying until the shell shows it (its opener mounts in an effect), as main.tsx's openSettings. */
 function tool(id: "tool:keychain" | "tool:run" | "tool:settings", then: () => void): void {
-  if (document.getElementById(`tab-${id}`)) return then();
+  // Selected, not only there: Keychain is a fixed tab, present before it is opened.
+  if (document.getElementById(`tab-${id}`)?.getAttribute("aria-selected") === "true") return then();
   useUi.getState().openTool(id);
   requestAnimationFrame(() => tool(id, then));
 }

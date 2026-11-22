@@ -2,7 +2,15 @@
 // M3RemoveVault, and the Hosts nav with a team section), checked by scripts/visual-check.ts. The mocked backend is
 // in ipc.ts (VS); each scene drives the real UI to the board's state and calls `ready`.
 import { requestEditor } from "../state/ui";
-import { openVault, type VaultSection } from "../features/vaults/store";
+import { openVault, showVault, type VaultSection } from "../features/vaults/store";
+import { useHosts } from "../state/hosts";
+
+/** Brings the team vault into view once the vault list has loaded, then runs `then`. */
+function teamInView(then: () => void): void {
+  if (!useHosts.getState().vaults.some((v) => v.id === "t1")) return void requestAnimationFrame(() => teamInView(then));
+  showVault("t1");
+  then();
+}
 import { onSyncEvent, useSync } from "../features/vaults/sync";
 import { useNotices } from "../features/notify/store";
 import { ACTIVITY_LINK } from "./reviewIpc";
@@ -124,7 +132,8 @@ function sync(scene: string): Scene {
   if (scene === "sync-menu-row")
     return foot((ready) => when(".v-foot .v-sr", (el) => (rightClick(el), done("[role=menu]")(ready)), ROW));
   if (scene === "sync-menu-heading")
-    return foot((ready) => when(".tree-vault", (el) => (rightClick(el), done("[role=menu]")(ready))));
+    // One vault in view (owner R1): the team's heading shows once the team vault is open.
+    return foot((ready) => teamInView(() => when(".tree-vault", (el) => (rightClick(el), done("[role=menu]")(ready)))));
   if (scene === "sync-confirm-push")
     return foot((ready) =>
       click(".v-foot .v-lb", "What now?", () =>
@@ -508,14 +517,13 @@ export function vaultScene(scene: string): Scene | null {
   if (scene === "hosts-team")
     return {
       focus: null,
-      // The team section's "All hosts" is the second one in the tree (personal first).
-      after: (ready) => {
-        const alls = () => [...document.querySelectorAll<HTMLElement>("[role=treeitem]")].filter(text("All hosts"));
-        if (alls().length < 2)
-          return void (waiting("team All hosts"), requestAnimationFrame(() => vaultScene(scene)?.after?.(ready)));
-        alls()[1]?.click();
-        settled(ready);
-      },
+      // One vault in view (owner R1): the team vault opens from the vault tab; its "All hosts" is the tree's only one.
+      after: (ready) =>
+        teamInView(() =>
+          when<HTMLElement>(".tree-vault", () =>
+            when<HTMLElement>("[role=treeitem]", (el) => (el.click(), settled(ready)), text("All hosts")),
+          ),
+        ),
     };
   if (scene.startsWith("review-")) return review(scene);
   if (scene.startsWith("summary-")) return summary(scene);

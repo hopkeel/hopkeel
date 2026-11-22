@@ -7,13 +7,16 @@ import { useOpenVaultId } from "../features/vaults/VaultMenu";
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
 import { setSetting, tabOrder, useSettings } from "../state/tabs";
-import { Icon } from "./icons";
-import { useMenu } from "./menus";
+import { Icon, IconButton } from "./icons";
+import { CLOSE_KEY } from "./platform";
+import { useMenu, viaBackdrop } from "./menus";
 import { MARK_LABEL, rowMark, statusWords, useUnseen, type Mark } from "./sessionMarks";
 import { STATUS_LABEL } from "./tabInfo";
 import { useSessionView } from "./tabView";
 
-type ListProps = { active: string; onActivate: (id: string) => void; full: boolean };
+/** What a session row does besides selecting: close (×, middle-click) and its tab menu (right-click, the keys). */
+export type RowActs = { onClose: (id: string) => void; onMenu: (id: string, byKey?: boolean) => void };
+type ListProps = { active: string; onActivate: (id: string) => void; full: boolean; acts: RowActs };
 
 /** Each tab's vault (its first session's saved host; local and quick sessions are the personal vault's). */
 function useTabVaults(ids: readonly string[]) {
@@ -34,7 +37,7 @@ function useTabVaults(ids: readonly string[]) {
 
 /** The "Sessions" heading with its options, then the session rows: in opening order, or grouped by vault (the open
  * vault first, then the rest in vault order), each group foldable under a heading in its colour. */
-export function SessionList({ active, onActivate, full }: Readonly<ListProps>) {
+export function SessionList({ active, onActivate, full, acts }: Readonly<ListProps>) {
   const ids = useSessions(useShallow((s) => tabOrder(s.sessions)));
   const group = useSettings((s) => s.groupByVault);
   const vaultOf = useTabVaults(ids);
@@ -43,7 +46,9 @@ export function SessionList({ active, onActivate, full }: Readonly<ListProps>) {
   const open = useOpenVaultId();
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const rows = (xs: readonly string[]) =>
-    xs.map((id) => <SessionRow key={id} id={id} active={active === id} onActivate={onActivate} full={full} />);
+    xs.map((id) => (
+      <SessionRow key={id} id={id} active={active === id} onActivate={onActivate} full={full} acts={acts} />
+    ));
   const order = [...vaults].sort((a, b) => Number(b.id === open) - Number(a.id === open));
   return (
     <div className="lb-sessions">
@@ -105,11 +110,13 @@ function SessionRow({
   active,
   onActivate,
   full,
+  acts,
 }: {
   id: string;
   active: boolean;
   onActivate: (id: string) => void;
   full: boolean;
+  acts: RowActs;
 }) {
   const v = useSessionView(id, active);
   const unseen = useUnseen((s) => s.tabs.includes(id));
@@ -118,7 +125,26 @@ function SessionRow({
   const words = statusWords(v);
   const name = [v.name, mark && MARK_LABEL[mark].toLowerCase()].filter(Boolean).join(", ");
   return (
-    <Row id={id} label={name} active={active} onActivate={onActivate} className="lb-srow">
+    <Row
+      id={id}
+      label={name}
+      active={active}
+      onActivate={onActivate}
+      className="lb-srow"
+      onAux={() => !v.pinned && acts.onClose(id)}
+      onMenu={() => acts.onMenu(id)}
+      close={
+        v.pinned ? undefined : (
+          <IconButton
+            icon="close"
+            label={`Close ${v.label}`}
+            shortcut={CLOSE_KEY}
+            className="lb-x"
+            onClick={() => acts.onClose(id)}
+          />
+        )
+      }
+    >
       {full ? (
         <span className="lb-os vault-ink" style={vaultInk(v.colour)} aria-hidden="true">
           <OsGlyph glyph={v.glyph} />
@@ -207,23 +233,39 @@ export function Row(p: {
   onActivate: (id: string) => void;
   className: string;
   children: ReactNode;
+  /** Session rows: middle-click closes, right-click opens the tab menu, and the × beside the row. */
+  onAux?: () => void;
+  onMenu?: () => void;
+  close?: ReactNode;
 }) {
   return (
-    <button
-      type="button"
-      role="tab"
-      id={`tab-${p.id}`}
-      data-tab={p.id}
-      aria-selected={p.active}
-      aria-controls={`panel-${p.id}`}
-      aria-label={p.label}
-      title={p.label}
-      tabIndex={p.active ? 0 : -1}
-      className={`lb-row ${p.className}`}
-      data-active={p.active || undefined}
-      onClick={() => p.onActivate(p.id)}
-    >
-      {p.children}
-    </button>
+    <span className="lb-wrap">
+      <button
+        type="button"
+        role="tab"
+        id={`tab-${p.id}`}
+        data-tab={p.id}
+        aria-selected={p.active}
+        aria-controls={`panel-${p.id}`}
+        aria-label={p.label}
+        title={p.label}
+        tabIndex={p.active ? 0 : -1}
+        className={`lb-row ${p.className}`}
+        data-active={p.active || undefined}
+        onClick={() => p.onActivate(p.id)}
+        onAuxClick={(e) => {
+          if (e.button === 1) p.onAux?.();
+        }}
+        onContextMenu={(e) => {
+          if (viaBackdrop(e)) return;
+          // Hosts and Keychain have no menu, nor the browser's.
+          e.preventDefault();
+          p.onMenu?.();
+        }}
+      >
+        {p.children}
+      </button>
+      {p.close}
+    </span>
   );
 }

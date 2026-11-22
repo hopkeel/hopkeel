@@ -102,7 +102,7 @@ export function ownerScene(scene: string): Scene | null {
         ended();
         showVault("t1");
         if (scene === "owner-vault-menu")
-          return when<HTMLElement>(".vault-tab", (b) => {
+          return when<HTMLElement>(".vault-switch", (b) => {
             b.click();
             when(".vault-menu", () => settled(ready));
           });
@@ -113,7 +113,7 @@ export function ownerScene(scene: string): Scene | null {
             s.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, ...at }));
             when(".menu[data-open]", () => settled(ready));
           });
-        when(left ? ".lbar" : ".vault-tab", () => settled(ready));
+        when(left ? ".lbar" : ".vault-switch", () => settled(ready));
       }),
   };
 }

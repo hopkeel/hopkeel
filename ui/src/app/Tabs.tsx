@@ -168,11 +168,11 @@ export function Tabs({
   return (
     // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- a right-click on the strip's empty area is a pointer shortcut; the palette has "Move tabs to the left" (A-09)
     <div className="tabstrip" ref={strip} data-tauri-drag-region onContextMenu={stripMenu.onContextMenu}>
-      <VaultMenu className="vault-tab" />
+      <VaultMenu className="vault-switch" />
       {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- roving tabindex: each tab is focusable, the tablist itself is not (APG tabs) */}
       <div className="tablist" role="tablist" aria-label="Tabs" ref={list} onKeyDown={onKey}>
-        <Tab {...common(HOSTS)} onClose={undefined} label="Hosts" lead={<HomeIcon />} />
-        <Tab {...common(KEYCHAIN)} onClose={undefined} label="Keychain" lead={toolIcon(KEYCHAIN)} />
+        <Tab {...common(HOSTS)} onClose={undefined} label="Hosts" name="Hosts" lead={<HomeIcon />} />
+        <Tab {...common(KEYCHAIN)} onClose={undefined} label="Keychain" name="Keychain" lead={toolIcon(KEYCHAIN)} />
         {pinned.map(session)}
         {lastPinned && <span className="tab-divider" aria-hidden="true" data-over={over(lastPinned) || undefined} />}
         {tools.map((id) => (
@@ -266,6 +266,8 @@ function Tab({
         aria-selected={active}
         aria-controls={`panel-${id}`}
         aria-label={name}
+        // Hosts and Keychain go icon-only in a narrow window (tabbar.css): their tooltip names them.
+        title={isFixedTab(id) ? face.label : undefined}
         aria-describedby={describedBy}
         // oxlint-disable-next-line jsx-a11y/role-supports-aria-props -- ARIA 1.3 aria-description (ruling P23); the rule's table predates it
         aria-description={face.attention ? "Waiting for your answer" : undefined}

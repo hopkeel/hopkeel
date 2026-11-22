@@ -318,7 +318,7 @@ const ready = () => {
 };
 // The Shell registers its editor opener in an effect, which can run after the tab first paints: retry until it opens.
 const openIdentity = () => {
-  if (document.getElementById("tab-tool:keychain")) return ready();
+  if (document.getElementById("tab-tool:keychain")?.getAttribute("aria-selected") === "true") return ready();
   openEditor("identity");
   requestAnimationFrame(openIdentity);
 };

@@ -29,7 +29,9 @@ export function useStripMenu(onNew?: () => void) {
   return {
     /** Only the empty area: tabs, rows and buttons keep their own menus (or none). */
     onContextMenu: (e: MouseEvent<HTMLElement>) => {
-      if (e.target instanceof Element && e.target.closest('button, [role="tab"], [role="separator"], a, input')) return;
+      // Tabs and rows open their own menu; any other control has none, and never the browser's (A-09).
+      if (e.target instanceof Element && e.target.closest('[role="tab"]')) return;
+      if (e.target instanceof Element && e.target.closest('button, [role="separator"]')) return e.preventDefault();
       m.onContextMenu()(e);
     },
     menu: <ItemMenu m={m} items={items} menuLabel="Tab bar" />,

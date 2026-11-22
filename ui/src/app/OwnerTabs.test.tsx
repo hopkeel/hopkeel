@@ -328,3 +328,26 @@ it("reopen_closed_tab_brings_the_last_one_back_and_only_shows_when_there_is_one"
   expect(screen.getByRole("tab", { name: /mine/ })).toHaveAttribute("aria-selected", "true");
   expect(useClosedTabs.getState().tabs).toHaveLength(0);
 });
+
+it("left_rows_close_by_x_and_middle_click_and_open_the_tab_menu", async () => {
+  setSetting({ tabMode: "left" });
+  const a = openUp("h1", "alpha");
+  openUp("h1", "bravo");
+  render(<Shell />);
+  const { bar } = leftBar();
+  // Right-click: the same tab menu as the top strip, never the browser's.
+  const ev = fireEvent.contextMenu(within(bar).getByRole("tab", { name: /alpha/ }));
+  expect(ev).toBe(false);
+  expect(await screen.findByRole("menu", { name: "Tab actions" })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("menuitem", { name: "Pin tab" }));
+  expect(st().sessions[a]?.pinned).toBe(true);
+  // A pinned row has no ×; the other closes by its × …
+  expect(within(bar).queryByRole("button", { name: "Close alpha" })).toBeNull();
+  await userEvent.click(within(bar).getByRole("button", { name: "Close bravo" }));
+  expect(within(bar).queryByRole("tab", { name: /bravo/ })).toBeNull();
+  // … and middle-click leaves a pinned row open.
+  fireEvent(within(bar).getByRole("tab", { name: /alpha/ }), new MouseEvent("auxclick", { button: 1, bubbles: true }));
+  expect(within(bar).getByRole("tab", { name: /alpha/ })).toBeInTheDocument();
+  // A right-click on another control in the bar opens nothing, the browser's menu included.
+  expect(fireEvent.contextMenu(within(bar).getByRole("button", { name: "New tab" }))).toBe(false);
+});

@@ -77,7 +77,7 @@ export function useTabOverflow(order: readonly string[], active: string) {
       if (div && lastPinned && widths[lastPinned]) widths[lastPinned] += div.offsetWidth + 12 + GAP;
       const add = el.querySelector<HTMLElement>(".new-tab");
       // The vault tab leads the strip and never collapses: its width (it follows the vault's name) is not the tabs'.
-      const vault = el.querySelector<HTMLElement>(".vault-tab");
+      const vault = el.querySelector<HTMLElement>(".vault-switch");
       const room =
         el.clientWidth -
         (add ? add.offsetWidth + marginLeft(add) : 0) -
@@ -96,12 +96,12 @@ export function useTabOverflow(order: readonly string[], active: string) {
     // Tabs opened, closed, pinned, renamed or moved into "+N", and "+N"'s count: observe the new boxes (observing one
     // twice is a no-op) and measure again.
     const watch = () => {
-      el.querySelectorAll(".tab-wrap, .tov, .vault-tab").forEach((w) => ro.observe(w));
+      el.querySelectorAll(".tab-wrap, .tov, .vault-switch").forEach((w) => ro.observe(w));
       schedule();
     };
     const mo = new MutationObserver(watch);
     mo.observe(el, { childList: true, subtree: true, characterData: true, attributeFilter: ["data-over"] });
-    el.querySelectorAll(".tab-wrap, .tov, .vault-tab").forEach((w) => ro.observe(w));
+    el.querySelectorAll(".tab-wrap, .tov, .vault-switch").forEach((w) => ro.observe(w));
     measure();
     return () => {
       mo.disconnect();

@@ -184,8 +184,9 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       } else if (isRailShortcut(e)) {
         e.preventDefault();
         toggleRail();
-      } else if (isBarShortcut(e)) {
-        // Only the left bar collapses; swallowed either way. Never under a modal, an open menu or in the flyover.
+      } else if (isBarShortcut(e) && useSettings.getState().tabMode === "left") {
+        // Only the left bar collapses (on top the key is left to the shell). Never under a modal, an open menu or in
+        // the flyover; swallowed either way.
         e.preventDefault();
         if (document.querySelector(`${OPEN_DIALOG}, ${OPEN_MENU}`) || inFlyover(e)) return;
         runCommand("tabs.collapse");
@@ -219,7 +220,9 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       </TitleBar>
       <div className="work">
         {/* Before the panels in one fixed place, so switching modes never remounts a session's view (R-19). */}
-        {mode === "left" && <LeftBar active={current} onActivate={activateTab} onNew={onOpenPalette} />}
+        {mode === "left" && (
+          <LeftBar active={current} onActivate={activateTab} onClose={closeTab} onNew={onOpenPalette} />
+        )}
         <div className="panels">
           <div
             role="tabpanel"

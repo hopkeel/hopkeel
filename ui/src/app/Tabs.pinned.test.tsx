@@ -195,8 +195,8 @@ it("Shell restores saved tabs once the host list has loaded, idle and pinned fir
   expect(tabNames()).toEqual(["hosts", "tool:keychain"]);
   act(() => useHosts.setState({ loaded: true }));
   expect(screen.getAllByRole("tab").map((t) => t.getAttribute("aria-label"))).toEqual([
-    null,
-    null,
+    "Hosts",
+    "Keychain",
     "Pinned Not connected (restored) y@two",
     "Not connected (restored) x@one",
   ]);

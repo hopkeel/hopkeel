@@ -2,7 +2,7 @@
    rows, chips and the search pill separate by fill, spacing and weight; only floating overlays take a shadow. */
 
 /* The vault tab: the strip's first item, a colour dot, the open vault's name and a chevron. It never collapses. */
-.vault-tab {
+.vault-switch {
   display: flex;
   align-items: center;
   align-self: center;
@@ -19,15 +19,23 @@
   white-space: nowrap;
   cursor: pointer;
 }
-.vault-tab:hover,
-.vault-tab[data-popup-open] {
+.vault-switch:hover,
+.vault-switch[data-popup-open] {
   background: var(--surface);
 }
-.vault-tab .icon {
+.vault-switch .icon {
   color: var(--text-dim);
 }
-.vault-tab:focus-visible {
+.vault-switch:focus-visible {
   outline-offset: -2px;
+}
+/* A narrower window (board "Change the tab mode"): the vault tab keeps its dot and chevron, Hosts and Keychain their
+   icons (each keeps its name: aria-label and tooltip), so session tabs keep room. */
+@media (max-width: 1099px) {
+  .vault-switch .vault-name,
+  .tab-wrap:has(> [data-tab="hosts"], > [data-tab="tool:keychain"]) .tab-name {
+    display: none;
+  }
 }
 /* A vault's colour (`--vault`, set inline from the device's map): the pastel as is on dark; on light, darkened so the
    icon or dot keeps 3:1 against the ground. */
@@ -37,6 +45,10 @@
 :root[data-theme="light"],
 [data-term-scheme="light"] {
   --vault-mix: 55%;
+}
+/* A dark terminal's tab inside the light app keeps the pastel. */
+[data-term-scheme="dark"] {
+  --vault-mix: 100%;
 }
 .vault-ink {
   color: color-mix(in srgb, var(--vault) var(--vault-mix), #000);
@@ -193,6 +205,29 @@
 .lb-srow .lb-name {
   color: var(--text);
 }
+/* A session row and its close: × shows on hover, focus and the active row (as the top tabs), over the mark. */
+.lb-wrap {
+  position: relative;
+  display: flex;
+}
+.lb-x {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  transform: translateY(-50%);
+  visibility: hidden;
+}
+.lb-wrap:is(:hover, :focus-within) .lb-x,
+.lb-wrap:has(.lb-row[data-active]) .lb-x {
+  visibility: visible;
+}
+.lb-wrap:is(:hover, :focus-within) .lb-mark,
+.lb-wrap:has(.lb-row[data-active]) .lb-mark {
+  visibility: hidden;
+}
+.lbar[data-collapsed] .lb-x {
+  display: none;
+}
 /* The env tag in a row: its colour and weight, no outline (owner: no outlined chips). */
 .lb-name .env {
   padding: 0;
@@ -295,6 +330,9 @@
   left: 27px;
   top: 18px;
 }
+.lbar[data-collapsed] .lb-wrap .lb-mark {
+  visibility: visible;
+}
 .lbar[data-collapsed] .lb-mark .icon {
   width: 10px;
   height: 10px;
@@ -330,9 +368,12 @@
 /* Left mode's title bar: the mark in the bar's icon column, the search centred over the terminal area. */
 .titlebar[data-lead] {
   align-items: center;
+}
+/* macOS keeps its 70 px for the traffic lights; the mark then sits after them. */
+.titlebar[data-lead]:not([data-mac]) {
   padding-left: 0;
 }
-.titlebar[data-lead] > .mark {
+.titlebar[data-lead]:not([data-mac]) > .mark {
   justify-content: flex-start;
   width: var(--lead);
   padding-left: 15px;

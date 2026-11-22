@@ -20,7 +20,7 @@ import {
   isNextTabShortcut,
   isPaletteShortcut,
 } from "../../app/Tabs";
-import { isBrowseFilesShortcut, isNewHostShortcut, isSettingsShortcut } from "../../app/shortcuts";
+import { isBarShortcut, isBrowseFilesShortcut, isNewHostShortcut, isSettingsShortcut } from "../../app/shortcuts";
 import { useHosts } from "../../state/hosts";
 import { useRailShown } from "../../state/ui";
 import {
@@ -154,7 +154,9 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
           isNextTabShortcut(e) ||
           isNewHostShortcut(e) ||
           isSettingsShortcut(e) ||
-          isBrowseFilesShortcut(e)
+          isBrowseFilesShortcut(e) ||
+          // Only while the tabs are on the left: on top the key is the shell's.
+          (isBarShortcut(e) && useSettings.getState().tabMode === "left")
         )
           return false; // let the app handle it
         // Alt+arrow moves to the next pane of a split tab, unless a full-screen program (alternate screen) has the keys.
