@@ -25,10 +25,12 @@ export type TabFaceProps = {
   broadcast?: boolean;
   /** A background tab waits on the user (P23: a transfer conflict): an amber dot and a description. */
   attention?: boolean;
+  /** A pane of the tab is saving its output (P96): "Saving" after the name. */
+  saving?: boolean;
 };
 
 /** Lead mark, label, program, env tag and the Broadcast / attention marks: the inside of a tab. */
-export function TabFace({ label, program, lead, env, broadcast, attention }: Readonly<TabFaceProps>) {
+export function TabFace({ label, program, lead, env, broadcast, attention, saving }: Readonly<TabFaceProps>) {
   return (
     <>
       {lead}
@@ -40,6 +42,7 @@ export function TabFace({ label, program, lead, env, broadcast, attention }: Rea
         </span>
       )}
       {broadcast && <span className="env tab-bc">Broadcast</span>}
+      {saving && <span className="tab-sv">Saving</span>}
       {attention && <span className="tab-attn" aria-hidden="true" />}
     </>
   );
@@ -71,6 +74,7 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
   const sid = useFocused(id) ?? id;
   const s = useSessions((x) => x.sessions[sid]);
   const pinned = useSessions((x) => isTabPinned(x.sessions, id));
+  const saving = useSessions((x) => Object.values(x.sessions).some((y) => y.tab === id && !!y.saving));
   const broadcast = useBroadcast(id).length > 0;
   const waiting = useFiles((x) => conflictCount(x.rows, id) > 0);
   const program = useProgramTitle(sid);
@@ -111,6 +115,7 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
     ),
     env,
     broadcast,
+    saving,
     status: st,
     glyph,
     osText,
@@ -122,8 +127,10 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
       osText || program
         ? [pinned && "Pinned", s.title, program, osText, state.toLowerCase(), env].filter(Boolean).join(", ") +
           (broadcast ? ", broadcast on" : "") +
+          (saving ? ", saving output" : "") +
           (unverified ? ", unverified change waiting" : "")
         : [pinned && "Pinned", state, s.title, env, broadcast && "Broadcast"].filter(Boolean).join(" ") +
+          (saving ? ", saving output" : "") +
           (unverified ? ", unverified change waiting" : ""),
   };
 }

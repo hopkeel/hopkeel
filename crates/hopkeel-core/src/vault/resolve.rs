@@ -14,6 +14,7 @@ pub struct ResolvedHost {
     pub proxy: Option<Proxy>,
     /// Merged per name, root first, the host last; sealed values are still sealed.
     pub env: BTreeMap<String, EnvValue>,
+    /// Host, then the nearest folder that sets one; `no_startup_snippet` stops the walk.
     pub startup_snippet: Option<EntityId>,
     /// Nearest-wins as a whole; fields are not merged.
     pub terminal: Option<TerminalPrefs>,
@@ -136,9 +137,15 @@ impl Vault {
             .chain(chain.iter().rev().map(|s| (&s.proxy, s.no_proxy)))
             .find(|(p, n)| p.is_some() || *n)
             .and_then(|(p, _)| p.clone());
-        let startup_snippet = host
-            .startup_snippet
-            .or_else(|| chain.iter().rev().find_map(|s| s.startup_snippet));
+        let startup_snippet = std::iter::once((host.startup_snippet, host.no_startup_snippet))
+            .chain(
+                chain
+                    .iter()
+                    .rev()
+                    .map(|s| (s.startup_snippet, s.no_startup_snippet)),
+            )
+            .find(|(s, n)| s.is_some() || *n)
+            .and_then(|(s, _)| s);
         if let Some(s) = startup_snippet.filter(|s| self.snippet(*s).is_none()) {
             return Err(dangling(s));
         }

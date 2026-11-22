@@ -8,7 +8,7 @@ import { useSettings } from "../../state/tabs";
 import { useHosts } from "../../state/hosts";
 import { rememberOs } from "../os/osCache";
 import { isUserInput, registerWriter, sendInput } from "../panes/panes";
-import { runStartup, writeText } from "../snippets/run";
+import { dropAsk, runStartup, writeText } from "../snippets/run";
 import { dismissAttempt } from "../prompts/dismiss";
 import { createFrameBatcher } from "./frameBatcher";
 
@@ -45,7 +45,8 @@ export function useSession(tabId: string, term: Terminal | null) {
     // for that attempt: a snippet without a newline (or one waiting on its fill dialog) would land in the same line or
     // inside the container's shell.
     const initial = session.initialInput;
-    // The host's startup snippet runs once per attempt, after the shell's first output (quick and local have none).
+    // The host's Run on connect snippet (resolved: its own, else the nearest folder's) runs once per attempt, after the
+    // shell's first output (quick and local have none).
     const startup =
       target.hostId && !initial ? useHosts.getState().hosts.find((h) => h.id === target.hostId)?.startup_snippet : null;
     let sawOutput = false;
@@ -56,7 +57,7 @@ export function useSession(tabId: string, term: Terminal | null) {
       const id = backendId;
       const live = () => !disposed;
       void (async () => {
-        if (startup) await runStartup(startup, id, live);
+        if (startup) await runStartup(startup, id, tabId, live);
         if (!initial || !live()) return;
         useSessions.getState().clearInitialInput(tabId);
         await writeText(id, initial);
@@ -128,6 +129,8 @@ export function useSession(tabId: string, term: Terminal | null) {
 
     return () => {
       disposed = true;
+      // A Run on connect still asking belongs to this attempt.
+      dropAsk(tabId);
       unregister();
       clearTimeout(timer);
       subs.forEach((s) => s.dispose());

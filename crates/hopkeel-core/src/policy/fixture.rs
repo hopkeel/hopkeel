@@ -69,6 +69,7 @@ fn host(slug: &str, hostname: &str) -> Host {
         agent_forward: None,
         proxy: None,
         no_proxy: false,
+        no_startup_snippet: false,
     }
 }
 

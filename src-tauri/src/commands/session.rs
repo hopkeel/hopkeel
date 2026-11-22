@@ -68,6 +68,8 @@ pub enum SessionEvent {
     Foreground {
         name: Option<String>,
     },
+    /// Save output stopped on its own (a write failed); the text says why.
+    SaveStopped(String),
 }
 
 /// Why a session's connection ended (never secret).
@@ -147,6 +149,49 @@ impl From<ChainProgress> for ChainProgressDto {
 }
 
 pub type Sink<T> = Arc<dyn Fn(T) + Send + Sync>;
+
+/// A running Save output (P96): the pump sends each output chunk, a thread strips it to plain text
+/// and writes it. Only the output stream is fed, never what is typed, so text typed at a
+/// hidden-echo prompt is never written. Dropping it (Stop, or the session going) ends the thread.
+pub struct OutputSave {
+    tx: std::sync::mpsc::Sender<Vec<u8>>,
+    done: std::thread::JoinHandle<()>,
+}
+
+pub type SaveSlot = Arc<Mutex<Option<OutputSave>>>;
+
+impl OutputSave {
+    fn start(mut file: std::fs::File, on_event: Sink<SessionEvent>) -> Result<Self> {
+        // shortcut: an unbounded queue; output is already capped by the credit gate (HIGH_WATER
+        // unacked) and a local disk outpaces a shell. Bound it if saves ever go to slow storage.
+        let (tx, rx) = std::sync::mpsc::channel::<Vec<u8>>();
+        let done = std::thread::Builder::new()
+            .name("output-save".into())
+            .spawn(move || {
+                use std::io::Write as _;
+                let (mut plain, mut out) = (hopkeel_core::plain_text::PlainText::default(), vec![]);
+                for chunk in rx {
+                    out.clear();
+                    plain.feed(&chunk, &mut out);
+                    if let Err(e) = file.write_all(&out) {
+                        on_event(SessionEvent::SaveStopped(format!(
+                            "Saving output stopped: {e}"
+                        )));
+                        return;
+                    }
+                }
+            })
+            .map_err(|e| AppError::new("Internal", e.to_string()))?;
+        Ok(Self { tx, done })
+    }
+
+    /// Stops feeding it and waits until everything sent is written.
+    async fn finish(self) {
+        drop(self.tx);
+        let done = self.done;
+        let _ = tokio::task::spawn_blocking(move || done.join()).await;
+    }
+}
 
 /// Terminal output sent as a raw IPC body: the UI's channel receives an `ArrayBuffer`
 /// (read it with `new Uint8Array(buf)`), not a JSON number array.
@@ -794,6 +839,17 @@ impl AppState {
         let events_sink = on_event.clone();
         let credit = Arc::new(Credit::new());
         let c = credit.clone();
+        let save: SaveSlot = Arc::default();
+        let on_data: Sink<Vec<u8>> = {
+            let save = save.clone();
+            Arc::new(move |b: Vec<u8>| {
+                if let Some(s) = guard(&save).as_ref() {
+                    // A failed send means the writer stopped; it said why with SaveStopped.
+                    let _ = s.tx.send(b.clone());
+                }
+                on_data(b);
+            })
+        };
         let pump = tokio::spawn(async move {
             forward(events, c, on_data, on_event, probe).await;
             // Drops the session's shell (an SSH session's Arc<Connection>, letting the pool evict it).
@@ -809,6 +865,7 @@ impl AppState {
                 on_event: events_sink,
                 credit,
                 host,
+                save,
             },
         );
         Ok(id)
@@ -837,6 +894,47 @@ impl AppState {
 
     pub async fn session_resize(&self, id: String, cols: u16, rows: u16) -> Result<()> {
         self.session_shell(&id)?.resize(cols, rows).await
+    }
+
+    /// Save output (P96): writes session `id`'s output from now on, as plain text, to `path` (a file
+    /// the user picked; created or replaced), until `stop_output_save` or the session ends. A save
+    /// already running for it stops first.
+    pub async fn start_output_save(self: &Arc<Self>, id: String, path: String) -> Result<()> {
+        let path = std::path::PathBuf::from(path);
+        if !path.is_absolute() || path.file_name().is_none() {
+            return Err(AppError::invalid("choose a file to save the output to"));
+        }
+        let (slot, on_event) = {
+            let sessions = guard(&self.sessions);
+            let s = sessions
+                .get(&id)
+                .ok_or_else(|| AppError::not_found("session"))?;
+            (s.save.clone(), s.on_event.clone())
+        };
+        let file = blocking(self, move |_| {
+            std::fs::File::create(&path).map_err(|e| {
+                AppError::new("Io", format!("could not create {}: {e}", path.display()))
+            })
+        })
+        .await?;
+        let old = guard(&slot).replace(OutputSave::start(file, on_event)?);
+        if let Some(old) = old {
+            old.finish().await;
+        }
+        Ok(())
+    }
+
+    /// Stops session `id`'s Save output once everything received so far is written.
+    pub async fn stop_output_save(&self, id: String) -> Result<()> {
+        let slot = guard(&self.sessions)
+            .get(&id)
+            .map(|s| s.save.clone())
+            .ok_or_else(|| AppError::not_found("session"))?;
+        let save = guard(&slot)
+            .take()
+            .ok_or_else(|| AppError::not_found("this session is not saving its output"))?;
+        save.finish().await;
+        Ok(())
     }
 
     /// Ends the session at once and delivers `Closed(None)`; its connection is released.
@@ -983,6 +1081,23 @@ pub async fn session_ack(state: State<'_, Arc<AppState>>, id: String, bytes: u32
 #[specta::specta]
 pub async fn session_close(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
     state.session_close(id).await
+}
+
+/// Save output: from now on session `id`'s output goes to `path` as plain text (P96).
+#[tauri::command]
+#[specta::specta]
+pub async fn start_output_save(
+    state: State<'_, Arc<AppState>>,
+    id: String,
+    path: String,
+) -> Result<()> {
+    state.inner().start_output_save(id, path).await
+}
+
+#[tauri::command]
+#[specta::specta]
+pub async fn stop_output_save(state: State<'_, Arc<AppState>>, id: String) -> Result<()> {
+    state.stop_output_save(id).await
 }
 
 #[cfg(test)]
@@ -1158,7 +1273,7 @@ pub(crate) mod tests {
         if !live() {
             return;
         }
-        let (_d, s) = unlocked().await;
+        let (d, s) = unlocked().await;
         let s = Arc::new(s);
         let vid = s
             .with(|u| Ok(u.vaults.personal().id().to_string()))
@@ -1190,6 +1305,7 @@ pub(crate) mod tests {
                 no_identity: false,
                 proxy: None,
                 no_proxy: false,
+                no_startup_snippet: false,
                 jump: None,
                 env: Default::default(),
                 startup_snippet: None,
@@ -1275,6 +1391,16 @@ pub(crate) mod tests {
             String::from_utf8_lossy(&data.lock().unwrap()).contains("hi\r\n")
         })
         .await;
+        // P96 over SSH: the saved output holds what the server sent, never the typed password.
+        let file = d.path().join("ssh-out.txt");
+        s.start_output_save(id.clone(), file.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        type_at_hidden_prompt(&s, &id, &data, b"hunter2-over-ssh\n").await;
+        s.stop_output_save(id.clone()).await.unwrap();
+        let saved = std::fs::read_to_string(&file).unwrap();
+        assert!(saved.contains("got-42"), "{saved:?}");
+        assert!(!saved.contains("hunter2"), "a typed password was saved");
         s.session_close(id.clone()).await.unwrap();
         until("Closed", || {
             events
@@ -1285,6 +1411,88 @@ pub(crate) mod tests {
         })
         .await;
         until("session removed", || guard(&s.sessions).is_empty()).await;
+    }
+
+    /// Types `secret` at a hidden-echo prompt in session `id` once the shell has turned echo off,
+    /// then waits for the shell to answer: the typed text never shows in the output.
+    async fn type_at_hidden_prompt(
+        s: &Arc<AppState>,
+        id: &str,
+        data: &Arc<std::sync::Mutex<Vec<u8>>>,
+        secret: &[u8],
+    ) {
+        let text = || String::from_utf8_lossy(&data.lock().unwrap()).into_owned();
+        // The markers are computed by the shell, so the echoed command line never matches them.
+        s.session_write(
+            id.into(),
+            b"stty -echo; echo ready-$((1+1)); read x; stty echo; echo got-$((6*7))\n".to_vec(),
+        )
+        .await
+        .unwrap();
+        until("echo off", || text().contains("ready-2")).await;
+        s.session_write(id.into(), secret.to_vec()).await.unwrap();
+        until("answer", || text().contains("got-42")).await;
+    }
+
+    /// P96: Save output writes the output stream as plain text, never what is typed at a password
+    /// prompt; Stop ends it at once, and closing the tab ends it too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn saved_output_is_plain_text_and_stops_on_close() {
+        let (d, s) = unlocked().await;
+        let s = Arc::new(s);
+        let (id, (data, ..)) = crate::commands::local::tests::open(&s, &[], None).await;
+        let file = d.path().join("out.txt");
+        let saved = || std::fs::read_to_string(&file).unwrap_or_default();
+        let out = || String::from_utf8_lossy(&data.lock().unwrap()).into_owned();
+        for bad in ["relative.txt", ""] {
+            let e = s.start_output_save(id.clone(), bad.into()).await;
+            assert_eq!(e.unwrap_err().kind, "InvalidInput", "{bad:?}");
+        }
+        s.start_output_save(id.clone(), file.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        s.session_write(
+            id.clone(),
+            b"printf '\\033[31mred\\033[0m-%s\\n' $((3*3))\n".to_vec(),
+        )
+        .await
+        .unwrap();
+        until("saved red", || saved().contains("red-9\n")).await;
+        type_at_hidden_prompt(&s, &id, &data, b"hunter2-typed\n").await;
+        s.stop_output_save(id.clone()).await.unwrap();
+        let text = saved();
+        assert!(text.contains("got-42"), "{text:?}");
+        assert!(!text.contains("hunter2"), "a typed password was saved");
+        assert!(!text.contains('\u{1b}') && !text.contains('\r'), "{text:?}");
+        // Stopped: later output reaches the terminal, not the file.
+        s.session_write(id.clone(), b"echo after-$((2+2))\n".to_vec())
+            .await
+            .unwrap();
+        until("after", || out().contains("after-4")).await;
+        assert!(!saved().contains("after-4"));
+        assert_eq!(
+            s.stop_output_save(id.clone()).await.unwrap_err().kind,
+            "NotFound"
+        );
+
+        // Saving again, then closing the tab: the save ends with the session.
+        let second = d.path().join("second.txt");
+        s.start_output_save(id.clone(), second.to_string_lossy().into_owned())
+            .await
+            .unwrap();
+        s.session_write(id.clone(), b"echo last-$((5+5))\n".to_vec())
+            .await
+            .unwrap();
+        until("saved last", || {
+            std::fs::read_to_string(&second)
+                .unwrap_or_default()
+                .contains("last-10")
+        })
+        .await;
+        s.session_close(id.clone()).await.unwrap();
+        until("session removed", || guard(&s.sessions).is_empty()).await;
+        assert_eq!(s.stop_output_save(id).await.unwrap_err().kind, "NotFound");
     }
 
     /// I3: with the OS probe off (a folder's override over the Settings default), no `OsDetected`
@@ -1336,6 +1544,7 @@ pub(crate) mod tests {
             no_identity: false,
             proxy: None,
             no_proxy: false,
+            no_startup_snippet: false,
             jump: None,
             env: Default::default(),
             startup_snippet: None,
@@ -1460,6 +1669,7 @@ pub(crate) mod tests {
                 no_identity: false,
                 proxy: None,
                 no_proxy: false,
+                no_startup_snippet: false,
                 jump: None,
                 env: Default::default(),
                 startup_snippet: None,
@@ -1752,6 +1962,7 @@ pub(crate) mod tests {
             no_identity: false,
             proxy: None,
             no_proxy: false,
+            no_startup_snippet: false,
             jump: None,
             env: Default::default(),
             startup_snippet: None,
@@ -1771,6 +1982,7 @@ pub(crate) mod tests {
                 no_identity: false,
                 proxy: None,
                 no_proxy: false,
+                no_startup_snippet: false,
                 jump: None,
                 env: None,
                 startup_snippet: None,
@@ -2359,6 +2571,7 @@ pub(crate) mod tests {
             no_identity: false,
             proxy: None,
             no_proxy: false,
+            no_startup_snippet: false,
             jump: None,
             env: Default::default(),
             startup_snippet: None,

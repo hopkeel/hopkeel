@@ -102,6 +102,7 @@ it("the ContextMenu key opens the tab menu on its first item; Esc closes it and 
   expect(items.map((i) => i.getAttribute("aria-label") ?? i.textContent)).toEqual([
     "Pin tab",
     "Connection log",
+    "Save output…",
     "Split right",
     "Split down",
     "Pick for split viewCtrl+Space",

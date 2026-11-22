@@ -199,3 +199,47 @@
   height: auto;
   padding: 0;
 }
+
+/* Saving board (P96): a quiet strip above the terminal, in flow, so the terminal refits one row shorter. A teal tint and
+   weight, never an outline (owner rule). */
+.save-strip {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  height: 34px;
+  padding: 0 8px 0 16px;
+  background: color-mix(in srgb, var(--accent) 9%, var(--ground));
+  color: var(--text-dim);
+  font-size: 12.5px;
+}
+.save-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+}
+.save-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.save-text b {
+  color: var(--text);
+  font-weight: 600;
+}
+.save-strip .save-stop {
+  flex: none;
+  height: 26px;
+  margin-left: auto;
+  padding: 0 10px;
+  border: 0;
+  color: var(--text-dim);
+}
+.save-strip .save-stop:hover {
+  background: var(--hover);
+  color: var(--text);
+}

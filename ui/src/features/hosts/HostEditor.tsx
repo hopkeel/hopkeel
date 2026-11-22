@@ -31,6 +31,7 @@ import {
   useEditorDirty,
 } from "./common";
 import { ProxyRow, inheritedProxy } from "./ProxyRow";
+import { RunOnConnectRow } from "./RunOnConnectRow";
 import { HostTunnels } from "../tunnels/HostTunnels";
 import { EnvSection } from "./env/EnvSection";
 import { RouteSection } from "./RouteSection";
@@ -300,6 +301,7 @@ export function HostEditor({
             />
           </InheritRow>
           <TotpField target={totpTarget} />
+          <RunOnConnectRow vaultId={f.vault_id} value={f} chain={chain} onChange={(v) => set(v)} />
         </SecCard>
         <RouteSection
           vaultId={f.vault_id}

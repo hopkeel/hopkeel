@@ -176,6 +176,7 @@ function SessionRow({
               {v.env}
             </span>
           )}
+          {v.saving && <span className="tab-sv">Saving</span>}
         </span>
         <span className="lb-sub">
           {v.vaultShort}, {words}

@@ -20,10 +20,9 @@ export const writeText = (backendId: string, text: string) =>
   commands.sessionWrite(backendId, Array.from(new TextEncoder().encode(text))).catch(() => {});
 
 /** Writes the filled body as is: without a trailing newline the user presses Enter. */
-export function runSnippet(snippet: SnippetDto, backendId: string, onlyDefaults = false) {
+export function runSnippet(snippet: SnippetDto, backendId: string) {
   const { vars } = parseTemplate(snippet.body);
-  if (vars.length && !(onlyDefaults && vars.every((v) => v.def !== null)))
-    return void useFill.setState((f) => ({ pending: [...f.pending, { snippet, backendId }] }));
+  if (vars.length) return void useFill.setState((f) => ({ pending: [...f.pending, { snippet, backendId }] }));
   void writeText(backendId, fillTemplate(snippet.body, {}));
 }
 
@@ -33,11 +32,33 @@ export const runInActive = (snippet: SnippetDto) => {
   if (id) runSnippet(snippet, id);
 };
 
+/** Run on connect snippets waiting in their pane for the blanks (StartupAsk), by the pane's session id. */
+export const useStartupAsk = create<{ asks: Readonly<Record<string, { snippet: SnippetDto; backendId: string }>> }>(
+  () => ({ asks: {} }),
+);
+
+/** Drops session `id`'s ask: Skip, Run, or its attempt ended. */
+export const dropAsk = (id: string) =>
+  useStartupAsk.setState((s) => {
+    if (!(id in s.asks)) return s;
+    const { [id]: _gone, ...asks } = s.asks;
+    return { asks };
+  });
+
 /**
- * A host's startup snippet, filled with defaults; a variable without a default asks. A missing snippet is skipped,
- * and so is the result when `live` says the attempt ended while the list was loading.
+ * A host's Run on connect snippet, filled with defaults; one with a blank (a variable without a default) asks first in
+ * session `sessionId`'s pane. A missing snippet is skipped, and so is the result when `live` says the attempt ended
+ * while the list was loading.
  */
-export async function runStartup(snippetId: string, backendId: string, live: () => boolean = () => true) {
+export async function runStartup(
+  snippetId: string,
+  backendId: string,
+  sessionId: string,
+  live: () => boolean = () => true,
+) {
   const s = (await commands.listSnippets().catch(() => [])).find((x) => x.id === snippetId);
-  if (s && live()) runSnippet(s, backendId, true);
+  if (!s || !live()) return;
+  if (parseTemplate(s.body).vars.some((v) => v.def === null))
+    return void useStartupAsk.setState((a) => ({ asks: { ...a.asks, [sessionId]: { snippet: s, backendId } } }));
+  await writeText(backendId, fillTemplate(s.body, {}));
 }

@@ -1180,6 +1180,7 @@ impl Vault {
             agent_forward: None,
             proxy: None,
             no_proxy: false,
+            no_startup_snippet: false,
         };
         let body = toml::to_string(&probe).map_err(|e| CoreError::Parse(e.to_string()))?;
         let rel = self.hosts.rel(target, &format!("new-host-{}", probe.id));

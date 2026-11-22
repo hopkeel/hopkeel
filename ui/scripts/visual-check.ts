@@ -261,6 +261,10 @@ const SCENES: [string, number, number, string?][] = [
   ["signing-badge", 1400, 820, "pointer:.ht-unv"],
   ["signing-route", 1400, 820, "pointer:.tab-wrap[data-active=true] [role=tab]"],
   ["signing-security", 1400, 820],
+  // Task 20 (M3Sessions): Run on connect, the ask card, Save output… in the tab menu, Saving alone and in a split pane.
+  ...["sess-run-on-connect", "sess-ask", "sess-save-menu", "sess-saving", "sess-saving-split"].map(
+    (s): [string, number, number] => [s, 1400, 820],
+  ),
   // Owner R1 (OwnerTabs, OwnerVaultTab): the vault tab with Hosts and Keychain fixed beside it, its menu; the left bar
   // expanded, grouped by vault, collapsed and peeking; Settings › Appearance › Tabs; the strip's menu; the Keychain.
   ...[

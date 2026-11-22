@@ -72,6 +72,8 @@ const COMMANDS: &[&str] = &[
     "session_resize",
     "session_ack",
     "session_close",
+    "start_output_save",
+    "stop_output_save",
     "cancel_connect",
     "sftp_open",
     "sftp_close",

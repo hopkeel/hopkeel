@@ -25,6 +25,7 @@ fn host(label: &str) -> Host {
         no_identity: false,
         proxy: None,
         no_proxy: false,
+        no_startup_snippet: false,
         jump: None,
         env: BTreeMap::new(),
         startup_snippet: None,
@@ -522,6 +523,7 @@ fn folder_proxy_inherited_and_no_proxy_stops_it() {
         &["a", "off"],
         FolderSettings {
             no_proxy: true,
+            no_startup_snippet: false,
             ..Default::default()
         },
     );

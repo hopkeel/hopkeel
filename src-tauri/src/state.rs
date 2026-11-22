@@ -407,6 +407,8 @@ pub struct Session {
     pub credit: Arc<crate::commands::session::Credit>,
     /// The vault host it is connected to; its auto-started tunnels stop with its last session.
     pub host: Option<EntityId>,
+    /// Save output (P96): the writer while saving, shared with the pump that feeds it.
+    pub save: crate::commands::session::SaveSlot,
 }
 
 impl Session {
@@ -751,6 +753,7 @@ mod tests {
             agent_forward: None,
             proxy: None,
             no_proxy: false,
+            no_startup_snippet: false,
         }
     }
 

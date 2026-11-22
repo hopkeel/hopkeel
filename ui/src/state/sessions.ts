@@ -59,6 +59,8 @@ export type Session = {
   lost: { hop: number | null } | null;
   /** Written once after the first output, then dropped (ruling P2: Docker's Open shell). Never saved. */
   initialInput?: string;
+  /** Save output (P96): the file this session's output is being written to; cleared when the session ends. */
+  saving?: string | null;
 };
 export type Restored = { target: Target; title: string; pinned: boolean };
 
@@ -81,6 +83,8 @@ type Store = {
   /** Pins or unpins a tab (all of its panes). */
   setPinned: (tab: string, pinned: boolean) => void;
   setLogOpen: (id: string, open: boolean) => void;
+  /** Save output started (`path`) or stopped (null). */
+  setSaving: (id: string, path: string | null) => void;
   reconnect: (id: string) => void;
   /** Abandons a dialing attempt: closed, with a new attempt number so its late events and result are dropped. */
   abandon: (id: string) => void;
@@ -100,8 +104,16 @@ const patch = (s: Store, id: string, f: (x: Session) => Partial<Session>) =>
 const hostTheme = (hostId: string | null) =>
   (hostId && useHosts.getState().hosts.find((h) => h.id === hostId)?.terminal?.theme) || null;
 
-/** No program title, foreground name, backend id or retry state: a fresh, ended or reconnecting session. */
-const NO_TITLE = { oscTitle: null, foreground: null, backendId: null, dropped: false, retry: null } as const;
+/** No program title, foreground name, backend id, retry state or output save: a fresh, ended or reconnecting session
+ * (the backend ends a save with its session). */
+const NO_TITLE = {
+  oscTitle: null,
+  foreground: null,
+  backendId: null,
+  dropped: false,
+  retry: null,
+  saving: null,
+} as const;
 /** A foreground name is at most this long (the core caps it too). */
 const FOREGROUND_MAX = 32;
 const running = (x: Session) => x.state === "up" || x.state === "connecting";
@@ -204,6 +216,7 @@ export const useSessions = create<Store>((set) => ({
       ),
     })),
   setLogOpen: (id, logOpen) => set((s) => patch(s, id, () => ({ logOpen }))),
+  setSaving: (id, saving) => set((s) => patch(s, id, () => ({ saving }))),
   reconnect: (id) =>
     set((s) =>
       patch(s, id, (x) => ({
@@ -252,6 +265,8 @@ export const useSessions = create<Store>((set) => ({
           }
           case "Warning":
             return { warnings: [...x.warnings, ev.data] };
+          case "SaveStopped":
+            return { saving: null, warnings: [...x.warnings, ev.data] };
           case "OsDetected":
             return { os: ev.data };
           case "Log":

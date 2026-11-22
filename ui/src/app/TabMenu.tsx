@@ -1,18 +1,20 @@
 import { menuReplaced } from "./menus";
 import { Menu } from "@base-ui/react/menu";
 import { useId, useRef } from "react";
-import { ONE_PANE, closePane, focusedOf, splitPane, splitRefusal, usePanes } from "../features/panes/panes";
+import { ONE_PANE, closePane, focusedOf, splitPane, splitRefusal, useFocused, usePanes } from "../features/panes/panes";
 import { PICK_KEY, togglePick, useSplit } from "../features/split/split";
 import { useSessions } from "../state/sessions";
 import { setActive } from "../state/ui";
 import { CLOSE_KEY, IS_MAC } from "./platform";
 import { MenuNote } from "./ItemMenu";
+import { saveOutput, stopSaving } from "../features/terminal/saveOutput";
 
 /** The session tab whose menu is (or was last) open, and whether the keyboard opened it. */
 export type TabMenuTarget = { id: string; byKey: boolean };
 
 /**
- * The tab context menu, anchored to the tab: Pin/Unpin, Connection log, Split right/down, Broadcast…, Close pane, Close tab,
+ * The tab context menu, anchored to the tab: Pin/Unpin, Connection log, Save output…, Split right/down, Broadcast…,
+ * Close pane, Close tab,
  * Close other tabs, Close tabs to the right. Pane actions act on the tab's focused pane.
  * `order` is the strip's visual order; pinned tabs are never closed from here.
  */
@@ -56,6 +58,12 @@ export function TabMenu({
   const splitRight = why("sr", "Split right", full);
   const splitDown = why("sd", "Split down", full);
   const picked = useSplit((s) => id !== undefined && s.picked.includes(id));
+  // Save output acts on the tab's focused pane, like the pane actions.
+  const focused = useFocused(id ?? "");
+  const savePane = id === undefined ? undefined : (focused ?? id);
+  const paneUp = useSessions((s) => savePane !== undefined && s.sessions[savePane]?.state === "up");
+  const saving = useSessions((s) => savePane !== undefined && !!s.sessions[savePane]?.saving);
+  const save = why("so", "Save output…", !paneUp && !saving && "Connect first.");
   return (
     <Menu.Root
       open={open}
@@ -109,6 +117,16 @@ export function TabMenu({
                 >
                   Connection log
                 </Menu.Item>
+                {saving ? (
+                  <Menu.Item className="tab-mi" onClick={() => savePane && void stopSaving(savePane)}>
+                    Stop saving output
+                  </Menu.Item>
+                ) : (
+                  <Menu.Item className="tab-mi" {...save.props} onClick={() => savePane && void saveOutput(savePane)}>
+                    Save output…
+                    {save.note}
+                  </Menu.Item>
+                )}
                 <Menu.Separator className="tab-menu-sep" />
                 <Menu.Item
                   className="tab-mi"

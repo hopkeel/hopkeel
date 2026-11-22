@@ -135,6 +135,9 @@ export const commands = {
 	/**  Acknowledges output the terminal has written, so the backend keeps sending. */
 	sessionAck: (id: string, bytes: number, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_ack", { id, bytes }, options),
 	sessionClose: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("session_close", { id }, options),
+	/**  Save output: from now on session `id`'s output goes to `path` as plain text (P96). */
+	startOutputSave: (id: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("start_output_save", { id, path }, options),
+	stopOutputSave: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("stop_output_save", { id }, options),
 	/**
 	 *  Stops the tab connect `attempt_id` (as passed to `connect`): its dial ends and it returns
 	 *  `Cancelled`. A finished or unknown attempt is ignored.
@@ -929,6 +932,8 @@ export type FolderSettingsForm = {
 	agent_forward: boolean | null,
 	proxy: ProxyForm | null,
 	no_proxy: boolean,
+	/**  Run on connect: None; stops startup-snippet inheritance. Excludes `startup_snippet`. */
+	no_startup_snippet?: boolean,
 };
 
 export type HeadDto = {
@@ -967,6 +972,8 @@ export type HostForm = {
 	proxy: ProxyForm | null,
 	/**  Connect directly; stops proxy inheritance. Excludes `proxy`. */
 	no_proxy: boolean,
+	/**  Run on connect: None; stops startup-snippet inheritance. Excludes `startup_snippet`. */
+	no_startup_snippet?: boolean,
 };
 
 export type HostKeyChoice = "AcceptAndSave" | "AcceptOnce" | "Reject";
@@ -1712,7 +1719,9 @@ export type SessionEvent = { type: "Progress"; data: ChainProgressDto } |
  */
 { type: "Foreground"; data: {
 	name: string | null,
-} };
+} } | 
+/**  Save output stopped on its own (a write failed); the text says why. */
+{ type: "SaveStopped"; data: string };
 
 export type SftpOpened = {
 	id: string,

@@ -28,6 +28,7 @@ import {
   type Level,
   useEditorDirty,
 } from "./common";
+import { RunOnConnectRow } from "./RunOnConnectRow";
 import { ProxyRow, inheritedProxy } from "./ProxyRow";
 import { HostTunnels } from "../tunnels/HostTunnels";
 import { EnvSection } from "./env/EnvSection";
@@ -192,6 +193,7 @@ export function FolderSettingsEditor({
               />
             </InheritRow>
             <TotpField target={totpTarget} />
+            <RunOnConnectRow vaultId={vaultId} value={f} chain={chain} onChange={(v) => set(v)} />
           </SecCard>
           <RouteSection
             vaultId={vaultProp}

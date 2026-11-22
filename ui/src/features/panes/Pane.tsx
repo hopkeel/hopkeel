@@ -2,6 +2,8 @@ import { useState, type CSSProperties, type DragEvent } from "react";
 import { PanelBoundary } from "../../app/PanelBoundary";
 import { useSessions } from "../../state/sessions";
 import { TerminalView } from "../terminal/TerminalView";
+import { SaveStrip } from "../terminal/SaveStrip";
+import { StartupAsk } from "../snippets/StartupAsk";
 import { closePane, edgeAt, focusPane, focusedOf, movePane, paneMoves, type Edge } from "./panes";
 import { Icon } from "../../app/icons";
 import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
@@ -59,6 +61,7 @@ export function Pane({ tabId, sessionId, style, split, focused, broadcast }: Pro
       }}
     >
       {split && <PaneHead tabId={tabId} sessionId={sessionId} title={title} />}
+      <SaveStrip sessionId={sessionId} />
       <div className="pane-body">
         {/* A crash unmounts the view, which ends its backend session: say so, and Reload reconnects. */}
         <PanelBoundary
@@ -70,6 +73,7 @@ export function Pane({ tabId, sessionId, style, split, focused, broadcast }: Pro
         >
           <TerminalView sessionId={sessionId} />
         </PanelBoundary>
+        <StartupAsk sessionId={sessionId} />
       </div>
       {drop && <div className="pane-drop" data-edge={drop} aria-hidden="true" />}
     </div>

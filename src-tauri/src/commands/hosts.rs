@@ -391,6 +391,14 @@ impl ProxyForm {
     }
 }
 
+/// "Run on connect": a snippet or None (`no_startup_snippet`), not both.
+fn check_snippet_choice(snippet: Option<EntityId>, none: bool) -> Result<()> {
+    if snippet.is_some() && none {
+        return Err(AppError::invalid("choose a snippet or none, not both"));
+    }
+    Ok(())
+}
+
 /// Rejects a bad form before anything is written; `no_proxy` excludes a proxy.
 fn check_proxy(proxy: &Option<ProxyForm>, no_proxy: bool) -> Result<()> {
     let Some(p) = proxy else { return Ok(()) };
@@ -644,6 +652,9 @@ pub struct HostForm {
     pub proxy: Option<ProxyForm>,
     /// Connect directly; stops proxy inheritance. Excludes `proxy`.
     pub no_proxy: bool,
+    /// Run on connect: None; stops startup-snippet inheritance. Excludes `startup_snippet`.
+    #[serde(default)]
+    pub no_startup_snippet: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
@@ -661,6 +672,9 @@ pub struct FolderSettingsForm {
     pub agent_forward: Option<bool>,
     pub proxy: Option<ProxyForm>,
     pub no_proxy: bool,
+    /// Run on connect: None; stops startup-snippet inheritance. Excludes `startup_snippet`.
+    #[serde(default)]
+    pub no_startup_snippet: bool,
 }
 
 /// "Ask each time" in the editor is `keyboard_interactive`.
@@ -969,6 +983,7 @@ impl AppState {
                 agent_forward: h.agent_forward,
                 proxy: h.proxy.as_ref().map(ProxyForm::load),
                 no_proxy: h.no_proxy,
+                no_startup_snippet: h.no_startup_snippet,
             })
         })
     }
@@ -982,6 +997,7 @@ impl AppState {
         }
         let jump = ids(form.jump)?;
         let startup_snippet = opt_id(form.startup_snippet)?;
+        check_snippet_choice(startup_snippet, form.no_startup_snippet)?;
         let folder = folder(form.folder)?;
         let username = form
             .username
@@ -1029,6 +1045,7 @@ impl AppState {
                             no_identity: form.no_identity,
                             proxy,
                             no_proxy: form.no_proxy,
+                            no_startup_snippet: form.no_startup_snippet,
                             jump,
                             env,
                             startup_snippet,
@@ -1398,6 +1415,7 @@ impl AppState {
                 agent_forward: s.agent_forward,
                 proxy: s.proxy.as_ref().map(ProxyForm::load),
                 no_proxy: s.no_proxy,
+                no_startup_snippet: s.no_startup_snippet,
             })
         })
     }
@@ -1416,6 +1434,7 @@ impl AppState {
         }
         let jump = ids(form.jump)?;
         let startup_snippet = opt_id(form.startup_snippet)?;
+        check_snippet_choice(startup_snippet, form.no_startup_snippet)?;
         check_proxy(&form.proxy, form.no_proxy)?;
         form.env.as_ref().map(check_env).transpose()?;
         self.with(|u| {
@@ -1439,6 +1458,7 @@ impl AppState {
                             no_identity: form.no_identity,
                             proxy,
                             no_proxy: form.no_proxy,
+                            no_startup_snippet: form.no_startup_snippet,
                             jump,
                             env: (!env.is_empty()).then_some(env),
                             startup_snippet,
@@ -2819,6 +2839,7 @@ mod tests {
             agent_forward: None,
             proxy: None,
             no_proxy: false,
+            no_startup_snippet: false,
         }
     }
 
@@ -3613,6 +3634,74 @@ mod tests {
         assert!(check_folder_name("name.".into()).is_err());
     }
 
+    /// Run on connect (P96): a folder's snippet reaches the hosts under it, a host's own wins, and
+    /// None (`no_startup_snippet`) turns it off for that host or for a whole subfolder.
+    #[tokio::test]
+    async fn login_snippet_inherited_and_none_turns_it_off() {
+        let (_d, s) = unlocked().await;
+        let snip = |label: &str| {
+            s.save_snippet(crate::commands::snippets::SnippetForm {
+                id: None,
+                vault_id: Some(pv(&s)),
+                label: label.into(),
+                body: "echo hi\n".into(),
+            })
+            .unwrap()
+        };
+        let (env, own) = (snip("Load env"), snip("Own"));
+        let folder = |path: &[&str], f: FolderSettingsForm| {
+            s.save_folder_settings(pv(&s), path.iter().map(|p| (*p).into()).collect(), f)
+                .unwrap()
+        };
+        folder(
+            &["gpu"],
+            FolderSettingsForm {
+                startup_snippet: Some(env.clone()),
+                ..Default::default()
+            },
+        );
+        folder(
+            &["gpu", "quiet"],
+            FolderSettingsForm {
+                no_startup_snippet: true,
+                ..Default::default()
+            },
+        );
+        let host = |label: &str, folder: &[&str], snippet: Option<&String>, off: bool| {
+            let mut f = host_form(label).in_vault(&s);
+            f.folder = folder.iter().map(|p| (*p).into()).collect();
+            f.startup_snippet = snippet.cloned();
+            f.no_startup_snippet = off;
+            s.save_host(f).unwrap()
+        };
+        let inherits = host("a", &["gpu"], None, false);
+        let overrides = host("b", &["gpu"], Some(&own), false);
+        let off = host("c", &["gpu"], None, true);
+        let quiet = host("d", &["gpu", "quiet"], None, false);
+        let resolved = |id: &str| {
+            s.list_hosts()
+                .unwrap()
+                .into_iter()
+                .find(|h| h.id == id)
+                .unwrap()
+                .startup_snippet
+        };
+        assert_eq!(resolved(&inherits), Some(env.clone()));
+        assert_eq!(resolved(&overrides), Some(own.clone()));
+        assert_eq!(resolved(&off), None);
+        assert_eq!(resolved(&quiet), None);
+        // The off switch round-trips through the editor's form, and excludes a snippet of its own.
+        assert!(s.get_host(off.clone()).unwrap().no_startup_snippet);
+        assert!(
+            s.get_folder_settings(pv(&s), vec!["gpu".into(), "quiet".into()])
+                .unwrap()
+                .no_startup_snippet
+        );
+        let mut both = s.get_host(off).unwrap();
+        both.startup_snippet = Some(own);
+        assert_eq!(s.save_host(both).unwrap_err().kind, "InvalidInput");
+    }
+
     #[tokio::test]
     async fn folder_proxy_roundtrips_and_excludes_no_proxy() {
         let (_d, s) = unlocked().await;
@@ -3629,6 +3718,7 @@ mod tests {
         let both = FolderSettingsForm {
             proxy: Some(proxy_form(None, false)),
             no_proxy: true,
+            no_startup_snippet: false,
             ..Default::default()
         };
         assert_eq!(

@@ -3,6 +3,7 @@ import { DV, NONE, ONE_ADMIN, RECOVERED_TEAM, deviceResult } from "./devicesIpc"
 import { nearbyResult } from "./nearbyIpc";
 import { REVIEW, SUMMARY, reviewResult } from "./reviewIpc";
 import { signingResult } from "./signingIpc";
+import { sessionsResult } from "./sessionsIpc";
 import { Channel } from "@tauri-apps/api/core";
 import { mockIPC, mockWindows } from "@tauri-apps/api/mocks";
 import type { HostSummary, LocalInfo, RemoteEntryDto, TunnelDto } from "../bindings";
@@ -969,6 +970,8 @@ mockIPC(
     if (rv !== NONE) return rv;
     const sg = signingResult(cmd);
     if (sg !== NONE) return sg;
+    const ss = sessionsResult(cmd, args);
+    if (ss !== NONE) return ss;
     const dv = deviceResult(cmd);
     if (dv !== NONE) return dv;
     if (ONE_ADMIN && cmd === "list_members") {

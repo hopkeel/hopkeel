@@ -152,8 +152,12 @@ pub struct Host {
     pub jump: Option<Vec<EntityId>>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub env: BTreeMap<String, EnvValue>,
+    /// Run on connect: a snippet written once after the shell opens. `None` inherits (nearest folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_snippet: Option<EntityId>,
+    /// Run nothing on connect; stops startup-snippet inheritance from the folders above.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_startup_snippet: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tags: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -287,8 +291,12 @@ pub struct FolderSettings {
     pub jump: Option<Vec<EntityId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub env: Option<BTreeMap<String, EnvValue>>,
+    /// Run on connect: a snippet written once after the shell opens. `None` inherits (nearest folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub startup_snippet: Option<EntityId>,
+    /// Run nothing on connect; stops startup-snippet inheritance from the folders above.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub no_startup_snippet: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<TerminalPrefs>,
     /// One-time codes for keyboard-interactive sign-in. A host resolves its own, then its identity's, then the nearest folder's.
@@ -606,6 +614,7 @@ mod tests {
             no_identity: false,
             proxy: None,
             no_proxy: false,
+            no_startup_snippet: false,
             jump: Some(vec![EntityId::new(), EntityId::new(), EntityId::new()]),
             env: BTreeMap::from([("LANG".into(), "C".into())]),
             startup_snippet: None,

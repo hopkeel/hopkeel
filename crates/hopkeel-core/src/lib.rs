@@ -16,6 +16,7 @@ pub mod model;
 pub mod nearby;
 pub mod net;
 pub mod pairing;
+pub mod plain_text;
 pub mod policy;
 pub mod sftp;
 pub mod shell;

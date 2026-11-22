@@ -430,6 +430,7 @@ mod tests {
                 agent_forward: None,
                 proxy: None,
                 no_proxy: false,
+                no_startup_snippet: false,
             })
             .unwrap();
         let clip = FakeClip::default();

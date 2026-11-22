@@ -1444,6 +1444,7 @@ fn build_hops_from_vault_inheritance() {
         no_identity: false,
         proxy: None,
         no_proxy: false,
+        no_startup_snippet: false,
         jump: None,
         env: Default::default(),
         startup_snippet: None,

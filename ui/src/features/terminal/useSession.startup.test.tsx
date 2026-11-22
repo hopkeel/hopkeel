@@ -1,4 +1,5 @@
-import { renderHook } from "@testing-library/react";
+import { act, render, renderHook, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { expect, it, vi } from "vitest";
 
@@ -11,9 +12,9 @@ vi.mock("@tauri-apps/api/core", () => ({
     }
   },
 }));
-const { sessionWrite, next, slow } = vi.hoisted(() => {
+const { sessionWrite, next, slow, blank } = vi.hoisted(() => {
   const gate = { on: false, release: () => {} };
-  return { sessionWrite: vi.fn(async (..._a: unknown[]) => {}), next: { n: 0 }, slow: gate };
+  return { sessionWrite: vi.fn(async (..._a: unknown[]) => {}), next: { n: 0 }, slow: gate, blank: { on: false } };
 });
 vi.mock("../../bindings", () => ({
   commands: {
@@ -27,13 +28,18 @@ vi.mock("../../bindings", () => ({
       if (slow.on) {
         await new Promise<void>((r) => (slow.release = r));
       }
-      return [{ id: "s1", label: "S", body: "echo {{x:1}}" }];
+      return [
+        blank.on
+          ? { id: "s1", label: "Tail log", body: "tail {{run}}" }
+          : { id: "s1", label: "S", body: "echo {{x:1}}" },
+      ];
     },
   },
 }));
 import { useHosts } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
 import { useSession } from "./useSession";
+import { StartupAsk } from "../snippets/StartupAsk";
 
 const term = () =>
   ({
@@ -108,4 +114,42 @@ it("initial input written once instead of the startup snippet, and not again on 
   // The reconnect is a plain attempt again: the startup snippet runs, the exec does not.
   expect(sessionWrite).toHaveBeenCalledTimes(2);
   expect(new TextDecoder().decode(new Uint8Array(sessionWrite.mock.calls[1]?.[1] as number[]))).toBe("echo 1");
+});
+
+it("login snippet with a blank asks first in its pane: Skip writes nothing, Run writes it once, a reconnect drops the ask", async () => {
+  sessionWrite.mockClear();
+  blank.on = true;
+  useHosts.setState({ hosts: [{ id: "h1", startup_snippet: "s1" } as never] });
+  const id = useSessions.getState().open({ hostId: "h1" }, "h");
+  renderHook(() => useSession(id, term()), { wrapper: StrictMode });
+  const view = render(<StartupAsk sessionId={id} />);
+  await tick();
+  chans[chans.length - 2]?.onmessage(new ArrayBuffer(2));
+  await tick();
+  expect(sessionWrite).not.toHaveBeenCalled();
+  const card = await screen.findByRole("dialog", { name: "Run on connect: Tail log" });
+  await userEvent.type(within(card).getByRole("textbox", { name: "run" }), "run-0412");
+  await userEvent.click(within(card).getByRole("button", { name: "Run" }));
+  expect(sessionWrite).toHaveBeenCalledTimes(1);
+  expect(new TextDecoder().decode(new Uint8Array(sessionWrite.mock.calls[0]?.[1] as number[]))).toBe("tail run-0412");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // Skip on the next attempt: nothing is typed.
+  act(() => useSessions.getState().reconnect(id));
+  await tick();
+  chans[chans.length - 2]?.onmessage(new ArrayBuffer(2));
+  await tick();
+  await userEvent.click(await screen.findByRole("button", { name: "Skip" }));
+  expect(sessionWrite).toHaveBeenCalledTimes(1);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // An ask still open when its attempt ends goes with it.
+  act(() => useSessions.getState().reconnect(id));
+  await tick();
+  chans[chans.length - 2]?.onmessage(new ArrayBuffer(2));
+  await tick();
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  act(() => useSessions.getState().reconnect(id));
+  await tick();
+  expect(screen.queryByRole("dialog")).toBeNull();
+  view.unmount();
+  blank.on = false;
 });

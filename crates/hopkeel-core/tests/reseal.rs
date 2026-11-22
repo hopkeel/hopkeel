@@ -78,6 +78,7 @@ fn host(label: &str, identity: Option<EntityId>) -> Host {
         no_identity: false,
         proxy: None,
         no_proxy: false,
+        no_startup_snippet: false,
         jump: None,
         env: BTreeMap::new(),
         startup_snippet: None,

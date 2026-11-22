@@ -345,6 +345,7 @@ mod tests {
             agent_forward: None,
             proxy: None,
             no_proxy: false,
+            no_startup_snippet: false,
         };
         let hid = h.id;
         v.put_host(&crate::model::FolderPath::root(), h).unwrap();
