@@ -89,8 +89,8 @@ pub struct Policy {
     /// dropping only the bad rule could leave a wider one nearer the root in force.
     pub errors: Vec<LoadError>,
     /// "Only admins can add, change or remove keys and passwords" (`.hopkeel/rules.toml`, off by
-    /// default): a member may not add, change or remove a sealed value (a re-seal keeping the
-    /// value is still theirs). A rules file that doesn't load turns it on.
+    /// default): a member's change touches no sealed value at all (no add, change, removal or
+    /// re-seal: an admin's device re-encrypts). A rules file that doesn't load turns it on.
     pub admin_only_secrets: bool,
 }
 

@@ -11,7 +11,6 @@ use std::rc::Rc;
 use sha2::Digest;
 
 use crate::change::{extract, Kind, Signed};
-use crate::crypto::secrets::same_value;
 use crate::merge::{merge3, Merged};
 use crate::model::EntityId;
 use crate::policy::{creator_of, may_write, Device, Member, Policy, Role, Tree};
@@ -76,17 +75,13 @@ macro_rules! check {
 /// by an admin its own tree lists, listing every file; binding it to the admins trusted on first
 /// use is up to the caller ([`advance`] does). The manifest's vault id is not checked here (no
 /// vault is known); [`advance`] checks it.
-///
-/// `opener` is this device's age identity: under the admin-only rule a member's change of a
-/// sealed file passes only as a re-seal it can open both versions of (see [`may_write`]).
 pub fn verify_change(
     store: &dyn VaultStore,
     id: &ChangeId,
     policy_at: &dyn Fn(&ChangeId) -> Result<Policy>,
     trusted: &dyn Fn(&ChangeId) -> bool,
-    opener: Option<&age::x25519::Identity>,
 ) -> Result<Verdict> {
-    let judge = Judge::new(store, None, opener);
+    let judge = Judge::new(store, None);
     judge.verdict(id, &|c| policy_at(c).map(Rc::new), trusted, true)
 }
 
@@ -96,8 +91,6 @@ pub(crate) type PolicyAt<'a> = dyn Fn(&ChangeId) -> Result<Rc<Policy>> + 'a;
 pub(crate) struct Judge<'a> {
     store: &'a dyn VaultStore,
     vault: Option<EntityId>,
-    /// This device's age identity, to tell a member's re-seal from a value change.
-    opener: Option<&'a age::x25519::Identity>,
     /// Every policy handed in stays alive here, so its address is a stable cache key.
     held: RefCell<Vec<Rc<Policy>>>,
     /// (policy address, before change, secret) → its creator.
@@ -169,15 +162,10 @@ impl Tree for Overlay<'_> {
 }
 
 impl<'a> Judge<'a> {
-    pub(crate) fn new(
-        store: &'a dyn VaultStore,
-        vault: Option<EntityId>,
-        opener: Option<&'a age::x25519::Identity>,
-    ) -> Self {
+    pub(crate) fn new(store: &'a dyn VaultStore, vault: Option<EntityId>) -> Self {
         Judge {
             store,
             vault,
-            opener,
             held: RefCell::default(),
             creators: RefCell::default(),
             merged: RefCell::default(),
@@ -262,9 +250,8 @@ impl<'a> Judge<'a> {
             at: Some(after),
         };
         let creator = |secret: EntityId| Ok(self.creator(p, before, secret));
-        let same = |x: &[u8], y: &[u8]| same_value(self.opener, Some(x), Some(y));
         for path in paths {
-            if !may_write(p, member, device, path, &b, &a, &creator, &same)? {
+            if !may_write(p, member, device, path, &b, &a, &creator)? {
                 let admin = p.member(member.id).is_some_and(|m| m.role == Role::Admin);
                 return Ok(Err(if is_policy_path(path) && !admin {
                     Reason::PolicyByNonAdmin

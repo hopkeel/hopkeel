@@ -64,17 +64,12 @@ const LONGEST_LABEL: usize = 40;
 
 /// The hosts the changes waiting for review touch: the same set as Vault › Changes
 /// ([`review::pending_in`]), less what this device accepted. Reads the repo only.
-/// `opener`: this device's age identity (see [`crate::verify::verify_change`]).
-pub fn waiting_hosts(
-    store: &dyn VaultStore,
-    trust: &TrustState,
-    opener: Option<&age::x25519::Identity>,
-) -> Result<WaitingSet> {
-    let pending = review::pending_in(store, trust, opener)?;
+pub fn waiting_hosts(store: &dyn VaultStore, trust: &TrustState) -> Result<WaitingSet> {
+    let pending = review::pending_in(store, trust)?;
     let Some(tip) = store.get_ref(INCOMING)? else {
         return Ok(WaitingSet::default());
     };
-    collect(store, trust, &pending, &tip, opener)
+    collect(store, trust, &pending, &tip)
 }
 
 pub(crate) fn collect(
@@ -82,14 +77,13 @@ pub(crate) fn collect(
     trust: &TrustState,
     pending: &[(ChangeId, Reason)],
     tip: &ChangeId,
-    opener: Option<&age::x25519::Identity>,
 ) -> Result<WaitingSet> {
     if pending.is_empty() {
         return Ok(WaitingSet::default());
     }
     let th = trust.trusted_head.as_ref();
     let idx = Index::build(store, th)?;
-    let view = TeamView::new(store, trust, opener);
+    let view = TeamView::new(store, trust);
     let mut out = WaitingSet::default();
     let mut accepted = BTreeSet::new();
     let mut explained = BTreeSet::new();
@@ -973,7 +967,7 @@ mod tests {
             (c1.clone(), Reason::NoManifest),
             (c2.clone(), Reason::NoManifest),
         ];
-        let set = collect(&f, &trust, &pending, &c2, None).unwrap();
+        let set = collect(&f, &trust, &pending, &c2).unwrap();
         assert!(set.partial);
         let web = set.hosts.iter().find(|w| w.host == WEB).unwrap();
         assert_eq!(
@@ -984,7 +978,7 @@ mod tests {
         assert_eq!(db.change.as_ref(), Some(&c2));
         assert_eq!(db.text, "address set to “worse.example.com”");
         // Readable, it is whole.
-        let set = collect(&f.0, &trust, &pending, &c2, None).unwrap();
+        let set = collect(&f.0, &trust, &pending, &c2).unwrap();
         assert!(!set.partial);
         assert!(set.hosts.iter().all(|w| w.change.is_some()), "{set:?}");
     }
@@ -1032,14 +1026,7 @@ mod tests {
         }
         let gone = s.commit(&paths, "remove all", None).unwrap();
         PARSED.with(|n| n.set(0));
-        let set = collect(
-            &s,
-            &trust,
-            &[(gone.clone(), Reason::NoManifest)],
-            &gone,
-            None,
-        )
-        .unwrap();
+        let set = collect(&s, &trust, &[(gone.clone(), Reason::NoManifest)], &gone).unwrap();
         assert_eq!(set.hosts.len(), N);
         assert!(set.hosts.iter().all(|w| w.text == "host removed"));
         assert!(
@@ -1058,7 +1045,7 @@ mod tests {
         let mut trust2 = trust.clone();
         trust2.trusted_head = Some(h);
         PARSED.with(|n| n.set(0));
-        let set = collect(&s, &trust2, &[(m.clone(), Reason::NoManifest)], &m, None).unwrap();
+        let set = collect(&s, &trust2, &[(m.clone(), Reason::NoManifest)], &m).unwrap();
         assert!(
             PARSED.with(|n| n.get()) <= 2 * N,
             "{}",
@@ -1115,7 +1102,7 @@ mod tests {
         let c = s.commit(&[a], "edit", None).unwrap();
         let mut trust = TrustState::new(EntityId::new());
         trust.trusted_head = Some(h);
-        let set = collect(&s, &trust, &[(c.clone(), Reason::NoManifest)], &c, None).unwrap();
+        let set = collect(&s, &trust, &[(c.clone(), Reason::NoManifest)], &c).unwrap();
         assert_eq!(
             set.hosts[0].text,
             "jump through + “an unknown entry”, identity set to “an unknown entry”"

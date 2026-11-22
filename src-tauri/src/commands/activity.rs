@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use hopkeel_core::change::summary::{summarise_ids, Group};
-use hopkeel_core::crypto::KeyStore;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::store::{self as history, ChangeId, VaultStore};
 use hopkeel_core::sync::INCOMING;
@@ -165,13 +164,10 @@ fn folder(st: &dyn VaultStore, c: &ChangeId) -> Result<Option<Vec<String>>> {
 }
 
 /// What reading a vault's history outside the state lock needs: its repo and trust.
-/// With this device's keys, which the verifier opens sealed files with.
-pub(crate) type Snapshot = (PathBuf, TrustState, Arc<KeyStore>);
-
-pub(crate) fn snapshot(s: &AppState, id: EntityId) -> Result<Option<Snapshot>> {
+pub(crate) fn snapshot(s: &AppState, id: EntityId) -> Result<Option<(PathBuf, TrustState)>> {
     s.with(|u| {
         let o = u.vaults.get(id).ok_or_else(|| s.vault_missing(id))?;
-        Ok(o.trust.clone().map(|t| (o.path.clone(), t, u.keys.clone())))
+        Ok(o.trust.clone().map(|t| (o.path.clone(), t)))
     })
 }
 
@@ -185,7 +181,7 @@ impl AppState {
         let id = parse_id(vault_id)?;
         let log = Log::load(&self.paths.trust, id);
         let mut rounds = vec![];
-        let Some((path, trust, keys)) = snapshot(self, id)? else {
+        let Some((path, trust)) = snapshot(self, id)? else {
             return Ok(ActivityDto { rounds });
         };
         let st = history::open(&path)?;
@@ -195,8 +191,7 @@ impl AppState {
         for r in log.round.iter().rev().take(MAX_LISTED) {
             let ids: Vec<ChangeId> = r.ids.iter().filter_map(|s| change_id(s).ok()).collect();
             let mut groups = vec![];
-            let opener = Some(keys.device_identity());
-            for g in summarise_ids(&*st, &trust, &ids, opener).unwrap_or_default() {
+            for g in summarise_ids(&*st, &trust, &ids).unwrap_or_default() {
                 let c = &g.change;
                 let (Ok(kind), Ok(time), Ok(folder)) = (
                     trusted_kind(&*st, &trust, incoming.as_ref(), c),

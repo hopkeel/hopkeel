@@ -28,9 +28,11 @@ use crate::Result;
 /// - `.hopkeel/members/<x>.toml`: the person in it changing only their devices, signed by one
 ///   of their existing devices. Everything else needs admin.
 ///
-/// - With the vault's admin-only rule on ([`Policy::admin_only_secrets`]), adding, changing the
-///   value of or removing a `secrets/<id>.age` is admins only. A re-seal (same value, `same`
-///   says so for both versions) is not a change; what `same` can't compare counts as one.
+/// - With the vault's admin-only rule on ([`Policy::admin_only_secrets`]), any change to a
+///   `secrets/<id>.age` (add, new value, removal, re-seal) is admins only, and so is dropping or
+///   re-pointing a sealed value a host, folder settings, identity or key names (owner ruling
+///   2026-11-22: admins re-encrypt). A host, identity or key may move or be edited keeping
+///   exactly the sealed values it names; folder settings naming one may only move unchanged.
 ///
 /// On top of that, for a non-admin:
 /// - What a host, folder settings, identity or key file newly reaches (through every reference,
@@ -45,10 +47,6 @@ use crate::Result;
 ///   (absent before) with a segment that is not ASCII or not a valid new folder name
 ///   (`validate_new_segment`): a filesystem could alias it to another (Unicode normalisation, a
 ///   trailing dot or space). Existing paths stay editable and deletable.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the verifier's inputs: who, which path, both trees and two lookups"
-)]
 pub fn may_write(
     p: &Policy,
     signer: &Member,
@@ -57,7 +55,6 @@ pub fn may_write(
     before: &dyn Tree,
     after: &dyn Tree,
     creator: &dyn Fn(EntityId) -> Result<Option<EntityId>>,
-    same: &dyn Fn(&[u8], &[u8]) -> bool,
 ) -> Result<bool> {
     let c = Ctx {
         p,
@@ -66,7 +63,6 @@ pub fn may_write(
         before,
         after,
         creator,
-        same,
     };
     check(&c, path, true)
 }
@@ -81,8 +77,6 @@ struct Ctx<'a> {
     after: &'a dyn Tree,
     /// A secret's creator.
     creator: &'a dyn Fn(EntityId) -> Result<Option<EntityId>>,
-    /// Whether two versions of a sealed file hold the same value.
-    same: &'a dyn Fn(&[u8], &[u8]) -> bool,
 }
 
 fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
@@ -98,15 +92,12 @@ fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
         return Ok(true);
     }
     let rule = Rule { p, who: signer.id };
-    // The admin-only rule: no sealed value added, changed or removed by a member. Re-sealing an
-    // existing one (who reads it moved) is still theirs to do. Byte-equal first: `check` also
-    // re-enters for files this change didn't touch.
-    if p.admin_only_secrets && path.starts_with(&format!("{SECRETS_DIR}/")) {
-        let (b, a) = (before.read(path)?, after.read(path)?);
-        let resealed = matches!((&b, &a), (Some(b), Some(a)) if (c.same)(b, a));
-        if b != a && !resealed {
-            return Ok(false);
-        }
+    // The admin-only rule: a member's change touches no sealed file at all, re-seals included.
+    if p.admin_only_secrets
+        && path.starts_with(&format!("{SECRETS_DIR}/"))
+        && before.read(path)? != after.read(path)?
+    {
+        return Ok(false);
     }
     // Only a new path can create an alias; what already exists stays editable.
     let plain = |s: &str| s.is_ascii() && validate_new_segment(s).is_ok();
@@ -172,10 +163,88 @@ fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
         }
         _ => false,
     };
-    Ok(
-        base && new_reach_ok(c, &rule, top, &file, path)?
-            && (!dups || ids_ok(c, top, &file, path)?),
-    )
+    Ok(base
+        && new_reach_ok(c, &rule, top, &file, path)?
+        && (!dups || ids_ok(c, top, &file, path)?)
+        && (!p.admin_only_secrets || sealed_refs_kept(c, top, &file, path)?))
+}
+
+/// The sealed values a file names itself, sorted.
+fn sealed_in(top: &str, file: &str, bytes: Option<&[u8]>) -> Vec<EntityId> {
+    let mut out: Vec<EntityId> = bytes
+        .map(|b| direct_refs(top, file, b))
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|n| match n {
+            Node::Secret(s) => Some(s),
+            _ => None,
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The admin-only rule for a file that names sealed values: nothing dropped or re-pointed. A
+/// host, identity or key (by id, wherever it lives) names exactly what it named; folder settings
+/// naming one change nothing sealed, or move unchanged (the same bytes now at a path they were
+/// not at).
+// shortcut: builds two whole-tree Indexes per call, as `new_reach_ok`; share one per change if verifying gets slow.
+fn sealed_refs_kept(c: &Ctx<'_>, top: &str, file: &str, path: &str) -> Result<bool> {
+    if !matches!(top, HOSTS_DIR | IDENTITIES_DIR | KEYS_DIR) {
+        return Ok(true);
+    }
+    let (b, a) = (c.before.read(path)?, c.after.read(path)?);
+    let (sb, sa) = (
+        sealed_in(top, file, b.as_deref()),
+        sealed_in(top, file, a.as_deref()),
+    );
+    if b == a || (sb.is_empty() && sa.is_empty()) {
+        return Ok(true);
+    }
+    if top == HOSTS_DIR && file == FOLDER_SETTINGS_FILE {
+        if sb == sa {
+            return Ok(true);
+        }
+        // `x` sits in `to` at another settings path where `from` doesn't have it.
+        let moved = |x: &[u8], from: &dyn Tree, to: &dyn Tree| -> Result<bool> {
+            for q in to.list()? {
+                if q != path
+                    && q.ends_with(FOLDER_SETTINGS_FILE)
+                    && to.read(&q)?.as_deref() == Some(x)
+                    && from.read(&q)?.as_deref() != Some(x)
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        };
+        let gone_ok = match &b {
+            Some(x) if !sb.is_empty() => moved(x, c.before, c.after)?,
+            _ => true,
+        };
+        let came_ok = match &a {
+            Some(x) if !sa.is_empty() => moved(x, c.after, c.before)?,
+            _ => true,
+        };
+        return Ok(gone_ok && came_ok);
+    }
+    let (ib, ia) = (Index::of(c.before)?, Index::of(c.after)?);
+    for bytes in [&b, &a].into_iter().flatten() {
+        let Some(id) = parse::<HasId>(bytes).map(|x| x.id) else {
+            return Ok(false);
+        };
+        if ib.sealed_of(id) != ia.sealed_of(id) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// An entity file's id, whatever else it holds.
+#[derive(Deserialize)]
+struct HasId {
+    id: EntityId,
 }
 
 /// The signer's levels.
@@ -416,7 +485,6 @@ mod tests {
             &w.tree,
             &t,
             &w.creator(),
-            &|_, _| false,
         )
         .unwrap()
     }
@@ -958,8 +1026,7 @@ mod tests {
             &path,
             &w.tree,
             &t,
-            &w.creator(),
-            &|_, _| false,
+            &w.creator()
         )
         .unwrap());
         // Someone else's file.
@@ -1074,8 +1141,7 @@ mod tests {
             &path,
             &w.tree,
             &t,
-            &w.creator(),
-            &|_, _| false,
+            &w.creator()
         )
         .unwrap());
     }

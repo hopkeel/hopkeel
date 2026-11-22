@@ -330,6 +330,13 @@ it("a member's secret fields are greyed with the reason when only admins change 
   expect(pw).toBeDisabled();
   expect(pw).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
   expect(screen.getByRole("button", { name: "Remove stored password" })).toBeDisabled();
+  // No switch that would drop the stored password: Inherit, None, an empty username, Reset.
+  const kind = within(screen.getByRole("combobox", { name: "Proxy type" }));
+  expect(kind.getByRole("option", { name: /^Inherit/ })).toBeDisabled();
+  expect(kind.getByRole("option", { name: "None — connect directly" })).toBeDisabled();
+  expect(kind.getByRole("option", { name: "HTTP CONNECT" })).toBeEnabled();
+  expect(screen.getByLabelText("Proxy username")).toBeDisabled();
+  expect(screen.queryByRole("button", { name: "Reset Proxy to inherited" })).toBeNull();
   // A sealed value can't be replaced, unsealed or removed; a plain one can't be sealed. Plain edits stay open.
   expect(screen.getByLabelText("Value of API_TOKEN, sealed")).toBeDisabled();
   expect(screen.getByRole("button", { name: "Unseal API_TOKEN" })).toBeDisabled();

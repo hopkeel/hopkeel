@@ -164,6 +164,10 @@ pub struct VaultSummaryDto {
     /// "Only admins can add, change or remove keys and passwords" is on (at the trusted head or
     /// here).
     pub admin_only_secrets: bool,
+    /// Folders whose own settings hold a sealed value: under the admin-only rule a member can't
+    /// delete them. Optional in the bindings only so summaries built without it (tests) stay valid.
+    #[specta(optional)]
+    pub secret_folders: Vec<Vec<String>>,
     /// Syncs over https through the system git credential helper, which background rounds can't
     /// use: "Sign in to sync" until a token is added.
     pub helper_sign_in: bool,
@@ -568,6 +572,10 @@ fn summary(
         // Filled in by `list_vaults`, outside the state lock (`outbox::Counts`).
         ready_to_send: 0,
         admin_only_secrets: !personal && v.policy().admin_only_secrets,
+        secret_folders: v
+            .folders_holding_secrets()
+            .map(|f| f.segments().to_vec())
+            .collect(),
         helper_sign_in: entry.is_some_and(|e| e.auth == Auth::CredentialHelper),
         replace_remote: personal && replace_pending(v),
         read_only_reason,
@@ -933,7 +941,6 @@ impl AppState {
     /// Verifies the history fetched for setup `id` under `trust` (an invite's pin) without
     /// checking anything out: something must be trusted, and the history must not be rewritten.
     pub(crate) fn verify_setup(&self, id: EntityId, trust: &TrustState) -> Result<()> {
-        let keys = self.with(|u| Ok(u.keys.clone()))?;
         let setups = guard(&self.setups);
         let s = setups
             .get(&id)
@@ -942,8 +949,7 @@ impl AppState {
             .store
             .get_ref(engine::INCOMING)?
             .ok_or_else(|| AppError::not_found("nothing fetched"))?;
-        let opener = Some(keys.device_identity());
-        let a = hopkeel_core::verify::advance(&*s.store, &mut trust.clone(), &tip, opener)?;
+        let a = hopkeel_core::verify::advance(&*s.store, &mut trust.clone(), &tip)?;
         if a.rewritten || a.new_head.is_none() {
             return Err(AppError::new(
                 "Forbidden",
@@ -975,7 +981,7 @@ impl AppState {
         id: EntityId,
         pin: Option<TrustState>,
     ) -> Result<VaultSummaryDto> {
-        let keys = self.with(|u| Ok(u.keys.clone()))?;
+        self.with(|_| Ok(()))?;
         let Setup {
             mut dir,
             mut store,
@@ -1009,8 +1015,7 @@ impl AppState {
                 t.admins = first_use.admins.iter().map(|a| a.2.clone()).collect();
                 t
             });
-            let out =
-                engine::checkout_trusted(&mut *store, &mut trust, Some(keys.device_identity()))?;
+            let out = engine::checkout_trusted(&mut *store, &mut trust)?;
             // Closed before the directory moves (an open repository cannot be renamed on Windows).
             drop(store);
             if out.state == SyncState::HistoryRewritten {
@@ -1517,9 +1522,9 @@ impl AppState {
         // named only when it verifies in its own right for the team; anything else names no one.
         // Kept with the head it was judged for: used only if that is still the head below.
         let by: Option<(ChangeId, String)> = match super::activity::snapshot(self, id) {
-            Ok(Some((path, t, keys))) => t.trusted_head.as_ref().and_then(|h| {
+            Ok(Some((path, t))) => t.trusted_head.as_ref().and_then(|h| {
                 let st = history::open(&path).ok()?;
-                match TeamView::new(&*st, &t, Some(keys.device_identity())).signer(&*st, h) {
+                match TeamView::new(&*st, &t).signer(&*st, h) {
                     Ok(Ok(s)) if !s.person.is_empty() => Some((h.clone(), s.person)),
                     _ => None,
                 }
@@ -2118,14 +2123,11 @@ impl AppState {
             let applied = out.applied[skip..].to_vec();
             blocking(self, move |s| {
                 // Read and worded outside the state lock (a read-only open of the repo).
-                let Some((path, trust, keys)) = super::activity::snapshot(s, id)? else {
+                let Some((path, trust)) = super::activity::snapshot(s, id)? else {
                     return Ok(vec![]);
                 };
-                let opener = Some(keys.device_identity());
                 let groups = match history::open(&path) {
-                    Ok(st) => {
-                        summary::summarise_ids(&*st, &trust, &applied, opener).unwrap_or_default()
-                    }
+                    Ok(st) => summary::summarise_ids(&*st, &trust, &applied).unwrap_or_default(),
                     Err(_) => vec![],
                 };
                 let ids: Vec<_> = groups.iter().map(|g| g.change.clone()).collect();
@@ -2749,8 +2751,7 @@ pub(crate) mod tests {
             let mut c = engine::clone_remote(&*r, &copy2, Some(&keys2.public_key())).unwrap();
             let mut trust = TrustState::new(c.vault);
             trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            let opener = Some(keys2.device_identity());
-            let _ = engine::checkout_trusted(&mut *c.store, &mut trust, opener).unwrap();
+            let _ = engine::checkout_trusted(&mut *c.store, &mut trust).unwrap();
             trust
         })
         .await
@@ -3242,8 +3243,7 @@ pub(crate) mod tests {
             let mut c = engine::clone_remote(&*r, &root2, Some(&keys2.public_key())).unwrap();
             let mut trust = TrustState::new(c.vault);
             trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            let opener = Some(keys2.device_identity());
-            let _ = engine::checkout_trusted(&mut *c.store, &mut trust, opener).unwrap();
+            let _ = engine::checkout_trusted(&mut *c.store, &mut trust).unwrap();
             drop(c);
             let signer: Arc<dyn Signer + Send + Sync> = keys2.clone();
             let (mut v, _) =
@@ -3387,8 +3387,7 @@ pub(crate) mod tests {
             let mut store = c.store;
             let mut trust = TrustState::new(pid);
             trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            // A personal vault has no rules, so nothing is compared.
-            let out = engine::checkout_trusted(&mut *store, &mut trust, None).unwrap();
+            let out = engine::checkout_trusted(&mut *store, &mut trust).unwrap();
             (store.head().unwrap().unwrap().0, out.unverified.len())
         })
         .await

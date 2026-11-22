@@ -288,6 +288,7 @@ const SCENES: [string, number, number, string?][] = [
     "owner-r2-settings",
     "owner-r2-settings-member",
     "owner-r2-keychain-member",
+    "owner-r2-editor-member",
     "owner-r2-helper",
     "owner-r2-palette",
   ].map((s): [string, number, number] => [s, 1400, 820]),

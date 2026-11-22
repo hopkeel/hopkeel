@@ -76,8 +76,29 @@ it("a member can't change a password or make a key when only admins change keys 
   const pw = await screen.findByLabelText(/new password/i);
   expect(pw).toBeDisabled();
   expect(pw).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
-  await userEvent.click(screen.getByRole("radio", { name: /^SSH key/ }));
-  expect(screen.getByRole("radio", { name: "Generate new" })).toBeDisabled();
+  // Switching away from a saved password would drop it.
+  expect(screen.getByRole("radio", { name: /^SSH key/ })).toBeDisabled();
+  expect(screen.getByRole("radio", { name: /^SSH agent/ })).toBeDisabled();
+  useHosts.setState({ vaults: [], identities: [] });
+});
+
+it("a member can choose a saved key but not make one when only admins change keys and passwords", async () => {
+  vi.mocked(commands.getIdentity).mockResolvedValueOnce({
+    id: "i2",
+    label: "ops",
+    username: "root",
+    auth_type: "key",
+    key_id: null,
+    has_password: false,
+  });
+  useHosts.setState({
+    vaults: [
+      { id: "t1", name: "ARIA Team Vault", role: "member", read_only: false, admin_only_secrets: true },
+    ] as never,
+    identities: [{ id: "i2", label: "ops", username: "root", auth_type: "key", vault_id: "t1" }],
+  });
+  render(<IdentityEditor target={{ id: "i2" }} onClose={() => {}} onSaved={() => {}} />);
+  expect(await screen.findByRole("radio", { name: "Generate new" })).toBeDisabled();
   expect(screen.getByRole("radio", { name: "Import file or paste" })).toBeDisabled();
   expect(screen.getByRole("radio", { name: "Use a saved key" })).toBeEnabled();
   useHosts.setState({ vaults: [], identities: [] });

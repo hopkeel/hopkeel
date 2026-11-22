@@ -251,8 +251,6 @@ impl AppState {
         let generation = self.badges.generation();
         let mut out = HashMap::new();
         let mut misses: Vec<(EntityId, PathBuf, Key, TrustState)> = vec![];
-        // This device's keys, which the verifier opens sealed files with (none while locked).
-        let keys = self.with(|u| Ok(u.keys.clone())).ok();
         let _ = self.with(|u| {
             let mut m = guard(&self.badges.map);
             m.retain(|id, _| u.vaults.get(*id).is_some());
@@ -280,8 +278,7 @@ impl AppState {
                 continue;
             }
             // A read that fails is tried once more, then not kept (the next list tries again).
-            let opener = keys.as_ref().map(|k| k.device_identity());
-            let read = || history::open(&path).and_then(|st| waiting_hosts(&*st, &trust, opener));
+            let read = || history::open(&path).and_then(|st| waiting_hosts(&*st, &trust));
             let Ok(set) = read().or_else(|_| read()) else {
                 continue;
             };
@@ -313,7 +310,6 @@ impl AppState {
 
     pub fn commit_signing(&self) -> Result<CommitSigningDto> {
         // The pins and names are read under the lock; the team's head policy outside it.
-        let keys = self.with(|u| Ok(u.keys.clone()))?;
         let (algorithm, fingerprint, me, vaults) = self.with(|u| {
             let k = u.keys.signing_public_key();
             let algorithm = match k.algorithm() {
@@ -348,12 +344,9 @@ impl AppState {
                 .map(|(id, name, path, t)| {
                     // Named as the team's head names them, never a change only this device
                     // accepted; a history that can't be read names no one.
-                    let policy = history::open(&path).ok().and_then(|st| {
-                        TeamView::new(&*st, &t, Some(keys.device_identity()))
-                            .team_policy(&*st)
-                            .ok()
-                            .flatten()
-                    });
+                    let policy = history::open(&path)
+                        .ok()
+                        .and_then(|st| TeamView::new(&*st, &t).team_policy(&*st).ok().flatten());
                     TrustedAdminsDto {
                         vault_id: id.to_string(),
                         vault: bounded(&name, 60),

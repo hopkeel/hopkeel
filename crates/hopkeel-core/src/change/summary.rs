@@ -50,9 +50,8 @@ pub fn summarise(
     trust: &TrustState,
     from: Option<&ChangeId>,
     to: &ChangeId,
-    opener: Option<&age::x25519::Identity>,
 ) -> Result<Vec<Group>> {
-    summarise_ids(store, trust, &store.range(from, to)?, opener)
+    summarise_ids(store, trust, &store.range(from, to)?)
 }
 
 /// `ids` in words, leaving out every change not on the line this device trusts (an unverified
@@ -62,12 +61,11 @@ pub fn summarise_ids(
     store: &dyn VaultStore,
     trust: &TrustState,
     ids: &[ChangeId],
-    opener: Option<&age::x25519::Identity>,
 ) -> Result<Vec<Group>> {
     let Some(head) = &trust.trusted_head else {
         return Ok(vec![]);
     };
-    let view = TeamView::new(store, trust, opener);
+    let view = TeamView::new(store, trust);
     let mut out = vec![];
     for c in ids {
         // An id this history no longer holds is not on the trusted line either.

@@ -10,7 +10,7 @@ import { useSync } from "../features/vaults/sync";
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
 import { useSettings } from "../state/tabs";
-import { useUi } from "../state/ui";
+import { requestEditor, useUi } from "../state/ui";
 import type { PaneNode } from "../features/panes/panes";
 import {
   PRESETS,
@@ -132,6 +132,14 @@ function r2Scene(scene: string): Scene {
           when(".vs-swatches", () => settled(ready));
         });
       if (scene === "owner-r2-keychain-member") return keys(() => when(".kc-new .hint", () => settled(ready)));
+      if (scene === "owner-r2-editor-member")
+        return inView(() => {
+          requestEditor({ kind: "host", id: "h-team-api", folder: [] });
+          when<HTMLElement>(".flyover .term-ed .hint", (h) => {
+            h.scrollIntoView({ block: "center" });
+            settled(ready);
+          });
+        });
       if (scene === "owner-r2-first-secret")
         return keys(() =>
           when<HTMLButtonElement>(".kc-new .btn-primary", (b) => {

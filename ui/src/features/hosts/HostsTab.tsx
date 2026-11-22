@@ -6,6 +6,7 @@ import {
   createVaultId,
   deleteBlock,
   inVault,
+  secretBlock,
   mutate,
   personalVaultId,
   teamIds,
@@ -350,7 +351,9 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     deleteBlock(
       vaults,
       hosts.filter((h) => inVault(h, v, teams) && within(h.folder, folder)),
-    );
+    ) ??
+    // A folder (or one inside it) whose own settings hold one.
+    (vaults.find((x) => x.id === v)?.secret_folders?.some((p) => within(p, folder)) ? secretBlock(vaults, v) : null);
   const folderActs: Omit<FolderActions, "onRename"> = {
     onNewFolder: (parent, v) => setDlg({ k: "newfolder", parent, vault: v }),
     onSettings: (folder, v) => requestEditor({ kind: "folder", folder, vaultId: v }),

@@ -331,9 +331,7 @@ pub fn secret_readers(
     area: Option<&str>,
 ) -> Option<Vec<String>> {
     let store = v.repo().ok()?;
-    let team = TeamView::new(store, trust, signer.age_identity())
-        .team_policy(store)
-        .ok()??;
+    let team = TeamView::new(store, trust).team_policy(store).ok()??;
     let me = signer.person();
     let named = readers(&team, area, me);
     if named != readers(&v.policy_for_sealing(), area, me) {

@@ -209,13 +209,7 @@ impl W {
         );
         let mut trust = TrustState::new(w.vault);
         trust.admins = vec![fp(&w.admin)];
-        let a = advance(
-            &w.store,
-            &mut trust,
-            &team,
-            Some(w.admin.ks.device_identity()),
-        )
-        .unwrap();
+        let a = advance(&w.store, &mut trust, &team).unwrap();
         assert_eq!(a.new_head.as_ref(), Some(&team), "{a:?}");
         assert_eq!(
             a.verified,
@@ -370,24 +364,14 @@ impl W {
     /// `verify_change` judged at `trusted_head` and its ancestors.
     fn verdict(&self, id: &ChangeId, trusted_head: &ChangeId) -> Verdict {
         let s: &dyn VaultStore = &self.store;
-        verify_change(
-            s,
-            id,
-            &|c| Policy::load(&(s, c)),
-            &|c| s.is_ancestor(c, trusted_head).unwrap(),
-            Some(self.admin.ks.device_identity()),
-        )
+        verify_change(s, id, &|c| Policy::load(&(s, c)), &|c| {
+            s.is_ancestor(c, trusted_head).unwrap()
+        })
         .unwrap()
     }
 
     fn adv(&self, trust: &mut TrustState, tip: &ChangeId) -> Advance {
-        advance(
-            &self.store,
-            trust,
-            tip,
-            Some(self.admin.ks.device_identity()),
-        )
-        .unwrap()
+        advance(&self.store, trust, tip).unwrap()
     }
 }
 
@@ -1859,7 +1843,7 @@ fn pending_policy_lookup_errors_propagate_and_missing_objects_rewrite() {
     assert!(w.adv(&mut t, &c).rewritten);
     let mut t = w.trust.clone();
     t.pending_policy = vec![ChangeId("not an id".into())];
-    assert!(advance(&w.store, &mut t, &c, Some(w.admin.ks.device_identity())).is_err());
+    assert!(advance(&w.store, &mut t, &c).is_err());
 }
 
 // --- Fix round 5 ---
@@ -2230,7 +2214,7 @@ fn approved_in_refuses_a_replayed_manifest_on_an_endorsed_commit() {
     // Fresh trust pinned on the forger's anchor, as confirm_pairing does.
     let mut t = TrustState::new(w.vault);
     t.admins = vec![fp(&w.admin)];
-    let a = advance(&w.store, &mut t, &e, Some(w.admin.ks.device_identity())).unwrap();
+    let a = advance(&w.store, &mut t, &e).unwrap();
     assert_eq!(
         a.new_head.as_ref(),
         Some(&e),
@@ -2243,7 +2227,6 @@ fn approved_in_refuses_a_replayed_manifest_on_an_endorsed_commit() {
         phone.ks.device(),
         &phone.ks.public_key(),
         &fp(&w.prod),
-        Some(phone.ks.device_identity()),
     );
     assert_eq!(
         r.map(|_| ()).unwrap_err().kind(),
@@ -2285,7 +2268,7 @@ fn approved_in_refuses_a_replayed_manifest_on_its_own_parent() {
     let e = w.endorse(&w.admin, &u, &u);
     let mut t = TrustState::new(w.vault);
     t.admins = vec![fp(&w.admin)];
-    let a = advance(&w.store, &mut t, &e, Some(w.admin.ks.device_identity())).unwrap();
+    let a = advance(&w.store, &mut t, &e).unwrap();
     assert_eq!(a.new_head.as_ref(), Some(&e));
     let r = hopkeel_core::pairing::approved_in(
         &w.store,
@@ -2294,7 +2277,6 @@ fn approved_in_refuses_a_replayed_manifest_on_its_own_parent() {
         phone.ks.device(),
         &phone.ks.public_key(),
         &fp(&w.prod),
-        Some(phone.ks.device_identity()),
     );
     assert_eq!(r.unwrap_err().kind(), "Forbidden");
     // Prod's own signed change adding the phone verifies in its own right: it passes.
@@ -2308,7 +2290,7 @@ fn approved_in_refuses_a_replayed_manifest_on_its_own_parent() {
     );
     let mut t = TrustState::new(w.vault);
     t.admins = vec![fp(&w.admin)];
-    advance(&w.store, &mut t, &own, Some(w.admin.ks.device_identity())).unwrap();
+    advance(&w.store, &mut t, &own).unwrap();
     let (p, _) = hopkeel_core::pairing::approved_in(
         &w.store,
         w.vault,
@@ -2316,7 +2298,6 @@ fn approved_in_refuses_a_replayed_manifest_on_its_own_parent() {
         phone.ks.device(),
         &phone.ks.public_key(),
         &fp(&w.prod),
-        Some(phone.ks.device_identity()),
     )
     .unwrap();
     assert_eq!(p, w.prod.ks.person());
@@ -2473,8 +2454,7 @@ fn with_secret(w: &W, rule: bool) -> (ChangeId, String) {
 fn verifier_refuses_member_value_change_and_removal() {
     let w = W::new();
     let (base, s) = with_secret(&w, true);
-    // A new value sealed to the same readers (the verifier opens both and compares), a removal,
-    // and a change the verifier can't open to compare (fails closed).
+    // A new value sealed to the same readers, a removal, and one sealed to the member alone.
     let changed = w.change(
         &w.prod,
         &base,
@@ -2496,14 +2476,14 @@ fn verifier_refuses_member_value_change_and_removal() {
     );
     let a = w.adv(&mut w.trust.clone(), &added);
     assert_eq!(reason_of(&a, &added), Some(outside("Prod", &new)), "{a:?}");
-    // Same value, new readers (a re-seal): still the member's to make.
+    // Owner ruling (strict): a same-value re-seal is an admin's to make too.
     let resealed = w.change(
         &w.prod,
         &base,
         &[(&s, Some(sealed("pw", &[&w.admin, &w.prod, &w.staging])))],
     );
     let a = w.adv(&mut w.trust.clone(), &resealed);
-    assert_eq!(a.verified, vec![base, resealed], "{a:?}");
+    assert_eq!(reason_of(&a, &resealed), Some(outside("Prod", &s)), "{a:?}");
     // With the rule off, a member's value change and removal are theirs to make.
     let (off, s) = with_secret(&w, false);
     let changed = w.change(
@@ -2527,25 +2507,53 @@ fn admin_may_change_and_remove() {
     assert_eq!(a.verified, vec![base, changed, removed], "{a:?}");
 }
 
-/// Evidence for the owner (fail closed): a reader a member's re-seal adds (staging) can't open
-/// the old version, so its device refuses the re-seal the admin's device accepts; an admin's
-/// endorse then trusts it there too.
+/// `bytes` (a host file) with a sealed variable `K` naming `secret`, or without any.
+fn with_sealed_var(bytes: &[u8], secret: Option<EntityId>) -> Vec<u8> {
+    let mut h: Host = toml::from_str(std::str::from_utf8(bytes).unwrap()).unwrap();
+    h.env.remove("K");
+    if let Some(s) = secret {
+        h.env.insert("K".into(), EnvValue::Sealed { sealed: s });
+    }
+    toml::to_string(&h).unwrap().into_bytes()
+}
+
 #[test]
-fn fail_closed_a_reader_added_by_a_members_reseal_refuses_it_until_an_admin_endorses() {
+fn verifier_refuses_member_dropping_or_repointing_a_sealed_reference() {
     let w = W::new();
-    let (base, s) = with_secret(&w, true);
-    let resealed = w.change(
+    let (s1, s2) = (EntityId::new(), EntityId::new());
+    let (p1, p2) = (format!("secrets/{s1}.age"), format!("secrets/{s2}.age"));
+    let web = w.read(&w.team, WEB).unwrap();
+    let base = w.change(
+        &w.admin,
+        &w.team,
+        &[
+            (RULES, Some(b"admin_only_secrets = true\n".to_vec())),
+            (&p1, Some(sealed("pw", &[&w.admin, &w.prod]))),
+            (&p2, Some(sealed("other", &[&w.admin, &w.prod]))),
+            (WEB, Some(with_sealed_var(&web, Some(s1)))),
+        ],
+    );
+    let now = w.read(&base, WEB).unwrap();
+    let dropped = w.change(&w.prod, &base, &[(WEB, Some(with_sealed_var(&now, None)))]);
+    let repointed = w.change(
         &w.prod,
         &base,
-        &[(&s, Some(sealed("pw", &[&w.admin, &w.prod, &w.staging])))],
+        &[(WEB, Some(with_sealed_var(&now, Some(s2))))],
     );
-    let as_staging = |tip: &ChangeId| {
-        let opener = Some(w.staging.ks.device_identity());
-        advance(&w.store, &mut w.trust.clone(), tip, opener).unwrap()
-    };
-    let a = as_staging(&resealed);
-    assert_eq!(reason_of(&a, &resealed), Some(outside("Prod", &s)), "{a:?}");
-    let e = w.endorse(&w.admin, &resealed, &resealed);
-    let a = as_staging(&e);
-    assert_eq!(a.new_head, Some(e), "{a:?}");
+    let deleted = w.change(&w.prod, &base, &[(WEB, None)]);
+    for c in [&dropped, &repointed, &deleted] {
+        let a = w.adv(&mut w.trust.clone(), c);
+        assert_eq!(reason_of(&a, c), Some(outside("Prod", WEB)), "{a:?}");
+    }
+    // An edit keeping the reference, and a move keeping it, are still the member's.
+    let edited = set_line(&now, "hostname", "hostname = \"web2.example.com\"");
+    let moved_to = "hosts/prod/db/web.toml";
+    let kept = w.change(&w.prod, &base, &[(WEB, Some(edited))]);
+    let moved = w.change(
+        &w.prod,
+        &kept,
+        &[(WEB, None), (moved_to, w.read(&kept, WEB))],
+    );
+    let a = w.adv(&mut w.trust.clone(), &moved);
+    assert_eq!(a.verified, vec![base, kept, moved], "{a:?}");
 }

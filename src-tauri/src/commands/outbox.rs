@@ -210,7 +210,7 @@ impl AppState {
             return Ok(vec![]);
         };
         let (st, rows) = waiting_at(&s, &*signer)?;
-        let view = TeamView::new(&*st, &s.trust, Some(signer.device_identity()));
+        let view = TeamView::new(&*st, &s.trust);
         Ok(rows
             .into_iter()
             .map(|c| {

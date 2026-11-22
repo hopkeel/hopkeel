@@ -946,7 +946,7 @@ mod team {
         let mut c = clone_remote(&r, &root, Some(&d.ks.public_key())).unwrap();
         let mut trust = TrustState::new(c.vault);
         trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-        let o = checkout_trusted(&mut *c.store, &mut trust, Some(d.ks.device_identity())).unwrap();
+        let o = checkout_trusted(&mut *c.store, &mut trust).unwrap();
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         assert_eq!(trust.trusted_head.as_ref(), Some(&c.tip));
         drop(c);
@@ -1225,7 +1225,7 @@ mod team {
             d.earlier[0].fields
         );
         let st = marco.vault.store().unwrap();
-        let view = TeamView::new(st, &marco.trust, Some(marco.dev.ks.device_identity()));
+        let view = TeamView::new(st, &marco.trust);
         let theirs = d.theirs_changes.first().expect("Priya's change");
         assert_eq!(
             view.signer(st, theirs).unwrap().map(|s| s.person),
@@ -2329,14 +2329,7 @@ mod team {
         assert_eq!(o.pushed, 2, "{o:?}");
         let _ = marco.sync();
         let st = marco.vault.store().unwrap();
-        let groups = summarise(
-            st,
-            &marco.trust,
-            Some(&from),
-            &marco.head(),
-            Some(marco.dev.ks.device_identity()),
-        )
-        .unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &marco.head()).unwrap();
         let p = name_of(&priya);
         let texts: Vec<&str> = groups.iter().map(|g| g.text.as_str()).collect();
         assert_eq!(
@@ -2377,14 +2370,7 @@ mod team {
         let st = marco.vault.store().unwrap();
         let tip = st.get_ref(INCOMING).unwrap().unwrap();
         assert_eq!(tip, u);
-        let groups = summarise(
-            st,
-            &marco.trust,
-            Some(&from),
-            &tip,
-            Some(marco.dev.ks.device_identity()),
-        )
-        .unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &tip).unwrap();
         assert!(groups.is_empty(), "{groups:?}");
         let _ = review::accept_change(
             &mut marco.vault,
@@ -2395,14 +2381,7 @@ mod team {
         )
         .unwrap();
         let st = marco.vault.store().unwrap();
-        let groups = summarise(
-            st,
-            &marco.trust,
-            Some(&from),
-            &tip,
-            Some(marco.dev.ks.device_identity()),
-        )
-        .unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &tip).unwrap();
         assert_eq!(groups.len(), 1, "{groups:?}");
         assert_eq!(groups[0].change, u);
         assert_eq!(groups[0].text, "Someone changed host prod/web");
@@ -2490,14 +2469,7 @@ mod team {
         )
         .unwrap();
         let st = marco.vault.store().unwrap();
-        let groups = summarise(
-            st,
-            &marco.trust,
-            Some(&from),
-            &u,
-            Some(marco.dev.ks.device_identity()),
-        )
-        .unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &u).unwrap();
         assert_eq!(groups.len(), 1, "{groups:?}");
         let text = format!("{groups:?}");
         for bad in ["hunter2-pw", "other-pw", "third-pw", "age-encryption"] {
@@ -2590,14 +2562,7 @@ mod team {
         )
         .unwrap();
         let st = marco.vault.store().unwrap();
-        let groups = summarise(
-            st,
-            &marco.trust,
-            Some(&from),
-            &u,
-            Some(marco.dev.ks.device_identity()),
-        )
-        .unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &u).unwrap();
         assert_eq!(groups.len(), 1, "{groups:?}");
         let p = name_of(&priya);
         assert_eq!(groups[0].who, "Someone", "{groups:?}");
@@ -2617,7 +2582,7 @@ mod team {
         let _ = priya.sync();
         let st = priya.vault.store().unwrap();
         assert_eq!(st.parents(&m).unwrap().len(), 2);
-        let view = TeamView::new(st, &priya.trust, Some(priya.dev.ks.device_identity()));
+        let view = TeamView::new(st, &priya.trust);
         let who = view.signer(st, &m).unwrap();
         assert_eq!(who.map(|s| s.person), Ok(name_of(&marco)));
         let u = outside_edit(&w, &rt);
@@ -2627,7 +2592,7 @@ mod team {
         let _ = marco.sync();
         let st = marco.vault.store().unwrap();
         assert_eq!(marco.trust.trusted_head.as_ref(), Some(&e));
-        let view = TeamView::new(st, &marco.trust, Some(marco.dev.ks.device_identity()));
+        let view = TeamView::new(st, &marco.trust);
         let who = view.signer(st, &e).unwrap();
         assert_eq!(who.map(|s| s.person), Ok(name_of(&priya)));
         // The endorsed outside change itself names no one: nobody signed it.
@@ -2696,12 +2661,7 @@ mod team {
 
     fn waiting(p: &Peer) -> Vec<hopkeel_core::change::waiting::Waiting> {
         let st = GitStore::open(&p.root).unwrap();
-        let set = hopkeel_core::change::waiting::waiting_hosts(
-            &st,
-            &p.trust,
-            Some(p.dev.ks.device_identity()),
-        )
-        .unwrap();
+        let set = hopkeel_core::change::waiting::waiting_hosts(&st, &p.trust).unwrap();
         assert!(!set.partial, "{set:?}");
         set.hosts
     }
@@ -3099,7 +3059,7 @@ mod team {
         let p = priya.dev.ks.person();
         assert_eq!(marco.vault.policy().member(p).unwrap().name, "Mallory");
         let st = marco.vault.store().unwrap();
-        let team = TeamView::new(st, &marco.trust, Some(marco.dev.ks.device_identity()))
+        let team = TeamView::new(st, &marco.trust)
             .team_policy(st)
             .unwrap()
             .unwrap();
@@ -3633,7 +3593,7 @@ mod team {
         let o = marco.sync();
         assert!(!o.unverified.is_empty(), "{o:?}");
         let st = marco.vault.store().unwrap();
-        let view = TeamView::new(st, &marco.trust, Some(marco.dev.ks.device_identity()));
+        let view = TeamView::new(st, &marco.trust);
         assert!(view.signer(st, &f).unwrap().is_err(), "waiting: no name");
         assert!(view.signer(st, &m).unwrap().is_err());
         accept_here(&mut marco, &f);
@@ -3643,23 +3603,13 @@ mod team {
         let mut forced = marco.trust.clone();
         forced.trusted_head = Some(m.clone());
         let st = marco.vault.store().unwrap();
-        let view = TeamView::new(st, &forced, Some(marco.dev.ks.device_identity()));
+        let view = TeamView::new(st, &forced);
         assert!(
             view.signer(st, &f).unwrap().is_err(),
             "accepted: still no name"
         );
         assert!(view.signer(st, &m).unwrap().is_err());
-        nobody_named(
-            &summarise(
-                st,
-                &forced,
-                Some(&from),
-                &m,
-                Some(marco.dev.ks.device_identity()),
-            )
-            .unwrap(),
-            &pname,
-        );
+        nobody_named(&summarise(st, &forced, Some(&from), &m).unwrap(), &pname);
     }
 
     /// Priya's real key signing a manifest for another vault names no one here.
@@ -3681,17 +3631,10 @@ mod team {
         assert_eq!(o.unverified.len(), 1, "{o:?}");
         accept_here(&mut marco, &u);
         let st = marco.vault.store().unwrap();
-        let view = TeamView::new(st, &marco.trust, Some(marco.dev.ks.device_identity()));
+        let view = TeamView::new(st, &marco.trust);
         assert!(view.signer(st, &u).unwrap().is_err());
         nobody_named(
-            &summarise(
-                st,
-                &marco.trust,
-                Some(&from),
-                &u,
-                Some(marco.dev.ks.device_identity()),
-            )
-            .unwrap(),
+            &summarise(st, &marco.trust, Some(&from), &u).unwrap(),
             &name_of(&priya),
         );
     }
@@ -3751,17 +3694,10 @@ mod team {
             "it verifies here"
         );
         let st = marco.vault.store().unwrap();
-        let view = TeamView::new(st, &marco.trust, Some(marco.dev.ks.device_identity()));
+        let view = TeamView::new(st, &marco.trust);
         assert!(view.signer(st, &y).unwrap().is_err());
         nobody_named(
-            &summarise(
-                st,
-                &marco.trust,
-                Some(&from),
-                &y,
-                Some(marco.dev.ks.device_identity()),
-            )
-            .unwrap(),
+            &summarise(st, &marco.trust, Some(&from), &y).unwrap(),
             &name_of(&priya),
         );
         // C, signed by that device after B: its parent B is trusted here and its policy holds the
@@ -3783,20 +3719,13 @@ mod team {
             "it verifies here"
         );
         let st = marco.vault.store().unwrap();
-        let view = TeamView::new(st, &marco.trust, Some(marco.dev.ks.device_identity()));
+        let view = TeamView::new(st, &marco.trust);
         assert!(
             view.signer(st, &c).unwrap().is_err(),
             "the grandchild names no one"
         );
         nobody_named(
-            &summarise(
-                st,
-                &marco.trust,
-                Some(&from),
-                &c,
-                Some(marco.dev.ks.device_identity()),
-            )
-            .unwrap(),
+            &summarise(st, &marco.trust, Some(&from), &c).unwrap(),
             &name_of(&priya),
         );
     }
@@ -3814,14 +3743,7 @@ mod team {
         assert_eq!(o.pushed, 1, "{o:?}");
         let _ = marco.sync();
         let st = marco.vault.store().unwrap();
-        let groups = summarise(
-            st,
-            &marco.trust,
-            Some(&from),
-            &marco.head(),
-            Some(marco.dev.ks.device_identity()),
-        )
-        .unwrap();
+        let groups = summarise(st, &marco.trust, Some(&from), &marco.head()).unwrap();
         assert_eq!(groups.len(), 1, "{groups:?}");
         let g = &groups[0];
         assert!(
@@ -3844,7 +3766,7 @@ mod team {
         let clean = marco.head();
         let st = marco.vault.store().unwrap();
         assert_eq!(st.parents(&clean).unwrap().len(), 2);
-        let view = TeamView::new(st, &marco.trust, Some(marco.dev.ks.device_identity()));
+        let view = TeamView::new(st, &marco.trust);
         assert_eq!(describe(st, &clean, &view).unwrap(), None);
         let _ = priya.sync();
         priya.edit("Db", |h| h.port = Some(3301));
@@ -3855,7 +3777,7 @@ mod team {
         let m = marco.head();
         let st = marco.vault.store().unwrap();
         assert_eq!(st.parents(&m).unwrap().len(), 2);
-        let view = TeamView::new(st, &marco.trust, Some(marco.dev.ks.device_identity()));
+        let view = TeamView::new(st, &marco.trust);
         let g = describe(st, &m, &view)
             .unwrap()
             .expect("a merge with an edit is said");
@@ -3889,7 +3811,7 @@ mod team {
             .changed_paths(s.parents(&kept).unwrap().first(), &kept)
             .unwrap()
             .is_empty());
-        let view = TeamView::new(&s, &marco.trust, Some(marco.dev.ks.device_identity()));
+        let view = TeamView::new(&s, &marco.trust);
         let g = describe(&s, &kept, &view)
             .unwrap()
             .expect("a merge that kept one side is still said");
@@ -4613,8 +4535,7 @@ mod team {
             Where::Bare(_) => admin_fp.clone(),
         };
         let mut trust = pin_trust(c.vault, &c.first_use, &pinned).unwrap();
-        let o =
-            checkout_trusted(&mut *c.store, &mut trust, Some(ana.ks.device_identity())).unwrap();
+        let o = checkout_trusted(&mut *c.store, &mut trust).unwrap();
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         let mine = KeyBundle::from_member(&member_of(&ana.ks, &ana.ks)).unwrap();
         let (name, bytes) = join_request(&mine, &code, now + 60).unwrap();
@@ -5291,6 +5212,68 @@ mod team {
         assert_eq!(secrecy::ExposeSecret::expose_secret(&pw), "pw");
     }
 
+    /// Owner ruling (strict): under the rule a member's new device gets its keys from an admin's
+    /// device. The member adds it without any re-seal; the admin's next round re-seals for it;
+    /// the device then joins, walks the history from genesis, trusts all of it and opens the key.
+    pub fn a_members_new_device_gets_its_keys_from_an_admin(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        priya.vault.put_admin_only_secrets(true).unwrap();
+        let readers = [
+            priya.dev.ks.device_recipient(),
+            marco.dev.ks.device_recipient(),
+        ];
+        let (id, _) = priya
+            .vault
+            .put_secret(SecretString::from("pw"), &readers)
+            .unwrap();
+        // Db (prod/, Marco edits it) uses it: Marco reads it by the policy.
+        priya.edit("Db", |h| {
+            h.env.insert(
+                "K".into(),
+                hopkeel_core::model::EnvValue::Sealed { sealed: id },
+            );
+        });
+        assert!(priya.send().pushed > 0);
+        let _ = marco.sync();
+        let phone = dev("marco-phone");
+        let pd = hopkeel_core::pairing::PairDevice {
+            id: phone.ks.device(),
+            name: phone.ks.device_name().to_owned(),
+            os: "linux".into(),
+            age: phone.ks.age_recipient().to_string(),
+            ssh: phone.ks.public_key().to_openssh().unwrap(),
+        };
+        let ch = marco.vault.add_own_device(&pd, &|_, _| {}).unwrap();
+        assert_eq!(ch.waiting, 1, "{ch:?}");
+        let o = marco.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 1),
+            "{o:?}"
+        );
+        let blob = |p: &Peer| std::fs::read(p.root.join(format!("secrets/{id}.age"))).unwrap();
+        let opens =
+            |b: &[u8]| hopkeel_core::crypto::secrets::open(b, phone.ks.device_identity()).is_ok();
+        assert!(!opens(&blob(&marco)), "not before an admin re-seals");
+        // The admin's round re-seals for the new device and sends it.
+        let o = priya.sync();
+        assert_eq!(o.resealed.len(), 1, "{o:?}");
+        let o = priya.send();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        // Marco's device takes the admin's re-seal; his own device never re-sealed.
+        let o = marco.sync();
+        assert!(o.unverified.is_empty(), "{o:?}");
+        assert!(opens(&blob(&marco)));
+        // The new device clones: from genesis, everything verifies (`join` checks the walk reaches
+        // the tip), and it opens the key. (This test device has its own person id, so the vault
+        // opens it as a stranger: NotAMember; a real pairing adopts the person.)
+        let identity = phone.ks.device_identity().clone();
+        let (p, _) = join(&w, "marco", phone, &rt);
+        assert_eq!(p.trust.trusted_head, priya.remote_tip());
+        let plain = hopkeel_core::crypto::secrets::open(&blob(&p), &identity).unwrap();
+        assert_eq!(secrecy::ExposeSecret::expose_secret(&plain), b"pw");
+    }
+
     /// The first-secret confirm names who the secret is sealed for, as the team's verified
     /// policy names them: the admins, plus a host folder's readers ("you" is left out).
     pub fn first_secret_confirm_names_from_teamview(w: Where, rt: tokio::runtime::Handle) {
@@ -5608,6 +5591,10 @@ scenario!(
 scenario!(
     a_members_value_change_is_refused_by_a_peer,
     a_members_value_change_is_refused_by_a_peer_on_gitea
+);
+scenario!(
+    a_members_new_device_gets_its_keys_from_an_admin,
+    a_members_new_device_gets_its_keys_from_an_admin_on_gitea
 );
 scenario!(
     first_secret_confirm_names_from_teamview,

@@ -128,13 +128,7 @@ fn files_of(v: &Vault, c: &ChangeId) -> Vec<String> {
 fn assert_verifies(v: &Vault, admin: &KeyStore) {
     let mut t = creator_trust(v.id(), admin);
     let h = head(v);
-    let a = advance(
-        v.store().unwrap(),
-        &mut t,
-        &h,
-        Some(admin.device_identity()),
-    )
-    .unwrap();
+    let a = advance(v.store().unwrap(), &mut t, &h).unwrap();
     assert!(a.unverified.is_empty(), "{:?}", a.unverified);
     assert_eq!(a.new_head, Some(h));
 }
@@ -1063,32 +1057,14 @@ fn pairing_reverse_check_names_the_approving_device() {
     let store = t.v.store().unwrap();
     let pk = phone.ks.public_key();
     assert_eq!(
-        approved_in(
-            store,
-            vid,
-            &h,
-            phone.ks.device(),
-            &pk,
-            &fp(&t.priya),
-            Some(phone.ks.device_identity())
-        )
-        .unwrap(),
+        approved_in(store, vid, &h, phone.ks.device(), &pk, &fp(&t.priya)).unwrap(),
         (
             t.priya.ks.person(),
             t.priya.ks.recovery_recipient().to_string()
         )
     );
     for wrong in [fp(&t.marco), fp(&phone)] {
-        let e = approved_in(
-            store,
-            vid,
-            &h,
-            phone.ks.device(),
-            &pk,
-            &wrong,
-            Some(phone.ks.device_identity()),
-        )
-        .unwrap_err();
+        let e = approved_in(store, vid, &h, phone.ks.device(), &pk, &wrong).unwrap_err();
         assert_eq!(e.kind(), "Forbidden");
     }
     // Not listed at all.
@@ -1099,8 +1075,7 @@ fn pairing_reverse_check_names_the_approving_device() {
         &h,
         other.ks.device(),
         &other.ks.public_key(),
-        &fp(&t.priya),
-        Some(other.ks.device_identity())
+        &fp(&t.priya)
     )
     .is_err());
     // A change by another key (Marco) writing a device into Priya's file: stopped whoever the
@@ -1122,16 +1097,7 @@ fn pairing_reverse_check_names_the_approving_device() {
     let store = v.store().unwrap();
     let ek = evil.ks.public_key();
     for who in [fp(&t.marco), fp(&t.priya)] {
-        let e = approved_in(
-            store,
-            vid,
-            &h2,
-            evil.ks.device(),
-            &ek,
-            &who,
-            Some(evil.ks.device_identity()),
-        )
-        .unwrap_err();
+        let e = approved_in(store, vid, &h2, evil.ks.device(), &ek, &who).unwrap_err();
         assert_eq!(e.kind(), "Forbidden");
     }
 }
@@ -1162,7 +1128,6 @@ fn pairing_reverse_check_stops_when_the_recovery_changed_after_the_add() {
         phone.ks.device(),
         &phone.ks.public_key(),
         &fp,
-        Some(phone.ks.device_identity()),
     )
     .unwrap_err();
     assert_eq!(e.kind(), "Forbidden");
@@ -1425,16 +1390,12 @@ fn regenesis_lists_only_the_new_device_reseals_and_verifies_from_scratch() {
     assert_eq!(open_as(d.path(), s, ks.device_identity()), None);
     // A fresh trust pinned on the new device takes the genesis as trusted, as a paired device will.
     let mut t = creator_trust(v.id(), &*new);
-    let a = advance(st, &mut t, &g, Some(new.device_identity())).unwrap();
+    let a = advance(st, &mut t, &g).unwrap();
     assert_eq!(a.new_head, Some(g.clone()), "{a:?}");
     // Old history: an old device's trust (pinned on the old genesis) sees a rewrite.
     let mut old_t = creator_trust(v.id(), &*ks);
-    advance(st, &mut old_t, &old_head, Some(ks.device_identity())).unwrap();
-    assert!(
-        advance(st, &mut old_t, &g, Some(ks.device_identity()))
-            .unwrap()
-            .rewritten
-    );
+    advance(st, &mut old_t, &old_head).unwrap();
+    assert!(advance(st, &mut old_t, &g).unwrap().rewritten);
     // Later changes go on top of it as usual.
     v.put_host(&folder(&["x"]), host("After", None)).unwrap();
     assert_eq!(parent(&v, &head(&v)), g);
@@ -2701,21 +2662,6 @@ fn member_cannot_remove_sealed_value_or_delete_host_holding_one() {
 }
 
 #[test]
-fn same_value_reseal_still_allowed_for_member() {
-    let mut t = team();
-    let (mut v, _) = admin_only_team(&mut t, true);
-    // Moving Web re-seals db-admin's password for staging's readers: same value, new readers.
-    v.move_host(t.web.id, &folder(&["staging"])).unwrap();
-    assert!(files_of(&v, &head(&v)).contains(&secret_path(t.secret)));
-    assert_eq!(
-        open_as(t.d.path(), t.secret, t.ana.ks.device_identity()).as_deref(),
-        Some("hunter2")
-    );
-    // Priya's device opens both versions and finds the value unchanged.
-    assert_verifies(&v, &t.priya.ks);
-}
-
-#[test]
 fn member_move_out_of_admin_only_vault_refused() {
     let mut t = team();
     let (mut team_v, gw) = admin_only_team(&mut t, false);
@@ -2749,16 +2695,24 @@ fn member_move_out_of_admin_only_vault_refused() {
     .unwrap();
 }
 
-/// Evidence for the owner (fail closed): with the rule on, a member pairing a second device
-/// re-seals what they read, same values. The admin's device opens both versions and accepts it;
-/// the new device can't open the old versions, so its pairing check stops and its first trust walk
-/// refuses that change (no endorse helps the pairing check: it needs the change itself verified).
+/// Owner ruling (strict): under the rule a member re-seals nothing either. A move whose secret
+/// would need a re-seal for its new readers is refused with the rule's words, before writing.
 #[test]
-fn fail_closed_a_members_new_device_refuses_its_own_pairing_reseal() {
-    use hopkeel_core::pairing::approved_in;
-    use ssh_key::HashAlg;
+fn member_move_needing_a_reseal_is_refused() {
     let mut t = team();
-    let (_stage, _) = ana_reads_prod_edits_staging(&mut t);
+    let (mut v, _) = admin_only_team(&mut t, true);
+    let (before, files) = (head(&v), tree(t.d.path()));
+    let e = v.move_host(t.web.id, &folder(&["staging"])).unwrap_err();
+    assert!(admin_only_words(&e), "{e:?}");
+    assert_eq!((head(&v), tree(t.d.path())), (before, files));
+}
+
+/// Owner ruling (strict): a member's own new device is added without any re-seal (every secret
+/// waits for an admin's device); the change still verifies for the team.
+#[test]
+fn member_pairs_a_device_without_resealing_under_the_rule() {
+    let mut t = team();
+    let (stage, _) = ana_reads_prod_edits_staging(&mut t);
     t.v.put_admin_only_secrets(true).unwrap();
     let trusted = head(&t.v);
     drop(t.v);
@@ -2766,24 +2720,12 @@ fn fail_closed_a_members_new_device_refuses_its_own_pairing_reseal() {
         Vault::open_clone(t.d.path(), Some(t.ana.ks.clone()), Some(&trusted)).unwrap();
     assert!(err.is_none(), "{err:?}");
     let phone = dev("ana-phone");
-    v.add_own_device(&pair_dev(&phone), &|_, _| {}).unwrap();
+    let ch = v.add_own_device(&pair_dev(&phone), &|_, _| {}).unwrap();
     let h = head(&v);
+    assert!(!files_of(&v, &h).iter().any(|f| f.starts_with("secrets/")));
+    assert_eq!(ch.waiting, 2, "stage-pw and db-admin wait for an admin");
+    assert_eq!(open_as(t.d.path(), stage, phone.ks.device_identity()), None);
     assert_verifies(&v, &t.priya.ks);
-    let store = v.store().unwrap();
-    let ana = t
-        .ana
-        .ks
-        .public_key()
-        .fingerprint(HashAlg::Sha256)
-        .to_string();
-    let pk = phone.ks.public_key();
-    let opener = Some(phone.ks.device_identity());
-    let e = approved_in(store, v.id(), &h, phone.ks.device(), &pk, &ana, opener).unwrap_err();
-    assert_eq!(e.kind(), "Forbidden");
-    let mut first = creator_trust(v.id(), &*t.priya.ks);
-    let a = advance(store, &mut first, &h, opener).unwrap();
-    assert_eq!(a.new_head, Some(trusted), "{a:?}");
-    assert_eq!(a.unverified.first().map(|(c, _)| c), Some(&h), "{a:?}");
 }
 
 #[test]

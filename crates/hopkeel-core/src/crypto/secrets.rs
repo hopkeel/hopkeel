@@ -35,16 +35,3 @@ pub fn open(blob: &[u8], identity: &Identity) -> Result<SecretSlice<u8>> {
     buf.zeroize();
     Ok(out?)
 }
-
-/// Whether two sealed blobs hold the same value, as `identity` opens them (a re-seal: only who
-/// reads it moved). False when either is absent, there is no identity, or either won't open:
-/// what can't be compared counts as a change.
-pub fn same_value(identity: Option<&Identity>, a: Option<&[u8]>, b: Option<&[u8]>) -> bool {
-    let (Some(a), Some(b), Some(id)) = (a, b, identity) else {
-        return false;
-    };
-    match (open(a, id), open(b, id)) {
-        (Ok(x), Ok(y)) => x.expose_secret() == y.expose_secret(),
-        _ => false,
-    }
-}

@@ -1121,7 +1121,29 @@ mockIPC(
     }
     // Board 7: prod-db's editor at its Tunnels section.
     if (location.search.includes("s=tunnels-editor") && cmd === "get_host") return TOTP_RESULTS.get_host;
-    if ((TOTP || location.search.includes("s=tunnels-editor")) && cmd === "get_folder_settings") {
+    // The admin-only rule: a member's host editor, its stored proxy password and sealed variable greyed.
+    if (SCENE === "owner-r2-editor-member" && cmd === "get_host")
+      return {
+        ...(TOTP_RESULTS.get_host as object),
+        id: "h-team-api",
+        label: "api-1",
+        hostname: "10.1.0.5",
+        folder: ["prod"],
+        vault_id: "t1",
+        proxy: {
+          kind: "socks5",
+          host: "proxy.example.com",
+          port: 1080,
+          username: "deploy",
+          password: null,
+          has_password: true,
+        },
+        env: { API_TOKEN: { value: null, sealed: true, keep: "s-api", unseal: false }, REGION: plain("eu-west") },
+      };
+    if (
+      (TOTP || location.search.includes("s=tunnels-editor") || SCENE === "owner-r2-editor-member") &&
+      cmd === "get_folder_settings"
+    ) {
       const a = args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};
       const prod = Array.isArray(a.folder) && a.folder.length === 1 && a.folder[0] === "prod";
       return {

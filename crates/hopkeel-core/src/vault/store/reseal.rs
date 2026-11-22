@@ -233,6 +233,7 @@ impl Vault {
         {
             // Checked before anything is opened: no plaintext for a change peers would refuse.
             if !writable {
+                self.may_change_secrets()?;
                 return Err(CoreError::Conflict(format!(
                     "Only an admin or an editor of every folder using {label} can make this change"
                 )));
@@ -419,9 +420,11 @@ impl Vault {
                     "This change would leave no admin able to open {label}"
                 )));
             }
+            // Under the admin-only rule a member re-seals nothing: an admin's device does.
             let writable = !self.team
                 || admin
-                || self.may_reseal(tree, policy, signer, &path, &mut creator)?;
+                || (self.may_change_secrets().is_ok()
+                    && self.may_reseal(tree, policy, signer, &path, &mut creator)?);
             // Only this person's own keys move, and they read it before and after (gaining or
             // losing it entirely is never their own delta).
             let after_names = names(&to);
@@ -481,7 +484,6 @@ impl Vault {
             &before,
             tree,
             &creator_of_secret,
-            &|a, b| crate::crypto::secrets::same_value(signer.age_identity(), Some(a), Some(b)),
         )
     }
 

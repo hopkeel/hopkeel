@@ -73,6 +73,12 @@
   font: inherit;
   padding: 6px 8px;
 }
+:is(.hosts-tab, .keychain, .dlg, .flyover)
+  :is(input:not([type="checkbox"]):not([type="radio"]), select, textarea):disabled {
+  /* A field held back (the admin-only rule, a read-only value) reads as greyed, not as editable text. */
+  color: var(--text-dim);
+  cursor: not-allowed;
+}
 :is(.hosts-tab, .keychain, .dlg, .flyover) :is(input:not([type="checkbox"]):not([type="radio"]), select) {
   box-sizing: border-box;
   height: var(--field-h);
@@ -565,6 +571,12 @@ textarea {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(120px, 1fr));
   gap: 6px;
+}
+/* The proxy's "Remove stored password" and the admin-only rule's reason take a row of their own. */
+.term-ed > .link-btn,
+.term-ed > .hint {
+  grid-column: 1 / -1;
+  justify-self: start;
 }
 .chain ol {
   list-style: none;

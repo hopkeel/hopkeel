@@ -762,23 +762,13 @@ impl Vault {
                     .flatten(),
             )
         };
-        let same = |a: &[u8], b: &[u8]| {
-            crate::crypto::secrets::same_value(signer.age_identity(), Some(a), Some(b))
-        };
         for path in changed {
-            if !crate::policy::may_write(
-                &policy, member, device, path, &before, &after, &creator, &same,
-            )? {
+            if !crate::policy::may_write(&policy, member, device, path, &before, &after, &creator)?
+            {
                 return Ok(Some(path.clone()));
             }
         }
         Ok(None)
-    }
-
-    /// This device's age identity, which the verifier opens sealed files with to tell a member's
-    /// re-seal from a value change (admin-only rule). None without a signer that has one.
-    pub fn opener(&self) -> Option<&age::x25519::Identity> {
-        self.signer.as_ref().and_then(|s| s.age_identity())
     }
 
     /// A team vault (made by `create_team` or opened by `open_clone`, marked device-locally):
@@ -1320,6 +1310,15 @@ impl Vault {
     }
     pub fn folder_settings(&self, f: &FolderPath) -> Option<&FolderSettings> {
         self.folders.get(f)
+    }
+
+    /// Folders whose own settings name a sealed value (one-time-code key, proxy password, sealed
+    /// variable).
+    pub fn folders_holding_secrets(&self) -> impl Iterator<Item = &FolderPath> {
+        self.folders
+            .iter()
+            .filter(|(_, s)| !s.secret_ids().is_empty())
+            .map(|(f, _)| f)
     }
 
     /// Commit `paths` as `"<kind>: <verb> <subject>"`; the subject is the last path

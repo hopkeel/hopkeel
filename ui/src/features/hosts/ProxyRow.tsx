@@ -37,6 +37,8 @@ export function ProxyRow({
 }>) {
   const whyId = useId();
   const { proxy, no_proxy } = value;
+  // A stored password the rule keeps: no switch that would drop it (Inherit, None, no username).
+  const keeps = !!secretWhy && !!proxy?.has_password;
   const choice = no_proxy ? NONE : (proxy?.kind ?? "");
   const inh = inherited && { value: inherited.value ? proxyText(inherited.value) : "Direct", from: inherited.from };
   const patch = (p: Partial<ProxyForm>) => proxy && onChange({ proxy: { ...proxy, ...p }, no_proxy: false });
@@ -61,11 +63,20 @@ export function ProxyRow({
       label="Proxy"
       own={choice !== ""}
       inherited={inh}
-      reset={() => onChange({ proxy: null, no_proxy: false })}
+      reset={keeps ? undefined : () => onChange({ proxy: null, no_proxy: false })}
     >
-      <select aria-label="Proxy type" value={choice} onChange={(e) => pick(e.target.value)}>
-        <option value="">Inherit: {inh ? `${inh.value} (from ${inh.from})` : "direct"}</option>
-        <option value={NONE}>None — connect directly</option>
+      <select
+        aria-label="Proxy type"
+        value={choice}
+        aria-describedby={keeps ? whyId : undefined}
+        onChange={(e) => pick(e.target.value)}
+      >
+        <option value="" disabled={keeps}>
+          Inherit: {inh ? `${inh.value} (from ${inh.from})` : "direct"}
+        </option>
+        <option value={NONE} disabled={keeps}>
+          None — connect directly
+        </option>
         <option value="socks5">{KINDS.socks5.name}</option>
         <option value="http">{KINDS.http.name}</option>
       </select>
@@ -91,6 +102,8 @@ export function ProxyRow({
             <input
               autoComplete="off"
               value={proxy.username ?? ""}
+              disabled={keeps}
+              aria-describedby={keeps ? whyId : undefined}
               onChange={(e) => patch({ username: e.target.value || null })}
             />
           </label>

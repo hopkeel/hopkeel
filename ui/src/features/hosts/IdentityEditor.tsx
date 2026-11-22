@@ -239,7 +239,16 @@ export function IdentityEditor({
           <legend>Sign in with</legend>
           {METHODS.map(([v, name, hint]) => (
             <label key={v} className="method" data-on={auth === v}>
-              <input type="radio" name="auth" value={v} checked={auth === v} onChange={() => setAuth(v)} />
+              <input
+                type="radio"
+                name="auth"
+                value={v}
+                checked={auth === v}
+                // A saved password the rule keeps: no switch to a method that would drop it.
+                disabled={!!held && hasPassword && v !== "password"}
+                aria-describedby={held && hasPassword && v !== "password" ? held : undefined}
+                onChange={() => setAuth(v)}
+              />
               <span>{name}</span>
               <span className="dim">{hint}</span>
             </label>

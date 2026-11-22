@@ -936,7 +936,14 @@ it("a member's Delete… on a host or folder holding a key or password is greyed
   };
   vi.mocked(commands.listVaults).mockResolvedValue([
     { ...summary, id: "v1", name: "personal", role: "owner", admin_only_secrets: false },
-    { ...summary, id: "v", name: "ARIA Team Vault", role: "member", admin_only_secrets: true },
+    {
+      ...summary,
+      id: "v",
+      name: "ARIA Team Vault",
+      role: "member",
+      admin_only_secrets: true,
+      secret_folders: [["staging"]],
+    },
   ] as never);
   vi.mocked(commands.deleteFolder).mockClear();
   render(<HostsTab onOpenTool={() => {}} />);
@@ -962,7 +969,16 @@ it("a member's Delete… on a host or folder holding a key or password is greyed
   await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
   await press(tree("prod"), "{Delete}");
   expect(screen.queryByRole("dialog")).toBeNull();
+  // A folder whose own settings hold one: greyed too.
   fireEvent.contextMenu(tree("staging"));
+  expect(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Delete…" })).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  // A host holding nothing sealed is not.
+  fireEvent.contextMenu(await screen.findByRole("row", { name: /^web\b/ }));
   expect(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Delete…" })).not.toHaveAttribute(
     "aria-disabled",
     "true",

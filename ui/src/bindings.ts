@@ -2127,6 +2127,11 @@ export type VaultSummaryDto = {
 	 */
 	admin_only_secrets: boolean,
 	/**
+	 *  Folders whose own settings hold a sealed value: under the admin-only rule a member can't
+	 *  delete them. Optional in the bindings only so summaries built without it (tests) stay valid.
+	 */
+	secret_folders?: string[][],
+	/**
 	 *  Syncs over https through the system git credential helper, which background rounds can't
 	 *  use: "Sign in to sync" until a token is added.
 	 */
