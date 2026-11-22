@@ -8,6 +8,9 @@ mod state;
 mod sync_service;
 mod transfers;
 
+#[cfg(test)]
+mod storage_seam;
+
 use commands::{
     activity, changes, conflicts, devices, edit, env_clip, ext, hosts, invites, keys, links, local,
     members, nearby, outbox, prompt, run, session, sftp, signing, snippets, sync, totp, tunnels,

@@ -2,9 +2,10 @@
 //! team flag live in process memory, the working tree stays on disk (the vault reads its files
 //! from there). It exists to prove that everything above [`VaultStore`] is engine-neutral.
 //!
-//! A store is found again by its root path, so reopening one (as the app does per call) sees the
-//! same history. Only roots under a prefix given to [`use_for`] use this engine; everything else
-//! stays git. Change ids are `mem-<n>`, deliberately not git-shaped.
+//! A store is found again through a marker file in its root (`.mem`, as git has `.git`), so
+//! reopening one (as the app does per call) sees the same history, also after the directory is
+//! renamed. Only roots under a prefix given to [`use_for`] use this engine; everything else stays
+//! git. Change ids are `mem-<n>`, deliberately not git-shaped.
 use std::any::Any;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Component, Path, PathBuf};
@@ -36,10 +37,14 @@ pub(crate) struct History {
 
 pub(crate) type Shared = Arc<Mutex<History>>;
 
+/// The marker naming a store's history: like `.git`, never part of a change.
+const MARKER: &str = ".mem";
+
 #[derive(Default)]
 struct Registry {
     prefixes: Vec<PathBuf>,
-    stores: HashMap<PathBuf, Shared>,
+    /// By marker contents (stores) or by path (remotes).
+    stores: HashMap<String, Shared>,
 }
 
 fn registry() -> MutexGuard<'static, Registry> {
@@ -66,7 +71,8 @@ pub(super) fn open(root: &Path) -> Option<Result<Box<dyn VaultStore>>> {
     if !ours(root) {
         return None;
     }
-    let found = registry().stores.get(root).cloned();
+    let key = std::fs::read_to_string(root.join(MARKER)).ok();
+    let found = key.and_then(|k| registry().stores.get(&k).cloned());
     Some(match found {
         Some(h) => Ok(Box::new(MemStore {
             root: root.to_owned(),
@@ -86,8 +92,10 @@ pub(super) fn init(root: &Path) -> Option<Result<Box<dyn VaultStore>>> {
 /// A new, empty mem store at `root` (any root: a mem remote clones into one).
 pub(crate) fn create(root: &Path) -> Result<MemStore> {
     std::fs::create_dir_all(root)?;
+    let key = new_id().0;
+    std::fs::write(root.join(MARKER), &key)?;
     let h = Shared::default();
-    registry().stores.insert(root.to_owned(), h.clone());
+    registry().stores.insert(key, h.clone());
     Ok(MemStore {
         root: root.to_owned(),
         h,
@@ -96,7 +104,8 @@ pub(crate) fn create(root: &Path) -> Result<MemStore> {
 
 /// A history shared by path but with no working tree: a mem remote's.
 pub(crate) fn shared(at: &Path) -> Shared {
-    registry().stores.entry(at.to_owned()).or_default().clone()
+    let key = at.display().to_string();
+    registry().stores.entry(key).or_default().clone()
 }
 
 fn new_id() -> ChangeId {
@@ -119,7 +128,10 @@ fn check_path(p: &str) -> Result<()> {
     let ok = !p.is_empty()
         && !p.contains('\\')
         && Path::new(p).components().all(|c| match c {
-            Component::Normal(n) => !n.to_string_lossy().eq_ignore_ascii_case(".git"),
+            Component::Normal(n) => {
+                let n = n.to_string_lossy();
+                !n.eq_ignore_ascii_case(".git") && n != MARKER
+            }
             _ => false,
         });
     if ok {
