@@ -148,16 +148,28 @@ export const useCreateVault = (): { id: string | null; block: string | null } =>
 /**
  * The vault an open create saves into: taken when its editor or dialog opened (the first known target, while the
  * vaults load), so switching the open vault meanwhile never moves the save (owner R1 review F1).
+ *
+ * `follow`: a form that stays mounted (the Snippets tab's new-snippet form) follows the open vault while it is
+ * untouched, and takes the target at its first edit (owner R1 review round 2, R1-1).
  */
-export function useCreateTarget(): { id: string | null; block: string | null } {
+export function useCreateTarget(follow = false): { id: string | null; block: string | null } {
   useHosts((s) => s.navVault);
   useHosts((s) => s.vault);
   useHosts((s) => s.vaults);
-  const [id, setId] = useState<string | null>(createVaultId);
   const now = createVaultId();
-  if (id === null && now !== null) setId(now);
-  const target = id ?? now;
+  const [id, setId] = useState<string | null>(follow ? null : now);
+  // Adjusted during render (R-03): following, nothing is held; held, the first known target is kept.
+  if (follow && id !== null) setId(null);
+  if (!follow && id === null && now !== null) setId(now);
+  const target = follow ? now : (id ?? now);
   return { id: target, block: blockFor(target) };
+}
+
+/** Why a create into vault `id` cannot go ahead now (null: it can), as a hook for a target that is not the open one. */
+export function useBlockFor(id: string | null | undefined): string | null {
+  useHosts((s) => s.vault);
+  useHosts((s) => s.vaults);
+  return blockFor(id ?? null);
 }
 
 /** Runs a mutation, refreshes the store, and returns an error message or null. */

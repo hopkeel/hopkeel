@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const TEAM = {
@@ -63,7 +63,7 @@ it("the open vault outlives the Hosts tab; a team vault that is gone targets not
   expect(createVaultId()).toBeNull();
 });
 
-it("a create says where it is saved, and keeps saying it after a vault switch", async () => {
+it("a create says where it is saved: untouched it follows the open vault, typed it keeps its vault", async () => {
   useHosts.setState({
     vault: { id: "p", name: "Personal" },
     vaults: [{ ...TEAM, id: "p", name: "Personal", role: "owner" }, TEAM] as never,
@@ -71,7 +71,11 @@ it("a create says where it is saved, and keeps saying it after a vault switch", 
   });
   render(<SnippetEditor snippet={null} onDone={() => {}} asking={false} setAsking={() => {}} />);
   expect(screen.getByText("In Platform team")).toBeInTheDocument();
-  // Taken when the editor opened (owner R1 review F1): Personal coming into view does not move the save.
+  // Untouched, the new-snippet form follows the open vault (R1 round 2, R1-1).
   act(() => useHosts.setState({ navVault: null }));
-  expect(screen.getByText("In Platform team")).toBeInTheDocument();
+  expect(screen.getByText("In Personal")).toBeInTheDocument();
+  // From the first edit it keeps that vault (R1 review F1): Platform team coming into view does not move it.
+  fireEvent.change(screen.getByLabelText("Name"), { target: { value: "x" } });
+  act(() => useHosts.setState({ navVault: "t1" }));
+  expect(screen.getByText("In Personal")).toBeInTheDocument();
 });

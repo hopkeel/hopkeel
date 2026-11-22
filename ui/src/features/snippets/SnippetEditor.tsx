@@ -18,10 +18,11 @@ export function SnippetEditor({
   setAsking: (asking: boolean) => void;
 }) {
   const refresh = useSnippets((s) => s.refresh);
-  // Taken when the editor opened: a vault switch meanwhile never moves the save (owner R1 review F1).
-  const { id: createIn, block } = useCreateTarget();
   const [label, setLabel] = useState(snippet?.label ?? "");
   const [body, setBody] = useState(snippet?.body ?? "");
+  // The Snippets tab keeps this form mounted: while a new snippet is untouched it follows the open vault; from the
+  // first edit it keeps the vault it had then, so a vault switch never moves typed work (R1 review F1, round 2 R1-1).
+  const { id: createIn, block } = useCreateTarget(!snippet && !label && !body);
   const [err, setErr] = useState<string | null>(null);
   async function run(f: () => Promise<string | null>) {
     setErr(null);

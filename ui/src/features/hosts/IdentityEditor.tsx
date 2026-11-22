@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type AuthType, type KeyType, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
-import { errText, mutate, useCreateTarget, useHosts, useSameVault } from "../../state/hosts";
+import { errText, mutate, useBlockFor, useCreateTarget, useHosts, useSameVault } from "../../state/hosts";
 import { markEditorGone, reloadFailed, reloadLanded, useUi } from "../../state/ui";
 import { BlockedHint, SavedIn, Flyover, isKeyType, pickFile, same, useEditorDirty } from "./common";
 
@@ -119,7 +119,10 @@ export function IdentityEditor({
   const sameVault = useSameVault(ownVault);
   const keys = useHosts((s) => s.keys).filter(sameVault);
   const creating = !identityId || (auth === "key" && keyMode !== "saved");
-  const block = creating ? cv.block : null;
+  // A key made here goes in the identity's own vault (a new identity's: the captured target; R1-4).
+  const keyVault = identityId ? (ownVault ?? null) : cv.id;
+  const keyBlock = useBlockFor(keyVault);
+  const block = creating ? keyBlock : null;
 
   async function save() {
     if (block) return;
@@ -127,11 +130,17 @@ export function IdentityEditor({
     let key_id = keyId;
     const e = await mutate(async () => {
       if (auth === "key" && keyMode !== "saved") {
-        if (!cv.id) throw new Error("Choose a vault");
+        if (!keyVault) throw new Error("Choose a vault");
         const k =
           keyMode === "generate"
-            ? await commands.generateKey(label, keyType, passphrase || null, cv.id)
-            : await commands.importKey(label, pem.trim() || null, pem.trim() ? null : path, passphrase || null, cv.id);
+            ? await commands.generateKey(label, keyType, passphrase || null, keyVault)
+            : await commands.importKey(
+                label,
+                pem.trim() || null,
+                pem.trim() ? null : path,
+                passphrase || null,
+                keyVault,
+              );
         key_id = k.id;
         // Keep the new key even if saving the identity fails, so a retry does not make another.
         setKeyId(k.id);
@@ -140,7 +149,7 @@ export function IdentityEditor({
       await commands.saveIdentity(
         {
           id: identityId,
-          vault_id: cv.id,
+          vault_id: keyVault,
           label,
           username,
           auth_type: auth,
