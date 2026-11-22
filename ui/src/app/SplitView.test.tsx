@@ -387,6 +387,21 @@ it("ctrl_w_in_a_view_closes_that_pane_and_stays_in_the_view", async () => {
   expect(unmounts).toHaveBeenCalledTimes(1);
 });
 
+it("closing_an_unfocused_view_pane_leaves_focus_where_it_is", async () => {
+  await renderLoaded();
+  await openThree();
+  // The focused pane's terminal input (the mocked view has none of its own).
+  const input = panel(db).appendChild(document.createElement("textarea"));
+  input.className = "xterm-helper-textarea";
+  const close = screen.getByRole("button", { name: "Close mine" });
+  close.focus();
+  await userEvent.click(close);
+  await new Promise((r) => requestAnimationFrame(r));
+  expect(st().sessions[mine]).toBeUndefined();
+  expect(useUi.getState().active).toBe(db);
+  expect(input).not.toHaveFocus();
+});
+
 it("split_refused_past_four_on_every_path_with_the_reason", async () => {
   const b4 = openUp("h4", "box4");
   await renderLoaded();

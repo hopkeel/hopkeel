@@ -193,7 +193,10 @@ export function saveLayout(name: string, shape: PaneNode): string | null {
   const n = name.trim().slice(0, NAME_MAX);
   if (PRESET_NAMES.has(n.toLowerCase())) return "That name is taken";
   if (!n || !validSlots(shape)) return null;
-  const saved = [...useSplit.getState().saved.filter((l) => l.name !== n), { name: n, shape }];
+  const saved = [
+    ...useSplit.getState().saved.filter((l) => l.name.toLowerCase() !== n.toLowerCase()),
+    { name: n, shape },
+  ];
   useSplit.setState({ saved });
   try {
     localStorage.setItem(LAYOUTS_KEY, JSON.stringify(saved));

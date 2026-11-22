@@ -177,6 +177,15 @@ it("saved_layout_names_never_repeat_a_preset_or_each_other", () => {
   expect(readLayouts().map((l) => l.name)).toEqual(["Mine"]);
 });
 
+it("saving_a_layout_name_again_in_other_case_replaces_it", () => {
+  const grid = PRESETS[4]?.[0]?.shape as PaneNode;
+  expect(saveLayout("grid", grid)).toBe("That name is taken");
+  saveLayout("gpu", grid);
+  saveLayout("GPU", grid);
+  expect(useSplit.getState().saved.map((l) => l.name)).toEqual(["GPU"]);
+  expect(readLayouts().map((l) => l.name)).toEqual(["GPU"]);
+});
+
 it("the_sketch_closes_when_the_picks_change", () => {
   const [a, b, c] = open(3) as [string, string, string];
   togglePick(a);

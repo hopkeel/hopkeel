@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { useShallow } from "zustand/shallow";
 import { tabSessions, useSessions } from "../../state/sessions";
 import { IS_MAC } from "../../app/platform";
 import { layout, type PaneNode } from "../panes/panes";
@@ -29,10 +30,11 @@ export function LayoutThumb({ shape }: { shape: PaneNode }) {
  * first, then this device's saved ones, then Sketch, and Clear. Esc unpicks (never from a terminal, a dialog or a menu).
  */
 export function PickTray({ place }: { place: "top" | "left" }) {
-  const tabs = useSplit((s) => s.picked.length);
+  const pickedTabs = useSplit(useShallow((s) => s.picked));
+  const tabs = pickedTabs.length;
   // The four is of sessions: a picked tab already split counts each of its panes.
   const picked = useSessions((st) =>
-    useSplit.getState().picked.reduce((n, t) => n + Math.max(1, tabSessions(st.sessions, t).length), 0),
+    pickedTabs.reduce((n, t) => n + Math.max(1, tabSessions(st.sessions, t).length), 0),
   );
   const refused = useSplit((s) => s.refused);
   const saved = useSplit((s) => s.saved);

@@ -117,10 +117,12 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const closeNow = useCallback(
     (id: string) => {
       // A pane of the view on screen: it leaves the view first, which moves focus to a neighbouring pane.
+      const before = useUi.getState().active;
       const inShownView = viewShown() && inView(useSplit.getState().tree, id);
       if (inShownView) unview(id);
       const heir = useUi.getState().active;
-      if (inShownView && heir !== id) requestAnimationFrame(() => focusTerminal(heir));
+      // Only when the closed pane had the keys do they move to the pane that took over (never out of the strip).
+      if (inShownView && before === id && heir !== id) requestAnimationFrame(() => focusTerminal(heir));
       const wasActive = heir === id;
       if (wasActive) setActive(HOSTS);
       if (isToolId(id)) setTools((t) => t.filter((x) => x !== id));
