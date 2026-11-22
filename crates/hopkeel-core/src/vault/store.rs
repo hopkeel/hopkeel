@@ -18,6 +18,8 @@ use crate::policy::{
 use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
+mod copy;
+pub use copy::{copy_between, CopyOutcome, CopyPlan, CopySummary, Held, NotCopied, Selection};
 mod members;
 pub use members::{access_area, DeviceChange, DeviceReplacement};
 mod recovery;
@@ -259,6 +261,31 @@ impl<T: Entity> Store<T> {
             None => self.items.push((folder.clone(), e)),
         }
         Ok(changed)
+    }
+
+    /// The slug `put` gives a new entity labelled `label` in `folder`, also avoiding `taken` (paths
+    /// other new files of the same change will use); its path is added to `taken`. Set it on the
+    /// entity and `put` keeps it, so a change's paths are known before anything is written.
+    pub(super) fn plan_slug(
+        &self,
+        g: &Guard,
+        folder: &FolderPath,
+        label: &str,
+        taken: &mut std::collections::HashSet<PathBuf>,
+    ) -> Result<String> {
+        let base = slugify(label);
+        let mut slug = base.clone();
+        for n in 2.. {
+            let r = self.rel(folder, &slug);
+            if !g.occupied(&r) && !taken.contains(&r) {
+                break;
+            }
+            let head = base[..base.len().min(60)].trim_end_matches('-');
+            slug = format!("{head}-{n}");
+        }
+        validate_slug(&slug)?;
+        taken.insert(self.rel(folder, &slug));
+        Ok(slug)
     }
 
     pub(super) fn delete(&mut self, g: &Guard, id: EntityId) -> Result<Vec<PathBuf>> {
@@ -916,7 +943,7 @@ impl Vault {
 
     /// Refused (`Forbidden`, [`ADMIN_ONLY_SECRETS`]) when this team vault's admin-only rule is on
     /// (at the trusted head or in the working tree) and this device's person isn't an admin.
-    fn may_add_secret(&self) -> Result<()> {
+    pub(super) fn may_add_secret(&self) -> Result<()> {
         let Some(s) = &self.signer else {
             return Ok(());
         };
@@ -1573,9 +1600,19 @@ impl Vault {
         value: SecretString,
         recipients: &[age::x25519::Recipient],
     ) -> Result<(EntityId, Vec<PathBuf>)> {
+        let id = EntityId::new();
+        Ok((id, self.put_secret_as(id, value, recipients)?))
+    }
+
+    /// `put_secret` under an id chosen beforehand (a change whose paths are planned first).
+    pub(super) fn put_secret_as(
+        &mut self,
+        id: EntityId,
+        value: SecretString,
+        recipients: &[age::x25519::Recipient],
+    ) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
         self.may_add_secret()?;
-        let id = EntityId::new();
         let to = self.new_secret_keys(id, recipients)?;
         let keys: Vec<age::x25519::Recipient> = to.values().cloned().collect();
         let blob = crate::crypto::secrets::seal(
@@ -1585,8 +1622,7 @@ impl Vault {
         let rel = PathBuf::from(SECRETS_DIR).join(format!("{id}.age"));
         self.guard.write(&rel, blob)?;
         self.sealed.insert(id, to.into_keys().collect());
-        let paths = self.commit("secret", "add", vec![rel], Some(id.to_string()))?;
-        Ok((id, paths))
+        self.commit("secret", "add", vec![rel], Some(id.to_string()))
     }
 
     /// Remove `secrets/<id>.age` (already gone counts as removed). Git history keeps the
@@ -1966,12 +2002,9 @@ impl Vault {
             },
         )
     }
-    /// Copies hosts and folders (nested folders, folder settings, folder tunnels, and each host's
-    /// own tunnels) into `target` as one commit. Copies get new ids; every secret they name
-    /// (TOTP keys, proxy passwords) is decrypted here and sealed again under a new id, so a copy
-    /// never shares a secret with its original. A pasted folder or host whose name is taken in
-    /// `target` becomes "name (copy)", then "name (copy 2)". Copied tunnels do not auto-start (the
-    /// original holds the port). Jump hosts, identities and snippets stay shared references.
+    /// Copies hosts and folders inside this vault into `target` as one commit (see
+    /// [`Vault::plan_copy`] and [`Vault::write_copy`]): copies get new ids and their own re-sealed
+    /// secrets; jump hosts, identities and snippets stay shared references.
     ///
     /// Conflict if `target` is a copied folder or inside one; not found if a host or folder is
     /// missing. Every secret is decrypted before anything is written; a write failure removes the
@@ -1984,196 +2017,14 @@ impl Vault {
         ks: &crate::crypto::KeyStore,
     ) -> Result<Vec<PathBuf>> {
         self.guard.writable()?;
-        check_copy_items(hosts, folders)?;
-        for f in folders {
-            self.check_team_subtree(f, false)?;
-        }
-        let under = |f: &FolderPath, base: &FolderPath| f.segments().starts_with(base.segments());
-        if let Some((f, h)) = self
-            .hosts()
-            .find(|(f, h)| hosts.contains(&h.id) && folders.iter().any(|g| under(f, g)))
-        {
-            return Err(CoreError::InvalidInput(format!(
-                "{} is inside {}, which is also listed",
-                h.label,
-                folder_label(f)
-            )));
-        }
-        let exists = |v: &Vault, f: &FolderPath| {
-            v.hosts().any(|(g, _)| under(g, f)) || v.folders.keys().any(|g| under(g, f))
+        let sel = copy::Selection {
+            hosts,
+            folders,
+            also: &[],
+            held: &[],
         };
-        let taken_folder = |v: &Vault, f: &FolderPath| {
-            v.hosts().any(|(g, _)| under_any_case(g, f))
-                || v.folders.keys().any(|g| under_any_case(g, f))
-        };
-        // Plan: (folder, host) and (folder, settings) to write, plus tunnels keyed to old hosts.
-        let mut new_hosts: Vec<(FolderPath, Host, EntityId)> = vec![];
-        let mut new_settings: Vec<(FolderPath, FolderSettings)> = vec![];
-        let mut new_tunnels: Vec<Tunnel> = vec![];
-        let mut used: Vec<FolderPath> = vec![];
-        for from in folders {
-            let name = from
-                .segments()
-                .last()
-                .ok_or_else(|| CoreError::Conflict("the top level cannot be copied".into()))?;
-            if under(target, from) {
-                return Err(CoreError::Conflict(format!(
-                    "{} is inside {}",
-                    folder_label(target),
-                    folder_label(from)
-                )));
-            }
-            if !exists(self, from) {
-                return Err(CoreError::NotFound(folder_label(from)));
-            }
-            let mut to = FolderPath::root();
-            for n in 1.. {
-                let seg = match n {
-                    1 => name.clone(),
-                    2 => format!("{name} (copy)"),
-                    _ => format!("{name} (copy {})", n - 1),
-                };
-                to = FolderPath::new([target.segments(), &[seg]].concat())?;
-                if !taken_folder(self, &to) && !used.iter().any(|u| under_any_case(u, &to)) {
-                    break;
-                }
-            }
-            used.push(to.clone());
-            let rebase = |f: &FolderPath| {
-                FolderPath::new([to.segments(), &f.segments()[from.segments().len()..]].concat())
-            };
-            for (f, h) in self.hosts().filter(|(f, _)| under(f, from)) {
-                new_hosts.push((rebase(f)?, h.clone(), h.id));
-            }
-            for (f, s) in self.folders.iter().filter(|(f, _)| under(f, from)) {
-                new_settings.push((rebase(f)?, s.clone()));
-            }
-            for t in self
-                .tunnels()
-                .filter(|t| t.folder.as_ref().is_some_and(|f| under(f, from)))
-            {
-                let mut n = t.clone();
-                n.folder = n.folder.as_ref().map(&rebase).transpose()?;
-                new_tunnels.push(n);
-            }
-        }
-        let mut labels: Vec<String> = vec![];
-        for &id in hosts {
-            let h = self
-                .host(id)
-                .cloned()
-                .ok_or_else(|| CoreError::NotFound(format!("{id:?}")))?;
-            let taken = |l: &str| {
-                labels.iter().any(|x| x.eq_ignore_ascii_case(l))
-                    || self
-                        .hosts()
-                        .any(|(f, o)| f == target && o.label.eq_ignore_ascii_case(l))
-            };
-            let mut label = h.label.clone();
-            for n in 2.. {
-                if !taken(&label) {
-                    break;
-                }
-                label = match n {
-                    2 => format!("{} (copy)", h.label),
-                    _ => format!("{} (copy {})", h.label, n - 1),
-                };
-            }
-            labels.push(label.clone());
-            new_hosts.push((target.clone(), Host { label, ..h }, id));
-        }
-        // Each copied host takes its own tunnels along.
-        for (_, _, old) in &new_hosts {
-            new_tunnels.extend(self.tunnels().filter(|t| t.host == Some(*old)).cloned());
-        }
-        // Decrypt every secret first: a missing or unreadable one fails before anything is written.
-        let mut plain: Vec<(EntityId, SecretString)> = vec![];
-        let mut want = |id: Option<EntityId>| -> Result<()> {
-            if let Some(id) = id.filter(|id| !plain.iter().any(|(o, _)| o == id)) {
-                plain.push((id, self.get_secret(id, ks)?));
-            }
-            Ok(())
-        };
-        for (_, h, _) in &new_hosts {
-            h.secret_ids()
-                .into_iter()
-                .try_for_each(|id| want(Some(id)))?;
-        }
-        for (_, s) in &new_settings {
-            s.secret_ids()
-                .into_iter()
-                .try_for_each(|id| want(Some(id)))?;
-        }
-        let recipients = [ks.device_recipient(), ks.recovery_recipient()];
-        let n = folders.len() + hosts.len();
-        let msg = format!(
-            "copy: {n} {} → {}",
-            if n == 1 { "item" } else { "items" },
-            folder_label(target)
-        );
-        self.batch(
-            |_| msg,
-            |v| {
-                let start = v.batch.as_ref().map_or(0, Vec::len);
-                let res = (|| -> Result<()> {
-                    let mut sealed = HashMap::new();
-                    for (old, value) in plain {
-                        sealed.insert(old, v.put_secret(value, &recipients)?.0);
-                    }
-                    let remap = |id: &mut EntityId| {
-                        if let Some(n) = sealed.get(id) {
-                            *id = *n;
-                        }
-                    };
-                    let mut ids = HashMap::new();
-                    for (f, mut h, old) in new_hosts {
-                        h.id = EntityId::new();
-                        h.slug = String::new();
-                        h.remap_secrets(remap);
-                        ids.insert(old, h.id);
-                        v.put_host(&f, h)?;
-                    }
-                    for (f, mut s) in new_settings {
-                        s.remap_secrets(remap);
-                        v.put_folder_settings(&f, s)?;
-                    }
-                    for mut t in new_tunnels {
-                        t.id = EntityId::new();
-                        t.slug = String::new();
-                        t.auto_start = false;
-                        t.host = t.host.and_then(|h| ids.get(&h).copied());
-                        v.put_tunnel(t)?;
-                    }
-                    Ok(())
-                })();
-                if let Err(e) = res {
-                    // Every path written here is a new file: removing them restores the vault.
-                    let written = v.batch.as_ref().map(|b| b[start..].to_vec()).unwrap_or_default();
-                    let stuck: Vec<_> = written
-                        .iter()
-                        .filter(|p| v.guard.remove(p).is_err())
-                        .map(|p| p.display().to_string())
-                        .collect();
-                    if let Some(b) = &mut v.batch {
-                        b.truncate(start);
-                    }
-                    for p in &written {
-                        if let Some(dir) = p.parent() {
-                            prune_empty_dirs(&v.guard.root.join(dir));
-                        }
-                    }
-                    let _ = v.reload();
-                    if stuck.is_empty() {
-                        return Err(e);
-                    }
-                    return Err(CoreError::Conflict(format!(
-                        "The copy failed and could not be fully undone: {}. Close and reopen the vault.",
-                        stuck.join(", ")
-                    )));
-                }
-                Ok(v.batch.as_ref().map(|b| b[start..].to_vec()).unwrap_or_default())
-            },
-        )
+        let plan = self.plan_copy(self, &sel, target, ks)?;
+        Ok(self.write_copy(plan)?.0)
     }
     /// Re-reads every entity from disk (after a move that touched files outside the usual puts,
     /// or a sync that moved the working tree).
@@ -2343,8 +2194,11 @@ impl Vault {
             |_| msg,
             |v| {
                 if let Err(e) = remove(v) {
+                    // Only what is gone or changed: a file never removed needs no write (its
+                    // directory may be what refused the removal).
                     let stuck: Vec<_> = saved
                         .iter()
+                        .filter(|(p, b)| v.guard.read(p).ok().as_ref() != Some(b))
                         .filter_map(|(p, b)| v.guard.write(p, b).err().map(|_| p.display().to_string()))
                         .collect();
                     let reloaded = v.reload();

@@ -212,7 +212,7 @@ impl Vault {
         if self.guard.read_only {
             return Ok((vec![], 0));
         }
-        let mut todo = self.plan(&*signer, befores, written)?;
+        let mut todo = self.plan(&*signer, befores, written, None)?;
         let before = todo.len();
         todo.retain(|p| p.writable || !(p.own_delta || only_writable));
         let skipped = u32::try_from(before - todo.len()).unwrap_or(u32::MAX);
@@ -272,25 +272,34 @@ impl Vault {
 
     /// Which secrets need re-sealing, to what, with each one's label; refuses up front when the
     /// result would lock everyone out or peers would refuse this device writing it.
+    /// `overlay`: judge a tree other than the working tree (a dry run of a change not yet
+    /// written, see [`Vault::reseal_dry_run`]).
     fn plan(
         &self,
         signer: &dyn Signer,
         befores: Option<&BTreeMap<String, ChangeId>>,
         written: &[PathBuf],
+        overlay: Option<&dyn Tree>,
     ) -> Result<Vec<Planned>> {
         let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
         let store: &dyn VaultStore = repo;
         let head = store.head()?;
-        let all: Vec<String> = match befores {
-            Some(b) => b.keys().cloned().collect(),
-            None => self.list_secrets()?,
+        let tree: &dyn Tree = overlay.unwrap_or(self);
+        let all: Vec<String> = match (befores, overlay) {
+            (Some(b), _) => b.keys().cloned().collect(),
+            (None, Some(t)) => t
+                .list()?
+                .into_iter()
+                .filter(|p| secret_of(p).is_some())
+                .collect(),
+            (None, None) => self.list_secrets()?,
         };
         if all.is_empty() {
             return Ok(vec![]);
         }
         let sealing = self.sealing_policy();
         let policy: &Policy = &sealing;
-        let after = Readers::new(policy, self)?;
+        let after = Readers::new(policy, tree)?;
         let own = self.own_keys(signer);
         // The policy and tree each "before" is judged at, loaded once per change.
         let mut at: Vec<ChangeId> = match befores {
@@ -333,7 +342,11 @@ impl Vault {
         for path in all {
             let Some(id) = secret_of(&path) else { continue };
             let rel = PathBuf::from(&path);
-            if !self.guard.occupied(&rel) {
+            let present = match overlay {
+                Some(t) => t.read(&path)?.is_some(),
+                None => self.guard.occupied(&rel),
+            };
+            if !present {
                 continue;
             }
             let at_head = match &head {
@@ -356,7 +369,7 @@ impl Vault {
             };
             let before: BTreeSet<String> = match (self.sealed.get(&id), befores) {
                 (Some(s), _) => s.clone(),
-                (None, _) if written.contains(&rel) && self.differs_from_head(&path)? => {
+                (None, _) if written.contains(&rel) && self.differs_from_head(tree, &path)? => {
                     BTreeSet::new()
                 }
                 (None, Some(b)) => match b.get(&path).and_then(|c| readers.get(c)) {
@@ -406,8 +419,9 @@ impl Vault {
                     "This change would leave no admin able to open {label}"
                 )));
             }
-            let writable =
-                !self.team || admin || self.may_reseal(policy, signer, &path, &mut creator)?;
+            let writable = !self.team
+                || admin
+                || self.may_reseal(tree, policy, signer, &path, &mut creator)?;
             // Only this person's own keys move, and they read it before and after (gaining or
             // losing it entirely is never their own delta).
             let after_names = names(&to);
@@ -429,9 +443,11 @@ impl Vault {
         Ok(out)
     }
 
-    /// Would peers accept this (non-admin) device writing `path` from HEAD to the working tree?
+    /// Would peers accept this (non-admin) device writing `path` from HEAD to `tree` (the working
+    /// tree, or a dry run's)?
     fn may_reseal(
         &self,
+        tree: &dyn Tree,
         policy: &Policy,
         signer: &dyn Signer,
         path: &str,
@@ -463,19 +479,66 @@ impl Vault {
             device,
             path,
             &before,
-            self,
+            tree,
             &creator_of_secret,
         )
     }
 
-    /// The working tree's `path` is not what HEAD has.
-    fn differs_from_head(&self, path: &str) -> Result<bool> {
+    /// Whether the automatic re-seal of a change writing `files` (None: removed) on top of HEAD
+    /// would go through for this device, judged without writing anything: refused as the change
+    /// itself would be when peers would refuse this device re-sealing a secret, or this device
+    /// can't open one it would have to re-seal. A secret new in `files` is sealed by this device,
+    /// so it opens.
+    pub(super) fn reseal_dry_run(&self, files: &BTreeMap<String, Option<Vec<u8>>>) -> Result<()> {
+        let Some(signer) = self.signer.clone() else {
+            return Ok(());
+        };
+        if self.guard.read_only {
+            return Ok(());
+        }
+        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let Some(head) = repo.head()? else {
+            return Ok(());
+        };
+        let tree = super::WithFiles {
+            base: (repo as &dyn VaultStore, &head),
+            files,
+        };
+        let written: Vec<PathBuf> = files.keys().map(PathBuf::from).collect();
+        for p in self.plan(&*signer, None, &written, Some(&tree))? {
+            if !p.writable {
+                if p.own_delta {
+                    continue;
+                }
+                return Err(CoreError::Conflict(format!(
+                    "Only an admin or an editor of every folder using {} can make this change",
+                    p.label
+                )));
+            }
+            if files.contains_key(&p.rel.to_string_lossy().replace('\\', "/")) {
+                continue;
+            }
+            let refused = || {
+                CoreError::Conflict(format!(
+                    "Only an admin or someone who can read {} can make this change",
+                    p.label
+                ))
+            };
+            let identity = signer.age_identity().ok_or_else(refused)?;
+            crate::crypto::secrets::open(&self.guard.read(&p.rel)?, identity)
+                .map_err(|_| refused())?;
+        }
+        Ok(())
+    }
+
+    /// `tree`'s `path` is not what HEAD has.
+    fn differs_from_head(&self, tree: &dyn Tree, path: &str) -> Result<bool> {
         let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
         let at_head = match repo.head()? {
             Some(h) => repo.read_at(&h, path)?,
             None => None,
         };
-        Ok(Tree::read(self, path)? != at_head)
+        Ok(tree.read(path)? != at_head)
     }
 
     /// Every `secrets/*.age` in the working tree, vault-relative.
