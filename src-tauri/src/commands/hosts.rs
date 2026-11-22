@@ -301,6 +301,13 @@ fn readers_digest(
     )
 }
 
+/// A moved host (`original`, in the source) and its copy (`copy`, in the target).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct CopyPairDto {
+    pub original: String,
+    pub copy: String,
+}
+
 /// A move between vaults that hasn't finished (owner R3): its copy waits to be sent (into a team
 /// vault the originals stay until then), or the app stopped before it could check the copy
 /// (`change` None), or removing the originals failed (`stuck`). Device-local, ids and names only.
@@ -323,8 +330,9 @@ pub struct PendingMoveDto {
     /// The source vault's head when the copy was made (opaque): only what still matches it is
     /// removed; what changed since was never copied, and stays.
     pub source_at: Option<String>,
-    /// The copies' ids in the target: a rewritten change that still holds them isn't a discard.
-    pub copied: Vec<String>,
+    /// Each moved host and its copy in the target. An original is removed only while its copy is
+    /// still there; a rewritten change that still holds the copies isn't a discard.
+    pub copied: Vec<CopyPairDto>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
@@ -1271,8 +1279,6 @@ impl AppState {
                 forget(&marker);
                 return Err(AppError::invalid("unknown vault"));
             };
-            let before: std::collections::HashSet<EntityId> =
-                b.hosts().map(|(_, h)| h.id).collect();
             let o = match hopkeel_core::vault::copy_between(a, b, &sel, &target, &u.keys, false) {
                 Ok(o) => o,
                 Err(e) => {
@@ -1281,6 +1287,17 @@ impl AppState {
                 }
             };
             let change = b.store().and_then(|st| st.head().ok().flatten());
+            // The moved hosts and their copies (not those copied along: they never go).
+            let pairs: Vec<CopyPairDto> = o
+                .summary
+                .copies
+                .iter()
+                .filter(|(orig, _)| !also.contains(orig))
+                .map(|(orig, copy)| CopyPairDto {
+                    original: orig.to_string(),
+                    copy: copy.to_string(),
+                })
+                .collect();
             let mut dto = CopyToVaultDto {
                 waits,
                 ..CopyToVaultDto::new(o.summary, still, None)
@@ -1293,12 +1310,7 @@ impl AppState {
                 .store()
                 .and_then(|st| st.head().ok().flatten())
                 .map(|c| c.0);
-            m.copied = b
-                .hosts()
-                .map(|(_, h)| h.id)
-                .filter(|h| !before.contains(h))
-                .map(|h| h.to_string())
-                .collect();
+            m.copied = pairs;
             m.moved = dto
                 .hosts
                 .saturating_sub(u32::try_from(also.len()).unwrap_or(u32::MAX));
@@ -2119,6 +2131,82 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Owner R3 review R2-1: the person deleted the copy in the target before sending. Send must
+    /// not remove the original: it stays, and the move is stuck naming it. Finish keeps it too.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_move_whose_copy_was_deleted_keeps_the_original() {
+        use crate::commands::vaults::tests::emitter;
+        let (_d, s, id, tid) = personal_and_team().await;
+        let p = pv(&s);
+        sync_now(&s, &tid).await;
+        go(
+            &s,
+            cf(&p, &[], &[&["prod"]], &tid, &["aria"]),
+            CopyMode::Move,
+        )
+        .unwrap();
+        let m = s.pending_moves(None).unwrap().remove(0);
+        assert_eq!(m.copied.len(), 1);
+        assert_eq!(m.copied[0].original, id);
+        s.delete_hosts(vec![m.copied[0].copy.clone()]).unwrap();
+        let rows = s.ready_to_send(&tid).unwrap();
+        let last = rows.last().unwrap().id.clone();
+        s.send_changes(emitter(), &tid, &last).await.unwrap();
+        assert_eq!(labels_in(&s, &tid), Vec::<String>::new());
+        assert_eq!(labels_in(&s, &p), ["gpu-1"], "the original stays");
+        let why = s.pending_moves(None).unwrap()[0]
+            .stuck
+            .clone()
+            .unwrap_or_default();
+        assert!(
+            why.starts_with("The copy of gpu-1 is no longer in ARIA"),
+            "{why}"
+        );
+        // Finish removes only what has a copy: gpu-1 stays.
+        s.finish_move(&m.id).unwrap();
+        assert_eq!(labels_in(&s, &p), ["gpu-1"]);
+        assert_eq!(s.pending_moves(None).unwrap(), vec![]);
+    }
+
+    /// Review R2-2: a move recorded without a snapshot is never settled by itself.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_move_without_a_snapshot_waits_for_the_person() {
+        use crate::commands::vaults::tests::emitter;
+        let (_d, s, _, tid) = personal_and_team().await;
+        let p = pv(&s);
+        sync_now(&s, &tid).await;
+        go(
+            &s,
+            cf(&p, &[], &[&["prod"]], &tid, &["aria"]),
+            CopyMode::Move,
+        )
+        .unwrap();
+        let m = s.pending_moves(None).unwrap().remove(0);
+        s.put_move(
+            parse_id(&p).unwrap(),
+            &PendingMoveDto {
+                source_at: None,
+                copied: vec![],
+                ..m.clone()
+            },
+        )
+        .unwrap();
+        let rows = s.ready_to_send(&tid).unwrap();
+        s.send_changes(emitter(), &tid, &rows[0].id).await.unwrap();
+        assert_eq!(
+            labels_in(&s, &p),
+            ["gpu-1"],
+            "nothing removed without a snapshot"
+        );
+        let left = s.pending_moves(None).unwrap();
+        assert!(left[0]
+            .stuck
+            .as_deref()
+            .unwrap_or_default()
+            .contains("older build"));
+        assert_eq!(s.finish_move(&m.id).unwrap_err().kind, "InvalidInput");
     }
 
     /// Owner R3 review R1-2: a change rewritten under another id (re-encryption, squash) that

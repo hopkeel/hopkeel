@@ -636,6 +636,12 @@ export type ConflictItemDto = {
  */
 export type CopyMode = "preview_copy" | "preview_move" | "copy" | "move";
 
+/**  A moved host (`original`, in the source) and its copy (`copy`, in the target). */
+export type CopyPairDto = {
+	original: string,
+	copy: string,
+};
+
 /**  A copy or move between vaults, or its preview: counts and labels only, never a value. */
 export type CopyToVaultDto = {
 	hosts: number,
@@ -1453,8 +1459,11 @@ export type PendingMoveDto = {
 	 *  removed; what changed since was never copied, and stays.
 	 */
 	source_at: string | null,
-	/**  The copies' ids in the target: a rewritten change that still holds them isn't a discard. */
-	copied: string[],
+	/**
+	 *  Each moved host and its copy in the target. An original is removed only while its copy is
+	 *  still there; a rewritten change that still holds the copies isn't a discard.
+	 */
+	copied: CopyPairDto[],
 };
 
 /**  Mirrors the core `PinSource`. */

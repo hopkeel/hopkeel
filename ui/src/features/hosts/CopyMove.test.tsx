@@ -110,7 +110,7 @@ import { HostsTab } from "./HostsTab";
 import { useHosts } from "../../state/hosts";
 import { showEditor, useUi } from "../../state/ui";
 import { showVault } from "../vaults/store";
-import { useMoves } from "../../state/moves";
+import { movesHost, useMoves } from "../../state/moves";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -458,7 +458,7 @@ it("an unfinished move shows in the footer with Finish and Keep both", async () 
     change: "c".repeat(40),
     stuck: "The originals are still in Personal: Personal wouldn't let you remove host gpu-1",
     source_at: "a".repeat(40),
-    copied: ["n1"],
+    copied: [{ original: "h1", copy: "n1" }],
   };
   const waiting: PendingMoveDto = { ...stuck, id: "m2", stuck: null };
   let left = [stuck, waiting];
@@ -505,7 +505,7 @@ const waiting = (over: Partial<PendingMoveDto> = {}): PendingMoveDto => ({
   change: "c".repeat(40),
   stuck: null,
   source_at: "a".repeat(40),
-  copied: ["n1"],
+  copied: [{ original: "h1", copy: "n1" }],
   ...over,
 });
 
@@ -520,6 +520,30 @@ it("the originals of a waiting move say where they are going, and moving them ag
   expect(screen.getByText("Moving to ARIA Team Vault")).toBeInTheDocument();
   // Not stuck, target open: nothing in the footer (Ready to send has it).
   expect(screen.queryByText(/didn't finish/)).toBeNull();
+});
+
+it("only the hosts the move copied read as moving, not one added to the folder since (review R2-4)", () => {
+  expect(movesHost(waiting(), { id: "h1" }, "p")).toBe(true);
+  expect(movesHost(waiting(), { id: "h9" }, "p")).toBe(false);
+  expect(movesHost(waiting(), { id: "h1" }, "t1")).toBe(false);
+});
+
+it("a move record that can't be read shows in the footer with Keep both", async () => {
+  vi.mocked(commands.pendingMoves).mockImplementation(async () => [
+    waiting({
+      id: "unreadable:p",
+      to: "",
+      to_name: "",
+      change: null,
+      copied: [],
+      stuck: "A move record can't be read. Keep both: the copies and the originals stay where they are.",
+    }),
+  ]);
+  await ready();
+  expect(await screen.findByText("A move record in Personal can't be read")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Finish/ })).toBeNull();
+  await userEvent.click(screen.getByRole("button", { name: /^Keep both/ }));
+  expect(commands.pendingMoves).toHaveBeenCalledWith("unreadable:p");
 });
 
 it("a move whose target vault isn't open shows in the footer with Keep both only", async () => {

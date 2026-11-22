@@ -35,16 +35,20 @@ export function UnfinishedMoves() {
   return (
     <>
       {moves.map((m) => {
-        const gone = !open(m.to);
+        const unreadable = !m.to;
+        const gone = !unreadable && !open(m.to);
         const why = gone
           ? `${m.to_name} isn't open here. The originals are still in ${m.from_name}.`
           : (m.stuck ?? `Hopkeel stopped before it could check the copy in ${m.to_name}.`);
+        const title = unreadable
+          ? `A move record in ${m.from_name} can't be read`
+          : `A move to ${m.to_name} didn't finish`;
         return (
           <div key={m.id} className="v-loud" data-tone="warn" role="status">
-            <span className="v-ls">A move to {m.to_name} didn't finish</span>
+            <span className="v-ls">{title}</span>
             <span className="v-ld">{why}</span>
             <span className="v-lbs">
-              {m.change && !gone && (
+              {m.change && !gone && !unreadable && (
                 <button
                   type="button"
                   className="btn v-lb"
@@ -57,7 +61,11 @@ export function UnfinishedMoves() {
               <button
                 type="button"
                 className="btn v-lb"
-                aria-label={`Keep both: the copy in ${m.to_name} and the originals in ${m.from_name}`}
+                aria-label={
+                  unreadable
+                    ? `Keep both: forget the unreadable move record in ${m.from_name}`
+                    : `Keep both: the copy in ${m.to_name} and the originals in ${m.from_name}`
+                }
                 onClick={() => void settle(m, false)}
               >
                 Keep both

@@ -34,20 +34,34 @@ struct OldMove {
     folders: Vec<Vec<String>>,
 }
 
-/// The moves out of vault `from` that haven't finished. A marker of the older form reads as one
-/// move, named by its source, whose copy Hopkeel can't check (the person settles it).
+/// The id of the stand-in for a marker file that can't be read.
+const UNREADABLE: &str = "unreadable";
+
+/// The moves out of vault `from` that haven't finished (review R2-2: nothing is ever dropped
+/// silently).
+/// - Fields later builds added (`id`, `moved`, `copied`) read as empty when missing; such a move
+///   has no snapshot (`source_at`), so it is settled only by the person.
+/// - A marker of the oldest form (one move) reads as one move whose copy Hopkeel can't check.
+/// - A file that can't be read at all reads as one stuck move, offered as Keep both.
 pub(crate) fn load_moves(trust: &Path, from: EntityId) -> Vec<PendingMoveDto> {
     let Ok(t) = std::fs::read_to_string(pending_move_path(trust, from)) else {
         return vec![];
     };
-    if let Ok(f) = toml::from_str::<MoveFile>(&t) {
-        if !f.moves.is_empty() {
-            return f.moves;
-        }
-    }
-    toml::from_str::<OldMove>(&t)
-        .map(|m| {
-            vec![PendingMoveDto {
+    if let Ok(mut table) = t.parse::<toml::Table>() {
+        if let Some(toml::Value::Array(ms)) = table.get_mut("moves") {
+            for (i, m) in ms.iter_mut().enumerate() {
+                if let Some(m) = m.as_table_mut() {
+                    m.entry("id")
+                        .or_insert_with(|| toml::Value::String(format!("{from}-{i}")));
+                    m.entry("moved").or_insert(toml::Value::Integer(0));
+                    m.entry("copied").or_insert(toml::Value::Array(vec![]));
+                }
+            }
+            if let Ok(f) = toml::Value::Table(table).try_into::<MoveFile>() {
+                return f.moves;
+            }
+        } else if let Ok(m) = toml::from_str::<OldMove>(&t) {
+            return vec![PendingMoveDto {
                 id: m.from.clone(),
                 from: m.from,
                 from_name: m.from_name,
@@ -60,9 +74,26 @@ pub(crate) fn load_moves(trust: &Path, from: EntityId) -> Vec<PendingMoveDto> {
                 stuck: None,
                 source_at: None,
                 copied: vec![],
-            }]
-        })
-        .unwrap_or_default()
+            }];
+        }
+    }
+    vec![PendingMoveDto {
+        id: format!("{UNREADABLE}:{from}"),
+        from: from.to_string(),
+        from_name: String::new(),
+        to: String::new(),
+        to_name: String::new(),
+        hosts: vec![],
+        folders: vec![],
+        moved: 0,
+        change: None,
+        stuck: Some(
+            "A move record can't be read. Keep both: the copies and the originals stay where they are."
+                .into(),
+        ),
+        source_at: None,
+        copied: vec![],
+    }]
 }
 
 /// Writes the moves out of `from` (none: the file goes); atomic (temp file, then rename).
@@ -129,7 +160,7 @@ fn where_is(u: &Unlocked, m: &PendingMoveDto) -> Copy {
     let copies: Vec<EntityId> = m
         .copied
         .iter()
-        .filter_map(|h| crate::state::parse_id(h).ok())
+        .filter_map(|p| crate::state::parse_id(&p.copy).ok())
         .collect();
     if copies.is_empty() || !copies.iter().any(|h| o.vault.host(*h).is_some()) {
         return Copy::Gone;
@@ -184,7 +215,16 @@ impl AppState {
                         save_moves(&self.paths.trust, from, &all)?;
                     }
                 }
-                out.extend(all);
+                // An unreadable record names its vault here.
+                let name = o.vault.name();
+                out.extend(all.into_iter().map(|m| PendingMoveDto {
+                    from_name: if m.from_name.is_empty() {
+                        name.to_owned()
+                    } else {
+                        m.from_name
+                    },
+                    ..m
+                }));
             }
             Ok(out)
         })
@@ -210,6 +250,9 @@ impl AppState {
                     "Hopkeel stopped before it could check the copy in {}. Look there, then choose Keep both.",
                     m.to_name
                 )));
+            }
+            if m.source_at.is_none() {
+                return Err(AppError::invalid(NO_SNAPSHOT));
             }
             match where_is(u, &m) {
                 Copy::Waiting | Copy::Rewritten => Err(AppError::invalid(format!(
@@ -242,6 +285,17 @@ impl AppState {
             for from in froms {
                 for m in load_moves(&self.paths.trust, from) {
                     if m.stuck.is_some() || m.change.is_none() {
+                        continue;
+                    }
+                    // Recorded without a snapshot (an older build): never "remove whatever is there".
+                    if m.source_at.is_none() {
+                        let _ = self.put_move(
+                            from,
+                            &PendingMoveDto {
+                                stuck: Some(NO_SNAPSHOT.into()),
+                                ..m.clone()
+                            },
+                        );
                         continue;
                     }
                     match where_is(u, &m) {
@@ -295,6 +349,7 @@ impl AppState {
         let Ok(held) = super::hosts::held_outside(self, u, sessions) else {
             return Removed::Later;
         };
+        let copies_ok = copies_there(u, m);
         let Some(o) = u.vaults.get_mut(from) else {
             return Removed::Later;
         };
@@ -314,8 +369,23 @@ impl AppState {
             .collect();
         let at = m.source_at.clone().map(ChangeId);
         let mut note = None;
+        // An original whose copy is no longer in the target (deleted there, or never out) stays,
+        // and is named (review R2-1).
+        let lost: Vec<(EntityId, String)> = m
+            .copied
+            .iter()
+            .filter(|p| !copies_ok.contains(&p.copy))
+            .filter_map(|p| crate::state::parse_id(&p.original).ok())
+            .filter_map(|h| src.host(h).map(|x| (h, x.label.clone())))
+            .collect();
         let why = if hosts.is_empty() && folders.is_empty() {
             None
+        } else if !lost.is_empty() && !rest {
+            Some(format!(
+                "The copy of {} is no longer in {}, so nothing was removed. Keep both, or Finish to remove the rest.",
+                lost.iter().map(|(_, l)| l.as_str()).collect::<Vec<_>>().join(", "),
+                m.to_name
+            ))
         } else {
             let sel = hopkeel_core::vault::Selection {
                 hosts: &hosts,
@@ -323,12 +393,14 @@ impl AppState {
                 also: &[],
                 held: &held,
             };
-            match hopkeel_core::vault::remove_moved(src, &sel, &m.to_name, at.as_ref(), rest) {
+            let keep: Vec<EntityId> = lost.iter().map(|(h, _)| *h).collect();
+            match hopkeel_core::vault::remove_moved(src, &sel, &m.to_name, at.as_ref(), rest, &keep)
+            {
                 Ok(done) if done.kept.is_some() => done.kept,
                 Ok(done) if done.changed.is_empty() => None,
                 Ok(done) if rest => {
                     note = Some(format!(
-                        "Kept in {}: {} (changed since the move).",
+                        "Kept in {}: {} (changed since the move, or its copy is gone).",
                         m.from_name,
                         done.changed.join(", ")
                     ));
@@ -362,6 +434,48 @@ impl AppState {
         }
     }
 }
+
+/// The copies of move `m` still in its target: in its head and, for a team vault, in the remote's
+/// main too (the copy that went out). An original whose copy isn't here stays (review R2-1).
+fn copies_there(u: &Unlocked, m: &PendingMoveDto) -> std::collections::HashSet<String> {
+    let Some(o) = crate::state::parse_id(&m.to)
+        .ok()
+        .and_then(|t| u.vaults.get(t))
+    else {
+        return std::collections::HashSet::new();
+    };
+    let incoming = o
+        .vault
+        .store()
+        .and_then(|st| st.get_ref(INCOMING).ok().flatten());
+    m.copied
+        .iter()
+        .filter(|p| {
+            let Ok(c) = crate::state::parse_id(&p.copy) else {
+                return false;
+            };
+            if o.vault.host(c).is_none() {
+                return false;
+            }
+            if !o.vault.is_team() {
+                return true;
+            }
+            let (Some(st), Some(i), Some(path)) =
+                (o.vault.store(), incoming.as_ref(), o.vault.host_path(c))
+            else {
+                return false;
+            };
+            st.read_at(i, &path.to_string_lossy())
+                .ok()
+                .flatten()
+                .is_some()
+        })
+        .map(|p| p.copy.clone())
+        .collect()
+}
+
+/// Why a move without a snapshot is left to the person.
+const NO_SNAPSHOT: &str = "This move was recorded by an older build, without a record of what was copied. Check both vaults, then choose Keep both and remove the originals yourself if you're sure.";
 
 /// "host gpu-3" -> "Host gpu-3": a sentence's start.
 fn capital(s: &str) -> String {
@@ -408,5 +522,37 @@ mod tests {
         assert_eq!(load_moves(d.path(), from), ms);
         save_moves(d.path(), from, &[]).unwrap();
         assert!(!pending_move_path(d.path(), from).exists());
+    }
+
+    /// Review R2-2: a list written by an earlier build (no `copied`, no snapshot) still reads, as
+    /// a move without a snapshot; a file that can't be read reads as one stuck move.
+    #[test]
+    fn earlier_and_unreadable_markers_are_never_dropped() {
+        let d = tempfile::tempdir().unwrap();
+        let from = EntityId::new();
+        std::fs::write(
+            pending_move_path(d.path(), from),
+            format!(
+                "[[moves]]\nid = \"m1\"\nfrom = \"{from}\"\nfrom_name = \"Personal\"\nto = \"t\"\n\
+                 to_name = \"ARIA\"\nhosts = []\nfolders = [[\"prod\"]]\nmoved = 1\n\
+                 change = \"{}\"\n",
+                "c".repeat(40)
+            ),
+        )
+        .unwrap();
+        let ms = load_moves(d.path(), from);
+        assert_eq!(ms.len(), 1);
+        assert_eq!(ms[0].id, "m1");
+        assert!(ms[0].change.is_some() && ms[0].source_at.is_none() && ms[0].copied.is_empty());
+
+        std::fs::write(pending_move_path(d.path(), from), "this is not = [ a move").unwrap();
+        let ms = load_moves(d.path(), from);
+        assert_eq!(ms.len(), 1);
+        assert!(ms[0].id.starts_with(UNREADABLE));
+        assert!(ms[0]
+            .stuck
+            .as_deref()
+            .unwrap_or_default()
+            .contains("can't be read"));
     }
 }

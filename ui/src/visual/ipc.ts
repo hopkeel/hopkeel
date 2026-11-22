@@ -1046,6 +1046,8 @@ mockIPC(
                 moved: 3,
                 change: "c".repeat(40),
                 stuck: "The originals are still in Personal: Personal wouldn't let you remove host prod-db",
+                source_at: "a".repeat(40),
+                copied: [{ original: "h-prod-db", copy: "h-copy" }],
               },
             ]
           : [];

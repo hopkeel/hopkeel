@@ -100,6 +100,9 @@ pub struct CopySummary {
     pub reused: Vec<String>,
     /// For each folder written, the people who will be able to read what lands there.
     pub readers: Vec<(FolderPath, Vec<String>)>,
+    /// Each host written, as (original id, its copy's id): a move removes an original only while
+    /// its copy is still there.
+    pub copies: Vec<(EntityId, EntityId)>,
 }
 
 /// The result of [`copy_between`].
@@ -210,13 +213,15 @@ pub struct Moved {
 /// `at` is this vault's head when the copy was made. Anything the move would remove that differs
 /// from `at` (a host added to a moved folder, a changed address or sealed value, a replaced key)
 /// was never copied: then nothing is removed and `changed` names it, unless `rest` (Finish), which
-/// removes only the unchanged items and leaves the changed ones, with what they use.
+/// removes only the unchanged items and leaves the changed ones, with what they use. Hosts in
+/// `keep` (their copy is no longer in `to`) count as changed: they stay.
 pub fn remove_moved(
     src: &mut Vault,
     sel: &Selection<'_>,
     to: &str,
     at: Option<&crate::store::ChangeId>,
     rest: bool,
+    keep: &[EntityId],
 ) -> Result<Moved> {
     let r = src.check_move_out(sel)?;
     let n = sel.hosts.len() + sel.folders.len();
@@ -224,7 +229,7 @@ pub fn remove_moved(
         "move: {n} {} to {to}",
         if n == 1 { "item" } else { "items" }
     );
-    let changed: HashSet<PathBuf> = match at {
+    let mut changed: HashSet<PathBuf> = match at {
         Some(at) => r
             .files
             .iter()
@@ -233,6 +238,7 @@ pub fn remove_moved(
             .collect(),
         None => HashSet::new(),
     };
+    changed.extend(keep.iter().filter_map(|h| src.hosts.path_of(*h)));
     if changed.is_empty() {
         let still_used = r.still_used.clone();
         let kept = src.finish_move(r, msg, to);
@@ -333,7 +339,9 @@ pub fn remove_moved(
         held: &held,
     };
     let r2 = src.check_move_out(&less)?;
-    if let Some(p) = r2.files.iter().find(|p| changed.contains(*p)) {
+    // Checked against the snapshot itself, not only against what the first pass saw (review R2-3).
+    let at = at.ok_or_else(|| CoreError::Conflict("no snapshot of the move".into()))?;
+    if let Some(p) = r2.files.iter().find(|p| src.differs_from(at, p)) {
         let what = r2.names.get(&rel_text(p)).map_or("an item", String::as_str);
         return Err(CoreError::Conflict(format!(
             "{what} changed since the move and would be removed: keep both instead"
@@ -998,6 +1006,11 @@ impl Vault {
                 .iter()
                 .map(|f| (f.clone(), dst.folder_readers(f)))
                 .collect(),
+            copies: {
+                let mut c: Vec<(EntityId, EntityId)> = ids.iter().map(|(a, b)| (*a, *b)).collect();
+                c.sort();
+                c
+            },
         };
         Ok(CopyPlan {
             to: dst.id(),
@@ -1096,12 +1109,20 @@ impl Vault {
     /// (M3-R7), without writing anything: read-only, a refused new folder name, or Forbidden with
     /// the reason. The folder picker greys out a folder this refuses.
     /// Whether file `p` differs from its version at change `at` (or exists in only one of them).
+    /// A read that fails on either side counts as differing (never "both unreadable, so equal").
     fn differs_from(&self, at: &crate::store::ChangeId, p: &std::path::Path) -> bool {
-        let now = self.guard.read(p).ok();
-        let then = self
-            .store()
-            .and_then(|s| s.read_at(at, &rel_text(p)).ok().flatten());
-        now != then
+        let now = match self.guard.read(p) {
+            Ok(b) => Some(b),
+            Err(CoreError::NotFound(_)) => None,
+            Err(_) => return true,
+        };
+        let Some(st) = self.store() else {
+            return true;
+        };
+        match st.read_at(at, &rel_text(p)) {
+            Ok(then) => now != then,
+            Err(_) => true,
+        }
     }
 
     /// Every folder this vault holds: those with hosts (and every folder above them) and those

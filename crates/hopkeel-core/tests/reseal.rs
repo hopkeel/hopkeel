@@ -2613,7 +2613,7 @@ fn a_settled_move_leaves_what_changed_since_the_move() {
 
     // Nothing changed: everything goes.
     let (_t, _dp, mut p, _, at) = setup();
-    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), false).unwrap();
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), false, &[]).unwrap();
     assert!(out.changed.is_empty() && out.kept.is_none(), "{out:?}");
     assert_eq!(p.hosts().count(), 0);
 
@@ -2621,11 +2621,11 @@ fn a_settled_move_leaves_what_changed_since_the_move() {
     let (_t, _dp, mut p, _, at) = setup();
     p.put_host(&folder(&["do", "gpus"]), host("gpu-3", None))
         .unwrap();
-    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), false).unwrap();
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), false, &[]).unwrap();
     assert_eq!(out.changed, ["host gpu-3"]);
     assert_eq!(p.hosts().count(), 3, "nothing removed");
     // Finish removes the unchanged ones; what changed stays, with what it needs.
-    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), true).unwrap();
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), true, &[]).unwrap();
     assert_eq!(out.changed, ["host gpu-3"]);
     assert!(out.kept.is_none(), "{out:?}");
     let left: Vec<String> = p.hosts().map(|(_, h)| h.label.clone()).collect();
@@ -2645,14 +2645,14 @@ fn a_settled_move_leaves_what_changed_since_the_move() {
     g2.env
         .insert("API_TOKEN".into(), EnvValue::Sealed { sealed: s });
     p.put_host(&folder(&["do", "gpus"]), g2).unwrap();
-    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), false).unwrap();
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), false, &[]).unwrap();
     assert!(
         out.changed.contains(&"host gpu-2".to_string()),
         "{:?}",
         out.changed
     );
     assert_eq!(p.hosts().count(), 2, "nothing removed");
-    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), true).unwrap();
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), true, &[]).unwrap();
     let left: Vec<String> = p.hosts().map(|(_, h)| h.label.clone()).collect();
     assert_eq!(left, ["gpu-2"], "{out:?}");
     assert_eq!(
@@ -2680,14 +2680,14 @@ fn a_settled_move_leaves_what_changed_since_the_move() {
     let mut i = p.identities().next().unwrap().clone();
     i.auth = AuthMethod::Key { key: key.id };
     p.put_identity(i).unwrap();
-    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), false).unwrap();
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), false, &[]).unwrap();
     assert!(!out.changed.is_empty());
     assert_eq!(
         (p.hosts().count(), p.keys().count()),
         (2, 2),
         "nothing removed"
     );
-    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), true).unwrap();
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), true, &[]).unwrap();
     assert!(
         out.changed
             .contains(&"identity digitalocean-generic".to_string()),

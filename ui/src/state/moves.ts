@@ -19,6 +19,7 @@ export const useMoves = create<{ moves: readonly PendingMoveDto[]; load: () => P
 /** A move whose copy waits to be sent: its originals are on their way out. */
 export const waitingMove = (m: PendingMoveDto) => !!m.change && !m.stuck;
 
-/** Whether host `h` (of vault `vault`, the vault in view) is among the originals of waiting move `m`. */
-export const movesHost = (m: PendingMoveDto, h: Pick<HostSummary, "id" | "folder">, vault: string | null) =>
-  m.from === vault && (m.hosts.includes(h.id) || m.folders.some((f) => f.every((seg, i) => h.folder[i] === seg)));
+/** Whether host `h` (of vault `vault`, the vault in view) is one the waiting move `m` copied: only those, never a host
+ * added to a moved folder since (it stays; review R2-4). */
+export const movesHost = (m: PendingMoveDto, h: Pick<HostSummary, "id">, vault: string | null) =>
+  m.from === vault && m.copied.some((p) => p.original === h.id);
