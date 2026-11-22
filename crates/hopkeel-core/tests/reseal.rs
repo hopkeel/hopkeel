@@ -2451,3 +2451,138 @@ fn a_move_keeps_an_identity_used_from_outside_the_vault() {
     );
     assert!(p.identity(ident).is_some());
 }
+
+// Owner redesign R3: copy and move between vaults go through R2's rules.
+
+#[test]
+fn moved_secret_waits_in_ready_to_send() {
+    let mut t = team();
+    let trusted = head(&t.v);
+    // As after a first sync: the remote's main is the trusted head.
+    hopkeel_core::store::GitStore::open(t.d.path())
+        .unwrap()
+        .set_ref(hopkeel_core::sync::INCOMING, Some(&trusted))
+        .unwrap();
+    let (_dp, mut p) = personal(&t.priya);
+    owner_folder(&mut p, &t.priya.ks);
+    let gpus = [folder(&["do", "gpus"])];
+    copy_between(
+        &mut p,
+        &mut t.v,
+        &sel(&[], &gpus),
+        &folder(&["aria"]),
+        &t.priya.ks,
+        true,
+    )
+    .unwrap();
+    // The move's change in the team vault adds secrets: it waits, as any new secret does.
+    let rows = hopkeel_core::sync::outbox::waiting(&t.v, &*t.priya.ks, Some(&trusted)).unwrap();
+    assert_eq!(rows, vec![head(&t.v)]);
+    // The personal side never waits.
+    let personal_rows = hopkeel_core::sync::outbox::waiting(&p, &*t.priya.ks, None).unwrap();
+    assert!(personal_rows.is_empty());
+}
+
+#[test]
+fn copy_into_admin_only_vault_refused_for_member() {
+    let mut t = team();
+    t.v.put_access(&[grant(&t.ana.ks, "staging/", Level::Editor)])
+        .unwrap();
+    t.v.put_admin_only_secrets(true).unwrap();
+    let trusted = head(&t.v);
+    drop(t.v);
+    let (mut team_v, err) =
+        Vault::open_clone(t.d.path(), Some(t.ana.ks.clone()), Some(&trusted)).unwrap();
+    assert!(err.is_none(), "{err:?}");
+    let (dp, mut p) = personal(&t.ana);
+    owner_folder(&mut p, &t.ana.ks);
+    let (p_head, p_tree, t_tree) = (head(&p), tree(dp.path()), tree(t.d.path()));
+    let gpus = [folder(&["do", "gpus"])];
+    let staging = folder(&["staging"]);
+    let r2_words = |e: &hopkeel_core::CoreError| matches!(e, hopkeel_core::CoreError::Forbidden(m) if m == hopkeel_core::policy::ADMIN_ONLY_SECRETS);
+    // The preview, the copy and the move: refused with R2's words, before anything is written.
+    let e = p
+        .plan_copy(&team_v, &sel(&[], &gpus), &staging, &t.ana.ks)
+        .err()
+        .unwrap();
+    assert!(r2_words(&e), "{e:?}");
+    for remove in [false, true] {
+        let e = copy_between(
+            &mut p,
+            &mut team_v,
+            &sel(&[], &gpus),
+            &staging,
+            &t.ana.ks,
+            remove,
+        )
+        .unwrap_err();
+        assert!(r2_words(&e), "{e:?}");
+    }
+    assert_eq!(head(&team_v), trusted);
+    assert_eq!(tree(t.d.path()), t_tree);
+    assert_eq!((head(&p), tree(dp.path())), (p_head, p_tree));
+
+    // A host carrying no secret still goes in.
+    let plain = host("plain", None);
+    p.put_host(&folder(&["lab"]), plain.clone()).unwrap();
+    let out = copy_between(
+        &mut p,
+        &mut team_v,
+        &sel(&[plain.id], &[]),
+        &staging,
+        &t.ana.ks,
+        false,
+    )
+    .unwrap();
+    assert_eq!((out.summary.hosts, out.summary.secrets), (1, 0));
+}
+
+#[test]
+fn move_into_team_never_skips_reseal_for_folder_readers() {
+    let mut t = team();
+    t.v.put_access(&[
+        grant(&t.ana.ks, "staging/", Level::Editor),
+        grant(&t.marco.ks, "aria/", Level::Viewer),
+    ])
+    .unwrap();
+    let (dp, mut p) = personal(&t.priya);
+    let (ksec, tok, _, _) = owner_folder(&mut p, &t.priya.ks);
+    let gpus = [folder(&["do", "gpus"])];
+    let out = copy_between(
+        &mut p,
+        &mut t.v,
+        &sel(&[], &gpus),
+        &folder(&["aria"]),
+        &t.priya.ks,
+        true,
+    )
+    .unwrap();
+    assert!(out.kept.is_none(), "{:?}", out.kept);
+    assert_eq!(p.hosts().count(), 0);
+    // The originals' sealed files are gone with the move; the team holds new ones.
+    for s in [ksec, tok] {
+        assert!(!dp.path().join(secret_path(s)).exists());
+        assert!(!t.d.path().join(secret_path(s)).exists());
+    }
+    let s = t.v.folder_settings(&folder(&["aria", "gpus"])).unwrap();
+    let AuthMethod::Key { key } = t.v.identity(s.identity.unwrap()).unwrap().auth else {
+        panic!("not a key identity")
+    };
+    let key = t.v.key(key).unwrap().secret;
+    let tok =
+        t.v.hosts()
+            .find_map(|(_, h)| h.env.get("API_TOKEN").and_then(EnvValue::sealed_id))
+            .unwrap();
+    let root = t.d.path().to_owned();
+    for (s, want) in [(key, "PRIVATE-KEY"), (tok, "tok-123")] {
+        for who in [
+            t.marco.ks.device_identity(),
+            t.marco.rk.identity(),
+            t.priya.ks.device_identity(),
+        ] {
+            assert_eq!(open_as(&root, s, who).as_deref(), Some(want));
+        }
+        assert_eq!(open_as(&root, s, t.ana.ks.device_identity()), None);
+    }
+    assert_verifies(&t.v, &t.priya.ks);
+}

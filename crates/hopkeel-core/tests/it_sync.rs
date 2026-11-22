@@ -4981,6 +4981,73 @@ mod team {
         assert_eq!(rows(&priya), vec![both]);
     }
 
+    /// Owner R3: a host moved from Personal into the team vault carries its sealed value as a new
+    /// secret, so the move's change waits in Ready to send like any other; nothing leaves the
+    /// device until Send, and then another member opens the value.
+    pub fn a_moved_secret_waits_until_sent_and_another_member_opens_it(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        use hopkeel_core::model::EnvValue;
+        use hopkeel_core::vault::{copy_between, Selection};
+        let (mut priya, mut marco) = team(&w, &rt);
+        let sent = marco.remote_tip().unwrap();
+        let d = TempDir::new().unwrap();
+        let mut mine = Vault::create(d.path(), "Personal", Some(marco.dev.ks.clone())).unwrap();
+        mine.anchor_if_needed(&marco.dev.ks.recovery_recipient())
+            .unwrap();
+        let (s, _) = mine
+            .put_secret(SecretString::from("moved-pw"), &to_me(&marco))
+            .unwrap();
+        let mut h = host("Gpu");
+        h.env.insert("TOKEN".into(), EnvValue::Sealed { sealed: s });
+        let lab = FolderPath::new(vec!["lab".into()]).unwrap();
+        mine.put_host(&lab, h.clone()).unwrap();
+        let sel = Selection {
+            hosts: &[h.id],
+            folders: &[],
+            also: &[],
+            held: &[],
+        };
+        let out = copy_between(
+            &mut mine,
+            &mut marco.vault,
+            &sel,
+            &prod(),
+            &marco.dev.ks,
+            true,
+        )
+        .unwrap();
+        assert!(out.kept.is_none(), "{:?}", out.kept);
+        assert_eq!(mine.hosts().count(), 0, "moved, not copied");
+        let moved = marco.head();
+        for _ in 0..2 {
+            let o = marco.sync();
+            assert_eq!(
+                (o.state.clone(), o.pushed),
+                (SyncState::UpToDate, 0),
+                "{o:?}"
+            );
+        }
+        assert_eq!(marco.remote_tip(), Some(sent), "nothing left the device");
+        assert_eq!(rows(&marco), vec![moved.clone()]);
+
+        let o = marco.send();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 1),
+            "{o:?}"
+        );
+        assert_eq!(marco.remote_tip(), Some(moved));
+        assert!(rows(&marco).is_empty());
+
+        let o = priya.sync();
+        assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
+        let id = priya.host("Gpu").env["TOKEN"].sealed_id().unwrap();
+        let pw = priya.vault.get_secret(id, &priya.dev.ks).unwrap();
+        assert_eq!(pw.expose_secret(), "moved-pw");
+    }
+
     /// Discarding a waiting change drops it from this device (a recovery ref keeps it); it never
     /// reaches the remote.
     pub fn discard_removes_waiting_change(w: Where, rt: tokio::runtime::Handle) {
@@ -5381,6 +5448,10 @@ scenario!(
 scenario!(
     discard_removes_waiting_change,
     discard_removes_waiting_change_on_gitea
+);
+scenario!(
+    a_moved_secret_waits_until_sent_and_another_member_opens_it,
+    a_moved_secret_waits_until_sent_and_another_member_opens_it_on_gitea
 );
 scenario!(
     admin_only_secrets_refused_in_core_for_member,

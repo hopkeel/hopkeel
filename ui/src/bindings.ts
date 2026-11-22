@@ -647,6 +647,12 @@ export type CopyToVaultDto = {
 	still_used: string[],
 	/**  A move whose copy landed but whose originals stayed: why, naming both vaults. */
 	kept: string | null,
+	/**
+	 *  A preview's "Encrypted for …": the other people the copied secrets are sealed to, from the
+	 *  team's verified policy only (as the first-secret confirm). None: they can't be named from
+	 *  what is verified now (or the folders written differ). Empty: this person only.
+	 */
+	encrypted_for: string[] | null,
 };
 
 /**  What `copy_to_vault` copies or moves, from vault `from` into folder `target` of vault `to`. */

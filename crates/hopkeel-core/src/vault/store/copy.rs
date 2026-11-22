@@ -813,6 +813,10 @@ impl Vault {
             for f in &written {
                 dst.check_new_folder(f)?;
             }
+            // The admin-only rule (owner R2), in its own words, before the per-file write check.
+            if !secrets.is_empty() {
+                dst.may_add_secret()?;
+            }
             dst.check_incoming(&p.files, &p.names)?;
         }
         let n = folders.len() + hosts.len();

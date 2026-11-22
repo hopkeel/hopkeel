@@ -150,6 +150,10 @@ pub struct CopyToVaultDto {
     pub still_used: Vec<String>,
     /// A move whose copy landed but whose originals stayed: why, naming both vaults.
     pub kept: Option<String>,
+    /// A preview's "Encrypted for …": the other people the copied secrets are sealed to, from the
+    /// team's verified policy only (as the first-secret confirm). None: they can't be named from
+    /// what is verified now (or the folders written differ). Empty: this person only.
+    pub encrypted_for: Option<Vec<String>>,
 }
 
 impl CopyToVaultDto {
@@ -199,8 +203,29 @@ impl CopyToVaultDto {
                 .collect(),
             still_used,
             kept,
+            encrypted_for: None,
         }
     }
+}
+
+/// The confirm's "Encrypted for …" for a copy into `to` (see `CopyToVaultDto::encrypted_for`).
+fn encrypted_for(
+    to: &crate::state::OpenVault,
+    signer: &dyn hopkeel_core::change::Signer,
+    s: &hopkeel_core::vault::CopySummary,
+) -> Option<Vec<String>> {
+    if !to.vault.is_team() {
+        return Some(vec![]);
+    }
+    let trust = to.trust.as_ref()?;
+    let mut names = s.readers.iter().map(|(f, _)| {
+        let area = format!("{}/", f.segments().join("/"));
+        hopkeel_core::sync::outbox::secret_readers(&to.vault, trust, signer, Some(&area))
+    });
+    let first = names.next().unwrap_or_else(|| {
+        hopkeel_core::sync::outbox::secret_readers(&to.vault, trust, signer, None)
+    })?;
+    names.all(|n| n.as_ref() == Some(&first)).then_some(first)
 }
 
 /// A move between vaults that started and did not finish (the app quit or crashed between the
@@ -1113,7 +1138,11 @@ impl AppState {
                     _ => vec![],
                 };
                 let plan = a.vault.plan_copy(&b.vault, &sel, &target, &u.keys)?;
-                return Ok(CopyToVaultDto::new(plan.summary().clone(), still, None));
+                let names = encrypted_for(b, &*u.keys, plan.summary());
+                return Ok(CopyToVaultDto {
+                    encrypted_for: names,
+                    ..CopyToVaultDto::new(plan.summary().clone(), still, None)
+                });
             }
             let marker = (mode == CopyMode::Move).then(|| PendingMoveDto {
                 from: form.from.clone(),
@@ -1643,9 +1672,6 @@ fn held_outside(
 
 /// Copies or moves hosts and folders between vaults, or previews it; see
 /// `AppState::copy_to_vault`.
-// shortcut: into a team vault this sends at the next sync with no review-before-sending sheet; the
-// UI keeps its CROSS_VAULT refusal, and must not call this for a team target until the redesign
-// task wires that sheet in (hard dependency, owner-fixes-2 review I-4c).
 #[tauri::command]
 #[specta::specta]
 pub async fn copy_to_vault(
@@ -1821,6 +1847,45 @@ mod tests {
         let tvid = parse_id(&tid).unwrap();
         let changed = s.with(|u| Ok(u.vaults.take_changed())).unwrap();
         assert!(changed.contains(&tvid), "{changed:?}");
+    }
+
+    /// The confirm's "Encrypted for …" comes from the team's verified policy (R2's path), the
+    /// person themselves left out, as the first-secret confirm; a copy into Personal is for this
+    /// person only.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn copy_preview_names_who_from_the_team_view() {
+        use crate::commands::vaults::tests::emitter;
+        use crate::sync_service::{round, Op};
+        let (_d, s, _, tid) = personal_and_team().await;
+        // The folder readers list names the creator; the confirm names only the others.
+        let pre = s
+            .copy_to_vault(
+                cf(&pv(&s), &[], &[&["prod"]], &tid, &["aria"]),
+                CopyMode::PreviewCopy,
+            )
+            .unwrap();
+        assert_eq!(pre.readers[0].people.len(), 1);
+        let p = pv(&s);
+        let run = || {
+            s.copy_to_vault(
+                cf(&p, &[], &[&["prod"]], &tid, &["aria"]),
+                CopyMode::PreviewCopy,
+            )
+            .unwrap()
+            .encrypted_for
+        };
+        assert_eq!(run(), Some(vec![]));
+        round(&s, emitter(), parse_id(&tid).unwrap(), Op::SyncNow)
+            .await
+            .unwrap();
+        // The creator is the only admin: no one else is named.
+        assert_eq!(run(), Some(vec![]));
+        s.copy_to_vault(cf(&p, &[], &[&["prod"]], &tid, &["aria"]), CopyMode::Copy)
+            .unwrap();
+        let back = s
+            .copy_to_vault(cf(&tid, &[], &[&["aria"]], &p, &[]), CopyMode::PreviewCopy)
+            .unwrap();
+        assert_eq!(back.encrypted_for, Some(vec![]));
     }
 
     #[tokio::test]
