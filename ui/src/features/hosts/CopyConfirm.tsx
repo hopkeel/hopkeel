@@ -11,6 +11,7 @@ export function CopyConfirm({
   mode,
   dto,
   source,
+  already,
   jumps,
   along,
   err,
@@ -22,6 +23,8 @@ export function CopyConfirm({
   mode: CopyMove["mode"];
   dto: CopyToVaultDto;
   source: string;
+  /** Some of these already wait to be removed by another move (review R1-5): said first. */
+  already: string | null;
   jumps: readonly Along[];
   along: readonly Along[];
   err: string | null;
@@ -36,6 +39,11 @@ export function CopyConfirm({
       {err && (
         <p role="alert" className="err cm-refused">
           {err}
+        </p>
+      )}
+      {already && (
+        <p className="cm-refused">
+          {already} Their originals go once that copy has gone out; this makes another copy of them.
         </p>
       )}
       {encrypted && <p>{encrypted}</p>}
@@ -62,7 +70,7 @@ export function CopyConfirm({
           </span>
         </label>
       ))}
-      {dto.deferred && <p className="dim small">The originals stay in {source} until you send.</p>}
+      {dto.deferred && <p className="dim small">The originals stay in {source} until the copy has gone out.</p>}
       {dto.waits && <p className="dim small">They wait in Ready to send until you send them.</p>}
       <div className="dlg-actions">
         <button type="button" className="btn" onClick={onCancel}>

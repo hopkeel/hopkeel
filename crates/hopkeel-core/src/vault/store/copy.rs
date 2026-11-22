@@ -191,24 +191,161 @@ pub fn copy_between(
     })
 }
 
+/// What [`remove_moved`] did.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Moved {
+    /// Identities and keys copied but kept here, because something here still uses them.
+    pub still_used: Vec<String>,
+    /// The removal failed: why (the originals are still here, or the sentence says what is left).
+    pub kept: Option<String>,
+    /// What changed or was added in the moved items since the copy ("host gpu-3"): it was never
+    /// copied, so it stays here.
+    pub changed: Vec<String>,
+}
+
 /// Removes the originals of a move whose copy already landed in vault `to` (owner R3: into a team
-/// vault only once that copy has gone out): what `sel` names, judged now as [`copy_between`]'s
-/// move judges it, as one change. Returns the identities and keys kept because something here
-/// still uses them, and, when the removal failed, why (the originals are then still here, or the
-/// sentence says what is left). A refusal judged before writing is an `Err`; nothing is removed.
+/// vault only once that copy has gone out), as one change, judged now as [`copy_between`]'s move
+/// judges it. A refusal judged before writing is an `Err`; nothing is removed.
+///
+/// `at` is this vault's head when the copy was made. Anything the move would remove that differs
+/// from `at` (a host added to a moved folder, a changed address or sealed value, a replaced key)
+/// was never copied: then nothing is removed and `changed` names it, unless `rest` (Finish), which
+/// removes only the unchanged items and leaves the changed ones, with what they use.
 pub fn remove_moved(
     src: &mut Vault,
     sel: &Selection<'_>,
     to: &str,
-) -> Result<(Vec<String>, Option<String>)> {
+    at: Option<&crate::store::ChangeId>,
+    rest: bool,
+) -> Result<Moved> {
     let r = src.check_move_out(sel)?;
-    let still = r.still_used.clone();
     let n = sel.hosts.len() + sel.folders.len();
     let msg = format!(
         "move: {n} {} to {to}",
         if n == 1 { "item" } else { "items" }
     );
-    Ok((still, src.finish_move(r, msg, to)))
+    let changed: HashSet<PathBuf> = match at {
+        Some(at) => r
+            .files
+            .iter()
+            .filter(|p| src.differs_from(at, p))
+            .cloned()
+            .collect(),
+        None => HashSet::new(),
+    };
+    if changed.is_empty() {
+        let still_used = r.still_used.clone();
+        let kept = src.finish_move(r, msg, to);
+        return Ok(Moved {
+            still_used,
+            kept,
+            changed: vec![],
+        });
+    }
+    let mut names: Vec<String> = r
+        .files
+        .iter()
+        .filter(|p| changed.contains(*p))
+        .filter_map(|p| r.names.get(&rel_text(p)).cloned())
+        .collect();
+    names.dedup();
+    if !rest {
+        return Ok(Moved {
+            changed: names,
+            ..Moved::default()
+        });
+    }
+    // Finish: the unchanged rest, whole folders where nothing under them changed.
+    let dirty = |ps: &[PathBuf]| ps.iter().any(|p| changed.contains(p));
+    let secret = |id: &EntityId| PathBuf::from(SECRETS_DIR).join(format!("{id}.age"));
+    let host_dirty = |h: &Host| {
+        let mut ps: Vec<PathBuf> = src.hosts.path_of(h.id).into_iter().collect();
+        ps.extend(h.secret_ids().iter().map(secret));
+        ps.extend(
+            src.tunnels()
+                .filter(|t| t.host == Some(h.id))
+                .filter_map(|t| src.tunnels.path_of(t.id)),
+        );
+        dirty(&ps)
+    };
+    let under = |g: &FolderPath, f: &FolderPath| g.segments().starts_with(f.segments());
+    let folder_dirty = |f: &FolderPath| {
+        src.hosts()
+            .any(|(g, h)| under(g, f) && r.hosts.contains(&h.id) && host_dirty(h))
+            || src.folders.iter().any(|(g, st)| {
+                under(g, f) && {
+                    let mut ps = vec![folder_settings_file(g)];
+                    ps.extend(st.secret_ids().iter().map(secret));
+                    dirty(&ps)
+                }
+            })
+            || src
+                .tunnels()
+                .filter(|t| t.folder.as_ref().is_some_and(|g| under(g, f)))
+                .any(|t| dirty(&src.tunnels.path_of(t.id).into_iter().collect::<Vec<_>>()))
+    };
+    let folders: Vec<FolderPath> = sel
+        .folders
+        .iter()
+        .filter(|f| !folder_dirty(f))
+        .cloned()
+        .collect();
+    let hosts: Vec<EntityId> = src
+        .hosts()
+        .filter(|(g, h)| {
+            r.hosts.contains(&h.id) && !host_dirty(h) && !folders.iter().any(|f| under(g, f))
+        })
+        .map(|(_, h)| h.id)
+        .collect();
+    // An identity that changed, or whose key did, stays here (kept, like one still in use).
+    let mut held: Vec<Held> = sel.held.to_vec();
+    for i in r.identities.iter().filter_map(|id| src.identity(*id)) {
+        let mut ps: Vec<PathBuf> = src.identities.path_of(i.id).into_iter().collect();
+        match &i.auth {
+            AuthMethod::Password { secret: s } => ps.push(secret(s)),
+            AuthMethod::Key { key } => {
+                ps.extend(src.keys.path_of(*key));
+                if let Some(k) = src.key(*key) {
+                    ps.push(secret(&k.secret));
+                    ps.extend(k.passphrase.iter().map(secret));
+                }
+            }
+            _ => {}
+        }
+        ps.extend(i.totp.as_ref().map(|t| secret(&t.secret)));
+        if dirty(&ps) {
+            held.push(Held::Identity {
+                id: i.id,
+                why: format!("it changed in {} since the move", src.name()),
+            });
+        }
+    }
+    if hosts.is_empty() && folders.is_empty() {
+        return Ok(Moved {
+            changed: names,
+            ..Moved::default()
+        });
+    }
+    let less = Selection {
+        hosts: &hosts,
+        folders: &folders,
+        also: &[],
+        held: &held,
+    };
+    let r2 = src.check_move_out(&less)?;
+    if let Some(p) = r2.files.iter().find(|p| changed.contains(*p)) {
+        let what = r2.names.get(&rel_text(p)).map_or("an item", String::as_str);
+        return Err(CoreError::Conflict(format!(
+            "{what} changed since the move and would be removed: keep both instead"
+        )));
+    }
+    let still_used = r2.still_used.clone();
+    let kept = src.finish_move(r2, msg, to);
+    Ok(Moved {
+        still_used,
+        kept,
+        changed: names,
+    })
 }
 
 /// The same public key: key type and base64 equal, the comment aside.
@@ -958,8 +1095,23 @@ impl Vault {
     /// Whether this device may add hosts at `target`, as this vault's peers will judge it
     /// (M3-R7), without writing anything: read-only, a refused new folder name, or Forbidden with
     /// the reason. The folder picker greys out a folder this refuses.
+    /// Whether file `p` differs from its version at change `at` (or exists in only one of them).
+    fn differs_from(&self, at: &crate::store::ChangeId, p: &std::path::Path) -> bool {
+        let now = self.guard.read(p).ok();
+        let then = self
+            .store()
+            .and_then(|s| s.read_at(at, &rel_text(p)).ok().flatten());
+        now != then
+    }
+
     /// Every folder this vault holds: those with hosts (and every folder above them) and those
     /// with folder settings, sorted; the top level not included.
+    /// Where host `id`'s file is in this vault, relative to its root (None: no such host).
+    #[must_use]
+    pub fn host_path(&self, id: EntityId) -> Option<PathBuf> {
+        self.hosts.path_of(id)
+    }
+
     #[must_use]
     pub fn folder_paths(&self) -> Vec<FolderPath> {
         let mut out: std::collections::BTreeSet<FolderPath> =

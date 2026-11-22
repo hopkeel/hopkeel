@@ -30,7 +30,7 @@ export function CopyMoveResult({ done, onDismiss }: { done: CopyMoveDone; onDism
     ? dto.kept
     : `${done.mode === "move" ? "Moved" : "Copied"} ${n(pickedHosts(dto, along), "host")} to ${name}.` +
       (along.length ? ` Copied ${along.map((a) => a.label).join(", ")} there too.` : "") +
-      (dto.deferred ? ` The originals stay in ${done.from} until you send.` : "") +
+      (dto.deferred ? ` The originals stay in ${done.from} until the copy has gone out.` : "") +
       (left.length ? ` Not copied: ${left.join("; ")}.` : "") +
       (ready ? ` ${n(ready, "change")} ${ready === 1 ? "is" : "are"} ready to send there.` : "");
   return (

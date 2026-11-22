@@ -1032,7 +1032,7 @@ mockIPC(
         return SCENE === "join-mismatch"
           ? appError("PinMismatch", "this vault was not created by the admin who sent the invite")
           : TEAM;
-      if (R3 && cmd === "pending_moves")
+      if (cmd === "pending_moves")
         return SCENE === "owner-r3-unfinished"
           ? [
               {

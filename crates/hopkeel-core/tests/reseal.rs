@@ -1411,7 +1411,7 @@ fn team_vault_is_never_regenesised_in_core() {
 
 // ---- Copy and move between vaults (owner fix 2) ----
 
-use hopkeel_core::vault::{copy_between, Held, NotCopied, Selection};
+use hopkeel_core::vault::{copy_between, remove_moved, Held, NotCopied, Selection};
 
 /// Every file in the working tree but the repository's own, with its bytes: "nothing written"
 /// compares these.
@@ -2585,4 +2585,120 @@ fn move_into_team_never_skips_reseal_for_folder_readers() {
         assert_eq!(open_as(&root, s, t.ana.ks.device_identity()), None);
     }
     assert_verifies(&t.v, &t.priya.ks);
+}
+
+/// Owner R3 review R1-1: a move into a team vault removes its originals only once the copy is
+/// sent, which can be hours later. Whatever changed or was added in the moved items meanwhile was
+/// never copied: settling leaves everything and names it; Finish removes only what is unchanged.
+#[test]
+fn a_settled_move_leaves_what_changed_since_the_move() {
+    let gpus = [folder(&["do", "gpus"])];
+    // Copied now; the originals wait.
+    let setup = || {
+        let mut t = team();
+        let (dp, mut p) = personal(&t.priya);
+        let shape = owner_folder(&mut p, &t.priya.ks);
+        copy_between(
+            &mut p,
+            &mut t.v,
+            &sel(&[], &gpus),
+            &folder(&["aria"]),
+            &t.priya.ks,
+            false,
+        )
+        .unwrap();
+        let at = head(&p);
+        (t, dp, p, shape, at)
+    };
+
+    // Nothing changed: everything goes.
+    let (_t, _dp, mut p, _, at) = setup();
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), false).unwrap();
+    assert!(out.changed.is_empty() && out.kept.is_none(), "{out:?}");
+    assert_eq!(p.hosts().count(), 0);
+
+    // 1. A host added to the moved folder.
+    let (_t, _dp, mut p, _, at) = setup();
+    p.put_host(&folder(&["do", "gpus"]), host("gpu-3", None))
+        .unwrap();
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), false).unwrap();
+    assert_eq!(out.changed, ["host gpu-3"]);
+    assert_eq!(p.hosts().count(), 3, "nothing removed");
+    // Finish removes the unchanged ones; what changed stays, with what it needs.
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), true).unwrap();
+    assert_eq!(out.changed, ["host gpu-3"]);
+    assert!(out.kept.is_none(), "{out:?}");
+    let left: Vec<String> = p.hosts().map(|(_, h)| h.label.clone()).collect();
+    assert_eq!(left, ["gpu-3"]);
+    assert!(p.folder_settings(&folder(&["do", "gpus"])).is_some());
+    assert_eq!(p.identities().count(), 1);
+    assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
+
+    // 2. A moved host's sealed value changed.
+    let (t, _dp, mut p, (_, _, _, g2), at) = setup();
+    let to = [
+        t.priya.ks.device_recipient(),
+        t.priya.ks.recovery_recipient(),
+    ];
+    let (s, _) = p.put_secret(SecretString::from("tok-NEW"), &to).unwrap();
+    let mut g2 = p.host(g2.id).unwrap().clone();
+    g2.env
+        .insert("API_TOKEN".into(), EnvValue::Sealed { sealed: s });
+    p.put_host(&folder(&["do", "gpus"]), g2).unwrap();
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), false).unwrap();
+    assert!(
+        out.changed.contains(&"host gpu-2".to_string()),
+        "{:?}",
+        out.changed
+    );
+    assert_eq!(p.hosts().count(), 2, "nothing removed");
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), true).unwrap();
+    let left: Vec<String> = p.hosts().map(|(_, h)| h.label.clone()).collect();
+    assert_eq!(left, ["gpu-2"], "{out:?}");
+    assert_eq!(
+        p.get_secret(s, &t.priya.ks).unwrap().expose_secret(),
+        "tok-NEW"
+    );
+    assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
+
+    // 3. The moved identity's key was replaced.
+    let (t, _dp, mut p, _, at) = setup();
+    let to = [
+        t.priya.ks.device_recipient(),
+        t.priya.ks.recovery_recipient(),
+    ];
+    let (ksec, _) = p.put_secret(SecretString::from("NEW-KEY"), &to).unwrap();
+    let old = p.keys().next().unwrap().clone();
+    let key = SshKey {
+        id: EntityId::new(),
+        slug: String::new(),
+        label: "rotated".into(),
+        secret: ksec,
+        ..old
+    };
+    p.put_key(key.clone()).unwrap();
+    let mut i = p.identities().next().unwrap().clone();
+    i.auth = AuthMethod::Key { key: key.id };
+    p.put_identity(i).unwrap();
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), false).unwrap();
+    assert!(!out.changed.is_empty());
+    assert_eq!(
+        (p.hosts().count(), p.keys().count()),
+        (2, 2),
+        "nothing removed"
+    );
+    let out = remove_moved(&mut p, &sel(&[], &gpus), "team", Some(&at), true).unwrap();
+    assert!(
+        out.changed
+            .contains(&"identity digitalocean-generic".to_string()),
+        "{out:?}"
+    );
+    // The changed identity and its new key stay; the hosts went.
+    assert_eq!(p.hosts().count(), 0);
+    assert!(p.key(key.id).is_some());
+    assert_eq!(
+        p.get_secret(ksec, &t.priya.ks).unwrap().expose_secret(),
+        "NEW-KEY"
+    );
+    assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
 }

@@ -44,6 +44,8 @@ type Props = {
   folders?: SubFolders;
   /** Focus the tab-stop row once mounted: the listing was opened from a folder row of the list before it. */
   autoFocus?: boolean;
+  /** The vault a host is on its way to (a move whose copy waits to be sent; owner R3 review R1-5), else null. */
+  movingTo?: (h: HostSummary) => string | null;
 };
 
 /** Marks drags that carry host rows; anything else (a file from the OS) is external. */
@@ -234,7 +236,7 @@ export function HostTable(p: Props) {
   const rowProps = (h: HostSummary, i: number) => ({
     role: "row",
     ref: keep("rows", i),
-    "aria-label": `${h.label}, ${route(h)}${conflicted.has(h.id) ? ", conflict waits" : ""}${h.unverified_change ? `, ${UNVERIFIED.toLowerCase()}` : ""}`,
+    "aria-label": `${h.label}, ${route(h)}${conflicted.has(h.id) ? ", conflict waits" : ""}${h.unverified_change ? `, ${UNVERIFIED.toLowerCase()}` : ""}${p.movingTo?.(h) ? `, moving to ${p.movingTo(h)}` : ""}`,
     "data-host": h.id,
     "aria-selected": sel.has(h.id),
     // The rail's host when nothing is checked: drawn like a selected row.
@@ -280,6 +282,10 @@ export function HostTable(p: Props) {
         state={state}
       />
     );
+  };
+  const moving = (h: HostSummary) => {
+    const to = p.movingTo?.(h);
+    return to ? <span className="dim small ht-moving">Moving to {to}</span> : null;
   };
   const conflict = (h: HostSummary) =>
     conflicted.has(h.id) ? (
@@ -411,6 +417,7 @@ export function HostTable(p: Props) {
                     <span className="ht-label" title={h.label}>
                       {h.label}
                     </span>
+                    {moving(h)}
                     {conflict(h)}
                     {unverified(h)}
                     {tunnels(h)}
@@ -435,6 +442,7 @@ export function HostTable(p: Props) {
                 {dot(h)}
                 <span className="ht-name">
                   {h.label}
+                  {moving(h)}
                   {conflict(h)}
                   {unverified(h)}
                   {tunnels(h)}

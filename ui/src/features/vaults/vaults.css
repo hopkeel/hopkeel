@@ -469,12 +469,11 @@
   align-items: flex-start;
   gap: 2px;
   padding: 7px 8px;
-  border: 1px solid var(--warning-line);
+  /* Fill, not an outline (owner rule; review R1-4): the tone is the fill, the title's colour and weight. */
   border-radius: 6px;
   background: var(--notice-bg);
 }
 .v-loud[data-tone="danger"] {
-  border-color: var(--danger);
   background: color-mix(in srgb, var(--danger) 10%, var(--ground));
 }
 .v-ls {

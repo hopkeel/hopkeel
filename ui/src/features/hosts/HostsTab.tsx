@@ -21,6 +21,7 @@ import { hostsMayLand, renameFolderTo, takesDrops, within } from "./moves";
 import { useClipActions, useHostClipboard, type CopyMove } from "./clipboard";
 import { CopyMoveDialog } from "./CopyMoveDialog";
 import { CopyMoveResult, type CopyMoveDone } from "./CopyMoveResult";
+import { movesHost, useMoves, waitingMove } from "../../state/moves";
 import { splitPath } from "./HostEditor";
 import { useFolderNameCheck } from "./useFolderNameCheck";
 import { HostTable } from "./HostTable";
@@ -170,6 +171,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   // Copy to… / Move to… or a Paste in another vault (owner R3), and its outcome line, kept until dismissed.
   const [copyMove, setCopyMove] = useState<CopyMove | null>(null);
   const [moved, setMoved] = useState<CopyMoveDone | null>(null);
+  const moves = useMoves((s) => s.moves);
   // The folder opened from a folder row of the list: its listing takes focus (the row that had it is gone).
   const [focusIn, setFocusIn] = useState<string | null>(null);
   const dragging = useHosts((s) => s.dragging);
@@ -503,6 +505,9 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           clip={clip}
           folders={subs}
           autoFocus={focusIn === selKey(sel)}
+          movingTo={(h) =>
+            moves.find((m) => waitingMove(m) && movesHost(m, h, nav ?? vault?.id ?? null))?.to_name ?? null
+          }
           onAddTag={(ids) => setDlg({ k: "tag", ids })}
           onExport={(ids) => setDlg({ k: "export", ids })}
           onDelete={(ids) => setDlg({ k: "delete", ids })}
@@ -537,6 +542,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
             // A cut that landed is done; a copy stays on the clipboard to paste again.
             if (d.mode === "move") clip.clear();
             void refresh();
+            void useMoves.getState().load();
           }}
         />
       )}

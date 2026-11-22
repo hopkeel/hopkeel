@@ -20,7 +20,8 @@ use crate::{CoreError, Result};
 
 mod copy;
 pub use copy::{
-    copy_between, remove_moved, CopyOutcome, CopyPlan, CopySummary, Held, NotCopied, Selection,
+    copy_between, remove_moved, CopyOutcome, CopyPlan, CopySummary, Held, Moved, NotCopied,
+    Selection,
 };
 mod members;
 pub use members::{access_area, DeviceChange, DeviceReplacement};

@@ -84,7 +84,7 @@ export const commands = {
 	 */
 	copyDestinations: (vaultId: string, extra: string[][], options?: InvokeOptions) => __TAURI_INVOKE<DestinationDto[]>("copy_destinations", { vaultId, extra }, options),
 	/**  Finish: removes an unfinished move's originals now, if its copy is safe (else says why). */
-	finishMove: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("finish_move", { id }, options),
+	finishMove: (id: string, options?: InvokeOptions) => __TAURI_INVOKE<string | null>("finish_move", { id }, options),
 	getFolderSettings: (vaultId: string, folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<FolderSettingsForm>("get_folder_settings", { vaultId, folder }, options),
 	saveFolderSettings: (vaultId: string, folder: string[], form: FolderSettingsForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_folder_settings", { vaultId, folder, form }, options),
 	listIdentities: (options?: InvokeOptions) => __TAURI_INVOKE<IdentitySummary[]>("list_identities", undefined, options),
@@ -1448,6 +1448,13 @@ export type PendingMoveDto = {
 	change: string | null,
 	/**  Why removing the originals failed: the person decides (Finish, Keep both). */
 	stuck: string | null,
+	/**
+	 *  The source vault's head when the copy was made (opaque): only what still matches it is
+	 *  removed; what changed since was never copied, and stays.
+	 */
+	source_at: string | null,
+	/**  The copies' ids in the target: a rewritten change that still holds them isn't a discard. */
+	copied: string[],
 };
 
 /**  Mirrors the core `PinSource`. */

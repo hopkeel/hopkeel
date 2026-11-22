@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { commands } from "../../bindings";
+import { commands, type HostSummary, type PendingMoveDto } from "../../bindings";
 import { isAppError } from "../../app/guards";
 import { errText, teamIds, useHosts } from "../../state/hosts";
+import { movesHost, useMoves, waitingMove } from "../../state/moves";
 import type { CopyMove } from "./clipboard";
 import { Modal } from "./common";
 import { CopyConfirm, confirmTitle } from "./CopyConfirm";
@@ -12,8 +13,22 @@ import type { ExtraFolder } from "./FolderTree";
 import { within } from "./moves";
 import { formOf, targetOf, useCopyPreview, type Dest } from "./useCopyPreview";
 
-/** Core's refusal when who can open them changed after the confirm was shown (review F3). */
-const READERS_CHANGED = "Who can open these changed. Review again.";
+/** Core's refusal, by kind, when who can open them changed after the confirm was shown (review F3, R1-3). */
+const READERS_CHANGED = "ReadersChanged";
+
+/** Review R1-5: "Already moving to ARIA: gpu-1, gpu-2." when some of these wait to be removed by another move. */
+function already(moves: readonly PendingMoveDto[], hosts: readonly HostSummary[], req: CopyMove): string | null {
+  const parts = moves.filter(waitingMove).flatMap((m) => {
+    const ls = hosts
+      .filter(
+        (h) =>
+          movesHost(m, h, req.from) && (req.hosts.includes(h.id) || req.folders.some((f) => within(h.folder, [...f]))),
+      )
+      .map((h) => h.label);
+    return ls.length ? [`${m.to_name}: ${ls.join(", ")}`] : [];
+  });
+  return parts.length ? `Already moving to ${parts.join("; ")}.` : null;
+}
 
 /**
  * Copy to… / Move to… between vaults (owner R3, board OwnerCopyMove): pick a destination (B), then the confirm (C).
@@ -42,6 +57,7 @@ export function CopyMoveDialog({
   const [newName, setNewName] = useState<string | null>(null);
   const [run, setRun] = useState<{ busy: boolean; err?: string }>({ busy: false });
   const p = useCopyPreview(req, dest, newName, mode);
+  const moves = useMoves((s) => s.moves);
   const name = (id: string) => vaults.find((v) => v.id === id)?.name ?? "the vault";
   const nothing = mode === "move" ? "Nothing was moved." : "Nothing was copied.";
 
@@ -53,7 +69,7 @@ export function CopyMoveDialog({
       onDone({ mode, to: dest.vault, from: name(req.from), dto: out, along: p.along });
     } catch (e) {
       // Who can open them changed since this was shown: ask again, so the names are the ones sealed to.
-      if (isAppError(e) && e.message === READERS_CHANGED) p.again();
+      if (isAppError(e) && e.kind === READERS_CHANGED) p.again();
       // Otherwise core's own words: a failed change leaves nothing, or says what it could not undo.
       setRun({ busy: false, err: errText(e) });
     }
@@ -68,6 +84,7 @@ export function CopyMoveDialog({
           mode={mode}
           dto={p.dto}
           source={name(req.from)}
+          already={already(moves, hosts, req)}
           jumps={p.jumps}
           along={p.along}
           err={run.err ?? null}

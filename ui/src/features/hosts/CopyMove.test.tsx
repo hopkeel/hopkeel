@@ -110,6 +110,7 @@ import { HostsTab } from "./HostsTab";
 import { useHosts } from "../../state/hosts";
 import { showEditor, useUi } from "../../state/ui";
 import { showVault } from "../vaults/store";
+import { useMoves } from "../../state/moves";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -120,6 +121,7 @@ beforeEach(() => {
     TEAM,
   ]);
   useHosts.setState({ vaults: [], navVault: null, vault: null, hosts: [] });
+  useMoves.setState({ moves: [] });
   useUi.setState({ openTool: vi.fn(), active: "hosts" });
   showEditor(null);
 });
@@ -244,7 +246,7 @@ it("cut_paste_across_vaults_is_a_move", async () => {
   });
   expect(
     await screen.findByText(
-      "Moved 1 host to ARIA Team Vault. The originals stay in Personal until you send. 1 change is ready to send there.",
+      "Moved 1 host to ARIA Team Vault. The originals stay in Personal until the copy has gone out. 1 change is ready to send there.",
     ),
   ).toBeInTheDocument();
   expect(commands.moveFolder).not.toHaveBeenCalled();
@@ -348,7 +350,7 @@ const moveAriaToProd = async () => {
 
 it("a move into a team vault says the originals stay until sent, and never asks the first-secret question", async () => {
   const confirm = await moveAriaToProd();
-  expect(within(confirm).getByText("The originals stay in Personal until you send.")).toBeInTheDocument();
+  expect(within(confirm).getByText("The originals stay in Personal until the copy has gone out.")).toBeInTheDocument();
   expect(within(confirm).getByText("They wait in Ready to send until you send them.")).toBeInTheDocument();
   await userEvent.click(within(confirm).getByRole("button", { name: "Move" }));
   await waitFor(() => expect(modes()).toEqual(["preview_move", "move"]));
@@ -385,7 +387,7 @@ it("when who can open them changed since the confirm, it says so and asks again"
   let seal = "d1";
   vi.mocked(commands.copyToVault).mockImplementation(async (f, m) => {
     if (!m.startsWith("preview") && f.readers_digest !== seal)
-      throw { kind: "Conflict", message: "Who can open these changed. Review again.", details: null };
+      throw { kind: "ReadersChanged", message: "Who can open these changed. Review again.", details: null };
     return answer({ readers_digest: seal })(f, m);
   });
   const confirm = await moveAriaToProd();
@@ -455,6 +457,8 @@ it("an unfinished move shows in the footer with Finish and Keep both", async () 
     moved: 1,
     change: "c".repeat(40),
     stuck: "The originals are still in Personal: Personal wouldn't let you remove host gpu-1",
+    source_at: "a".repeat(40),
+    copied: ["n1"],
   };
   const waiting: PendingMoveDto = { ...stuck, id: "m2", stuck: null };
   let left = [stuck, waiting];
@@ -485,4 +489,57 @@ it("an unfinished move shows in the footer with Finish and Keep both", async () 
   await userEvent.click(screen.getByRole("button", { name: /^Keep both/ }));
   expect(commands.pendingMoves).toHaveBeenCalledWith("m3");
   await waitFor(() => expect(screen.queryByText(/didn't finish/)).toBeNull());
+});
+
+// Owner R3 review round 2.
+
+const waiting = (over: Partial<PendingMoveDto> = {}): PendingMoveDto => ({
+  id: "w1",
+  from: "p",
+  from_name: "Personal",
+  to: "t1",
+  to_name: "ARIA Team Vault",
+  hosts: [],
+  folders: [["ARIA"]],
+  moved: 1,
+  change: "c".repeat(40),
+  stuck: null,
+  source_at: "a".repeat(40),
+  copied: ["n1"],
+  ...over,
+});
+
+it("the originals of a waiting move say where they are going, and moving them again says so first", async () => {
+  vi.mocked(commands.pendingMoves).mockImplementation(async () => [waiting()]);
+  const confirm = await moveAriaToProd();
+  expect(within(confirm).getByText(/^Already moving to ARIA Team Vault: gpu-1\./)).toBeInTheDocument();
+  await userEvent.click(within(confirm).getByRole("button", { name: "Cancel" }));
+  // The list shows it (the ARIA folder is open from the move's menu, or All hosts lists it).
+  fireEvent.click(screen.getByRole("treeitem", { name: /^All hosts/ }));
+  expect(await screen.findByRole("row", { name: /^gpu-1\b.*moving to ARIA Team Vault/ })).toBeInTheDocument();
+  expect(screen.getByText("Moving to ARIA Team Vault")).toBeInTheDocument();
+  // Not stuck, target open: nothing in the footer (Ready to send has it).
+  expect(screen.queryByText(/didn't finish/)).toBeNull();
+});
+
+it("a move whose target vault isn't open shows in the footer with Keep both only", async () => {
+  vi.mocked(commands.pendingMoves).mockImplementation(async () => [waiting({ to: "gone", to_name: "Old Team" })]);
+  await ready();
+  expect(await screen.findByText("A move to Old Team didn't finish")).toBeInTheDocument();
+  expect(screen.getByText("Old Team isn't open here. The originals are still in Personal.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Finish/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /^Keep both/ })).toBeInTheDocument();
+});
+
+it("Finish says what stayed because it changed since the move", async () => {
+  let left = [waiting({ stuck: "Host gpu-3 changed in Personal since the move, so nothing was removed." })];
+  vi.mocked(commands.pendingMoves).mockImplementation(async () => left);
+  vi.mocked(commands.finishMove).mockImplementation(async () => {
+    left = [];
+    return "Kept in Personal: host gpu-3 (changed since the move).";
+  });
+  await ready();
+  expect(await screen.findByText(/gpu-3 changed in Personal since the move/)).toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Finish the move to ARIA Team Vault" }));
+  expect(await screen.findByText("Kept in Personal: host gpu-3 (changed since the move).")).toBeInTheDocument();
 });

@@ -58,6 +58,8 @@ pub(crate) fn load_moves(trust: &Path, from: EntityId) -> Vec<PendingMoveDto> {
                 moved: 0,
                 change: None,
                 stuck: None,
+                source_at: None,
+                copied: vec![],
             }]
         })
         .unwrap_or_default()
@@ -95,6 +97,9 @@ enum Copy {
     Waiting,
     /// Not in the target any more (discarded from Ready to send): the originals stay for good.
     Gone,
+    /// Its change is no longer in the target's history, but the copies still are (a re-encryption
+    /// or squash rewrote it), and they haven't gone out: Hopkeel can't tell, the person decides.
+    Rewritten,
 }
 
 fn where_is(u: &Unlocked, m: &PendingMoveDto) -> Copy {
@@ -107,15 +112,44 @@ fn where_is(u: &Unlocked, m: &PendingMoveDto) -> Copy {
     let Some(st) = o.vault.store() else {
         return Copy::Waiting;
     };
+    let team = o.vault.is_team();
     let c = ChangeId(c.clone());
-    let under = |r: Option<ChangeId>| r.is_some_and(|r| st.is_ancestor(&c, &r).unwrap_or(false));
-    if o.vault.is_team() && under(st.get_ref(INCOMING).ok().flatten()) {
+    let incoming = st.get_ref(INCOMING).ok().flatten();
+    let under = |r: &Option<ChangeId>| {
+        r.as_ref()
+            .is_some_and(|r| st.is_ancestor(&c, r).unwrap_or(false))
+    };
+    if team && under(&incoming) {
         return Copy::Out;
     }
-    match (under(st.head().ok().flatten()), o.vault.is_team()) {
-        (false, _) => Copy::Gone,
-        (true, false) => Copy::Out,
-        (true, true) => Copy::Waiting,
+    if under(&st.head().ok().flatten()) {
+        return if team { Copy::Waiting } else { Copy::Out };
+    }
+    // The change left the history: discarded, unless the copies are still there (rewritten).
+    let copies: Vec<EntityId> = m
+        .copied
+        .iter()
+        .filter_map(|h| crate::state::parse_id(h).ok())
+        .collect();
+    if copies.is_empty() || !copies.iter().any(|h| o.vault.host(*h).is_some()) {
+        return Copy::Gone;
+    }
+    if !team {
+        return Copy::Out;
+    }
+    // Gone out after all, under another change: every copy is in the remote's main.
+    let out = incoming.as_ref().is_some_and(|i| {
+        copies.iter().all(|h| {
+            o.vault
+                .host_path(*h)
+                .and_then(|p| st.read_at(i, &p.to_string_lossy()).ok().flatten())
+                .is_some()
+        })
+    });
+    if out {
+        Copy::Out
+    } else {
+        Copy::Rewritten
     }
 }
 
@@ -156,9 +190,10 @@ impl AppState {
         })
     }
 
-    /// Removes the originals of move `id` now, if its copy is safe (Finish). Refused, with why,
-    /// while the copy waits to be sent or when Hopkeel can't tell where it is.
-    pub fn finish_move(&self, id: &str) -> Result<()> {
+    /// Removes the originals of move `id` now, if its copy is safe (Finish): only what hasn't
+    /// changed since the move; what did stays, and the answer names it. Refused, with why, while
+    /// the copy waits to be sent or when Hopkeel can't tell where it is.
+    pub fn finish_move(&self, id: &str) -> Result<Option<String>> {
         let sessions = self.session_hosts();
         self.with(|u| {
             let found = u.vaults.iter().find_map(|o| {
@@ -177,16 +212,16 @@ impl AppState {
                 )));
             }
             match where_is(u, &m) {
-                Copy::Waiting => Err(AppError::invalid(format!(
+                Copy::Waiting | Copy::Rewritten => Err(AppError::invalid(format!(
                     "The copy hasn't gone out from {} yet. Send it from Ready to send first.",
                     m.to_name
                 ))),
                 Copy::Gone => {
                     self.drop_move(from, &m.id);
-                    Ok(())
+                    Ok(None)
                 }
-                Copy::Out => match self.remove_originals(u, from, &m, &sessions) {
-                    Removed::Done => Ok(()),
+                Copy::Out => match self.remove_originals(u, from, &m, &sessions, true) {
+                    Removed::Done(note) => Ok(note),
                     Removed::Stuck(why) => Err(AppError::new("Conflict", why)),
                     Removed::Later => Err(AppError::new(
                         "Busy",
@@ -212,9 +247,22 @@ impl AppState {
                     match where_is(u, &m) {
                         Copy::Waiting => {}
                         Copy::Gone => self.drop_move(from, &m.id),
+                        Copy::Rewritten => {
+                            let why = format!(
+                                "Hopkeel can't tell whether the copy went out from {}: its change was rewritten. Check {}, then Finish or Keep both.",
+                                m.to_name, m.to_name
+                            );
+                            let _ = self.put_move(
+                                from,
+                                &PendingMoveDto {
+                                    stuck: Some(why),
+                                    ..m.clone()
+                                },
+                            );
+                        }
                         Copy::Out => {
                             // Stuck ones wait for the person; Later ones for the next settle.
-                            let _ = self.remove_originals(u, from, &m, &sessions);
+                            let _ = self.remove_originals(u, from, &m, &sessions, false);
                         }
                     }
                 }
@@ -231,8 +279,10 @@ impl AppState {
             .collect()
     }
 
-    /// Removes what move `m` still names in source `from` (judged by its own rules now). The
-    /// marker goes when nothing is left there; else it is kept, stuck, with why. A source busy
+    /// Removes what move `m` still names in source `from` (judged by its own rules now), as it
+    /// was at the move (`source_at`): if anything there changed or was added since, nothing is
+    /// removed and the move is stuck, naming it; with `rest` (Finish) the unchanged rest goes and
+    /// the changed stays, named in the answer. The marker goes when it is done. A source busy
     /// with a sync round (or a registry that can't be read) is left for the next settle.
     pub(super) fn remove_originals(
         &self,
@@ -240,6 +290,7 @@ impl AppState {
         from: EntityId,
         m: &PendingMoveDto,
         sessions: &[EntityId],
+        rest: bool,
     ) -> Removed {
         let Ok(held) = super::hosts::held_outside(self, u, sessions) else {
             return Removed::Later;
@@ -261,6 +312,8 @@ impl AppState {
             .filter_map(|f| FolderPath::new(f.clone()).ok())
             .filter(|f| there.contains(f))
             .collect();
+        let at = m.source_at.clone().map(ChangeId);
+        let mut note = None;
         let why = if hosts.is_empty() && folders.is_empty() {
             None
         } else {
@@ -270,8 +323,22 @@ impl AppState {
                 also: &[],
                 held: &held,
             };
-            match hopkeel_core::vault::remove_moved(src, &sel, &m.to_name) {
-                Ok((_, kept)) => kept,
+            match hopkeel_core::vault::remove_moved(src, &sel, &m.to_name, at.as_ref(), rest) {
+                Ok(done) if done.kept.is_some() => done.kept,
+                Ok(done) if done.changed.is_empty() => None,
+                Ok(done) if rest => {
+                    note = Some(format!(
+                        "Kept in {}: {} (changed since the move).",
+                        m.from_name,
+                        done.changed.join(", ")
+                    ));
+                    None
+                }
+                Ok(done) => Some(format!(
+                    "{} changed in {} since the move, so nothing was removed. Keep both, or Finish to remove the rest.",
+                    capital(&done.changed.join(", ")),
+                    m.from_name
+                )),
                 Err(e) => Some(format!(
                     "The originals are still in {}: {}",
                     m.from_name,
@@ -282,7 +349,7 @@ impl AppState {
         match why {
             None => {
                 self.drop_move(from, &m.id);
-                Removed::Done
+                Removed::Done(note)
             }
             Some(w) => {
                 let stuck = PendingMoveDto {
@@ -296,9 +363,18 @@ impl AppState {
     }
 }
 
+/// "host gpu-3" -> "Host gpu-3": a sentence's start.
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map(|f| f.to_uppercase().chain(c).collect())
+        .unwrap_or_default()
+}
+
 /// What removing a move's originals did.
 pub(super) enum Removed {
-    Done,
+    /// Done; with Finish, what stayed because it changed.
+    Done(Option<String>),
     /// It failed: the marker keeps why, for the person.
     Stuck(String),
     /// Not now (the source is busy): the next settle tries again.
