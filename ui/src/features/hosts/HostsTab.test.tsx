@@ -727,3 +727,58 @@ it("New folder… refuses a name that differs only in case from a sibling as you
   expect(await screen.findByRole("alert")).toHaveTextContent("staging/Prod already exists as staging/prod");
   expect(commands.checkNewFolder).toHaveBeenCalledWith("v1", ["staging", "Prod"]);
 });
+
+it("a folder lists its subfolders first, as rows that open on click or Enter, then its hosts", async () => {
+  const listHosts = vi.mocked(commands.listHosts);
+  const was = listHosts.getMockImplementation();
+  const base = (await commands.listHosts())[0];
+  if (!base) throw new Error("the mock lists hosts");
+  const at = (id: string, label: string, folder: string[]) => ({ ...base, id, label, folder });
+  listHosts.mockImplementation(async () => [
+    at("h1", "db-1", ["prod"]),
+    at("h3", "eu-1", ["prod", "eu"]),
+    at("h4", "us-1", ["prod", "us", "east"]),
+    at("h2", "web", ["staging"]),
+  ]);
+  try {
+    render(<HostsTab onOpenTool={() => {}} />);
+    fireEvent.click(await screen.findByRole("treeitem", { name: /^prod\b/ }));
+    // The list remounts per folder, so each look finds the grid afresh.
+    const grid = () => screen.getByRole("grid", { name: "Hosts" });
+    const names = () =>
+      within(grid())
+        .getAllByRole("row")
+        .slice(1)
+        .map((r) => r.getAttribute("aria-label")?.split(",")[0]);
+    await waitFor(() => expect(names()).toEqual(["eu", "us", "db-1", "eu-1", "us-1"]));
+    // Its menu is the tree's for that folder, after Open; Rename stays in the tree, where its field is.
+    fireEvent.contextMenu(within(grid()).getByRole("row", { name: "eu, folder, 1 host" }));
+    expect(await menuItems()).toEqual([
+      "OpenEnter",
+      "New folder…",
+      "CutCtrl+X",
+      "CopyCtrl+C",
+      "Folder settings…",
+      "Delete…Del",
+    ]);
+    await userEvent.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+    // A host row dropped on it moves into it, as onto the tree's folder.
+    fireEvent.dragStart(within(grid()).getByRole("row", { name: /^db-1\b/ }));
+    fireEvent.dragOver(within(grid()).getByRole("row", { name: /^eu, folder/ }));
+    fireEvent.drop(within(grid()).getByRole("row", { name: /^eu, folder/ }));
+    await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", ["prod", "eu"]));
+    // A click opens the subfolder, in the nav too.
+    fireEvent.click(within(grid()).getByRole("row", { name: /^us, folder/ }));
+    expect(await screen.findByRole("treeitem", { name: /^us\b/ })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(names()).toEqual(["east", "us-1"]));
+    // Keyboard: up from the first host reaches the folder row, and Enter opens it.
+    await press(within(grid()).getByRole("row", { name: /^us-1\b/ }), "{ArrowUp}");
+    expect(within(grid()).getByRole("row", { name: /^east, folder/ })).toHaveFocus();
+    await userEvent.keyboard("{Enter}");
+    expect(await screen.findByRole("treeitem", { name: /^east\b/ })).toHaveAttribute("aria-selected", "true");
+    await waitFor(() => expect(names()).toEqual(["us-1"]));
+  } finally {
+    listHosts.mockImplementation(was ?? (async () => []));
+  }
+});

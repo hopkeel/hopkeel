@@ -259,7 +259,7 @@ export function FolderTree({
             menu.onKey("", e);
           } else if (n && act && e.key === "F2") {
             e.preventDefault();
-            act.onRename(n.path, tv);
+            act.onRename?.(n.path, tv);
           } else if (n && act && e.key === "Delete") {
             e.preventDefault();
             act.onDelete(n.path, tv);

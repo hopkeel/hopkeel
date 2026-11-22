@@ -17,6 +17,7 @@ import { openRunDialog } from "../snippets/runs";
 import { Icon, IconButton } from "../../app/icons";
 import { useConflicts } from "../vaults/conflicts/store";
 import { CUT_DESC, clipItems, clipKey, pasteShown, type HostClipboard } from "./clipboard";
+import { FolderRow, type SubFolders } from "./FolderRow";
 
 type Props = {
   hosts: HostSummary[];
@@ -38,6 +39,8 @@ type Props = {
   onSelectionChange?: (sel: readonly string[], current: string | null) => void;
   /** Cut / Copy / Paste of hosts (row menu and Cmd/Ctrl+X/C/V). */
   clip?: HostClipboard;
+  /** The open folder's subfolders, as rows above the hosts (below This device). */
+  folders?: SubFolders;
 };
 
 /** Marks drags that carry host rows; anything else (a file from the OS) is external. */
@@ -80,8 +83,13 @@ export function HostTable(p: Props) {
   const menu = useItemMenu();
   const anchor = useRef(0);
   const rows = useRef<(HTMLElement | null)[]>([]);
-  const localRow = useRef<HTMLElement | null>(null);
-  const first = p.local ? -1 : 0;
+  // The rows above the hosts (This device, then the subfolders) take focus indices -n to -1.
+  const pre = useRef<(HTMLElement | null)[]>([]);
+  const subs = p.folders?.list ?? [];
+  const np = (p.local ? 1 : 0) + subs.length;
+  const first = -np;
+  /** A row above the hosts is the tab stop when focused there, or (the first) when there is no host row. */
+  const preTab = (i: number) => (i === focus || (i === first && hosts.length === 0 && focus >= 0) ? 0 : -1);
 
   // Drop selections that left the current listing (folder switch, filter, delete); adjusted during render.
   const key = hosts.map((h) => h.id).join();
@@ -108,7 +116,7 @@ export function HostTable(p: Props) {
   const moveFocus = (i: number, s: Set<string> = sel) => {
     const j = Math.max(first, Math.min(hosts.length - 1, i));
     setFocus(j);
-    if (j < 0) return localRow.current?.focus();
+    if (j < 0) return pre.current[j + np]?.focus();
     select(s, hosts[j]?.id ?? null);
     rows.current[j]?.focus();
   };
@@ -179,12 +187,31 @@ export function HostTable(p: Props) {
   const picked = (id: string) => (sel.has(id) ? selected : [id]);
   // The row is the grid's tab stop when focused there, or when there is no host row to hold it.
   const local = {
-    tabIndex: focus < 0 || hosts.length === 0 ? 0 : -1,
+    tabIndex: preTab(first),
     rowRef: (el: HTMLElement | null) => {
-      localRow.current = el;
+      pre.current[0] = el;
     },
-    onNavigate: (to: "first" | "last") => moveFocus(to === "first" ? 0 : hosts.length - 1),
+    onNavigate: (to: "first" | "last") => moveFocus(to === "first" ? first + 1 : hosts.length - 1),
   };
+  const { folders } = p;
+  const subRows = (v: "list" | "grid") =>
+    folders &&
+    subs.map((f, k) => {
+      const i = first + (p.local ? 1 : 0) + k;
+      return (
+        <FolderRow
+          key={f.name}
+          view={v}
+          folder={f}
+          folders={folders}
+          tabIndex={preTab(i)}
+          rowRef={(el) => {
+            pre.current[i + np] = el;
+          }}
+          onNavigate={(to) => moveFocus(to === "first" ? first : to === "last" ? hosts.length - 1 : i + to)}
+        />
+      );
+    });
   const rowProps = (h: HostSummary, i: number) => ({
     role: "row",
     ref: (el: HTMLElement | null) => {
@@ -329,7 +356,7 @@ export function HostTable(p: Props) {
           )}
         </div>
       </div>
-      {hosts.length === 0 && !p.local ? (
+      {hosts.length === 0 && np === 0 ? (
         <p className="empty">No hosts here.</p>
       ) : view === "list" ? (
         // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-to-interactive-role -- APG data grid: a table with role="grid" and keyboard row navigation
@@ -350,6 +377,7 @@ export function HostTable(p: Props) {
           </thead>
           <tbody>
             {p.local && <LocalRow view="list" {...local} />}
+            {subRows("list")}
             {hosts.map((h, i) => (
               <tr key={h.id} {...rowProps(h, i)}>
                 <td>{check(h)}</td>
@@ -375,6 +403,7 @@ export function HostTable(p: Props) {
       ) : (
         <div role="grid" aria-label="Hosts" aria-multiselectable="true" className="ht-grid">
           {p.local && <LocalRow view="grid" {...local} />}
+          {subRows("grid")}
           {hosts.map((h, i) => (
             <div key={h.id} className="tile" {...rowProps(h, i)}>
               <div role="gridcell" className="tile-top">
@@ -396,7 +425,7 @@ export function HostTable(p: Props) {
         </div>
       )}
       {/* Under This device, an empty listing still says so. */}
-      {hosts.length === 0 && p.local && <p className="empty">No hosts here.</p>}
+      {hosts.length === 0 && np > 0 && <p className="empty">No hosts here.</p>}
     </div>
   );
 }

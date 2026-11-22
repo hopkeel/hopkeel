@@ -347,6 +347,20 @@ function longName(): Scene {
   return { focus: null, after: (ready) => when('[role=row][aria-label^="analytics-warehouse"]', () => settled(ready)) };
 }
 
+// ── A folder open in the list: its subfolders first (folder rows), then its hosts (owner-fixes-1) ──────────────
+function subfolders(): Scene {
+  const prod = (el: Element) => (el.textContent ?? "").replace(/^\W+|\d+$/g, "").trim() === "prod";
+  return {
+    focus: null,
+    after: (ready) =>
+      when<HTMLElement>(
+        "[role=treeitem]",
+        (f) => (f.click(), when('[role=row][aria-label^="databases, folder"]', () => settled(ready))),
+        prod,
+      ),
+  };
+}
+
 // ── Fields (f3): inputs and selects side by side under each screen's own field rules ───────────────────────────
 function fields(): Scene {
   // Each row: the wrapper classes a screen puts around its fields, then an input, a select and an input.
@@ -876,6 +890,7 @@ export function m2Scene(scene: string): Scene | null {
   if (scene.startsWith("keys-")) return keys(scene);
   if (scene.startsWith("clip-")) return clip(scene);
   if (scene === "hosts-long") return longName();
+  if (scene === "hosts-subfolders") return subfolders();
   if (scene === "menu-term") return terminal(scene);
   if (scene.startsWith("menu-")) return menus(scene);
   if (scene.startsWith("ed-")) return editors(scene);

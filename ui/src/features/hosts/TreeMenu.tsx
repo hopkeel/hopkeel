@@ -7,8 +7,8 @@ import { useFolderNameCheck } from "./useFolderNameCheck";
 export type FolderActions = {
   /** `vault`: the team vault the folder is in (absent: personal). */
   onNewFolder: (parent: string[], vault?: string) => void;
-  /** Starts renaming the folder in place. */
-  onRename: (path: string[], vault?: string) => void;
+  /** Starts renaming the folder in place; absent where there is no field to rename in (the host list's folder rows). */
+  onRename?: (path: string[], vault?: string) => void;
   onSettings: (path: string[], vault?: string) => void;
   onDelete: (path: string[], vault?: string) => void;
 };
@@ -20,10 +20,11 @@ export type FolderActions = {
 export function treeItems(path: string[], act: FolderActions, clip?: HostClipboard, vault?: string): MenuItem[] {
   const folder = path.length > 0;
   const sel = { hosts: [], folders: [path] };
+  const rename = act.onRename;
   return [
     { id: "new", label: "New folder…", onClick: () => act.onNewFolder(path, vault) },
-    ...(folder
-      ? [{ id: "rename", label: "Rename", kbd: "F2", keys: "F2", onClick: () => act.onRename(path, vault) }]
+    ...(folder && rename
+      ? [{ id: "rename", label: "Rename", kbd: "F2", keys: "F2", onClick: () => rename(path, vault) }]
       : []),
     ...(clip
       ? clipItems({

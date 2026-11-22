@@ -16,12 +16,14 @@ import { editorFolderDeleted, onOpenEditor, requestEditor, useUi } from "../../s
 import { isAppError } from "../../app/guards";
 import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
-import { FolderTree, selKey, type ExtraFolder, type Sel } from "./FolderTree";
-import { renameFolderTo, within } from "./moves";
+import { dropOn, FolderTree, selKey, type ExtraFolder, type Sel } from "./FolderTree";
+import { crossesVaults, renameFolderTo, within } from "./moves";
 import { useClipActions, useHostClipboard } from "./clipboard";
 import { splitPath } from "./HostEditor";
 import { useFolderNameCheck } from "./useFolderNameCheck";
 import { HostTable } from "./HostTable";
+import { subFolders, type SubFolders } from "./FolderRow";
+import { treeItems, type FolderActions } from "./TreeMenu";
 import { ExportDialog } from "./ExportDialog";
 import { onShowInHosts } from "./reveal";
 import { ImportDialog } from "./ImportDialog";
@@ -297,6 +299,30 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         ? { hosts: [], folders: [path] }
         : null;
   useClipActions(clip, marked, path);
+  const folderActs: FolderActions = {
+    onNewFolder: (parent, v) => setDlg({ k: "newfolder", parent, vault: v }),
+    onSettings: (folder, v) => requestEditor({ kind: "folder", folder, vaultId: v }),
+    onDelete: (folder, v) => setDlg({ k: "delfolder", path: folder, vault: v }),
+  };
+  // The open folder's subfolders head the list (folders first, as a file list), while no filter narrows it.
+  const subs: SubFolders | undefined =
+    sel.kind === "folder" && !filter.trim()
+      ? {
+          list: subFolders(
+            hosts.filter((h) => inVault(h, curVault, teams)),
+            extraFolders.filter((x) => x.vault === curVault).map((x) => x.path),
+            path,
+          ),
+          open: (name) => setSel({ kind: "folder", path: [...path, name], vault: curVault }),
+          // The tree's items for that folder, but Rename: its field is in the tree.
+          items: (name) => treeItems([...path, name], folderActs, curVault ? undefined : clip, curVault),
+          canDrop: () => {
+            const { dragging } = useHosts.getState();
+            return dragging.length > 0 && !crossesVaults(dragging, curVault);
+          },
+          drop: async (name) => setNotice(await dropOn([...path, name], curVault)),
+        }
+      : undefined;
 
   // The one copy path (P82): Rust re-seals the copy's secrets; they never pass through the webview.
   async function duplicate(id: string) {
@@ -322,9 +348,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         onFolderMoved={follow}
         clip={clip}
         actions={{
-          onNewFolder: (parent, v) => setDlg({ k: "newfolder", parent, vault: v }),
-          onSettings: (folder, v) => requestEditor({ kind: "folder", folder, vaultId: v }),
-          onDelete: (folder, v) => setDlg({ k: "delfolder", path: folder, vault: v }),
+          ...folderActs,
           onRename: async (from, name, v) => {
             // A refusal (a non-admin renaming in a team vault, a name core rejects) comes back as the field's error.
             const r = await renameFolderTo(from, name, v);
@@ -424,6 +448,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           onEdit={(id) => requestEditor({ kind: "host", id, folder: ROOT })}
           onDuplicate={duplicate}
           clip={clip}
+          folders={subs}
           onAddTag={(ids) => setDlg({ k: "tag", ids })}
           onExport={(ids) => setDlg({ k: "export", ids })}
           onDelete={(ids) => setDlg({ k: "delete", ids })}

@@ -55,6 +55,7 @@ const SCENES: [string, number, number, string?][] = [
   ["clip-status", 1400, 820],
   ["clip-refused", 1400, 820],
   ["hosts-long", 1400, 820],
+  ["hosts-subfolders", 1400, 820],
   ["status-run", 1400, 820],
   ["status-keys", 1400, 820],
   ["docker-logs", 1400, 820],
@@ -295,7 +296,12 @@ const ACCEPTED: [RegExp, string][] = [
   [/^WRAP: td\.mono\.ht-route /, "a route wraps at its hop separators when the flyover narrows the list"],
 ];
 /** Real findings another task owns: printed, not failing until that task lands; then delete the entry. */
-const EXPECTED: [RegExp, string][] = [];
+const EXPECTED: [RegExp, string][] = [
+  [
+    /^WRAP: td\.dim "Not detected yet" /,
+    "on main too: the host table's columns at prod's three-hop routes with the rail open (owner-fixes-1 concern)",
+  ],
+];
 
 /** The selftest fixture's must-fire and must-not-fire findings. */
 const MUST = [
