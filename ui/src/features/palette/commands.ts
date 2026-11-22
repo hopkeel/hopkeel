@@ -170,7 +170,7 @@ registerCommand({
       identities: [],
       keys: [],
       vault: null,
-      // Personal comes back into view after unlock, as after a restart (one rule; owner R1 review F11).
+      // Nothing shows behind the unlock screen; the last vault comes back after unlock (owner R4).
       navVault: null,
       loadErrors: [],
       error: null,

@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import type { VaultSummaryDto } from "../../bindings";
 import { useHosts } from "../../state/hosts";
+import { setSetting } from "../../state/tabs";
 import { setActive, useUi } from "../../state/ui";
 
 export type VaultSection = "overview" | "changes" | "activity" | "members" | "settings";
@@ -31,7 +32,10 @@ export function openVault(id: string, section: VaultSection = "overview", change
 /** Opens vault `id` in view (the vault tab): Hosts and Keychain switch to it and creates go there. Sessions stay. */
 export function showVault(id: string) {
   const { vaults } = useHosts.getState();
-  useHosts.setState({ navVault: vaults.some((v) => v.id === id && v.role !== "owner") ? id : null });
+  const navVault = vaults.some((v) => v.id === id && v.role !== "owner") ? id : null;
+  useHosts.setState({ navVault });
+  // Only a choice is remembered: lock and a removed vault change the view, never the memory.
+  setSetting({ lastVault: navVault });
 }
 
 /** Personal first (the owner's vault), then team vaults in opening order (P107). */

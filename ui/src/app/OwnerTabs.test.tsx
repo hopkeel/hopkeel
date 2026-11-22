@@ -77,7 +77,8 @@ import { rememberOs } from "../features/os/osCache";
 import { useFiles } from "../features/files/useSftp";
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
-import { SETTINGS_KEY, setSetting, useSettings } from "../state/tabs";
+import { SETTINGS_KEY, readSettings, setSetting, suspendTabs, useSettings } from "../state/tabs";
+import { showVault } from "../features/vaults/store";
 import { useUi } from "../state/ui";
 import { Shell } from "./App";
 import { useClosedTabs } from "./sessionMarks";
@@ -442,15 +443,52 @@ it("known_hosts_hide_the_vault_line", async () => {
   expect(screen.queryByText("In Personal")).toBeNull();
 });
 
-it("lock_brings_personal_back_into_view", async () => {
-  useHosts.setState({ navVault: "t1" });
+/** A fresh launch: the module's restore runs again and the settings are read back from this device. */
+const restart = () => {
+  suspendTabs();
+  useHosts.setState({ navVault: null, loaded: false, vaults: [] });
+  useSettings.setState(readSettings());
+};
+const unlockAgain = () => act(async () => void (await useHosts.getState().refresh()));
+
+it("remember_last_vault_across_lock_and_restart", async () => {
   render(<Shell />);
+  await waitFor(() => expect(useHosts.getState().vaults).toHaveLength(2));
+  act(() => showVault("t1"));
+  expect(JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? "{}")).toMatchObject({ lastVault: "t1" });
   await act(async () => {
     await listCommands()
       .find((c) => c.id === "vault.lock")
       ?.run();
   });
+  // Locked: nothing of the vault shows; after unlock the same vault is back in view.
   expect(useHosts.getState().navVault).toBeNull();
+  await unlockAgain();
+  expect(useHosts.getState().navVault).toBe("t1");
+  restart();
+  await unlockAgain();
+  expect(useHosts.getState().navVault).toBe("t1");
+  // Choosing Personal is remembered too.
+  act(() => showVault("p"));
+  restart();
+  await unlockAgain();
+  expect(useHosts.getState().navVault).toBeNull();
+});
+
+it("removed_last_vault_falls_back_to_personal", async () => {
+  setSetting({ lastVault: "gone" });
+  restart();
+  render(<Shell />);
+  await waitFor(() => expect(useHosts.getState().loaded).toBe(true));
+  expect(useHosts.getState().navVault).toBeNull();
+  // A failed vault list is not "gone": nothing is decided against an empty list.
+  setSetting({ lastVault: "t1" });
+  restart();
+  const { commands } = await import("../bindings");
+  vi.mocked(commands.listVaults).mockRejectedValueOnce(new Error("busy"));
+  await unlockAgain();
+  expect(useHosts.getState().navVault).toBeNull();
+  expect(useSettings.getState().lastVault).toBe("t1");
 });
 
 it("ctrl_shift_b_is_left_alone_with_tabs_on_top", () => {

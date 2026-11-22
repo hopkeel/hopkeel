@@ -41,6 +41,8 @@ export type Settings = {
   groupByVault: boolean;
   /** Vault id → its colour (a `#rrggbb` from the vault palette), handed out on first sight (vaults/colours.ts). */
   vaultColours: Readonly<Record<string, string>>;
+  /** The vault last opened in view on this device (null: Personal); it comes back after lock and restart. */
+  lastVault: string | null;
 };
 export type TabMode = "top" | "left";
 export const BAR_MIN = 220;
@@ -73,6 +75,7 @@ const DEFAULTS: Settings = {
   expandOnHover: true,
   groupByVault: false,
   vaultColours: {},
+  lastVault: null,
 };
 const HEX = /^#[0-9a-f]{6}$/i;
 const toColours = (v: unknown): Record<string, string> =>
@@ -115,6 +118,7 @@ export function readSettings(): Settings {
       expandOnHover: bool(p.expandOnHover, DEFAULTS.expandOnHover),
       groupByVault: bool(p.groupByVault, DEFAULTS.groupByVault),
       vaultColours: toColours(p.vaultColours),
+      lastVault: typeof p.lastVault === "string" && p.lastVault ? p.lastVault : null,
     };
   } catch {
     return DEFAULTS;
@@ -146,6 +150,7 @@ export function setSetting(patch: Partial<Settings>) {
         expandOnHover: s.expandOnHover,
         groupByVault: s.groupByVault,
         vaultColours: s.vaultColours,
+        lastVault: s.lastVault,
       }),
     );
   } catch {
@@ -248,6 +253,10 @@ export function suspendTabs() {
 export function restoreTabs() {
   if (live) return;
   live = true;
+  // The last vault in view comes back; one that is gone (or a list that failed to load) leaves Personal.
+  const { lastVault } = useSettings.getState();
+  const { vaults } = useHosts.getState();
+  if (lastVault && vaults.some((v) => v.id === lastVault && v.role !== "owner")) useHosts.setState({ navVault: lastVault });
   // A hot update re-evaluates this module and resets `live` while the sessions survive; never append to a non-empty list.
   if (Object.keys(useSessions.getState().sessions).length) return schedule();
   const { restoreTabs: all, connectRestored } = useSettings.getState();
