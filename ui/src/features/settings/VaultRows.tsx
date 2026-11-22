@@ -45,7 +45,7 @@ export function VaultRows({
             {r.error
               ? r.error
               : added && r.waiting > 0 && strict(r.vault_id)
-                ? `Waiting for an admin to approve this device in ${r.name || "this vault"}.`
+                ? "Waiting for an admin's Hopkeel to share this vault's keys with this device. It happens the next time an admin's app syncs."
                 : [
                     r.secrets > 0 ? `${secretsText(r.secrets)} re-encrypted` : "Done",
                     r.waiting > 0 ? `${secretsText(r.waiting)} wait for an admin or editor to re-encrypt` : null,

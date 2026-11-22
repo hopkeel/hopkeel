@@ -10,7 +10,11 @@ it("an added device waits for an admin in a vault where only admins change keys 
     vaults: [{ id: "t1", name: "ARIA Team Vault", role: "member", admin_only_secrets: true }] as never,
   });
   const { unmount } = render(<VaultRows rows={[row]} added />);
-  expect(screen.getByText("Waiting for an admin to approve this device in ARIA Team Vault.")).toBeInTheDocument();
+  expect(
+    screen.getByText(
+      "Waiting for an admin's Hopkeel to share this vault's keys with this device. It happens the next time an admin's app syncs.",
+    ),
+  ).toBeInTheDocument();
   unmount();
   // Rule off: the editors may re-encrypt too.
   useHosts.setState({
