@@ -678,7 +678,7 @@ mod team {
     use hopkeel_core::sync::review::{self, Endorsed, FileChange};
     use hopkeel_core::sync::{
         checkout_trusted, clone_remote, creator_trust, discard_local, pending_conflicts,
-        push_my_version, resolve, sync, SyncOutcome, SyncState,
+        push_my_version, resolve, resolve_checked, sync, Refusal, Resolved, SyncOutcome, SyncState,
     };
     use hopkeel_core::vault::Vault;
     use hopkeel_core::verify::{accept, security_relevant, Reason, TeamView, TrustState};
@@ -1225,6 +1225,245 @@ mod team {
             want,
             "preview matches the resolve"
         );
+    }
+
+    /// I-A: a sealed reference that merged in from the other side is never restored from this
+    /// device's history. Priya deletes staging host Y with its sealed value S (readers: admins).
+    /// Marco, an editor of prod/ only, then points prod's Db at S (allowed: S is gone) and changes
+    /// Db's address. Cara, an admin who still has S, edits Db's address too and resolves the
+    /// conflict: restoring S would re-seal it for Db's readers, Marco among them. Refused instead,
+    /// with nothing written.
+    pub fn a_resolve_never_restores_a_sealed_value_the_other_side_pointed_at(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let c = dev("cara-laptop");
+        let mut m = member_of(&c.ks, &priya.dev.ks);
+        m.role = Role::Admin;
+        priya.vault.put_members(&m).unwrap();
+        assert_eq!(priya.sync().state, SyncState::UpToDate);
+        let (mut cara, err) = join(&w, "marco", c, &rt);
+        assert!(err.is_none(), "{err:?}");
+        let admins = [
+            priya.dev.ks.device_recipient(),
+            cara.dev.ks.device_recipient(),
+        ];
+        let staging = FolderPath::new(vec!["staging".into()]).unwrap();
+        let (y, s) = priya
+            .vault
+            .batch(
+                |_| "add Y".to_string(),
+                |v| {
+                    let (s, _) = v.put_secret(SecretString::from("y-password"), &admins)?;
+                    let mut y = host("Y");
+                    y.env.insert(
+                        "PW".into(),
+                        hopkeel_core::model::EnvValue::Sealed { sealed: s },
+                    );
+                    let id = y.id;
+                    v.put_host(&staging, y)?;
+                    Ok((id, s))
+                },
+            )
+            .unwrap();
+        assert_eq!(priya.sync().state, SyncState::UpToDate);
+        let _ = cara.sync();
+        let _ = marco.sync();
+        let rel = format!("secrets/{s}.age");
+        let mks = marco.dev.ks.clone();
+        let marco_opens = |p: &Peer| {
+            std::fs::read(p.root.join(&rel)).is_ok_and(|b| {
+                hopkeel_core::crypto::secrets::open(&b, mks.device_identity()).is_ok()
+            })
+        };
+        assert!(
+            cara.root.join(&rel).exists() && !marco_opens(&cara),
+            "S is not Marco's"
+        );
+        priya.vault.delete_hosts(&[y]).unwrap();
+        assert_eq!(priya.sync().pushed, 1);
+        let _ = marco.sync();
+        assert!(!marco.root.join(&rel).exists());
+        let db = "hosts/prod/db.toml";
+        let text = std::fs::read_to_string(marco.root.join(db)).unwrap();
+        let text = format!(
+            "{}\n[env.FOO]\nsealed = \"{s}\"\n",
+            text.replace("db.example.com", "marco-db.example.com")
+        );
+        signed_change(&marco, db, text.as_bytes(), "host: point Db at S");
+        let o = marco.sync();
+        assert_eq!(
+            (o.state.clone(), o.pushed),
+            (SyncState::UpToDate, 1),
+            "{o:?}"
+        );
+
+        cara.edit("Db", |h| h.hostname = "cara-db.example.com".into());
+        let o = cara.sync();
+        assert_eq!(o.conflicts, vec![db.to_string()], "{o:?}");
+        assert!(!cara.root.join(&rel).exists(), "the delete came in");
+        let before = cara.head();
+        let r = resolve_checked(
+            &mut cara.vault,
+            &cara.conflicts,
+            db,
+            &[(vec!["hostname".into()], Choice::Mine)],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            r,
+            Resolved::Refused(Refusal {
+                key: vec!["env".into(), "FOO".into(), "sealed".into()],
+                message: "This password's sealed value is gone; choose the other side or remove it"
+                    .into(),
+            })
+        );
+        assert_eq!(cara.head(), before, "nothing written");
+        assert!(!cara.root.join(&rel).exists(), "S is never brought back");
+        assert!(!marco_opens(&cara));
+    }
+
+    /// I-B: keeping a host brings back its sealed value, which this device must re-seal; when it
+    /// can't open it, the resolve is refused with the real reason, nothing is written and the
+    /// conflict stays.
+    pub fn a_restored_value_this_device_cannot_open_is_refused_with_why(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, _marco) = team(&w, &rt);
+        let c = dev("cara-laptop");
+        let mut m = member_of(&c.ks, &priya.dev.ks);
+        m.role = Role::Admin;
+        priya.vault.put_members(&m).unwrap();
+        assert_eq!(priya.sync().state, SyncState::UpToDate);
+        let (mut cara, err) = join(&w, "marco", c, &rt);
+        assert!(err.is_none(), "{err:?}");
+        let readers = [priya.dev.ks.device_recipient()];
+        let (z, s) = priya
+            .vault
+            .batch(
+                |_| "add Z".to_string(),
+                |v| {
+                    let (s, _) = v.put_secret(SecretString::from("z-password"), &readers)?;
+                    let mut z = host("Z");
+                    z.env.insert(
+                        "PW".into(),
+                        hopkeel_core::model::EnvValue::Sealed { sealed: s },
+                    );
+                    let id = z.id;
+                    v.put_host(&prod(), z)?;
+                    Ok((id, s))
+                },
+            )
+            .unwrap();
+        // Then its sealed file is replaced by one only a stranger opens (signed by Priya: nothing
+        // checks who a blob is sealed to).
+        let stranger = dev("stranger-laptop");
+        let blob = hopkeel_core::crypto::secrets::seal(
+            &secrecy::SecretSlice::from(b"z-password".to_vec()),
+            &[stranger.ks.device_recipient()],
+        )
+        .unwrap();
+        signed_change(&priya, &format!("secrets/{s}.age"), &blob, "secret: reseal");
+        priya.vault = Vault::open(&priya.root, Some(priya.dev.ks.clone())).unwrap();
+        assert_eq!(priya.sync().state, SyncState::UpToDate);
+        let _ = cara.sync();
+        priya.vault.delete_hosts(&[z]).unwrap();
+        let _ = priya.sync();
+        cara.edit("Z", |h| h.hostname = "cara-z.example.com".into());
+        let path = "hosts/prod/z.toml";
+        assert_eq!(cara.sync().conflicts, vec![path.to_string()]);
+        let before = cara.head();
+        let r = resolve_checked(
+            &mut cara.vault,
+            &cara.conflicts,
+            path,
+            &[(vec![], Choice::Mine)],
+            None,
+        )
+        .unwrap();
+        let Resolved::Refused(r) = r else {
+            panic!("refused: {r:?}")
+        };
+        assert_eq!(r.key, vec!["env".to_string(), "PW".into(), "sealed".into()]);
+        assert!(
+            r.message
+                .starts_with("This password's sealed value can't be brought back: "),
+            "{r:?}"
+        );
+        assert_eq!(cara.head(), before, "nothing written");
+        assert!(
+            !cara.root.join(path).exists(),
+            "the working tree is as it was"
+        );
+        assert_eq!(
+            pending_conflicts(&cara.conflicts).unwrap().len(),
+            1,
+            "still pending"
+        );
+    }
+
+    /// M-b: the write check judges as the verifier does: under the policy at HEAD, never one the
+    /// working tree holds; and a device the policy doesn't know may write nothing.
+    pub fn the_write_check_judges_by_heads_policy_and_known_devices(
+        w: Where,
+        rt: tokio::runtime::Handle,
+    ) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let staging = FolderPath::new(vec!["staging".into()]).unwrap();
+        let (p1, p2, stg) = (host("P1"), host("P2"), host("Stg"));
+        let ids = (p1.id, p2.id, stg.id);
+        priya.vault.put_host(&prod(), p1).unwrap();
+        priya.vault.put_host(&prod(), p2).unwrap();
+        priya.vault.put_host(&staging, stg).unwrap();
+        let _ = priya.sync();
+        let _ = marco.sync();
+        priya.edit("Db", |h| h.jump = Some(vec![ids.0]));
+        marco.edit("Db", |h| h.jump = Some(vec![ids.1]));
+        let _ = priya.sync();
+        let db = "hosts/prod/db.toml";
+        assert_eq!(marco.sync().conflicts, vec![db.to_string()]);
+        // The working tree grants Marco staging/; nobody committed it.
+        let access = marco.root.join(".hopkeel/access.toml");
+        let text = std::fs::read_to_string(&access).unwrap();
+        let grant = format!(
+            "{text}\n[[grant]]\nperson = \"{}\"\narea = \"staging/\"\nlevel = \"editor\"\n",
+            marco.dev.ks.person()
+        );
+        std::fs::write(&access, grant).unwrap();
+        marco.vault = Vault::open(&marco.root, Some(marco.dev.ks.clone())).unwrap();
+        let jump = toml::Value::Array(vec![toml::Value::String(ids.2.to_string())]);
+        let before = marco.head();
+        let r = resolve_checked(
+            &mut marco.vault,
+            &marco.conflicts,
+            db,
+            &[(vec!["jump".into()], Choice::Edit(jump))],
+            None,
+        )
+        .unwrap();
+        let Resolved::Refused(r) = r else {
+            panic!("refused under HEAD's policy: {r:?}")
+        };
+        assert_eq!(r.key, vec!["jump".to_string()]);
+        assert_eq!(marco.head(), before);
+        std::fs::write(&access, text).unwrap();
+
+        // A device the policy at HEAD doesn't know may write nothing.
+        let stranger = dev("stranger-laptop");
+        marco.vault = Vault::open(&marco.root, Some(stranger.ks.clone())).unwrap();
+        let r = resolve_checked(
+            &mut marco.vault,
+            &marco.conflicts,
+            db,
+            &[(vec!["jump".into()], Choice::Mine)],
+            None,
+        )
+        .unwrap();
+        assert!(matches!(r, Resolved::Refused(_)), "{r:?}");
+        assert_eq!(marco.head(), before);
     }
 
     /// The newest saved local version and the earlier ones, from the conflict file.
@@ -3522,6 +3761,18 @@ macro_rules! scenario {
 scenario!(
     two_members_concurrent_edits_merge_or_conflict,
     two_members_concurrent_edits_merge_or_conflict_on_gitea
+);
+scenario!(
+    a_restored_value_this_device_cannot_open_is_refused_with_why,
+    a_restored_value_this_device_cannot_open_is_refused_with_why_on_gitea
+);
+scenario!(
+    the_write_check_judges_by_heads_policy_and_known_devices,
+    the_write_check_judges_by_heads_policy_and_known_devices_on_gitea
+);
+scenario!(
+    a_resolve_never_restores_a_sealed_value_the_other_side_pointed_at,
+    a_resolve_never_restores_a_sealed_value_the_other_side_pointed_at_on_gitea
 );
 scenario!(
     offline_edits_queue_and_push_later,

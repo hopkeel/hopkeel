@@ -686,8 +686,10 @@ impl Vault {
         Ok(id)
     }
 
-    /// The first of `files` peers would refuse this device writing (M3-R7), from HEAD to HEAD with
-    /// `files` in place; None when all may be written (or nothing is signed here to judge).
+    /// The first of `files` peers would refuse this device writing (M3-R7), judged as the verifier
+    /// judges a change: under the policy at HEAD (not the working tree), from HEAD to HEAD with
+    /// `files` in place, skipping a file whose bytes are HEAD's. A device the policy doesn't know
+    /// may write nothing. None when every file may be written, or nothing is signed here.
     pub(crate) fn refused_write(
         &self,
         files: &BTreeMap<String, Option<Vec<u8>>>,
@@ -698,9 +700,13 @@ impl Vault {
         let Some(head) = repo.head()? else {
             return Ok(None);
         };
-        let policy = self.policy();
+        let policy = crate::sync::policy_at(repo, &head)?;
+        let changed = files
+            .iter()
+            .filter(|(p, b)| repo.read_at(&head, p).ok().as_ref() != Some(*b))
+            .map(|(p, _)| p);
         let Some((member, device)) = policy.device_by_key(&signer.public_key()) else {
-            return Ok(None);
+            return Ok(changed.into_iter().next().cloned());
         };
         let before = (repo as &dyn VaultStore, &head);
         let after = WithFiles {
@@ -709,13 +715,14 @@ impl Vault {
         };
         let creator = |id: EntityId| -> Result<Option<EntityId>> {
             Ok(
-                crate::policy::creator_of(policy, repo, &head, &format!("secrets/{id}.age"))
+                crate::policy::creator_of(&policy, repo, &head, &format!("secrets/{id}.age"))
                     .ok()
                     .flatten(),
             )
         };
-        for path in files.keys() {
-            if !crate::policy::may_write(policy, member, device, path, &before, &after, &creator)? {
+        for path in changed {
+            if !crate::policy::may_write(&policy, member, device, path, &before, &after, &creator)?
+            {
                 return Ok(Some(path.clone()));
             }
         }

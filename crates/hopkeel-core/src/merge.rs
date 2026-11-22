@@ -572,6 +572,33 @@ mod tests {
         assert!(apply_resolution("x.age", None, Some(b"1"), Some(b"2"), &[]).is_err());
     }
 
+    /// Clearing removes a plain field, never a secret reference (or a parent holding one).
+    #[test]
+    fn clear_removes_a_field_but_never_a_secret_reference() {
+        let e = resolve(&[
+            (kp(&["a"]), Choice::Mine),
+            (kp(&["proxy", "password"]), Choice::Clear),
+        ])
+        .unwrap_err();
+        assert!(e.to_string().contains("proxy.password"), "{e}");
+        let out = resolve(&[
+            (kp(&["a"]), Choice::Clear),
+            (kp(&["proxy", "password"]), Choice::Mine),
+        ])
+        .unwrap();
+        assert!(!String::from_utf8(out).unwrap().contains("a = "));
+        for parent in [&["proxy"][..], &[], &["env", "X"]] {
+            let e = apply_resolution(
+                P,
+                None,
+                Some(b"a = 1\n"),
+                Some(b"a = 2\n"),
+                &[(kp(parent), Choice::Clear)],
+            );
+            assert!(e.is_err(), "{parent:?}");
+        }
+    }
+
     #[test]
     fn apply_resolution_deletion_choice_removes_key() {
         let out = apply_resolution(

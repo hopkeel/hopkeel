@@ -1070,6 +1070,8 @@ pub enum Resolved {
     Made(ChangeId),
     /// Nothing was written.
     Refused(Refusal),
+    /// The conflict changed since it was shown (`seen`): nothing was written; show it again.
+    Stale,
 }
 
 fn refusal(key: &[String], message: &str) -> Option<Refusal> {
@@ -1191,6 +1193,9 @@ pub fn resolve(
 ) -> Result<ChangeId> {
     match resolve_checked(v, conflicts_dir, path, choices, None)? {
         Resolved::Made(id) => Ok(id),
+        Resolved::Stale => Err(CoreError::Conflict(
+            "this conflict changed since it was shown".into(),
+        )),
         Resolved::Refused(r) => Err(CoreError::InvalidInput(format!(
             "{}: {}",
             if r.key.is_empty() {
@@ -1222,50 +1227,79 @@ pub fn resolve_checked(
     let s = load_conflict(conflicts_dir, path)?;
     let theirs = Tree::read(&*v, path)?;
     if seen.is_some_and(|seen| digest(&s, theirs.as_deref()) != seen) {
-        return Err(CoreError::Conflict(
-            "this conflict changed since it was shown".into(),
-        ));
+        return Ok(Resolved::Stale);
     }
     if let Some(r) = refuse_choices(path, &s, theirs.as_deref(), choices) {
         return Ok(Resolved::Refused(r));
     }
-    let edited: Vec<String> = choices
+    let edited: Option<Vec<String>> = choices
         .iter()
         .find(|(_, c)| matches!(c, Choice::Edit(_) | Choice::Clear))
-        .map(|(k, _)| k.clone())
-        .unwrap_or_default();
+        .map(|(k, _)| k.clone());
     let bytes = resolved(path, &s, theirs, choices)?;
     let mut files = BTreeMap::from([(path.to_owned(), bytes.clone())]);
+    // The key that references each sealed file brought back.
+    let mut restored: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let st = v
+        .store()
+        .ok_or_else(|| CoreError::InvalidInput("this vault has no history".into()))?;
     for (key, rel) in bytes.as_deref().map(sealed_refs).unwrap_or_default() {
         if files.contains_key(&rel) || Tree::read(&*v, &rel)?.is_some() {
             continue;
         }
-        let st = v
-            .store()
-            .ok_or_else(|| CoreError::InvalidInput("this vault has no history".into()))?;
-        let found = [&s.mine_head, &s.theirs_head]
+        // Only from a side that itself held this reference, at this key, with its sealed file:
+        // a reference that merged in from the other side must never be restored from this
+        // device's history (it would be re-sealed for whoever reads this file now).
+        let r = (key.clone(), rel.clone());
+        let held = |file: Option<Vec<u8>>| file.is_some_and(|b| sealed_refs(&b).contains(&r));
+        let at = |h: &ChangeId, p: &str| st.read_at(h, p).ok().flatten();
+        let from_mine = s.mine_head.as_ref().filter(|_| held(s.mine.clone()));
+        let from_theirs = s.theirs_head.as_ref().filter(|h| held(at(h, path)));
+        match [from_mine, from_theirs]
             .into_iter()
             .flatten()
-            .find_map(|h| st.read_at(h, &rel).ok().flatten());
-        match found {
+            .find_map(|h| at(h, &rel))
+        {
             Some(blob) => {
-                files.insert(rel, Some(blob));
+                files.insert(rel.clone(), Some(blob));
+                restored.insert(rel, key);
             }
             None => {
                 return Ok(Resolved::Refused(Refusal {
                     key,
-                    message: "Its sealed value is gone on both sides: choose the other side".into(),
+                    message:
+                        "This password's sealed value is gone; choose the other side or remove it"
+                            .into(),
                 }))
             }
         }
     }
     if let Some(p) = v.refused_write(&files)? {
+        // The field it comes from: a restored sealed file's reference, else the edit, else the
+        // first field chosen.
+        let key = restored
+            .get(&p)
+            .cloned()
+            .or(edited)
+            .or_else(|| choices.first().map(|(k, _)| k.clone()))
+            .unwrap_or_default();
         return Ok(Resolved::Refused(Refusal {
-            key: edited,
+            key,
             message: format!("The team wouldn't accept this: you can't change {p} this way"),
         }));
     }
-    let id = v.put_files(&files, &format!("conflict: resolve {path}"))?;
+    let id = match v.put_files(&files, &format!("conflict: resolve {path}")) {
+        Ok(id) => id,
+        // Re-sealing a restored value failed (this device can't open it, or can't seal it for
+        // today's readers): nothing was written; say why on that field.
+        Err(e) if !restored.is_empty() => {
+            return Ok(Resolved::Refused(Refusal {
+                key: restored.into_values().next().unwrap_or_default(),
+                message: format!("This password's sealed value can't be brought back: {e}"),
+            }))
+        }
+        Err(e) => return Err(e),
+    };
     let file = conflict_file(conflicts_dir, path)?;
     std::fs::remove_file(&file)?;
     // Best effort: empty folders left by the removed file.

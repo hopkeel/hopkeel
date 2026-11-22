@@ -80,7 +80,7 @@ export function ResolveConflict({
       });
     } catch (e) {
       // Changed since it was shown (a sync moved it): show it again to choose against what is there now.
-      if (isAppError(e) && e.kind === "Conflict") {
+      if (isAppError(e) && e.kind === "Stale") {
         setErr("This conflict changed since it was shown. Check it again.");
         void commands.conflictDetail(vaultId, path).then(reloaded, (x: unknown) => setErr(errText(x)));
       } else setErr(errText(e));

@@ -214,7 +214,7 @@ it("a view that changed since is shown again: fields that moved start over, the 
   await user.click(within(keep("Jump through")).getByRole("radio", { name: "Mine" }));
   await user.click(within(keep("Password")).getByRole("radio", { name: "Mine" }));
   vi.mocked(commands.resolveConflict).mockRejectedValueOnce({
-    kind: "Conflict",
+    kind: "Stale",
     message: "this conflict changed since it was shown",
     details: null,
   });
@@ -329,4 +329,20 @@ it("names another of this person's devices, and says 'from the server' when no o
   expect(within(fly2).getByText("from the server")).toBeTruthy();
   expect(within(fly2).getAllByText(/^Theirs · from the server /).length).toBe(3);
   await act(async () => {});
+});
+
+it("any failure but a stale view shows its own reason and never reloads as if the view had changed", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.conflictDetail).mockResolvedValue(one(field("hostname", "Address", "a", "b", 1000)));
+  const fly = await open();
+  await user.click(within(keep("Address")).getByRole("radio", { name: "Mine" }));
+  vi.mocked(commands.resolveConflict).mockRejectedValueOnce({
+    kind: "Conflict",
+    message: "the secret can't be re-sealed",
+    details: null,
+  });
+  await user.click(push(fly));
+  expect(await within(fly).findByText("the secret can't be re-sealed")).toBeTruthy();
+  expect(within(fly).queryByText(/changed since it was shown/)).toBeNull();
+  expect(commands.conflictDetail).toHaveBeenCalledTimes(1);
 });

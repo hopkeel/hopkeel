@@ -584,10 +584,7 @@ impl AppState {
                     .ok_or_else(|| AppError::invalid("unknown vault"))?;
                 let d = detail_of(&o.path, None, &dir, &path)?;
                 if d.seen != seen {
-                    return Err(AppError::new(
-                        "Conflict",
-                        "this conflict changed since it was shown",
-                    ));
+                    return Err(stale());
                 }
                 let refused = |field_errors| ResolveDto {
                     field_errors,
@@ -603,6 +600,7 @@ impl AppState {
                         key: r.key,
                         message: r.message,
                     }])),
+                    Resolved::Stale => Err(stale()),
                     Resolved::Made(_) => Ok(ResolveDto {
                         field_errors: vec![],
                         next: next_conflict(&dir)?,
@@ -617,6 +615,11 @@ impl AppState {
         }
         Ok(out)
     }
+}
+
+/// Its own kind: the UI shows the conflict again, and never mistakes another failure for this.
+fn stale() -> AppError {
+    AppError::new("Stale", "this conflict changed since it was shown")
 }
 
 fn next_conflict(dir: &Path) -> Result<Option<String>> {
@@ -709,7 +712,9 @@ mod tests {
             .unwrap();
         let id = parse_id(&t.id).unwrap();
         let (dc, cara) = named("cara");
-        let cb = cara.with(|u| my_bundle(u)).unwrap();
+        let mut cb = cara.with(|u| my_bundle(u)).unwrap();
+        // Her person's name differs from her device's ("cara"), so naming by device is caught.
+        cb.name = "Cara Jones".into();
         a.add_person_bundle(emitter(), id, &cb, Role::Admin, &[] as &[AccessRuleDto])
             .unwrap();
         let f: crate::commands::hosts::HostForm = serde_json::from_value(serde_json::json!({
@@ -972,7 +977,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert_eq!(e.kind, "Conflict");
+        assert_eq!(e.kind, "Stale");
         assert_eq!(head(&w.a, &w.vid), before, "nothing written");
         // An edit of a reference can't name a missing entity; the merged host is checked as the
         // host editor checks a save.
@@ -1083,6 +1088,7 @@ mod tests {
         edit(&w.a, &w.db, |j| j["hostname"] = "anna.example.com".into());
         sync(&w.cara, w.id).await;
         sync(&w.a, w.id).await;
+        assert_eq!(cara, "Cara Jones");
         let d = w.a.conflict_detail(&w.vid, DB).unwrap();
         assert_eq!((d.theirs_by.clone(), d.theirs_own), (Some(cara), false));
         let r = w.resolve("hostname", ChoiceDto::Mine, d.seen).await;
@@ -1178,7 +1184,7 @@ mod tests {
             )
             .await
             .unwrap_err();
-        assert_eq!(e.kind, "Conflict");
+        assert_eq!(e.kind, "Stale");
         assert_eq!(head(&w.a, &w.vid), before);
         let d = w.a.conflict_detail(&w.vid, DB).unwrap();
         assert_eq!(d.fields[0].theirs, "cara-2.example.com");
