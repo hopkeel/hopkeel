@@ -186,9 +186,14 @@ export function showTab(tab: string, pane: string) {
  * the background, a desktop notification that names no command. */
 function announce(id: string, done: Done) {
   const s = useSessions.getState().sessions[id];
-  if (!s || isOnScreen(s.tab)) return;
+  if (!s) return;
   const tab = s.tab;
-  useUnseen.setState((u) => (u.tabs.includes(tab) ? u : { tabs: [...u.tabs, tab] }));
+  const onScreen = isOnScreen(tab);
+  const away = !document.hasFocus();
+  // Looking at it: the tab on screen in the window in front.
+  if (onScreen && !away) return;
+  // The tick waits for the tab to be shown; one on screen is shown already.
+  if (!onScreen) useUnseen.setState((u) => (u.tabs.includes(tab) ? u : { tabs: [...u.tabs, tab] }));
   if (!useSettings.getState().finishedNotices) return;
   const title = `Finished on ${s.title}`;
   const tail = `ran ${duration(done.ran)}${done.exit === null ? "" : ` and exited ${done.exit}`}`;
@@ -208,24 +213,25 @@ function announce(id: string, done: Done) {
     actions: [{ label: "Show", name: `Show ${s.title}`, leaves: true, run: () => showTab(tab, id) }],
   });
   useFinishedToast.setState({ toast: { notice, tab, pane: id, title, body, place: s.title } });
-  if (!document.hasFocus()) desktopNotice(title, `A command ${tail}.`, () => showTab(tab, id));
+  if (away) desktopNotice(title, `A command ${tail}.`, () => showTab(tab, id));
 }
 
-/** The webview's own notification, where it has one and it is allowed; clicking it brings the window back. */
+/** A desktop notification through `Notification`, which tauri-plugin-notification provides in the app. Only once
+ * permission is granted: it is asked for from a user gesture (askNoticePermission), never here. The body names no
+ * command. Where the platform reports a click (the plugin's desktop notifications don't), it brings the tab back;
+ * otherwise the toast and the bell entry carry Show. */
 function desktopNotice(title: string, body: string, onClick: () => void) {
-  if (typeof Notification === "undefined") return;
-  const show = () => {
-    const n = new Notification(title, { body });
-    n.onclick = () => {
-      window.focus();
-      onClick();
-    };
+  if (typeof Notification === "undefined" || Notification.permission !== "granted") return;
+  const n = new Notification(title, { body });
+  n.onclick = () => {
+    window.focus();
+    onClick();
   };
-  if (Notification.permission === "granted") show();
-  else if (Notification.permission === "default")
-    void Notification.requestPermission()
-      .then((p) => p === "granted" && show())
-      .catch(() => {});
+}
+/** Asks for desktop notification permission; call it only from a user gesture (Settings' switch turned on). */
+export function askNoticePermission() {
+  if (typeof Notification === "undefined" || Notification.permission !== "default") return;
+  void Notification.requestPermission().catch(() => {});
 }
 
 /** While unlocked: the clock for elapsed times and the idle fallback, ended sessions' tasks, and closed tabs' notices.

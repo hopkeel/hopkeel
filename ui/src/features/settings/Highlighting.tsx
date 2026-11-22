@@ -12,6 +12,7 @@ import {
   useHighlights,
   type HighlightColour,
 } from "../session/highlight";
+import { askNoticePermission } from "../session/finished";
 import "../session/session.css";
 
 const FINISHED_LABEL = "Tell me when a long command finishes in a tab I'm not looking at";
@@ -105,7 +106,11 @@ export function Highlighting() {
             role="switch"
             aria-checked={finished}
             aria-label={FINISHED_LABEL}
-            onClick={() => setSetting({ finishedNotices: !finished })}
+            onClick={() => {
+              // Turning it on is the gesture that may ask for desktop notifications (never on start).
+              if (!finished) askNoticePermission();
+              setSetting({ finishedNotices: !finished });
+            }}
           />
         </div>
       </div>

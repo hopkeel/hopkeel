@@ -13,6 +13,7 @@ import { useMenu, viaBackdrop } from "./menus";
 import { MARK_LABEL, rowMark, statusWords, type Mark } from "./sessionMarks";
 import { STATUS_LABEL } from "./tabInfo";
 import { progressFill, useSessionView } from "./tabView";
+import { useRowCard } from "./RouteCard";
 import { isPickClick, togglePick } from "../features/split/split";
 import { PickNum, pickHandlers, useSplitFace, type SplitFace } from "../features/split/pickFace";
 
@@ -47,9 +48,19 @@ export function SessionList({ active, onActivate, full, acts }: Readonly<ListPro
   const colours = useSettings((s) => s.vaultColours);
   const open = useOpenVaultId();
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
+  // The rows' hover card while they show their text; the collapsed bar keeps each row's tooltip.
+  const card = useRowCard();
   const rows = (xs: readonly string[]) =>
     xs.map((id) => (
-      <SessionRow key={id} id={id} active={active === id} onActivate={onActivate} full={full} acts={acts} />
+      <SessionRow
+        key={id}
+        id={id}
+        active={active === id}
+        onActivate={onActivate}
+        full={full}
+        acts={{ ...acts, onMenu: (x, byKey) => (card.hide(), acts.onMenu(x, byKey)) }}
+        card={full ? card : undefined}
+      />
     ));
   const order = [...vaults].sort((a, b) => Number(b.id === open) - Number(a.id === open));
   return (
@@ -104,6 +115,7 @@ export function SessionList({ active, onActivate, full, acts }: Readonly<ListPro
           );
         })
       )}
+      {full && card.card}
     </div>
   );
 }
@@ -116,12 +128,14 @@ function SessionRow({
   onActivate,
   full,
   acts,
+  card,
 }: {
   id: string;
   active: boolean;
   onActivate: (id: string) => void;
   full: boolean;
   acts: RowActs;
+  card?: ReturnType<typeof useRowCard>;
 }) {
   const v = useSessionView(id, active);
   const split = useSplitFace(id);
@@ -147,6 +161,7 @@ function SessionRow({
       className="lb-srow"
       split={split}
       percent={v.percent}
+      peek={card && { describedBy: card.describedBy(id), show: (el) => card.show(id, el), hide: card.hide }}
       onAux={() => !v.pinned && acts.onClose(id)}
       onMenu={() => acts.onMenu(id)}
       close={
@@ -259,8 +274,11 @@ export function Row(p: {
   split?: SplitFace;
   /** Session rows: the percent a running command reports, as a fill behind the row. */
   percent?: number | null;
+  /** Full session rows: the hover card (on hover and keyboard focus) in place of the tooltip. */
+  peek?: { describedBy: string | undefined; show: (el: Element) => void; hide: () => void };
 }) {
   const split = p.split;
+  const peek = p.peek;
   return (
     <span
       className="lb-wrap"
@@ -276,7 +294,12 @@ export function Row(p: {
         aria-selected={p.active}
         aria-controls={`panel-${p.id}`}
         aria-label={p.label}
-        title={p.label}
+        title={peek ? undefined : p.label}
+        aria-describedby={peek?.describedBy}
+        onMouseEnter={peek && ((e) => peek.show(e.currentTarget))}
+        onMouseLeave={peek?.hide}
+        onFocus={peek && ((e) => peek.show(e.currentTarget))}
+        onBlur={peek?.hide}
         tabIndex={p.active ? 0 : -1}
         className={`lb-row ${p.className}`}
         data-active={p.active || undefined}

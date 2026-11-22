@@ -33,6 +33,8 @@ beforeEach(() => {
     toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"],
   });
   vi.setSystemTime(T0);
+  // The window is in front unless a test says otherwise (jsdom answers false).
+  vi.spyOn(document, "hasFocus").mockReturnValue(true);
   useSessions.setState({ sessions: {} });
   useTasks.setState({ tasks: {} });
   useNotices.setState({ items: [] });
@@ -48,7 +50,10 @@ beforeEach(() => {
   setActive(a);
   useLocalInfo.setState({ info: { os: null, shell: "/bin/sh", home: "/home/me" } as never });
 });
-afterEach(() => vi.useRealTimers());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 it("osc_9_4_progress_on_tab", () => {
   render(<Shell />);
@@ -271,4 +276,90 @@ it("with the window in the background: a desktop notice that names no command, a
   expect(useUi.getState().active).toBe(b);
   focused.mockRestore();
   vi.unstubAllGlobals();
+});
+
+it("the tab on screen with the window in the background: notice, toast and desktop notice, but no tick", () => {
+  const made: string[] = [];
+  vi.stubGlobal(
+    "Notification",
+    class {
+      static permission = "granted";
+      static requestPermission = vi.fn();
+      constructor(title: string) {
+        made.push(title);
+      }
+    },
+  );
+  const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  render(<Shell />);
+  act(() => onOsc133(a, "C"));
+  at(60_000);
+  act(() => onOsc133(a, "D;0"));
+  expect(useNotices.getState().items[0]?.title).toBe("Finished on alpha");
+  expect(screen.getByRole("status", { name: "Finished on alpha" })).toBeInTheDocument();
+  expect(made).toEqual(["Finished on alpha"]);
+  expect(useUnseen.getState().tabs).not.toContain(a);
+  // Looking at it (the window in front): nothing.
+  useNotices.setState({ items: [] });
+  focused.mockReturnValue(true);
+  act(() => onOsc133(a, "C"));
+  at(180_000);
+  act(() => onOsc133(a, "D;0"));
+  expect(useNotices.getState().items).toEqual([]);
+  focused.mockRestore();
+  vi.unstubAllGlobals();
+});
+
+it("never asks for notification permission on its own; turning the setting on asks", () => {
+  const requestPermission = vi.fn(async () => "granted");
+  const made: string[] = [];
+  vi.stubGlobal(
+    "Notification",
+    class {
+      static permission = "default";
+      static requestPermission = requestPermission;
+      constructor(title: string) {
+        made.push(title);
+      }
+    },
+  );
+  const focused = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  render(<Shell />);
+  act(() => onOsc133(b, "C"));
+  at(60_000);
+  act(() => onOsc133(b, "D;0"));
+  expect(requestPermission).not.toHaveBeenCalled();
+  expect(made).toEqual([]);
+  // Settings: the switch turned on asks (a user gesture).
+  act(() => setSetting({ finishedNotices: false }));
+  act(() => useUi.getState().openTool("tool:settings"));
+  fireEvent.click(
+    screen.getByRole("switch", { name: "Tell me when a long command finishes in a tab I'm not looking at" }),
+  );
+  expect(requestPermission).toHaveBeenCalledTimes(1);
+  focused.mockRestore();
+  vi.unstubAllGlobals();
+});
+
+it("left bar: hovering or focusing a row opens the same card; the collapsed bar keeps its tooltip", () => {
+  setSetting({ tabMode: "left", barCollapsed: false });
+  render(<Shell />);
+  act(() => onOsc133(b, "C;cmdline=train.sh"));
+  at(18 * 60_000);
+  act(() => sessionOutput(b));
+  fireEvent.focus(tab(/bravo/));
+  const card = screen.getByRole("tooltip");
+  expect(card).toHaveTextContent("Running train.sh");
+  expect(card).toHaveTextContent("18 min so far");
+  expect(tab(/bravo/)).toHaveAttribute("aria-describedby", card.id);
+  fireEvent.blur(tab(/bravo/));
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  fireEvent.mouseEnter(tab(/bravo/));
+  expect(screen.getByRole("tooltip")).toHaveTextContent("No progress reported");
+  fireEvent.mouseLeave(tab(/bravo/));
+  act(() => setSetting({ barCollapsed: true }));
+  fireEvent.focus(tab(/bravo/));
+  expect(screen.queryByRole("tooltip")).toBeNull();
+  expect(tab(/bravo/)).toHaveAttribute("title", expect.stringMatching(/running 18 min/));
+  setSetting({ barCollapsed: false });
 });

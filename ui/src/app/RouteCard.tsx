@@ -1,4 +1,4 @@
-import { Fragment, useEffect } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
 import { osName } from "../features/os/osGlyph";
@@ -63,6 +63,31 @@ export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string;
       <TaskLines sessionId={sessionId} />
     </div>
   );
+}
+
+/** The left bar's card (Task 21): one row's card at a time, beside the row, on hover or keyboard focus; Esc hides it
+ * wherever focus is (WCAG 1.4.13). */
+export function useRowCard() {
+  const [peek, setPeek] = useState<{ id: string; top: number; left: number } | null>(null);
+  const shown = peek !== null;
+  useEffect(() => {
+    if (!shown) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPeek(null);
+    };
+    document.addEventListener("keydown", onEsc);
+    return () => document.removeEventListener("keydown", onEsc);
+  }, [shown]);
+  return {
+    describedBy: (id: string) => (peek?.id === id ? `route-${id}` : undefined),
+    show: (id: string, el: Element | null) => {
+      const r = el?.getBoundingClientRect();
+      // Whole pixels, beside the row.
+      if (r) setPeek({ id, top: Math.round(r.top), left: Math.round(r.right + 8) });
+    },
+    hide: () => setPeek(null),
+    card: peek && <RouteCard id={`route-${peek.id}`} tabId={peek.id} top={peek.top} left={peek.left} />,
+  };
 }
 
 /** Task 21: what is running and how far along, or how the last command finished. */
