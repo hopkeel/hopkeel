@@ -46,6 +46,12 @@ beforeEach(() => {
     copyOnSelect: false,
     rightClickPaste: false,
     ligatures: false,
+    tabMode: "top",
+    barWidth: 300,
+    barCollapsed: false,
+    expandOnHover: true,
+    groupByVault: false,
+    vaultColours: {},
   });
   theme.setTheme("system");
 });
@@ -70,6 +76,12 @@ it("the restore switch and the connect radio persist on this device", async () =
     copyOnSelect: false,
     rightClickPaste: false,
     ligatures: false,
+    tabMode: "top",
+    barWidth: 300,
+    barCollapsed: false,
+    expandOnHover: true,
+    groupByVault: false,
+    vaultColours: {},
   });
   expect(screen.getByRole("radio", { name: /When I open the tab/ })).toBeChecked();
   await userEvent.click(screen.getByRole("radio", { name: /All at once after unlock/ }));
@@ -86,6 +98,12 @@ it("the restore switch and the connect radio persist on this device", async () =
     copyOnSelect: false,
     rightClickPaste: false,
     ligatures: false,
+    tabMode: "top",
+    barWidth: 300,
+    barCollapsed: false,
+    expandOnHover: true,
+    groupByVault: false,
+    vaultColours: {},
   });
   expect(screen.getByText(/never written to the vault/)).toBeInTheDocument();
 });

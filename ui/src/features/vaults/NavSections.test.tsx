@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 
@@ -64,7 +64,7 @@ import { commands } from "../../bindings";
 import { HostsTab } from "../hosts/HostsTab";
 import { useHosts } from "../../state/hosts";
 import { showEditor, useUi } from "../../state/ui";
-import { useVaultTab } from "./store";
+import { showVault, useVaultTab } from "./store";
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -73,29 +73,32 @@ beforeEach(() => {
   showEditor(null);
 });
 
-const teamAll = () =>
-  waitFor(() => {
-    const i = screen.getAllByRole("treeitem", { name: /^All hosts/ });
-    expect(i).toHaveLength(2);
-    return i[1]!;
-  });
+/** Brings the team vault into view (the vault tab's menu does this) and returns its "All hosts". */
+const teamAll = async () => {
+  await waitFor(() => expect(useHosts.getState().vaults).toHaveLength(2));
+  act(() => showVault("t1"));
+  await screen.findByRole("button", { name: "Open vault Platform team" });
+  return screen.getByRole("treeitem", { name: /^All hosts/ });
+};
 
-it("nav_shows_personal_then_team_sections", async () => {
+it("nav_shows_one_vault_at_a_time", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   const tree = await screen.findByRole("tree", { name: "Hosts and folders" });
-  const personal = await within(tree).findByText("Personal");
-  const team = await within(tree).findByRole("button", { name: "Open vault Platform team" });
-  expect(personal.compareDocumentPosition(team) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-  // The personal list shows only its own hosts; the team's show under the team's section.
+  await within(tree).findByText("Personal");
+  // Personal in view: its own hosts and folders only, no team section.
   expect(await screen.findByRole("row", { name: /^mine\b/ })).toBeInTheDocument();
   expect(screen.queryByRole("row", { name: /^team-db\b/ })).toBeNull();
+  expect(within(tree).queryByRole("button", { name: "Open vault Platform team" })).toBeNull();
   fireEvent.click(await teamAll());
   expect(await screen.findByRole("row", { name: /^team-db\b/ })).toBeInTheDocument();
   expect(screen.queryByRole("row", { name: /^mine\b/ })).toBeNull();
+  expect(within(tree).queryByText("Personal")).toBeNull();
+  expect(within(tree).queryByRole("treeitem", { name: /^lab/ })).toBeNull();
 });
 
 it("the vault heading opens the Vault tab", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
+  await teamAll();
   await userEvent.click(await screen.findByRole("button", { name: "Open vault Platform team" }));
   expect(useUi.getState().openTool).toHaveBeenCalledWith("tool:vault");
   expect(useVaultTab.getState().tab).toMatchObject({ id: "t1", section: "overview" });
@@ -103,6 +106,7 @@ it("the vault heading opens the Vault tab", async () => {
 
 it("the vault heading's right-click menu matches the board", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
+  await teamAll();
   fireEvent.contextMenu(await screen.findByRole("button", { name: "Open vault Platform team" }));
   const menu = await screen.findByRole("menu", { name: "Vault actions" });
   expect(
@@ -143,8 +147,10 @@ it("a team host dropped on a personal folder makes no moveHost call and says why
   render(<HostsTab onOpenTool={() => {}} />);
   fireEvent.click(await teamAll());
   const row = await screen.findByRole("row", { name: /^team-db\b/ });
-  const target = screen.getByRole("treeitem", { name: /^lab/ });
   fireEvent.dragStart(row);
+  // Mid-drag the personal vault comes into view (one vault at a time): its folders still refuse the team host.
+  act(() => showVault("p"));
+  const target = await screen.findByRole("treeitem", { name: /^lab/ });
   // A refusing folder neither accepts the drag nor shows as a target.
   const over = fireEvent.dragOver(target);
   expect(over).toBe(true);
@@ -194,7 +200,8 @@ it("copying a team host and pasting into a personal folder makes no copyEntries 
   const row = await screen.findByRole("row", { name: /^team-db\b/ });
   row.focus();
   await userEvent.keyboard("{Control>}c{/Control}");
-  const target = screen.getByRole("treeitem", { name: /^lab/ });
+  act(() => showVault("p"));
+  const target = await screen.findByRole("treeitem", { name: /^lab/ });
   target.focus();
   await userEvent.keyboard("{Control>}v{/Control}");
   expect(

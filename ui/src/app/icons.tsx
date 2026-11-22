@@ -133,6 +133,27 @@ const GLYPHS = {
   folder: <path d="M2 4.5V12a1 1 0 0 0 1 1h10a1 1 0 0 0 1-1V6a1 1 0 0 0-1-1H8L6.5 3.5H3a1 1 0 0 0-1 1z" />,
   // Decoration: a disclosure's chevron (points right; CSS turns it down when open).
   chevron: <path d="M6 3.5 10.5 8 6 12.5" />,
+  chevronDown: <path d="M3.5 6 8 10.5 12.5 6" />,
+  // Collapse / expand the left tab bar: a panel with its left column, and an arrow pointing the way it goes.
+  barCollapse: (
+    <>
+      <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+      <path d="M5.5 2.5v11M10.5 6 8.5 8l2 2" />
+    </>
+  ),
+  barExpand: (
+    <>
+      <rect x="1.5" y="2.5" width="13" height="11" rx="1.5" />
+      <path d="M5.5 2.5v11M8.5 6l2 2-2 2" />
+    </>
+  ),
+  key: (
+    <>
+      <circle cx="5.5" cy="10.5" r="3" />
+      <path d="M7.7 8.3 13 3m-2 2 1.6 1.6M9.6 6.4l1.4 1.4" />
+    </>
+  ),
+  home: <path d="M2.5 7 8 2.5 13.5 7v6.5h-11z" />,
   // Status cells (not buttons): check, cross, spinner.
   check: <path d="M3 8.5 6.5 12 13 4.5" />,
   cross: <path d="M4 4l8 8M12 4l-8 8" />,

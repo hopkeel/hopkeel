@@ -816,3 +816,67 @@
   grid-column: 1 / -1;
   margin: 0;
 }
+/* Appearance › Tabs (board OwnerTabs): two picture choices; the selected one filled, never outlined. */
+.set-pics {
+  display: flex;
+  gap: 12px;
+}
+.set-pic {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: 200px;
+  padding: 12px;
+  box-sizing: border-box;
+  background: var(--surface);
+  border-radius: 10px;
+  color: var(--text);
+  font-weight: 600;
+  cursor: pointer;
+}
+.set-pic[data-on] {
+  background: var(--selected-bg);
+  color: var(--accent-text);
+}
+.set-pic:has(:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+.set-pic-input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.set-pic-art {
+  display: flex;
+  gap: 6px;
+  height: 96px;
+}
+.set-pic-art > span {
+  border-radius: 4px;
+  background: var(--ground);
+}
+.set-pic-art[data-mode="top"] {
+  flex-direction: column;
+}
+.set-pic-art[data-mode="top"] > span:first-child {
+  height: 12px;
+  background: var(--accent);
+}
+.set-pic-art[data-mode="left"] > span:first-child {
+  width: 42px;
+  background: var(--idle);
+}
+.set-pic-art > span:last-child {
+  flex: 1;
+}
+.set-row[data-dim] :is(.set-text, .set-switch) {
+  opacity: 0.55;
+}
+.set-row[data-dim] .set-switch {
+  cursor: default;
+}
+.set-pics-foot {
+  margin: 0;
+  padding: 0 0 14px;
+}

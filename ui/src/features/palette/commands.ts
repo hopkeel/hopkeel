@@ -1,4 +1,5 @@
 import { keyOf } from "../../app/shortcuts";
+import { reopenClosed, useClosedTabs, useUnseen } from "../../app/sessionMarks";
 import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { copyCode } from "../totp/useTotpCode";
@@ -8,7 +9,7 @@ import { focusPane, focusedOf, leaves, routePaneOf, splitPane, usePanes } from "
 import { useSnippets } from "../../state/snippets";
 import { useTunnels } from "../tunnels/store";
 import { openRunDialog, useRuns } from "../snippets/runs";
-import { suspendTabs } from "../../state/tabs";
+import { setSetting, suspendTabs, useSettings } from "../../state/tabs";
 import { openEditor, requestEditor, resetOnLock, setCardsOpen, toggleRail, useUi } from "../../state/ui";
 import { listSideViews, type SideViewCtx } from "../sidepane/views";
 import { addView, sideCtxFor, togglePane } from "../sidepane/useSidePane";
@@ -174,6 +175,9 @@ registerCommand({
       loaded: false,
     });
     useSnippets.setState({ snippets: [] });
+    // The tab bar's memory of closed and finished tabs goes with the sessions.
+    useClosedTabs.setState({ tabs: [] });
+    useUnseen.setState({ tabs: [] });
     // Lock stopped every run in the backend.
     useTunnels.setState({ rows: [], confirm: null, failed: {} });
     resetOnLock();
@@ -212,6 +216,37 @@ registerCommand({
   keywords: ["preferences", "options", "general", "restore", "tabs", "about", "shortcuts", "keyboard"],
   shortcut: keyOf("Settings"),
   run: () => useUi.getState().openTool("tool:settings"),
+});
+// Owner R1: the tab mode and the left bar, as the strip menu and Settings › Appearance › Tabs offer them.
+const tabMode = () => useSettings.getState().tabMode;
+registerCommand({
+  id: "tabs.left",
+  title: "Move tabs to the left",
+  keywords: ["tabs", "sidebar", "layout", "appearance"],
+  hidden: () => tabMode() === "left",
+  run: () => setSetting({ tabMode: "left" }),
+});
+registerCommand({
+  id: "tabs.top",
+  title: "Move tabs to the top",
+  keywords: ["tabs", "layout", "appearance"],
+  hidden: () => tabMode() === "top",
+  run: () => setSetting({ tabMode: "top" }),
+});
+registerCommand({
+  id: "tabs.reopen",
+  title: "Reopen closed tab",
+  keywords: ["tabs", "undo", "restore", "session"],
+  hidden: () => useClosedTabs.getState().tabs.length === 0,
+  run: reopenClosed,
+});
+registerCommand({
+  id: "tabs.collapse",
+  title: "Collapse or expand the tab bar",
+  keywords: ["tabs", "sidebar", "left"],
+  shortcut: keyOf("Collapse or expand the tab bar"),
+  hidden: () => tabMode() === "top",
+  run: () => setSetting({ barCollapsed: !useSettings.getState().barCollapsed }),
 });
 registerCommand({
   id: "rail.toggle",

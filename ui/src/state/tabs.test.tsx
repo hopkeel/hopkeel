@@ -195,6 +195,12 @@ it("ignores unknown, corrupt and old-shape data, entry by entry", () => {
     copyOnSelect: false,
     rightClickPaste: false,
     ligatures: false,
+    tabMode: "top",
+    barWidth: 300,
+    barCollapsed: false,
+    expandOnHover: true,
+    groupByVault: false,
+    vaultColours: {},
   };
   expect(readSettings()).toEqual(defaults);
   localStorage.setItem(

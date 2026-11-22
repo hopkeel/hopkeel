@@ -52,9 +52,9 @@ beforeEach(() => {
 });
 const tabNames = () => screen.getAllByRole("tab").map((t) => t.dataset.tab);
 
-it("pinned tabs sit right after Hosts, then a hidden divider, and have a pin and no ×", () => {
+it("pinned tabs sit right after Hosts and Keychain, then a hidden divider, and have a pin and no ×", () => {
   const { container } = render(<Shell />);
-  expect(tabNames()).toEqual(["hosts", c, a, b, d]);
+  expect(tabNames()).toEqual(["hosts", "tool:keychain", c, a, b, d]);
   const divider = container.querySelector(".tab-divider");
   expect(divider).toHaveAttribute("aria-hidden", "true");
   // DOM order: charlie's tab, the divider, alpha's tab.
@@ -79,7 +79,7 @@ it("Ctrl+W and middle-click leave a pinned tab open, and the palette's Close tab
 it("arrow keys and Home/End move across the pinned group and the divider in visual order", async () => {
   render(<Shell />);
   screen.getByRole("tab", { name: /Hosts/ }).focus();
-  await userEvent.keyboard("{ArrowRight}");
+  await userEvent.keyboard("{ArrowRight}{ArrowRight}");
   expect(screen.getByRole("tab", { name: /charlie/ })).toHaveFocus();
   await userEvent.keyboard("{ArrowRight}");
   expect(screen.getByRole("tab", { name: /alpha/ })).toHaveFocus();
@@ -126,7 +126,7 @@ it("Pin tab and Unpin tab from the menu (right-click); a pinned tab's Close tab 
   fireEvent.contextMenu(screen.getByRole("tab", { name: /bravo/ }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Pin tab" }));
   expect(useSessions.getState().sessions[b]?.pinned).toBe(true);
-  expect(tabNames()).toEqual(["hosts", b, c, a, d]);
+  expect(tabNames()).toEqual(["hosts", "tool:keychain", b, c, a, d]);
   fireEvent.contextMenu(screen.getByRole("tab", { name: /charlie/ }));
   const close = await screen.findByRole("menuitem", { name: "Close tab" });
   expect(close).toHaveAttribute("aria-disabled", "true");
@@ -136,23 +136,23 @@ it("Pin tab and Unpin tab from the menu (right-click); a pinned tab's Close tab 
   );
   await userEvent.click(screen.getByRole("menuitem", { name: "Unpin tab" }));
   expect(useSessions.getState().sessions[c]?.pinned).toBe(false);
-  expect(tabNames()).toEqual(["hosts", b, a, c, d]);
+  expect(tabNames()).toEqual(["hosts", "tool:keychain", b, a, c, d]);
 });
 
 it("Close other tabs and Close tabs to the right never close pinned tabs", async () => {
   render(<Shell />);
   fireEvent.contextMenu(screen.getByRole("tab", { name: /alpha/ }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Close tabs to the right" }));
-  expect(tabNames()).toEqual(["hosts", c, a]);
+  expect(tabNames()).toEqual(["hosts", "tool:keychain", c, a]);
   fireEvent.contextMenu(screen.getByRole("tab", { name: /alpha/ }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Close other tabs" }));
-  expect(tabNames()).toEqual(["hosts", c, a]);
+  expect(tabNames()).toEqual(["hosts", "tool:keychain", c, a]);
   // From the pinned tab: the others go, it stays.
   fireEvent.contextMenu(screen.getByRole("tab", { name: /charlie/ }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Close other tabs" }));
-  expect(tabNames()).toEqual(["hosts", c]);
+  expect(tabNames()).toEqual(["hosts", "tool:keychain", c]);
   act(() => useUi.getState().closeTab(c));
-  expect(tabNames()).toEqual(["hosts", c]);
+  expect(tabNames()).toEqual(["hosts", "tool:keychain", c]);
   expect(d).not.toBe("");
 });
 
@@ -192,9 +192,10 @@ it("Shell restores saved tabs once the host list has loaded, idle and pinned fir
     }),
   );
   render(<Shell />);
-  expect(tabNames()).toEqual(["hosts"]);
+  expect(tabNames()).toEqual(["hosts", "tool:keychain"]);
   act(() => useHosts.setState({ loaded: true }));
   expect(screen.getAllByRole("tab").map((t) => t.getAttribute("aria-label"))).toEqual([
+    null,
     null,
     "Pinned Not connected (restored) y@two",
     "Not connected (restored) x@one",
@@ -218,7 +219,7 @@ it("arrowing across idle tabs connects nothing and keeps focus on the tab; resti
   render(<Shell />);
   const state = (id: string) => useSessions.getState().sessions[id]?.state;
   screen.getByRole("tab", { name: /Hosts/ }).focus();
-  await user.keyboard("{ArrowRight}{ArrowRight}");
+  await user.keyboard("{ArrowRight}{ArrowRight}{ArrowRight}");
   expect(screen.getByRole("tab", { name: /q@q/ })).toHaveFocus();
   expect([state(p), state(q)]).toEqual(["idle", "idle"]);
   act(() => void vi.advanceTimersByTime(DWELL_MS));

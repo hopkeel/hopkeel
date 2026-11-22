@@ -11,6 +11,7 @@ import { Devices } from "./Devices";
 import { Shortcuts } from "./Shortcuts";
 import { TerminalInput } from "./TerminalInput";
 import { TermThemePicker } from "./TermThemePicker";
+import { TabsSetting } from "./TabsSetting";
 
 const SECTIONS = ["General", "Security", "Devices", "Extensions", "Vaults", "About"] as const;
 type Section = (typeof SECTIONS)[number];
@@ -32,6 +33,7 @@ export function Settings() {
     vaults: "Vaults",
     devices: "Devices",
     regenerate: "Devices",
+    tabs: "General",
   } as const;
   const want = focus ? wanted[focus] : null;
   if (want && section !== want) setSection(want);
@@ -128,6 +130,7 @@ function General() {
             ))}
           </div>
         </div>
+        <TabsSetting />
       </div>
       <div>
         <h3>Terminal</h3>

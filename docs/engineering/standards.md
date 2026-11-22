@@ -455,6 +455,19 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | failed | filled red diamond | Failed |
   | closed | hollow grey square | Closed |
 
+  The left tab bar's full rows (owner R1, board OwnerTabs) carry a mark **only when a session needs a look**, and
+  connected carries none; its collapsed icons show the badge above, or the row's mark in its place. The marks
+  (`.lb-mark` in `app/tabbar.css`), each with its label as the accessible name and in the row's name:
+
+  | Mark | Shape | Label |
+  |---|---|---|
+  | needs you (a transfer waits on an answer) | filled amber diamond ◆ | Needs you |
+  | dropped or failed | hollow red ring ○ | Dropped |
+  | finished while out of sight, not opened since | check ✓ | Finished, not seen |
+
+  A vault's colour (session OS icons, vault dots, group headings) never stands alone either: the vault's name is in
+  the row's second line, the vault tab and the heading.
+
   **Why:** colour-blind users and users sensitive to motion. `review`
 
 - **A-08** Buttons: text, icon, or icon + text (owner rule, 2026-11-19). Decide by walking this
@@ -510,6 +523,8 @@ A suppression uses the directive syntax and always carries a reason after `--`:
   | View toggle (list / grid) | rows / grid | icon, `aria-pressed` |
   | Show / hide hidden items | eye / eye with slash | icon, aria-pressed |
   | Show / hide a panel (Views, Rail) | panel-split glyph | icon, aria-pressed (30 px in the title bar) |
+  | Collapse / expand the left tab bar | panel with its left column and an arrow | icon, `aria-label` "Collapse tabs" / "Expand tabs", Ctrl+Shift+B |
+  | Switch vault (the vault tab or row) | — | the vault's colour dot + name + chevron; `aria-label` "Vault: <name>, switch vault", opens the vault menu |
   | Snooze an action item (notification panel) | clock | icon, `aria-label` "Snooze <title> for 1 hour" |
   | Settings | gear | icon |
   | Notifications (title bar) | bell, with the count of action items | icon, `aria-haspopup="dialog"`, 30 px |

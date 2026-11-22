@@ -10,6 +10,8 @@ import { RouteCard } from "./RouteCard";
 import { TabMenu, type TabMenuTarget } from "./TabMenu";
 import { MoreTabs } from "./MoreTabs";
 import { useTabOverflow } from "./tabFit";
+import { useStripMenu } from "./StripMenu";
+import { VaultMenu } from "../features/vaults/VaultMenu";
 import { TabFace, useSessionView, type TabFaceProps } from "./tabView";
 import "./app.css";
 import { Icon, IconButton } from "./icons";
@@ -25,10 +27,15 @@ export const TOOLS = {
 } as const;
 export type ToolId = keyof typeof TOOLS;
 export const isToolId = (id: string): id is ToolId => Object.prototype.hasOwnProperty.call(TOOLS, id);
-/** The strip's order, for the strip and Ctrl+Tab alike: Hosts, the pinned tabs, the open tools, then the other tabs.
- * `ids` is `tabOrder` (pinned first), `pinned` how many of them are pinned. */
+/** Keychain is a fixed tab beside Hosts, for the open vault (owner R1): always there, never closed. */
+export const KEYCHAIN = "tool:keychain" satisfies ToolId;
+/** Hosts and Keychain: the fixed tabs (no ×; Ctrl+W, middle-click and the palette's Close tab leave them). */
+export const isFixedTab = (id: string) => id === HOSTS || id === KEYCHAIN;
+/** The strip's order, for the strip and Ctrl+Tab alike: Hosts, Keychain, the pinned tabs, the open tools, then the
+ * other tabs. `ids` is `tabOrder` (pinned first), `pinned` how many of them are pinned. */
 export const stripOrder = (ids: readonly string[], pinned: number, tools: readonly ToolId[]) => [
   HOSTS,
+  KEYCHAIN,
   ...ids.slice(0, pinned),
   ...tools,
   ...ids.slice(pinned),
@@ -91,6 +98,7 @@ export function Tabs({
   // R-05: unmounted while its menu is open, it gives the menu registry back.
   useEffect(() => (menuOpen ? () => releaseMenu("tabs") : undefined), [menuOpen]);
   const list = useRef<HTMLDivElement>(null);
+  const stripMenu = useStripMenu(onNew);
   const [peek, setPeek] = useState<Peek | null>(null);
   // Fixed position from the tab's rect: the scrolling tablist would clip an absolute child.
   const show = (id: string, el: Element | null) => {
@@ -158,10 +166,13 @@ export function Tabs({
   );
   const lastPinned = pinned[pinned.length - 1];
   return (
-    <div className="tabstrip" ref={strip} data-tauri-drag-region>
+    // oxlint-disable-next-line jsx-a11y/no-static-element-interactions -- a right-click on the strip's empty area is a pointer shortcut; the palette has "Move tabs to the left" (A-09)
+    <div className="tabstrip" ref={strip} data-tauri-drag-region onContextMenu={stripMenu.onContextMenu}>
+      <VaultMenu className="vault-tab" />
       {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- roving tabindex: each tab is focusable, the tablist itself is not (APG tabs) */}
       <div className="tablist" role="tablist" aria-label="Tabs" ref={list} onKeyDown={onKey}>
         <Tab {...common(HOSTS)} onClose={undefined} label="Hosts" lead={<HomeIcon />} />
+        <Tab {...common(KEYCHAIN)} onClose={undefined} label="Keychain" lead={toolIcon(KEYCHAIN)} />
         {pinned.map(session)}
         {lastPinned && <span className="tab-divider" aria-hidden="true" data-over={over(lastPinned) || undefined} />}
         {tools.map((id) => (
@@ -186,6 +197,7 @@ export function Tabs({
         order={order}
         onClose={onClose}
       />
+      {stripMenu.menu}
       {peek && !menuOpen && ids.includes(peek.id) && (
         <RouteCard id={`route-${peek.id}`} tabId={peek.id} top={peek.top} left={peek.left} />
       )}
@@ -193,7 +205,8 @@ export function Tabs({
   );
 }
 
-const toolIcon = (id: ToolId) => (id === "tool:settings" ? <Icon name="settings" /> : undefined);
+const toolIcon = (id: ToolId) =>
+  id === "tool:settings" ? <Icon name="settings" /> : id === KEYCHAIN ? <Icon name="key" /> : undefined;
 
 type TabProps = TabFaceProps & {
   id: string;

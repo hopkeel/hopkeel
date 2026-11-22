@@ -625,6 +625,16 @@ textarea {
   background: var(--line);
   color: var(--text);
 }
+/* One vault in view: which vault, said once and quietly, at the header's end. */
+.kc-in {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  margin: 0 0 0 auto;
+}
+.keys > .kc-new {
+  justify-content: flex-start;
+}
 .kc-ids {
   display: grid;
   grid-template-columns: minmax(0, 420px);

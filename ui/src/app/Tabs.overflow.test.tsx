@@ -62,23 +62,23 @@ const over = (id: string) => document.getElementById(`tab-${id}`)?.parentElement
 const more = () => screen.getByRole("button", { name: /more tabs?$/ });
 
 it("with more tabs than room, the right ones collapse into +N; the active one stays visible", async () => {
-  // 700 - 30 (New tab) = 670 of room, less +N: Hosts and four tabs at 102 each, then the active one.
+  // 700 - 30 (New tab) = 670 of room, less +N: Hosts, Keychain and three tabs at 102 each, then the active one.
   render(<Shell />);
   await frame();
   const active = ids[9] ?? "";
   expect(useUi.getState().active).toBe(active);
   expect(over(active)).toBe(false);
   const hidden = ids.filter(over);
-  expect(hidden).toEqual(ids.slice(4, 9));
-  expect(more()).toHaveTextContent("+5");
-  expect(more()).toHaveAttribute("aria-label", "5 more tabs");
-  expect(more()).toHaveAttribute("title", "5 more tabs");
+  expect(hidden).toEqual(ids.slice(3, 9));
+  expect(more()).toHaveTextContent("+6");
+  expect(more()).toHaveAttribute("aria-label", "6 more tabs");
+  expect(more()).toHaveAttribute("title", "6 more tabs");
   expect(more()).toHaveAttribute("aria-haspopup", "menu");
 });
 
 it("one tab in +N reads 1 more tab", async () => {
-  // 30 (New tab) + 34 (+N) + Hosts and nine tabs at 102: the tenth tab is hidden.
-  room = 30 + 34 + 10 * 102;
+  // 30 (New tab) + 34 (+N) + Hosts, Keychain and nine tabs at 102: the tenth tab is hidden.
+  room = 30 + 34 + 2 + 11 * 102; // the vault tab: 0 px wide here, plus its gap
   render(<Shell />);
   await frame();
   expect(ids.filter(over)).toHaveLength(1);
@@ -99,8 +99,8 @@ it("+N lists the hidden tabs in order; choosing one activates it and brings it i
   await userEvent.click(more());
   const menu = await screen.findByRole("menu", { name: "More tabs" });
   const rows = within(menu).getAllByRole("menuitem");
-  expect(rows.map((r) => r.textContent)).toEqual(["host-4", "host-5", "host-6", "host-7", "host-8"]);
-  await userEvent.click(rows[1] as HTMLElement); // as: getAllByRole found five
+  expect(rows.map((r) => r.textContent)).toEqual(["host-3", "host-4", "host-5", "host-6", "host-7", "host-8"]);
+  await userEvent.click(rows[2] as HTMLElement); // as: getAllByRole found six
   expect(useUi.getState().active).toBe(ids[5]);
   await frame();
   expect(over(ids[5] ?? "")).toBe(false);
@@ -184,7 +184,7 @@ it("opening a tab into a full strip keeps +N from the first render: the new tab 
   expect(over(added)).toBe(false);
   expect(ids.filter(over).length).toBeGreaterThan(0);
   await frame();
-  expect(more()).toHaveTextContent("+6");
+  expect(more()).toHaveTextContent("+7");
 });
 
 it("+N closes (and frees the menu registry) when every tab fits again", async () => {

@@ -40,6 +40,7 @@ export function fitTabs(
 }
 
 const marginLeft = (el: Element) => Number.parseFloat(getComputedStyle(el).marginLeft) || 0;
+const marginRight = (el: Element) => Number.parseFloat(getComputedStyle(el).marginRight) || 0;
 
 type Measure = { room: number; more: number; widths: Readonly<Record<string, number>> };
 const same = (a: Measure, b: Measure) =>
@@ -75,7 +76,12 @@ export function useTabOverflow(order: readonly string[], active: string) {
       const lastPinned = div?.previousElementSibling?.querySelector<HTMLElement>("[role=tab]")?.dataset.tab;
       if (div && lastPinned && widths[lastPinned]) widths[lastPinned] += div.offsetWidth + 12 + GAP;
       const add = el.querySelector<HTMLElement>(".new-tab");
-      const room = el.clientWidth - (add ? add.offsetWidth + marginLeft(add) : 0);
+      // The vault tab leads the strip and never collapses: its width (it follows the vault's name) is not the tabs'.
+      const vault = el.querySelector<HTMLElement>(".vault-tab");
+      const room =
+        el.clientWidth -
+        (add ? add.offsetWidth + marginLeft(add) : 0) -
+        (vault ? vault.offsetWidth + marginLeft(vault) + marginRight(vault) + GAP : 0);
       const tov = el.querySelector<HTMLElement>(".tov");
       const more = tov ? tov.offsetWidth + marginLeft(tov) : MORE_GUESS;
       delete el.dataset.measuring;
@@ -90,12 +96,12 @@ export function useTabOverflow(order: readonly string[], active: string) {
     // Tabs opened, closed, pinned, renamed or moved into "+N", and "+N"'s count: observe the new boxes (observing one
     // twice is a no-op) and measure again.
     const watch = () => {
-      el.querySelectorAll(".tab-wrap, .tov").forEach((w) => ro.observe(w));
+      el.querySelectorAll(".tab-wrap, .tov, .vault-tab").forEach((w) => ro.observe(w));
       schedule();
     };
     const mo = new MutationObserver(watch);
     mo.observe(el, { childList: true, subtree: true, characterData: true, attributeFilter: ["data-over"] });
-    el.querySelectorAll(".tab-wrap, .tov").forEach((w) => ro.observe(w));
+    el.querySelectorAll(".tab-wrap, .tov, .vault-tab").forEach((w) => ro.observe(w));
     measure();
     return () => {
       mo.disconnect();

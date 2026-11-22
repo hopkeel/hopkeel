@@ -38,6 +38,8 @@ import { activateTab, restoreTabs, selectTab, tabOrder } from "../state/tabs";
 import { onOpenEditor, requestEditor, setActive, toggleRail, useUi } from "../state/ui";
 import {
   HOSTS,
+  KEYCHAIN,
+  isFixedTab,
   Tabs,
   isToolId,
   isCloseTabShortcut,
@@ -50,10 +52,15 @@ import {
 } from "./Tabs";
 import { WorkingOverlay } from "../features/brand/WorkingOverlay";
 import { PanelBoundary } from "./PanelBoundary";
-import { isBrowseFilesShortcut, isNewHostShortcut, isSettingsShortcut } from "./shortcuts";
+import { isBarShortcut, isBrowseFilesShortcut, isNewHostShortcut, isSettingsShortcut } from "./shortcuts";
+import { BAR_COLLAPSED, LeftBar } from "./LeftBar";
+import { rememberClosed, watchUnseen } from "./sessionMarks";
+import { watchVaultColours } from "../features/vaults/colours";
+import { useSettings } from "../state/tabs";
 import { runCommand } from "../features/palette/commands";
-import { BarActions, TitleBar } from "./TitleBar";
+import { BarActions, SearchPill, TitleBar } from "./TitleBar";
 import "./app.css";
+import "./tabbar.css";
 import "../features/unlock/unlock.css";
 
 /** The key went to the editor flyover (its fields, or the region itself). */
@@ -70,12 +77,16 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   // Closable tool tabs (Keychain, Settings); they stay mounted while hidden.
   const [tools, setTools] = useState<ToolId[]>([]);
   const current =
-    active === HOSTS || ids.includes(active) || (isToolId(active) && tools.includes(active)) ? active : HOSTS;
+    isFixedTab(active) || ids.includes(active) || (isToolId(active) && tools.includes(active)) ? active : HOSTS;
   const openTool = useCallback((id: string) => {
     if (!isToolId(id)) return;
-    setTools((t) => (t.includes(id) ? t : [...t, id]));
+    // Keychain is a fixed tab: always there, only shown.
+    if (id !== KEYCHAIN) setTools((t) => (t.includes(id) ? t : [...t, id]));
     setActive(id);
   }, []);
+  const mode = useSettings((s) => s.tabMode);
+  const barWidth = useSettings((s) => s.barWidth);
+  const barCollapsed = useSettings((s) => s.barCollapsed);
 
   // The palette's New identity opens the Keychain beside its editor; import and export show Hosts, which opens
   // them. Host editors open in the flyover over whatever tab is showing (HostsTab supplies the folder).
@@ -96,15 +107,18 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       const wasActive = useUi.getState().active === id;
       if (wasActive) setActive(HOSTS);
       if (isToolId(id)) setTools((t) => t.filter((x) => x !== id));
-      else close(id);
+      else {
+        rememberClosed(id);
+        close(id);
+      }
       if (wasActive) setTimeout(() => document.getElementById("tab-hosts")?.focus(), 0);
     },
     [close],
   );
   const closeTab = useCallback(
     (id: string) => {
-      // Hosts and pinned tabs never close (×, middle-click, Ctrl+W, the palette and the tab menu all come here).
-      if (id === HOSTS || isTabPinned(useSessions.getState().sessions, id)) return;
+      // Hosts, Keychain and pinned tabs never close (×, middle-click, Ctrl+W, the palette and the tab menu all come here).
+      if (isFixedTab(id) || isTabPinned(useSessions.getState().sessions, id)) return;
       // Live Files transfers ask first (P24); the confirm closes through closeNow.
       if (!isToolId(id) && askBeforeClose(id)) return;
       closeNow(id);
@@ -120,6 +134,18 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
 
   // This device's OS and default shell, for its row, tabs and Settings (fetched once per app run).
   useEffect(loadLocalInfo, []);
+  // Each vault's colour (handed out on first sight) and the tabs that finished out of sight, while unlocked.
+  useEffect(watchVaultColours, []);
+  useEffect(watchUnseen, []);
+  // The open vault was removed: Personal comes into view (only against a loaded list, never the empty one at unlock).
+  useEffect(
+    () =>
+      useHosts.subscribe((s) => {
+        if (s.loaded && s.navVault && s.vaults.length && !s.vaults.some((v) => v.id === s.navVault))
+          useHosts.setState({ navVault: null });
+      }),
+    [],
+  );
 
   // Restored tabs come back once the host list has loaded after unlock (restoreTabs runs once per unlock).
   useEffect(() => {
@@ -158,6 +184,11 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
       } else if (isRailShortcut(e)) {
         e.preventDefault();
         toggleRail();
+      } else if (isBarShortcut(e)) {
+        // Only the left bar collapses; swallowed either way. Never under a modal, an open menu or in the flyover.
+        e.preventDefault();
+        if (document.querySelector(`${OPEN_DIALOG}, ${OPEN_MENU}`) || inFlyover(e)) return;
+        runCommand("tabs.collapse");
       }
     };
     // Capture phase so a focused terminal cannot swallow it.
@@ -166,18 +197,29 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   }, [closeTab, current, tools]);
 
   return (
-    <div className="shell">
-      <TitleBar right={<BarActions onOpenPalette={onOpenPalette} />}>
-        <Tabs
-          active={current}
-          onSelect={selectTab}
-          onActivate={activateTab}
-          onClose={closeTab}
-          onNew={onOpenPalette}
-          tools={tools}
-        />
+    <div className="shell" data-tabs={mode}>
+      <TitleBar
+        lead={mode === "left" ? (barCollapsed ? BAR_COLLAPSED : barWidth) : undefined}
+        right={<BarActions onOpenPalette={onOpenPalette} pill={mode === "top"} />}
+      >
+        {mode === "top" ? (
+          <Tabs
+            active={current}
+            onSelect={selectTab}
+            onActivate={activateTab}
+            onClose={closeTab}
+            onNew={onOpenPalette}
+            tools={tools}
+          />
+        ) : (
+          <div className="bar-centre" data-tauri-drag-region>
+            <SearchPill onOpenPalette={onOpenPalette} />
+          </div>
+        )}
       </TitleBar>
       <div className="work">
+        {/* Before the panels in one fixed place, so switching modes never remounts a session's view (R-19). */}
+        {mode === "left" && <LeftBar active={current} onActivate={activateTab} onNew={onOpenPalette} />}
         <div className="panels">
           <div
             role="tabpanel"
@@ -188,6 +230,17 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
           >
             <PanelBoundary focusId="tab-hosts">
               <HostsTab onOpenTool={openTool} />
+            </PanelBoundary>
+          </div>
+          <div
+            role="tabpanel"
+            id={`panel-${KEYCHAIN}`}
+            aria-labelledby={`tab-${KEYCHAIN}`}
+            className="panel"
+            hidden={current !== KEYCHAIN}
+          >
+            <PanelBoundary focusId={`tab-${KEYCHAIN}`}>
+              <Keychain />
             </PanelBoundary>
           </div>
           {tools.map((id) => (

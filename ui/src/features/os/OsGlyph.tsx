@@ -1,6 +1,6 @@
 // OS identification: the official mark (marks.ts) as one filled path in currentColor, else Hopkeel's own drawing
 // (window for Windows, router, unknown): 24-unit grid, 1.6 stroke in currentColor.
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import type { Status } from "../../app/tabInfo";
 import type { Glyph, Shape } from "./osGlyph";
 import { MARKS } from "./marks";
@@ -44,9 +44,26 @@ export function OsGlyph({ glyph, size = 16 }: { glyph: Glyph; size?: 16 | 24 }) 
 }
 
 /** A labelled glyph; `state` adds the connection state as a corner badge in the A-07 dot shapes. */
-export function OsMark({ glyph, label, state }: { glyph: Glyph; label: string; state?: Status }) {
+export function OsMark({
+  glyph,
+  label,
+  state,
+  colour,
+}: {
+  glyph: Glyph;
+  label: string;
+  state?: Status;
+  /** The session's vault colour (session tabs); the badge keeps its own state colour. */
+  colour?: string;
+}) {
   return (
-    <span className="osg" role="img" aria-label={label}>
+    <span
+      className={colour ? "osg vault-ink" : "osg"}
+      role="img"
+      aria-label={label}
+      // why: a custom property; CSSProperties has no index for it. `.vault-ink` reads it (tabbar.css).
+      style={colour ? ({ "--vault": colour } as CSSProperties) : undefined}
+    >
       <OsGlyph glyph={glyph} />
       {state && <span className="dot" data-state={state} />}
     </span>

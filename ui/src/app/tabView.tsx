@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
 import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
-import { osGlyph, osName } from "../features/os/osGlyph";
+import { osGlyph, osName, type Glyph } from "../features/os/osGlyph";
+import { useVaultLook, useVaultOf } from "../features/vaults/colours";
 import { OsMark } from "../features/os/OsGlyph";
 import { conflictCount, useFiles } from "../features/files/useSftp";
 import type { ThemeId } from "../features/terminal/themes";
@@ -10,7 +11,7 @@ import { useHosts } from "../state/hosts";
 import { useBroadcast } from "../features/panes/Broadcast";
 import { useFocused } from "../features/panes/panes";
 import { isTabPinned, useSessions } from "../state/sessions";
-import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle, useUnverified } from "./tabInfo";
+import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle, useUnverified, type Status } from "./tabInfo";
 
 /** What a tab shows, for its tab in the strip and its row in the "+N" menu. */
 export type TabFaceProps = {
@@ -48,6 +49,13 @@ export type SessionView = TabFaceProps & {
   /** Accessible name: the content alone would run words together (status dot + title + env). */
   name: string;
   termTheme?: ThemeId;
+  /** For the left bar's rows: the status, the OS glyph and its words, the session's vault and whether it dropped. */
+  status: Status;
+  glyph: Glyph;
+  osText: string | null;
+  colour: string;
+  vaultShort: string;
+  dropped: boolean;
 };
 
 /**
@@ -72,6 +80,7 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
   const cached = useHostOs(hostId);
   const unverified = useUnverified(hostId) > 0;
   const localOs = useLocalInfo((x) => x.info?.os ?? null);
+  const look = useVaultLook(useVaultOf(hostId));
   if (!s) return null;
   const st = sessionStatus(s);
   const os = s.target.local ? localOs : (s.os ?? cached ?? null);
@@ -89,7 +98,7 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
       <>
         {pinned && <PinIcon />}
         {osText ? (
-          <OsMark glyph={glyph} label={`${osText}, ${state.toLowerCase()}`} state={st} />
+          <OsMark glyph={glyph} label={`${osText}, ${state.toLowerCase()}`} state={st} colour={look.colour} />
         ) : (
           <span className="dot" role="img" aria-label={state} data-state={st} />
         )}
@@ -97,6 +106,12 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
     ),
     env,
     broadcast,
+    status: st,
+    glyph,
+    osText,
+    colour: look.colour,
+    vaultShort: look.short,
+    dropped: s.dropped || !!s.lost,
     name:
       osText || program
         ? [pinned && "Pinned", s.title, program, osText, state.toLowerCase(), env].filter(Boolean).join(", ") +

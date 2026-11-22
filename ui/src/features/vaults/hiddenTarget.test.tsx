@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, it, vi } from "vitest";
 
 const TEAM = {
@@ -30,6 +30,7 @@ import { createVaultId, useHosts } from "../../state/hosts";
 import { showEditor, useUi } from "../../state/ui";
 import { SnippetEditor } from "../snippets/SnippetEditor";
 import { HostsTab } from "../hosts/HostsTab";
+import { showVault } from "./store";
 
 beforeEach(() => {
   useHosts.setState({ vaults: [], navVault: null, vault: null, hosts: [] });
@@ -37,26 +38,29 @@ beforeEach(() => {
   showEditor(null);
 });
 
-const browseTeam = async () => {
+const openTeam = async () => {
   const view = render(<HostsTab onOpenTool={() => {}} />);
-  await waitFor(() => expect(screen.getAllByRole("treeitem", { name: /^All hosts/ })).toHaveLength(2));
-  fireEvent.click(screen.getAllByRole("treeitem", { name: /^All hosts/ })[1]!);
-  await waitFor(() => expect(createVaultId()).toBe("t1"));
+  await waitFor(() => expect(screen.getAllByRole("treeitem", { name: /^All hosts/ })).toHaveLength(1));
+  act(() => showVault("t1"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Open vault Platform team" })).toBeInTheDocument());
   return view;
 };
 
-it("after browsing a team section, creates started in another tab target the personal vault", async () => {
-  await browseTeam();
+it("one vault in view: creates go to the open vault, whichever tab they start from", async () => {
+  await openTeam();
+  expect(createVaultId()).toBe("t1");
   act(() => useUi.setState({ active: "tool:keychain" }));
-  await waitFor(() => expect(createVaultId()).toBe("p"));
-  act(() => useUi.setState({ active: "hosts" }));
-  await waitFor(() => expect(createVaultId()).toBe("t1"));
+  expect(createVaultId()).toBe("t1");
+  act(() => showVault("p"));
+  expect(createVaultId()).toBe("p");
 });
 
-it("leaving the Hosts tab for good resets the target", async () => {
-  const { unmount } = await browseTeam();
+it("the open vault outlives the Hosts tab; a team vault that is gone targets nothing", async () => {
+  const { unmount } = await openTeam();
   unmount();
-  expect(createVaultId()).toBe("p");
+  expect(createVaultId()).toBe("t1");
+  act(() => useHosts.setState({ vaults: useHosts.getState().vaults.filter((v) => v.id !== "t1") }));
+  expect(createVaultId()).toBeNull();
 });
 
 it("a create whose target is a team vault says where it is saved", async () => {

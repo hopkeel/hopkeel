@@ -1,12 +1,12 @@
 import { useEffect, useState } from "react";
 import { copyText } from "../../app/clipboard";
 import { commands, type ImportReportDto, type KeySummary, type KeyType } from "../../bindings";
-import { createVaultId, errText, mutate, useCreateVault, useHosts } from "../../state/hosts";
+import { createVaultId, errText, mutate, useCreateVault, useHosts, useInView } from "../../state/hosts";
 import { Confirm, Modal, SavedIn, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
 import { InstallKeyDialog } from "./InstallKeyDialog";
 import { RotateKeyDialog } from "./RotateKeyDialog";
-import { IconButton } from "../../app/icons";
+import { Icon, IconButton } from "../../app/icons";
 import { InlineRename } from "../../app/InlineRename";
 import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 
@@ -50,7 +50,8 @@ function keyItems(k: KeySummary, usedBy: readonly string[], open: (d: KeyDialog)
 
 /** Keychain › Keys: table, detail pane, generate and import. Private keys never reach the UI. */
 export function KeysPanel() {
-  const keys = useHosts((s) => s.keys);
+  const inView = useInView();
+  const keys = useHosts((s) => s.keys).filter(inView);
   const identities = useHosts((s) => s.identities);
   const { block } = useCreateVault();
   const [selId, setSelId] = useState<string | null>(null);
@@ -85,7 +86,17 @@ export function KeysPanel() {
 
   return (
     <div className="keys">
-      <div className="toolbar">
+      {/* The Keychain's "New …" sits first, under the title on the left (board OwnerVaultTab C). */}
+      <div className="toolbar kc-new">
+        <button
+          className="btn btn-sm btn-primary"
+          disabled={!!block}
+          title={block ?? undefined}
+          onClick={() => setDialog("generate")}
+        >
+          <Icon name="add" />
+          New key
+        </button>
         <button className="btn btn-sm" disabled={!!block} title={block ?? undefined} onClick={importDir}>
           Import from ~/.ssh
         </button>
@@ -96,14 +107,6 @@ export function KeysPanel() {
           onClick={() => setDialog("import")}
         >
           Import file
-        </button>
-        <button
-          className="btn btn-sm btn-primary"
-          disabled={!!block}
-          title={block ?? undefined}
-          onClick={() => setDialog("generate")}
-        >
-          Generate key
         </button>
       </div>
       {err && (

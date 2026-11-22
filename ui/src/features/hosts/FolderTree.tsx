@@ -103,8 +103,11 @@ export function FolderTree({
   const vault = useHosts((s) => s.vault);
   const vaults = useHosts((s) => s.vaults);
   const dragging = useHosts((s) => s.dragging);
-  const teams = vaults.filter((v) => v.role !== "owner");
   const teamSet = teamIds(vaults);
+  // One vault in view: the personal tree, or the open team vault's section.
+  const nav = useHosts((s) => s.navVault);
+  const teams = vaults.filter((v) => v.role !== "owner" && v.id === nav);
+  const personal = !teams.length;
   // The personal tree: every host outside the team sections.
   const hosts = allHosts.filter((h) => !teamSet.has(h.vault_id));
   const foldersOf = (v: string | undefined) =>
@@ -376,11 +379,15 @@ export function FolderTree({
             New view
           </button>
         </li>
-        <li role="none" className="tree-head">
-          {vault?.name ?? "Vault"}
-        </li>
-        <li role="none">{item({ kind: "folder", path: [] }, "All hosts", { count: hosts.length, drop: [] })}</li>
-        {renderNodes(folders, 2)}
+        {personal && (
+          <>
+            <li role="none" className="tree-head">
+              {vault?.name ?? "Vault"}
+            </li>
+            <li role="none">{item({ kind: "folder", path: [] }, "All hosts", { count: hosts.length, drop: [] })}</li>
+            {renderNodes(folders, 2)}
+          </>
+        )}
         {teams.map((v) => {
           const vh = allHosts.filter((h) => h.vault_id === v.id);
           const nodes = buildTree([...vh.map((h) => h.folder), ...extrasOf(v.id)]);

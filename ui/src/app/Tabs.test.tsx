@@ -38,6 +38,7 @@ import { THEMES } from "../features/terminal/themes";
 import { useSessions } from "../state/sessions";
 import { useSettings } from "../state/tabs";
 import { setTheme } from "../theme/theme";
+import { useUi } from "../state/ui";
 import { Shell } from "./App";
 
 beforeEach(() => {
@@ -57,11 +58,14 @@ it("switching tabs does not unmount a session view", async () => {
   expect(unmounts).not.toHaveBeenCalled();
 });
 
-it("Hosts tab is not closable and arrow keys move between tabs", async () => {
+it("Hosts and Keychain tabs are not closable and arrow keys move between tabs", async () => {
   useSessions.getState().open({ quick: "a@b" });
   render(<Shell />);
   expect(screen.queryByRole("button", { name: /close hosts/i })).toBeNull();
+  expect(screen.queryByRole("button", { name: /close keychain/i })).toBeNull();
   screen.getByRole("tab", { name: /Hosts/ }).focus();
+  await userEvent.keyboard("{ArrowRight}");
+  expect(screen.getByRole("tab", { name: "Keychain" })).toHaveFocus();
   await userEvent.keyboard("{ArrowRight}");
   expect(screen.getByRole("tab", { name: /a@b/ })).toHaveFocus();
 });
@@ -85,27 +89,32 @@ it("tab accessible name includes the session state", () => {
   expect(screen.getByRole("tab", { name: "Connecting a@b" })).toBeInTheDocument();
 });
 
-it("Keychain opens as a closable tool tab that stays mounted while hidden", async () => {
+it("Keychain is a fixed tab: always there, opening it only shows it, and it stays mounted while hidden", async () => {
   render(<Shell />);
+  expect(screen.getByRole("tab", { name: "Keychain" })).toHaveAttribute("aria-selected", "false");
   await userEvent.click(screen.getByRole("button", { name: "open keychain" }));
   expect(screen.getByRole("tab", { name: "Keychain" })).toHaveAttribute("aria-selected", "true");
+  expect(screen.getAllByRole("tab", { name: "Keychain" })).toHaveLength(1);
   await userEvent.click(screen.getByRole("tab", { name: /Hosts/ }));
   expect(screen.getByTestId("keychain")).not.toBeVisible();
   expect(unmounts).not.toHaveBeenCalledWith("keychain");
-  await userEvent.click(screen.getByRole("button", { name: "Close Keychain" }));
-  expect(screen.queryByRole("tab", { name: "Keychain" })).toBeNull();
 });
 
-it("the palette's Close tab closes the Keychain like Ctrl+W and returns focus to Hosts", async () => {
+it("the palette's Close tab closes a tool tab like Ctrl+W and returns focus to Hosts; the Keychain stays", async () => {
   render(<Shell />);
   await userEvent.click(screen.getByRole("button", { name: "open keychain" }));
+  const close = () =>
+    act(() => {
+      void listCommands()
+        .find((c) => c.id === "tab.close")
+        ?.run();
+    });
+  close();
   expect(screen.getByRole("tab", { name: "Keychain" })).toHaveAttribute("aria-selected", "true");
-  act(() => {
-    void listCommands()
-      .find((c) => c.id === "tab.close")
-      ?.run();
-  });
-  expect(screen.queryByRole("tab", { name: "Keychain" })).toBeNull();
+  act(() => useUi.getState().openTool("tool:settings"));
+  expect(screen.getByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true");
+  close();
+  expect(screen.queryByRole("tab", { name: "Settings" })).toBeNull();
   await vi.waitFor(() => expect(screen.getByRole("tab", { name: /Hosts/ })).toHaveFocus());
 });
 

@@ -32,7 +32,21 @@ export type Settings = {
   rightClickPaste: boolean;
   /** Join character sequences such as => into one glyph (the font's ligatures). */
   ligatures: boolean;
+  /** Where the session tabs sit (Settings › Appearance › Tabs). */
+  tabMode: TabMode;
+  /** Left mode: the bar's width in px (BAR_MIN–BAR_MAX), its collapsed state and its two options. */
+  barWidth: number;
+  barCollapsed: boolean;
+  expandOnHover: boolean;
+  groupByVault: boolean;
+  /** Vault id → its colour (a `#rrggbb` from the vault palette), handed out on first sight (vaults/colours.ts). */
+  vaultColours: Readonly<Record<string, string>>;
 };
+export type TabMode = "top" | "left";
+export const BAR_MIN = 220;
+export const BAR_MAX = 420;
+export const BAR_DEFAULT = 300;
+export const clampBar = (w: number) => Math.round(Math.min(BAR_MAX, Math.max(BAR_MIN, w)));
 export type SavedTab = ({ kind: "host"; hostId: string } | { kind: "quick"; target: string } | { kind: "local" }) & {
   pinned: boolean;
 };
@@ -53,7 +67,21 @@ const DEFAULTS: Settings = {
   copyOnSelect: false,
   rightClickPaste: false,
   ligatures: false,
+  tabMode: "top",
+  barWidth: BAR_DEFAULT,
+  barCollapsed: false,
+  expandOnHover: true,
+  groupByVault: false,
+  vaultColours: {},
 };
+const HEX = /^#[0-9a-f]{6}$/i;
+const toColours = (v: unknown): Record<string, string> =>
+  isRecord(v)
+    ? Object.fromEntries(
+        Object.entries(v).filter((e): e is [string, string] => typeof e[1] === "string" && HEX.test(e[1])),
+      )
+    : {};
+const bool = (v: unknown, d: boolean) => (typeof v === "boolean" ? v : d);
 const EMPTY: SavedTabs = { tabs: [], active: null };
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
@@ -81,6 +109,12 @@ export function readSettings(): Settings {
       copyOnSelect: typeof p.copyOnSelect === "boolean" ? p.copyOnSelect : DEFAULTS.copyOnSelect,
       rightClickPaste: typeof p.rightClickPaste === "boolean" ? p.rightClickPaste : DEFAULTS.rightClickPaste,
       ligatures: typeof p.ligatures === "boolean" ? p.ligatures : DEFAULTS.ligatures,
+      tabMode: p.tabMode === "left" ? "left" : "top",
+      barWidth: typeof p.barWidth === "number" && Number.isFinite(p.barWidth) ? clampBar(p.barWidth) : BAR_DEFAULT,
+      barCollapsed: bool(p.barCollapsed, DEFAULTS.barCollapsed),
+      expandOnHover: bool(p.expandOnHover, DEFAULTS.expandOnHover),
+      groupByVault: bool(p.groupByVault, DEFAULTS.groupByVault),
+      vaultColours: toColours(p.vaultColours),
     };
   } catch {
     return DEFAULTS;
@@ -106,6 +140,12 @@ export function setSetting(patch: Partial<Settings>) {
         copyOnSelect: s.copyOnSelect,
         rightClickPaste: s.rightClickPaste,
         ligatures: s.ligatures,
+        tabMode: s.tabMode,
+        barWidth: s.barWidth,
+        barCollapsed: s.barCollapsed,
+        expandOnHover: s.expandOnHover,
+        groupByVault: s.groupByVault,
+        vaultColours: s.vaultColours,
       }),
     );
   } catch {

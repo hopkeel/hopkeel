@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { useHosts } from "../../state/hosts";
+import { useHosts, useInView } from "../../state/hosts";
+import { useVaultLook, vaultInk } from "../vaults/colours";
 import { onOpenEditor, requestEditor, useUi } from "../../state/ui";
 import { AUTH } from "./common";
 import { KeysPanel } from "./KeysPanel";
@@ -13,8 +14,9 @@ const slug = (s: string) => s.toLowerCase().replace(/\s+/g, "-");
 
 /** Keychain tool tab: identities, keys and known hosts. */
 export function Keychain() {
-  const identities = useHosts((s) => s.identities);
-  const keys = useHosts((s) => s.keys);
+  const inView = useInView();
+  const identities = useHosts((s) => s.identities).filter(inView);
+  const look = useVaultLook(useHosts((s) => s.navVault ?? s.vault?.id ?? null));
   const refresh = useHosts((s) => s.refresh);
   const [sub, setSub] = useState<(typeof SUBS)[number]>("Identities");
   // An identity's context menu: its click, as a menu (A-09).
@@ -44,8 +46,6 @@ export function Keychain() {
     setSub(next);
     list.current?.querySelector<HTMLElement>(`[data-sub="${next}"]`)?.focus();
   }
-  const count = { Identities: identities.length, Keys: keys.length, "Known hosts": null };
-
   return (
     <div className="keychain">
       <header className="kc-head">
@@ -64,10 +64,14 @@ export function Keychain() {
               onClick={() => setSub(s)}
             >
               {s}
-              {count[s] !== null && <span className="count">{count[s]}</span>}
             </button>
           ))}
         </div>
+        {/* One vault in view: which one, said once and quietly. Known hosts belong to this device, not a vault. */}
+        <p className="kc-in dim small">
+          <span className="vdot" style={vaultInk(look.colour)} aria-hidden="true" />
+          In {look.name}
+        </p>
       </header>
       <div
         role="tabpanel"

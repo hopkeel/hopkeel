@@ -14,6 +14,9 @@ export const isSettingsShortcut = (e: Keys) => e.key === "," && primary(e, false
 /** Ctrl+Shift+E (⌘⇧E): Browse files for this host. */
 export const isBrowseFilesShortcut = (e: Keys) => e.key.toLowerCase() === "e" && primary(e, true);
 
+/** Ctrl+Shift+B (⌘⇧B): collapse or expand the left tab bar (plain Ctrl+B still reaches the shell, tmux's prefix). */
+export const isBarShortcut = (e: Keys) => e.key.toLowerCase() === "b" && primary(e, true);
+
 /** Every app shortcut as [action, Windows and Linux, macOS]: Settings › General lists them, the palette shows one. */
 export const SHORTCUTS = [
   ["Search or connect", "Ctrl+K", "⌘K"],
@@ -24,6 +27,7 @@ export const SHORTCUTS = [
   ["Show Hosts", "Ctrl+1", "⌘1"],
   ["Next tab", "Ctrl+Tab", "Ctrl+Tab"],
   ["Toggle rail", "Ctrl+Alt+I", "⌘I"],
+  ["Collapse or expand the tab bar", "Ctrl+Shift+B", "⌘⇧B"],
   ["Find in terminal", "Ctrl+Shift+F", "⌘F"],
   ["Focus the editor", "F6", "F6"],
   ["Focus next pane", "Alt+←↑→↓", "Alt+←↑→↓"],

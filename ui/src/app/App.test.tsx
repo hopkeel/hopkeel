@@ -64,7 +64,7 @@ it("shows an error with Retry when appStatus fails", async () => {
 
 it("palette editors: New identity opens the Keychain and its flyover, Import returns to Hosts", async () => {
   render(<Shell />);
-  expect(screen.queryByRole("tab", { name: "Keychain" })).toBeNull();
+  expect(screen.getByRole("tab", { name: "Keychain" })).toHaveAttribute("aria-selected", "false");
   act(() => openEditor("identity"));
   expect(screen.getByRole("tab", { name: "Keychain" })).toHaveAttribute("aria-selected", "true");
   expect(screen.getByRole("dialog", { name: "New identity" })).toBeInTheDocument();

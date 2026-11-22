@@ -12,7 +12,7 @@ import {
   useHosts,
 } from "../../state/hosts";
 import { useSessions } from "../../state/sessions";
-import { editorFolderDeleted, onOpenEditor, requestEditor, useUi } from "../../state/ui";
+import { editorFolderDeleted, onOpenEditor, requestEditor } from "../../state/ui";
 import { isAppError } from "../../app/guards";
 import { Rail } from "../rail/Rail";
 import { Confirm, Modal } from "./common";
@@ -34,7 +34,7 @@ import { matchesView, parseViewQuery } from "./viewQuery";
 import "./hosts.css";
 import { useRuns } from "../snippets/runs";
 import { IconButton } from "../../app/icons";
-import { openVault } from "../vaults/store";
+import { openVault, showVault } from "../vaults/store";
 
 type Dlg =
   | { k: "view"; view: ViewForm | null }
@@ -145,7 +145,14 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   // Only the connected host ids: progress and warnings of a session never re-render the list (P-02).
   const connectedIds = useSessions(useShallow((s) => connectedHosts(s.sessions)));
   const connectingIds = useSessions(useShallow((s) => hostsIn(s.sessions, "connecting")));
-  const [sel, setSel] = useState<Sel>({ kind: "folder", path: [] });
+  // One vault in view: the vault tab's (null: personal). Switching it shows that vault's top.
+  const nav = useHosts((s) => s.navVault);
+  const [sel, setSel] = useState<Sel>({ kind: "folder", path: [], vault: nav ?? undefined });
+  const [seenNav, setSeenNav] = useState(nav);
+  if (seenNav !== nav) {
+    setSeenNav(nav);
+    setSel({ kind: "folder", path: [], vault: nav ?? undefined });
+  }
   const [view, setView] = useState<"list" | "grid">("list");
   const [filter, setFilter] = useState("");
   const [extraFolders, setExtraFolders] = useState<ExtraFolder[]>([]);
@@ -188,9 +195,13 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   // Activity's "Show hosts in Hosts": that vault's folder (the personal vault has no `vault` in the nav).
   useEffect(
     () =>
-      onShowInHosts((v, path) =>
-        setSel({ kind: "folder", path: [...path], vault: teamIds(useHosts.getState().vaults).has(v) ? v : undefined }),
-      ),
+      onShowInHosts((v, path) => {
+        // That vault comes into view at that folder (marked seen here, so the switch keeps the path).
+        const team = teamIds(useHosts.getState().vaults).has(v) ? v : undefined;
+        showVault(v);
+        setSeenNav(team ?? null);
+        setSel({ kind: "folder", path: [...path], vault: team });
+      }),
     [],
   );
 
@@ -213,10 +224,11 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const listed = useMemo(() => {
     const ctx = { connected, vault: vaultName };
     let base = hosts;
-    if (sel.kind === "recent") base = recent.flatMap((id) => hosts.find((h) => h.id === id) ?? []);
-    else if (sel.kind === "connected") base = hosts.filter((h) => connected.has(h.id));
+    const shown = (h: HostSummary) => inVault(h, nav, teams);
+    if (sel.kind === "recent") base = recent.flatMap((id) => hosts.find((h) => h.id === id && shown(h)) ?? []);
+    else if (sel.kind === "connected") base = hosts.filter((h) => connected.has(h.id) && shown(h));
     else if (sel.kind === "view")
-      base = viewForm ? hosts.filter((h) => matchesView(h, parseViewQuery(viewForm.query), ctx)) : [];
+      base = viewForm ? hosts.filter((h) => shown(h) && matchesView(h, parseViewQuery(viewForm.query), ctx)) : [];
     // A folder lists only the hosts directly in it, after its subfolders, as a file manager does (owner ruling);
     // All hosts (the vault's top) lists every host of the vault, and a filter searches the folder's whole subtree.
     else {
@@ -230,7 +242,7 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
     }
     const q = parseViewQuery(filter);
     return base.filter((h) => matchesView(h, q, ctx));
-  }, [hosts, teams, recent, connected, sel, viewForm, filter, vaultName]);
+  }, [hosts, teams, nav, recent, connected, sel, viewForm, filter, vaultName]);
 
   // Forget what the table forgets, adjusted during render: a new folder or view remounts it (keyed main),
   // and a changed listing prunes it to the hosts still listed.
@@ -258,15 +270,6 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
   const open = (id: string) => useSessions.getState().open({ hostId: id }, hosts.find((h) => h.id === id)?.label);
   const path = sel.kind === "folder" ? sel.path : ROOT;
   const curVault = sel.kind === "folder" ? sel.vault : undefined;
-  const viewVault = viewForm?.vault_id && teams.has(viewForm.vault_id) ? viewForm.vault_id : undefined;
-  // Creates (hosts, identities, keys, snippets, tunnels, views, folders) go in the vault the nav is in.
-  const navVault = sel.kind === "view" ? viewVault : curVault;
-  // Only while Hosts is the tab in view: a create started from Keychain, Snippets or Tunnels goes to the personal vault.
-  const here = useUi((s) => s.active === "hosts");
-  useEffect(() => {
-    useHosts.setState({ navVault: here ? (navVault ?? null) : null });
-  }, [navVault, here]);
-  useEffect(() => () => useHosts.setState({ navVault: null }), []);
   useEffect(() => {
     pathNow.current = path;
   }, [path]);

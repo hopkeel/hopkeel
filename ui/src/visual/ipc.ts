@@ -568,6 +568,7 @@ const VS =
   SCENE.startsWith("link-") ||
   SCENE === "share-keys" ||
   SCENE === "hosts-team" ||
+  SCENE.startsWith("owner-") ||
   REVIEW ||
   SUMMARY ||
   DV;

@@ -20,7 +20,8 @@ type Store = {
   vault: VaultInfo | null;
   /** Every open vault, personal (role owner) first, then teams in opening order. */
   vaults: VaultSummaryDto[];
-  /** The vault the Hosts nav is in (a team section); null: the personal vault. Creates go here. */
+  /** The open vault (the vault tab's): a team vault's id, null for the personal vault. Hosts and Keychain show only
+   * its entries, and creates go here. */
   navVault: string | null;
   loadErrors: LoadErrorDto[];
   error: string | null;
@@ -113,6 +114,14 @@ export function useSameVault(vaultId: string | null | undefined): (e: { vault_id
   const teams = teamIds(vaults);
   const scope = vaultId && teams.has(vaultId) ? vaultId : undefined;
   return (e) => inVault(e, scope, teams);
+}
+
+/** A filter for the open vault's entries (Hosts, Keychain): one vault in view. */
+export function useInView(): (e: { vault_id: string }) => boolean {
+  const nav = useHosts((s) => s.navVault);
+  const vaults = useHosts((s) => s.vaults);
+  const teams = teamIds(vaults);
+  return (e) => inVault(e, nav, teams);
 }
 
 /** Why a create cannot go ahead now (null: it can). */

@@ -28,6 +28,12 @@ export function openVault(id: string, section: VaultSection = "overview", change
   setActive("tool:vault");
 }
 
+/** Opens vault `id` in view (the vault tab): Hosts and Keychain switch to it and creates go there. Sessions stay. */
+export function showVault(id: string) {
+  const { vaults } = useHosts.getState();
+  useHosts.setState({ navVault: vaults.some((v) => v.id === id && v.role !== "owner") ? id : null });
+}
+
 /** Personal first (the owner's vault), then team vaults in opening order (P107). */
 export const teamVaults = (vaults: readonly VaultSummaryDto[]) => vaults.filter((v) => v.role !== "owner");
 export const useTeamVaults = () => {

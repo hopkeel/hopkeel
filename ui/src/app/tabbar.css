@@ -1,0 +1,368 @@
+/* Owner R1 (boards OwnerTabs, OwnerVaultTab): the vault tab and menu, and the tabs on the left. No outlined boxes:
+   rows, chips and the search pill separate by fill, spacing and weight; only floating overlays take a shadow. */
+
+/* The vault tab: the strip's first item, a colour dot, the open vault's name and a chevron. It never collapses. */
+.vault-tab {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  flex-shrink: 0;
+  gap: 8px;
+  height: 30px;
+  margin: 0 4px 0 2px;
+  padding: 0 8px 0 10px;
+  background: transparent;
+  color: var(--text);
+  border: 0;
+  border-radius: 7px;
+  font: 600 13px var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.vault-tab:hover,
+.vault-tab[data-popup-open] {
+  background: var(--surface);
+}
+.vault-tab .icon {
+  color: var(--text-dim);
+}
+.vault-tab:focus-visible {
+  outline-offset: -2px;
+}
+/* A vault's colour (`--vault`, set inline from the device's map): the pastel as is on dark; on light, darkened so the
+   icon or dot keeps 3:1 against the ground. */
+:root {
+  --vault-mix: 100%;
+}
+:root[data-theme="light"],
+[data-term-scheme="light"] {
+  --vault-mix: 55%;
+}
+.vault-ink {
+  color: color-mix(in srgb, var(--vault) var(--vault-mix), #000);
+}
+.vdot {
+  flex-shrink: 0;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--vault) var(--vault-mix), #000);
+}
+/* The vault menu: a check, the dot, the name, and the state in words on the right. */
+.vault-menu {
+  min-width: 260px;
+}
+.vm-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  white-space: nowrap;
+}
+.vm-check {
+  display: inline-flex;
+  width: 14px;
+  color: var(--accent-text);
+}
+.vm-name {
+  flex: 1;
+}
+.vm-state {
+  margin-left: 16px;
+  color: var(--text-dim);
+  font-size: 12px;
+}
+
+/* Tabs on the left: the slot is the column the terminal gives up; the bar sits in it and, peeking, draws wider over
+   the terminal (the slot, and so the terminal, keep their size). No transition on the slot: it resizes once. */
+.lbar-slot {
+  position: relative;
+  flex-shrink: 0;
+  height: 100%;
+}
+.lbar {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 4;
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  padding: 8px 0 10px;
+  background: var(--bar);
+  font-size: 12.5px;
+  overflow: hidden;
+}
+/* The drag edge's own 5 px: no row runs under it. */
+.lbar:not([data-collapsed]):not([data-peek]) {
+  padding-right: 5px;
+}
+.lbar[data-peek] {
+  background: var(--surface);
+  box-shadow: 28px 0 56px -16px rgba(0, 0, 0, 0.65);
+}
+/* One 16 px left edge, one 16 px icon column, one text column for every row (board "Left bar spacing"). */
+.lb-vault,
+.lb-row,
+.lb-ghead,
+.lb-new {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 0 14px 0 16px;
+  background: transparent;
+  color: var(--text-dim);
+  border: 0;
+  font: 500 12.5px var(--font-ui);
+  text-align: left;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.lb-vault {
+  height: 38px;
+  margin-bottom: 4px;
+  color: var(--text);
+  font: 600 14px var(--font-head);
+}
+.lb-vault .vdot {
+  margin: 0 3.5px;
+}
+.lb-vault .vault-name {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lb-vault .icon {
+  color: var(--text-dim);
+}
+.lb-row {
+  min-height: 32px;
+}
+.lb-row:hover,
+.lb-vault:hover,
+.lb-new:hover {
+  background: var(--hover);
+}
+.lb-row[data-active] {
+  background: var(--surface);
+  color: var(--text);
+}
+.lb-row:focus-visible,
+.lb-vault:focus-visible,
+.lb-ghead:focus-visible,
+.lb-new:focus-visible {
+  outline-offset: -2px;
+}
+.lb-row > .icon,
+.lb-os,
+.lb-row > .osg,
+.lb-row > .dot {
+  flex-shrink: 0;
+  width: 16px;
+}
+.lb-os {
+  display: inline-flex;
+}
+.lb-row > .dot {
+  width: 7px;
+  margin: 0 4.5px;
+}
+.lb-srow {
+  align-items: flex-start;
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+.lb-srow > .lb-os {
+  margin-top: 1px;
+}
+.lb-text {
+  min-width: 0;
+}
+.lb-two {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+}
+.lb-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: inherit;
+}
+.lb-srow .lb-name {
+  color: var(--text);
+}
+/* The env tag in a row: its colour and weight, no outline (owner: no outlined chips). */
+.lb-name .env {
+  padding: 0;
+  border: 0;
+}
+.lb-sub {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--text-dim);
+  font-size: 11.5px;
+  font-weight: 400;
+  line-height: 16px;
+}
+.lb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 14px 10px 4px 16px;
+  color: var(--text-dim);
+  font-size: 11.5px;
+}
+.lb-sessions {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+}
+.lb-ghead {
+  height: 30px;
+  margin-top: 6px;
+  font-weight: 600;
+}
+.lb-ghead .lb-text {
+  flex: 1;
+}
+.lb-ghead .icon {
+  color: var(--text-dim);
+}
+/* The marks: shape, not only colour (A-07). ◆ needs you (amber), ○ dropped (red ring), ✓ finished and not seen. */
+.lb-mark {
+  flex-shrink: 0;
+  align-self: center;
+  display: inline-flex;
+  margin-left: auto;
+  color: var(--text-dim);
+}
+.lb-mark[data-mark="needs"] {
+  width: 7px;
+  height: 7px;
+  background: var(--warning);
+  transform: rotate(45deg);
+}
+.lb-mark[data-mark="dropped"] {
+  width: 7px;
+  height: 7px;
+  box-sizing: border-box;
+  border: 1.5px solid var(--danger);
+  border-radius: 50%;
+}
+.lb-foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 6px 8px 0 0;
+}
+.lb-new {
+  flex: 1;
+  height: 30px;
+}
+.lb-fold {
+  flex-shrink: 0;
+}
+/* The drag edge: invisible until hovered or focused. */
+.lb-grip {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  width: 5px;
+  cursor: col-resize;
+  touch-action: none;
+}
+.lb-grip:hover,
+.lb-grip:focus-visible {
+  background: var(--line);
+  outline: none;
+}
+/* Collapsed: 48 px of icons (each row keeps its name and tooltip). */
+.lbar[data-collapsed] .lb-text,
+.lbar[data-collapsed] .vault-name,
+.lbar[data-collapsed] .lb-vault > .icon,
+.lbar[data-collapsed] .lb-opts {
+  display: none;
+}
+/* Collapsed icons show every state: the A-07 badge, or the row's mark in its place when it has one. */
+.lbar[data-collapsed] .lb-srow {
+  position: relative;
+}
+.lbar[data-collapsed] .lb-mark {
+  position: absolute;
+  left: 27px;
+  top: 18px;
+}
+.lbar[data-collapsed] .lb-mark .icon {
+  width: 10px;
+  height: 10px;
+}
+.lbar[data-collapsed] .lb-srow:has(.lb-mark) .osg .dot,
+.lbar[data-collapsed] .lb-srow:has(.lb-mark) > .dot {
+  visibility: hidden;
+}
+.lbar[data-collapsed] .lb-head {
+  height: 1px;
+  margin: 10px 12px;
+  background: var(--line);
+}
+.lbar[data-collapsed] .lb-foot {
+  flex-direction: column;
+  padding: 6px 0 0;
+}
+.lbar[data-collapsed] .lb-new {
+  justify-content: center;
+  padding: 0;
+}
+.lbar[data-collapsed] .lb-srow {
+  padding-bottom: 6px;
+}
+
+/* Two classes, so the vault colour wins over the row's and the OS mark's own colour. */
+.osg.vault-ink,
+.lb-ghead.vault-ink,
+.lb-os.vault-ink {
+  color: color-mix(in srgb, var(--vault) var(--vault-mix), #000);
+}
+
+/* Left mode's title bar: the mark in the bar's icon column, the search centred over the terminal area. */
+.titlebar[data-lead] {
+  align-items: center;
+  padding-left: 0;
+}
+.titlebar[data-lead] > .mark {
+  justify-content: flex-start;
+  width: var(--lead);
+  padding-left: 15px;
+  box-sizing: border-box;
+}
+.bar-centre {
+  position: absolute;
+  inset: 0 0 0 var(--lead);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 260px;
+  pointer-events: none;
+}
+.bar-centre > .cmd-pill {
+  width: 100%;
+  max-width: 440px;
+  min-width: 0;
+  height: 30px;
+  padding: 0 12px;
+  background: var(--surface);
+  border-color: transparent;
+  border-radius: 8px;
+  pointer-events: auto;
+}
+.bar-centre > .cmd-pill kbd {
+  border-color: transparent;
+}
+.titlebar[data-lead] > .bar-actions,
+.titlebar[data-lead] > .wc-group {
+  position: relative;
+  z-index: 1;
+}

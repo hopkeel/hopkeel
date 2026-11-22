@@ -1,4 +1,4 @@
-import type { ReactNode } from "react";
+import type { CSSProperties, ReactNode } from "react";
 import { hasTab, useSessions } from "../state/sessions";
 import { toggleRail, useRailShown, useUi } from "../state/ui";
 import { Bell } from "../features/notify/Bell";
@@ -11,9 +11,24 @@ import { Icon, IconButton } from "./icons";
  * The window's own frame: mark, `children` (the tabs), `right` (search, bell, views, rail), then the window buttons.
  * A bare data-tauri-drag-region only drags on direct hits, so empty areas carry it and controls stay clickable.
  */
-export function TitleBar({ children, right }: { children?: ReactNode; right?: ReactNode }) {
+export function TitleBar({
+  children,
+  right,
+  lead,
+}: {
+  children?: ReactNode;
+  right?: ReactNode;
+  /** Tabs on the left: the bar's width; the mark sits in its icon column and the search centres over the rest. */
+  lead?: number;
+}) {
   return (
-    <header className="titlebar" data-tauri-drag-region data-mac={IS_MAC || undefined}>
+    <header
+      className="titlebar"
+      data-tauri-drag-region
+      data-mac={IS_MAC || undefined}
+      data-lead={lead !== undefined || undefined}
+      style={lead !== undefined ? ({ "--lead": `${lead}px` } as CSSProperties) : undefined}
+    >
       <span className="mark" data-tauri-drag-region="deep">
         <svg width="18" height="18" viewBox="0 0 20 20" role="img" aria-label="Hopkeel">
           <path d="M3 15 L10 9 L17 5" fill="none" stroke="var(--accent)" strokeWidth="1.6" strokeLinecap="round" />
@@ -34,8 +49,25 @@ export function TitleBar({ children, right }: { children?: ReactNode; right?: Re
   );
 }
 
-/** Right side of the bar: the palette pill, the notification bell, and the views and rail toggles. */
-export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
+/** The palette pill: "Search or connect" with its key. */
+export function SearchPill({ onOpenPalette }: { onOpenPalette?: () => void }) {
+  return (
+    <button
+      className="cmd-pill"
+      aria-label="Search or connect"
+      aria-keyshortcuts={IS_MAC ? "Meta+K" : "Control+K"}
+      onClick={onOpenPalette}
+    >
+      <Icon name="search" />
+      Search or connect
+      <kbd>{IS_MAC ? "⌘K" : "Ctrl+K"}</kbd>
+    </button>
+  );
+}
+
+/** Right side of the bar: the palette pill (tabs on top; on the left it is centred, outside), the notification bell,
+ * and the views and rail toggles. */
+export function BarActions({ onOpenPalette, pill = true }: { onOpenPalette?: () => void; pill?: boolean }) {
   const railOpen = useRailShown();
   const editorOpen = useUi((s) => s.editor !== null);
   const active = useUi((s) => s.active);
@@ -44,16 +76,7 @@ export function BarActions({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const ctx = useSideCtx(active);
   return (
     <>
-      <button
-        className="cmd-pill"
-        aria-label="Search or connect"
-        aria-keyshortcuts={IS_MAC ? "Meta+K" : "Control+K"}
-        onClick={onOpenPalette}
-      >
-        <Icon name="search" />
-        Search or connect
-        <kbd>{IS_MAC ? "⌘K" : "Ctrl+K"}</kbd>
-      </button>
+      {pill && <SearchPill onOpenPalette={onOpenPalette} />}
       <Bell />
       <IconButton
         icon="panelSplit"

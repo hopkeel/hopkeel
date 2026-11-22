@@ -261,6 +261,21 @@ const SCENES: [string, number, number, string?][] = [
   ["signing-badge", 1400, 820, "pointer:.ht-unv"],
   ["signing-route", 1400, 820, "pointer:.tab-wrap[data-active=true] [role=tab]"],
   ["signing-security", 1400, 820],
+  // Owner R1 (OwnerTabs, OwnerVaultTab): the vault tab with Hosts and Keychain fixed beside it, its menu; the left bar
+  // expanded, grouped by vault, collapsed and peeking; Settings › Appearance › Tabs; the strip's menu; the Keychain.
+  ...[
+    "owner-top",
+    "owner-vault-menu",
+    "owner-left",
+    "owner-left-grouped",
+    "owner-left-collapsed",
+    "owner-settings-tabs",
+    "owner-strip-menu",
+    "owner-keychain",
+  ].map((s): [string, number, number] => [s, 1400, 820]),
+  ["owner-left-peek", 1400, 820, "pointer:.lbar"],
+  ["owner-top", 900, 700],
+  ["owner-left", 1024, 700],
 ];
 
 /** Scenes that hold a frame mid-transition: no wait for motion to end, and FRACTIONAL is exempt (it binds at rest). */
