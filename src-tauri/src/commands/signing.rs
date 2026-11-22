@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use hopkeel_core::change::summary::bounded;
-use hopkeel_core::change::waiting::{waiting_hosts, Waiting, WaitingSet};
+use hopkeel_core::change::waiting::{waiting_hosts, words, Part, Waiting, WaitingSet};
 use hopkeel_core::change::Signer;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::policy::Policy;
@@ -137,20 +137,27 @@ fn lead(w: &Waiting) -> String {
     }
 }
 
-/// "Unverified change waiting" tooltip text for a host: the oldest waiting change that touches it,
-/// and how many more do.
+/// "Unverified change waiting" tooltip text for a host: what all its waiting changes do, most
+/// important first (I-A: a later change's security-relevant part is never pushed out by an
+/// earlier one), under the lead they share, and how many there are.
 pub fn badge_of(ws: &[&Waiting], vault: &str) -> Option<Badge> {
     let w = ws.first()?;
+    let first = lead(w);
+    let lead = if ws.iter().all(|x| lead(x) == first) {
+        first
+    } else {
+        "Newer versions wait for review".to_owned()
+    };
+    let parts: Vec<Part> = ws.iter().flat_map(|x| x.parts.iter().cloned()).collect();
     let more = match ws.len() - 1 {
         0 => String::new(),
-        1 => " 1 more change to this host waits too.".to_owned(),
-        n => format!(" {n} more changes to this host wait too."),
+        1 => " 2 changes to this host wait.".to_owned(),
+        n => format!(" {} changes to this host wait.", n + 1),
     };
     Some(Badge {
         text: format!(
-            "{}: {}. Hopkeel keeps using the trusted version.{more} Review in {} › Changes.",
-            lead(w),
-            w.text,
+            "{lead}: {}. Hopkeel keeps using the trusted version.{more} Review in {} › Changes.",
+            words(&parts),
             bounded(vault, 60)
         ),
         waiting: u32::try_from(ws.len()).unwrap_or(u32::MAX),
@@ -270,17 +277,24 @@ impl AppState {
             {
                 continue;
             }
-            let Ok(set) = GitStore::open(&path).and_then(|st| waiting_hosts(&st, &trust)) else {
+            // A read that fails is tried once more, then not kept (the next list tries again).
+            let read = || GitStore::open(&path).and_then(|st| waiting_hosts(&st, &trust));
+            let Ok(set) = read().or_else(|_| read()) else {
                 continue;
+            };
+            #[cfg(test)]
+            let set = WaitingSet {
+                partial: set.partial || self.hooks.partial_badges.load(Ordering::SeqCst),
+                ..set
             };
             let b = Arc::new(by_host(&set, &key.name));
             #[cfg(test)]
             if let Some(f) = guard(&self.hooks.before_keep_badges).clone() {
                 f();
             }
-            if !set.partial {
-                self.badges.keep(generation, id, (key, b.clone()));
-            }
+            // A partial read (one change that can't be read) is kept too: rereading can't help
+            // until the key moves (a new fetch, head or acceptance), and every list would redo it.
+            self.badges.keep(generation, id, (key, b.clone()));
             out.insert(id, b);
         }
         out
@@ -332,12 +346,15 @@ impl AppState {
                     // accepted; a history that can't be read names no one.
                     let policy = GitStore::open(&path)
                         .ok()
-                        .and_then(|st| TeamView::new(&st, &t).team_policy(&st).ok().flatten())
-                        .unwrap_or_default();
+                        .and_then(|st| TeamView::new(&st, &t).team_policy(&st).ok().flatten());
                     TrustedAdminsDto {
                         vault_id: id.to_string(),
                         vault: bounded(&name, 60),
-                        admins: admins_text(&policy, &t.admins, me),
+                        admins: match policy {
+                            Some(p) => admins_text(&p, &t.admins, me),
+                            // M-C: never "N devices no longer listed" for a policy unread.
+                            None => "couldn't be read".to_owned(),
+                        },
                     }
                 })
                 .collect(),
@@ -447,6 +464,7 @@ mod lead_tests {
             change: Some(ChangeId("0".repeat(40))),
             reason: Some(reason),
             refused: refused.map(str::to_owned),
+            parts: vec![(0, "address set to 10.20.1.50".into())],
             text: "address set to 10.20.1.50".into(),
         }
     }

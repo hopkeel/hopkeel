@@ -1644,10 +1644,7 @@ mod tests {
         let _ = sync(&s, &vid).await;
         let db = badges(&s).into_iter().find(|x| x.0 == "db").unwrap();
         assert_eq!(db.2, 2);
-        assert!(db
-            .1
-            .unwrap()
-            .contains("1 more change to this host waits too."));
+        assert!(db.1.unwrap().contains("2 changes to this host wait."));
         s.accept_change_flow(emitter(), &vid, &u).await.unwrap();
         s.accept_change_flow(emitter(), &vid, &u2).await.unwrap();
         assert!(
@@ -1728,6 +1725,107 @@ mod tests {
         let l = s.list_changes(&p, false).unwrap();
         assert_eq!((l.waiting, l.changes[0].id.as_str()), (1, u.as_str()));
         assert!(!s.change_diff(&p, &u).unwrap().files.is_empty());
+    }
+
+    /// I-A: a harmless change first, then an evil one: the badge words both, the security-
+    /// relevant part first, never only the oldest.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_later_security_change_is_never_pushed_out_of_the_badge() {
+        let (_r, _d, s, vid, url) = setup().await;
+        let _c1 = outside(&url, "label = \"db\"", "label = \"db2\"");
+        let _c2 = outside(&url, "db.example.com", "evil.example.com");
+        let _ = sync(&s, &vid).await;
+        let db = s
+            .list_hosts()
+            .unwrap()
+            .into_iter()
+            .find(|h| h.label == "db")
+            .unwrap();
+        assert_eq!(
+            db.unverified_change.as_deref(),
+            Some(
+                "A newer version, not signed by a member: address set to “evil.example.com”, \
+                 label changed. Hopkeel keeps using the trusted version. 2 changes to this host \
+                 wait. Review in Platform team › Changes."
+            )
+        );
+    }
+
+    /// I-C: a partial read (one change that can't be read) is kept under its key, so the next
+    /// list doesn't read everything again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_partial_read_is_kept_under_its_key() {
+        use std::sync::atomic::Ordering;
+        let (_r, _d, s, vid, url) = setup().await;
+        let id = parse_id(&vid).unwrap();
+        let _ = outside(&url, "db.example.com", "evil.example.com");
+        let _ = sync(&s, &vid).await;
+        s.hooks.partial_badges.store(true, Ordering::SeqCst);
+        let _ = s.list_hosts().unwrap();
+        s.hooks.partial_badges.store(false, Ordering::SeqCst);
+        assert!(guard(&s.badges.map).get(&id).is_some(), "kept");
+    }
+
+    /// I-D: the trusted admins are named as the team's head names them. An accepted outside
+    /// change that moves this device under "Mallory" never makes Settings read "Mallory".
+    #[tokio::test(flavor = "multi_thread")]
+    async fn trusted_admins_are_named_by_the_team_head() {
+        let (_r, _d, s, vid, url) = setup().await;
+        let id = parse_id(&vid).unwrap();
+        let (me, path) = s
+            .with(|u| {
+                let o = u.vaults.get(id).unwrap();
+                let me = u.keys.person().to_string();
+                let st = o.vault.store().unwrap();
+                let head = st.head()?.unwrap();
+                let path = st
+                    .list_at(&head)?
+                    .into_iter()
+                    .find(|p| {
+                        p.starts_with(".hopkeel/members/")
+                            && String::from_utf8(st.read_at(&head, p).unwrap().unwrap())
+                                .unwrap()
+                                .contains(&me)
+                    })
+                    .unwrap();
+                Ok((me, path))
+            })
+            .unwrap();
+        assert_eq!(s.commit_signing().unwrap().vaults[0].admins, "You");
+        // Another person ("Mallory", a new id) now holds this device's key.
+        let d = tempfile::tempdir().unwrap();
+        let c = d.path().join("c");
+        git(d.path(), &["clone", "-q", &url, c.to_str().unwrap()]);
+        let t = std::fs::read_to_string(c.join(&path)).unwrap();
+        let name_line = t
+            .lines()
+            .find(|l| l.starts_with("name = "))
+            .unwrap()
+            .to_owned();
+        let t = t
+            .replace(&me, &EntityId::new().to_string())
+            .replace(&name_line, "name = \"Mallory\"");
+        std::fs::write(c.join(&path), t).unwrap();
+        let who = ["-c", "user.name=web", "-c", "user.email=web@example.com"];
+        git(&c, &[&who[..], &["commit", "-qam", "web edit"]].concat());
+        git(&c, &["push", "-q", "origin", "HEAD:main"]);
+        let u = git(&c, &["rev-parse", "HEAD"]);
+        let _ = sync(&s, &vid).await;
+        s.accept_change_flow(emitter(), &vid, &u).await.unwrap();
+        let local = s
+            .with(|u| {
+                Ok(u.vaults
+                    .get(id)
+                    .unwrap()
+                    .vault
+                    .policy()
+                    .members
+                    .iter()
+                    .any(|m| m.name == "Mallory"))
+            })
+            .unwrap();
+        assert!(local, "this device's own copy now says Mallory");
+        assert_eq!(s.commit_signing().unwrap().vaults[0].admins, "You");
     }
 
     #[test]

@@ -6,6 +6,7 @@ import { errText, useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { Confirm, Modal } from "../hosts/common";
 import { SignIn, signInGap, toAuth, type SignInValue } from "./SignIn";
+import { forgetReview } from "./sync";
 
 function Card({
   title,
@@ -278,6 +279,7 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
           onConfirm={async () => {
             try {
               await commands.removeVault(id);
+              forgetReview(id);
             } catch (e) {
               return errText(e);
             }

@@ -21,7 +21,7 @@ import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { useNotices } from "../notify/store";
-import { onSyncEvent, runSyncNow, useSync } from "./sync";
+import { forgetReview, onSyncEvent, runSyncNow, useSync } from "./sync";
 import { pushSyncSettings, setSyncSettings, useSyncSettings } from "./syncSettings";
 
 const team = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
@@ -270,4 +270,12 @@ it("host badges reload when what waits for review may have changed, though nothi
   // Another vault keeps its own token.
   onSyncEvent(ev({ vault_id: "t2", review: "b" }));
   expect(list).toHaveBeenCalledTimes(3);
+  // A lock drops every token: the same token after an unlock reloads.
+  useUi.setState((s) => ({ locks: s.locks + 1 }));
+  onSyncEvent(ev({ state: { type: "WaitingForReview", unverified: 2 }, review: "b" }));
+  expect(list).toHaveBeenCalledTimes(4);
+  // A removed vault forgets its token.
+  forgetReview("t1");
+  onSyncEvent(ev({ state: { type: "WaitingForReview", unverified: 2 }, review: "b" }));
+  expect(list).toHaveBeenCalledTimes(5);
 });

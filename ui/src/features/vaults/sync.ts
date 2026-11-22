@@ -3,6 +3,7 @@ import { create } from "zustand";
 import { listen } from "@tauri-apps/api/event";
 import { commands, SYNC_EVENT, type SyncEvent, type SyncStateDto } from "../../bindings";
 import { errText, useHosts } from "../../state/hosts";
+import { useUi } from "../../state/ui";
 import { openDeepLink } from "../notify/deepLink";
 import { openResolve } from "./conflicts/store";
 import { brief, notify, useNotices } from "../notify/store";
@@ -59,6 +60,13 @@ const MAX_GROUP_NOTICES = 5;
 
 /** Each vault's review token from its last round (see `SyncEvent.review`). */
 const reviewSeen = new Map<string, string>();
+/** The lock count `reviewSeen` was filled under: a lock drops every token (M-F). */
+let reviewLocks = -1;
+
+/** A removed vault's token goes with it, so a vault added back with the same id reloads. */
+export function forgetReview(id: string) {
+  reviewSeen.delete(id);
+}
 
 /** Footer state, then the notices each round raises: one keyed action item per vault for review, conflicts and sign-in
  * (a repeated round never stacks a second), one notice per distinct error, and a notice for applied changes. Offline
@@ -68,6 +76,11 @@ export function onSyncEvent(ev: SyncEvent) {
   const name = useHosts.getState().vaults.find((v) => v.id === id)?.name ?? "the vault";
   // Host badges follow what waits for review (M3Signing): reload hosts only when the vault's review token moves (the
   // last fetch, the trusted head or this device's acceptances changed), as well as after applied changes.
+  const locks = useUi.getState().locks;
+  if (locks !== reviewLocks) {
+    reviewSeen.clear();
+    reviewLocks = locks;
+  }
   const reviewMoved = reviewSeen.get(id) !== ev.review;
   reviewSeen.set(id, ev.review);
   useHosts.setState((s) => ({

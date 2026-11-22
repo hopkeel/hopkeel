@@ -618,6 +618,8 @@ pub mod test_support {
         pub fail_reseal: std::sync::atomic::AtomicBool,
         /// When set, host badges are read as if the repo couldn't be read (nothing is kept).
         pub fail_badges: std::sync::atomic::AtomicBool,
+        /// When set, host badges are read as partial (a change that couldn't be read).
+        pub partial_badges: std::sync::atomic::AtomicBool,
         /// Runs after host badges are read, just before they are kept.
         pub before_keep_badges: Mutex<Option<std::sync::Arc<dyn Fn() + Send + Sync>>>,
         /// Runs just before a team vault's round pushes (after its fetch and apply).

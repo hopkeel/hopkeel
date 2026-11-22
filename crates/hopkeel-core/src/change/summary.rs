@@ -484,10 +484,36 @@ fn fields(
 
 /// Text from a vault file shown to a person: no control or invisible formatting characters
 /// (Unicode Cc / Cf: bidi overrides, zero-width marks), which could reorder or hide what's around.
+/// Line and paragraph separators go too, and a run of combining marks is cut to [`MARKS`] (a
+/// stack of them draws over the text around it).
 pub fn clean(s: &str) -> String {
-    s.chars()
-        .filter(|c| !c.is_control() && !is_format(*c))
-        .collect()
+    let mut out = String::with_capacity(s.len());
+    let mut marks = 0;
+    for c in s.chars() {
+        if c.is_control() || is_format(c) || matches!(c, '\u{2028}' | '\u{2029}') {
+            continue;
+        }
+        if is_combining(c) {
+            marks += 1;
+            if marks > MARKS {
+                continue;
+            }
+        } else {
+            marks = 0;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// The most combining marks kept on one character.
+const MARKS: usize = 2;
+
+/// The main combining-mark blocks.
+fn is_combining(c: char) -> bool {
+    matches!(c as u32,
+        0x300..=0x36F | 0x483..=0x489 | 0x591..=0x5BD | 0x610..=0x61A | 0x64B..=0x65F
+        | 0x1AB0..=0x1AFF | 0x1DC0..=0x1DFF | 0x20D0..=0x20FF | 0xFE20..=0xFE2F)
 }
 
 /// Unicode general category Cf.
@@ -735,6 +761,13 @@ mod tests {
             ),
             "body changed (1 line)"
         );
+    }
+
+    #[test]
+    fn clean_drops_invisible_and_separators_and_cuts_mark_stacks() {
+        assert_eq!(clean("a\u{202E}b\u{200B}c\u{2028}d\u{2029}e\n"), "abcde");
+        let zalgo = format!("x{}y", "\u{301}".repeat(50));
+        assert_eq!(clean(&zalgo), "x\u{301}\u{301}y");
     }
 
     #[test]
