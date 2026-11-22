@@ -69,10 +69,14 @@ export const commands = {
 	/**  Cut / Copy / Paste's Copy: duplicates `hosts` and `folders` into `target` as one commit. */
 	copyEntries: (vaultId: string, hosts: string[], folders: string[][], target: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("copy_entries", { vaultId, hosts, folders, target }, options),
 	/**
-	 *  Copies or moves `hosts` and `folders` from vault `from` into `target` in vault `to`, or
-	 *  previews it; see `AppState::copy_to_vault`.
+	 *  Copies or moves hosts and folders between vaults, or previews it; see
+	 *  `AppState::copy_to_vault`.
 	 */
-	copyToVault: (from: string, hosts: string[], folders: string[][], to: string, target: string[], mode: CopyMode, options?: InvokeOptions) => __TAURI_INVOKE<CopyToVaultDto>("copy_to_vault", { from, hosts, folders, to, target, mode }, options),
+	copyToVault: (form: CopyToVaultForm, mode: CopyMode, options?: InvokeOptions) => __TAURI_INVOKE<CopyToVaultDto>("copy_to_vault", { form, mode }, options),
+	/**  A move between vaults that started and did not finish, if any; `clear` forgets it. */
+	pendingMove: (clear: boolean, options?: InvokeOptions) => __TAURI_INVOKE<PendingMoveDto | null>("pending_move", { clear }, options),
+	/**  Whether this device may add hosts to a folder of a vault (the picker's greyed folders). */
+	checkWriteInto: (vaultId: string, path: string[], options?: InvokeOptions) => __TAURI_INVOKE<null>("check_write_into", { vaultId, path }, options),
 	getFolderSettings: (vaultId: string, folder: string[], options?: InvokeOptions) => __TAURI_INVOKE<FolderSettingsForm>("get_folder_settings", { vaultId, folder }, options),
 	saveFolderSettings: (vaultId: string, folder: string[], form: FolderSettingsForm, options?: InvokeOptions) => __TAURI_INVOKE<null>("save_folder_settings", { vaultId, folder, form }, options),
 	listIdentities: (options?: InvokeOptions) => __TAURI_INVOKE<IdentitySummary[]>("list_identities", undefined, options),
@@ -609,15 +613,33 @@ export type CopyMode = "preview_copy" | "preview_move" | "copy" | "move";
 /**  A copy or move between vaults, or its preview: counts and labels only, never a value. */
 export type CopyToVaultDto = {
 	hosts: number,
-	/**  Identities copied anew (an equivalent one already in the target is reused); `keys` likewise. */
+	/**  Identities copied anew (anything carrying a secret is always copied). */
 	identities: number,
 	keys: number,
 	/**  Saved secrets sealed anew for the target vault's readers. */
 	secrets: number,
-	/**  What was left out, e.g. "jump host bastion-eu". */
-	not_copied: string[],
+	not_copied: NotCopiedDto[],
+	/**  What the target already had and the copies use: "identity ops-agent". */
+	reused: string[],
+	readers: FolderReadersDto[],
+	/**  A move: identities and keys copied but kept in the source, still used there. */
+	still_used: string[],
 	/**  A move whose copy landed but whose originals stayed: why, naming both vaults. */
 	kept: string | null,
+};
+
+/**  What `copy_to_vault` copies or moves, from vault `from` into folder `target` of vault `to`. */
+export type CopyToVaultForm = {
+	from: string,
+	hosts: string[],
+	folders: string[][],
+	/**
+	 *  Hosts copied along and never removed, e.g. a jump host the selection uses ("Also copy
+	 *  bastion-eu").
+	 */
+	also_copy: string[],
+	to: string,
+	target: string[],
 };
 
 /**  What the UI opens for the pending link. */
@@ -805,6 +827,12 @@ export type FirstUseDto = {
 	commits: number,
 	hosts: number,
 	secrets: number,
+};
+
+/**  Who will be able to read what lands in `folder`. */
+export type FolderReadersDto = {
+	folder: string[],
+	people: string[],
 };
 
 export type FolderSettingsForm = {
@@ -1237,6 +1265,20 @@ export type NewKeyForm = {
 	passphrase: string | null,
 };
 
+/**  Something a copy between vaults leaves out or changes. */
+export type NotCopiedDto = 
+/**  A jump host outside the selection: offer "Also copy <label>". */
+{ kind: "JumpHost"; id: string; label: string } | 
+/**
+ *  `different_key`: the target knows another key for it; else the copy is out of a team
+ *  vault, whose host keys this device never trusts from a copy.
+ */
+{ kind: "KnownHost"; host: string; port: number; different_key: boolean } | 
+/**  Settings the copies inherited from this folder, outside the selection. */
+{ kind: "InheritedSettings"; folder: string[] } | 
+/**  A tunnel that started with its host; the copy does not. */
+{ kind: "AutoStart"; tunnel: string };
+
 /**  Probed from the remote host: untrusted text, already filtered and capped by the core. */
 export type OsInfoDto = {
 	id: string,
@@ -1294,6 +1336,20 @@ export type PairingStatusDto = { state: "waiting" } |
 export type ParentDto = {
 	short: string,
 	trusted: boolean,
+};
+
+/**
+ *  A move between vaults that started and did not finish (the app quit or crashed between the
+ *  copy and removing the originals, or removing them failed): offered at the next unlock so
+ *  duplicates can be cleaned up. Device-local, ids and names only.
+ */
+export type PendingMoveDto = {
+	from: string,
+	from_name: string,
+	to: string,
+	to_name: string,
+	hosts: string[],
+	folders: string[][],
 };
 
 /**  Mirrors the core `PinSource`. */

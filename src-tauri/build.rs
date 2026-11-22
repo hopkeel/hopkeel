@@ -39,6 +39,8 @@ const COMMANDS: &[&str] = &[
     "delete_folder",
     "copy_entries",
     "copy_to_vault",
+    "pending_move",
+    "check_write_into",
     "get_folder_settings",
     "save_folder_settings",
     "list_identities",
