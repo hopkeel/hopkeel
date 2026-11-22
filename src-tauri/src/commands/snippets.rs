@@ -75,18 +75,21 @@ impl AppState {
                 .vault(vid)?
                 .snippet(id)
                 .is_none_or(|s| s.body != form.body);
+            // The hosts running it before this save, for carrying their approvals to the new body.
+            let running = super::run_on_connect::running(u.vaults.vault(vid)?, id);
             u.vaults.vault_mut(vid)?.put_snippet(Snippet {
                 id,
                 slug: String::new(),
                 label,
                 body: form.body,
             })?;
-            Ok((vid, id, wrote))
-        })
-        .and_then(|(vid, id, wrote)| {
-            // This device wrote this body: Run on connect running it is approved here.
+            // Under this same lock: a host approved with the old body is approved with the new.
             if wrote {
-                self.approve_saved(vid, super::run_on_connect::Saved::Snippet(id))?;
+                super::run_on_connect::snippet_saved(
+                    &self.paths.trust,
+                    u.vaults.vault(vid)?,
+                    &running,
+                )?;
             }
             Ok(id.to_string())
         })

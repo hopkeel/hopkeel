@@ -1,5 +1,6 @@
 import { useEffect, useId } from "react";
 import { useShallow } from "zustand/react/shallow";
+import { visible } from "../../app/remoteText";
 import { useSnippets } from "../../state/snippets";
 import { InheritRow, levelName, type Inherited, type Level } from "./common";
 
@@ -34,6 +35,7 @@ export function RunOnConnectRow({
   const inherited = inh && { value: label(inh.value), from: inh.from };
   const own = value.startup_snippet !== null || !!value.no_startup_snippet;
   const choice = value.no_startup_snippet ? NONE : (value.startup_snippet ?? "");
+  const chosen = value.no_startup_snippet ? undefined : snippets.find((s) => s.id === value.startup_snippet);
   return (
     <InheritRow
       label="Run on connect"
@@ -63,6 +65,13 @@ export function RunOnConnectRow({
       <p id={hint} className="hint dim small">
         Runs once after the shell opens. A snippet with blanks asks first.
       </p>
+      {/* Choosing a snippet approves it on this device (Task 20 review N4): what it types is shown first,
+          blanks as written, control and invisible characters made visible. */}
+      {chosen && (
+        <pre className="roc-body" aria-label="Command that runs">
+          {visible(chosen.body)}
+        </pre>
+      )}
     </InheritRow>
   );
 }

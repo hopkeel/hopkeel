@@ -997,36 +997,6 @@ impl AppState {
     }
 
     pub fn save_host(&self, form: HostForm) -> Result<String> {
-        use super::run_on_connect::Saved;
-        let host = opt_id(form.id.clone())?;
-        // Approved here before this save: this device's own edit (an address, a label) keeps it.
-        let was = host.and_then(|h| self.with(|u| Ok(self.approved_key(u, h))).ok().flatten());
-        // Setting the pointer approves; saving the editor with it unchanged (a rename) doesn't.
-        let before = host.and_then(|h| {
-            self.with(|u| Ok(u.vaults.find_host(h)?.and_then(|(_, h)| h.startup_snippet)))
-                .ok()
-                .flatten()
-        });
-        let sets = form.startup_snippet.is_some()
-            && opt_id(form.startup_snippet.clone()).ok().flatten() != before;
-        let id = self.save_host_now(form)?;
-        let hid = parse_id(&id)?;
-        let vid = self.with(|u| {
-            u.vaults
-                .find_host(hid)?
-                .map(|(v, _)| v)
-                .ok_or_else(|| AppError::not_found("host"))
-        })?;
-        if sets {
-            self.approve_saved(vid, Saved::Host(hid))?;
-        }
-        if was.is_some() {
-            self.approve_saved(vid, Saved::This(hid))?;
-        }
-        Ok(id)
-    }
-
-    fn save_host_now(&self, form: HostForm) -> Result<String> {
         let id = opt_id(form.id)?;
         let vault_id = form.vault_id;
         let identity = opt_id(form.identity)?;
@@ -1059,6 +1029,12 @@ impl AppState {
             check_refs(u.vaults.vault(vid)?, identity, &jump, startup_snippet)?;
             let id = id.unwrap_or_else(EntityId::new);
             let old = u.vaults.vault(vid)?.host(id);
+            // Run on connect before this save, and whether the form sets the host's own pointer to
+            // something new (approved here); a rename with it unchanged sets nothing.
+            let run_before =
+                old.and_then(|_| super::run_on_connect::before(u.vaults.vault(vid).ok()?, id));
+            let sets =
+                startup_snippet.is_some() && startup_snippet != old.and_then(|h| h.startup_snippet);
             // The form never carries the one-time-code config; it has its own commands.
             let totp = old.and_then(|h| h.totp.clone());
             let old_proxy = old.and_then(|h| h.proxy.clone());
@@ -1098,6 +1074,14 @@ impl AppState {
                     }
                     Ok(())
                 },
+            )?;
+            // Still under this lock: approvals come from exactly what was just written.
+            super::run_on_connect::host_saved(
+                &self.paths.trust,
+                u.vaults.vault(vid)?,
+                id,
+                run_before.as_ref(),
+                sets,
             )?;
             Ok(id.to_string())
         })
@@ -1532,13 +1516,18 @@ impl AppState {
                     Ok(())
                 },
             )?;
+            // This device set the folder's pointer: the hosts it reaches now are approved here,
+            // under this same lock.
+            if let (true, Some(sid)) = (sets, startup_snippet) {
+                super::run_on_connect::folder_saved(
+                    &self.paths.trust,
+                    u.vaults.vault(vid)?,
+                    &path,
+                    sid,
+                )?;
+            }
             Ok(())
-        })?;
-        if sets {
-            // This device set the folder's pointer: the hosts it reaches are approved here.
-            self.approve_saved(vid, super::run_on_connect::Saved::Folder(&path))?;
-        }
-        Ok(())
+        })
     }
 
     /// The sealed value of variable `name` that `owner` sets itself, for `copy_env_value` (P100: it stays in Rust).

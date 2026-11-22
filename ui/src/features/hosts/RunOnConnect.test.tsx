@@ -57,3 +57,18 @@ it("Run on connect: shows the inherited snippet, offers None and this vault's sn
   await userEvent.selectOptions(select, "Inherit: Load GPU env (from gpu)");
   expect(onChange).toHaveBeenLastCalledWith({ startup_snippet: null, no_startup_snippet: false });
 });
+
+it("a chosen snippet shows its body under the row before saving, invisible characters made visible", () => {
+  useSnippets.setState({
+    snippets: [{ id: "s9", vault_id: "v1", label: "Tricky", body: "echo {{who}}‮ hi\n" }],
+  });
+  render(
+    <RunOnConnectRow
+      vaultId="v1"
+      value={{ startup_snippet: "s9", no_startup_snippet: false }}
+      chain={[]}
+      onChange={() => {}}
+    />,
+  );
+  expect(screen.getByLabelText("Command that runs")).toHaveTextContent("echo {{who}}\\u202e hi");
+});

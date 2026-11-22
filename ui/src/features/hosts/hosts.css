@@ -1099,3 +1099,17 @@ textarea {
 .cm-done > span {
   flex: 1;
 }
+
+/* Run on connect: the chosen snippet's command under its row (Task 20 review N4). A fill, not a box. */
+.roc-body {
+  max-height: 120px;
+  margin: 6px 0 0;
+  padding: 6px 8px;
+  overflow: auto;
+  background: color-mix(in srgb, var(--text) 6%, var(--surface));
+  border-radius: 6px;
+  color: var(--text);
+  font: 12px var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
