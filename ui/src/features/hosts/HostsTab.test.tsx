@@ -520,6 +520,34 @@ it("Rename (menu or F2) renames the folder in place; Esc cancels", async () => {
   await waitFor(() => expect(commands.renameFolder).toHaveBeenCalledWith("v1", ["staging"], "stage"));
 });
 
+it.each([
+  ["a right-click", () => fireEvent.contextMenu(tree("staging"))],
+  ["Shift+F10", () => press(tree("staging"), "{Shift>}{F10}{/Shift}")],
+])("Rename from the menu opened by %s stays open and focused after the menu closes", async (_, open) => {
+  vi.mocked(commands.renameFolder).mockClear();
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  // Selected, so the folder row is the tree's tab stop: the menu's close would focus it.
+  await userEvent.click(tree("staging"));
+  await open();
+  // shortcut: jsdom's event timing makes Base UI skip its return focus here, so this pins the flow (open, focused,
+  // Enter, Esc) but not the steal itself; the browser check is ItemMenu's `focusLeft` (owner-fixes-1, bug 1).
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  // The menu's close must not hand focus back to the folder row: that blur would end the edit at once.
+  const input = screen.getByRole("textbox", { name: "Folder name" });
+  await waitFor(() => expect(input).toHaveFocus());
+  await userEvent.keyboard("{Escape}");
+  expect(input).not.toBeInTheDocument();
+  expect(tree("staging")).toHaveFocus();
+  fireEvent.contextMenu(tree("staging"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "Rename" }));
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await waitFor(() => expect(screen.getByRole("textbox", { name: "Folder name" })).toHaveFocus());
+  await userEvent.keyboard("{Control>}a{/Control}stage{Enter}");
+  await waitFor(() => expect(commands.renameFolder).toHaveBeenCalledWith("v1", ["staging"], "stage"));
+});
+
 it("Delete… (menu or Del) asks first, then deletes the folder", async () => {
   vi.mocked(commands.deleteFolder).mockClear();
   render(<HostsTab onOpenTool={() => {}} />);

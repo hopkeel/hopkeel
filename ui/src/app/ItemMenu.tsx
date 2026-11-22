@@ -33,6 +33,11 @@ export type MenuItem = {
 /** Where the open menu is anchored: the pointer (a right-click) or the focused element (Shift+F10, the Menu key). */
 type At = { x: number; y: number; el: HTMLElement | null; byKey: boolean };
 const asEl = (t: EventTarget | null) => (t instanceof HTMLElement ? t : null);
+/** Focus sits on an element outside the closing menu's popup (an item put it there), not on the page body. */
+const focusLeft = (popup: HTMLElement | null) => {
+  const a = document.activeElement;
+  return a instanceof HTMLElement && a !== document.body && !popup?.contains(a);
+};
 /** A key event as both React and the DOM give it (a terminal's key handler gets the DOM's). */
 type Mods = "shiftKey" | "ctrlKey" | "altKey" | "metaKey";
 type MenuKeyEvent = Pick<KeyboardEvent<Element>, "key" | Mods | "preventDefault"> & {
@@ -235,9 +240,14 @@ export function ItemMenu({
               ref={popup}
               className={popupClass ? `${v.popup} ${popupClass}` : v.popup}
               aria-label={label ? undefined : menuLabel}
-              // Back to the trigger, else to the row the menu opened on, unless another menu replaced it.
+              // Back to the trigger, else to the row the menu opened on, unless another menu replaced it or an item
+              // already moved focus out of the menu (an inline rename field): taking it back would blur and end that.
               finalFocus={() =>
-                menuReplaced(m.key) || m.replacedBy(id) ? false : m.back ? m.back() : (m.trigger(id) ?? at?.el ?? true)
+                menuReplaced(m.key) || m.replacedBy(id) || focusLeft(popup.current)
+                  ? false
+                  : m.back
+                    ? m.back()
+                    : (m.trigger(id) ?? at?.el ?? true)
               }
             >
               {heading && (
