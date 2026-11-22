@@ -1,17 +1,30 @@
 /* Task 21 (board M3Sessions): task progress on tabs, the finished toast, the hover card's task lines and the
    highlighting settings. Fill and spacing only, nothing outlined; nothing animates. */
 
-/* The reported percent fills the tab (and the left row) from the left, over its active or hover colour (the doubled
-   attribute outranks those rules' background shorthand). */
-.tab-wrap[data-prog][data-prog],
-.tab-wrap[data-prog][data-prog]:hover,
-.lb-wrap[data-prog] > .lb-row[class],
-.lb-wrap[data-prog] > .lb-row[class]:hover {
+/* The reported percent fills the tab (and the left row) from the left, over its active, hover or split-lit colour:
+   the doubled selectors outrank those rules' background shorthand ((0,4,0) tab, (0,5,0) row). An error fills soft
+   red, a pause muted. */
+.tab-wrap.tab-wrap[data-prog][data-prog],
+.tab-wrap.tab-wrap[data-prog][data-prog]:hover,
+.lb-wrap.lb-wrap[data-prog] > .lb-row.lb-row[class],
+.lb-wrap.lb-wrap[data-prog] > .lb-row.lb-row[class]:hover {
   background-image: linear-gradient(
     90deg,
-    color-mix(in srgb, var(--accent) 16%, transparent) var(--p),
+    color-mix(in srgb, var(--fill, var(--accent)) 16%, transparent) var(--p),
     transparent var(--p)
   );
+}
+[data-prog="error"] {
+  --fill: var(--danger);
+}
+[data-prog="paused"] {
+  --fill: var(--text-dim);
+}
+.tab-task[data-state="error"] {
+  color: var(--danger);
+}
+.tab-task[data-state="paused"] {
+  color: var(--text-dim);
 }
 .tab-task {
   flex-shrink: 0;
@@ -101,6 +114,12 @@
   display: block;
   height: 100%;
   background: var(--accent);
+}
+.route-bar[data-state="error"] i {
+  background: var(--danger);
+}
+.route-bar[data-state="paused"] i {
+  background: var(--text-dim);
 }
 
 /* Settings › Highlighting: swatch, pattern, note, remove, switch. */

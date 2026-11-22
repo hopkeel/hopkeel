@@ -280,7 +280,7 @@ function Tab({
       data-over={over || undefined}
       // Inactive terminal tabs keep the app's tab style; only the active one takes the terminal's token set.
       data-term-scheme={active && termTheme ? THEMES[termTheme].scheme : undefined}
-      data-prog={face.percent != null || undefined}
+      data-prog={face.percent != null ? face.progress : undefined}
       style={{ ...(termTheme && termFrame(termTheme)), ...progressFill(face.percent) }}
     >
       <button

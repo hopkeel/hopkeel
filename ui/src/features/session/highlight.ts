@@ -17,14 +17,20 @@ export const COLOUR_HEX: Record<HighlightColour, string> = {
   teal: "#5eead4",
   violet: "#c4b5fd",
 };
-/** `off: "slow"`: turned off by the per-line budget, which the settings row says. */
-export type HighlightRule = { pattern: string; colour: HighlightColour; enabled: boolean; off?: "slow" };
+/** `off: "slow"`: a /pattern/ its worker had to stop, which the settings row says. `id`: stable across edits. */
+export type HighlightRule = {
+  id: string;
+  pattern: string;
+  colour: HighlightColour;
+  enabled: boolean;
+  off?: "slow";
+};
+/** A rule as it runs: a word (main thread, never timed) or a regex's source and flags (the worker). */
+export type Compiled = { kind: "word"; word: string } | { kind: "re"; source: string; flags: string };
 
 export const HIGHLIGHTS_KEY = "hopkeel.highlights.v1";
 export const SLOW_NOTE = "Turned off: this pattern took too long on one line.";
-/** One rule may spend this long on one line before it is turned off. */
-export const LINE_BUDGET_MS = 2;
-/** At most this many marks per rule per line. */
+/** At most this many marks per rule per row. */
 const MAX_HITS = 32;
 const PATTERN_MAX = 200;
 
@@ -34,13 +40,25 @@ const toRule = (v: unknown): HighlightRule | null => {
   const r = v as Record<string, unknown>; // narrowed field by field below
   if (typeof r.pattern !== "string" || !isColour(r.colour) || typeof r.enabled !== "boolean") return null;
   if (!compileRule(r.pattern).ok) return null;
-  return { pattern: r.pattern, colour: r.colour, enabled: r.enabled, ...(r.off === "slow" ? { off: "slow" } : {}) };
+  return {
+    id: typeof r.id === "string" && r.id ? r.id : crypto.randomUUID(),
+    pattern: r.pattern,
+    colour: r.colour,
+    enabled: r.enabled,
+    ...(r.off === "slow" ? { off: "slow" } : {}),
+  };
 };
+const same = (a: string, b: string) => a.trim() === b.trim();
 
+/** The saved rules; anything malformed, refused or repeated is dropped entry by entry. */
 export function readRules(): HighlightRule[] {
   try {
     const p: unknown = JSON.parse(localStorage.getItem(HIGHLIGHTS_KEY) ?? "[]");
-    return Array.isArray(p) ? p.map(toRule).filter((r): r is HighlightRule => r !== null) : [];
+    if (!Array.isArray(p)) return [];
+    return p
+      .map(toRule)
+      .filter((r): r is HighlightRule => r !== null)
+      .filter((r, i, all) => all.findIndex((x) => same(x.pattern, r.pattern) || x.id === r.id) === i);
   } catch {
     return [];
   }
@@ -54,60 +72,59 @@ function save(rules: HighlightRule[]) {
   }
 }
 
-type Store = { rules: HighlightRule[]; turnOffSlow: (i: number) => void };
+type Store = { rules: HighlightRule[]; turnOffSlow: (id: string) => void };
 export const useHighlights = create<Store>(() => ({
   rules: readRules(),
-  turnOffSlow: (i) => {
+  // Only a /pattern/ can be too slow: words run in linear time and are never turned off.
+  turnOffSlow: (id) => {
     const { rules } = useHighlights.getState();
-    if (rules[i]?.enabled) save(rules.map((r, j) => (j === i ? { ...r, enabled: false, off: "slow" } : r)));
+    const r = rules.find((x) => x.id === id);
+    const c = r && compileRule(r.pattern);
+    if (!r?.enabled || !c?.ok || c.rule.kind !== "re") return;
+    save(rules.map((x) => (x.id === id ? { ...x, enabled: false, off: "slow" } : x)));
   },
 }));
 
 const SLASHED = /^\/(.+)\/([imsu]*)$/;
-// A repeated group that itself repeats, e.g. (a+)+ or (\w+\s?)*: it can backtrack for longer than any budget, and a
-// regex can't be stopped once it runs, so it is refused before it ever does.
+// Shapes that can backtrack for a very long time are refused before they ever run (the worker's limit is the
+// backstop): a repeated group holding a repeat or a count, e.g. (a+)+, (\w+\s?)*, (a{2})+ ...
 const NESTED = /\((?:[^()\\]|\\.)*[+*}](?:[^()\\]|\\.)*\)(?:[+*]|\{\d+,\d*\})/;
+// ... a repeated group with alternatives, e.g. (a|aa)+ ...
+const ALT_REPEAT = /\((?:[^()\\]|\\.)*\|(?:[^()\\]|\\.)*\)(?:[+*]|\{\d+,\d*\})/;
+// ... and two unbounded repeats side by side over the same characters, e.g. \s*\s* or .*.* (a dot overlaps all).
+const ATOM = String.raw`(\\.|\[(?:[^\]\\]|\\.)*\]|[^\\()[\]|])`;
+const PAIR = new RegExp(String.raw`${ATOM}[*+]\??(?=${ATOM}[*+])`, "g");
+const stacked = (source: string) => [...source.matchAll(PAIR)].some(([, a, b]) => a === b || a === "." || b === ".");
 
-/** A word (matched as typed) or a /pattern/ (a regular expression, compiled once). */
-export function compileRule(pattern: string): { ok: true; re: RegExp } | { ok: false; reason: string } {
+/** A word (matched as typed) or a /pattern/ (a regular expression). */
+export function compileRule(pattern: string): { ok: true; rule: Compiled } | { ok: false; reason: string } {
   const p = pattern.trim();
   if (!p) return { ok: false, reason: "Type a word or a /pattern/." };
   if (p.length > PATTERN_MAX) return { ok: false, reason: `Keep it under ${PATTERN_MAX} characters.` };
   const m = SLASHED.exec(p);
-  const source = m?.[1] ?? p.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
-  if (m && NESTED.test(source))
-    return { ok: false, reason: "This pattern could take too long: it repeats something that already repeats." };
+  if (!m) return { ok: true, rule: { kind: "word", word: p } };
+  const source = m[1] ?? "";
+  const flags = m[2] ?? "";
+  if (NESTED.test(source) || ALT_REPEAT.test(source) || stacked(source))
+    return {
+      ok: false,
+      reason: "This pattern could take too long: it repeats something that already repeats or has alternatives.",
+    };
   let re: RegExp;
   try {
-    re = new RegExp(source, `${m?.[2] ?? ""}g`);
+    re = new RegExp(source, flags);
   } catch {
     return { ok: false, reason: "This isn't a valid pattern." };
   }
   if (re.test("")) return { ok: false, reason: "This pattern matches empty text, so it would mark everything." };
-  re.lastIndex = 0;
-  return { ok: true, re };
+  return { ok: true, rule: { kind: "re", source, flags } };
 }
 
-/** The hits on one line, as [rule index, start, length] in string offsets. A rule (null: off or unusable) that runs
- * past the budget on this line marks nothing and `onSlow` turns it off. */
-export function scanLine(
-  rules: readonly (RegExp | null)[],
-  text: string,
-  onSlow?: (i: number) => void,
-): [number, number, number][] {
-  const hits: [number, number, number][] = [];
-  rules.forEach((re, i) => {
-    if (!re) return;
-    const mine: [number, number, number][] = [];
-    const t0 = performance.now();
-    re.lastIndex = 0;
-    for (let m = re.exec(text); m && mine.length < MAX_HITS; m = re.exec(text)) {
-      if (!m[0]) break; // compileRule refuses empty matches; never loop on one
-      mine.push([i, m.index, m[0].length]);
-    }
-    if (performance.now() - t0 > LINE_BUDGET_MS) onSlow?.(i);
-    else hits.push(...mine);
-  });
+/** A word's places in a row, as [start, length] string offsets (case as typed). */
+export function wordHits(word: string, text: string): [number, number][] {
+  const hits: [number, number][] = [];
+  for (let i = text.indexOf(word); i >= 0 && hits.length < MAX_HITS; i = text.indexOf(word, i + word.length))
+    hits.push([i, word.length]);
   return hits;
 }
 
@@ -115,15 +132,19 @@ export function scanLine(
 export function addRule(pattern: string, colour: HighlightColour): string | null {
   const c = compileRule(pattern);
   if (!c.ok) return c.reason;
-  save([...useHighlights.getState().rules, { pattern: pattern.trim(), colour, enabled: true }]);
+  const { rules } = useHighlights.getState();
+  if (rules.some((r) => same(r.pattern, pattern))) return "This one is already in the list.";
+  save([...rules, { id: crypto.randomUUID(), pattern: pattern.trim(), colour, enabled: true }]);
   return null;
 }
-export function setRuleOn(i: number, on: boolean) {
+export function setRuleOn(id: string, on: boolean) {
   save(
-    useHighlights.getState().rules.map((r, j) => (j === i ? { pattern: r.pattern, colour: r.colour, enabled: on } : r)),
+    useHighlights
+      .getState()
+      .rules.map((r) => (r.id === id ? { id: r.id, pattern: r.pattern, colour: r.colour, enabled: on } : r)),
   );
 }
-export const removeRule = (i: number) => save(useHighlights.getState().rules.filter((_, j) => j !== i));
+export const removeRule = (id: string) => save(useHighlights.getState().rules.filter((r) => r.id !== id));
 
 /** `colour` mixed into the terminal background at `amount`, as #rrggbb (xterm decorations take no alpha). */
 export function tint(colour: string, background: string, amount: number): string {

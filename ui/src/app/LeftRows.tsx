@@ -14,6 +14,7 @@ import { MARK_LABEL, rowMark, statusWords, type Mark } from "./sessionMarks";
 import { STATUS_LABEL } from "./tabInfo";
 import { progressFill, useSessionView } from "./tabView";
 import { useRowCard } from "./RouteCard";
+import { percentWords, type ProgressState } from "../features/session/finished";
 import { isPickClick, togglePick } from "../features/split/split";
 import { PickNum, pickHandlers, useSplitFace, type SplitFace } from "../features/split/pickFace";
 
@@ -143,7 +144,8 @@ function SessionRow({
   const mark = rowMark(v, !!v.done);
   const words = statusWords(v);
   // Task 21: a running command's progress takes the second line's status words.
-  const sub = v.percent != null ? `${v.percent}% done` : v.elapsed ? `running ${v.elapsed}` : words;
+  const sub =
+    v.percent != null ? percentWords(v.percent, v.progress ?? "normal") : v.elapsed ? `running ${v.elapsed}` : words;
   const name = [
     v.name,
     mark && MARK_LABEL[mark].toLowerCase(),
@@ -161,6 +163,7 @@ function SessionRow({
       className="lb-srow"
       split={split}
       percent={v.percent}
+      progress={v.progress}
       peek={card && { describedBy: card.describedBy(id), show: (el) => card.show(id, el), hide: card.hide }}
       onAux={() => !v.pinned && acts.onClose(id)}
       onMenu={() => acts.onMenu(id)}
@@ -274,6 +277,7 @@ export function Row(p: {
   split?: SplitFace;
   /** Session rows: the percent a running command reports, as a fill behind the row. */
   percent?: number | null;
+  progress?: ProgressState;
   /** Full session rows: the hover card (on hover and keyboard focus) in place of the tooltip. */
   peek?: { describedBy: string | undefined; show: (el: Element) => void; hide: () => void };
 }) {
@@ -283,7 +287,7 @@ export function Row(p: {
     <span
       className="lb-wrap"
       data-lit={split?.lit || undefined}
-      data-prog={p.percent != null || undefined}
+      data-prog={p.percent != null ? (p.progress ?? "normal") : undefined}
       style={progressFill(p.percent)}
     >
       <button

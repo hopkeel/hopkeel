@@ -14,11 +14,14 @@ import { isOnScreen } from "../split/split";
 export const LONG_MS = 10_000;
 export const IDLE_MS = 3_000;
 const COMMAND_MAX = 80;
+const OSC_MAX = 1024;
 
-type Run = { at: number; command: string | null; out: number };
+/** `enter`: started by Enter, not by a C mark: the idle fallback may end it even in a marked session (after `exec`
+ * into a shell without marks no A or D ever comes). */
+type Run = { at: number; command: string | null; out: number; enter: boolean };
 type Done = { at: number; ran: number; exit: number | null; command: string | null };
 export type Task = {
-  /** The shell sends OSC 133 marks: the idle fallback is off. */
+  /** The shell sends OSC 133 marks: runs it starts (C) end by its marks, not by idle output. */
   marks: boolean;
   /** A full-screen program has the screen (alternate buffer): no fallback start or end. */
   alt: boolean;
@@ -44,9 +47,11 @@ const EMPTY: Task = { marks: false, alt: false, run: null, progress: null, done:
 export function step(task: Task, ev: TaskEvent, now: number): { task: Task; finished?: Done } {
   const finish = (run: Run, exit: number | null, at = now, extra: Partial<Task> = {}) => {
     const done = { at, ran: at - run.at, exit, command: run.command };
+    const long = done.ran >= LONG_MS;
+    // Only a long command leaves a finished line (the card); a quick `ls` leaves none.
     return {
-      task: { ...task, ...extra, run: null, progress: null, done },
-      ...(done.ran >= LONG_MS ? { finished: done } : {}),
+      task: { ...task, ...extra, run: null, progress: null, done: long ? done : null },
+      ...(long ? { finished: done } : {}),
     };
   };
   switch (ev.t) {
@@ -58,25 +63,30 @@ export function step(task: Task, ev: TaskEvent, now: number): { task: Task; fini
     case "B":
       return { task: task.marks ? task : { ...task, marks: true } };
     case "C":
-      return { task: { ...task, marks: true, run: { at: now, command: ev.command, out: now }, done: null } };
+      return {
+        task: { ...task, marks: true, run: { at: now, command: ev.command, out: now, enter: false }, done: null },
+      };
     case "D":
       return task.run ? finish(task.run, ev.exit, now, { marks: true }) : { task: { ...task, marks: true } };
     case "enter":
       if (task.run || task.alt) return { task };
-      return { task: { ...task, run: { at: now, command: null, out: now }, done: null } };
+      return { task: { ...task, run: { at: now, command: null, out: now, enter: true }, done: null } };
     case "out":
       // Output arrives every frame: the time is only needed to the half second.
       if (!task.run || now - task.run.out < 500) return { task };
       return { task: { ...task, run: { ...task.run, out: now } } };
     case "tick": {
       const r = task.run;
-      if (!r || task.marks || task.alt || now - r.out < IDLE_MS) return { task };
+      // A command that still reports progress is running, however quiet its output.
+      if (!r || !r.enter || task.alt || task.progress || now - r.out < IDLE_MS) return { task };
       return r.out - r.at >= LONG_MS ? finish(r, null, r.out) : { task: { ...task, run: null } };
     }
     case "alt":
       return { task: task.alt === ev.on ? task : { ...task, alt: ev.on } };
     case "progress":
       if (ev.state === 0) return { task: task.progress ? { ...task, progress: null } : task };
+      // The same report again (programs repeat it): nothing changes.
+      if (task.progress?.state === ev.state && task.progress.percent === ev.percent) return { task };
       return { task: { ...task, progress: { state: ev.state, percent: ev.percent, at: task.progress?.at ?? now } } };
     case "end":
       return { task: task.run || task.progress ? { ...task, run: null, progress: null } : task };
@@ -102,7 +112,8 @@ export function feed(id: string, ev: TaskEvent) {
 /** OSC 133 (A prompt, B command line, C running, D;exit finished). `C;cmdline=` / `C;cmdline_url=` carry the
  * command where the shell sends it. */
 export function onOsc133(id: string, data: string): boolean {
-  const [kind, ...rest] = data.split(";");
+  // A command line longer than this is cut before any decoding or cleaning (xterm allows OSC payloads of megabytes).
+  const [kind, ...rest] = data.slice(0, OSC_MAX).split(";");
   if (kind === "A" || kind === "B") feed(id, { t: kind });
   else if (kind === "C") {
     const raw = rest.join(";");
@@ -110,7 +121,8 @@ export function onOsc133(id: string, data: string): boolean {
     if (raw.startsWith("cmdline=")) command = raw.slice(8);
     else if (raw.startsWith("cmdline_url="))
       try {
-        command = decodeURIComponent(raw.slice(12));
+        // The cut can split a %XX escape: that tail goes.
+        command = decodeURIComponent(raw.slice(12).replace(/%[0-9a-f]?$/i, ""));
       } catch {
         command = null;
       }
@@ -124,7 +136,7 @@ export function onOsc133(id: string, data: string): boolean {
 
 /** OSC 9;4;state;percent (0 clears). Any other OSC 9 (a message) is left alone. */
 export function onOsc9(id: string, data: string): boolean {
-  const m = /^4;([0-4])(?:;(\d{1,6}))?$/.exec(data);
+  const m = /^4;([0-4])(?:;(\d{1,6}))?$/.exec(data.slice(0, 16));
   if (!m) return false;
   const state = Number(m[1]) as 0 | 1 | 2 | 3 | 4; // the regex allows only 0-4
   const percent = state === 3 || m[2] === undefined ? null : Math.min(100, Number(m[2]));
@@ -151,19 +163,31 @@ export function finishedLine(d: Done, now: number): string {
   return `Finished ${when}${d.exit === null ? "" : `, exit ${d.exit}`}`;
 }
 
-/** What a tab shows: the reported percent, else the time a long command has run. */
-export function taskFace(task: Task | undefined, now: number): { percent: number | null; elapsed: string | null } {
+/** How the reported progress stands: OSC 9;4 state 2 is an error, 4 paused. */
+export type ProgressState = "normal" | "error" | "paused";
+const progressState = (s: 1 | 2 | 3 | 4 | undefined): ProgressState =>
+  s === 2 ? "error" : s === 4 ? "paused" : "normal";
+/** The words for a percent: "42% done", "failed at 42%", "paused at 42%". */
+export const percentWords = (percent: number, state: ProgressState) =>
+  state === "error" ? `failed at ${percent}%` : state === "paused" ? `paused at ${percent}%` : `${percent}% done`;
+
+/** What a tab shows: the reported percent (and how it stands), else the time a long command has run. */
+export function taskFace(
+  task: Task | undefined,
+  now: number,
+): { percent: number | null; state: ProgressState; elapsed: string | null } {
   const percent = task?.progress?.percent ?? null;
   const since = task?.run?.at ?? task?.progress?.at;
   // In 10 s steps under a minute: a tab never counts every second (nothing moves on it).
   const ms = since === undefined ? 0 : now - since;
   const elapsed = percent === null && ms >= LONG_MS ? duration(ms < 60_000 ? ms - (ms % 10_000) : ms) : null;
-  return { percent, elapsed };
+  return { percent, state: progressState(task?.progress?.state), elapsed };
 }
 export function useTaskFace(sessionId: string) {
   const percent = useTasks((st) => taskFace(st.tasks[sessionId], st.now).percent);
+  const state = useTasks((st) => taskFace(st.tasks[sessionId], st.now).state);
   const elapsed = useTasks((st) => taskFace(st.tasks[sessionId], st.now).elapsed);
-  return { percent, elapsed };
+  return { percent, state, elapsed };
 }
 
 /** The finished toast: the latest notice, with the tab it came from. */
@@ -239,7 +263,8 @@ export function askNoticePermission() {
 export function watchTasks() {
   const timer = setInterval(() => {
     const { tasks } = useTasks.getState();
-    const ids = Object.keys(tasks);
+    // The clock runs only while something runs or reports progress (nothing else on screen counts time).
+    const ids = Object.keys(tasks).filter((id) => tasks[id]?.run || tasks[id]?.progress);
     if (!ids.length) return;
     useTasks.setState({ now: Date.now() });
     for (const id of ids) if (tasks[id]?.run) feed(id, { t: "tick" });

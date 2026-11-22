@@ -12,7 +12,7 @@ import { useBroadcast } from "../features/panes/Broadcast";
 import { useFocused } from "../features/panes/panes";
 import { useOnScreen } from "../features/split/split";
 import { isTabPinned, useSessions } from "../state/sessions";
-import { useTaskFace } from "../features/session/finished";
+import { percentWords, useTaskFace, type ProgressState } from "../features/session/finished";
 import { Icon } from "./icons";
 import { useUnseen } from "./sessionMarks";
 import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle, useUnverified, type Status } from "./tabInfo";
@@ -33,6 +33,8 @@ export type TabFaceProps = {
   /** Task 21: the percent a command reports (OSC 9;4), else how long a long command has run ("18 min"). */
   percent?: number | null;
   elapsed?: string | null;
+  /** How the percent stands (OSC 9;4 error or paused read differently). */
+  progress?: ProgressState;
   /** A command (or the session) finished out of sight and the tab hasn't been seen since: a tick. */
   done?: boolean;
 };
@@ -48,6 +50,7 @@ export function TabFace({
   saving,
   percent,
   elapsed,
+  progress,
   done,
 }: Readonly<TabFaceProps>) {
   return (
@@ -63,7 +66,9 @@ export function TabFace({
       {broadcast && <span className="env tab-bc">Broadcast</span>}
       {saving && <span className="tab-sv">Saving</span>}
       {percent != null ? (
-        <span className="tab-task">{percent}%</span>
+        <span className="tab-task" data-state={progress}>
+          {percent}%{progress === "error" ? " failed" : progress === "paused" ? " paused" : ""}
+        </span>
       ) : (
         elapsed && <span className="tab-task">{elapsed}</span>
       )}
@@ -123,10 +128,10 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
   const look = useVaultLook(useVaultOf(hostId));
   // A pane of the view on screen is seen, as the active tab is.
   const seen = useOnScreen(id) || active;
-  const { percent, elapsed } = useTaskFace(sid);
+  const { percent, state: progress, elapsed } = useTaskFace(sid);
   const done = useUnseen((u) => u.tabs.includes(id));
   if (!s) return null;
-  const task = percent != null ? `, ${percent}% done` : elapsed ? `, running ${elapsed}` : "";
+  const task = percent != null ? `, ${percentWords(percent, progress)}` : elapsed ? `, running ${elapsed}` : "";
   const st = sessionStatus(s);
   const os = s.target.local ? localOs : (s.os ?? cached ?? null);
   const glyph = osGlyph(os);
@@ -154,6 +159,7 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
     saving,
     percent,
     elapsed,
+    progress,
     done,
     status: st,
     glyph,

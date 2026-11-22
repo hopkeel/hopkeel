@@ -7,7 +7,9 @@ import { Highlighting } from "./Highlighting";
 
 beforeEach(() => {
   localStorage.clear();
-  useHighlights.setState({ rules: [{ pattern: "/rank \\d+/", colour: "violet", enabled: false, off: "slow" }] });
+  useHighlights.setState({
+    rules: [{ id: "r1", pattern: "/rank \\d+/", colour: "violet", enabled: false, off: "slow" }],
+  });
   setSetting({ finishedNotices: true });
 });
 

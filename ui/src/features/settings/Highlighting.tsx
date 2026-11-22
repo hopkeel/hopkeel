@@ -36,18 +36,18 @@ export function Highlighting() {
         <p className="set-note">Words or /patterns/ to colour in every terminal on this device.</p>
         {rules.length > 0 && (
           <ul className="hl-list" aria-label="Highlights">
-            {rules.map((r, i) => (
-              <li key={`${r.pattern}-${i}`} className="hl-row">
+            {rules.map((r) => (
+              <li key={r.id} className="hl-row">
                 <span className="hl-sw" style={{ background: COLOUR_HEX[r.colour] }} aria-hidden="true" />
                 <code>{r.pattern}</code>
                 <span className="hl-note">{r.off === "slow" ? SLOW_NOTE : ""}</span>
-                <IconButton icon="remove" label={`Remove ${r.pattern}`} onClick={() => removeRule(i)} />
+                <IconButton icon="remove" label={`Remove ${r.pattern}`} onClick={() => removeRule(r.id)} />
                 <button
                   className="set-switch"
                   role="switch"
                   aria-checked={r.enabled}
                   aria-label={`${r.pattern}, ${COLOUR_NAME[r.colour].toLowerCase()}`}
-                  onClick={() => setRuleOn(i, !r.enabled)}
+                  onClick={() => setRuleOn(r.id, !r.enabled)}
                 />
               </li>
             ))}

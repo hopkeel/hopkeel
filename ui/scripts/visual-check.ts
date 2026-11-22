@@ -275,10 +275,12 @@ const SCENES: [string, number, number, string?][] = [
     "task-finished-left",
     "task-progress",
     "task-progress-left",
+    "task-progress-split",
+    "task-progress-split-left",
   ].map((s): [string, number, number] => [s, 1400, 820]),
   ["task-hover", 1400, 820, "pointer:.tab-wrap[data-prog] [role=tab]"],
   ["task-hover-left", 1400, 820, "pointer:.lb-wrap[data-prog] .lb-row"],
-  ["task-hover-elapsed", 1400, 820,"pointer:.tab-wrap:not([data-prog]):has(.tab-task) [role=tab]"],
+  ["task-hover-elapsed", 1400, 820, "pointer:.tab-wrap:not([data-prog]):has(.tab-task) [role=tab]"],
   // Owner R1 (OwnerTabs, OwnerVaultTab): the vault tab with Hosts and Keychain fixed beside it, its menu; the left bar
   // expanded, grouped by vault, collapsed and peeking; Settings › Appearance › Tabs; the strip's menu; the Keychain.
   ...[

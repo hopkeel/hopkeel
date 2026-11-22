@@ -5,6 +5,7 @@ import { useUnseen } from "../app/sessionMarks";
 import { notify } from "../features/notify/store";
 import { useFinishedToast, useTasks, type Task } from "../features/session/finished";
 import { useHighlights } from "../features/session/highlight";
+import { useSplit } from "../features/split/split";
 import { useSessions } from "../state/sessions";
 import { useSettings } from "../state/tabs";
 import { useUi } from "../state/ui";
@@ -32,11 +33,11 @@ function when<T extends Element>(sel: string, then: (el: T) => void): void {
 }
 const settled = (ready: () => void) => requestAnimationFrame(() => requestAnimationFrame(ready));
 const MIN = 60_000;
-const running = (command: string | null, ago: number, percent: number | null): Task => ({
+const running = (command: string | null, ago: number, percent: number | null, state: 1 | 2 | 4 = 1): Task => ({
   marks: true,
   alt: false,
-  run: { at: Date.now() - ago, command, out: Date.now() },
-  progress: percent === null ? null : { state: 1, percent, at: Date.now() - ago },
+  run: { at: Date.now() - ago, command, out: Date.now(), enter: false },
+  progress: percent === null ? null : { state, percent, at: Date.now() - ago },
   done: null,
 });
 
@@ -47,10 +48,10 @@ export function taskScene(scene: string): Scene | null {
   useUi.setState({ railOpen: false });
   useHighlights.setState({
     rules: [
-      { pattern: "ERROR", colour: "red", enabled: true },
-      { pattern: "WARN", colour: "amber", enabled: true },
-      { pattern: "loss", colour: "teal", enabled: true },
-      { pattern: "/rank \\d+/", colour: "violet", enabled: false, off: "slow" },
+      { id: "h1", pattern: "ERROR", colour: "red", enabled: true },
+      { id: "h2", pattern: "WARN", colour: "amber", enabled: true },
+      { id: "h3", pattern: "loss", colour: "teal", enabled: true },
+      { id: "h4", pattern: "/rank \\d+/", colour: "violet", enabled: false, off: "slow" },
     ],
   });
   const s = useSessions.getState();
@@ -80,10 +81,25 @@ export function taskScene(scene: string): Scene | null {
         );
       },
     };
+  // task-progress-split[-left]: workstation and gpu-atl1 share the screen (lit), workstation's fill shows over the lit
+  // colour; gpu-nyc2 reports an error at 63%.
+  const split = scene.startsWith("task-progress-split");
+  if (split)
+    useSplit.setState({
+      tree: {
+        kind: "split",
+        dir: "row",
+        ratio: 0.5,
+        a: { kind: "leaf", sessionId: local },
+        b: { kind: "leaf", sessionId: atl },
+      },
+    });
   useTasks.setState({
     tasks: {
       [local]: running("./sync-checkpoints.sh", 12 * MIN, 42),
-      ...(scene.startsWith("task-finished") ? {} : { [nyc]: running("train.sh", 18 * MIN, null) }),
+      ...(scene.startsWith("task-finished")
+        ? {}
+        : { [nyc]: split ? running("train.sh", 18 * MIN, 63, 2) : running("train.sh", 18 * MIN, null) }),
     },
     now: Date.now(),
   });

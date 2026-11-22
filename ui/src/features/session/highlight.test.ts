@@ -1,64 +1,99 @@
-import { beforeEach, expect, it, vi } from "vitest";
+import { beforeEach, expect, it } from "vitest";
 import {
   HIGHLIGHTS_KEY,
   SLOW_NOTE,
   addRule,
   compileRule,
   readRules,
-  scanLine,
+  removeRule,
   setRuleOn,
   useHighlights,
+  wordHits,
 } from "./highlight";
+import { regexHits } from "./regexHits";
 
 beforeEach(() => {
   localStorage.clear();
   useHighlights.setState({ rules: [] });
 });
+const ids = () => useHighlights.getState().rules.map((r) => r.id);
 
 it("highlight_rule_applies_and_bad_regex_refused", () => {
-  // A word matches literally (its dots are not wildcards); a /pattern/ is a regex.
-  const word = compileRule("ERROR");
-  const dots = compileRule("a.b");
-  const re = compileRule("/rank \\d+/");
-  if (!word.ok || !dots.ok || !re.ok) throw new Error("should compile");
-  expect(scanLine([word.re], "x ERROR y ERROR")).toEqual([
-    [0, 2, 5],
-    [0, 10, 5],
+  // A word matches as typed (case and dots included), on the main thread; a /pattern/ is a regex (run in a worker).
+  expect(wordHits("ERROR", "x ERROR y ERROR error")).toEqual([
+    [2, 5],
+    [10, 5],
   ]);
-  expect(scanLine([dots.re], "axb a.b")).toEqual([[0, 4, 3]]);
-  expect(scanLine([re.re], "WARN rank 3: timeout")).toEqual([[0, 5, 6]]);
+  expect(wordHits("a.b", "axb a.b")).toEqual([[4, 3]]);
+  const re = compileRule("/rank \\d+/");
+  expect(re).toEqual({ ok: true, rule: { kind: "re", source: "rank \\d+", flags: "" } });
+  expect(regexHits("rank \\d+", "", ["WARN rank 3: timeout", "none"])).toEqual([[[5, 6]], []]);
+  // An empty match moves the scan on instead of ending it (/foo|\b/ still finds foo).
+  expect(regexHits("foo|\\b", "", ["a foo"])).toEqual([[[2, 3]]]);
 
-  // Invalid, catastrophic (nested repeats) and empty-matching patterns are refused with a reason.
-  for (const bad of ["/(/", "/(a+)+$/", "/(\\w+\\s?)*/", "/a*/", "", "  "]) {
+  // Refused with a reason: invalid, nested repeats, alternation in a repeat, stacked repeats, empty-matching, empty.
+  for (const bad of [
+    "/(/",
+    "/(a+)+$/",
+    "/(\\w+\\s?)*/",
+    "/(a|aa)+$/",
+    "/(x|y)*z/",
+    "/\\s*\\s*\\s*\\s*\\s*x/",
+    "/.*.*=/",
+    "/(a{2})+/",
+    "/a*/",
+    "",
+    "  ",
+  ]) {
     const r = compileRule(bad);
     expect(r.ok, bad).toBe(false);
     if (!r.ok) expect(r.reason).toMatch(/\S/);
   }
-  expect(addRule("/(a+)+/", "red")).toMatch(/too long/);
+  // Repeats over different characters side by side are fine.
+  expect(compileRule("/\\d+\\s+ms/").ok).toBe(true);
+  expect(addRule("/(a|aa)+$/", "red")).toMatch(/too long/);
   expect(useHighlights.getState().rules).toEqual([]);
 
-  // A good rule is kept on this device.
+  // A good rule is kept on this device with a stable id; the same pattern twice is refused.
   expect(addRule("WARN", "amber")).toBeNull();
-  expect(readRules()).toEqual([{ pattern: "WARN", colour: "amber", enabled: true }]);
+  expect(addRule(" WARN ", "red")).toBe("This one is already in the list.");
+  const [id] = ids();
+  expect(id).toMatch(/\S/);
+  expect(readRules()).toEqual([{ id, pattern: "WARN", colour: "amber", enabled: true }]);
   expect(JSON.parse(localStorage.getItem(HIGHLIGHTS_KEY) ?? "[]")).toHaveLength(1);
+  // Rules saved before ids get one, and duplicates are dropped as they load.
+  localStorage.setItem(
+    HIGHLIGHTS_KEY,
+    JSON.stringify([
+      { pattern: "ERROR", colour: "red", enabled: true },
+      { pattern: "ERROR", colour: "teal", enabled: true },
+    ]),
+  );
+  const loaded = readRules();
+  expect(loaded).toHaveLength(1);
+  expect(loaded[0]?.id).toMatch(/\S/);
 });
 
 it("slow_rule_turned_off_with_reason", () => {
   addRule("/rank \\d+/", "violet");
   addRule("loss", "teal");
-  const now = vi.spyOn(performance, "now");
-  // The first rule takes 3 ms on this line: over the 2 ms budget.
-  now.mockReturnValueOnce(0).mockReturnValueOnce(3).mockReturnValueOnce(10).mockReturnValueOnce(10.5);
-  const rules = useHighlights.getState().rules;
-  const compiled = rules.map((r) => compileRule(r.pattern)).map((c) => (c.ok ? c.re : null));
-  const hits = scanLine(compiled, "rank 3 loss 1.9", (i) => useHighlights.getState().turnOffSlow(i));
-  now.mockRestore();
-  expect(hits.some(([i]) => i === 0)).toBe(false);
-  const [slow, fast] = useHighlights.getState().rules;
-  expect(slow).toMatchObject({ enabled: false, off: "slow" });
+  const [slow, word] = ids();
+  if (!slow || !word) throw new Error("rules");
+  useHighlights.getState().turnOffSlow(slow);
+  // Words are never timed out.
+  useHighlights.getState().turnOffSlow(word);
+  const [a, b] = useHighlights.getState().rules;
+  expect(a).toMatchObject({ enabled: false, off: "slow" });
   expect(SLOW_NOTE).toBe("Turned off: this pattern took too long on one line.");
-  expect(fast?.enabled).toBe(true);
-  // Turning it back on clears the reason.
-  setRuleOn(0, true);
-  expect(useHighlights.getState().rules[0]).toEqual({ pattern: "/rank \\d+/", colour: "violet", enabled: true });
+  expect(b?.enabled).toBe(true);
+  // Turning it back on clears the reason; ids stay as they were.
+  setRuleOn(slow, true);
+  expect(useHighlights.getState().rules[0]).toEqual({
+    id: slow,
+    pattern: "/rank \\d+/",
+    colour: "violet",
+    enabled: true,
+  });
+  removeRule(slow);
+  expect(ids()).toEqual([word]);
 });

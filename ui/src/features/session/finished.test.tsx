@@ -363,3 +363,71 @@ it("left bar: hovering or focusing a row opens the same card; the collapsed bar 
   expect(tab(/bravo/)).toHaveAttribute("title", expect.stringMatching(/running 18 min/));
   setSetting({ barCollapsed: false });
 });
+
+it("error and paused progress read differently from normal progress, on the tab, the row and the card", () => {
+  render(<Shell />);
+  act(() => onOsc9(b, "4;2;42"));
+  expect(tab(/bravo/)).toHaveTextContent("42% failed");
+  expect(tab(/bravo/)).toHaveAccessibleName(/, failed at 42%/);
+  expect(tab(/bravo/).closest(".tab-wrap")).toHaveAttribute("data-prog", "error");
+  act(() => onOsc9(b, "4;4;42"));
+  expect(tab(/bravo/)).toHaveTextContent("42% paused");
+  expect(tab(/bravo/).closest(".tab-wrap")).toHaveAttribute("data-prog", "paused");
+  fireEvent.focus(tab(/bravo/));
+  expect(screen.getByRole("tooltip")).toHaveTextContent("so far, paused at 42%");
+  act(() => setSetting({ tabMode: "left" }));
+  expect(tab(/bravo/)).toHaveTextContent("paused at 42%");
+});
+
+it("the idle fallback leaves a command that still reports progress, and ends an Enter run after the shell lost its marks", () => {
+  render(<Shell />);
+  // Progress keeps a run going though output is idle.
+  act(() => userEnter(b, false));
+  act(() => onOsc9(b, "4;1;10"));
+  at(60_000);
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(useTasks.getState().tasks[b]?.run).not.toBeNull();
+  act(() => onOsc9(b, "4;0"));
+  act(() => sessionOutput(b));
+  at(64_000);
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(useNotices.getState().items[0]?.source).toMatch(/^A command ran 1 min/);
+  // A marked shell, then `exec` into one without marks: a run started by Enter ends when output goes idle.
+  useNotices.setState({ items: [] });
+  act(() => onOsc133(b, "A"));
+  act(() => userEnter(b, false));
+  at(100_000);
+  act(() => sessionOutput(b));
+  at(104_000);
+  act(() => vi.advanceTimersByTime(1_000));
+  expect(useTasks.getState().tasks[b]?.run).toBeNull();
+  expect(useNotices.getState().items).toHaveLength(1);
+});
+
+it("quiet store: an unchanged report writes nothing, the clock only ticks while something runs, short commands leave no finished line", () => {
+  render(<Shell />);
+  act(() => onOsc9(b, "4;1;42"));
+  const before = useTasks.getState();
+  act(() => onOsc9(b, "4;1;42"));
+  expect(useTasks.getState()).toBe(before);
+  act(() => onOsc9(b, "4;0"));
+  // A short command in a marked shell: no "Finished" line in the card, and no ticking afterwards.
+  act(() => onOsc133(b, "C"));
+  at(2_000);
+  act(() => onOsc133(b, "D;0"));
+  expect(useTasks.getState().tasks[b]?.done).toBeNull();
+  const idle = useTasks.getState();
+  act(() => vi.advanceTimersByTime(3_000));
+  expect(useTasks.getState()).toBe(idle);
+});
+
+it("the toast's Show reads the bell entry too", () => {
+  render(<Shell />);
+  act(() => onOsc133(b, "C"));
+  at(60_000);
+  act(() => onOsc133(b, "D;0"));
+  fireEvent.click(
+    within(screen.getByRole("status", { name: "Finished on bravo" })).getByRole("button", { name: "Show bravo" }),
+  );
+  expect(useNotices.getState().items[0]?.read).toBe(true);
+});

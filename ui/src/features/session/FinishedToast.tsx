@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { hasTab, useSessions } from "../../state/sessions";
+import { markRead } from "../notify/store";
 import { TAB_CLOSED, showTab, useFinishedToast } from "./finished";
 import "./session.css";
 
@@ -26,6 +27,8 @@ export function FinishedToast() {
           aria-label={`Show ${t.place}`}
           onClick={() => {
             useFinishedToast.setState({ toast: null });
+            // The bell's entry is the same notice: seen now.
+            markRead(t.notice);
             showTab(t.tab, t.pane);
           }}
         >

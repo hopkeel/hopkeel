@@ -4,7 +4,7 @@ import { useHostOs } from "../features/os/osCache";
 import { osName } from "../features/os/osGlyph";
 import { useFocused } from "../features/panes/panes";
 import { useSessions } from "../state/sessions";
-import { duration, finishedLine, useTasks } from "../features/session/finished";
+import { duration, finishedLine, percentWords, taskFace, useTasks } from "../features/session/finished";
 import { Icon } from "./icons";
 import {
   hopStatus,
@@ -103,12 +103,13 @@ function TaskLines({ sessionId }: { sessionId: string }) {
       <span className="route-task">
         <span>Running {t.run?.command ?? "a command"}</span>
         <span>
-          {duration(now - since)} so far{percent === null ? "" : `, ${percent}% done`}
+          {duration(now - since)} so far
+          {percent === null ? "" : `, ${percentWords(percent, taskFace(t, now).state)}`}
         </span>
         {percent === null ? (
           <span>No progress reported</span>
         ) : (
-          <span className="route-bar" aria-hidden="true">
+          <span className="route-bar" data-state={taskFace(t, now).state} aria-hidden="true">
             <i style={{ width: `${percent}%` }} />
           </span>
         )}
