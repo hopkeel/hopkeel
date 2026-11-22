@@ -18,6 +18,7 @@ pub mod prompt;
 pub mod run;
 pub mod session;
 pub mod sftp;
+pub mod signing;
 pub mod snippets;
 pub mod sync;
 pub mod totp;

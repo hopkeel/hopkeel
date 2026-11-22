@@ -217,6 +217,7 @@ export const commands = {
 	conflictDetail: (vaultId: string, path: string, options?: InvokeOptions) => __TAURI_INVOKE<ConflictDto>("conflict_detail", { vaultId, path }, options),
 	resolveConflict: (vaultId: string, path: string, choices: ResolveChoiceDto[], seen: string, options?: InvokeOptions) => __TAURI_INVOKE<ResolveDto>("resolve_conflict", { vaultId, path, choices, seen }, options),
 	listActivity: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<ActivityDto>("list_activity", { vaultId }, options),
+	commitSigning: (options?: InvokeOptions) => __TAURI_INVOKE<CommitSigningDto>("commit_signing", undefined, options),
 	/**  Sets a member's role and folder rules (admins only, checked in the core). */
 	editAccess: (vaultId: string, person: string, role: MemberRole, rules: AccessRuleDto[], options?: InvokeOptions) => __TAURI_INVOKE<ReencryptPlanDto>("edit_access", { vaultId, person, role, rules }, options),
 	/**  Adds the person a `.hopkeel-keys` file at `path` describes (read and checked again here). */
@@ -525,6 +526,15 @@ export type CodeOutcome = { type: "Unlocked" } | { type: "Wrong" } |
 { type: "LockedOut"; data: number } | 
 /**  Too many wrong codes in all: the key store was dropped; enter the passphrase again. */
 { type: "StartOver" };
+
+export type CommitSigningDto = {
+	/**  "ed25519". */
+	algorithm: string,
+	/**  `SHA256:…` of this device's signing key (its public half). */
+	fingerprint: string,
+	/**  Team vaults in opening order. */
+	vaults: TrustedAdminsDto[],
+};
 
 export type ConflictAutoDto = {
 	key: string[],
@@ -869,6 +879,13 @@ export type HostSummary = {
 	totp: boolean,
 	/**  Resolved startup snippet (the host's, else the nearest folder's); run after the shell's first output. */
 	startup_snippet: string | null,
+	/**
+	 *  An unverified change waiting for review touches this host: the badge's tooltip text
+	 *  (board M3Signing). Never a secret value; names a member only as the team's verifier does.
+	 */
+	unverified_change: string | null,
+	/**  How many waiting changes touch it (the route card's "1 unverified change waiting"). */
+	unverified_waiting: number,
 };
 
 /**
@@ -1688,6 +1705,13 @@ export type TransferState = { type: "Queued" } | { type: "Running"; data: {
 { type: "Skipped" } | { type: "Failed"; data: string } | 
 /**  Cancelled by the user, or stopped by a lock. */
 { type: "Cancelled" };
+
+export type TrustedAdminsDto = {
+	vault_id: string,
+	vault: string,
+	/**  "Priya (2 devices), You": the admin devices this device pinned on first use, by person. */
+	admins: string,
+};
 
 /**  One row per (tunnel, host it applies to); a folder tunnel with no host below has `host_id` None. */
 export type TunnelDto = {

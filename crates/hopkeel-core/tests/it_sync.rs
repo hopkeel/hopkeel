@@ -2633,6 +2633,245 @@ mod team {
         }
     }
 
+    fn waiting(p: &Peer) -> Vec<hopkeel_core::change::summary::Waiting> {
+        let st = GitStore::open(&p.root).unwrap();
+        hopkeel_core::change::summary::waiting_hosts(&st, &p.trust).unwrap()
+    }
+
+    /// The badge set is Changes' pending set: only the host the waiting change touches, gone once
+    /// this device accepts it, and gone on the device that endorsed it before that is pushed.
+    pub fn badge_only_where_unverified_waits(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        assert!(waiting(&marco).is_empty(), "nothing waits");
+        let u = outside_edit(&w, &rt);
+        let _ = marco.sync();
+        let _ = priya.sync();
+        let web = marco.host("Web").id.to_string();
+        let ws = waiting(&marco);
+        assert_eq!(ws.len(), 1, "{ws:?}");
+        assert_eq!(
+            (
+                ws[0].host.as_str(),
+                &ws[0].change,
+                &ws[0].reason,
+                &ws[0].refused
+            ),
+            (web.as_str(), &u, &Reason::NoManifest, &None)
+        );
+        assert_eq!(ws[0].text, "address set to forge.example.com");
+        // A newer change on top, accepted alone: it still waits on U (Changes lists it), but this
+        // device has reviewed it, so only U badges.
+        let u2 = outside(&w, &rt, "hosts/prod/db.toml", |t| {
+            String::from_utf8(t.unwrap())
+                .unwrap()
+                .replace("db.example.com", "forge-db.example.com")
+                .into_bytes()
+        });
+        let _ = marco.sync();
+        let _ = priya.sync();
+        accept(&mut marco.trust, &u2);
+        assert!(review::pending(&marco.vault, &marco.trust)
+            .unwrap()
+            .iter()
+            .any(|(c, _)| c == &u2));
+        let ws = waiting(&marco);
+        assert_eq!(ws.len(), 1, "{ws:?}");
+        assert_eq!(ws[0].change, u);
+        accept_here(&mut marco, &u);
+        assert!(waiting(&marco).is_empty(), "accepted for me: no badge");
+        let _ = endorse(&mut priya, &u);
+        let ws = waiting(&priya);
+        assert!(
+            ws.iter().all(|x| x.change != u),
+            "endorsed, not yet sent: no badge: {ws:?}"
+        );
+        assert_eq!(ws.len(), 1, "U2 still waits for Priya: {ws:?}");
+        assert_eq!(priya.remote_tip(), Some(u2), "the endorse is not pushed");
+    }
+
+    /// A badge's text holds no secret value, no ciphertext and no plain env value: a repointed
+    /// secret and a re-sealed blob read only "proxy password changed", an env value by name.
+    pub fn tooltip_never_contains_secret_values(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        let to = [
+            priya.dev.ks.device_recipient(),
+            priya.dev.ks.recovery_recipient(),
+        ];
+        let (s1, s2) = priya
+            .vault
+            .batch(
+                |_| "add Vault".to_string(),
+                |v| {
+                    let (s1, _) = v.put_secret(SecretString::from("hunter2-pw"), &to)?;
+                    let (s2, _) = v.put_secret(SecretString::from("other-pw"), &to)?;
+                    let mut h = host("Vault");
+                    h.env.insert(
+                        "TOKEN".into(),
+                        hopkeel_core::model::EnvValue::Plain("plain-sentinel-1".into()),
+                    );
+                    h.proxy = Some(hopkeel_core::model::Proxy {
+                        kind: hopkeel_core::model::ProxyKind::Socks5,
+                        host: "proxy.example.com".into(),
+                        port: 1080,
+                        username: None,
+                        password: Some(s1),
+                    });
+                    v.put_host(&prod(), h)?;
+                    Ok((s1, s2))
+                },
+            )
+            .unwrap();
+        let _ = priya.sync();
+        let _ = marco.sync();
+        let st = priya.vault.store().unwrap();
+        let head = priya.head();
+        let blob = |s| {
+            st.read_at(&head, &format!("secrets/{s}.age"))
+                .unwrap()
+                .unwrap()
+        };
+        let (blob1, blob2) = (blob(s1), blob(s2));
+        let host_toml =
+            String::from_utf8(st.read_at(&head, "hosts/prod/vault.toml").unwrap().unwrap())
+                .unwrap();
+        // One change repoints the proxy password and edits the plain env value...
+        let u1 = outside_files(
+            &w,
+            &rt,
+            &[(
+                "hosts/prod/vault.toml",
+                host_toml
+                    .replace(&s1.to_string(), &s2.to_string())
+                    .replace("plain-sentinel-1", "plain-sentinel-2")
+                    .into_bytes(),
+            )],
+        );
+        // ...and one only swaps the bytes of the sealed value the host now points at.
+        let u2 = outside_files(&w, &rt, &[(&format!("secrets/{s2}.age"), blob1.clone())]);
+        let _ = marco.sync();
+        let ws = waiting(&marco);
+        let vault = marco.host("Vault").id.to_string();
+        let text = format!("{ws:?}");
+        for bad in [
+            "hunter2-pw",
+            "other-pw",
+            "age-encryption",
+            "plain-sentinel",
+            &s1.to_string(),
+            &s2.to_string(),
+        ] {
+            assert!(!text.contains(bad), "{bad} leaked: {text}");
+        }
+        for b in [&blob1, &blob2] {
+            let lossy = String::from_utf8_lossy(&b[b.len() - 32..]).into_owned();
+            assert!(!text.contains(&lossy));
+        }
+        let of = |c: &ChangeId| {
+            ws.iter()
+                .find(|x| &x.change == c && x.host == vault)
+                .unwrap()
+        };
+        assert_eq!(of(&u1).text, "env TOKEN changed, proxy password changed");
+        assert_eq!(of(&u2).text, "proxy password changed");
+    }
+
+    /// Marco really signs an edit of a host outside his grants: the badge may name him.
+    pub fn badge_names_a_member_refused_by_the_team_verifier(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, mut marco) = team(&w, &rt);
+        priya
+            .vault
+            .put_host(&FolderPath::root(), host("Edge"))
+            .unwrap();
+        let _ = priya.sync();
+        let _ = marco.sync();
+        let u = signed_outside(
+            &w,
+            &rt,
+            &marco.dev.ks,
+            marco.dev.ks.person(),
+            marco.dev.ks.device(),
+            priya.vault.id(),
+            "hosts/edge.toml",
+            |t| t.replace("edge.example.com", "evil.example.com"),
+        );
+        let _ = priya.sync();
+        let ws = waiting(&priya);
+        assert_eq!(ws.len(), 1, "{ws:?}");
+        assert_eq!(ws[0].change, u);
+        assert_eq!(ws[0].host, priya.host("Edge").id.to_string());
+        assert!(matches!(ws[0].reason, Reason::OutsideGrants { .. }));
+        assert_eq!(ws[0].refused, Some(name_of(&marco)));
+    }
+
+    /// An accepted change adds a spare device to Marco; the spare then signs, as Marco, an edit
+    /// outside his grants. This device's own judgement says "Marco, outside his grants", but the
+    /// team doesn't know that device: the badge names no one.
+    pub fn badge_names_no_one_for_a_forged_manifest(w: Where, rt: tokio::runtime::Handle) {
+        let (mut priya, marco) = team(&w, &rt);
+        priya
+            .vault
+            .put_host(&FolderPath::root(), host("Edge"))
+            .unwrap();
+        let _ = priya.sync();
+        let spare = dev("spare-laptop");
+        let st = priya.vault.store().unwrap();
+        let head = priya.head();
+        let who = marco.dev.ks.person().to_string();
+        let path = st
+            .list_at(&head)
+            .unwrap()
+            .into_iter()
+            .find(|p| {
+                p.starts_with(".hopkeel/members/")
+                    && String::from_utf8(st.read_at(&head, p).unwrap().unwrap())
+                        .unwrap()
+                        .contains(&who)
+            })
+            .unwrap();
+        let mut m = priya
+            .vault
+            .policy()
+            .member(marco.dev.ks.person())
+            .unwrap()
+            .clone();
+        m.devices.push(Device {
+            id: spare.ks.device(),
+            name: "spare".into(),
+            age: spare.ks.age_recipient().to_string(),
+            ssh: spare.ks.public_key().to_openssh().unwrap(),
+            added: 1,
+            added_by: None,
+        });
+        let a = outside_files(&w, &rt, &[(&path, m.to_toml().unwrap().into_bytes())]);
+        let _ = priya.sync();
+        accept_here(&mut priya, &a);
+        let y = signed_outside(
+            &w,
+            &rt,
+            &spare.ks,
+            marco.dev.ks.person(),
+            spare.ks.device(),
+            priya.vault.id(),
+            "hosts/edge.toml",
+            |t| t.replace("edge.example.com", "evil.example.com"),
+        );
+        let _ = priya.sync();
+        let ws = waiting(&priya);
+        assert_eq!(ws.len(), 1, "{ws:?}");
+        assert_eq!(ws[0].change, y);
+        let marco_name = name_of(&marco);
+        assert_eq!(
+            ws[0].reason,
+            Reason::OutsideGrants {
+                person: marco_name.clone(),
+                path: "hosts/edge.toml".into()
+            },
+            "this device's own judgement names Marco"
+        );
+        assert_eq!(ws[0].refused, None, "the team's doesn't");
+        assert!(!ws[0].text.contains(&marco_name));
+    }
+
     /// A foreign root merged in (its own members file lists "Priya" with another key) names no
     /// one, waiting or after it is accepted: an anchor counts only as this vault's pinned genesis.
     pub fn foreign_anchor_merged_in_names_no_one(w: Where, rt: tokio::runtime::Handle) {
@@ -3936,4 +4175,20 @@ scenario!(invite_round_trip, invite_round_trip_over_gitea);
 scenario!(
     clone_by_non_member_is_read_only,
     clone_by_non_member_is_read_only_on_gitea
+);
+scenario!(
+    badge_only_where_unverified_waits,
+    badge_only_where_unverified_waits_on_gitea
+);
+scenario!(
+    tooltip_never_contains_secret_values,
+    tooltip_never_contains_secret_values_on_gitea
+);
+scenario!(
+    badge_names_a_member_refused_by_the_team_verifier,
+    badge_names_a_member_refused_by_the_team_verifier_on_gitea
+);
+scenario!(
+    badge_names_no_one_for_a_forged_manifest,
+    badge_names_no_one_for_a_forged_manifest_on_gitea
 );

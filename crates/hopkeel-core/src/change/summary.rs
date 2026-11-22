@@ -9,9 +9,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::merge::{merge3, Merged};
 use crate::model::EntityId;
-use crate::store::{ChangeId, VaultStore};
+use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::sync::review::{self, FileChange, FileDiff};
-use crate::verify::{security_relevant_from, TeamView, TrustState};
+use crate::verify::{security_relevant_from, Reason, TeamView, TrustState};
 use crate::Result;
 
 /// One file of a change, in words.
@@ -571,6 +571,163 @@ fn field(k: &[String], x: Option<&toml::Value>, y: Option<&toml::Value>, names: 
         (Some(a), Some(b)) => format!("{w} {} → {}", value(a, names), value(b, names)),
         (None, None) => format!("{w} changed"),
     }
+}
+
+/// A host that an unverified change waiting for review touches: the badge on its row (§6.5).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Waiting {
+    /// The host's entity id.
+    pub host: String,
+    pub change: ChangeId,
+    /// Why it waits, as Vault › Changes lists it.
+    pub reason: Reason,
+    /// The member whose signature the team's verifier finds valid but whose write it refuses
+    /// (outside their grants): the only name a badge may show. Never read from the manifest.
+    pub refused: Option<String>,
+    /// "address set to 10.20.1.50, password changed": a value only for a security-relevant field
+    /// that is not a secret, a secret only as changed, any other field by its name alone.
+    pub text: String,
+}
+
+/// The hosts the changes waiting for review touch, oldest change first: the same set as Vault ›
+/// Changes ([`review::pending_in`]), less what this device accepted (a change it accepted that
+/// still waits on an untrusted parent is not waiting for this device's review). A host file too
+/// large to read names no host. Reads the repo only; `trust` is not changed.
+pub fn waiting_hosts(store: &GitStore, trust: &TrustState) -> Result<Vec<Waiting>> {
+    let pending = review::pending_in(store, trust)?;
+    if pending.is_empty() {
+        return Ok(vec![]);
+    }
+    let view = TeamView::new(store, trust);
+    let mut out = vec![];
+    for (c, reason) in pending {
+        if trust.accepted.contains(&c) {
+            continue;
+        }
+        let refused = match view.signer(store, &c) {
+            Ok(Err(Reason::OutsideGrants { person, .. })) => Some(person),
+            _ => None,
+        };
+        for (host, parts) in touched_hosts(store, &c)? {
+            out.push(Waiting {
+                host,
+                change: c.clone(),
+                reason: reason.clone(),
+                refused: refused.clone(),
+                text: parts.join(", "),
+            });
+        }
+    }
+    Ok(out)
+}
+
+fn is_host_file(path: &str) -> bool {
+    path.starts_with("hosts/") && path.ends_with(".toml") && !path.ends_with("_folder.toml")
+}
+
+/// Host id → what change `id` does to it: its own file's fields, and any sealed value its file
+/// points at that the change re-seals ("password changed").
+fn touched_hosts(store: &dyn VaultStore, id: &ChangeId) -> Result<BTreeMap<String, Vec<String>>> {
+    let parent = store.parents(id)?.into_iter().next();
+    let names = Names::new(store, id, parent.as_ref());
+    let diff = review::change_diff(store, id)?;
+    let mut out: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut add = |host: String, part: String| {
+        let parts = out.entry(host).or_default();
+        if !parts.contains(&part) {
+            parts.push(part);
+        }
+    };
+    for f in diff.iter().filter(|f| is_host_file(&f.path)) {
+        // A host added here isn't in the list yet; one too large to read has no id to show.
+        let Some(host) = f
+            .rows
+            .iter()
+            .find(|r| r.field == "id")
+            .map(|r| {
+                if r.before.is_empty() {
+                    &r.after
+                } else {
+                    &r.before
+                }
+            })
+            .filter(|h| h.parse::<EntityId>().is_ok())
+        else {
+            continue;
+        };
+        match f.change {
+            FileChange::Added => {}
+            FileChange::Removed => add(host.clone(), "host removed".to_owned()),
+            FileChange::Changed => {
+                for p in badge_fields(store, id, parent.as_ref(), f, &names)? {
+                    add(host.clone(), p);
+                }
+            }
+        }
+    }
+    let resealed: BTreeSet<&str> = diff
+        .iter()
+        .filter_map(|f| f.path.strip_prefix("secrets/")?.strip_suffix(".age"))
+        .collect();
+    if !resealed.is_empty() {
+        for path in store.list_at(id)?.iter().filter(|p| is_host_file(p)) {
+            let Ok(Some(t)) = table(store, Some(id), path) else {
+                continue;
+            };
+            let Some(toml::Value::String(host)) = t.get("id") else {
+                continue;
+            };
+            let mut flat = BTreeMap::new();
+            review::flatten(&mut vec![], &t, &mut flat);
+            for (k, v) in &flat {
+                if let toml::Value::String(s) = v {
+                    if review::hidden(k) && resealed.contains(s.as_str()) {
+                        add(host.clone(), format!("{} changed", word(k)));
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// A changed host file's fields for its badge. Values only where the review diff flags the row
+/// security-relevant and it is not a secret: the new value alone ("address set to …"), since the
+/// first parent may itself be untrusted.
+fn badge_fields(
+    store: &dyn VaultStore,
+    id: &ChangeId,
+    parent: Option<&ChangeId>,
+    f: &FileDiff,
+    names: &Names,
+) -> Result<Vec<String>> {
+    let (Some(b), Some(a)) = (
+        table(store, parent, &f.path)?,
+        table(store, Some(id), &f.path)?,
+    ) else {
+        return Ok(vec!["host changed".to_owned()]);
+    };
+    let (mut bf, mut af) = (BTreeMap::new(), BTreeMap::new());
+    review::flatten(&mut vec![], &b, &mut bf);
+    review::flatten(&mut vec![], &a, &mut af);
+    let keys: BTreeSet<&Vec<String>> = bf.keys().chain(af.keys()).collect();
+    Ok(keys
+        .into_iter()
+        .filter(|k| !matches!(k.as_slice(), [x] if x == "id" || x == "slug"))
+        .filter(|k| bf.get(*k) != af.get(*k))
+        .map(|k| {
+            let security = f
+                .rows
+                .iter()
+                .any(|r| r.security && !r.sealed && r.field == k.join("."));
+            match af.get(k) {
+                _ if review::hidden(k) => field(k, bf.get(k), af.get(k), names),
+                Some(v) if security => field(k, None, Some(v), names),
+                None if security => format!("{} removed", word(k)),
+                _ => format!("{} changed", word(k)),
+            }
+        })
+        .collect())
 }
 
 #[cfg(test)]

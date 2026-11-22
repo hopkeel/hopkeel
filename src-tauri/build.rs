@@ -123,6 +123,7 @@ const COMMANDS: &[&str] = &[
     "conflict_detail",
     "resolve_conflict",
     "list_activity",
+    "commit_signing",
     "edit_access",
     "add_person",
     "remove_person",

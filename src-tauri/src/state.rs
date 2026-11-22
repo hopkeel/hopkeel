@@ -483,6 +483,8 @@ pub struct AppState {
     pub nearby: crate::commands::nearby::Nearby,
     /// The latest `hopkeel://` link, parsed, waiting for the UI (behind unlock).
     pub links: crate::commands::links::Links,
+    /// Host badges per vault (unverified changes waiting); lock drops them.
+    pub badges: crate::commands::signing::Badges,
     #[cfg(test)]
     pub hooks: test_support::Hooks,
 }
@@ -562,6 +564,7 @@ impl AppState {
             pairings: Default::default(),
             nearby: Default::default(),
             links: Default::default(),
+            badges: Default::default(),
             #[cfg(test)]
             hooks: test_support::Hooks::default(),
         }

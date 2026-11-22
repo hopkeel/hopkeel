@@ -718,6 +718,7 @@ impl AppState {
         }
         guard(&self.helper_creds).clear();
         self.reencrypts.clear();
+        self.badges.clear();
         // First: a nearby listener could otherwise hold a request after the maps are cleared.
         self.nearby.clear();
         self.joins.clear();

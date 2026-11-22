@@ -234,7 +234,7 @@ fn summary_line(f: &FileDiff) -> String {
 }
 
 /// Why a change is not verified, for its card title.
-fn reason_text(r: &Reason, merge: bool) -> String {
+pub(super) fn reason_text(r: &Reason, merge: bool) -> String {
     match r {
         Reason::NoManifest if merge => "Merged on the git server, not signed by a member".into(),
         Reason::NoManifest => "File edited outside Hopkeel".into(),
@@ -989,6 +989,7 @@ mod tests {
     use super::*;
     use crate::commands::vaults::tests::{app, bare, emitter, form, host};
     use crate::commands::vaults::SyncStateDto;
+    use crate::state::guard;
 
     fn git(dir: &Path, args: &[&str]) -> String {
         let out = std::process::Command::new("git")
@@ -1603,6 +1604,55 @@ mod tests {
         std::fs::rename(restore, &url).unwrap();
         drop(hook);
         assert_eq!(sync(&s, &vid).await, SyncStateDto::UpToDate);
+    }
+
+    /// Host badges (board M3Signing) follow Changes' pending set: only the host the waiting change
+    /// touches; Keep ignoring still badges; Accept for me clears it. The text names no one here
+    /// and holds the new value of a security-relevant field only.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn badge_only_where_unverified_waits() {
+        let (_r, _d, s, vid, url) = setup().await;
+        s.save_host(host(&vid, "web")).unwrap();
+        let _ = sync(&s, &vid).await;
+        let badges = |s: &AppState| -> Vec<(String, Option<String>, u32)> {
+            s.list_hosts()
+                .unwrap()
+                .into_iter()
+                .map(|h| (h.label, h.unverified_change, h.unverified_waiting))
+                .collect()
+        };
+        assert!(badges(&s).iter().all(|b| b.1.is_none() && b.2 == 0));
+        let u = outside(&url, "db.example.com", "evil.example.com");
+        let _ = sync(&s, &vid).await;
+        let want = "A newer version, not signed by a member: address set to evil.example.com. \
+                    Hopkeel keeps using the trusted version. Review in Platform team › Changes.";
+        let b = badges(&s);
+        assert!(b.contains(&("db".into(), Some(want.into()), 1)), "{b:?}");
+        assert!(
+            b.iter().filter(|x| x.0 != "db").all(|x| x.1.is_none()),
+            "{b:?}"
+        );
+        s.keep_ignoring(&vid, &u).unwrap();
+        assert!(
+            badges(&s).contains(&("db".into(), Some(want.into()), 1)),
+            "still waiting"
+        );
+        let u2 = outside(&url, "evil.example.com", "worse.example.com");
+        let _ = sync(&s, &vid).await;
+        let db = badges(&s).into_iter().find(|x| x.0 == "db").unwrap();
+        assert_eq!(db.2, 2);
+        assert!(db
+            .1
+            .unwrap()
+            .contains("1 more change to this host waits too."));
+        s.accept_change_flow(emitter(), &vid, &u).await.unwrap();
+        s.accept_change_flow(emitter(), &vid, &u2).await.unwrap();
+        assert!(
+            badges(&s).iter().all(|b| b.1.is_none()),
+            "accepted for me: no badge"
+        );
+        s.lock().await.unwrap();
+        assert!(guard(&s.badges.0).is_empty(), "lock drops them");
     }
 
     #[test]

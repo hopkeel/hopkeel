@@ -19,7 +19,11 @@ use crate::{CoreError, Result};
 /// history was rewritten (the round reports that). A change holding a file too large for a vault
 /// is listed unread (`TooLarge`), as the round reports it, and nothing after it is judged.
 pub fn pending(v: &Vault, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>> {
-    let store = v.git()?;
+    pending_in(v.git()?, trust)
+}
+
+/// [`pending`] over a vault's repo, for readers outside the vault (a read-only open).
+pub fn pending_in(store: &GitStore, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>> {
     let Some(tip) = store.get_ref(INCOMING)? else {
         return Ok(vec![]);
     };
@@ -28,7 +32,7 @@ pub fn pending(v: &Vault, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>>
             return Ok(vec![]);
         }
     }
-    if let Some((c, path)) = too_large(v, trust)? {
+    if let Some((c, path)) = too_large_in(store, trust)? {
         return Ok(vec![(c, Reason::TooLarge { path })]);
     }
     let a = advance(store, &mut trust.clone(), &tip)?;
@@ -38,7 +42,10 @@ pub fn pending(v: &Vault, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>>
 /// The first change since the trusted head in the last fetch that holds a file too large for a
 /// vault, with that file. While there is one, no round gets past it: nothing fetched is applied.
 pub fn too_large(v: &Vault, trust: &TrustState) -> Result<Option<(ChangeId, String)>> {
-    let store = v.git()?;
+    too_large_in(v.git()?, trust)
+}
+
+fn too_large_in(store: &GitStore, trust: &TrustState) -> Result<Option<(ChangeId, String)>> {
     let Some(tip) = store.get_ref(INCOMING)? else {
         return Ok(None);
     };
