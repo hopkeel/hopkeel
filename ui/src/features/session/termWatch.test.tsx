@@ -6,7 +6,7 @@ import { useSessions } from "../../state/sessions";
 import { setSetting } from "../../state/tabs";
 import { setActive } from "../../state/ui";
 import { useNotices } from "../notify/store";
-import { onOsc133, useFinishedToast, useTasks } from "./finished";
+import { flushProgress, onOsc133, useFinishedToast, useTasks } from "./finished";
 import { useTaskWatch } from "./useTermWatch";
 
 let a = "";
@@ -48,6 +48,7 @@ it("OSC 133 and 9;4 reach the task through xterm; Enter starts a run, but not on
   await write("\x1b]9;4;1;42\x07");
   expect(task(b)?.progress).toMatchObject({ state: 1, percent: 42 });
   await write("\x1b]9;4;0\x07\x1b]133;C;cmdline=make all\x07");
+  act(() => flushProgress());
   expect(task(b)?.progress).toBeNull();
   expect(task(b)?.run?.command).toBe("make all");
   at(20_000);
@@ -64,6 +65,7 @@ it("OSC 133 and 9;4 reach the task through xterm; Enter starts a run, but not on
   // Unmounted: nothing more reaches the store.
   hook.unmount();
   await write("\x1b]9;4;1;10\x07");
+  act(() => flushProgress());
   expect(task(b)?.progress ?? null).toBeNull();
   term.dispose();
 });

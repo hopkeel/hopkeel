@@ -13,7 +13,7 @@ import { useMenu, viaBackdrop } from "./menus";
 import { MARK_LABEL, rowMark, statusWords, type Mark } from "./sessionMarks";
 import { STATUS_LABEL } from "./tabInfo";
 import { progressFill, useSessionView } from "./tabView";
-import { useRowCard } from "./RouteCard";
+import { RowCardHost, rowCard, useRowDescribedBy } from "./RouteCard";
 import { percentWords, type ProgressState } from "../features/session/finished";
 import { isPickClick, togglePick } from "../features/split/split";
 import { PickNum, pickHandlers, useSplitFace, type SplitFace } from "../features/split/pickFace";
@@ -49,8 +49,6 @@ export function SessionList({ active, onActivate, full, acts }: Readonly<ListPro
   const colours = useSettings((s) => s.vaultColours);
   const open = useOpenVaultId();
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
-  // The rows' hover card while they show their text; the collapsed bar keeps each row's tooltip.
-  const card = useRowCard();
   const rows = (xs: readonly string[]) =>
     xs.map((id) => (
       <SessionRow
@@ -59,8 +57,8 @@ export function SessionList({ active, onActivate, full, acts }: Readonly<ListPro
         active={active === id}
         onActivate={onActivate}
         full={full}
-        acts={{ ...acts, onMenu: (x, byKey) => (card.hide(), acts.onMenu(x, byKey)) }}
-        card={full ? card : undefined}
+        acts={{ ...acts, onMenu: (x, byKey) => (rowCard.hide(), acts.onMenu(x, byKey)) }}
+        card={full}
       />
     ));
   const order = [...vaults].sort((a, b) => Number(b.id === open) - Number(a.id === open));
@@ -116,7 +114,7 @@ export function SessionList({ active, onActivate, full, acts }: Readonly<ListPro
           );
         })
       )}
-      {full && card.card}
+      {full && <RowCardHost />}
     </div>
   );
 }
@@ -136,10 +134,11 @@ function SessionRow({
   onActivate: (id: string) => void;
   full: boolean;
   acts: RowActs;
-  card?: ReturnType<typeof useRowCard>;
+  card: boolean;
 }) {
   const v = useSessionView(id, active);
   const split = useSplitFace(id);
+  const describedBy = useRowDescribedBy(id);
   if (!v) return null;
   const mark = rowMark(v, !!v.done);
   const words = statusWords(v);
@@ -164,7 +163,7 @@ function SessionRow({
       split={split}
       percent={v.percent}
       progress={v.progress}
-      peek={card && { describedBy: card.describedBy(id), show: (el) => card.show(id, el), hide: card.hide }}
+      peek={card ? { describedBy, show: (el) => rowCard.show(id, el), hide: rowCard.hide } : undefined}
       onAux={() => !v.pinned && acts.onClose(id)}
       onMenu={() => acts.onMenu(id)}
       close={

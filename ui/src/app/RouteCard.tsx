@@ -1,4 +1,5 @@
-import { Fragment, useEffect, useState } from "react";
+import { Fragment, useEffect, useLayoutEffect, useRef } from "react";
+import { create } from "zustand";
 import { useLocalInfo } from "../features/local/local";
 import { useHostOs } from "../features/os/osCache";
 import { osName } from "../features/os/osGlyph";
@@ -27,11 +28,19 @@ export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string;
   const program = useProgramTitle(sessionId);
   const unverified = useUnverified(s?.hostId);
   const running = useTasks((st) => !!(st.tasks[sessionId]?.run || st.tasks[sessionId]?.progress));
+  const ref = useRef<HTMLDivElement>(null);
+  // Inside the window: a card that would run past the bottom moves up (measured after each render: its lines change).
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const max = window.innerHeight - el.offsetHeight - 8;
+    el.style.top = `${Math.round(Math.max(8, Math.min(top, max)))}px`;
+  });
   if (!s) return null;
   const route = isDirect(s, hops) ? [] : s.progress;
   const os = s.target.local ? localOs : (s.os ?? cached);
   return (
-    <div role="tooltip" id={id} className="route-card" style={{ top, left }} data-tauri-drag-region="false">
+    <div ref={ref} role="tooltip" id={id} className="route-card" style={{ top, left }} data-tauri-drag-region="false">
       <span className="route-status">{routeLine(s, hops)}</span>
       {os && <span className="route-os">{osName(os)}</span>}
       {program && !running && <span className="route-run">Running: {program}</span>}
@@ -65,29 +74,33 @@ export function RouteCard({ id, tabId, top, left }: { id: string; tabId: string;
   );
 }
 
-/** The left bar's card (Task 21): one row's card at a time, beside the row, on hover or keyboard focus; Esc hides it
- * wherever focus is (WCAG 1.4.13). */
-export function useRowCard() {
-  const [peek, setPeek] = useState<{ id: string; top: number; left: number } | null>(null);
+/** The left bar's card (Task 21): one row's card at a time, beside the row, on hover or keyboard focus. Kept in its own
+ * store so a hover re-renders the card and the row it describes, not every row. */
+const useRowPeek = create<{ peek: { id: string; top: number; left: number } | null }>(() => ({ peek: null }));
+export const rowCard = {
+  show: (id: string, el: Element) => {
+    const r = el.getBoundingClientRect();
+    // Whole pixels, beside the row (RouteCard keeps it inside the window).
+    useRowPeek.setState({ peek: { id, top: Math.round(r.top), left: Math.round(r.right + 8) } });
+  },
+  hide: () => useRowPeek.setState({ peek: null }),
+};
+/** The row's `aria-describedby` while its card shows. */
+export const useRowDescribedBy = (id: string) => useRowPeek((s) => (s.peek?.id === id ? `route-${id}` : undefined));
+/** Where the card renders; Esc hides it wherever focus is (WCAG 1.4.13). Unmounted (the bar collapsed), it hides. */
+export function RowCardHost() {
+  const peek = useRowPeek((s) => s.peek);
   const shown = peek !== null;
+  useEffect(() => rowCard.hide, []);
   useEffect(() => {
     if (!shown) return;
     const onEsc = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setPeek(null);
+      if (e.key === "Escape") rowCard.hide();
     };
     document.addEventListener("keydown", onEsc);
     return () => document.removeEventListener("keydown", onEsc);
   }, [shown]);
-  return {
-    describedBy: (id: string) => (peek?.id === id ? `route-${id}` : undefined),
-    show: (id: string, el: Element | null) => {
-      const r = el?.getBoundingClientRect();
-      // Whole pixels, beside the row.
-      if (r) setPeek({ id, top: Math.round(r.top), left: Math.round(r.right + 8) });
-    },
-    hide: () => setPeek(null),
-    card: peek && <RouteCard id={`route-${peek.id}`} tabId={peek.id} top={peek.top} left={peek.left} />,
-  };
+  return peek && <RouteCard id={`route-${peek.id}`} tabId={peek.id} top={peek.top} left={peek.left} />;
 }
 
 /** Task 21: what is running and how far along, or how the last command finished. */

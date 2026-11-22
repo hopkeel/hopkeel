@@ -6,6 +6,7 @@ import {
   COLOUR_NAME,
   HIGHLIGHT_COLOURS,
   SLOW_NOTE,
+  WORD_NOTE,
   addRule,
   removeRule,
   setRuleOn,
@@ -66,7 +67,7 @@ export function Highlighting() {
             placeholder="Word or /pattern/"
             value={pattern}
             aria-invalid={error ? true : undefined}
-            aria-describedby={error ? "hl-err" : undefined}
+            aria-describedby={error ? "hl-err hl-how" : "hl-how"}
             onChange={(e) => {
               setPattern(e.target.value);
               setError(null);
@@ -92,6 +93,9 @@ export function Highlighting() {
               {error}
             </p>
           )}
+          <p className="set-note hl-how" id="hl-how">
+            {WORD_NOTE}
+          </p>
         </form>
       </div>
       <div>

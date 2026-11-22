@@ -144,24 +144,47 @@ export function attachHighlights(
     }
     seen?.dispose();
     seen = term.registerMarker(base + term.rows - 1 - cursor);
-    if (!fresh.length || !runner) return;
-    const texts = fresh.map((e) => e.text);
+    if (!runner) return;
+    // The screen's rows and the backlog's go as separate batches, so a burst's backlog can be dropped first.
+    const onScreen = fresh.filter((e) => screen.includes(e));
+    ask(onScreen, "screen");
+    ask(
+      fresh.filter((e) => !onScreen.includes(e)),
+      "backlog",
+    );
+  };
+  /** Each regex rule over `entries`, as this attachment's jobs (cancelled when it stops). */
+  const ask = (entries: Entry[], kind: "screen" | "backlog") => {
+    if (!entries.length || !runner) return;
+    const rows = entries.map((e) => e.text);
     for (const r of res)
-      runner.run(r.id, r.source, r.flags, texts, (i, hits) => {
-        const e = fresh[i];
-        if (!e || stopped) return;
-        e.waiting--;
-        decorate(e, hits, fills[r.id]);
-        // A row behind the screen with nothing to mark lets its marker go.
-        if (!e.waiting && !e.marks.length && !screen.includes(e)) drop(e);
+      runner.run({
+        owner,
+        rule: r.id,
+        source: r.source,
+        flags: r.flags,
+        rows,
+        kind,
+        alive: () => !stopped && entries.some((e) => !e.dead && !e.marker.isDisposed),
+        done: (i, hits) => {
+          const e = entries[i];
+          if (!e || stopped) return;
+          e.waiting--;
+          decorate(e, hits, fills[r.id]);
+          // A row behind the screen with nothing to mark lets its marker go.
+          if (!e.waiting && !e.marks.length && !screen.includes(e)) drop(e);
+        },
       });
   };
+  /** This attachment's token for the runner. */
+  const owner = {};
 
   // First, what is in view (scrolled up, the rows above the screen too).
   scan(term.buffer.active.viewportY);
   const sub = term.onWriteParsed(() => scan());
   return () => {
     stopped = true;
+    runner?.cancel(owner);
     sub.dispose();
     next?.dispose();
     seen?.dispose();

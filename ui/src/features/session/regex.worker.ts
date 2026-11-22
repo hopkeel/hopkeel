@@ -24,3 +24,6 @@ self.onmessage = (e: MessageEvent<unknown>) => {
     self.postMessage({ id, hits: rows.map(() => []) });
   }
 };
+
+// Loaded: the runner starts timing batches from here, not from the worker's fetch and start.
+self.postMessage({ ready: true });

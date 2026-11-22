@@ -176,3 +176,7 @@
   color: var(--danger);
   font-size: 12px;
 }
+.hl-how {
+  flex-basis: 100%;
+  margin: 0;
+}

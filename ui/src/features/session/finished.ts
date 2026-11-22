@@ -15,6 +15,9 @@ export const LONG_MS = 10_000;
 export const IDLE_MS = 3_000;
 const COMMAND_MAX = 80;
 const OSC_MAX = 1024;
+const DESKTOP_GAP_MS = 60_000;
+/** When each session last raised a desktop notice (memory only; a few entries per run). */
+const lastDesktop = new Map<string, number>();
 
 /** `enter`: started by Enter, not by a C mark: the idle fallback may end it even in a marked session (after `exec`
  * into a shell without marks no A or D ever comes). */
@@ -140,8 +143,32 @@ export function onOsc9(id: string, data: string): boolean {
   if (!m) return false;
   const state = Number(m[1]) as 0 | 1 | 2 | 3 | 4; // the regex allows only 0-4
   const percent = state === 3 || m[2] === undefined ? null : Math.min(100, Number(m[2]));
-  feed(id, { t: "progress", state, percent });
+  feedProgress(id, { t: "progress", state, percent });
   return true;
+}
+
+// Progress can arrive many times a frame: the first report of a frame is written at once, later ones wait for the next
+// frame, where only each session's last one is written.
+const pendingProgress = new Map<string, TaskEvent>();
+let frameOpen = false;
+let frameAsked = false;
+function feedProgress(id: string, ev: TaskEvent) {
+  if (!frameOpen) {
+    frameOpen = true;
+    feed(id, ev);
+  } else pendingProgress.set(id, ev);
+  if (!frameAsked) {
+    frameAsked = true;
+    requestAnimationFrame(flushProgress);
+  }
+}
+/** Ends the frame: each session's waiting report is written. */
+export function flushProgress() {
+  frameAsked = false;
+  frameOpen = false;
+  const waiting = [...pendingProgress];
+  pendingProgress.clear();
+  for (const [id, ev] of waiting) feed(id, ev);
 }
 /** Enter reached the terminal; on the alternate screen it belongs to the full-screen program. */
 export const userEnter = (id: string, alt: boolean) => void (alt || feed(id, { t: "enter" }));
@@ -237,7 +264,13 @@ function announce(id: string, done: Done) {
     actions: [{ label: "Show", name: `Show ${s.title}`, leaves: true, run: () => showTab(tab, id) }],
   });
   useFinishedToast.setState({ toast: { notice, tab, pane: id, title, body, place: s.title } });
-  if (away) desktopNotice(title, `A command ${tail}.`, () => showTab(tab, id));
+  // At most one desktop notice per session a minute: a host looping commands can't flood the desktop (the toast and
+  // the bell entry follow every finish).
+  const now = Date.now();
+  if (away && now - (lastDesktop.get(id) ?? -Infinity) >= DESKTOP_GAP_MS) {
+    lastDesktop.set(id, now);
+    desktopNotice(title, `A command ${tail}.`, () => showTab(tab, id));
+  }
 }
 
 /** A desktop notification through `Notification`, which tauri-plugin-notification provides in the app. Only once

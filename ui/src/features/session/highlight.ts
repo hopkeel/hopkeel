@@ -120,13 +120,34 @@ export function compileRule(pattern: string): { ok: true; rule: Compiled } | { o
   return { ok: true, rule: { kind: "re", source, flags } };
 }
 
-/** A word's places in a row, as [start, length] string offsets (case as typed). */
+const WORD_CHAR = /^[\p{L}\p{N}_]$/u;
+const words = new Map<string, RegExp>();
+/** A word as a whole-word, any-case pattern (owner 2026-11-22): the escaped text, with a word-boundary lookaround
+ * only on a side where the word starts or ends with a letter, digit or underscore (so "[ERR]" matches anywhere). An
+ * escaped literal with fixed-width lookarounds runs in linear time: it stays on the main thread, never timed. */
+function wordPattern(word: string): RegExp {
+  let re = words.get(word);
+  if (!re) {
+    const chars = [...word];
+    const edge = (c: string | undefined) => c !== undefined && WORD_CHAR.test(c);
+    const body = word.replace(/[.*+?^${}()|[\]\\/]/g, "\\$&");
+    const before = edge(chars[0]) ? "(?<![\\p{L}\\p{N}_])" : "";
+    const after = edge(chars[chars.length - 1]) ? "(?![\\p{L}\\p{N}_])" : "";
+    re = new RegExp(`${before}${body}${after}`, "giu");
+    words.set(word, re);
+  }
+  return re;
+}
+/** A word's places in a row, as [start, length] string offsets: whole words, any case. */
 export function wordHits(word: string, text: string): [number, number][] {
+  const re = wordPattern(word);
   const hits: [number, number][] = [];
-  for (let i = text.indexOf(word); i >= 0 && hits.length < MAX_HITS; i = text.indexOf(word, i + word.length))
-    hits.push([i, word.length]);
+  re.lastIndex = 0;
+  for (let m = re.exec(text); m && hits.length < MAX_HITS; m = re.exec(text)) hits.push([m.index, m[0].length]);
   return hits;
 }
+/** The line under the add field. */
+export const WORD_NOTE = "Words match whole words, any case. Use /pattern/ for anything else.";
 
 /** Adds a rule; returns why it was refused, or null. */
 export function addRule(pattern: string, colour: HighlightColour): string | null {

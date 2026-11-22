@@ -19,12 +19,20 @@ beforeEach(() => {
 const ids = () => useHighlights.getState().rules.map((r) => r.id);
 
 it("highlight_rule_applies_and_bad_regex_refused", () => {
-  // A word matches as typed (case and dots included), on the main thread; a /pattern/ is a regex (run in a worker).
-  expect(wordHits("ERROR", "x ERROR y ERROR error")).toEqual([
+  // A word matches whole words, any case (owner 2026-11-22), on the main thread; a /pattern/ is a regex (a worker).
+  expect(wordHits("error", "x ERROR y Error error errors terror error_x")).toEqual([
     [2, 5],
     [10, 5],
+    [16, 5],
   ]);
+  // Dots are literal; a word that starts or ends with punctuation matches next to anything.
   expect(wordHits("a.b", "axb a.b")).toEqual([[4, 3]]);
+  expect(wordHits("[ERR]", "x[err]y")).toEqual([[1, 5]]);
+  // Unicode letters count as word characters, and offsets are string offsets as the cell map expects.
+  expect(wordHits("loss", "日本 Loss lossé élloss loss")).toEqual([
+    [3, 4],
+    [21, 4],
+  ]);
   const re = compileRule("/rank \\d+/");
   expect(re).toEqual({ ok: true, rule: { kind: "re", source: "rank \\d+", flags: "" } });
   expect(regexHits("rank \\d+", "", ["WARN rank 3: timeout", "none"])).toEqual([[[5, 6]], []]);

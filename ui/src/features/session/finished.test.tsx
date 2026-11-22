@@ -19,7 +19,10 @@ import { useLocalInfo } from "../local/local";
 import { useNotices } from "../notify/store";
 import { focusedOf, splitPane } from "../panes/panes";
 import { isOnScreen, useSplit } from "../split/split";
-import { useFinishedToast, useTasks, userEnter, onOsc133, onOsc9, sessionOutput } from "./finished";
+import { flushProgress, useFinishedToast, useTasks, userEnter, onOsc133, onOsc9, sessionOutput } from "./finished";
+
+// OSC 9;4 writes are coalesced per frame: the tests end the frame at once.
+const osc9 = (id: string, data: string) => (onOsc9(id, data), flushProgress());
 
 let a = "";
 let b = "";
@@ -57,19 +60,19 @@ afterEach(() => {
 
 it("osc_9_4_progress_on_tab", () => {
   render(<Shell />);
-  act(() => onOsc9(b, "4;1;42"));
+  act(() => osc9(b, "4;1;42"));
   expect(tab(/bravo/)).toHaveTextContent("42%");
   expect(tab(/bravo/)).toHaveAccessibleName(/, 42% done/);
   expect(tab(/bravo/).closest(".tab-wrap")).toHaveStyle({ "--p": "42%" });
   // Out-of-range percents are clamped; 9;4;0 clears it; a plain OSC 9 (a message) changes nothing.
-  act(() => onOsc9(b, "4;1;250"));
+  act(() => osc9(b, "4;1;250"));
   expect(tab(/bravo/)).toHaveTextContent("100%");
-  act(() => onOsc9(b, "4;0"));
+  act(() => osc9(b, "4;0"));
   expect(tab(/bravo/)).not.toHaveTextContent("%");
-  act(() => onOsc9(b, "hello"));
+  act(() => osc9(b, "hello"));
   expect(tab(/bravo/)).not.toHaveTextContent("%");
   // Left bar: the second line says it, and the row fills too.
-  act(() => onOsc9(b, "4;1;42"));
+  act(() => osc9(b, "4;1;42"));
   act(() => setSetting({ tabMode: "left" }));
   expect(tab(/bravo/)).toHaveTextContent("42% done");
   // The session ending clears it.
@@ -153,14 +156,14 @@ it("the idle fallback: no prompt marks, output idle 3 s after a command ran 10 s
 it("hover_card_shows_running_and_progress", () => {
   render(<Shell />);
   act(() => onOsc133(b, "C;cmdline=./sync-checkpoints.sh\x1b[31m"));
-  act(() => onOsc9(b, "4;1;42"));
+  act(() => osc9(b, "4;1;42"));
   at(12 * 60_000);
   act(() => sessionOutput(b));
   fireEvent.focus(tab(/bravo/));
   const card = screen.getByRole("tooltip");
   expect(card).toHaveTextContent("Running ./sync-checkpoints.sh");
   expect(card).toHaveTextContent("12 min so far, 42% done");
-  act(() => onOsc9(b, "4;0"));
+  act(() => osc9(b, "4;0"));
   expect(screen.getByRole("tooltip")).toHaveTextContent("No progress reported");
   // Without command text: "a command".
   act(() => onOsc133(b, "D;0"));
@@ -366,11 +369,11 @@ it("left bar: hovering or focusing a row opens the same card; the collapsed bar 
 
 it("error and paused progress read differently from normal progress, on the tab, the row and the card", () => {
   render(<Shell />);
-  act(() => onOsc9(b, "4;2;42"));
+  act(() => osc9(b, "4;2;42"));
   expect(tab(/bravo/)).toHaveTextContent("42% failed");
   expect(tab(/bravo/)).toHaveAccessibleName(/, failed at 42%/);
   expect(tab(/bravo/).closest(".tab-wrap")).toHaveAttribute("data-prog", "error");
-  act(() => onOsc9(b, "4;4;42"));
+  act(() => osc9(b, "4;4;42"));
   expect(tab(/bravo/)).toHaveTextContent("42% paused");
   expect(tab(/bravo/).closest(".tab-wrap")).toHaveAttribute("data-prog", "paused");
   fireEvent.focus(tab(/bravo/));
@@ -383,11 +386,11 @@ it("the idle fallback leaves a command that still reports progress, and ends an 
   render(<Shell />);
   // Progress keeps a run going though output is idle.
   act(() => userEnter(b, false));
-  act(() => onOsc9(b, "4;1;10"));
+  act(() => osc9(b, "4;1;10"));
   at(60_000);
   act(() => vi.advanceTimersByTime(1_000));
   expect(useTasks.getState().tasks[b]?.run).not.toBeNull();
-  act(() => onOsc9(b, "4;0"));
+  act(() => osc9(b, "4;0"));
   act(() => sessionOutput(b));
   at(64_000);
   act(() => vi.advanceTimersByTime(1_000));
@@ -406,11 +409,11 @@ it("the idle fallback leaves a command that still reports progress, and ends an 
 
 it("quiet store: an unchanged report writes nothing, the clock only ticks while something runs, short commands leave no finished line", () => {
   render(<Shell />);
-  act(() => onOsc9(b, "4;1;42"));
+  act(() => osc9(b, "4;1;42"));
   const before = useTasks.getState();
-  act(() => onOsc9(b, "4;1;42"));
+  act(() => osc9(b, "4;1;42"));
   expect(useTasks.getState()).toBe(before);
-  act(() => onOsc9(b, "4;0"));
+  act(() => osc9(b, "4;0"));
   // A short command in a marked shell: no "Finished" line in the card, and no ticking afterwards.
   act(() => onOsc133(b, "C"));
   at(2_000);
@@ -430,4 +433,75 @@ it("the toast's Show reads the bell entry too", () => {
     within(screen.getByRole("status", { name: "Finished on bravo" })).getByRole("button", { name: "Show bravo" }),
   );
   expect(useNotices.getState().items[0]?.read).toBe(true);
+});
+
+it("desktop notices: at most one per session per minute; the toast and bell still follow every finish", () => {
+  const made: string[] = [];
+  vi.stubGlobal(
+    "Notification",
+    class {
+      static permission = "granted";
+      constructor(title: string, o?: { body?: string }) {
+        made.push(`${title}: ${o?.body ?? ""}`);
+      }
+    },
+  );
+  vi.mocked(document.hasFocus).mockReturnValue(false);
+  render(<Shell />);
+  // A host looping a 15 s command: four finishes in a minute.
+  for (let i = 1; i <= 4; i++) {
+    act(() => onOsc133(b, "C"));
+    at(i * 15_000);
+    act(() => onOsc133(b, `D;${i}`));
+  }
+  expect(made).toEqual(["Finished on bravo: A command ran 15 s and exited 1."]);
+  expect(useNotices.getState().items[0]?.source).toMatch(/exited 4$/);
+  expect(useFinishedToast.getState().toast?.body).toMatch(/exited 4$/);
+  // A minute after the last one: the next finish notifies again; another session is counted on its own.
+  act(() => onOsc133(b, "C"));
+  at(75_000);
+  act(() => onOsc133(b, "D;5"));
+  act(() => onOsc133(a, "C"));
+  at(90_000);
+  act(() => onOsc133(a, "D;0"));
+  expect(made).toHaveLength(3);
+  vi.unstubAllGlobals();
+});
+
+it("a stream of changing OSC 9;4 reports writes the store at most once per frame", () => {
+  render(<Shell />);
+  let writes = 0;
+  const off = useTasks.subscribe(() => void writes++);
+  act(() => {
+    for (let i = 0; i < 100; i++) onOsc9(b, `4;1;${(i % 2) + 1}`);
+  });
+  expect(writes).toBeLessThanOrEqual(1);
+  act(() => flushProgress());
+  expect(writes).toBeLessThanOrEqual(2);
+  // The last report wins.
+  expect(useTasks.getState().tasks[b]?.progress?.percent).toBe(2);
+  off();
+});
+
+it("the left row's card stays inside the window: near the bottom it opens upwards", () => {
+  setSetting({ tabMode: "left", barCollapsed: false });
+  render(<Shell />);
+  act(() => onOsc133(b, "C"));
+  const row = tab(/bravo/);
+  vi.spyOn(row, "getBoundingClientRect").mockReturnValue({
+    top: window.innerHeight - 30,
+    bottom: window.innerHeight - 4,
+    left: 0,
+    right: 300,
+    width: 300,
+    height: 26,
+    x: 0,
+    y: window.innerHeight - 30,
+    toJSON: () => ({}),
+  });
+  const height = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockReturnValue(120);
+  fireEvent.focus(row);
+  const card = screen.getByRole("tooltip");
+  expect(parseInt(card.style.top, 10)).toBeLessThanOrEqual(window.innerHeight - 120 - 8);
+  height.mockRestore();
 });
