@@ -11,7 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use hopkeel_core::change::summary::describe;
 use hopkeel_core::change::Signer;
 use hopkeel_core::model::{EntityId, FolderPath};
-use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
+use hopkeel_core::store::{self as history, ChangeId, VaultStore};
 use hopkeel_core::sync::outbox::{self, Scope};
 use hopkeel_core::sync::{SyncState, INCOMING};
 use hopkeel_core::verify::{TeamView, TrustState};
@@ -107,14 +107,14 @@ fn snap(o: &OpenVault) -> Option<Snap> {
 }
 
 /// The waiting changes of `s`, read from its own store (outside the state lock).
-fn waiting_at(s: &Snap, signer: &dyn Signer) -> Result<(GitStore, Vec<ChangeId>)> {
-    let st = GitStore::open(&s.path)?;
+fn waiting_at(s: &Snap, signer: &dyn Signer) -> Result<(Box<dyn VaultStore>, Vec<ChangeId>)> {
+    let st = history::open(&s.path)?;
     let scope = Scope {
         team: true,
         hold_all: s.key.hold_all,
         trusted: s.trust.trusted_head.as_ref(),
     };
-    let rows = outbox::waiting_in(&st, signer, scope)?;
+    let rows = outbox::waiting_in(&*st, signer, scope)?;
     Ok((st, rows))
 }
 
@@ -210,11 +210,11 @@ impl AppState {
             return Ok(vec![]);
         };
         let (st, rows) = waiting_at(&s, &*signer)?;
-        let view = TeamView::new(&st, &s.trust);
+        let view = TeamView::new(&*st, &s.trust);
         Ok(rows
             .into_iter()
             .map(|c| {
-                let mut row = words(&st, &view, c);
+                let mut row = words(&*st, &view, c);
                 if let Some(m) = moves.iter().find(|m| m.change.as_deref() == Some(&row.id)) {
                     let n = m.moved;
                     row.text = format!(

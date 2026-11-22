@@ -154,7 +154,7 @@ it("the_footer_reflects_a_running_sync_now", () => {
   show({ type: "UpToDate" });
   expect(
     screen.getByRole("button", {
-      name: "Platform team sync: Syncing…, pull, verify, push",
+      name: "Platform team sync: Syncing…, get, verify, send",
     }),
   ).toBeInTheDocument();
 });
@@ -163,7 +163,7 @@ it("popover_and_row_menus_match_board", async () => {
   show({ type: "PushFailed", reason: "remote ahead" });
   await userEvent.click(
     screen.getByRole("button", {
-      name: "Platform team sync: Push failed, remote ahead",
+      name: "Platform team sync: Sending failed, remote ahead",
     }),
   );
   const pop = await screen.findByRole("dialog", { name: "Platform team sync" });
@@ -179,7 +179,7 @@ it("popover_and_row_menus_match_board", async () => {
 
   fireEvent.contextMenu(
     screen.getByRole("button", {
-      name: "Platform team sync: Push failed, remote ahead",
+      name: "Platform team sync: Sending failed, remote ahead",
     }),
   );
   const menu = await screen.findByRole("menu", {
@@ -211,7 +211,7 @@ it("history_rewritten_push_my_version_is_admin_only_and_needs_a_destructive_conf
   const r = show({ type: "HistoryRewritten" });
   await userEvent.click(screen.getByRole("button", { name: "What now?" }));
   const pop = await screen.findByRole("dialog", { name: "Platform team sync" });
-  await userEvent.click(within(pop).getByRole("button", { name: "Push my version…" }));
+  await userEvent.click(within(pop).getByRole("button", { name: "Send my version…" }));
   const dlg = await screen.findByRole("dialog", {
     name: "Replace the remote's history with your version?",
   });
@@ -219,10 +219,10 @@ it("history_rewritten_push_my_version_is_admin_only_and_needs_a_destructive_conf
   await userEvent.click(within(dlg).getByRole("button", { name: "Cancel" }));
   expect(commands.pushMyVersion).not.toHaveBeenCalled();
   await userEvent.click(await screen.findByRole("button", { name: "What now?" }));
-  await userEvent.click(await screen.findByRole("button", { name: "Push my version…" }));
+  await userEvent.click(await screen.findByRole("button", { name: "Send my version…" }));
   await userEvent.click(
     within(await screen.findByRole("dialog", { name: /Replace the remote/ })).getByRole("button", {
-      name: "Push my version",
+      name: "Send my version",
     }),
   );
   expect(commands.pushMyVersion).toHaveBeenCalledWith("t1", true);
@@ -230,7 +230,7 @@ it("history_rewritten_push_my_version_is_admin_only_and_needs_a_destructive_conf
   show({ type: "HistoryRewritten" }, { role: "member" });
   await userEvent.click(screen.getByRole("button", { name: "What now?" }));
   const mp = await screen.findByRole("dialog", { name: "Platform team sync" });
-  expect(within(mp).queryByRole("button", { name: /Push my version/ })).toBeNull();
+  expect(within(mp).queryByRole("button", { name: /Send my version/ })).toBeNull();
 });
 
 it("refused_changes_discard_needs_a_destructive_confirm_with_the_ruled_body", async () => {
@@ -268,7 +268,7 @@ it("personal_with_a_remote_syncs_like_any_vault", async () => {
   await userEvent.click(screen.getByRole("button", { name: "What now?" }));
   const pop = await screen.findByRole("dialog", { name: "Personal sync" });
   // The owner decides for their own vault (M3-R11), as an admin does for a team vault.
-  expect(within(pop).getByRole("button", { name: "Push my version…" })).toBeInTheDocument();
+  expect(within(pop).getByRole("button", { name: "Send my version…" })).toBeInTheDocument();
   r.unmount();
   useHosts.setState({ vaults: [{ ...personal, remote: url, state: { type: "UpToDate" } }, vault()] });
   render(<SyncFooter />);
@@ -286,10 +286,48 @@ it("the resolve outcome's status region is there before any outcome, and says it
   const region = screen.getByTestId("resolve-status");
   expect(region).toHaveAttribute("role", "status");
   expect(region).toBeEmptyDOMElement();
-  act(() => announceResolved("db-1 is resolved and pushed."));
-  await waitFor(() => expect(region).toHaveTextContent("db-1 is resolved and pushed."));
+  act(() => announceResolved("db-1 is resolved and sent."));
+  await waitFor(() => expect(region).toHaveTextContent("db-1 is resolved and sent."));
   // The same words again: cleared first, so they are announced again.
-  act(() => announceResolved("db-1 is resolved and pushed."));
+  act(() => announceResolved("db-1 is resolved and sent."));
   expect(region).toBeEmptyDOMElement();
-  await waitFor(() => expect(region).toHaveTextContent("db-1 is resolved and pushed."));
+  await waitFor(() => expect(region).toHaveTextContent("db-1 is resolved and sent."));
+});
+
+/** Storage-neutral wording (owner's rule): no engine words in what the sync footer and its popover say. */
+const ENGINE_WORDS = /\b(commit\w*|push\w*|pull\w*|branch\w*|repositor\w*|git server)\b/i;
+const said = () =>
+  [
+    document.body.textContent ?? "",
+    ...[...document.querySelectorAll("[aria-label]")].map((e) => e.getAttribute("aria-label") ?? ""),
+  ].join(" ");
+
+it("the_sync_footer_and_popover_name_no_storage_engine_words_in_any_state", async () => {
+  const states: SyncStateDto[] = [
+    { type: "UpToDate" },
+    { type: "Offline", queued: 2 },
+    { type: "Behind", incoming: 1 },
+    { type: "PushFailed", reason: "remote ahead" },
+    { type: "WaitingForReview", unverified: 1 },
+    { type: "Conflicts", paths: ["hosts/prod/db-1.toml"] },
+    { type: "LocalChangesRefused", count: 1, reason: "You no longer have write access to prod/" },
+    { type: "HistoryRewritten" },
+    { type: "LocalOnly" },
+    { type: "Paused" },
+    { type: "NotSynced" },
+  ];
+  for (const state of states) {
+    const r = show(state);
+    expect(said(), state.type).not.toMatch(ENGINE_WORDS);
+    const open =
+      screen.queryByRole("button", { name: "What now?" }) ??
+      screen.queryByRole("button", { name: /^Platform team sync/ });
+    if (open) {
+      await userEvent.click(open);
+      await screen.findByRole("dialog", { name: "Platform team sync" });
+      expect(said(), state.type).not.toMatch(ENGINE_WORDS);
+    }
+    r.unmount();
+    cleanup();
+  }
 });

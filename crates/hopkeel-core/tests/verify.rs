@@ -1037,7 +1037,7 @@ fn trust_state_round_trips_with_0600() {
     ));
     std::fs::write(
         &file,
-        format!("vault = \"{vault}\"\ntrusted_head = \"nothex\"\n"),
+        format!("vault = \"{vault}\"\ntrusted_head = \"not a change id\"\n"),
     )
     .unwrap();
     assert!(matches!(

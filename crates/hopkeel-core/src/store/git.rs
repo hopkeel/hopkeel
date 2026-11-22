@@ -10,7 +10,10 @@ use crate::{CoreError, Result};
 impl From<git2::Error> for CoreError {
     fn from(e: git2::Error) -> Self {
         if e.code() == ErrorCode::NotFound {
-            CoreError::NotFound(e.message().to_owned())
+            CoreError::NotFound(format!(
+                "the vault's history doesn't hold it ({})",
+                e.message()
+            ))
         } else {
             CoreError::Store(e.message().to_owned())
         }
@@ -25,8 +28,14 @@ pub struct GitStore {
     repo: Repository,
 }
 
-fn oid(id: &ChangeId) -> Result<Oid> {
-    Ok(Oid::from_str(&id.0)?)
+/// The git engine judges its own ids: exactly 40 lowercase hex digits. libgit2 alone would also
+/// take a short or upper-case form and name a real commit under a second spelling.
+pub(crate) fn oid(id: &ChangeId) -> Result<Oid> {
+    let s = &id.0;
+    if s.len() != 40 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return Err(CoreError::InvalidInput("not a change id".into()));
+    }
+    Ok(Oid::from_str(s)?)
 }
 
 fn cid(o: Oid) -> ChangeId {
@@ -115,7 +124,7 @@ impl GitStore {
 
     /// The first file over [`MAX_FILE_BYTES`] that `id` adds or changes against its first parent
     /// (every file, for a root), checked from object headers without inflating anything.
-    pub fn oversized(&self, id: &ChangeId) -> Result<Option<String>> {
+    fn oversized_git(&self, id: &ChangeId) -> Result<Option<String>> {
         let c = self.repo.find_commit(oid(id)?)?;
         let old = match c.parent_ids().next() {
             Some(p) => Some(self.repo.find_commit(p)?.tree()?),
@@ -135,13 +144,13 @@ impl GitStore {
     }
 
     /// Mark this repo, device-locally (its git config, never committed), as a team vault's.
-    pub fn mark_team(&self) -> Result<()> {
+    fn mark_team_git(&self) -> Result<()> {
         let mut c = self.repo.config()?.open_level(git2::ConfigLevel::Local)?;
         Ok(c.set_bool(TEAM_KEY, true)?)
     }
 
     /// Whether `mark_team` was called on this repo.
-    pub fn is_team(&self) -> Result<bool> {
+    fn is_team_git(&self) -> Result<bool> {
         // The repo's own config only: a global or system setting never marks a vault.
         let c = self.repo.config()?.open_level(git2::ConfigLevel::Local)?;
         match c.get_bool(TEAM_KEY) {
@@ -197,7 +206,7 @@ impl GitStore {
     /// Move HEAD, the index and the working tree to `to`, whatever HEAD was: local changes on
     /// the branch are dropped, so the caller keeps a ref to them first. Same path checks as
     /// `fast_forward`.
-    pub fn reset_to(&mut self, to: &ChangeId) -> Result<()> {
+    fn reset_to_git(&mut self, to: &ChangeId) -> Result<()> {
         let commit = self.repo.find_commit(oid(to)?)?;
         let old = self.head()?.map(|h| self.tree_at(&h)).transpose()?;
         self.check_checkout(old.as_ref(), &commit.tree()?)?;
@@ -212,7 +221,7 @@ impl GitStore {
     /// A new history (recovery re-genesis): a parentless commit of HEAD's tree with `paths`
     /// taken from the working tree, and the branch HEAD names moved onto it whatever it held. The
     /// caller keeps a ref to the old history first.
-    pub fn commit_root(
+    fn commit_root_git(
         &mut self,
         paths: &[PathBuf],
         message: &str,
@@ -347,6 +356,39 @@ impl GitStore {
 }
 
 impl VaultStore for GitStore {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn mark_team(&mut self) -> Result<()> {
+        self.mark_team_git()
+    }
+
+    fn is_team(&self) -> Result<bool> {
+        self.is_team_git()
+    }
+
+    fn oversized(&self, id: &ChangeId) -> Result<Option<String>> {
+        self.oversized_git(id)
+    }
+
+    fn reset_to(&mut self, to: &ChangeId) -> Result<()> {
+        self.reset_to_git(to)
+    }
+
+    fn commit_root(
+        &mut self,
+        paths: &[PathBuf],
+        message: &str,
+        gpgsig: GpgSig<'_>,
+    ) -> Result<ChangeId> {
+        self.commit_root_git(paths, message, gpgsig)
+    }
+
     fn head(&self) -> Result<Option<ChangeId>> {
         Ok(self.head_commit()?.map(|c| cid(c.id())))
     }
@@ -357,7 +399,7 @@ impl VaultStore for GitStore {
 
     fn commit_empty(&mut self, message: &str, gpgsig: GpgSig<'_>) -> Result<ChangeId> {
         if self.head_commit()?.is_none() {
-            return Err(CoreError::Conflict("nothing to commit on".into()));
+            return Err(CoreError::Conflict("the vault has no history yet".into()));
         }
         self.commit_inner(&[], message, None, gpgsig, false, true)
     }
@@ -510,7 +552,9 @@ impl VaultStore for GitStore {
                 let head_ref = self.repo.find_reference("HEAD")?;
                 let branch = head_ref
                     .symbolic_target()?
-                    .ok_or_else(|| CoreError::Store("HEAD is not a branch".into()))?
+                    .ok_or_else(|| {
+                        CoreError::Store("it is not on its usual line of changes".into())
+                    })?
                     .to_owned();
                 self.repo
                     .reference(&branch, commit.id(), false, "hopkeel: first checkout")?;
@@ -592,6 +636,26 @@ mod tests {
         assert_eq!(s.merge_base(&c2, &s1).unwrap(), Some(c1.clone()));
         assert!(s.is_ancestor(&c1, &c2).unwrap() && !s.is_ancestor(&c2, &c1).unwrap());
         assert!(!s.is_ancestor(&c2, &s1).unwrap());
+    }
+
+    #[test]
+    fn only_the_canonical_id_names_a_change() {
+        let d = TempDir::new().unwrap();
+        let mut s = GitStore::init(d.path()).unwrap();
+        let c = s.commit(&[put(&d, "a", "1")], "c1", None).unwrap();
+        assert!(s.is_ancestor(&c, &c).unwrap());
+        for other in [c.0[..7].to_owned(), c.0.to_uppercase(), format!("{}0", c.0)] {
+            let e = s.message(&ChangeId(other.clone())).unwrap_err();
+            assert!(matches!(e, CoreError::InvalidInput(_)), "{other}: {e:?}");
+        }
+        // A well-formed id the history doesn't hold is said in plain words.
+        let e = s.message(&ChangeId("0".repeat(40))).unwrap_err();
+        assert!(matches!(e, CoreError::NotFound(_)), "{e:?}");
+        assert!(
+            e.to_string()
+                .contains("the vault's history doesn't hold it"),
+            "{e}"
+        );
     }
 
     #[test]
@@ -894,7 +958,7 @@ mod tests {
     #[test]
     fn the_team_mark_is_the_repos_own() {
         let d = TempDir::new().unwrap();
-        let s = GitStore::init(d.path()).unwrap();
+        let mut s = GitStore::init(d.path()).unwrap();
         assert!(!s.is_team().unwrap());
         s.mark_team().unwrap();
         assert!(s.is_team().unwrap());

@@ -76,7 +76,7 @@ function add(scene: string): Scene {
           submit("Clone vault", ".flyover .v-admins");
         });
       };
-      const url = () => fill("Repository URL", https ? URL_HTTPS : URL_SSH, afterUrl);
+      const url = () => fill("Sync address", https ? URL_HTTPS : URL_SSH, afterUrl);
       if (create) fill("Vault name", "Platform team", url);
       else url();
     },
@@ -138,7 +138,7 @@ function sync(scene: string): Scene {
   if (scene === "sync-confirm-push")
     return foot((ready) =>
       click(".v-foot .v-lb", "What now?", () =>
-        click(`${POP} button`, "Push my version", () => done("[role=dialog] h2")(ready)),
+        click(`${POP} button`, "Send my version", () => done("[role=dialog] h2")(ready)),
       ),
     );
   if (scene === "sync-conflict-resolve" || scene === "sync-conflict-only")
@@ -161,7 +161,7 @@ function remote(scene: string): Scene {
   const P = (el: Element) => (el.getAttribute("aria-label") ?? "") === "More actions for Personal";
   const menuOpen = (then: () => void) => when<HTMLElement>(".set-vt button", (b) => (b.click(), then()), P);
   const addRemote = (then: () => void) =>
-    menuOpen(() => click("[role=menuitem]", "Add a remote", () => fill("Repository URL", URL_ME, then)));
+    menuOpen(() => click("[role=menuitem]", "Add a remote", () => fill("Sync address", URL_ME, then)));
   return {
     focus: null,
     after: (ready) => {
@@ -173,7 +173,7 @@ function remote(scene: string): Scene {
           if (scene === "remote-confirm")
             return menuOpen(() => click("[role=menuitem]", "Remove remote", done("[role=dialog] h2")));
           if (scene === "remote-add") return addRemote(done(".flyover .v-chip"));
-          addRemote(() => click(".flyover button", "Add remote and push", done(".flyover [role=alert]")));
+          addRemote(() => click(".flyover button", "Add remote and send", done(".flyover [role=alert]")));
         }),
       );
     },
@@ -467,7 +467,7 @@ function shareScene(): Scene {
 }
 
 /** Task 19 (M3Signing): prod-db's shield with its tooltip open, a session tab's route card with the
- * unverified line, and Settings › Security › Commit signing. */
+ * unverified line, and Settings › Security › Change signing. */
 function signing(scene: string): Scene {
   if (scene === "signing-route")
     return {

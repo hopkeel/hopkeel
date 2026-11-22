@@ -352,13 +352,13 @@ impl AppState {
         &self,
         pid: EntityId,
         fetched: Option<&hopkeel_core::Result<Option<ChangeId>>>,
-    ) -> Option<(hopkeel_core::store::GitStore, ChangeId)> {
+    ) -> Option<(Box<dyn hopkeel_core::store::VaultStore>, ChangeId)> {
         let Some(Ok(Some(tip))) = fetched else {
             return None;
         };
-        let store = hopkeel_core::store::GitStore::open(&self.paths.vault).ok()?;
+        let store = hopkeel_core::store::open(&self.paths.vault).ok()?;
         let mut trust = TrustState::load(&self.paths.trust, pid).ok()?;
-        let a = hopkeel_core::verify::advance(&store, &mut trust, tip).ok()?;
+        let a = hopkeel_core::verify::advance(&*store, &mut trust, tip).ok()?;
         if a.rewritten {
             return None;
         }
@@ -478,14 +478,13 @@ impl AppState {
             .transport(emitter, &e.url, &signin, e.ca_pem.clone(), true, &helper)
             .await
             .map_err(|_| not_reached())?;
-        let remote = hopkeel_core::sync::GitRemote::new(ctx);
+        let remote = hopkeel_core::sync::remote(ctx, None);
         // Fetched aside: `refs/hopkeel/incoming` keeps its value until the key is proven
         // (`recover_with` moves it then).
         blocking(self, move |s| {
-            use hopkeel_core::store::VaultStore;
-            let mut store = hopkeel_core::store::GitStore::open(&s.paths.vault)?;
+            let mut store = hopkeel_core::store::open(&s.paths.vault)?;
             let kept = store.get_ref(hopkeel_core::sync::INCOMING)?;
-            let got = hopkeel_core::sync::SyncProvider::fetch(&remote, &mut store);
+            let got = hopkeel_core::sync::SyncProvider::fetch(&*remote, &mut *store);
             store.set_ref(hopkeel_core::sync::INCOMING, kept.as_ref())?;
             Ok(got)
         })
@@ -500,10 +499,9 @@ impl AppState {
     fn recovery_opens_all(
         &self,
         rk: &RecoveryKey,
-        head: Option<&(hopkeel_core::store::GitStore, ChangeId)>,
+        head: Option<&(Box<dyn hopkeel_core::store::VaultStore>, ChangeId)>,
     ) -> Result<()> {
         use hopkeel_core::policy::Tree;
-        use hopkeel_core::store::VaultStore;
         let is_secret = |p: &str| {
             p.strip_prefix(hopkeel_core::vault::paths::SECRETS_DIR)
                 .and_then(|r| r.strip_prefix('/'))
@@ -559,7 +557,7 @@ impl AppState {
         let head = self.fetched_head(pid, fetched.as_ref());
         if accepted == Accepted::AtRemoteHead {
             let listed = head.as_ref().is_some_and(|(st, t)| {
-                hopkeel_core::sync::policy_at(st, t).is_ok_and(|p| {
+                hopkeel_core::sync::policy_at(&**st, t).is_ok_and(|p| {
                     p.member(person)
                         .is_some_and(|m| m.recovery == rk.recipient().to_string())
                 })
@@ -571,8 +569,7 @@ impl AppState {
         self.recovery_opens_all(&rk, head.as_ref())?;
         // The key is proven: what was fetched becomes the remote tip on record.
         if let Some(Ok(Some(tip))) = &fetched {
-            use hopkeel_core::store::VaultStore;
-            hopkeel_core::store::GitStore::open(&self.paths.vault)?
+            hopkeel_core::store::open(&self.paths.vault)?
                 .set_ref(hopkeel_core::sync::INCOMING, Some(tip))?;
         }
         if accepted != Accepted::File {
@@ -1078,7 +1075,7 @@ pub async fn recent_hosts(state: State<'_, Arc<AppState>>) -> Result<Vec<String>
 mod tests {
     use super::*;
     use crate::state::test_support::*;
-    use hopkeel_core::store::{GitStore, VaultStore};
+    use hopkeel_core::store as history;
 
     #[tokio::test]
     async fn setup_then_unlock_roundtrip() {
@@ -1214,7 +1211,7 @@ mod tests {
         s.delete_known_host(k.id.clone()).unwrap();
         assert!(s.list_known_hosts().unwrap().is_empty());
         assert!(!Arc::ptr_eq(&pool, &guard(&s.pool)), "pool replaced");
-        let repo = GitStore::open(&d.path().join("vaults").join("personal")).unwrap();
+        let repo = history::open(&d.path().join("vaults").join("personal")).unwrap();
         let head = repo.message(&repo.head().unwrap().unwrap()).unwrap();
         // The summary line, then the signed manifest (the app opens the vault with its signer).
         assert_eq!(

@@ -14,8 +14,8 @@ use hopkeel_core::invite::{self, Invite, InviteCode, InviteGrant, InviteText, Ma
 use hopkeel_core::keybundle::KeyBundle;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::policy::Role;
-use hopkeel_core::store::GitStore;
-use hopkeel_core::sync::{GitRemote, SyncProvider};
+use hopkeel_core::store as history;
+use hopkeel_core::sync::{self as engine, SyncProvider};
 use hopkeel_core::vault::access_area;
 use secrecy::ExposeSecret;
 use serde::{Deserialize, Serialize};
@@ -281,7 +281,7 @@ fn rules_dto(g: &[InviteGrant]) -> Vec<AccessRuleDto> {
 /// used or expired invite are deleted; requests no invite of this device's matches are left alone
 /// (another admin's). Fetches nothing without a live invite here. Never fails the round; a read
 /// failure is told once (`Failed`).
-pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
+pub(crate) fn after_sync<P: SyncProvider + ?Sized>(
     s: &AppState,
     o: &OpenVault,
     remote: &P,
@@ -337,7 +337,7 @@ pub(crate) fn after_sync<P: SyncProvider<Store = GitStore>>(
         return;
     }
     let refs =
-        GitStore::open(&o.path).and_then(|mut st| remote.fetch_refs(&mut st, invite::JOIN_PREFIX));
+        history::open(&o.path).and_then(|mut st| remote.fetch_refs(&mut *st, invite::JOIN_PREFIX));
     let refs = match refs {
         Ok(r) => {
             guard(&s.joins.failed).remove(&vault);
@@ -448,12 +448,7 @@ fn withdraw(s: &AppState, vault: EntityId, gone: impl Fn(&str, &Held) -> bool) {
 
 /// The joiner's "awaiting approval" marker for `o`: a member now clears it (Approved); a request
 /// no longer on the remote marks it declined (Declined, once).
-fn joiner_check<P: SyncProvider<Store = GitStore>>(
-    s: &AppState,
-    o: &OpenVault,
-    remote: &P,
-    j: &Joining,
-) {
+fn joiner_check<P: SyncProvider + ?Sized>(s: &AppState, o: &OpenVault, remote: &P, j: &Joining) {
     let v = &o.vault;
     let mark = |joining: Option<Joining>| {
         s.with(|_| {
@@ -480,9 +475,9 @@ fn joiner_check<P: SyncProvider<Store = GitStore>>(
         return;
     }
     let prefix = format!("{}/", j.request.trim_end_matches("/request"));
-    let gone = GitStore::open(&o.path)
+    let gone = history::open(&o.path)
         .ok()
-        .and_then(|mut st| remote.fetch_refs(&mut st, &prefix).ok())
+        .and_then(|mut st| remote.fetch_refs(&mut *st, &prefix).ok())
         .is_some_and(|r| r.is_empty());
     if gone {
         let declined = Joining {
@@ -839,8 +834,8 @@ impl AppState {
                 .await?;
             let (pushed, sent) = (name.clone(), bytes.clone());
             blocking(self, move |_| {
-                let store = GitStore::open(&dir)?;
-                Ok(GitRemote::new(ctx).push_ref(&store, &name, &bytes)?)
+                let store = history::open(&dir)?;
+                Ok(engine::remote(ctx, None).push_ref(&*store, &name, &bytes)?)
             })
             .await?;
             // Kept to send nearby: exactly what was pushed (M3-R21).
@@ -1458,16 +1453,19 @@ mod tests {
         let bundle = eve.with(|u| my_bundle(u)).unwrap();
         let c = InviteCode::parse(&w.code).unwrap();
         let eve_bytes = invite::join_request(&bundle, &c, now()).unwrap();
-        let r = GitRemote::new(hopkeel_core::sync::transport::TransportCtx {
-            url: hopkeel_core::sync::transport::RemoteUrl::parse(&w.url).unwrap(),
-            ssh: None,
-            https: None,
-            rt: tokio::runtime::Handle::current(),
-        });
+        let r = engine::remote(
+            hopkeel_core::sync::transport::TransportCtx {
+                url: hopkeel_core::sync::transport::RemoteUrl::parse(&w.url).unwrap(),
+                ssh: None,
+                https: None,
+                rt: tokio::runtime::Handle::current(),
+            },
+            None,
+        );
         let (n2, b2) = (name.clone(), eve_bytes.1);
         let store_dir = w.a.paths.teams.join(&w.vid);
         tokio::task::spawn_blocking(move || {
-            r.push_ref(&GitStore::open(&store_dir).unwrap(), &n2, &b2)
+            r.push_ref(&*history::open(&store_dir).unwrap(), &n2, &b2)
                 .unwrap()
         })
         .await
@@ -1541,9 +1539,11 @@ mod tests {
         };
         let root2 = root.clone();
         tokio::task::spawn_blocking(move || {
-            let st = GitStore::open(&root2).unwrap();
-            let head = hopkeel_core::store::VaultStore::head(&st).unwrap().unwrap();
-            let out = GitRemote::new(ctx).push(&st, &head, None).unwrap();
+            let st = history::open(&root2).unwrap();
+            let head = hopkeel_core::store::VaultStore::head(&*st)
+                .unwrap()
+                .unwrap();
+            let out = engine::remote(ctx, None).push(&*st, &head, None).unwrap();
             assert_eq!(out, hopkeel_core::sync::PushOutcome::Pushed);
         })
         .await

@@ -10,7 +10,7 @@ use git2::{
 
 use super::transport::{register_transports, with_ctx, RemoteUrl, TransportCtx};
 use super::{PushOutcome, SyncProvider, INCOMING};
-use crate::store::{ChangeId, GitStore, VaultStore};
+use crate::store::{git_oid, ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
 const MAIN: &str = "refs/heads/main";
@@ -178,12 +178,6 @@ impl GitRemote {
         self
     }
 
-    /// The remote's `main` as it advertises it, without downloading anything: a caller can then
-    /// judge it against its own history before fetching a foreign repository's objects.
-    pub fn tip(&self) -> Result<Option<ChangeId>> {
-        self.call(|url| Ok(Self::main_now(url)?.map(|o| ChangeId(o.to_string()))))
-    }
-
     /// Run `f` with the libgit2 URL for this remote. A typed failure the transport recorded
     /// (401, TLS, redirect, timeout) wins over libgit2's flattened text.
     fn call<T>(&self, f: impl FnOnce(&str) -> Result<T>) -> Result<T> {
@@ -224,12 +218,28 @@ impl GitRemote {
     }
 }
 
-impl SyncProvider for GitRemote {
-    type Store = GitStore;
+/// The git store behind `s`: this provider moves git objects only.
+fn git(s: &dyn VaultStore) -> Result<&GitStore> {
+    s.as_any().downcast_ref().ok_or_else(mismatch)
+}
 
-    fn fetch(&self, s: &mut GitStore) -> Result<Option<ChangeId>> {
+fn git_mut(s: &mut dyn VaultStore) -> Result<&mut GitStore> {
+    s.as_any_mut().downcast_mut().ok_or_else(mismatch)
+}
+
+fn mismatch() -> CoreError {
+    CoreError::InvalidInput("this vault's storage does not match its sync setup".into())
+}
+
+impl SyncProvider for GitRemote {
+    fn tip(&self) -> Result<Option<ChangeId>> {
+        self.call(|url| Ok(Self::main_now(url)?.map(|o| ChangeId(o.to_string()))))
+    }
+
+    fn fetch(&self, s: &mut dyn VaultStore) -> Result<Option<ChangeId>> {
+        let repo = git(s)?.repo();
         let tip = self.call(|url| {
-            let mut remote = s.repo().remote_anonymous(url)?;
+            let mut remote = repo.remote_anonymous(url)?;
             let over = Cell::new(false);
             remote
                 .fetch(
@@ -252,12 +262,13 @@ impl SyncProvider for GitRemote {
 
     fn push(
         &self,
-        s: &GitStore,
+        s: &dyn VaultStore,
         head: &ChangeId,
         force_with_lease: Option<&ChangeId>,
     ) -> Result<PushOutcome> {
-        let repo = s.repo();
-        let head = Oid::from_str(&head.0)?;
+        let repo = git(s)?.repo();
+        let head = git_oid(head)?;
+        let lease = force_with_lease.map(git_oid).transpose()?;
         let out = self.call(|url| {
             // One connection for the check and the push: libgit2 sends the advertised id as the
             // old value, so receive-pack refuses if `main` moved in between (compare-and-swap).
@@ -265,9 +276,9 @@ impl SyncProvider for GitRemote {
             let mut remote = repo.remote_anonymous(url)?;
             remote.connect(Direction::Push)?;
             let tip = remote_tip(&remote, MAIN)?;
-            let force = match force_with_lease {
+            let force = match lease {
                 Some(lease) => {
-                    if tip.map(|t| t.to_string()).as_deref() != Some(lease.0.as_str()) {
+                    if tip != Some(lease) {
                         return Ok(PushOutcome::RemoteAhead);
                     }
                     true
@@ -331,9 +342,12 @@ impl SyncProvider for GitRemote {
         Ok(out)
     }
 
-    fn clone_into(&self, dir: &Path) -> Result<GitStore> {
+    fn clone_into(&self, dir: &Path) -> Result<Box<dyn VaultStore>> {
         let existed = dir.exists();
-        let r = GitStore::init(dir).and_then(|mut s| self.fetch(&mut s).map(|_| s));
+        let r = GitStore::init(dir).and_then(|mut s| {
+            self.fetch(&mut s)?;
+            Ok(Box::new(s) as Box<dyn VaultStore>)
+        });
         if r.is_err() && !existed {
             // Nothing half-made is left behind; best effort.
             let _ = std::fs::remove_dir_all(dir);
@@ -345,7 +359,7 @@ impl SyncProvider for GitRemote {
         self.call(|url| Ok(Self::main_now(url)?.is_none()))
     }
 
-    fn push_ref(&self, s: &GitStore, name: &str, bytes: &[u8]) -> Result<()> {
+    fn push_ref(&self, s: &dyn VaultStore, name: &str, bytes: &[u8]) -> Result<()> {
         check_ref(name)?;
         if bytes.len() > MAX_REF_BYTES {
             return Err(CoreError::InvalidInput(format!(
@@ -353,7 +367,7 @@ impl SyncProvider for GitRemote {
                 MAX_REF_BYTES >> 10
             )));
         }
-        let repo = s.repo();
+        let repo = git(s)?.repo();
         let blob = repo.blob(bytes)?;
         let mut tb = repo.treebuilder(None)?;
         tb.insert(DATA, blob, 0o100_644)?;
@@ -368,7 +382,8 @@ impl SyncProvider for GitRemote {
         }
     }
 
-    fn fetch_refs(&self, s: &mut GitStore, prefix: &str) -> Result<Vec<super::RefPayload>> {
+    fn fetch_refs(&self, s: &mut dyn VaultStore, prefix: &str) -> Result<Vec<super::RefPayload>> {
+        let s = git_mut(s)?;
         if !prefix.ends_with('/') {
             return Err(CoreError::InvalidInput(format!(
                 "ref prefix must end in '/': {prefix:?}"
@@ -477,6 +492,28 @@ mod tests {
                 x as u8
             })
             .collect()
+    }
+
+    /// A push judges its head and lease with the store's own id check: only the canonical
+    /// spelling names a commit, and an upper-case lease is not the remote's tip.
+    #[tokio::test]
+    async fn push_takes_only_canonical_ids() {
+        let (tmp, bare, r) = local();
+        let tip = put(&bare, MAIN, "a", b"1");
+        let mut s = GitStore::init(&tmp.path().join("s")).unwrap();
+        r.fetch(&mut s).unwrap();
+        let head = ChangeId(tip.to_string());
+        let short = ChangeId(head.0[..7].to_owned());
+        assert!(matches!(
+            r.push(&s, &short, None),
+            Err(CoreError::InvalidInput(_))
+        ));
+        let upper = ChangeId(head.0.to_uppercase());
+        assert!(matches!(
+            r.push(&s, &head, Some(&upper)),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert_eq!(r.push(&s, &head, Some(&head)).unwrap(), PushOutcome::Pushed);
     }
 
     #[tokio::test]

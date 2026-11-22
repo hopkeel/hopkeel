@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use hopkeel_core::merge::Choice;
 use hopkeel_core::model::{EntityId, Host};
-use hopkeel_core::store::{GitStore, VaultStore};
+use hopkeel_core::store::{self as history, VaultStore};
 use hopkeel_core::sync::conflict::{conflict_detail as detail_of, ConflictDetail, Took};
 use hopkeel_core::sync::{engine, Resolved};
 use hopkeel_core::vault::Vault;
@@ -545,12 +545,12 @@ impl AppState {
                 id == u.vaults.personal().id(),
             ))
         })?;
-        let st = GitStore::open(&root)?;
-        let d = detail_of(&root, Some(&st), &dir, path)?;
-        let by = theirs_by(&st, trust.as_ref(), &d, personal);
+        let st = history::open(&root)?;
+        let d = detail_of(&root, Some(&*st), &dir, path)?;
+        let by = theirs_by(&*st, trust.as_ref(), &d, personal);
         self.with(|u| {
             let o = u.vaults.get(id).ok_or_else(|| self.vault_missing(id))?;
-            Ok(detail_dto(&o.vault, Some(&st), &d, by, personal))
+            Ok(detail_dto(&o.vault, Some(&*st), &d, by, personal))
         })
     }
 

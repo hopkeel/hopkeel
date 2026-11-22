@@ -33,15 +33,15 @@ beforeEach(() => {
 
 it("security_signing_section_matches_board", async () => {
   render(<Security />);
-  expect(screen.getByRole("heading", { name: "Commit signing" })).toBeInTheDocument();
+  expect(screen.getByRole("heading", { name: "Change signing" })).toBeInTheDocument();
   // This device's key: its kind, where it lives, the fingerprint in groups, and Copy.
   expect(
     await screen.findByText("ed25519 · made on this device; the private half never leaves it."),
   ).toBeInTheDocument();
   expect(screen.getByText(grouped(FP))).toBeInTheDocument();
   expect(grouped(FP)).toBe("SHA256:a9Tm Wq4L 7yKd zE1s Qx0p Vb3n R8cJ 2hLf YtUo MwEi GkA");
-  // Sign every commit: on, read-only, with its reason as its description.
-  const sw = screen.getByRole("switch", { name: "Sign every commit" });
+  // Sign every change: on, read-only, with its reason as its description.
+  const sw = screen.getByRole("switch", { name: "Sign every change" });
   expect(sw).toHaveAttribute("aria-checked", "true");
   expect(sw).toHaveAttribute("aria-disabled", "true");
   expect(sw).toHaveAccessibleDescription(
@@ -51,7 +51,7 @@ it("security_signing_section_matches_board", async () => {
   expect(sw).toHaveAttribute("aria-checked", "true");
   // Trusted admins per vault, with a way to Members & access.
   expect(
-    screen.getByText("Platform team: Priya (2 devices), You. Changed only by an admin's signed commit."),
+    screen.getByText("Platform team: Priya (2 devices), You. Changed only by an admin's signed change."),
   ).toBeInTheDocument();
   const members = screen.getByRole("button", { name: "Members & access" });
   expect(members).toHaveAccessibleDescription(/^Platform team: Priya/);

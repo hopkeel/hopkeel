@@ -1,5 +1,5 @@
 // Task 19: the mocked backend for the M3Signing scenes (visual/vaults.tsx): prod-db carries an unverified change
-// waiting for review (its badge and tooltip, the tab's route card) and Settings › Security › Commit signing.
+// waiting for review (its badge and tooltip, the tab's route card) and Settings › Security › Change signing.
 import type { HostSummary } from "../bindings";
 import { NONE } from "./devicesIpc";
 import { HOSTS } from "./ipc";

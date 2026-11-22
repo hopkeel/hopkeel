@@ -61,7 +61,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
   const https = isHttps(url);
   const gap =
     (mode === "create" && !name.trim() ? "Enter a vault name" : null) ??
-    (!url.trim() ? "Enter the repository URL" : null) ??
+    (!url.trim() ? "Enter the sync address" : null) ??
     signInGap(url, signin);
   const label = mode === "clone" ? "Clone vault" : "Create vault";
 
@@ -94,7 +94,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
       setSetup(null);
       const m = isAppError(e) ? e.message : errText(e);
       setFail({
-        msg: m.replace(/^the repository isn't empty.*/, "the repository isn't empty"),
+        msg: m.replace(/^that address isn't empty.*/, "that address isn't empty"),
         notEmpty: isAppError(e) && e.kind === "NotEmpty",
       });
     } finally {
@@ -189,8 +189,8 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
               Couldn't {mode === "clone" ? "clone" : "create"}: {fail.msg}.
             </b>{" "}
             {fail.notEmpty
-              ? "Choose an empty repository, or clone it instead."
-              : "Check the URL, your sign-in, and that you have read and write access, then try again. Nothing was saved."}
+              ? "Choose an empty address, or clone it instead."
+              : "Check the sync address, your sign-in, and that you have read and write access, then try again. Nothing was saved."}
             {fail.notEmpty && (
               <button
                 type="button"
@@ -224,8 +224,8 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
         </div>
         <p>
           {mode === "clone"
-            ? "A team vault is a git repository your team shares. Hopkeel clones it, checks who signed every change, and only then shows its hosts."
-            : "Start a team vault in an empty git repository. Hopkeel sets it up and signs the first version."}
+            ? "A team vault lives on a sync server your team shares. Hopkeel downloads it, checks who signed every change, and only then shows its hosts."
+            : "Start a team vault at an empty address on your sync server. Hopkeel sets it up and signs the first version."}
         </p>
         {mode === "create" && (
           <SecCard title="Vault">
@@ -237,7 +237,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
         )}
         <SecCard title={`Remote${url.trim() ? (https ? " · HTTPS" : " · SSH") : ""}`}>
           <label>
-            Repository URL
+            Sync address
             <input
               className="mono"
               value={url}
@@ -247,19 +247,19 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
               onChange={(e) => setUrl(e.target.value)}
             />
           </label>
-          {fail?.notEmpty && <span className="err small">This repository already has commits.</span>}
+          {fail?.notEmpty && <span className="err small">This address already holds changes.</span>}
           <span className="hint dim small" id="add-url-help">
             {mode === "clone"
-              ? "ssh (git@… or ssh://) or https:// on any git server. Hopkeel needs read and write access."
-              : "ssh or https on any git server. The repository must be empty."}
+              ? "ssh (git@… or ssh://) or https://. Hopkeel needs read and write access."
+              : "ssh or https. The address must be empty."}
           </span>
         </SecCard>
         <SecCard title="Sign in to the remote">
           <SignIn url={url} value={{ ...signin, choice: effectiveChoice(url, signin.choice) }} onChange={setSignin} />
         </SecCard>
         <p className="v-note dim small">
-          Host names, addresses and folders are stored as plain text in the repository so changes can be reviewed;
-          passwords, keys and tokens are encrypted to members' devices. Keep the repository private.
+          Host names, addresses and folders are stored as plain text on the sync server so changes can be reviewed;
+          passwords, keys and tokens are encrypted to members' devices. Keep the address private.
         </p>
         {mode === "create" && (
           <p className="v-note dim small">

@@ -41,7 +41,7 @@ const FIRST: FirstUseDto = {
     { label: "Downloaded the vault", detail: null, state: "Done" },
     { label: "Found you in the member list", detail: null, state: "Done" },
     { label: "Trust the vault's admins", detail: null, state: "Current" },
-    { label: "Check 212 commits", detail: null, state: "Pending" },
+    { label: "Check 212 changes", detail: null, state: "Pending" },
     { label: "Unlock the hosts you can read", detail: null, state: "Pending" },
     { label: "Finish", detail: null, state: "Pending" },
   ],
@@ -65,7 +65,16 @@ beforeEach(() => {
   });
 });
 
-const url = () => screen.getByLabelText("Repository URL");
+const url = () => screen.getByLabelText("Sync address");
+
+it("adding_or_creating_a_vault_names_no_storage_engine_words", () => {
+  const words = /\b(commit\w*|push\w*|pull\w*|branch\w*|repositor\w*|git server)\b/i;
+  for (const mode of ["clone", "create"] as const) {
+    const r = render(<AddVault mode={mode} onClose={() => {}} />);
+    expect(document.body.textContent).not.toMatch(words);
+    r.unmount();
+  }
+});
 
 it("add_vault_scheme_picks_signin_choices", async () => {
   render(<AddVault mode="clone" onClose={() => {}} />);
@@ -143,15 +152,15 @@ it("cancel_setup_discards_the_clone", async () => {
 it("create_failure_keeps_fields_and_offers_clone_instead", async () => {
   vi.mocked(commands.createTeamVault).mockRejectedValueOnce({
     kind: "NotEmpty",
-    message: "the repository isn't empty: choose an empty one, or clone it instead",
+    message: "that address isn't empty: choose an empty one, or clone it instead",
     details: null,
   });
   render(<AddVault mode="create" onClose={() => {}} />);
   await userEvent.type(screen.getByLabelText("Vault name"), "Platform team");
   await userEvent.type(url(), "git@git.example.com:p/v.git");
   await userEvent.click(screen.getByRole("button", { name: "Create vault" }));
-  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't create: the repository isn't empty.");
-  expect(screen.getByText("This repository already has commits.")).toBeInTheDocument();
+  expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't create: that address isn't empty.");
+  expect(screen.getByText("This address already holds changes.")).toBeInTheDocument();
   expect(screen.getByLabelText("Vault name")).toHaveValue("Platform team");
   await userEvent.click(screen.getByRole("button", { name: "Clone it instead" }));
   expect(screen.getByRole("radio", { name: "Clone existing" })).toBeChecked();

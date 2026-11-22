@@ -78,17 +78,17 @@ it("reencrypt_card_progress_done_failed", async () => {
 
   // Not pushed: the reason, who stays listed, Retry syncs; an action item with Retry.
   act(() => onReencrypt(ev({ phase: "failed", reason: "The push failed: remote ahead" })));
-  expect(card).toHaveTextContent("Re-encryption not pushed");
+  expect(card).toHaveTextContent("Re-encryption not sent");
   expect(card).toHaveTextContent("remote ahead old-laptop stays on the member list until this succeeds.");
   await user.click(within(card).getByRole("button", { name: "Retry" }));
   expect(commands.syncNow).toHaveBeenCalledWith("t1");
   const [failed] = useNotices.getState().items;
-  expect(failed).toMatchObject({ kind: "action", title: "Re-encryption not pushed in the vault" });
+  expect(failed).toMatchObject({ kind: "action", title: "Re-encryption not sent in the vault" });
   expect(failed?.actions.map((a) => a.label)).toEqual(["Retry"]);
 
   // Done: pushed, three credentials named and the rest counted; the failed item resolves, a notice follows.
   act(() => onReencrypt(ev({ phase: "done", at: 1_700_000_000 })));
-  expect(card).toHaveTextContent(/Re-encrypted 42 secrets for 3 people · pushed \d/);
+  expect(card).toHaveTextContent(/Re-encrypted 42 secrets for 3 people · sent \d/);
   expect(card).toHaveTextContent("old-laptop still has the versions it could read before. Rotate these 5 credentials:");
   expect(
     within(card)
@@ -108,14 +108,14 @@ it("reencrypt_card_progress_done_failed", async () => {
   act(() =>
     onReencrypt(ev({ phase: "done", at: 1 }, { subject: "", people: 0, secrets: 1, rotate: one, queued: true })),
   );
-  expect(card).toHaveTextContent(/^Re-encrypted 1 secret · pushed/);
+  expect(card).toHaveTextContent(/^Re-encrypted 1 secret · sent/);
   expect(card).toHaveTextContent("Whoever was just removed still has the versions they could read before.");
   expect(
     within(card)
       .getAllByRole("listitem")
       .map((li) => li.textContent),
   ).toEqual(["cache · proxy password"]);
-  expect(useNotices.getState().items[0]?.title).toBe("1 secret re-encrypted before push");
+  expect(useNotices.getState().items[0]?.title).toBe("1 secret re-encrypted before sending");
   // Re-encryption refused before the push: the reason, Retry, and no member-list line.
   act(() =>
     onReencrypt(
@@ -128,10 +128,10 @@ it("reencrypt_card_progress_done_failed", async () => {
       ),
     ),
   );
-  expect(card).toHaveTextContent("Re-encryption not pushed");
+  expect(card).toHaveTextContent("Re-encryption not sent");
   expect(card).not.toHaveTextContent("member list");
   expect(useNotices.getState().items.find((n) => n.kind === "action")?.title).toBe(
-    "Re-encryption not pushed in the vault",
+    "Re-encryption not sent in the vault",
   );
 
   // An interrupted re-encryption's changes were put back: a notice, and no empty card.

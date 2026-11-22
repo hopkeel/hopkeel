@@ -242,7 +242,7 @@ export const commands = {
 	listChanges: (vaultId: string, showIgnored: boolean, options?: InvokeOptions) => __TAURI_INVOKE<ChangesDto>("list_changes", { vaultId, showIgnored }, options),
 	changeDiff: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<ChangeDiffDto>("change_diff", { vaultId, changeId }, options),
 	acceptChange: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("accept_change", { vaultId, changeId }, options),
-	/**  Returns the endorse change's id. */
+	/**  Returns the endorse change's short id, for display (ids stay opaque to the webview). */
 	endorseChange: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<string>("endorse_change", { vaultId, changeId }, options),
 	keepIgnoring: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("keep_ignoring", { vaultId, changeId }, options),
 	listConflicts: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<ConflictItemDto[]>("list_conflicts", { vaultId }, options),

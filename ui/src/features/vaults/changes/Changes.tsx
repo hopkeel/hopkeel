@@ -88,6 +88,7 @@ export function Changes({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
       <ChangeDiff
         vaultId={vault.id}
         id={open}
+        short={loaded?.d.changes.find((c) => c.id === open)?.short}
         onBack={(ignored) => {
           want.current = ignored ? after(open) : { to: "view", id: open };
           setOpen(null);
@@ -186,8 +187,8 @@ function Side({ data }: Readonly<{ data: ChangesDto }>) {
           </ul>
         )}
         <span className="ch-meta">
-          {data.accepted.length === 0 && "None. "}Accepting is kept on this device and never committed; endorsing makes
-          a signed commit everyone verifies.
+          {data.accepted.length === 0 && "None. "}Accepting is kept on this device and never sent; endorsing makes a
+          signed change everyone verifies.
         </span>
       </section>
     </aside>

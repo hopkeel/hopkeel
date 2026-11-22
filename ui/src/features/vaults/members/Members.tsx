@@ -99,7 +99,7 @@ export function Members({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
       {admin && data && <OneAdmin vaultId={vault.id} members={data.m.members} />}
       <p className="m-lead dim">
         Admins read and change everything and manage people. Members get viewer or editor access per folder. Every
-        change here is a signed commit to members/ and access.toml.
+        change here is a signed change to members/ and access.toml.
         {data && !admin && " Only an admin can change members and access."}
       </p>
       <ReencryptCard vaultId={vault.id} />

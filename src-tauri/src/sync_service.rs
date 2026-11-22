@@ -306,7 +306,7 @@ fn event(
                 }
                 SyncStateDto::LocalChangesRefused { reason, .. } => format!("{name}: {reason}"),
                 SyncStateDto::PushFailed { reason } => {
-                    format!("Couldn't push to {name}: {reason}")
+                    format!("Couldn't send to {name}: {reason}")
                 }
                 _ => String::new(),
             };

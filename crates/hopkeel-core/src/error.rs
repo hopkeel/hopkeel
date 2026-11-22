@@ -5,7 +5,7 @@ pub enum CoreError {
     #[error("io error: {0}")]
     Io(#[from] std::io::Error),
     /// The vault's history store failed (git today); never carries secret material.
-    #[error("store error: {0}")]
+    #[error("the vault's history couldn't be read or saved: {0}")]
     Store(String),
     #[error("parse error: {0}")]
     Parse(String),
@@ -69,7 +69,7 @@ pub enum CoreError {
     Unavailable(String),
     /// A sync remote refused or failed the exchange (HTTP status, TLS, redirect, protocol).
     /// Never carries credentials.
-    #[error("remote error: {0}")]
+    #[error("the sync server failed: {0}")]
     Remote(String),
     /// This device is not listed in the team vault's members: it is open read-only.
     #[error("this device is not a member of the vault")]

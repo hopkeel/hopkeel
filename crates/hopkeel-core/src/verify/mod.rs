@@ -108,10 +108,9 @@ pub(crate) fn is_policy_path(p: &str) -> bool {
     p.starts_with(".hopkeel/")
 }
 
+/// Ids are opaque here: the store judges whether one names a change.
 fn is_change_id(s: &str) -> bool {
-    s.len() == 40
-        && s.bytes()
-            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    ChangeId::parse(s).is_ok()
 }
 
 /// A person's display name for a reason: the name, or the id when it has none.

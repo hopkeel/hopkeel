@@ -9,7 +9,7 @@ use std::path::Path;
 use super::{sync, PushOutcome, RefPayload, SyncOutcome, SyncProvider, INCOMING};
 use crate::change::Signer;
 use crate::merge::is_secret_ref;
-use crate::store::{ChangeId, GitStore, VaultStore};
+use crate::store::{ChangeId, VaultStore};
 use crate::vault::Vault;
 use crate::verify::{accept, advance, endorse_refusal, security_relevant_from, Reason, TrustState};
 use crate::{CoreError, Result};
@@ -19,11 +19,11 @@ use crate::{CoreError, Result};
 /// history was rewritten (the round reports that). A change holding a file too large for a vault
 /// is listed unread (`TooLarge`), as the round reports it, and nothing after it is judged.
 pub fn pending(v: &Vault, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>> {
-    pending_in(v.git()?, trust)
+    pending_in(v.repo()?, trust)
 }
 
 /// [`pending`] over a vault's repo, for readers outside the vault (a read-only open).
-pub fn pending_in(store: &GitStore, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>> {
+pub fn pending_in(store: &dyn VaultStore, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>> {
     let Some(tip) = store.get_ref(INCOMING)? else {
         return Ok(vec![]);
     };
@@ -42,10 +42,10 @@ pub fn pending_in(store: &GitStore, trust: &TrustState) -> Result<Vec<(ChangeId,
 /// The first change since the trusted head in the last fetch that holds a file too large for a
 /// vault, with that file. While there is one, no round gets past it: nothing fetched is applied.
 pub fn too_large(v: &Vault, trust: &TrustState) -> Result<Option<(ChangeId, String)>> {
-    too_large_in(v.git()?, trust)
+    too_large_in(v.repo()?, trust)
 }
 
-fn too_large_in(store: &GitStore, trust: &TrustState) -> Result<Option<(ChangeId, String)>> {
+fn too_large_in(store: &dyn VaultStore, trust: &TrustState) -> Result<Option<(ChangeId, String)>> {
     let Some(tip) = store.get_ref(INCOMING)? else {
         return Ok(None);
     };
@@ -59,7 +59,7 @@ fn too_large_in(store: &GitStore, trust: &TrustState) -> Result<Option<(ChangeId
 
 /// `u` is on the local branch (accepted and applied, or trusted).
 pub fn applied(v: &Vault, u: &ChangeId) -> Result<bool> {
-    let store = v.git()?;
+    let store = v.repo()?;
     Ok(match store.head()? {
         Some(h) => store.is_ancestor(u, &h)?,
         None => false,
@@ -72,27 +72,31 @@ pub fn applied(v: &Vault, u: &ChangeId) -> Result<bool> {
 pub struct Local;
 
 fn no_network() -> CoreError {
-    CoreError::Io(std::io::Error::other("not pushed: applying locally"))
+    CoreError::Io(std::io::Error::other(
+        "not sent: applied on this computer only",
+    ))
 }
 
 impl SyncProvider for Local {
-    type Store = GitStore;
-    fn fetch(&self, s: &mut GitStore) -> Result<Option<ChangeId>> {
-        s.get_ref(INCOMING)
-    }
-    fn push(&self, _: &GitStore, _: &ChangeId, _: Option<&ChangeId>) -> Result<PushOutcome> {
+    fn tip(&self) -> Result<Option<ChangeId>> {
         Err(no_network())
     }
-    fn clone_into(&self, _: &Path) -> Result<GitStore> {
+    fn fetch(&self, s: &mut dyn VaultStore) -> Result<Option<ChangeId>> {
+        s.get_ref(INCOMING)
+    }
+    fn push(&self, _: &dyn VaultStore, _: &ChangeId, _: Option<&ChangeId>) -> Result<PushOutcome> {
+        Err(no_network())
+    }
+    fn clone_into(&self, _: &Path) -> Result<Box<dyn VaultStore>> {
         Err(no_network())
     }
     fn is_empty(&self) -> Result<bool> {
         Err(no_network())
     }
-    fn push_ref(&self, _: &GitStore, _: &str, _: &[u8]) -> Result<()> {
+    fn push_ref(&self, _: &dyn VaultStore, _: &str, _: &[u8]) -> Result<()> {
         Err(no_network())
     }
-    fn fetch_refs(&self, _: &mut GitStore, _: &str) -> Result<Vec<RefPayload>> {
+    fn fetch_refs(&self, _: &mut dyn VaultStore, _: &str) -> Result<Vec<RefPayload>> {
         Err(no_network())
     }
     fn delete_ref(&self, _: &str) -> Result<()> {
@@ -110,7 +114,7 @@ pub fn accept_change(
     signer: &dyn Signer,
     conflicts_dir: &Path,
 ) -> Result<SyncOutcome> {
-    known(v.git_mut()?, u)?;
+    known(v.repo_mut()?, u)?;
     if let Some((_, path)) = too_large(v, trust)? {
         return Err(CoreError::Forbidden(format!(
             "a newer change holds a file too large for a vault ({path}); nothing fetched can be applied until it is removed"
@@ -127,14 +131,14 @@ fn apply_local(
     signer: &dyn Signer,
     conflicts_dir: &Path,
 ) -> Result<SyncOutcome> {
-    if v.git_mut()?.get_ref(INCOMING)?.is_none() {
+    if v.repo_mut()?.get_ref(INCOMING)?.is_none() {
         return Err(CoreError::NotFound("nothing has been fetched".into()));
     }
     sync(v, &Local, trust, signer, conflicts_dir)
 }
 
 /// `u` is a change the last fetch brought in (or one already applied).
-fn known(store: &GitStore, u: &ChangeId) -> Result<()> {
+fn known(store: &dyn VaultStore, u: &ChangeId) -> Result<()> {
     let tip = store.get_ref(INCOMING)?;
     let head = store.head()?;
     for t in [tip, head].into_iter().flatten() {
@@ -172,7 +176,7 @@ pub fn endorse_check(
     if v.read_only() {
         return Ok(Some(Reason::UnknownDevice));
     }
-    let store = v.git()?;
+    let store = v.repo()?;
     known(store, u)?;
     let tip = store.get_ref(INCOMING)?;
     let head = store.head()?;
@@ -225,7 +229,7 @@ pub fn endorse(
     } else {
         Some(apply_local(v, trust, signer, conflicts_dir)?)
     };
-    let store = v.git()?;
+    let store = v.repo()?;
     let head = store
         .head()?
         .ok_or_else(|| CoreError::Conflict("nothing to endorse on".into()))?;

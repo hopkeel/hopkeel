@@ -1,20 +1,21 @@
 import { Popover } from "@base-ui/react/popover";
 import type { VaultSummaryDto } from "../../bindings";
 import { Dot } from "./Dot";
+import { serverName } from "./serverName";
 import { footerRow } from "./syncRow";
 import { runSyncNow, setPaused, useNow, useSync } from "./sync";
 import { canSync, openSyncSettings } from "./vaultActions";
 
 const WHY: Partial<Record<string, string>> = {
   UpToDate: "Everything on this computer is synced.",
-  Offline: "Can't reach the remote. Edits wait as local commits and sync when it's back.",
+  Offline: "Can't reach the remote. Edits wait on this computer and sync when it's back.",
   Behind: "Fetched and verified; the incoming changes apply on the next sync.",
-  PushFailed: "Hopkeel pulls, checks the new commits, then pushes again on its own.",
-  Paused: "Sync paused. Your edits wait as local commits.",
+  PushFailed: "Hopkeel gets and checks the new changes, then sends again on its own.",
+  Paused: "Sync paused. Your edits wait on this computer.",
   LocalOnly: "This vault has no remote; it lives on this computer.",
   NotSynced: "Not synced since you unlocked.",
   HistoryRewritten:
-    "Someone replaced the vault's history on the git server. Hopkeel keeps using the version you trust and won't push. Ask an admin to check the repository.",
+    "Someone replaced the vault's history on {server}. Hopkeel keeps using the version you trust and won't send. Ask an admin to check {server}.",
   LocalChangesRefused: "The vault no longer accepts these changes. Discard them to continue.",
   WaitingForReview: "Unverified changes wait for your review.",
   Conflicts: "Resolve the conflicts to finish syncing.",
@@ -53,7 +54,7 @@ export function SyncPopover({
         ? "Hopkeel needs your answer to reach the remote. Sync now asks."
         : v.state.type === "PushFailed"
           ? `${v.state.reason}. ${WHY.PushFailed ?? ""}`
-          : WHY[v.state.type];
+          : WHY[v.state.type]?.split("{server}").join(serverName(v.remote));
   const time = lastAt
     ? new Date(lastAt * 1000).toLocaleTimeString([], {
         hour: "2-digit",
@@ -85,7 +86,7 @@ export function SyncPopover({
               )}
               {v.state.type === "HistoryRewritten" && v.role !== "member" && (
                 <button type="button" className="btn btn-danger" onClick={act(() => onAsk("push"))}>
-                  Push my version…
+                  Send my version…
                 </button>
               )}
               {canSync(v) && !rewritten && (

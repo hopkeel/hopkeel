@@ -33,7 +33,7 @@ export function ReencryptView({ ev }: Readonly<{ ev: ReencryptEvent }>) {
           </b>
         </div>
         <span className="dim small">
-          {ev.subject ? `After revoking ${ev.subject}. ` : ""}Pushes as one signed commit when done; the vault stays
+          {ev.subject ? `After revoking ${ev.subject}. ` : ""}Sent as one signed change when done; the vault stays
           usable meanwhile.
         </span>
         <div
@@ -61,7 +61,7 @@ export function ReencryptView({ ev }: Readonly<{ ev: ReencryptEvent }>) {
           </span>
           <b>
             Re-encrypted {secretsText(ev.secrets)}
-            {who} · pushed {hhmm(p.at)}
+            {who} · sent {hhmm(p.at)}
           </b>
         </div>
         {list.length > 0 && (
@@ -106,7 +106,7 @@ export function ReencryptView({ ev }: Readonly<{ ev: ReencryptEvent }>) {
     <section className="v-card v-re" aria-label="Re-encryption">
       <div className="v-re-h">
         <Dot dot="fail" />
-        <b>Re-encryption not pushed</b>
+        <b>Re-encryption not sent</b>
       </div>
       <span className="dim small">
         {p.reason}

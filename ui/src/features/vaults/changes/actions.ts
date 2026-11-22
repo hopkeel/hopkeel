@@ -27,11 +27,11 @@ export type Act = "ignore" | "accept" | "endorse";
 
 const DONE: Record<Act, (c: ChangeDto, result: string | null) => string> = {
   ignore: (c) => `${c.short} is hidden until a newer change arrives.`,
-  accept: (c) => `${c.short} is accepted for you only. Nothing is committed or sent.`,
-  endorse: (c, e) => `${c.short} is endorsed${e ? ` (${e.slice(0, 7)})` : ""}. It reaches the team at the next sync.`,
+  accept: (c) => `${c.short} is accepted for you only. Nothing new is signed or sent.`,
+  endorse: (c, e) => `${c.short} is endorsed${e ? ` (${e})` : ""}. It reaches the team at the next sync.`,
 };
 
-/** Runs one action on change `c` of vault `vaultId`; one at a time. Its outcome (with the endorse's id) or error is
+/** Runs one action on change `c` of vault `vaultId`; one at a time. Its outcome (with the endorse's short id, from the backend) or error is
  * kept for the page to announce. Resolves true when it went through. */
 export async function act(vaultId: string, c: ChangeDto, a: Act): Promise<boolean> {
   if (useChangesRev.getState().busy) return false;
@@ -81,7 +81,7 @@ export const blockedWhy = (c: ChangeDto, a: Act): string | null =>
 export function menuOf(vaultId: string, c: ChangeDto, view: () => void, acted: (a: Act) => void): MenuItem[] {
   return [
     { id: "view", label: "View diff", onClick: view },
-    { id: "copy", label: "Copy commit id", onClick: () => void copyText(c.id).catch(() => {}) },
+    { id: "copy", label: "Copy change id", onClick: () => void copyText(c.id).catch(() => {}) },
     ...actionsOf(c).map((a, i) => ({
       id: a,
       label: ACT_LABEL[a],

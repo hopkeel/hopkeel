@@ -79,6 +79,12 @@ fn https(url: &str, user: &str, tok: SecretString, ca: Option<String>) -> GitRem
     ))
 }
 
+/// The git store a git remote's `clone_into` made.
+fn git_store(s: Box<dyn VaultStore>) -> GitStore {
+    let any: Box<dyn std::any::Any> = s;
+    *any.downcast().unwrap()
+}
+
 fn write_commit(s: &mut GitStore, dir: &Path, name: &str, data: &[u8]) -> ChangeId {
     std::fs::write(dir.join(name), data).unwrap();
     s.commit(&[PathBuf::from(name)], &format!("write {name}"), None)
@@ -104,7 +110,7 @@ fn exercise(a: &GitRemote, b: &GitRemote, big: Option<usize>) {
     let tmp = tempfile::tempdir().unwrap();
     let (da, db) = (tmp.path().join("a"), tmp.path().join("b"));
 
-    let mut sa = a.clone_into(&da).unwrap();
+    let mut sa = git_store(a.clone_into(&da).unwrap());
     let tip0 = sa.get_ref(INCOMING).unwrap();
     assert_eq!(a.is_empty().unwrap(), tip0.is_none());
     let content = format!("hello {}", EntityId::new());
@@ -123,7 +129,7 @@ fn exercise(a: &GitRemote, b: &GitRemote, big: Option<usize>) {
     }
     assert!(!a.is_empty().unwrap());
 
-    let mut sb = b.clone_into(&db).unwrap();
+    let mut sb = git_store(b.clone_into(&db).unwrap());
     assert_eq!(sb.get_ref(INCOMING).unwrap(), Some(h1.clone()));
     assert_eq!(
         sb.read_at(&h1, "f").unwrap().as_deref(),
@@ -214,13 +220,13 @@ fn lease_race(make: impl Fn() -> GitRemote) {
         tmp.path().join("b"),
         tmp.path().join("c"),
     );
-    let mut sa = make().clone_into(&da).unwrap();
+    let mut sa = git_store(make().clone_into(&da).unwrap());
     let lease = sa.get_ref(INCOMING).unwrap();
     let ha = write_commit(&mut sa, &da, "mine", b"overwrite");
     let won = Arc::new(std::sync::Mutex::new(None));
     let (b, w) = (make(), won.clone());
     let a = make().before_push(move || {
-        let mut sb = b.clone_into(&db).unwrap();
+        let mut sb = git_store(b.clone_into(&db).unwrap());
         let tb = sb.get_ref(INCOMING).unwrap();
         let hb = write_commit(
             &mut sb,
@@ -237,7 +243,7 @@ fn lease_race(make: impl Fn() -> GitRemote) {
     );
     let theirs = won.lock().unwrap().clone();
     assert!(theirs.is_some());
-    let sc = make().clone_into(&dc).unwrap();
+    let sc = git_store(make().clone_into(&dc).unwrap());
     assert_eq!(sc.get_ref(INCOMING).unwrap(), theirs);
 }
 
@@ -460,7 +466,7 @@ async fn two_concurrent_ssh_fetches_use_their_own_context() {
         [rv2, ro2].map(|r| {
             let tmp = tempfile::tempdir().unwrap();
             // `(*r)`: on the Arc itself `clone_into` would be `ToOwned::clone_into`.
-            let mut s = (*r).clone_into(tmp.path()).unwrap();
+            let mut s = git_store((*r).clone_into(tmp.path()).unwrap());
             let h = write_commit(
                 &mut s,
                 tmp.path(),
@@ -940,7 +946,7 @@ mod team {
         let mut c = clone_remote(&r, &root, Some(&d.ks.public_key())).unwrap();
         let mut trust = TrustState::new(c.vault);
         trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-        let o = checkout_trusted(&mut c.store, &mut trust).unwrap();
+        let o = checkout_trusted(&mut *c.store, &mut trust).unwrap();
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         assert_eq!(trust.trusted_head.as_ref(), Some(&c.tip));
         drop(c);
@@ -991,7 +997,7 @@ mod team {
         let d = TempDir::new().unwrap();
         let root = d.path().join("c");
         let r = remote(w, "priya", rt);
-        let mut s = r.clone_into(&root).unwrap();
+        let mut s = git_store(r.clone_into(&root).unwrap());
         let tip = s.get_ref(INCOMING).unwrap().unwrap();
         s.fast_forward(&tip).unwrap();
         let old = std::fs::read(root.join(rel)).ok();
@@ -1018,7 +1024,7 @@ mod team {
         let d = TempDir::new().unwrap();
         let root = d.path().join("c");
         let r = remote(w, "priya", rt);
-        let mut s = r.clone_into(&root).unwrap();
+        let mut s = git_store(r.clone_into(&root).unwrap());
         let tip = s.get_ref(INCOMING).unwrap().unwrap();
         s.fast_forward(&tip).unwrap();
         for (rel, bytes) in files {
@@ -1903,7 +1909,7 @@ mod team {
         let d = TempDir::new().unwrap();
         let root = d.path().join("c");
         let r = remote(&w, "priya", &rt);
-        let mut s = r.clone_into(&root).unwrap();
+        let mut s = git_store(r.clone_into(&root).unwrap());
         let main = s.get_ref(INCOMING).unwrap().unwrap();
         s.fast_forward(&main).unwrap();
         let rel = "hosts/prod/web.toml";
@@ -2097,7 +2103,7 @@ mod team {
         let d = TempDir::new().unwrap();
         let root = d.path().join("c");
         let r = remote(&w, "priya", &rt);
-        let mut s = r.clone_into(&root).unwrap();
+        let mut s = git_store(r.clone_into(&root).unwrap());
         s.fast_forward(&r_head).unwrap();
         s.reset_to(&t).unwrap();
         let rel = "hosts/prod/web.toml";
@@ -2517,7 +2523,7 @@ mod team {
         let d = TempDir::new().unwrap();
         let root = d.path().join("c");
         let r = remote(&w, "priya", &rt);
-        let mut s = r.clone_into(&root).unwrap();
+        let mut s = git_store(r.clone_into(&root).unwrap());
         let tip = s.get_ref(INCOMING).unwrap().unwrap();
         s.fast_forward(&tip).unwrap();
         let rel = "hosts/prod/web.toml";
@@ -2612,7 +2618,7 @@ mod team {
         let d = TempDir::new().unwrap();
         let root = d.path().join("c");
         let r = remote(w, "priya", rt);
-        let mut s = r.clone_into(&root).unwrap();
+        let mut s = git_store(r.clone_into(&root).unwrap());
         let tip = s.get_ref(INCOMING).unwrap().unwrap();
         s.fast_forward(&tip).unwrap();
         let text = f(std::fs::read_to_string(root.join(rel)).unwrap());
@@ -2731,7 +2737,7 @@ mod team {
             let dir = TempDir::new().unwrap();
             let root = dir.path().join("c");
             let r = remote(&w, "priya", &rt);
-            let mut s = r.clone_into(&root).unwrap();
+            let mut s = git_store(r.clone_into(&root).unwrap());
             let tip = s.get_ref(INCOMING).unwrap().unwrap();
             s.fast_forward(&tip).unwrap();
             std::fs::remove_file(root.join("hosts/prod/db.toml")).unwrap();
@@ -2765,7 +2771,7 @@ mod team {
         let dir = TempDir::new().unwrap();
         let root = dir.path().join("c");
         let r = remote(w, "priya", rt);
-        let mut s = r.clone_into(&root).unwrap();
+        let mut s = git_store(r.clone_into(&root).unwrap());
         let tip = s.get_ref(INCOMING).unwrap().unwrap();
         s.fast_forward(&tip).unwrap();
         (dir, root, s, r, tip)
@@ -3570,7 +3576,7 @@ mod team {
         let d = TempDir::new().unwrap();
         let root = d.path().join("c");
         let r = remote(&w, "priya", &rt);
-        let mut s = r.clone_into(&root).unwrap();
+        let mut s = git_store(r.clone_into(&root).unwrap());
         let tip = s.get_ref(INCOMING).unwrap().unwrap();
         s.fast_forward(&tip).unwrap();
         {
@@ -3786,7 +3792,7 @@ mod team {
         // but it still wrote something its sides didn't merge to: said, with no items.
         let d = TempDir::new().unwrap();
         let root = d.path().join("c");
-        let mut s = remote(&w, "priya", &rt).clone_into(&root).unwrap();
+        let mut s = git_store(remote(&w, "priya", &rt).clone_into(&root).unwrap());
         let tip = s.get_ref(INCOMING).unwrap().unwrap();
         s.fast_forward(&tip).unwrap();
         let rel = "hosts/prod/web.toml";
@@ -4529,15 +4535,15 @@ mod team {
             Where::Bare(_) => admin_fp.clone(),
         };
         let mut trust = pin_trust(c.vault, &c.first_use, &pinned).unwrap();
-        let o = checkout_trusted(&mut c.store, &mut trust).unwrap();
+        let o = checkout_trusted(&mut *c.store, &mut trust).unwrap();
         assert_eq!(o.state, SyncState::UpToDate, "{o:?}");
         let mine = KeyBundle::from_member(&member_of(&ana.ks, &ana.ks)).unwrap();
         let (name, bytes) = join_request(&mine, &code, now + 60).unwrap();
-        r.push_ref(&c.store, &name, &bytes).unwrap();
+        r.push_ref(&*c.store, &name, &bytes).unwrap();
         let eve = dev("eve-laptop");
         let forged = KeyBundle::from_member(&member_of(&eve.ks, &eve.ks)).unwrap();
         let (fname, fbytes) = join_request(&forged, &InviteCode::generate(), now + 60).unwrap();
-        r.push_ref(&c.store, &fname, &fbytes).unwrap();
+        r.push_ref(&*c.store, &fname, &fbytes).unwrap();
         drop(c);
         let (vault, err) =
             Vault::open_clone(&root, Some(ana.ks.clone()), trust.trusted_head.as_ref()).unwrap();

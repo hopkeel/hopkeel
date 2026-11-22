@@ -26,9 +26,9 @@ use hopkeel_core::invite;
 use hopkeel_core::model::{EntityId, KnownHostEntry};
 use hopkeel_core::nearby;
 use hopkeel_core::pairing::{self, Approval, Found, PairDevice, PairingCode, PairingKey};
-use hopkeel_core::store::{GitStore, VaultStore};
+use hopkeel_core::store as history;
 use hopkeel_core::sync::transport::ApprovedSlot;
-use hopkeel_core::sync::{self as engine, GitRemote, SyncProvider, SyncState};
+use hopkeel_core::sync::{self as engine, SyncState};
 use secrecy::{ExposeSecret, SecretString};
 use serde::Serialize;
 use specta::Type;
@@ -1024,9 +1024,9 @@ impl AppState {
         blocking(self, move |s| {
             // scrypt: on the blocking pool (RS-11).
             let key = Arc::new(code.key()?);
-            let remote = GitRemote::new(ctx);
-            let mut store = GitStore::open(&s.paths.vault)?;
-            let refs = remote.fetch_refs(&mut store, pairing::PAIRING_PREFIX)?;
+            let remote = engine::remote(ctx, None);
+            let mut store = history::open(&s.paths.vault)?;
+            let refs = remote.fetch_refs(&mut *store, pairing::PAIRING_PREFIX)?;
             let t = s.pairings.now();
             let mut out = vec![];
             // Replaces what an earlier code found: its requests and key don't linger.
@@ -1197,8 +1197,12 @@ impl AppState {
                 ))
             })?;
             let bytes = pairing::approval(&key, &req, &me, &fingerprint)?;
-            let store = GitStore::open(&s.paths.vault)?;
-            Ok(GitRemote::new(ctx).push_ref(&store, &pairing::approved_ref(&name), &bytes)?)
+            let store = history::open(&s.paths.vault)?;
+            Ok(engine::remote(ctx, None).push_ref(
+                &*store,
+                &pairing::approved_ref(&name),
+                &bytes,
+            )?)
         })
         .await
     }
@@ -1253,13 +1257,13 @@ impl AppState {
             .join(format!("pending-{}", EntityId::new()));
         let d = dir.clone();
         let res = blocking(self, move |s| {
-            let remote = GitRemote::new(ctx);
-            let cloned = engine::clone_remote(&remote, &d, Some(&pending.public_key()))?;
+            let remote = engine::remote(ctx, None);
+            let cloned = engine::clone_remote(&*remote, &d, Some(&pending.public_key()))?;
             let code = PairingCode::generate();
             // scrypt: on the blocking pool (RS-11).
             let key = code.key()?;
             let (name, bytes) = pairing::request(&this_device(&pending)?, &key, s.pairings.now())?;
-            remote.push_ref(&cloned.store, &name, &bytes)?;
+            remote.push_ref(&*cloned.store, &name, &bytes)?;
             Ok((pending, cloned.vault, code, key, name, bytes))
         })
         .await;
@@ -1339,9 +1343,9 @@ impl AppState {
             .await?;
         let req = request.clone();
         let (approval, present) = blocking(self, move |_| {
-            let mut store = GitStore::open(&dir)?;
+            let mut store = history::open(&dir)?;
             let prefix = format!("{}/", req.trim_end_matches("/request"));
-            let refs = GitRemote::new(ctx).fetch_refs(&mut store, &prefix)?;
+            let refs = engine::remote(ctx, None).fetch_refs(&mut *store, &prefix)?;
             let approved = pairing::approved_ref(&req);
             let approval = refs
                 .iter()
@@ -1433,12 +1437,12 @@ impl AppState {
         let approver = fingerprint.clone();
         let (trust, person, recovery) = blocking(self, move |_| {
             let pin_failed = |e: AppError| AppError::new("PinMismatch", e.message);
-            let mut store = GitStore::open(&d)?;
-            GitRemote::new(ctx).fetch(&mut store)?;
+            let mut store = history::open(&d)?;
+            engine::remote(ctx, None).fetch(&mut *store)?;
             let tip = store
                 .get_ref(hopkeel_core::sync::INCOMING)?
                 .ok_or_else(|| AppError::not_found("the personal vault"))?;
-            let fu = hopkeel_core::verify::first_use(&store, &tip, Some(&me_key))?;
+            let fu = hopkeel_core::verify::first_use(&*store, &tip, Some(&me_key))?;
             // The genesis anchor's signer is the vault's pin, as for any trust setup.
             let anchor = fu.anchor_signer.clone().ok_or_else(|| {
                 pin_failed(AppError::new(
@@ -1448,7 +1452,7 @@ impl AppState {
             })?;
             let mut trust =
                 invite::pin_trust(vault, &fu, &anchor).map_err(|e| pin_failed(e.into()))?;
-            let out = engine::checkout_trusted(&mut store, &mut trust)?;
+            let out = engine::checkout_trusted(&mut *store, &mut trust)?;
             let head = trust
                 .trusted_head
                 .clone()
@@ -1461,7 +1465,7 @@ impl AppState {
                 })?;
             // The reverse check: added by exactly the device the user confirmed.
             let (person, recovery) =
-                pairing::approved_in(&store, vault, &head, me, &me_key, &approver)
+                pairing::approved_in(&*store, vault, &head, me, &me_key, &approver)
                     .map_err(|e| pin_failed(e.into()))?;
             Ok((trust, person, recovery))
         })
@@ -1627,7 +1631,10 @@ impl AppState {
             .await
         {
             let name = m.request.clone();
-            let _ = blocking(self, move |_| Ok(GitRemote::new(ctx).delete_ref(&name)?)).await;
+            let _ = blocking(self, move |_| {
+                Ok(engine::remote(ctx, None).delete_ref(&name)?)
+            })
+            .await;
         }
         remove_under(&self.paths.teams, &m.dir);
         guard(&self.pairings.host_keys).clear();
@@ -2279,9 +2286,9 @@ mod tests {
         };
         let dir = w.a.paths.vault.clone();
         tokio::task::spawn_blocking(move || {
-            GitRemote::new(ctx)
+            engine::remote(ctx, None)
                 .push_ref(
-                    &GitStore::open(&dir).unwrap(),
+                    &*history::open(&dir).unwrap(),
                     &pairing::approved_ref(&request),
                     &bytes,
                 )
@@ -3245,14 +3252,14 @@ mod tests {
         round(&m.a, emitter(), m.tid, Op::Background).await.unwrap();
         assert!(!opens_all(&m.a, m.tid, pk.device_identity()));
         let dir = team_dir(&m.a, m.tid);
-        let pending = hopkeel_core::store::GitStore::open(&dir)
+        let pending = hopkeel_core::store::open(&dir)
             .unwrap()
             .get_ref(hopkeel_core::sync::engine::RESEAL_PENDING)
             .unwrap();
         assert!(pending.is_some(), "kept pending");
         round(&m.a, emitter(), m.tid, Op::Background).await.unwrap();
         assert!(opens_all(&m.a, m.tid, pk.device_identity()), "retried");
-        let pending = hopkeel_core::store::GitStore::open(&dir)
+        let pending = hopkeel_core::store::open(&dir)
             .unwrap()
             .get_ref(hopkeel_core::sync::engine::RESEAL_PENDING)
             .unwrap();
@@ -3653,10 +3660,10 @@ mod tests {
         };
         let dir = w.a.paths.vault.clone();
         tokio::task::spawn_blocking(move || {
-            let r = GitRemote::new(ctx);
-            let st = GitStore::open(&dir).unwrap();
-            r.push_ref(&st, &name, &bytes).unwrap();
-            r.push_ref(&st, &pairing::approved_ref(&name), &approved)
+            let r = engine::remote(ctx, None);
+            let st = history::open(&dir).unwrap();
+            r.push_ref(&*st, &name, &bytes).unwrap();
+            r.push_ref(&*st, &pairing::approved_ref(&name), &approved)
                 .unwrap();
         })
         .await
@@ -3799,8 +3806,8 @@ mod tests {
             rt: tokio::runtime::Handle::current(),
         };
         tokio::task::spawn_blocking(move || {
-            GitRemote::new(ctx)
-                .push_ref(&GitStore::open(&store_dir).unwrap(), &name, &bytes)
+            engine::remote(ctx, None)
+                .push_ref(&*history::open(&store_dir).unwrap(), &name, &bytes)
                 .unwrap()
         })
         .await

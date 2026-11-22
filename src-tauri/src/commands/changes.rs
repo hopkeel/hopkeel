@@ -161,16 +161,10 @@ impl Ignored {
     }
 }
 
+/// A change id from the webview: opaque here, its shape checked by core and its existence by the
+/// store.
 pub(super) fn change_id(s: &str) -> Result<ChangeId> {
-    if s.len() == 40 && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        Ok(ChangeId(s.to_owned()))
-    } else {
-        Err(AppError::invalid("not a change id"))
-    }
-}
-
-pub(super) fn short(c: &ChangeId) -> String {
-    c.0.chars().take(7).collect()
+    ChangeId::parse(s).map_err(|_| AppError::invalid("not a change id"))
 }
 
 /// A path as the user knows it: `hosts/prod/api-1.toml` → `prod/api-1`; a sealed value (named by
@@ -236,7 +230,7 @@ fn summary_line(f: &FileDiff) -> String {
 /// Why a change is not verified, for its card title.
 pub(super) fn reason_text(r: &Reason, merge: bool) -> String {
     match r {
-        Reason::NoManifest if merge => "Merged on the git server, not signed by a member".into(),
+        Reason::NoManifest if merge => "Merged on the sync server, not signed by a member".into(),
         Reason::NoManifest => "File edited outside Hopkeel".into(),
         Reason::BadSignature => "Its signature doesn't check out".into(),
         Reason::UnknownDevice => "Signed by a device this vault doesn't list".into(),
@@ -257,7 +251,7 @@ pub(super) fn reason_text(r: &Reason, merge: bool) -> String {
 }
 
 /// The note on a change too large for a vault.
-const TOO_LARGE: &str = "It holds a file too large for a vault, so Hopkeel can't read or apply it. Ask whoever pushed it to remove it.";
+const TOO_LARGE: &str = "It holds a file too large for a vault, so Hopkeel can't read or apply it. Ask whoever sent it to remove it.";
 /// Why Accept is greyed while such a change is in the fetch.
 const BLOCKED: &str = "A newer change holds a file too large for a vault, so nothing fetched can be applied until it's removed.";
 
@@ -582,7 +576,7 @@ impl<'a> Ctx<'a> {
         };
         let dto = ChangeDto {
             id: c.0.clone(),
-            short: short(c),
+            short: c.short(),
             kind,
             who,
             reason: why.map(|r| reason_text(r, merge)),
@@ -630,7 +624,7 @@ impl<'a> Ctx<'a> {
                 .unwrap_or_default();
             out.push(AcceptedDto {
                 id: c.0.clone(),
-                short: short(c),
+                short: c.short(),
                 summary,
             });
         }
@@ -727,7 +721,7 @@ impl AppState {
             }
             Ok(ChangesDto {
                 changes,
-                trusted: trust.trusted_head.as_ref().map(short),
+                trusted: trust.trusted_head.as_ref().map(ChangeId::short),
                 waiting: u32::try_from(cx.pending.len()).unwrap_or(u32::MAX),
                 me,
                 ignored: hidden,
@@ -760,7 +754,7 @@ impl AppState {
                 .parents(&c)?
                 .iter()
                 .map(|p| ParentDto {
-                    short: short(p),
+                    short: p.short(),
                     trusted: cx.reason(p).is_none()
                         && trust
                             .trusted_head
@@ -960,7 +954,7 @@ pub async fn accept_change(
         .await
 }
 
-/// Returns the endorse change's id.
+/// Returns the endorse change's short id, for display (ids stay opaque to the webview).
 #[tauri::command]
 #[specta::specta]
 pub async fn endorse_change(
@@ -969,10 +963,11 @@ pub async fn endorse_change(
     vault_id: String,
     change_id: String,
 ) -> Result<String> {
-    state
+    let e = state
         .inner()
         .endorse_change_flow(Arc::new(AppEmitter(app)), &vault_id, &change_id)
-        .await
+        .await?;
+    Ok(ChangeId(e).short())
 }
 
 #[tauri::command]

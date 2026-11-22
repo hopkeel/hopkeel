@@ -134,8 +134,8 @@ export function JoinVault({ onClose }: Readonly<{ onClose: () => void }>) {
     >
       {err && (
         <p role="alert" className="banner v-fail">
-          <b>Couldn't join: {err}.</b> Check your sign-in and that the admin gave you access to the repository, then try
-          again. Nothing was saved.
+          <b>Couldn't join: {err}.</b> Check your sign-in and that the admin gave you access on the sync server, then
+          try again. Nothing was saved.
         </p>
       )}
       <p className="dim">Paste the invite you were sent, or open its link.</p>
@@ -167,7 +167,7 @@ export function JoinVault({ onClose }: Readonly<{ onClose: () => void }>) {
             </span>
           </div>
           <dl className="m-kv j-kv">
-            <dt>Repository</dt>
+            <dt>Sync address</dt>
             <dd className="mono">{sum.url}</dd>
             <dt>Admin key</dt>
             <dd className="mono">{sum.admin}</dd>

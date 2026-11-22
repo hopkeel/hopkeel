@@ -47,8 +47,8 @@ export function RemovePerson({
             <p>
               {who}'s {person.devices === 1 ? "device leaves" : "devices leave"} the member list
               {n > 0
-                ? ` and the ${n} ${n === 1 ? "secret" : "secrets"} ${who} could read are re-encrypted without them, in the same signed commit.`
-                : ", in one signed commit. Nothing needs re-encrypting."}
+                ? ` and the ${n} ${n === 1 ? "secret" : "secrets"} ${who} could read are re-encrypted without them, in the same signed change.`
+                : ", in one signed change. Nothing needs re-encrypting."}
             </p>
           )}
           {plan && (

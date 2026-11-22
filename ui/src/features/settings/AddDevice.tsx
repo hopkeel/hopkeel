@@ -20,7 +20,7 @@ const COPY: NearbyCopy = {
 
 type Done = { name: string; fingerprint: string; vaults: DeviceVaultDto[] };
 const NOT_YET =
-  "Not approved yet: your personal vault's push didn't land, so the new device keeps waiting. Approve again once it can sync.";
+  "Not approved yet: your personal vault's change wasn't sent, so the new device keeps waiting. Approve again once it can sync.";
 type Step =
   | { s: "code"; err?: string; gone?: string; none?: boolean }
   | { s: "found"; req: PairingRequestDto; more: number; err?: string; nearby?: boolean }
@@ -183,7 +183,7 @@ export function AddDevice({ onClose }: Readonly<{ onClose: () => void }>) {
               {nearby.view.s === "looking" && (
                 <p className="v-note v-note-i m-note">
                   <Icon name="info" />
-                  <span>If nothing is found, the request still arrives through your git server.</span>
+                  <span>If nothing is found, the request still arrives through your sync server.</span>
                 </p>
               )}
             </>
@@ -225,7 +225,7 @@ function Found({
       <p className="v-note v-note-i m-note">
         <Icon name="info" />
         <span>
-          Approving adds {req.name} to {andList(vaults) || "your vaults"}, one signed commit each, and re-encrypts your
+          Approving adds {req.name} to {andList(vaults) || "your vaults"}, one signed change each, and re-encrypts your
           secrets to it.
         </span>
       </p>
@@ -257,7 +257,7 @@ function Added({ d }: Readonly<{ d: Done }>) {
       <div className="v-note v-note-i m-note" role="status">
         <Icon name="check" />
         <span>
-          <b>{d.name} added.</b> Pushed to {ok} {ok === 1 ? "vault" : "vaults"}. It shows in your device list.
+          <b>{d.name} added.</b> Sent to {ok} {ok === 1 ? "vault" : "vaults"}. It shows in your device list.
         </span>
       </div>
       <VaultRows rows={rows} retry={{ label: (r) => `Add ${d.name} to ${r.name}`, run: retry }} />

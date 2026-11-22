@@ -7,6 +7,7 @@ import { useUi } from "../../state/ui";
 import { Confirm, Modal } from "../hosts/common";
 import { SignIn, signInGap, toAuth, type SignInValue } from "./SignIn";
 import { forgetReview } from "./sync";
+import { serverName } from "./serverName";
 import { VaultRules } from "./VaultRules";
 
 function Card({
@@ -124,10 +125,10 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
       )}
       <VaultRules vault={vault} settings={s} onChanged={load} />
       <Card title="Remote" id="h-remote">
-        <Row k="Repository URL">
+        <Row k="Sync address">
           <span>
             <span className="v-fp mono">{s.url}</span>
-            <span className="dim small v-sub">To use another repository, remove this vault and add it again.</span>
+            <span className="dim small v-sub">To use another address, remove this vault and add it again.</span>
           </span>
         </Row>
         <Row k="Sign in">
@@ -186,7 +187,7 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
         <Row>
           <span>
             <span>Pause sync</span>
-            <span className="dim small v-sub">Paused vaults keep your edits as local commits until you resume.</span>
+            <span className="dim small v-sub">Paused vaults keep your edits on this computer until you resume.</span>
           </span>
           <span className="v-switch">
             <span>{s.paused ? "Paused" : "Off"}</span>
@@ -250,7 +251,7 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
           <span>
             <span>Remove from this computer</span>
             <span className="dim small v-sub">
-              Deletes this computer's copy of the vault. The team's repository is not touched.
+              Deletes this computer's copy of the vault. Nothing on {serverName(s.url)} is touched.
             </span>
           </span>
           <button type="button" className="btn btn-sm btn-danger" onClick={() => void askRemove()}>
@@ -275,8 +276,8 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
           body={
             <>
               <p>
-                Hopkeel deletes this computer's copy of the vault, its review and conflict files. The team's repository
-                and everyone else's copies are not touched.
+                Hopkeel deletes this computer's copy of the vault, its review and conflict files. The team's copy on{" "}
+                {serverName(s.url)} and everyone else's copies are not touched.
               </p>
               {unsynced > 0 && (
                 <p className="banner" role="note">

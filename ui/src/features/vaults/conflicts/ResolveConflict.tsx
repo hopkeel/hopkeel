@@ -116,7 +116,7 @@ export function ResolveConflict({
             Cancel
           </button>
           <button type="button" className="btn btn-p" aria-disabled={!!block || busy} onClick={() => void resolve()}>
-            {busy ? "Resolving…" : "Resolve and push"}
+            {busy ? "Resolving…" : "Resolve and send"}
           </button>
         </>
       }

@@ -7,14 +7,14 @@ use std::sync::Arc;
 
 use hopkeel_core::change::summary::{summarise_ids, Group};
 use hopkeel_core::model::EntityId;
-use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
+use hopkeel_core::store::{self as history, ChangeId, VaultStore};
 use hopkeel_core::sync::INCOMING;
 use hopkeel_core::verify::TrustState;
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::State;
 
-use super::changes::{change_id, label, short, trusted_kind, ChangeKind};
+use super::changes::{change_id, label, trusted_kind, ChangeKind};
 use crate::error::Result;
 use crate::state::{blocking, parse_id, AppState};
 
@@ -94,7 +94,7 @@ impl From<&Group> for SyncGroupDto {
     fn from(g: &Group) -> Self {
         Self {
             change: g.change.0.clone(),
-            short: short(&g.change),
+            short: g.change.short(),
             text: g.text.clone(),
             security: count(g.security),
         }
@@ -184,25 +184,25 @@ impl AppState {
         let Some((path, trust)) = snapshot(self, id)? else {
             return Ok(ActivityDto { rounds });
         };
-        let st = GitStore::open(&path)?;
+        let st = history::open(&path)?;
         let incoming = st.get_ref(INCOMING)?;
         // A round or group that can't be read (a history rewritten since) is left out, never
         // the whole page; an unreadable id never drops its round.
         for r in log.round.iter().rev().take(MAX_LISTED) {
             let ids: Vec<ChangeId> = r.ids.iter().filter_map(|s| change_id(s).ok()).collect();
             let mut groups = vec![];
-            for g in summarise_ids(&st, &trust, &ids).unwrap_or_default() {
+            for g in summarise_ids(&*st, &trust, &ids).unwrap_or_default() {
                 let c = &g.change;
                 let (Ok(kind), Ok(time), Ok(folder)) = (
-                    trusted_kind(&st, &trust, incoming.as_ref(), c),
+                    trusted_kind(&*st, &trust, incoming.as_ref(), c),
                     st.time(c),
-                    folder(&st, c),
+                    folder(&*st, c),
                 ) else {
                     continue;
                 };
                 groups.push(ActivityGroupDto {
                     id: c.0.clone(),
-                    short: short(c),
+                    short: c.short(),
                     kind,
                     time: u32::try_from(time.max(0)).unwrap_or(u32::MAX),
                     folder,

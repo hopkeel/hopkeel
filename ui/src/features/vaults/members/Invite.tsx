@@ -139,7 +139,7 @@ export function Invite({ vaultId, onClose }: Readonly<{ vaultId: string; onClose
       )}
       <p className="v-note m-note">
         <Icon name="info" />
-        <span>First give them access to the repository on your git server.</span>
+        <span>First give them access to the vault on your sync server.</span>
       </p>
       <SecCard title="Who is this for?">
         <label>

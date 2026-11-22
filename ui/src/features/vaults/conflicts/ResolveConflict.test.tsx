@@ -91,7 +91,7 @@ async function open(onClose = () => {}) {
   await within(fly).findByText(/since the last sync/);
   return fly;
 }
-const push = (fly: HTMLElement) => within(fly).getByRole("button", { name: "Resolve and push" });
+const push = (fly: HTMLElement) => within(fly).getByRole("button", { name: "Resolve and send" });
 
 it("conflict_flyover_whole_host_and_conflicts_only", async () => {
   const user = userEvent.setup();
@@ -136,7 +136,7 @@ it("conflict_flyover_whole_host_and_conflicts_only", async () => {
   ).toEqual(["hostname", "jump", "proxy.password"]);
   expect(within(fly).getByText("Earlier versions of mine (1)")).toBeTruthy();
 
-  // Every field needs a choice before Resolve and push.
+  // Every field needs a choice before Resolve and send.
   expect(push(fly).getAttribute("aria-disabled")).toBe("true");
   await user.click(within(keep("Address")).getByRole("radio", { name: "Theirs" }));
   await user.click(within(keep("Jump through")).getByRole("radio", { name: "Edit" }));
@@ -175,7 +175,7 @@ it("conflict_flyover_whole_host_and_conflicts_only", async () => {
     state: { type: "UpToDate" },
   });
   await user.click(push(fly));
-  await waitFor(() => expect(useConflicts.getState().status).toBe("db-1 is resolved and pushed."));
+  await waitFor(() => expect(useConflicts.getState().status).toBe("db-1 is resolved and sent."));
   expect(useUi.getState().editor).toBeNull();
 });
 
