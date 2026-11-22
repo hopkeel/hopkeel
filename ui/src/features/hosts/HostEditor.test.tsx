@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { expect, it, onTestFinished, vi } from "vitest";
 
@@ -337,6 +337,13 @@ it("a member's secret fields are greyed with the reason when only admins change 
   expect(screen.getByRole("button", { name: "Seal REGION" })).toBeDisabled();
   expect(screen.getByRole("textbox", { name: "Value of REGION" })).toBeEnabled();
   expect(screen.getByLabelText("Proxy host")).toBeEnabled();
+  // A pasted value that looks secret comes in sealed: never trapped, it can still be removed (save refuses it).
+  await userEvent.click(screen.getByRole("button", { name: "Add variable" }));
+  fireEvent.paste(screen.getByRole("textbox", { name: "Name, row 3" }), {
+    clipboardData: { getData: () => "PGHOST=db\nPGPASSWORD=pw" },
+  });
+  expect(screen.getByLabelText("Value of PGPASSWORD, sealed")).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Remove PGPASSWORD" })).toBeEnabled();
   // An admin is not held back.
   useHosts.setState({
     vaults: [{ id: "t1", name: "ARIA Team Vault", role: "admin", read_only: false, admin_only_secrets: true }] as never,

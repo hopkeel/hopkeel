@@ -30,7 +30,7 @@ export function EnvRowView({
 }: Readonly<{ row: EnvRow; n: number; error: string | null; act: Act; held?: { id: string } }>) {
   const errId = useId();
   // The admin-only rule (`held`: its hint's id): no sealed value set, replaced, unsealed or removed.
-  const locked = held && (r.sealed || r.keep) ? held.id : undefined;
+  const locked = held && r.keep ? held.id : undefined;
   const why = held ? held.id : undefined;
   const who = r.name || `row ${n}`;
   const valueLabel = r.name ? `Value of ${r.name}` : `Value, row ${n}`;
