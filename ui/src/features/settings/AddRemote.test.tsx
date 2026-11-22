@@ -133,7 +133,7 @@ it("a_recovered_device_is_told_why_and_not_offered_try_again", async () => {
   await userEvent.click(screen.getByRole("button", { name: "Add remote and send" }));
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent(`Couldn't add the remote. ${text}`);
-  expect(alert).not.toHaveTextContent("Check the URL");
+  expect(alert).not.toHaveTextContent("Check the sync address");
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
   expect(screen.getByRole("button", { name: "Add remote and send" })).toBeDisabled();
 });
@@ -149,7 +149,7 @@ it("an_unreachable_server_or_a_moved_repository_shows_its_own_text", async () =>
     await userEvent.click(screen.getByRole("button", { name: /Add remote and send|Try again/ }));
     const alert = await screen.findByRole("alert");
     await waitFor(() => expect(alert).toHaveTextContent(`Couldn't add the remote. ${message}`));
-    expect(alert).not.toHaveTextContent("Check the URL");
+    expect(alert).not.toHaveTextContent("Check the sync address");
     expect(screen.getByRole("button", { name: "Try again" })).toBeEnabled();
   }
 });

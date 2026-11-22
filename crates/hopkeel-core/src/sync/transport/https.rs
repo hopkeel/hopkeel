@@ -396,7 +396,7 @@ impl Stream {
             .unwrap_or("");
         if !ctype.starts_with(self.expect) {
             return Err(CoreError::Remote(format!(
-                "{} is not a sync server Hopkeel can use (content type {ctype:?})",
+                "{} doesn't answer the way Hopkeel expects (content type {ctype:?})",
                 self.entry.host()
             )));
         }

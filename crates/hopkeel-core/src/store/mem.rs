@@ -338,7 +338,7 @@ impl VaultStore for MemStore {
         let head = h
             .head
             .clone()
-            .ok_or_else(|| CoreError::Conflict("nothing to commit on".into()))?;
+            .ok_or_else(|| CoreError::Conflict("the vault has no history yet".into()))?;
         let tree = h.tree_of(Some(&head))?;
         let id = h.add(tree, vec![head], message, gpgsig)?;
         h.head = Some(id.clone());

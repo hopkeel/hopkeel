@@ -107,7 +107,7 @@ export function Activity({ vault, change }: Readonly<{ vault: VaultSummaryDto; c
   const [data, setData] = useState<ActivityDto | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [status, setStatus] = useState("");
-  const [open, setOpen] = useState<{ id: string; from: string } | null>(null);
+  const [open, setOpen] = useState<{ id: string; short: string; from: string } | null>(null);
   const menu = useItemMenu();
   const list = useRef<HTMLDivElement>(null);
   // Where focus goes once the list renders: the linked group (once), or back to what opened a diff.
@@ -145,6 +145,7 @@ export function Activity({ vault, change }: Readonly<{ vault: VaultSummaryDto; c
       <ChangeDiff
         vaultId={vault.id}
         id={open.id}
+        short={open.short}
         crumb="Activity"
         onBack={() => {
           want.current = open;
@@ -192,7 +193,7 @@ export function Activity({ vault, change }: Readonly<{ vault: VaultSummaryDto; c
                 g={g}
                 linked={g.id === change}
                 menu={menu}
-                onView={(from) => setOpen({ id: g.id, from })}
+                onView={(from) => setOpen({ id: g.id, short: g.short, from })}
                 said={setStatus}
               />
             ))}

@@ -10,7 +10,7 @@ use git2::{
 
 use super::transport::{register_transports, with_ctx, RemoteUrl, TransportCtx};
 use super::{PushOutcome, SyncProvider, INCOMING};
-use crate::store::{ChangeId, GitStore, VaultStore};
+use crate::store::{git_oid, ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
 
 const MAIN: &str = "refs/heads/main";
@@ -267,7 +267,8 @@ impl SyncProvider for GitRemote {
         force_with_lease: Option<&ChangeId>,
     ) -> Result<PushOutcome> {
         let repo = git(s)?.repo();
-        let head = Oid::from_str(&head.0)?;
+        let head = git_oid(head)?;
+        let lease = force_with_lease.map(git_oid).transpose()?;
         let out = self.call(|url| {
             // One connection for the check and the push: libgit2 sends the advertised id as the
             // old value, so receive-pack refuses if `main` moved in between (compare-and-swap).
@@ -275,9 +276,9 @@ impl SyncProvider for GitRemote {
             let mut remote = repo.remote_anonymous(url)?;
             remote.connect(Direction::Push)?;
             let tip = remote_tip(&remote, MAIN)?;
-            let force = match force_with_lease {
+            let force = match lease {
                 Some(lease) => {
-                    if tip.map(|t| t.to_string()).as_deref() != Some(lease.0.as_str()) {
+                    if tip != Some(lease) {
                         return Ok(PushOutcome::RemoteAhead);
                     }
                     true
@@ -491,6 +492,28 @@ mod tests {
                 x as u8
             })
             .collect()
+    }
+
+    /// A push judges its head and lease with the store's own id check: only the canonical
+    /// spelling names a commit, and an upper-case lease is not the remote's tip.
+    #[tokio::test]
+    async fn push_takes_only_canonical_ids() {
+        let (tmp, bare, r) = local();
+        let tip = put(&bare, MAIN, "a", b"1");
+        let mut s = GitStore::init(&tmp.path().join("s")).unwrap();
+        r.fetch(&mut s).unwrap();
+        let head = ChangeId(tip.to_string());
+        let short = ChangeId(head.0[..7].to_owned());
+        assert!(matches!(
+            r.push(&s, &short, None),
+            Err(CoreError::InvalidInput(_))
+        ));
+        let upper = ChangeId(head.0.to_uppercase());
+        assert!(matches!(
+            r.push(&s, &head, Some(&upper)),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert_eq!(r.push(&s, &head, Some(&head)).unwrap(), PushOutcome::Pushed);
     }
 
     #[tokio::test]

@@ -10,7 +10,10 @@ use crate::{CoreError, Result};
 impl From<git2::Error> for CoreError {
     fn from(e: git2::Error) -> Self {
         if e.code() == ErrorCode::NotFound {
-            CoreError::NotFound(e.message().to_owned())
+            CoreError::NotFound(format!(
+                "the vault's history doesn't hold it ({})",
+                e.message()
+            ))
         } else {
             CoreError::Store(e.message().to_owned())
         }
@@ -27,7 +30,7 @@ pub struct GitStore {
 
 /// The git engine judges its own ids: exactly 40 lowercase hex digits. libgit2 alone would also
 /// take a short or upper-case form and name a real commit under a second spelling.
-fn oid(id: &ChangeId) -> Result<Oid> {
+pub(crate) fn oid(id: &ChangeId) -> Result<Oid> {
     let s = &id.0;
     if s.len() != 40 || !s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(CoreError::InvalidInput("not a change id".into()));
@@ -396,7 +399,7 @@ impl VaultStore for GitStore {
 
     fn commit_empty(&mut self, message: &str, gpgsig: GpgSig<'_>) -> Result<ChangeId> {
         if self.head_commit()?.is_none() {
-            return Err(CoreError::Conflict("nothing to commit on".into()));
+            return Err(CoreError::Conflict("the vault has no history yet".into()));
         }
         self.commit_inner(&[], message, None, gpgsig, false, true)
     }
@@ -549,7 +552,9 @@ impl VaultStore for GitStore {
                 let head_ref = self.repo.find_reference("HEAD")?;
                 let branch = head_ref
                     .symbolic_target()?
-                    .ok_or_else(|| CoreError::Store("HEAD is not a branch".into()))?
+                    .ok_or_else(|| {
+                        CoreError::Store("it is not on its usual line of changes".into())
+                    })?
                     .to_owned();
                 self.repo
                     .reference(&branch, commit.id(), false, "hopkeel: first checkout")?;
@@ -643,6 +648,14 @@ mod tests {
             let e = s.message(&ChangeId(other.clone())).unwrap_err();
             assert!(matches!(e, CoreError::InvalidInput(_)), "{other}: {e:?}");
         }
+        // A well-formed id the history doesn't hold is said in plain words.
+        let e = s.message(&ChangeId("0".repeat(40))).unwrap_err();
+        assert!(matches!(e, CoreError::NotFound(_)), "{e:?}");
+        assert!(
+            e.to_string()
+                .contains("the vault's history doesn't hold it"),
+            "{e}"
+        );
     }
 
     #[test]

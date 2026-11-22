@@ -192,11 +192,22 @@ it("view_diff_shows_fields_first_secrets_only_as_sealed_and_changed", async () =
   });
   await userEvent.click(screen.getByRole("button", { name: "Accept for me only" }));
   await waitFor(() => expect(screen.getByRole("heading", { level: 2 })).toHaveFocus());
-  expect(screen.getByRole("status")).toHaveTextContent("9c1e04a is accepted for you only");
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "9c1e04a is accepted for you only. Nothing new is signed or sent.",
+  );
   // Back restores focus to that card's View diff.
   await userEvent.click(screen.getByRole("button", { name: "Changes" }));
   const back = await screen.findByRole("article", { name: /^Unverified/ });
   await waitFor(() => expect(within(back).getByRole("button", { name: "View diff" })).toHaveFocus());
+});
+
+it("a_diff_that_fails_to_load_keeps_the_cards_short_id_in_the_breadcrumb", async () => {
+  vi.mocked(commands.changeDiff).mockRejectedValue({ kind: "Store", message: "unreadable", details: null });
+  render(<Changes vault={vault} />);
+  const card = await screen.findByRole("article", { name: /^Unverified/ });
+  await userEvent.click(within(card).getByRole("button", { name: "View diff" }));
+  expect(await screen.findByRole("alert")).toBeInTheDocument();
+  expect(screen.getByText(/› 9c1e04a/)).toBeInTheDocument();
 });
 
 it("keep_ignoring_on_the_diff_page_returns_to_the_list_and_focus_moves_on", async () => {

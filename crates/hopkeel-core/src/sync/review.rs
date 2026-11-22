@@ -72,7 +72,9 @@ pub fn applied(v: &Vault, u: &ChangeId) -> Result<bool> {
 pub struct Local;
 
 fn no_network() -> CoreError {
-    CoreError::Io(std::io::Error::other("not pushed: applying locally"))
+    CoreError::Io(std::io::Error::other(
+        "not sent: applied on this computer only",
+    ))
 }
 
 impl SyncProvider for Local {

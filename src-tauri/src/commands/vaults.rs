@@ -651,7 +651,17 @@ impl AppState {
         for e in reg.vaults {
             // The personal vault's remote: only its trust state; it is never opened as a clone.
             if e.id == vaults.personal().id() {
-                match TrustState::load(&self.paths.trust, e.id) {
+                // Ids are opaque to the trust file: the engine judges the trusted head here, so a
+                // malformed one reads as damage, as a file that doesn't parse does.
+                let loaded = TrustState::load(&self.paths.trust, e.id).and_then(|t| {
+                    if let (Some(h), Some(st)) = (&t.trusted_head, vaults.personal().store()) {
+                        if let Err(e @ hopkeel_core::CoreError::InvalidInput(_)) = st.parents(h) {
+                            return Err(e);
+                        }
+                    }
+                    Ok(t)
+                });
+                match loaded {
                     Ok(t) => {
                         if let Some(o) = vaults.get_mut(e.id) {
                             o.trust = Some(t);
@@ -3926,6 +3936,30 @@ pub(crate) mod tests {
         s.remove_personal_remote(true).unwrap();
         s.set_personal_remote(emitter(), form(&url)).await.unwrap();
         assert_eq!(s.list_vaults().unwrap()[0].attention, None);
+    }
+
+    /// A trust file that parses but holds a trusted head the vault's engine can't read as a change
+    /// id is the same damage, said the same way (as before ids were opaque).
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_malformed_personal_trusted_head_says_the_sync_setup_is_damaged() {
+        let (_r, url) = bare();
+        let (_d, s) = app().await;
+        let pid = parse_id(&pv(&s)).unwrap();
+        s.set_personal_remote(emitter(), form(&url)).await.unwrap();
+        s.lock().await.unwrap();
+        std::fs::write(
+            s.paths.trust.join(format!("{pid}.toml")),
+            format!("vault = \"{pid}\"\ntrusted_head = \"nothex\"\n"),
+        )
+        .unwrap();
+        s.unlock("correct horse battery".into()).unwrap();
+        assert_eq!(
+            s.list_vaults().unwrap()[0].attention,
+            Some(SyncAttention::Error {
+                kind: "Damaged".into(),
+                message: "Sync setup is damaged \u{2014} remove and add the remote again".into(),
+            })
+        );
     }
 
     /// The personal vault over ssh (`HOPKEEL_IT=1`): the first push through the route dial, then

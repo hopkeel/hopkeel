@@ -122,8 +122,8 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
               </span>
             ) : (
               <span>
-                <b>Couldn't add the remote: {fail.msg}.</b> Check the URL, your sign-in, and that you have read and
-                write access, then try again.
+                <b>Couldn't add the remote: {fail.msg}.</b> Check the sync address, your sign-in, and that you have read
+                and write access, then try again.
               </span>
             )}
           </div>

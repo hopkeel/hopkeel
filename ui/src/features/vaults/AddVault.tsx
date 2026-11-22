@@ -190,7 +190,7 @@ export function AddVault({ mode: first, onClose }: Readonly<{ mode: Mode; onClos
             </b>{" "}
             {fail.notEmpty
               ? "Choose an empty address, or clone it instead."
-              : "Check the URL, your sign-in, and that you have read and write access, then try again. Nothing was saved."}
+              : "Check the sync address, your sign-in, and that you have read and write access, then try again. Nothing was saved."}
             {fail.notEmpty && (
               <button
                 type="button"

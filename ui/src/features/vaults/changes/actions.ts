@@ -27,7 +27,7 @@ export type Act = "ignore" | "accept" | "endorse";
 
 const DONE: Record<Act, (c: ChangeDto, result: string | null) => string> = {
   ignore: (c) => `${c.short} is hidden until a newer change arrives.`,
-  accept: (c) => `${c.short} is accepted for you only. Nothing is saved to the vault or sent.`,
+  accept: (c) => `${c.short} is accepted for you only. Nothing new is signed or sent.`,
   endorse: (c, e) => `${c.short} is endorsed${e ? ` (${e})` : ""}. It reaches the team at the next sync.`,
 };
 

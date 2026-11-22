@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 
 use crate::{CoreError, Result};
 
+pub(crate) use git::oid as git_oid;
 pub use git::GitStore;
 
 /// The store already at `root`; `NotFound` when there is none.

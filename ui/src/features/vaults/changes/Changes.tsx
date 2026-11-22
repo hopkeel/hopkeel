@@ -88,6 +88,7 @@ export function Changes({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
       <ChangeDiff
         vaultId={vault.id}
         id={open}
+        short={loaded?.d.changes.find((c) => c.id === open)?.short}
         onBack={(ignored) => {
           want.current = ignored ? after(open) : { to: "view", id: open };
           setOpen(null);
