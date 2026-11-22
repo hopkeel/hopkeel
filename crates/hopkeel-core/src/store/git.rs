@@ -115,7 +115,7 @@ impl GitStore {
 
     /// The first file over [`MAX_FILE_BYTES`] that `id` adds or changes against its first parent
     /// (every file, for a root), checked from object headers without inflating anything.
-    pub fn oversized(&self, id: &ChangeId) -> Result<Option<String>> {
+    fn oversized_git(&self, id: &ChangeId) -> Result<Option<String>> {
         let c = self.repo.find_commit(oid(id)?)?;
         let old = match c.parent_ids().next() {
             Some(p) => Some(self.repo.find_commit(p)?.tree()?),
@@ -135,13 +135,13 @@ impl GitStore {
     }
 
     /// Mark this repo, device-locally (its git config, never committed), as a team vault's.
-    pub fn mark_team(&self) -> Result<()> {
+    fn mark_team_git(&self) -> Result<()> {
         let mut c = self.repo.config()?.open_level(git2::ConfigLevel::Local)?;
         Ok(c.set_bool(TEAM_KEY, true)?)
     }
 
     /// Whether `mark_team` was called on this repo.
-    pub fn is_team(&self) -> Result<bool> {
+    fn is_team_git(&self) -> Result<bool> {
         // The repo's own config only: a global or system setting never marks a vault.
         let c = self.repo.config()?.open_level(git2::ConfigLevel::Local)?;
         match c.get_bool(TEAM_KEY) {
@@ -197,7 +197,7 @@ impl GitStore {
     /// Move HEAD, the index and the working tree to `to`, whatever HEAD was: local changes on
     /// the branch are dropped, so the caller keeps a ref to them first. Same path checks as
     /// `fast_forward`.
-    pub fn reset_to(&mut self, to: &ChangeId) -> Result<()> {
+    fn reset_to_git(&mut self, to: &ChangeId) -> Result<()> {
         let commit = self.repo.find_commit(oid(to)?)?;
         let old = self.head()?.map(|h| self.tree_at(&h)).transpose()?;
         self.check_checkout(old.as_ref(), &commit.tree()?)?;
@@ -212,7 +212,7 @@ impl GitStore {
     /// A new history (recovery re-genesis): a parentless commit of HEAD's tree with `paths`
     /// taken from the working tree, and the branch HEAD names moved onto it whatever it held. The
     /// caller keeps a ref to the old history first.
-    pub fn commit_root(
+    fn commit_root_git(
         &mut self,
         paths: &[PathBuf],
         message: &str,
@@ -347,6 +347,39 @@ impl GitStore {
 }
 
 impl VaultStore for GitStore {
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+
+    fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+        self
+    }
+
+    fn mark_team(&mut self) -> Result<()> {
+        self.mark_team_git()
+    }
+
+    fn is_team(&self) -> Result<bool> {
+        self.is_team_git()
+    }
+
+    fn oversized(&self, id: &ChangeId) -> Result<Option<String>> {
+        self.oversized_git(id)
+    }
+
+    fn reset_to(&mut self, to: &ChangeId) -> Result<()> {
+        self.reset_to_git(to)
+    }
+
+    fn commit_root(
+        &mut self,
+        paths: &[PathBuf],
+        message: &str,
+        gpgsig: GpgSig<'_>,
+    ) -> Result<ChangeId> {
+        self.commit_root_git(paths, message, gpgsig)
+    }
+
     fn head(&self) -> Result<Option<ChangeId>> {
         Ok(self.head_commit()?.map(|c| cid(c.id())))
     }
@@ -894,7 +927,7 @@ mod tests {
     #[test]
     fn the_team_mark_is_the_repos_own() {
         let d = TempDir::new().unwrap();
-        let s = GitStore::init(d.path()).unwrap();
+        let mut s = GitStore::init(d.path()).unwrap();
         assert!(!s.is_team().unwrap());
         s.mark_team().unwrap();
         assert!(s.is_team().unwrap());

@@ -15,11 +15,11 @@ use hopkeel_core::policy::Role;
 use hopkeel_core::ssh::chain::identity_auth;
 use hopkeel_core::ssh::known_hosts::KnownHosts;
 use hopkeel_core::ssh::{ConnLog, ResolvedAuth};
-use hopkeel_core::store::{ChangeId, GitStore, VaultStore};
+use hopkeel_core::store::{self as history, ChangeId, VaultStore};
 use hopkeel_core::sync::transport::{
     dial_strict, ApprovedSlot, Credential, HttpsCtx, RemoteUrl, TransportCtx,
 };
-use hopkeel_core::sync::{self as engine, review, GitRemote, PushOutcome, SyncProvider, SyncState};
+use hopkeel_core::sync::{self as engine, review, PushOutcome, SyncProvider, SyncState};
 use hopkeel_core::vault::paths::SECRETS_DIR;
 use hopkeel_core::vault::{TeamListing, Vault};
 use hopkeel_core::verify::TeamView;
@@ -314,7 +314,7 @@ pub enum Signin {
 /// A clone waiting for trust on first use. Nothing in it is listed or opened.
 pub struct Setup {
     pub(crate) dir: PathBuf,
-    store: GitStore,
+    store: Box<dyn VaultStore>,
     pub(crate) first_use: FirstUse,
     pub(crate) url: String,
     pub(crate) signin: Signin,
@@ -851,8 +851,8 @@ impl AppState {
             let dir = dir.clone();
             blocking(self, move |s| {
                 let res: Result<_> = (|| {
-                    let remote = GitRemote::new(ctx);
-                    let c = engine::clone_remote(&remote, &dir, Some(&keys.public_key()))?;
+                    let remote = engine::remote(ctx, None);
+                    let c = engine::clone_remote(&*remote, &dir, Some(&keys.public_key()))?;
                     let name = c
                         .store
                         .read_at(&c.tip, hopkeel_core::policy::META_FILE)?
@@ -860,7 +860,7 @@ impl AppState {
                         .and_then(|t| t.parse::<toml::Table>().ok())
                         .and_then(|t| t.get("name")?.as_str().map(str::to_owned))
                         .unwrap_or_default();
-                    let n = counts(&c.store, &c.tip)?;
+                    let n = counts(&*c.store, &c.tip)?;
                     let dto = first_use_dto(c.vault, &name, &host, &c.first_use, n);
                     if s.with(|u| Ok(u.vaults.get(c.vault).is_some()))?
                         || guard(&s.setups).contains_key(&c.vault)
@@ -930,7 +930,7 @@ impl AppState {
             .store
             .get_ref(engine::INCOMING)?
             .ok_or_else(|| AppError::not_found("nothing fetched"))?;
-        let a = hopkeel_core::verify::advance(&s.store, &mut trust.clone(), &tip)?;
+        let a = hopkeel_core::verify::advance(&*s.store, &mut trust.clone(), &tip)?;
         if a.rewritten || a.new_head.is_none() {
             return Err(AppError::new(
                 "Forbidden",
@@ -996,7 +996,7 @@ impl AppState {
                 t.admins = first_use.admins.iter().map(|a| a.2.clone()).collect();
                 t
             });
-            let out = engine::checkout_trusted(&mut store, &mut trust)?;
+            let out = engine::checkout_trusted(&mut *store, &mut trust)?;
             // Closed before the directory moves (an open repository cannot be renamed on Windows).
             drop(store);
             if out.state == SyncState::HistoryRewritten {
@@ -1172,7 +1172,7 @@ impl AppState {
         let (teams, conflicts) = (self.paths.teams.clone(), self.paths.conflicts.clone());
         let (trust, dir) = blocking(self, move |s| {
             let res: Result<_> = (|| {
-                let remote = GitRemote::new(ctx);
+                let remote = engine::remote(ctx, None);
                 if !remote.is_empty()? {
                     return Err(AppError::new(
                         "NotEmpty",
@@ -1185,7 +1185,7 @@ impl AppState {
                 let mut trust = engine::creator_trust(id, &*keys);
                 let out = engine::sync(
                     &mut v,
-                    &remote,
+                    &*remote,
                     &mut trust,
                     &*keys,
                     &conflicts.join(id.to_string()),
@@ -1199,7 +1199,7 @@ impl AppState {
                 // The trusted head then comes from the remote, as for every other device.
                 let out = engine::sync(
                     &mut v,
-                    &remote,
+                    &*remote,
                     &mut trust,
                     &*keys,
                     &conflicts.join(id.to_string()),
@@ -1278,12 +1278,12 @@ impl AppState {
             r => r?,
         };
         progress(&*emitter, &url, 3, "Pushing the vault");
-        let remote = Arc::new(GitRemote::new(ctx));
+        let remote = Arc::<dyn SyncProvider>::from(engine::remote(ctx, None));
         let r = remote.clone();
         let tip = blocking(self, move |s| {
             let tip = r.tip().map_err(net_error)?;
             if let Some(t) = &tip {
-                let store = GitStore::open(&s.paths.vault)?;
+                let store = history::open(&s.paths.vault)?;
                 let mine = match store.head()? {
                     // A commit this repository lacks is foreign history.
                     Some(h) => match store.is_ancestor(t, &h) {
@@ -1322,8 +1322,8 @@ impl AppState {
             let r = remote.clone();
             setup_push_error(
                 blocking(self, move |s| {
-                    let store = GitStore::open(&s.paths.vault)?;
-                    Ok(r.push(&store, &head, lease.as_ref()))
+                    let store = history::open(&s.paths.vault)?;
+                    Ok(r.push(&*store, &head, lease.as_ref()))
                 })
                 .await?,
             )?;
@@ -1331,8 +1331,8 @@ impl AppState {
         // The trusted head then comes back from the remote, as for every device.
         let r = remote.clone();
         let fetched = blocking(self, move |s| {
-            let mut store = GitStore::open(&s.paths.vault)?;
-            Ok(r.fetch(&mut store))
+            let mut store = history::open(&s.paths.vault)?;
+            Ok(r.fetch(&mut *store))
         })
         .await?;
         let d = Deferred::new(fetched);
@@ -1503,8 +1503,8 @@ impl AppState {
         // Kept with the head it was judged for: used only if that is still the head below.
         let by: Option<(ChangeId, String)> = match super::activity::snapshot(self, id) {
             Ok(Some((path, t))) => t.trusted_head.as_ref().and_then(|h| {
-                let st = GitStore::open(&path).ok()?;
-                match TeamView::new(&st, &t).signer(&st, h) {
+                let st = history::open(&path).ok()?;
+                match TeamView::new(&*st, &t).signer(&*st, h) {
                     Ok(Ok(s)) if !s.person.is_empty() => Some((h.clone(), s.person)),
                     _ => None,
                 }
@@ -1730,13 +1730,13 @@ impl AppState {
         op: Op,
         conflicts: PathBuf,
     ) -> Result<Option<Result<engine::SyncOutcome>>> {
-        let remote = Arc::new(GitRemote::new(ctx));
+        let remote = Arc::<dyn SyncProvider>::from(engine::remote(ctx, None));
         #[cfg(test)]
         self.park("sync").await;
         let r = remote.clone();
         let fetched = blocking(self, move |s| {
-            let mut store = GitStore::open(&s.paths.vault)?;
-            Ok(r.fetch(&mut store))
+            let mut store = history::open(&s.paths.vault)?;
+            Ok(r.fetch(&mut *store))
         })
         .await?;
         let d = Arc::new(Deferred::new(fetched));
@@ -1761,7 +1761,7 @@ impl AppState {
             self.park("personal-push").await;
             let r = remote.clone();
             let pushed = blocking(self, move |s| {
-                Ok(GitStore::open(&s.paths.vault).and_then(|st| r.push(&st, &head, None)))
+                Ok(history::open(&s.paths.vault).and_then(|st| r.push(&*st, &head, None)))
             })
             .await;
             let failed = |out: &mut engine::SyncOutcome, m: String| {
@@ -1803,7 +1803,7 @@ impl AppState {
     async fn personal_push_mine(
         self: &Arc<Self>,
         id: EntityId,
-        remote: Arc<GitRemote>,
+        remote: Arc<dyn SyncProvider>,
         d: Arc<Deferred>,
     ) -> Result<()> {
         let d2 = d.clone();
@@ -1830,8 +1830,8 @@ impl AppState {
         self.park("push").await;
         let r = remote.clone();
         let pushed = blocking(self, move |s| {
-            let store = GitStore::open(&s.paths.vault)?;
-            Ok(r.push(&store, &head, lease.as_ref()))
+            let store = history::open(&s.paths.vault)?;
+            Ok(r.push(&*store, &head, lease.as_ref()))
         })
         .await?;
         match pushed? {
@@ -1982,13 +1982,11 @@ impl AppState {
             self.park("sync").await;
             let (mut o, res) = blocking(self, move |s| {
                 let mut o = o;
-                let remote = GitRemote::new(ctx);
+                #[cfg(not(test))]
+                let remote = engine::remote(ctx, None);
                 #[cfg(test)]
-                let remote = match guard(&s.hooks.before_push).clone() {
-                    Some(f) => remote.before_push(move || f()),
-                    None => remote,
-                };
-                let res = engine_round(s, &mut o, &keys, &remote, op, &conflicts);
+                let remote = engine::remote(ctx, guard(&s.hooks.before_push).clone());
+                let res = engine_round(s, &mut o, &keys, &*remote, op, &conflicts);
                 Ok((o, res))
             })
             .await?;
@@ -2108,8 +2106,8 @@ impl AppState {
                 let Some((path, trust)) = super::activity::snapshot(s, id)? else {
                     return Ok(vec![]);
                 };
-                let groups = match GitStore::open(&path) {
-                    Ok(st) => summary::summarise_ids(&st, &trust, &applied).unwrap_or_default(),
+                let groups = match history::open(&path) {
+                    Ok(st) => summary::summarise_ids(&*st, &trust, &applied).unwrap_or_default(),
                     Err(_) => vec![],
                 };
                 let ids: Vec<_> = groups.iter().map(|g| g.change.clone()).collect();
@@ -2179,7 +2177,7 @@ impl AppState {
 
 /// The engine's part of a round for `o` (its trust saved after): "Push my version" first when
 /// asked (M3-R11), then a sync.
-fn engine_round<P: SyncProvider<Store = GitStore>>(
+fn engine_round<P: SyncProvider + ?Sized>(
     s: &AppState,
     o: &mut OpenVault,
     keys: &KeyStore,
@@ -2305,9 +2303,11 @@ impl Deferred {
 }
 
 impl SyncProvider for Deferred {
-    type Store = GitStore;
+    fn tip(&self) -> hopkeel_core::Result<Option<ChangeId>> {
+        Err(no_network())
+    }
 
-    fn fetch(&self, s: &mut GitStore) -> hopkeel_core::Result<Option<ChangeId>> {
+    fn fetch(&self, s: &mut dyn VaultStore) -> hopkeel_core::Result<Option<ChangeId>> {
         match guard(&self.fetched).take() {
             Some(r) => r,
             None => s.get_ref(hopkeel_core::sync::INCOMING),
@@ -2316,7 +2316,7 @@ impl SyncProvider for Deferred {
 
     fn push(
         &self,
-        _: &GitStore,
+        _: &dyn VaultStore,
         head: &ChangeId,
         lease: Option<&ChangeId>,
     ) -> hopkeel_core::Result<PushOutcome> {
@@ -2324,7 +2324,7 @@ impl SyncProvider for Deferred {
         Ok(PushOutcome::Pushed)
     }
 
-    fn clone_into(&self, _: &Path) -> hopkeel_core::Result<GitStore> {
+    fn clone_into(&self, _: &Path) -> hopkeel_core::Result<Box<dyn VaultStore>> {
         Err(no_network())
     }
 
@@ -2332,13 +2332,13 @@ impl SyncProvider for Deferred {
         Err(no_network())
     }
 
-    fn push_ref(&self, _: &GitStore, _: &str, _: &[u8]) -> hopkeel_core::Result<()> {
+    fn push_ref(&self, _: &dyn VaultStore, _: &str, _: &[u8]) -> hopkeel_core::Result<()> {
         Err(no_network())
     }
 
     fn fetch_refs(
         &self,
-        _: &mut GitStore,
+        _: &mut dyn VaultStore,
         _: &str,
     ) -> hopkeel_core::Result<Vec<hopkeel_core::sync::RefPayload>> {
         Err(no_network())
@@ -2717,18 +2717,21 @@ pub(crate) mod tests {
         // A second copy of A, as a hostile remote at another URL would deliver it.
         let keys = s.with(|u| Ok(u.keys.clone())).unwrap();
         let copy = s.paths.teams.join(format!("pending-{}", EntityId::new()));
-        let r = GitRemote::new(TransportCtx {
-            url: RemoteUrl::parse(&url).unwrap(),
-            ssh: None,
-            https: None,
-            rt: tokio::runtime::Handle::current(),
-        });
+        let r = engine::remote(
+            TransportCtx {
+                url: RemoteUrl::parse(&url).unwrap(),
+                ssh: None,
+                https: None,
+                rt: tokio::runtime::Handle::current(),
+            },
+            None,
+        );
         let (copy2, keys2) = (copy.clone(), keys.clone());
         let trust = tokio::task::spawn_blocking(move || {
-            let mut c = engine::clone_remote(&r, &copy2, Some(&keys2.public_key())).unwrap();
+            let mut c = engine::clone_remote(&*r, &copy2, Some(&keys2.public_key())).unwrap();
             let mut trust = TrustState::new(c.vault);
             trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            let _ = engine::checkout_trusted(&mut c.store, &mut trust).unwrap();
+            let _ = engine::checkout_trusted(&mut *c.store, &mut trust).unwrap();
             trust
         })
         .await
@@ -2778,15 +2781,18 @@ pub(crate) mod tests {
         let before = std::fs::read(&trust_file).unwrap();
         let keys = s.with(|u| Ok(u.keys.clone())).unwrap();
         let dir = s.paths.teams.join(format!("pending-{}", EntityId::new()));
-        let r = GitRemote::new(TransportCtx {
-            url: RemoteUrl::parse(&url).unwrap(),
-            ssh: None,
-            https: None,
-            rt: tokio::runtime::Handle::current(),
-        });
+        let r = engine::remote(
+            TransportCtx {
+                url: RemoteUrl::parse(&url).unwrap(),
+                ssh: None,
+                https: None,
+                rt: tokio::runtime::Handle::current(),
+            },
+            None,
+        );
         let dir2 = dir.clone();
         let c = tokio::task::spawn_blocking(move || {
-            engine::clone_remote(&r, &dir2, Some(&keys.public_key())).unwrap()
+            engine::clone_remote(&*r, &dir2, Some(&keys.public_key())).unwrap()
         })
         .await
         .unwrap();
@@ -3203,18 +3209,21 @@ pub(crate) mod tests {
         let keys = s.with(|u| Ok(u.keys.clone())).unwrap();
         let other = tempfile::tempdir().unwrap();
         let root = other.path().join("v");
-        let r = GitRemote::new(TransportCtx {
-            url: RemoteUrl::parse(&url).unwrap(),
-            ssh: None,
-            https: None,
-            rt: tokio::runtime::Handle::current(),
-        });
+        let r = engine::remote(
+            TransportCtx {
+                url: RemoteUrl::parse(&url).unwrap(),
+                ssh: None,
+                https: None,
+                rt: tokio::runtime::Handle::current(),
+            },
+            None,
+        );
         let (keys2, root2) = (keys.clone(), root.clone());
         tokio::task::spawn_blocking(move || {
-            let mut c = engine::clone_remote(&r, &root2, Some(&keys2.public_key())).unwrap();
+            let mut c = engine::clone_remote(&*r, &root2, Some(&keys2.public_key())).unwrap();
             let mut trust = TrustState::new(c.vault);
             trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            let _ = engine::checkout_trusted(&mut c.store, &mut trust).unwrap();
+            let _ = engine::checkout_trusted(&mut *c.store, &mut trust).unwrap();
             drop(c);
             let signer: Arc<dyn Signer + Send + Sync> = keys2.clone();
             let (mut v, _) =
@@ -3227,7 +3236,7 @@ pub(crate) mod tests {
                 },
             )
             .unwrap();
-            let o = engine::sync(&mut v, &r, &mut trust, &*keys2, &root2.join("c")).unwrap();
+            let o = engine::sync(&mut v, &*r, &mut trust, &*keys2, &root2.join("c")).unwrap();
             assert_eq!(o.pushed, 1, "{o:?}");
         })
         .await
@@ -3352,13 +3361,13 @@ pub(crate) mod tests {
         let other = tempfile::tempdir().unwrap();
         let dir = other.path().join("clone");
         let (head, unverified) = tokio::task::spawn_blocking(move || {
-            let c = engine::clone_remote(&GitRemote::new(ctx), &dir, None).unwrap();
+            let c = engine::clone_remote(&*engine::remote(ctx, None), &dir, None).unwrap();
             assert_eq!(c.vault, pid);
             assert!(c.first_use.anchor_signer.is_some());
             let mut store = c.store;
             let mut trust = TrustState::new(pid);
             trust.admins = c.first_use.admins.iter().map(|a| a.2.clone()).collect();
-            let out = engine::checkout_trusted(&mut store, &mut trust).unwrap();
+            let out = engine::checkout_trusted(&mut *store, &mut trust).unwrap();
             (store.head().unwrap().unwrap().0, out.unverified.len())
         })
         .await
@@ -3446,7 +3455,7 @@ pub(crate) mod tests {
         // Reopened at unlock from the registry: still personal, never a team clone.
         s.lock().await.unwrap();
         s.unlock("correct horse battery".into()).unwrap();
-        assert!(!GitStore::open(&s.paths.vault).unwrap().is_team().unwrap());
+        assert!(!history::open(&s.paths.vault).unwrap().is_team().unwrap());
         let st = round(&s, emitter(), pid, Op::Background).await.unwrap();
         assert_eq!(st, SyncStateDto::UpToDate);
         s.with(|u| {
@@ -3456,7 +3465,7 @@ pub(crate) mod tests {
             Ok(())
         })
         .unwrap();
-        assert!(!GitStore::open(&s.paths.vault).unwrap().is_team().unwrap());
+        assert!(!history::open(&s.paths.vault).unwrap().is_team().unwrap());
         assert!(!s.list_vaults().unwrap()[0].read_only);
         s.save_host(host(&pv(&s), "after")).unwrap();
         let st = round(&s, emitter(), pid, Op::SyncNow).await.unwrap();
@@ -3498,8 +3507,8 @@ pub(crate) mod tests {
         (d, Arc::new(s), rk)
     }
 
-    fn personal_store(s: &AppState) -> GitStore {
-        GitStore::open(&s.paths.vault).unwrap()
+    fn personal_store(s: &AppState) -> Box<dyn VaultStore> {
+        history::open(&s.paths.vault).unwrap()
     }
 
     /// Another device listed in the personal vault (as a pairing would add it), with its age
@@ -3788,11 +3797,11 @@ pub(crate) mod tests {
         let dir = s
             .with(|u| Ok(u.vaults.get(tid).unwrap().path.clone()))
             .unwrap();
-        let head = GitStore::open(&dir).unwrap().head().unwrap();
+        let head = history::open(&dir).unwrap().head().unwrap();
         s.lock().await.unwrap();
         s.recover(rk, "new passphrase!".into(), "laptop".into())
             .unwrap();
-        let st = GitStore::open(&dir).unwrap();
+        let st = history::open(&dir).unwrap();
         assert_eq!(st.head().unwrap(), head);
         assert!(st
             .refs_under(hopkeel_core::vault::PRE_RECOVERY)

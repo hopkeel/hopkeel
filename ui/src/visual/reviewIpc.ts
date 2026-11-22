@@ -161,7 +161,7 @@ const RESULTS: Record<string, unknown> = {
     ],
   },
   accept_change: null,
-  endorse_change: "e".repeat(40),
+  endorse_change: "eeeeeee",
   keep_ignoring: null,
 };
 

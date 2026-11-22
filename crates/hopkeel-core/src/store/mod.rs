@@ -1,14 +1,36 @@
 //! The vault's history store. Everything above this module sees commits as opaque
 //! [`ChangeId`]s and files as vault-relative `/`-separated paths; only [`GitStore`] knows git.
+//! Callers outside the engines open a store with [`open`] / [`init`], which pick the engine.
 
 mod git;
+#[cfg(feature = "mem-engine")]
+pub mod mem;
 
+use std::any::Any;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use crate::Result;
+use crate::{CoreError, Result};
 
 pub use git::GitStore;
+
+/// The store already at `root`; `NotFound` when there is none.
+pub fn open(root: &Path) -> Result<Box<dyn VaultStore>> {
+    #[cfg(feature = "mem-engine")]
+    if let Some(s) = mem::open(root) {
+        return s;
+    }
+    Ok(Box::new(GitStore::open(root)?))
+}
+
+/// A new, empty store at `root`.
+pub fn init(root: &Path) -> Result<Box<dyn VaultStore>> {
+    #[cfg(feature = "mem-engine")]
+    if let Some(s) = mem::init(root) {
+        return s;
+    }
+    Ok(Box::new(GitStore::init(root)?))
+}
 
 /// The largest file a vault holds (small TOML or age blobs); bigger ones are refused unread.
 pub const MAX_FILE_BYTES: usize = 4 << 20;
@@ -17,12 +39,65 @@ pub const MAX_FILE_BYTES: usize = 4 << 20;
 /// in the `gpgsig` header.
 pub type GpgSig<'a> = Option<&'a dyn Fn(&[u8]) -> Result<String>>;
 
-/// Opaque id of one change (git: 40 hex digits).
+/// Opaque id of one change. Only the engine that made it knows its shape (git: 40 hex digits);
+/// everyone else stores, compares and passes it on.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ChangeId(pub String);
 
+/// The longest change id any engine hands out.
+const MAX_CHANGE_ID: usize = 128;
+
+impl ChangeId {
+    /// An id as it arrives from outside (the webview, a file, a manifest): plain ASCII letters,
+    /// digits, `-` and `_`, at most 128 of them. Whether the id names a change is the store's
+    /// call (`NotFound` there), never the caller's.
+    pub fn parse(s: &str) -> Result<ChangeId> {
+        let ok = !s.is_empty()
+            && s.len() <= MAX_CHANGE_ID
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if ok {
+            Ok(ChangeId(s.to_owned()))
+        } else {
+            Err(CoreError::InvalidInput("not a change id".into()))
+        }
+    }
+
+    /// The short form shown to people (the first seven characters).
+    pub fn short(&self) -> String {
+        self.0.chars().take(7).collect()
+    }
+}
+
 /// Versioned storage behind one vault: a working tree plus a history of changes.
-pub trait VaultStore: Send {
+pub trait VaultStore: Send + Any {
+    /// The engine's own type, for its sync provider (which moves the engine's objects).
+    fn as_any(&self) -> &dyn Any;
+    fn as_any_mut(&mut self) -> &mut dyn Any;
+
+    /// Mark this store, device-locally (never committed), as a team vault's.
+    fn mark_team(&mut self) -> Result<()>;
+    /// Whether `mark_team` was called on this store.
+    fn is_team(&self) -> Result<bool>;
+
+    /// The first file over [`MAX_FILE_BYTES`] that `id` adds or changes against its first parent
+    /// (every file, for a root), judged without reading it.
+    fn oversized(&self, id: &ChangeId) -> Result<Option<String>>;
+
+    /// Move HEAD and the working tree to `to`, whatever HEAD was: local changes are dropped, so
+    /// the caller keeps a ref to them first.
+    fn reset_to(&mut self, to: &ChangeId) -> Result<()>;
+
+    /// A new history (recovery re-genesis): a parentless change of HEAD's files with `paths`
+    /// taken from the working tree, and HEAD moved onto it. The caller keeps a ref to the old
+    /// history first.
+    fn commit_root(
+        &mut self,
+        paths: &[PathBuf],
+        message: &str,
+        gpgsig: GpgSig<'_>,
+    ) -> Result<ChangeId>;
+
     /// The current change; None before the first commit.
     fn head(&self) -> Result<Option<ChangeId>>;
 

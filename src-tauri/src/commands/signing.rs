@@ -16,7 +16,7 @@ use hopkeel_core::change::waiting::{waiting_hosts, words, Part, Waiting, Waiting
 use hopkeel_core::change::Signer;
 use hopkeel_core::model::EntityId;
 use hopkeel_core::policy::Policy;
-use hopkeel_core::store::{ChangeId, GitStore};
+use hopkeel_core::store::{self as history, ChangeId};
 use hopkeel_core::sync::INCOMING;
 use hopkeel_core::verify::{Reason, TeamView, TrustState};
 use serde::Serialize;
@@ -278,7 +278,7 @@ impl AppState {
                 continue;
             }
             // A read that fails is tried once more, then not kept (the next list tries again).
-            let read = || GitStore::open(&path).and_then(|st| waiting_hosts(&st, &trust));
+            let read = || history::open(&path).and_then(|st| waiting_hosts(&*st, &trust));
             let Ok(set) = read().or_else(|_| read()) else {
                 continue;
             };
@@ -344,9 +344,9 @@ impl AppState {
                 .map(|(id, name, path, t)| {
                     // Named as the team's head names them, never a change only this device
                     // accepted; a history that can't be read names no one.
-                    let policy = GitStore::open(&path)
+                    let policy = history::open(&path)
                         .ok()
-                        .and_then(|st| TeamView::new(&st, &t).team_policy(&st).ok().flatten());
+                        .and_then(|st| TeamView::new(&*st, &t).team_policy(&*st).ok().flatten());
                     TrustedAdminsDto {
                         vault_id: id.to_string(),
                         vault: bounded(&name, 60),

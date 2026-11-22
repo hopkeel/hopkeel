@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use super::summary::{bounded, field, quoted_word, table, word, Names};
 use crate::model::EntityId;
-use crate::store::{ChangeId, GitStore, VaultStore};
+use crate::store::{ChangeId, VaultStore};
 use crate::sync::review;
 use crate::sync::INCOMING;
 use crate::verify::{security_relevant_from, Reason, TeamView, TrustState};
@@ -64,7 +64,7 @@ const LONGEST_LABEL: usize = 40;
 
 /// The hosts the changes waiting for review touch: the same set as Vault › Changes
 /// ([`review::pending_in`]), less what this device accepted. Reads the repo only.
-pub fn waiting_hosts(store: &GitStore, trust: &TrustState) -> Result<WaitingSet> {
+pub fn waiting_hosts(store: &dyn VaultStore, trust: &TrustState) -> Result<WaitingSet> {
     let pending = review::pending_in(store, trust)?;
     let Some(tip) = store.get_ref(INCOMING)? else {
         return Ok(WaitingSet::default());
@@ -828,7 +828,7 @@ fn refs_of(t: &toml::Table) -> Vec<(Vec<String>, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::GpgSig;
+    use crate::store::{GitStore, GpgSig};
     use std::path::PathBuf;
     use tempfile::TempDir;
 
@@ -850,6 +850,28 @@ mod tests {
     }
 
     impl VaultStore for Failing {
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        fn as_any_mut(&mut self) -> &mut dyn std::any::Any {
+            self
+        }
+        fn mark_team(&mut self) -> Result<()> {
+            Err(no())
+        }
+        fn is_team(&self) -> Result<bool> {
+            self.0.is_team()
+        }
+        fn oversized(&self, id: &ChangeId) -> Result<Option<String>> {
+            self.check(id)?;
+            self.0.oversized(id)
+        }
+        fn reset_to(&mut self, _: &ChangeId) -> Result<()> {
+            Err(no())
+        }
+        fn commit_root(&mut self, _: &[PathBuf], _: &str, _: GpgSig<'_>) -> Result<ChangeId> {
+            Err(no())
+        }
         fn head(&self) -> Result<Option<ChangeId>> {
             self.0.head()
         }

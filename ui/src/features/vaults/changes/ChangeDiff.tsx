@@ -152,7 +152,7 @@ export function ChangeDiff({
         <button type="button" className="link-btn" onClick={() => onBack(false)}>
           {crumb}
         </button>{" "}
-        › {d?.change.short ?? id.slice(0, 7)}
+        › {d?.change.short ?? "…"}
       </div>
       {(actErr ?? err) && (
         <p role="alert" className="err">

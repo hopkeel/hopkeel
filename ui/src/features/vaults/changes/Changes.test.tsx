@@ -8,7 +8,7 @@ vi.mock("../../../bindings", () => ({
     listChanges: vi.fn(),
     changeDiff: vi.fn(),
     acceptChange: vi.fn(async () => null),
-    endorseChange: vi.fn(async () => "e".repeat(40)),
+    endorseChange: vi.fn(async () => "eeeeeee"),
     keepIgnoring: vi.fn(async () => null),
     syncNow: vi.fn(async () => ({ type: "UpToDate" })),
   },

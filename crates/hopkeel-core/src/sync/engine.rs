@@ -19,7 +19,7 @@ use crate::change::Signer;
 use crate::merge::{apply_resolution, merge3, Choice, FieldConflict, Merged};
 use crate::model::EntityId;
 use crate::policy::{Policy, Tree};
-use crate::store::{ChangeId, GitStore, VaultStore};
+use crate::store::{ChangeId, VaultStore};
 use crate::vault::Vault;
 use crate::verify::{advance, first_use, At, FirstUse, Reason, TrustState};
 use crate::{CoreError, Result};
@@ -133,7 +133,7 @@ pub fn creator_trust(vault: EntityId, signer: &dyn Signer) -> TrustState {
 /// A fresh clone: the store with the remote's `main` in `refs/hopkeel/incoming`, nothing checked
 /// out, and what to show for trust on first use.
 pub struct Cloned {
-    pub store: GitStore,
+    pub store: Box<dyn VaultStore>,
     pub tip: ChangeId,
     pub vault: EntityId,
     pub first_use: FirstUse,
@@ -142,7 +142,7 @@ pub struct Cloned {
 /// Clone `p` into `dir` and read what trust on first use needs. Nothing reaches the working tree:
 /// the caller shows `first_use`, pins the admins it accepts into a [`TrustState`] for `vault`, and
 /// calls [`checkout_trusted`].
-pub fn clone_remote<P: SyncProvider<Store = GitStore>>(
+pub fn clone_remote<P: SyncProvider + ?Sized>(
     p: &P,
     dir: &Path,
     me: Option<&ssh_key::PublicKey>,
@@ -151,7 +151,7 @@ pub fn clone_remote<P: SyncProvider<Store = GitStore>>(
     let tip = store
         .get_ref(INCOMING)?
         .ok_or_else(|| CoreError::NotFound("the remote has no vault yet".into()))?;
-    if let Some(path) = oversized_in(&store, None, &tip)? {
+    if let Some(path) = oversized_in(&*store, None, &tip)? {
         return Err(CoreError::InvalidInput(format!(
             "the remote holds a file too large for a vault: {path:?}"
         )));
@@ -160,7 +160,7 @@ pub fn clone_remote<P: SyncProvider<Store = GitStore>>(
         .read_at(&tip, crate::policy::META_FILE)?
         .ok_or_else(|| CoreError::Parse("the remote has no vault.toml".into()))?;
     let vault = vault_id(&meta)?;
-    let first_use = first_use(&store, &tip, me)?;
+    let first_use = first_use(&*store, &tip, me)?;
     Ok(Cloned {
         store,
         tip,
@@ -191,7 +191,7 @@ fn vault_id(meta: &[u8]) -> Result<EntityId> {
 
 /// The first checkout of a clone: verify the fetched history under `trust` (admins pinned) and
 /// check out the trusted head, never the fetched tip. `NotFound` when nothing is trusted.
-pub fn checkout_trusted(store: &mut GitStore, trust: &mut TrustState) -> Result<SyncOutcome> {
+pub fn checkout_trusted(store: &mut dyn VaultStore, trust: &mut TrustState) -> Result<SyncOutcome> {
     let tip = store
         .get_ref(INCOMING)?
         .ok_or_else(|| CoreError::NotFound("nothing fetched".into()))?;
@@ -225,7 +225,7 @@ pub fn checkout_trusted(store: &mut GitStore, trust: &mut TrustState) -> Result<
 
 /// The first change in `range(from, to)` that adds a file over the size cap, with the path.
 fn oversized_in(
-    store: &GitStore,
+    store: &dyn VaultStore,
     from: Option<&ChangeId>,
     to: &ChangeId,
 ) -> Result<Option<String>> {
@@ -241,18 +241,18 @@ fn oversized_in(
 /// `merge3` per path (a conflicted path takes theirs, mine is kept under `conflicts_dir`, M3-R10);
 /// reload the vault; push only when the remote tip is the trusted head and every local change on
 /// top of it verifies under the trusted policy. `trust` is updated (the caller saves it).
-pub fn sync<P: SyncProvider<Store = GitStore>>(
+pub fn sync<P: SyncProvider + ?Sized>(
     v: &mut Vault,
     p: &P,
     trust: &mut TrustState,
     signer: &dyn Signer,
     conflicts_dir: &Path,
 ) -> Result<SyncOutcome> {
-    let seen = v.git_mut()?.get_ref(INCOMING)?;
-    let fetched = match p.fetch(v.git_mut()?) {
+    let seen = v.repo_mut()?.get_ref(INCOMING)?;
+    let fetched = match p.fetch(v.repo_mut()?) {
         Ok(t) => t,
         Err(e) if offline(&e) => {
-            let queued = queued(v.git_mut()?, seen.as_ref())?;
+            let queued = queued(v.repo_mut()?, seen.as_ref())?;
             return Ok(SyncOutcome::new(SyncState::Offline { queued }));
         }
         Err(e) => return Err(e),
@@ -264,7 +264,7 @@ pub fn sync<P: SyncProvider<Store = GitStore>>(
 }
 
 /// [`sync`] once the fetch reached the remote and gave `fetched`.
-fn after_fetch<P: SyncProvider<Store = GitStore>>(
+fn after_fetch<P: SyncProvider + ?Sized>(
     v: &mut Vault,
     p: &P,
     trust: &mut TrustState,
@@ -279,7 +279,7 @@ fn after_fetch<P: SyncProvider<Store = GitStore>>(
         }
         return first_push(v, p, trust, signer);
     };
-    let store = v.git_mut()?;
+    let store = v.repo_mut()?;
     if let Some(h) = &trust.trusted_head {
         if !store.is_ancestor(h, &tip)? {
             return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
@@ -318,7 +318,7 @@ fn after_fetch<P: SyncProvider<Store = GitStore>>(
         };
         v.follow_head(&policy, signer, newer);
         let (read_only, newer) = (v.read_only(), newer || v.newer_format());
-        let store = v.git_mut()?;
+        let store = v.repo_mut()?;
         let local = store.head()?;
         out.applied = store.range(local.as_ref(), t)?;
         let diverged = match &local {
@@ -357,11 +357,11 @@ fn after_fetch<P: SyncProvider<Store = GitStore>>(
         // Nothing this device queued goes out still sealed to someone the trusted head removed.
         // A re-encryption replaces the queued changes with one new change: it is sent only when
         // all of them could go (Ready to send, owner R2).
-        let before_sq = v.git_mut()?.head()?;
+        let before_sq = v.repo_mut()?.head()?;
         let all_go = super::outbox::push_point(v, signer, Some(&tip))? == before_sq;
         match v.reseal_queued(&tip) {
             Ok(items) => {
-                let s = v.git_mut()?;
+                let s = v.repo_mut()?;
                 let now = s.head()?;
                 if all_go && now != before_sq {
                     s.set_ref(super::outbox::RELEASED, now.as_ref())?;
@@ -369,7 +369,7 @@ fn after_fetch<P: SyncProvider<Store = GitStore>>(
                 out.resealed.extend(items)
             }
             Err(CoreError::Conflict(reason)) => {
-                let count = queued(v.git_mut()?, Some(&tip))?;
+                let count = queued(v.repo_mut()?, Some(&tip))?;
                 out.state = SyncState::LocalChangesRefused { count, reason };
                 out.reseal_refused = true;
                 out.recovered = v.take_recovered();
@@ -416,14 +416,14 @@ fn after_fetch<P: SyncProvider<Store = GitStore>>(
 /// (a fast-forward, or a merge when this device has local changes the remote lacks) so the
 /// lost device's pushed changes are kept. Nothing is pushed. `Offline` when the remote could
 /// not be reached: the caller proceeds with a warning.
-pub fn catch_up<P: SyncProvider<Store = GitStore>>(
+pub fn catch_up<P: SyncProvider + ?Sized>(
     v: &mut Vault,
     p: &P,
     trust: &mut TrustState,
     signer: &dyn Signer,
     conflicts_dir: &Path,
 ) -> Result<SyncState> {
-    let fetched = match p.fetch(v.git_mut()?) {
+    let fetched = match p.fetch(v.repo_mut()?) {
         Ok(t) => t,
         Err(e) if offline(&e) => return Ok(SyncState::Offline { queued: 0 }),
         Err(e) => return Err(e),
@@ -431,7 +431,7 @@ pub fn catch_up<P: SyncProvider<Store = GitStore>>(
     let Some(tip) = fetched else {
         return Ok(SyncState::UpToDate);
     };
-    let store = v.git_mut()?;
+    let store = v.repo_mut()?;
     if let Some(h) = &trust.trusted_head {
         if !store.is_ancestor(h, &tip)? {
             return Ok(SyncState::HistoryRewritten);
@@ -485,7 +485,7 @@ fn reseal_incoming(
         Ok(items) => items,
         // Never fails the round: kept pending from before this round when it can be.
         Err(_) => {
-            if let (Ok(store), Some(p)) = (v.git_mut(), pre) {
+            if let (Ok(store), Some(p)) = (v.repo_mut(), pre) {
                 if !matches!(store.get_ref(RESEAL_PENDING), Ok(Some(_))) {
                     let _ = store.set_ref(RESEAL_PENDING, Some(p));
                 }
@@ -501,7 +501,7 @@ fn try_reseal_incoming(
     applied: &[ChangeId],
     force: bool,
 ) -> Result<Vec<crate::policy::RotateItem>> {
-    let store = v.git_mut()?;
+    let store = v.repo_mut()?;
     // A pending ref that doesn't resolve is dropped: this round's changes still run.
     let found = match store.get_ref(RESEAL_PENDING) {
         Ok(p) => p,
@@ -532,7 +532,7 @@ fn try_reseal_incoming(
         return Ok(vec![]);
     }
     let res = v.reseal_after_incoming(from.as_ref(), &range, force);
-    let store = v.git_mut()?;
+    let store = v.repo_mut()?;
     match res {
         Ok(items) => {
             store.set_ref(RESEAL_PENDING, None)?;
@@ -571,7 +571,7 @@ pub const DISCARDED: &str = "refs/hopkeel/discarded";
 /// is never overwritten (`RemoteAhead`). Refused (`Conflict`) unless that tip is still rewritten
 /// for this trust state. `pending_policy` is cleared only after the push succeeded; any other
 /// outcome leaves `trust` untouched. The caller checks the admin role and saves `trust`.
-pub fn push_my_version<P: SyncProvider<Store = GitStore>>(
+pub fn push_my_version<P: SyncProvider + ?Sized>(
     v: &mut Vault,
     p: &P,
     trust: &mut TrustState,
@@ -580,7 +580,7 @@ pub fn push_my_version<P: SyncProvider<Store = GitStore>>(
         .trusted_head
         .clone()
         .ok_or_else(|| CoreError::Conflict("nothing is trusted yet".into()))?;
-    let store = v.git_mut()?;
+    let store = v.repo_mut()?;
     let tip = p.fetch(store)?;
     let rewritten = match &tip {
         None => true,
@@ -615,7 +615,7 @@ pub fn discard_local(v: &mut Vault, trust: &TrustState, stamp: u64) -> Result<Op
         .trusted_head
         .clone()
         .ok_or_else(|| CoreError::Conflict("nothing is trusted yet".into()))?;
-    let store = v.git_mut()?;
+    let store = v.repo_mut()?;
     let Some(local) = store.head()? else {
         return Ok(None);
     };
@@ -641,7 +641,7 @@ fn head_of(local: &Option<ChangeId>) -> Result<ChangeId> {
 }
 
 /// Local changes the remote (as last fetched) does not have.
-fn queued(store: &GitStore, seen: Option<&ChangeId>) -> Result<usize> {
+fn queued(store: &dyn VaultStore, seen: Option<&ChangeId>) -> Result<usize> {
     Ok(match store.head()? {
         Some(h) => store.range(seen, &h)?.len(),
         None => 0,
@@ -652,7 +652,7 @@ fn queued(store: &GitStore, seen: Option<&ChangeId>) -> Result<usize> {
 /// must be trusted under `trust` (its anchor signed by a pinned admin, every change after it
 /// verified) before it goes out. `trust` itself is left alone: the trusted head comes from the
 /// remote at the next round.
-fn first_push<P: SyncProvider<Store = GitStore>>(
+fn first_push<P: SyncProvider + ?Sized>(
     v: &mut Vault,
     p: &P,
     trust: &TrustState,
@@ -661,7 +661,7 @@ fn first_push<P: SyncProvider<Store = GitStore>>(
     let read_only = v.read_only();
     // Only up to the first change waiting to be sent (owner R2).
     let point = super::outbox::push_point(v, signer, None)?;
-    let store = v.git_mut()?;
+    let store = v.repo_mut()?;
     let Some(head) = point else {
         return Ok(SyncOutcome::new(SyncState::UpToDate));
     };
@@ -721,7 +721,7 @@ fn refused_reason(r: Option<&Reason>) -> String {
 /// `remote` (the trusted head) when every change on top of it
 /// verifies under the trusted policy, exactly as every peer will judge it: `advance` on a copy
 /// of `trust` over HEAD must reach HEAD. A read-only vault pushes nothing and refuses them.
-fn push_own<P: SyncProvider<Store = GitStore>>(
+fn push_own<P: SyncProvider + ?Sized>(
     v: &mut Vault,
     p: &P,
     trust: &TrustState,
@@ -731,7 +731,7 @@ fn push_own<P: SyncProvider<Store = GitStore>>(
     let (read_only, newer) = (v.read_only(), v.newer_format());
     // Only up to the first change waiting to be sent (owner R2); the rest stays local.
     let point = super::outbox::push_point(v, signer, Some(remote))?;
-    let store = v.git_mut()?;
+    let store = v.repo_mut()?;
     let Some(head) = point else {
         return Ok(Pushed::Count(0));
     };
@@ -778,7 +778,7 @@ fn merge_in(
     signer: &dyn Signer,
     conflicts_dir: &Path,
 ) -> Result<(Vec<String>, bool)> {
-    let store = v.git_mut()?;
+    let store = v.repo_mut()?;
     let head = store
         .head()?
         .ok_or_else(|| CoreError::Conflict("nothing to merge into".into()))?;

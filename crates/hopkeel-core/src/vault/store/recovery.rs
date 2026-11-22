@@ -35,7 +35,7 @@ impl Vault {
         let rec = signer
             .recovery()
             .ok_or_else(|| CoreError::Internal("the signer has no recovery key".into()))?;
-        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let repo = self.repo.as_deref().ok_or(CoreError::ReadOnlyVault)?;
         let old_head = repo.head()?;
         let mut member = self_admin_member(&*signer, &rec)?;
         if let Some(m) = self.policy.member(signer.person()) {
@@ -59,7 +59,7 @@ impl Vault {
         }
         if let Some(h) = &old_head {
             let stamp = ulid::Ulid::generate().to_string().to_lowercase();
-            self.git_mut()?
+            self.repo_mut()?
                 .set_ref(&format!("{PRE_RECOVERY}{stamp}"), Some(h))?;
         }
         let prior = self.guard.read(&rel).ok();
@@ -105,7 +105,7 @@ impl Vault {
         paths: &[PathBuf],
         signer: &(dyn crate::change::Signer + Send + Sync),
     ) -> Result<ChangeId> {
-        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let repo = self.repo.as_deref().ok_or(CoreError::ReadOnlyVault)?;
         let mut files: BTreeMap<String, Option<String>> = BTreeMap::new();
         if let Some(h) = repo.head()? {
             for p in repo.list_at(&h)? {
@@ -149,7 +149,7 @@ impl Vault {
                 .map_err(|e| CoreError::Crypto(e.to_string()))
         };
         let id = self
-            .git_mut()?
+            .repo_mut()?
             .commit_root(paths, &embed(&summary, &signed), Some(&gpgsig))?;
         self.writes += 1;
         Ok(id)

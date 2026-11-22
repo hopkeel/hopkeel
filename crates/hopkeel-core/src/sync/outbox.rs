@@ -138,7 +138,7 @@ pub(crate) fn push_point(
     signer: &dyn Signer,
     remote: Option<&ChangeId>,
 ) -> Result<Option<ChangeId>> {
-    let store = v.git()?;
+    let store = v.repo()?;
     if !v.is_team() {
         return store.head();
     }
@@ -205,7 +205,7 @@ pub fn waiting(
     trusted: Option<&ChangeId>,
 ) -> Result<Vec<ChangeId>> {
     waiting_in(
-        v.git()?,
+        v.repo()?,
         signer,
         Scope {
             team: v.is_team(),
@@ -246,7 +246,7 @@ pub fn release(
             "that change isn't waiting to be sent".into(),
         ));
     }
-    let store = v.git_mut()?;
+    let store = v.repo_mut()?;
     if let Some(s) = store.get_ref(RELEASED)? {
         if store.is_ancestor(upto, &s)? {
             return Ok(());
@@ -271,7 +271,7 @@ pub fn discard(
             "that change isn't waiting to be sent".into(),
         ));
     }
-    let store = v.git_mut()?;
+    let store = v.repo_mut()?;
     let head = store
         .head()?
         .ok_or_else(|| CoreError::Internal("a waiting change without a head".into()))?;
@@ -330,7 +330,7 @@ pub fn secret_readers(
     signer: &dyn Signer,
     area: Option<&str>,
 ) -> Option<Vec<String>> {
-    let store = v.git().ok()?;
+    let store = v.repo().ok()?;
     let team = TeamView::new(store, trust).team_policy(store).ok()??;
     let me = signer.person();
     let named = readers(&team, area, me);

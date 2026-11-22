@@ -281,7 +281,7 @@ impl Vault {
         written: &[PathBuf],
         overlay: Option<&dyn Tree>,
     ) -> Result<Vec<Planned>> {
-        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let repo = self.repo.as_deref().ok_or(CoreError::ReadOnlyVault)?;
         let store: &dyn VaultStore = repo;
         let head = store.head()?;
         let tree: &dyn Tree = overlay.unwrap_or(self);
@@ -456,7 +456,7 @@ impl Vault {
         let Some((member, device)) = policy.device_by_key(&signer.public_key()) else {
             return Ok(false);
         };
-        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let repo = self.repo.as_deref().ok_or(CoreError::ReadOnlyVault)?;
         let head = repo.head()?;
         let before = At {
             store: repo,
@@ -496,7 +496,7 @@ impl Vault {
         if self.guard.read_only {
             return Ok(());
         }
-        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let repo = self.repo.as_deref().ok_or(CoreError::ReadOnlyVault)?;
         let Some(head) = repo.head()? else {
             return Ok(());
         };
@@ -533,7 +533,7 @@ impl Vault {
 
     /// `tree`'s `path` is not what HEAD has.
     fn differs_from_head(&self, tree: &dyn Tree, path: &str) -> Result<bool> {
-        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let repo = self.repo.as_deref().ok_or(CoreError::ReadOnlyVault)?;
         let at_head = match repo.head()? {
             Some(h) => repo.read_at(&h, path)?,
             None => None,
@@ -578,10 +578,10 @@ impl Vault {
     /// sealed, and reload: a refused change leaves nothing behind. Best effort per file.
     pub(super) fn undo(&mut self, paths: &[PathBuf]) {
         self.sealed.clear();
-        let head = self.repo.as_ref().and_then(|r| r.head().ok().flatten());
+        let head = self.repo.as_deref().and_then(|r| r.head().ok().flatten());
         for p in paths {
             let rel = p.to_string_lossy().replace('\\', "/");
-            let was = match (&self.repo, &head) {
+            let was = match (self.repo.as_deref(), &head) {
                 (Some(r), Some(h)) => r.read_at(h, &rel).ok().flatten(),
                 _ => None,
             };
@@ -618,7 +618,7 @@ impl Vault {
         if std::mem::take(&mut self.fail_auto_reseal) {
             return Err(CoreError::Io(std::io::Error::other("injected")));
         }
-        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let repo = self.repo.as_deref().ok_or(CoreError::ReadOnlyVault)?;
         let mut members = false;
         for c in applied {
             let parent = repo.parents(c)?.into_iter().next();
@@ -700,7 +700,7 @@ impl Vault {
             return Ok(vec![]);
         }
         self.recover_squash()?;
-        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let repo = self.repo.as_deref().ok_or(CoreError::ReadOnlyVault)?;
         let Some(head) = repo.head()? else {
             return Ok(vec![]);
         };
@@ -753,7 +753,7 @@ impl Vault {
         if history.is_empty() {
             return Ok(false);
         }
-        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let repo = self.repo.as_deref().ok_or(CoreError::ReadOnlyVault)?;
         let store: &dyn VaultStore = repo;
         let sealing = self.sealing_policy();
         let policy: &Policy = &sealing;
@@ -786,7 +786,7 @@ impl Vault {
         resealed: &[PathBuf],
         count: usize,
     ) -> Result<()> {
-        let repo = self.repo.as_ref().ok_or(CoreError::ReadOnlyVault)?;
+        let repo = self.repo.as_deref().ok_or(CoreError::ReadOnlyVault)?;
         let head = repo
             .head()?
             .ok_or_else(|| CoreError::Internal("no local head to squash".into()))?;
@@ -820,7 +820,7 @@ impl Vault {
             i += 1;
         }
         let (name, base) = (format!("{SQUASHING}{tag}"), format!("{SQUASH_BASE}{tag}"));
-        let repo = self.git_mut()?;
+        let repo = self.repo_mut()?;
         repo.set_ref(&name, Some(&head))?;
         repo.set_ref(&base, Some(trusted))?;
         repo.reset_to(trusted)?;
@@ -847,12 +847,12 @@ impl Vault {
         self.sealed.clear();
         let settled = match &res {
             Ok(_) => true,
-            Err(_) => self.git_mut().and_then(|r| r.reset_to(&head)).is_ok(),
+            Err(_) => self.repo_mut().and_then(|r| r.reset_to(&head)).is_ok(),
         };
         // A leftover pair is harmless (`recover_squash` only restores onto an untouched base),
         // but a failed delete is still reported.
         let cleanup = if settled {
-            self.git_mut()
+            self.repo_mut()
                 .and_then(|r| r.set_ref(&name, None).and_then(|()| r.set_ref(&base, None)))
         } else {
             Ok(())
@@ -870,7 +870,7 @@ impl Vault {
     /// - the kept head is already in HEAD's history: drop both refs;
     /// - otherwise the branch moved on: never reset; keep both refs and report `kept_aside`.
     pub(super) fn recover_squash(&mut self) -> Result<()> {
-        let repo = self.git_mut()?;
+        let repo = self.repo_mut()?;
         let bases: BTreeMap<String, ChangeId> = repo
             .refs_under(SQUASH_BASE)?
             .into_iter()
@@ -892,9 +892,9 @@ impl Vault {
         kept.sort_by_key(|(t, _)| std::cmp::Reverse(order(t)));
         let mut restored = false;
         for (tag, to) in kept {
-            let repo = self.git_mut()?;
+            let repo = self.repo_mut()?;
             let head = repo.head()?;
-            let drop_both = |r: &mut crate::store::GitStore| -> Result<()> {
+            let drop_both = |r: &mut dyn VaultStore| -> Result<()> {
                 r.set_ref(&format!("{SQUASHING}{tag}"), None)?;
                 r.set_ref(&format!("{SQUASH_BASE}{tag}"), None)
             };
@@ -912,7 +912,7 @@ impl Vault {
             }
         }
         // A base whose squash ref is gone has nothing to guard.
-        let repo = self.git_mut()?;
+        let repo = self.repo_mut()?;
         let live: BTreeSet<String> = repo
             .refs_under(SQUASHING)?
             .into_iter()

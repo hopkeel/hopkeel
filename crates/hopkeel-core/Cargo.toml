@@ -7,6 +7,9 @@ license = "Apache-2.0"
 [features]
 # Lets tests use a cheap scrypt work factor. Never enabled for dependents.
 test-kdf = []
+# A test-only in-memory storage and sync engine (`store::mem`, `sync::mem`) that proves the app
+# runs on an engine other than git. Never enabled for dependents; only from dev-dependencies.
+mem-engine = []
 
 [dependencies]
 # 0.11, not 0.12: age 0.12 needs ml-kem 0.2 (kem =0.3.0-pre.0), russh >=0.60 needs ml-kem 0.3 (kem ^0.3);

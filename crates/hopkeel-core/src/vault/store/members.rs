@@ -11,7 +11,7 @@ use crate::policy::{
     canon_age, creator_of, rotation_list, same_key_text, secret_of, Device, Grant, Level, Member,
     Readers, Role, RotateItem, Tree, MEMBERS_DIR,
 };
-use crate::store::VaultStore;
+
 use crate::vault::paths::validate_new_segment;
 use crate::{CoreError, Result};
 
@@ -209,7 +209,7 @@ impl Vault {
         let (m, _, after) = self.own_removal(id)?;
         let rotate = rotation_list(&self.policy, &after, &[id], self)?;
         let readers = Readers::new(&self.policy, self)?;
-        let head = match &self.repo {
+        let head = match self.repo.as_deref() {
             Some(r) => r.head()?,
             None => None,
         };
@@ -219,7 +219,7 @@ impl Vault {
                 continue;
             };
             let creator = || -> Result<Option<EntityId>> {
-                Ok(match (&self.repo, &head) {
+                Ok(match (self.repo.as_deref(), &head) {
                     // As the verifier: a creator that can't be established is none (admins only).
                     (Some(r), Some(h)) => creator_of(&self.policy, r, h, &path).ok().flatten(),
                     _ => None,
