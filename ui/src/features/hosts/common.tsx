@@ -134,7 +134,10 @@ export function Flyover({
       if (e.key !== "F6" || e.ctrlKey || e.altKey || e.metaKey || e.shiftKey) return;
       if (e.target instanceof Element && e.target.closest(".xterm")) return;
       // A trapping flyover keeps focus until it is answered or closed.
-      if (trapped.current) return;
+      if (trapped.current && box.current?.contains(document.activeElement)) {
+        e.preventDefault();
+        return;
+      }
       // A modal (the discard prompt, a confirm) keeps focus until it closes (B-M1).
       if (document.querySelector(OPEN_DIALOG)) return;
       e.preventDefault();

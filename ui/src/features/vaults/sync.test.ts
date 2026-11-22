@@ -95,7 +95,15 @@ it("review_and_conflicts_are_action_items_deduped_per_vault_and_resolved_when_cl
     }),
   );
   expect(items().map((n) => n.actions[0]?.label)).toEqual(["Resolve…"]);
-  // Resolve… opens the conflict flyover on the first file waiting.
+  // Resolve…, and the notice itself, open the conflict flyover on the first file waiting.
+  expect(items()[0]).toMatchObject({ link: { conflict: { vault: "t1" } }, place: "Platform team › Resolve conflict" });
+  useUi.setState({ editor: null });
+  const { openDeepLink } = await import("../notify/deepLink");
+  openDeepLink(items()[0]?.link ?? {});
+  await vi.waitFor(() =>
+    expect(useUi.getState().editor).toEqual({ kind: "conflict", vaultId: "t1", path: "hosts/db-1.toml" }),
+  );
+  useUi.setState({ editor: null });
   items()[0]?.actions[0]?.run();
   await vi.waitFor(() =>
     expect(useUi.getState().editor).toEqual({ kind: "conflict", vaultId: "t1", path: "hosts/db-1.toml" }),

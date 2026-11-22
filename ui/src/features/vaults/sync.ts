@@ -94,8 +94,8 @@ export function onSyncEvent(ev: SyncEvent) {
       key: k.conflict,
       kind: "action",
       title: brief(ev.detail),
-      link,
-      place: `${name} › Changes`,
+      link: { conflict: { vault: id } },
+      place: `${name} › Resolve conflict`,
       actions: [{ label: "Resolve…", primary: true, run: () => void openResolve(id) }],
     });
   else clear(k.conflict);

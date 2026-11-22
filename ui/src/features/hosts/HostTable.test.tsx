@@ -156,7 +156,7 @@ it("an open ⋯ menu elsewhere (a file row's) closes when a host row's context m
 
 it("a host waiting for a conflict's resolution shows the conflict icon", async () => {
   const { useConflicts } = await import("../vaults/conflicts/store");
-  useConflicts.setState({ byVault: { v: [{ path: "hosts/prod/b.toml", label: "b", host_id: "b" }] }, status: null });
+  useConflicts.setState({ byVault: { v: [{ path: "hosts/prod/b.toml", label: "b", host_id: "b" }] }, status: "" });
   render(<HostTable {...props} onOpen={noop} />);
   const b = screen.getByRole("row", { name: /^b\b/ });
   expect(b).toHaveAccessibleName(/conflict waits$/);

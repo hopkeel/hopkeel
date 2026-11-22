@@ -77,7 +77,8 @@ it("one_row_per_vault_with_shape_and_text", () => {
 
 it("untrusted_and_conflict_rows_are_loud_boxes_with_buttons", async () => {
   const r = show({ type: "WaitingForReview", unverified: 2 });
-  const box = screen.getByRole("status");
+  // The loud box (the resolve outcome's region is the other status).
+  const box = screen.getAllByRole("status").find((el) => el.classList.contains("v-loud")) as HTMLElement;
   expect(within(box).getByText("2 unverified changes")).toBeInTheDocument();
   expect(within(box).getByText("Still using the trusted version")).toBeInTheDocument();
   await userEvent.click(
@@ -231,4 +232,19 @@ it("personal_with_a_remote_syncs_like_any_vault", async () => {
   expect(within(up).getByText(url)).toBeInTheDocument();
   await userEvent.click(within(up).getByRole("button", { name: "Pause sync" }));
   expect(commands.pauseSync).toHaveBeenCalledWith("p");
+});
+
+it("the resolve outcome's status region is there before any outcome, and says it when it comes (A-05)", async () => {
+  const { announceResolved, useConflicts } = await import("./conflicts/store");
+  useConflicts.setState({ status: "" });
+  show({ type: "UpToDate" });
+  const region = screen.getByTestId("resolve-status");
+  expect(region).toHaveAttribute("role", "status");
+  expect(region).toBeEmptyDOMElement();
+  act(() => announceResolved("db-1 is resolved and pushed."));
+  await waitFor(() => expect(region).toHaveTextContent("db-1 is resolved and pushed."));
+  // The same words again: cleared first, so they are announced again.
+  act(() => announceResolved("db-1 is resolved and pushed."));
+  expect(region).toBeEmptyDOMElement();
+  await waitFor(() => expect(region).toHaveTextContent("db-1 is resolved and pushed."));
 });

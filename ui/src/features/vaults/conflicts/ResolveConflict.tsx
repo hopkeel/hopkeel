@@ -4,20 +4,10 @@ import { isAppError } from "../../../app/guards";
 import { errText, useHosts } from "../../../state/hosts";
 import { showEditor } from "../../../state/ui";
 import { BlockedHint, Flyover } from "../../hosts/common";
-import { AutoRow, EarlierMine, FieldRow, sideHeads, type Pick } from "./ConflictRows";
-import { loadConflicts, useConflicts } from "./store";
+import { AutoRow, EarlierMine, FieldRow, fromOther, sideHeads, type Pick } from "./ConflictRows";
+import { keepUnchanged, keyOf, lead, outcome } from "./copy";
+import { announceResolved, loadConflicts, useConflicts } from "./store";
 import "./conflicts.css";
-
-const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
-
-/** The lead line (M3Conflicts): who changed the host, how much merged on its own, what is left. */
-function lead(d: ConflictDto): string {
-  const who = d.theirs_by ? `You and ${d.theirs_by}` : "You and someone else";
-  const tail = `Nothing syncs for ${d.host_label} until you resolve it.`;
-  if (d.whole_file) return `${who} both changed ${d.host_label} since the last sync: keep yours or theirs. ${tail}`;
-  const merged = d.auto.filter((a) => a.from !== "same").length;
-  return `${who} both changed ${d.host_label} since the last sync. ${plural(merged, "field merged on its own", "fields merged on their own")}; ${plural(d.fields.length, "needs you", "need you")}. ${tail}`;
-}
 
 /** Resolve conflict (M3Conflicts): one conflicted file's fields beside both sides; Mine, Theirs or Edit per field, then
  * one signed change and a sync. Cancel and Escape change nothing; Tab stays inside while it is open. */
@@ -45,35 +35,41 @@ export function ResolveConflict({
     };
   }, [vaultId, path]);
 
-  const missing = d?.fields.filter((f) => !picks[f.key]).length ?? 1;
+  const missing = d?.fields.filter((f) => !picks[keyOf(f)]).length ?? 1;
   const block = !d ? "Loading…" : missing > 0 ? "Choose mine, theirs or an edit for every field" : null;
+
+  /** The view changed under the flyover: show it again; picks stay only on fields whose sides are as they were. */
+  function reloaded(now: ConflictDto) {
+    const was = d?.fields ?? [];
+    setPicks((x) => keepUnchanged(was, now.fields, x));
+    setEdits((x) => keepUnchanged(was, now.fields, x));
+    setErrors((x) => keepUnchanged(was, now.fields, x));
+    setD(now);
+  }
 
   async function resolve() {
     if (!d || block || busy) return;
     setBusy(true);
     setErr(null);
     const choices: ResolveChoiceDto[] = d.fields.map((f) => {
-      const p = picks[f.key];
+      const k = keyOf(f);
+      const p = picks[k];
       return {
         key: f.key,
-        choice: p === "edit" ? { edit: edits[f.key] ?? f.theirs } : p === "mine" ? "mine" : "theirs",
+        choice: p === "edit" ? { edit: edits[k] ?? f.theirs_raw ?? "" } : p === "mine" ? "mine" : "theirs",
       };
     });
     const host = useConflicts.getState().byVault[vaultId]?.find((c) => c.path === path)?.host_id ?? null;
     try {
       const r = await commands.resolveConflict(vaultId, path, choices, d.seen);
       if (r.field_errors.length > 0) {
-        setErrors(Object.fromEntries(r.field_errors.filter((e) => e.key).map((e) => [e.key, e.message])));
-        setErr(r.field_errors.find((e) => !e.key)?.message ?? null);
+        const shown = new Set(d.fields.map(keyOf));
+        setErrors(Object.fromEntries(r.field_errors.map((e) => [e.key.join("."), e.message])));
+        // An error for the file, or for a field not on show (a sealed value that merged on its own), goes on top.
+        setErr(r.field_errors.find((e) => !shown.has(e.key.join(".")) || e.key.length === 0)?.message ?? null);
         return;
       }
-      // "Pushed" only when the round after says so; anything else (offline, a failed round) waits for a later sync.
-      const queued = r.state?.type !== "UpToDate" && r.state?.type !== "Conflicts";
-      useConflicts.setState({
-        status: queued
-          ? `${d.host_label} is resolved. It reaches the team at the next sync.`
-          : `${d.host_label} is resolved and pushed.`,
-      });
+      announceResolved(outcome(d.host_label, r.state));
       void useHosts.getState().refresh();
       void loadConflicts(vaultId);
       if (r.next) return showEditor({ kind: "conflict", vaultId, path: r.next });
@@ -86,7 +82,7 @@ export function ResolveConflict({
       // Changed since it was shown (a sync moved it): show it again to choose against what is there now.
       if (isAppError(e) && e.kind === "Conflict") {
         setErr("This conflict changed since it was shown. Check it again.");
-        void commands.conflictDetail(vaultId, path).then(setD, (x: unknown) => setErr(errText(x)));
+        void commands.conflictDetail(vaultId, path).then(reloaded, (x: unknown) => setErr(errText(x)));
       } else setErr(errText(e));
     } finally {
       setBusy(false);
@@ -94,7 +90,7 @@ export function ResolveConflict({
   }
 
   const heads = d ? sideHeads(d) : (["Mine", "Theirs"] as const);
-  const who = d?.theirs_by ?? "the server";
+  const from = d ? fromOther(d) : "";
   const rows = d
     ? [
         ...d.fields.map((f) => ({ pos: f.pos, el: { f } as const })),
@@ -141,17 +137,22 @@ export function ResolveConflict({
             {rows.map(({ el }) =>
               "f" in el ? (
                 <FieldRow
-                  key={el.f.key}
+                  key={keyOf(el.f)}
                   f={el.f}
                   heads={heads}
-                  pick={picks[el.f.key]}
-                  edit={edits[el.f.key] ?? el.f.theirs}
-                  error={errors[el.f.key]}
-                  onPick={(p) => setPicks((x) => ({ ...x, [el.f.key]: p }))}
-                  onEdit={(v) => setEdits((x) => ({ ...x, [el.f.key]: v }))}
+                  pick={picks[keyOf(el.f)]}
+                  edit={edits[keyOf(el.f)] ?? el.f.theirs_raw ?? ""}
+                  error={errors[keyOf(el.f)]}
+                  onPick={(p) => {
+                    const k = keyOf(el.f);
+                    setPicks((x) => ({ ...x, [k]: p }));
+                    // A field's error is about the choice it was made for.
+                    setErrors(({ [k]: _gone, ...rest }) => rest);
+                  }}
+                  onEdit={(v) => setEdits((x) => ({ ...x, [keyOf(el.f)]: v }))}
                 />
               ) : (
-                <AutoRow key={el.a.key} a={el.a} who={who} />
+                <AutoRow key={keyOf(el.a)} a={el.a} from={from} />
               ),
             )}
           </section>

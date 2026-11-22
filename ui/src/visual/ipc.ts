@@ -688,16 +688,18 @@ const clock = (h: number, m: number) => {
   return Math.floor(d.getTime() / 1000);
 };
 const cfField = (key: string, label: string, mine: string, theirs: string, pos: number, secret = false) => ({
-  key,
+  key: key.split("."),
   label,
   mine,
   theirs,
+  mine_raw: secret ? null : mine,
+  theirs_raw: secret ? null : theirs,
   secret,
   editable: !secret,
   pos,
 });
 const cfAuto = (key: string, label: string, value: string, from: string, pos: number) => ({
-  key,
+  key: [key],
   label,
   value,
   from,
@@ -725,6 +727,7 @@ const CONFLICT_RESULTS: Record<string, unknown> = {
     ],
     mine_at: clock(17, 40),
     theirs_by: "Priya",
+    theirs_own: false,
     theirs_at: clock(18, 2),
     earlier_mine: [],
     earlier_dropped: 0,

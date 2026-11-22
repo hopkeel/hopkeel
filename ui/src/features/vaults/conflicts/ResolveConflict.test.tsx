@@ -1,7 +1,7 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
-import type { ConflictDto } from "../../../bindings";
+import type { ConflictDto, ConflictFieldDto } from "../../../bindings";
 
 vi.mock("../../../bindings", () => ({
   commands: {
@@ -23,17 +23,26 @@ const today = (h: number, m: number) => {
   d.setHours(h, m, 0, 0);
   return Math.floor(d.getTime() / 1000);
 };
-const field = (key: string, label: string, mine: string, theirs: string, pos: number, secret = false) => ({
-  key,
+const field = (
+  key: string,
+  label: string,
+  mine: string,
+  theirs: string,
+  pos: number,
+  secret = false,
+): ConflictFieldDto => ({
+  key: key.split("."),
   label,
   mine,
   theirs,
+  mine_raw: secret || mine === "removed" ? null : mine,
+  theirs_raw: secret || theirs === "removed" ? null : theirs,
   secret,
   editable: !secret,
   pos,
 });
 const auto = (key: string, label: string, value: string, from: "same" | "you" | "theirs" | "both", pos: number) => ({
-  key,
+  key: [key],
   label,
   value,
   from,
@@ -59,30 +68,38 @@ const DTO: ConflictDto = {
   ],
   mine_at: today(17, 40),
   theirs_by: "Priya",
+  theirs_own: false,
   theirs_at: today(18, 2),
   earlier_mine: [{ at: today(16, 5), deleted: false, fields: [{ label: "Address", value: "10.0.4.19" }] }],
   earlier_dropped: 0,
   seen: "s1",
 };
+const one = (f: ConflictFieldDto, over: Partial<ConflictDto> = {}): ConflictDto => ({ ...DTO, fields: [f], ...over });
 
 beforeEach(() => {
   vi.mocked(commands.conflictDetail).mockReset().mockResolvedValue(DTO);
   vi.mocked(commands.resolveConflict).mockReset();
-  useConflicts.setState({ byVault: {}, status: null });
+  useConflicts.setState({ byVault: {}, status: "" });
   useHosts.setState({ refresh: async () => {} });
   useUi.setState({ editor: { kind: "conflict", vaultId: "t1", path: PATH } });
 });
 
 const keep = (label: string) => screen.getByRole("radiogroup", { name: `Keep for ${label}` });
+async function open(onClose = () => {}) {
+  render(<ResolveConflict vaultId="t1" path={PATH} onClose={onClose} />);
+  const fly = await screen.findByRole("dialog", { name: "Resolve conflict" });
+  await within(fly).findByText(/since the last sync/);
+  return fly;
+}
+const push = (fly: HTMLElement) => within(fly).getByRole("button", { name: "Resolve and push" });
 
 it("conflict_flyover_whole_host_and_conflicts_only", async () => {
   const user = userEvent.setup();
   const onClose = vi.fn();
-  render(<ResolveConflict vaultId="t1" path={PATH} onClose={onClose} />);
-  const fly = await screen.findByRole("dialog", { name: "Resolve conflict" });
+  const fly = await open(onClose);
   expect(within(fly).getByText("Platform team / prod / databases / db-1")).toBeTruthy();
   expect(
-    await within(fly).findByText(
+    within(fly).getByText(
       "You and Priya both changed db-1 since the last sync. 3 fields merged on their own; 3 need you. Nothing syncs for db-1 until you resolve it.",
     ),
   ).toBeTruthy();
@@ -94,10 +111,7 @@ it("conflict_flyover_whole_host_and_conflicts_only", async () => {
     .getAllByTestId("cf-row")
     .map((r) => r.getAttribute("data-key"));
   expect(rows).toEqual(["label", "hostname", "port", "jump", "proxy.password", "tags", "identity"]);
-  expect(within(fly).getByText("same")).toBeTruthy();
-  expect(within(fly).getByText("from Priya")).toBeTruthy();
-  expect(within(fly).getByText("both kept")).toBeTruthy();
-  expect(within(fly).getByText("from you")).toBeTruthy();
+  for (const t of ["same", "from Priya", "both kept", "from you"]) expect(within(fly).getByText(t)).toBeTruthy();
   expect(within(fly).getAllByText(/^Mine · /)[0]?.textContent).toMatch(/^Mine · \d/);
   expect(within(fly).getAllByText(/^Theirs · Priya /).length).toBe(3);
 
@@ -120,13 +134,10 @@ it("conflict_flyover_whole_host_and_conflicts_only", async () => {
       .getAllByTestId("cf-row")
       .map((r) => r.getAttribute("data-key")),
   ).toEqual(["hostname", "jump", "proxy.password"]);
-
-  // Earlier versions of mine: a quiet disclosure.
   expect(within(fly).getByText("Earlier versions of mine (1)")).toBeTruthy();
 
   // Every field needs a choice before Resolve and push.
-  const push = within(fly).getByRole("button", { name: "Resolve and push" });
-  expect(push.getAttribute("aria-disabled")).toBe("true");
+  expect(push(fly).getAttribute("aria-disabled")).toBe("true");
   await user.click(within(keep("Address")).getByRole("radio", { name: "Theirs" }));
   await user.click(within(keep("Jump through")).getByRole("radio", { name: "Edit" }));
   const edit = within(fly).getByRole("textbox", { name: "Jump through, your edit" });
@@ -135,25 +146,27 @@ it("conflict_flyover_whole_host_and_conflicts_only", async () => {
   await user.type(edit, "nowhere");
   await user.click(within(keep("Password")).getByRole("radio", { name: "Mine" }));
 
-  // A bad edit comes back as that field's error; nothing closes.
+  // A bad edit comes back as that field's error; nothing closes. Choosing again clears it.
   vi.mocked(commands.resolveConflict).mockResolvedValueOnce({
-    field_errors: [{ key: "jump", message: "No host called nowhere in this vault" }],
+    field_errors: [{ key: ["jump"], message: "No host called nowhere in this vault" }],
     next: null,
     state: null,
   });
-  await user.click(push);
+  await user.click(push(fly));
   expect(await within(fly).findByText("No host called nowhere in this vault")).toBeTruthy();
   expect(vi.mocked(commands.resolveConflict).mock.calls[0]).toEqual([
     "t1",
     PATH,
     [
-      { key: "hostname", choice: "theirs" },
-      { key: "jump", choice: { edit: "nowhere" } },
-      { key: "proxy.password", choice: "mine" },
+      { key: ["hostname"], choice: "theirs" },
+      { key: ["jump"], choice: { edit: "nowhere" } },
+      { key: ["proxy", "password"], choice: "mine" },
     ],
     "s1",
   ]);
   expect(onClose).not.toHaveBeenCalled();
+  await user.click(within(keep("Jump through")).getByRole("radio", { name: "Mine" }));
+  expect(within(fly).queryByText("No host called nowhere in this vault")).toBeNull();
 
   // Then it goes through: announced, and the flyover closes (no conflict left).
   vi.mocked(commands.resolveConflict).mockResolvedValueOnce({
@@ -161,21 +174,74 @@ it("conflict_flyover_whole_host_and_conflicts_only", async () => {
     next: null,
     state: { type: "UpToDate" },
   });
-  await user.click(push);
+  await user.click(push(fly));
   await waitFor(() => expect(useConflicts.getState().status).toBe("db-1 is resolved and pushed."));
   expect(useUi.getState().editor).toBeNull();
+});
+
+it("each field's choice is one radio group: one Tab stop, the arrows move and choose (A-03)", async () => {
+  const user = userEvent.setup();
+  const fly = await open();
+  const radios = within(keep("Address")).getAllByRole("radio");
+  expect(radios.map((r) => r.tabIndex)).toEqual([0, -1, -1]);
+  radios[0]?.focus();
+  await user.keyboard("{ArrowRight}");
+  expect(document.activeElement).toBe(radios[1]);
+  expect(radios[1]?.getAttribute("aria-checked")).toBe("true");
+  expect(radios.map((r) => r.tabIndex)).toEqual([-1, 0, -1]);
+  await user.keyboard("{ArrowLeft}{ArrowLeft}");
+  expect(document.activeElement).toBe(radios[2]);
+  expect(within(fly).getByRole("textbox", { name: "Address, your edit" })).toBeTruthy();
+});
+
+it("an edit starts from the side's value; a side with no value starts it empty, never 'removed'", async () => {
+  const user = userEvent.setup();
+  vi.mocked(commands.conflictDetail).mockResolvedValue(one(field("username", "Username", "anna", "removed", 3000)));
+  const fly = await open();
+  expect(within(fly).getByText("removed")).toBeTruthy();
+  await user.click(within(keep("Username")).getByRole("radio", { name: "Edit" }));
+  expect((within(fly).getByRole("textbox", { name: "Username, your edit" }) as HTMLInputElement).value).toBe("");
+  vi.mocked(commands.resolveConflict).mockResolvedValueOnce({ field_errors: [], next: null, state: null });
+  await user.click(push(fly));
+  await waitFor(() => expect(commands.resolveConflict).toHaveBeenCalled());
+  expect(vi.mocked(commands.resolveConflict).mock.calls[0]?.[2]).toEqual([{ key: ["username"], choice: { edit: "" } }]);
+});
+
+it("a view that changed since is shown again: fields that moved start over, the rest keep their choice", async () => {
+  const user = userEvent.setup();
+  const fly = await open();
+  await user.click(within(keep("Address")).getByRole("radio", { name: "Theirs" }));
+  await user.click(within(keep("Jump through")).getByRole("radio", { name: "Mine" }));
+  await user.click(within(keep("Password")).getByRole("radio", { name: "Mine" }));
+  vi.mocked(commands.resolveConflict).mockRejectedValueOnce({
+    kind: "Conflict",
+    message: "this conflict changed since it was shown",
+    details: null,
+  });
+  vi.mocked(commands.conflictDetail).mockResolvedValueOnce({
+    ...DTO,
+    fields: DTO.fields.map((f) =>
+      f.key[0] === "hostname" ? { ...f, theirs: "10.0.4.30", theirs_raw: "10.0.4.30" } : f,
+    ),
+    seen: "s2",
+  });
+  await user.click(push(fly));
+  expect(await within(fly).findByText("This conflict changed since it was shown. Check it again.")).toBeTruthy();
+  await within(fly).findByText("10.0.4.30");
+  expect(
+    within(keep("Address"))
+      .getAllByRole("radio")
+      .map((r) => r.getAttribute("aria-checked")),
+  ).toEqual(["false", "false", "false"]);
+  expect(within(keep("Jump through")).getByRole("radio", { name: "Mine" }).getAttribute("aria-checked")).toBe("true");
+  expect(push(fly).getAttribute("aria-disabled")).toBe("true");
 });
 
 it("opens the next conflict after a resolve; Escape and Cancel change nothing", async () => {
   const user = userEvent.setup();
   const onClose = vi.fn();
-  vi.mocked(commands.conflictDetail).mockResolvedValue({
-    ...DTO,
-    fields: [field("hostname", "Address", "a", "b", 1000)],
-  });
-  render(<ResolveConflict vaultId="t1" path={PATH} onClose={onClose} />);
-  const fly = await screen.findByRole("dialog", { name: "Resolve conflict" });
-  await within(fly).findByText(/both changed db-1/);
+  vi.mocked(commands.conflictDetail).mockResolvedValue(one(field("hostname", "Address", "a", "b", 1000)));
+  const fly = await open(onClose);
   await user.keyboard("{Escape}");
   expect(onClose).toHaveBeenCalledTimes(1);
   await user.click(within(fly).getByRole("button", { name: "Cancel" }));
@@ -188,39 +254,44 @@ it("opens the next conflict after a resolve; Escape and Cancel change nothing", 
     next: "hosts/prod/web.toml",
     state: { type: "Offline", queued: 1 },
   });
-  await user.click(within(fly).getByRole("button", { name: "Resolve and push" }));
+  await user.click(push(fly));
   await waitFor(() =>
     expect(useUi.getState().editor).toEqual({ kind: "conflict", vaultId: "t1", path: "hosts/prod/web.toml" }),
   );
-  expect(useConflicts.getState().status).toBe("db-1 is resolved. It reaches the team at the next sync.");
+  await waitFor(() =>
+    expect(useConflicts.getState().status).toBe("db-1 is resolved. It reaches the team at the next sync."),
+  );
 });
 
-it("Tab stays inside the open flyover", async () => {
+it("Tab and F6 stay inside the open flyover", async () => {
   const user = userEvent.setup();
-  render(
+  // Opened from a control outside, which an untrapped flyover's F6 would go back to.
+  const { rerender } = render(<button type="button">Outside</button>);
+  screen.getByRole("button", { name: "Outside" }).focus();
+  rerender(
     <>
       <button type="button">Outside</button>
       <ResolveConflict vaultId="t1" path={PATH} onClose={() => {}} />
     </>,
   );
   const fly = await screen.findByRole("dialog", { name: "Resolve conflict" });
-  await within(fly).findByText(/both changed db-1/);
-  const push = within(fly).getByRole("button", { name: "Resolve and push" });
-  push.focus();
+  await within(fly).findByText(/since the last sync/);
+  push(fly).focus();
   await user.tab();
   expect(fly.contains(document.activeElement)).toBe(true);
   within(fly).getByRole("button", { name: "Close editor" }).focus();
   await user.tab({ shift: true });
   expect(fly.contains(document.activeElement)).toBe(true);
+  const at = document.activeElement;
+  const f6 = fireEvent.keyDown(window, { key: "F6" });
+  expect(document.activeElement).toBe(at);
+  expect(f6).toBe(false);
 });
 
 it("after the last resolve focus goes to the host row; a round that didn't push says so", async () => {
   const user = userEvent.setup();
-  useConflicts.setState({ byVault: { t1: [{ path: PATH, label: "db-1", host_id: "h1" }] }, status: null });
-  vi.mocked(commands.conflictDetail).mockResolvedValue({
-    ...DTO,
-    fields: [field("hostname", "Address", "a", "b", 1000)],
-  });
+  useConflicts.setState({ byVault: { t1: [{ path: PATH, label: "db-1", host_id: "h1" }] }, status: "" });
+  vi.mocked(commands.conflictDetail).mockResolvedValue(one(field("hostname", "Address", "a", "b", 1000)));
   render(
     <>
       <div role="row" tabIndex={-1} data-host="h1" aria-label="db-1" />
@@ -230,8 +301,32 @@ it("after the last resolve focus goes to the host row; a round that didn't push 
   const fly = await screen.findByRole("dialog", { name: "Resolve conflict" });
   await within(fly).findByText(/both changed db-1/);
   await user.click(within(keep("Address")).getByRole("radio", { name: "Mine" }));
-  vi.mocked(commands.resolveConflict).mockResolvedValueOnce({ field_errors: [], next: null, state: null });
-  await user.click(within(fly).getByRole("button", { name: "Resolve and push" }));
+  vi.mocked(commands.resolveConflict).mockResolvedValueOnce({
+    field_errors: [],
+    next: null,
+    state: { type: "LocalChangesRefused", count: 1, reason: "You no longer have write access to prod/" },
+  });
+  await user.click(push(fly));
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("row", { name: "db-1" })));
-  expect(useConflicts.getState().status).toBe("db-1 is resolved. It reaches the team at the next sync.");
+  await waitFor(() =>
+    expect(useConflicts.getState().status).toBe(
+      "db-1 is resolved on this computer, but the team won't accept your changes: You no longer have write access to prod/.",
+    ),
+  );
+});
+
+it("names another of this person's devices, and says 'from the server' when no one is named", async () => {
+  vi.mocked(commands.conflictDetail).mockResolvedValue({ ...DTO, theirs_by: "laptop-2", theirs_own: true });
+  const { unmount } = render(<ResolveConflict vaultId="t1" path={PATH} onClose={() => {}} />);
+  const fly = await screen.findByRole("dialog", { name: "Resolve conflict" });
+  expect(await within(fly).findByText(/^This device and laptop-2 both changed db-1/)).toBeTruthy();
+  expect(within(fly).getByText("from laptop-2")).toBeTruthy();
+  expect(within(fly).getAllByText(/^Theirs · laptop-2 /).length).toBe(3);
+  unmount();
+  vi.mocked(commands.conflictDetail).mockResolvedValue({ ...DTO, theirs_by: null });
+  const fly2 = await open();
+  expect(within(fly2).getByText(/^db-1 changed here and on the server/)).toBeTruthy();
+  expect(within(fly2).getByText("from the server")).toBeTruthy();
+  expect(within(fly2).getAllByText(/^Theirs · from the server /).length).toBe(3);
+  await act(async () => {});
 });

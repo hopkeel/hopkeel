@@ -1,12 +1,13 @@
 import type { ConflictAutoDto, ConflictDto, ConflictFieldDto } from "../../../bindings";
 import { when } from "../changes/actions";
+import { keyOf, otherSide } from "./copy";
 
 export type Pick = "mine" | "theirs" | "edit";
 
-const FROM: Record<ConflictAutoDto["from"], (who: string) => string> = {
+const FROM: Record<ConflictAutoDto["from"], (other: string) => string> = {
   same: () => "same",
   you: () => "from you",
-  theirs: (who) => `from ${who}`,
+  theirs: (other) => other,
   both: () => "both kept",
 };
 
@@ -17,13 +18,19 @@ export function sideHeads(d: ConflictDto): readonly [string, string] {
   return [mine, `Theirs · ${who}${d.theirs_at === null ? "" : ` ${when(d.theirs_at)}`}`];
 }
 
+const STEP: Partial<Record<string, number>> = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 };
+const PICK_LABEL: Record<Pick, string> = { mine: "Mine", theirs: "Theirs", edit: "Edit" };
+
+/** "from Priya", "from laptop-2" or "from the server". */
+export const fromOther = (d: ConflictDto) => `from ${otherSide(d)}`;
+
 /** A field that merged on its own: its value and where it came from. */
-export function AutoRow({ a, who }: Readonly<{ a: ConflictAutoDto; who: string }>) {
+export function AutoRow({ a, from }: Readonly<{ a: ConflictAutoDto; from: string }>) {
   return (
-    <div className="cf-auto" data-testid="cf-row" data-key={a.key}>
+    <div className="cf-auto" data-testid="cf-row" data-key={keyOf(a)}>
       <span className="cf-k">{a.label}</span>
       <span className={a.secret ? "cf-v cf-sealed" : "cf-v mono"}>{a.value ?? "removed"}</span>
-      <span className="cf-from dim small">{FROM[a.from](who)}</span>
+      <span className="cf-from dim small">{FROM[a.from](from)}</span>
     </div>
   );
 }
@@ -47,10 +54,10 @@ export function FieldRow({
   onEdit: (v: string) => void;
 }>) {
   const picks: readonly Pick[] = f.editable ? ["mine", "theirs", "edit"] : ["mine", "theirs"];
-  const errId = `cf-err-${f.key || "file"}`;
+  const errId = `cf-err-${keyOf(f) || "file"}`;
   const val = (v: string) => <div className={f.secret ? "cf-v cf-sealed" : "cf-v mono"}>{v}</div>;
   return (
-    <div className="cf-conf" data-testid="cf-row" data-key={f.key}>
+    <div className="cf-conf" data-testid="cf-row" data-key={keyOf(f)}>
       <div className="cf-sides">
         <span className="cf-k">{f.label}</span>
         <div>
@@ -65,8 +72,25 @@ export function FieldRow({
       <div className="cf-picks">
         <div className="seg" role="radiogroup" aria-label={`Keep for ${f.label}`}>
           {picks.map((p) => (
-            <button key={p} type="button" role="radio" aria-checked={pick === p} onClick={() => onPick(p)}>
-              {p === "mine" ? "Mine" : p === "theirs" ? "Theirs" : "Edit"}
+            <button
+              key={p}
+              type="button"
+              role="radio"
+              aria-checked={pick === p}
+              // One Tab stop (A-03): the chosen one, else the first.
+              tabIndex={(pick ?? picks[0]) === p ? 0 : -1}
+              data-pick={p}
+              onClick={() => onPick(p)}
+              onKeyDown={(e) => {
+                const step = STEP[e.key];
+                if (!step) return;
+                e.preventDefault();
+                const next = picks[(picks.indexOf(p) + step + picks.length) % picks.length] ?? p;
+                onPick(next);
+                e.currentTarget.parentElement?.querySelector<HTMLElement>(`[data-pick="${next}"]`)?.focus();
+              }}
+            >
+              {PICK_LABEL[p]}
             </button>
           ))}
         </div>

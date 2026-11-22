@@ -103,11 +103,10 @@ export function SyncFooter() {
           </button>
         );
       })}
-      {status && (
-        <p role="status" className="sr">
-          {status}
-        </p>
-      )}
+      {/* Always mounted, so a resolve's outcome is announced (A-05). */}
+      <p role="status" className="sr" data-testid="resolve-status">
+        {status}
+      </p>
       {target && pop && (
         <SyncPopover
           vault={target}
