@@ -129,7 +129,12 @@ function SessionRow({
   if (!v) return null;
   const mark = rowMark(v, unseen);
   const words = statusWords(v);
-  const name = [v.name, mark && MARK_LABEL[mark].toLowerCase(), split.picked && `picked ${split.picked}`]
+  const name = [
+    v.name,
+    mark && MARK_LABEL[mark].toLowerCase(),
+    split.picked && `picked ${split.picked}`,
+    split.lit && "in split view",
+  ]
     .filter(Boolean)
     .join(", ");
   return (

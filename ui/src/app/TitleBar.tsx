@@ -1,6 +1,7 @@
 import type { CSSProperties, ReactNode } from "react";
 import { hasTab, useSessions } from "../state/sessions";
 import { toggleRail, useRailShown, useUi } from "../state/ui";
+import { RAIL_NOTE, SIDE_NOTE, useInShownView } from "../features/split/split";
 import { Bell } from "../features/notify/Bell";
 import { togglePane, usePaneOpen, useSideCtx } from "../features/sidepane/useSidePane";
 import { IS_MAC } from "./platform";
@@ -74,6 +75,8 @@ export function BarActions({ onOpenPalette, pill = true }: { onOpenPalette?: () 
   const isSession = useSessions((s) => hasTab(s.sessions, active));
   const viewsOpen = usePaneOpen(active);
   const ctx = useSideCtx(active);
+  // A split view's panes draw neither (owner R4): the toggles grey and say why.
+  const inView = useInShownView(active);
   return (
     <>
       {pill && <SearchPill onOpenPalette={onOpenPalette} />}
@@ -81,22 +84,22 @@ export function BarActions({ onOpenPalette, pill = true }: { onOpenPalette?: () 
       <IconButton
         icon="panelSplit"
         label="Views"
-        shortcut="side pane"
+        shortcut={inView ? SIDE_NOTE : "side pane"}
         bar
         className="bar-btn"
         aria-pressed={viewsOpen}
-        disabled={!isSession}
+        disabled={!isSession || inView}
         onClick={() => togglePane(ctx)}
       />
       <IconButton
         icon="panelRight"
         label="Rail"
         // The flyover hides the rail; the tooltip says why the toggle is off.
-        shortcut={editorOpen ? "Close the editor to show the rail" : "⌘I / Ctrl+Alt+I"}
+        shortcut={editorOpen ? "Close the editor to show the rail" : inView ? RAIL_NOTE : "⌘I / Ctrl+Alt+I"}
         bar
         className="bar-btn"
         aria-pressed={railOpen}
-        disabled={editorOpen}
+        disabled={editorOpen || inView}
         onClick={toggleRail}
       />
     </>

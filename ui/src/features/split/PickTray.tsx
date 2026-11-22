@@ -1,4 +1,5 @@
 import { useEffect } from "react";
+import { tabSessions, useSessions } from "../../state/sessions";
 import { IS_MAC } from "../../app/platform";
 import { layout, type PaneNode } from "../panes/panes";
 import { OPEN_DIALOG } from "../prompts/dialog";
@@ -28,16 +29,21 @@ export function LayoutThumb({ shape }: { shape: PaneNode }) {
  * first, then this device's saved ones, then Sketch, and Clear. Esc unpicks (never from a terminal, a dialog or a menu).
  */
 export function PickTray({ place }: { place: "top" | "left" }) {
-  const picked = useSplit((s) => s.picked.length);
+  const tabs = useSplit((s) => s.picked.length);
+  // The four is of sessions: a picked tab already split counts each of its panes.
+  const picked = useSessions((st) =>
+    useSplit.getState().picked.reduce((n, t) => n + Math.max(1, tabSessions(st.sessions, t).length), 0),
+  );
   const refused = useSplit((s) => s.refused);
   const saved = useSplit((s) => s.saved);
   const sketching = useSplit((s) => s.sketching);
-  const shown = picked > 0 && !sketching;
+  const shown = tabs > 0 && !sketching;
   useEffect(() => {
     if (!shown) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape" || e.defaultPrevented) return;
-      if (e.target instanceof Element && e.target.closest(".xterm")) return;
+      // Only from the tabs or the tray: Esc elsewhere is another control's (a search box clears its text).
+      if (!(e.target instanceof Element) || !e.target.closest('[role="tablist"], .pick-tray')) return;
       if (document.querySelector(`${OPEN_DIALOG}, [role="menu"][data-open]`)) return;
       clearPicks();
     };
@@ -45,20 +51,20 @@ export function PickTray({ place }: { place: "top" | "left" }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [shown]);
   if (!shown) return null;
-  const layouts = layoutsFor(picked, saved);
+  const layouts = layoutsFor(tabs, saved);
   return (
     <section className="pick-tray" data-place={place} aria-label="Split the screen">
       <span className="tray-count">
         {picked} picked, up to {MAX_PANES}
       </span>
-      {picked < 2 && <span className="tray-hint">{IS_MAC ? "⌘" : "Ctrl"}-click another to split the screen</span>}
+      {tabs < 2 && <span className="tray-hint">{IS_MAC ? "⌘" : "Ctrl"}-click another to split the screen</span>}
       {layouts.map((l) => (
         <button key={l.name} type="button" className="tray-btn" onClick={() => openLayout(l.shape)}>
           <LayoutThumb shape={l.shape} />
           <span>{l.name}</span>
         </button>
       ))}
-      {picked >= 2 && (
+      {tabs >= 2 && (
         <button type="button" className="tray-btn" aria-label="Sketch your own layout" onClick={startSketch}>
           <svg className="tray-thumb" width="28" height="20" viewBox="0 0 28 20" aria-hidden="true">
             <path d="M5 15 15 5l3 3L8 18H5z" />

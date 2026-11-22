@@ -4,13 +4,21 @@
 import type { DragEvent } from "react";
 import { create } from "zustand";
 import { IS_MAC } from "../../app/platform";
-import { leaves, move, remove, neighbor, split, type Edge, type PaneNode } from "../panes/panes";
+import { leaves, move, remove, neighbor, setSplitGuard, split, type Edge, type PaneNode } from "../panes/panes";
 import { tabIds, tabSessions, useSessions } from "../../state/sessions";
 import { activateTab } from "../../state/tabs";
 import { setActive, useUi } from "../../state/ui";
 
 export const MAX_PANES = 4;
 export const TOO_MANY = "Up to 4 sessions in one view. Unpick one to add another.";
+/** Why Split is greyed on a tab of a full view (or a full set of picks). */
+export const SPLIT_FULL = "Up to 4 sessions in one view.";
+export const FILES_NOTE = "Files open in the tab, not in a split view.";
+export const RAIL_NOTE = "The rail doesn't show in a split view.";
+export const SIDE_NOTE = "The side pane doesn't show in a split view.";
+/** The pick key, on every platform (⌘+Space is Spotlight on macOS); ⌘-click still picks there. */
+export const PICK_KEY = "Ctrl+Space";
+const NAME_MAX = 40;
 /** A layout's shape: a pane tree whose leaves are slots "0".."n-1", filled with the picked tabs in pick order. */
 export type Layout = { name: string; shape: PaneNode };
 export const LAYOUTS_KEY = "hopkeel.layouts.v1";
@@ -28,6 +36,8 @@ type Store = {
   saved: readonly Layout[];
   /** The tab being dragged (jsdom and some webviews lack a usable DataTransfer). */
   dragging: string | null;
+  /** A refusal said in the split view's status line (A-05), cleared first so the same words are announced again. */
+  status: string;
 };
 
 const leaf = (id: string): PaneNode => ({ kind: "leaf", sessionId: id });
@@ -69,17 +79,21 @@ const validSlots = (shape: PaneNode) => {
   const ids = leaves(shape);
   return ids.length >= 2 && ids.length <= MAX_PANES && [...ids].sort().every((id, i) => id === String(i));
 };
-/** The saved layouts; anything malformed is dropped entry by entry, an unreadable store reads as none. */
+const PRESET_NAMES = new Set(Object.values(PRESETS).flatMap((ls) => ls.map((l) => l.name.toLowerCase())));
+/** The saved layouts; anything malformed, over-long, a preset's name or a repeat is dropped entry by entry, and an
+ * unreadable store reads as none. */
 export function readLayouts(): Layout[] {
   try {
     const raw = localStorage.getItem(LAYOUTS_KEY);
     const p: unknown = raw ? JSON.parse(raw) : null;
     if (!Array.isArray(p)) return [];
+    const seen = new Set(PRESET_NAMES);
     return p.flatMap((x) => {
       const shape = isRecord(x) ? toShape(x.shape) : null;
-      return isRecord(x) && typeof x.name === "string" && x.name.trim() && shape && validSlots(shape)
-        ? [{ name: x.name.trim(), shape }]
-        : [];
+      const name = isRecord(x) && typeof x.name === "string" ? x.name.trim() : "";
+      if (!name || name.length > NAME_MAX || seen.has(name.toLowerCase()) || !shape || !validSlots(shape)) return [];
+      seen.add(name.toLowerCase());
+      return [{ name, shape }];
     });
   } catch {
     return [];
@@ -93,6 +107,7 @@ export const useSplit = create<Store>(() => ({
   sketching: false,
   saved: readLayouts(),
   dragging: null,
+  status: "",
 }));
 
 export const slotCount = (shape: PaneNode) => leaves(shape).length;
@@ -113,6 +128,18 @@ export function isOnScreen(tab: string) {
   const { active } = useUi.getState();
   const { tree } = useSplit.getState();
   return tab === active || (inView(tree, active) && inView(tree, tab));
+}
+/** The view is on screen (the active tab is one of its panes). */
+export const viewShown = () => inView(useSplit.getState().tree, useUi.getState().active);
+/** A pane of the view while it shows: such a tab's rail, side pane and maximized view don't apply. */
+export function useInShownView(tab: string) {
+  const active = useUi((u) => u.active);
+  return useSplit((s) => inView(s.tree, active) && inView(s.tree, tab));
+}
+/** Says a refusal in the split view's status line (A-05). */
+export function announce(text: string) {
+  useSplit.setState({ status: "" });
+  requestAnimationFrame(() => useSplit.setState({ status: text }));
 }
 /** Hook form of isOnScreen. */
 export function useOnScreen(tab: string) {
@@ -137,25 +164,35 @@ export function togglePick(tab: string) {
 }
 export const clearPicks = () => useSplit.setState({ picked: [], refused: false, sketching: false });
 
+/** Split is refused on a tab of a view (or of the picks) that already holds four sessions. */
+setSplitGuard((tab) => {
+  const { tree, picked } = useSplit.getState();
+  const group = tree && inView(tree, tab) ? leaves(tree) : picked.includes(tab) ? picked : null;
+  return group && sessionCount(group) >= MAX_PANES ? SPLIT_FULL : null;
+});
+
 /** Opens the picked tabs in `shape`; the first pick takes focus, and idle restored tabs connect (they are on screen). */
 export function openLayout(shape: PaneNode) {
   const ids = useSplit.getState().picked;
   if (ids.length !== slotCount(shape)) return;
+  // Sessions can join a picked tab after it was picked: the four is checked again.
+  if (sessionCount(ids) > MAX_PANES) return void useSplit.setState({ refused: true });
   useSplit.setState({ tree: fill(shape, ids), picked: [], refused: false, sketching: false });
   for (const id of [...ids.slice(1), ...ids.slice(0, 1)]) activateTab(id);
   // The tray's button goes with the picks: the keys go to the first pane (Alt+arrow then moves between them).
   const [first] = ids;
   if (first) requestAnimationFrame(() => focusTerminal(first));
 }
-const focusTerminal = (tab: string) =>
+export const focusTerminal = (tab: string) =>
   document.querySelector<HTMLElement>(`[id="panel-${CSS.escape(tab)}"] .xterm-helper-textarea`)?.focus();
 
 export const startSketch = () => useSplit.setState({ sketching: true });
 export const cancelSketch = () => useSplit.setState({ sketching: false });
-/** Saves a layout on this device (a name already used is replaced). */
-export function saveLayout(name: string, shape: PaneNode) {
-  const n = name.trim();
-  if (!n || !validSlots(shape)) return;
+/** Saves a layout on this device (a saved name used again is replaced); a preset's name is refused (returns why). */
+export function saveLayout(name: string, shape: PaneNode): string | null {
+  const n = name.trim().slice(0, NAME_MAX);
+  if (PRESET_NAMES.has(n.toLowerCase())) return "That name is taken";
+  if (!n || !validSlots(shape)) return null;
   const saved = [...useSplit.getState().saved.filter((l) => l.name !== n), { name: n, shape }];
   useSplit.setState({ saved });
   try {
@@ -163,6 +200,7 @@ export function saveLayout(name: string, shape: PaneNode) {
   } catch {
     /* kept for this run only */
   }
+  return null;
 }
 
 /** The sketch grid. */
@@ -266,8 +304,9 @@ useSessions.subscribe((st, prev) => {
 
 /** Ctrl-click (⌘-click on macOS) picks a tab or row instead of opening it. */
 export const isPickClick = (e: { ctrlKey: boolean; metaKey: boolean }) => (IS_MAC ? e.metaKey : e.ctrlKey);
-/** Ctrl+Space (⌘+Space on macOS) on a focused tab or row. */
-export const isPickKey = (e: { key: string; ctrlKey: boolean; metaKey: boolean }) => e.key === " " && isPickClick(e);
+/** Ctrl+Space on a focused tab or row (on macOS too: ⌘+Space is Spotlight). */
+export const isPickKey = (e: { key: string; ctrlKey: boolean; metaKey: boolean }) =>
+  e.key === " " && e.ctrlKey && !e.metaKey;
 
 /** Drag payload: the dragged tab's id. */
 export const TAB_MIME = "application/x-hopkeel-tab";
@@ -309,3 +348,8 @@ export const stripDrop = {
     unview(t);
   },
 };
+
+// The sketch draws for the picks it opened with: any change to them ends it.
+useSplit.subscribe((s, prev) => {
+  if (s.sketching && s.picked !== prev.picked) useSplit.setState({ sketching: false });
+});

@@ -169,8 +169,16 @@ const patchTree = (tab: string, tree: PaneNode, focus?: string) =>
     focused: focus ? { ...s.focused, [tab]: focus } : s.focused,
   }));
 
-/** Splits the tab's focused pane: a new session to the same target (or `target`) opens beside it and takes focus. */
+/** Why the tab can't take another pane now (null: it can). The split view (owner R4) sets it; it imports this module. */
+let splitGuard: (tab: string) => string | null = () => null;
+export const setSplitGuard = (guard: (tab: string) => string | null) => void (splitGuard = guard);
+/** Why Split is refused for the tab right now, for greying its menu items and commands; null when it isn't. */
+export const splitRefusal = (tab: string) => splitGuard(tab);
+
+/** Splits the tab's focused pane: a new session to the same target (or `target`) opens beside it and takes focus.
+ * Returns "" when it is refused (splitRefusal says why). */
 export function splitPane(tab: string, dir: "row" | "column", target?: Partial<Target>, title?: string): string {
+  if (splitGuard(tab)) return "";
   const at = focusedOf(tab);
   const s = at ? useSessions.getState().sessions[at] : undefined;
   const tree = treeFor(tab);

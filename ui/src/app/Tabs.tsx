@@ -242,7 +242,9 @@ function SessionTab({
     <Tab
       {...p}
       {...face}
-      name={split.picked ? `${face.name}, picked ${split.picked}` : face.name}
+      name={[face.name, split.picked && `picked ${split.picked}`, split.lit && "in split view"]
+        .filter(Boolean)
+        .join(", ")}
       split={{ ...split, colour }}
       onClose={pinned ? undefined : onClose}
     />

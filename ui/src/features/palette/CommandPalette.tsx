@@ -5,7 +5,7 @@ import { placePalette } from "./place";
 import { inVault, teamIds, useHosts } from "../../state/hosts";
 import { hasTab, useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
-import { splitPane } from "../panes/panes";
+import { splitPane, splitRefusal } from "../panes/panes";
 import { useSnippets } from "../../state/snippets";
 import { activeBackendId, runInActive } from "../snippets/run";
 import { browseFiles } from "../files/register";
@@ -103,6 +103,7 @@ export function buildItems(
   // "Split with host…": a new pane on a host beside the active terminal tab's focused pane. Scored on its own label,
   // so "split" finds it; like Browse files, only for a query's best few hosts.
   const splitLabel = (h: (typeof hosts)[number]) => `Split with host: ${[...h.folder, h.label].join("/")}`;
+  const full = terminalTab ? splitRefusal(terminalTab) : null;
   const splitItems: Scored[] =
     terminalTab && q
       ? rank(hosts, (h) => fuzzy(q, splitLabel(h)))
@@ -113,6 +114,7 @@ export function buildItems(
               id: `split:${h.id}`,
               section: "Hosts",
               label: splitLabel(h),
+              ...(full ? { disabled: true, note: full } : {}),
               run: () => void splitPane(terminalTab, "row", { hostId: h.id }, h.label),
             },
           }))

@@ -18,7 +18,17 @@ import { OPEN_DIALOG } from "../features/prompts/dialog";
 import { PromptHost } from "../features/prompts/PromptHost";
 import { BroadcastDialog } from "../features/panes/Broadcast";
 import { PasteDialog } from "../features/terminal/PasteDialog";
-import { SessionPanels } from "../features/split/SessionPanels";
+import { SessionPanels, SplitStatus } from "../features/split/SessionPanels";
+import {
+  FILES_NOTE,
+  RAIL_NOTE,
+  announce,
+  focusTerminal,
+  inView,
+  unview,
+  useSplit,
+  viewShown,
+} from "../features/split/split";
 import { PickTray } from "../features/split/PickTray";
 import { Sketch } from "../features/split/Sketch";
 import { RecoverScreen } from "../features/unlock/RecoverScreen";
@@ -106,7 +116,12 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   const close = useSessions((s) => s.closeTab);
   const closeNow = useCallback(
     (id: string) => {
-      const wasActive = useUi.getState().active === id;
+      // A pane of the view on screen: it leaves the view first, which moves focus to a neighbouring pane.
+      const inShownView = viewShown() && inView(useSplit.getState().tree, id);
+      if (inShownView) unview(id);
+      const heir = useUi.getState().active;
+      if (inShownView && heir !== id) requestAnimationFrame(() => focusTerminal(heir));
+      const wasActive = heir === id;
       if (wasActive) setActive(HOSTS);
       if (isToolId(id)) setTools((t) => t.filter((x) => x !== id));
       else {
@@ -182,13 +197,15 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
         // under a modal, an open menu or typed in the editor flyover; swallowed either way so the webview cannot act.
         e.preventDefault();
         if (document.querySelector(`${OPEN_DIALOG}, ${OPEN_MENU}`) || inFlyover(e)) return;
+        if (isBrowseFilesShortcut(e) && viewShown()) return announce(FILES_NOTE);
         runCommand(isNewHostShortcut(e) ? "host.new" : isSettingsShortcut(e) ? "settings.open" : "files.browse");
       } else if (isHostsShortcut(e)) {
         e.preventDefault();
         setActive(HOSTS);
       } else if (isRailShortcut(e)) {
         e.preventDefault();
-        toggleRail();
+        if (viewShown()) announce(RAIL_NOTE);
+        else toggleRail();
       } else if (isBarShortcut(e) && useSettings.getState().tabMode === "left") {
         // Only the left bar collapses (on top the key is left to the shell). Never under a modal, an open menu or in
         // the flyover; swallowed either way.
@@ -268,6 +285,7 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
             </div>
           ))}
           <SessionPanels ids={ids} current={current} />
+          <SplitStatus />
           <Sketch />
         </div>
         <EditorFlyover />

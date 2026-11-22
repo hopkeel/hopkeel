@@ -9,6 +9,7 @@ import { BroadcastBar, useBroadcast } from "./Broadcast";
 import { Pane } from "./Pane";
 import { layout, useFocused, usePanes, type PaneBox } from "./panes";
 import { Splitter } from "./Splitter";
+import { useInShownView } from "../split/split";
 import "./panes.css";
 
 const EPS = 1e-6;
@@ -39,7 +40,9 @@ export function PaneTree({ tabId }: { tabId: string }) {
   const targets = useBroadcast(tabId);
   const sideCtx = useSideCtx(tabId);
   // A maximized view hides the panes (kept mounted: the terminals and their sessions live in them).
-  const hidden = useMaxView(sideCtx) !== null;
+  // In a split view (owner R4) the side pane isn't drawn, so the terminals always show.
+  const inView = useInShownView(tabId);
+  const hidden = useMaxView(sideCtx) !== null && !inView;
   const only = ids[0];
   const { panes, splitters } = tree
     ? layout(tree)

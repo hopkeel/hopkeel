@@ -1,7 +1,8 @@
 import { menuReplaced } from "./menus";
 import { Menu } from "@base-ui/react/menu";
 import { useId, useRef } from "react";
-import { ONE_PANE, closePane, focusedOf, splitPane, usePanes } from "../features/panes/panes";
+import { ONE_PANE, closePane, focusedOf, splitPane, splitRefusal, usePanes } from "../features/panes/panes";
+import { PICK_KEY, togglePick, useSplit } from "../features/split/split";
 import { useSessions } from "../state/sessions";
 import { setActive } from "../state/ui";
 import { CLOSE_KEY, IS_MAC } from "./platform";
@@ -51,6 +52,10 @@ export function TabMenu({
   const broadcast = why("bc", "Broadcast…", !split && ONE_PANE);
   const closePaneWhy = why("cp", "Close pane", !split && ONE_PANE);
   const closeTab = why("ct", "Close tab", isPinned && "Unpin the tab to close it.");
+  const full = (id !== undefined && splitRefusal(id)) || false;
+  const splitRight = why("sr", "Split right", full);
+  const splitDown = why("sd", "Split down", full);
+  const picked = useSplit((s) => id !== undefined && s.picked.includes(id));
   return (
     <Menu.Root
       open={open}
@@ -107,21 +112,29 @@ export function TabMenu({
                 <Menu.Separator className="tab-menu-sep" />
                 <Menu.Item
                   className="tab-mi"
+                  {...splitRight.props}
                   onClick={() => {
                     splitPane(id, "row");
                     setActive(id);
                   }}
                 >
                   Split right
+                  {splitRight.note}
                 </Menu.Item>
                 <Menu.Item
                   className="tab-mi"
+                  {...splitDown.props}
                   onClick={() => {
                     splitPane(id, "column");
                     setActive(id);
                   }}
                 >
                   Split down
+                  {splitDown.note}
+                </Menu.Item>
+                <Menu.Item className="tab-mi" aria-keyshortcuts="Control+Space" onClick={() => togglePick(id)}>
+                  {picked ? "Unpick from split view" : "Pick for split view"}
+                  <kbd aria-hidden="true">{PICK_KEY}</kbd>
                 </Menu.Item>
                 <Menu.Item className="tab-mi" {...broadcast.props} onClick={() => usePanes.setState({ picking: id })}>
                   Broadcast…

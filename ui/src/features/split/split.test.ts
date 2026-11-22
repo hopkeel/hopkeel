@@ -7,7 +7,9 @@ import { useUi } from "../../state/ui";
 import {
   LAYOUTS_KEY,
   MAX_PANES,
+  PRESETS,
   TOO_MANY,
+  startSketch,
   clearPicks,
   dropTab,
   focusViewNeighbor,
@@ -156,6 +158,46 @@ it("view_never_exceeds_four_panes", () => {
   // Moving a pane already in the view is not a fifth.
   expect(dropTab(ids[1], ids[3], "bottom")).toBeNull();
   expect(leaves(tree() as PaneNode)).toHaveLength(4);
+});
+
+it("saved_layout_names_never_repeat_a_preset_or_each_other", () => {
+  const grid = PRESETS[4]?.[0]?.shape as PaneNode;
+  expect(saveLayout("Grid", grid)).toBe("That name is taken");
+  expect(useSplit.getState().saved).toEqual([]);
+  // A hand-edited store: a duplicate, a preset's name and an over-long name are dropped on read.
+  localStorage.setItem(
+    LAYOUTS_KEY,
+    JSON.stringify([
+      { name: "Mine", shape: grid },
+      { name: "Mine", shape: grid },
+      { name: "Stacked", shape: PRESETS[2]?.[1]?.shape },
+      { name: "x".repeat(41), shape: grid },
+    ]),
+  );
+  expect(readLayouts().map((l) => l.name)).toEqual(["Mine"]);
+});
+
+it("the_sketch_closes_when_the_picks_change", () => {
+  const [a, b, c] = open(3) as [string, string, string];
+  togglePick(a);
+  togglePick(b);
+  startSketch();
+  togglePick(c);
+  expect(useSplit.getState().sketching).toBe(false);
+  startSketch();
+  useSessions.getState().closeTab(c);
+  expect(useSplit.getState().sketching).toBe(false);
+});
+
+it("open_layout_rechecks_the_four", () => {
+  const [a, b] = open(2) as [string, string];
+  togglePick(a);
+  togglePick(b);
+  // Sessions joined a picked tab some other way after it was picked.
+  for (const n of [1, 2, 3]) useSessions.getState().open({ hostId: "h0" }, `extra ${n}`, a);
+  openLayout(PRESETS[2]?.[0]?.shape as PaneNode);
+  expect(tree()).toBeNull();
+  expect(useSplit.getState().refused).toBe(true);
 });
 
 it("alt_arrow_moves_focus_between_view_panes", () => {

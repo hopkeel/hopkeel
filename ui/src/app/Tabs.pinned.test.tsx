@@ -104,6 +104,7 @@ it("the ContextMenu key opens the tab menu on its first item; Esc closes it and 
     "Connection log",
     "Split right",
     "Split down",
+    "Pick for split viewCtrl+Space",
     "Broadcast…",
     "Close pane",
     "Close tabCtrl+W",

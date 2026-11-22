@@ -118,6 +118,21 @@ function SessionPanel({ id, current, box, n, count }: PanelProps) {
   );
 }
 
+/** The split view's status line (A-05): why a key did nothing in a view. Always mounted, so it is announced. */
+export function SplitStatus() {
+  const status = useSplit((s) => s.status);
+  useEffect(() => {
+    if (!status) return;
+    const t = setTimeout(() => useSplit.setState({ status: "" }), 4000);
+    return () => clearTimeout(t);
+  }, [status]);
+  return (
+    <p className="split-status" role="status" data-empty={!status || undefined}>
+      {status}
+    </p>
+  );
+}
+
 /** A view pane's title: host and vault in the vault's colour; drag it onto a pane, or back to the tabs to take it out. */
 function ViewHead({ id, title, vault, colour }: { id: string; title: string; vault: string; colour: string }) {
   return (

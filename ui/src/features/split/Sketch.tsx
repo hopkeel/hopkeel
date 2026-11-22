@@ -47,6 +47,7 @@ function SketchGrid() {
   const [naming, setNaming] = useState(false);
   const [name, setName] = useState("");
   const [saved, setSaved] = useState<string | null>(null);
+  const [nameErr, setNameErr] = useState<string | null>(null);
   const draft = from && to ? span(from, to) : null;
   const full = rects.length >= picked.length;
   const shape = full ? sketchShape(rects) : null;
@@ -132,7 +133,8 @@ function SketchGrid() {
             onSubmit={(e) => {
               e.preventDefault();
               if (!name.trim()) return;
-              saveLayout(name, shape);
+              const taken = saveLayout(name, shape);
+              if (taken) return setNameErr(taken);
               setSaved(name.trim());
               setNaming(false);
             }}
@@ -145,11 +147,21 @@ function SketchGrid() {
               maxLength={40}
               // oxlint-disable-next-line jsx-a11y/no-autofocus -- the field was just asked for by its button
               autoFocus
-              onChange={(e) => setName(e.target.value)}
+              aria-invalid={!!nameErr || undefined}
+              aria-describedby={nameErr ? "sketch-name-err" : undefined}
+              onChange={(e) => {
+                setName(e.target.value);
+                setNameErr(null);
+              }}
             />
             <button type="submit" className="btn btn-sm" disabled={!name.trim()}>
               Save
             </button>
+            {nameErr && (
+              <span id="sketch-name-err" className="sketch-err" role="alert">
+                {nameErr}
+              </span>
+            )}
           </form>
         ) : (
           <button type="button" className="btn btn-sm" disabled={!shape} onClick={() => setNaming(true)}>

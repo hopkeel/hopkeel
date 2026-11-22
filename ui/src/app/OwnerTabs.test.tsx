@@ -475,6 +475,24 @@ it("remember_last_vault_across_lock_and_restart", async () => {
   expect(useHosts.getState().navVault).toBeNull();
 });
 
+it("after_lock_the_restore_uses_this_unlocks_vault_list", async () => {
+  render(<Shell />);
+  await waitFor(() => expect(useHosts.getState().vaults).toHaveLength(2));
+  act(() => showVault("t1"));
+  await act(async () => {
+    await listCommands()
+      .find((c) => c.id === "vault.lock")
+      ?.run();
+  });
+  expect(useHosts.getState().vaults).toEqual([]);
+  // The list fails on unlock: the pre-lock list is gone, so Personal shows and the memory stays.
+  const { commands } = await import("../bindings");
+  vi.mocked(commands.listVaults).mockRejectedValueOnce(new Error("busy"));
+  await unlockAgain();
+  expect(useHosts.getState().navVault).toBeNull();
+  expect(useSettings.getState().lastVault).toBe("t1");
+});
+
 it("removed_last_vault_falls_back_to_personal", async () => {
   setSetting({ lastVault: "gone" });
   restart();

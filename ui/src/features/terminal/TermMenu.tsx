@@ -1,7 +1,7 @@
 import type { MenuItem } from "../../app/ItemMenu";
 import { IS_MAC } from "../../app/platform";
 import { keyOf } from "../../app/shortcuts";
-import { ONE_PANE, paneMoves, splitPane, usePanes } from "../panes/panes";
+import { ONE_PANE, paneMoves, splitPane, splitRefusal, usePanes } from "../panes/panes";
 import { useSessions } from "../../state/sessions";
 import { termActions } from "./termActions";
 
@@ -23,6 +23,7 @@ export function termMenuItems(sessionId: string, tab: string | null): MenuItem[]
   const up = useSessions.getState().sessions[sessionId]?.state === "up";
   const split = !!tab && usePanes.getState().trees[tab]?.kind === "split";
   const moves = tab ? paneMoves(tab, sessionId) : [];
+  const full = tab ? splitRefusal(tab) : null;
   return [
     { id: "copy", label: "Copy", onClick: a.copy, ...COPY_KEY, ...(sel ? {} : { disabled: "Select text first." }) },
     ...(up ? [{ id: "paste", label: "Paste", onClick: a.paste, ...PASTE_KEY }] : []),
@@ -32,8 +33,19 @@ export function termMenuItems(sessionId: string, tab: string | null): MenuItem[]
     { id: "find", label: "Find…", onClick: a.find, ...FIND_KEY },
     ...(tab
       ? [
-          { id: "split-right", label: "Split right", onClick: () => void splitPane(tab, "row"), sep: true },
-          { id: "split-down", label: "Split down", onClick: () => void splitPane(tab, "column") },
+          {
+            id: "split-right",
+            label: "Split right",
+            onClick: () => void splitPane(tab, "row"),
+            sep: true,
+            ...(full ? { disabled: full } : {}),
+          },
+          {
+            id: "split-down",
+            label: "Split down",
+            onClick: () => void splitPane(tab, "column"),
+            ...(full ? { disabled: full } : {}),
+          },
           {
             id: "bc",
             label: "Broadcast…",

@@ -282,3 +282,24 @@
 .lb-wrap:has(.lb-row[data-active]) .pick-num {
   margin-right: 22px;
 }
+.split-status {
+  position: absolute;
+  z-index: 6;
+  left: 0;
+  right: 0;
+  bottom: 12px;
+  width: fit-content;
+  margin: 0 auto;
+  padding: 6px 10px;
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 12px;
+}
+.split-status[data-empty] {
+  padding: 0;
+}
+.sketch-err {
+  align-self: center;
+  color: var(--danger);
+}

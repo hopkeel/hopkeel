@@ -80,6 +80,25 @@ import { leaves } from "../features/panes/panes";
 import { useUnseen } from "./sessionMarks";
 import { Shell } from "./App";
 import { IS_MAC } from "./platform";
+import { listCommands } from "../features/palette/commands";
+import { splitPane, usePanes } from "../features/panes/panes";
+import { useSidePane } from "../features/sidepane/useSidePane";
+import { FILES_VIEW } from "../features/files/useSftp";
+
+/** Makes `second` a pane beside the tab's first session (an M2 split), without the split guard. */
+const splitPaneState = (tab: string, second: string) =>
+  usePanes.setState((p) => ({
+    trees: {
+      ...p.trees,
+      [tab]: {
+        kind: "split",
+        dir: "row",
+        ratio: 0.5,
+        a: { kind: "leaf", sessionId: tab },
+        b: { kind: "leaf", sessionId: second },
+      },
+    },
+  }));
 
 const st = () => useSessions.getState();
 const openUp = (hostId: string, title: string) => {
@@ -102,6 +121,8 @@ beforeEach(async () => {
   useSplit.setState({ picked: [], refused: false, tree: null, sketching: false, saved: [], dragging: null });
   useHosts.setState({ navVault: null });
   useUi.setState({ active: "hosts" });
+  usePanes.setState({ trees: {}, focused: {} });
+  useSidePane.setState({ tabs: {} });
   setSetting({ tabMode: "top", barCollapsed: false, expandOnHover: false, groupByVault: false });
   mine = openUp("h1", "mine");
   db = openUp("h2", "team-db");
@@ -142,9 +163,14 @@ it("picks tabs from any vault with numbers, offers layouts, refuses a fifth, and
   expect(useSplit.getState().picked).toEqual([db, mine, api, b4]);
   // Ctrl/⌘+Space on a focused tab picks too (and unpicks).
   tab(/box4/).focus();
-  fireEvent.keyDown(tab(/box4/), { key: " ", code: "Space", ...pickMod });
+  fireEvent.keyDown(tab(/box4/), { key: " ", code: "Space", ctrlKey: true });
   expect(useSplit.getState().picked).toEqual([db, mine, api]);
-  fireEvent.keyDown(window, { key: "Escape" });
+  // Esc in another field (a search box) leaves the picks; in the tab strip it clears them.
+  const search = document.body.appendChild(document.createElement("input"));
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(useSplit.getState().picked).toEqual([db, mine, api]);
+  search.remove();
+  fireEvent.keyDown(tab(/mine/), { key: "Escape" });
   expect(useSplit.getState().picked).toEqual([]);
   expect(screen.queryByRole("region", { name: "Split the screen" })).toBeNull();
 });
@@ -159,7 +185,10 @@ it("opens three sessions from two vaults side by side, titled by host and vault,
   expect(panel(mine)).toHaveAccessibleName("Pane 2 of 3: mine, Personal");
   expect(panel(db)).toHaveAttribute("data-focused");
   expect(panel(db).style.width).toMatch(/60%/);
-  for (const n of [/team-db/, /mine/, /team-api/]) expect(tab(n).parentElement).toHaveAttribute("data-lit");
+  for (const n of [/team-db/, /mine/, /team-api/]) {
+    expect(tab(n).parentElement).toHaveAttribute("data-lit");
+    expect(tab(n)).toHaveAccessibleName(/, in split view$/);
+  }
   // Clicking a lit tab focuses its pane; the view stays.
   await userEvent.click(tab(/mine/));
   expect(useUi.getState().active).toBe(mine);
@@ -316,7 +345,7 @@ it("picks rows on the left with Ctrl/⌘-click and Ctrl/⌘+Space, the tray at t
   fireEvent.click(within(bar).getByRole("tab", { name: /team-db/ }), pickMod);
   const row = within(bar).getByRole("tab", { name: /mine/ });
   row.focus();
-  fireEvent.keyDown(row, { key: " ", code: "Space", ...pickMod });
+  fireEvent.keyDown(row, { key: " ", code: "Space", ctrlKey: true });
   expect(useSplit.getState().picked).toEqual([db, mine]);
   const tray = within(bar).getByRole("region", { name: "Split the screen" });
   await userEvent.click(within(tray).getByRole("button", { name: "Stacked" }));
@@ -341,4 +370,105 @@ it("a session that finishes on screen in the view is not marked unseen", async (
   await openThree();
   act(() => st().applyEvent(api, { type: "Exit", data: 0 }));
   expect(useUnseen.getState().tabs).not.toContain(api);
+});
+
+it("ctrl_w_in_a_view_closes_that_pane_and_stays_in_the_view", async () => {
+  await renderLoaded();
+  await openThree();
+  expect(useUi.getState().active).toBe(db);
+  fireEvent.keyDown(window, { key: "w", ...pickMod });
+  expect(st().sessions[db]).toBeUndefined();
+  expect(leaves(useSplit.getState().tree as never)).toEqual([mine, api]);
+  // Focus moves to a neighbouring pane, never to Hosts: the rest of the view stays on screen and lit.
+  expect([mine, api]).toContain(useUi.getState().active);
+  expect(panel(mine)).toBeVisible();
+  expect(panel(api)).toBeVisible();
+  expect(tab(/mine/).parentElement).toHaveAttribute("data-lit");
+  expect(unmounts).toHaveBeenCalledTimes(1);
+});
+
+it("split_refused_past_four_on_every_path_with_the_reason", async () => {
+  const b4 = openUp("h4", "box4");
+  await renderLoaded();
+  for (const n of [/team-db/, /mine/, /team-api/, /box4/]) fireEvent.click(tab(n), pickMod);
+  // Picked and full: splitting a picked tab before Open would make five.
+  expect(splitPane(db, "row")).toBe("");
+  await userEvent.click(screen.getByRole("button", { name: "Grid" }));
+  expect(leaves(useSplit.getState().tree as never)).toEqual([db, mine, api, b4]);
+  const before = Object.keys(st().sessions).length;
+  expect(splitPane(db, "row")).toBe("");
+  expect(Object.keys(st().sessions)).toHaveLength(before);
+  const split = listCommands().find((c) => c.id === "pane.split.right");
+  expect(split?.disabled?.()).toBe(true);
+  expect(split?.note?.()).toBe("Up to 4 sessions in one view.");
+  fireEvent.contextMenu(tab(/team-db/));
+  const item = await screen.findByRole("menuitem", { name: "Split right" });
+  expect(item).toHaveAttribute("aria-disabled", "true");
+  expect(item).toHaveAccessibleDescription("Up to 4 sessions in one view.");
+});
+
+it("a_view_pane_shows_its_terminals_even_with_a_maximized_side_view", async () => {
+  await renderLoaded();
+  useSidePane.setState({
+    tabs: { [db]: { open: true, width: 640, regions: [{ viewId: FILES_VIEW, size: 100 }], max: FILES_VIEW } },
+  });
+  await openThree();
+  const panes = panel(db).querySelector(".panes") as HTMLElement;
+  expect(panes).not.toHaveAttribute("hidden");
+  // Files and the rail don't show in a view pane: greyed with the reason, and the keys say so.
+  const files = listCommands().find((c) => c.id === "files.browse");
+  expect(files?.disabled?.()).toBe(true);
+  expect(files?.note?.()).toBe("Files open in the tab, not in a split view.");
+  const rail = listCommands().find((c) => c.id === "rail.toggle");
+  expect(rail?.disabled?.()).toBe(true);
+  expect(rail?.note?.()).toBe("The rail doesn't show in a split view.");
+  expect(screen.getByRole("button", { name: "Rail" })).toBeDisabled();
+  const railWas = useUi.getState().railOpen;
+  fireEvent.keyDown(window, IS_MAC ? { key: "i", metaKey: true } : { key: "i", ctrlKey: true, altKey: true });
+  expect(useUi.getState().railOpen).toBe(railWas);
+  await waitFor(() =>
+    expect(document.querySelector(".split-status")).toHaveTextContent("The rail doesn't show in a split view."),
+  );
+  expect(document.querySelector(".split-status")).toHaveAttribute("role", "status");
+});
+
+it("pick_for_split_view_from_the_tab_menu_and_the_palette", async () => {
+  await renderLoaded();
+  fireEvent.contextMenu(tab(/mine/));
+  await userEvent.click(await screen.findByRole("menuitem", { name: /Pick for split view/ }));
+  expect(useSplit.getState().picked).toEqual([mine]);
+  const pick = listCommands().find((c) => c.id === "split.pick");
+  expect(pick?.shortcut).toBe("Ctrl+Space");
+  act(() => useUi.setState({ active: db }));
+  await act(async () => void (await pick?.run()));
+  expect(useSplit.getState().picked).toEqual([mine, db]);
+  fireEvent.contextMenu(tab(/mine/));
+  expect(await screen.findByRole("menuitem", { name: /Unpick from split view/ })).toBeInTheDocument();
+});
+
+it("the tray counts sessions, so a split tab counts its panes", async () => {
+  st().open({ hostId: "h2" }, "team-db 2", db);
+  await renderLoaded();
+  fireEvent.click(tab(/team-db/), pickMod);
+  expect(screen.getByRole("region", { name: "Split the screen" })).toHaveTextContent("2 picked, up to 4");
+});
+
+it("a pane header dragged onto another tab's view pane is no drop target", async () => {
+  const two = st().open({ hostId: "h2" }, "team-db 2", db);
+  splitPaneState(db, two);
+  await renderLoaded();
+  fireEvent.click(tab(/team-db/), pickMod);
+  fireEvent.click(tab(/mine/), pickMod);
+  await userEvent.click(screen.getByRole("button", { name: "Side by side" }));
+  const grip = document.querySelector(`[data-pane="${two}"] .pane-grip`) as HTMLElement;
+  const dt = transfer();
+  fireEvent.dragStart(grip, { dataTransfer: dt });
+  dt.types = ["application/x-hopkeel-pane"];
+  const target = document.querySelector(`[data-pane="${mine}"]`) as HTMLElement;
+  // Not prevented: the browser shows "no drop" instead of feedback for a move that would do nothing.
+  expect(fireEvent.dragOver(target, { dataTransfer: dt })).toBe(true);
+  // Its own tab's pane still takes it.
+  expect(fireEvent.dragOver(document.querySelector(`[data-pane="${db}"]`) as HTMLElement, { dataTransfer: dt })).toBe(
+    false,
+  );
 });

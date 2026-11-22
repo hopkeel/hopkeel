@@ -5,7 +5,8 @@ import { useHosts } from "../../state/hosts";
 import { copyCode } from "../totp/useTotpCode";
 import { openLocal } from "../local/local";
 import { hasTab, isTabPinned, useSessions } from "../../state/sessions";
-import { focusPane, focusedOf, leaves, routePaneOf, splitPane, usePanes } from "../panes/panes";
+import { focusPane, focusedOf, leaves, routePaneOf, splitPane, splitRefusal, usePanes } from "../panes/panes";
+import { FILES_NOTE, PICK_KEY, RAIL_NOTE, togglePick, viewShown } from "../split/split";
 import { useSnippets } from "../../state/snippets";
 import { useTunnels } from "../tunnels/store";
 import { openRunDialog, useRuns } from "../snippets/runs";
@@ -170,6 +171,8 @@ registerCommand({
       identities: [],
       keys: [],
       vault: null,
+      // The next restore must use this unlock's list, never the one from before the lock.
+      vaults: [],
       // Nothing shows behind the unlock screen; the last vault comes back after unlock (owner R4).
       navVault: null,
       loadErrors: [],
@@ -255,6 +258,9 @@ registerCommand({
   title: "Toggle rail",
   keywords: ["sidebar", "info", "host"],
   shortcut: keyOf("Toggle rail"),
+  // A split view's panes have no rail: the key says why (App), the palette greys it.
+  disabled: viewShown,
+  note: () => (viewShown() ? RAIL_NOTE : undefined),
   run: toggleRail,
 });
 registerCommand({
@@ -320,10 +326,11 @@ registerCommand({
   shortcut: keyOf("Browse files for this host"),
   disabled: () => {
     const t = browseTarget();
-    return !t || t.kind === "down";
+    return !t || t.kind === "down" || viewShown();
   },
   note: () => {
     const t = browseTarget();
+    if (viewShown()) return FILES_NOTE;
     if (!t) return "Open or select a host first";
     if (t.kind === "down") return "Connect to this host first";
     return t.kind === "host" ? t.host.label : t.title;
@@ -352,12 +359,30 @@ for (const [dir, side] of [
     id: `pane.split.${side}`,
     title: `Split ${side}`,
     keywords: ["pane", "split", "terminal"],
-    disabled: () => !activeTab(),
+    disabled: () => {
+      const tab = activeTab();
+      return !tab || !!splitRefusal(tab);
+    },
+    note: () => {
+      const tab = activeTab();
+      return (tab && splitRefusal(tab)) || undefined;
+    },
     run: () => {
       const tab = activeTab();
       if (tab) splitPane(tab, dir);
     },
   });
+registerCommand({
+  id: "split.pick",
+  title: "Pick or unpick this tab for split view",
+  keywords: ["split", "view", "screen", "panes", "vaults", "layout", "select"],
+  shortcut: PICK_KEY,
+  disabled: () => !activeTab(),
+  run: () => {
+    const tab = activeTab();
+    if (tab) togglePick(tab);
+  },
+});
 registerCommand({
   id: "pane.broadcast",
   title: "Broadcast…",

@@ -8,6 +8,9 @@ import { ItemMenu, useItemMenu } from "../../app/ItemMenu";
 
 /** Drag payload: the dragged pane's session id. */
 export const PANE_MIME = "application/x-hopkeel-pane";
+/** The tab whose pane header is being dragged: a split view shows other tabs' panes too, and a pane only moves
+ * within its own tab. */
+let draggingIn: string | null = null;
 
 type Props = {
   tabId: string;
@@ -23,7 +26,7 @@ type Props = {
 export function Pane({ tabId, sessionId, style, split, focused, broadcast }: Props) {
   const title = useSessions((s) => s.sessions[sessionId]?.title ?? "");
   const [drop, setDrop] = useState<Edge | null>(null);
-  const isPane = (e: DragEvent) => e.dataTransfer.types.includes(PANE_MIME);
+  const isPane = (e: DragEvent) => e.dataTransfer.types.includes(PANE_MIME) && draggingIn === tabId;
   const edge = (e: DragEvent) => edgeAt(e.currentTarget.getBoundingClientRect(), e.clientX, e.clientY);
   return (
     // oxlint-disable-next-line jsx-a11y/no-noninteractive-element-interactions -- focus tracking and drop feedback only; the header's Move menu is the keyboard path
@@ -85,9 +88,11 @@ function PaneHead({ tabId, sessionId, title }: { tabId: string; sessionId: strin
         draggable
         title="Drag onto another pane's edge to move this pane"
         onDragStart={(e) => {
+          draggingIn = tabId;
           e.dataTransfer.setData(PANE_MIME, sessionId);
           e.dataTransfer.effectAllowed = "move";
         }}
+        onDragEnd={() => void (draggingIn = null)}
       >
         {title}
       </span>
