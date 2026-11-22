@@ -483,6 +483,7 @@ pub(crate) mod tests {
             terminal: None,
             detect_os: None,
             agent_forward: None,
+            startup_seen: None,
         }
     }
 

@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
 import { useSnippets } from "../../state/snippets";
 import type { Level } from "./common";
-import { RunOnConnectRow, inheritedSnippet } from "./RunOnConnectRow";
+import { RunOnConnectRow, inheritedSnippet, seenHash } from "./RunOnConnectRow";
 
 const level = (path: string[], s: Partial<Level["s"]>): Level => ({ path, s: s as Level["s"] });
 const chain = [level([], {}), level(["gpu"], { startup_snippet: "s1" })];
@@ -56,6 +56,11 @@ it("Run on connect: shows the inherited snippet, offers None and this vault's sn
   expect(onChange).toHaveBeenLastCalledWith({ startup_snippet: "s2", no_startup_snippet: false });
   await userEvent.selectOptions(select, "Inherit: Load GPU env (from gpu)");
   expect(onChange).toHaveBeenLastCalledWith({ startup_snippet: null, no_startup_snippet: false });
+});
+
+it("the seen hash is the backend's: SHA-256 of the snippet id and body", async () => {
+  // Same constant as run_on_connect.rs `seen_hash_matches_the_ui`.
+  expect(await seenHash("s1", "echo hi\n")).toBe("5b4a9f819ca29842de72f05971dfd09f93cd3c36c77a0ad4a3eac084871c616e");
 });
 
 it("a chosen snippet shows its body under the row before saving, invisible characters made visible", () => {

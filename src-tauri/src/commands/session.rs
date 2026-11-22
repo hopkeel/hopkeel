@@ -1416,6 +1416,7 @@ pub(crate) mod tests {
                 terminal: None,
                 detect_os: None,
                 agent_forward: None,
+                startup_seen: None,
             })
             .unwrap();
         let auto = Arc::new(AutoAnswer {
@@ -1816,6 +1817,7 @@ pub(crate) mod tests {
             terminal: None,
             detect_os: None,
             agent_forward: None,
+            startup_seen: None,
         };
         let host = s.save_host(form.clone()).unwrap();
         let auto = Arc::new(AutoAnswer {
@@ -1941,6 +1943,7 @@ pub(crate) mod tests {
                 terminal: None,
                 detect_os: None,
                 agent_forward: None,
+                startup_seen: None,
             })
             .unwrap();
         let auto = Arc::new(AutoAnswer {
@@ -2251,6 +2254,7 @@ pub(crate) mod tests {
             terminal,
             detect_os: None,
             agent_forward: None,
+            startup_seen: None,
         }
     }
 
@@ -2270,6 +2274,7 @@ pub(crate) mod tests {
                 terminal: Some(terminal),
                 detect_os: None,
                 agent_forward: None,
+                startup_seen: None,
             },
         )
         .unwrap();
@@ -2860,6 +2865,7 @@ pub(crate) mod tests {
             terminal: None,
             detect_os: None,
             agent_forward: None,
+            startup_seen: None,
         })
         .unwrap()
     }

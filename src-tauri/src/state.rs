@@ -754,6 +754,7 @@ mod tests {
             proxy: None,
             no_proxy: false,
             no_startup_snippet: false,
+            startup_seen: None,
         }
     }
 

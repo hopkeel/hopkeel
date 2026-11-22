@@ -938,6 +938,8 @@ export type FolderSettingsForm = {
 	no_proxy: boolean,
 	/**  Run on connect: None; stops startup-snippet inheritance. Excludes `startup_snippet`. */
 	no_startup_snippet?: boolean,
+	/**  As `HostForm::startup_seen`. */
+	startup_seen?: string | null,
 };
 
 export type HeadDto = {
@@ -978,6 +980,11 @@ export type HostForm = {
 	no_proxy: boolean,
 	/**  Run on connect: None; stops startup-snippet inheritance. Excludes `startup_snippet`. */
 	no_startup_snippet?: boolean,
+	/**
+	 *  The snippet the editor showed for `startup_snippet` (`seen_hash` of its id and body): a
+	 *  save approves it on this device only while the stored body still matches.
+	 */
+	startup_seen?: string | null,
 };
 
 export type HostKeyChoice = "AcceptAndSave" | "AcceptOnce" | "Reject";

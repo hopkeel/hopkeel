@@ -9,6 +9,19 @@ export type RunOnConnect = { startup_snippet: string | null; no_startup_snippet?
 
 const NONE = "none";
 
+/** What the editor showed of a snippet, as the backend's `seen_hash`: SHA-256 (hex) of its id, a newline and its body. A
+ * save approves the pointer on this device only while the stored body still matches (Task 20 tiny round). */
+export async function seenHash(id: string, body: string): Promise<string> {
+  const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`${id}\n${body}`)));
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The `startup_seen` a save sends: the hash of the chosen snippet as this editor shows it (none when none is chosen). */
+export async function startupSeen(value: RunOnConnect): Promise<string | null> {
+  const s = value.startup_snippet ? useSnippets.getState().snippets.find((x) => x.id === value.startup_snippet) : null;
+  return s ? seenHash(s.id, s.body) : null;
+}
+
 /** Like core: the nearest folder setting a snippet or None decides; value null means None. */
 export function inheritedSnippet(chain: Level[]): Inherited<string | null> {
   for (const l of [...chain].reverse()) {

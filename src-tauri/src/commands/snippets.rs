@@ -201,6 +201,7 @@ mod tests {
                 terminal: None,
                 detect_os: None,
                 agent_forward: None,
+                startup_seen: None,
             })
             .unwrap();
         let e = s.delete_snippet(id.clone()).unwrap_err();

@@ -31,7 +31,7 @@ import {
   useEditorDirty,
 } from "./common";
 import { ProxyRow, inheritedProxy } from "./ProxyRow";
-import { RunOnConnectRow } from "./RunOnConnectRow";
+import { RunOnConnectRow, startupSeen } from "./RunOnConnectRow";
 import { HostTunnels } from "../tunnels/HostTunnels";
 import { EnvSection } from "./env/EnvSection";
 import { RouteSection } from "./RouteSection";
@@ -169,6 +169,8 @@ export function HostEditor({
       env: vars.env,
       jump: f.jump && same(f.jump, inhJump?.value ?? []) ? null : f.jump,
       terminal: f.terminal && same(f.terminal, inhTerm?.value ?? EMPTY_TERM) ? null : f.terminal,
+      // The Run on connect body this editor showed: approved only while it is still the stored one.
+      startup_seen: await startupSeen(f),
     };
     // A sealed value or proxy password into a team vault: the first-secret confirm first (owner R2 F5).
     const into = form.vault_id;

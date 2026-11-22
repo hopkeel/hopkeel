@@ -659,6 +659,10 @@ pub struct HostForm {
     /// Run on connect: None; stops startup-snippet inheritance. Excludes `startup_snippet`.
     #[serde(default)]
     pub no_startup_snippet: bool,
+    /// The snippet the editor showed for `startup_snippet` (`seen_hash` of its id and body): a
+    /// save approves it on this device only while the stored body still matches.
+    #[serde(default)]
+    pub startup_seen: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, Type)]
@@ -679,6 +683,9 @@ pub struct FolderSettingsForm {
     /// Run on connect: None; stops startup-snippet inheritance. Excludes `startup_snippet`.
     #[serde(default)]
     pub no_startup_snippet: bool,
+    /// As `HostForm::startup_seen`.
+    #[serde(default)]
+    pub startup_seen: Option<String>,
 }
 
 /// "Ask each time" in the editor is `keyboard_interactive`.
@@ -992,6 +999,7 @@ impl AppState {
                 proxy: h.proxy.as_ref().map(ProxyForm::load),
                 no_proxy: h.no_proxy,
                 no_startup_snippet: h.no_startup_snippet,
+                startup_seen: None,
             })
         })
     }
@@ -1033,8 +1041,14 @@ impl AppState {
             // something new (approved here); a rename with it unchanged sets nothing.
             let run_before =
                 old.and_then(|_| super::run_on_connect::before(u.vaults.vault(vid).ok()?, id));
-            let sets =
-                startup_snippet.is_some() && startup_snippet != old.and_then(|h| h.startup_snippet);
+            // A new pointer, whose body the editor showed as it is stored now (else it is saved but
+            // not approved: the next connect asks).
+            let sets = startup_snippet.is_some_and(|sid| {
+                Some(sid) != old.and_then(|h| h.startup_snippet)
+                    && u.vaults.vault(vid).is_ok_and(|v| {
+                        super::run_on_connect::seen_matches(v, sid, form.startup_seen.as_deref())
+                    })
+            });
             // The form never carries the one-time-code config; it has its own commands.
             let totp = old.and_then(|h| h.totp.clone());
             let old_proxy = old.and_then(|h| h.proxy.clone());
@@ -1448,6 +1462,7 @@ impl AppState {
                 proxy: s.proxy.as_ref().map(ProxyForm::load),
                 no_proxy: s.no_proxy,
                 no_startup_snippet: s.no_startup_snippet,
+                startup_seen: None,
             })
         })
     }
@@ -1460,17 +1475,7 @@ impl AppState {
     ) -> Result<()> {
         let vid = parse_id(&vault_id)?;
         let path = folder(path)?;
-        let before = self
-            .with(|u| {
-                Ok(u.vaults
-                    .vault(vid)?
-                    .folder_settings(&path)
-                    .and_then(|s| s.startup_snippet))
-            })
-            .ok()
-            .flatten();
-        let sets = form.startup_snippet.is_some()
-            && opt_id(form.startup_snippet.clone()).ok().flatten() != before;
+        let seen = form.startup_seen.clone();
         let identity = opt_id(form.identity)?;
         if identity.is_some() && form.no_identity {
             return Err(AppError::invalid("choose an identity or none, not both"));
@@ -1484,6 +1489,12 @@ impl AppState {
             let v = u.vaults.vault(vid)?;
             check_refs(v, identity, &jump, startup_snippet)?;
             let old = v.folder_settings(&path);
+            // Under this lock: the form sets a new pointer, and the body it showed is the one
+            // stored now (a teammate's change synced in meanwhile is saved, not approved).
+            let sets = startup_snippet.is_some_and(|sid| {
+                Some(sid) != old.and_then(|s| s.startup_snippet)
+                    && super::run_on_connect::seen_matches(v, sid, seen.as_deref())
+            });
             let totp = old.and_then(|s| s.totp.clone());
             let old_proxy = old.and_then(|s| s.proxy.clone());
             let old_env = old.and_then(|s| s.env.clone());
@@ -2893,6 +2904,7 @@ mod tests {
             proxy: None,
             no_proxy: false,
             no_startup_snippet: false,
+            startup_seen: None,
         }
     }
 
