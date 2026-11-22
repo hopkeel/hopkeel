@@ -284,9 +284,9 @@ export function Confirm({
 }
 
 /** Why a create is disabled (A-08): shown beside the button, and as its tooltip. */
-export function BlockedHint({ reason }: Readonly<{ reason: string | null }>) {
+export function BlockedHint({ reason, id }: Readonly<{ reason: string | null; id?: string }>) {
   return reason ? (
-    <span className="hint dim small" role="note">
+    <span id={id} className="hint dim small" role="note">
       {reason}
     </span>
   ) : null;

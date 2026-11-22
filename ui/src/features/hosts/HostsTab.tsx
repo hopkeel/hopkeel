@@ -4,6 +4,7 @@ import { commands, type HostSummary, type ViewForm } from "../../bindings";
 import {
   bulk,
   createVaultId,
+  deleteBlock,
   inVault,
   mutate,
   personalVaultId,
@@ -339,10 +340,24 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
         ? { hosts: [], folders: [path] }
         : null;
   useClipActions(clip, marked, path);
+  // The admin-only rule: a member deletes no host or folder holding a key or password (greyed, Del included).
+  const hostsBlock = (ids: readonly string[]) =>
+    deleteBlock(
+      vaults,
+      hosts.filter((h) => ids.includes(h.id)),
+    );
+  const folderBlock = (folder: string[], v?: string) =>
+    deleteBlock(
+      vaults,
+      hosts.filter((h) => inVault(h, v, teams) && within(h.folder, folder)),
+    );
   const folderActs: Omit<FolderActions, "onRename"> = {
     onNewFolder: (parent, v) => setDlg({ k: "newfolder", parent, vault: v }),
     onSettings: (folder, v) => requestEditor({ kind: "folder", folder, vaultId: v }),
-    onDelete: (folder, v) => setDlg({ k: "delfolder", path: folder, vault: v }),
+    onDelete: (folder, v) => {
+      if (!folderBlock(folder, v)) setDlg({ k: "delfolder", path: folder, vault: v });
+    },
+    deleteBlock: folderBlock,
   };
   // The open folder's subfolders head the list (folders first, as a file manager), while no filter narrows it.
   const subs: SubFolders | undefined =
@@ -365,7 +380,9 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
               {
                 ...folderActs,
                 onRename: () => {},
-                onDelete: (folder, v) => setDlg({ k: "delfolder", path: folder, vault: v, fromList: true }),
+                onDelete: (folder, v) => {
+                  if (!folderBlock(folder, v)) setDlg({ k: "delfolder", path: folder, vault: v, fromList: true });
+                },
               },
               clip,
               curVault,
@@ -510,7 +527,9 @@ export function HostsTab({ onOpenTool }: { onOpenTool: (id: string) => void }) {
           }
           onAddTag={(ids) => setDlg({ k: "tag", ids })}
           onExport={(ids) => setDlg({ k: "export", ids })}
-          onDelete={(ids) => setDlg({ k: "delete", ids })}
+          onDelete={(ids) => {
+            if (!hostsBlock(ids)) setDlg({ k: "delete", ids });
+          }}
         />
         <p className="hint dim small">
           Double-click or Enter to connect · drag rows onto a folder to move them · right-click or ⋯ for more

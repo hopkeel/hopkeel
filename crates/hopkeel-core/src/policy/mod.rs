@@ -23,8 +23,10 @@ pub const MEMBERS_DIR: &str = ".hopkeel/members";
 pub const ACCESS_FILE: &str = ".hopkeel/access.toml";
 /// The vault's team rules (admins only), read into [`Policy`].
 pub const RULES_FILE: &str = ".hopkeel/rules.toml";
-/// Why a member may not add a key or password while the admin-only rule is on (UI and core).
-pub const ADMIN_ONLY_SECRETS: &str = "Only admins can add keys and passwords in this vault.";
+/// Why a member may not add, change or remove a key or password while the admin-only rule is on
+/// (UI and core).
+pub const ADMIN_ONLY_SECRETS: &str =
+    "Only admins can add, change or remove keys and passwords in this vault.";
 
 /// A vault's files at one point: a change, or the working tree. Paths are vault-relative and
 /// `/`-separated.

@@ -165,16 +165,28 @@ export function useCreateTarget(follow = false): { id: string | null; block: str
   return { id: target, block: blockFor(target) };
 }
 
-/** Why a member may not add a key or password to a vault (core refuses with the same words). */
-export const ADMIN_ONLY_SECRETS = "Only admins can add keys and passwords in this vault.";
+/** Why a member may not add, change or remove a key or password in a vault (core refuses with the same words). */
+export const ADMIN_ONLY_SECRETS = "Only admins can add, change or remove keys and passwords in this vault.";
 
-/** Why a key or password can't be added to vault `id` by this person (owner R2 I2), null when it can. */
+/** Why this person can't add, change or remove a key or password in vault `id` (the admin-only rule), null when
+ * they can. */
+export function secretBlock(vaults: readonly VaultSummaryDto[], id: string | null | undefined): string | null {
+  const v = vaults.find((x) => x.id === id);
+  return v?.admin_only_secrets && v.role !== "admin" && v.role !== "owner" ? ADMIN_ONLY_SECRETS : null;
+}
+
+/** [`secretBlock`] for vault `id`, as a hook (owner R2 I2; every credential since 2026-11-22). */
 export function useSecretBlock(id: string | null | undefined): string | null {
-  const held = useHosts((s) => {
-    const v = s.vaults.find((x) => x.id === id);
-    return !!v?.admin_only_secrets && v.role !== "admin" && v.role !== "owner";
-  });
-  return held ? ADMIN_ONLY_SECRETS : null;
+  return useHosts((s) => secretBlock(s.vaults, id));
+}
+
+/** Why deleting `hosts` is held back: one holds a key or password that deleting it would remove. */
+export function deleteBlock(vaults: readonly VaultSummaryDto[], hosts: readonly HostSummary[]): string | null {
+  for (const h of hosts) {
+    const why = h.holds_secrets ? secretBlock(vaults, h.vault_id) : null;
+    if (why) return why;
+  }
+  return null;
 }
 
 /** Why a create into vault `id` cannot go ahead now (null: it can), as a hook for a target that is not the open one. */

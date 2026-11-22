@@ -25,6 +25,7 @@ vi.mock("../../bindings", () => ({
   },
 }));
 import { commands } from "../../bindings";
+import { useHosts } from "../../state/hosts";
 import { IdentityEditor } from "./IdentityEditor";
 
 it("IdentityEditor never renders password value", async () => {
@@ -62,4 +63,22 @@ it("IdentityEditor saves the none type with no secret fields", async () => {
       null,
     ),
   );
+});
+
+it("a member can't change a password or make a key when only admins change keys and passwords", async () => {
+  useHosts.setState({
+    vaults: [
+      { id: "t1", name: "ARIA Team Vault", role: "member", read_only: false, admin_only_secrets: true },
+    ] as never,
+    identities: [{ id: "i1", label: "db", username: "root", auth_type: "password", vault_id: "t1" }],
+  });
+  render(<IdentityEditor target={{ id: "i1" }} onClose={() => {}} onSaved={() => {}} />);
+  const pw = await screen.findByLabelText(/new password/i);
+  expect(pw).toBeDisabled();
+  expect(pw).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
+  await userEvent.click(screen.getByRole("radio", { name: /^SSH key/ }));
+  expect(screen.getByRole("radio", { name: "Generate new" })).toBeDisabled();
+  expect(screen.getByRole("radio", { name: "Import file or paste" })).toBeDisabled();
+  expect(screen.getByRole("radio", { name: "Use a saved key" })).toBeEnabled();
+  useHosts.setState({ vaults: [], identities: [] });
 });

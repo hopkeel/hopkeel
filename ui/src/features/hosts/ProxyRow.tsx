@@ -1,5 +1,6 @@
+import { useId } from "react";
 import { type ProxyForm, type ProxyType } from "../../bindings";
-import { InheritRow, levelName, type Inherited, type Level } from "./common";
+import { BlockedHint, InheritRow, levelName, type Inherited, type Level } from "./common";
 
 /** The proxy fields of a host or folder form. */
 export type ProxyFields = { proxy: ProxyForm | null; no_proxy: boolean };
@@ -26,11 +27,15 @@ export function ProxyRow({
   value,
   inherited,
   onChange,
+  secretWhy = null,
 }: Readonly<{
   value: ProxyFields;
   inherited: Inherited<ProxyForm | null>;
   onChange: (v: ProxyFields) => void;
+  /** Why the password can't be set or removed here (the admin-only rule), null when it can. */
+  secretWhy?: string | null;
 }>) {
+  const whyId = useId();
   const { proxy, no_proxy } = value;
   const choice = no_proxy ? NONE : (proxy?.kind ?? "");
   const inh = inherited && { value: inherited.value ? proxyText(inherited.value) : "Direct", from: inherited.from };
@@ -95,16 +100,24 @@ export function ProxyRow({
               type="password"
               autoComplete="new-password"
               value={proxy.password ?? ""}
-              disabled={!proxy.username}
+              disabled={!proxy.username || !!secretWhy}
+              aria-describedby={secretWhy ? whyId : undefined}
               placeholder={proxy.has_password ? "Stored — leave blank to keep" : ""}
               onChange={(e) => patch({ password: e.target.value || null })}
             />
           </label>
           {proxy.has_password && (
-            <button type="button" className="link-btn" onClick={() => patch({ has_password: false, password: null })}>
+            <button
+              type="button"
+              className="link-btn"
+              disabled={!!secretWhy}
+              aria-describedby={secretWhy ? whyId : undefined}
+              onClick={() => patch({ has_password: false, password: null })}
+            >
               Remove stored password
             </button>
           )}
+          <BlockedHint id={whyId} reason={secretWhy} />
         </div>
       )}
     </InheritRow>

@@ -481,6 +481,7 @@ impl Vault {
             &before,
             tree,
             &creator_of_secret,
+            &|a, b| crate::crypto::secrets::same_value(signer.age_identity(), Some(a), Some(b)),
         )
     }
 

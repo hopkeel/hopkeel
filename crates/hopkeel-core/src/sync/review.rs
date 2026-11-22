@@ -19,11 +19,16 @@ use crate::{CoreError, Result};
 /// history was rewritten (the round reports that). A change holding a file too large for a vault
 /// is listed unread (`TooLarge`), as the round reports it, and nothing after it is judged.
 pub fn pending(v: &Vault, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>> {
-    pending_in(v.repo()?, trust)
+    pending_in(v.repo()?, trust, v.opener())
 }
 
 /// [`pending`] over a vault's repo, for readers outside the vault (a read-only open).
-pub fn pending_in(store: &dyn VaultStore, trust: &TrustState) -> Result<Vec<(ChangeId, Reason)>> {
+/// `opener`: this device's age identity (see [`crate::verify::verify_change`]).
+pub fn pending_in(
+    store: &dyn VaultStore,
+    trust: &TrustState,
+    opener: Option<&age::x25519::Identity>,
+) -> Result<Vec<(ChangeId, Reason)>> {
     let Some(tip) = store.get_ref(INCOMING)? else {
         return Ok(vec![]);
     };
@@ -35,7 +40,7 @@ pub fn pending_in(store: &dyn VaultStore, trust: &TrustState) -> Result<Vec<(Cha
     if let Some((c, path)) = too_large_in(store, trust)? {
         return Ok(vec![(c, Reason::TooLarge { path })]);
     }
-    let a = advance(store, &mut trust.clone(), &tip)?;
+    let a = advance(store, &mut trust.clone(), &tip, opener)?;
     Ok(if a.rewritten { vec![] } else { a.unverified })
 }
 
@@ -186,14 +191,14 @@ pub fn endorse_check(
     }
     let e = v.endorse_manifest(u, signer, &endorse_summary(u))?;
     let tips: Vec<ChangeId> = [head.clone(), tip.clone()].into_iter().flatten().collect();
-    if let Some(r) = endorse_refusal(store, trust, u, &e, &tips)? {
+    if let Some(r) = endorse_refusal(store, trust, u, &e, &tips, signer.age_identity())? {
         return Ok(Some(r));
     }
     let mut t = trust.clone();
     accept(&mut t, u);
     let reached = match tip {
         Some(tip) => {
-            let a = advance(store, &mut t, &tip)?;
+            let a = advance(store, &mut t, &tip, signer.age_identity())?;
             match a.new_head {
                 Some(h) if !a.rewritten => store.is_ancestor(u, &h)?,
                 _ => false,

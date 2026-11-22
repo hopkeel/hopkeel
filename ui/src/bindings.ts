@@ -1027,6 +1027,12 @@ export type HostSummary = {
 	unverified_change: string | null,
 	/**  How many waiting changes touch it (the route card's "1 unverified change waiting"). */
 	unverified_waiting: number,
+	/**
+	 *  The host holds a sealed value of its own (one-time-code key, proxy password, sealed
+	 *  variable): deleting it removes one, which the admin-only rule keeps from members. Always
+	 *  sent; optional in the bindings only so lists built without it (tests) stay valid.
+	 */
+	holds_secrets?: boolean,
 };
 
 /**
@@ -2115,7 +2121,10 @@ export type VaultSummaryDto = {
 	read_only_reason?: ReadOnlyReason | null,
 	/**  This device's changes waiting in Ready to send (owner R2): never pushed until sent. */
 	ready_to_send: number,
-	/**  "Only admins can add keys and passwords" is on (at the trusted head or here). */
+	/**
+	 *  "Only admins can add, change or remove keys and passwords" is on (at the trusted head or
+	 *  here).
+	 */
 	admin_only_secrets: boolean,
 	/**
 	 *  Syncs over https through the system git credential helper, which background rounds can't

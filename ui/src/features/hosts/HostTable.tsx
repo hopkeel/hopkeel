@@ -5,7 +5,7 @@ import { copyText } from "../../app/clipboard";
 import { ItemMenu, useItemMenu, type MenuItem } from "../../app/ItemMenu";
 import { OS_DROP_ATTR } from "../../app/platform";
 import { STATUS_LABEL } from "../../app/tabInfo";
-import { useHosts } from "../../state/hosts";
+import { deleteBlock, useHosts } from "../../state/hosts";
 import { browseFiles } from "../files/register";
 import { LocalRow } from "../local/LocalRow";
 import { useOsCache } from "../os/osCache";
@@ -79,6 +79,7 @@ const NONE: ReadonlySet<string> = new Set();
 
 export function HostTable(p: Props) {
   const { hosts, view, connected, connecting = NONE, onSelectionChange } = p;
+  const vaults = useHosts((s) => s.vaults);
   const osCache = useOsCache((s) => s.entries);
   const running = useTunnels(useShallow((s) => runningByHost(s.rows)));
   const byVault = useConflicts((s) => s.byVault);
@@ -349,6 +350,11 @@ export function HostTable(p: Props) {
         keys: "Delete",
         danger: true,
         sep: true,
+        disabled:
+          deleteBlock(
+            vaults,
+            hosts.filter((x) => picked(h.id).includes(x.id)),
+          ) ?? undefined,
         onClick: () => p.onDelete(picked(h.id)),
       },
     ];

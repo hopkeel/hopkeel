@@ -308,3 +308,38 @@ it("a sealed value saved into a team vault asks the first-secret confirm, naming
   await vi.waitFor(() => expect(commands.saveHost).toHaveBeenCalled());
   expect(commands.firstSecretDone).toHaveBeenCalledWith("t1");
 });
+
+it("a member's secret fields are greyed with the reason when only admins change keys and passwords", async () => {
+  const base = await commands.getHost("h1");
+  vi.mocked(commands.getHost).mockResolvedValueOnce({
+    ...base,
+    vault_id: "t1",
+    proxy: { kind: "socks5", host: "gw", port: 1080, username: "me", password: null, has_password: true },
+    env: {
+      API_TOKEN: { value: null, sealed: true, keep: "s1", unseal: false },
+      REGION: { value: "eu", sealed: false, keep: null, unseal: false },
+    },
+  });
+  await open();
+  useHosts.setState({
+    vaults: [
+      { id: "t1", name: "ARIA Team Vault", role: "member", read_only: false, admin_only_secrets: true },
+    ] as never,
+  });
+  const pw = await screen.findByLabelText("Proxy password");
+  expect(pw).toBeDisabled();
+  expect(pw).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
+  expect(screen.getByRole("button", { name: "Remove stored password" })).toBeDisabled();
+  // A sealed value can't be replaced, unsealed or removed; a plain one can't be sealed. Plain edits stay open.
+  expect(screen.getByLabelText("Value of API_TOKEN, sealed")).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Unseal API_TOKEN" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Remove API_TOKEN" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Seal REGION" })).toBeDisabled();
+  expect(screen.getByRole("textbox", { name: "Value of REGION" })).toBeEnabled();
+  expect(screen.getByLabelText("Proxy host")).toBeEnabled();
+  // An admin is not held back.
+  useHosts.setState({
+    vaults: [{ id: "t1", name: "ARIA Team Vault", role: "admin", read_only: false, admin_only_secrets: true }] as never,
+  });
+  await vi.waitFor(() => expect(screen.getByLabelText("Proxy password")).toBeEnabled());
+});

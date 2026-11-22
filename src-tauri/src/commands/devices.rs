@@ -1452,7 +1452,9 @@ impl AppState {
             })?;
             let mut trust =
                 invite::pin_trust(vault, &fu, &anchor).map_err(|e| pin_failed(e.into()))?;
-            let out = engine::checkout_trusted(&mut *store, &mut trust)?;
+            // The personal vault: no rules (`rules.toml` is team-only), so nothing is compared
+            // (here and in the reverse check below).
+            let out = engine::checkout_trusted(&mut *store, &mut trust, None)?;
             let head = trust
                 .trusted_head
                 .clone()
@@ -1465,7 +1467,7 @@ impl AppState {
                 })?;
             // The reverse check: added by exactly the device the user confirmed.
             let (person, recovery) =
-                pairing::approved_in(&*store, vault, &head, me, &me_key, &approver)
+                pairing::approved_in(&*store, vault, &head, me, &me_key, &approver, None)
                     .map_err(|e| pin_failed(e.into()))?;
             Ok((trust, person, recovery))
         })

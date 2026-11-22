@@ -93,6 +93,31 @@ it("a one-time code key saved for a team vault's host asks the first-secret conf
   useHosts.setState({ hosts: [] });
 });
 
+it("a member's one-time code key can't be replaced, removed or pasted when only admins change keys and passwords", async () => {
+  const { useHosts } = await import("../../state/hosts");
+  useHosts.setState({
+    vault: { id: "p", name: "Personal" },
+    vaults: [
+      { id: "t1", name: "ARIA Team Vault", role: "member", read_only: false, admin_only_secrets: true },
+    ] as never,
+    hosts: [
+      { id: "h1", label: "db-5", folder: ["prod"], vault_id: "t1" },
+      { id: "h2", label: "db-6", folder: ["prod"], vault_id: "t1" },
+    ] as never,
+  });
+  totpCode.mockImplementation(async (t: TotpTarget) => (t.type === "Host" && t.value === "h1" ? code() : null));
+  render(<TotpField target={HOST} />);
+  const remove = await screen.findByRole("button", { name: "Remove one-time code" });
+  expect(remove).toBeDisabled();
+  expect(remove).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
+  expect(screen.getByRole("button", { name: "Replace…" })).toBeDisabled();
+  // Fill options change no sealed value: still the member's.
+  expect(screen.getByRole("switch", { name: "Fill in the code when the server asks" })).toBeEnabled();
+  render(<TotpField target={{ type: "Host", value: "h2" }} />);
+  expect(await screen.findByLabelText("Paste key or otpauth:// link")).toBeDisabled();
+  useHosts.setState({ hosts: [], vaults: [] });
+});
+
 it("the note sits behind an info button (tooltip), not under the field", async () => {
   totpCode.mockResolvedValue(null);
   render(<TotpField target={HOST} />);

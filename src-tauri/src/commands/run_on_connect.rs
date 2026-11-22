@@ -346,10 +346,10 @@ impl AppState {
     /// and the pointer have one confident setter who verifies; else None ("someone else"). Read
     /// outside the state lock, on a read-only open of the repo; blame is capped and cached.
     fn set_by(&self, x: &Source) -> Option<String> {
-        let (path, trust) = super::activity::snapshot(self, x.vault).ok()??;
+        let (path, trust, keys) = super::activity::snapshot(self, x.vault).ok()??;
         let st = hopkeel_core::store::open(&path).ok()?;
         let head = st.head().ok()??;
-        let view = TeamView::new(&*st, &trust);
+        let view = TeamView::new(&*st, &trust, Some(keys.device_identity()));
         // Not sent yet: this device's own commits sit above the trusted head (incoming changes are
         // reviewed before they apply); they are matched to it by their manifest.
         let unsent_own = |c: &ChangeId| {

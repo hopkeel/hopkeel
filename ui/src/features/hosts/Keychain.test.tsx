@@ -32,7 +32,7 @@ it("an identity's context menu offers Edit, which opens its editor (A-09)", asyn
   expect(useUi.getState().editor).toEqual({ kind: "identity", id: "i1" });
 });
 
-it("a member sees New key greyed with the reason when only admins add keys and passwords (owner R2 I2)", async () => {
+it("a member sees New key greyed with the reason when only admins add, change or remove keys and passwords (owner R2 I2)", async () => {
   const team = { id: "t1", name: "ARIA Team Vault", role: "member", read_only: false, admin_only_secrets: true };
   useHosts.setState({
     vault: { id: "p", name: "Personal" },
@@ -43,7 +43,9 @@ it("a member sees New key greyed with the reason when only admins add keys and p
   render(<Keychain />);
   await userEvent.click(screen.getByRole("tab", { name: /Keys/ }));
   expect(screen.getByRole("button", { name: "New key" })).toBeDisabled();
-  expect(screen.getByText("Only admins can add keys and passwords in this vault.")).toBeInTheDocument();
+  expect(
+    screen.getByText("Only admins can add, change or remove keys and passwords in this vault."),
+  ).toBeInTheDocument();
   // An admin is not held back.
   act(() =>
     useHosts.setState({
@@ -54,4 +56,37 @@ it("a member sees New key greyed with the reason when only admins add keys and p
     }),
   );
   expect(screen.getByRole("button", { name: "New key" })).toBeEnabled();
+});
+
+it("a member's key actions (rotate, passphrase, delete) are greyed with the reason when only admins change keys", async () => {
+  const team = { id: "t1", name: "ARIA Team Vault", role: "member", read_only: false, admin_only_secrets: true };
+  useHosts.setState({
+    vault: { id: "p", name: "Personal" },
+    vaults: [{ id: "p", name: "Personal", role: "owner" }, team] as never,
+    navVault: "t1",
+    identities: [],
+    keys: [
+      {
+        id: "k1",
+        label: "deploy",
+        key_type: "ssh-ed25519",
+        fingerprint: "SHA256:abc",
+        has_passphrase: true,
+        vault_id: "t1",
+        used_by: [],
+        hosts: 1,
+        created: "2026-11-01",
+      },
+    ],
+    refresh: async () => {},
+  });
+  render(<Keychain />);
+  await userEvent.click(screen.getByRole("tab", { name: /Keys/ }));
+  fireEvent.contextMenu(await screen.findByRole("row", { name: /deploy/ }));
+  const menu = await screen.findByRole("menu", { name: "Actions for key deploy" });
+  for (const name of ["Rotate…", "Change passphrase…", "Delete…"]) {
+    const item = within(menu).getByRole("menuitem", { name });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(item).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
+  }
 });

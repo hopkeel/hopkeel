@@ -88,8 +88,9 @@ pub struct Policy {
     /// Files that did not load and were skipped. A bad `access.toml` gives no grants at all:
     /// dropping only the bad rule could leave a wider one nearer the root in force.
     pub errors: Vec<LoadError>,
-    /// "Only admins can add keys and passwords" (`.hopkeel/rules.toml`, off by default): a
-    /// member may not add a sealed secret. A rules file that doesn't load turns it on.
+    /// "Only admins can add, change or remove keys and passwords" (`.hopkeel/rules.toml`, off by
+    /// default): a member may not add, change or remove a sealed value (a re-seal keeping the
+    /// value is still theirs). A rules file that doesn't load turns it on.
     pub admin_only_secrets: bool,
 }
 

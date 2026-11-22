@@ -191,7 +191,12 @@ fn vault_id(meta: &[u8]) -> Result<EntityId> {
 
 /// The first checkout of a clone: verify the fetched history under `trust` (admins pinned) and
 /// check out the trusted head, never the fetched tip. `NotFound` when nothing is trusted.
-pub fn checkout_trusted(store: &mut dyn VaultStore, trust: &mut TrustState) -> Result<SyncOutcome> {
+/// `opener`: this device's age identity (see [`crate::verify::verify_change`]).
+pub fn checkout_trusted(
+    store: &mut dyn VaultStore,
+    trust: &mut TrustState,
+    opener: Option<&age::x25519::Identity>,
+) -> Result<SyncOutcome> {
     let tip = store
         .get_ref(INCOMING)?
         .ok_or_else(|| CoreError::NotFound("nothing fetched".into()))?;
@@ -200,7 +205,7 @@ pub fn checkout_trusted(store: &mut dyn VaultStore, trust: &mut TrustState) -> R
             "the remote holds a file too large for a vault: {path:?}"
         )));
     }
-    let a = advance(&*store, trust, &tip)?;
+    let a = advance(&*store, trust, &tip, opener)?;
     if a.rewritten {
         return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
     }
@@ -294,7 +299,7 @@ fn after_fetch<P: SyncProvider + ?Sized>(
             });
         }
     }
-    let a = advance(&*store, trust, &tip)?;
+    let a = advance(&*store, trust, &tip, signer.age_identity())?;
     if a.rewritten {
         return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
     }
@@ -440,7 +445,7 @@ pub fn catch_up<P: SyncProvider + ?Sized>(
     if oversized_in(store, trust.trusted_head.as_ref(), &tip)?.is_some() {
         return Ok(SyncState::WaitingForReview { unverified: 1 });
     }
-    let a = advance(&*store, trust, &tip)?;
+    let a = advance(&*store, trust, &tip, signer.age_identity())?;
     if a.rewritten {
         return Ok(SyncState::HistoryRewritten);
     }
@@ -580,8 +585,8 @@ pub fn push_my_version<P: SyncProvider + ?Sized>(
         .trusted_head
         .clone()
         .ok_or_else(|| CoreError::Conflict("nothing is trusted yet".into()))?;
-    let store = v.repo_mut()?;
-    let tip = p.fetch(store)?;
+    let tip = p.fetch(v.repo_mut()?)?;
+    let store = v.repo()?;
     let rewritten = match &tip {
         None => true,
         Some(t) if !store.is_ancestor(&head, t)? => true,
@@ -591,7 +596,7 @@ pub fn push_my_version<P: SyncProvider + ?Sized>(
             for c in store.range(Some(&head), t)? {
                 oversized |= store.oversized(&c)?.is_some();
             }
-            !oversized && advance(&*store, &mut trust.clone(), t)?.rewritten
+            !oversized && advance(store, &mut trust.clone(), t, v.opener())?.rewritten
         }
     };
     if !rewritten {
@@ -666,7 +671,7 @@ fn first_push<P: SyncProvider + ?Sized>(
         return Ok(SyncOutcome::new(SyncState::UpToDate));
     };
     let mut t = trust.clone();
-    let a = advance(&*store, &mut t, &head)?;
+    let a = advance(&*store, &mut t, &head, signer.age_identity())?;
     if a.new_head.as_ref() != Some(&head) || !a.unverified.is_empty() {
         return Ok(SyncOutcome {
             unverified: a.unverified.clone(),
@@ -739,7 +744,7 @@ fn push_own<P: SyncProvider + ?Sized>(
         return Ok(Pushed::Count(0));
     }
     let mut t = trust.clone();
-    let a = advance(&*store, &mut t, &head)?;
+    let a = advance(&*store, &mut t, &head, signer.age_identity())?;
     if a.rewritten || a.new_head.as_ref() != Some(&head) {
         let first = a.unverified.first().map(|(_, r)| r);
         return Ok(Pushed::Refused(
@@ -827,17 +832,7 @@ fn merge_in(
 
 /// Both are sealed secrets this device opens to the same value.
 pub(super) fn same_secret(signer: &dyn Signer, a: Option<&[u8]>, b: Option<&[u8]>) -> bool {
-    use secrecy::ExposeSecret;
-    let (Some(a), Some(b), Some(id)) = (a, b, signer.age_identity()) else {
-        return false;
-    };
-    match (
-        crate::crypto::secrets::open(a, id),
-        crate::crypto::secrets::open(b, id),
-    ) {
-        (Ok(x), Ok(y)) => x.expose_secret() == y.expose_secret(),
-        _ => false,
-    }
+    crate::crypto::secrets::same_value(signer.age_identity(), a, b)
 }
 
 /// One conflicted file as kept on this device: each side's bytes (sealed blobs stay sealed),

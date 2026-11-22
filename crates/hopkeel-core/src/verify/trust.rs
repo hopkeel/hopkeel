@@ -188,7 +188,13 @@ impl Walk<'_> {
 /// `AccessChangedSince`). Without a head, only a genesis anchor signed by a device in
 /// `trust.admins` starts trust, and only its ancestors count as unchecked history. The new head is
 /// the newest trusted change that descends from the old one. Updates `trust.trusted_head`.
-pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -> Result<Advance> {
+/// `opener`: this device's age identity (see [`super::verify_change`]).
+pub fn advance(
+    store: &dyn VaultStore,
+    trust: &mut TrustState,
+    tip: &ChangeId,
+    opener: Option<&age::x25519::Identity>,
+) -> Result<Advance> {
     let h0 = trust.trusted_head.clone();
     let mut kept = true;
     for p in &trust.pending_policy {
@@ -221,7 +227,7 @@ pub fn advance(store: &dyn VaultStore, trust: &mut TrustState, tip: &ChangeId) -
         trusted: RefCell::default(),
         policies: RefCell::default(),
     };
-    let judge = Judge::new(store, Some(trust.vault));
+    let judge = Judge::new(store, Some(trust.vault), opener);
     // Changes held back for this pass, rerunning from scratch each time one is added: side
     // changes a merge in range shows to be stale against the other side (revocation wins, in any
     // walk order), and endorses whose verdict lapsed once more history became trusted.
@@ -444,6 +450,7 @@ pub fn endorse_refusal(
     u: &ChangeId,
     e: &crate::change::Signed,
     tips: &[ChangeId],
+    opener: Option<&age::x25519::Identity>,
 ) -> Result<Option<Reason>> {
     let m = &e.manifest;
     if m.kind != Kind::Endorse
@@ -478,7 +485,7 @@ pub fn endorse_refusal(
         if !store.is_ancestor(&h0, t)? {
             continue;
         }
-        let a = advance(store, &mut team.clone(), t)?;
+        let a = advance(store, &mut team.clone(), t, opener)?;
         if !a.rewritten {
             verified.extend(a.verified);
         }
@@ -492,7 +499,7 @@ pub fn endorse_refusal(
         trusted: RefCell::new(verified),
         policies: RefCell::default(),
     };
-    let judge = Judge::new(store, Some(trust.vault));
+    let judge = Judge::new(store, Some(trust.vault), opener);
     let is_trusted = |x: &ChangeId| walk.is_trusted(x);
     if let Err(r) = judge.endorse_check(e, u, &|x| walk.policy_at(x), &is_trusted, true)? {
         return Ok(Some(r));
@@ -528,8 +535,10 @@ pub struct SignedBy {
 /// The history as the team sees it, for naming signers: this device's trusted head stepped back
 /// past anything only it accepted, and what `advance` (with no acceptances) verifies beyond that.
 /// Built once per listing; [`TeamView::signer`] then judges one change at a time.
-pub struct TeamView {
+pub struct TeamView<'a> {
     trust: TrustState,
+    /// This device's age identity (see [`super::verify_change`]).
+    opener: Option<&'a age::x25519::Identity>,
     /// The team's head; None when nothing is trusted for the team (or the view couldn't be
     /// built): then no one is named.
     h0: Option<ChangeId>,
@@ -540,18 +549,27 @@ pub struct TeamView {
     beyond: HashSet<ChangeId>,
 }
 
-impl TeamView {
+impl<'a> TeamView<'a> {
     /// Never fails: a history it can't read names no one (the summaries still list).
-    pub fn new(store: &dyn VaultStore, trust: &TrustState) -> Self {
-        Self::build(store, trust).unwrap_or_else(|_| TeamView {
+    pub fn new(
+        store: &dyn VaultStore,
+        trust: &TrustState,
+        opener: Option<&'a age::x25519::Identity>,
+    ) -> Self {
+        Self::build(store, trust, opener).unwrap_or_else(|_| TeamView {
             trust: trust.clone(),
+            opener,
             h0: None,
             verified: HashSet::new(),
             beyond: HashSet::new(),
         })
     }
 
-    fn build(store: &dyn VaultStore, trust: &TrustState) -> Result<Self> {
+    fn build(
+        store: &dyn VaultStore,
+        trust: &TrustState,
+        opener: Option<&'a age::x25519::Identity>,
+    ) -> Result<Self> {
         let mut h0 = trust.trusted_head.clone();
         // The team's head: step back past anything only this device accepted (as `endorse_refusal`).
         'back: while let Some(h) = h0.clone() {
@@ -578,7 +596,7 @@ impl TeamView {
             ];
             for t in tips.iter().flatten() {
                 if store.is_ancestor(h, t)? {
-                    let a = advance(store, &mut team.clone(), t)?;
+                    let a = advance(store, &mut team.clone(), t, opener)?;
                     if !a.rewritten {
                         verified.extend(a.verified);
                     }
@@ -587,6 +605,7 @@ impl TeamView {
         }
         Ok(TeamView {
             trust: trust.clone(),
+            opener,
             h0,
             verified,
             beyond,
@@ -625,7 +644,7 @@ impl TeamView {
             trusted: RefCell::new(self.verified.clone()),
             policies: RefCell::default(),
         };
-        let judge = Judge::new(store, Some(self.trust.vault));
+        let judge = Judge::new(store, Some(self.trust.vault), self.opener);
         let Some(Ok(signed)) = extract(&store.message(id)?) else {
             return Ok(Err(Reason::NoManifest));
         };

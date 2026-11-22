@@ -919,3 +919,56 @@ it("host rows dropped on a folder row move into it (a team vault's take none: Na
     await waitFor(() => expect(commands.moveHost).toHaveBeenCalledWith("h1", ["prod", "eu"]));
   });
 });
+
+it("a member's Delete… on a host or folder holding a key or password is greyed with the reason (admin-only rule)", async () => {
+  const base = await commands.listHosts();
+  vi.mocked(commands.listHosts).mockResolvedValue(base.map((h) => (h.id === "h1" ? { ...h, holds_secrets: true } : h)));
+  const summary = {
+    remote: null,
+    state: { type: "UpToDate" },
+    unverified: 0,
+    conflicts: 0,
+    read_only: false,
+    attention: null,
+    joining: null,
+    ready_to_send: 0,
+    helper_sign_in: false,
+  };
+  vi.mocked(commands.listVaults).mockResolvedValue([
+    { ...summary, id: "v1", name: "personal", role: "owner", admin_only_secrets: false },
+    { ...summary, id: "v", name: "ARIA Team Vault", role: "member", admin_only_secrets: true },
+  ] as never);
+  vi.mocked(commands.deleteFolder).mockClear();
+  render(<HostsTab onOpenTool={() => {}} />);
+  await waitFor(() => expect(useHosts.getState().vaults).toHaveLength(2));
+  act(() => useHosts.setState({ navVault: "v" }));
+  fireEvent.click(await screen.findByRole("treeitem", { name: /^All hosts/ }));
+  const db = await screen.findByRole("row", { name: /^db-1\b/ });
+  fireEvent.contextMenu(db);
+  const del = within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Delete…" });
+  expect(del).toHaveAttribute("aria-disabled", "true");
+  expect(del).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  // Del on the row asks nothing either.
+  await press(db, "{Delete}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  // The folder holding it: greyed too, Del included; a folder without one is not.
+  fireEvent.contextMenu(tree("prod"));
+  const fdel = within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Delete…" });
+  expect(fdel).toHaveAttribute("aria-disabled", "true");
+  expect(fdel).toHaveAccessibleDescription("Only admins can add, change or remove keys and passwords in this vault.");
+  await userEvent.keyboard("{Escape}");
+  await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+  await press(tree("prod"), "{Delete}");
+  expect(screen.queryByRole("dialog")).toBeNull();
+  fireEvent.contextMenu(tree("staging"));
+  expect(within(await screen.findByRole("menu")).getByRole("menuitem", { name: "Delete…" })).not.toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await userEvent.keyboard("{Escape}");
+  vi.mocked(commands.listHosts).mockResolvedValue(base);
+  vi.mocked(commands.listVaults).mockResolvedValue([]);
+  act(() => useHosts.setState({ navVault: null }));
+});

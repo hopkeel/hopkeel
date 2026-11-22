@@ -374,6 +374,7 @@ pub fn approved_in(
     me: EntityId,
     me_key: &ssh_key::PublicKey,
     approver: &str,
+    opener: Option<&age::x25519::Identity>,
 ) -> Result<(EntityId, String)> {
     let stop = || {
         CoreError::Forbidden(
@@ -401,7 +402,7 @@ pub fn approved_in(
             return Err(stop());
         }
         let in_head = |x: &ChangeId| x == head || store.is_ancestor(x, head).unwrap_or(false);
-        let verdict = Judge::new(store, Some(vault)).verdict(
+        let verdict = Judge::new(store, Some(vault), opener).verdict(
             &c,
             &|x| policy_at(store, x).map(Rc::new),
             &in_head,

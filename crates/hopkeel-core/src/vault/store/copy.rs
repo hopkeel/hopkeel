@@ -1014,7 +1014,7 @@ impl Vault {
             }
             // The admin-only rule (owner R2), in its own words, before the per-file write check.
             if !secrets.is_empty() {
-                dst.may_add_secret()?;
+                dst.may_change_secrets()?;
             }
             dst.check_incoming(&p.files, &p.names)?;
         }
@@ -1481,6 +1481,10 @@ impl Vault {
         self.guard.writable()?;
         let r = self.removal(sel)?;
         let files = r.files.iter().map(|p| (rel_text(p), None)).collect();
+        // Moving sealed values out removes them here: the admin-only rule, in its own words.
+        if r.files.iter().any(|p| p.starts_with(SECRETS_DIR)) {
+            self.may_change_secrets()?;
+        }
         if self.team {
             if let Some(p) = self.refused_write(&files)? {
                 let what = r.names.get(&p).map_or("the originals", String::as_str);

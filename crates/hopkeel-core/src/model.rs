@@ -477,6 +477,29 @@ pub struct SshKey {
     pub encrypted: bool,
 }
 
+impl Identity {
+    /// Every sealed secret this identity names: its password and one-time-code key.
+    pub fn secret_ids(&self) -> Vec<EntityId> {
+        let password = match self.auth {
+            AuthMethod::Password { secret } => Some(secret),
+            _ => None,
+        };
+        password
+            .into_iter()
+            .chain(self.totp.as_ref().map(|t| t.secret))
+            .collect()
+    }
+}
+
+impl SshKey {
+    /// Every sealed secret this key names: the private key and its passphrase.
+    pub fn secret_ids(&self) -> Vec<EntityId> {
+        std::iter::once(self.secret)
+            .chain(self.passphrase)
+            .collect()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Snippet {

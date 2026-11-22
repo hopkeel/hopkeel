@@ -6,6 +6,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use hopkeel_core::crypto::KeyStore;
 use hopkeel_core::merge::Choice;
 use hopkeel_core::model::{EntityId, Host};
 use hopkeel_core::store::{self as history, VaultStore};
@@ -231,11 +232,12 @@ fn theirs_by(
     trust: Option<&TrustState>,
     d: &ConflictDetail,
     personal: bool,
+    keys: &KeyStore,
 ) -> Option<String> {
     if !d.theirs_complete {
         return None;
     }
-    let view = TeamView::new(st, trust?);
+    let view = TeamView::new(st, trust?, Some(keys.device_identity()));
     let mut who: Option<String> = None;
     for c in &d.theirs_changes {
         let s = view.signer(st, c).ok()?.ok()?;
@@ -537,17 +539,18 @@ impl AppState {
     pub fn conflict_detail(&self, vault_id: &str, path: &str) -> Result<ConflictDto> {
         let id = parse_id(vault_id)?;
         let dir = self.conflicts_dir(id);
-        let (root, trust, personal) = self.with(|u| {
+        let (root, trust, personal, keys) = self.with(|u| {
             let o = u.vaults.get(id).ok_or_else(|| self.vault_missing(id))?;
             Ok((
                 o.path.clone(),
                 o.trust.clone(),
                 id == u.vaults.personal().id(),
+                u.keys.clone(),
             ))
         })?;
         let st = history::open(&root)?;
         let d = detail_of(&root, Some(&*st), &dir, path)?;
-        let by = theirs_by(&*st, trust.as_ref(), &d, personal);
+        let by = theirs_by(&*st, trust.as_ref(), &d, personal, &keys);
         self.with(|u| {
             let o = u.vaults.get(id).ok_or_else(|| self.vault_missing(id))?;
             Ok(detail_dto(&o.vault, Some(&*st), &d, by, personal))

@@ -358,7 +358,8 @@ impl AppState {
         };
         let store = hopkeel_core::store::open(&self.paths.vault).ok()?;
         let mut trust = TrustState::load(&self.paths.trust, pid).ok()?;
-        let a = hopkeel_core::verify::advance(&*store, &mut trust, tip).ok()?;
+        // A personal vault has no rules (`rules.toml` is team-only), so nothing is compared.
+        let a = hopkeel_core::verify::advance(&*store, &mut trust, tip, None).ok()?;
         if a.rewritten {
             return None;
         }
@@ -626,7 +627,8 @@ impl AppState {
             let store = vault
                 .store()
                 .ok_or_else(|| AppError::new("Internal", "the personal vault has no history"))?;
-            let a = hopkeel_core::verify::advance(store, &mut trust, &genesis)?;
+            let a =
+                hopkeel_core::verify::advance(store, &mut trust, &genesis, keys.age_identity())?;
             if a.new_head.as_ref() != Some(&genesis) {
                 return Err(AppError::new(
                     "Internal",

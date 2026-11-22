@@ -28,8 +28,9 @@ use crate::Result;
 /// - `.hopkeel/members/<x>.toml`: the person in it changing only their devices, signed by one
 ///   of their existing devices. Everything else needs admin.
 ///
-/// - With the vault's admin-only rule on ([`Policy::admin_only_secrets`]), a new
-///   `secrets/<id>.age` is admins only.
+/// - With the vault's admin-only rule on ([`Policy::admin_only_secrets`]), adding, changing the
+///   value of or removing a `secrets/<id>.age` is admins only. A re-seal (same value, `same`
+///   says so for both versions) is not a change; what `same` can't compare counts as one.
 ///
 /// On top of that, for a non-admin:
 /// - What a host, folder settings, identity or key file newly reaches (through every reference,
@@ -44,6 +45,10 @@ use crate::Result;
 ///   (absent before) with a segment that is not ASCII or not a valid new folder name
 ///   (`validate_new_segment`): a filesystem could alias it to another (Unicode normalisation, a
 ///   trailing dot or space). Existing paths stay editable and deletable.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the verifier's inputs: who, which path, both trees and two lookups"
+)]
 pub fn may_write(
     p: &Policy,
     signer: &Member,
@@ -52,6 +57,7 @@ pub fn may_write(
     before: &dyn Tree,
     after: &dyn Tree,
     creator: &dyn Fn(EntityId) -> Result<Option<EntityId>>,
+    same: &dyn Fn(&[u8], &[u8]) -> bool,
 ) -> Result<bool> {
     let c = Ctx {
         p,
@@ -60,6 +66,7 @@ pub fn may_write(
         before,
         after,
         creator,
+        same,
     };
     check(&c, path, true)
 }
@@ -74,6 +81,8 @@ struct Ctx<'a> {
     after: &'a dyn Tree,
     /// A secret's creator.
     creator: &'a dyn Fn(EntityId) -> Result<Option<EntityId>>,
+    /// Whether two versions of a sealed file hold the same value.
+    same: &'a dyn Fn(&[u8], &[u8]) -> bool,
 }
 
 fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
@@ -89,14 +98,15 @@ fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
         return Ok(true);
     }
     let rule = Rule { p, who: signer.id };
-    // "Only admins can add keys and passwords": no new sealed secret from a member. Re-sealing
-    // an existing one (who reads it moved) is still theirs to do.
-    if p.admin_only_secrets
-        && path.starts_with(&format!("{SECRETS_DIR}/"))
-        && before.read(path)?.is_none()
-        && after.read(path)?.is_some()
-    {
-        return Ok(false);
+    // The admin-only rule: no sealed value added, changed or removed by a member. Re-sealing an
+    // existing one (who reads it moved) is still theirs to do. Byte-equal first: `check` also
+    // re-enters for files this change didn't touch.
+    if p.admin_only_secrets && path.starts_with(&format!("{SECRETS_DIR}/")) {
+        let (b, a) = (before.read(path)?, after.read(path)?);
+        let resealed = matches!((&b, &a), (Some(b), Some(a)) if (c.same)(b, a));
+        if b != a && !resealed {
+            return Ok(false);
+        }
     }
     // Only a new path can create an alias; what already exists stays editable.
     let plain = |s: &str| s.is_ascii() && validate_new_segment(s).is_ok();
@@ -406,6 +416,7 @@ mod tests {
             &w.tree,
             &t,
             &w.creator(),
+            &|_, _| false,
         )
         .unwrap()
     }
@@ -947,7 +958,8 @@ mod tests {
             &path,
             &w.tree,
             &t,
-            &w.creator()
+            &w.creator(),
+            &|_, _| false,
         )
         .unwrap());
         // Someone else's file.
@@ -1062,7 +1074,8 @@ mod tests {
             &path,
             &w.tree,
             &t,
-            &w.creator()
+            &w.creator(),
+            &|_, _| false,
         )
         .unwrap());
     }

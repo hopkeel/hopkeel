@@ -11,6 +11,8 @@ export type FolderActions = {
   onRename: (path: string[], vault?: string) => void;
   onSettings: (path: string[], vault?: string) => void;
   onDelete: (path: string[], vault?: string) => void;
+  /** Why the folder can't be deleted (the admin-only rule: it holds a key or password), null when it can. */
+  deleteBlock?: (path: string[], vault?: string) => string | null;
 };
 
 /**
@@ -44,6 +46,7 @@ export function treeItems(path: string[], act: FolderActions, clip?: HostClipboa
             keys: "Delete",
             danger: true,
             sep: true,
+            disabled: act.deleteBlock?.(path, vault) ?? undefined,
             onClick: () => act.onDelete(path, vault),
           },
         ]

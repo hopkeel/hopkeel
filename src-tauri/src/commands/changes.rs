@@ -408,7 +408,7 @@ pub(super) struct Ctx<'a> {
     /// What waits for review, from the last fetch.
     pending: Vec<(ChangeId, Reason)>,
     /// The history as the team sees it, for naming signers.
-    pub(super) view: TeamView,
+    pub(super) view: TeamView<'a>,
     /// A change too large for a vault is in the fetch: nothing fetched can be applied.
     blocked: bool,
     incoming: Option<ChangeId>,
@@ -429,7 +429,7 @@ impl<'a> Ctx<'a> {
             st,
             trust,
             keys,
-            view: TeamView::new(st, trust),
+            view: TeamView::new(st, trust, Some(keys.device_identity())),
             blocked: pending
                 .iter()
                 .any(|(_, r)| matches!(r, Reason::TooLarge { .. })),

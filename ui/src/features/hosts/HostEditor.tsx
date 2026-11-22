@@ -2,7 +2,7 @@ import { copyText } from "../../app/clipboard";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { commands, type HostForm, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
-import { errText, mutate, personalVaultId, useHosts } from "../../state/hosts";
+import { errText, mutate, personalVaultId, useHosts, useSecretBlock } from "../../state/hosts";
 import { hasNewSecrets, useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
 import { reloadFailed, reloadLanded } from "../../state/ui";
 import {
@@ -127,6 +127,7 @@ export function HostEditor({
   const dirty = f !== null && (env.dirty || !same({ f, folderText }, initial));
   useEditorDirty(dirty ? f.label.trim() || "the new host" : null);
   const first = useFirstSecret();
+  const secretWhy = useSecretBlock(f?.vault_id);
 
   if (!f)
     return (
@@ -313,7 +314,7 @@ export function HostEditor({
           dest={{ label: f.label || "new host", address: `${f.hostname || "address"}:${f.port ?? 22}` }}
           onChange={(jump) => set({ jump })}
         >
-          <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} />
+          <ProxyRow value={f} inherited={inhProxy} onChange={(v) => set(v)} secretWhy={secretWhy} />
         </RouteSection>
 
         <EnvSection
@@ -321,6 +322,7 @@ export function HostEditor({
           owner={hostId ? { type: "Host", value: hostId } : null}
           inherited={mergedEnv(chain)}
           where="host"
+          secretWhy={secretWhy}
         />
         <SecCard title="Terminal">
           <InheritRow

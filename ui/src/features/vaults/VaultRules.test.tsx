@@ -1,5 +1,5 @@
 // Owner R2 I1/I2 and the sign-in warning: Vault settings' colour (device-local), "Ask before sending changes"
-// (device-local), "Only admins can add keys and passwords" (team rule, admins only), and the credential helper note.
+// (device-local), "Only admins can add, change or remove keys and passwords" (team rule, admins only), and the credential helper note.
 import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, expect, it, vi } from "vitest";
@@ -76,7 +76,7 @@ it("colour_and_sending_rules_admin_view", async () => {
   ).toBeInTheDocument();
   await userEvent.click(ask);
   expect(commands.setSendReview).toHaveBeenCalledWith("t1", true);
-  const admin = screen.getByRole("switch", { name: "Only admins can add keys and passwords" });
+  const admin = screen.getByRole("switch", { name: "Only admins can add, change or remove keys and passwords" });
   expect(admin).toBeEnabled();
   await userEvent.click(admin);
   expect(commands.setAdminOnlySecrets).toHaveBeenCalledWith("t1", true);
@@ -85,7 +85,7 @@ it("colour_and_sending_rules_admin_view", async () => {
 it("member_sees_the_admin_rule_greyed_with_the_reason", async () => {
   vi.mocked(commands.vaultSettings).mockResolvedValue(settings({ can_rename: false }));
   render(<VaultSettings vault={vault({ role: "member", admin_only_secrets: true })} />);
-  const admin = await screen.findByRole("switch", { name: "Only admins can add keys and passwords" });
+  const admin = await screen.findByRole("switch", { name: "Only admins can add, change or remove keys and passwords" });
   expect(admin).toBeDisabled();
   expect(admin).toHaveAttribute("aria-checked", "true");
   expect(screen.getByText("Only admins can change this.")).toBeInTheDocument();

@@ -26,8 +26,12 @@ export function EnvRowView({
   n,
   error,
   act,
-}: Readonly<{ row: EnvRow; n: number; error: string | null; act: Act }>) {
+  held,
+}: Readonly<{ row: EnvRow; n: number; error: string | null; act: Act; held?: { id: string } }>) {
   const errId = useId();
+  // The admin-only rule (`held`: its hint's id): no sealed value set, replaced, unsealed or removed.
+  const locked = held && (r.sealed || r.keep) ? held.id : undefined;
+  const why = held ? held.id : undefined;
   const who = r.name || `row ${n}`;
   const valueLabel = r.name ? `Value of ${r.name}` : `Value, row ${n}`;
   return (
@@ -57,6 +61,8 @@ export function EnvRowView({
             spellCheck={false}
             autoComplete={r.sealed ? "new-password" : "off"}
             value={r.value ?? ""}
+            disabled={!!locked && r.sealed}
+            aria-describedby={locked && r.sealed ? locked : undefined}
             onChange={(e) =>
               act.patch(r.id, { value: e.target.value === "" && r.keep && r.sealed ? null : e.target.value })
             }
@@ -70,11 +76,19 @@ export function EnvRowView({
             label={`${r.sealed ? "Unseal" : "Seal"} ${who}`}
             aria-pressed={r.sealed}
             className="env-lock"
+            disabled={!!why}
+            aria-describedby={why}
             onClick={() => act.seal(r)}
           />
         </span>
         <span role="cell">
-          <IconButton icon="remove" label={`Remove ${who}`} onClick={() => act.remove(r.id)} />
+          <IconButton
+            icon="remove"
+            label={`Remove ${who}`}
+            disabled={!!locked}
+            aria-describedby={locked}
+            onClick={() => act.remove(r.id)}
+          />
         </span>
       </div>
       <RowError id={errId} text={error} />

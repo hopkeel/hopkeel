@@ -210,7 +210,7 @@ impl AppState {
             return Ok(vec![]);
         };
         let (st, rows) = waiting_at(&s, &*signer)?;
-        let view = TeamView::new(&*st, &s.trust);
+        let view = TeamView::new(&*st, &s.trust, Some(signer.device_identity()));
         Ok(rows
             .into_iter()
             .map(|c| {
@@ -343,8 +343,8 @@ impl AppState {
         })
     }
 
-    /// The team rule "Only admins can add keys and passwords" (admins only; a signed change,
-    /// sent by the next sync; refused while changes wait to be sent).
+    /// The team rule "Only admins can add, change or remove keys and passwords" (admins only; a
+    /// signed change, sent by the next sync; refused while changes wait to be sent).
     pub fn set_admin_only_secrets(&self, vault_id: &str, on: bool) -> Result<()> {
         let id = parse_id(vault_id)?;
         self.team_vault(id)?;
