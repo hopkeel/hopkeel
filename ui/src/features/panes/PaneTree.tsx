@@ -14,7 +14,7 @@ import "./panes.css";
 const EPS = 1e-6;
 const HALF_GAP = 3; // half the 6 px separator
 /** A pane's box, inset by half a separator on each side that borders another pane. */
-function place(b: PaneBox): CSSProperties {
+export function place(b: Pick<PaneBox, "x" | "y" | "w" | "h">): CSSProperties {
   const [l, r, t, btm] = [b.x > EPS, b.x + b.w < 1 - EPS, b.y > EPS, b.y + b.h < 1 - EPS].map((x) =>
     x ? HALF_GAP : 0,
   );

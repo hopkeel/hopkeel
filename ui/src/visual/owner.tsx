@@ -11,6 +11,8 @@ import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
 import { useSettings } from "../state/tabs";
 import { useUi } from "../state/ui";
+import type { PaneNode } from "../features/panes/panes";
+import { PRESETS, TAB_MIME, openLayout, saveLayout, startSketch, togglePick, useSplit } from "../features/split/split";
 
 type Scene = { focus: string | null; after?: (ready: () => void) => void };
 
@@ -210,7 +212,93 @@ function r3Scene(scene: string): Scene {
   };
 }
 
+/** Owner R4 (OwnerTabs, split across vaults), left bar or tabs on top: picks with the tray, the layouts with a fifth
+ * pick refused and a saved layout, the sketch, three sessions from two vaults, and a tab dragged onto a pane. */
+function r4Scene(scene: string): Scene {
+  const top = scene.startsWith("owner-r4-top");
+  useSettings.setState({ tabMode: top ? "top" : "left", barWidth: 300, barCollapsed: false, groupByVault: false });
+  const { focus, ended } = sessions();
+  const [local, api, waits, prod, stg] = Object.keys(st().sessions) as [string, string, string, string, string];
+  useSplit.setState({ picked: [], refused: false, tree: null, sketching: false, saved: [], dragging: null });
+  const pick = (ids: string[]) => ids.forEach(togglePick);
+  const three = () => {
+    pick([api, local, waits]);
+    openLayout(PRESETS[3]?.[0]?.shape as PaneNode);
+  };
+  /** A tab dragged over a pane: the drop feedback, as Chrome shows it mid-drag. */
+  const dragOver = (tab: string, on: string, fx: number, fy: number) =>
+    when<HTMLElement>(`[id="panel-${on}"][data-view]`, (p) => {
+      useSplit.setState({ dragging: tab });
+      const dt = new DataTransfer();
+      dt.setData(TAB_MIME, tab);
+      const r = p.getBoundingClientRect();
+      const at = { clientX: r.left + r.width * fx, clientY: r.top + r.height * fy };
+      p.dispatchEvent(new DragEvent("dragover", { bubbles: true, cancelable: true, dataTransfer: dt, ...at }));
+    });
+  return {
+    focus,
+    after: (ready) =>
+      loaded(() => {
+        ended();
+        showVault("t1");
+        if (scene === "owner-r4-pick" || scene === "owner-r4-top-pick") {
+          pick([waits, local, api]);
+          return when(".pick-tray", () => settled(ready));
+        }
+        if (scene === "owner-r4-layouts") {
+          saveLayout("GPU watch", PRESETS[3]?.[1]?.shape as PaneNode);
+          pick([api, local, waits]);
+          when(".pick-tray", () => {
+            pick([prod, stg]);
+            when(".tray-note", () => settled(ready));
+          });
+          return;
+        }
+        if (scene === "owner-r4-sketch") {
+          pick([api, local, waits]);
+          startSketch();
+          const cell = (k: string) => document.querySelector<HTMLElement>(`[data-cell="${k}"]`);
+          // One step per frame, so each state update lands before the next event reads it.
+          const steps = [
+            ["0,0", "1,2"],
+            ["2,0", "3,1"],
+            ["2,2", "3,2"],
+          ].flatMap(([a = "", b = ""]) => [
+            () => cell(a)?.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })),
+            () => cell(b)?.dispatchEvent(new PointerEvent("pointerover", { bubbles: true })),
+            () => cell(b)?.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })),
+          ]);
+          const run = (i: number) => {
+            if (i === steps.length)
+              return whenFound(
+                "three sketched panes",
+                () => document.querySelectorAll(".sketch-pane")[2],
+                () => settled(ready),
+              );
+            steps[i]?.();
+            requestAnimationFrame(() => run(i + 1));
+          };
+          return when(".sketch-grid", () => run(0));
+        }
+        if (scene === "owner-r4-reshape") {
+          three();
+          dragOver(stg, local, 0.5, 0.92);
+          return when(".view-drop", () => settled(ready));
+        }
+        if (scene === "owner-r4-top-drag") {
+          pick([local, api]);
+          openLayout(PRESETS[2]?.[0]?.shape as PaneNode);
+          dragOver(waits, api, 0.95, 0.5);
+          return when(".view-drop", () => settled(ready));
+        }
+        three();
+        when("[data-view][data-focused]", () => settled(ready));
+      }),
+  };
+}
+
 export function ownerScene(scene: string): Scene | null {
+  if (scene.startsWith("owner-r4-")) return r4Scene(scene);
   if (scene.startsWith("owner-r2-")) return r2Scene(scene);
   if (scene.startsWith("owner-r3-")) return r3Scene(scene);
   if (!scene.startsWith("owner-")) return null;

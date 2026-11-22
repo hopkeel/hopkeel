@@ -18,7 +18,9 @@ import { OPEN_DIALOG } from "../features/prompts/dialog";
 import { PromptHost } from "../features/prompts/PromptHost";
 import { BroadcastDialog } from "../features/panes/Broadcast";
 import { PasteDialog } from "../features/terminal/PasteDialog";
-import { PaneTree } from "../features/panes/PaneTree";
+import { SessionPanels } from "../features/split/SessionPanels";
+import { PickTray } from "../features/split/PickTray";
+import { Sketch } from "../features/split/Sketch";
 import { RecoverScreen } from "../features/unlock/RecoverScreen";
 import { RecoveryKeyScreen } from "../features/unlock/RecoveryKeyScreen";
 import { SetupScreen } from "../features/unlock/SetupScreen";
@@ -28,7 +30,7 @@ import { loadLocalInfo } from "../features/local/local";
 import { CommandPalette } from "../features/palette/CommandPalette";
 import { Settings } from "../features/settings/Settings";
 import { useHosts } from "../state/hosts";
-import { isTabPinned, tabIds, tabSessions, useSessions } from "../state/sessions";
+import { isTabPinned, tabIds, useSessions } from "../state/sessions";
 import { Icon } from "./icons";
 // oxlint-disable-next-line import/no-unassigned-import -- registers the auto-reconnect store subscription (tabs.ts cannot import it: cycle)
 import "../state/reconnect";
@@ -224,6 +226,8 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
           <LeftBar active={current} onActivate={activateTab} onClose={closeTab} onNew={onOpenPalette} tools={tools} />
         )}
         <div className="panels">
+          {/* First in the panels, so Tab reaches its layouts right after the title bar (top mode). */}
+          {mode === "top" && <PickTray place="top" />}
           <div
             role="tabpanel"
             id="panel-hosts"
@@ -260,32 +264,8 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
               </PanelBoundary>
             </div>
           ))}
-          {ids.map((id) => (
-            <div
-              key={id}
-              role="tabpanel"
-              id={`panel-${id}`}
-              aria-labelledby={`tab-${id}`}
-              className="panel"
-              hidden={current !== id}
-            >
-              {/* Each pane has its own boundary; this one catches the tab's frame (side pane, rail), which takes every pane down. */}
-              <PanelBoundary
-                focusId={`tab-${id}`}
-                onCrash={() => {
-                  const st = useSessions.getState();
-                  for (const s of tabSessions(st.sessions, id))
-                    st.fail(s, { kind: "Error", message: "The terminal view hit an error" });
-                }}
-                onReload={() => {
-                  const st = useSessions.getState();
-                  for (const s of tabSessions(st.sessions, id)) st.reconnect(s);
-                }}
-              >
-                <PaneTree tabId={id} />
-              </PanelBoundary>
-            </div>
-          ))}
+          <SessionPanels ids={ids} current={current} />
+          <Sketch />
         </div>
         <EditorFlyover />
       </div>

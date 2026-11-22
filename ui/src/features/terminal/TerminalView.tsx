@@ -32,6 +32,7 @@ import {
   releaseUserInput,
   type Edge,
 } from "../panes/panes";
+import { focusViewNeighbor } from "../split/split";
 import { IdleCard } from "./IdleCard";
 import { useLigatures } from "./ligatures";
 import { requestPaste } from "./pasteGuard";
@@ -163,7 +164,9 @@ export function TerminalView({ sessionId }: { sessionId: string }) {
         const edge = ARROW_EDGE[e.key];
         const plainAlt = e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
         if (e.type === "keydown" && edge && plainAlt && t.buffer.active.type !== "alternate") {
-          if (focusNeighbor(sessionId, edge)) {
+          const ownTab = useSessions.getState().sessions[sessionId]?.tab;
+          // Past the tab's own panes, the next pane of the view it shares the screen with.
+          if (focusNeighbor(sessionId, edge) || (ownTab !== undefined && focusViewNeighbor(ownTab, edge))) {
             e.preventDefault(); // Alt+Left is history Back in a webview
             return false;
           }

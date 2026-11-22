@@ -13,6 +13,8 @@ import { useTabOverflow } from "./tabFit";
 import { useStripMenu } from "./StripMenu";
 import { VaultMenu } from "../features/vaults/VaultMenu";
 import { TabFace, useSessionView, type TabFaceProps } from "./tabView";
+import { isPickClick, stripDrop, togglePick } from "../features/split/split";
+import { PickNum, pickHandlers, useSplitFace, type SplitFace } from "../features/split/pickFace";
 import "./app.css";
 import { Icon, IconButton } from "./icons";
 
@@ -170,7 +172,7 @@ export function Tabs({
     <div className="tabstrip" ref={strip} data-tauri-drag-region onContextMenu={stripMenu.onContextMenu}>
       <VaultMenu className="vault-switch" />
       {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- roving tabindex: each tab is focusable, the tablist itself is not (APG tabs) */}
-      <div className="tablist" role="tablist" aria-label="Tabs" ref={list} onKeyDown={onKey}>
+      <div className="tablist" role="tablist" aria-label="Tabs" ref={list} onKeyDown={onKey} {...stripDrop}>
         <Tab {...common(HOSTS)} onClose={undefined} label="Hosts" name="Hosts" lead={<HomeIcon />} />
         <Tab {...common(KEYCHAIN)} onClose={undefined} label="Keychain" name="Keychain" lead={toolIcon(KEYCHAIN)} />
         {pinned.map(session)}
@@ -223,6 +225,8 @@ type TabProps = TabFaceProps & {
   onPeek?: (el: Element | null) => void;
   onUnpeek?: () => void;
   onMenu?: () => void;
+  /** A session tab's part in splitting the screen: its pick number (0: not picked), lit while in the view on screen. */
+  split?: SplitFace & { colour: string };
 };
 
 /** A session's tab (tabView's useSessionView): a pinned tab shows a pin and has no ×. */
@@ -231,9 +235,18 @@ function SessionTab({
   ...p
 }: Readonly<Omit<TabProps, "label" | "program" | "lead" | "env" | "name" | "termTheme" | "attention" | "broadcast">>) {
   const v = useSessionView(p.id, p.active);
+  const split = useSplitFace(p.id);
   if (!v) return null;
-  const { pinned, ...face } = v;
-  return <Tab {...p} {...face} onClose={pinned ? undefined : onClose} />;
+  const { pinned, colour, ...face } = v;
+  return (
+    <Tab
+      {...p}
+      {...face}
+      name={split.picked ? `${face.name}, picked ${split.picked}` : face.name}
+      split={{ ...split, colour }}
+      onClose={pinned ? undefined : onClose}
+    />
+  );
 }
 
 function Tab({
@@ -248,12 +261,14 @@ function Tab({
   onPeek,
   onUnpeek,
   onMenu,
+  split,
   ...face
 }: Readonly<TabProps>) {
   return (
     <span
       className="tab-wrap"
       data-active={active}
+      data-lit={split?.lit || undefined}
       data-over={over || undefined}
       // Inactive terminal tabs keep the app's tab style; only the active one takes the terminal's token set.
       data-term-scheme={active && termTheme ? THEMES[termTheme].scheme : undefined}
@@ -273,7 +288,8 @@ function Tab({
         aria-description={face.attention ? "Waiting for your answer" : undefined}
         tabIndex={active ? 0 : -1}
         className="tab"
-        onClick={() => onSelect(id)}
+        {...(split && pickHandlers(id))}
+        onClick={(e) => (split && isPickClick(e) ? togglePick(id) : onSelect(id))}
         onAuxClick={(e) => {
           if (e.button === 1) onClose?.();
         }}
@@ -289,6 +305,7 @@ function Tab({
         onBlur={onUnpeek}
       >
         <TabFace {...face} />
+        {split && split.picked > 0 && <PickNum n={split.picked} colour={split.colour} />}
       </button>
       {onClose && (
         <IconButton

@@ -13,6 +13,8 @@ import { useMenu, viaBackdrop } from "./menus";
 import { MARK_LABEL, rowMark, statusWords, useUnseen, type Mark } from "./sessionMarks";
 import { STATUS_LABEL } from "./tabInfo";
 import { useSessionView } from "./tabView";
+import { isPickClick, togglePick } from "../features/split/split";
+import { PickNum, pickHandlers, useSplitFace, type SplitFace } from "../features/split/pickFace";
 
 /** What a session row does besides selecting: close (×, middle-click) and its tab menu (right-click, the keys). */
 export type RowActs = { onClose: (id: string) => void; onMenu: (id: string, byKey?: boolean) => void };
@@ -123,10 +125,13 @@ function SessionRow({
 }) {
   const v = useSessionView(id, active);
   const unseen = useUnseen((s) => s.tabs.includes(id));
+  const split = useSplitFace(id);
   if (!v) return null;
   const mark = rowMark(v, unseen);
   const words = statusWords(v);
-  const name = [v.name, mark && MARK_LABEL[mark].toLowerCase()].filter(Boolean).join(", ");
+  const name = [v.name, mark && MARK_LABEL[mark].toLowerCase(), split.picked && `picked ${split.picked}`]
+    .filter(Boolean)
+    .join(", ");
   return (
     <Row
       id={id}
@@ -134,6 +139,7 @@ function SessionRow({
       active={active}
       onActivate={onActivate}
       className="lb-srow"
+      split={split}
       onAux={() => !v.pinned && acts.onClose(id)}
       onMenu={() => acts.onMenu(id)}
       close={
@@ -170,6 +176,7 @@ function SessionRow({
           {v.vaultShort}, {words}
         </span>
       </span>
+      {split.picked > 0 && <PickNum n={split.picked} colour={v.colour} />}
       {mark && <MarkIcon mark={mark} />}
     </Row>
   );
@@ -240,9 +247,12 @@ export function Row(p: {
   onAux?: () => void;
   onMenu?: () => void;
   close?: ReactNode;
+  /** Session rows: picked to split the screen (Ctrl/⌘-click, Ctrl/⌘+Space), lit while in the view on screen. */
+  split?: SplitFace;
 }) {
+  const split = p.split;
   return (
-    <span className="lb-wrap">
+    <span className="lb-wrap" data-lit={split?.lit || undefined}>
       <button
         type="button"
         role="tab"
@@ -255,7 +265,8 @@ export function Row(p: {
         tabIndex={p.active ? 0 : -1}
         className={`lb-row ${p.className}`}
         data-active={p.active || undefined}
-        onClick={() => p.onActivate(p.id)}
+        {...(split && pickHandlers(p.id))}
+        onClick={(e) => (split && isPickClick(e) ? togglePick(p.id) : p.onActivate(p.id))}
         onAuxClick={(e) => {
           if (e.button === 1) p.onAux?.();
         }}

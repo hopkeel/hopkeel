@@ -10,6 +10,7 @@ import { useTermTheme } from "../features/terminal/useTermTheme";
 import { useHosts } from "../state/hosts";
 import { useBroadcast } from "../features/panes/Broadcast";
 import { useFocused } from "../features/panes/panes";
+import { useOnScreen } from "../features/split/split";
 import { isTabPinned, useSessions } from "../state/sessions";
 import { STATUS_LABEL, envTag, sessionStatus, useProgramTitle, useUnverified, type Status } from "./tabInfo";
 
@@ -55,6 +56,8 @@ export type SessionView = TabFaceProps & {
   osText: string | null;
   colour: string;
   vaultShort: string;
+  /** The vault's full name (the view's pane titles). */
+  vaultName: string;
   dropped: boolean;
 };
 
@@ -81,6 +84,8 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
   const unverified = useUnverified(hostId) > 0;
   const localOs = useLocalInfo((x) => x.info?.os ?? null);
   const look = useVaultLook(useVaultOf(hostId));
+  // A pane of the view on screen is seen, as the active tab is.
+  const seen = useOnScreen(id) || active;
   if (!s) return null;
   const st = sessionStatus(s);
   const os = s.target.local ? localOs : (s.os ?? cached ?? null);
@@ -90,7 +95,7 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
   return {
     pinned,
     termTheme,
-    attention: waiting && !active,
+    attention: waiting && !seen,
     label: s.title,
     // A pinned tab stays compact: its program shows on hover (the route card) and in its name only.
     program: pinned ? null : program,
@@ -111,6 +116,7 @@ export function useSessionView(id: string, active: boolean): SessionView | null 
     osText,
     colour: look.colour,
     vaultShort: look.short,
+    vaultName: look.name,
     dropped: s.dropped || !!s.lost,
     name:
       osText || program

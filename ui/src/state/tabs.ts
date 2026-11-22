@@ -256,7 +256,8 @@ export function restoreTabs() {
   // The last vault in view comes back; one that is gone (or a list that failed to load) leaves Personal.
   const { lastVault } = useSettings.getState();
   const { vaults } = useHosts.getState();
-  if (lastVault && vaults.some((v) => v.id === lastVault && v.role !== "owner")) useHosts.setState({ navVault: lastVault });
+  if (lastVault && vaults.some((v) => v.id === lastVault && v.role !== "owner"))
+    useHosts.setState({ navVault: lastVault });
   // A hot update re-evaluates this module and resets `live` while the sessions survive; never append to a non-empty list.
   if (Object.keys(useSessions.getState().sessions).length) return schedule();
   const { restoreTabs: all, connectRestored } = useSettings.getState();

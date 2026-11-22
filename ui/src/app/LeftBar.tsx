@@ -13,6 +13,8 @@ import { HOSTS, KEYCHAIN, TOOLS, type ToolId } from "./Tabs";
 import { CLOSE_KEY } from "./platform";
 import { useBarResize } from "./useBarResize";
 import { keyOf } from "./shortcuts";
+import { PickTray } from "../features/split/PickTray";
+import { stripDrop } from "../features/split/split";
 
 /** Collapsed width; the peek opens after resting this long on the icons. */
 export const BAR_COLLAPSED = 48;
@@ -131,6 +133,7 @@ export function LeftBar({ active, onActivate, onClose, onNew, tools = [] }: Read
         }}
         onContextMenu={strip.onContextMenu}
         onKeyDown={onKey}
+        {...stripDrop}
       >
         <VaultMenu className="lb-vault" />
         {/* oxlint-disable-next-line jsx-a11y/interactive-supports-focus -- roving tabindex: each tab is focusable, the tablist itself is not (APG tabs) */}
@@ -160,6 +163,7 @@ export function LeftBar({ active, onActivate, onClose, onNew, tools = [] }: Read
             ))}
         </div>
         <SessionList active={active} onActivate={onActivate} full={full} acts={acts} />
+        <PickTray place="left" />
         <div className="lb-foot">
           <button type="button" className="lb-new" aria-label="New tab" title="New tab" onClick={onNew}>
             <Icon name="add" />

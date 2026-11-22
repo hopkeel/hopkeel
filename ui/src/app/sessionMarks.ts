@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { useSessions, type Session } from "../state/sessions";
 import { useUi } from "../state/ui";
+import { isOnScreen } from "../features/split/split";
 import type { Status } from "./tabInfo";
 
 export const useUnseen = create<{ tabs: readonly string[] }>(() => ({ tabs: [] }));
@@ -11,16 +12,16 @@ export const useUnseen = create<{ tabs: readonly string[] }>(() => ({ tabs: [] }
  * the tab clears it. Returns the unsubscribe (the Shell runs it while unlocked). */
 export function watchUnseen() {
   const offSessions = useSessions.subscribe((s, prev) => {
-    const active = useUi.getState().active;
     const ended = Object.entries(s.sessions)
       .filter(([id, x]) => x.state === "closed" && prev.sessions[id]?.state !== "closed" && finished(x))
       .map(([, x]) => x.tab)
-      .filter((tab) => tab !== active);
+      .filter((tab) => !isOnScreen(tab));
     if (ended.length) useUnseen.setState((u) => ({ tabs: [...new Set([...u.tabs, ...ended])] }));
   });
   const offUi = useUi.subscribe((u, prev) => {
-    if (u.active !== prev.active && useUnseen.getState().tabs.includes(u.active))
-      useUnseen.setState((x) => ({ tabs: x.tabs.filter((t) => t !== u.active) }));
+    // Showing a tab (or the view it is a pane of) sees it.
+    if (u.active !== prev.active && useUnseen.getState().tabs.some(isOnScreen))
+      useUnseen.setState((x) => ({ tabs: x.tabs.filter((t) => !isOnScreen(t)) }));
   });
   return () => {
     offSessions();

@@ -300,6 +300,18 @@ const SCENES: [string, number, number, string?][] = [
     "owner-r3-f",
     "owner-r3-unfinished",
   ].map((s): [string, number, number] => [s, 1400, 820]),
+  // Owner R4 (OwnerTabs, split across vaults): picks and the tray (left, top), layouts with a fifth pick refused and a
+  // saved one, the sketch, three sessions from two vaults (left, top), a tab dragged onto a pane's edge (left, top).
+  ...[
+    "owner-r4-pick",
+    "owner-r4-layouts",
+    "owner-r4-sketch",
+    "owner-r4-reshape",
+    "owner-r4-three",
+    "owner-r4-top-pick",
+    "owner-r4-top-three",
+    "owner-r4-top-drag",
+  ].map((s): [string, number, number] => [s, 1400, 820]),
   ["owner-top", 900, 700],
   ["owner-left", 1024, 700],
 ];
