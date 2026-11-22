@@ -51,6 +51,23 @@ it("pick_up_to_four_across_vaults_fifth_refused", () => {
   expect(picked()).toEqual([]);
 });
 
+it("a_split_tab_brings_each_of_its_sessions_to_the_four", () => {
+  const [a, b, c] = open(3) as [string, string, string];
+  // Tab a already holds three panes (M2 split): a and b fill the four.
+  useSessions.getState().open({ hostId: "h0" }, "s0 two", a);
+  useSessions.getState().open({ hostId: "h0" }, "s0 three", a);
+  togglePick(a);
+  togglePick(b);
+  togglePick(c);
+  expect(picked()).toEqual([a, b]);
+  expect(useSplit.getState().refused).toBe(true);
+  openLayout(layoutsFor(2, [])[0]?.shape as PaneNode);
+  expect(dropTab(c, b, "right")).toBe(TOO_MANY);
+  // Swapping c in for b keeps four.
+  expect(dropTab(c, b, "centre")).toBeNull();
+  expect(leaves(tree() as PaneNode)).toEqual([a, c]);
+});
+
 it("layouts_offered_by_count_usual_first", () => {
   expect(layoutsFor(2, []).map((l) => l.name)).toEqual(["Side by side", "Stacked"]);
   expect(layoutsFor(3, []).map((l) => l.name)).toEqual(["One large, two beside", "Three columns"]);

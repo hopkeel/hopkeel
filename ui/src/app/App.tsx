@@ -58,7 +58,7 @@ import { isBarShortcut, isBrowseFilesShortcut, isNewHostShortcut, isSettingsShor
 import { BAR_COLLAPSED, LeftBar } from "./LeftBar";
 import { rememberClosed, watchUnseen } from "./sessionMarks";
 import { watchVaultColours } from "../features/vaults/colours";
-import { useSettings } from "../state/tabs";
+import { setSetting, useSettings } from "../state/tabs";
 import { runCommand } from "../features/palette/commands";
 import { BarActions, SearchPill, TitleBar } from "./TitleBar";
 import "./app.css";
@@ -139,12 +139,15 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
   // Each vault's colour (handed out on first sight) and the tabs that finished out of sight, while unlocked.
   useEffect(watchVaultColours, []);
   useEffect(watchUnseen, []);
-  // The open vault was removed: Personal comes into view (only against a loaded list, never the empty one at unlock).
+  // The open vault was removed: Personal comes into view, and is remembered (only against a loaded list, never the
+  // empty one at unlock).
   useEffect(
     () =>
       useHosts.subscribe((s) => {
-        if (s.loaded && s.navVault && s.vaults.length && !s.vaults.some((v) => v.id === s.navVault))
+        if (s.loaded && s.navVault && s.vaults.length && !s.vaults.some((v) => v.id === s.navVault)) {
           useHosts.setState({ navVault: null });
+          setSetting({ lastVault: null });
+        }
       }),
     [],
   );
@@ -226,8 +229,8 @@ export function Shell({ onOpenPalette }: { onOpenPalette?: () => void }) {
           <LeftBar active={current} onActivate={activateTab} onClose={closeTab} onNew={onOpenPalette} tools={tools} />
         )}
         <div className="panels">
-          {/* First in the panels, so Tab reaches its layouts right after the title bar (top mode). */}
-          {mode === "top" && <PickTray place="top" />}
+          {/* First in the panels, so Tab reaches its layouts right after the title bar (top, or the left bar collapsed). */}
+          {(mode === "top" || barCollapsed) && <PickTray place="top" />}
           <div
             role="tabpanel"
             id="panel-hosts"

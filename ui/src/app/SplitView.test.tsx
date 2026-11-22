@@ -234,12 +234,24 @@ it("drag_tab_to_pane_edge_splits_centre_swaps", async () => {
   dragAt("dragOver", panel(b4), dt2, 50, 50);
   dragAt("drop", panel(b4), dt2, 50, 50);
   expect(leaves(useSplit.getState().tree as never)).toEqual([b4, mine, db]);
+  const strip = screen.getByRole("tablist", { name: "Tabs" });
+  // A lit tab dragged a little and let go on the strip stays in the view (a sloppy click).
+  const sloppy = transfer();
+  fireEvent.dragStart(tab(/mine/), { dataTransfer: sloppy });
+  sloppy.types = ["application/x-hopkeel-tab"];
+  // The document's guard against stray drops must not reach a drop the strip takes.
+  expect(fireEvent.dragOver(strip, { dataTransfer: sloppy })).toBe(true);
+  fireEvent.drop(strip, { dataTransfer: sloppy });
+  expect(leaves(useSplit.getState().tree as never)).toEqual([b4, mine, db]);
   // A pane's title dragged back to the strip takes it out of the view.
   const dt3 = transfer();
   fireEvent.dragStart(within(panel(mine)).getByTitle(/Drag onto a pane/), { dataTransfer: dt3 });
-  dt3.types = ["application/x-hopkeel-tab"];
-  const strip = screen.getByRole("tablist", { name: "Tabs" });
-  fireEvent.dragOver(strip, { dataTransfer: dt3 });
+  dt3.types = ["application/x-hopkeel-tab", "application/x-hopkeel-view-title"];
+  const guard = vi.fn();
+  document.addEventListener("dragover", guard);
+  expect(fireEvent.dragOver(strip, { dataTransfer: dt3 })).toBe(false);
+  document.removeEventListener("dragover", guard);
+  expect(guard).not.toHaveBeenCalled();
   fireEvent.drop(strip, { dataTransfer: dt3 });
   expect(leaves(useSplit.getState().tree as never)).toEqual([b4, db]);
   expect(unmounts).not.toHaveBeenCalled();
@@ -310,6 +322,17 @@ it("picks rows on the left with Ctrl/⌘-click and Ctrl/⌘+Space, the tray at t
   await userEvent.click(within(tray).getByRole("button", { name: "Stacked" }));
   expect(panel(db)).toHaveAccessibleName("Pane 1 of 2: team-db, Platform team");
   expect(within(bar).getByRole("tab", { name: /mine/ }).closest(".lb-wrap")).toHaveAttribute("data-lit");
+});
+
+it("with the left bar collapsed the tray drops over the terminal instead", async () => {
+  setSetting({ tabMode: "left", barCollapsed: true });
+  await renderLoaded();
+  const bar = screen.getByRole("navigation", { name: "Session tabs" });
+  fireEvent.click(within(bar).getByRole("tab", { name: /team-db/ }), pickMod);
+  fireEvent.click(within(bar).getByRole("tab", { name: /mine/ }), pickMod);
+  const tray = screen.getByRole("region", { name: "Split the screen" });
+  expect(bar).not.toContainElement(tray);
+  expect(within(tray).getByRole("button", { name: "Side by side" })).toBeVisible();
 });
 
 it("a session that finishes on screen in the view is not marked unseen", async () => {

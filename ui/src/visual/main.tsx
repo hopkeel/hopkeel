@@ -20,7 +20,8 @@ import { splitPane, usePanes } from "../features/panes/panes";
 import { addView, setMax, togglePane } from "../features/sidepane/useSidePane";
 import { registerSideView } from "../features/sidepane/views";
 import { useSessions } from "../state/sessions";
-import { TABS_KEY } from "../state/tabs";
+import { TABS_KEY, useSettings } from "../state/tabs";
+import { LAYOUTS_KEY, useSplit } from "../features/split/split";
 import { openEditor, setActive, useUi } from "../state/ui";
 import { defineBoardExtensions } from "./extensions";
 import { setWhere } from "../extensions/prefs";
@@ -49,6 +50,11 @@ const up = (id: string, labels: string[]) => {
 };
 
 const scenario = new URLSearchParams(location.search).get("s") ?? "terminal";
+// Scenes share one browser profile: a vault an earlier scene opened (remembered since owner R4) or a layout it saved
+// never carries into this one.
+useSettings.setState({ lastVault: null });
+localStorage.removeItem(LAYOUTS_KEY);
+useSplit.setState({ saved: [] });
 const s = useSessions.getState();
 let focus: string | null = null;
 // Task V: the M2 screens (visual/m2.tsx) go first, so their names never fall into an older prefix branch.

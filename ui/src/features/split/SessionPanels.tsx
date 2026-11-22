@@ -125,7 +125,7 @@ function ViewHead({ id, title, vault, colour }: { id: string; title: string; vau
       <span
         className="view-grip"
         title="Drag onto a pane to move it, or onto the tabs to take it out of the view"
-        {...tabDrag(id)}
+        {...tabDrag(id, true)}
       >
         <span className="view-host">{title}</span>
         <span className="view-vault">{vault}</span>

@@ -95,7 +95,8 @@ function SketchGrid() {
           );
         })}
         {rects.map((r, i) => (
-          <SketchPane key={i} n={i + 1} tab={picked[i] ?? ""} rect={r} />
+          // Panes never overlap, so a pane's cells name it.
+          <SketchPane key={`${r.c0}.${r.r0}.${r.c1}.${r.r1}`} n={i + 1} tab={picked[i] ?? ""} rect={r} />
         ))}
         {draft && !full && (
           <div

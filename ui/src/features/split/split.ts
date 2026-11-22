@@ -5,7 +5,7 @@ import type { DragEvent } from "react";
 import { create } from "zustand";
 import { IS_MAC } from "../../app/platform";
 import { leaves, move, remove, neighbor, split, type Edge, type PaneNode } from "../panes/panes";
-import { tabIds, useSessions } from "../../state/sessions";
+import { tabIds, tabSessions, useSessions } from "../../state/sessions";
 import { activateTab } from "../../state/tabs";
 import { setActive, useUi } from "../../state/ui";
 
@@ -38,7 +38,7 @@ const node = (dir: "row" | "column", ratio: number, a: PaneNode, b: PaneNode): P
   a,
   b,
 });
-const [s0, s1, s2, s3] = ["0", "1", "2", "3"].map(leaf) as [PaneNode, PaneNode, PaneNode, PaneNode];
+const [s0, s1, s2, s3] = [leaf("0"), leaf("1"), leaf("2"), leaf("3")];
 /** The usual layouts for each count, the most usual first. */
 export const PRESETS: Readonly<Record<number, readonly Layout[]>> = {
   2: [
@@ -121,11 +121,17 @@ export function useOnScreen(tab: string) {
   return tab === active || (inView(tree, active) && inView(tree, tab));
 }
 
-/** Picks or unpicks a session tab; a fifth pick is refused. */
+/** How many sessions the tabs hold: a tab already split into panes brings each of them to the view. */
+const sessionCount = (tabs: readonly string[]) => {
+  const { sessions } = useSessions.getState();
+  return tabs.reduce((n, t) => n + Math.max(1, tabSessions(sessions, t).length), 0);
+};
+
+/** Picks or unpicks a session tab; a pick past 4 sessions is refused. */
 export function togglePick(tab: string) {
   useSplit.setState((s) => {
     if (s.picked.includes(tab)) return { picked: s.picked.filter((t) => t !== tab), refused: false };
-    if (s.picked.length >= MAX_PANES) return { refused: true };
+    if (sessionCount([...s.picked, tab]) > MAX_PANES) return { refused: true };
     return { picked: [...s.picked, tab], refused: false };
   });
 }
@@ -137,7 +143,12 @@ export function openLayout(shape: PaneNode) {
   if (ids.length !== slotCount(shape)) return;
   useSplit.setState({ tree: fill(shape, ids), picked: [], refused: false, sketching: false });
   for (const id of [...ids.slice(1), ...ids.slice(0, 1)]) activateTab(id);
+  // The tray's button goes with the picks: the keys go to the first pane (Alt+arrow then moves between them).
+  const [first] = ids;
+  if (first) requestAnimationFrame(() => focusTerminal(first));
 }
+const focusTerminal = (tab: string) =>
+  document.querySelector<HTMLElement>(`[id="panel-${CSS.escape(tab)}"] .xterm-helper-textarea`)?.focus();
 
 export const startSketch = () => useSplit.setState({ sketching: true });
 export const cancelSketch = () => useSplit.setState({ sketching: false });
@@ -168,6 +179,7 @@ export function sketchShape(rects: readonly Rect[]): PaneNode | null {
   const cut = (idx: readonly number[], b: Rect): PaneNode | null => {
     const [only] = idx;
     if (idx.length === 1 && only !== undefined) return leaf(String(only));
+    // why: every index in `idx` comes from rects.keys().
     const r = (i: number) => rects[i] as Rect;
     for (const dir of ["row", "column"] as const) {
       const [lo, hi] = dir === "row" ? [b.c0, b.c1] : [b.r0, b.r1];
@@ -206,10 +218,11 @@ export function dropTab(tab: string, on: string, zone: Zone): string | null {
   const { tree } = useSplit.getState();
   if (!tree || !inView(tree, on) || tab === on) return null;
   const inside = inView(tree, tab);
+  const kept = leaves(tree).filter((id) => zone !== "centre" || id !== on);
+  if (!inside && sessionCount([...kept, tab]) > MAX_PANES) return TOO_MANY;
   let next: PaneNode;
   if (zone === "centre") next = mapIds(tree, (id) => (id === on ? tab : inside && id === tab ? on : id));
   else if (inside) next = move(tree, tab, on, zone);
-  else if (leaves(tree).length >= MAX_PANES) return TOO_MANY;
   else next = move(split(tree, on, "row", tab), tab, on, zone);
   useSplit.setState({ tree: next });
   activateTab(tab);
@@ -233,7 +246,7 @@ export function focusViewNeighbor(tab: string, edge: Edge): boolean {
   const to = tree && inView(tree, tab) ? neighbor(tree, tab, edge) : null;
   if (!to) return false;
   setActive(to);
-  document.querySelector<HTMLElement>(`[id="panel-${CSS.escape(to)}"] .xterm-helper-textarea`)?.focus();
+  focusTerminal(to);
   return true;
 }
 
@@ -258,11 +271,14 @@ export const isPickKey = (e: { key: string; ctrlKey: boolean; metaKey: boolean }
 
 /** Drag payload: the dragged tab's id. */
 export const TAB_MIME = "application/x-hopkeel-tab";
-/** A tab, row or view title that drags onto the view's panes (or back to the tabs). */
-export const tabDrag = (tab: string) => ({
+/** Marks a drag that started on a view pane's title: only that one leaves the view when dropped on the tabs. */
+export const TITLE_MIME = "application/x-hopkeel-view-title";
+/** A tab, row or view title that drags onto the view's panes (a title also back to the tabs). */
+export const tabDrag = (tab: string, title = false) => ({
   draggable: true,
   onDragStart: (e: DragEvent) => {
     e.dataTransfer.setData(TAB_MIME, tab);
+    if (title) e.dataTransfer.setData(TITLE_MIME, tab);
     e.dataTransfer.effectAllowed = "move";
     useSplit.setState({ dragging: tab });
   },
@@ -270,18 +286,25 @@ export const tabDrag = (tab: string) => ({
 });
 export const isTabDrag = (e: DragEvent) => e.dataTransfer.types.includes(TAB_MIME);
 export const draggedTab = (e: DragEvent) => e.dataTransfer.getData(TAB_MIME) || useSplit.getState().dragging;
-/** The tab strip and the left bar: a view pane dropped back on them leaves the view. */
+/** The tab strip and the left bar: a view pane's title dropped back on them takes it out of the view (a lit tab
+ * dragged and let go on the strip stays). */
+const titleDrag = (e: DragEvent) => {
+  const t = draggedTab(e);
+  return e.dataTransfer.types.includes(TITLE_MIME) && t && inView(useSplit.getState().tree, t) ? t : null;
+};
 export const stripDrop = {
   onDragOver: (e: DragEvent) => {
-    const t = draggedTab(e);
-    if (!isTabDrag(e) || !t || !inView(useSplit.getState().tree, t)) return;
+    if (!titleDrag(e)) return;
+    // Ours: the document's guard against stray drops must not veto it.
     e.preventDefault();
+    e.stopPropagation();
     e.dataTransfer.dropEffect = "move";
   },
   onDrop: (e: DragEvent) => {
-    const t = draggedTab(e);
-    if (!isTabDrag(e) || !t) return;
+    const t = titleDrag(e);
+    if (!t) return;
     e.preventDefault();
+    e.stopPropagation();
     useSplit.setState({ dragging: null });
     unview(t);
   },

@@ -12,7 +12,16 @@ import { useSessions } from "../state/sessions";
 import { useSettings } from "../state/tabs";
 import { useUi } from "../state/ui";
 import type { PaneNode } from "../features/panes/panes";
-import { PRESETS, TAB_MIME, openLayout, saveLayout, startSketch, togglePick, useSplit } from "../features/split/split";
+import {
+  PRESETS,
+  TAB_MIME,
+  fill,
+  openLayout,
+  saveLayout,
+  startSketch,
+  togglePick,
+  useSplit,
+} from "../features/split/split";
 
 type Scene = { focus: string | null; after?: (ready: () => void) => void };
 
@@ -246,7 +255,14 @@ function r4Scene(scene: string): Scene {
           return when(".pick-tray", () => settled(ready));
         }
         if (scene === "owner-r4-layouts") {
-          saveLayout("GPU watch", PRESETS[3]?.[1]?.shape as PaneNode);
+          // A saved layout for four: one wide pane on top, three below.
+          saveLayout("GPU watch", {
+            kind: "split",
+            dir: "column",
+            ratio: 0.6,
+            a: { kind: "leaf", sessionId: "0" },
+            b: fill(PRESETS[3]?.[1]?.shape as PaneNode, ["1", "2", "3"]),
+          });
           pick([api, local, waits]);
           when(".pick-tray", () => {
             pick([prod, stg]);

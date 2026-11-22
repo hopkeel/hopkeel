@@ -163,7 +163,7 @@ export function LeftBar({ active, onActivate, onClose, onNew, tools = [] }: Read
             ))}
         </div>
         <SessionList active={active} onActivate={onActivate} full={full} acts={acts} />
-        <PickTray place="left" />
+        {!collapsed && <PickTray place="left" />}
         <div className="lb-foot">
           <button type="button" className="lb-new" aria-label="New tab" title="New tab" onClick={onNew}>
             <Icon name="add" />

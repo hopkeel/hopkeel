@@ -489,6 +489,16 @@ it("removed_last_vault_falls_back_to_personal", async () => {
   await unlockAgain();
   expect(useHosts.getState().navVault).toBeNull();
   expect(useSettings.getState().lastVault).toBe("t1");
+  // The vault in view is removed: Personal comes into view and is what comes back (rejoining it later never pulls
+  // the view back to it).
+  await unlockAgain();
+  act(() => showVault("t1"));
+  vi.mocked(commands.listVaults).mockResolvedValueOnce([
+    { ...TEAM, id: "p", name: "Personal", role: "owner", remote: null },
+  ] as never);
+  await unlockAgain();
+  expect(useHosts.getState().navVault).toBeNull();
+  expect(useSettings.getState().lastVault).toBeNull();
 });
 
 it("ctrl_shift_b_is_left_alone_with_tabs_on_top", () => {
