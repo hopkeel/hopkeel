@@ -28,7 +28,18 @@ vi.mock("../../bindings", () => ({
     generateKey: vi.fn(async () => ({ id: "k9" })),
     saveSnippet: vi.fn(async () => "s9"),
     listSnippets: vi.fn(async () => []),
+    firstSecret: vi.fn(async () => null),
+    firstSecretDone: vi.fn(async () => null),
     totpCode: vi.fn(async () => null),
+    // The store's refresh after a save (an unhandled rejection without them, on m3 too).
+    listHosts: vi.fn(async () => []),
+    listViews: vi.fn(async () => []),
+    recentHosts: vi.fn(async () => []),
+    listIdentities: vi.fn(async () => []),
+    listKeys: vi.fn(async () => []),
+    vaultInfo: vi.fn(async () => ({ id: "p", name: "Personal" })),
+    listVaults: vi.fn(async () => []),
+    vaultLoadErrors: vi.fn(async () => []),
   },
 }));
 import { commands } from "../../bindings";

@@ -49,6 +49,13 @@ pub struct Entry {
     /// Joined with an invite and not approved yet (M3-R20).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub joining: Option<Joining>,
+    /// "Ask before sending changes" (owner R2, device-local): every change waits in Ready to
+    /// send. Written only when on, so an older build still reads this file.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_before_sending: bool,
+    /// The first-secret confirm was answered on this device (owner R2): asked once per vault.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub first_secret_ok: bool,
 }
 
 /// The joiner's "awaiting approval" marker: the join request's ref, and whether it disappeared
@@ -122,6 +129,8 @@ mod tests {
                     ca_pem: None,
                     paused: false,
                     joining: None,
+                    ask_before_sending: false,
+                    first_secret_ok: false,
                 },
                 Entry {
                     id: EntityId::new(),
@@ -133,6 +142,8 @@ mod tests {
                     ca_pem: Some("-----BEGIN CERTIFICATE-----".into()),
                     paused: true,
                     joining: None,
+                    ask_before_sending: false,
+                    first_secret_ok: false,
                 },
             ],
         };

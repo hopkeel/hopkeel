@@ -651,3 +651,88 @@
 .v-nrow-a .link-btn.plain {
   color: var(--text);
 }
+
+/* Owner R2: the footer's quiet notes (ready to send, came in), filled, no outlines. */
+.v-fnote {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  padding: 4px 8px;
+  font: 11.5px/15px var(--font-ui);
+  color: var(--text-dim);
+  white-space: nowrap;
+}
+.v-fnote span {
+  color: var(--text);
+}
+
+/* Ready to send: one filled row per waiting change. */
+.rs-list {
+  list-style: none;
+  margin: 8px 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.rs-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--hover);
+}
+.rs-text {
+  font-weight: 500;
+}
+.rs-acts {
+  display: flex;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+/* Vault settings › Colour: swatches as radios (the input stays for keyboard and name; the dot shows it). */
+.vs-swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.vs-swatch {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  color: var(--text-dim);
+}
+.vs-swatch input {
+  position: absolute;
+  opacity: 0;
+  inset: 0;
+  margin: 0;
+  cursor: pointer;
+}
+.vs-swatch .vdot {
+  width: 16px;
+  height: 16px;
+}
+.vs-swatch:has(input:checked) {
+  background: var(--hover);
+  color: var(--text);
+  font-weight: 600;
+}
+.vs-swatch:has(input:focus-visible) {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+.vs-preview {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}

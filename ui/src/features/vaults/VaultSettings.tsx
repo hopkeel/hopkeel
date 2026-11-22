@@ -7,6 +7,7 @@ import { useUi } from "../../state/ui";
 import { Confirm, Modal } from "../hosts/common";
 import { SignIn, signInGap, toAuth, type SignInValue } from "./SignIn";
 import { forgetReview } from "./sync";
+import { VaultRules } from "./VaultRules";
 
 function Card({
   title,
@@ -121,6 +122,7 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
           {err}
         </p>
       )}
+      <VaultRules vault={vault} settings={s} onChanged={load} />
       <Card title="Remote" id="h-remote">
         <Row k="Repository URL">
           <span>
@@ -134,6 +136,16 @@ export function VaultSettings({ vault }: Readonly<{ vault: VaultSummaryDto }>) {
             Change sign-in…
           </button>
         </Row>
+        {s.auth.type === "CredentialHelper" && (
+          <Row>
+            <span className="dim small" role="note">
+              Background sync can't use your git credential helper. Add a token here.
+            </span>
+            <button type="button" className="btn btn-sm" onClick={() => setDlg("signin")}>
+              Add a token…
+            </button>
+          </Row>
+        )}
       </Card>
       <Card title="Custom certificate authority" id="h-ca">
         <Row k="Certificate file">

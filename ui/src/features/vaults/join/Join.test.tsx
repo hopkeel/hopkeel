@@ -52,6 +52,9 @@ const team = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
   read_only: true,
   attention: null,
   joining: "waiting",
+  ready_to_send: 0,
+  admin_only_secrets: false,
+  helper_sign_in: false,
   ...over,
 });
 
@@ -92,7 +95,11 @@ it("join_checks_the_pasted_invite_then_waits_for_approval", async () => {
   expect(steps).toHaveTextContent("Waiting for an admin to approve…");
   await waitFor(() => expect(steps).toHaveTextContent("Asked as marco-laptop · SHA256:Pq6s Jd0w 3nLx Bv7r"));
   // A round's Declined shows here as it happens.
-  act(() => useHosts.setState({ vaults: [team({ joining: "declined" })] }));
+  act(() =>
+    useHosts.setState({
+      vaults: [team({ joining: "declined", ready_to_send: 0, admin_only_secrets: false, helper_sign_in: false })],
+    }),
+  );
   expect(screen.getByRole("dialog", { name: "Join team vault" })).toHaveTextContent("was declined");
 });
 

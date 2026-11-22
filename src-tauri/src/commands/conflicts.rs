@@ -668,7 +668,7 @@ pub async fn resolve_conflict(
 mod tests {
     use super::*;
     use crate::commands::members::{my_bundle, AccessRuleDto, LevelDto};
-    use crate::commands::vaults::tests::{bare, emitter, form};
+    use crate::commands::vaults::tests::{bare, emitter, form, send};
     use hopkeel_core::change::Signer;
     use hopkeel_core::policy::Role;
     use secrecy::ExposeSecret;
@@ -724,13 +724,10 @@ mod tests {
         }))
         .unwrap();
         let db = a.save_host(f).unwrap();
-        round(&a, emitter(), id, Op::SyncNow).await.unwrap();
+        send(&a, id).await.unwrap();
         cara.add_team_vault(emitter(), form(&url)).await.unwrap();
         cara.trust_first_use(t.id.clone()).unwrap();
-        assert_eq!(
-            round(&cara, emitter(), id, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
+        assert_eq!(send(&cara, id).await.unwrap(), SyncStateDto::UpToDate);
         World {
             _dirs: vec![rt, da, dc],
             url,
@@ -780,7 +777,7 @@ mod tests {
     }
 
     async fn sync(s: &Arc<AppState>, id: EntityId) -> SyncStateDto {
-        round(s, emitter(), id, Op::SyncNow).await.unwrap()
+        send(s, id).await.unwrap()
     }
 
     const DB: &str = "hosts/prod/db.toml";
@@ -1294,6 +1291,8 @@ mod tests {
         assert!(r.field_errors.is_empty(), "{r:?}");
         assert_eq!(r.state, Some(SyncStateDto::UpToDate));
         assert_eq!(opens(&w.a, w.id), "s3cret");
+        // The restored sealed file is a secret added back: it waits in Ready to send (owner R2).
+        sync(&w.a, w.id).await;
         assert_eq!(sync(&w.cara, w.id).await, SyncStateDto::UpToDate);
         assert_eq!(
             opens(&w.cara, w.id),
@@ -1313,6 +1312,7 @@ mod tests {
         let r = w.resolve("", ChoiceDto::Theirs, d.seen).await;
         assert!(r.field_errors.is_empty(), "{r:?}");
         assert_eq!(opens(&w.a, w.id), "s3cret");
+        sync(&w.a, w.id).await;
         sync(&w.cara, w.id).await;
         assert_eq!(opens(&w.cara, w.id), "s3cret");
 

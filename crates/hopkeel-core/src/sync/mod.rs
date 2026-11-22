@@ -3,6 +3,7 @@
 pub mod conflict;
 pub mod engine;
 mod git_remote;
+pub mod outbox;
 pub mod review;
 pub mod transport;
 

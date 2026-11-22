@@ -26,7 +26,8 @@ import { commands } from "../../bindings";
 import { useHosts } from "../../state/hosts";
 import { useUi } from "../../state/ui";
 import { SyncFooter } from "./SyncFooter";
-import { useSync } from "./sync";
+import { cameIn, useSync } from "./sync";
+import { useSendSheet } from "./ReadyToSend";
 import { useVaultTab } from "./store";
 
 const vault = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
@@ -40,6 +41,9 @@ const vault = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
   read_only: false,
   attention: null,
   joining: null,
+  ready_to_send: 0,
+  admin_only_secrets: false,
+  helper_sign_in: false,
   ...over,
 });
 const personal = vault({
@@ -52,7 +56,8 @@ const personal = vault({
 const show = (state: SyncStateDto, over: Partial<VaultSummaryDto> = {}, attention: SyncAttention | null = null) => {
   const vaults = [personal, vault({ state, attention, ...over })];
   vi.mocked(commands.listVaults).mockResolvedValue(vaults);
-  useHosts.setState({ vaults });
+  // The footer shows the open vault's sync state (owner R2): the team vault is in view.
+  useHosts.setState({ vaults, navVault: "t1", vault: { id: "p", name: "Personal" } });
   return render(<SyncFooter />);
 };
 
@@ -63,16 +68,40 @@ beforeEach(() => {
   useVaultTab.setState({ tab: { id: "", section: "overview" } });
 });
 
-it("one_row_per_vault_with_shape_and_text", () => {
+it("the_footer_shows_only_the_open_vaults_sync_state", () => {
   show({ type: "Offline", queued: 2 });
   const foot = screen.getByRole("group", { name: "Sync" });
   const rows = within(foot).getAllByRole("button");
-  expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual([
-    "Personal sync: Local only",
-    "Platform team sync: Offline, 2 queued",
-  ]);
-  expect(rows[1]?.querySelector(".sdot")).toHaveClass("off");
-  expect(within(rows[1] as HTMLElement).getByText("Offline")).toBeInTheDocument();
+  expect(rows.map((r) => r.getAttribute("aria-label"))).toEqual(["Platform team sync: Offline, 2 queued"]);
+  expect(rows[0]?.querySelector(".sdot")).toHaveClass("off");
+  expect(within(rows[0] as HTMLElement).getByText("Offline")).toBeInTheDocument();
+  // Personal in view: its row alone.
+  act(() => useHosts.setState({ navVault: null }));
+  expect(
+    within(foot)
+      .getAllByRole("button")
+      .map((r) => r.getAttribute("aria-label")),
+  ).toEqual(["Personal sync: Local only"]);
+});
+
+it("ready_to_send_line_opens_the_sheet_and_changes_came_in_opens_activity", async () => {
+  show({ type: "UpToDate" }, { ready_to_send: 2 });
+  await userEvent.click(screen.getByRole("button", { name: "Review 2 changes ready to send in Platform team" }));
+  expect(useSendSheet.getState().open).toBe("t1");
+  expect(screen.getByText("2 ready to send")).toBeInTheDocument();
+  act(() => cameIn("t1", 3));
+  await userEvent.click(screen.getByRole("button", { name: "View 3 changes that came in to Platform team" }));
+  expect(useVaultTab.getState().tab).toEqual({ id: "t1", section: "activity" });
+  expect(screen.queryByText(/came in/)).toBeNull();
+});
+
+it("credential_helper_vault_shows_sign_in_warning", async () => {
+  show({ type: "UpToDate" }, { helper_sign_in: true });
+  const box = screen.getAllByRole("status").find((el) => el.classList.contains("v-loud")) as HTMLElement;
+  expect(within(box).getByText("Sign in to sync")).toBeInTheDocument();
+  expect(within(box).getByText("Background sync can't use your git credential helper")).toBeInTheDocument();
+  await userEvent.click(within(box).getByRole("button", { name: "Add a token…" }));
+  expect(useVaultTab.getState().tab).toEqual({ id: "t1", section: "settings" });
 });
 
 it("untrusted_and_conflict_rows_are_loud_boxes_with_buttons", async () => {
@@ -218,7 +247,7 @@ it("a_discard_confirm_never_names_zero_changes", async () => {
 it("personal_with_a_remote_syncs_like_any_vault", async () => {
   const url = "git@git.example.com:you/hopkeel-personal.git";
   const vaults = [{ ...personal, remote: url, state: { type: "HistoryRewritten" } as SyncStateDto }, vault()];
-  useHosts.setState({ vaults });
+  useHosts.setState({ vaults, navVault: null });
   const r = render(<SyncFooter />);
   await userEvent.click(screen.getByRole("button", { name: "What now?" }));
   const pop = await screen.findByRole("dialog", { name: "Personal sync" });

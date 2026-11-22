@@ -1541,6 +1541,8 @@ impl AppState {
             ca_pem: ca.clone(),
             paused: false,
             joining: None,
+            ask_before_sending: false,
+            first_secret_ok: false,
         };
         let early = match &signin {
             Signin::Agent => Some(Auth::Agent),
@@ -1834,7 +1836,7 @@ mod tests {
     use super::*;
     use crate::commands::members::{AccessRuleDto, LevelDto};
     use crate::commands::vault::AppStatus;
-    use crate::commands::vaults::tests::{app, bare, emitter, form, host};
+    use crate::commands::vaults::tests::{app, bare, emitter, form, host, send};
     use hopkeel_core::policy::Role;
     use secrecy::SecretString;
 
@@ -2004,16 +2006,16 @@ mod tests {
                 "web",
             ))
             .unwrap();
-        round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
-        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        send(&w.a, pid).await.unwrap();
+        send(&w.b, pid).await.unwrap();
         for (s, name) in [(&w.b, "b.example.com"), (&w.a, "a.example.com")] {
             let mut f = s.get_host(host.clone()).unwrap();
             f.hostname = name.into();
             s.save_host(f).unwrap();
         }
-        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        send(&w.b, pid).await.unwrap();
         assert!(matches!(
-            round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap(),
+            send(&w.a, pid).await.unwrap(),
             SyncStateDto::Conflicts { .. }
         ));
         let d =
@@ -2177,14 +2179,8 @@ mod tests {
         // A change on the new device syncs and verifies on Ana's.
         let pid = personal_id(&w.b);
         w.b.save_host(host(&pid.to_string(), "from-b")).unwrap();
-        assert_eq!(
-            round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
-        assert_eq!(
-            round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
+        assert_eq!(send(&w.b, pid).await.unwrap(), SyncStateDto::UpToDate);
+        assert_eq!(send(&w.a, pid).await.unwrap(), SyncStateDto::UpToDate);
         let labels =
             w.a.with(|u| {
                 Ok(u.vaults
@@ -2426,7 +2422,7 @@ mod tests {
         }))
         .unwrap();
         a.save_host(db).unwrap();
-        round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
+        send(&a, tid).await.unwrap();
         ben.add_team_vault(emitter(), form(&turl)).await.unwrap();
         ben.trust_first_use(t.id.clone()).unwrap();
         ben.set_personal_remote(emitter(), form(&purl))
@@ -2453,10 +2449,7 @@ mod tests {
         );
         assert_eq!(team.state, Some(SyncStateDto::UpToDate), "{team:?}");
         // Ana's round takes Ben's change as verified (nothing waits for review).
-        assert_eq!(
-            round(&a, emitter(), tid, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
+        assert_eq!(send(&a, tid).await.unwrap(), SyncStateDto::UpToDate);
         let ben_row = a
             .list_members(&t.id)
             .unwrap()
@@ -2472,14 +2465,8 @@ mod tests {
             .unwrap();
         let team = r.vaults.iter().find(|v| v.vault_id == t.id).unwrap();
         assert_eq!(team.waiting, 1, "{team:?}");
-        assert_eq!(
-            round(&ben, emitter(), tid, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
-        assert_eq!(
-            round(&a, emitter(), tid, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
+        assert_eq!(send(&ben, tid).await.unwrap(), SyncStateDto::UpToDate);
+        assert_eq!(send(&a, tid).await.unwrap(), SyncStateDto::UpToDate);
         let ben_row = a
             .list_members(&t.id)
             .unwrap()
@@ -2550,7 +2537,7 @@ mod tests {
         }))
         .unwrap();
         a.save_host(db).unwrap();
-        round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
+        send(&a, tid).await.unwrap();
         ben.add_team_vault(emitter(), form(&turl)).await.unwrap();
         ben.trust_first_use(t.id.clone()).unwrap();
         cara.add_team_vault(emitter(), form(&turl)).await.unwrap();
@@ -2593,6 +2580,26 @@ mod tests {
     /// secret can't be re-sealed by them); after the admin's next round the new device opens it.
     /// The same for the member's new recovery key, and a revoked device stops opening it.
     #[tokio::test(flavor = "multi_thread")]
+    async fn ask_before_sending_never_holds_the_automatic_reseal() {
+        // Owner R2: "Ask before sending changes" holds Ana's own changes, but the re-seal for Ben's
+        // new phone changes no value: it goes out in her background round, so the phone reads.
+        let m = member_world().await;
+        let (a, ben, phone, tid) = (m.a.clone(), m.ben.clone(), m.phone.clone(), m.tid);
+        let phone_keys = keys(&phone);
+        a.set_send_review(&tid.to_string(), true).unwrap();
+        assert_eq!(
+            round(&a, emitter(), tid, Op::Background).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert!(a.ready_to_send(&tid.to_string()).unwrap().is_empty());
+        assert_eq!(
+            round(&ben, emitter(), tid, Op::Background).await.unwrap(),
+            SyncStateDto::UpToDate
+        );
+        assert!(opens_all(&ben, tid, phone_keys.device_identity()));
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn auto_reseal_after_incoming_device_add() {
         let m = member_world().await;
         let (a, ben, phone, tid) = (m.a.clone(), m.ben.clone(), m.phone.clone(), m.tid);
@@ -2607,10 +2614,7 @@ mod tests {
             SyncStateDto::UpToDate
         );
         assert!(opens_all(&a, tid, phone_keys.device_identity()));
-        assert_eq!(
-            round(&ben, emitter(), tid, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
+        assert_eq!(send(&ben, tid).await.unwrap(), SyncStateDto::UpToDate);
         assert!(opens_all(&ben, tid, phone_keys.device_identity()));
         // A second round finds nothing more to do.
         let before = git(
@@ -2618,7 +2622,7 @@ mod tests {
                 .unwrap(),
             &["rev-parse", "HEAD"],
         );
-        round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
+        send(&a, tid).await.unwrap();
         let after = git(
             &a.with(|u| Ok(u.vaults.get(tid).unwrap().path.clone()))
                 .unwrap(),
@@ -2631,9 +2635,9 @@ mod tests {
             serde_json::from_value(serde_json::to_value(&regen.recovery_key).unwrap()).unwrap();
         let new_rk =
             hopkeel_core::crypto::RecoveryKey::from_secret(&SecretString::from(text)).unwrap();
-        round(&ben, emitter(), tid, Op::SyncNow).await.unwrap();
+        send(&ben, tid).await.unwrap();
         assert!(!opens_all(&a, tid, new_rk.identity()));
-        round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
+        send(&a, tid).await.unwrap();
         assert!(opens_all(&a, tid, new_rk.identity()));
         // Ben's Revoke… confirm: a non-admin re-encrypts only where they may change things.
         let p = ben
@@ -2651,8 +2655,8 @@ mod tests {
         ben.revoke_device(emitter(), phone_keys.device().to_string())
             .await
             .unwrap();
-        round(&ben, emitter(), tid, Op::SyncNow).await.unwrap();
-        round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
+        send(&ben, tid).await.unwrap();
+        send(&a, tid).await.unwrap();
         assert!(!opens_all(&a, tid, phone_keys.device_identity()));
         assert!(opens_all(&a, tid, keys(&ben).device_identity()));
     }
@@ -2663,10 +2667,7 @@ mod tests {
         paired(w).await;
         let bp = personal_id(&w.b);
         w.b.save_host(host(&bp.to_string(), "from-b")).unwrap();
-        assert_eq!(
-            round(&w.b, emitter(), bp, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
+        assert_eq!(send(&w.b, bp).await.unwrap(), SyncStateDto::UpToDate);
         w.a.lock().await.unwrap();
         let e =
             w.a.recover_flow(
@@ -2722,7 +2723,7 @@ mod tests {
         // B: the remote no longer descends from what it trusts.
         let before = git(&w.b.paths.vault, &["rev-parse", "HEAD"]);
         assert_eq!(
-            round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap(),
+            send(&w.b, pid).await.unwrap(),
             SyncStateDto::HistoryRewritten
         );
         assert_eq!(
@@ -2749,7 +2750,7 @@ mod tests {
         let w = world().await;
         recovered(&w).await;
         let pid = personal_id(&w.a);
-        round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
+        send(&w.a, pid).await.unwrap();
         w.a.push_my_version(emitter(), &pid.to_string(), true)
             .await
             .unwrap();
@@ -2833,14 +2834,8 @@ mod tests {
             .unwrap();
         // C's own change syncs and verifies on A.
         c.save_host(host(&pid.to_string(), "from-c")).unwrap();
-        assert_eq!(
-            round(&c, emitter(), pid, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
-        assert_eq!(
-            round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
+        assert_eq!(send(&c, pid).await.unwrap(), SyncStateDto::UpToDate);
+        assert_eq!(send(&w.a, pid).await.unwrap(), SyncStateDto::UpToDate);
         assert!(w
             .a
             .with(|u| Ok(u
@@ -2902,8 +2897,8 @@ mod tests {
         assert!(hopkeel_core::crypto::secrets::open(&blob, new.identity()).is_ok());
         assert!(hopkeel_core::crypto::secrets::open(&blob, old.identity()).is_err());
         // The person stays; a second key store (B) adopts the new key from the synced change.
-        round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
-        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        send(&w.a, pid).await.unwrap();
+        send(&w.b, pid).await.unwrap();
         assert_eq!(keys(&w.b).person(), ka.person());
         assert_eq!(
             keys(&w.b).recovery_recipient().to_string(),
@@ -2967,7 +2962,7 @@ mod tests {
         let pid = personal_id(&w.a);
         w.a.lock().await.unwrap();
         w.b.save_host(host(&pid.to_string(), "late")).unwrap();
-        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        send(&w.b, pid).await.unwrap();
         let remote = git(std::path::Path::new(&w.purl), &["rev-parse", "main"]);
         // No fetch (as offline).
         w.a.recover(w.rk.clone(), "new passphrase!".into(), "a2".into())
@@ -2995,7 +2990,7 @@ mod tests {
         let r = w.b.regenerate_recovery(emitter(), false).await.unwrap();
         let text: String =
             serde_json::from_value(serde_json::to_value(&r.recovery_key).unwrap()).unwrap();
-        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        send(&w.b, pid).await.unwrap();
         let before = std::fs::read(w.a.paths.keys.join("device.age")).unwrap();
         let e =
             w.a.recover_flow(
@@ -3064,7 +3059,7 @@ mod tests {
         paired(&w).await;
         let pid = personal_id(&w.a);
         w.b.regenerate_recovery(emitter(), false).await.unwrap();
-        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        send(&w.b, pid).await.unwrap();
         let cap = Arc::new(Cap::default());
         round(&w.a, cap.clone(), pid, Op::Background).await.unwrap();
         let got = guard(&cap.recovery).clone();
@@ -3119,7 +3114,7 @@ mod tests {
         w.a.push_my_version(emitter(), &pid.to_string(), true)
             .await
             .unwrap();
-        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        send(&w.b, pid).await.unwrap();
         w.b.push_my_version(emitter(), &pid.to_string(), true)
             .await
             .unwrap();
@@ -3280,13 +3275,10 @@ mod tests {
             &[],
         )
         .unwrap();
-        assert_eq!(
-            round(&m.a, emitter(), m.tid, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
+        assert_eq!(send(&m.a, m.tid).await.unwrap(), SyncStateDto::UpToDate);
         assert!(!opens_all(&m.a, m.tid, pk.device_identity()), "phone");
         assert!(!opens_all(&m.a, m.tid, bk.device_identity()), "laptop");
-        round(&m.cara, emitter(), m.tid, Op::SyncNow).await.unwrap();
+        send(&m.cara, m.tid).await.unwrap();
         assert!(!opens_all(&m.cara, m.tid, pk.device_identity()));
     }
 
@@ -3310,10 +3302,7 @@ mod tests {
             git(&an, &["rev-parse", "HEAD"]),
             "Cara made no change of her own"
         );
-        assert_eq!(
-            round(&m.a, emitter(), m.tid, Op::SyncNow).await.unwrap(),
-            SyncStateDto::UpToDate
-        );
+        assert_eq!(send(&m.a, m.tid).await.unwrap(), SyncStateDto::UpToDate);
     }
 
     /// A regenerates K1→K2; B syncs Platform before its personal vault, still holding K1. B
@@ -3333,10 +3322,10 @@ mod tests {
             .unwrap()
             .recipient()
             .to_string();
-        round(&w.a, emitter(), pid, Op::SyncNow).await.unwrap();
-        round(&w.a, emitter(), tid, Op::SyncNow).await.unwrap();
+        send(&w.a, pid).await.unwrap();
+        send(&w.a, tid).await.unwrap();
         // B: Platform first; its key store still says K1.
-        round(&w.b, emitter(), tid, Op::SyncNow).await.unwrap();
+        send(&w.b, tid).await.unwrap();
         assert_eq!(keys(&w.b).recovery_recipient().to_string(), k1);
         let pending = w.b.pending_recovery_updates(emitter()).await.unwrap();
         assert!(pending.is_empty(), "{pending:?}");
@@ -3368,8 +3357,8 @@ mod tests {
         w.b.add_team_vault(emitter(), form(&w.turl)).await.unwrap();
         w.b.trust_first_use(w.tid.clone()).unwrap();
         w.a.regenerate_recovery(emitter(), false).await.unwrap();
-        round(&w.a, emitter(), tid, Op::SyncNow).await.unwrap();
-        round(&w.b, emitter(), tid, Op::SyncNow).await.unwrap();
+        send(&w.a, tid).await.unwrap();
+        send(&w.b, tid).await.unwrap();
         // A's personal change never reaches B (A didn't push its personal vault).
         let pending = w.b.pending_recovery_updates(emitter()).await.unwrap();
         assert!(pending.is_empty(), "{pending:?}");
@@ -3389,7 +3378,7 @@ mod tests {
         let pid = personal_id(&w.a);
         w.a.lock().await.unwrap();
         w.b.save_host(host(&pid.to_string(), "late")).unwrap();
-        round(&w.b, emitter(), pid, Op::SyncNow).await.unwrap();
+        send(&w.b, pid).await.unwrap();
         let incoming = || git(&w.a.paths.vault, &["rev-parse", "refs/hopkeel/incoming"]);
         let before = incoming();
         let wrong = hopkeel_core::crypto::RecoveryKey::generate();
@@ -3424,7 +3413,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn without_a_personal_sync_any_other_signer_counts_as_set_elsewhere() {
         let m = member_world().await;
-        round(&m.a, emitter(), m.tid, Op::SyncNow).await.unwrap();
+        send(&m.a, m.tid).await.unwrap();
         // Ana replaces Ben's devices from a key file naming another recovery key (his devices
         // stay): Ben's key store still has his own.
         let mut b = m
@@ -3443,8 +3432,8 @@ mod tests {
                 .unwrap();
         m.a.replace_devices(emitter(), &m.tid.to_string(), file, &p.digest)
             .unwrap();
-        round(&m.a, emitter(), m.tid, Op::SyncNow).await.unwrap();
-        round(&m.ben, emitter(), m.tid, Op::SyncNow).await.unwrap();
+        send(&m.a, m.tid).await.unwrap();
+        send(&m.ben, m.tid).await.unwrap();
         // Ben's personal vault has a remote that can't be reached now.
         let pid = personal_id(&m.ben);
         let mut reg = crate::registry::Registry::load(&m.ben.paths.registry).unwrap();
@@ -3506,7 +3495,7 @@ mod tests {
         )
         .unwrap();
         let tid = crate::state::parse_id(&t.id).unwrap();
-        round(&a, emitter(), tid, Op::SyncNow).await.unwrap();
+        send(&a, tid).await.unwrap();
         ben.add_team_vault(emitter(), form(&turl)).await.unwrap();
         ben.trust_first_use(t.id.clone()).unwrap();
         let listed = ben

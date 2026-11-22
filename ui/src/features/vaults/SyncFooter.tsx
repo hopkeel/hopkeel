@@ -6,16 +6,60 @@ import { useHosts } from "../../state/hosts";
 import { Confirm } from "../hosts/common";
 import { dropConflicts, loadConflicts, openResolve, useConflicts } from "./conflicts/store";
 import { Dot } from "./Dot";
+import { openSendSheet } from "./ReadyToSend";
 import { openVault } from "./store";
 import { SyncPopover } from "./SyncPopover";
-import { discardLocal, pushMine, runSyncNow, useNow, useSync } from "./sync";
+import { discardLocal, pushMine, runSyncNow, seenCameIn, useNow, useSync } from "./sync";
 import { footerRow, type LoudButton } from "./syncRow";
 import { rowMenuItems } from "./vaultActions";
+import { useOpenVaultId } from "./VaultMenu";
 
-/** The Hosts nav footer (M3SyncStatus): one row per vault, quiet unless something needs the person. A click opens the
- * row's popover, a right-click its menu. */
+const changes = (n: number) => `${n} ${n === 1 ? "change" : "changes"}`;
+
+/** The quiet lines above the open vault's sync row: what waits to be sent, and what came in (owner R2 E, F). Counts
+ * only because each drives its action. */
+function FooterNotes({ v }: Readonly<{ v: VaultSummaryDto }>) {
+  const came = useSync((s) => s.cameIn[v.id] ?? 0);
+  return (
+    <>
+      {v.ready_to_send > 0 && (
+        <p className="v-fnote" role="status">
+          <span>{v.ready_to_send} ready to send</span>
+          <button
+            type="button"
+            className="link-btn"
+            aria-label={`Review ${changes(v.ready_to_send)} ready to send in ${v.name}`}
+            onClick={() => openSendSheet(v.id)}
+          >
+            Review
+          </button>
+        </p>
+      )}
+      {came > 0 && (
+        <p className="v-fnote" role="status">
+          <span>{changes(came)} came in</span>
+          <button
+            type="button"
+            className="link-btn"
+            aria-label={`View ${changes(came)} that came in to ${v.name}`}
+            onClick={() => {
+              seenCameIn(v.id);
+              openVault(v.id, "activity");
+            }}
+          >
+            View
+          </button>
+        </p>
+      )}
+    </>
+  );
+}
+
+/** The Hosts nav footer (M3SyncStatus, owner R2 B): the open vault's sync state, quiet unless something needs the
+ * person; the other vaults' states are in the vault menu. A click opens the row's popover, a right-click its menu. */
 export function SyncFooter() {
   const vaults = useHosts((s) => s.vaults);
+  const openId = useOpenVaultId();
   const running = useSync((s) => s.running);
   const lastAt = useSync((s) => s.lastAt);
   const menu = useItemMenu();
@@ -34,6 +78,7 @@ export function SyncFooter() {
     }
   }, [vaults]);
   if (vaults.length === 0) return null;
+  const shown = vaults.find((v) => v.id === openId);
   const target = vaults.find((v) => v.id === pop?.id);
   const asked = vaults.find((v) => v.id === ask?.id);
   const menuVault = vaults.find((v) => v.id === menu.openFor);
@@ -42,67 +87,73 @@ export function SyncFooter() {
     else if (b === "resolve") void openResolve(v.id);
     else if (b === "signin") void runSyncNow(v.id);
     else if (b === "discard") setAsk({ id: v.id, kind: "discard" });
+    else if (b === "token") openVault(v.id, "settings");
     else setPop({ id: v.id, el });
   };
   return (
     <div className="v-foot" role="group" aria-label="Sync">
-      {vaults.map((v) => {
-        const row = footerRow(v, {
-          now,
-          running: !!running[v.id],
-          ...(lastAt[v.id] ? { lastAt: lastAt[v.id] } : {}),
-        });
-        if (row.kind === "loud")
+      {shown && <FooterNotes v={shown} />}
+      {vaults
+        .filter((v) => v.id === openId)
+        .map((v) => {
+          const row = footerRow(v, {
+            now,
+            running: !!running[v.id],
+            ...(lastAt[v.id] ? { lastAt: lastAt[v.id] } : {}),
+          });
+          if (row.kind === "loud")
+            return (
+              <div key={v.id} className="v-loud" data-tone={row.tone} role="status">
+                <span className="v-srn">{v.name}</span>
+                <span className="v-ls">
+                  {row.tone === "danger" ? <Dot dot="fail" /> : <Icon name="alert" size={14} />}
+                  <span>{row.title}</span>
+                </span>
+                <span className="v-ld">{row.detail}</span>
+                <span className="v-lbs">
+                  {row.buttons.map((b) => (
+                    <button
+                      key={b.id}
+                      type="button"
+                      className="btn v-lb"
+                      aria-label={
+                        b.id === "review"
+                          ? `Review ${row.title} in ${v.name}`
+                          : b.id === "resolve"
+                            ? `Resolve the conflict in ${row.detail.split(" wait")[0]}`
+                            : undefined
+                      }
+                      onClick={(e) =>
+                        press(v, b.id, e.currentTarget.closest<HTMLElement>(".v-loud") ?? e.currentTarget)
+                      }
+                    >
+                      {b.label}
+                    </button>
+                  ))}
+                </span>
+              </div>
+            );
+          const text = `${row.label}${row.detail ? `, ${row.detail}` : ""}`;
           return (
-            <div key={v.id} className="v-loud" data-tone={row.tone} role="status">
+            <button
+              key={v.id}
+              type="button"
+              className="v-sr"
+              aria-label={`${v.name} sync: ${text}`}
+              aria-haspopup="dialog"
+              onClick={(e) => setPop({ id: v.id, el: e.currentTarget })}
+              onContextMenu={menu.onContextMenu(v.id)}
+              onKeyDown={(e: KeyboardEvent) => isMenuKey(e) && menu.onKey(v.id, e)}
+            >
               <span className="v-srn">{v.name}</span>
-              <span className="v-ls">
-                {row.tone === "danger" ? <Dot dot="fail" /> : <Icon name="alert" size={14} />}
-                <span>{row.title}</span>
+              <span className="v-srs">
+                <Dot dot={row.dot} />
+                <span className="v-srt">{row.label}</span>
+                {row.detail && <span className="v-srd">· {row.detail}</span>}
               </span>
-              <span className="v-ld">{row.detail}</span>
-              <span className="v-lbs">
-                {row.buttons.map((b) => (
-                  <button
-                    key={b.id}
-                    type="button"
-                    className="btn v-lb"
-                    aria-label={
-                      b.id === "review"
-                        ? `Review ${row.title} in ${v.name}`
-                        : b.id === "resolve"
-                          ? `Resolve the conflict in ${row.detail.split(" wait")[0]}`
-                          : undefined
-                    }
-                    onClick={(e) => press(v, b.id, e.currentTarget.closest<HTMLElement>(".v-loud") ?? e.currentTarget)}
-                  >
-                    {b.label}
-                  </button>
-                ))}
-              </span>
-            </div>
+            </button>
           );
-        const text = `${row.label}${row.detail ? `, ${row.detail}` : ""}`;
-        return (
-          <button
-            key={v.id}
-            type="button"
-            className="v-sr"
-            aria-label={`${v.name} sync: ${text}`}
-            aria-haspopup="dialog"
-            onClick={(e) => setPop({ id: v.id, el: e.currentTarget })}
-            onContextMenu={menu.onContextMenu(v.id)}
-            onKeyDown={(e: KeyboardEvent) => isMenuKey(e) && menu.onKey(v.id, e)}
-          >
-            <span className="v-srn">{v.name}</span>
-            <span className="v-srs">
-              <Dot dot={row.dot} />
-              <span className="v-srt">{row.label}</span>
-              {row.detail && <span className="v-srd">· {row.detail}</span>}
-            </span>
-          </button>
-        );
-      })}
+        })}
       {/* Always mounted, so a resolve's outcome is announced (A-05). */}
       <p role="status" className="sr" data-testid="resolve-status">
         {status}

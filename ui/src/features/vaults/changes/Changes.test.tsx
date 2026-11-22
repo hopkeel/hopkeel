@@ -28,6 +28,9 @@ const vault: VaultSummaryDto = {
   read_only: false,
   attention: null,
   joining: null,
+  ready_to_send: 0,
+  admin_only_secrets: false,
+  helper_sign_in: false,
 };
 const U = "9c1e04a" + "0".repeat(33);
 const change = (over: Partial<ChangeDto> = {}): ChangeDto => ({

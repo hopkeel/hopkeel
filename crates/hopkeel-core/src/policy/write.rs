@@ -28,6 +28,9 @@ use crate::Result;
 /// - `.hopkeel/members/<x>.toml`: the person in it changing only their devices, signed by one
 ///   of their existing devices. Everything else needs admin.
 ///
+/// - With the vault's admin-only rule on ([`Policy::admin_only_secrets`]), a new
+///   `secrets/<id>.age` is admins only.
+///
 /// On top of that, for a non-admin:
 /// - What a host, folder settings, identity or key file newly reaches (through every reference,
 ///   jumps included) must pass the test a direct edit of each newly reached file would face,
@@ -86,6 +89,15 @@ fn check(c: &Ctx<'_>, path: &str, dups: bool) -> Result<bool> {
         return Ok(true);
     }
     let rule = Rule { p, who: signer.id };
+    // "Only admins can add keys and passwords": no new sealed secret from a member. Re-sealing
+    // an existing one (who reads it moved) is still theirs to do.
+    if p.admin_only_secrets
+        && path.starts_with(&format!("{SECRETS_DIR}/"))
+        && before.read(path)?.is_none()
+        && after.read(path)?.is_some()
+    {
+        return Ok(false);
+    }
     // Only a new path can create an alias; what already exists stays editable.
     let plain = |s: &str| s.is_ascii() && validate_new_segment(s).is_ok();
     if !path.split('/').all(plain) && before.read(path)?.is_none() {

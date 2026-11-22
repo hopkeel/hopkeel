@@ -36,7 +36,13 @@ function meta(d: ChangeDiffDto): string {
   ].join(" · ");
 }
 
-function FileCard({ f, base, incoming }: Readonly<{ f: FieldDiffDto; base: string; incoming: string }>) {
+/** One file of a change: its fields (changed first), then the file diff. `labels`: the two sides' names. */
+export function FileCard({
+  f,
+  base,
+  incoming,
+  labels = ["Trusted", "Incoming"],
+}: Readonly<{ f: FieldDiffDto; base: string; incoming: string; labels?: readonly [string, string] }>) {
   const [all, setAll] = useState(false);
   const rows = all ? f.rows : f.rows.filter((r) => r.changed);
   return (
@@ -61,8 +67,12 @@ function FileCard({ f, base, incoming }: Readonly<{ f: FieldDiffDto; base: strin
           <div className="ch-kv" role="table" aria-label={`${f.host} fields`}>
             <div role="row" className="ch-kr">
               <span role="columnheader">Field</span>
-              <span role="columnheader">Trusted · {base}</span>
-              <span role="columnheader">Incoming · {incoming}</span>
+              <span role="columnheader">
+                {labels[0]} · {base}
+              </span>
+              <span role="columnheader">
+                {labels[1]} · {incoming}
+              </span>
             </div>
             {rows.map((r) => (
               <div role="row" className="ch-kr" key={r.field}>

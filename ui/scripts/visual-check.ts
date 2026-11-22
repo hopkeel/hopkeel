@@ -275,6 +275,18 @@ const SCENES: [string, number, number, string?][] = [
     "owner-keychain",
   ].map((s): [string, number, number] => [s, 1400, 820]),
   ["owner-left-peek", 1400, 820, "pointer:.lbar"],
+  // Owner R2 (OwnerVaultFocus): D2 the first-secret confirm, E Ready to send, F changes came in, I1/I2 Vault settings
+  // (admin, member), I2 the Keychain's greyed New key, the credential-helper sign-in, G2 Ctrl+K's other vaults.
+  ...[
+    "owner-r2-first-secret",
+    "owner-r2-ready",
+    "owner-r2-came-in",
+    "owner-r2-settings",
+    "owner-r2-settings-member",
+    "owner-r2-keychain-member",
+    "owner-r2-helper",
+    "owner-r2-palette",
+  ].map((s): [string, number, number] => [s, 1400, 820]),
   ["owner-top", 900, 700],
   ["owner-left", 1024, 700],
 ];

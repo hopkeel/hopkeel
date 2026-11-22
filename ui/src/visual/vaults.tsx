@@ -113,7 +113,8 @@ function sync(scene: string): Scene {
     focus: null,
     after: (ready) => {
       if (scene === "sync-syncing") useSync.setState({ running: { t1: true } });
-      when(".v-foot .v-sr, .v-foot .v-loud", () => then(ready), ROW);
+      // The footer shows the open vault's sync state (owner R2): the team vault is put in view.
+      teamInView(() => when(".v-foot .v-sr, .v-foot .v-loud", () => then(ready), ROW));
     },
   });
   const done = (sel: string) => (ready: () => void) => when(sel, () => settled(ready));

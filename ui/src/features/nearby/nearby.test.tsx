@@ -71,6 +71,9 @@ const team: VaultSummaryDto = {
   read_only: true,
   attention: null,
   joining: "waiting",
+  ready_to_send: 0,
+  admin_only_secrets: false,
+  helper_sign_in: false,
 };
 
 /** The backend says `change` as `session`'s. */
@@ -256,7 +259,11 @@ it("Join, waiting: looks for the admin; no device accepting the code is N1's wor
   await waitFor(() => expect(commands.startNearby).toHaveBeenCalledTimes(2));
   expect(lastStart()[1]).not.toBe(session);
   // Once in, nothing to send: the session stops.
-  act(() => useHosts.setState({ vaults: [{ ...team, joining: null }] }));
+  act(() =>
+    useHosts.setState({
+      vaults: [{ ...team, joining: null, ready_to_send: 0, admin_only_secrets: false, helper_sign_in: false }],
+    }),
+  );
   await waitFor(() => expect(commands.stopNearby).toHaveBeenCalledWith(lastStart()[1]));
   expect(screen.queryByRole("region", { name: "Nearby" })).toBeNull();
 });

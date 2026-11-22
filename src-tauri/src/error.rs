@@ -69,6 +69,12 @@ impl AppError {
 impl From<CoreError> for AppError {
     fn from(e: CoreError) -> Self {
         let mut out = Self::new(e.kind(), e.to_string());
+        // Shown as is: the reason the UI also gives beside a greyed New key (owner R2).
+        if let CoreError::Forbidden(m) = &e {
+            if m == hopkeel_core::policy::ADMIN_ONLY_SECRETS {
+                out.message = m.clone();
+            }
+        }
         if let CoreError::HostKeyMismatch(m) = &e {
             out.details = Some(Box::new(MismatchDetails {
                 hop: m.hop.clone(),

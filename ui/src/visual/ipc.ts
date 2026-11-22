@@ -609,6 +609,9 @@ const SYNC_FOR: Record<string, string> = {
 };
 /** Task 18 (M3Conflicts): the Resolve conflict flyover over Hosts, whole host and conflicts only. */
 const CONFLICT = SCENE.startsWith("sync-conflict-");
+// Owner R2 (OwnerVaultFocus): Ready to send, the admin-only rule, the credential-helper sign-in.
+const R2 = SCENE.startsWith("owner-r2-");
+const R2_RULE = R2 && (SCENE.endsWith("-member") || SCENE === "owner-r2-settings");
 const SYNC_NOW = SYNC_AT[SYNC_FOR[SCENE] ?? SCENE.slice(5)] ?? SYNC_AT.uptodate;
 const TEAM = {
   id: "t1",
@@ -626,6 +629,9 @@ const TEAM = {
       : SCENE === "join-declined"
         ? "declined"
         : null,
+  ready_to_send: SCENE === "owner-r2-ready" ? 2 : 0,
+  admin_only_secrets: R2_RULE,
+  helper_sign_in: SCENE === "owner-r2-helper",
   ...(SCENE === "recovered-team" ? RECOVERED_TEAM : {}),
 };
 const FIRST_USE = {
@@ -754,9 +760,18 @@ const V_RESULTS: Record<string, unknown> = {
       conflicts: 0,
       read_only: false,
       attention: null,
+      ready_to_send: 0,
+      admin_only_secrets: false,
+      helper_sign_in: false,
     },
     TEAM,
   ],
+  ready_to_send: [
+    { id: "a".repeat(40), text: "You added key ARIA-GPU-Deploy", detail: null },
+    { id: "b".repeat(40), text: "You added host ARIA-PROD-MI300x8-1536GB-ATL1", detail: "address 198.51.100.140" },
+  ],
+  first_secret: { vault: "Platform team", names: ["Priya", "Marco", "Ben"] },
+  list_snippets: [],
   list_hosts: [
     ...HOSTS,
     host({
@@ -797,11 +812,12 @@ const V_RESULTS: Record<string, unknown> = {
     id: "7f3a9c1e-52b4-4d0a-9e61-b8c2d4a07e15",
     name: "Platform team",
     url: TEAM.remote,
-    auth: { type: "Identity", value: "i-git" },
+    auth: SCENE === "owner-r2-helper" ? { type: "CredentialHelper" } : { type: "Identity", value: "i-git" },
     ca_pem: MEMBER ? "-----BEGIN CERTIFICATE-----" : null,
     paused: MEMBER,
     can_rename: !MEMBER,
     format: "version 1",
+    ask_before_sending: SCENE === "owner-r2-settings",
   },
 };
 // Task 14b: Members & access (M3Members), the invite and join (M3Invite), Share my keys, the hopkeel:// confirms.

@@ -21,6 +21,7 @@ import {
   normaliseIdentity,
   mergedEnv,
   same,
+  SavedIn,
   SecCard,
   termText,
   type Level,
@@ -147,6 +148,7 @@ export function FolderSettingsEditor({
         </>
       }
     >
+      <SavedIn id={vaultId} />
       <p>
         Every host in {name} gets these settings.
         {parent && (

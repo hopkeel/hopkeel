@@ -165,6 +165,18 @@ export function useCreateTarget(follow = false): { id: string | null; block: str
   return { id: target, block: blockFor(target) };
 }
 
+/** Why a member may not add a key or password to a vault (core refuses with the same words). */
+export const ADMIN_ONLY_SECRETS = "Only admins can add keys and passwords in this vault.";
+
+/** Why a key or password can't be added to vault `id` by this person (owner R2 I2), null when it can. */
+export function useSecretBlock(id: string | null | undefined): string | null {
+  const held = useHosts((s) => {
+    const v = s.vaults.find((x) => x.id === id);
+    return !!v?.admin_only_secrets && v.role !== "admin" && v.role !== "owner";
+  });
+  return held ? ADMIN_ONLY_SECRETS : null;
+}
+
 /** Why a create into vault `id` cannot go ahead now (null: it can), as a hook for a target that is not the open one. */
 export function useBlockFor(id: string | null | undefined): string | null {
   useHosts((s) => s.vault);

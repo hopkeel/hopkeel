@@ -14,6 +14,9 @@ const v = (state: SyncStateDto, attention: SyncAttention | null = null, over: Pa
     read_only: false,
     attention,
     joining: null,
+    ready_to_send: 0,
+    admin_only_secrets: false,
+    helper_sign_in: false,
     ...over,
   }) satisfies VaultSummaryDto;
 const NOW = 1_000_000_000_000;

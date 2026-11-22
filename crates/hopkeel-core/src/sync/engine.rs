@@ -276,7 +276,7 @@ fn after_fetch<P: SyncProvider<Store = GitStore>>(
         if trust.trusted_head.is_some() {
             return Ok(SyncOutcome::new(SyncState::HistoryRewritten));
         }
-        return first_push(v, p, trust);
+        return first_push(v, p, trust, signer);
     };
     let store = v.git_mut()?;
     if let Some(h) = &trust.trusted_head {
@@ -354,8 +354,19 @@ fn after_fetch<P: SyncProvider<Store = GitStore>>(
         out.resealed
             .extend(reseal_incoming(v, pre.as_ref(), &out.applied, took_theirs));
         // Nothing this device queued goes out still sealed to someone the trusted head removed.
+        // A re-encryption replaces the queued changes with one new change: it is sent only when
+        // all of them could go (Ready to send, owner R2).
+        let before_sq = v.git_mut()?.head()?;
+        let all_go = super::outbox::push_point(v, signer, Some(&tip))? == before_sq;
         match v.reseal_queued(&tip) {
-            Ok(items) => out.resealed.extend(items),
+            Ok(items) => {
+                let s = v.git_mut()?;
+                let now = s.head()?;
+                if all_go && now != before_sq {
+                    s.set_ref(super::outbox::RELEASED, now.as_ref())?;
+                }
+                out.resealed.extend(items)
+            }
             Err(CoreError::Conflict(reason)) => {
                 let count = queued(v.git_mut()?, Some(&tip))?;
                 out.state = SyncState::LocalChangesRefused { count, reason };
@@ -366,7 +377,7 @@ fn after_fetch<P: SyncProvider<Store = GitStore>>(
             }
             Err(e) => return Err(e),
         }
-        match push_own(v, p, trust, &tip)? {
+        match push_own(v, p, trust, signer, &tip)? {
             Pushed::Count(n) => out.pushed = n,
             Pushed::Refused(count, reason) => {
                 out.state = SyncState::LocalChangesRefused { count, reason }
@@ -644,10 +655,13 @@ fn first_push<P: SyncProvider<Store = GitStore>>(
     v: &mut Vault,
     p: &P,
     trust: &TrustState,
+    signer: &dyn Signer,
 ) -> Result<SyncOutcome> {
     let read_only = v.read_only();
+    // Only up to the first change waiting to be sent (owner R2).
+    let point = super::outbox::push_point(v, signer, None)?;
     let store = v.git_mut()?;
-    let Some(head) = store.head()? else {
+    let Some(head) = point else {
         return Ok(SyncOutcome::new(SyncState::UpToDate));
     };
     let mut t = trust.clone();
@@ -702,18 +716,22 @@ fn refused_reason(r: Option<&Reason>) -> String {
     }
 }
 
-/// Push the local branch onto `remote` (the trusted head) when every change on top of it
+/// Push the local branch, up to its first change waiting to be sent (`outbox::push_point`), onto
+/// `remote` (the trusted head) when every change on top of it
 /// verifies under the trusted policy, exactly as every peer will judge it: `advance` on a copy
 /// of `trust` over HEAD must reach HEAD. A read-only vault pushes nothing and refuses them.
 fn push_own<P: SyncProvider<Store = GitStore>>(
     v: &mut Vault,
     p: &P,
     trust: &TrustState,
+    signer: &dyn Signer,
     remote: &ChangeId,
 ) -> Result<Pushed> {
     let (read_only, newer) = (v.read_only(), v.newer_format());
+    // Only up to the first change waiting to be sent (owner R2); the rest stays local.
+    let point = super::outbox::push_point(v, signer, Some(remote))?;
     let store = v.git_mut()?;
-    let Some(head) = store.head()? else {
+    let Some(head) = point else {
         return Ok(Pushed::Count(0));
     };
     if *remote == head || !store.is_ancestor(remote, &head)? {
@@ -807,7 +825,7 @@ fn merge_in(
 }
 
 /// Both are sealed secrets this device opens to the same value.
-fn same_secret(signer: &dyn Signer, a: Option<&[u8]>, b: Option<&[u8]>) -> bool {
+pub(super) fn same_secret(signer: &dyn Signer, a: Option<&[u8]>, b: Option<&[u8]>) -> bool {
     use secrecy::ExposeSecret;
     let (Some(a), Some(b), Some(id)) = (a, b, signer.age_identity()) else {
         return false;

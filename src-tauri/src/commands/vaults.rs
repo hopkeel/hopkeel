@@ -159,6 +159,13 @@ pub struct VaultSummaryDto {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[specta(optional)]
     pub read_only_reason: Option<ReadOnlyReason>,
+    /// This device's changes waiting in Ready to send (owner R2): never pushed until sent.
+    pub ready_to_send: u32,
+    /// "Only admins can add keys and passwords" is on (at the trusted head or here).
+    pub admin_only_secrets: bool,
+    /// Syncs over https through the system git credential helper, which background rounds can't
+    /// use: "Sign in to sync" until a token is added.
+    pub helper_sign_in: bool,
 }
 
 /// Why a vault is read-only here, in words for the user.
@@ -279,6 +286,8 @@ pub struct VaultSettingsDto {
     /// Only an admin can rename a team vault.
     pub can_rename: bool,
     pub format: String,
+    /// "Ask before sending changes" on this device (owner R2).
+    pub ask_before_sending: bool,
 }
 
 /// `token` replaces the sealed token (required when switching to `Token`). No `Debug`.
@@ -553,6 +562,9 @@ fn summary(
         }
     });
     VaultSummaryDto {
+        ready_to_send: n(hopkeel_core::sync::outbox::waiting(v, &*u.keys).map_or(0, |w| w.len())),
+        admin_only_secrets: !personal && v.policy().admin_only_secrets,
+        helper_sign_in: entry.is_some_and(|e| e.auth == Auth::CredentialHelper),
         replace_remote: personal && replace_pending(v),
         read_only_reason,
         id: v.id().to_string(),
@@ -660,8 +672,9 @@ impl AppState {
                 .map_err(AppError::from)
                 .and_then(|trust| {
                     let signer: Arc<dyn Signer + Send + Sync> = keys.clone();
-                    let (vault, _) =
+                    let (mut vault, _) =
                         Vault::open_clone(&e.path, Some(signer), trust.trusted_head.as_ref())?;
+                    vault.set_hold_all(e.ask_before_sending);
                     if vault.id() != e.id {
                         return Err(AppError::new("Conflict", "the clone is another vault"));
                     }
@@ -688,7 +701,12 @@ impl AppState {
         self.with(|u| {
             Ok(u.vaults
                 .iter()
-                .map(|o| summary(u, o, &reg, &self.paths.conflicts, &self.paths.keys))
+                .map(|o| {
+                    let mut d = summary(u, o, &reg, &self.paths.conflicts, &self.paths.keys);
+                    // Credentials a Sync now got from the helper let background rounds in.
+                    d.helper_sign_in &= guard(&self.helper_slot(o.vault.id())).is_none();
+                    d
+                })
                 .collect())
         })
     }
@@ -1086,6 +1104,8 @@ impl AppState {
                 ca_pem,
                 paused: false,
                 joining: None,
+                ask_before_sending: false,
+                first_secret_ok: false,
             });
             if let Err(e) = reg.save(&self.paths.registry) {
                 undo(u, &mut reg, &auth);
@@ -1344,6 +1364,8 @@ impl AppState {
                             ca_pem: ca,
                             paused: false,
                             joining: None,
+                            ask_before_sending: false,
+                            first_secret_ok: false,
                         });
                         reg.save(&s.paths.registry)
                     });
@@ -1551,6 +1573,7 @@ impl AppState {
                 paused: e.paused,
                 can_rename: !v.read_only() && is_admin(u, v),
                 format: v.format_version().to_owned(),
+                ask_before_sending: e.ask_before_sending,
             })
         })
     }
@@ -2165,6 +2188,11 @@ fn engine_round<P: SyncProvider<Store = GitStore>>(
             PushOutcome::Rejected(m) => return Err(AppError::new("PushFailed", m)),
         }
     }
+    // "Ask before sending changes" as this device has it now (owner R2).
+    let ask = Registry::load(&s.paths.registry)?
+        .get(o.vault.id())
+        .is_some_and(|e| e.ask_before_sending);
+    o.vault.set_hold_all(ask);
     let out = engine::sync(&mut o.vault, remote, trust, keys, conflicts)?;
     trust.save(&s.paths.trust)?;
     // An admin's round also looks for join requests (M3-R20); never fails the round.
@@ -2551,6 +2579,20 @@ pub(crate) mod tests {
             "folder": [], "no_identity": false, "env": {}, "tags": [], "no_proxy": false,
         }))
         .unwrap()
+    }
+
+    /// Ready to send › Send all (owner R2), then Sync now: what tests not about the review use
+    /// where a round must push a secret change.
+    pub(crate) async fn send(s: &Arc<AppState>, id: EntityId) -> Result<SyncStateDto> {
+        let vid = id.to_string();
+        let last = s
+            .ready_to_send(&vid)
+            .ok()
+            .and_then(|r| r.last().map(|o| o.id.clone()));
+        match last {
+            Some(c) => s.send_changes(emitter(), &vid, &c).await,
+            None => crate::sync_service::round(s, emitter(), id, Op::SyncNow).await,
+        }
     }
 
     pub(crate) async fn app() -> (tempfile::TempDir, Arc<AppState>) {

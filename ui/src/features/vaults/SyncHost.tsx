@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { LinkHost } from "../links/LinkHost";
 import { JoinHost } from "./join/JoinHost";
+import { ReadyToSend } from "./ReadyToSend";
 import { listenReencrypt } from "./members/reencrypt";
 import { listenSync } from "./sync";
 import { listenRecovery } from "../settings/recoveryNotice";
@@ -18,6 +19,7 @@ export function SyncHost() {
     <>
       <JoinHost />
       <LinkHost />
+      <ReadyToSend />
     </>
   );
 }

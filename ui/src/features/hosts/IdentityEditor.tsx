@@ -1,7 +1,16 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { commands, type AuthType, type KeyType, type TotpTarget } from "../../bindings";
 import { TotpField } from "../totp/TotpField";
-import { errText, mutate, useBlockFor, useCreateTarget, useHosts, useSameVault } from "../../state/hosts";
+import {
+  errText,
+  mutate,
+  personalVaultId,
+  useBlockFor,
+  useCreateTarget,
+  useHosts,
+  useSameVault,
+} from "../../state/hosts";
+import { useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
 import { markEditorGone, reloadFailed, reloadLanded, useUi } from "../../state/ui";
 import { BlockedHint, SavedIn, Flyover, isKeyType, pickFile, same, useEditorDirty } from "./common";
 
@@ -124,23 +133,32 @@ export function IdentityEditor({
   const keyBlock = useBlockFor(keyVault);
   const block = creating ? keyBlock : null;
 
+  const first = useFirstSecret();
+
   async function save() {
     if (block) return;
     setErr(null);
     let key_id = keyId;
+    // A key or password goes into the vault: the first one in a team vault asks who can open it (owner R2 D2). A new
+    // identity may go to Personal instead, with its key; a saved one stays where it is.
+    let into = keyVault;
+    if (keyVault && ((auth === "key" && keyMode !== "saved") || (auth === "password" && password))) {
+      let answer: FirstSecretAnswer;
+      try {
+        answer = await first.ask(keyVault, label.trim() || "this identity", undefined, !identityId, !identityId);
+      } catch (x) {
+        return setErr(errText(x));
+      }
+      if (answer === "cancel") return;
+      if (answer === "personal") into = personalVaultId();
+    }
     const e = await mutate(async () => {
       if (auth === "key" && keyMode !== "saved") {
-        if (!keyVault) throw new Error("Choose a vault");
+        if (!into) throw new Error("Choose a vault");
         const k =
           keyMode === "generate"
-            ? await commands.generateKey(label, keyType, passphrase || null, keyVault)
-            : await commands.importKey(
-                label,
-                pem.trim() || null,
-                pem.trim() ? null : path,
-                passphrase || null,
-                keyVault,
-              );
+            ? await commands.generateKey(label, keyType, passphrase || null, into)
+            : await commands.importKey(label, pem.trim() || null, pem.trim() ? null : path, passphrase || null, into);
         key_id = k.id;
         // Keep the new key even if saving the identity fails, so a retry does not make another.
         setKeyId(k.id);
@@ -149,7 +167,7 @@ export function IdentityEditor({
       await commands.saveIdentity(
         {
           id: identityId,
-          vault_id: keyVault,
+          vault_id: into,
           label,
           username,
           auth_type: auth,
@@ -163,6 +181,7 @@ export function IdentityEditor({
     setPassphrase("");
     setPem("");
     if (e) return setErr(e);
+    if (keyVault) first.confirmed(keyVault);
     onSaved();
   }
 
@@ -193,6 +212,7 @@ export function IdentityEditor({
         }}
       >
         <SavedIn id={identityId ? (ownVault ?? null) : cv.id} />
+        {first.dialog}
         <p className="dim">
           An identity is a username plus how to prove it. Give it to a folder once and every host inside uses it.
         </p>

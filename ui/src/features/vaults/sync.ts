@@ -15,13 +15,22 @@ type SyncUi = {
   lastAt: Record<string, number>;
   /** What a command on the vault refused with (Busy, Paused…), until the next attempt. */
   fail: Record<string, string>;
+  /** Verified changes that came in and applied on their own since Activity was last opened (owner R2 F). */
+  cameIn: Record<string, number>;
 };
 
 export const useSync = create<SyncUi>(() => ({
   running: {},
   lastAt: {},
   fail: {},
+  cameIn: {},
 }));
+
+/** `n` more verified changes came in to vault `id`. */
+export const cameIn = (id: string, n: number) =>
+  useSync.setState((s) => ({ cameIn: { ...s.cameIn, [id]: (s.cameIn[id] ?? 0) + n } }));
+/** Activity was opened on vault `id`: what came in has been seen. */
+export const seenCameIn = (id: string) => useSync.setState((s) => ({ cameIn: without(s.cameIn, id) }));
 
 const without = <T>(o: Record<string, T>, id: string) =>
   Object.fromEntries(Object.entries(o).filter(([k]) => k !== id));
@@ -191,6 +200,7 @@ export function onSyncEvent(ev: SyncEvent) {
       actions: [],
     });
   }
+  if (ev.applied > 0) cameIn(id, ev.applied);
   if (ev.applied > 0 || reviewMoved) void useHosts.getState().refresh();
 }
 

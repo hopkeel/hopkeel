@@ -38,6 +38,9 @@ const summary = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
   read_only: false,
   attention: null,
   joining: null,
+  ready_to_send: 0,
+  admin_only_secrets: false,
+  helper_sign_in: false,
   ...over,
 });
 const overview = (over: Partial<VaultOverviewDto> = {}): VaultOverviewDto => ({
@@ -62,6 +65,7 @@ const settings = (over: Partial<VaultSettingsDto> = {}): VaultSettingsDto => ({
   ca_pem: null,
   paused: false,
   can_rename: true,
+  ask_before_sending: false,
   format: "version 1",
   ...over,
 });
@@ -158,13 +162,21 @@ it("remove_confirm_without_unsynced_has_no_warning", async () => {
 });
 
 it("a_joined_vault_shows_its_waiting_or_declined_state_after_a_restart", async () => {
-  vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: summary({ joining: "waiting" }) }));
+  vi.mocked(commands.vaultOverview).mockResolvedValue(
+    overview({
+      summary: summary({ joining: "waiting", ready_to_send: 0, admin_only_secrets: false, helper_sign_in: false }),
+    }),
+  );
   const { unmount } = render(<VaultTab />);
   expect(await screen.findByRole("region", { name: "Waiting for approval" })).toHaveTextContent(
     "Nothing is readable until an admin approves",
   );
   unmount();
-  vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: summary({ joining: "declined" }) }));
+  vi.mocked(commands.vaultOverview).mockResolvedValue(
+    overview({
+      summary: summary({ joining: "declined", ready_to_send: 0, admin_only_secrets: false, helper_sign_in: false }),
+    }),
+  );
   render(<VaultTab />);
   expect(await screen.findByRole("region", { name: "Not approved" })).toHaveTextContent(
     "Ask the admin for a new invite.",

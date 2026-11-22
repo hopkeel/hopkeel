@@ -5,12 +5,15 @@ import {
   createVaultId,
   errText,
   mutate,
+  personalVaultId,
   useCreateTarget,
   useCreateVault,
   useHosts,
   useInView,
+  useSecretBlock,
 } from "../../state/hosts";
-import { Confirm, Modal, SavedIn, isKeyType, pickFile } from "./common";
+import { useFirstSecret, type FirstSecretAnswer } from "../vaults/FirstSecret";
+import { BlockedHint, Confirm, Modal, SavedIn, isKeyType, pickFile } from "./common";
 import { ReportView } from "./ImportDialog";
 import { InstallKeyDialog } from "./InstallKeyDialog";
 import { RotateKeyDialog } from "./RotateKeyDialog";
@@ -61,7 +64,10 @@ export function KeysPanel() {
   const inView = useInView();
   const keys = useHosts((s) => s.keys).filter(inView);
   const identities = useHosts((s) => s.identities);
-  const { block } = useCreateVault();
+  const { id: target, block: createBlock } = useCreateVault();
+  // Keys are secrets: a member is held back by "Only admins can add keys and passwords" (owner R2 I2).
+  const secretWhy = useSecretBlock(target);
+  const block = createBlock ?? secretWhy;
   const [selId, setSelId] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"generate" | "import" | null>(null);
   const [report, setReport] = useState<ImportReportDto | null>(null);
@@ -80,12 +86,17 @@ export function KeysPanel() {
   const dlgKey = keys.find((k) => k.id === dlg?.id);
   const closeDlg = () => setDlg(null);
 
+  // Keys from ~/.ssh are secrets too: the first ones in a team vault ask who can open them (owner R2 D2).
+  const first = useFirstSecret();
   async function importDir() {
     setErr(null);
     const vaultId = createVaultId();
     if (!vaultId) return setErr("Choose a vault");
     try {
-      setReport(await commands.importSshDir(vaultId));
+      const answer = await first.ask(vaultId, "keys from ~/.ssh");
+      if (answer === "cancel") return;
+      setReport(await commands.importSshDir(answer === "personal" ? personalVaultId() : vaultId));
+      first.confirmed(vaultId);
     } catch (e) {
       setErr(errText(e));
     }
@@ -116,6 +127,7 @@ export function KeysPanel() {
         >
           Import file
         </button>
+        {!createBlock && <BlockedHint reason={secretWhy} />}
       </div>
       {err && (
         <p role="alert" className="err">
@@ -207,6 +219,7 @@ export function KeysPanel() {
         />
       )}
       {dialog && <NewKeyDialog mode={dialog} onClose={() => setDialog(null)} onCreated={setSelId} />}
+      {first.dialog}
       {report && (
         <Modal title="Imported from ~/.ssh" onClose={() => setReport(null)}>
           <ReportView r={report} />
@@ -339,7 +352,8 @@ function PassphraseDialog({ k, onClose }: { k: KeySummary; onClose: () => void }
   );
 }
 
-function NewKeyDialog({
+/** Generate or import a key into the open vault; the first secret in a team vault asks who can open it first. */
+export function NewKeyDialog({
   mode,
   onClose,
   onCreated,
@@ -356,18 +370,29 @@ function NewKeyDialog({
   const [passphrase, setPassphrase] = useState("");
   const [err, setErr] = useState<string | null>(null);
 
+  const first = useFirstSecret();
+
   async function submit() {
     if (!vaultId) return setErr("Choose a vault");
+    let answer: FirstSecretAnswer;
+    try {
+      answer = await first.ask(vaultId, label);
+    } catch (x) {
+      return setErr(errText(x));
+    }
+    if (answer === "cancel") return;
+    const into = answer === "personal" ? personalVaultId() : vaultId;
     let id = "";
     const e = await mutate(async () => {
       const k =
         mode === "generate"
-          ? await commands.generateKey(label, type, passphrase || null, vaultId)
-          : await commands.importKey(label, null, path, passphrase || null, vaultId);
+          ? await commands.generateKey(label, type, passphrase || null, into)
+          : await commands.importKey(label, null, path, passphrase || null, into);
       id = k.id;
     });
     setPassphrase("");
     if (e) return setErr(e);
+    first.confirmed(vaultId);
     onCreated(id);
     onClose();
   }
@@ -439,6 +464,7 @@ function NewKeyDialog({
           </button>
         </div>
       </form>
+      {first.dialog}
     </Modal>
   );
 }

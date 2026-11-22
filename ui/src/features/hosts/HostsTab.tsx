@@ -15,7 +15,7 @@ import { useSessions } from "../../state/sessions";
 import { editorFolderDeleted, onOpenEditor, requestEditor } from "../../state/ui";
 import { isAppError } from "../../app/guards";
 import { Rail } from "../rail/Rail";
-import { Confirm, Modal } from "./common";
+import { Confirm, Modal, SavedIn } from "./common";
 import { dropOn, FolderTree, selKey, type ExtraFolder, type Sel } from "./FolderTree";
 import { hostsMayLand, renameFolderTo, takesDrops, within } from "./moves";
 import { useClipActions, useHostClipboard } from "./clipboard";
@@ -69,9 +69,12 @@ function Ask({
   const [v, setV] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const why = useFolderNameCheck(folderIn ? splitPath(v) : [], folderIn, vaultId);
+  const personal = useHosts((s) => s.vault?.id ?? null);
   const shown = err ?? why;
   return (
     <Modal title={title} onClose={onClose}>
+      {/* A new folder says where it goes, first, like every create (owner R2); no vault picker. */}
+      {folderIn && <SavedIn id={vaultId ?? personal} />}
       <form
         className="editor"
         onSubmit={async (e) => {

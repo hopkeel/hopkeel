@@ -2,7 +2,7 @@ import { Dialog } from "@base-ui/react/dialog";
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent } from "react";
 import { useReducedMotion } from "../../theme/reducedMotion";
 import { placePalette } from "./place";
-import { useHosts } from "../../state/hosts";
+import { inVault, teamIds, useHosts } from "../../state/hosts";
 import { hasTab, useSessions } from "../../state/sessions";
 import { useUi } from "../../state/ui";
 import { splitPane } from "../panes/panes";
@@ -13,17 +13,31 @@ import { listCommands } from "./commands";
 import { fuzzy } from "./fuzzy";
 import { isQuick } from "./quick";
 import { DIALOG_MODAL } from "../prompts/dialog";
+import { showVault } from "../vaults/store";
 import "./palette.css";
 
 type Item = {
   id: string;
-  section: "Quick connect" | "Hosts" | "Actions";
+  section: "Quick connect" | "Hosts" | "Actions" | "Other vaults";
   label: string;
   shortcut?: string;
   disabled?: boolean;
-  /** Why it cannot run now. */
+  /** Why it cannot run now, or where it opens. */
   note?: string;
+  /** Runs without closing the palette (the "Also in other vaults" line). */
+  keep?: boolean;
+  /** The vault an "Other vaults" match is in, by name. */
+  group?: string;
   run: () => void | Promise<unknown>;
+};
+
+/** One vault in view (owner R2 G): hosts outside it collapse into one line, expanded under their vaults' names. */
+export type VaultScope = {
+  inView: (h: { vault_id: string }) => boolean;
+  vaultName: (id: string) => string;
+  /** The other vaults' matches are shown. */
+  expanded: boolean;
+  onMore: () => void;
 };
 
 const isBareHost = (q: string) => q === "localhost" || (/^[A-Za-z0-9.-]+$/.test(q) && /[.-]/.test(q));
@@ -38,7 +52,7 @@ const rank = <T,>(xs: T[], score: (x: T) => number | null) =>
     })
     .sort((a, b) => b.s - a.s);
 type Scored = { s: number; it: Item };
-const SECTIONS = ["Quick connect", "Hosts", "Actions"] as const;
+const SECTIONS = ["Quick connect", "Hosts", "Actions", "Other vaults"] as const;
 /** An empty query lists at most this many hosts, so actions and snippets stay in the capped list. */
 const EMPTY_HOSTS = 30;
 /** ...and at most this many snippets, reserved room in the list. */
@@ -48,9 +62,11 @@ const BROWSE_HOSTS = 5;
 
 export function buildItems(
   q: string,
-  hosts: ReturnType<typeof useHosts.getState>["hosts"],
+  allHosts: ReturnType<typeof useHosts.getState>["hosts"],
   snippets: ReturnType<typeof useSnippets.getState>["snippets"] = [],
+  scope?: VaultScope,
 ): Item[] {
+  const hosts = scope ? allHosts.filter(scope.inView) : allHosts;
   const { active } = useUi.getState();
   const terminalTab = hasTab(useSessions.getState().sessions, active) ? active : null;
   const hostItems = rank(hosts, (h) => {
@@ -141,7 +157,51 @@ export function buildItems(
       run: () => void useSessions.getState().open({ quick: q }),
     });
   }
-  return items.slice(0, CAP).sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section));
+  const sorted = items.slice(0, CAP).sort((a, b) => SECTIONS.indexOf(a.section) - SECTIONS.indexOf(b.section));
+  return scope && q ? sorted.concat(otherVaults(q, allHosts, scope)) : sorted;
+}
+
+/** The other vaults' host matches for `q`: one muted line, then (expanded) each under its vault's name. Opening one
+ * switches the vault in view first. */
+function otherVaults(q: string, allHosts: ReturnType<typeof useHosts.getState>["hosts"], scope: VaultScope): Item[] {
+  const hits = rank(
+    allHosts.filter((h) => !scope.inView(h)),
+    (h) => {
+      const scores = [h.label, h.folder.join("/"), h.hostname]
+        .map((t) => fuzzy(q, t))
+        .filter((s): s is number => s !== null);
+      return scores.length ? Math.max(...scores) : null;
+    },
+  )
+    .slice(0, CAP)
+    .map((r) => r.x);
+  if (!hits.length) return [];
+  const more: Item = {
+    id: "others",
+    section: "Other vaults",
+    label: `Also in other vaults: ${hits.length} ${hits.length === 1 ? "match" : "matches"}`,
+    keep: true,
+    run: scope.onMore,
+  };
+  if (!scope.expanded) return [more];
+  const byVault = [...hits].sort((a, b) => scope.vaultName(a.vault_id).localeCompare(scope.vaultName(b.vault_id)));
+  return [
+    more,
+    ...byVault.map((h): Item => {
+      const name = scope.vaultName(h.vault_id);
+      return {
+        id: `other:${h.id}`,
+        section: "Other vaults",
+        group: name,
+        label: `Connect: ${[...h.folder, h.label].join("/")}`,
+        note: `Opens in ${name}`,
+        run: () => {
+          showVault(h.vault_id);
+          void useSessions.getState().open({ hostId: h.id }, h.label);
+        },
+      };
+    }),
+  ];
 }
 
 /**
@@ -193,6 +253,10 @@ function usePlacement() {
 function PalettePopup({ open, onClose }: { open: boolean; onClose: () => void }) {
   const style = usePlacement();
   const hosts = useHosts((s) => s.hosts);
+  const nav = useHosts((s) => s.navVault);
+  const vaults = useHosts((s) => s.vaults);
+  const personalName = useHosts((s) => s.vault?.name ?? "Personal");
+  const [expanded, setExpanded] = useState(false);
   const snippets = useSnippets((s) => s.snippets);
   const refreshSnippets = useSnippets((s) => s.refresh);
   useEffect(() => void refreshSnippets(), [refreshSnippets]);
@@ -203,7 +267,16 @@ function PalettePopup({ open, onClose }: { open: boolean; onClose: () => void })
   const restore = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   // StrictMode's simulated unmount schedules a restore; the remount cancels it, so only a real close restores.
   useEffect(() => clearTimeout(restore.current), []);
-  const items = useMemo(() => buildItems(query.trim(), hosts, snippets), [query, hosts, snippets]);
+  const items = useMemo(() => {
+    const teams = teamIds(vaults);
+    const scope: VaultScope = {
+      inView: (h) => inVault(h, nav, teams),
+      vaultName: (id) => vaults.find((v) => v.id === id)?.name ?? personalName,
+      expanded,
+      onMore: () => setExpanded((x) => !x),
+    };
+    return buildItems(query.trim(), hosts, snippets, scope);
+  }, [query, hosts, snippets, nav, vaults, personalName, expanded]);
   const cur = Math.min(at, items.length - 1);
   useEffect(() => {
     document.getElementById(`pal-${items[cur]?.id}`)?.scrollIntoView?.({ block: "nearest" });
@@ -212,6 +285,7 @@ function PalettePopup({ open, onClose }: { open: boolean; onClose: () => void })
   function run(i: Item | undefined) {
     // Closing (it shrinks back into the pill): a second click or Enter must not run anything again.
     if (!open || !i || i.disabled) return;
+    if (i.keep) return void i.run();
     onClose();
     void i.run();
   }
@@ -286,8 +360,65 @@ function PalettePopup({ open, onClose }: { open: boolean; onClose: () => void })
             )
           );
         })}
+        <OtherVaults items={items} cur={cur} onHover={setAt} onRun={run} />
         {!items.length && <p className="pal-empty">No matches</p>}
       </div>
     </Dialog.Popup>
+  );
+}
+
+/** One option row of the palette. */
+function Option({
+  it,
+  i,
+  cur,
+  onHover,
+  onRun,
+}: Readonly<{ it: Item; i: number; cur: number; onHover: (i: number) => void; onRun: (it: Item) => void }>) {
+  return (
+    // oxlint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/interactive-supports-focus -- combobox pattern: focus stays in the input, which drives the options via aria-activedescendant
+    <div
+      role="option"
+      id={`pal-${it.id}`}
+      aria-selected={i === cur}
+      aria-disabled={it.disabled || undefined}
+      className={it.keep ? "pal-item pal-more" : "pal-item"}
+      onMouseMove={() => onHover(i)}
+      onClick={() => onRun(it)}
+    >
+      <span>{it.label}</span>
+      {it.note && <span className="dim">{it.note}</span>}
+      {it.shortcut && <kbd>{it.shortcut}</kbd>}
+    </div>
+  );
+}
+
+/** "Also in other vaults: N matches", then (expanded) each match under its vault's name (owner R2 G1/G2). */
+function OtherVaults({
+  items,
+  cur,
+  onHover,
+  onRun,
+}: Readonly<{ items: readonly Item[]; cur: number; onHover: (i: number) => void; onRun: (it: Item) => void }>) {
+  const rows = items.map((it, i) => ({ it, i })).filter((r) => r.it.section === "Other vaults");
+  const more = rows.find((r) => r.it.keep);
+  if (!more) return null;
+  const groups = [...new Set(rows.flatMap((r) => (r.it.group ? [r.it.group] : [])))];
+  return (
+    <>
+      <Option it={more.it} i={more.i} cur={cur} onHover={onHover} onRun={onRun} />
+      {groups.map((g, n) => (
+        <div key={g} role="group" aria-labelledby={`pal-ov-${n}`}>
+          <div className="pal-head" id={`pal-ov-${n}`} role="presentation">
+            {g}
+          </div>
+          {rows
+            .filter((r) => r.it.group === g)
+            .map(({ it, i }) => (
+              <Option key={it.id} it={it} i={i} cur={cur} onHover={onHover} onRun={onRun} />
+            ))}
+        </div>
+      ))}
+    </>
   );
 }

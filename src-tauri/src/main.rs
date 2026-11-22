@@ -10,8 +10,8 @@ mod transfers;
 
 use commands::{
     activity, changes, conflicts, devices, edit, env_clip, ext, hosts, invites, keys, links, local,
-    members, nearby, prompt, run, session, sftp, signing, snippets, sync, totp, tunnels, two_step,
-    vault, vaults,
+    members, nearby, outbox, prompt, run, session, sftp, signing, snippets, sync, totp, tunnels,
+    two_step, vault, vaults,
 };
 use tauri_specta::{collect_commands, Builder};
 
@@ -126,6 +126,13 @@ fn specta_builder() -> Builder<tauri::Wry> {
             vaults::put_vault_settings,
             sync::sync_now,
             sync::pause_sync,
+            outbox::ready_to_send,
+            outbox::send_changes,
+            outbox::discard_waiting,
+            outbox::first_secret,
+            outbox::first_secret_done,
+            outbox::set_send_review,
+            outbox::set_admin_only_secrets,
             sync::resume_sync,
             sync::push_my_version,
             sync::discard_local_changes,

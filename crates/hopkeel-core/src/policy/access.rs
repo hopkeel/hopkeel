@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Tree, ACCESS_FILE, MEMBERS_DIR};
+use super::{Tree, ACCESS_FILE, MEMBERS_DIR, RULES_FILE};
 use crate::model::EntityId;
 use crate::vault::LoadError;
 use crate::{CoreError, Result};
@@ -88,6 +88,22 @@ pub struct Policy {
     /// Files that did not load and were skipped. A bad `access.toml` gives no grants at all:
     /// dropping only the bad rule could leave a wider one nearer the root in force.
     pub errors: Vec<LoadError>,
+    /// "Only admins can add keys and passwords" (`.hopkeel/rules.toml`, off by default): a
+    /// member may not add a sealed secret. A rules file that doesn't load turns it on.
+    pub admin_only_secrets: bool,
+}
+
+/// `.hopkeel/rules.toml`: the vault's team rules. Unknown keys are ignored so a newer build's
+/// rule never makes an older build drop the ones it knows.
+#[derive(Serialize, Deserialize)]
+struct RulesFile {
+    #[serde(default)]
+    admin_only_secrets: bool,
+}
+
+/// The rules as `rules.toml` holds them.
+pub(crate) fn rules_toml(admin_only_secrets: bool) -> Result<String> {
+    toml::to_string(&RulesFile { admin_only_secrets }).map_err(|e| CoreError::Parse(e.to_string()))
 }
 
 fn parse<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T> {
@@ -158,6 +174,15 @@ impl Policy {
             match parse::<AccessFile>(&bytes) {
                 Ok(a) => p.grants = a.grants,
                 Err(e) => p.errors.push(fail(ACCESS_FILE, e)),
+            }
+        }
+        if let Some(bytes) = tree.read(RULES_FILE)? {
+            match parse::<RulesFile>(&bytes) {
+                Ok(r) => p.admin_only_secrets = r.admin_only_secrets,
+                Err(e) => {
+                    p.admin_only_secrets = true;
+                    p.errors.push(fail(RULES_FILE, e));
+                }
             }
         }
         Ok(p)

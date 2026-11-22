@@ -119,3 +119,7 @@
 .pal-item .dim {
   flex: 1;
 }
+/* "Also in other vaults: N matches" (owner R2 G1): one muted line. */
+.pal-more {
+  color: var(--text-dim);
+}

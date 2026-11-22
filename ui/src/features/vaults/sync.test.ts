@@ -35,6 +35,9 @@ const team = (over: Partial<VaultSummaryDto> = {}): VaultSummaryDto => ({
   read_only: false,
   attention: null,
   joining: null,
+  ready_to_send: 0,
+  admin_only_secrets: false,
+  helper_sign_in: false,
   ...over,
 });
 const ev = (over: Partial<SyncEvent>): SyncEvent => ({

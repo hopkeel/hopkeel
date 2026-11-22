@@ -44,7 +44,7 @@ const host = {
 beforeEach(() => {
   lock.mockClear();
   useSessions.setState({ sessions: {} });
-  useHosts.setState({ hosts: [host] });
+  useHosts.setState({ hosts: [host], vaults: [], navVault: null });
 });
 
 async function openPalette() {
@@ -182,6 +182,34 @@ it("opens at the title-bar pill: whole-pixel place under it and the pill's rect 
   expect(again.style.getPropertyValue("--pal-dx")).toBe("");
   spy.mockRestore();
   vi.unstubAllGlobals();
+});
+
+it("ctrl_k_open_vault_first_others_collapsed", async () => {
+  const at = (id: string, label: string, vault_id: string) => ({ ...host, id, label, folder: [], vault_id });
+  useHosts.setState({
+    vault: { id: "p", name: "Personal" },
+    vaults: [
+      { id: "p", name: "Personal", role: "owner" },
+      { id: "t1", name: "ARIA Team Vault", role: "admin" },
+      { id: "t2", name: "Infra Team", role: "member" },
+    ].map((v) => ({ ...v, state: { type: "UpToDate" }, attention: null, joining: null, ready_to_send: 0 })) as never,
+    navVault: "t1",
+    hosts: [at("a1", "aria-utility", "t1"), at("b1", "utility-backup", "p"), at("c1", "infra-utility", "t2")],
+  });
+  const input = await openPalette();
+  await userEvent.type(input, "utility");
+  const labels = () => screen.getAllByRole("option").map((o) => o.textContent);
+  expect(labels()).toContain("Connect: aria-utility");
+  expect(labels().join("|")).not.toMatch(/utility-backup|infra-utility/);
+  expect(screen.queryByRole("group", { name: "Infra Team" })).toBeNull();
+  // The muted line expands in place (the palette stays open).
+  await userEvent.click(screen.getByRole("option", { name: "Also in other vaults: 2 matches" }));
+  const infra = screen.getByRole("group", { name: "Infra Team" });
+  expect(screen.getByRole("group", { name: "Personal" })).toHaveTextContent("Connect: utility-backup");
+  await userEvent.click(screen.getByRole("option", { name: /Connect: infra-utility/ }));
+  expect(infra).toHaveTextContent("Opens in Infra Team");
+  expect(useHosts.getState().navVault).toBe("t2");
+  expect(Object.values(useSessions.getState().sessions).map((s) => s.hostId)).toEqual(["c1"]);
 });
 
 it("a pick while the palette is closing does nothing: one Enter connects once, a second Enter or click is ignored", async () => {

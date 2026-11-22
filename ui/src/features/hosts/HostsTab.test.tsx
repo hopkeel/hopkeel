@@ -483,6 +483,21 @@ it("New folder… from a folder's menu creates inside that folder, not the open 
   expect(await screen.findByRole("treeitem", { name: /^eu\b/ })).toHaveAttribute("aria-level", "3");
 });
 
+it("create_flows_have_no_vault_picker_and_say_in_vault", async () => {
+  render(<HostsTab onOpenTool={() => {}} />);
+  await screen.findByRole("row", { name: /^db-1\b/ });
+  fireEvent.contextMenu(tree("staging"));
+  await userEvent.click(await screen.findByRole("menuitem", { name: "New folder…" }));
+  const dlg = screen.getByRole("dialog", { name: "New folder" });
+  // The first line says where it saves; no vault picker anywhere (owner R2): to save elsewhere, switch first.
+  const note = within(dlg).getByRole("note");
+  expect(note).toHaveTextContent("In personal");
+  const field = within(dlg).getByLabelText("Name, inside staging");
+  expect(note.compareDocumentPosition(field) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(within(dlg).queryByRole("combobox")).toBeNull();
+  expect(within(dlg).queryByLabelText(/vault/i)).toBeNull();
+});
+
 it("New folder… and inline rename show core's reason for a refused name as you type", async () => {
   render(<HostsTab onOpenTool={() => {}} />);
   await screen.findByRole("row", { name: /^db-1\b/ });

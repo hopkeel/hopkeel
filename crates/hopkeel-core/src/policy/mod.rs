@@ -9,7 +9,7 @@ mod write;
 
 use std::collections::BTreeMap;
 
-pub(crate) use access::{access_toml, same_key_text};
+pub(crate) use access::{access_toml, rules_toml, same_key_text};
 pub use access::{Device, Grant, Level, Member, Policy, Role};
 pub use recipients::{creator_of, readers_of, rotation_list, RotateItem};
 pub(crate) use recipients::{secret_of, Readers};
@@ -21,6 +21,10 @@ use crate::Result;
 pub const META_FILE: &str = ".hopkeel/vault.toml";
 pub const MEMBERS_DIR: &str = ".hopkeel/members";
 pub const ACCESS_FILE: &str = ".hopkeel/access.toml";
+/// The vault's team rules (admins only), read into [`Policy`].
+pub const RULES_FILE: &str = ".hopkeel/rules.toml";
+/// Why a member may not add a key or password while the admin-only rule is on (UI and core).
+pub const ADMIN_ONLY_SECRETS: &str = "Only admins can add keys and passwords in this vault.";
 
 /// A vault's files at one point: a change, or the working tree. Paths are vault-relative and
 /// `/`-separated.

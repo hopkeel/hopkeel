@@ -12,7 +12,8 @@ use super::paths::*;
 use crate::change::{embed, extract, FileHash, Kind, Manifest, Signed, Signer};
 use crate::model::*;
 use crate::policy::{
-    Device, Grant, Member, Policy, Role, Tree, ACCESS_FILE, MEMBERS_DIR, META_FILE,
+    Device, Grant, Member, Policy, Role, Tree, ACCESS_FILE, ADMIN_ONLY_SECRETS, MEMBERS_DIR,
+    META_FILE, RULES_FILE,
 };
 use crate::store::{ChangeId, GitStore, VaultStore};
 use crate::{CoreError, Result};
@@ -314,6 +315,8 @@ pub struct Vault {
     /// An interrupted re-encryption's changes are kept aside because the branch moved on since;
     /// reported each round while they are.
     kept_aside: bool,
+    /// "Ask before sending changes" (see `set_hold_all`).
+    hold_all: bool,
     /// Tests: stop a squash right after the branch moved, as a crash would.
     #[cfg(test)]
     crash_after_reset: bool,
@@ -474,6 +477,7 @@ impl Vault {
             sealed: BTreeMap::new(),
             recovered: false,
             kept_aside: false,
+            hold_all: false,
             #[cfg(test)]
             crash_after_reset: false,
             #[cfg(feature = "test-kdf")]
@@ -762,7 +766,9 @@ impl Vault {
     /// error, replacing the previous policy load's errors.
     fn refresh_policy(&mut self) {
         let mine = |e: &LoadError| {
-            e.path == Path::new(ACCESS_FILE) || e.path.parent() == Some(Path::new(MEMBERS_DIR))
+            e.path == Path::new(ACCESS_FILE)
+                || e.path == Path::new(RULES_FILE)
+                || e.path.parent() == Some(Path::new(MEMBERS_DIR))
         };
         self.errors.retain(|e| !mine(e));
         match Policy::load(self) {
@@ -852,6 +858,66 @@ impl Vault {
             .write(&rel, crate::policy::access_toml(grants)?)?;
         self.refresh_policy();
         self.commit("access", "update", vec![rel], Some("grants".into()))
+    }
+
+    /// Turn the team rule "Only admins can add keys and passwords" on or off (`.hopkeel/rules.toml`)
+    /// and commit it. Admins only (`Forbidden`); peers refuse anyone else's write of it too.
+    pub fn put_admin_only_secrets(&mut self, on: bool) -> Result<Vec<PathBuf>> {
+        self.guard.writable()?;
+        let admin = match (&self.signer, self.trusted.as_ref()) {
+            (Some(s), Some(t)) => reseal::is_admin(t, &**s),
+            (Some(s), None) => reseal::is_admin(&self.policy, &**s),
+            (None, _) => false,
+        };
+        if !admin {
+            return Err(CoreError::Forbidden(
+                "Only admins can change this vault's rules.".into(),
+            ));
+        }
+        let rel = PathBuf::from(RULES_FILE);
+        self.guard.write(&rel, crate::policy::rules_toml(on)?)?;
+        self.refresh_policy();
+        self.commit(
+            "vault",
+            "rules",
+            vec![rel],
+            Some("keys and passwords".into()),
+        )
+    }
+
+    /// Refused (`Forbidden`, [`ADMIN_ONLY_SECRETS`]) when this team vault's admin-only rule is on
+    /// (at the trusted head or in the working tree) and this device's person isn't an admin.
+    fn may_add_secret(&self) -> Result<()> {
+        let Some(s) = &self.signer else {
+            return Ok(());
+        };
+        if !self.team {
+            return Ok(());
+        }
+        let rule = self.policy.admin_only_secrets
+            || self.trusted.as_ref().is_some_and(|t| t.admin_only_secrets);
+        let admin = reseal::is_admin(self.trusted.as_ref().unwrap_or(&self.policy), &**s);
+        if rule && !admin {
+            return Err(CoreError::Forbidden(ADMIN_ONLY_SECRETS.into()));
+        }
+        Ok(())
+    }
+
+    /// Send-review (owner R2): with `on`, every change this device makes in this team vault waits
+    /// to be sent ("Ask before sending changes", device-local); changes that add or change a
+    /// secret always wait. Personal vaults never wait.
+    pub fn set_hold_all(&mut self, on: bool) {
+        self.hold_all = on;
+    }
+
+    /// See [`Vault::set_hold_all`].
+    pub fn hold_all(&self) -> bool {
+        self.hold_all
+    }
+
+    /// The policy a new secret is sealed under (see `reseal::sealing_policy`).
+    pub(crate) fn policy_for_sealing(&self) -> Policy {
+        self.sealing_policy().into_owned()
     }
 
     /// Remove `person` from the vault: their members file and every grant of theirs, as one
@@ -1464,13 +1530,15 @@ impl Vault {
 
     /// Seal `value` into `secrets/<id>.age` to `recipients` (this device and its recovery key)
     /// plus its readers (`policy::readers_of`, this person as creator). The change that commits it
-    /// re-seals it to its final readers once whatever references it is written (§6.4).
+    /// re-seals it to its final readers once whatever references it is written (§6.4). Refused
+    /// (`Forbidden`, [`ADMIN_ONLY_SECRETS`]) for a member of a team vault whose admin-only rule is on.
     pub fn put_secret(
         &mut self,
         value: SecretString,
         recipients: &[age::x25519::Recipient],
     ) -> Result<(EntityId, Vec<PathBuf>)> {
         self.guard.writable()?;
+        self.may_add_secret()?;
         let id = EntityId::new();
         let to = self.new_secret_keys(id, recipients)?;
         let keys: Vec<age::x25519::Recipient> = to.values().cloned().collect();

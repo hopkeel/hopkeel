@@ -4,7 +4,9 @@
 // leaks its tab mode into the next one. owner-left-peek: the runner moves a real pointer over the bar (visual-check.ts).
 import { useFiles } from "../features/files/useSftp";
 import { rememberOs } from "../features/os/osCache";
-import { showVault } from "../features/vaults/store";
+import { openSendSheet } from "../features/vaults/ReadyToSend";
+import { openVault, showVault } from "../features/vaults/store";
+import { useSync } from "../features/vaults/sync";
 import { useHosts } from "../state/hosts";
 import { useSessions } from "../state/sessions";
 import { useSettings } from "../state/tabs";
@@ -65,7 +67,81 @@ function loaded(then: () => void): void {
   requestAnimationFrame(() => loaded(then));
 }
 
+/** Owner R2 (OwnerVaultFocus): the team vault in view, then each new screen. */
+function r2Scene(scene: string): Scene {
+  const inView = (then: () => void) =>
+    loaded(() => {
+      showVault("t1");
+      requestAnimationFrame(then);
+    });
+  const keys = (then: () => void) =>
+    inView(() =>
+      when<HTMLElement>('[id="tab-tool:keychain"]', (t) => {
+        t.click();
+        when<HTMLElement>("#kc-keys", (k) => {
+          k.click();
+          when(".kc-new", then);
+        });
+      }),
+    );
+  return {
+    focus: null,
+    after: (ready) => {
+      if (scene === "owner-r2-ready")
+        return inView(() =>
+          when(".v-fnote", () => {
+            openSendSheet("t1");
+            when(".rs-row", () => settled(ready));
+          }),
+        );
+      if (scene === "owner-r2-came-in") {
+        useSync.setState({ cameIn: { t1: 2 } });
+        return inView(() => when(".v-fnote", () => settled(ready)));
+      }
+      if (scene === "owner-r2-helper") return inView(() => when(".v-foot .v-loud", () => settled(ready)));
+      if (scene === "owner-r2-palette")
+        return inView(() =>
+          when(".cmd-pill", () => {
+            document.body.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }),
+            );
+            when<HTMLInputElement>(".palette input", (input) => {
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "prod");
+              input.dispatchEvent(new Event("input", { bubbles: true }));
+              when<HTMLElement>(".pal-more", (more) => {
+                more.click();
+                when(".palette [role=group] .pal-head", () => settled(ready));
+              });
+            });
+          }),
+        );
+      if (scene === "owner-r2-settings" || scene === "owner-r2-settings-member")
+        return inView(() => {
+          openVault("t1", "settings");
+          when(".vs-swatches", () => settled(ready));
+        });
+      if (scene === "owner-r2-keychain-member") return keys(() => when(".kc-new .hint", () => settled(ready)));
+      if (scene === "owner-r2-first-secret")
+        return keys(() =>
+          when<HTMLButtonElement>(".kc-new .btn-primary", (b) => {
+            b.click();
+            when<HTMLInputElement>("[role=dialog] input[required]", (input) => {
+              Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set?.call(input, "ARIA-GPU-Deploy");
+              input.dispatchEvent(new Event("input", { bubbles: true }));
+              requestAnimationFrame(() => {
+                input.form?.requestSubmit();
+                when(".dlg .dlg-actions .btn + .btn + .btn", () => settled(ready));
+              });
+            });
+          }),
+        );
+      return inView(() => when(".v-foot", () => settled(ready)));
+    },
+  };
+}
+
 export function ownerScene(scene: string): Scene | null {
+  if (scene.startsWith("owner-r2-")) return r2Scene(scene);
   if (!scene.startsWith("owner-")) return null;
   const left = scene.startsWith("owner-left");
   useSettings.setState({

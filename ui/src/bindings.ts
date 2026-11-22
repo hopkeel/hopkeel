@@ -194,6 +194,14 @@ export const commands = {
 	/**  Syncs a team vault now (may prompt: the user started it). `Busy` while a round runs. */
 	syncNow: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<SyncStateDto>("sync_now", { vaultId }, options),
 	pauseSync: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("pause_sync", { vaultId }, options),
+	readyToSend: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<OutgoingDto[]>("ready_to_send", { vaultId }, options),
+	/**  Sends `upto` and everything waiting beneath it, then syncs (may prompt: the user asked). */
+	sendChanges: (vaultId: string, upto: string, options?: InvokeOptions) => __TAURI_INVOKE<SyncStateDto>("send_changes", { vaultId, upto }, options),
+	discardWaiting: (vaultId: string, changeId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("discard_waiting", { vaultId, changeId }, options),
+	firstSecret: (vaultId: string, folder: string[] | null, options?: InvokeOptions) => __TAURI_INVOKE<FirstSecretDto | null>("first_secret", { vaultId, folder }, options),
+	firstSecretDone: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("first_secret_done", { vaultId }, options),
+	setSendReview: (vaultId: string, ask: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_send_review", { vaultId, ask }, options),
+	setAdminOnlySecrets: (vaultId: string, on: boolean, options?: InvokeOptions) => __TAURI_INVOKE<null>("set_admin_only_secrets", { vaultId, on }, options),
 	/**  Resumes sync; the next round starts within a second. */
 	resumeSync: (vaultId: string, options?: InvokeOptions) => __TAURI_INVOKE<null>("resume_sync", { vaultId }, options),
 	/**
@@ -779,6 +787,16 @@ export type FieldRowDto = {
 	sealed: boolean,
 };
 
+/**  The first-secret confirm for a team vault (owner R2 D2). */
+export type FirstSecretDto = {
+	vault: string,
+	/**
+	 *  Who else can open it, by name, from the team's verified policy. None: they can't be named
+	 *  from what the team has verified now (the confirm says so instead of guessing).
+	 */
+	names: string[] | null,
+};
+
 /**  What the first-sync stepper shows before anything is trusted. */
 export type FirstUseDto = {
 	vault_id: string,
@@ -1236,6 +1254,15 @@ export type OsInfoDto = {
 	pretty: string,
 	kernel: string | null,
 	arch: string | null,
+};
+
+/**  One change waiting to be sent, in words ("You added key deploy"). */
+export type OutgoingDto = {
+	/**  Opaque change id: View diff, Discard and Send name it. */
+	id: string,
+	text: string,
+	/**  Its files in words, when the text doesn't say it all ("port 22 → 2222 · tags + #db"). */
+	detail: string | null,
 };
 
 export type PairingApprovedDto = {
@@ -1853,6 +1880,8 @@ export type VaultSettingsDto = {
 	/**  Only an admin can rename a team vault. */
 	can_rename: boolean,
 	format: string,
+	/**  "Ask before sending changes" on this device (owner R2). */
+	ask_before_sending: boolean,
 };
 
 /**  `token` replaces the sealed token (required when switching to `Token`). No `Debug`. */
@@ -1885,6 +1914,15 @@ export type VaultSummaryDto = {
 	replace_remote?: boolean,
 	/**  Why the vault is read-only, when it is. */
 	read_only_reason?: ReadOnlyReason | null,
+	/**  This device's changes waiting in Ready to send (owner R2): never pushed until sent. */
+	ready_to_send: number,
+	/**  "Only admins can add keys and passwords" is on (at the trusted head or here). */
+	admin_only_secrets: boolean,
+	/**
+	 *  Syncs over https through the system git credential helper, which background rounds can't
+	 *  use: "Sign in to sync" until a token is added.
+	 */
+	helper_sign_in: boolean,
 };
 
 export type ViewForm = {
