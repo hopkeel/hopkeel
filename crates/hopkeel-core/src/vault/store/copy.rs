@@ -341,7 +341,12 @@ pub fn remove_moved(
     let r2 = src.check_move_out(&less)?;
     // Checked against the snapshot itself, not only against what the first pass saw (review R2-3).
     let at = at.ok_or_else(|| CoreError::Conflict("no snapshot of the move".into()))?;
-    if let Some(p) = r2.files.iter().find(|p| src.differs_from(at, p)) {
+    // Also re-checks what the first pass held back (an original whose copy is gone; review R3-2).
+    if let Some(p) = r2
+        .files
+        .iter()
+        .find(|p| src.differs_from(at, p) || changed.contains(*p))
+    {
         let what = r2.names.get(&rel_text(p)).map_or("an item", String::as_str);
         return Err(CoreError::Conflict(format!(
             "{what} changed since the move and would be removed: keep both instead"

@@ -96,6 +96,29 @@ pub(crate) fn load_moves(trust: &Path, from: EntityId) -> Vec<PendingMoveDto> {
     }]
 }
 
+/// The moves out of `from`, to change and write back. A marker file that can't be read is
+/// renamed aside first (`<name>.unreadable-<unix seconds>`), never overwritten or deleted, so it
+/// can still be looked at (review R3-1); the list then starts empty.
+fn moves_for_write(trust: &Path, from: EntityId) -> Result<Vec<PendingMoveDto>> {
+    let all = load_moves(trust, from);
+    if !all.iter().any(|m| m.id.starts_with(UNREADABLE)) {
+        return Ok(all);
+    }
+    let path = pending_move_path(trust, from);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let mut aside = path.clone().into_os_string();
+    aside.push(format!(".unreadable-{stamp}"));
+    std::fs::rename(&path, &aside).map_err(|e| {
+        AppError::new(
+            "Internal",
+            format!("cannot set the unreadable move record aside: {e}"),
+        )
+    })?;
+    Ok(vec![])
+}
+
 /// Writes the moves out of `from` (none: the file goes); atomic (temp file, then rename).
 fn save_moves(trust: &Path, from: EntityId, moves: &[PendingMoveDto]) -> Result<()> {
     let path = pending_move_path(trust, from);
@@ -187,7 +210,7 @@ fn where_is(u: &Unlocked, m: &PendingMoveDto) -> Copy {
 impl AppState {
     /// Adds or replaces move `m` (by id) among the moves out of `from`.
     pub(crate) fn put_move(&self, from: EntityId, m: &PendingMoveDto) -> Result<()> {
-        let mut all = load_moves(&self.paths.trust, from);
+        let mut all = moves_for_write(&self.paths.trust, from)?;
         all.retain(|x| x.id != m.id);
         all.push(m.clone());
         save_moves(&self.paths.trust, from, &all)
@@ -196,7 +219,9 @@ impl AppState {
     /// Forgets move `id` out of `from`. Best effort: a stale marker only offers a check that
     /// finds nothing to do.
     pub(crate) fn drop_move(&self, from: EntityId, id: &str) {
-        let mut all = load_moves(&self.paths.trust, from);
+        let Ok(mut all) = moves_for_write(&self.paths.trust, from) else {
+            return;
+        };
         all.retain(|x| x.id != id);
         let _ = save_moves(&self.paths.trust, from, &all);
     }
@@ -211,6 +236,8 @@ impl AppState {
                 let mut all = load_moves(&self.paths.trust, from);
                 if let Some(id) = &clear {
                     if all.iter().any(|m| &m.id == id) {
+                        // An unreadable record is set aside (renamed, never deleted).
+                        all = moves_for_write(&self.paths.trust, from)?;
                         all.retain(|m| &m.id != id);
                         save_moves(&self.paths.trust, from, &all)?;
                     }
@@ -522,6 +549,47 @@ mod tests {
         assert_eq!(load_moves(d.path(), from), ms);
         save_moves(d.path(), from, &[]).unwrap();
         assert!(!pending_move_path(d.path(), from).exists());
+    }
+
+    /// Review R3-1: an unreadable record is renamed aside, never deleted or overwritten: by a new
+    /// move out of the vault, and by Keep both (the list then starts empty).
+    #[test]
+    fn an_unreadable_record_is_set_aside_not_lost() {
+        let d = tempfile::tempdir().unwrap();
+        let from = EntityId::new();
+        let path = pending_move_path(d.path(), from);
+        let aside = || {
+            std::fs::read_dir(d.path())
+                .unwrap()
+                .filter_map(|e| e.ok())
+                .filter(|e| e.file_name().to_string_lossy().contains(".unreadable-"))
+                .map(|e| std::fs::read_to_string(e.path()).unwrap())
+                .collect::<Vec<_>>()
+        };
+        std::fs::write(&path, "this is not = [ a move").unwrap();
+        let mut all = moves_for_write(d.path(), from).unwrap();
+        assert!(all.is_empty());
+        assert_eq!(aside(), ["this is not = [ a move"]);
+        assert!(!path.exists());
+        all.push(PendingMoveDto {
+            id: "m1".into(),
+            from: from.to_string(),
+            from_name: "Personal".into(),
+            to: "t".into(),
+            to_name: "ARIA".into(),
+            hosts: vec![],
+            folders: vec![],
+            moved: 0,
+            change: None,
+            stuck: None,
+            source_at: None,
+            copied: vec![],
+        });
+        save_moves(d.path(), from, &all).unwrap();
+        assert_eq!(load_moves(d.path(), from), all);
+        // A readable list is changed in place.
+        assert_eq!(moves_for_write(d.path(), from).unwrap(), all);
+        assert_eq!(aside().len(), 1);
     }
 
     /// Review R2-2: a list written by an earlier build (no `copied`, no snapshot) still reads, as
