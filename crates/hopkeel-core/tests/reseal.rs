@@ -1408,3 +1408,549 @@ fn team_vault_is_never_regenesised_in_core() {
     assert_eq!(e.kind(), "Conflict");
     assert_eq!(head(&t.v), before);
 }
+
+// ---- Copy and move between vaults (owner fix 2) ----
+
+use hopkeel_core::vault::copy_between;
+
+/// Every file in the working tree but the repository's own, with its bytes: "nothing written"
+/// compares these.
+fn tree(root: &std::path::Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    let mut todo = vec![root.to_path_buf()];
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.file_name().is_some_and(|n| n == ".git") {
+                continue;
+            }
+            if p.is_dir() {
+                todo.push(p);
+            } else {
+                let rel = p.strip_prefix(root).unwrap().to_string_lossy().into_owned();
+                out.insert(rel, std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// `who`'s anchored personal vault.
+fn personal(who: &Dev) -> (TempDir, Vault) {
+    let d = TempDir::new().unwrap();
+    let mut v = Vault::create(d.path(), "Personal", Some(who.ks.clone())).unwrap();
+    v.anchor_if_needed(&who.ks.recovery_recipient()).unwrap();
+    (d, v)
+}
+
+const DO_PUB: &str =
+    "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIDOkeyDOkeyDOkeyDOkeyDOkeyDOkeyDOkeyDOkey";
+
+/// The owner's shape: folder do/gpus whose settings name the `digitalocean-generic` identity (a
+/// key), two hosts, one with a sealed variable, and a known host for gpu-1. Returns (secret id
+/// of the key, secret id of the variable, the two hosts).
+fn owner_folder(v: &mut Vault, ks: &KeyStore) -> (EntityId, EntityId, Host, Host) {
+    let to = [ks.device_recipient(), ks.recovery_recipient()];
+    v.batch(
+        |_| "owner shape".into(),
+        |v| {
+            let (ksec, _) = v.put_secret(SecretString::from("PRIVATE-KEY"), &to)?;
+            let (tok, _) = v.put_secret(SecretString::from("tok-123"), &to)?;
+            let key = SshKey {
+                id: EntityId::new(),
+                slug: String::new(),
+                label: "digitalocean-generic".into(),
+                key_type: "ssh-ed25519".into(),
+                public_key: format!("{DO_PUB} me@laptop"),
+                comment: "me@laptop".into(),
+                created: "2026-11-21".into(),
+                secret: ksec,
+                passphrase: None,
+                encrypted: false,
+            };
+            let i = Identity {
+                totp: None,
+                id: EntityId::new(),
+                slug: String::new(),
+                label: "digitalocean-generic".into(),
+                username: "root".into(),
+                auth: AuthMethod::Key { key: key.id },
+            };
+            v.put_folder_settings(
+                &folder(&["do", "gpus"]),
+                FolderSettings {
+                    identity: Some(i.id),
+                    ..Default::default()
+                },
+            )?;
+            v.put_key(key)?;
+            v.put_identity(i)?;
+            let g1 = host("gpu-1", None);
+            let mut g2 = host("gpu-2", None);
+            g2.env
+                .insert("API_TOKEN".into(), EnvValue::Sealed { sealed: tok });
+            v.put_host(&folder(&["do", "gpus"]), g1.clone())?;
+            v.put_host(&folder(&["do", "gpus"]), g2.clone())?;
+            v.put_known_host(KnownHostEntry {
+                id: EntityId::new(),
+                slug: String::new(),
+                host: "gpu-1.example.com".into(),
+                port: 22,
+                key_type: "ssh-ed25519".into(),
+                public_key: "ssh-ed25519 AAAAgpu1".into(),
+            })?;
+            Ok((ksec, tok, g1, g2))
+        },
+    )
+    .unwrap()
+}
+
+#[test]
+fn copy_personal_to_team_reseals_for_team_readers() {
+    let mut t = team();
+    t.v.put_access(&[
+        grant(&t.ana.ks, "staging/", Level::Editor),
+        grant(&t.marco.ks, "aria/", Level::Viewer),
+    ])
+    .unwrap();
+    let (dp, mut p) = personal(&t.priya);
+    let (_, _, g1, _) = owner_folder(&mut p, &t.priya.ks);
+    let (p_head, p_tree) = (head(&p), tree(dp.path()));
+    let before = head(&t.v);
+
+    let out = copy_between(
+        &mut p,
+        &mut t.v,
+        &[],
+        &[folder(&["do", "gpus"])],
+        &folder(&["aria"]),
+        &t.priya.ks,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out.summary.hosts, 2);
+    assert_eq!((out.summary.identities, out.summary.keys), (1, 1));
+    assert_eq!(out.summary.secrets, 2);
+    assert!(
+        out.summary.not_copied.is_empty(),
+        "{:?}",
+        out.summary.not_copied
+    );
+    assert!(out.kept.is_none());
+
+    // One signed change in the team vault, new ids, nothing left pointing outside it.
+    assert_eq!(parent(&t.v, &head(&t.v)), before);
+    let msg = t.v.store().unwrap().message(&head(&t.v)).unwrap();
+    assert!(
+        msg.starts_with("copy: 1 item from Personal → aria"),
+        "{msg}"
+    );
+    assert!(t.v.load_errors().is_empty(), "{:?}", t.v.load_errors());
+    let copied: Vec<Host> =
+        t.v.hosts()
+            .map(|(_, h)| h.clone())
+            .filter(|h| h.label.starts_with("gpu"))
+            .collect();
+    assert_eq!(copied.len(), 2);
+    assert!(copied.iter().all(|h| h.id != g1.id));
+    let s = t.v.folder_settings(&folder(&["aria", "gpus"])).unwrap();
+    let ident = t.v.identity(s.identity.unwrap()).unwrap();
+    let AuthMethod::Key { key } = ident.auth else {
+        panic!("{:?}", ident.auth)
+    };
+    let key = t.v.key(key).unwrap().clone();
+    let tok = copied
+        .iter()
+        .find_map(|h| h.env.get("API_TOKEN"))
+        .unwrap()
+        .sealed_id()
+        .unwrap();
+    assert_eq!(
+        t.v.known_hosts()
+            .filter(|k| k.host == "gpu-1.example.com")
+            .count(),
+        1
+    );
+
+    // Everyone who can read aria/ opens both values, device and recovery; others can't.
+    let root = t.d.path().to_owned();
+    for (s, want) in [(key.secret, "PRIVATE-KEY"), (tok, "tok-123")] {
+        assert_eq!(
+            open_as(&root, s, t.marco.ks.device_identity()).as_deref(),
+            Some(want)
+        );
+        assert_eq!(
+            open_as(&root, s, t.marco.rk.identity()).as_deref(),
+            Some(want)
+        );
+        assert_eq!(
+            open_as(&root, s, t.priya.ks.device_identity()).as_deref(),
+            Some(want)
+        );
+        assert_eq!(open_as(&root, s, t.ana.ks.device_identity()), None);
+    }
+    assert_verifies(&t.v, &t.priya.ks);
+    // A copy leaves the source as it was.
+    assert_eq!(head(&p), p_head);
+    assert_eq!(tree(dp.path()), p_tree);
+}
+
+#[test]
+fn copy_reuses_equivalent_identity_and_known_host() {
+    let mut t = team();
+    let (_dp, mut p) = personal(&t.priya);
+    owner_folder(&mut p, &t.priya.ks);
+    // The team already has the same key (another label and comment), an identity on it, and the
+    // same host key for gpu-1; gpu-2 is known there under a different key.
+    let to = [t.priya.ks.device_recipient()];
+    let (team_ident, team_key) =
+        t.v.batch(
+            |_| "team keys".into(),
+            |v| {
+                let (s, _) = v.put_secret(SecretString::from("PRIVATE-KEY"), &to)?;
+                let key = SshKey {
+                    id: EntityId::new(),
+                    slug: String::new(),
+                    label: "do".into(),
+                    key_type: "ssh-ed25519".into(),
+                    public_key: format!("{DO_PUB} ops@team"),
+                    comment: "ops@team".into(),
+                    created: "2026-11-01".into(),
+                    secret: s,
+                    passphrase: None,
+                    encrypted: false,
+                };
+                let i = Identity {
+                    totp: None,
+                    id: EntityId::new(),
+                    slug: String::new(),
+                    label: "do-root".into(),
+                    username: "root".into(),
+                    auth: AuthMethod::Key { key: key.id },
+                };
+                v.put_key(key.clone())?;
+                // Same key, another user: not equivalent.
+                v.put_identity(Identity {
+                    id: EntityId::new(),
+                    label: "do-ubuntu".into(),
+                    username: "ubuntu".into(),
+                    ..i.clone()
+                })?;
+                v.put_identity(i.clone())?;
+                for (h, k) in [
+                    ("gpu-1.example.com", "ssh-ed25519 AAAAgpu1"),
+                    ("gpu-2.example.com", "ssh-ed25519 AAAAother"),
+                ] {
+                    v.put_known_host(KnownHostEntry {
+                        id: EntityId::new(),
+                        slug: String::new(),
+                        host: h.into(),
+                        port: 22,
+                        key_type: "ssh-ed25519".into(),
+                        public_key: k.into(),
+                    })?;
+                }
+                Ok((i.id, key.id))
+            },
+        )
+        .unwrap();
+    let mut known_gpu2 = p.known_hosts().next().unwrap().clone();
+    known_gpu2.id = EntityId::new();
+    known_gpu2.slug = String::new();
+    known_gpu2.host = "gpu-2.example.com".into();
+    known_gpu2.public_key = "ssh-ed25519 AAAAgpu2".into();
+    p.put_known_host(known_gpu2).unwrap();
+    let (idents, keys, known) = (
+        t.v.identities().count(),
+        t.v.keys().count(),
+        t.v.known_hosts().count(),
+    );
+
+    let out = copy_between(
+        &mut p,
+        &mut t.v,
+        &[],
+        &[folder(&["do", "gpus"])],
+        &folder(&["aria"]),
+        &t.priya.ks,
+        false,
+    )
+    .unwrap();
+    assert_eq!((out.summary.identities, out.summary.keys), (0, 0));
+    assert_eq!(
+        out.summary.secrets, 1,
+        "only the variable; the key is the team's"
+    );
+    assert_eq!(t.v.identities().count(), idents);
+    assert_eq!(t.v.keys().count(), keys);
+    assert_eq!(
+        t.v.known_hosts().count(),
+        known,
+        "gpu-1 reused, gpu-2 not copied"
+    );
+    assert_eq!(
+        t.v.folder_settings(&folder(&["aria", "gpus"]))
+            .unwrap()
+            .identity,
+        Some(team_ident)
+    );
+    assert!(t.v.key(team_key).is_some());
+    assert_eq!(
+        out.summary.not_copied.len(),
+        1,
+        "{:?}",
+        out.summary.not_copied
+    );
+    assert!(
+        out.summary.not_copied[0].contains("gpu-2.example.com"),
+        "{:?}",
+        out.summary.not_copied
+    );
+    assert!(t.v.load_errors().is_empty(), "{:?}", t.v.load_errors());
+    assert_verifies(&t.v, &t.priya.ks);
+}
+
+#[test]
+fn move_deletes_source_only_after_target_commit() {
+    let mut t = team();
+    let (dp, mut p) = personal(&t.priya);
+    let (ksec, tok, g1, _) = owner_folder(&mut p, &t.priya.ks);
+    let (p_before, before) = (head(&p), head(&t.v));
+    let out = copy_between(
+        &mut p,
+        &mut t.v,
+        &[],
+        &[folder(&["do", "gpus"])],
+        &folder(&["aria"]),
+        &t.priya.ks,
+        true,
+    )
+    .unwrap();
+    assert!(out.kept.is_none(), "{:?}", out.kept);
+    assert_eq!(parent(&t.v, &head(&t.v)), before);
+    assert_eq!(parent(&p, &head(&p)), p_before, "one change in the source");
+    assert_eq!(
+        t.v.hosts()
+            .filter(|(_, h)| h.label.starts_with("gpu"))
+            .count(),
+        2
+    );
+    assert_eq!(p.hosts().count(), 0);
+    assert!(p.folder_settings(&folder(&["do", "gpus"])).is_none());
+    assert!(!dp.path().join(secret_path(tok)).exists());
+    // The originals' sealed files never moved by path: the team holds new ones.
+    assert!(!t.d.path().join(secret_path(tok)).exists());
+    assert!(t.v.host(g1.id).is_none());
+    // Identities and keys stay in the source (other hosts may use them).
+    assert_eq!(p.identities().count(), 1);
+    assert!(dp.path().join(secret_path(ksec)).exists());
+    assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
+    assert!(t.v.load_errors().is_empty(), "{:?}", t.v.load_errors());
+    assert_verifies(&t.v, &t.priya.ks);
+}
+
+#[cfg(unix)]
+#[test]
+fn move_whose_source_delete_fails_keeps_the_originals() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut t = team();
+    let (dp, mut p) = personal(&t.priya);
+    let (_, tok, _, _) = owner_folder(&mut p, &t.priya.ks);
+    let locked = dp.path().join("hosts/do/gpus");
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o555)).unwrap();
+    if std::fs::write(locked.join("probe"), b"").is_ok() {
+        return; // root: permissions are not enforced
+    }
+    let (p_head, p_tree, before) = (head(&p), tree(dp.path()), head(&t.v));
+    let out = copy_between(
+        &mut p,
+        &mut t.v,
+        &[],
+        &[folder(&["do", "gpus"])],
+        &folder(&["aria"]),
+        &t.priya.ks,
+        true,
+    );
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let out = out.unwrap();
+    // The copy landed; the originals are all still there, committed and on disk.
+    assert!(out.kept.is_some());
+    assert_eq!(parent(&t.v, &head(&t.v)), before);
+    assert_eq!(
+        t.v.hosts()
+            .filter(|(_, h)| h.label.starts_with("gpu"))
+            .count(),
+        2
+    );
+    assert_eq!(head(&p), p_head);
+    assert_eq!(tree(dp.path()), p_tree);
+    assert_eq!(p.hosts().count(), 2);
+    assert_eq!(
+        open_as(dp.path(), tok, t.priya.ks.device_identity()).as_deref(),
+        Some("tok-123")
+    );
+}
+
+#[test]
+fn cross_vault_copy_refused_without_write_access_before_any_write() {
+    let mut t = team();
+    t.v.put_access(&[
+        grant(&t.ana.ks, "staging/", Level::Editor),
+        grant(&t.marco.ks, "aria/", Level::Viewer),
+    ])
+    .unwrap();
+    let trusted = head(&t.v);
+    drop(t.v);
+    let (mut team_v, err) =
+        Vault::open_clone(t.d.path(), Some(t.marco.ks.clone()), Some(&trusted)).unwrap();
+    assert!(err.is_none(), "{err:?}");
+    let (dp, mut p) = personal(&t.marco);
+    owner_folder(&mut p, &t.marco.ks);
+    let (p_head, p_tree) = (head(&p), tree(dp.path()));
+    let team_tree = tree(t.d.path());
+
+    // Into the team: a viewer of aria/ may not add hosts there. Copy and move alike.
+    for mv in [false, true] {
+        let e = copy_between(
+            &mut p,
+            &mut team_v,
+            &[],
+            &[folder(&["do", "gpus"])],
+            &folder(&["aria"]),
+            &t.marco.ks,
+            mv,
+        )
+        .unwrap_err();
+        assert_eq!(e.kind(), "Forbidden", "{e}");
+        assert_eq!(head(&team_v), trusted);
+        assert_eq!(tree(t.d.path()), team_tree);
+        assert_eq!(head(&p), p_head);
+        assert_eq!(tree(dp.path()), p_tree);
+    }
+
+    // Out of the team: moving Web (prod/, where Marco has no grant) is refused before the
+    // personal vault is touched.
+    let e = copy_between(
+        &mut team_v,
+        &mut p,
+        &[t.web.id],
+        &[],
+        &FolderPath::root(),
+        &t.marco.ks,
+        true,
+    )
+    .unwrap_err();
+    assert_eq!(e.kind(), "Forbidden", "{e}");
+    assert_eq!(head(&p), p_head);
+    assert_eq!(tree(dp.path()), p_tree);
+    assert_eq!(head(&team_v), trusted);
+}
+
+#[test]
+fn jump_host_outside_selection_reported_not_copied() {
+    let mut t = team();
+    let (_dp, mut p) = personal(&t.priya);
+    let bastion = host("bastion-eu", None);
+    p.put_host(&folder(&["edge"]), bastion.clone()).unwrap();
+    let mut inner = host("inner", None);
+    inner.jump = Some(vec![bastion.id]);
+    p.put_host(&folder(&["do"]), inner.clone()).unwrap();
+    let mut gpu = host("gpu", None);
+    gpu.jump = Some(vec![inner.id]);
+    p.put_host(&folder(&["do"]), gpu.clone()).unwrap();
+
+    let out = copy_between(
+        &mut p,
+        &mut t.v,
+        &[],
+        &[folder(&["do"])],
+        &folder(&["aria"]),
+        &t.priya.ks,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        out.summary.not_copied,
+        vec!["jump host bastion-eu".to_string()]
+    );
+    let by = |l: &str| {
+        t.v.hosts()
+            .map(|(_, h)| h)
+            .find(|h| h.label == l)
+            .unwrap()
+            .clone()
+    };
+    let (inner2, gpu2) = (by("inner"), by("gpu"));
+    assert_eq!(inner2.jump, None, "the reference is left out");
+    assert_eq!(
+        gpu2.jump,
+        Some(vec![inner2.id]),
+        "a jump inside the selection follows the copy"
+    );
+    assert!(t.v.load_errors().is_empty(), "{:?}", t.v.load_errors());
+
+    // Moving `edge` would leave inner jumping through a host that is gone: refused up front.
+    let before = head(&t.v);
+    let e = copy_between(
+        &mut p,
+        &mut t.v,
+        &[],
+        &[folder(&["edge"])],
+        &folder(&["aria"]),
+        &t.priya.ks,
+        true,
+    )
+    .unwrap_err();
+    assert!(e.to_string().contains("inner"), "{e}");
+    assert_eq!(head(&t.v), before);
+}
+
+#[test]
+fn copy_out_of_a_team_never_plants_host_keys() {
+    let mut t = team();
+    t.v.put_known_host(KnownHostEntry {
+        id: EntityId::new(),
+        slug: String::new(),
+        host: "web.example.com".into(),
+        port: 22,
+        key_type: "ssh-ed25519".into(),
+        public_key: "ssh-ed25519 AAAAweb".into(),
+    })
+    .unwrap();
+    let (dp, mut p) = personal(&t.priya);
+    let out = copy_between(
+        &mut t.v,
+        &mut p,
+        &[t.web.id],
+        &[],
+        &FolderPath::root(),
+        &t.priya.ks,
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        p.known_hosts().count(),
+        0,
+        "pins come only from this device"
+    );
+    assert!(
+        out.summary.not_copied[0].starts_with("known host web.example.com:22"),
+        "{:?}",
+        out.summary.not_copied
+    );
+    // The identity and its password came along, sealed for this person.
+    let web = p
+        .hosts()
+        .map(|(_, h)| h)
+        .find(|h| h.label == "Web")
+        .unwrap();
+    let i = p.identity(web.identity.unwrap()).unwrap();
+    let AuthMethod::Password { secret } = i.auth else {
+        panic!("{:?}", i.auth)
+    };
+    assert_eq!(
+        open_as(dp.path(), secret, t.priya.rk.identity()).as_deref(),
+        Some("hunter2")
+    );
+    assert!(p.load_errors().is_empty(), "{:?}", p.load_errors());
+}
