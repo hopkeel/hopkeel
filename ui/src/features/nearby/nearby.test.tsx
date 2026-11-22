@@ -158,7 +158,7 @@ it("Add device: Find also listens nearby with the code; a request received nearb
   expect(sec).toHaveTextContent(/Looking on this network… · stops in (10:00|9:5\d)/);
   // Nothing found over git: no error, the request may still come nearby.
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.getByText("If nothing is found, the request still arrives through your git server.")).toBeVisible();
+  expect(screen.getByText("If nothing is found, the request still arrives through your sync server.")).toBeVisible();
   // Another session's event (a stop and a quick start): ignored.
   emit(session + 1, { type: "Pairing", request: REQ });
   expect(screen.queryByRole("region", { name: "Found: studio-pc" })).toBeNull();
@@ -195,7 +195,7 @@ it("a network that blocks discovery: one notice with Try again, which starts a n
   const { u } = await addDeviceFinds();
   const notice = await screen.findByRole("alert");
   expect(notice).toHaveTextContent(
-    "Couldn't reach devices on this network — it may block discovery. Hopkeel keeps using your git server.",
+    "Couldn't reach devices on this network — it may block discovery. Hopkeel keeps using your sync server.",
   );
   expect(notice).not.toHaveTextContent(/retr/i);
   expect(screen.getByRole("region", { name: "Nearby" })).toHaveTextContent("Off for now");
@@ -233,7 +233,7 @@ it("an unreadable network says why (N3)", async () => {
   const [, session] = lastStart();
   emit(session, { type: "Ended", why: "failed", reason: "Couldn't read this network's settings" });
   expect(screen.getByRole("alert")).toHaveTextContent(
-    "Couldn't read this network's settings. Hopkeel keeps using your git server.",
+    "Couldn't read this network's settings. Hopkeel keeps using your sync server.",
   );
 });
 
@@ -252,7 +252,7 @@ it("Join, waiting: looks for the admin; no device accepting the code is N1's wor
   emit(session, { type: "Ended", why: "wrong_code", reason: null });
   const notice = screen.getByRole("alert");
   expect(notice).toHaveTextContent(
-    "No nearby device accepted the code — check it, or wait: the request still goes through your git server.",
+    "No nearby device accepted the code — check it, or wait: the request still goes through your sync server.",
   );
   expect(notice).not.toHaveTextContent(/wrong code|didn't match/i);
   await u.click(within(notice).getByRole("button", { name: "Try again" }));
@@ -292,7 +292,7 @@ async function pairStarts(look = false) {
     qr_dark: [true, false, false, true],
   });
   render(<PairThisDevice link={null} onPaired={() => {}} onExit={() => {}} />);
-  await u.type(screen.getByLabelText("Personal vault repository"), "git@git.example.com:you/hopkeel-personal.git");
+  await u.type(screen.getByLabelText("Personal vault sync address"), "git@git.example.com:you/hopkeel-personal.git");
   await u.type(screen.getByLabelText("Passphrase for this device"), "a long new passphrase");
   await u.type(screen.getByLabelText("Confirm passphrase"), "a long new passphrase");
   await u.type(screen.getByLabelText("Device name"), "studio-pc");
@@ -360,7 +360,7 @@ it("the setting: off by default, turned on and saved, and back off when saving f
   await waitFor(() => expect(sw).toBeEnabled());
   expect(sw).toHaveAttribute("aria-checked", "false");
   expect(screen.getByText("Off")).toBeVisible();
-  expect(screen.getByText("Off by default. Your git server is always used, with or without this.")).toBeVisible();
+  expect(screen.getByText("Off by default. Your sync server is always used, with or without this.")).toBeVisible();
   await u.click(sw);
   expect(commands.putNearbySetting).toHaveBeenCalledWith(true);
   expect(sw).toHaveAttribute("aria-checked", "true");

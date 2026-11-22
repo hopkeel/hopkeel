@@ -159,7 +159,7 @@ function ReplaceRemote({ s }: Readonly<{ s: VaultSummaryDto }>) {
       action={
         seen ? (
           <button type="button" className="btn btn-sm" onClick={() => setAsk(true)}>
-            Push my version…
+            Send my version…
           </button>
         ) : (
           <button type="button" className="btn btn-sm" onClick={() => void runSyncNow(s.id)}>

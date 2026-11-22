@@ -186,8 +186,8 @@ function Side({ data }: Readonly<{ data: ChangesDto }>) {
           </ul>
         )}
         <span className="ch-meta">
-          {data.accepted.length === 0 && "None. "}Accepting is kept on this device and never committed; endorsing makes
-          a signed commit everyone verifies.
+          {data.accepted.length === 0 && "None. "}Accepting is kept on this device and never sent; endorsing makes a
+          signed change everyone verifies.
         </span>
       </section>
     </aside>

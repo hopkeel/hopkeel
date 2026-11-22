@@ -88,13 +88,13 @@ it("activity_deeplink_outlines_group", async () => {
   expect(within(a).getAllByRole("button", { name: /^View diff/ })).toHaveLength(3);
   expect(within(linked).queryByRole("button", { name: /^View diff/ })).toBeNull();
 
-  // ⋯ in card order: View diff, Show hosts in Hosts, Copy commit id (announced).
+  // ⋯ in card order: View diff, Show hosts in Hosts, Copy change id (announced).
   await userEvent.click(within(a).getByRole("button", { name: /More actions for a41c9e2/ }));
   const items = (await screen.findAllByRole("menuitem")).map((m) => m.textContent);
-  expect(items).toEqual(["View diff", "Show hosts in Hosts", "Copy commit id"]);
-  await userEvent.click(screen.getByRole("menuitem", { name: "Copy commit id" }));
+  expect(items).toEqual(["View diff", "Show hosts in Hosts", "Copy change id"]);
+  await userEvent.click(screen.getByRole("menuitem", { name: "Copy change id" }));
   expect(copyText).toHaveBeenCalledWith(A.id);
-  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("a41c9e2's commit id is copied."));
+  await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("a41c9e2's change id is copied."));
   await userEvent.click(within(a).getByRole("button", { name: /More actions for a41c9e2/ }));
   await userEvent.click(await screen.findByRole("menuitem", { name: "Show hosts in Hosts" }));
   expect(showInHosts).toHaveBeenCalledWith("t1", ["prod"]);

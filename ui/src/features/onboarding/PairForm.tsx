@@ -51,7 +51,7 @@ export function PairForm({
   const [gapErr, setGapErr] = useState<string | null>(null);
   const caWanted = link?.ca ?? null;
   const gap =
-    (!url.trim() ? "Enter your personal vault's repository URL" : null) ??
+    (!url.trim() ? "Enter your personal vault's sync address" : null) ??
     signInGap(url, signin) ??
     (caWanted && !pem ? "Choose the server's certificate the link names" : null) ??
     (caWanted && pem?.fp !== caWanted ? "That certificate isn't the one the link names" : null) ??
@@ -80,7 +80,7 @@ export function PairForm({
         that device approves it.
       </p>
       <label>
-        Personal vault repository
+        Personal vault sync address
         <input
           type="text"
           className="mono"

@@ -57,7 +57,7 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
 
   // Trying again cannot help until another device approves this one.
   const stuck = fail?.kind === "NeedsReEnrolment";
-  const gap = (!url.trim() ? "Enter the repository URL" : null) ?? signInGap(url, signin);
+  const gap = (!url.trim() ? "Enter the sync address" : null) ?? signInGap(url, signin);
 
   async function submit() {
     if (gap || busy) return;
@@ -97,7 +97,7 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
             disabled={busy || !!gap || stuck}
             title={gap ?? undefined}
           >
-            {fail && !stuck ? "Try again" : "Add remote and push"}
+            {fail && !stuck ? "Try again" : "Add remote and send"}
           </button>
         </>
       }
@@ -114,8 +114,7 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
           <div role="alert" className="banner v-fail">
             {fail.kind === "NotEmpty" ? (
               <span>
-                <b>Couldn't add the remote: the repository isn't empty.</b> Use an empty repository for your personal
-                vault.
+                <b>Couldn't add the remote: that address isn't empty.</b> Use an empty one for your personal vault.
               </span>
             ) : OWN_TEXT.has(fail.kind) ? (
               <span>
@@ -130,12 +129,12 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
           </div>
         )}
         <p>
-          Push your personal vault to a private repository so your other devices can sync it. Only your devices and your
-          recovery key can decrypt its secrets.
+          Send your personal vault to a private address on your sync server so your other devices can sync it. Only your
+          devices and your recovery key can decrypt its secrets.
         </p>
         <Card title="Remote" chip={url.trim() ? (isHttps(url) ? "HTTPS" : "SSH") : undefined}>
           <label>
-            Repository URL
+            Sync address
             <input
               className="mono"
               value={url}
@@ -145,13 +144,13 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
             />
           </label>
           <span className="hint dim small" id="add-remote-help">
-            ssh or https on any git server. The repository must be empty.
+            ssh or https. The address must be empty.
           </span>
         </Card>
         <Card title="Sign in to the remote">
           <SignIn url={url} value={{ ...signin, choice: effectiveChoice(url, signin.choice) }} onChange={setSignin} />
         </Card>
-        <Card title="First push">
+        <Card title="First send">
           <p className="dim">
             {counts
               ? `${plural(counts.hosts, "host")} and ${plural(counts.secrets, "sealed secret")}.`
@@ -163,12 +162,12 @@ export function AddRemote({ onClose }: Readonly<{ onClose: () => void }>) {
           <Icon name="lock" />
           <span>
             Host names, addresses and folders are stored as plain text so changes can be reviewed; secrets are
-            encrypted. Keep the repository private.
+            encrypted. Keep the address private.
           </span>
         </div>
         {busy && (
           <p role="status" className="dim small">
-            Pushing your vault…
+            Sending your vault…
           </p>
         )}
       </form>

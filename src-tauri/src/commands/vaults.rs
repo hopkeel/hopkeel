@@ -1176,7 +1176,7 @@ impl AppState {
                 if !remote.is_empty()? {
                     return Err(AppError::new(
                         "NotEmpty",
-                        "the repository isn't empty: choose an empty one, or clone it instead",
+                        "that address isn't empty: choose an empty one, or clone it instead",
                     ));
                 }
                 let signer: Arc<dyn Signer + Send + Sync> = keys.clone();
@@ -1193,7 +1193,7 @@ impl AppState {
                 if out.state != SyncState::UpToDate || out.pushed == 0 {
                     return Err(AppError::new(
                         "PushFailed",
-                        format!("the first version was not pushed ({:?})", out.state),
+                        format!("the first version was not sent ({:?})", out.state),
                     ));
                 }
                 // The trusted head then comes from the remote, as for every other device.
@@ -1207,7 +1207,7 @@ impl AppState {
                 if out.state != SyncState::UpToDate || trust.trusted_head.is_none() {
                     return Err(AppError::new(
                         "PushFailed",
-                        format!("the pushed version did not come back ({:?})", out.state),
+                        format!("the sent version did not come back ({:?})", out.state),
                     ));
                 }
                 drop(v);
@@ -1241,7 +1241,7 @@ impl AppState {
         .await
     }
 
-    /// Gives the personal vault a remote (M3 Task 12). The repository must be empty, or hold only
+    /// Gives the personal vault a remote (M3 Task 12). That address must be empty, or hold only
     /// this vault's own history (an attempt that failed after its push, or a removed remote),
     /// judged from its advertised tip without downloading anything. The whole history, anchor
     /// included, is pushed, the remote is recorded in the registry like a team vault's, and the
@@ -1294,7 +1294,7 @@ impl AppState {
                     None => false,
                 };
                 if !mine {
-                    return Err(AppError::new("NotEmpty", "The repository must be empty"));
+                    return Err(AppError::new("NotEmpty", "That address must be empty"));
                 }
             }
             Ok(tip)
@@ -1349,7 +1349,7 @@ impl AppState {
                 if trust.trusted_head.is_none() {
                     return Err(AppError::new(
                         "PushFailed",
-                        "The pushed vault didn't come back from the server. Try again.",
+                        "The sent vault didn't come back from the server. Try again.",
                     ));
                 }
                 let auth = match &signin {
@@ -1703,7 +1703,7 @@ impl AppState {
             if o.vault.read_only() || !at_head.is_some_and(|p| admin_in(u, &p)) {
                 return Err(AppError::new(
                     "Forbidden",
-                    "only an admin can push their version",
+                    "only an admin can send their version",
                 ));
             }
             if !matches!(
@@ -1712,7 +1712,7 @@ impl AppState {
             ) {
                 return Err(AppError::new(
                     "Conflict",
-                    "push your version only when the remote's history was rewritten",
+                    "send your version only when the remote's history was rewritten",
                 ));
             }
             Ok(())
@@ -2215,10 +2215,10 @@ fn engine_round<P: SyncProvider + ?Sized>(
 }
 
 /// Why a recovered device cannot push the personal vault yet (Task 15 approves it from another).
-const RE_ENROL: &str = "This device was recovered and isn't listed as one of your devices yet, so your vault can't be pushed. Approve it from another of your devices (coming in a later update).";
+const RE_ENROL: &str = "This device was recovered and isn't listed as one of your devices yet, so your vault can't be sent. Approve it from another of your devices (coming in a later update).";
 
 fn unreachable() -> AppError {
-    AppError::new("Offline", "Couldn't reach the server. Nothing was pushed.")
+    AppError::new("Offline", "Couldn't reach the server. Nothing was sent.")
 }
 
 /// Engine errors that mean "not reachable now" (as the engine's own `offline`).
@@ -2249,7 +2249,7 @@ fn setup_state(out: &engine::SyncOutcome, listed: bool) -> Result<()> {
         }
         SyncState::WaitingForReview { .. } => Err(AppError::new(
             "NeedsReview",
-            "Your vault has changes that need review before it can be pushed.",
+            "Your vault has changes that need review before it can be sent.",
         )),
         SyncState::Offline { .. } => Err(unreachable()),
         _ => Err(AppError::new(
@@ -2270,11 +2270,11 @@ fn setup_push_error(r: hopkeel_core::Result<PushOutcome>) -> Result<()> {
         Ok(PushOutcome::Pushed) => Ok(()),
         Ok(PushOutcome::RemoteAhead) => Err(AppError::new(
             "RemoteAhead",
-            "The repository changed while setting up. Nothing was pushed \u{2014} try again.",
+            "The sync server's copy changed while setting up. Nothing was sent \u{2014} try again.",
         )),
         Ok(PushOutcome::Rejected(m)) => Err(AppError::new(
             "PushFailed",
-            format!("The server refused the push: {m}. Nothing was pushed."),
+            format!("The server refused the change: {m}. Nothing was sent."),
         )),
         Err(e) => Err(net_error(e)),
     }
@@ -2403,7 +2403,7 @@ pub(crate) struct Round {
 }
 
 /// Why a vault refuses a remote whose history shares nothing with its own.
-pub const UNRELATED: &str = "the remote holds an unrelated history (another device pushed a vault history this one replaced): nothing was applied";
+pub const UNRELATED: &str = "the remote holds an unrelated history (another device sent a vault history this one replaced): nothing was applied";
 
 impl Round {
     fn of(state: SyncStateDto) -> Self {
@@ -3300,7 +3300,7 @@ pub(crate) mod tests {
         f.token = Some("never-saved".into());
         let e = s.set_personal_remote(emitter(), f).await.unwrap_err();
         assert_eq!(e.kind, "NotEmpty", "{e:?}");
-        assert_eq!(e.message, "The repository must be empty");
+        assert_eq!(e.message, "That address must be empty");
         let listed = s.list_vaults().unwrap();
         assert_eq!(listed[0].remote, None);
         assert_eq!(listed[0].state, SyncStateDto::LocalOnly);
@@ -3819,7 +3819,7 @@ pub(crate) mod tests {
             .unwrap_err();
         assert_eq!(
             (e.kind.as_str(), e.message.as_str()),
-            ("Offline", "Couldn't reach the server. Nothing was pushed.")
+            ("Offline", "Couldn't reach the server. Nothing was sent.")
         );
     }
 
@@ -3830,7 +3830,7 @@ pub(crate) mod tests {
             (e.kind.as_str(), e.message.as_str()),
             (
                 "RemoteAhead",
-                "The repository changed while setting up. Nothing was pushed \u{2014} try again."
+                "The sync server's copy changed while setting up. Nothing was sent \u{2014} try again."
             )
         );
         let e = setup_push_error(Err(hopkeel_core::CoreError::Timeout)).unwrap_err();
@@ -3838,7 +3838,7 @@ pub(crate) mod tests {
         let e = setup_push_error(Ok(PushOutcome::Rejected("hook declined".into()))).unwrap_err();
         assert_eq!(
             e.message,
-            "The server refused the push: hook declined. Nothing was pushed."
+            "The server refused the change: hook declined. Nothing was sent."
         );
         assert!(setup_push_error(Ok(PushOutcome::Pushed)).is_ok());
     }
@@ -4141,7 +4141,7 @@ pub(crate) mod tests {
             (e.kind.as_str(), e.message.as_str()),
             (
                 "NeedsReview",
-                "Your vault has changes that need review before it can be pushed."
+                "Your vault has changes that need review before it can be sent."
             )
         );
     }

@@ -165,14 +165,14 @@ impl Reencrypts {
 fn not_pushed(s: &SyncStateDto) -> String {
     match s {
         SyncStateDto::Offline { .. } => "Couldn't reach the server. Nothing was lost.".into(),
-        SyncStateDto::PushFailed { reason } => format!("The push failed: {reason}"),
+        SyncStateDto::PushFailed { reason } => format!("Sending failed: {reason}"),
         SyncStateDto::LocalChangesRefused { reason, .. } => reason.clone(),
         SyncStateDto::WaitingForReview { .. } => {
-            "Incoming changes wait for review; the push waits with them.".into()
+            "Incoming changes wait for review; sending waits with them.".into()
         }
         SyncStateDto::HistoryRewritten => "The remote's history was rewritten.".into(),
         SyncStateDto::Paused => "Sync is paused for this vault.".into(),
-        _ => "It wasn't pushed yet; nothing was lost.".into(),
+        _ => "It wasn't sent yet; nothing was lost.".into(),
     }
 }
 

@@ -251,7 +251,7 @@ it("the_recovered_device_names_why_it_refuses_an_unrelated_history", () => {
   useNotices.setState({ items: [] });
   useHosts.setState({ vaults: [team({ id: "p", name: "Personal", role: "owner" })] });
   const detail =
-    "Personal: the remote holds an unrelated history (another device pushed a vault history this one replaced): nothing was applied";
+    "Personal: the remote holds an unrelated history (another device sent a vault history this one replaced): nothing was applied";
   onSyncEvent(ev({ vault_id: "p", state: { type: "HistoryRewritten" }, detail }));
   const n = items().find((x) => x.key === "sync-history:p");
   expect(n?.kind).toBe("action");

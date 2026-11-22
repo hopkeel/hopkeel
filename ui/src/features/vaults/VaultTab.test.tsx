@@ -105,6 +105,18 @@ it("vault_tab_sections_and_overview_cards", async () => {
   expect(screen.getByRole("heading", { level: 2, name: "Platform team" })).toBeInTheDocument();
 });
 
+it("vault_overview_and_settings_name_no_storage_engine_words", async () => {
+  const words = /\b(commit\w*|push\w*|pull\w*|branch\w*|repositor\w*|git server)\b/i;
+  const r = render(<VaultTab />);
+  await screen.findByText("2 unverified changes");
+  expect(document.body.textContent).not.toMatch(words);
+  r.unmount();
+  useVaultTab.setState({ tab: { id: "t1", section: "settings" } });
+  render(<VaultTab />);
+  await screen.findByRole("button", { name: "Remove from this computer…" });
+  expect(document.body.textContent).not.toMatch(words);
+});
+
 it("settings_admin_can_rename_and_pause", async () => {
   useVaultTab.setState({ tab: { id: "t1", section: "settings" } });
   render(<VaultTab />);
@@ -112,7 +124,7 @@ it("settings_admin_can_rename_and_pause", async () => {
   expect(name).toBeEnabled();
   // Read-only URL and the controller's ruling line.
   expect(screen.getByText("git@git.example.com:platform/hopkeel-vault.git", { selector: ".v-fp" })).toBeInTheDocument();
-  expect(screen.getByText("To use another repository, remove this vault and add it again.")).toBeInTheDocument();
+  expect(screen.getByText("To use another address, remove this vault and add it again.")).toBeInTheDocument();
   await userEvent.clear(name);
   await userEvent.type(name, "Platform");
   await userEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -147,7 +159,9 @@ it("remove_confirm_names_unsynced_changes_and_removes_locally", async () => {
   render(<VaultTab />);
   await userEvent.click(await screen.findByRole("button", { name: "Remove from this computer…" }));
   const dlg = await screen.findByRole("dialog", { name: "Remove Platform team from this computer?" });
-  expect(within(dlg).getByText(/The team's repository and everyone else's copies are not touched/)).toBeInTheDocument();
+  expect(
+    within(dlg).getByText(/The team's copy on git.example.com and everyone else's copies are not touched/),
+  ).toBeInTheDocument();
   expect(within(dlg).getByText("2 changes on this computer were never synced and will be lost.")).toBeInTheDocument();
   await userEvent.click(within(dlg).getByRole("button", { name: "Remove from this computer" }));
   expect(commands.removeVault).toHaveBeenCalledWith("t1");
@@ -207,7 +221,7 @@ it("after_recovery_replacing_the_remote_history_needs_a_round_then_a_confirm", a
   vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: mine }));
   const { unmount } = render(<VaultTab />);
   const card = await screen.findByRole("region", { name: "Replace the remote's history" });
-  // Push my version needs a round that saw the rewritten history: sync first.
+  // Send my version needs a round that saw the rewritten history: sync first.
   await userEvent.click(within(card).getByRole("button", { name: "Sync now" }));
   expect(commands.syncNow).toHaveBeenCalledWith("t1");
   expect(commands.pushMyVersion).not.toHaveBeenCalled();
@@ -217,7 +231,7 @@ it("after_recovery_replacing_the_remote_history_needs_a_round_then_a_confirm", a
   vi.mocked(commands.vaultOverview).mockResolvedValue(overview({ summary: seen }));
   render(<VaultTab />);
   const card2 = await screen.findByRole("region", { name: "Replace the remote's history" });
-  await userEvent.click(within(card2).getByRole("button", { name: "Push my version…" }));
+  await userEvent.click(within(card2).getByRole("button", { name: "Send my version…" }));
   expect(commands.pushMyVersion).not.toHaveBeenCalled();
   const dlg = await screen.findByRole("dialog", { name: "Replace the remote's history with this computer's?" });
   await userEvent.click(within(dlg).getByRole("button", { name: "Replace history" }));

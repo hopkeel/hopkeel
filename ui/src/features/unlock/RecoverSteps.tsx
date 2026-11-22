@@ -121,7 +121,7 @@ export function RecoverDone({ r, onContinue }: Readonly<{ r: Recovered; onContin
           <Icon name="alert" />
           <span>
             Hopkeel couldn't reach your remote first: changes the lost devices synced there stay only on the remote, and
-            are replaced when you push this computer's version.
+            are replaced when you send this computer's version.
           </span>
         </p>
       )}

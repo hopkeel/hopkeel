@@ -129,7 +129,7 @@ export function SignIn({
           )}
           <span className="hint dim small" id={`${id}-help`}>
             Include your user name in the URL (https://you@host/…) if your server needs it. Sealed in your personal
-            vault like a password; never written to the team repository.
+            vault like a password; never written to the team's sync server.
           </span>
         </>
       )}

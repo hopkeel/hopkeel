@@ -190,7 +190,7 @@ it("personal_menu_with_a_remote_syncs_copies_and_removes_after_confirm", async (
   await userEvent.click((await items("Personal"))[2] as HTMLElement);
   const dlg = await screen.findByRole("dialog");
   expect(within(dlg).getByRole("heading")).toHaveTextContent("Stop syncing Personal with this remote?");
-  expect(dlg).toHaveTextContent("Your vault stays on this computer and the repository isn't changed.");
+  expect(dlg).toHaveTextContent("Your vault stays on this computer and nothing on the sync server is changed.");
   // Nothing is deleted: the confirm's button is not destructive either.
   expect(within(dlg).getByRole("button", { name: "Remove remote" })).not.toHaveClass("btn-danger");
   await userEvent.click(within(dlg).getByRole("button", { name: "Cancel" }));

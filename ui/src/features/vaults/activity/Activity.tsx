@@ -23,11 +23,11 @@ function menuOf(vaultId: string, g: ActivityGroupDto, view: () => void, said: (s
     ...(folder ? [{ id: "hosts", label: "Show hosts in Hosts", onClick: () => showInHosts(vaultId, folder) }] : []),
     {
       id: "copy",
-      label: "Copy commit id",
+      label: "Copy change id",
       onClick: () =>
         void copyText(g.id).then(
-          () => said(`${g.short}'s commit id is copied.`),
-          () => said(`Couldn't copy ${g.short}'s commit id.`),
+          () => said(`${g.short}'s change id is copied.`),
+          () => said(`Couldn't copy ${g.short}'s change id.`),
         ),
     },
   ];

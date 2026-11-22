@@ -53,15 +53,15 @@ it("add_remote_flyover_matches_board", async () => {
   expect(screen.getByText("Personal vault")).toBeInTheDocument();
   expect(
     screen.getByText(
-      "Push your personal vault to a private repository so your other devices can sync it. Only your devices and your recovery key can decrypt its secrets.",
+      "Send your personal vault to a private address on your sync server so your other devices can sync it. Only your devices and your recovery key can decrypt its secrets.",
     ),
   ).toBeInTheDocument();
   expect(screen.getAllByRole("heading", { level: 3 }).map((h) => h.textContent)).toEqual([
     "Remote",
     "Sign in to the remote",
-    "First push",
+    "First send",
   ]);
-  expect(screen.getByText("ssh or https on any git server. The repository must be empty.")).toBeInTheDocument();
+  expect(screen.getByText("ssh or https. The address must be empty.")).toBeInTheDocument();
   // Real counts from the personal vault.
   expect(
     await screen.findByText("6 hosts and 4 sealed secrets. This device signs every change from now on."),
@@ -69,12 +69,12 @@ it("add_remote_flyover_matches_board", async () => {
   expect(commands.vaultOverview).toHaveBeenCalledWith("p");
   expect(
     screen.getByText(
-      "Host names, addresses and folders are stored as plain text so changes can be reviewed; secrets are encrypted. Keep the repository private.",
+      "Host names, addresses and folders are stored as plain text so changes can be reviewed; secrets are encrypted. Keep the address private.",
     ),
   ).toBeInTheDocument();
   expect(screen.getByRole("button", { name: "Cancel" })).toBeInTheDocument();
-  expect(screen.getByRole("button", { name: "Add remote and push" })).toBeDisabled();
-  await userEvent.type(screen.getByLabelText("Repository URL"), URL);
+  expect(screen.getByRole("button", { name: "Add remote and send" })).toBeDisabled();
+  await userEvent.type(screen.getByLabelText("Sync address"), URL);
   expect(screen.getByText("SSH")).toBeInTheDocument();
   expect(
     screen
@@ -82,7 +82,7 @@ it("add_remote_flyover_matches_board", async () => {
       .filter((r) => r.closest("[aria-label='Sign in with']"))
       .map((r) => r.textContent),
   ).toEqual(["SSH agent", "Identity from the Keychain"]);
-  expect(screen.getByRole("button", { name: "Add remote and push" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Add remote and send" })).toBeEnabled();
 });
 
 it("counts_take_the_singular", async () => {
@@ -97,18 +97,18 @@ it("counts_take_the_singular", async () => {
 it("a_refused_non_empty_repo_keeps_the_fields_and_offers_try_again", async () => {
   vi.mocked(commands.setPersonalRemote).mockRejectedValueOnce({
     kind: "NotEmpty",
-    message: "The repository must be empty",
+    message: "That address must be empty",
     details: null,
   });
   const onClose = vi.fn();
   render(<AddRemote onClose={onClose} />);
-  await userEvent.type(screen.getByLabelText("Repository URL"), URL);
-  await userEvent.click(screen.getByRole("button", { name: "Add remote and push" }));
+  await userEvent.type(screen.getByLabelText("Sync address"), URL);
+  await userEvent.click(screen.getByRole("button", { name: "Add remote and send" }));
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent(
-    "Couldn't add the remote: the repository isn't empty. Use an empty repository for your personal vault.",
+    "Couldn't add the remote: that address isn't empty. Use an empty one for your personal vault.",
   );
-  expect(screen.getByLabelText("Repository URL")).toHaveValue(URL);
+  expect(screen.getByLabelText("Sync address")).toHaveValue(URL);
   expect(onClose).not.toHaveBeenCalled();
   await userEvent.click(screen.getByRole("button", { name: "Try again" }));
   await waitFor(() => expect(onClose).toHaveBeenCalled());
@@ -122,31 +122,31 @@ it("a_refused_non_empty_repo_keeps_the_fields_and_offers_try_again", async () =>
 
 it("a_recovered_device_is_told_why_and_not_offered_try_again", async () => {
   const text =
-    "This device was recovered and isn't listed as one of your devices yet, so your vault can't be pushed. Approve it from another of your devices (coming in a later update).";
+    "This device was recovered and isn't listed as one of your devices yet, so your vault can't be sent. Approve it from another of your devices (coming in a later update).";
   vi.mocked(commands.setPersonalRemote).mockRejectedValueOnce({
     kind: "NeedsReEnrolment",
     message: text,
     details: null,
   });
   render(<AddRemote onClose={() => {}} />);
-  await userEvent.type(screen.getByLabelText("Repository URL"), URL);
-  await userEvent.click(screen.getByRole("button", { name: "Add remote and push" }));
+  await userEvent.type(screen.getByLabelText("Sync address"), URL);
+  await userEvent.click(screen.getByRole("button", { name: "Add remote and send" }));
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent(`Couldn't add the remote. ${text}`);
   expect(alert).not.toHaveTextContent("Check the URL");
   expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
-  expect(screen.getByRole("button", { name: "Add remote and push" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Add remote and send" })).toBeDisabled();
 });
 
 it("an_unreachable_server_or_a_moved_repository_shows_its_own_text", async () => {
   render(<AddRemote onClose={() => {}} />);
-  await userEvent.type(screen.getByLabelText("Repository URL"), URL);
+  await userEvent.type(screen.getByLabelText("Sync address"), URL);
   for (const [kind, message] of [
-    ["Offline", "Couldn't reach the server. Nothing was pushed."],
+    ["Offline", "Couldn't reach the server. Nothing was sent."],
     ["RemoteAhead", "The repository changed while setting up. Nothing was pushed \u2014 try again."],
   ]) {
     vi.mocked(commands.setPersonalRemote).mockRejectedValueOnce({ kind, message, details: null });
-    await userEvent.click(screen.getByRole("button", { name: /Add remote and push|Try again/ }));
+    await userEvent.click(screen.getByRole("button", { name: /Add remote and send|Try again/ }));
     const alert = await screen.findByRole("alert");
     await waitFor(() => expect(alert).toHaveTextContent(`Couldn't add the remote. ${message}`));
     expect(alert).not.toHaveTextContent("Check the URL");

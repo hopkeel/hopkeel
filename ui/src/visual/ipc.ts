@@ -1016,8 +1016,8 @@ mockIPC(
       if (cmd === "add_team_vault")
         return SCENE === "vault-add-https" ? appError("Auth", "sign-in refused") : FIRST_USE;
       if (cmd === "create_team_vault")
-        return appError("NotEmpty", "the repository isn't empty: choose an empty one, or clone it instead");
-      if (cmd === "set_personal_remote") return appError("NotEmpty", "The repository must be empty");
+        return appError("NotEmpty", "that address isn't empty: choose an empty one, or clone it instead");
+      if (cmd === "set_personal_remote") return appError("NotEmpty", "That address must be empty");
       if (cmd === "vault_overview") {
         const a =
           args && !Array.isArray(args) && !ArrayBuffer.isView(args) && !(args instanceof ArrayBuffer) ? args : {};

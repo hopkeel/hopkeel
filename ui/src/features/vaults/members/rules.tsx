@@ -168,7 +168,7 @@ export function PlanNote({
         <span>
           {n === 0
             ? `${verb} re-encrypts nothing: who can read each secret stays the same.`
-            : `${verb} changes who can read ${secrets}; they are re-encrypted in the same commit.`}
+            : `${verb} changes who can read ${secrets}; they are re-encrypted in the same change.`}
         </span>
       </p>
     );
@@ -178,7 +178,7 @@ export function PlanNote({
       <span>
         {n === 0
           ? `${verb} re-encrypts nothing: ${who} can read the same secrets as before.`
-          : `${verb} re-encrypts ${n} ${n === 1 ? "secret" : "secrets"} so ${who} can read them, in the same commit.`}
+          : `${verb} re-encrypts ${n} ${n === 1 ? "secret" : "secrets"} so ${who} can read them, in the same change.`}
       </span>
     </p>
   );

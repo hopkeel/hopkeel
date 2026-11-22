@@ -27,7 +27,7 @@ export function outcome(label: string, state: SyncStateDto | null): string {
   switch (state?.type) {
     case "UpToDate":
     case "Conflicts":
-      return `${label} is resolved and pushed.`;
+      return `${label} is resolved and sent.`;
     case "Offline":
       return `${label} is resolved. It reaches the team at the next sync.`;
     case "LocalChangesRefused":

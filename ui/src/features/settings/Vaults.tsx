@@ -104,7 +104,7 @@ export function Vaults() {
             <label className="set-label" htmlFor="set-sync-every">
               Sync every
             </label>
-            <span className="set-note">Pull, verify and push each vault with a remote.</span>
+            <span className="set-note">Get, verify and send each vault with a remote.</span>
           </div>
           <select
             id="set-sync-every"
@@ -133,12 +133,12 @@ export function Vaults() {
             onClick={() => setSyncSettings({ on_focus: !onFocus })}
           />
         </div>
-        <span className="set-note">Offline is normal: changes wait as local commits.</span>
+        <span className="set-note">Offline is normal: changes wait on this computer.</span>
       </div>
       {removing !== null && (
         <Confirm
           title={`Stop syncing ${removing} with this remote?`}
-          body="Your vault stays on this computer and the repository isn't changed."
+          body="Your vault stays on this computer and nothing on the sync server is changed."
           action="Remove remote"
           tone="primary"
           onConfirm={async () => {

@@ -70,7 +70,7 @@ afterEach(() => vi.useRealTimers());
 const user = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime });
 
 async function newDeviceStarts(u: ReturnType<typeof user>) {
-  await u.type(screen.getByLabelText("Personal vault repository"), "git@git.example.com:you/hopkeel-personal.git");
+  await u.type(screen.getByLabelText("Personal vault sync address"), "git@git.example.com:you/hopkeel-personal.git");
   await u.type(screen.getByLabelText("Passphrase for this device"), "a long new passphrase");
   await u.type(screen.getByLabelText("Confirm passphrase"), "a long new passphrase");
   await u.type(screen.getByLabelText("Device name"), "studio-pc");

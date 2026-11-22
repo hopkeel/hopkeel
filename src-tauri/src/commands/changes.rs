@@ -230,7 +230,7 @@ fn summary_line(f: &FileDiff) -> String {
 /// Why a change is not verified, for its card title.
 pub(super) fn reason_text(r: &Reason, merge: bool) -> String {
     match r {
-        Reason::NoManifest if merge => "Merged on the git server, not signed by a member".into(),
+        Reason::NoManifest if merge => "Merged on the sync server, not signed by a member".into(),
         Reason::NoManifest => "File edited outside Hopkeel".into(),
         Reason::BadSignature => "Its signature doesn't check out".into(),
         Reason::UnknownDevice => "Signed by a device this vault doesn't list".into(),
@@ -251,7 +251,7 @@ pub(super) fn reason_text(r: &Reason, merge: bool) -> String {
 }
 
 /// The note on a change too large for a vault.
-const TOO_LARGE: &str = "It holds a file too large for a vault, so Hopkeel can't read or apply it. Ask whoever pushed it to remove it.";
+const TOO_LARGE: &str = "It holds a file too large for a vault, so Hopkeel can't read or apply it. Ask whoever sent it to remove it.";
 /// Why Accept is greyed while such a change is in the fetch.
 const BLOCKED: &str = "A newer change holds a file too large for a vault, so nothing fetched can be applied until it's removed.";
 

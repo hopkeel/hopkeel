@@ -27,7 +27,7 @@ export type Act = "ignore" | "accept" | "endorse";
 
 const DONE: Record<Act, (c: ChangeDto, result: string | null) => string> = {
   ignore: (c) => `${c.short} is hidden until a newer change arrives.`,
-  accept: (c) => `${c.short} is accepted for you only. Nothing is committed or sent.`,
+  accept: (c) => `${c.short} is accepted for you only. Nothing is saved to the vault or sent.`,
   endorse: (c, e) => `${c.short} is endorsed${e ? ` (${e})` : ""}. It reaches the team at the next sync.`,
 };
 
@@ -81,7 +81,7 @@ export const blockedWhy = (c: ChangeDto, a: Act): string | null =>
 export function menuOf(vaultId: string, c: ChangeDto, view: () => void, acted: (a: Act) => void): MenuItem[] {
   return [
     { id: "view", label: "View diff", onClick: view },
-    { id: "copy", label: "Copy commit id", onClick: () => void copyText(c.id).catch(() => {}) },
+    { id: "copy", label: "Copy change id", onClick: () => void copyText(c.id).catch(() => {}) },
     ...actionsOf(c).map((a, i) => ({
       id: a,
       label: ACT_LABEL[a],

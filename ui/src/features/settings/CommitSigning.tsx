@@ -36,7 +36,7 @@ export function CommitSigning({ onToast }: { readonly onToast: (text: string) =>
     );
   return (
     <div>
-      <h3>Commit signing</h3>
+      <h3>Change signing</h3>
       {info && (
         <div className="set-row">
           <div className="set-text">
@@ -56,7 +56,7 @@ export function CommitSigning({ onToast }: { readonly onToast: (text: string) =>
       )}
       <div className="set-row">
         <div className="set-text">
-          <span className="set-label">Sign every commit</span>
+          <span className="set-label">Sign every change</span>
           <span className="set-note" id="cs-sign-why">
             Always on: members verify every change by its signature, so it can&apos;t be turned off.
           </span>
@@ -67,7 +67,7 @@ export function CommitSigning({ onToast }: { readonly onToast: (text: string) =>
           role="switch"
           aria-checked="true"
           aria-disabled="true"
-          aria-label="Sign every commit"
+          aria-label="Sign every change"
           aria-describedby="cs-sign-why"
         />
       </div>
@@ -84,7 +84,7 @@ export function CommitSigning({ onToast }: { readonly onToast: (text: string) =>
           <div className="set-text">
             <span className="set-label">Trusted admins</span>
             <span className="set-note" id={`cs-admins-${v.vault_id}`}>
-              {v.vault}: {v.admins}. Changed only by an admin&apos;s signed commit.
+              {v.vault}: {v.admins}. Changed only by an admin&apos;s signed change.
             </span>
           </div>
           <button

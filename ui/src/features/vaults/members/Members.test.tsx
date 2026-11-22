@@ -229,7 +229,7 @@ it("edit_access_refuses_a_bad_folder_up_front_and_previews_the_reencryption", as
   expect(member).toHaveAttribute("aria-checked", "true");
   expect(within(fly).getByRole("combobox", { name: "Access to prod/" })).toHaveValue("viewer");
   // Neutral: an edit can take access away, so never "so Marco can read them".
-  await within(fly).findByText(/Saving changes who can read 12 secrets; they are re-encrypted in the same commit/);
+  await within(fly).findByText(/Saving changes who can read 12 secrets; they are re-encrypted in the same change/);
   expect(fly).not.toHaveTextContent("can read them");
   // A non-ASCII folder: the reason shows, Save is off, and nothing is changed.
   await user.type(within(fly).getByRole("textbox", { name: "Add a folder" }), "café{Enter}");
@@ -288,7 +288,7 @@ it("invite_shows_the_code_and_text_once_and_copies_the_text", async () => {
   const onClose = vi.fn();
   const { unmount } = render(<Invite vaultId="t1" onClose={onClose} />);
   let fly = screen.getByRole("dialog", { name: "Invite someone" });
-  expect(fly).toHaveTextContent("First give them access to the repository on your git server.");
+  expect(fly).toHaveTextContent("First give them access to the vault on your sync server.");
   await user.type(within(fly).getByRole("textbox", { name: "Name" }), "Marco");
   await user.type(within(fly).getByRole("textbox", { name: "Add a folder" }), "prod{Enter}");
   await waitFor(() => expect(within(fly).getByRole("button", { name: "Create invite" })).toBeEnabled());

@@ -47,7 +47,7 @@ export function onReencrypt(ev: ReencryptEvent) {
     const old = notify.find(failedKey);
     if (old) notify.resolve(old);
     const what = ev.queued
-      ? `${secretsText(ev.secrets)} re-encrypted before push`
+      ? `${secretsText(ev.secrets)} re-encrypted before sending`
       : `${secretsText(ev.secrets)} re-encrypted`;
     notify.post({
       ...base,
@@ -61,7 +61,7 @@ export function onReencrypt(ev: ReencryptEvent) {
       ...base,
       key: failedKey,
       kind: "action",
-      title: `Re-encryption not pushed in ${brief(name)}`,
+      title: `Re-encryption not sent in ${brief(name)}`,
       place,
       actions: [{ label: "Retry", primary: true, run: () => void runSyncNow(id) }],
     });

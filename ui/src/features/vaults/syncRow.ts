@@ -35,7 +35,7 @@ export function footerRow(v: VaultSummaryDto, o: { running?: boolean; lastAt?: n
       kind: "quiet",
       dot: "sync",
       label: "Syncing…",
-      detail: "pull, verify, push",
+      detail: "get, verify, send",
     };
   switch (s.type) {
     case "WaitingForReview":
@@ -59,7 +59,7 @@ export function footerRow(v: VaultSummaryDto, o: { running?: boolean; lastAt?: n
         kind: "loud",
         tone: "danger",
         title: "The remote's history was rewritten",
-        detail: "Nothing was applied or pushed",
+        detail: "Nothing was applied or sent",
         buttons: [{ id: "whatnow", label: "What now?" }],
       };
     case "LocalChangesRefused":
@@ -129,7 +129,7 @@ export function footerRow(v: VaultSummaryDto, o: { running?: boolean; lastAt?: n
       return {
         kind: "quiet",
         dot: "fail",
-        label: "Push failed",
+        label: "Sending failed",
         detail: s.reason,
       };
     case "LocalOnly":
@@ -139,7 +139,7 @@ export function footerRow(v: VaultSummaryDto, o: { running?: boolean; lastAt?: n
         kind: "quiet",
         dot: "paused",
         label: "Paused",
-        detail: "edits wait as local commits",
+        detail: "edits wait on this computer",
       };
     case "NotSynced":
       return { kind: "quiet", dot: "off", label: "Not synced yet" };

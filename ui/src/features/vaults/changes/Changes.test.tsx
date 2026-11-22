@@ -38,7 +38,7 @@ const change = (over: Partial<ChangeDto> = {}): ChangeDto => ({
   short: "9c1e04a",
   kind: "unverified",
   who: null,
-  reason: "Merged on the git server, not signed by a member",
+  reason: "Merged on the sync server, not signed by a member",
   time: 1_700_000_000,
   summary: ["prod/api-1 · address changed"],
   security: ["address changed"],
@@ -83,7 +83,7 @@ beforeEach(() => {
 it("changes_cards_actions_order_and_viewer_variant", async () => {
   vi.mocked(commands.listChanges).mockResolvedValue(list(change()));
   const { unmount } = render(<Changes vault={vault} />);
-  const card = await screen.findByRole("article", { name: /^Unverified: Merged on the git server/ });
+  const card = await screen.findByRole("article", { name: /^Unverified: Merged on the sync server/ });
   const names = within(card)
     .getAllByRole("button")
     .map((b) => b.textContent);
@@ -91,10 +91,10 @@ it("changes_cards_actions_order_and_viewer_variant", async () => {
   expect(within(card).getByText("Security-relevant: address changed")).toBeInTheDocument();
   expect(within(card).getByText("10.20.1.50")).toHaveClass("ch-add");
   expect(within(card).queryByText("prod/api-1 · address changed")).toBeNull();
-  // The ⋯ menu: View diff, Copy commit id, then the card's order (M3-R17).
+  // The ⋯ menu: View diff, Copy change id, then the card's order (M3-R17).
   await userEvent.click(within(card).getByRole("button", { name: /More actions for 9c1e04a/ }));
   const items = (await screen.findAllByRole("menuitem")).map((m) => m.textContent);
-  expect(items).toEqual(["View diff", "Copy commit id", "Keep ignoring", "Accept for me only", "Endorse for the team"]);
+  expect(items).toEqual(["View diff", "Copy change id", "Keep ignoring", "Accept for me only", "Endorse for the team"]);
   await userEvent.keyboard("{Escape}");
   // A verified change has no actions; the side panel says what is in use.
   const v = screen.getByRole("article", { name: "Verified: Priya · laptop-2" });
@@ -204,7 +204,7 @@ it("keep_ignoring_on_the_diff_page_returns_to_the_list_and_focus_moves_on", asyn
   vi.mocked(commands.listChanges).mockResolvedValue(list([change(), other], "You · admin", { waiting: 2 }));
   vi.mocked(commands.changeDiff).mockResolvedValue({ change: change(), parents: [], files: [] });
   render(<Changes vault={vault} />);
-  const card = await screen.findByRole("article", { name: /Merged on the git server/ });
+  const card = await screen.findByRole("article", { name: /Merged on the sync server/ });
   await userEvent.click(within(card).getByRole("button", { name: "View diff" }));
   await screen.findByRole("heading", { level: 2 });
   vi.mocked(commands.listChanges).mockResolvedValue(list(other, "You · admin", { ignored: 1 }));
@@ -259,7 +259,7 @@ it("a_change_too_large_for_a_vault_offers_only_view_and_ignore_and_blocks_accept
     too_large: true,
     can_endorse: false,
     can_accept: false,
-    note: "It holds a file too large for a vault, so Hopkeel can't read or apply it. Ask whoever pushed it to remove it.",
+    note: "It holds a file too large for a vault, so Hopkeel can't read or apply it. Ask whoever sent it to remove it.",
   });
   const blocked =
     "A newer change holds a file too large for a vault, so nothing fetched can be applied until it's removed.";
@@ -273,8 +273,8 @@ it("a_change_too_large_for_a_vault_offers_only_view_and_ignore_and_blocks_accept
       .getAllByRole("button")
       .map((x) => x.textContent),
   ).toEqual(["", "View diff", "Keep ignoring"]);
-  expect(within(b).getByText(/Ask whoever pushed it to remove it/)).toBeInTheDocument();
-  const other = screen.getByRole("article", { name: /Merged on the git server/ });
+  expect(within(b).getByText(/Ask whoever sent it to remove it/)).toBeInTheDocument();
+  const other = screen.getByRole("article", { name: /Merged on the sync server/ });
   const accept = within(other).getByRole("button", { name: "Accept for me only" });
   expect(accept).toBeDisabled();
   expect(accept).toHaveAccessibleDescription(blocked);

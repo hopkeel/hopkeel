@@ -14,10 +14,11 @@ export type NearbyCopy = {
   delivered: string;
 };
 
-const BLOCKED = "Couldn't reach devices on this network — it may block discovery. Hopkeel keeps using your git server.";
+const BLOCKED =
+  "Couldn't reach devices on this network — it may block discovery. Hopkeel keeps using your sync server.";
 /** N1: a listener that stalls after our confirmation can't be told from a wrong code, so this never says "wrong". */
 const NO_ACCEPT =
-  "No nearby device accepted the code — check it, or wait: the request still goes through your git server.";
+  "No nearby device accepted the code — check it, or wait: the request still goes through your sync server.";
 /** A listener can't know whose code failed (a neighbour's try counts too), so its note is neutral and marks nothing. */
 const TRIED_DEVICE = "A nearby device tried a different code. If it was yours, check the code on the new device.";
 const TRIED_INVITE =
@@ -60,7 +61,7 @@ export function NearbyNotice({
         </span>
       </div>
     );
-  const text = wrong ? NO_ACCEPT : v.reason ? `${v.reason}. Hopkeel keeps using your git server.` : BLOCKED;
+  const text = wrong ? NO_ACCEPT : v.reason ? `${v.reason}. Hopkeel keeps using your sync server.` : BLOCKED;
   return (
     <div className="v-note warn nb-notice" role="alert">
       <Icon name="alert" />

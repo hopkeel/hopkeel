@@ -10,7 +10,7 @@ export function syncText(s: SyncStateDto): { label: string; detail?: string; ton
     case "Behind":
       return { label: "Behind", detail: `${s.incoming} incoming`, tone: "warn" };
     case "PushFailed":
-      return { label: "Push failed", detail: s.reason, tone: "warn" };
+      return { label: "Sending failed", detail: s.reason, tone: "warn" };
     case "WaitingForReview":
       return { label: "Waiting for review", detail: `${s.unverified} unverified`, tone: "warn" };
     case "Conflicts":
@@ -22,7 +22,7 @@ export function syncText(s: SyncStateDto): { label: string; detail?: string; ton
     case "LocalOnly":
       return { label: "Local only", detail: "no remote", tone: "off" };
     case "Paused":
-      return { label: "Paused", detail: "local commits only", tone: "off" };
+      return { label: "Paused", detail: "changes stay on this computer", tone: "off" };
     case "NotSynced":
       return { label: "Not synced yet", tone: "off" };
     default: {
