@@ -15,6 +15,7 @@ export const grouped = (fp: string) => {
  * device pinned on first use) with a way to Members & access. Copy is announced through `onToast`. */
 export function CommitSigning({ onToast }: { readonly onToast: (text: string) => void }) {
   const [info, setInfo] = useState<CommitSigningDto | null>(null);
+  const [err, setErr] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
     void commands.commitSigning().then(
@@ -27,8 +28,11 @@ export function CommitSigning({ onToast }: { readonly onToast: (text: string) =>
   }, []);
   const copy = (fp: string) =>
     void copyText(fp).then(
-      () => onToast("Signing key fingerprint copied"),
-      () => onToast("Copy failed"),
+      () => {
+        setErr(null);
+        onToast("Signing key fingerprint copied");
+      },
+      () => setErr("The fingerprint couldn't be copied."),
     );
   return (
     <div>
@@ -43,6 +47,11 @@ export function CommitSigning({ onToast }: { readonly onToast: (text: string) =>
             <span className="cs-fp">{grouped(info.fingerprint)}</span>
             <IconButton icon="copy" label="Copy signing key fingerprint" onClick={() => copy(info.fingerprint)} />
           </span>
+          {err && (
+            <p role="alert" className="set-err cs-err">
+              {err}
+            </p>
+          )}
         </div>
       )}
       <div className="set-row">

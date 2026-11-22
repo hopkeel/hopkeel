@@ -267,6 +267,7 @@ function summary(scene: string): Scene {
           applied: groups.length,
           groups: groups.map((g) => ({ ...g, change: g.short + "2".repeat(33) })),
           at: Math.floor(Date.now() / 1000),
+          review: "",
         });
       const age = (min: number, read: boolean) =>
         useNotices.setState((x) => ({

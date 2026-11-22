@@ -59,11 +59,19 @@ it("security_signing_section_matches_board", async () => {
   expect(opened).toHaveBeenCalledWith("v1", "members");
 });
 
-it("Copy copies the raw fingerprint and says so", async () => {
+it("Copy copies the raw fingerprint and says so, again on a second Copy; a failure is an alert", async () => {
   render(<Security />);
-  await userEvent.click(await screen.findByRole("button", { name: "Copy signing key fingerprint" }));
+  const copy = await screen.findByRole("button", { name: "Copy signing key fingerprint" });
+  await userEvent.click(copy);
   expect(copied).toHaveBeenCalledWith(FP);
-  expect(within(screen.getByRole("status")).getByText("Signing key fingerprint copied")).toBeInTheDocument();
+  const first = within(screen.getByRole("status")).getByText("Signing key fingerprint copied");
+  // The same words again are a new node in the status region, so they are announced again.
+  await userEvent.click(copy);
+  const second = within(screen.getByRole("status")).getByText("Signing key fingerprint copied");
+  expect(second).not.toBe(first);
+  copied.mockRejectedValueOnce(new Error("denied"));
+  await userEvent.click(copy);
+  expect(await screen.findByRole("alert")).toHaveTextContent("The fingerprint couldn't be copied.");
 });
 
 it("says when there is no team vault", async () => {

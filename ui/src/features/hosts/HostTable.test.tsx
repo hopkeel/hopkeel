@@ -188,6 +188,9 @@ it("a host an unverified change waits on shows the shield; its tooltip opens on 
   expect(await screen.findByRole("tooltip")).toHaveTextContent(`Unverified change waiting${text}`);
   await userEvent.keyboard("{Enter}");
   expect(onOpen).not.toHaveBeenCalled();
+  // A click on the shield stays with the shield: the row doesn't become current by it.
+  await userEvent.click(badge);
+  expect(a).not.toHaveAttribute("aria-current");
 });
 
 it("the tile view shows the same shield", () => {

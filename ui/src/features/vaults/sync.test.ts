@@ -46,6 +46,7 @@ const ev = (over: Partial<SyncEvent>): SyncEvent => ({
   applied: 0,
   groups: [],
   at: 1_700_000_000,
+  review: "",
   ...over,
 });
 const items = () => useNotices.getState().items;
@@ -255,18 +256,18 @@ it("the_recovered_device_names_why_it_refuses_an_unrelated_history", () => {
   expect(n?.actions.map((a) => a.label)).toEqual(["What now?"]);
 });
 
-it("host badges reload while changes wait for review and when they stop, though nothing was applied", () => {
+it("host badges reload when what waits for review may have changed, though nothing was applied", () => {
   const list = vi.mocked(commands.listHosts);
-  onSyncEvent(ev({ state: { type: "UpToDate" } }));
-  expect(list).not.toHaveBeenCalled();
-  onSyncEvent(ev({ state: { type: "WaitingForReview", unverified: 1 } }));
+  onSyncEvent(ev({ review: "a" }));
   expect(list).toHaveBeenCalledTimes(1);
-  // Accepted (or endorsed) elsewhere: nothing waits any more, so the badge goes.
-  onSyncEvent(ev({ state: { type: "UpToDate" } }));
+  // Every later round while the same change waits: no reload.
+  onSyncEvent(ev({ state: { type: "WaitingForReview", unverified: 1 }, review: "a" }));
+  onSyncEvent(ev({ state: { type: "WaitingForReview", unverified: 1 }, review: "a" }));
+  expect(list).toHaveBeenCalledTimes(1);
+  // A new fetch, an accept or a new trusted head moves the token.
+  onSyncEvent(ev({ state: { type: "WaitingForReview", unverified: 2 }, review: "b" }));
   expect(list).toHaveBeenCalledTimes(2);
-  onSyncEvent(ev({ state: { type: "UpToDate" } }));
-  expect(list).toHaveBeenCalledTimes(2);
-  // A change of kind (here into Conflicts) may also end or start a review: reload.
-  onSyncEvent(ev({ state: { type: "Conflicts", paths: ["hosts/db.toml"] } }));
+  // Another vault keeps its own token.
+  onSyncEvent(ev({ vault_id: "t2", review: "b" }));
   expect(list).toHaveBeenCalledTimes(3);
 });

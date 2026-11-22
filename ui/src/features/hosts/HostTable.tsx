@@ -250,7 +250,7 @@ export function HostTable(p: Props) {
   // An unverified change waits for review (board M3Signing): the shield, its tooltip on hover and focus.
   const unverified = (h: HostSummary) =>
     h.unverified_change ? (
-      <InfoTip label={UNVERIFIED} icon="shieldAlert" className="ht-unv">
+      <InfoTip label={UNVERIFIED} icon="shieldAlert" className="ht-unv" stopClick>
         {h.unverified_change}
       </InfoTip>
     ) : null;

@@ -812,3 +812,7 @@
   opacity: 0.55;
   cursor: default;
 }
+.cs-err {
+  grid-column: 1 / -1;
+  margin: 0;
+}

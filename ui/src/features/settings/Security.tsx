@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { commands } from "../../bindings";
 import { useUi } from "../../state/ui";
 import { ChangePassphraseDialog } from "./ChangePassphraseDialog";
@@ -8,7 +8,10 @@ import { TwoStep } from "./TwoStep";
 /** Settings › Security: the vault passphrase, two-step unlock and commit signing. */
 export function Security() {
   const [open, setOpen] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  // `n` makes a repeated message a new node in the status region, so it is announced again.
+  const [toast, setToastState] = useState<{ text: string; n: number } | null>(null);
+  const said = useRef(0);
+  const setToast = (text: string | null) => setToastState(text === null ? null : { text, n: ++said.current });
   const [days, setDays] = useState<number | null>(null);
   useEffect(() => {
     let live = true;
@@ -29,7 +32,7 @@ export function Security() {
   }, [wanted]);
   useEffect(() => {
     if (!toast) return;
-    const t = setTimeout(() => setToast(null), 3000);
+    const t = setTimeout(() => setToastState(null), 3000);
     return () => clearTimeout(t);
   }, [toast]);
   return (
@@ -63,7 +66,7 @@ export function Security() {
         />
       )}
       <div className="set-toast toast" role="status">
-        {toast}
+        {toast && <span key={toast.n}>{toast.text}</span>}
       </div>
     </section>
   );

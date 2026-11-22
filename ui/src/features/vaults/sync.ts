@@ -57,20 +57,19 @@ const UNRELATED = /unrelated history/;
 /** More change groups than this in one round get one notice for the lot. */
 const MAX_GROUP_NOTICES = 5;
 
+/** Each vault's review token from its last round (see `SyncEvent.review`). */
+const reviewSeen = new Map<string, string>();
+
 /** Footer state, then the notices each round raises: one keyed action item per vault for review, conflicts and sign-in
  * (a repeated round never stacks a second), one notice per distinct error, and a notice for applied changes. Offline
  * is never a notice. */
 export function onSyncEvent(ev: SyncEvent) {
   const id = ev.vault_id;
-  const before = useHosts.getState().vaults.find((v) => v.id === id);
-  const name = before?.name ?? "the vault";
-  // Host badges follow what waits for review (M3Signing): a round that only fetches applies nothing, so reload hosts
-  // while anything waits or just stopped waiting, whenever the state changes kind (a review can end under another
-  // state), as well as after applied changes.
-  const reviewMoved =
-    before?.state?.type === "WaitingForReview" ||
-    ev.state.type === "WaitingForReview" ||
-    before?.state?.type !== ev.state.type;
+  const name = useHosts.getState().vaults.find((v) => v.id === id)?.name ?? "the vault";
+  // Host badges follow what waits for review (M3Signing): reload hosts only when the vault's review token moves (the
+  // last fetch, the trusted head or this device's acceptances changed), as well as after applied changes.
+  const reviewMoved = reviewSeen.get(id) !== ev.review;
+  reviewSeen.set(id, ev.review);
   useHosts.setState((s) => ({
     vaults: s.vaults.map((v) => (v.id === id ? { ...v, state: ev.state, attention: ev.attention } : v)),
   }));
