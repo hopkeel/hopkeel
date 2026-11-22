@@ -2720,11 +2720,13 @@ fn blame_past_its_step_limit_names_no_one() {
     let store = v.store().unwrap();
     let head = store.head().unwrap().unwrap();
     assert_eq!(
-        hopkeel_core::vault::last_set(store, &head, &path, "body", 100).unwrap(),
+        store
+            .last_change_setting(&head, &path, "body", 100)
+            .unwrap(),
         Some(set)
     );
     assert_eq!(
-        hopkeel_core::vault::last_set(store, &head, &path, "body", 2).unwrap(),
+        store.last_change_setting(&head, &path, "body", 2).unwrap(),
         None
     );
 }

@@ -2,7 +2,7 @@ pub mod paths;
 mod resolve;
 mod store;
 
-pub use resolve::{last_set, ResolvedHost, StartupSource, TotpSource};
+pub use resolve::{ResolvedHost, StartupSource, TotpSource};
 pub(crate) use store::newer_major;
 pub use store::{
     access_area, check_copy_items, copy_between, find_unique, recovery_changes, recovery_set_by,

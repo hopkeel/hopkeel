@@ -4,7 +4,6 @@ use std::path::PathBuf;
 
 use super::Vault;
 use crate::model::*;
-use crate::store::{ChangeId, VaultStore};
 use crate::{CoreError, Result};
 
 #[derive(Debug, Clone, PartialEq)]
@@ -39,42 +38,6 @@ pub struct StartupSource {
     pub snippet: Snippet,
     pub snippet_file: PathBuf,
     pub setting_file: PathBuf,
-}
-
-/// The change that last set `field` of `path` to its value at `head`, for display only: walking
-/// back, a change keeps the blame only when no parent already had the same value (a merge carrying
-/// a teammate's edit is not its setter). A file missing at a parent counts as a different value.
-/// None past `max` steps: no one can be named with confidence.
-pub fn last_set(
-    store: &dyn VaultStore,
-    head: &ChangeId,
-    path: &str,
-    field: &str,
-    max: usize,
-) -> Result<Option<ChangeId>> {
-    let get = |c: &ChangeId| -> Result<Option<toml::Value>> {
-        Ok(store
-            .read_at(c, path)?
-            .and_then(|b| String::from_utf8(b).ok())
-            .and_then(|t| t.parse::<toml::Table>().ok())
-            .and_then(|t| t.get(field).cloned()))
-    };
-    let want = get(head)?;
-    let mut cur = head.clone();
-    for _ in 0..max {
-        let mut next = None;
-        for p in store.parents(&cur)? {
-            if get(&p)? == want {
-                next = Some(p);
-                break;
-            }
-        }
-        match next {
-            Some(p) => cur = p,
-            None => return Ok(Some(cur)),
-        }
-    }
-    Ok(None)
 }
 
 /// Where a resolved one-time-code config was set.

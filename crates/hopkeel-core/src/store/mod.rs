@@ -153,4 +153,41 @@ pub trait VaultStore: Send + Any {
     fn refs_under(&self, prefix: &str) -> Result<Vec<(String, ChangeId)>>;
     /// Point `name` at `to`; `None` deletes it.
     fn set_ref(&mut self, name: &str, to: Option<&ChangeId>) -> Result<()>;
+
+    /// The change that last set TOML key `field` of file `path` to its value at `head`, for
+    /// display only ("Set by"): walking back, a change keeps the blame only when no parent already
+    /// had the same value (a merge carrying someone else's edit is not its setter); a file missing
+    /// at a parent counts as a different value. None past `max` steps: no one can be named with
+    /// confidence. Every engine gets it from `parents` and `read_at`.
+    fn last_change_setting(
+        &self,
+        head: &ChangeId,
+        path: &str,
+        field: &str,
+        max: usize,
+    ) -> Result<Option<ChangeId>> {
+        let get = |c: &ChangeId| -> Result<Option<toml::Value>> {
+            Ok(self
+                .read_at(c, path)?
+                .and_then(|b| String::from_utf8(b).ok())
+                .and_then(|t| t.parse::<toml::Table>().ok())
+                .and_then(|t| t.get(field).cloned()))
+        };
+        let want = get(head)?;
+        let mut cur = head.clone();
+        for _ in 0..max {
+            let mut next = None;
+            for p in self.parents(&cur)? {
+                if get(&p)? == want {
+                    next = Some(p);
+                    break;
+                }
+            }
+            match next {
+                Some(p) => cur = p,
+                None => return Ok(Some(cur)),
+            }
+        }
+        Ok(None)
+    }
 }

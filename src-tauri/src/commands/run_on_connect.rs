@@ -12,10 +12,9 @@ use std::sync::{Arc, Mutex, OnceLock};
 use hopkeel_core::change::Signer as _;
 use hopkeel_core::change::{extract, Kind};
 use hopkeel_core::model::{EntityId, FolderPath};
-use hopkeel_core::store::VaultStore as _;
-use hopkeel_core::store::{ChangeId, GitStore};
+use hopkeel_core::store::ChangeId;
 use hopkeel_core::vault::paths::folder_settings_file;
-use hopkeel_core::vault::{last_set, StartupSource, Vault};
+use hopkeel_core::vault::{StartupSource, Vault};
 use hopkeel_core::verify::TeamView;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -56,7 +55,7 @@ const APPROVALS_MAX: usize = 1024;
 /// History steps one blame walks at most: past it, no one is named.
 const BLAME_STEPS: usize = 2_000;
 
-fn approvals_path(trust: &Path, vault: EntityId) -> PathBuf {
+pub(crate) fn approvals_path(trust: &Path, vault: EntityId) -> PathBuf {
     trust.join(format!("{vault}.run-on-connect.toml"))
 }
 
@@ -348,9 +347,9 @@ impl AppState {
     /// outside the state lock, on a read-only open of the repo; blame is capped and cached.
     fn set_by(&self, x: &Source) -> Option<String> {
         let (path, trust) = super::activity::snapshot(self, x.vault).ok()??;
-        let st = GitStore::open(&path).ok()?;
+        let st = hopkeel_core::store::open(&path).ok()?;
         let head = st.head().ok()??;
-        let view = TeamView::new(&st, &trust);
+        let view = TeamView::new(&*st, &trust);
         // Not sent yet: this device's own commits sit above the trusted head (incoming changes are
         // reviewed before they apply); they are matched to it by their manifest.
         let unsent_own = |c: &ChangeId| {
@@ -382,7 +381,8 @@ impl AppState {
             let c = match cached {
                 Some(c) => c,
                 None => {
-                    let c = last_set(&st, &head, &file, field, BLAME_STEPS)
+                    let c = st
+                        .last_change_setting(&head, &file, field, BLAME_STEPS)
                         .ok()
                         .flatten();
                     let mut cache = guard(blame_cache());
@@ -397,7 +397,7 @@ impl AppState {
             if unsent_own(&c) {
                 continue;
             }
-            match view.signer(&st, &c) {
+            match view.signer(&*st, &c) {
                 Ok(Ok(s)) if s.id == x.me => {}
                 Ok(Ok(s)) => names.push(s.person),
                 _ => return None,
@@ -693,6 +693,11 @@ mod run_on_connect_tests {
         pull(&t.a, t.tid).await;
         let again = asks(&t.a, &t.db).await.expect("an edit asks again");
         assert_ne!(again.version, ask.version);
+        // N7: the approvals go with their vault.
+        let file = approvals_path(&t.a.paths.trust, t.tid);
+        assert!(file.exists());
+        t.a.remove_vault(t.tid.to_string()).unwrap();
+        assert!(!file.exists(), "approvals removed with the vault");
     }
 
     /// Where it is typed is part of what was approved: Cara repointing db's address asks again.
